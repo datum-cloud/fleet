@@ -85,6 +85,7 @@ Each topic folder has a `README.md` entry point:
 | [Talos installs](enhancements/install-talos/README.md) | How the HTTPS install puts Talos on a server, and what has run |
 | [Operation progress](enhancements/operation-progress/README.md) | The step a running wipe is on and Events at each step; proposed progress, a kept step record and waiting reasons for installs and burn-ins |
 | [Machine activity](enhancements/machine-activity/README.md) | Proposed Activity sentences for Machines and installs, with results, actors and history after release |
+| [Production admission](enhancements/production-admission/README.md) | Proposed caller identity, admission fence, and quota custody for production allocation |
 | [Proposals](proposals/fleet-management/README.md) | Broader service proposals, examples, diagrams, and provenance |
 
 ## Read implementation and design separately
