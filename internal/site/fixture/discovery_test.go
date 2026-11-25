@@ -1,0 +1,58 @@
+package fixture
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+)
+
+// TestDiscoverPowerKeepsTheLastReadWhenPowerCannotBeRead requires a Device
+// whose power the observer cannot read to keep its last discovery, rather
+// than report a running server as off, and a readable one to report what the
+// observer read.
+func TestDiscoverPowerKeepsTheLastReadWhenPowerCannotBeRead(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := inventory.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	const uuid = "00000000-0000-4000-8000-0000000000a1"
+	earlier := metav1.NewTime(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Namespace: "fleet-provider", Name: "server-example-001"}, Spec: inventory.DeviceSpec{
+		Identity: inventory.DeviceIdentity{SystemUUID: uuid}, BMC: &inventory.BMC{Endpoint: "https://[2001:db8::1]"}},
+		Status: inventory.DeviceStatus{Discovery: &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{ObservedAt: earlier, Endpoint: "https://[2001:db8::1]",
+			Systems: []inventory.ObservedSystem{{ID: "simulated", UUID: uuid, PowerState: "On", ResetTypes: []string{"On", "ForceOff"}}}}}}}
+	api := fake.NewClientBuilder().WithScheme(scheme).WithObjects(device).WithStatusSubresource(&inventory.Device{}).Build()
+	enrollment := Enrollment{"fleet-provider/server-example-001": {BMCEndpoint: "https://[2001:db8::1]", SystemUUID: uuid, BMCPublicKeySHA256: "aa"}}
+	read := func() inventory.ObservedSystem {
+		current := &inventory.Device{}
+		if err := api.Get(context.Background(), client.ObjectKeyFromObject(device), current); err != nil {
+			t.Fatal(err)
+		}
+		return current.Status.Discovery.Inventory.Systems[0]
+	}
+
+	unreadable := errors.New("the simulated server could not be read")
+	err := DiscoverPower(context.Background(), api, enrollment, earlier.Add(time.Minute), func(string) (string, []string, error) { return "", nil, unreadable })
+	if !errors.Is(err, unreadable) {
+		t.Fatalf("err = %v", err)
+	}
+	if system := read(); system.PowerState != "On" || !slices.Equal(system.ResetTypes, []string{"On", "ForceOff"}) {
+		t.Fatalf("after an unreadable server: %+v", system)
+	}
+
+	if err := DiscoverPower(context.Background(), api, enrollment, earlier.Add(time.Minute), func(string) (string, []string, error) { return "Off", []string{"On"}, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if system := read(); system.PowerState != "Off" || !slices.Equal(system.ResetTypes, []string{"On"}) {
+		t.Fatalf("after a read: %+v", system)
+	}
+}
