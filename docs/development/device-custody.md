@@ -1248,7 +1248,7 @@ governed.
 | Success | `On` and `ForceOff`: the requested state appears within three minutes of the command. A restart or power cycle: the BMC's `LastResetTime` moves past the baseline, or the worker sees the server off, and then the server is on again. `resetEvidence` records which. When the BMC reported no reset time before the command, only seeing the server off proves a restart. A restart the server made by itself between the baseline read and the command would also move the reset time; the window is one request long, and the BMC's clock is not trusted enough to compare against the send time. |
 | Crash or lost response | A resumed worker reads the journaled payload instead of reading the server again, and watches for the effect. It never sends a second reset. |
 | Not proven | A reset whose effect does not appear in time, a BMC that refused the command, and a BMC that starts reporting another system after the command all end `OutcomeUnknown`, which places a recovery hold. |
-| Registration | The worker is `DevicePowerOperation` in a site's worker kinds. No site binary registers it until the cutover. |
+| Registration | A Redfish site registers the worker as `DevicePowerOperation`. The local VM and simulator sites have no BMC and no power worker, so they refuse a power operation as an unsupported kind, with nothing sent. |
 
 The lab BMC records `LastResetTime` and adds faults for a withheld request, a
 hidden reset time and an identity swap, as [the Redfish
@@ -1272,8 +1272,16 @@ working around their absence:
 
 ### Worker gaps that remain
 
-Both differ from #173 in a way that is safe, and neither is worked around.
+Each needs a change in the site framework or the harness, and none is worked
+around here.
 
+- **No end-to-end run creates a power operation yet.** Both multi-plane runs
+  and the synthetic staging write fixture discovery, which reports every
+  server off and records no reset types. Admission then leaves the reset-type
+  check to the worker's live read, but no run's phases create a power
+  operation, and a `Settle` has no real power state to cite. The power phases
+  need real BMC discovery in the Redfish run, or fixture discovery that
+  reports the server's power.
 - **A swap before the command is reported as `DeviceIdentityMismatch`.** The
   framework verifies the System's identity before a kind runs, with the
   shared reason. #173 names this refusal `SystemUUIDMismatch` at the worker.

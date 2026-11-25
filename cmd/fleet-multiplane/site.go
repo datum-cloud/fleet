@@ -17,6 +17,7 @@ import (
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
 	"go.datum.net/fleet/internal/site/fixture"
+	"go.datum.net/fleet/internal/site/powerwork"
 	"go.datum.net/fleet/internal/site/redfishwork"
 	"go.datum.net/fleet/internal/site/vmwork"
 )
@@ -212,9 +213,17 @@ func siteRunner(_ context.Context, config *rest.Config, cell string, store *site
 		return nil, err
 	}
 	_, burnIn, _ := strings.Cut(image, "@")
-	runner.Kinds = map[string]site.Kind{"DeviceInstallation": redfishwork.Installation{Config: work}, "DeviceWipe": redfishwork.Wipe{Config: work},
-		"DeviceCommissioning": redfishwork.Commissioning{Config: work, BurnInDigest: burnIn}}
+	runner.Kinds = redfishKinds(work, burnIn)
 	return runner, nil
+}
+
+// redfishKinds are the workers a Redfish site runs. Power runs only over
+// Redfish: the local VM site has no BMC, so it refuses a power operation as
+// an unsupported kind with nothing sent.
+func redfishKinds(work redfishwork.Config, burnIn string) map[string]site.Kind {
+	return map[string]site.Kind{"DeviceInstallation": redfishwork.Installation{Config: work}, "DeviceWipe": redfishwork.Wipe{Config: work},
+		"DeviceCommissioning":  redfishwork.Commissioning{Config: work, BurnInDigest: burnIn},
+		"DevicePowerOperation": powerwork.Power{}}
 }
 
 // boot serves network boots, the DHCP reservation feed, or probes that
