@@ -72,6 +72,9 @@ if runs release; then
  step rebuild 1200
  step wrong-location 300
  step boot-denials 300
+ # Synchronized lab DHCP (run.sh --synced-dhcp): every boot's reservation came
+ # from its own IPAM claim and Kea served it only while the boot was open.
+ [[ ${FLEET_LAB_DHCP:-static} != synced ]] || rf dhcp-synced 300
 fi
 step flux-final 900
 rf isolation 600
