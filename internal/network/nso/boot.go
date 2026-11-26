@@ -90,10 +90,6 @@ func (BootAttachments) ClaimKind() schema.GroupKind {
 	return schema.GroupKind{Group: BootClaimGroup, Kind: BootClaimKind}
 }
 
-// AddressOutlivesClaim marks the source as Lingering: NSO may remove its
-// claim before IPAM removes the address it claimed for it.
-func (BootAttachments) AddressOutlivesClaim() {}
-
 // AttachesBootNIC marks the source as the one that moves boot NICs.
 func (BootAttachments) AttachesBootNIC() {}
 
@@ -123,7 +119,7 @@ func (b BootAttachments) Attach(ctx context.Context, allocation *fleetv1.Machine
 		if err := b.Client.Get(ctx, client.ObjectKey{Namespace: allocation.Namespace, Name: allocation.Spec.DeviceRef.Name}, device); err != nil {
 			return err
 		}
-		if string(device.UID) != allocation.Spec.DeviceRef.UID {
+		if string(device.UID) != allocation.Labels[fleetv1.LabelDeviceUID] {
 			return fmt.Errorf("%w: the Device is another incarnation", bootaddress.ErrConflict)
 		}
 		point, locateErr := LocateBootNIC(ctx, b.Client, device, allocation.Spec.BootInterface)
