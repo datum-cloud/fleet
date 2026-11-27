@@ -190,7 +190,7 @@ def offer(s):
     revision = max(r['revision'] for r in json.loads((s / 'flux-revisions.json').read_text())) + 1
     subprocess.run(['python3', 'hack/multiplane/flux.py', 'publish', str(s), '--revision', str(revision), '--site', 'off', '--purpose', 'offer virtual media',
                     '--delivery-methods', json.dumps(methods), '--cluster', 'cell', '--timeout', '600'], check=True, capture_output=True, text=True)
-    rendered = rf.kget(s, '-n', 'fleet-site', 'get', 'configmap', 'fleet-site-delivery')['data']['methods']
+    rendered = base64.b64decode(rf.kget(s, '-n', 'fleet-site', 'get', 'configmap', 'fleet-site-delivery')['binaryData']['methods']).decode()
     if json.loads(rendered) != methods:
         die('the reconciled site declaration differs from the revision: %s' % rendered)
     rf.write(s / 'evidence' / 'media-offer.json', {'observedAt': now(), 'deliveryMethods': methods, 'source': 'site enrollment, revision r%d' % revision,
