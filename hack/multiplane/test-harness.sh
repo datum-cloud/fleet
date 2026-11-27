@@ -371,7 +371,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # the all group, so release follows the Flux disruptions somewhere in CI.
     workflow = (root / '.github/workflows/multiplane-acceptance.yml').read_text()
     check('pull requests split, nightly and manual runs combine',
-          "group: ${{ fromJSON((github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.groups == 'split')) && '[\"flux\",\"release\"]' || '[\"all\"]') }}" in workflow
+          "(github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.groups == 'split')) && '[{\"mode\":\"localvm\",\"group\":\"flux\"},{\"mode\":\"localvm\",\"group\":\"release\"},{\"mode\":\"redfish\",\"group\":\"flux\"},{\"mode\":\"redfish\",\"group\":\"release\"},{\"mode\":\"media\",\"group\":\"all\"}]' || '[{\"mode\":\"localvm\",\"group\":\"all\"},{\"mode\":\"redfish\",\"group\":\"all\"},{\"mode\":\"media\",\"group\":\"all\"}]') }}" in workflow
           and 'options: [all, split]\n        default: all' in workflow and "if: always() && matrix.group != 'flux'" in workflow
           and '--group "$FLEET_MULTIPLANE_GROUP"' in workflow and '[ "$RESULT" = success ]' in workflow)
     # Each group gates exactly its scenarios in both suites; the rest run in every group.
