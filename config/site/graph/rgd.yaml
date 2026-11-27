@@ -28,6 +28,8 @@ spec:
       # The shared runtime's accelerator. Workers refuse a runtime that
       # published another, and each installation's journal binds it.
       accelerator: string | required=true
+      # The central media service's certificate, for virtual media workers.
+      mediaCA: string | default=""
     status:
       bootOrigin: ${"http://" + bootService.spec.clusterIP + ":8080"}
       workerImage: ${hypervisor.spec.template.spec.containers[0].image}
