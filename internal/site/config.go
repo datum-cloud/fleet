@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	"go.datum.net/fleet/internal/bmcdiscovery"
@@ -55,14 +56,25 @@ func (t StaticTargets) Target(device string) (redfish.Target, bool) {
 }
 
 // Report is the site's fence report for the coordinator. Targets is the
-// explicit list of Devices this site serves.
+// explicit list of Devices this site serves, and Methods the boot delivery
+// methods it declares, in its order of preference.
 type Report struct {
 	Site    string
 	Store   *Store
 	Targets StaticTargets
+	Methods []custody.OfferedMethod
 }
 
 var _ custody.Sites = Report{}
+
+// DeliveryMethods returns the site's declared methods. A site that declares
+// none offers none.
+func (r Report) DeliveryMethods(site string) []custody.OfferedMethod {
+	if site != r.Site {
+		return nil
+	}
+	return slices.Clone(r.Methods)
+}
 
 func (r Report) Serving(device *inventory.Device) []string {
 	if _, ok := r.Targets[device.Namespace+"/"+device.Name]; ok {

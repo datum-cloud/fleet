@@ -79,7 +79,7 @@ func syntheticCustody(ctx context.Context, scheme *runtime.Scheme, providerConfi
 		return nil, nil, nil, err
 	}
 	namespace := flags.syntheticDeviceNamespace
-	sites := &delivery.Sites{Sites: map[string]delivery.Site{syntheticSite: remote}, Devices: map[string][]string{}}
+	sites := &delivery.Sites{Sites: map[string]delivery.Site{syntheticSite: remote}, Devices: map[string][]string{}, Methods: map[string][]custody.OfferedMethod{syntheticSite: custody.NetworkBootOnly}}
 	for device := range enrollment {
 		deviceNamespace, name, _ := strings.Cut(device, "/")
 		if deviceNamespace != namespace {
@@ -109,6 +109,7 @@ func syntheticCustody(ctx context.Context, scheme *runtime.Scheme, providerConfi
 		Capacity: &capacity.Projector{Reader: provider, Namespace: namespace, Cleaning: cleaning},
 		// The synthetic site enrolls one boot NIC and one disk per Device.
 		BootInterface: "primary", TargetDisks: []string{"disk-0"},
+		DeliveryMethods: custody.NetworkBootOnly,
 	}
 	// Synthetic staging has no BMC discovery. The manager writes fixture
 	// discovery for the synthetic site's Devices instead.

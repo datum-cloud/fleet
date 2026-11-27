@@ -59,9 +59,10 @@ type Kind struct {
 	Name func(ops.Operation) string
 	// Deadline is how long the site may work on an admitted operation.
 	Deadline time.Duration
-	// DeadlineFor, when set, replaces Deadline with one derived from the
-	// operation's own inputs, such as a commissioning plan's burn-in
-	// duration.
+	// DeadlineFor, when set and positive for an operation, replaces Deadline
+	// with one derived from the operation's own inputs, such as a
+	// commissioning plan's burn-in duration or an installation's virtual
+	// media phases.
 	DeadlineFor func(ops.Operation) time.Duration
 	// KeepsLatest means retention keeps each Device's latest succeeded
 	// operation of this kind, because it is evidence another reader needs,
@@ -185,6 +186,9 @@ type Admission struct {
 	Now time.Time
 	// DiscoveryInterval is how often BMC discovery reads each BMC.
 	DiscoveryInterval time.Duration
+	// Offered is the boot delivery methods every site serving the Device
+	// offers, in the first site's order of preference.
+	Offered []OfferedMethod
 }
 
 // RecoverySettleContext is what a held kind's settle hook sees. Hold carries

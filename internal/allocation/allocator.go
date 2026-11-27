@@ -166,6 +166,33 @@ type Allocator struct {
 	// through them, by claim kind, until no operation names their kind.
 	// IPAM's claimer always takes part as the default.
 	PreviousBootAddresses []bootaddress.Source
+	// DeliveryMethods is the site's declared boot delivery methods, in its
+	// order of preference. It is the same declaration the coordinator
+	// admits against. Each installation records the method selected from
+	// it.
+	DeliveryMethods []custody.OfferedMethod
+}
+
+// ErrNoDeliveryMethod means the site offers no delivery method the server
+// is qualified for, so nothing can install it.
+var ErrNoDeliveryMethod = errors.New("allocation: the site offers no delivery method the server is qualified for")
+
+// selectDelivery reads the Device and its custody and selects the method an
+// installation records.
+func (a *Allocator) selectDelivery(ctx context.Context, allocation *fleetv1.MachineAllocation) (ops.DeliveryInput, error) {
+	key := client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}
+	device, state := &inventory.Device{}, &ops.DeviceCustody{}
+	if err := a.Provider.Get(ctx, key, device); err != nil {
+		return ops.DeliveryInput{}, err
+	}
+	if err := a.Provider.Get(ctx, key, state); err != nil {
+		return ops.DeliveryInput{}, err
+	}
+	input, ok := custody.SelectMethod(a.DeliveryMethods, custody.QualifiedMethods(device), state)
+	if !ok {
+		return ops.DeliveryInput{}, ErrNoDeliveryMethod
+	}
+	return input, nil
 }
 
 // Get returns the Machine's allocation, or nil.
@@ -508,20 +535,27 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 			TargetDisks:       slices.Clone(allocation.Spec.TargetDisks),
 		},
 	}
-	// An existing installation keeps the boot address it was created with,
-	// which may already be released.
+	// An existing installation keeps the delivery and boot address it was
+	// created with; the address may already be released.
 	existing := &ops.DeviceInstallation{}
 	if err := a.Provider.Get(ctx, client.ObjectKeyFromObject(operation), existing); err == nil {
 		operation.Spec.BootNetwork = existing.Spec.BootNetwork
+		operation.Spec.Delivery = existing.Spec.Delivery
 		return operation, matchExisting(operation, existing)
 	} else if !apierrors.IsNotFound(err) {
 		return nil, err
 	}
-	network, err := a.bootNetwork(ctx, a.installClaims(), allocation, "DeviceInstallation", operation.Name)
+	delivery, err := a.selectDelivery(ctx, allocation)
 	if err != nil {
 		return nil, err
 	}
-	operation.Spec.BootNetwork = network
+	operation.Spec.Delivery = delivery
+	// Only network boot needs a provisioning address.
+	if delivery.Method == ops.DeliveryNetworkBoot {
+		if operation.Spec.BootNetwork, err = a.bootNetwork(ctx, a.installClaims(), allocation, "DeviceInstallation", operation.Name); err != nil {
+			return nil, err
+		}
+	}
 	return operation, a.createOnce(ctx, a.Provider, operation, &ops.DeviceInstallation{})
 }
 
