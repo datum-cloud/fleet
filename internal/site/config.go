@@ -70,11 +70,11 @@ var _ custody.Sites = Report{}
 
 // DeliveryMethods returns the site's declared methods. A site that declares
 // none offers none.
-func (r Report) DeliveryMethods(site string) []custody.OfferedMethod {
+func (r Report) DeliveryMethods(_ context.Context, site string, _ *inventory.Device) ([]custody.OfferedMethod, bool, error) {
 	if site != r.Site {
-		return nil
+		return nil, false, nil
 	}
-	return slices.Clone(r.Methods)
+	return slices.Clone(r.Methods), true, nil
 }
 
 func (r Report) Serving(device *inventory.Device) []string {
