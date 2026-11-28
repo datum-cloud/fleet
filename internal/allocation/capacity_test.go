@@ -343,3 +343,66 @@ func TestADeviceRecreatedAfterTheLastCheckIsNotClaimed(t *testing.T) {
 		})
 	}
 }
+
+// afterDeviceRead runs once, after the first read of a Device, as a
+// concurrent writer would act between the allocator's last check and its
+// custody claim.
+type afterDeviceRead struct {
+	client.Client
+	once func()
+}
+
+func (r *afterDeviceRead) Get(ctx context.Context, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+	err := r.Client.Get(ctx, key, object, options...)
+	if _, ok := object.(*inventory.Device); ok && r.once != nil {
+		once := r.once
+		r.once = nil
+		once()
+	}
+	return err
+}
+
+// TestDisablingAfterTheLastCheckDoesNotStopTheClaim pins the one window the
+// model cannot close. The custody claim is a conditional update of the
+// DeviceCustody alone; Kubernetes has no write conditional on a second
+// object, so the claim cannot also require the capacity to be unchanged. A
+// capacity disabled after the allocator's last check of it, and before the
+// custody claim, does not stop that claim. Disable stops every selection
+// and every claim that has not passed the check; it does not reach back to
+// one that has. The allocation holds the Device like one made a moment
+// before the capacity was disabled, and nothing new is allocated on it.
+func TestDisablingAfterTheLastCheckDoesNotStopTheClaim(t *testing.T) {
+	e := startEnv(t)
+	device := e.server(1)
+	capacity := e.capacity(device.Name)
+	allocation, err := e.allocator.newAllocation(e.request(1), capacity, device, fleetv1.Hardware{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.create(allocation)
+	disabled := false
+	e.allocator.Provider = &afterDeviceRead{Client: e.admin, once: func() {
+		current := &fleetv1.MachineCapacity{}
+		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(capacity), current); err != nil {
+			t.Error(err)
+			return
+		}
+		current.Spec.AllocationPolicy = "Disabled"
+		if err := e.admin.Update(e.ctx, current); err != nil {
+			t.Error(err)
+			return
+		}
+		disabled = true
+	}}
+	held, err := e.allocator.claim(e.ctx, allocation)
+	if err != nil || !held || !disabled {
+		t.Fatalf("claim across a concurrent disable: held %v, disabled %v, %v", held, disabled, err)
+	}
+	if holder := e.custody(device.Name).Spec.Holder; holder.Type != ops.HolderAllocation || holder.AllocationRef.Name != allocation.Name {
+		t.Fatalf("custody after the claim: %+v", holder)
+	}
+	e.allocator.Provider = e.admin
+	if _, err := e.allocator.Allocate(e.ctx, e.request(2)); !errors.Is(err, ErrInsufficientCapacity) {
+		t.Fatalf("a new allocation on Disabled capacity: %v", err)
+	}
+}

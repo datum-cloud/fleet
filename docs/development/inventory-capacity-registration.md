@@ -693,10 +693,12 @@ or while the capacity is `Disabled`. It is frozen while the capacity is
 capacity being disabled first.
 
 **The cleaning policy.** The webhook resolves the policy name through a
-resolver that returns a digest, `ErrUnresolved`, or another error. The
-cleaning policy owner provides the production resolver; until then the
-webhook uses one that resolves nothing, so no registered capacity can be
-enabled in production.
+resolver that returns a digest, `ErrUnresolved`, or another error. Fleet owns
+the production cleaning-policy resolver. It is built on the cleaning policy
+pinned at allocation ([#183](https://github.com/datum-cloud/fleet/pull/183),
+[#193](https://github.com/datum-cloud/fleet/pull/193)) and lands with the
+cleaning stack. Until then the webhook uses one that resolves nothing, so no
+registered capacity can be enabled in production.
 
 ### The duplicate race
 
@@ -728,6 +730,17 @@ incarnation, so the capacity stays `Disabled`. An allocator that selected the
 capacity while it was enabled re-reads it after creating its allocation, and
 withdraws the allocation, before claiming the Device, if the capacity is gone
 or `Disabled`. Any other delete of registered capacity is still denied.
+
+### Disabling races a claim already past its check
+
+Disabling stops every new selection, and every claim that has not yet
+re-read the capacity. It does not stop a claim already past that re-read.
+The custody claim is a conditional update of the Device's custody alone, and
+Kubernetes has no write conditional on a second object, so the claim cannot
+also require the capacity to be unchanged. An allocation whose claim passed
+the check holds the Device as if it had been made a moment before the
+capacity was disabled. It is released the normal way, and while it is not
+`Released` the capacity cannot be removed. A test pins this interleaving.
 
 ### The Device incarnation
 
