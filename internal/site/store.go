@@ -330,6 +330,10 @@ func (s *Store) tryRunLock(device string) (*runLock, error) {
 
 func (l *runLock) release() { l.file.Close() }
 
+// Now is the store's clock, which stamps the journal. A kind records
+// times it compares with journal times on it.
+func (s *Store) Now() time.Time { return s.now() }
+
 // PutRecord stores a kind's per-operation record for a Device, such as its
 // boot admission, beside the journal. A record below the stored fence is
 // refused.

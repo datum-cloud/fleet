@@ -9,8 +9,22 @@ import (
 	"github.com/stmcginnis/gofish/schemas"
 )
 
-// maxComponents bounds each hardware collection a commissioning reads.
-const maxComponents = 64
+// Commissioning reads every member of each hardware collection, following
+// Members@odata.nextLink, because a component it never reads is never
+// counted or health-checked. These bound a misbehaving BMC: a collection
+// that reaches either bound fails the inspection instead of being read in
+// part. Each GET is bounded by the client's per-request timeout (the
+// http.Client Timeout set when the client is built), and the whole read by
+// the caller's context, which is the operation's deadline.
+const (
+	maxComponents      = 1024
+	maxComponentPages  = 64
+	reportedComponents = 64
+)
+
+// ErrTooManyMembers means a collection reached a commissioning bound, so
+// reading it in part would undercount the server.
+var ErrTooManyMembers = errors.New("redfish: collection reaches the commissioning bound")
 
 // Hardware is what a System reports about its identity, components and
 // health. It is read with GETs only.
@@ -83,7 +97,7 @@ func (c *Client) Hardware(ctx context.Context, sys System) (Hardware, error) {
 	check := func(name string, s status) {
 		if !s.skip() && !s.ok() {
 			hw.Healthy = false
-			if len(hw.Unhealthy) < maxComponents {
+			if len(hw.Unhealthy) < reportedComponents {
 				hw.Unhealthy = append(hw.Unhealthy, name)
 			}
 		}
@@ -104,7 +118,7 @@ func (c *Client) Hardware(ctx context.Context, sys System) (Hardware, error) {
 		if err != nil || p == "" {
 			return err
 		}
-		paths, err := members(api, p, maxComponents)
+		paths, err := allMembers(api, p)
 		if err != nil {
 			return err
 		}
@@ -171,6 +185,9 @@ func (c *Client) Hardware(ctx context.Context, sys System) (Hardware, error) {
 			if seen[dp] {
 				continue
 			}
+			if len(seen) >= maxComponents {
+				return ErrTooManyMembers
+			}
 			seen[dp] = true
 			var drive struct {
 				Name          string
@@ -184,9 +201,7 @@ func (c *Client) Hardware(ctx context.Context, sys System) (Hardware, error) {
 				continue
 			}
 			check("Disk "+drive.Name, drive.Status)
-			if len(hw.Disks) < maxComponents {
-				hw.Disks = append(hw.Disks, Disk{Name: drive.Name, CapacityBytes: drive.CapacityBytes})
-			}
+			hw.Disks = append(hw.Disks, Disk{Name: drive.Name, CapacityBytes: drive.CapacityBytes})
 		}
 		return nil
 	}); err != nil {
@@ -213,10 +228,11 @@ func (c *Client) Hardware(ctx context.Context, sys System) (Hardware, error) {
 				if device.Status.State == "Absent" || device.CapacityBytes <= 0 {
 					continue
 				}
-				check("Disk "+device.Name, device.Status)
-				if len(hw.Disks) < maxComponents {
-					hw.Disks = append(hw.Disks, Disk{Name: device.Name, CapacityBytes: device.CapacityBytes})
+				if len(hw.Disks) >= maxComponents {
+					return ErrTooManyMembers
 				}
+				check("Disk "+device.Name, device.Status)
+				hw.Disks = append(hw.Disks, Disk{Name: device.Name, CapacityBytes: device.CapacityBytes})
 			}
 			return nil
 		}); err != nil {
@@ -227,7 +243,7 @@ func (c *Client) Hardware(ctx context.Context, sys System) (Hardware, error) {
 	if err != nil {
 		return Hardware{}, err
 	}
-	nics, err := interfaces(api, sys.Path, p)
+	nics, err := interfacesFrom(api, sys.Path, p, allMembers)
 	if err != nil {
 		return Hardware{}, err
 	}
@@ -273,7 +289,7 @@ func firmware(api *gofish.APIClient) ([]Firmware, error) {
 	if service.FirmwareInventory.ID == "" {
 		return nil, nil
 	}
-	paths, err := members(api, service.FirmwareInventory.ID, maxComponents)
+	paths, err := allMembers(api, service.FirmwareInventory.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -290,4 +306,19 @@ func firmware(api *gofish.APIClient) ([]Firmware, error) {
 		out = append(out, Firmware{ID: doc.ID, Name: doc.Name, Version: doc.Version})
 	}
 	return out, nil
+}
+
+// allMembers returns every member path of a collection, following
+// Members@odata.nextLink pages. A collection that reaches maxComponents
+// members, or still links a next page after maxComponentPages, fails with
+// ErrTooManyMembers.
+func allMembers(api *gofish.APIClient, collection string) ([]string, error) {
+	paths, more, err := walkMembers(api, collection, maxComponents, maxComponentPages)
+	if err != nil {
+		return nil, err
+	}
+	if more || len(paths) >= maxComponents {
+		return nil, ErrTooManyMembers
+	}
+	return paths, nil
 }

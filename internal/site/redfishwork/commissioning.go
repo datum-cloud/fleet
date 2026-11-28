@@ -123,18 +123,26 @@ func (k Commissioning) Run(ctx context.Context, work *site.Work) (any, error) {
 	// Burn-in is timed from the boot server's delivery of the image, not from
 	// power-on, so firmware start and the network boot do not count towards
 	// it. An image that reports early fails however long the server took to
-	// fetch it.
+	// fetch it. It ends at the last time a worker saw no receipt, which is
+	// never after the image reported, so a worker restarted after an early
+	// report cannot lengthen it.
 	started, delivered := k.deliveredAt(work)
-	completed, verified := work.JournaledAt(burnInPhase.name + "-verified")
-	if !delivered || !verified {
-		return nil, errors.New("the boot log and journal do not record when burn-in began and ended")
+	if !delivered {
+		return nil, errors.New("the boot log does not record when burn-in began")
+	}
+	completed, err := receiptBound(work)
+	if err != nil {
+		return nil, err
+	}
+	if completed.Before(started) {
+		completed = started
 	}
 	evidence.BurnIn = &ops.BurnInEvidence{Result: result, StartedAt: metaNow(started), CompletedAt: metaNow(completed)}
 	if result != ops.BurnInPassed {
 		return fail(evidence, ops.PhaseBurnIn, []string{"the burn-in image reported a failure"})
 	}
 	if completed.Sub(started) < plan.BurnIn.Duration.Duration {
-		return fail(evidence, ops.PhaseBurnIn, []string{"the burn-in image reported before the plan's duration"})
+		return fail(evidence, ops.PhaseBurnIn, []string{"the burn-in image reported before the plan's duration, or no worker saw it run that long"})
 	}
 	after, err := conn(work).BMC.Hardware(ctx, conn(work).System)
 	if err != nil {
@@ -145,6 +153,62 @@ func (k Commissioning) Run(ctx context.Context, work *site.Work) (any, error) {
 	}
 	evidence.Result = ops.CommissioningPassed
 	return fit(evidence), nil
+}
+
+// receiptRecords holds, for each operation, the last time a worker saw no
+// burn-in receipt on the console, on the store's clock.
+const receiptRecords = "burnin-receipt"
+
+// receiptPersistEvery is how often a worker stores the time it last saw no
+// receipt while burn-in runs. A worker that sees the receipt appear stores
+// its exact last sighting of none; one restarted after the receipt appeared
+// uses the stored time, at most this much earlier, so a restart can shorten
+// a burn-in's recorded length but never lengthen it.
+const receiptPersistEvery = 30 * time.Second
+
+type receiptRecord struct {
+	AbsentAt time.Time `json:"absentAt"`
+}
+
+// receiptAbsence tracks one worker's sightings of the burn-in console.
+type receiptAbsence struct {
+	last, stored time.Time
+	seen         bool
+}
+
+// observe records one poll of the console: seen is the number of burn-in
+// receipts found.
+func (a *receiptAbsence) observe(work *site.Work, seen int) error {
+	store := work.Store()
+	switch {
+	case a.seen:
+		return nil
+	case seen == 0:
+		a.last = store.Now()
+		if a.stored.IsZero() || a.last.Sub(a.stored) >= receiptPersistEvery {
+			a.stored = a.last
+			return store.PutRecord(work.Device, work.Fence, receiptRecords, work.Key(), receiptRecord{AbsentAt: a.last})
+		}
+		return nil
+	}
+	a.seen = true
+	if a.last.IsZero() {
+		// This worker never saw the console without the receipt: keep what
+		// an earlier worker stored.
+		return nil
+	}
+	return store.PutRecord(work.Device, work.Fence, receiptRecords, work.Key(), receiptRecord{AbsentAt: a.last})
+}
+
+// receiptBound is the stored last time a worker saw no burn-in receipt. With
+// none stored, nothing shows the burn-in ran at all, and the zero time makes
+// it as short as possible.
+func receiptBound(work *site.Work) (time.Time, error) {
+	var record receiptRecord
+	if _, err := work.Store().GetRecord(work.Device, receiptRecords, work.Key(), &record); err != nil {
+		return time.Time{}, err
+	}
+	return record.AbsentAt, nil
 }
 
 // preflightRecords holds each operation's passing inspection and firmware
@@ -163,9 +227,15 @@ func (k Commissioning) preflight(ctx context.Context, work *site.Work, spec ops.
 	if err != nil {
 		return evidence, "", nil, fmt.Errorf("inspection could not read the server: %w", err)
 	}
+	// A verdict is about the admitted server only. A BMC that reports
+	// another identity gets none: the operation is refused before anything
+	// is sent.
+	if serial := work.Snapshot.Extra[custody.SnapshotSerialNumber]; serial == "" || !strings.EqualFold(strings.TrimSpace(serial), hw.SerialNumber) || !strings.EqualFold(hw.UUID, work.Snapshot.SystemUUID) {
+		return evidence, "", nil, &custody.Refusal{Reason: custody.ReasonDeviceIdentityMismatch, Message: "the BMC reports another serial number or system UUID than the Device records"}
+	}
 	evidence.SerialNumber, evidence.SystemUUID = clip(hw.SerialNumber), hw.UUID
 	evidence.Hardware = inspected(hw)
-	if mismatches := inspect(spec.Plan.Content.Inspection, hw, work.Snapshot); len(mismatches) > 0 {
+	if mismatches := inspect(spec.Plan.Content.Inspection, hw); len(mismatches) > 0 {
 		return evidence, ops.PhaseInspect, mismatches, nil
 	}
 	firmware, err := conn(work).BMC.Firmware(ctx)
@@ -279,17 +349,10 @@ func quantity(bytes int64) string {
 	return resource.NewQuantity(bytes, resource.BinarySI).String()
 }
 
-// inspect compares what the BMC reported with the plan and the Device's
-// recorded identity. CPU and memory must match exactly; disks and interfaces
-// are minimums.
-func inspect(plan ops.CommissioningInspection, hw redfish.Hardware, snapshot ops.DeviceSnapshot) []string {
+// inspect compares what the BMC reported with the plan. CPU and memory must
+// match exactly; disks and interfaces are minimums.
+func inspect(plan ops.CommissioningInspection, hw redfish.Hardware) []string {
 	var out []string
-	if serial := snapshot.Extra[custody.SnapshotSerialNumber]; serial == "" || !strings.EqualFold(strings.TrimSpace(serial), hw.SerialNumber) {
-		out = append(out, "the BMC reports another serial number than the Device records")
-	}
-	if !strings.EqualFold(hw.UUID, snapshot.SystemUUID) {
-		out = append(out, "the BMC reports another system UUID than the Device records")
-	}
 	if !hw.Healthy {
 		out = append(out, "unhealthy: "+strings.Join(hw.Unhealthy, ", "))
 	}
@@ -352,24 +415,38 @@ func inspected(hw redfish.Hardware) *ops.InspectedHardware {
 }
 
 // checkFirmware returns every baseline component as the BMC reported it, and
-// what does not match. A component matches by Id or by Name.
+// what does not match. A component matches the inventory entry whose Id it
+// names. Only when no entry has that Id does it match by Name, and then only
+// a Name that one entry has: a BMC may list a previous version beside the
+// running one under the same Name, and either could be the one running.
 func checkFirmware(baseline []ops.FirmwareBaseline, inventory []redfish.Firmware) ([]ops.FirmwareBaseline, []string) {
 	var reported []ops.FirmwareBaseline
 	var mismatches []string
 	for _, want := range baseline {
-		found := false
+		var byID, byName []redfish.Firmware
 		for _, item := range inventory {
-			if item.ID == want.Component || item.Name == want.Component {
-				found = true
-				reported = append(reported, ops.FirmwareBaseline{Component: want.Component, Version: clip(item.Version)})
-				if item.Version != want.Version {
-					mismatches = append(mismatches, fmt.Sprintf("%s is %q, want %q", want.Component, clip(item.Version), want.Version))
-				}
-				break
+			if item.ID == want.Component {
+				byID = append(byID, item)
+			}
+			if item.Name == want.Component {
+				byName = append(byName, item)
 			}
 		}
-		if !found {
+		matches := byID
+		if len(matches) == 0 {
+			matches = byName
+		}
+		switch len(matches) {
+		case 0:
 			mismatches = append(mismatches, want.Component+" is not reported")
+		case 1:
+			item := matches[0]
+			reported = append(reported, ops.FirmwareBaseline{Component: want.Component, Version: clip(item.Version)})
+			if item.Version != want.Version {
+				mismatches = append(mismatches, fmt.Sprintf("%s is %q, want %q", want.Component, clip(item.Version), want.Version))
+			}
+		default:
+			mismatches = append(mismatches, fmt.Sprintf("%s matches %d firmware inventory entries", want.Component, len(matches)))
 		}
 	}
 	return reported, mismatches

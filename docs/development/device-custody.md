@@ -918,10 +918,23 @@ inventory, which a local read with the worker's Redfish client matched to a
 plan's hardware and firmware.
 
 - **Preflight.** It reads the system's identity, processors, memory, storage,
-  network interfaces and firmware inventory with GETs only, and compares them
-  with the plan and the admission snapshot. A mismatch is a `Failed` result
-  with nothing sent. The passing evidence is stored before burn-in sends
-  anything, and a resumed worker reuses it.
+  network interfaces and firmware inventory with GETs only. A serial number
+  or system UUID other than the admission snapshot's gets no verdict: the
+  operation is refused with `DeviceIdentityMismatch` before anything is sent.
+  Otherwise it compares the hardware and firmware with the plan, and a
+  mismatch is a `Failed` result with nothing sent. The passing evidence is
+  stored before burn-in sends anything, and a resumed worker reuses it.
+- **Collections.** Every member of each hardware and firmware collection is
+  read, following `Members@odata.nextLink`, so no component goes uncounted
+  or unchecked. A collection that reaches 1,024 members or 64 pages, or a
+  Storage controller set that links 1,024 drives, fails the inspection
+  rather than being read in part. Each GET is bounded by the Redfish
+  client's per-request timeout, 30 seconds for a pinned client, and the
+  whole inspection by the operation's deadline.
+- **Firmware.** A baseline component matches the inventory entry whose `Id`
+  it names. Only when no entry has that `Id` does it match by `Name`, and
+  only a `Name` exactly one entry has: a BMC may list a previous version
+  beside the running one under the same name.
 - **Health.** Only `Warning` or `Critical` is unhealthy. Redfish lets a
   component omit its health, and an omitted health counts as healthy.
 - **Disks.** Drives come from `Storage`, or from `SimpleStorage` when
@@ -935,8 +948,13 @@ plan's hardware and firmware.
   exactly one result receipt. The boot server passes the plan's duration to
   the image. Burn-in starts when the boot server finished delivering the
   image, not at power-on, so firmware start and the network boot do not
-  count. It ends when the worker journals the receipt. A burn-in that
-  reported before the plan's duration is a `Failed` result. The boot server
+  count. It ends at the last time a worker saw the console without the
+  receipt, which is never after the image reported. A worker stores that
+  time at least every 30 seconds while burn-in runs, and exactly when it
+  sees the receipt appear. A worker restarted after the receipt appeared
+  uses the stored time, so a restart can shorten the recorded burn-in but
+  never lengthen it. A burn-in that reported before the plan's duration, or
+  that no worker saw run that long, is a `Failed` result. The boot server
   and the worker share the site's clock.
 - **Evidence.** Strings the BMC supplies are cut to 128 bytes, and the
   component lists are dropped before the verdict if the evidence would pass

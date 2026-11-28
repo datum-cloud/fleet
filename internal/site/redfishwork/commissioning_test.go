@@ -13,6 +13,7 @@ import (
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -110,7 +111,6 @@ func TestCommissioningFailsAMismatchWithoutSendingAnything(t *testing.T) {
 		"memory":    {plan: func(p *ops.CommissioningPlanContent) { p.Inspection.Memory.Capacity = "4Gi" }, phase: ops.PhaseInspect, expect: "MiB of memory"},
 		"disks":     {plan: func(p *ops.CommissioningPlanContent) { p.Inspection.Disks.Count = 2 }, phase: ops.PhaseInspect, expect: "disks of at least"},
 		"unhealthy": {lab: func(l *lab) { l.unhealthy = "DIMM0" }, phase: ops.PhaseInspect, expect: "Memory DIMM0"},
-		"serial":    {lab: func(l *lab) { l.serial = "OTHER" }, phase: ops.PhaseInspect, expect: "serial number"},
 		"firmware":  {lab: func(l *lab) { l.bmcFW = "0.9.0" }, phase: ops.PhaseFirmware, expect: `BMC is "0.9.0"`},
 		"missing": {plan: func(p *ops.CommissioningPlanContent) {
 			p.Firmware = append(p.Firmware, ops.FirmwareBaseline{Component: "BIOS", Version: "1"})
@@ -314,5 +314,102 @@ func TestASlowBootDoesNotLengthenTheBurnIn(t *testing.T) {
 	result, evidence := commission(t, l, r, "op-slow-boot", planSpec(t, nil))
 	if result.Phase != ops.PhaseSucceeded || evidence.Result != ops.CommissioningFailed || evidence.FailedPhase != ops.PhaseBurnIn {
 		t.Fatalf("result = %+v, evidence %+v", result, evidence)
+	}
+}
+
+// A BMC that reports another serial number gets no verdict: a Failed one
+// would be about another server. The operation is refused before anything
+// is sent.
+func TestCommissioningRefusesAnotherServer(t *testing.T) {
+	l := newLab(t)
+	l.serial = "OTHER"
+	r := commissioningRunner(t, l)
+	result, _ := commission(t, l, r, "op-other-serial", planSpec(t, nil))
+	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonDeviceIdentityMismatch || len(result.Evidence) != 0 || l.effectCount() != 0 {
+		t.Fatalf("result = %+v, %d effects", result, l.effectCount())
+	}
+}
+
+// A worker killed after the image reported early, before it journaled the
+// burn-in done, is replaced later. The replacement's journal time is long
+// after the plan's duration, but burn-in ends when the receipt appeared, so
+// it still fails as too short.
+func TestARestartAfterAnEarlyReceiptStillFailsTooShort(t *testing.T) {
+	l := newLab(t)
+	l.burnTime = 0
+	r := commissioningRunner(t, l)
+	spec := planSpec(t, nil)
+	work := assignment(l, "DeviceCommissioning", "op-early-restart", 1, spec)
+	work.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: "serial-001"}
+	ctx, cancel := context.WithCancel(context.Background())
+	var once sync.Once
+	l.afterReceipt = func() {
+		once.Do(func() {
+			cancel()
+			// The replacement starts well after the plan's duration.
+			l.mu.Lock()
+			l.skew += 10 * time.Minute
+			l.mu.Unlock()
+		})
+	}
+	if _, err := r.Run(ctx, work); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted: %v", err)
+	}
+	journal, err := r.Store.Journal(device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range journal {
+		if entry.Operation == work.Key() && entry.Step == burnInPhase.name+"-verified" && entry.State == site.StepDone {
+			t.Fatal("the first worker journaled the burn-in before it was stopped")
+		}
+	}
+	l.afterReceipt = nil
+	result, err := r.Run(context.Background(), work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var evidence ops.CommissioningEvidence
+	if err := json.Unmarshal(result.Evidence, &evidence); err != nil {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.Phase != ops.PhaseSucceeded || evidence.Result != ops.CommissioningFailed || evidence.FailedPhase != ops.PhaseBurnIn || l.onCount() != 1 {
+		t.Fatalf("result = %+v, evidence %+v, %d power-ons", result, evidence, l.onCount())
+	}
+	if got := evidence.BurnIn.CompletedAt.Sub(evidence.BurnIn.StartedAt.Time); got >= time.Minute {
+		t.Fatalf("burn-in recorded as %s", got)
+	}
+	operation := &ops.DeviceCommissioning{Spec: spec, Status: ops.OperationStatus{Snapshot: &work.Snapshot}}
+	if _, err := custody.DeviceCommissioningKind().Evidence(operation, result.Evidence); err != nil {
+		t.Fatalf("the kind rejects the worker's evidence: %v", err)
+	}
+}
+
+// A baseline matches the entry whose Id it names before any entry by Name,
+// and a Name two entries share matches neither: a previous version listed
+// first must not stand in for the running one.
+func TestFirmwareMatchesByIdAndRefusesAnAmbiguousName(t *testing.T) {
+	for name, c := range map[string]struct {
+		inventory []redfish.Firmware
+		want      ops.FirmwareBaseline
+		mismatch  string
+	}{
+		"id before name": {
+			inventory: []redfish.Firmware{{ID: "Previous", Name: "BMC", Version: "1.0.0"}, {ID: "BMC", Name: "BMC firmware", Version: "2.0.0"}},
+			want:      ops.FirmwareBaseline{Component: "BMC", Version: "1.0.0"}, mismatch: `BMC is "2.0.0"`,
+		},
+		"shared name": {
+			inventory: []redfish.Firmware{{ID: "BIOS-previous", Name: "BIOS", Version: "1"}, {ID: "BIOS-current", Name: "BIOS", Version: "2"}},
+			want:      ops.FirmwareBaseline{Component: "BIOS", Version: "1"}, mismatch: "BIOS matches 2 firmware inventory entries",
+		},
+		"unique name": {
+			inventory: []redfish.Firmware{{ID: "0", Name: "BIOS", Version: "1"}},
+			want:      ops.FirmwareBaseline{Component: "BIOS", Version: "1"},
+		},
+	} {
+		_, mismatches := checkFirmware([]ops.FirmwareBaseline{c.want}, c.inventory)
+		if got := strings.Join(mismatches, ";"); (c.mismatch == "") != (got == "") || !strings.Contains(got, c.mismatch) {
+			t.Errorf("%s: mismatches %q, want %q", name, got, c.mismatch)
+		}
 	}
 }

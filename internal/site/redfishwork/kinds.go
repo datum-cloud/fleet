@@ -385,6 +385,7 @@ func (c Config) started(ctx context.Context, work *site.Work, boot Boot, ph phas
 func (c Config) complete(ctx context.Context, work *site.Work, boot Boot, ph phase) error {
 	poll, offGrace, outage, _ := c.durations()
 	var offSince, failingSince time.Time
+	var absence receiptAbsence
 	for {
 		power, err := conn(work).Observe(ctx)
 		switch {
@@ -402,6 +403,11 @@ func (c Config) complete(ctx context.Context, work *site.Work, boot Boot, ph pha
 			seen, err := c.receipts(work, boot, ph)
 			if err != nil {
 				return err
+			}
+			if ph.name == burnInPhase.name {
+				if err := absence.observe(work, seen); err != nil {
+					return err
+				}
 			}
 			if power.State == "Off" {
 				if seen == 1 {

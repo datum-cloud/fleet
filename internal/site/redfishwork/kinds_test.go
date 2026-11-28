@@ -80,6 +80,9 @@ type lab struct {
 	// pxeTime is how long firmware start and the network boot take before
 	// the boot server delivers the image.
 	pxeTime time.Duration
+	// afterReceipt runs once the receipt is on the console, before the
+	// server powers off.
+	afterReceipt func()
 }
 
 func newLab(t *testing.T) *lab {
@@ -197,6 +200,9 @@ func (l *lab) boot(target string) {
 		result := l.burnIn
 		l.skew += l.burnTime
 		l.mu.Unlock()
+		// Let the worker poll the console once more on the moved clock
+		// before the receipt appears, as it would while a real burn-in ran.
+		time.Sleep(50 * time.Millisecond)
 		line = fmt.Sprintf("FLEET-BURNIN:%s:%s", boot.Receipt, result)
 		for range l.receipts - 1 {
 			line += fmt.Sprintf("\nFLEET-BURNIN:%s:%s", boot.Receipt, result)
@@ -214,6 +220,9 @@ func (l *lab) boot(target string) {
 	if err == nil {
 		fmt.Fprintln(file, line)
 		file.Close()
+	}
+	if l.afterReceipt != nil {
+		l.afterReceipt()
 	}
 	l.mu.Lock()
 	l.power = "Off"
