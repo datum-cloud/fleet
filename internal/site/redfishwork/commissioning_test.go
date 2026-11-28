@@ -15,6 +15,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
+	"go.datum.net/fleet/internal/site/burnin"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -295,14 +296,22 @@ func TestOversizedEvidenceKeepsTheVerdict(t *testing.T) {
 	}
 }
 
+// burnInFailed checks a proven burn-in failure with the given mismatch.
+func burnInFailed(t *testing.T, result custody.SiteResult, evidence ops.CommissioningEvidence, mismatch string) {
+	t.Helper()
+	if result.Phase != ops.PhaseSucceeded || evidence.Result != ops.CommissioningFailed || evidence.FailedPhase != ops.PhaseBurnIn ||
+		len(evidence.Mismatches) != 1 || evidence.Mismatches[0] != mismatch {
+		t.Fatalf("result = %+v, evidence %+v; want the burn-in to fail with %q", result, evidence, mismatch)
+	}
+}
+
+// A worker that watched the receipt appear proves the burn-in too short.
 func TestABurnInShorterThanThePlanFails(t *testing.T) {
 	l := newLab(t)
 	l.burnTime = 0
 	r := commissioningRunner(t, l)
 	result, evidence := commission(t, l, r, "op-short", planSpec(t, nil))
-	if result.Phase != ops.PhaseSucceeded || evidence.Result != ops.CommissioningFailed || evidence.FailedPhase != ops.PhaseBurnIn {
-		t.Fatalf("result = %+v, evidence %+v", result, evidence)
-	}
+	burnInFailed(t, result, evidence, burnin.TooShort)
 }
 
 // A burn-in is timed from the image's delivery: a slow firmware start and
@@ -312,9 +321,7 @@ func TestASlowBootDoesNotLengthenTheBurnIn(t *testing.T) {
 	l.pxeTime, l.burnTime = 5*time.Minute, 30*time.Second
 	r := commissioningRunner(t, l)
 	result, evidence := commission(t, l, r, "op-slow-boot", planSpec(t, nil))
-	if result.Phase != ops.PhaseSucceeded || evidence.Result != ops.CommissioningFailed || evidence.FailedPhase != ops.PhaseBurnIn {
-		t.Fatalf("result = %+v, evidence %+v", result, evidence)
-	}
+	burnInFailed(t, result, evidence, burnin.TooShort)
 }
 
 // A BMC that reports another serial number gets no verdict: a Failed one
@@ -331,57 +338,101 @@ func TestCommissioningRefusesAnotherServer(t *testing.T) {
 }
 
 // A worker killed after the image reported early, before it journaled the
-// burn-in done, is replaced later. The replacement's journal time is long
-// after the plan's duration, but burn-in ends when the receipt appeared, so
-// it still fails as too short.
-func TestARestartAfterAnEarlyReceiptStillFailsTooShort(t *testing.T) {
-	l := newLab(t)
-	l.burnTime = 0
-	r := commissioningRunner(t, l)
-	spec := planSpec(t, nil)
-	work := assignment(l, "DeviceCommissioning", "op-early-restart", 1, spec)
-	work.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: "serial-001"}
-	ctx, cancel := context.WithCancel(context.Background())
-	var once sync.Once
-	l.afterReceipt = func() {
-		once.Do(func() {
-			cancel()
-			// The replacement starts well after the plan's duration.
-			l.mu.Lock()
-			l.skew += 10 * time.Minute
-			l.mu.Unlock()
+// burn-in done, is replaced ten minutes later. The replacement's journal
+// time is long after the plan's duration, but burn-in ends at the last
+// stored sighting without the receipt, so it still fails. A worker that
+// watched the receipt appear proves the burn-in too short; when none did,
+// the failure says a restart left the burn-in unproven.
+func TestARestartAfterAnEarlyReceiptStillFails(t *testing.T) {
+	for name, c := range map[string]struct {
+		watched  bool
+		mismatch string
+	}{
+		"receipt seen before the restart":    {watched: true, mismatch: burnin.TooShort},
+		"receipt printed during the restart": {watched: false, mismatch: burnin.Restarted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newLab(t)
+			l.burnTime = 0
+			r := commissioningRunner(t, l)
+			spec := planSpec(t, nil)
+			work := assignment(l, "DeviceCommissioning", "op-early-restart", 1, spec)
+			work.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: "serial-001"}
+			ctx, cancel := context.WithCancel(context.Background())
+			stopped := make(chan struct{})
+			restart := func() {
+				cancel()
+				<-stopped
+				// The replacement starts well after the plan's duration.
+				l.mu.Lock()
+				l.skew += 10 * time.Minute
+				l.mu.Unlock()
+			}
+			if c.watched {
+				// Stop the worker once it has stored its sighting of the
+				// receipt appearing.
+				l.afterReceipt = func() {
+					for {
+						var record burnin.Record
+						if _, err := l.store.GetRecord(device, burnin.Records, work.Key(), &record); err != nil || record.Exact {
+							break
+						}
+						time.Sleep(5 * time.Millisecond)
+					}
+					restart()
+				}
+			} else {
+				// Stop the worker before the receipt is printed.
+				l.beforeReceipt = restart
+			}
+			_, err := r.Run(ctx, work)
+			close(stopped)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("interrupted: %v", err)
+			}
+			// Let the server finish reporting and power off with no worker
+			// watching.
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+				l.mu.Lock()
+				off := l.power == "Off"
+				l.mu.Unlock()
+				if off {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the server never powered off")
+				}
+			}
+			journal, err := r.Store.Journal(device)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range journal {
+				if entry.Operation == work.Key() && entry.Step == burnInPhase.name+"-verified" && entry.State == site.StepDone {
+					t.Fatal("the first worker journaled the burn-in before it was stopped")
+				}
+			}
+			l.beforeReceipt, l.afterReceipt = nil, nil
+			result, err := r.Run(context.Background(), work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var evidence ops.CommissioningEvidence
+			if err := json.Unmarshal(result.Evidence, &evidence); err != nil {
+				t.Fatalf("result = %+v", result)
+			}
+			burnInFailed(t, result, evidence, c.mismatch)
+			if l.onCount() != 1 {
+				t.Fatalf("%d power-ons", l.onCount())
+			}
+			if got := evidence.BurnIn.CompletedAt.Sub(evidence.BurnIn.StartedAt.Time); got >= time.Minute {
+				t.Fatalf("burn-in recorded as %s", got)
+			}
+			operation := &ops.DeviceCommissioning{Spec: spec, Status: ops.OperationStatus{Snapshot: &work.Snapshot}}
+			if _, err := custody.DeviceCommissioningKind().Evidence(operation, result.Evidence); err != nil {
+				t.Fatalf("the kind rejects the worker's evidence: %v", err)
+			}
 		})
-	}
-	if _, err := r.Run(ctx, work); !errors.Is(err, context.Canceled) {
-		t.Fatalf("interrupted: %v", err)
-	}
-	journal, err := r.Store.Journal(device)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range journal {
-		if entry.Operation == work.Key() && entry.Step == burnInPhase.name+"-verified" && entry.State == site.StepDone {
-			t.Fatal("the first worker journaled the burn-in before it was stopped")
-		}
-	}
-	l.afterReceipt = nil
-	result, err := r.Run(context.Background(), work)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var evidence ops.CommissioningEvidence
-	if err := json.Unmarshal(result.Evidence, &evidence); err != nil {
-		t.Fatalf("result = %+v", result)
-	}
-	if result.Phase != ops.PhaseSucceeded || evidence.Result != ops.CommissioningFailed || evidence.FailedPhase != ops.PhaseBurnIn || l.onCount() != 1 {
-		t.Fatalf("result = %+v, evidence %+v, %d power-ons", result, evidence, l.onCount())
-	}
-	if got := evidence.BurnIn.CompletedAt.Sub(evidence.BurnIn.StartedAt.Time); got >= time.Minute {
-		t.Fatalf("burn-in recorded as %s", got)
-	}
-	operation := &ops.DeviceCommissioning{Spec: spec, Status: ops.OperationStatus{Snapshot: &work.Snapshot}}
-	if _, err := custody.DeviceCommissioningKind().Evidence(operation, result.Evidence); err != nil {
-		t.Fatalf("the kind rejects the worker's evidence: %v", err)
 	}
 }
 

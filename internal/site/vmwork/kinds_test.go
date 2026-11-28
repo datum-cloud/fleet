@@ -42,6 +42,39 @@ type hypervisor struct {
 	exited bool
 	// burnInFails makes a burn-in guest report a failure.
 	burnInFails bool
+	// burnIn, when set, scripts a burn-in guest instead of letting it
+	// report at once. It is called on each domain list while the guest
+	// runs, with the number of lists so far, and says whether the guest now
+	// prints its receipt and whether it stops.
+	burnIn      func(lists int) (receipt, stop bool)
+	burnInLists int
+	// pending is a scripted burn-in guest's receipt line, by domain.
+	pending map[string]string
+	// admission returns the open boot admission a network-booted guest's
+	// boot script carries, as the boot server would serve it.
+	admission func() (Boot, bool)
+}
+
+// finish prints every scripted guest's receipt and stops it, as a guest
+// that reported while no worker watched.
+func (h *hypervisor) finish() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for name := range h.running {
+		h.print(name)
+		delete(h.running, name)
+	}
+}
+
+func (h *hypervisor) print(name string) {
+	if line, ok := h.pending[name]; ok {
+		file, err := os.OpenFile(h.running[name], os.O_APPEND|os.O_WRONLY, 0o600)
+		if err == nil {
+			_, _ = file.WriteString(line + "\n")
+			file.Close()
+		}
+		delete(h.pending, name)
+	}
 }
 
 var receiptArg = regexp.MustCompile(`fleet.receipt=([0-9a-f]{64})`)
@@ -61,6 +94,13 @@ func (h *hypervisor) run(_ context.Context, _ string, args ...string) (string, e
 		log := regexp.MustCompile(`<serial type='file'><source path='([^']+)'/>`).FindStringSubmatch(xml)[1]
 		marker := "FLEET-DISK-BOOT:"
 		receipt := ""
+		if strings.Contains(xml, "<boot dev='network'/>") && h.admission != nil {
+			// The firmware fetches the boot script, which carries the
+			// admission's receipt and mode.
+			if boot, ok := h.admission(); ok {
+				xml += " fleet.receipt=" + boot.Receipt + modeArgs(boot)
+			}
+		}
 		if match := receiptArg.FindStringSubmatch(xml); match != nil && strings.Contains(xml, "fleet.mode=burnin") {
 			result := "passed"
 			if h.burnInFails {
@@ -80,11 +120,19 @@ func (h *hypervisor) run(_ context.Context, _ string, args ...string) (string, e
 		if h.noReceipt {
 			console = "booting\n"
 		}
+		scripted := marker == "FLEET-BURNIN:" && h.burnIn != nil
+		if scripted {
+			console = "booting\n"
+			if h.pending == nil {
+				h.pending = map[string]string{}
+			}
+			h.pending[name], h.burnInLists = marker+receipt, 0
+		}
 		if err := os.WriteFile(log, []byte(console), 0o600); err != nil {
 			return "", err
 		}
 		h.running[name] = log
-		if !h.hold {
+		if !h.hold && !scripted {
 			delete(h.running, name)
 		}
 	case "destroy":
@@ -96,11 +144,27 @@ func (h *hypervisor) run(_ context.Context, _ string, args ...string) (string, e
 			delete(h.running, args[1])
 		}
 	case "list":
+		for name := range h.running {
+			if _, ok := h.pending[name]; !ok {
+				continue
+			}
+			h.burnInLists++
+			receipt, stop := h.burnIn(h.burnInLists)
+			if receipt {
+				h.print(name)
+			}
+			if stop {
+				h.print(name)
+				delete(h.running, name)
+			}
+		}
 		var names []string
 		for name := range h.running {
 			names = append(names, name)
 		}
 		return strings.Join(names, "\n"), nil
+	case "net-dhcp-leases":
+		return guestMAC + " 192.168.77.2/24", nil
 	}
 	return "", nil
 }
@@ -111,6 +175,7 @@ type rig struct {
 	runner *site.Runner
 	config Config
 	vm     *hypervisor
+	clock  *clock
 }
 
 func newRig(t *testing.T) *rig {

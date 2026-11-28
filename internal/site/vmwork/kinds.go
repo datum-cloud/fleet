@@ -59,6 +59,16 @@ type Config struct {
 	// Command runs libvirt's virsh. Tests replace it.
 	Command func(ctx context.Context, name string, args ...string) (string, error)
 	Now     func() time.Time
+	// Poll is how often a worker reads a running burn-in guest. Zero means
+	// a second.
+	Poll time.Duration
+}
+
+func (c Config) poll() time.Duration {
+	if c.Poll > 0 {
+		return c.Poll
+	}
+	return time.Second
 }
 
 func (c Config) now() time.Time {
