@@ -219,8 +219,16 @@ func assignment(b *bmc, uid string, spec ops.DevicePowerOperationSpec) site.Assi
 // coordinator's power evidence hook.
 func requireEvidence(t *testing.T, result custody.SiteResult, spec ops.DevicePowerOperationSpec) ops.PowerEvidence {
 	t.Helper()
-	if _, err := custody.DevicePowerOperationKind().Evidence(&ops.DevicePowerOperation{Spec: spec}, result.Evidence); err != nil {
+	kind, operation := custody.DevicePowerOperationKind(), &ops.DevicePowerOperation{Spec: spec}
+	canonical, err := kind.Evidence(operation, result.Evidence)
+	if err != nil {
 		t.Fatalf("the coordinator would refuse the evidence %s: %v", result.Evidence, err)
+	}
+	// A success the worker reports must be one the coordinator counts.
+	if result.Phase == ops.PhaseSucceeded {
+		if err := kind.ProvesSuccess(operation, canonical); err != nil {
+			t.Fatalf("the coordinator would not count the success %s: %v", result.Evidence, err)
+		}
 	}
 	var evidence ops.PowerEvidence
 	if err := json.Unmarshal(result.Evidence, &evidence); err != nil {
