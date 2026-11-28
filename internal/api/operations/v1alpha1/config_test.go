@@ -324,14 +324,124 @@ func TestPhases(t *testing.T) {
 	}
 }
 
-// TestPlanAuthorsCannotApprove keeps the two-person rule in the roles: no
-// role both writes plans and approves them.
+// TestPlanAuthorsCannotApprove keeps the two-person rule in the packaged
+// IAM: no role, counting the roles it inherits, both writes plans and
+// approves them, and no packaged PolicyBinding binds the author and approver
+// roles to one subject. Bindings an operator makes are outside the package;
+// device-custody.md states the rule they must follow.
 func TestPlanAuthorsCannotApprove(t *testing.T) {
-	for _, r := range decodeDir[role](t, filepath.Join(componentRoot, "roles")) {
-		writes := slices.Contains(r.Spec.Included, GroupVersion.Group+"/devicecommissioningplans.create")
-		approves := slices.Contains(r.Spec.Included, GroupVersion.Group+"/devicecommissioningplanapprovals.create")
-		if writes && approves {
-			t.Fatalf("%s both writes and approves plans", r.Metadata.Name)
+	roles := decodeDir[role](t, filepath.Join(componentRoot, "roles"))
+	if name := writesAndApproves(roles); name != "" {
+		t.Fatalf("%s both writes and approves plans", name)
+	}
+	// A role that only inherits both is caught too.
+	combined := role{}
+	combined.Metadata.Name = "combined"
+	combined.Spec.Inherited = []struct{ Name string }{{Name: planAuthorRole}, {Name: planApproverRole}}
+	if writesAndApproves(append(slices.Clone(roles), combined)) != "combined" {
+		t.Fatal("a role inheriting the author and approver roles was not caught")
+	}
+	var bindings []policyBinding
+	if err := filepath.WalkDir(configRoot, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || (filepath.Ext(path) != ".yaml" && filepath.Ext(path) != ".yml") {
+			return err
+		}
+		for _, binding := range decodeAll[policyBinding](t, path) {
+			if binding.Kind == "PolicyBinding" {
+				bindings = append(bindings, binding)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if subject := boundToBoth(roles, bindings); subject != "" {
+		t.Fatalf("a packaged PolicyBinding grants %s both plan roles", subject)
+	}
+	same := policyBinding{Kind: "PolicyBinding"}
+	same.Spec.RoleRef.Name = planAuthorRole
+	same.Spec.Subjects = []struct{ Kind, Name string }{{Kind: "User", Name: "someone@example.com"}}
+	other := same
+	other.Spec.RoleRef.Name = planApproverRole
+	if boundToBoth(roles, []policyBinding{same, other}) == "" {
+		t.Fatal("bindings granting one subject both plan roles were not caught")
+	}
+}
+
+const (
+	planAuthorRole   = "fleet.datumapis.com-device-commissioning-plan-author"
+	planApproverRole = "fleet.datumapis.com-device-commissioning-plan-approver"
+)
+
+type policyBinding struct {
+	Kind string `json:"kind"`
+	Spec struct {
+		RoleRef  struct{ Name string }         `json:"roleRef"`
+		Subjects []struct{ Kind, Name string } `json:"subjects"`
+	} `json:"spec"`
+}
+
+// effective returns the permissions a role grants with the roles it
+// inherits.
+func effective(roles []role, name string) map[string]bool {
+	byName := map[string]role{}
+	for _, r := range roles {
+		byName[r.Metadata.Name] = r
+	}
+	out, seen := map[string]bool{}, map[string]bool{}
+	var walk func(string)
+	walk = func(name string) {
+		if seen[name] {
+			return
+		}
+		seen[name] = true
+		r := byName[name]
+		for _, permission := range r.Spec.Included {
+			out[permission] = true
+		}
+		for _, inherited := range r.Spec.Inherited {
+			walk(inherited.Name)
 		}
 	}
+	walk(name)
+	return out
+}
+
+var (
+	writePlan   = GroupVersion.Group + "/devicecommissioningplans.create"
+	approvePlan = GroupVersion.Group + "/devicecommissioningplanapprovals.create"
+)
+
+// writesAndApproves names a role that both writes and approves plans.
+func writesAndApproves(roles []role) string {
+	for _, r := range roles {
+		if granted := effective(roles, r.Metadata.Name); granted[writePlan] && granted[approvePlan] {
+			return r.Metadata.Name
+		}
+	}
+	return ""
+}
+
+// boundToBoth names a subject the bindings grant both plan writing and
+// plan approval.
+func boundToBoth(roles []role, bindings []policyBinding) string {
+	granted := map[string]map[string]bool{}
+	for _, binding := range bindings {
+		permissions := effective(roles, binding.Spec.RoleRef.Name)
+		for _, subject := range binding.Spec.Subjects {
+			key := subject.Kind + "/" + strings.ToLower(subject.Name)
+			if granted[key] == nil {
+				granted[key] = map[string]bool{}
+			}
+			for permission := range permissions {
+				granted[key][permission] = true
+			}
+		}
+	}
+	for subject, permissions := range granted {
+		if permissions[writePlan] && permissions[approvePlan] {
+			return subject
+		}
+	}
+	return ""
 }
