@@ -17,6 +17,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/site"
+	"go.datum.net/fleet/internal/site/burnin"
 	"go.datum.net/fleet/internal/site/fixture"
 )
 
@@ -31,8 +32,9 @@ const burnInMarker = "FLEET-BURNIN:"
 // has no BMC, so inspection compares the hardware and firmware the site
 // enrolls for the Device, which describe the guest the site defines, with the
 // plan. Burn-in is real: one network boot of the site image in burn-in mode
-// on a scratch disk, proven by its console receipt. The scratch disk is
-// removed afterwards, so a commissioning leaves no disk behind.
+// on a scratch disk, proven by its console receipt and timed by package
+// burnin. The scratch disk is removed afterwards, so a commissioning leaves
+// no disk behind.
 type Commissioning struct{ Config }
 
 var _ site.Kind = Commissioning{}
@@ -64,6 +66,12 @@ func (k Commissioning) Check(_ context.Context, work *site.Work) *custody.Refusa
 	if d := burnIn.Duration.Duration; d < time.Minute || d > 24*time.Hour {
 		return &custody.Refusal{Reason: custody.ReasonInputsUnreadable, Message: "the burn-in duration is outside 1 minute to 24 hours"}
 	}
+	// Burn-in is timed from the boot server's delivery of the image. A
+	// direct kernel boot has no boot server, so nothing would record when
+	// it began.
+	if !k.PXE {
+		return &custody.Refusal{Reason: custody.ReasonTargetUnsupported, Message: "the site does not boot the burn-in image from the network"}
+	}
 	return nil
 }
 
@@ -89,14 +97,19 @@ func (k Commissioning) Run(ctx context.Context, work *site.Work) (any, error) {
 		at, _ := work.JournaledAt(step)
 		evidence.Steps = append(evidence.Steps, ops.StepEvidence{Name: step, CompletedAt: metav1.NewTime(at.UTC())})
 	}
-	started, _ := work.JournaledAt(burnInStage + "-start")
-	completed, _ := work.JournaledAt(burnInStage + "-verified")
-	evidence.BurnIn = &ops.BurnInEvidence{Result: result, StartedAt: metav1.NewTime(started.UTC()), CompletedAt: metav1.NewTime(completed.UTC())}
+	// Neither the guest's start nor the journaled verdict times the burn-in:
+	// the firmware and network boot would lengthen it, and a worker
+	// restarted after an early receipt would lengthen it further.
+	measured, err := burnin.Measure(work, filepath.Join(k.BootRoot, Key(work.Key()), "boot-delivery.log"), plan.BurnIn.Duration.Duration)
+	if err != nil {
+		return nil, err
+	}
+	evidence.BurnIn = &ops.BurnInEvidence{Result: result, StartedAt: metav1.NewTime(measured.StartedAt.UTC()), CompletedAt: metav1.NewTime(measured.CompletedAt.UTC())}
 	switch {
 	case result != ops.BurnInPassed:
 		evidence.Result, evidence.FailedPhase, evidence.Mismatches = ops.CommissioningFailed, ops.PhaseBurnIn, []string{"the burn-in image reported a failure"}
-	case completed.Sub(started) < plan.BurnIn.Duration.Duration:
-		evidence.Result, evidence.FailedPhase, evidence.Mismatches = ops.CommissioningFailed, ops.PhaseBurnIn, []string{"the burn-in reported before the plan's duration"}
+	case measured.Short != "":
+		evidence.Result, evidence.FailedPhase, evidence.Mismatches = ops.CommissioningFailed, ops.PhaseBurnIn, []string{measured.Short}
 	default:
 		evidence.Result = ops.CommissioningPassed
 	}
@@ -146,7 +159,7 @@ func (k Commissioning) burnIn(ctx context.Context, work *site.Work, duration tim
 		}); err != nil {
 			return "", err
 		}
-		if k.PXE && !work.Journaled(burnInStage+"-start") {
+		if !work.Journaled(burnInStage + "-start") {
 			if boot.Closed || !k.now().Before(boot.Expires) {
 				return "", errors.New("the boot admission expired or closed before the network boot")
 			}
@@ -165,7 +178,7 @@ func (k Commissioning) burnIn(ctx context.Context, work *site.Work, duration tim
 		// A failed network boot closes its admission at once, as an
 		// installer's does.
 		fail := func(err error) error {
-			if k.PXE && boot.Open && (ctx.Err() == nil || site.DeadlinePassed(ctx)) {
+			if boot.Open && (ctx.Err() == nil || site.DeadlinePassed(ctx)) {
 				boot.Open, boot.Closed = false, true
 				_ = install.save(work, boot)
 			}
@@ -188,17 +201,15 @@ func (k Commissioning) burnIn(ctx context.Context, work *site.Work, duration tim
 		}); err != nil {
 			return "", fail(err)
 		}
-		if _, err := k.waitBurnIn(ctx, work, boot); err != nil {
+		if err := k.waitBurnIn(ctx, work, boot); err != nil {
 			return "", fail(err)
 		}
-		if k.PXE {
-			if err := install.verifyNetworkBoot(ctx, work); err != nil {
-				return "", fail(err)
-			}
-			boot.Open, boot.Closed = false, true
-			if err := install.save(work, boot); err != nil {
-				return "", err
-			}
+		if err := install.verifyNetworkBoot(ctx, work); err != nil {
+			return "", fail(err)
+		}
+		boot.Open, boot.Closed = false, true
+		if err := install.save(work, boot); err != nil {
+			return "", err
 		}
 		if err := work.Step(ctx, site.Step{Name: burnInStage + "-verified", Send: func(context.Context) error { return nil }, Idempotent: true}); err != nil {
 			return "", err
@@ -208,10 +219,8 @@ func (k Commissioning) burnIn(ctx context.Context, work *site.Work, duration tim
 	if err != nil {
 		return "", err
 	}
-	if k.PXE {
-		if err := work.Step(ctx, site.Step{Name: burnInStage + "-network-off", Send: k.stopNetwork, Idempotent: true}); err != nil {
-			return "", err
-		}
+	if err := work.Step(ctx, site.Step{Name: burnInStage + "-network-off", Send: k.stopNetwork, Idempotent: true}); err != nil {
+		return "", err
 	}
 	// The burn-in only reads its scratch disk; removing it leaves the Device
 	// with no disk the commissioning made.
@@ -230,30 +239,46 @@ func (k Commissioning) burnIn(ctx context.Context, work *site.Work, duration tim
 	return result, nil
 }
 
-// waitBurnIn waits for the guest to stop, then reads its result.
-func (k Commissioning) waitBurnIn(ctx context.Context, work *site.Work, boot Boot) (ops.BurnInResult, error) {
+// waitBurnIn waits for the guest to stop, reading its console on each poll
+// so the burn-in's end is the last time this worker saw no receipt.
+func (k Commissioning) waitBurnIn(ctx context.Context, work *site.Work, boot Boot) error {
+	var absence burnin.Absence
 	for {
+		// List the domains before reading the console: a guest seen stopped
+		// has already written everything it will.
 		running, err := Installation(k).running(ctx, work.Key())
 		if err != nil {
-			return "", err
+			return err
+		}
+		at := work.Store().Now()
+		results, err := k.burnInResults(work, boot)
+		if err != nil {
+			return err
+		}
+		if err := absence.Observe(work, at, len(results)); err != nil {
+			return err
 		}
 		if !running {
-			return k.burnInResult(work, boot)
+			_, err := k.burnInResult(work, boot)
+			return err
 		}
 		select {
 		case <-ctx.Done():
-			return "", context.Cause(ctx)
-		case <-time.After(time.Second):
+			return context.Cause(ctx)
+		case <-time.After(k.poll()):
 		}
 	}
 }
 
-// burnInResult reads the one result line with this boot's receipt. Any other
-// count proves nothing.
-func (k Commissioning) burnInResult(work *site.Work, boot Boot) (ops.BurnInResult, error) {
+// burnInResults reads the result lines with this boot's receipt. A console
+// the guest has not created yet holds none.
+func (k Commissioning) burnInResults(work *site.Work, boot Boot) ([]string, error) {
 	data, err := os.ReadFile(filepath.Join(Installation(k).directory(work.Device, work.Key()), burnInStage+".log"))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	prefix := burnInMarker + boot.Receipt + ":"
 	var results []string
@@ -261,6 +286,16 @@ func (k Commissioning) burnInResult(work *site.Work, boot Boot) (ops.BurnInResul
 		if line = strings.TrimSpace(line); strings.HasPrefix(line, prefix) {
 			results = append(results, strings.TrimPrefix(line, prefix))
 		}
+	}
+	return results, nil
+}
+
+// burnInResult reads the one result line with this boot's receipt. Any other
+// count proves nothing.
+func (k Commissioning) burnInResult(work *site.Work, boot Boot) (ops.BurnInResult, error) {
+	results, err := k.burnInResults(work, boot)
+	if err != nil {
+		return "", err
 	}
 	if len(results) != 1 {
 		return "", errors.New("the guest stopped without exactly one burn-in result")

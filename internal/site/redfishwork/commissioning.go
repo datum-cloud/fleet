@@ -15,6 +15,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
+	"go.datum.net/fleet/internal/site/burnin"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
@@ -120,29 +121,18 @@ func (k Commissioning) Run(ctx context.Context, work *site.Work) (any, error) {
 		return nil, err
 	}
 	evidence.Steps = steps
-	// Burn-in is timed from the boot server's delivery of the image, not from
-	// power-on, so firmware start and the network boot do not count towards
-	// it. An image that reports early fails however long the server took to
-	// fetch it. It ends at the last time a worker saw no receipt, which is
-	// never after the image reported, so a worker restarted after an early
-	// report cannot lengthen it.
-	started, delivered := k.deliveredAt(work)
-	if !delivered {
-		return nil, errors.New("the boot log does not record when burn-in began")
-	}
-	completed, err := receiptBound(work)
+	// Burn-in is timed from the boot server's delivery of the image to the
+	// last time a worker saw no receipt; see package burnin.
+	measured, err := burnin.Measure(work, filepath.Join(BootDirectory(k.BootRoot, work.Key()), "boot-delivery.log"), plan.BurnIn.Duration.Duration)
 	if err != nil {
 		return nil, err
 	}
-	if completed.Before(started) {
-		completed = started
-	}
-	evidence.BurnIn = &ops.BurnInEvidence{Result: result, StartedAt: metaNow(started), CompletedAt: metaNow(completed)}
+	evidence.BurnIn = &ops.BurnInEvidence{Result: result, StartedAt: metaNow(measured.StartedAt), CompletedAt: metaNow(measured.CompletedAt)}
 	if result != ops.BurnInPassed {
 		return fail(evidence, ops.PhaseBurnIn, []string{"the burn-in image reported a failure"})
 	}
-	if completed.Sub(started) < plan.BurnIn.Duration.Duration {
-		return fail(evidence, ops.PhaseBurnIn, []string{"the burn-in image reported before the plan's duration, or no worker saw it run that long"})
+	if measured.Short != "" {
+		return fail(evidence, ops.PhaseBurnIn, []string{measured.Short})
 	}
 	after, err := conn(work).BMC.Hardware(ctx, conn(work).System)
 	if err != nil {
@@ -153,62 +143,6 @@ func (k Commissioning) Run(ctx context.Context, work *site.Work) (any, error) {
 	}
 	evidence.Result = ops.CommissioningPassed
 	return fit(evidence), nil
-}
-
-// receiptRecords holds, for each operation, the last time a worker saw no
-// burn-in receipt on the console, on the store's clock.
-const receiptRecords = "burnin-receipt"
-
-// receiptPersistEvery is how often a worker stores the time it last saw no
-// receipt while burn-in runs. A worker that sees the receipt appear stores
-// its exact last sighting of none; one restarted after the receipt appeared
-// uses the stored time, at most this much earlier, so a restart can shorten
-// a burn-in's recorded length but never lengthen it.
-const receiptPersistEvery = 30 * time.Second
-
-type receiptRecord struct {
-	AbsentAt time.Time `json:"absentAt"`
-}
-
-// receiptAbsence tracks one worker's sightings of the burn-in console.
-type receiptAbsence struct {
-	last, stored time.Time
-	seen         bool
-}
-
-// observe records one poll of the console: seen is the number of burn-in
-// receipts found.
-func (a *receiptAbsence) observe(work *site.Work, seen int) error {
-	store := work.Store()
-	switch {
-	case a.seen:
-		return nil
-	case seen == 0:
-		a.last = store.Now()
-		if a.stored.IsZero() || a.last.Sub(a.stored) >= receiptPersistEvery {
-			a.stored = a.last
-			return store.PutRecord(work.Device, work.Fence, receiptRecords, work.Key(), receiptRecord{AbsentAt: a.last})
-		}
-		return nil
-	}
-	a.seen = true
-	if a.last.IsZero() {
-		// This worker never saw the console without the receipt: keep what
-		// an earlier worker stored.
-		return nil
-	}
-	return store.PutRecord(work.Device, work.Fence, receiptRecords, work.Key(), receiptRecord{AbsentAt: a.last})
-}
-
-// receiptBound is the stored last time a worker saw no burn-in receipt. With
-// none stored, nothing shows the burn-in ran at all, and the zero time makes
-// it as short as possible.
-func receiptBound(work *site.Work) (time.Time, error) {
-	var record receiptRecord
-	if _, err := work.Store().GetRecord(work.Device, receiptRecords, work.Key(), &record); err != nil {
-		return time.Time{}, err
-	}
-	return record.AbsentAt, nil
 }
 
 // preflightRecords holds each operation's passing inspection and firmware

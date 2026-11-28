@@ -28,6 +28,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
+	"go.datum.net/fleet/internal/site/burnin"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -385,7 +386,7 @@ func (c Config) started(ctx context.Context, work *site.Work, boot Boot, ph phas
 func (c Config) complete(ctx context.Context, work *site.Work, boot Boot, ph phase) error {
 	poll, offGrace, outage, _ := c.durations()
 	var offSince, failingSince time.Time
-	var absence receiptAbsence
+	var absence burnin.Absence
 	for {
 		power, err := conn(work).Observe(ctx)
 		switch {
@@ -400,12 +401,13 @@ func (c Config) complete(ctx context.Context, work *site.Work, boot Boot, ph pha
 			}
 		default:
 			failingSince = time.Time{}
+			at := work.Store().Now()
 			seen, err := c.receipts(work, boot, ph)
 			if err != nil {
 				return err
 			}
 			if ph.name == burnInPhase.name {
-				if err := absence.observe(work, seen); err != nil {
+				if err := absence.Observe(work, at, seen); err != nil {
 					return err
 				}
 			}
@@ -488,31 +490,6 @@ func (c Config) deliveries(work *site.Work) map[string]bool {
 		}
 	}
 	return done
-}
-
-// deliveredAt is when the boot server finished delivering the operation's
-// last boot file, rounded up to the next second because the log records
-// whole seconds. The boot server and the worker share the site's clock.
-func (c Config) deliveredAt(work *site.Work) (time.Time, bool) {
-	data, _ := os.ReadFile(filepath.Join(BootDirectory(c.BootRoot, work.Key()), "boot-delivery.log"))
-	var last time.Time
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) != 4 || fields[1] != "write-complete" {
-			continue
-		}
-		at, err := time.Parse(time.RFC3339, fields[0])
-		if err != nil {
-			return time.Time{}, false
-		}
-		if at.After(last) {
-			last = at
-		}
-	}
-	if last.IsZero() {
-		return time.Time{}, false
-	}
-	return last.Add(time.Second), true
 }
 
 func (c Config) verifyDelivery(work *site.Work) error {

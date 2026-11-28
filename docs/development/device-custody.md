@@ -946,9 +946,13 @@ one disk and a firmware inventory. No production site registers it yet.
   time at least every 30 seconds while burn-in runs, and exactly when it
   sees the receipt appear. A worker restarted after the receipt appeared
   uses the stored time, so a restart can shorten the recorded burn-in but
-  never lengthen it. A burn-in that reported before the plan's duration, or
-  that no worker saw run that long, is a `Failed` result. The boot server
-  and the worker share the site's clock.
+  never lengthen it. With no stored time, the burn-in measures zero. A
+  burn-in shorter than the plan's duration is a `Failed` result. Its
+  mismatch says the image reported early when a worker watched the receipt
+  appear, and that the burn-in could not be proven long enough across a
+  worker restart when none did, so staff know a re-run may pass. The boot
+  server and the worker share the site's clock. The local VM worker times
+  burn-in the same way.
 - **Evidence.** Strings the BMC supplies are cut to 128 bytes, and the
   component lists are dropped before the verdict if the evidence would pass
   the kind's limit.
@@ -1046,7 +1050,9 @@ inputs, and nothing else writes them.
     Device, which describes the guest it defines, with the plan. Burn-in is
     real: one network boot of the site image in burn-in mode on a scratch
     disk, proven by its one console receipt, after which the scratch disk is
-    removed.
+    removed. It is timed like the Redfish worker's, from the boot server's
+    delivery to the last sighting without the receipt, so a site that boots
+    its guest directly, with no boot server, refuses commissioning.
   - The Redfish site registers the Redfish worker against the lab emulator.
     The `redfish-commission-mark` step requires exactly one effective `On` to
     target A, one passed burn-in receipt and no effect on target B, and the
