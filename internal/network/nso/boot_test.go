@@ -51,8 +51,8 @@ func bootFixture(t *testing.T, funcs interceptor.Funcs) (BootAttachments, client
 		A: inventory.CableEndpoint{DeviceRef: &inventory.LocalReference{Name: device.Name}, ComponentID: "primary"},
 		B: inventory.CableEndpoint{DeviceRef: &inventory.LocalReference{Name: "switch-example-a"}, ComponentID: "ethernet7"}}}}}
 	api := fake.NewClientBuilder().WithScheme(scheme).WithObjects(device, cable).WithStatusSubresource(&networkingv1.NetworkInterfaceClaim{}).WithInterceptorFuncs(funcs).Build()
-	allocation := &fleetv1.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Name: "alloc-example", Namespace: bootNamespace},
-		Spec: fleetv1.MachineAllocationSpec{DeviceRef: fleetv1.AllocatedDeviceReference{Name: device.Name, UID: string(device.UID)}, BootInterface: "primary"}}
+	allocation := &fleetv1.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Name: "alloc-example", Namespace: bootNamespace, Labels: map[string]string{fleetv1.LabelDeviceUID: string(device.UID)}},
+		Spec: fleetv1.MachineAllocationSpec{DeviceRef: fleetv1.AllocatedDeviceReference{Name: device.Name}, BootInterface: "primary"}}
 	source := BootAttachments{Network: bootNetwork, IPAM: api, IPAMNamespace: ipamNamespace, Location: location}
 	return source.Requester(api, bootNamespace, "DeviceInstallation").(BootAttachments), api, allocation
 }

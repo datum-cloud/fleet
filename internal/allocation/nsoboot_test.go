@@ -519,7 +519,7 @@ func TestOneWriterPerPortThroughHandover(t *testing.T) {
 	}
 	// Held: the claim stays, and so does the port, until the hold is settled.
 	state := e.custody(device.Name)
-	state.Spec.RecoveryHold = &ops.RecoveryHold{OperationReference: ops.OperationReference{Kind: "DeviceInstallation", Name: second.Name, UID: string(second.UID)}, Fence: second.Status.Fence, Since: metav1.Now(), Reason: "Synthetic"}
+	state.Spec.RecoveryHold = &ops.RecoveryHold{OperationReference: ops.OperationReference{Kind: "DeviceInstallation", Name: second.Name}, Fence: second.Status.Fence, Since: metav1.Now(), Reason: "Synthetic"}
 	if err := e.admin.Update(e.ctx, state); err != nil {
 		t.Fatal(err)
 	}

@@ -372,7 +372,7 @@ func TestAdmissionPreconditions(t *testing.T) {
 	t.Run("a boot address claim of a kind with no check fails for good", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh()
-		if err := e.coord.Claim(e.ctx, device.Name, "alloc-kind"); err != nil {
+		if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-kind"); err != nil {
 			t.Fatal(err)
 		}
 		fence := e.custody(device.Name).Spec.Fence
@@ -380,9 +380,9 @@ func TestAdmissionPreconditions(t *testing.T) {
 		// A claim of the unknown kind exists with the operation's labels and
 		// address; no check can read it, so it never counts.
 		e.ipClaim(bootaddress.ClaimName(name), name, "DeviceInstallation", "Bound", "198.51.100.20")
-		operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Spec: ops.DeviceInstallationSpec{
-			OperationEnvelope: envelope(device, providerUser, allocated("alloc-kind")), RequestUID: "request-1",
-			Image: ops.ImageInput{Name: "debian-12", Digest: imageDigest}, BootInterface: "primary", TargetDisks: []string{"disk-0"},
+		operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", Labels: map[string]string{ops.LabelInstallationUID: "request-1"}}, Spec: ops.DeviceInstallationSpec{
+			OperationEnvelope: envelope(device, providerUser, allocated("alloc-kind")),
+			Image:             ops.ImageInput{Name: "debian-12", Digest: imageDigest}, BootInterface: "primary", TargetDisks: []string{"disk-0"},
 			BootNetwork: &ops.BootNetworkInput{AddressClaim: fleetv1.TypedReference{APIGroup: "networking.example.com", Kind: "AddressLease", Name: bootaddress.ClaimName(name)}, Address: "198.51.100.20"},
 		}}
 		e.create(operation)
