@@ -483,7 +483,8 @@ the discovery role and the project identity needs the controller role plus
 
 Fleet, NSO, quota, entitlement, Namespace, and Event access goes through the
 routed Milo project credential. The management-cluster service account has no
-cluster-wide role. It receives only leader-election access in `fleet-system`.
+cluster-wide role. It receives only leader-election access in `fleet-system`:
+its lease, and the Events leader election records there.
 It holds no Secret access: allocations, custody and operations live in the
 provider project, not in the management cluster. `fleet-system` has Flux pruning
 disabled.
