@@ -92,7 +92,7 @@ func TestRegistrationAllowsLiveEligibleDeviceWithoutEffects(t *testing.T) {
 func TestRegistrationIdentifiesTheCallerByUsername(t *testing.T) {
 	handler, device := fixture(t)
 	var reviewed []authenticationv1.UserInfo
-	handler.Authorize = func(_ context.Context, _ Project, actor authenticationv1.UserInfo, _, _, _ string) error {
+	handler.Authorize = func(_ context.Context, _ Project, actor authenticationv1.UserInfo, _, _, _, _ string) error {
 		reviewed = append(reviewed, actor)
 		return nil
 	}
