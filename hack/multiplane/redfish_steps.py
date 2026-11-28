@@ -499,7 +499,11 @@ def dhcp_synced(s):
                 die('%s %s names a claim other than its own' % (o['kind'], o['metadata']['name']))
             if not first <= tuple(int(x) for x in network['address'].split('.')) <= last:
                 die('%s %s boot address %s is outside the lab IPAM range' % (o['kind'], o['metadata']['name'], network['address']))
-            ops.append({'kind': o['kind'], 'name': o['metadata']['name'], 'uid': o['metadata']['uid'], 'phase': o.get('status', {}).get('phase'),
+            # The site keys each admission by kind, name and fence; an
+            # operation never admitted has no fence and no site records.
+            fence = o.get('status', {}).get('fence')
+            key = harness.operation_key(o['kind'], o['metadata']['name'], fence) if fence else ''
+            ops.append({'kind': o['kind'], 'name': o['metadata']['name'], 'key': key, 'phase': o.get('status', {}).get('phase'),
                         'address': network['address'], 'claim': network['addressClaim']['name'],
                         'snapshotMAC': (o.get('status', {}).get('snapshot') or {}).get('bootMACAddress', '').lower()})
     kinds = [o['kind'] for o in ops]
@@ -535,9 +539,9 @@ def dhcp_synced(s):
     network_boots = {o['operation'] for o in journal(s) if any(n in ('installer-power-on', 'wipe-power-on') for n, _ in o['steps'])}
     record = {'observedAt': now(), 'bootMAC': mac, 'operations': []}
     for o in ops:
-        boot = run('cat', '%s/boot/%s.json' % (device, o['uid']))
+        boot = run('cat', '%s/boot/%s.json' % (device, o['key'])) if o['key'] else None
         entry = {k: o[k] for k in ('kind', 'name', 'phase', 'address')}
-        if boot.returncode:
+        if boot is None or boot.returncode:
             # Admitted but never run at the site, or refused before any
             # effect: no reservation was ever published for it.
             if o['phase'] not in ('Failed', 'Cancelled'):
@@ -555,13 +559,13 @@ def dhcp_synced(s):
         withdrawn = [r for r in applied if at(r['at']) > at(served[0]['at']) and not serves(r, o['address'])]
         if not withdrawn:
             die('%s %s: Kea never reported its reservation withdrawn' % (o['kind'], o['name']))
-        delivered = run('sh', '-c', 'cat /var/lib/fleet-boot/%s/boot-delivery.log 2>/dev/null; true' % harness.key(o['uid'])).stdout
+        delivered = run('sh', '-c', 'cat /var/lib/fleet-boot/%s/boot-delivery.log 2>/dev/null; true' % harness.key(o['key'])).stdout
         # Kea leased this operation's address to the boot NIC inside this
         # operation's own window: after its boot opened and before Kea
         # withdrew its reservation, with five seconds for clock rounding.
         start, end = opened.timestamp() - 5, at(withdrawn[0]['at']).timestamp() + 5
         leased = [g for a, m, g in granted if a == o['address'] and m == mac and start <= g <= end]
-        entry.update(published=True, servedAt=served[0]['at'], withdrawnAt=withdrawn[0]['at'], networkBoot=o['uid'] in network_boots,
+        entry.update(published=True, servedAt=served[0]['at'], withdrawnAt=withdrawn[0]['at'], networkBoot=o['key'] in network_boots,
                      bootScriptDelivered='admitted boot.ipxe' in delivered, keaLeasesInWindow=len(leased))
         if entry['networkBoot'] and not leased:
             die('%s %s powered on for a network boot, but Kea leased %s no address %s during its boot' % (o['kind'], o['name'], mac, o['address']))
