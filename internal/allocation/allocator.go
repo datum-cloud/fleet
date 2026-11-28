@@ -479,31 +479,31 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	if err != nil {
 		return nil, err
 	}
-	name := custody.InstallationName(allocation.Name, string(installation.UID))
-	// An existing installation keeps the inputs it was created with; its
-	// boot address may already be released.
-	existing := &ops.DeviceInstallation{}
-	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: name}, existing); err == nil {
-		return existing, nil
-	} else if !apierrors.IsNotFound(err) {
-		return nil, err
-	}
-	network, err := a.bootNetwork(ctx, a.installClaims(), allocation, name)
-	if err != nil {
-		return nil, err
-	}
 	labels := operationLabels(allocation)
 	labels[ops.LabelInstallationUID] = string(installation.UID)
 	operation := &ops.DeviceInstallation{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: a.Namespace, Labels: labels},
+		ObjectMeta: metav1.ObjectMeta{Name: custody.InstallationName(allocation.Name, string(installation.UID)), Namespace: a.Namespace, Labels: labels},
 		Spec: ops.DeviceInstallationSpec{
 			OperationEnvelope: a.envelope(allocation, a.ProviderCreator),
 			Image:             image,
 			BootInterface:     allocation.Spec.BootInterface,
 			TargetDisks:       slices.Clone(allocation.Spec.TargetDisks),
-			BootNetwork:       network,
 		},
 	}
+	// An existing installation keeps the boot address it was created with,
+	// which may already be released.
+	existing := &ops.DeviceInstallation{}
+	if err := a.Provider.Get(ctx, client.ObjectKeyFromObject(operation), existing); err == nil {
+		operation.Spec.BootNetwork = existing.Spec.BootNetwork
+		return operation, matchExisting(operation, existing)
+	} else if !apierrors.IsNotFound(err) {
+		return nil, err
+	}
+	network, err := a.bootNetwork(ctx, a.installClaims(), allocation, operation.Name)
+	if err != nil {
+		return nil, err
+	}
+	operation.Spec.BootNetwork = network
 	return operation, a.createOnce(ctx, a.Provider, operation, &ops.DeviceInstallation{})
 }
 
@@ -560,6 +560,12 @@ func (a *Allocator) createOnce(ctx context.Context, api client.Client, operation
 	if err := api.Get(ctx, client.ObjectKeyFromObject(operation), existing); err != nil {
 		return err
 	}
+	return matchExisting(operation, existing)
+}
+
+// matchExisting accepts an existing operation only when it has the same spec
+// and was made for the same incarnations, then copies it into operation.
+func matchExisting(operation ops.Operation, existing ops.Operation) error {
 	want, err := specDigest(operation)
 	if err != nil {
 		return err

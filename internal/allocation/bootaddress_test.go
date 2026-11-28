@@ -161,7 +161,7 @@ func TestBootAddressesFollowTheirOperations(t *testing.T) {
 		}
 		return names
 	}
-	held := ops.RecoveryHold{OperationReference: ops.OperationReference{Kind: "DeviceInstallation", Name: operation.Name, UID: string(operation.UID)}, Fence: operation.Status.Fence, Since: metav1.Now(), Reason: "Synthetic"}
+	held := ops.RecoveryHold{OperationReference: ops.OperationReference{Kind: "DeviceInstallation", Name: operation.Name}, Fence: operation.Status.Fence, Since: metav1.Now(), Reason: "Synthetic"}
 	hold(&held)
 	if none, err := e.allocator.releaseBootAddresses(e.ctx, allocation, false); err != nil || none || len(remaining()) != 2 {
 		t.Fatalf("release under a hold: none=%v %v, remaining %v", none, err, remaining())

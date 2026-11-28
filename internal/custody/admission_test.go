@@ -273,7 +273,7 @@ func TestAdmissionPreconditions(t *testing.T) {
 	t.Run("a boot address must still be bound to its claim", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh()
-		if err := e.coord.Claim(e.ctx, device.Name, "alloc-net"); err != nil {
+		if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-net"); err != nil {
 			t.Fatal(err)
 		}
 		fence := e.custody(device.Name).Spec.Fence
@@ -285,9 +285,9 @@ func TestAdmissionPreconditions(t *testing.T) {
 			return &ops.BootNetworkInput{AddressClaim: ops.LocalReference{Name: created.GetName()}, Address: address}
 		}
 		withAddress := func(request string, input *ops.BootNetworkInput) *ops.DeviceInstallation {
-			operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: name(request), Namespace: "default"}, Spec: ops.DeviceInstallationSpec{
-				OperationEnvelope: envelope(device, providerUser, allocated("alloc-net")), RequestUID: request,
-				Image: ops.ImageInput{Name: "debian-12", Digest: imageDigest}, BootInterface: "primary", TargetDisks: []string{"disk-0"}, BootNetwork: input,
+			operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: name(request), Namespace: "default", Labels: map[string]string{ops.LabelInstallationUID: request}}, Spec: ops.DeviceInstallationSpec{
+				OperationEnvelope: envelope(device, providerUser, allocated("alloc-net")),
+				Image:             ops.ImageInput{Name: "debian-12", Digest: imageDigest}, BootInterface: "primary", TargetDisks: []string{"disk-0"}, BootNetwork: input,
 			}}
 			e.create(operation)
 			return operation
@@ -331,7 +331,7 @@ func TestAdmissionPreconditions(t *testing.T) {
 		}
 		// A wipe network-boots too, so its boot interface must have a MAC.
 		releasing := fresh()
-		if err := e.coord.Claim(e.ctx, releasing.Name, "alloc-net-wipe"); err != nil {
+		if err := e.coord.Claim(e.ctx, releasing.Name, releasing.UID, "alloc-net-wipe"); err != nil {
 			t.Fatal(err)
 		}
 		if err := e.coord.BeginRelease(e.ctx, releasing.Name, "alloc-net-wipe"); err != nil {

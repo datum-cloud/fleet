@@ -252,15 +252,6 @@ func (a *Allocator) wipe(ctx context.Context, allocation *fleetv1.MachineAllocat
 			return err
 		}
 	}
-	if err := a.Releaser.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: reference.Name}, &ops.DeviceWipe{}); err == nil {
-		return nil
-	} else if !apierrors.IsNotFound(err) {
-		return err
-	}
-	network, err := a.bootNetwork(ctx, a.wipeClaims(), allocation, reference.Name)
-	if err != nil {
-		return err
-	}
 	wipe := &ops.DeviceWipe{
 		ObjectMeta: metav1.ObjectMeta{Name: reference.Name, Namespace: a.Namespace, Labels: operationLabels(allocation)},
 		Spec: ops.DeviceWipeSpec{
@@ -269,8 +260,21 @@ func (a *Allocator) wipe(ctx context.Context, allocation *fleetv1.MachineAllocat
 			CleaningPolicyDigest: allocation.Spec.CleaningPolicyDigest,
 			TargetDisks:          slices.Clone(allocation.Spec.TargetDisks),
 			BootInterface:        allocation.Spec.BootInterface,
-			BootNetwork:          network,
 		},
 	}
+	// An existing wipe keeps the boot address it was created with, which may
+	// already be released.
+	existing := &ops.DeviceWipe{}
+	if err := a.Releaser.Get(ctx, client.ObjectKeyFromObject(wipe), existing); err == nil {
+		wipe.Spec.BootNetwork = existing.Spec.BootNetwork
+		return matchExisting(wipe, existing)
+	} else if !apierrors.IsNotFound(err) {
+		return err
+	}
+	network, err := a.bootNetwork(ctx, a.wipeClaims(), allocation, reference.Name)
+	if err != nil {
+		return err
+	}
+	wipe.Spec.BootNetwork = network
 	return a.createOnce(ctx, a.Releaser, wipe, &ops.DeviceWipe{})
 }
