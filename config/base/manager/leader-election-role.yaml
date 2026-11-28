@@ -7,3 +7,8 @@ rules:
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
     verbs: [get, list, watch, create, update, patch, delete]
+  # The leader-election recorder publishes acquire and loss events on the lease
+  # in this namespace; without this grant they are rejected and dropped.
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
