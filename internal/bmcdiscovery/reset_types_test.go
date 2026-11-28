@@ -96,45 +96,60 @@ func systemJSON(t *testing.T, d *inventory.Device) string {
 	return string(b)
 }
 
-// Each way the BMC can describe its reset action is stored distinctly:
-// a list, an empty list (offers none), or omitted (unknown) with
-// ResetTypesRead False and the reason. None of them changes Discovered.
+// afterPowerState is the stored System's JSON after powerState: the reset
+// type fields, as the API serializes them.
+func afterPowerState(t *testing.T, d *inventory.Device) string {
+	t.Helper()
+	stored := systemJSON(t, d)
+	i := strings.Index(stored, `"powerState":"Off"`)
+	if i < 0 {
+		t.Fatalf("stored System = %s", stored)
+	}
+	return stored[i+len(`"powerState":"Off"`):]
+}
+
+// Each way the BMC can describe its reset action is stored distinctly.
+// resetTypesObserved is true for an advertised list read without error, even
+// an empty one; otherwise it is absent, and a failed read sets ResetTypesRead
+// False with the reason. None of them changes Discovered.
 func TestResetTypesStatus(t *testing.T) {
 	for name, tc := range map[string]struct {
 		actions string
 		info    func(http.ResponseWriter, *http.Request)
-		want    string // the stored resetTypes JSON; empty for omitted
+		want    string // the stored System JSON after powerState
 		status  metav1.ConditionStatus
 		reason  string
 	}{
-		"inline values":    {strings.Replace(inlineReset, "%s", `["On","ForceOff"]`, 1), nil, `"resetTypes":["On","ForceOff"]`, metav1.ConditionTrue, ReasonResetTypesRead},
-		"inline empty":     {strings.Replace(inlineReset, "%s", `[]`, 1), nil, `"resetTypes":[]`, metav1.ConditionTrue, ReasonResetTypesRead},
-		"actioninfo":       {infoReset, actionInfo(`["On","ForceOff","ForceRestart"]`), `"resetTypes":["On","ForceOff","ForceRestart"]`, metav1.ConditionTrue, ReasonResetTypesRead},
-		"actioninfo empty": {infoReset, actionInfo(`[]`), `"resetTypes":[]`, metav1.ConditionTrue, ReasonResetTypesRead},
-		"no actions":       {"", nil, "", metav1.ConditionTrue, ReasonResetTypesRead},
-		"no reset action":  {`{"#ComputerSystem.Other":{}}`, nil, "", metav1.ConditionTrue, ReasonResetTypesRead},
-		"no list":          {`{"#ComputerSystem.Reset":{"target":"/redfish/v1/Systems/1/Actions/ComputerSystem.Reset"}}`, nil, "", metav1.ConditionTrue, ReasonResetTypesRead},
-		"actioninfo 404":   {infoReset, replyStatus(http.StatusNotFound), "", metav1.ConditionFalse, ReasonActionInfoNotFound},
-		"actioninfo 500":   {infoReset, replyStatus(http.StatusInternalServerError), "", metav1.ConditionFalse, ReasonActionInfoUnreadable},
+		"inline values":    {strings.Replace(inlineReset, "%s", `["On","ForceOff"]`, 1), nil, `,"resetTypes":["On","ForceOff"],"resetTypesObserved":true}`, metav1.ConditionTrue, ReasonResetTypesRead},
+		"inline empty":     {strings.Replace(inlineReset, "%s", `[]`, 1), nil, `,"resetTypesObserved":true}`, metav1.ConditionTrue, ReasonResetTypesRead},
+		"actioninfo":       {infoReset, actionInfo(`["On","ForceOff","ForceRestart"]`), `,"resetTypes":["On","ForceOff","ForceRestart"],"resetTypesObserved":true}`, metav1.ConditionTrue, ReasonResetTypesRead},
+		"actioninfo empty": {infoReset, actionInfo(`[]`), `,"resetTypesObserved":true}`, metav1.ConditionTrue, ReasonResetTypesRead},
+		"actioninfo without values": {infoReset, func(w http.ResponseWriter, _ *http.Request) {
+			w.Write([]byte(`{"Parameters":[{"Name":"ResetType","DataType":"String"}]}`))
+		}, "}", metav1.ConditionTrue, ReasonResetTypesRead},
+		"no actions":      {"", nil, "}", metav1.ConditionTrue, ReasonResetTypesRead},
+		"no reset action": {`{"#ComputerSystem.Other":{}}`, nil, "}", metav1.ConditionTrue, ReasonResetTypesRead},
+		"no list":         {`{"#ComputerSystem.Reset":{"target":"/redfish/v1/Systems/1/Actions/ComputerSystem.Reset"}}`, nil, "}", metav1.ConditionTrue, ReasonResetTypesRead},
+		"actioninfo 404":  {infoReset, replyStatus(http.StatusNotFound), "}", metav1.ConditionFalse, ReasonActionInfoNotFound},
+		"actioninfo 500":  {infoReset, replyStatus(http.StatusInternalServerError), "}", metav1.ConditionFalse, ReasonActionInfoUnreadable},
 		"actioninfo timeout": {infoReset, func(_ http.ResponseWriter, r *http.Request) {
 			select {
 			case <-r.Context().Done():
 			case <-time.After(5 * time.Second):
 			}
-		}, "", metav1.ConditionFalse, ReasonActionInfoUnreadable},
-		"actioninfo malformed": {infoReset, func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`{"Parameters":"none"}`)) }, "", metav1.ConditionFalse, ReasonActionInfoMalformed},
-		"actioninfo not json":  {infoReset, func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`<html>`)) }, "", metav1.ConditionFalse, ReasonActionInfoMalformed},
-		"actioninfo truncated": {infoReset, func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`{"Parameters":[{"Name":"ResetType"`)) }, "", metav1.ConditionFalse, ReasonActionInfoMalformed},
-		"inline blanks":        {strings.Replace(inlineReset, "%s", `[null,""]`, 1), nil, "", metav1.ConditionFalse, ReasonResetActionMalformed},
-		"actions malformed":    {`"not actions"`, nil, "", metav1.ConditionFalse, ReasonResetActionMalformed},
+		}, "}", metav1.ConditionFalse, ReasonActionInfoUnreadable},
+		"actioninfo malformed": {infoReset, func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`{"Parameters":"none"}`)) }, "}", metav1.ConditionFalse, ReasonActionInfoMalformed},
+		"actioninfo not json":  {infoReset, func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`<html>`)) }, "}", metav1.ConditionFalse, ReasonActionInfoMalformed},
+		"actioninfo truncated": {infoReset, func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`{"Parameters":[{"Name":"ResetType"`)) }, "}", metav1.ConditionFalse, ReasonActionInfoMalformed},
+		"inline blanks":        {strings.Replace(inlineReset, "%s", `[null,""]`, 1), nil, "}", metav1.ConditionFalse, ReasonResetActionMalformed},
+		"actions malformed":    {`"not actions"`, nil, "}", metav1.ConditionFalse, ReasonResetActionMalformed},
 	} {
 		t.Run(name, func(t *testing.T) {
 			bmc := &resetBMC{actions: tc.actions, info: tc.info}
 			_, reconcile := resetHarness(t, bmc)
 			got := reconcile()
-			stored := systemJSON(t, got)
-			if tc.want == "" && strings.Contains(stored, "resetTypes") || tc.want != "" && !strings.Contains(stored, tc.want) {
-				t.Fatalf("stored System = %s, want %s", stored, tc.want)
+			if tail := afterPowerState(t, got); tail != tc.want {
+				t.Fatalf("stored System ends %s, want %s", tail, tc.want)
 			}
 			if c := condition(t, got.Status, inventory.ConditionResetTypesRead); c.Status != tc.status || c.Reason != tc.reason || c.ObservedGeneration != 1 {
 				t.Fatalf("ResetTypesRead = %+v", c)
@@ -171,9 +186,9 @@ func TestResetTypesRejectedCredentialFailsTheRead(t *testing.T) {
 	}
 }
 
-// The stored list moves between present, empty and omitted across reads: the
-// status patch carries an empty list and removes an omitted one. A failed
-// read clears a previously recorded list rather than keeping a stale one.
+// The stored fields move between observed with a list, observed empty and
+// unobserved across reads, through the status patch. A failed read clears a
+// previously observed list rather than keeping a stale one.
 func TestResetTypesTransitionsThroughTheStatusPatch(t *testing.T) {
 	bmc := &resetBMC{actions: infoReset, info: actionInfo(`["On","ForceOff"]`)}
 	_, reconcile := resetHarness(t, bmc)
@@ -181,18 +196,17 @@ func TestResetTypesTransitionsThroughTheStatusPatch(t *testing.T) {
 		info func(http.ResponseWriter, *http.Request)
 		want string
 	}{
-		{actionInfo(`["On","ForceOff"]`), `"resetTypes":["On","ForceOff"]`},
-		{actionInfo(`[]`), `"resetTypes":[]`},
-		{replyStatus(http.StatusNotFound), ""},
-		{actionInfo(`[]`), `"resetTypes":[]`},
-		{actionInfo(`["On"]`), `"resetTypes":["On"]`},
+		{actionInfo(`["On","ForceOff"]`), `,"resetTypes":["On","ForceOff"],"resetTypesObserved":true}`},
+		{actionInfo(`[]`), `,"resetTypesObserved":true}`},
+		{replyStatus(http.StatusNotFound), `}`},
+		{actionInfo(`[]`), `,"resetTypesObserved":true}`},
+		{actionInfo(`["On"]`), `,"resetTypes":["On"],"resetTypesObserved":true}`},
 	} {
 		bmc.mu.Lock()
 		bmc.info = step.info
 		bmc.mu.Unlock()
-		stored := systemJSON(t, reconcile())
-		if step.want == "" && strings.Contains(stored, "resetTypes") || step.want != "" && !strings.Contains(stored, step.want) {
-			t.Fatalf("stored System = %s, want %s", stored, step.want)
+		if tail := afterPowerState(t, reconcile()); tail != step.want {
+			t.Fatalf("stored System ends %s, want %s", tail, step.want)
 		}
 	}
 }

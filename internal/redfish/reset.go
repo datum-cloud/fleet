@@ -19,20 +19,20 @@ var ErrMalformed = errors.New("redfish: malformed document")
 // inline or through its ActionInfo, and the action target. Both must belong to
 // the System at sysPath, and the ActionInfo must not sit under its Actions. It
 // issues at most one GET, of the ActionInfo, and never invokes the action.
-// Types are nil when the BMC advertises no list, and empty but not nil when it
-// advertises an empty one.
-func resetTypes(api *gofish.APIClient, sysPath string, raw resetAction) (target string, types []string, err error) {
+// advertised reports whether the BMC advertised a list, which may be empty.
+func resetTypes(api *gofish.APIClient, sysPath string, raw resetAction) (target string, types []string, advertised bool, err error) {
 	reset := raw.Actions.Reset
 	target, err = cleanPath(reset.Target)
 	if err != nil || !strings.HasPrefix(target, sysPath+"/") {
-		return "", nil, fmt.Errorf("%w: ComputerSystem.Reset target not on the System", ErrUnsupported)
+		return "", nil, false, fmt.Errorf("%w: ComputerSystem.Reset target not on the System", ErrUnsupported)
 	}
+	// An inline AllowableValues that is present, even empty, is advertised.
 	if len(reset.Allowed) != 0 || reset.Info == "" {
-		return target, reset.Allowed, nil
+		return target, reset.Allowed, reset.Allowed != nil, nil
 	}
 	info, err := cleanPath(reset.Info)
 	if err != nil || !strings.HasPrefix(info, sysPath+"/") || strings.Contains(info+"/", "/Actions/") {
-		return "", nil, fmt.Errorf("%w: ActionInfo not on the System", ErrUnsupported)
+		return "", nil, false, fmt.Errorf("%w: ActionInfo not on the System", ErrUnsupported)
 	}
 	// Not schemas.ActionInfo: its typed decode rejects the whole document
 	// for one off-schema property, as the DMTF emulator's string
@@ -53,16 +53,17 @@ func resetTypes(api *gofish.APIClient, sysPath string, raw resetAction) (target 
 	}
 	schemas.DeferredCleanupHTTPResponse(resp)
 	if errors.Is(err, ErrMalformed) {
-		return "", nil, ErrMalformed
+		return "", nil, false, ErrMalformed
 	} else if err != nil {
-		return "", nil, classify(err)
+		return "", nil, false, classify(err)
 	}
+	types, advertised = reset.Allowed, reset.Allowed != nil
 	for _, p := range ai.Parameters {
-		if p.Name == "ResetType" && (p.DataType == "" || p.DataType == "String") {
-			types = p.AllowableValues
+		if p.Name == "ResetType" && (p.DataType == "" || p.DataType == "String") && p.AllowableValues != nil {
+			types, advertised = p.AllowableValues, true
 		}
 	}
-	return target, types, nil
+	return target, types, advertised, nil
 }
 
 // systemResetTypes reads the reset types of the System at sysPath from its
@@ -70,20 +71,20 @@ func resetTypes(api *gofish.APIClient, sysPath string, raw resetAction) (target 
 // list. unread is why the types could not be read; the inventory keeps the
 // System. Only a rejected credential, pin or identity is fatal and fails the
 // whole read.
-func systemResetTypes(api *gofish.APIClient, sysPath string, actions json.RawMessage) (types []string, unread, fatal error) {
+func systemResetTypes(api *gofish.APIClient, sysPath string, actions json.RawMessage) (types []string, advertised bool, unread, fatal error) {
 	if len(actions) == 0 {
-		return nil, nil, nil
+		return nil, false, nil, nil
 	}
 	var raw resetAction
 	if err := json.Unmarshal(actions, &raw.Actions); err != nil {
-		return nil, fmt.Errorf("%w: ComputerSystem.Reset action malformed", ErrUnsupported), nil
+		return nil, false, fmt.Errorf("%w: ComputerSystem.Reset action malformed", ErrUnsupported), nil
 	}
 	if r := raw.Actions.Reset; r.Target == "" && r.Info == "" && r.Allowed == nil {
-		return nil, nil, nil
+		return nil, false, nil, nil
 	}
-	_, types, err := resetTypes(api, sysPath, raw)
+	_, types, advertised, err := resetTypes(api, sysPath, raw)
 	if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrPinMismatch) || errors.Is(err, ErrIdentity) {
-		return nil, nil, err
+		return nil, false, nil, err
 	}
-	return types, err, nil
+	return types, advertised, err, nil
 }

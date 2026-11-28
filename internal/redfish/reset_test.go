@@ -13,9 +13,9 @@ import (
 )
 
 // Discovery reads offered reset types inline or from the System's own
-// ActionInfo, with GETs only. An empty advertised list stays empty, a reset
-// action without a list records none, and a reset target off the System
-// records none with the reason.
+// ActionInfo, with GETs only. An empty list is advertised, a reset action
+// without a list is not, and a reset target off the System records none with
+// the reason.
 func TestInventoryRecordsResetTypes(t *testing.T) {
 	bmc := newInventoryBMC()
 	bmc.docs["/redfish/v1/Systems"] = map[string]any{"Members": []any{
@@ -52,16 +52,16 @@ func TestInventoryRecordsResetTypes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(inv.Systems) != 6 || !slices.Equal(inv.Systems[0].ResetTypes, []string{"On", "ForceOff", "ForceRestart"}) ||
-		!slices.Equal(inv.Systems[1].ResetTypes, []string{"On", "PowerCycle"}) || inv.Systems[2].ResetTypes != nil || !errors.Is(inv.Systems[2].ResetTypesUnread, ErrUnsupported) {
+		!slices.Equal(inv.Systems[1].ResetTypes, []string{"On", "PowerCycle"}) || inv.Systems[2].ResetTypes != nil || inv.Systems[2].ResetTypesAdvertised || !errors.Is(inv.Systems[2].ResetTypesUnread, ErrUnsupported) {
 		t.Fatalf("systems = %+v", inv.Systems)
 	}
 	for _, i := range []int{3, 4} {
-		if s := inv.Systems[i]; s.ResetTypes == nil || len(s.ResetTypes) != 0 || s.ResetTypesUnread != nil {
+		if s := inv.Systems[i]; !s.ResetTypesAdvertised || len(s.ResetTypes) != 0 || s.ResetTypesUnread != nil {
 			t.Fatalf("System %s offers none: %#v, %v", s.ID, s.ResetTypes, s.ResetTypesUnread)
 		}
 	}
 	for _, i := range []int{0, 1, 5} {
-		if s := inv.Systems[i]; s.ResetTypesUnread != nil || (i == 5 && s.ResetTypes != nil) {
+		if s := inv.Systems[i]; s.ResetTypesUnread != nil || s.ResetTypesAdvertised != (i != 5) || (i == 5 && s.ResetTypes != nil) {
 			t.Fatalf("System %s: %#v, %v", s.ID, s.ResetTypes, s.ResetTypesUnread)
 		}
 	}
@@ -94,7 +94,7 @@ func TestInventoryKeepsTheSystemWhenActionInfoFails(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(inv.Systems) != 1 || inv.Systems[0].ResetTypes != nil || inv.Systems[0].PowerState != "Off" || len(inv.Systems[0].NetworkInterfaces) != 1 {
+			if len(inv.Systems) != 1 || inv.Systems[0].ResetTypes != nil || inv.Systems[0].ResetTypesAdvertised || inv.Systems[0].PowerState != "Off" || len(inv.Systems[0].NetworkInterfaces) != 1 {
 				t.Fatalf("systems = %+v", inv.Systems)
 			}
 			unread := inv.Systems[0].ResetTypesUnread
@@ -119,7 +119,7 @@ func TestInventoryKeepsTheSystemWhenActionsAreMalformed(t *testing.T) {
 			bmc := newInventoryBMC()
 			bmc.docs["/redfish/v1/Systems/1"].(map[string]any)["Actions"] = actions
 			inv := inventoryOf(t, bmc)
-			if len(inv.Systems) != 1 || inv.Systems[0].ResetTypes != nil || inv.Systems[0].PowerState != "Off" || len(inv.Systems[0].NetworkInterfaces) != 1 ||
+			if len(inv.Systems) != 1 || inv.Systems[0].ResetTypes != nil || inv.Systems[0].ResetTypesAdvertised || inv.Systems[0].PowerState != "Off" || len(inv.Systems[0].NetworkInterfaces) != 1 ||
 				!errors.Is(inv.Systems[0].ResetTypesUnread, ErrUnsupported) {
 				t.Fatalf("systems = %+v", inv.Systems)
 			}
@@ -148,7 +148,7 @@ func TestInventoryNeverReadsAGuardedActionInfo(t *testing.T) {
 				bmc.docs[p] = offered
 			}
 			inv := inventoryOf(t, bmc)
-			if len(inv.Systems) != 1 || inv.Systems[0].ResetTypes != nil || len(inv.Systems[0].NetworkInterfaces) != 1 || inv.Systems[0].ResetTypesUnread == nil {
+			if len(inv.Systems) != 1 || inv.Systems[0].ResetTypes != nil || inv.Systems[0].ResetTypesAdvertised || len(inv.Systems[0].NetworkInterfaces) != 1 || inv.Systems[0].ResetTypesUnread == nil {
 				t.Fatalf("systems = %+v", inv.Systems)
 			}
 			requests, _ := bmc.seen()
@@ -191,7 +191,7 @@ func TestInventoryActionInfoStatus(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || len(inv.Systems) != 1 || inv.Systems[0].ResetTypes != nil || len(inv.Systems[0].NetworkInterfaces) != 1 ||
+			if err != nil || len(inv.Systems) != 1 || inv.Systems[0].ResetTypes != nil || inv.Systems[0].ResetTypesAdvertised || len(inv.Systems[0].NetworkInterfaces) != 1 ||
 				inv.Systems[0].ResetTypesUnread != (Status{tc.status}) {
 				t.Fatalf("inventory = %+v, err = %v", inv, err)
 			}
@@ -221,7 +221,7 @@ func TestInventoryActionInfoTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	inv, err := client.Inventory(context.Background())
-	if err != nil || len(inv.Systems) != 1 || inv.Systems[0].ResetTypes != nil || len(inv.Systems[0].NetworkInterfaces) != 1 {
+	if err != nil || len(inv.Systems) != 1 || inv.Systems[0].ResetTypes != nil || inv.Systems[0].ResetTypesAdvertised || len(inv.Systems[0].NetworkInterfaces) != 1 {
 		t.Fatalf("inventory = %+v, err = %v", inv, err)
 	}
 	var status Status

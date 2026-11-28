@@ -44,10 +44,12 @@ type InventorySystem struct {
 	PowerState   string
 	// NetworkInterfaces are the System's EthernetInterfaces.
 	NetworkInterfaces []NetworkInterface
-	// ResetTypes are the ComputerSystem.Reset types the System advertises:
-	// nil when it advertises no list, empty when it advertises an empty one.
+	// ResetTypes are the ComputerSystem.Reset types the System advertises.
 	// Discovery reads them and never invokes the action.
 	ResetTypes []string
+	// ResetTypesAdvertised reports whether the System advertised a list of
+	// reset types, which may be empty.
+	ResetTypesAdvertised bool
 	// ResetTypesUnread is why the reset types could not be read, with
 	// ResetTypes nil. The rest of the System is still read.
 	ResetTypesUnread error
@@ -132,7 +134,7 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 			}
 			system := InventorySystem{ID: doc.ID, UUID: canonicalUUID(doc.UUID), Manufacturer: doc.Manufacturer,
 				Model: doc.Model, SerialNumber: doc.SerialNumber, SKU: doc.SKU, PowerState: doc.PowerState, NetworkInterfaces: nics}
-			if system.ResetTypes, system.ResetTypesUnread, err = systemResetTypes(api, p, doc.Actions); err != nil {
+			if system.ResetTypes, system.ResetTypesAdvertised, system.ResetTypesUnread, err = systemResetTypes(api, p, doc.Actions); err != nil {
 				return Inventory{}, err
 			}
 			inv.Systems = append(inv.Systems, system)

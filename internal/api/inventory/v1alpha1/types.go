@@ -258,19 +258,21 @@ type ObservedManager struct {
 
 // ObservedSystem is one Redfish ComputerSystem. PowerState is an observation
 // only; discovery never changes power. ResetTypes are the ComputerSystem.Reset
-// types the BMC advertises for the System, read but never invoked: omitted
-// (nil) when they are unknown, an empty list when the BMC offers none. Use
-// omitzero, not omitempty, so an empty list is kept.
+// types the BMC advertises for the System, read but never invoked.
+// ResetTypesObserved is true only when discovery read an advertised list of
+// them, which may be empty; otherwise the offered types are unknown. Readers
+// use it rather than whether ResetTypes is empty, which is not serialized.
 type ObservedSystem struct {
-	ID                string                     `json:"id"`
-	UUID              string                     `json:"uuid,omitempty"`
-	Manufacturer      string                     `json:"manufacturer,omitempty"`
-	Model             string                     `json:"model,omitempty"`
-	SerialNumber      string                     `json:"serialNumber,omitempty"`
-	SKU               string                     `json:"sku,omitempty"`
-	PowerState        string                     `json:"powerState,omitempty"`
-	NetworkInterfaces []ObservedNetworkInterface `json:"networkInterfaces,omitempty"`
-	ResetTypes        []string                   `json:"resetTypes,omitzero"`
+	ID                 string                     `json:"id"`
+	UUID               string                     `json:"uuid,omitempty"`
+	Manufacturer       string                     `json:"manufacturer,omitempty"`
+	Model              string                     `json:"model,omitempty"`
+	SerialNumber       string                     `json:"serialNumber,omitempty"`
+	SKU                string                     `json:"sku,omitempty"`
+	PowerState         string                     `json:"powerState,omitempty"`
+	NetworkInterfaces  []ObservedNetworkInterface `json:"networkInterfaces,omitempty"`
+	ResetTypes         []string                   `json:"resetTypes,omitempty"`
+	ResetTypesObserved bool                       `json:"resetTypesObserved,omitempty"`
 }
 
 // ObservedNetworkInterface is one Redfish EthernetInterface.

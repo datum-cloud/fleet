@@ -226,14 +226,14 @@ func observedInventory(inv redfish.Inventory, at metav1.Time, endpoint string) (
 			out.Managers = append(out.Managers, inventory.ObservedManager{ID: clip(m.ID, 253), Model: clip(m.Model, 253), FirmwareVersion: clip(m.FirmwareVersion, 253), NetworkInterfaces: nics(m.NetworkInterfaces)})
 		}
 	}
-	read := cond(inventory.ConditionResetTypesRead, metav1.ConditionTrue, ReasonResetTypesRead, "no System's reset type read failed; an omitted list means the System advertises no list")
+	read := cond(inventory.ConditionResetTypesRead, metav1.ConditionTrue, ReasonResetTypesRead, "no System's reset type read failed")
 	var unread []string
 	for _, s := range inv.Systems {
 		if s.ID != "" && len(out.Systems) < 16 {
-			types, reason, why := resetTypes(s.ResetTypes, s.ResetTypesUnread)
+			types, observed, reason, why := resetTypes(s.ResetTypes, s.ResetTypesAdvertised, s.ResetTypesUnread)
 			out.Systems = append(out.Systems, inventory.ObservedSystem{ID: clip(s.ID, 253), UUID: canonicalUUIDOrEmpty(s.UUID), Manufacturer: clip(s.Manufacturer, 253),
 				Model: clip(s.Model, 253), SerialNumber: clip(s.SerialNumber, 253), SKU: clip(s.SKU, 253), PowerState: clip(s.PowerState, 63), NetworkInterfaces: nics(s.NetworkInterfaces),
-				ResetTypes: types})
+				ResetTypes: types, ResetTypesObserved: observed})
 			if reason != "" {
 				if len(unread) == 0 {
 					read.Reason = reason
@@ -243,44 +243,44 @@ func observedInventory(inv redfish.Inventory, at metav1.Time, endpoint string) (
 		}
 	}
 	if len(unread) > 0 {
-		read.Status, read.Message = metav1.ConditionFalse, "resetTypes is omitted, so unknown, for "+strings.Join(unread, "; ")
+		read.Status, read.Message = metav1.ConditionFalse, "reset types are unknown for "+strings.Join(unread, "; ")
 	}
 	return out, read
 }
 
-// resetTypes keeps the advertised reset types, distinct and nonempty: nil
-// when they are unknown, empty when the BMC advertises an empty list. A read
-// that failed, a list of only blank values, or more than 16 distinct values
-// leaves them unknown with a reason, because a partial list would refuse an
-// action the BMC offers.
-func resetTypes(in []string, unread error) (types []string, reason, why string) {
+// resetTypes keeps the advertised reset types, distinct and nonempty, and
+// reports whether they were observed: true only for an advertised list read
+// without error, which may be empty. A failed read, a list of only blank
+// values, or more than 16 distinct values is unobserved with a reason,
+// because a partial list would refuse an action the BMC offers. A System that
+// advertises no list is unobserved without one.
+func resetTypes(in []string, advertised bool, unread error) (types []string, observed bool, reason, why string) {
 	var status redfish.Status
 	switch {
 	case errors.Is(unread, redfish.ErrUnsupported):
-		return nil, ReasonResetActionMalformed, "the ComputerSystem.Reset action is malformed or not on the System"
+		return nil, false, ReasonResetActionMalformed, "the ComputerSystem.Reset action is malformed or not on the System"
 	case errors.As(unread, &status) && status.Code == 404:
-		return nil, ReasonActionInfoNotFound, "the reset ActionInfo returned HTTP 404"
+		return nil, false, ReasonActionInfoNotFound, "the reset ActionInfo returned HTTP 404"
 	case errors.Is(unread, redfish.ErrMalformed):
-		return nil, ReasonActionInfoMalformed, "the reset ActionInfo is not an ActionInfo document"
+		return nil, false, ReasonActionInfoMalformed, "the reset ActionInfo is not an ActionInfo document"
 	case unread != nil:
-		return nil, ReasonActionInfoUnreadable, "the reset ActionInfo read failed: " + safe(unread)
-	case in == nil:
-		return nil, "", ""
+		return nil, false, ReasonActionInfoUnreadable, "the reset ActionInfo read failed: " + safe(unread)
+	case !advertised:
+		return nil, false, "", ""
 	}
-	types = []string{}
 	for _, v := range in {
 		v = clip(v, 63)
 		if v != "" && !slices.Contains(types, v) {
 			if len(types) == 16 {
-				return nil, ReasonTooManyResetTypes, "the BMC advertises more than 16 reset types"
+				return nil, false, ReasonTooManyResetTypes, "the BMC advertises more than 16 reset types"
 			}
 			types = append(types, v)
 		}
 	}
 	if len(types) == 0 && len(in) != 0 {
-		return nil, ReasonResetActionMalformed, "the BMC advertises only blank reset types"
+		return nil, false, ReasonResetActionMalformed, "the BMC advertises only blank reset types"
 	}
-	return types, "", ""
+	return types, true, "", ""
 }
 
 func clip(s string, n int) string {

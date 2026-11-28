@@ -275,6 +275,7 @@ status:
           sku: TAG0001
           powerState: "On"
           resetTypes: ["On", ForceOff, ForceRestart]
+          resetTypesObserved: true
           networkInterfaces:
             - {id: NIC.1, macAddress: "00:00:5e:00:53:01", linkStatus: LinkUp, speedMbps: 25000}
   conditions: [...]
@@ -332,33 +333,38 @@ the `ComputerSystem.Reset` types the BMC advertises, inline or from the
 System's own ActionInfo, as `resetTypes`. It reads the action's description
 and never invokes it.
 
-| `resetTypes` | Meaning |
-| --- | --- |
-| Omitted (no key) | Unknown. The System advertises no list (no reset action, or one without allowable values), or the list could not be read. |
-| `[]` | The BMC advertises an empty list: it offers no reset type. |
-| `["On", ForceOff]` | The reset types offered. Any type not listed is not offered. |
+| `resetTypesObserved` | `resetTypes` | Meaning |
+| --- | --- | --- |
+| `true` | `["On", ForceOff]` | The BMC advertised these types. Any type not listed is not offered. |
+| `true` | omitted | The BMC advertised an empty list. It offers no reset type. |
+| omitted | omitted | Unknown. The System advertises no list (no reset action, or one without allowable values), or the list could not be read. |
 
-`ResetTypesRead` tells a failed read from an unadvertised list. It is False,
-and `resetTypes` omitted, when the reset action is malformed or not on the
-System, or the list holds only blank values (`ResetActionMalformed`), the ActionInfo is missing
-(`ActionInfoNotFound`), a server error or timeout stops the read
+Readers use `resetTypesObserved`, never whether `resetTypes` is empty: an
+empty list is not serialized, so it is indistinguishable from an omitted one.
+`resetTypesObserved` is per System and true only when this read succeeded.
+
+`ResetTypesRead` explains, for operators, why a System's types are unknown.
+It is False when the reset action is malformed or not on the System, or the
+list holds only blank values (`ResetActionMalformed`), the ActionInfo is
+missing (`ActionInfoNotFound`), a server error or timeout stops the read
 (`ActionInfoUnreadable`), the response is not an ActionInfo
 (`ActionInfoMalformed`), or the BMC advertises more than 16 distinct types
 (`TooManyResetTypes`), since a partial list would refuse a type the BMC
-offers. The message names each affected System. The rest of the inventory is
-kept and `Discovered` stays True. A rejected credential (401 or 403), a pin
-mismatch or an unexpected resource path on the ActionInfo fails the whole read,
-as for any other document. True means no read failed. It does not mean a list
-was recorded: an omitted list with True means the System advertises no list.
+offers. The message names each affected System. True means no read failed,
+not that a list was observed. The rest of the inventory is kept and
+`Discovered` stays True. A rejected credential (401 or 403), a pin mismatch
+or an unexpected resource path on the ActionInfo fails the whole read, as for
+any other document.
 
 A separate condition, rather than a reason on `Discovered` or an event, keeps
-`Discovered` meaning the inventory was read, and puts the outcome in status
-next to the list it qualifies, where a reader finds it after events expire.
-It changes only when a new inventory is recorded.
+`Discovered` meaning the inventory was read, and keeps the explanation in
+status after events expire. It is per Device, so the per-System field carries
+the signal. It changes only when a new inventory is recorded.
 
-Nothing reads `resetTypes` yet. Planned Device power operations will admit an
-action when the list is omitted and check the live BMC, and refuse it when the
-list is empty or does not contain it.
+Nothing reads these fields yet. Planned Device power operations will refuse
+an action with `ResetTypeNotOffered` when `resetTypesObserved` is true and
+`resetTypes` lacks it. When `resetTypesObserved` is omitted they will admit
+it, and the worker's live BMC check decides.
 
 Collections follow `Members@odata.nextLink` for up to 8 pages. Every member
 must sit under its collection. Documents are decoded leniently: only the
@@ -389,10 +395,10 @@ sessions. Basic authentication is used; no Redfish session is created.
 - end to end against an `httptest` TLS service: first contact records the pin
   with no credential sent, then approval yields inventory and
   `IdentityMatched=True`;
-- each `resetTypes` outcome as stored through the status patch: a list, an
-  empty list, or omitted with the `ResetTypesRead` reason, and a status
-  round trip through a disposable API server that keeps `[]` apart from
-  omitted;
+- each reset type outcome as stored through the status patch: observed with a
+  list, observed with an empty list, or unobserved with the `ResetTypesRead`
+  reason, and a status round trip of `resetTypesObserved` through a disposable
+  API server;
 - the Device status schema, the discoverer role, and the shipped Deployment's
   single unprivileged replica.
 
