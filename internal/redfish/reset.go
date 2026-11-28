@@ -57,7 +57,8 @@ func resetTypes(api *gofish.APIClient, sysPath string, raw resetAction) (target 
 	} else if err != nil {
 		return "", nil, false, classify(err)
 	}
-	types, advertised = reset.Allowed, reset.Allowed != nil
+	// With an ActionInfo, only its ResetType values count: an empty inline
+	// list beside an ActionInfo without values is unknown, not offers-none.
 	for _, p := range ai.Parameters {
 		if p.Name == "ResetType" && (p.DataType == "" || p.DataType == "String") && p.AllowableValues != nil {
 			types, advertised = p.AllowableValues, true

@@ -127,6 +127,12 @@ func TestResetTypesStatus(t *testing.T) {
 		"actioninfo without values": {infoReset, func(w http.ResponseWriter, _ *http.Request) {
 			w.Write([]byte(`{"Parameters":[{"Name":"ResetType","DataType":"String"}]}`))
 		}, "}", metav1.ConditionTrue, ReasonResetTypesRead},
+		"inline empty beside actioninfo without values": {`{"#ComputerSystem.Reset":{"target":"/redfish/v1/Systems/1/Actions/ComputerSystem.Reset","ResetType@Redfish.AllowableValues":[],"@Redfish.ActionInfo":"/redfish/v1/Systems/1/ResetActionInfo"}}`,
+			func(w http.ResponseWriter, _ *http.Request) {
+				w.Write([]byte(`{"Parameters":[{"Name":"ResetType","DataType":"String"}]}`))
+			}, "}", metav1.ConditionTrue, ReasonResetTypesRead},
+		"inline empty beside actioninfo empty": {`{"#ComputerSystem.Reset":{"target":"/redfish/v1/Systems/1/Actions/ComputerSystem.Reset","ResetType@Redfish.AllowableValues":[],"@Redfish.ActionInfo":"/redfish/v1/Systems/1/ResetActionInfo"}}`,
+			actionInfo(`[]`), `,"resetTypesObserved":true}`, metav1.ConditionTrue, ReasonResetTypesRead},
 		"no actions":      {"", nil, "}", metav1.ConditionTrue, ReasonResetTypesRead},
 		"no reset action": {`{"#ComputerSystem.Other":{}}`, nil, "}", metav1.ConditionTrue, ReasonResetTypesRead},
 		"no list":         {`{"#ComputerSystem.Reset":{"target":"/redfish/v1/Systems/1/Actions/ComputerSystem.Reset"}}`, nil, "}", metav1.ConditionTrue, ReasonResetTypesRead},
