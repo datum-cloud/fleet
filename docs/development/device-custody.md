@@ -909,6 +909,57 @@ which a test pins, because the coordinator lists every registered kind.
 
 The boot interface is fixed at `primary`, like the allocator's in every mode.
 
+### The Redfish commissioning worker
+
+The Redfish worker for `DeviceCommissioning` is **implemented and inert**. It
+is tested against a TLS BMC stub, and no site registers it yet. The lab
+emulator's adapter reports each target's serial, its one disk and a firmware
+inventory, which a local read with the worker's Redfish client matched to a
+plan's hardware and firmware.
+
+- **Preflight.** It reads the system's identity, processors, memory, storage,
+  network interfaces and firmware inventory with GETs only. A serial number
+  or system UUID other than the admission snapshot's gets no verdict: the
+  operation is refused with `DeviceIdentityMismatch` before anything is sent.
+  Otherwise it compares the hardware and firmware with the plan, and a
+  mismatch is a `Failed` result with nothing sent. The passing evidence is
+  stored before burn-in sends anything, and a resumed worker reuses it.
+- **Collections.** Every member of each hardware and firmware collection is
+  read, following `Members@odata.nextLink`, so no component goes uncounted
+  or unchecked. A collection that reaches 1,024 members or 64 pages, or a
+  Storage controller set that links 1,024 drives, fails the inspection
+  rather than being read in part. Each GET is bounded by the Redfish
+  client's per-request timeout, 30 seconds for a pinned client, and the
+  whole inspection by the operation's deadline.
+- **Firmware.** A baseline component matches the inventory entry whose `Id`
+  it names. Only when no entry has that `Id` does it match by `Name`, and
+  only a `Name` exactly one entry has: a BMC may list a previous version
+  beside the running one under the same name.
+- **Health.** Only `Warning` or `Critical` is unhealthy. Redfish lets a
+  component omit its health, and an omitted health counts as healthy.
+- **Disks.** Drives come from `Storage`, or from `SimpleStorage` when
+  `Storage` yields no disk, as on a BMC that links an empty `Storage`
+  collection. A drive may sit under the System or under a Chassis, and a
+  drive linked twice counts once.
+- **Memory.** An `Absent` or `Disabled` module does not count.
+- **Burn-in.** The site serves one burn-in image, and a plan that names
+  another digest is refused before anything is sent. The worker powers the
+  server off, arms a one-time network boot, powers it on once, and waits for
+  exactly one result receipt. The boot server passes the plan's duration to
+  the image. Burn-in starts when the boot server finished delivering the
+  image, not at power-on, so firmware start and the network boot do not
+  count. It ends at the last time a worker saw the console without the
+  receipt, which is never after the image reported. A worker stores that
+  time at least every 30 seconds while burn-in runs, and exactly when it
+  sees the receipt appear. A worker restarted after the receipt appeared
+  uses the stored time, so a restart can shorten the recorded burn-in but
+  never lengthen it. A burn-in that reported before the plan's duration, or
+  that no worker saw run that long, is a `Failed` result. The boot server
+  and the worker share the site's clock.
+- **Evidence.** Strings the BMC supplies are cut to 128 bytes, and the
+  component lists are dropped before the verdict if the evidence would pass
+  the kind's limit.
+
 ## Points for a person
 
 These need a decision before the increment that depends on them.
