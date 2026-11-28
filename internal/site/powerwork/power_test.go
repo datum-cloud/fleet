@@ -521,3 +521,36 @@ func TestTwoWorkersForOneAssignmentSendOneReset(t *testing.T) {
 		t.Fatalf("%d succeeded, %d resets", succeeded, b.count())
 	}
 }
+
+// TestALiveReadDecidesWhenDiscoveryRecordedNoResetTypes covers an admission
+// whose snapshot names no offered actions, because discovery could not read
+// them. The worker's live read of the BMC decides: an offered action runs,
+// and one the BMC does not offer ends Failed with nothing sent.
+func TestALiveReadDecidesWhenDiscoveryRecordedNoResetTypes(t *testing.T) {
+	for name, offered := range map[string][]string{
+		"the BMC offers the action":         {"On", "ForceOff", "ForceRestart", "PowerCycle"},
+		"the BMC does not offer the action": {"On", "ForceOff"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBMC(t, "On")
+			b.offered = offered
+			spec := staff(ops.PowerForceRestart)
+			work := assignment(b, "op-1", spec)
+			work.Snapshot.Extra = map[string]string{custody.SnapshotResetTypes: "", custody.SnapshotSystemID: "System-1"}
+			result, err := runner(t, b).Run(context.Background(), work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(offered) == 4 {
+				if result.Phase != ops.PhaseSucceeded || b.count() != 1 {
+					t.Fatalf("result = %+v, %d resets", result, b.count())
+				}
+				requireEvidence(t, result, spec)
+				return
+			}
+			if result.Phase != ops.PhaseFailed || result.Reason != ReasonResetTypeNotOffered || b.count() != 0 {
+				t.Fatalf("result = %+v, %d resets, want Failed %s with none sent", result, b.count(), ReasonResetTypeNotOffered)
+			}
+		})
+	}
+}
