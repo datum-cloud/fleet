@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
@@ -86,5 +87,71 @@ func TestADuplicateDeviceWithdrawsTheOffer(t *testing.T) {
 	}
 	if _, err := e.allocator.Allocate(e.ctx, e.request(1)); !errors.Is(err, ErrInsufficientCapacity) {
 		t.Fatalf("the allocator offered a server with a duplicate: %v", err)
+	}
+}
+
+// TestARegressionWithdrawsTheNextOffer commissions a server, stops the
+// projector from writing status, and then regresses its commissioning: a
+// new run that fails, or a plan that replaces the one it passed under. The
+// written status still says Available, but the next Offer reads live
+// evidence, so it is withdrawn and the allocator refuses the server, with
+// no projector pass in between.
+func TestARegressionWithdrawsTheNextOffer(t *testing.T) {
+	for name, regress := range map[string]func(e *env, device *inventory.Device){
+		"a new failed run": func(e *env, device *inventory.Device) {
+			target := e.enrollment[namespace+"/"+device.Name]
+			changed := *target.Hardware
+			changed.CPU.Cores = 4
+			target.Hardware = &changed
+			e.enrollment[namespace+"/"+device.Name] = target
+			operation, err := custody.NewCommissioning(device, e.plan, ops.Creator{Username: "operator@example.com", UID: uid(805)}, "recommission")
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.create(operation)
+			e.until("the new run ends with a Failed verdict", func() bool {
+				if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(operation), operation); err != nil {
+					t.Fatal(err)
+				}
+				return operation.Status.Phase == ops.PhaseSucceeded
+			})
+		},
+		"a replaced plan": func(e *env, _ *inventory.Device) {
+			plan := &ops.DeviceCommissioningPlan{ObjectMeta: metav1.ObjectMeta{Name: "example-plan-v2", Namespace: namespace}, Spec: e.plan.Spec}
+			plan.Spec.Supersedes = []string{e.plan.Name}
+			e.create(plan)
+			approval, err := custody.NewApproval(plan, ops.Creator{Username: "plan-approver@example.com", UID: uid(804)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.create(approval)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := startEnv(t)
+			device := e.server(1)
+			capacity := e.capacity(device.Name)
+			e.until("the projector writes Available", func() bool {
+				if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(capacity), capacity); err != nil {
+					t.Fatal(err)
+				}
+				available := apiMeta.FindStatusCondition(capacity.Status.Conditions, custody.ConditionAvailable)
+				return available != nil && available.Status == metav1.ConditionTrue
+			})
+			e.loop.Capacity = nil
+			regress(e, device)
+			if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(capacity), capacity); err != nil {
+				t.Fatal(err)
+			}
+			if available := apiMeta.FindStatusCondition(capacity.Status.Conditions, custody.ConditionAvailable); available == nil || available.Status != metav1.ConditionTrue {
+				t.Fatalf("status changed without a projector pass: %+v", capacity.Status.Conditions)
+			}
+			if offered, _, err := e.projector.Offer(e.ctx, capacity); err != nil || offered {
+				t.Fatalf("the next Offer after %s: %v %v", name, offered, err)
+			}
+			if _, err := e.allocator.Allocate(e.ctx, e.request(1)); !errors.Is(err, ErrInsufficientCapacity) {
+				t.Fatalf("the allocator offered the server after %s: %v", name, err)
+			}
+		})
 	}
 }
