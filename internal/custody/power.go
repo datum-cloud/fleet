@@ -163,14 +163,26 @@ func checkPower(_ context.Context, admission *Admission) *Refusal {
 	if system == nil {
 		return notCurrent("discovery has not read the system with the recorded UUID")
 	}
-	if !slices.Contains(system.ResetTypes, string(power.Spec.Action)) {
+	// Only reset actions discovery observed prove what the BMC offers.
+	// Otherwise the coordinator admits and the worker's live check at the
+	// BMC decides, with nothing sent if the action is not offered.
+	if resetTypesObserved(system) && !slices.Contains(system.ResetTypes, string(power.Spec.Action)) {
 		return refuse(ReasonResetTypeNotOffered, "the BMC does not offer %s for system %s", power.Spec.Action, system.ID)
 	}
 	return nil
 }
 
+// resetTypesObserved reports whether this discovery pass read the system's
+// advertised reset actions, even an empty list. Without that read, an
+// omitted list may mean the BMC offers none or that the ActionInfo read
+// failed.
+func resetTypesObserved(system *inventory.ObservedSystem) bool {
+	return system.ResetTypesObserved
+}
+
 // powerSnapshot records what the reset-type check read: the power actions
-// the system offered, the system, and when discovery read them.
+// the system offered, the system, and when discovery read them. An empty
+// resetTypes means discovery recorded none.
 func powerSnapshot(admission *Admission) map[string]string {
 	system := discoveredSystem(admission.Device)
 	if system == nil {

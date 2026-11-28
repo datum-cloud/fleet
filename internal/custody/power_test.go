@@ -28,7 +28,9 @@ func (e *env) discoverPower(device *inventory.Device, key string, at time.Time, 
 	e.t.Helper()
 	e.discover(device, key, at)
 	discovery := device.Status.Discovery
-	discovery.Inventory.Systems = []inventory.ObservedSystem{{ID: "1", UUID: device.Spec.Identity.SystemUUID, PowerState: state, ResetTypes: resetTypes}}
+	// A fixture read observes the reset actions whenever it names some; a
+	// test that needs otherwise sets ResetTypesObserved in mutate.
+	discovery.Inventory.Systems = []inventory.ObservedSystem{{ID: "1", UUID: device.Spec.Identity.SystemUUID, PowerState: state, ResetTypes: resetTypes, ResetTypesObserved: len(resetTypes) > 0}}
 	if mutate != nil {
 		mutate(discovery)
 	}
@@ -181,10 +183,12 @@ func TestPowerOperations(t *testing.T) {
 			{name: "the expected system UUID is not the recorded one", reason: ReasonSystemUUIDMismatch, expected: func(*inventory.Device) string { return uid(9999) }},
 			{name: "discovery read the inventory at another endpoint", reason: ReasonDiscoveryNotCurrent, discovery: func(d *inventory.DeviceDiscovery) { d.Inventory.Endpoint = "https://[2001:db8::99]" }},
 			{name: "discovery did not read the recorded system", reason: ReasonDiscoveryNotCurrent, discovery: func(d *inventory.DeviceDiscovery) { d.Inventory.Systems[0].UUID = uid(9998) }},
+			{name: "discovery observed that the BMC offers no reset types", reason: ReasonResetTypeNotOffered, discovery: func(d *inventory.DeviceDiscovery) {
+				d.Inventory.Systems[0].ResetTypes, d.Inventory.Systems[0].ResetTypesObserved = nil, true
+			}},
 			{name: "the BMC does not offer the action", reason: ReasonResetTypeNotOffered, action: ops.PowerCycle, discovery: func(d *inventory.DeviceDiscovery) {
 				d.Inventory.Systems[0].ResetTypes = []string{"On", "ForceOff", "ForceRestart"}
 			}},
-			{name: "discovery offers no reset types", reason: ReasonResetTypeNotOffered, discovery: func(d *inventory.DeviceDiscovery) { d.Inventory.Systems[0].ResetTypes = nil }},
 		} {
 			t.Run(refusal.name, func(t *testing.T) {
 				e := e.sub(t)
@@ -204,6 +208,36 @@ func TestPowerOperations(t *testing.T) {
 				e.settle(device.Name)
 				e.requirePhase(operation, ops.PhaseFailed, refusal.reason)
 				e.requireCustodyUnchanged(device.Name, before)
+			})
+		}
+	})
+
+	t.Run("reset types not observed admit, and the worker's live check refuses at the BMC", func(t *testing.T) {
+		// Neither a nil nor an empty list shows that discovery read the reset
+		// actions: the BMC may offer none, or the ActionInfo read failed.
+		for name, recorded := range map[string][]string{"omitted": nil, "empty": {}} {
+			t.Run(name, func(t *testing.T) {
+				e := e.sub(t)
+				device, key := fresh(e)
+				e.discoverPower(device, key, e.clock.Now(), "On", recorded, nil)
+				operation := e.staffPower(device, ops.PowerForceRestart, device.Spec.Identity.SystemUUID)
+				e.settle(device.Name)
+				e.requirePhase(operation, ops.PhaseAdmitted, "")
+				active := e.custody(device.Name).Spec.ActiveOperation
+				if active == nil || active.Snapshot.Extra[SnapshotResetTypes] != "" {
+					t.Fatalf("active = %+v", active)
+				}
+				// The worker finds the action not offered at the BMC and sends
+				// nothing: the operation ends Failed, with no hold.
+				if err := e.coord.AcceptResult(e.ctx, SiteResult{Site: testSite, Device: device.Name, Operation: active.OperationReference, Fence: active.Fence,
+					Phase: ops.PhaseFailed, Reason: ReasonResetTypeNotOffered}); err != nil {
+					t.Fatal(err)
+				}
+				e.settle(device.Name)
+				e.requirePhase(operation, ops.PhaseFailed, ReasonResetTypeNotOffered)
+				if custody := e.custody(device.Name); custody.Spec.RecoveryHold != nil || custody.Spec.Holder.Type != ops.HolderNone {
+					t.Fatalf("custody = %+v", custody.Spec)
+				}
 			})
 		}
 	})
@@ -830,7 +864,7 @@ func TestPowerChecks(t *testing.T) {
 	device := func() *inventory.Device {
 		return &inventory.Device{Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: uuid}, BMC: &inventory.BMC{Endpoint: "https://[2001:db8::10]"}},
 			Status: inventory.DeviceStatus{Discovery: &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{ObservedAt: metav1.NewTime(now.Add(-time.Hour)), Endpoint: "https://[2001:db8::10]",
-				Systems: []inventory.ObservedSystem{{ID: "1", UUID: strings.ToUpper(uuid), PowerState: "On", ResetTypes: []string{"On", "ForceOff"}}}}}}}
+				Systems: []inventory.ObservedSystem{{ID: "1", UUID: strings.ToUpper(uuid), PowerState: "On", ResetTypes: []string{"On", "ForceOff"}, ResetTypesObserved: true}}}}}}
 	}
 	staff := func(action ops.PowerAction, expected string) ops.Operation {
 		return &ops.DevicePowerOperation{Spec: ops.DevicePowerOperationSpec{OperationEnvelope: ops.OperationEnvelope{Authority: service("r")}, Action: action, ExpectedSystemUUID: expected}}
@@ -849,7 +883,20 @@ func TestPowerChecks(t *testing.T) {
 		{name: "another UUID", operation: staff(ops.PowerOn, uid(2)), want: ReasonSystemUUIDMismatch},
 		{name: "older than twice the interval", operation: staff(ops.PowerOn, uuid), now: now.Add(61 * time.Minute), want: ReasonDiscoveryNotCurrent},
 		{name: "no inventory", operation: provider, device: func(d *inventory.Device) { d.Status.Discovery.Inventory = nil }, want: ReasonDiscoveryNotCurrent},
-		{name: "not offered", operation: staff(ops.PowerForceRestart, uuid), want: ReasonResetTypeNotOffered},
+		{name: "observed reset types with the action", operation: provider},
+		{name: "observed reset types without the action", operation: staff(ops.PowerForceRestart, uuid), want: ReasonResetTypeNotOffered},
+		{name: "observed and empty", operation: provider, device: func(d *inventory.Device) { d.Status.Discovery.Inventory.Systems[0].ResetTypes = nil }, want: ReasonResetTypeNotOffered},
+		// Reset types not observed prove nothing, so the worker's live check
+		// decides.
+		{name: "not observed admits a staff request", operation: staff(ops.PowerForceRestart, uuid), device: func(d *inventory.Device) {
+			d.Status.Discovery.Inventory.Systems[0].ResetTypes, d.Status.Discovery.Inventory.Systems[0].ResetTypesObserved = nil, false
+		}},
+		{name: "not observed admits a provider request", operation: provider, device: func(d *inventory.Device) {
+			d.Status.Discovery.Inventory.Systems[0].ResetTypes, d.Status.Discovery.Inventory.Systems[0].ResetTypesObserved = nil, false
+		}},
+		{name: "a list not observed in this pass proves nothing", operation: staff(ops.PowerForceRestart, uuid), device: func(d *inventory.Device) {
+			d.Status.Discovery.Inventory.Systems[0].ResetTypesObserved = false
+		}},
 	} {
 		t.Run(check.name, func(t *testing.T) {
 			target := device()
