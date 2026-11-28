@@ -184,7 +184,7 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 		case ops.PhaseFailed:
 			c.finishActive(custody, *active, ops.PhaseFailed, result.Reason, result.Message, evidence)
 		case ops.PhaseSucceeded:
-			if hold := spec.RecoveryHold; hold != nil && active.Settles != nil && *active.Settles == heldReference(*hold) {
+			if hold := spec.RecoveryHold; hold != nil && active.Settles != nil && *active.Settles == heldReference(*hold) && kind.settlesWith(evidence) {
 				spec.RecoveryHold = nil
 			}
 			c.finishActive(custody, *active, ops.PhaseSucceeded, result.Reason, result.Message, evidence)

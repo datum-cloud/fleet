@@ -583,7 +583,9 @@ Each value is configurable.
 - A result whose evidence does not match the kind's schema proves nothing, and
   ends `OutcomeUnknown` with `InvalidEvidence`.
 - A settling operation records the hold it settles. If it succeeds, the hold
-  is cleared. If it also ends unknown, its hold replaces the old one.
+  is cleared, unless its kind settles only on some results: a commissioning
+  settles only with a `Passed` verdict. If it also ends unknown, its hold
+  replaces the old one.
 - A `DeviceRecovery` is admitted like any operation and raises the fence. The
   coordinator applies it only after every site serving the Device confirms
   that every worker below that fence stopped. If no site
@@ -626,8 +628,8 @@ Each value is configurable.
   it, so one without an admission record was never admitted and is not held.
 - An operation that ended `OutcomeUnknown` is held again unless something
   later settled it: a succeeded operation with a higher fence whose kind
-  settles the held kind, or a succeeded recovery that cleared that exact
-  hold.
+  settles the held kind with the evidence it recorded, or a succeeded
+  recovery that cleared that exact hold.
 - If several operations would be held, the one with the highest fence is
   held and custody stays `Unverified`, so a `Resolve` must decide and the hold
   is never dropped.
@@ -858,8 +860,15 @@ which a test pins, because the coordinator lists every registered kind.
   differ ignoring case. A client certificate carries no UID, so UIDs are
   compared only when both creators have one, and then they must differ. A plan re-created under the same name has
   another approval name, so it inherits no approval, and no commissioning
-  under the old plan is admitted under it. No role both writes and approves
-  plans, which a test pins.
+  under the old plan is admitted under it.
+- **Two people in IAM.** The username comparison is only the last check. The
+  rule it backs is an IAM rule: the plan author and plan approver roles are
+  never bound to the same principal, nor to groups that share a member, and
+  no role grants both. Fleet does not own IAM bindings, so it cannot refuse
+  such a binding when it is made; the role descriptions state the rule for
+  whoever binds them. A test pins what Fleet packages: no role, counting the
+  roles it inherits, both writes and approves plans, and no packaged
+  PolicyBinding grants one subject both.
 - **Residual window.** Admission reads the plan and its approval before the
   custody update, which re-checks only the Device. A plan revoked in between
   can still be admitted once. No capacity projector reads commissioning yet,
@@ -881,17 +890,22 @@ which a test pins, because the coordinator lists every registered kind.
   content, generation or digest that differs from the plan (`PlanMismatch`), and a plan that is
   not the Device's current plan (`PlanNotCurrent`).
 - **Results.** A proven verdict ends `Succeeded` with result `Passed` or
-  `Failed` in its evidence. A `Passed` result must record the serial number,
-  system UUID and BMC key the admission snapshot holds, hardware that meets
-  the plan, every firmware baseline at its version, and a passed burn-in at
-  least as long as the plan's. A `Failed` result must name the phase and what
-  failed. Other evidence proves nothing, and the operation ends
-  `OutcomeUnknown`. Evidence is limited to 16 KiB.
+  `Failed` in its evidence. Every result must record the serial number,
+  system UUID and BMC key the admission snapshot holds, so no verdict is
+  about another server. A `Passed` result must also record hardware that
+  meets the plan, every firmware baseline at its version, and a passed
+  burn-in at least as long as the plan's. A `Failed` result must name the
+  phase and what failed. Other evidence proves nothing, and the operation
+  ends `OutcomeUnknown`. Evidence is limited to 16 KiB.
 - **Retention.** Each existing Device incarnation's latest succeeded
   commissioning is kept past retention. Once the Device is deleted or
   re-created, the old incarnation's record ages out normally.
-- **Holds.** A later commissioning that ends `Succeeded` settles a
-  commissioning hold. It needs no `Retry`.
+- **Holds.** Only a later commissioning that ends `Succeeded` with a
+  `Passed` result settles a commissioning hold. A `Failed` verdict proves the
+  server unfit, not that an earlier run cut off mid-flash or mid-burn-in
+  left it as the plan says, so the hold and the `Service` holder stay.
+  Rebuild applies the same rule to the evidence the operation recorded. It
+  needs no `Retry`.
 
 The boot interface is fixed at `primary`, like the allocator's in every mode.
 

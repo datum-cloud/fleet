@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -217,9 +218,13 @@ func DeviceCommissioningKind() Kind {
 		SnapshotExtra: func(admission *Admission) map[string]string {
 			return map[string]string{SnapshotSerialNumber: admission.Device.Spec.Identity.Serial}
 		},
-		// A held commissioning is settled by a later one that succeeds. No
-		// Retry is needed: staff create the settling operation directly.
+		// A held commissioning is settled by a later one that passes. A
+		// Failed verdict proves the server is not fit, not that an earlier
+		// run cut off mid-flash or mid-burn-in left it as the plan says, so
+		// it leaves the hold. No Retry is needed: staff create the settling
+		// operation directly.
 		Settles:     []SettleRule{{Held: "DeviceCommissioning"}},
+		SettlesWith: commissioningPassed,
 		KeepsLatest: true,
 		Reasons: []Reason{
 			{Name: ReasonPlanNotQualified, RaisedBy: RaisedByCoordinator},
@@ -304,11 +309,19 @@ func hasBootInterface(device *inventory.Device) bool {
 	return false
 }
 
+// commissioningPassed reports whether validated evidence records a Passed
+// result. Only such a success settles a commissioning hold.
+func commissioningPassed(evidence []byte) bool {
+	var value ops.CommissioningEvidence
+	return json.Unmarshal(evidence, &value) == nil && value.Result == ops.CommissioningPassed
+}
+
 // validateCommissioningEvidence accepts only evidence that proves its
-// verdict. A Passed result records the identity the BMC reported, matching
-// the admission snapshot, hardware that meets the plan, every firmware
-// baseline at its version, and a passed burn-in that ran the plan's
-// duration. A Failed result names the phase and what failed.
+// verdict. Every result records the identity the BMC reported, matching the
+// admission snapshot, so no verdict is about another server. A Passed
+// result also records hardware that meets the plan, every firmware baseline
+// at its version, and a passed burn-in that ran the plan's duration. A
+// Failed result names the phase and what failed.
 func validateCommissioningEvidence(operation ops.Operation, evidence *ops.CommissioningEvidence) error {
 	plan := operation.(*ops.DeviceCommissioning).Spec.Plan
 	switch {
@@ -322,24 +335,11 @@ func validateCommissioningEvidence(operation ops.Operation, evidence *ops.Commis
 	if err := validateSteps(evidence.Steps); err != nil {
 		return err
 	}
-	switch evidence.Result {
-	case ops.CommissioningFailed:
-		if evidence.FailedPhase != ops.PhaseInspect && evidence.FailedPhase != ops.PhaseFirmware && evidence.FailedPhase != ops.PhaseBurnIn {
-			return errors.New("a failed commissioning names the phase that failed")
-		}
-		if len(evidence.Mismatches) == 0 {
-			return errors.New("a failed commissioning says what failed")
-		}
-		return nil
-	case ops.CommissioningPassed:
-	default:
+	if evidence.Result != ops.CommissioningPassed && evidence.Result != ops.CommissioningFailed {
 		return errors.New("the evidence records no result")
 	}
-	if evidence.FailedPhase != "" || len(evidence.Mismatches) != 0 {
-		return errors.New("a passed commissioning records no failure")
-	}
 	if evidence.SerialNumber == "" || evidence.SystemUUID == "" || evidence.BMCPublicKeySHA256 == "" {
-		return errors.New("a passed commissioning records the serial number, system UUID and BMC key it read")
+		return errors.New("a commissioning records the serial number, system UUID and BMC key it read")
 	}
 	// Delivery waits until status records the admission, so the snapshot is
 	// there by the time a result arrives.
@@ -350,6 +350,18 @@ func validateCommissioningEvidence(operation ops.Operation, evidence *ops.Commis
 	if !strings.EqualFold(evidence.SystemUUID, snapshot.SystemUUID) || evidence.BMCPublicKeySHA256 != snapshot.BMCPublicKeySHA256 ||
 		!strings.EqualFold(strings.TrimSpace(evidence.SerialNumber), strings.TrimSpace(snapshot.Extra[SnapshotSerialNumber])) {
 		return errors.New("the identity the commissioning read differs from the admission snapshot")
+	}
+	if evidence.Result == ops.CommissioningFailed {
+		if evidence.FailedPhase != ops.PhaseInspect && evidence.FailedPhase != ops.PhaseFirmware && evidence.FailedPhase != ops.PhaseBurnIn {
+			return errors.New("a failed commissioning names the phase that failed")
+		}
+		if len(evidence.Mismatches) == 0 {
+			return errors.New("a failed commissioning says what failed")
+		}
+		return nil
+	}
+	if evidence.FailedPhase != "" || len(evidence.Mismatches) != 0 {
+		return errors.New("a passed commissioning records no failure")
 	}
 	hw, want := evidence.Hardware, plan.Content.Inspection
 	if hw == nil {

@@ -381,6 +381,20 @@ func TestCommissioning(t *testing.T) {
 			"failed without mismatch": func(v *ops.CommissioningEvidence) {
 				v.Result, v.FailedPhase = ops.CommissioningFailed, ops.PhaseInspect
 			},
+			// A Failed verdict is about this server only if it proves the
+			// same identity a Passed one must.
+			"failed without serial": func(v *ops.CommissioningEvidence) {
+				v.Result, v.FailedPhase, v.Mismatches, v.SerialNumber = ops.CommissioningFailed, ops.PhaseInspect, []string{"x"}, ""
+			},
+			"failed with another serial": func(v *ops.CommissioningEvidence) {
+				v.Result, v.FailedPhase, v.Mismatches, v.SerialNumber = ops.CommissioningFailed, ops.PhaseInspect, []string{"x"}, "serial-other"
+			},
+			"failed with another system uuid": func(v *ops.CommissioningEvidence) {
+				v.Result, v.FailedPhase, v.Mismatches, v.SystemUUID = ops.CommissioningFailed, ops.PhaseBurnIn, []string{"x"}, "00000000-0000-0000-0000-000000000000"
+			},
+			"failed with another key": func(v *ops.CommissioningEvidence) {
+				v.Result, v.FailedPhase, v.Mismatches, v.BMCPublicKeySHA256 = ops.CommissioningFailed, ops.PhaseFirmware, []string{"x"}, strings.Repeat("0", 64)
+			},
 		} {
 			model := "proof-" + strings.ReplaceAll(name, " ", "-")
 			e, device := next(t, model)
@@ -431,6 +445,51 @@ func TestCommissioning(t *testing.T) {
 		if custody := e.custody(device.Name); custody.Spec.RecoveryHold != nil || custody.Spec.Holder.Type != ops.HolderNone {
 			t.Fatalf("custody after the settling commissioning: %+v", custody.Spec)
 		}
+	})
+
+	t.Run("a Failed verdict does not settle a commissioning hold", func(t *testing.T) {
+		e, device := next(t, "failhold")
+		plan := e.plan("failhold-v1", "failhold", planAuthor)
+		e.approve(plan, planApprover)
+		first := e.commission(device, plan, plan.Spec.Content)
+		e.settle(device.Name)
+		e.clock.Advance(CommissioningOverhead + 10*time.Minute + DefaultSkewMargin + time.Second)
+		e.discover(device, e.custodyKey(device), e.clock.Now())
+		e.settle(device.Name)
+		e.requirePhase(first, ops.PhaseOutcomeUnknown, ReasonDeadlineExceeded)
+		e.clock.Advance(-(CommissioningOverhead + 10*time.Minute + DefaultSkewMargin + time.Second))
+		e.discover(device, e.custodyKey(device), e.clock.Now())
+		requireHeld := func(when string) {
+			t.Helper()
+			custody := e.custody(device.Name)
+			if hold := custody.Spec.RecoveryHold; hold == nil || hold.Name != first.Name || custody.Spec.Holder.Type != ops.HolderService {
+				t.Fatalf("custody %s: %+v", when, custody.Spec)
+			}
+		}
+		second := e.commission(device, plan, plan.Spec.Content)
+		e.settle(device.Name)
+		e.requirePhase(second, ops.PhaseAdmitted, "")
+		if err := e.result(device.Name, ops.PhaseSucceeded, e.commissioningEvidence(second, ops.CommissioningFailed)); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+		e.requirePhase(second, ops.PhaseSucceeded, "")
+		requireHeld("after a Failed verdict")
+
+		// Rebuild reads the same rule from the recorded evidence: the Failed
+		// verdict's higher fence does not settle the earlier unknown run.
+		custody := e.custody(device.Name)
+		fence := custody.Spec.Fence
+		custody.Finalizers = nil
+		if err := e.admin.Update(e.ctx, custody); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.admin.Delete(e.ctx, custody); err != nil {
+			t.Fatal(err)
+		}
+		e.sites.report(device.Name, fence)
+		e.settle(device.Name)
+		requireHeld("after rebuild")
 	})
 
 	t.Run("retention keeps each Device's latest succeeded commissioning", func(t *testing.T) {
