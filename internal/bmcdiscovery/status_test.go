@@ -27,15 +27,17 @@ func TestResetTypesStayWithinTheSchema(t *testing.T) {
 	}
 }
 
-// Unknown stays nil and offers-none stays empty, including a list of blanks.
+// Unknown stays nil and offers-none stays empty. A list of only blanks was
+// advertised but is unusable, so it is unknown rather than offers-none.
 func TestResetTypesKeepUnknownApartFromNone(t *testing.T) {
 	if got, reason, _ := resetTypes(nil, nil); got != nil || reason != "" {
 		t.Fatalf("no list = %#v, %s", got, reason)
 	}
-	for _, in := range [][]string{{}, {"", " "}} {
-		if got, reason, _ := resetTypes(in, nil); got == nil || len(got) != 0 || reason != "" {
-			t.Fatalf("%q = %#v, %s", in, got, reason)
-		}
+	if got, reason, _ := resetTypes([]string{}, nil); got == nil || len(got) != 0 || reason != "" {
+		t.Fatalf("empty list = %#v, %s", got, reason)
+	}
+	if got, reason, _ := resetTypes([]string{"", " "}, nil); got != nil || reason != ReasonResetActionMalformed {
+		t.Fatalf("blank list = %#v, %s", got, reason)
 	}
 	for err, want := range map[error]string{
 		redfish.ErrUnsupported:    ReasonResetActionMalformed,

@@ -47,7 +47,7 @@ func resetTypes(api *gofish.APIClient, sysPath string, raw resetAction) (target 
 	if err == nil {
 		var syntax *json.SyntaxError
 		var typed *json.UnmarshalTypeError
-		if err = json.NewDecoder(resp.Body).Decode(&ai); errors.As(err, &syntax) || errors.As(err, &typed) || errors.Is(err, io.EOF) {
+		if err = json.NewDecoder(resp.Body).Decode(&ai); errors.As(err, &syntax) || errors.As(err, &typed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			err = ErrMalformed
 		}
 	}

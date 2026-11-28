@@ -226,7 +226,7 @@ func observedInventory(inv redfish.Inventory, at metav1.Time, endpoint string) (
 			out.Managers = append(out.Managers, inventory.ObservedManager{ID: clip(m.ID, 253), Model: clip(m.Model, 253), FirmwareVersion: clip(m.FirmwareVersion, 253), NetworkInterfaces: nics(m.NetworkInterfaces)})
 		}
 	}
-	read := cond(inventory.ConditionResetTypesRead, metav1.ConditionTrue, ReasonResetTypesRead, "every System's reset types were read")
+	read := cond(inventory.ConditionResetTypesRead, metav1.ConditionTrue, ReasonResetTypesRead, "no System's reset type read failed; an omitted list means the System advertises no list")
 	var unread []string
 	for _, s := range inv.Systems {
 		if s.ID != "" && len(out.Systems) < 16 {
@@ -249,9 +249,10 @@ func observedInventory(inv redfish.Inventory, at metav1.Time, endpoint string) (
 }
 
 // resetTypes keeps the advertised reset types, distinct and nonempty: nil
-// when they are unknown, empty when the BMC offers none. A read that failed,
-// or more than 16 distinct values, leaves them unknown with a reason, because
-// a partial list would refuse an action the BMC offers.
+// when they are unknown, empty when the BMC advertises an empty list. A read
+// that failed, a list of only blank values, or more than 16 distinct values
+// leaves them unknown with a reason, because a partial list would refuse an
+// action the BMC offers.
 func resetTypes(in []string, unread error) (types []string, reason, why string) {
 	var status redfish.Status
 	switch {
@@ -275,6 +276,9 @@ func resetTypes(in []string, unread error) (types []string, reason, why string) 
 			}
 			types = append(types, v)
 		}
+	}
+	if len(types) == 0 && len(in) != 0 {
+		return nil, ReasonResetActionMalformed, "the BMC advertises only blank reset types"
 	}
 	return types, "", ""
 }

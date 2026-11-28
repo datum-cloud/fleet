@@ -124,6 +124,8 @@ func TestResetTypesStatus(t *testing.T) {
 		}, "", metav1.ConditionFalse, ReasonActionInfoUnreadable},
 		"actioninfo malformed": {infoReset, func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`{"Parameters":"none"}`)) }, "", metav1.ConditionFalse, ReasonActionInfoMalformed},
 		"actioninfo not json":  {infoReset, func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`<html>`)) }, "", metav1.ConditionFalse, ReasonActionInfoMalformed},
+		"actioninfo truncated": {infoReset, func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`{"Parameters":[{"Name":"ResetType"`)) }, "", metav1.ConditionFalse, ReasonActionInfoMalformed},
+		"inline blanks":        {strings.Replace(inlineReset, "%s", `[null,""]`, 1), nil, "", metav1.ConditionFalse, ReasonResetActionMalformed},
 		"actions malformed":    {`"not actions"`, nil, "", metav1.ConditionFalse, ReasonResetActionMalformed},
 	} {
 		t.Run(name, func(t *testing.T) {

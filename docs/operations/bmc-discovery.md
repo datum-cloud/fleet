@@ -340,7 +340,7 @@ and never invokes it.
 
 `ResetTypesRead` tells a failed read from an unadvertised list. It is False,
 and `resetTypes` omitted, when the reset action is malformed or not on the
-System (`ResetActionMalformed`), the ActionInfo is missing
+System, or the list holds only blank values (`ResetActionMalformed`), the ActionInfo is missing
 (`ActionInfoNotFound`), a server error or timeout stops the read
 (`ActionInfoUnreadable`), the response is not an ActionInfo
 (`ActionInfoMalformed`), or the BMC advertises more than 16 distinct types
@@ -348,7 +348,8 @@ System (`ResetActionMalformed`), the ActionInfo is missing
 offers. The message names each affected System. The rest of the inventory is
 kept and `Discovered` stays True. A rejected credential (401 or 403), a pin
 mismatch or an unexpected resource path on the ActionInfo fails the whole read,
-as for any other document.
+as for any other document. True means no read failed. It does not mean a list
+was recorded: an omitted list with True means the System advertises no list.
 
 A separate condition, rather than a reason on `Discovered` or an event, keeps
 `Discovered` meaning the inventory was read, and puts the outcome in status
