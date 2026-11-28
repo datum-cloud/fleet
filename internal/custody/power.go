@@ -3,6 +3,7 @@ package custody
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -95,6 +96,7 @@ func DevicePowerOperationKind() Kind {
 		SnapshotExtra:    powerSnapshot,
 		Evidence:         StrictEvidence(powerEvidenceLimit, validatePowerEvidence),
 		EvidenceRequired: true,
+		ProvesSuccess:    TypedProof(provePowerSuccess),
 		RecoverySettle:   settlePower,
 	}
 }
@@ -141,18 +143,25 @@ func checkPower(_ context.Context, admission *Admission) *Refusal {
 		}
 	}
 	// The facts below must come from a read of the current BMC within twice
-	// the discovery interval.
+	// the discovery interval. Discovery that is not current can return, so
+	// a provider operation waits for it for as long again; a staff one
+	// fails at once.
 	discovery := device.Status.Discovery
 	maxAge := 2 * admission.DiscoveryInterval
+	notCurrent := func(format string, args ...any) *Refusal {
+		refusal := refuse(ReasonDiscoveryNotCurrent, format, args...)
+		refusal.Wait = maxAge
+		return refusal
+	}
 	if discovery == nil || discovery.Inventory == nil || device.Spec.BMC == nil || discovery.Inventory.Endpoint != device.Spec.BMC.Endpoint {
-		return refuse(ReasonDiscoveryNotCurrent, "discovery has not read the inventory at the current BMC endpoint")
+		return notCurrent("discovery has not read the inventory at the current BMC endpoint")
 	}
 	if age := admission.Now.Sub(discovery.Inventory.ObservedAt.Time); age > maxAge {
-		return refuse(ReasonDiscoveryNotCurrent, "discovery last read the BMC %s ago; the limit is %s", age.Truncate(time.Second), maxAge)
+		return notCurrent("discovery last read the BMC %s ago; the limit is %s", age.Truncate(time.Second), maxAge)
 	}
 	system := discoveredSystem(device)
 	if system == nil {
-		return refuse(ReasonDiscoveryNotCurrent, "discovery has not read the system with the recorded UUID")
+		return notCurrent("discovery has not read the system with the recorded UUID")
 	}
 	if !slices.Contains(system.ResetTypes, string(power.Spec.Action)) {
 		return refuse(ReasonResetTypeNotOffered, "the BMC does not offer %s for system %s", power.Spec.Action, system.ID)
@@ -230,6 +239,32 @@ func validatePowerEvidence(operation ops.Operation, evidence *ops.PowerEvidence)
 		}
 	default:
 		return errors.New("resetEvidence is LastResetTime or ObservedOff")
+	}
+	return nil
+}
+
+// provePowerSuccess accepts a Succeeded result only with evidence of the
+// requested power state, read after the command, and for a restart or power
+// cycle, proof of the reset. A server already in the requested state needs
+// no command: both reads then show that state.
+func provePowerSuccess(operation ops.Operation, evidence *ops.PowerEvidence) error {
+	action := operation.(*ops.DevicePowerOperation).Spec.Action
+	want := ops.PowerStateOn
+	if action == ops.PowerForceOff {
+		want = ops.PowerStateOff
+	}
+	if evidence.Power == nil || evidence.Power.Before == nil || evidence.Power.After == nil {
+		return errors.New("a power success needs power.before and power.after")
+	}
+	before, after := evidence.Power.Before, evidence.Power.After
+	if after.State != want {
+		return fmt.Errorf("%s needs power.after %s, not %s", action, want, after.State)
+	}
+	switch {
+	case action.Resets() && (evidence.RequestSentAt == nil || evidence.ResetEvidence == ""):
+		return fmt.Errorf("%s needs the command and proof of the reset", action)
+	case evidence.RequestSentAt == nil && before.State != want:
+		return fmt.Errorf("the server was %s before, so %s needs the command", before.State, action)
 	}
 	return nil
 }
