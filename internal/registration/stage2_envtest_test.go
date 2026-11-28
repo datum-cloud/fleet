@@ -8,6 +8,8 @@ import (
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/capacity"
 	"go.datum.net/fleet/internal/controller"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -140,6 +142,69 @@ func TestStageTwoEnablesRegisteredCapacity(t *testing.T) {
 		}
 		if err := operator.Delete(ctx, current(registered)); err != nil {
 			t.Fatalf("removing orphaned capacity: %v", err)
+		}
+	})
+
+	// Callers without system:masters, each missing one permission. The API
+	// server refuses a verb the caller lacks on the capacity; the webhook's
+	// own review refuses a caller who cannot read the Device.
+	t.Run("a caller without a permission is refused", func(t *testing.T) {
+		grant := func(user string, capacityVerbs []string, deviceGet bool) client.Client {
+			t.Helper()
+			rules := []rbacv1.PolicyRule{{APIGroups: []string{metal.GroupVersion.Group}, Resources: []string{"machinecapacities"}, Verbs: capacityVerbs}}
+			if deviceGet {
+				rules = append(rules, rbacv1.PolicyRule{APIGroups: []string{inventory.GroupVersion.Group}, Resources: []string{"devices"}, Verbs: []string{"get"}})
+			}
+			if err := api.admin.Create(ctx, &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: user, Namespace: "default"}, Rules: rules}); err != nil {
+				t.Fatal(err)
+			}
+			if err := api.admin.Create(ctx, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: user, Namespace: "default"}, RoleRef: rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: user},
+				Subjects: []rbacv1.Subject{{APIGroup: "rbac.authorization.k8s.io", Kind: "User", Name: user}}}); err != nil {
+				t.Fatal(err)
+			}
+			return api.actor(user)
+		}
+		enabled := func(registered *metal.MachineCapacity) *metal.MachineCapacity {
+			next := current(registered)
+			next.Spec.AllocationPolicy, next.Spec.CleaningPolicyRef.Name = "Enabled", "tenant-reuse"
+			next.Labels = map[string]string{PoolLabel: "general"}
+			return next
+		}
+		registered := register(api.device("permission", "default", "permission-serial", "a3333333-3333-3333-3333-333333333333"))
+		// Give the capacity a pool while Disabled, so enabling changes only
+		// the policy fields the stage-2 rules allow.
+		if err := edit(registered, "Disabled", "tenant-reuse", "general"); err != nil {
+			t.Fatal(err)
+		}
+
+		noUpdate := grant("no-update", []string{"get", "delete"}, true)
+		if err := noUpdate.Update(ctx, enabled(registered)); !apierrors.IsForbidden(err) {
+			t.Fatalf("a caller without update enabled the capacity: %v", err)
+		}
+		noDeviceRead := grant("no-device-read", []string{"get", "update", "delete"}, false)
+		requireDenied(t, noDeviceRead.Update(ctx, enabled(registered)), "current get permission on devices is required")
+		if policy := current(registered).Spec.AllocationPolicy; policy != "Disabled" {
+			t.Fatalf("a refused caller changed the capacity: %s", policy)
+		}
+
+		// The Device is Retired, so the capacity is removable by a caller
+		// who has every permission the delete needs.
+		device := &inventory.Device{}
+		if err := api.admin.Get(ctx, client.ObjectKey{Namespace: "default", Name: "permission"}, device); err != nil {
+			t.Fatal(err)
+		}
+		api.retire(device)
+		noDelete := grant("no-delete", []string{"get", "update"}, true)
+		if err := noDelete.Delete(ctx, current(registered)); !apierrors.IsForbidden(err) {
+			t.Fatalf("a caller without delete removed the capacity: %v", err)
+		}
+		requireDenied(t, noDeviceRead.Delete(ctx, current(registered)), "current get permission on devices is required")
+		if !api.exists(registered) {
+			t.Fatal("a refused caller removed the capacity")
+		}
+		allowed := grant("capacity-remover", []string{"get", "delete"}, true)
+		if err := allowed.Delete(ctx, current(registered)); err != nil {
+			t.Fatalf("a caller with every permission: %v", err)
 		}
 	})
 
