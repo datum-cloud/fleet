@@ -44,6 +44,9 @@ type InventorySystem struct {
 	PowerState   string
 	// NetworkInterfaces are the System's EthernetInterfaces.
 	NetworkInterfaces []NetworkInterface
+	// ResetTypes are the ComputerSystem.Reset types the System advertises.
+	// Discovery reads them and never invokes the action.
+	ResetTypes []string
 }
 
 // NetworkInterface is one Redfish EthernetInterface.
@@ -59,7 +62,8 @@ type NetworkInterface struct {
 // action, so it cannot change power, boot or any setting. Documents are
 // decoded leniently: only the named properties are read, and a vendor
 // property with an off-schema type elsewhere in a document is ignored. Any
-// failed read fails the whole observation; nothing partial is returned.
+// failed read fails the whole observation; nothing partial is returned. The
+// optional reset types are the exception: see below.
 func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 	api, err := c.connect(ctx)
 	if err != nil {
@@ -109,6 +113,9 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 				SKU                string
 				PowerState         string
 				EthernetInterfaces link
+				// Decoded on its own below, so an off-schema action
+				// annotation cannot fail the rest of the System.
+				Actions json.RawMessage
 			}
 			if err := getJSON(api, p, &doc); err != nil {
 				return Inventory{}, err
@@ -117,8 +124,21 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 			if err != nil {
 				return Inventory{}, err
 			}
-			inv.Systems = append(inv.Systems, InventorySystem{ID: doc.ID, UUID: canonicalUUID(doc.UUID), Manufacturer: doc.Manufacturer,
-				Model: doc.Model, SerialNumber: doc.SerialNumber, SKU: doc.SKU, PowerState: doc.PowerState, NetworkInterfaces: nics})
+			system := InventorySystem{ID: doc.ID, UUID: canonicalUUID(doc.UUID), Manufacturer: doc.Manufacturer,
+				Model: doc.Model, SerialNumber: doc.SerialNumber, SKU: doc.SKU, PowerState: doc.PowerState, NetworkInterfaces: nics}
+			// Reset types are optional. Malformed actions, a reset target or
+			// ActionInfo off the System, or an ActionInfo that cannot be read
+			// records none and keeps the rest of the inventory. Only a
+			// rejected credential, pin or identity fails the read.
+			var raw resetAction
+			if json.Unmarshal(doc.Actions, &raw.Actions) == nil && raw.Actions.Reset.Target != "" {
+				if _, types, err := resetTypes(api, p, raw); err == nil {
+					system.ResetTypes = types
+				} else if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrPinMismatch) || errors.Is(err, ErrIdentity) {
+					return Inventory{}, err
+				}
+			}
+			inv.Systems = append(inv.Systems, system)
 		}
 	}
 	return inv, nil
