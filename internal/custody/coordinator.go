@@ -787,6 +787,10 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 	}
 	// Precondition 4: one active operation.
 	if custody.Spec.ActiveOperation != nil || (row.Queue && queueAhead) {
+		if row.Queue && custody.Spec.ActiveOperation == nil {
+			// An older queued operation is waiting, such as for discovery.
+			return decision{phase: ops.PhasePending, reason: ReasonOperationInProgress, message: "waiting for an older queued operation"}
+		}
 		if row.Queue {
 			return decision{phase: ops.PhasePending, reason: ReasonOperationInProgress, message: "waiting for the running operation"}
 		}
@@ -798,6 +802,9 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 	// that is not recorded, is the one reported.
 	if kind.Check != nil {
 		if refusal := c.Registry.declaredRefusal(kind.GVK.Kind, settleHookKind(kind, row, custody), kind.Check(ctx, admission)); refusal != nil {
+			if since := waitingSince(operation, custody); row.Queue && refusal.Wait > 0 && now.Before(since.Add(refusal.Wait)) {
+				return decision{phase: ops.PhasePending, reason: refusal.Reason, message: "waiting: " + refusal.Message}
+			}
 			return fail(refusal.Reason, "%s", refusal.Message)
 		}
 	}
@@ -823,6 +830,18 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 		}
 	}
 	return decision{row: row, settles: settles, extra: extra}
+}
+
+// waitingSince is when the operation could first have been admitted: when it
+// was created, or when the Device's last operation finished, if later. A
+// Check refusal that waits counts its bound from here, so time spent queued
+// behind another operation or a hold does not use the bound up.
+func waitingSince(operation ops.Operation, custody *ops.DeviceCustody) time.Time {
+	since := operation.GetCreationTimestamp().Time
+	if last := custody.Spec.LastResult; last != nil && last.FinishedAt.After(since) {
+		since = last.FinishedAt.Time
+	}
+	return since
 }
 
 // wait returns Pending for queue rows and Failed otherwise.

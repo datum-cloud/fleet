@@ -75,6 +75,9 @@ const (
 	reasonTestRefuse = "TestRefused"
 	reasonTestUUID   = "TestSystemUUIDNotRecorded"
 	testDeadline     = 10 * time.Minute
+	// testWait bounds the test kinds' waiting refusal.
+	testWait            = 5 * time.Minute
+	testReadyAnnotation = "test.fleet.datumapis.com/ready"
 )
 
 // testEvidence is the test kinds' typed result evidence.
@@ -90,6 +93,18 @@ func testKinds() []Kind {
 			return refuse(reasonTestRefuse, "the test kind refuses this input")
 		case "undeclared":
 			return refuse("Unlisted", "the test kind refuses with a reason it never declared")
+		case "wait":
+			// A condition that can clear by itself, as power's discovery
+			// that has not read the BMC lately.
+			if admission.Device.Annotations[testReadyAnnotation] == "" {
+				refusal := refuse(reasonTestRefuse, "the test kind waits for its Device to be ready")
+				refusal.Wait = testWait
+				return refusal
+			}
+		case "wait-undeclared":
+			refusal := refuse("Unlisted", "the test kind waits with a reason it never declared")
+			refusal.Wait = testWait
+			return refusal
 		case "needs-uuid":
 			// A kind's own, more specific reason, as power's
 			// SystemUUIDNotRecorded.

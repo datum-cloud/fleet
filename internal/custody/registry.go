@@ -88,7 +88,8 @@ type Kind struct {
 	BootInterface func(ops.Operation) string
 	// Check runs kind-specific admission checks after the shared
 	// preconditions pass and before the custody update. A non-nil refusal
-	// ends the operation Failed with that reason, and nothing is sent.
+	// ends the operation Failed with that reason, and nothing is sent,
+	// unless the refusal sets Wait and the operation's row queues.
 	Check func(context.Context, *Admission) *Refusal
 	// Settles lists the held kinds a success of this kind settles. It may be
 	// empty: a kind whose holds only a DeviceRecovery settles, such as power,
@@ -111,13 +112,19 @@ type Kind struct {
 	// It sees the same Device the checks saw.
 	SnapshotExtra func(*Admission) map[string]string
 	// Evidence validates the kind's typed, bounded result evidence against
-	// the operation it is for, such as requiring reset proof for a restart,
-	// and returns it in canonical form. Nil means the kind's results carry
-	// none.
+	// the operation it is for, and returns it in canonical form. It sees
+	// every phase's evidence, so it checks only what holds for all of them.
+	// Nil means the kind's results carry none.
 	Evidence func(ops.Operation, []byte) ([]byte, error)
 	// EvidenceRequired means a Succeeded result without evidence proves
 	// nothing and ends OutcomeUnknown.
 	EvidenceRequired bool
+	// ProvesSuccess, when set, checks that a Succeeded result's canonical
+	// evidence proves the success, such as reset proof for a restart. An
+	// error ends the operation OutcomeUnknown with InvalidEvidence, so a
+	// success it cannot prove never counts as one. It needs
+	// EvidenceRequired.
+	ProvesSuccess func(ops.Operation, []byte) error
 	// RecoverySettle validates DeviceRecovery Settle evidence for a hold of
 	// this kind. A kind without it cannot be settled by a DeviceRecovery.
 	RecoverySettle func(context.Context, *RecoverySettleContext) *Refusal
@@ -213,6 +220,16 @@ type ApplyContext struct {
 type Refusal struct {
 	Reason  string
 	Message string
+	// Wait, on a Check refusal, means the condition can clear by itself,
+	// such as discovery that has not read the BMC lately. An operation on a
+	// queue row then waits in Pending with the reason, for at most Wait
+	// after it was created or the Device's last operation finished,
+	// whichever is later, and only then ends Failed. Rebuilt custody has no
+	// last operation, so the bound then counts from creation. A waiting
+	// operation holds back later queued operations on the Device, as one
+	// waiting for current discovery does. Any other row's operation ends
+	// Failed at once. Zero never waits.
+	Wait time.Duration
 }
 
 func (r *Refusal) Error() string { return r.Reason + ": " + r.Message }
@@ -291,6 +308,9 @@ func (r *Registry) Register(kind Kind) error {
 	}
 	if kind.EvidenceRequired && kind.Evidence == nil {
 		return fmt.Errorf("%s: required evidence needs a validator", name)
+	}
+	if kind.ProvesSuccess != nil && !kind.EvidenceRequired {
+		return fmt.Errorf("%s: proof of success needs required evidence", name)
 	}
 	if !kind.Effectful && kind.Apply == nil {
 		return fmt.Errorf("%s: a non-effectful kind needs Apply", name)
@@ -398,6 +418,18 @@ func SpecDigest(spec any) (string, error) {
 	}
 	sum := sha256.Sum256(data)
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+// TypedProof returns a ProvesSuccess function that decodes canonical evidence
+// into T and runs prove with the operation the evidence is for.
+func TypedProof[T any](prove func(ops.Operation, *T) error) func(ops.Operation, []byte) error {
+	return func(operation ops.Operation, canonical []byte) error {
+		value := new(T)
+		if err := json.Unmarshal(canonical, value); err != nil {
+			return fmt.Errorf("evidence does not match the kind's schema: %w", err)
+		}
+		return prove(operation, value)
+	}
 }
 
 // StrictEvidence returns an Evidence function that decodes into T, rejecting
