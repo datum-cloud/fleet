@@ -59,6 +59,14 @@ type Kind struct {
 	Name func(ops.Operation) string
 	// Deadline is how long the site may work on an admitted operation.
 	Deadline time.Duration
+	// DeadlineFor, when set, replaces Deadline with one derived from the
+	// operation's own inputs, such as a commissioning plan's burn-in
+	// duration.
+	DeadlineFor func(ops.Operation) time.Duration
+	// KeepsLatest means retention keeps each Device's latest succeeded
+	// operation of this kind, because it is evidence another reader needs,
+	// such as the capacity projector reading the latest commissioning.
+	KeepsLatest bool
 	// Effectful kinds can reach the server. A non-effectful kind, such as
 	// DeviceRecovery, that passes its deadline ends Failed: nothing it does
 	// can leave the server in an unknown state.
@@ -86,6 +94,11 @@ type Kind struct {
 	// empty: a kind whose holds only a DeviceRecovery settles, such as power,
 	// settles no hold itself.
 	Settles []SettleRule
+	// SettlesWith, when set, decides from a success's canonical evidence
+	// whether it settles the hold it was admitted to settle. A success it
+	// rejects ends Succeeded and leaves the hold in place. Nil means every
+	// success settles.
+	SettlesWith func(evidence []byte) bool
 	// Retryable means a DeviceRecovery with Retry applies to this kind's
 	// holds: it lets the held operation's requester create one settling
 	// operation.
@@ -118,6 +131,12 @@ type Kind struct {
 	// any. Rebuild reads it to tell a settled unknown outcome from one that
 	// is still held.
 	Clears func(ops.Operation) *ops.HeldOperationReference
+}
+
+// settlesWith reports whether a success with this evidence settles the hold
+// it was admitted to settle.
+func (k *Kind) settlesWith(evidence []byte) bool {
+	return k.SettlesWith == nil || k.SettlesWith(evidence)
 }
 
 func (k *Kind) checksDiscovery(operation ops.Operation) bool {
