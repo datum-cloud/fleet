@@ -4,7 +4,7 @@ metadata:
   name: fleet.datumapis.com-capacity-projector
   annotations:
     kubernetes.io/display-name: Fleet Capacity Projector
-    kubernetes.io/description: The only writer of MachineCapacity status. Derives Prepared, Healthy, Available and the hardware from commissioning, discovery and custody evidence.
+    kubernetes.io/description: The only writer of MachineCapacity status. Derives Prepared, Healthy, Available and the hardware from commissioning, discovery and custody evidence. Bound on the provider project, it reads Devices in every namespace, a deliberate widening so a duplicate identity in another namespace withdraws the offer.
 spec:
   launchStage: Alpha
   includedPermissions:
