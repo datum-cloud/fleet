@@ -9,8 +9,8 @@ import (
 
 // resetTypes returns the ComputerSystem.Reset types a System advertises,
 // inline or through its ActionInfo, and the action target. Both must belong to
-// the System at sysPath. It issues at most one GET, of the ActionInfo, and
-// never invokes the action.
+// the System at sysPath, and the ActionInfo must not sit under its Actions. It
+// issues at most one GET, of the ActionInfo, and never invokes the action.
 func resetTypes(api *gofish.APIClient, sysPath string, raw resetAction) (target string, types []string, err error) {
 	reset := raw.Actions.Reset
 	target, err = cleanPath(reset.Target)
@@ -21,7 +21,7 @@ func resetTypes(api *gofish.APIClient, sysPath string, raw resetAction) (target 
 		return target, reset.Allowed, nil
 	}
 	info, err := cleanPath(reset.Info)
-	if err != nil || !strings.HasPrefix(info, sysPath+"/") {
+	if err != nil || !strings.HasPrefix(info, sysPath+"/") || strings.Contains(info+"/", "/Actions/") {
 		return "", nil, fmt.Errorf("%w: ActionInfo not on the System", ErrUnsupported)
 	}
 	// Not schemas.ActionInfo: its typed decode rejects the whole document

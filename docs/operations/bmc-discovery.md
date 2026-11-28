@@ -329,10 +329,12 @@ Service root, then every Manager and every ComputerSystem (up to 16 of each),
 with each one's EthernetInterfaces (up to 32). For each System it records
 the `ComputerSystem.Reset` types the BMC advertises, inline or from the
 System's own ActionInfo, as `resetTypes`. It reads the action's description
-and never invokes it. A reset target or ActionInfo off the System, or an
-ActionInfo that cannot be read, records none and keeps the rest of the
-inventory. A rejected credential on the ActionInfo, such as a 403, fails the
-read like any other rejected credential. Nothing reads `resetTypes` yet: it is
+and never invokes it. It keeps at most 16 distinct values. Malformed actions,
+a reset target off the System, an ActionInfo off the System or under its
+Actions, or an ActionInfo that cannot be read (missing, malformed, a server
+error or a timeout) records none and keeps the rest of the inventory. A
+rejected credential (401 or 403), a pin mismatch or an unexpected resource
+path on the ActionInfo fails the read. Nothing reads `resetTypes` yet: it is
 recorded for planned Device power operations, which will refuse an action the
 server does not offer.
 
