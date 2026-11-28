@@ -44,9 +44,13 @@ type InventorySystem struct {
 	PowerState   string
 	// NetworkInterfaces are the System's EthernetInterfaces.
 	NetworkInterfaces []NetworkInterface
-	// ResetTypes are the ComputerSystem.Reset types the System advertises.
+	// ResetTypes are the ComputerSystem.Reset types the System advertises:
+	// nil when it advertises no list, empty when it advertises an empty one.
 	// Discovery reads them and never invokes the action.
 	ResetTypes []string
+	// ResetTypesUnread is why the reset types could not be read, with
+	// ResetTypes nil. The rest of the System is still read.
+	ResetTypesUnread error
 }
 
 // NetworkInterface is one Redfish EthernetInterface.
@@ -63,7 +67,9 @@ type NetworkInterface struct {
 // decoded leniently: only the named properties are read, and a vendor
 // property with an off-schema type elsewhere in a document is ignored. Any
 // failed read fails the whole observation; nothing partial is returned. The
-// optional reset types are the exception: see below.
+// optional reset types are the exception: an unreadable reset action is
+// recorded per System, and only a rejected credential, pin or identity fails
+// the read.
 func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 	api, err := c.connect(ctx)
 	if err != nil {
@@ -126,17 +132,8 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 			}
 			system := InventorySystem{ID: doc.ID, UUID: canonicalUUID(doc.UUID), Manufacturer: doc.Manufacturer,
 				Model: doc.Model, SerialNumber: doc.SerialNumber, SKU: doc.SKU, PowerState: doc.PowerState, NetworkInterfaces: nics}
-			// Reset types are optional. Malformed actions, a reset target or
-			// ActionInfo off the System, or an ActionInfo that cannot be read
-			// records none and keeps the rest of the inventory. Only a
-			// rejected credential, pin or identity fails the read.
-			var raw resetAction
-			if json.Unmarshal(doc.Actions, &raw.Actions) == nil && raw.Actions.Reset.Target != "" {
-				if _, types, err := resetTypes(api, p, raw); err == nil {
-					system.ResetTypes = types
-				} else if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrPinMismatch) || errors.Is(err, ErrIdentity) {
-					return Inventory{}, err
-				}
+			if system.ResetTypes, system.ResetTypesUnread, err = systemResetTypes(api, p, doc.Actions); err != nil {
+				return Inventory{}, err
 			}
 			inv.Systems = append(inv.Systems, system)
 		}

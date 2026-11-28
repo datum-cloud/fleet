@@ -296,6 +296,7 @@ lowercase canonical. Power state is an observation; discovery never changes it.
 | `Discovered` | `InventoryRead`; False for a definite refusal (the reason above); Unknown `Unreachable`, `ReadFailed` |
 | `IdentityMatched` | `Matched`; False `SystemUUIDMismatch`, `SerialMismatch`, `ModelMismatch`; Unknown `NotObserved`, `StaleObservation`, `AmbiguousSystem` |
 | `PublicKeyUnique` | `Unique`; False `SharedPublicKey`; Unknown `NotObserved` |
+| `ResetTypesRead` | `ResetTypesRead`; False `ResetActionMalformed`, `ActionInfoNotFound`, `ActionInfoUnreadable`, `ActionInfoMalformed`, `TooManyResetTypes`. Set with each recorded inventory; see [What is read](#what-is-read) |
 
 Messages never carry a URL, credential, header or response body.
 
@@ -329,14 +330,34 @@ Service root, then every Manager and every ComputerSystem (up to 16 of each),
 with each one's EthernetInterfaces (up to 32). For each System it records
 the `ComputerSystem.Reset` types the BMC advertises, inline or from the
 System's own ActionInfo, as `resetTypes`. It reads the action's description
-and never invokes it. It keeps at most 16 distinct values. Malformed actions,
-a reset target off the System, an ActionInfo off the System or under its
-Actions, or an ActionInfo that cannot be read (missing, malformed, a server
-error or a timeout) records none and keeps the rest of the inventory. A
-rejected credential (401 or 403), a pin mismatch or an unexpected resource
-path on the ActionInfo fails the read. Nothing reads `resetTypes` yet: it is
-recorded for planned Device power operations, which will refuse an action the
-server does not offer.
+and never invokes it.
+
+| `resetTypes` | Meaning |
+| --- | --- |
+| Omitted (no key) | Unknown. The System advertises no list (no reset action, or one without allowable values), or the list could not be read. |
+| `[]` | The BMC advertises an empty list: it offers no reset type. |
+| `["On", ForceOff]` | The reset types offered. Any type not listed is not offered. |
+
+`ResetTypesRead` tells a failed read from an unadvertised list. It is False,
+and `resetTypes` omitted, when the reset action is malformed or not on the
+System (`ResetActionMalformed`), the ActionInfo is missing
+(`ActionInfoNotFound`), a server error or timeout stops the read
+(`ActionInfoUnreadable`), the response is not an ActionInfo
+(`ActionInfoMalformed`), or the BMC advertises more than 16 distinct types
+(`TooManyResetTypes`), since a partial list would refuse a type the BMC
+offers. The message names each affected System. The rest of the inventory is
+kept and `Discovered` stays True. A rejected credential (401 or 403), a pin
+mismatch or an unexpected resource path on the ActionInfo fails the whole read,
+as for any other document.
+
+A separate condition, rather than a reason on `Discovered` or an event, keeps
+`Discovered` meaning the inventory was read, and puts the outcome in status
+next to the list it qualifies, where a reader finds it after events expire.
+It changes only when a new inventory is recorded.
+
+Nothing reads `resetTypes` yet. Planned Device power operations will admit an
+action when the list is omitted and check the live BMC, and refuse it when the
+list is empty or does not contain it.
 
 Collections follow `Members@odata.nextLink` for up to 8 pages. Every member
 must sit under its collection. Documents are decoded leniently: only the
@@ -367,6 +388,10 @@ sessions. Basic authentication is used; no Redfish session is created.
 - end to end against an `httptest` TLS service: first contact records the pin
   with no credential sent, then approval yields inventory and
   `IdentityMatched=True`;
+- each `resetTypes` outcome as stored through the status patch: a list, an
+  empty list, or omitted with the `ResetTypesRead` reason, and a status
+  round trip through a disposable API server that keeps `[]` apart from
+  omitted;
 - the Device status schema, the discoverer role, and the shipped Deployment's
   single unprivileged replica.
 

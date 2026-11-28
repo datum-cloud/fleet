@@ -190,8 +190,8 @@ type DeviceStatus struct {
 	// Discovery holds the latest observations. A failed attempt never clears
 	// them: each keeps its own time and endpoint.
 	Discovery *DeviceDiscovery `json:"discovery,omitempty"`
-	// Conditions are Reachable, Authenticated, Discovered, IdentityMatched and
-	// PublicKeyUnique.
+	// Conditions are Reachable, Authenticated, Discovered, IdentityMatched,
+	// PublicKeyUnique and ResetTypesRead.
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
@@ -202,6 +202,7 @@ const (
 	ConditionDiscovered      = "Discovered"
 	ConditionIdentityMatched = "IdentityMatched"
 	ConditionPublicKeyUnique = "PublicKeyUnique"
+	ConditionResetTypesRead  = "ResetTypesRead"
 )
 
 // DeviceDiscovery is the retained BMC observation of a Device.
@@ -257,7 +258,9 @@ type ObservedManager struct {
 
 // ObservedSystem is one Redfish ComputerSystem. PowerState is an observation
 // only; discovery never changes power. ResetTypes are the ComputerSystem.Reset
-// types the BMC advertises for the System, read but never invoked.
+// types the BMC advertises for the System, read but never invoked: omitted
+// (nil) when they are unknown, an empty list when the BMC offers none. Use
+// omitzero, not omitempty, so an empty list is kept.
 type ObservedSystem struct {
 	ID                string                     `json:"id"`
 	UUID              string                     `json:"uuid,omitempty"`
@@ -267,7 +270,7 @@ type ObservedSystem struct {
 	SKU               string                     `json:"sku,omitempty"`
 	PowerState        string                     `json:"powerState,omitempty"`
 	NetworkInterfaces []ObservedNetworkInterface `json:"networkInterfaces,omitempty"`
-	ResetTypes        []string                   `json:"resetTypes,omitempty"`
+	ResetTypes        []string                   `json:"resetTypes,omitzero"`
 }
 
 // ObservedNetworkInterface is one Redfish EthernetInterface.

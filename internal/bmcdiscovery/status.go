@@ -66,6 +66,12 @@ const (
 	ReasonModelMismatch         = "ModelMismatch"
 	ReasonUnique                = "Unique"
 	ReasonSharedPublicKey       = "SharedPublicKey"
+	ReasonResetTypesRead        = "ResetTypesRead"
+	ReasonResetActionMalformed  = "ResetActionMalformed"
+	ReasonActionInfoNotFound    = "ActionInfoNotFound"
+	ReasonActionInfoUnreadable  = "ActionInfoUnreadable"
+	ReasonActionInfoMalformed   = "ActionInfoMalformed"
+	ReasonTooManyResetTypes     = "TooManyResetTypes"
 )
 
 // attempt is the outcome of contacting one BMC once.
@@ -75,7 +81,8 @@ type attempt struct {
 	cert     *redfish.Certificate
 	root     *redfish.ServiceRoot
 	inv      *redfish.Inventory
-	// conditions set by the attempt: Reachable, Authenticated, Discovered.
+	// conditions set by the attempt: Reachable, Authenticated, Discovered,
+	// and ResetTypesRead when an inventory is recorded.
 	conditions []metav1.Condition
 	// uncertain attempts are retried with backoff; definite refusals wait for
 	// the interval or a credential change. A rejected credential is never
@@ -186,7 +193,9 @@ func apply(status *inventory.DeviceStatus, a attempt, generation int64) {
 			UUID: canonicalUUIDOrEmpty(a.root.UUID), Vendor: clip(a.root.Vendor, 253), Product: clip(a.root.Product, 253)}
 	}
 	if a.inv != nil {
-		d.Inventory = observedInventory(*a.inv, a.at, a.endpoint)
+		var read metav1.Condition
+		d.Inventory, read = observedInventory(*a.inv, a.at, a.endpoint)
+		a.conditions = append(a.conditions, read)
 	}
 	for _, c := range a.conditions {
 		setCondition(status, c, generation, a.at)
@@ -198,7 +207,9 @@ func setCondition(status *inventory.DeviceStatus, c metav1.Condition, generation
 	meta.SetStatusCondition(&status.Conditions, c)
 }
 
-func observedInventory(inv redfish.Inventory, at metav1.Time, endpoint string) *inventory.ObservedInventory {
+// observedInventory also returns ResetTypesRead for the recorded Systems. It
+// describes the retained inventory, so it changes only with a new one.
+func observedInventory(inv redfish.Inventory, at metav1.Time, endpoint string) (*inventory.ObservedInventory, metav1.Condition) {
 	nics := func(in []redfish.NetworkInterface) []inventory.ObservedNetworkInterface {
 		var out []inventory.ObservedNetworkInterface
 		for _, n := range in {
@@ -215,26 +226,57 @@ func observedInventory(inv redfish.Inventory, at metav1.Time, endpoint string) *
 			out.Managers = append(out.Managers, inventory.ObservedManager{ID: clip(m.ID, 253), Model: clip(m.Model, 253), FirmwareVersion: clip(m.FirmwareVersion, 253), NetworkInterfaces: nics(m.NetworkInterfaces)})
 		}
 	}
+	read := cond(inventory.ConditionResetTypesRead, metav1.ConditionTrue, ReasonResetTypesRead, "every System's reset types were read")
+	var unread []string
 	for _, s := range inv.Systems {
 		if s.ID != "" && len(out.Systems) < 16 {
+			types, reason, why := resetTypes(s.ResetTypes, s.ResetTypesUnread)
 			out.Systems = append(out.Systems, inventory.ObservedSystem{ID: clip(s.ID, 253), UUID: canonicalUUIDOrEmpty(s.UUID), Manufacturer: clip(s.Manufacturer, 253),
 				Model: clip(s.Model, 253), SerialNumber: clip(s.SerialNumber, 253), SKU: clip(s.SKU, 253), PowerState: clip(s.PowerState, 63), NetworkInterfaces: nics(s.NetworkInterfaces),
-				ResetTypes: resetTypes(s.ResetTypes)})
+				ResetTypes: types})
+			if reason != "" {
+				if len(unread) == 0 {
+					read.Reason = reason
+				}
+				unread = append(unread, "System "+clip(s.ID, 63)+": "+why)
+			}
 		}
 	}
-	return out
+	if len(unread) > 0 {
+		read.Status, read.Message = metav1.ConditionFalse, "resetTypes is omitted, so unknown, for "+strings.Join(unread, "; ")
+	}
+	return out, read
 }
 
-// resetTypes keeps up to 16 distinct, nonempty advertised reset types.
-func resetTypes(in []string) []string {
-	var out []string
+// resetTypes keeps the advertised reset types, distinct and nonempty: nil
+// when they are unknown, empty when the BMC offers none. A read that failed,
+// or more than 16 distinct values, leaves them unknown with a reason, because
+// a partial list would refuse an action the BMC offers.
+func resetTypes(in []string, unread error) (types []string, reason, why string) {
+	var status redfish.Status
+	switch {
+	case errors.Is(unread, redfish.ErrUnsupported):
+		return nil, ReasonResetActionMalformed, "the ComputerSystem.Reset action is malformed or not on the System"
+	case errors.As(unread, &status) && status.Code == 404:
+		return nil, ReasonActionInfoNotFound, "the reset ActionInfo returned HTTP 404"
+	case errors.Is(unread, redfish.ErrMalformed):
+		return nil, ReasonActionInfoMalformed, "the reset ActionInfo is not an ActionInfo document"
+	case unread != nil:
+		return nil, ReasonActionInfoUnreadable, "the reset ActionInfo read failed: " + safe(unread)
+	case in == nil:
+		return nil, "", ""
+	}
+	types = []string{}
 	for _, v := range in {
 		v = clip(v, 63)
-		if v != "" && !slices.Contains(out, v) && len(out) < 16 {
-			out = append(out, v)
+		if v != "" && !slices.Contains(types, v) {
+			if len(types) == 16 {
+				return nil, ReasonTooManyResetTypes, "the BMC advertises more than 16 reset types"
+			}
+			types = append(types, v)
 		}
 	}
-	return out
+	return types, "", ""
 }
 
 func clip(s string, n int) string {

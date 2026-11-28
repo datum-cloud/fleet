@@ -5,17 +5,47 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"go.datum.net/fleet/internal/redfish"
 )
 
-// Recorded reset types stay within the Device schema: at most 16 distinct,
-// nonempty values of at most 63 characters each.
+// Recorded reset types stay within the Device schema: distinct, nonempty
+// values of at most 63 characters. More than 16 distinct values are unknown,
+// not a partial list, because a partial list would refuse an offered action.
 func TestResetTypesStayWithinTheSchema(t *testing.T) {
 	in := []string{"On", " On ", "", "  ", strings.Repeat("x", 80)}
-	for i := range 20 {
+	for i := range 14 {
 		in = append(in, fmt.Sprintf("Vendor%d", i))
 	}
-	got := resetTypes(in)
-	if len(got) != 16 || !slices.Equal(got[:2], []string{"On", strings.Repeat("x", 63)}) || got[15] != "Vendor13" {
-		t.Fatalf("resetTypes = %v", got)
+	got, reason, _ := resetTypes(in, nil)
+	if len(got) != 16 || !slices.Equal(got[:2], []string{"On", strings.Repeat("x", 63)}) || got[15] != "Vendor13" || reason != "" {
+		t.Fatalf("resetTypes = %v, %s", got, reason)
+	}
+	got, reason, _ = resetTypes(append(in, "Vendor14"), nil)
+	if got != nil || reason != ReasonTooManyResetTypes {
+		t.Fatalf("17 values = %v, %s", got, reason)
+	}
+}
+
+// Unknown stays nil and offers-none stays empty, including a list of blanks.
+func TestResetTypesKeepUnknownApartFromNone(t *testing.T) {
+	if got, reason, _ := resetTypes(nil, nil); got != nil || reason != "" {
+		t.Fatalf("no list = %#v, %s", got, reason)
+	}
+	for _, in := range [][]string{{}, {"", " "}} {
+		if got, reason, _ := resetTypes(in, nil); got == nil || len(got) != 0 || reason != "" {
+			t.Fatalf("%q = %#v, %s", in, got, reason)
+		}
+	}
+	for err, want := range map[error]string{
+		redfish.ErrUnsupported:    ReasonResetActionMalformed,
+		redfish.Status{Code: 404}: ReasonActionInfoNotFound,
+		redfish.ErrMalformed:      ReasonActionInfoMalformed,
+		redfish.Status{Code: 503}: ReasonActionInfoUnreadable,
+		fmt.Errorf("timeout"):     ReasonActionInfoUnreadable,
+	} {
+		if got, reason, _ := resetTypes([]string{"On"}, err); got != nil || reason != want {
+			t.Fatalf("%v = %#v, %s; want %s", err, got, reason, want)
+		}
 	}
 }
