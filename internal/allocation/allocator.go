@@ -166,6 +166,9 @@ type Allocator struct {
 	// through them, by claim kind, until no operation names their kind.
 	// IPAM's claimer always takes part as the default.
 	PreviousBootAddresses []bootaddress.Source
+	// Network attaches Machine interfaces through the network owner. Nil
+	// refuses every Machine that requests interfaces.
+	Network Networks
 	// Sites reads the boot delivery methods each serving site's enrollment
 	// declares, the same declaration the coordinator admits against. Each
 	// installation records the method selected from it.
