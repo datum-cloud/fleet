@@ -266,9 +266,9 @@ func TestARetriedWipeAdoptsTheExistingOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	reference := fleetv1.WipeReference{Name: custody.WipeName(allocation.Name, 1), Step: 1}
-	existing := &ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Name: reference.Name, Namespace: namespace}, Spec: ops.DeviceWipeSpec{
+	existing := &ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Name: reference.Name, Namespace: namespace, Labels: operationLabels(allocation)}, Spec: ops.DeviceWipeSpec{
 		OperationEnvelope: e.allocator.envelope(allocation, e.allocator.ReleaseCreator), Step: 1,
-		Policy: allocation.Spec.CleaningPolicy.CleaningPolicyReference, Assurance: ops.AssuranceClear,
+		Policy: allocation.Spec.CleaningPolicy.CleaningPolicyReference, Assurance: ops.AssuranceClear, BootInterface: allocation.Spec.BootInterface,
 		Drives: []ops.PlannedDrive{{ManifestDrive: allocation.Spec.Drives[0], State: ops.DriveMissing}}}}
 	e.create(existing)
 	if err := e.allocator.wipe(e.ctx, allocation, reference); err != nil {
