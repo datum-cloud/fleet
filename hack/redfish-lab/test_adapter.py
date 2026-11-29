@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+from xml.etree import ElementTree
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORK = pathlib.Path(tempfile.mkdtemp())
@@ -97,13 +98,24 @@ class AdapterTest(unittest.TestCase):
         info = self.app.get(s['Actions']['#ComputerSystem.Reset']['@Redfish.ActionInfo'], headers=AUTH).json
         self.assertEqual(info['Parameters'][0]['AllowableValues'], ['On', 'ForceOff', 'ForceRestart'])
 
+    def test_3a_lab_domain_has_one_emulated_nvme_drive(self):
+        for t in adapter.load_targets().values():
+            for boot in ('network', 'hd'):
+                xml = adapter.domain_xml(t, boot)
+                self.assertIn("xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'", xml)
+                self.assertIn('nvme,serial=%s,drive=lab-disk,bootindex=2' % t['diskSerial'], xml)
+                self.assertIn('file=%s,if=none,id=lab-disk,format=raw' % t['disk'], xml)
+                self.assertNotIn('<disk', xml)
+                self.assertIn("<boot dev='%s'/>" % boot, xml)
+            self.assertLessEqual(len(t['diskSerial']), 20)
+
     def test_3b_storage_reports_the_lab_disk(self):
         s = self.app.get('/redfish/v1/Systems/System-2', headers=AUTH).json
         collection = self.app.get(s['Storage']['@odata.id'], headers=AUTH).json
         storage = self.app.get(collection['Members'][0]['@odata.id'], headers=AUTH).json
         drive = self.app.get(storage['Drives'][0]['@odata.id'], headers=AUTH).json
         self.assertEqual((drive['SerialNumber'], drive['CapacityBytes']), ('FLEETLAB-DISK-B', 2 << 30))
-        self.assertNotIn('Protocol', drive)
+        self.assertEqual((drive['Protocol'], drive['MediaType']), ('NVMe', 'SSD'))
         self.assertEqual(self.app.get(storage['Drives'][0]['@odata.id']).status_code, 401)
         self.assertEqual(self.app.patch(storage['Drives'][0]['@odata.id'], json={}, headers=AUTH).status_code, 405)
 
@@ -432,10 +444,10 @@ class AdapterTest(unittest.TestCase):
 
     def test_7_targets_run_only_under_the_runtime_accelerator(self):
         target = adapter.load_targets()['System-1']
-        self.assertTrue(adapter.domain_xml(target, 'hd').startswith("<domain type='qemu'>"))
+        self.assertEqual(ElementTree.fromstring(adapter.domain_xml(target, 'hd')).get('type'), 'qemu')
         adapter.ACCEL = 'kvm'
         try:
-            self.assertTrue(adapter.domain_xml(target, 'hd').startswith("<domain type='kvm'>"))
+            self.assertEqual(ElementTree.fromstring(adapter.domain_xml(target, 'hd')).get('type'), 'kvm')
             # The runtime still publishes tcg: no definition or start, and the
             # System reports the hardware unavailable.
             self.app.post('/redfish/v1/Systems/System-1/Actions/ComputerSystem.Reset', headers=AUTH, json={'ResetType': 'ForceOff'})

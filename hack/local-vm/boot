@@ -3,14 +3,14 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 mount -t proc proc /proc 2>/dev/null || true
 exec >/dev/ttyS0 2>&1
 # Only the disk-root boot emits completion; installer completion is insufficient.
-if grep -Eq '^/dev/vda1 / ext4 ' /proc/mounts && test -s /fleet-receipt; then
+if grep -Eq '^/dev/(vda1|nvme0n1p1) / ext4 ' /proc/mounts && test -s /fleet-receipt; then
  printf 'FLEET-DISK-BOOT:%s\n' "$(cat /fleet-receipt)"
 fi
 # A virtual media install: at first boot the installed OS brings up its
 # data network over DHCP, takes its IPAM address beside the lease, and posts
 # its install report from that address over HTTPS, verifying the media
 # service. The console shows only the outcome.
-if grep -Eq '^/dev/vda1 / ext4 ' /proc/mounts && test -s /fleet-report/token; then
+if grep -Eq '^/dev/(vda1|nvme0n1p1) / ext4 ' /proc/mounts && test -s /fleet-report/token; then
  mount -t sysfs sys /sys 2>/dev/null || true
  mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
  mount -t tmpfs tmpfs /run 2>/dev/null || true

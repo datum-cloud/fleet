@@ -93,7 +93,7 @@ does not fork or patch upstream files.
 | `Boot` source override (`Pxe` or `Hdd`, `Once`), persisted in NVRAM state on the site volume and consumed at power-on | Adapter |
 | `LastResetTime`, set for each System when the adapter first starts, persisted on the site volume, and moved forward each time a reset starts the domain or, for a power-on that waits for media, when the reset is accepted | Adapter |
 | `ResetType` and boot `AllowableValues` narrowed to what the adapter implements; System `UUID` and `SerialNumber` set from the lab target | Adapter |
-| A `Storage` collection with one Drive per System: the target's 2 GiB disk with a fixed lab serial number. It reports no protocol or media type, because a virtio disk is neither NVMe nor SATA. Upstream's `SimpleStorage` reports only a capacity. | Adapter |
+| A `Storage` collection with one Drive per System: the target's 2 GiB emulated NVMe drive with its fixed lab serial number. Upstream's `SimpleStorage` reports only a capacity. | Adapter |
 | A read-only `UpdateService` and `FirmwareInventory` from `firmware.json`, synthetic versions upstream does not serve, so a commissioning plan's firmware baseline can be checked | Adapter |
 | Definition of the lab domains and the provisioning network, re-created with the same identity if the runtime loses them | Adapter |
 | Append-only request audit: method, path, status, principal class, client User-Agent, ResetType, boot override, effect and fault. It never records bodies or credentials. | Adapter |
@@ -209,6 +209,16 @@ boot admission then closes. Each verified phase is journaled, so a resumed
 worker continues from the next phase. Worker exit codes and the
 Job/observer/coordinator split are unchanged:
 [exit 0 never implies readiness](site-execution.md#authority-and-failure-contract).
+
+**Lab drives are emulated NVMe.** Each Redfish lab target has one QEMU NVMe
+drive with a fixed serial number, attached with QEMU arguments because the lab's
+libvirt has no NVMe disk bus. libvirt therefore neither labels nor chowns the
+disk file, which works because the lab's libvirt runs QEMU as root with no
+security driver. libvirt 9.0 starts QEMU with `-boot strict=on` and gives the
+network interface boot index 1 for a network boot. The drive has boot index 2,
+so a network boot still goes first and a disk boot finds the drive. The installer and wipe
+environment use the NVMe drive when one exists and the virtio disk otherwise,
+which is what local VM targets have.
 
 **Cleanup uses a booted environment.** The wipe environment is the same pinned
 kernel and initrd with `fleet.mode=wipe`. It zeroes the whole disk with `dd`,
