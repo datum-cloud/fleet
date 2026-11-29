@@ -628,6 +628,11 @@ func (a *Allocator) bootNetwork(ctx context.Context, source bootaddress.Source, 
 	if source == nil {
 		return nil, nil
 	}
+	if _, moves := source.(attaches); moves {
+		if err := a.mayAttach(ctx, allocation, kind, operation); err != nil {
+			return nil, err
+		}
+	}
 	if err := a.recordBootClaim(ctx, allocation, source, kind, operation); err != nil {
 		return nil, err
 	}
@@ -648,6 +653,32 @@ func (a *Allocator) bootNetwork(ctx context.Context, source bootaddress.Source, 
 		*allocation = *stored.DeepCopyObject().(*fleetv1.MachineAllocation)
 	}
 	return source.Claim(ctx, allocation.Name, operation)
+}
+
+// ErrBootNICBusy means custody does not yet let this operation move the
+// Device's boot NIC: another holder has the Device, or another operation is
+// running on it. The requester tries again later.
+var ErrBootNICBusy = errors.New("allocation: the boot NIC waits until custody can admit this operation")
+
+// mayAttach lets a source that moves the boot NIC move it only for an
+// operation custody can admit next: while custody holds the Device for this
+// allocation and runs no other operation. Otherwise the port could leave
+// the customer's networks, or join the boot network, while another
+// operation or holder owns the server. A held operation runs nothing, so
+// the operation that settles it may attach.
+func (a *Allocator) mayAttach(ctx context.Context, allocation *fleetv1.MachineAllocation, kind, operation string) error {
+	state := &ops.DeviceCustody{}
+	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, state); err != nil {
+		return err
+	}
+	holder := state.Spec.Holder
+	if holder.AllocationRef == nil || holder.AllocationRef.Name != allocation.Name || state.Labels[ops.LabelDeviceUID] != allocation.Labels[fleetv1.LabelDeviceUID] {
+		return fmt.Errorf("%w: custody does not hold the Device for allocation %s", ErrBootNICBusy, allocation.Name)
+	}
+	if active := state.Spec.ActiveOperation; active != nil && (active.Kind != kind || active.Name != operation) {
+		return fmt.Errorf("%w: %s %s is running", ErrBootNICBusy, active.Kind, active.Name)
+	}
+	return nil
 }
 
 func (a *Allocator) envelope(allocation *fleetv1.MachineAllocation, creator ops.Creator) ops.OperationEnvelope {

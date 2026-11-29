@@ -220,6 +220,13 @@ an allocation is active, a hand-over step
 releases the claims of ended, unheld operations under the same rules, so NSO
 can hand a shared boot NIC to the customer.
 
+A requester makes a boot attachment claim only for an operation custody can
+admit next: while custody holds the Device for that allocation and runs no
+other operation. A held operation runs nothing, so the operation that
+settles it may attach. Otherwise the requester waits with `ErrBootNICBusy`
+and claims nothing, so a queued reinstall or wipe never moves the port while
+another operation owns the server.
+
 Fleet writes only claims and never a switch port. Fleet's own guarantees are
 the order of release, which closes the `Network` gate after the customer's
 claims are gone and before it creates the wipe and its boot attachment
@@ -239,7 +246,11 @@ attachment's claims.
 
 #### Assumed NSO contract
 
-The source relies on NSO behavior that NSO does not have yet. Fleet keeps the
+The source relies on NSO behavior that NSO does not have yet. Tenant
+isolation rests on assumptions 3 and 4: Fleet checks the network, mode,
+labels, Device incarnation and cable record, but cannot isolate one
+server's boot traffic from another's. Enabling the source needs NSO's
+isolation proven first. Fleet keeps the
 list in one place in its code:
 
 1. A `Physical` attachment mode for an interface with no node, container or

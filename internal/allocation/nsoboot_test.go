@@ -410,6 +410,62 @@ func TestNSOBootWaitsForTheAttachment(t *testing.T) {
 	}
 }
 
+// custodyAs presents the Device's custody changed by set, as though another
+// holder or operation had it.
+type custodyAs struct {
+	client.Client
+	set func(*ops.DeviceCustody)
+}
+
+func (c custodyAs) Get(ctx context.Context, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+	if err := c.Client.Get(ctx, key, object, opts...); err != nil {
+		return err
+	}
+	if state, ok := object.(*ops.DeviceCustody); ok {
+		c.set(state)
+	}
+	return nil
+}
+
+// TestNSOBootNICWaitsForCustody moves no boot NIC, and creates no boot
+// attachment claim or installation, while another operation runs on the
+// Device or custody holds it for another allocation. Once custody can admit
+// the installation, the attachment is made.
+func TestNSOBootNICWaitsForCustody(t *testing.T) {
+	e, _ := nsoEnv(t)
+	allocation, err := e.allocator.Allocate(e.ctx, e.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := func() int {
+		t.Helper()
+		var list networkingv1.NetworkInterfaceClaimList
+		if err := e.admin.List(e.ctx, &list); err != nil {
+			t.Fatal(err)
+		}
+		return len(list.Items)
+	}
+	request := Installation{Installation: e.installation(1, "debian-12", "")}
+	healthy := e.allocator.Provider
+	for name, set := range map[string]func(*ops.DeviceCustody){
+		"another operation is running": func(state *ops.DeviceCustody) {
+			state.Spec.ActiveOperation = &ops.ActiveOperation{OperationReference: ops.OperationReference{Kind: "DeviceWipe", Name: "alloc-other-wipe-1"}}
+		},
+		"custody holds the Device for another allocation": func(state *ops.DeviceCustody) {
+			state.Spec.Holder.AllocationRef = &ops.LocalReference{Name: "alloc-other"}
+		},
+	} {
+		e.allocator.Provider = custodyAs{healthy, set}
+		if _, err := e.allocator.Install(e.ctx, allocation, request); !errors.Is(err, ErrBootNICBusy) || claims() != 0 {
+			t.Fatalf("%s: %v, %d boot attachment claims", name, err, claims())
+		}
+	}
+	e.allocator.Provider = healthy
+	if _, err := e.allocator.Install(e.ctx, allocation, request); !errors.Is(err, bootaddress.ErrPending) || claims() != 1 {
+		t.Fatalf("once custody can admit it: %v, %d boot attachment claims", err, claims())
+	}
+}
+
 // installed creates the installation once its boot NIC is attached and
 // waits until it succeeds through NSO's admission check.
 func (e *env) installed(allocation *fleetv1.MachineAllocation, request Installation) *ops.DeviceInstallation {
