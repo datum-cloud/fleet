@@ -110,7 +110,7 @@ func startEnv(t *testing.T) *env {
 	runner := &site.Runner{Site: siteName, Store: e.store, Results: site.NewResults(e.store), Access: fixture.Access{Enrollment: e.enrollment},
 		Kinds: map[string]site.Kind{"DeviceInstallation": simwork.Installation{}, "DeviceWipe": simwork.Wipe{}, "DevicePowerOperation": simwork.Power{}}, Poll: 20 * time.Millisecond}
 	dispatcher := &siteapi.Dispatcher{Runner: runner, Context: ctx}
-	server := httptest.NewServer(siteapi.Handler(dispatcher, e.store, runner.Results, func() (string, error) { return siteToken, nil }))
+	server := httptest.NewServer(siteapi.Handler(dispatcher, e.store, runner.Results, custody.NetworkBootOnly, func() (string, error) { return siteToken, nil }))
 	t.Cleanup(func() { cancel(); server.Close(); dispatcher.Wait() })
 	remote, err := siteapi.NewClient(server.URL, func() (string, error) { return siteToken, nil }, server.Client())
 	if err != nil {
@@ -120,7 +120,7 @@ func startEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sites := &delivery.Sites{Sites: map[string]delivery.Site{siteName: remote}, Devices: map[string][]string{}, Methods: map[string][]custody.OfferedMethod{siteName: custody.NetworkBootOnly}}
+	sites := &delivery.Sites{Sites: map[string]delivery.Site{siteName: remote}, Devices: map[string][]string{}}
 	coordinator := &custody.Coordinator{Client: admin, Registry: registry, Sites: sites, Config: custody.Config{Namespace: namespace, Principals: custody.Principals{
 		custody.CreatorMetalProvider: {{Username: providerUser}}, custody.CreatorReleaseController: {{Username: releaseUser}},
 	}}}
@@ -129,7 +129,7 @@ func startEnv(t *testing.T) *env {
 	e.allocator = &allocation.Allocator{
 		Provider: admin, ProviderCreator: ops.Creator{Username: providerUser, UID: uid(801)},
 		Releaser: admin, ReleaseCreator: ops.Creator{Username: releaseUser, UID: uid(802)},
-		Custody: coordinator, DeliveryMethods: custody.NetworkBootOnly, Namespace: namespace,
+		Custody: coordinator, Sites: sites, Namespace: namespace,
 		Cleaning:      func(string) (string, error) { return policyDigest, nil },
 		BootInterface: "primary", TargetDisks: []string{"disk-0"},
 		Capacity: fixtureOffers{},

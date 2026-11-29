@@ -16,6 +16,10 @@ boot = one("Deployment", "fleet-site-boot")["spec"]["template"]["spec"]
 feed = next(c for c in boot["containers"] if c["name"] == "dhcp-feed")
 assert feed["command"][:2] == ["fleet-multiplane", "dhcp-feed"] and "-tls-cert" in feed["command"] and "-tls-key" in feed["command"], feed["command"]
 assert {"name": "state", "mountPath": "/var/lib/fleet-local", "subPath": "journal", "readOnly": True} in feed["volumeMounts"], "the feed reads the store read-only"
+assert feed["command"][feed["command"].index("-delivery-methods") + 1] == "/etc/fleet-site-delivery/methods", "the feed reads the site delivery declaration"
+declared = next(m for m in feed["volumeMounts"] if m["mountPath"] == "/etc/fleet-site-delivery")
+assert declared.get("readOnly") and {"name": declared["name"], "configMap": {"name": "fleet-site-delivery"}} in boot["volumes"], "the feed mounts the declaration read-only"
+one("ConfigMap", "fleet-site-delivery")
 ref = next(e["valueFrom"]["configMapKeyRef"] for e in feed["env"] if e["name"] == "FLEET_REDFISH_ENROLLMENT")
 enrollment = json.loads(one("ConfigMap", ref["name"])["data"][ref["key"]])
 service = one("Service", "fleet-site-dhcp-feed")

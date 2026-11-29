@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/site"
 	"go.datum.net/fleet/internal/site/fixture"
 	"go.datum.net/fleet/internal/site/simwork"
@@ -76,7 +77,10 @@ func main() {
 		Kinds: map[string]site.Kind{"DeviceInstallation": simwork.Installation{}, "DeviceWipe": simwork.Wipe{}, "DeviceCommissioning": simwork.Commissioning{}}}
 	runner.Kinds["DevicePowerOperation"] = simwork.Power{}
 	dispatcher := &siteapi.Dispatcher{Runner: runner, Context: ctx, Logger: logger}
-	server := newServer(address, siteapi.Handler(dispatcher, store, results, func() (string, error) { return readToken(tokenPath) }), logger)
+	// The simulator's installs and wipes are simulated, so its declaration
+	// keeps the lifecycle it always had: it starts no DHCP, claims no boot
+	// address and attaches no boot NIC, and offers no virtual media.
+	server := newServer(address, siteapi.Handler(dispatcher, store, results, custody.NetworkBootOnly, func() (string, error) { return readToken(tokenPath) }), logger)
 	if discover {
 		api, err := discoveryClient()
 		if err != nil {

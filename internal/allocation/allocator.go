@@ -169,11 +169,10 @@ type Allocator struct {
 	// Network attaches Machine interfaces through the network owner. Nil
 	// refuses every Machine that requests interfaces.
 	Network Networks
-	// DeliveryMethods is the site's declared boot delivery methods, in its
-	// order of preference. It is the same declaration the coordinator
-	// admits against. Each installation records the method selected from
-	// it.
-	DeliveryMethods []custody.OfferedMethod
+	// Sites reads the boot delivery methods each serving site's enrollment
+	// declares, the same declaration the coordinator admits against. Each
+	// installation records the method selected from it.
+	Sites custody.Sites
 }
 
 // ErrNoReportAddress means the site has no address source that claims a
@@ -189,6 +188,10 @@ var ErrNoDeliveryMethod = errors.New("allocation: the site offers no delivery me
 // wipe uses, so a release cannot wipe the server there.
 var ErrNoWipeMethod = errors.New("allocation: the site offers no network boot, the only method a wipe uses")
 
+// ErrDeliveryUnknown means a serving site has not reported a current
+// delivery declaration, so no method is selected yet.
+var ErrDeliveryUnknown = errors.New("allocation: a serving site has not reported its delivery methods")
+
 // selectDelivery reads the Device and its custody and selects the method an
 // installation records.
 func (a *Allocator) selectDelivery(ctx context.Context, allocation *fleetv1.MachineAllocation) (ops.DeliveryInput, error) {
@@ -200,7 +203,14 @@ func (a *Allocator) selectDelivery(ctx context.Context, allocation *fleetv1.Mach
 	if err := a.Provider.Get(ctx, key, state); err != nil {
 		return ops.DeliveryInput{}, err
 	}
-	input, ok := custody.SelectMethod(a.DeliveryMethods, custody.QualifiedMethods(device), state)
+	offered, known, err := custody.Offered(ctx, a.Sites, device)
+	if err != nil {
+		return ops.DeliveryInput{}, err
+	}
+	if !known {
+		return ops.DeliveryInput{}, ErrDeliveryUnknown
+	}
+	input, ok := custody.SelectMethod(offered, custody.QualifiedMethods(device), state)
 	if !ok {
 		return ops.DeliveryInput{}, ErrNoDeliveryMethod
 	}

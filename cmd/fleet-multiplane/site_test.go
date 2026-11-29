@@ -55,14 +55,43 @@ func syntheticEnrollment(dhcp string) []byte {
 // feed for an enrollment that leaves DHCP to the site, or names no DHCP
 // mode.
 func TestTheDHCPFeedStartsOnlyForSyncedDHCP(t *testing.T) {
-	if _, err := feedEnrollment(syntheticEnrollment(`"dhcp":"static",`)); err == nil || !strings.Contains(err.Error(), "synced DHCP") {
+	networkBoot := []byte(`[{"method":"NetworkBoot"}]`)
+	if _, err := feedEnrollment(syntheticEnrollment(`"dhcp":"static",`), networkBoot); err == nil || !strings.Contains(err.Error(), "synced DHCP") {
 		t.Errorf("static DHCP: the feed started: %v", err)
 	}
-	if _, err := feedEnrollment(syntheticEnrollment(``)); err == nil {
+	if _, err := feedEnrollment(syntheticEnrollment(``), networkBoot); err == nil {
 		t.Error("no DHCP mode: the feed started")
 	}
-	enrollment, err := feedEnrollment(syntheticEnrollment(`"dhcp":"synced","dhcpInstances":["fleet-site-dhcp-0"],`))
+	enrollment, err := feedEnrollment(syntheticEnrollment(synced), networkBoot)
 	if err != nil || len(enrollment.DHCPInstances) != 1 {
 		t.Fatalf("synced DHCP: %+v, %v", enrollment, err)
+	}
+}
+
+// synced is the DHCP fields of a synced enrollment with one instance.
+const synced = `"dhcp":"synced","dhcpInstances":["fleet-site-dhcp-0"],`
+
+// TestTheDHCPFeedStartsOnlyWhereTheEnrollmentDeclaresNetworkBoot refuses
+// to start the feed, even with synced DHCP, for a site whose enrollment
+// declares only virtual media, declares nothing, or names no valid
+// declaration.
+func TestTheDHCPFeedStartsOnlyWhereTheEnrollmentDeclaresNetworkBoot(t *testing.T) {
+	for name, declaration := range map[string]string{
+		"only virtual media": `[{"method":"VirtualMedia","addresses":"DataNetwork","mediaService":"https://192.0.2.10:8443"}]`,
+		"nothing":            `[]`,
+		"no declaration":     ``,
+		"not a declaration":  `{"method":"NetworkBoot"}`,
+	} {
+		if _, err := feedEnrollment(syntheticEnrollment(synced), []byte(declaration)); err == nil {
+			t.Errorf("%s: the feed started", name)
+		}
+	}
+	for name, declaration := range map[string]string{
+		"network boot":                    `[{"method":"NetworkBoot"}]`,
+		"virtual media then network boot": `[{"method":"VirtualMedia","addresses":"DataNetwork","mediaService":"https://192.0.2.10:8443"},{"method":"NetworkBoot"}]`,
+	} {
+		if _, err := feedEnrollment(syntheticEnrollment(synced), []byte(declaration)); err != nil {
+			t.Errorf("%s: the feed did not start: %v", name, err)
+		}
 	}
 }

@@ -160,7 +160,7 @@ func TestAReleaseWipesOnlyWhereTheSiteOffersNetworkBoot(t *testing.T) {
 	recorder := &ipam{Client: e.admin}
 	e.allocator.Provider, e.allocator.Releaser = writer{recorder, "DeviceInstallation"}, writer{recorder, "DeviceWipe"}
 	e.allocator.BootAddresses = &bootaddress.Claimer{Class: "provisioning"}
-	e.allocator.DeliveryMethods = []custody.OfferedMethod{{Method: ops.DeliveryVirtualMedia, Addresses: ops.AddressesDataNetwork, MediaService: "https://192.0.2.10:8443"}}
+	e.allocator.Sites = offering{Sites: e.allocator.Sites, methods: []custody.OfferedMethod{{Method: ops.DeliveryVirtualMedia, Addresses: ops.AddressesDataNetwork, MediaService: "https://192.0.2.10:8443"}}}
 	e.server(1)
 	allocation, err := e.allocator.Allocate(e.ctx, e.request(1))
 	if err != nil {
@@ -183,6 +183,11 @@ func TestAReleaseWipesOnlyWhereTheSiteOffersNetworkBoot(t *testing.T) {
 	}
 	if !errors.Is(last, ErrNoWipeMethod) {
 		t.Fatalf("release = %v, want %v", last, ErrNoWipeMethod)
+	}
+	// Nor while the site has not reported what it offers.
+	e.allocator.Sites = undeclared{e.allocator.Sites}
+	if released, err := e.allocator.Release(e.ctx, allocation, machine(1)); released || !errors.Is(err, ErrDeliveryUnknown) {
+		t.Fatalf("release with no declaration = %v, %v, want %v", released, err, ErrDeliveryUnknown)
 	}
 	if allocation.Status.Wipe != nil {
 		t.Fatalf("release recorded wipe %+v", allocation.Status.Wipe)
@@ -349,7 +354,7 @@ func TestAVirtualMediaInstallRecordsTheMachinesAddress(t *testing.T) {
 	e := startEnv(t)
 	recorder := &ipam{Client: e.admin}
 	e.allocator.Provider, e.allocator.Releaser = writer{recorder, "DeviceInstallation"}, writer{recorder, "DeviceWipe"}
-	e.allocator.DeliveryMethods = []custody.OfferedMethod{{Method: ops.DeliveryVirtualMedia, Addresses: ops.AddressesDataNetwork, MediaService: "https://192.0.2.10:8443"}}
+	e.allocator.Sites = offering{Sites: e.allocator.Sites, methods: []custody.OfferedMethod{{Method: ops.DeliveryVirtualMedia, Addresses: ops.AddressesDataNetwork, MediaService: "https://192.0.2.10:8443"}}}
 	device := e.server(1)
 	e.until("staff record the server as qualified for virtual media", func() bool {
 		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(device), device); err != nil {

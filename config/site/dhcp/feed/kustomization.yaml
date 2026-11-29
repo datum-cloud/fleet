@@ -1,12 +1,14 @@
 # The reservation feed: a container beside the boot service, which reads the
 # site store and writes the applied reports beside the boot evidence, and a
-# Service. The site's central DHCP instances reach it over TLS only. The environment supplies
-# the Secrets fleet-site-dhcp-sync (key token) and fleet-site-dhcp-feed-tls
-# (tls.crt, tls.key, ca.crt), never in Git, and the ConfigMap
-# fleet-site-redfish-enrollment (key enrollment): the same synced Redfish
-# enrollment the site's workers get. The feed serves, and takes reports from,
-# only the enrollment's dhcpInstances. The Kea component and the Redfish
-# lab's synchronized DHCP both use it.
+# Service. The site's central DHCP instances reach it over TLS only. The
+# environment supplies the Secrets fleet-site-dhcp-sync (key token) and
+# fleet-site-dhcp-feed-tls (tls.crt, tls.key, ca.crt), never in Git, and the
+# ConfigMap fleet-site-redfish-enrollment (key enrollment): the same synced
+# Redfish enrollment the site's workers get. The feed serves, and takes
+# reports from, only the enrollment's dhcpInstances, and starts only while
+# the site's delivery declaration, the fleet-site-delivery ConfigMap, offers
+# network boot. The Kea component and the Redfish lab's synchronized DHCP
+# both use it.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 resources:
@@ -22,7 +24,7 @@ patches:
           name: dhcp-feed
           image: "${FLEET_SITE_IMAGE}"
           imagePullPolicy: IfNotPresent
-          command: [fleet-multiplane, dhcp-feed, -sync-token-file, /etc/fleet-dhcp/token, -tls-cert, /etc/fleet-dhcp-tls/tls.crt, -tls-key, /etc/fleet-dhcp-tls/tls.key]
+          command: [fleet-multiplane, dhcp-feed, -sync-token-file, /etc/fleet-dhcp/token, -tls-cert, /etc/fleet-dhcp-tls/tls.crt, -tls-key, /etc/fleet-dhcp-tls/tls.key, -delivery-methods, /etc/fleet-site-delivery/methods]
           env:
             - {name: FLEET_SITE_PROVIDER, value: redfish}
             - {name: FLEET_BOOT_EVIDENCE, value: /var/lib/fleet-boot}
@@ -46,9 +48,15 @@ patches:
             - {name: state, mountPath: /var/lib/fleet-boot, subPath: boot-evidence}
             - {name: dhcp-sync-token, mountPath: /etc/fleet-dhcp, readOnly: true}
             - {name: dhcp-feed-tls, mountPath: /etc/fleet-dhcp-tls, readOnly: true}
+            - {name: dhcp-feed-delivery, mountPath: /etc/fleet-site-delivery, readOnly: true}
       - op: add
         path: /spec/template/spec/volumes/-
         value: {name: dhcp-sync-token, secret: {secretName: fleet-site-dhcp-sync, defaultMode: 0400}}
       - op: add
         path: /spec/template/spec/volumes/-
         value: {name: dhcp-feed-tls, secret: {secretName: fleet-site-dhcp-feed-tls, defaultMode: 0400}}
+      # The site enrollment's delivery declaration: the feed starts only
+      # while it declares network boot.
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: {name: dhcp-feed-delivery, configMap: {name: fleet-site-delivery}}
