@@ -519,7 +519,8 @@ def dhcp_synced(s):
     def run(*command, container='libvirt'):
         return kubectl(s, '-n', SITE, 'exec', 'deploy/fleet-site-runtime', '-c', container, '--', *command, check=False, timeout=120)
     device = harness.device_dir()
-    applied = [json.loads(l) for l in run('cat', '/var/lib/fleet-boot/dhcp-applied.log').stdout.splitlines() if l.strip()]
+    # The log also keeps refused contacts, which carry no feed.
+    applied = [r for r in (json.loads(l) for l in run('cat', '/var/lib/fleet-boot/dhcp-applied.log').stdout.splitlines() if l.strip()) if not r.get('rejected')]
     if not applied or {r['instance'] for r in applied} != {'lab-kea'}:
         die('the site retained no applied report, or one from an instance other than lab-kea')
     if not all(r['feed'].get('issued', '0001-01-01T00:00:00Z') != '0001-01-01T00:00:00Z' for r in applied):

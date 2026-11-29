@@ -35,8 +35,9 @@ without the other, and needs a dedicated provisioning network on the boot NIC.
 
 When the allocator is configured with a provisioning IPAM class, each requester
 claims a boot address before it creates its operation. The multi-plane
-composition takes the class from its `BootAddressClass` setting; the lab leaves
-it empty because its DHCP is static. Each requester is:
+composition takes the class from its `BootAddressClass` setting. The lab leaves
+it empty in its default, static DHCP mode and sets it only in its synchronized
+DHCP mode. Each requester is:
 
 - the Metal provider, for a `DeviceInstallation`; and
 - the release controller, for a `DeviceWipe`.
@@ -337,13 +338,14 @@ Pods.
 configuration, and `hack/validate-site-dhcp-render.sh` checks that render in
 CI. ISC builds the Kea image for `linux/amd64` only.
 
-Synchronized DHCP is off by default. No overlay or site base includes either
-component, a site enrollment must name its `dhcp` mode, and the feed refuses
+Synchronized DHCP is off by default. Outside the opt-in roots below, no
+overlay or site base includes either component, a site enrollment must name its `dhcp` mode, and the feed refuses
 to start for a `static` enrollment. In CI,
 `hack/validate-network-boot-inactive.sh` renders every kustomization root under
 `config/`. It checks that only the DHCP components, their example and the
 Redfish lab's synchronized mode render a Kea server, the synchronizer, the
-feed, a UDP 67 listener or a synced enrollment.
+feed, a UDP 67 listener, or a synced enrollment or lab switch, and that only
+the boot address roles grant IPAM permissions.
 
 ## Network operations requirements
 
@@ -396,7 +398,7 @@ requirements.
 
 | Behavior | Status |
 | --- | --- |
-| Boot addresses claimed from IPAM per operation, checked at admission, and released only after the operation ended unheld | Implemented; tested against a real API server with a stand-in for IPAM's claim API. No run sets a class, and IPAM itself is not exercised |
+| Boot addresses claimed from IPAM per operation, checked at admission, and released only after the operation ended unheld | Implemented; tested against a real API server with a stand-in for IPAM's claim API. Only the lab's synchronized DHCP mode sets a class, against a stand-in, and IPAM itself is not exercised |
 | Boot NIC from Device inventory through the admission snapshot; enrollment without MACs or addresses | Implemented; unit tested |
 | Reservation feed, authenticated applied reports, served and withdrawn gates over every reservation of the Device | Implemented; unit tested with a fake BMC and synchronizer |
 | Reports bound to feeds the feed served, and refreshed reports of an unchanged feed | Implemented; unit tested, including a forged issue time, another instance's feed, a feed restart and an instance that never fetched the reservation |
