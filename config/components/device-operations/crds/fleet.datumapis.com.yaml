@@ -736,6 +736,9 @@ spec:
                   minLength: 1
                   maxLength: 63
                 x-kubernetes-list-type: set
+              # Optional in the schema so wipes stored before it existed stay
+              # valid; admission refuses a wipe whose boot interface the
+              # Device does not record with a MAC address.
               bootInterface:
                 type: string
                 minLength: 1
@@ -769,7 +772,6 @@ spec:
             - step
             - cleaningPolicyDigest
             - targetDisks
-            - bootInterface
             x-kubernetes-validations:
             - rule: self == oldSelf
               message: an operation spec is immutable after create

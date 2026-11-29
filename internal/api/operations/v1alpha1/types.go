@@ -365,7 +365,9 @@ type DeviceWipeSpec struct {
 	CleaningPolicyDigest string   `json:"cleaningPolicyDigest"`
 	TargetDisks          []string `json:"targetDisks"`
 	// BootInterface names the Device interface the wipe network-boots.
-	BootInterface string            `json:"bootInterface"`
+	// Admission requires it; the schema leaves it optional so wipes stored
+	// before it existed stay valid.
+	BootInterface string            `json:"bootInterface,omitempty"`
 	BootNetwork   *BootNetworkInput `json:"bootNetwork,omitempty"`
 }
 
