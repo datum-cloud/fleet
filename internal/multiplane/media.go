@@ -108,11 +108,12 @@ func (r *Runner) refusedInstallation(ctx context.Context, request string, delive
 	key := client.ObjectKey{Namespace: DeviceNamespace, Name: custody.InstallationName(current.Name, request)}
 	if err := r.Provider.API.Get(ctx, key, operation); apierrors.IsNotFound(err) {
 		operation = &ops.DeviceInstallation{
-			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
+			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, Labels: map[string]string{
+				ops.LabelDeviceUID: string(device.UID), ops.LabelInstallationUID: request}},
 			Spec: ops.DeviceInstallationSpec{
-				OperationEnvelope: ops.OperationEnvelope{Creator: r.Allocator.ProviderCreator, DeviceRef: ops.DeviceReference{Name: device.Name, UID: string(device.UID)},
+				OperationEnvelope: ops.OperationEnvelope{Creator: r.Allocator.ProviderCreator, DeviceRef: ops.DeviceReference{Name: device.Name},
 					Authority: ops.Authority{AllocationRef: &ops.LocalReference{Name: current.Name}}},
-				RequestUID: request, Image: image, BootInterface: "primary", TargetDisks: []string{"disk-0"},
+				Image: image, BootInterface: "primary", TargetDisks: []string{"disk-0"},
 				Delivery: unclaimedReportAddress(delivery, key.Name),
 			},
 		}
@@ -211,7 +212,7 @@ func (r *Runner) mediaHeld(ctx context.Context, name string, probe bool) error {
 		return err
 	}
 	method, held := custody.HeldMethod(state, "DeviceInstallation")
-	if !held || state.Spec.RecoveryHold.UID != string(operation.UID) || method != ops.DeliveryVirtualMedia {
+	if !held || state.Spec.RecoveryHold.Name != operation.Name || method != ops.DeliveryVirtualMedia {
 		return fmt.Errorf("%w: the hold does not record the virtual media installation: %+v", errTerminal, state.Spec.RecoveryHold)
 	}
 	if probe {
@@ -249,7 +250,8 @@ func (r *Runner) strayReports(ctx context.Context, operation *ops.DeviceInstalla
 	origin := "https://127.0.0.1:28443"
 	worker := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{identity}}}}
 	client := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}
-	key := redfishwork.Key(string(operation.UID))
+	// The worker opened the window under the admission's site key.
+	key := redfishwork.Key(custody.OperationKey(ops.OperationReference{Kind: "DeviceInstallation", Name: operation.Name}, operation.Status.Fence))
 	status, err := worker.Get(origin + "/v1/windows/" + key)
 	if err != nil {
 		return err
@@ -341,7 +343,7 @@ func (c custodyReader) Active(ctx context.Context, device string) (string, int64
 	if active == nil {
 		return "", 0, false, nil
 	}
-	return active.UID, active.Fence, true, nil
+	return custody.OperationKey(active.OperationReference, active.Fence), active.Fence, true, nil
 }
 
 // WorkerIdentity is the client certificate common name of a cell's site

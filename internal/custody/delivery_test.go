@@ -92,9 +92,9 @@ func TestDeliveryMethodAdmission(t *testing.T) {
 			claim := e.ipClaim(bootaddress.ClaimName(name), name, "DeviceInstallation", "Bound", "198.51.100.40")
 			delivery.ReportAddress = &ops.BootNetworkInput{AddressClaim: bootaddress.Reference(claim.GetName()), Address: "198.51.100.40"}
 		}
-		operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName(allocation, request), Namespace: "default"}, Spec: ops.DeviceInstallationSpec{
-			OperationEnvelope: envelope(device, providerUser, allocated(allocation)), RequestUID: request,
-			Image: ops.ImageInput{Name: "debian-12", Digest: imageDigest}, BootInterface: "primary", TargetDisks: []string{"disk-0"}, BootNetwork: network, Delivery: delivery,
+		operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName(allocation, request), Namespace: "default", Labels: map[string]string{ops.LabelInstallationUID: request}}, Spec: ops.DeviceInstallationSpec{
+			OperationEnvelope: envelope(device, providerUser, allocated(allocation)),
+			Image:             ops.ImageInput{Name: "debian-12", Digest: imageDigest}, BootInterface: "primary", TargetDisks: []string{"disk-0"}, BootNetwork: network, Delivery: delivery,
 		}}
 		e.create(operation)
 		return operation
@@ -106,7 +106,7 @@ func TestDeliveryMethodAdmission(t *testing.T) {
 		operation := install(e, device, "request-1", virtualMedia, nil)
 		e.settle(device.Name)
 		active := e.custody(device.Name).Spec.ActiveOperation
-		if active == nil || active.UID != string(operation.UID) || active.Snapshot.Extra[ExtraDeliveryMethod] != "VirtualMedia" {
+		if active == nil || active.Name != operation.Name || active.Snapshot.Extra[ExtraDeliveryMethod] != "VirtualMedia" {
 			t.Fatalf("the snapshot records %q", active.Snapshot.Extra[ExtraDeliveryMethod])
 		}
 	})
@@ -215,7 +215,7 @@ func TestDeliveryMethodAdmission(t *testing.T) {
 		e.requireUntouched(device.Name, fence)
 		settling := install(e, device, "request-3", virtualMedia, nil)
 		e.settle(device.Name)
-		if active := e.custody(device.Name).Spec.ActiveOperation; active == nil || active.UID != string(settling.UID) {
+		if active := e.custody(device.Name).Spec.ActiveOperation; active == nil || active.Name != settling.Name {
 			t.Fatalf("the virtual media settling install was not admitted: %+v, %+v", active, e.status(settling))
 		}
 	})
@@ -287,10 +287,10 @@ func TestDeliveryMethodAdmission(t *testing.T) {
 		allocation := "alloc-d-" + device.Name
 		delivery := virtualMedia
 		delivery.ReportAddress = &ops.BootNetworkInput{AddressClaim: bootaddress.Reference(bootaddress.ClaimName(InstallationName(allocation, "request-1"))), Address: "198.51.100.40"}
-		operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName(allocation, "request-1"), Namespace: "default"}, Spec: ops.DeviceInstallationSpec{
-			OperationEnvelope: envelope(device, providerUser, allocated(allocation)), RequestUID: "request-1",
-			Image:         ops.ImageInput{Name: "talos", Digest: imageDigest, Downloads: []ops.DownloadInput{{Name: "installer", Reference: "registry.example/installer:v1.0.0"}}},
-			BootInterface: "primary", TargetDisks: []string{"disk-0"}, Delivery: delivery,
+		operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName(allocation, "request-1"), Namespace: "default", Labels: map[string]string{ops.LabelInstallationUID: "request-1"}}, Spec: ops.DeviceInstallationSpec{
+			OperationEnvelope: envelope(device, providerUser, allocated(allocation)),
+			Image:             ops.ImageInput{Name: "talos", Digest: imageDigest, Downloads: []ops.DownloadInput{{Name: "installer", Reference: "registry.example/installer:v1.0.0"}}},
+			BootInterface:     "primary", TargetDisks: []string{"disk-0"}, Delivery: delivery,
 		}}
 		e.create(operation)
 		e.settle(device.Name)
@@ -319,7 +319,7 @@ func TestDeliveryMethodAdmission(t *testing.T) {
 		operation := install(e, device, "request-1", virtualMedia, nil)
 		e.settle(device.Name)
 		active := e.custody(device.Name).Spec.ActiveOperation
-		if active == nil || active.UID != string(operation.UID) || active.Deadline.Sub(active.AdmittedAt.Time) != ops.DefaultFetchWindow+ops.DefaultReportWindow {
+		if active == nil || active.Name != operation.Name || active.Deadline.Sub(active.AdmittedAt.Time) != ops.DefaultFetchWindow+ops.DefaultReportWindow {
 			t.Fatalf("active = %+v", active)
 		}
 	})

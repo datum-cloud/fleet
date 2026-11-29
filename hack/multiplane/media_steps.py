@@ -106,8 +106,15 @@ def media_installs(s):
                   key=lambda i: i['status']['fence'])
 
 
-def key(uid):
-    return hashlib.sha256(uid.encode()).hexdigest()[:16]
+def key(operation):
+    return hashlib.sha256(operation.encode()).hexdigest()[:16]
+
+
+def op_key(op):
+    """The site's key for an admitted operation, which names its journal,
+    its site records and its media window: kind, name and fence, as
+    custody.OperationKey builds it. No object UID is in any spec."""
+    return harness.operation_key(op['kind'], op['metadata']['name'], op['status']['fence'])
 
 
 def central(s, method, path, body=None, identity='media-worker'):
@@ -126,16 +133,16 @@ def central(s, method, path, body=None, identity='media-worker'):
         return e.code, None
 
 
-def window_record(s, uid):
+def window_record(s, operation):
     """The central service's own record of a window, without its medium."""
-    w = json.loads((s / 'media-central' / 'windows' / (key(uid) + '.json')).read_text())
+    w = json.loads((s / 'media-central' / 'windows' / (key(operation) + '.json')).read_text())
     w['configMediumKept'] = bool(w.pop('configMedium', None))
     return w
 
 
-def site_window(s, uid):
+def site_window(s, operation):
     """The site's digests of a window: what the report had to carry."""
-    return json.loads(rf.runtime(s, 'sh', '-c', 'cat %s/devices/*/media/%s.json' % (STORE_ROOT, uid)).stdout)
+    return json.loads(rf.runtime(s, 'sh', '-c', 'cat %s/devices/*/media/%s.json' % (STORE_ROOT, operation)).stdout)
 
 
 def read_console(s):
@@ -146,7 +153,7 @@ def read_console(s):
     return [l.strip() for l in r.stdout.decode(errors='replace').splitlines()] if r.returncode == 0 else []
 
 
-def why(s, uid):
+def why(s, operation):
     """What the lab saw of an install's report, for a failure message: the
     installed OS's console outcomes (never a token), the window's report
     outcomes, and the recent output of the report relay and the central
@@ -155,7 +162,7 @@ def why(s, uid):
     relay = rf.kubectl(s, '-n', rf.SITE, 'logs', 'deploy/fleet-site-runtime', '-c', 'report-relay', '--tail', '8', check=False).stdout.strip().splitlines()
     log = s / 'media-central.log'
     central = log.read_text(errors='replace').strip().splitlines()[-8:] if log.exists() else []
-    return '; console %s; report outcomes %s; relay %s; media service %s' % (console, outcomes(s, uid), relay, central)
+    return '; console %s; report outcomes %s; relay %s; media service %s' % (console, outcomes(s, operation), relay, central)
 
 
 def detail(s, op):
@@ -164,11 +171,11 @@ def detail(s, op):
     of its report."""
     status = op.get('status', {})
     media = summarize([e for e in rf.audit(s) if '/VirtualMedia/' in e['path']])[-6:]
-    return '; ended %s %s: %s; BMC media requests %s%s' % (status.get('phase'), status.get('reason'), (status.get('message') or '')[:300], media, why(s, op['metadata']['uid']))
+    return '; ended %s %s: %s; BMC media requests %s%s' % (status.get('phase'), status.get('reason'), (status.get('message') or '')[:300], media, why(s, op_key(op)))
 
 
-def steps_of(s, uid):
-    return dict((n, st) for o in rf.journal(s) if o['operation'] == uid for n, st in o['steps'])
+def steps_of(s, operation):
+    return dict((n, st) for o in rf.journal(s) if o['operation'] == operation for n, st in o['steps'])
 
 
 def offer(s):
@@ -205,19 +212,19 @@ def arm_stray_source(s):
 
 def stray_address(s):
     op = media_installs(s)[-1]
-    uid = op['metadata']['uid']
+    operation = op_key(op)
     address = (op['spec']['delivery'].get('reportAddress') or {})
-    w = window_record(s, uid)
+    w = window_record(s, operation)
     claim = json.loads(provider(s, '-n', 'fleet-provider', 'get', 'ipclaims.ipam.miloapis.com', address.get('addressClaim', {}).get('name', '-'), '-o', 'json').stdout)
     bound = (claim.get('status') or {}).get('address', '').split('/')[0]
     if not address.get('address') or bound != address['address'] or not address['address'].startswith('192.168.77.'):
         die('the install records no IPAM-bound report address: %s, claim holds %r' % (address, bound))
     refused = w.get('refused') or []
     if [(r['from'], r['tokenMatched']) for r in refused] != [(STRAY_SOURCE, True)]:
-        die('the media service did not refuse, and record, the right token from %s: %s%s' % (STRAY_SOURCE, refused, why(s, uid)))
+        die('the media service did not refuse, and record, the right token from %s: %s%s' % (STRAY_SOURCE, refused, why(s, operation)))
     if not w.get('report') or w['report'].get('from') != address['address']:
-        die('the media service took no report from the Machine\'s address %s: %s%s' % (address['address'], w.get('report'), why(s, uid)))
-    if 'rejected-address' not in outcomes(s, uid) or len(media_effects(rf.audit(s), 'add-stray-source')) != 1:
+        die('the media service took no report from the Machine\'s address %s: %s%s' % (address['address'], w.get('report'), why(s, operation)))
+    if 'rejected-address' not in outcomes(s, operation) or len(media_effects(rf.audit(s), 'add-stray-source')) != 1:
         die('the stray-source fault did not fire exactly once, or no report was refused for its address')
     console = [l for l in read_console(s) if l.startswith('fleet: stray report') or l.startswith('fleet: first-boot report from')]
     rf.write(s / 'media-stray-address.json', {'operation': op['metadata']['name'], 'reportAddress': address, 'claimBound': bound, 'refused': refused,
@@ -244,8 +251,8 @@ def summarize(entries):
     return out
 
 
-def outcomes(s, uid):
-    path = s / 'media-central' / 'transfers' / key(uid) / 'reports.log'
+def outcomes(s, operation):
+    path = s / 'media-central' / 'transfers' / key(operation) / 'reports.log'
     return [w for w in (path.read_text().split() if path.exists() else []) if w.startswith('rejected') or w in ('accepted', 'duplicate', 'repeated')]
 
 
@@ -254,14 +261,14 @@ def held_report(s):
     if len(ops) != 1 or ops[0]['status'].get('phase') != 'OutcomeUnknown':
         die('expected one held virtual media installation, got %s' % [(o['metadata']['name'], o['status'].get('phase')) for o in ops])
     op = ops[0]
-    uid = op['metadata']['uid']
-    w = window_record(s, uid)
+    operation = op_key(op)
+    w = window_record(s, operation)
     if w.get('report') or w.get('duplicates') or w.get('rejected', 0) < 3:
-        die('the media service took a report or refused fewer than three: %s%s' % ({k: w.get(k) for k in ('report', 'duplicates', 'rejected')}, why(s, uid)))
+        die('the media service took a report or refused fewer than three: %s%s' % ({k: w.get(k) for k in ('report', 'duplicates', 'rejected')}, why(s, operation)))
     stray = json.loads((s / 'media-stray-reports.json').read_text())
-    if stray['answers'] != {'outside-ranges-ipv4': 403, 'outside-ranges-ipv6': 403} or not {'rejected-source', 'rejected-token'} <= set(outcomes(s, uid)):
-        die('the stray reports were not all refused for their source, or the guest\'s report was not refused for its token: %s %s' % (stray['answers'], outcomes(s, uid)))
-    steps = steps_of(s, uid)
+    if stray['answers'] != {'outside-ranges-ipv4': 403, 'outside-ranges-ipv6': 403} or not {'rejected-source', 'rejected-token'} <= set(outcomes(s, operation)):
+        die('the stray reports were not all refused for their source, or the guest\'s report was not refused for its token: %s %s' % (stray['answers'], outcomes(s, operation)))
+    steps = steps_of(s, operation)
     for step in ('media-window', 'media-insert-boot', 'media-insert-config', 'media-installer-power-on', 'media-installer-done', 'disk-power-on'):
         if steps.get(step) != 'Done':
             die('the held installation did not journal %s done: %s' % (step, steps))
@@ -278,7 +285,7 @@ def held_report(s):
     if sorted(credential.get('data', {})) != ['password', 'tlsPublicKeySHA256', 'username']:
         die('the BMC credential Secret holds more than BMC credentials: %s' % sorted(credential.get('data', {})))
     rf.write(s / 'media-held-report.json', {'operation': op['metadata']['name'], 'fence': op['status']['fence'], 'reason': op['status'].get('reason'),
-                                             'mediaService': {'report': None, 'rejected': w['rejected'], 'outcomes': outcomes(s, uid)},
+                                             'mediaService': {'report': None, 'rejected': w['rejected'], 'outcomes': outcomes(s, operation)},
                                              'strayReports': stray['answers'], 'steps': steps, 'consoleDiagnostics': diagnostics})
     print('media-held-report: %s booted from media; its OS posted a report with another token from its IPAM address (refused); stray reports from outside the site\'s report ranges were refused (%s); '
           'the media service took no report (%d refused); OutcomeUnknown (%s) at the report deadline'
@@ -290,13 +297,13 @@ def held_download(s):
     if [o['status'].get('phase') for o in ops] != ['OutcomeUnknown', 'OutcomeUnknown']:
         die('expected two held virtual media installations, got %s' % [(o['metadata']['name'], o['status'].get('phase')) for o in ops])
     op = ops[1]
-    uid = op['metadata']['uid']
-    steps = steps_of(s, uid)
+    operation = op_key(op)
+    steps = steps_of(s, operation)
     if steps.get('media-installer-done') != 'Done' or 'media-report-verified' in steps or 'media-released' in steps:
         die('the second installation did not install from media, or verified its report or recorded release: %s%s' % (steps, detail(s, op)))
     if len(media_effects(rf.audit(s), 'add-config-download')) != 1:
         die('the add-download fault did not fire exactly once')
-    w = window_record(s, uid)
+    w = window_record(s, operation)
     named = [d['name'] for d in (w.get('report') or {}).get('downloads') or []]
     if not w.get('report') or named != ['extension'] or op['spec']['image'].get('downloads'):
         die('the report did not name the unpinned download, or the operation pinned one: %s' % w.get('report'))
@@ -311,8 +318,8 @@ def held_eject(s):
     if [o['status'].get('phase') for o in ops] != ['OutcomeUnknown'] * 3:
         die('expected three held virtual media installations, got %s' % [(o['metadata']['name'], o['status'].get('phase')) for o in ops])
     op = ops[2]
-    uid = op['metadata']['uid']
-    steps = steps_of(s, uid)
+    operation = op_key(op)
+    steps = steps_of(s, operation)
     for step in ('media-window', 'media-insert-boot', 'media-insert-config', 'media-installer-done', 'media-report-verified', 'media-close'):
         if steps.get(step) != 'Done':
             die('the third installation did not journal %s done: %s%s' % (step, steps, detail(s, op)))
@@ -327,11 +334,11 @@ def held_eject(s):
         time.sleep(2)
     if len(faulted) != 1 or faulted[0].get('media') != 'CD1':
         die('the lost eject fault did not fire exactly once on CD1')
-    w, want = window_record(s, uid), site_window(s, uid)
+    w, want = window_record(s, operation), site_window(s, operation)
     if not w.get('report') or w['report']['image'] != want['image'] or w['report']['bootstrap'] != want['bootstrap'] or w.get('duplicates'):
         die('the third installation\'s report was not taken with its own digests')
     rf.write(s / 'media-held-eject.json', {'operation': op['metadata']['name'], 'fence': op['status']['fence'], 'reason': op['status'].get('reason'),
-                                            'steps': steps, 'fault': summarize(faulted), 'report': w['report'], 'reportOutcomes': outcomes(s, uid)})
+                                            'steps': steps, 'fault': summarize(faulted), 'report': w['report'], 'reportOutcomes': outcomes(s, operation)})
     print('media-held-eject: %s took its first-boot report (image %s..., bootstrap %s...), then lost the CD1 eject response: OutcomeUnknown (%s), media-released never journaled'
           % (op['metadata']['name'], w['report']['image'][:19], w['report']['bootstrap'][:19], op['status'].get('reason')))
 
@@ -380,8 +387,8 @@ def release_proof(s):
     # The live media service denies every window, from the BMC's own Pod.
     denials = []
     for op in ops:
-        w = window_record(s, op['metadata']['uid'])
-        url = 'https://%s:%d/media/%s/boot/%s/boot.iso' % (rf.MEDIA_HOST, rf.MEDIA_PORT, key(op['metadata']['uid']), w['bootDigest'])
+        w = window_record(s, op_key(op))
+        url = 'https://%s:%d/media/%s/boot/%s/boot.iso' % (rf.MEDIA_HOST, rf.MEDIA_PORT, key(op_key(op)), w['bootDigest'])
         probe = ("import ssl,sys,urllib.request,urllib.error\nc=ssl.create_default_context(cafile='/etc/fleet-bmc-media-ca/ca.crt')\n"
                  "try:\n urllib.request.urlopen(sys.argv[1],context=c,timeout=20); print(200)\nexcept urllib.error.HTTPError as e: print(e.code)\n")
         answer = rf.bmc(s, 'python3', '-c', probe, url).stdout.strip()
@@ -392,7 +399,7 @@ def release_proof(s):
     kept = rf.runtime(s, 'sh', '-c', 'ls %s/devices/*/mediacfg 2>/dev/null | grep -c json || true' % STORE_ROOT).stdout.strip()
     if kept not in ('', '0'):
         die('the site store still keeps %s config media' % kept)
-    steps = steps_of(s, settling['metadata']['uid'])
+    steps = steps_of(s, op_key(settling))
     for step in ('media-window', 'media-insert-boot', 'media-insert-config', 'media-installer-done', 'media-report-verified', 'media-close', 'media-eject-cd1', 'media-eject-cd2', 'media-released'):
         if steps.get(step) != 'Done':
             die('the settling installation did not journal %s done: %s' % (step, steps))
@@ -406,8 +413,8 @@ def release_proof(s):
 def stale_fence(s):
     refused = []
     for op in media_installs(s):
-        w = window_record(s, op['metadata']['uid'])
-        body = {'device': harness.DEVICE, 'operation': op['metadata']['uid'], 'fence': op['status']['fence'], 'bootDigest': w['bootDigest'],
+        w = window_record(s, op_key(op))
+        body = {'device': harness.DEVICE, 'operation': op_key(op), 'fence': op['status']['fence'], 'bootDigest': w['bootDigest'],
                 'capabilitySHA256': '0' * 64, 'tokenSHA256': '0' * 64, 'configMedium': base64.b64encode(b'stale').decode(),
                 'fetchExpires': later(10), 'reportExpires': later(20), 'reportFrom': [REPORT_RANGE],
                 'reportAddress': op['spec']['delivery']['reportAddress']['address']}
@@ -415,7 +422,7 @@ def stale_fence(s):
         # Without a client certificate, and with another site's, the open is
         # refused before the service looks at custody; as the cell's worker,
         # custody refuses it.
-        answers = {client: central(s, 'PUT', '/v1/windows/' + key(op['metadata']['uid']), body, identity)[0]
+        answers = {client: central(s, 'PUT', '/v1/windows/' + key(op_key(op)), body, identity)[0]
                    for client, identity in (('unauthenticated', None), ('anotherSite', 'media-worker-other'), ('cellWorker', 'media-worker'))}
         if answers != {'unauthenticated': 401, 'anotherSite': 403, 'cellWorker': 409}:
             die('the media service answered %s to window opens it must refuse' % answers)
@@ -434,13 +441,13 @@ def evidence(s):
     console = read_console(s)
     reports = []
     for op in ops:
-        uid = op['metadata']['uid']
-        w, want = window_record(s, uid), site_window(s, uid)
-        path = s / 'media-central' / 'transfers' / key(uid) / 'media-transfer.log'
+        operation = op_key(op)
+        w, want = window_record(s, operation), site_window(s, operation)
+        path = s / 'media-central' / 'transfers' / key(operation) / 'media-transfer.log'
         transfers = path.read_text().splitlines() if path.exists() else []
         reports.append({'operation': op['metadata']['name'], 'fence': op['status']['fence'], 'phase': op['status']['phase'], 'reason': op['status'].get('reason'),
                         'reportTokenSHA256': w['tokenSHA256'], 'expected': {'image': want['image'], 'bootstrap': want['bootstrap']}, 'report': w.get('report'),
-                        'reportOutcomes': outcomes(s, uid), 'transfers': [' '.join(t.split()[1:2] + t.split()[3:]) for t in transfers]})
+                        'reportOutcomes': outcomes(s, operation), 'transfers': [' '.join(t.split()[1:2] + t.split()[3:]) for t in transfers]})
     if [r['report'] is not None for r in reports] != [False, True, True, True]:
         die('expected no report for the corrupted install and one for each of the others')
     if any(r['report'] and (r['report']['image'] != r['expected']['image'] or r['report']['bootstrap'] != r['expected']['bootstrap']) for r in reports) or \

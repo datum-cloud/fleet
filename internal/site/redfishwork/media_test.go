@@ -339,6 +339,9 @@ type mediaEnv struct {
 	workers *workerCA
 	// downloads are the installer downloads the operation pins.
 	downloads []ops.DownloadInput
+	// keys maps each admitted test operation to its site key, which names
+	// its media window.
+	keys map[string]string
 }
 
 func newMediaEnv(t *testing.T) *mediaEnv {
@@ -444,7 +447,7 @@ func (w *workerCA) asWorker(t *testing.T, request *http.Request, identity string
 func (e *mediaEnv) spec() ops.DeviceInstallationSpec {
 	image := e.image
 	image.Downloads = e.downloads
-	return ops.DeviceInstallationSpec{Image: image, BootInterface: "primary", TargetDisks: []string{"disk-0"}, RequestUID: "request-1",
+	return ops.DeviceInstallationSpec{Image: image, BootInterface: "primary", TargetDisks: []string{"disk-0"},
 		Delivery: ops.DeliveryInput{Method: ops.DeliveryVirtualMedia, Addresses: ops.AddressesDataNetwork, MediaService: e.origin,
 			FetchWindow: &metav1.Duration{Duration: e.fetch}, ReportWindow: &metav1.Duration{Duration: e.report},
 			// The fake BMC network posts reports from the Machine's address.
@@ -453,19 +456,33 @@ func (e *mediaEnv) spec() ops.DeviceInstallationSpec {
 
 // assignment admits the operation: custody names it active at its fence.
 func (e *mediaEnv) assignment(uid string, fence int64) site.Assignment {
-	e.custody.set(uid, fence)
 	inputs, _ := json.Marshal(e.spec())
 	sum := sha256.Sum256(inputs)
-	return site.Assignment{
-		Device: device, Operation: ops.OperationReference{Kind: "DeviceInstallation", Name: "alloc-example-" + uid, UID: uid}, Fence: fence, AdmittedAt: time.Now(), Deadline: time.Now().Add(time.Minute),
+	a := site.Assignment{
+		Device: device, Operation: ops.OperationReference{Kind: "DeviceInstallation", Name: "alloc-example-" + uid}, Fence: fence, AdmittedAt: time.Now(), Deadline: time.Now().Add(time.Minute),
 		Snapshot:    ops.DeviceSnapshot{BMCEndpoint: e.bmc.server.URL, SystemUUID: uuid, BMCPublicKeySHA256: e.bmc.pin()},
 		InputDigest: "sha256:" + hex.EncodeToString(sum[:]), Inputs: inputs,
 	}
+	if e.keys == nil {
+		e.keys = map[string]string{}
+	}
+	e.keys[uid] = a.Key()
+	e.custody.set(a.Key(), fence)
+	return a
+}
+
+// key is the window key of an admitted test operation, or of an operation
+// a test opened at the media service under its own name.
+func (e *mediaEnv) key(uid string) string {
+	if operation, ok := e.keys[uid]; ok {
+		return Key(operation)
+	}
+	return Key(uid)
 }
 
 func (e *mediaEnv) window(t *testing.T, uid string) Window {
 	t.Helper()
-	window, found, err := e.central.load(Key(uid))
+	window, found, err := e.central.load(e.key(uid))
 	if err != nil || !found {
 		t.Fatalf("window: %v, %v", found, err)
 	}
@@ -476,7 +493,7 @@ func (e *mediaEnv) journaled(uid string) map[string]site.StepState {
 	journal, _ := e.store.Journal(device)
 	out := map[string]site.StepState{}
 	for _, entry := range journal {
-		if entry.Operation == uid {
+		if entry.Operation == e.keys[uid] {
 			out[entry.Step] = entry.State
 		}
 	}
@@ -517,7 +534,7 @@ func TestAVirtualMediaInstallIsProvenByItsFirstBootReport(t *testing.T) {
 	if !window.Closed || window.ConfigMedium != nil || window.Report == nil || window.Duplicates != 0 || window.Rejected != 0 {
 		t.Fatalf("window = %+v", window)
 	}
-	transfers, err := e.central.Transfers(Key("op-media"))
+	transfers, err := e.central.Transfers(e.key("op-media"))
 	if err != nil || len(transfers) != 2 || !transfers[0].Complete || !transfers[1].Complete {
 		t.Fatalf("transfers = %+v, %v", transfers, err)
 	}
@@ -534,14 +551,14 @@ func TestAVirtualMediaInstallIsProvenByItsFirstBootReport(t *testing.T) {
 	var site mediaWindow
 	e.store.GetRecord(device, mediaRecords, "op-media", &site)
 	siteRecord, _ := json.Marshal(site)
-	central, _ := os.ReadFile(filepath.Join(e.central.Root, "windows", Key("op-media")+".json"))
+	central, _ := os.ReadFile(filepath.Join(e.central.Root, "windows", e.key("op-media")+".json"))
 	for _, text := range [][]byte{journal, siteRecord, central, result.Evidence} {
 		if len(token) != 64 || strings.Contains(string(text), token) {
 			t.Fatal("a record carries the report token")
 		}
 	}
 	// The closed window serves nothing, even to its BMC.
-	if _, code := e.bmc.call(http.MethodGet, BootMediumURL(e.origin, Key("op-media"), window.BootDigest), ""); code != http.StatusForbidden {
+	if _, code := e.bmc.call(http.MethodGet, BootMediumURL(e.origin, e.key("op-media"), window.BootDigest), ""); code != http.StatusForbidden {
 		t.Fatalf("closed window served the boot medium: %d", code)
 	}
 }
@@ -587,7 +604,7 @@ func TestAStaleFenceCannotPrepareMedia(t *testing.T) {
 	if got := e.bmc.log(); strings.Join(got, ",") != "insert CD1" {
 		t.Fatalf("BMC requests after the fence rose = %v, want only the first insert", got)
 	}
-	if _, code := e.bmc.call(http.MethodGet, BootMediumURL(e.origin, Key("op-stale"), e.window(t, "op-stale").BootDigest), ""); code != http.StatusForbidden {
+	if _, code := e.bmc.call(http.MethodGet, BootMediumURL(e.origin, e.key("op-stale"), e.window(t, "op-stale").BootDigest), ""); code != http.StatusForbidden {
 		t.Fatalf("a window custody no longer names served media: %d", code)
 	}
 	// A delayed worker at the old fence is refused by the site store.
@@ -613,7 +630,7 @@ func TestTheMediaServiceOpensAWindowOnlyForCustodysOperation(t *testing.T) {
 	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonMediaWindowRefused || len(e.bmc.log()) != 0 {
 		t.Fatalf("result = %+v, BMC %v", result, e.bmc.log())
 	}
-	if _, found, _ := e.central.load(Key("op-unadmitted")); found {
+	if _, found, _ := e.central.load(e.key("op-unadmitted")); found {
 		t.Fatal("the media service opened a window custody does not name")
 	}
 }
@@ -964,7 +981,7 @@ func TestARefusedWindowOpenFailsOnlyWhenNothingReachedTheBMC(t *testing.T) {
 				if err := e.store.Raise(device, 1); err != nil {
 					t.Fatal(err)
 				}
-				if _, _, err := e.store.IntendWithPayload(device, 1, "op-refused", "media-clear-cd1", nil); err != nil {
+				if _, _, err := e.store.IntendWithPayload(device, 1, assignment.Key(), "media-clear-cd1", nil); err != nil {
 					t.Fatal(err)
 				}
 			}
