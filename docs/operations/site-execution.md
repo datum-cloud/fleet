@@ -64,8 +64,9 @@ observer Deployment (site store read-only; only handoff status writer)
 | `fleet-site-kro` ClusterRole, `fleet-site-kro-workers` and `fleet-site-kro-worker-rbac` Roles and bindings, two `ValidatingAdmissionPolicies` | Flux `fleet-site-base` | — | — | kro's narrowed grant and the shape of its writes ([trust model](#ownership-and-trust-model)) |
 | `fleet-site-runtime` Deployment | Flux `fleet-site-services` | **privileged** (bridge, dnsmasq, tap, iptables) | `journal` rw, `libvirt-socket` rw, `libvirt-log` rw, `boot-evidence` ro | libvirtd and QEMU only. No API token, no TCP listener. |
 | `fleet-site-boot` Service and Deployment | Flux `fleet-site-services` | uid 0 with all capabilities dropped, read-only root filesystem, no API token | `journal` **ro**, `boot-evidence` rw | Boot decision point and artifact delivery. The Service has a fixed ClusterIP (`10.96.0.80`). |
-| `fleet-site-observer` Deployment | Flux `fleet-site-services` | uid 0 with all capabilities dropped, read-only root filesystem | `journal` **ro** | Publishes each Device's stored fences, and the stored result of each assignment, every 10 seconds |
+| `fleet-site-observer` Deployment | Flux `fleet-site-services` | uid 0 with all capabilities dropped, read-only root filesystem | `journal` **ro** | Publishes each Device's stored fences and the site's delivery declaration, and the stored result of each assignment, every 10 seconds |
 | `fleet-site-worker-policy` ConfigMap | Flux `fleet-site-services` | — | — | Admission parameter: the image worker Jobs must run |
+| `fleet-site-delivery` ConfigMap | Flux `fleet-site-services`, from the environment's base64-encoded `FLEET_SITE_DELIVERY_METHODS` | — | — | The site enrollment's boot delivery declaration. The observer mounts it read only and publishes it on each report handoff; the coordinator keeps no copy |
 | `fleet-handoff-dispatcher` ResourceGraphDefinition, `HandoffDispatcher/dispatcher` | Flux `fleet-site-graph`, `fleet-site-dispatch` (each a scoped identity; never pruned) | — | — | Orders per-operation work and projects non-authoritative status |
 | `w-<handoff>` ServiceAccount, Role, RoleBinding, Job | kro `forEach` over delivered handoffs | get on exactly one handoff; uid 0 with all capabilities dropped; read-only root filesystem | `journal` rw, `libvirt-socket` rw, `boot-evidence` ro | Runs or resumes that one assignment |
 
@@ -357,8 +358,8 @@ journal in the site store.
 ## Implemented versus proposed
 
 Rows marked "exercised" were observed in runs on the path before the cutover to
-Device custody. The same phases now run on custody. Verification of that run is
-pending.
+Device custody. The same phases now run on custody, and that run passes every
+phase.
 
 | Behavior | Status |
 | --- | --- |
@@ -371,7 +372,7 @@ pending.
 | Pod/Job lifecycle not changing the site store, guest or allocation | Implemented and exercised |
 | Facility-edge DaemonSet, multi-node volumes, HA runtime, live hardware fencing | Proposed only |
 | A credential broker so no worker holds a long-lived BMC credential | Proposed only ([open questions](../enhancements/pxe-installation/README.md#open-design-questions)) |
-| Redfish workers with no libvirt path, against the DMTF Redfish Interface Emulator and lab VMs | Implemented as a separate mode; see [Redfish-mode acceptance](redfish-lab.md). Verification of the run on custody is pending. |
+| Redfish workers with no libvirt path, against the DMTF Redfish Interface Emulator and lab VMs | Implemented as a separate mode and verified by the Redfish run on custody; see [Redfish-mode acceptance](redfish-lab.md). |
 | Synchronized DHCP boot reservations with served and withdrawn evidence, read from the site store | Implemented and unit tested; not exercised at a site ([Boot network](boot-network.md)) |
 | Physical Redfish/BMC execution Jobs | Not qualified (lab emulator only; see the [hardware readiness checklist](redfish-lab.md#limitations-and-physical-hardware-readiness)) |
 | Per-Device fence store and journal, older-worker stop with a confirmation, worker deadlines, fenced typed results, per-Device credentials with the approved TLS pin, and the operation handoff payload ([device custody](../development/device-custody.md#site-execution-increment-b)) | Implemented: unit tested, and every site runs it since the cutover. The multi-plane run on it awaits verification. |

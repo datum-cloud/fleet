@@ -21,6 +21,20 @@ spec:
   ports:
     - {name: http, port: 8080, targetPort: 8080, protocol: TCP}
 ---
+# The site enrollment's boot delivery declaration: the methods this site
+# offers, in its order of preference. The observer publishes it on every
+# report handoff; the coordinator and the Metal provider read it there and
+# keep no copy. The environment gives the JSON list base64-encoded, because
+# Flux's substitution would drop the quotes around JSON text; the mounted
+# file holds the JSON.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fleet-site-delivery
+  namespace: fleet-site
+binaryData:
+  methods: ${FLEET_SITE_DELIVERY_METHODS}
+---
 # Admission parameter for kro-created worker Jobs: they must run the same
 # digest-pinned image as these services.
 apiVersion: v1
@@ -56,7 +70,7 @@ spec:
           imagePullPolicy: IfNotPresent
           command: [/usr/local/bin/fleet-site-runtime]
           env:
-            - {name: FLEET_LOCAL_VM_ACCEL, value: tcg}
+            - {name: FLEET_LOCAL_VM_ACCEL, value: "${FLEET_LOCAL_VM_ACCEL}"}
             - {name: FLEET_BOOT_IP, value: "${FLEET_BOOT_SERVICE_IP}"}
           securityContext:
             privileged: true
@@ -100,9 +114,13 @@ spec:
           imagePullPolicy: IfNotPresent
           command: [fleet-multiplane, boot-service]
           env:
-            - {name: FLEET_LOCAL_VM_ACCEL, value: tcg}
+            - {name: FLEET_LOCAL_VM_ACCEL, value: "${FLEET_LOCAL_VM_ACCEL}"}
             - {name: FLEET_BOOT_ORIGIN, value: "http://${FLEET_BOOT_SERVICE_IP}:8080"}
             - {name: FLEET_BOOT_EVIDENCE, value: /var/lib/fleet-boot}
+            # Lab-only fault hook: while this file exists the boot service
+            # withholds every boot, and stays Ready. The deadline scenario
+            # arms it with `fleet-multiplane boot-withhold`.
+            - {name: FLEET_LAB_BOOT_WITHHOLD, value: /var/lib/fleet-boot/lab-withhold}
           ports:
             - {name: http, containerPort: 8080}
           readinessProbe:
@@ -144,9 +162,9 @@ spec:
         - name: observer
           image: "${FLEET_SITE_IMAGE}"
           imagePullPolicy: IfNotPresent
-          command: [fleet-multiplane, site-observer, --cell, "${FLEET_CELL}", --interval, 10s]
+          command: [fleet-multiplane, site-observer, --cell, "${FLEET_CELL}", --interval, 10s, --delivery-methods, /etc/fleet-site-delivery/methods]
           env:
-            - {name: FLEET_LOCAL_VM_ACCEL, value: tcg}
+            - {name: FLEET_LOCAL_VM_ACCEL, value: "${FLEET_LOCAL_VM_ACCEL}"}
           securityContext:
             runAsUser: 0
             allowPrivilegeEscalation: false
@@ -157,6 +175,9 @@ spec:
             limits: {memory: 128Mi}
           volumeMounts:
             - {name: state, mountPath: /var/lib/fleet-local, subPath: journal}
+            - {name: delivery, mountPath: /etc/fleet-site-delivery, readOnly: true}
       volumes:
         - name: state
           persistentVolumeClaim: {claimName: fleet-site-state}
+        - name: delivery
+          configMap: {name: fleet-site-delivery}
