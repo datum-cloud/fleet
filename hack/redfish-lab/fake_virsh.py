@@ -21,7 +21,8 @@ if cmd == 'net-start':
 if cmd == 'define':
     xml = sys.stdin.read(); name = re.search(r'<name>([^<]+)', xml).group(1)
     d = s['domains'].setdefault(name, {'running': False, 'starts': []})
-    d['uuid'] = re.search(r'<uuid>([^<]+)', xml).group(1); d['boot'] = re.search(r"<boot dev='([^']+)'", xml).group(1); done()
+    d['uuid'] = re.search(r'<uuid>([^<]+)', xml).group(1); d['boot'] = re.search(r"<boot dev='([^']+)'", xml).group(1)
+    d['media'] = re.findall(r"device='cdrom'>.*?<source file='([^']+)'", xml); done()
 if cmd == 'domuuid':
     d = s['domains'].get(args[1]); done(d['uuid']) if d else done(code=1)
 if cmd == 'domstate':

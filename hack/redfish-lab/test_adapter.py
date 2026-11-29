@@ -11,6 +11,8 @@ import os
 import pathlib
 import sys
 import tempfile
+import threading
+import time
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -39,6 +41,22 @@ class AdapterTest(unittest.TestCase):
 
     def audit(self):
         return [json.loads(l) for l in (WORK / 'state' / 'audit.log').read_text().splitlines()]
+
+    def media(self, dev):
+        """System-1's stored state for one virtual media device."""
+        return json.loads((WORK / 'state' / 'media.json').read_text())['System-1'][dev]
+
+    def until(self, what, condition):
+        for _ in range(250):
+            if condition():
+                return
+            time.sleep(0.02)
+        self.fail(what)
+
+    def fetched(self, dev):
+        """Wait until the device's fetch ended, then return its state."""
+        self.until('the %s fetch never ended' % dev, lambda: not self.media(dev)['Inserted'] or self.media(dev).get('file') or self.media(dev).get('fetchError'))
+        return self.media(dev)
 
     def test_1_service_root_is_upstream_and_unauthenticated(self):
         r = self.app.get('/redfish/v1/')
@@ -188,6 +206,7 @@ class AdapterTest(unittest.TestCase):
             self.assertEqual(self.app.post(insert, headers=AUTH, json={'Image': url, 'TransferProtocolType': 'NFS'}).status_code, 400)
             self.assertEqual(self.app.post(insert, headers=AUTH, json={'Image': url, 'Inserted': True, 'WriteProtected': True, 'TransferProtocolType': 'HTTPS'}).status_code, 204)
             self.assertEqual(self.app.post(insert, headers=AUTH, json={'Image': url}).status_code, 400)
+            self.fetched('CD1')
             self.assertEqual(fetched, [url])
             cd1 = self.app.get(base + '/CD1', headers=AUTH).json
             self.assertEqual((cd1['Inserted'], cd1['Image']), (True, url))
@@ -197,8 +216,12 @@ class AdapterTest(unittest.TestCase):
             self.app.patch('/redfish/v1/Systems/System-1', headers=AUTH, json={'Boot': {'BootSourceOverrideTarget': 'Cd', 'BootSourceOverrideEnabled': 'Once'}})
             self.app.post('/redfish/v1/Systems/System-1/Actions/ComputerSystem.Reset', headers=AUTH, json={'ResetType': 'On'})
             self.assertEqual(virsh_state()['domains']['fleet-lab-target-a']['starts'][-1], 'cdrom')
+            self.assertEqual(virsh_state()['domains']['fleet-lab-target-a']['media'], [self.media('CD1')['file']])
             self.app.post('/redfish/v1/Systems/System-1/Actions/ComputerSystem.Reset', headers=AUTH, json={'ResetType': 'ForceOff'})
-            # A corrupted config medium carries another report token.
+            # A config medium, served under /config/, takes a lab fault chosen
+            # with its insert and applied once it is fetched. A corrupted
+            # config medium carries another report token.
+            config = 'https://10.96.0.80:8443/media/k/config/c/config.img'
             def config_fetch(url, path):
                 # Padded with zeros, as the media service renders it.
                 pathlib.Path(path).write_bytes((b'FLEET-CONFIG-V1\ntoken=' + b'a' * 64 + b'\nend\n').ljust(8192, b'\0'))
@@ -208,27 +231,28 @@ class AdapterTest(unittest.TestCase):
             cd2 = self.app.get(base + '/CD2', headers=AUTH).json
             self.assertEqual(self.app.post(cd2['Actions']['#VirtualMedia.InsertMedia']['target'], headers=AUTH, json={'Image': url}).status_code, 204)
             self.assertNotIn('fault', self.audit()[-1])
+            self.fetched('CD2')
             self.app.post(cd2['Actions']['#VirtualMedia.EjectMedia']['target'], headers=AUTH, json={})
             adapter.fetch = config_fetch
-            self.assertEqual(self.app.post(cd2['Actions']['#VirtualMedia.InsertMedia']['target'], headers=AUTH, json={'Image': url}).status_code, 204)
+            self.assertEqual(self.app.post(cd2['Actions']['#VirtualMedia.InsertMedia']['target'], headers=AUTH, json={'Image': config}).status_code, 204)
             self.assertEqual(self.audit()[-1].get('fault'), 'corrupt-config-token')
-            held = (WORK / 'media' / 'fleet-lab-target-a-CD2.img').read_bytes()
+            held = pathlib.Path(self.fetched('CD2')['file']).read_bytes()
             self.assertIn(b'token=', held)
             self.assertNotIn(b'a' * 64, held)
             self.app.post(cd2['Actions']['#VirtualMedia.EjectMedia']['target'], headers=AUTH, json={})
             # A config medium can gain a download the operation never pinned.
             adapter.fault_cli(['add-download', 'System-1'])
-            self.assertEqual(self.app.post(cd2['Actions']['#VirtualMedia.InsertMedia']['target'], headers=AUTH, json={'Image': url}).status_code, 204)
+            self.assertEqual(self.app.post(cd2['Actions']['#VirtualMedia.InsertMedia']['target'], headers=AUTH, json={'Image': config}).status_code, 204)
             self.assertEqual(self.audit()[-1].get('fault'), 'add-config-download')
-            held = (WORK / 'media' / 'fleet-lab-target-a-CD2.img').read_bytes().rstrip(b'\0')
+            held = pathlib.Path(self.fetched('CD2')['file']).read_bytes().rstrip(b'\0')
             self.assertIn(b'\ndownload=extension registry.example/extension@sha256:', held)
             self.assertTrue(held.endswith(b'\nend\n'))
             self.app.post(cd2['Actions']['#VirtualMedia.EjectMedia']['target'], headers=AUTH, json={})
             # A config medium can gain a stray report source.
             adapter.fault_cli(['stray-source', 'System-1', '192.168.77.250'])
-            self.assertEqual(self.app.post(cd2['Actions']['#VirtualMedia.InsertMedia']['target'], headers=AUTH, json={'Image': url}).status_code, 204)
+            self.assertEqual(self.app.post(cd2['Actions']['#VirtualMedia.InsertMedia']['target'], headers=AUTH, json={'Image': config}).status_code, 204)
             self.assertEqual(self.audit()[-1].get('fault'), 'add-stray-source')
-            held = (WORK / 'media' / 'fleet-lab-target-a-CD2.img').read_bytes().rstrip(b'\0')
+            held = pathlib.Path(self.fetched('CD2')['file']).read_bytes().rstrip(b'\0')
             self.assertTrue(held.endswith(b'\nstraysource=192.168.77.250\nend\n'))
             self.app.post(cd2['Actions']['#VirtualMedia.EjectMedia']['target'], headers=AUTH, json={})
             # A withheld eject response still ejects.
@@ -242,6 +266,90 @@ class AdapterTest(unittest.TestCase):
             self.assertEqual(self.audit()[-1]['effect'], 'none')
         finally:
             adapter.fetch = real
+
+    def test_9_an_insert_answers_before_its_medium_is_fetched(self):
+        """A BMC accepts the mount, then fetches the medium, so a slow fetch
+        never outlasts the insert request. A power-on during the fetch answers
+        at once and starts the target only once its medium is in."""
+        release = threading.Event()
+
+        def slow_fetch(url, path):
+            if not release.wait(10):
+                raise TimeoutError('the test never released the fetch')
+            pathlib.Path(path).write_bytes(b'medium')
+            return 6
+        adapter.fetch, real = slow_fetch, adapter.fetch
+        os.makedirs(adapter.MEDIA_DIR, exist_ok=True)
+        system = '/redfish/v1/Systems/System-1'
+        url = 'https://10.96.0.80:8443/media/k/boot/d/boot.iso'
+
+        def post(path, body):
+            return self.app.post(system + path, headers=AUTH, json=body).status_code
+
+        def starts():
+            return virsh_state()['domains']['fleet-lab-target-a']['starts']
+        try:
+            post('/Actions/ComputerSystem.Reset', {'ResetType': 'ForceOff'})
+            began = time.monotonic()
+            self.assertEqual(post('/VirtualMedia/CD1/Actions/VirtualMedia.InsertMedia', {'Image': url}), 204)
+            self.assertLess(time.monotonic() - began, 5)
+            self.assertEqual(self.audit()[-1]['effect'], 'inserted')
+            cd1 = self.app.get(system + '/VirtualMedia/CD1', headers=AUTH).json
+            self.assertEqual((cd1['Inserted'], cd1['Image']), (True, url))
+            self.assertIsNone(self.media('CD1')['file'])
+            # Boot once from CD while the fetch runs.
+            self.app.patch(system, headers=AUTH, json={'Boot': {'BootSourceOverrideTarget': 'Cd', 'BootSourceOverrideEnabled': 'Once'}})
+            before = len(starts())
+            self.assertEqual(post('/Actions/ComputerSystem.Reset', {'ResetType': 'On'}), 204)
+            self.assertEqual(self.audit()[-1]['effect'], 'started:cdrom')
+            self.assertEqual(self.app.get(system, headers=AUTH).json['PowerState'], 'On')
+            self.assertEqual(len(starts()), before, 'the target started before its medium was fetched')
+            release.set()
+            self.until('the target never started', lambda: len(starts()) == before + 1)
+            domain = virsh_state()['domains']['fleet-lab-target-a']
+            self.assertEqual((domain['starts'][-1], domain['media']), ('cdrom', [self.media('CD1')['file']]))
+            self.assertEqual(self.app.get(system, headers=AUTH).json['Boot']['BootSourceOverrideEnabled'], 'Disabled')
+            post('/Actions/ComputerSystem.Reset', {'ResetType': 'ForceOff'})
+            post('/VirtualMedia/CD1/Actions/VirtualMedia.EjectMedia', {})
+
+            # A ForceOff while a power-on waits for its media cancels it.
+            release.clear()
+            self.assertEqual(post('/VirtualMedia/CD1/Actions/VirtualMedia.InsertMedia', {'Image': url}), 204)
+            before = len(starts())
+            self.assertEqual(post('/Actions/ComputerSystem.Reset', {'ResetType': 'On'}), 204)
+            self.assertEqual(post('/Actions/ComputerSystem.Reset', {'ResetType': 'ForceOff'}), 204)
+            self.assertEqual(self.audit()[-1]['effect'], 'destroyed')
+            self.assertEqual(self.app.get(system, headers=AUTH).json['PowerState'], 'Off')
+            release.set()
+            self.fetched('CD1')
+            time.sleep(0.2)
+            self.assertEqual(len(starts()), before, 'a cancelled power-on started the target')
+            post('/VirtualMedia/CD1/Actions/VirtualMedia.EjectMedia', {})
+
+            # An eject during the fetch keeps nothing of it.
+            release.clear()
+            self.assertEqual(post('/VirtualMedia/CD1/Actions/VirtualMedia.InsertMedia', {'Image': url}), 204)
+            self.assertEqual(post('/VirtualMedia/CD1/Actions/VirtualMedia.EjectMedia', {}), 204)
+            release.set()
+            time.sleep(0.2)
+            self.assertEqual(self.media('CD1'), {'Inserted': False, 'Image': None, 'file': None})
+            self.assertEqual([f for f in os.listdir(adapter.MEDIA_DIR) if '-CD1-' in f], [])
+
+            # A medium that cannot be fetched stays inserted, as the BMC
+            # accepted it, but is never attached.
+            def failing_fetch(url, path):
+                raise OSError('the media service is unreachable')
+            adapter.fetch = failing_fetch
+            self.assertEqual(post('/VirtualMedia/CD1/Actions/VirtualMedia.InsertMedia', {'Image': url}), 204)
+            state = self.fetched('CD1')
+            self.assertEqual((state['Inserted'], state['file'], state['fetchError']), (True, None, 'OSError'))
+            self.assertEqual(post('/Actions/ComputerSystem.Reset', {'ResetType': 'On'}), 204)
+            self.assertEqual(virsh_state()['domains']['fleet-lab-target-a']['media'], [])
+            post('/Actions/ComputerSystem.Reset', {'ResetType': 'ForceOff'})
+            post('/VirtualMedia/CD1/Actions/VirtualMedia.EjectMedia', {})
+        finally:
+            adapter.fetch = real
+            release.set()
 
     def test_7_synced_dhcp_network_has_no_dhcp_server(self):
         targets = {'System-1': {'mac': '52:54:00:77:01:0a', 'ip': '192.168.77.10'}}
