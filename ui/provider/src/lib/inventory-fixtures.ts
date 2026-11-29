@@ -409,7 +409,7 @@ function discovery(device: Device, { serial, key: publicKeySHA256, notAfter, nic
         managers: [{ id: 'BMC', model: 'Example BMC 9', firmwareVersion: '7.10.30', networkInterfaces: [managerNic] }],
         systems: [{
           id: 'System.Embedded.1', uuid: device.spec.identity.systemUUID, manufacturer: 'Example Compute', model: `Example ${device.spec.identity.model}`,
-          serialNumber: serial, sku: 'SYNTH-SKU-1', powerState: 'On', networkInterfaces: nics, resetTypes,
+          serialNumber: serial, sku: 'SYNTH-SKU-1', powerState: 'On', networkInterfaces: nics, resetTypes, resetTypesObserved: true,
         }],
       },
     },

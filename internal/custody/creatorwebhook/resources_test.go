@@ -9,15 +9,21 @@ import (
 	"slices"
 	"testing"
 
-	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	extensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/util/yaml"
 )
 
-// TestEveryOperationKindIsGoverned requires the webhook's Go resource list,
-// the packaged webhook, and standalone's admission policy to name every
-// operation kind the custody CRDs define, so a new kind cannot ship with an
-// unchecked creator.
+// governed is every kind whose creator the webhook checks. A new operation
+// kind is added here and to Resources.
+var governed = []string{
+	"deviceinstallations", "devicewipes", "devicepoweroperations", "devicerecoveries",
+	"devicecommissionings", "devicecommissioningplans", "devicecommissioningplanapprovals",
+}
+
+// TestEveryOperationKindIsGoverned requires the webhook's resource list to
+// name every kind the custody CRDs define except DeviceCustody, so a new kind
+// cannot ship with an unchecked creator. TestPackagedResourcesMatch keeps the
+// packaged webhook and standalone's policy in step with the list.
 func TestEveryOperationKindIsGoverned(t *testing.T) {
 	root := filepath.Join("..", "..", "..")
 	var kinds []string
@@ -30,37 +36,13 @@ func TestEveryOperationKindIsGoverned(t *testing.T) {
 			kinds = append(kinds, crd.Spec.Names.Plural)
 		}
 	}
-	want := sorted(kinds)
-	if got := sorted(Resources); !slices.Equal(got, want) {
-		t.Fatalf("Resources = %v, want every operation kind %v", got, want)
+	want := slices.Sorted(slices.Values(governed))
+	if got := slices.Sorted(slices.Values(kinds)); !slices.Equal(got, want) {
+		t.Fatalf("the custody CRDs define %v, want %v", got, want)
 	}
-	var webhooks admissionregistrationv1.ValidatingWebhookConfiguration
-	if err := yaml.Unmarshal(documents(t, filepath.Join(root, "config", "components", "device-operations", "webhook.yaml"))[0], &webhooks); err != nil {
-		t.Fatal(err)
+	if got := slices.Sorted(slices.Values(Resources)); !slices.Equal(got, want) {
+		t.Fatalf("Resources = %v, want %v", got, want)
 	}
-	if got := sorted(webhooks.Webhooks[0].Rules[0].Resources); !slices.Equal(got, want) {
-		t.Fatalf("the packaged webhook governs %v, want %v", got, want)
-	}
-	found := false
-	for _, document := range documents(t, filepath.Join(root, "config", "standalone", "site.yaml")) {
-		var policy admissionregistrationv1.ValidatingAdmissionPolicy
-		if yaml.Unmarshal(document, &policy) != nil || policy.Kind != "ValidatingAdmissionPolicy" || policy.Name != "fleet-operation-creator" {
-			continue
-		}
-		found = true
-		if got := sorted(policy.Spec.MatchConstraints.ResourceRules[0].Resources); !slices.Equal(got, want) {
-			t.Fatalf("the standalone creator policy governs %v, want %v", got, want)
-		}
-	}
-	if !found {
-		t.Fatal("standalone has no fleet-operation-creator policy")
-	}
-}
-
-func sorted(values []string) []string {
-	out := slices.Clone(values)
-	slices.Sort(out)
-	return out
 }
 
 func documents(t *testing.T, path string) [][]byte {

@@ -645,6 +645,7 @@ spec:
                               type: array
                               maxItems: 16
                               items: {type: string, minLength: 1, maxLength: 63}
+                            resetTypesObserved: {type: boolean}
                             networkInterfaces:
                               type: array
                               maxItems: 32

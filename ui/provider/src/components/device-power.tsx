@@ -106,8 +106,9 @@ export function DevicePowerControl({ device }: { device: Device }) {
   const server = displayLabel(device);
   const offered = offeredActions(device);
   const block = powerBlock(device, { custody: custody.data, custodyError: custody.error, operations: operations.data })
-    ?? (caller.error ? 'Your username and UID could not be read' : !caller.data || !ready || permission.isFetching ? 'Checking access…' : undefined)
+    ?? (caller.error ? 'Your username could not be read' : !caller.data || !ready || permission.isFetching ? 'Checking access…' : undefined)
     ?? (operations.error ? 'Power operations unreadable' : undefined)
+    ?? (!operations.data ? 'Checking power operations…' : undefined)
     ?? (uncertain ? 'Outcome unknown · check Operations, then reopen this Device' : undefined);
   const chosen = offered.find(item => item === action);
   const dirty = open && (!!action || !!reason);

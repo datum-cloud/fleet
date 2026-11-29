@@ -38,7 +38,8 @@ export function powerSystem(device: Device): ObservedSystem | undefined {
 
 /** The actions discovery reports the System offers, in menu order. */
 export function offeredActions(device: Device): PowerAction[] {
-  const offered = powerSystem(device)?.resetTypes ?? [];
+  const system = powerSystem(device);
+  const offered = system?.resetTypesObserved ? system.resetTypes ?? [] : [];
   return POWER_ACTIONS.filter(action => offered.includes(action));
 }
 
@@ -85,7 +86,7 @@ export function powerBlock(device: Device, { custody, custodyError, operations =
 }
 
 /** The caller as the API server authenticates it; the creator webhook admits only this. */
-export interface Caller { username: string; uid: string }
+export interface Caller { username: string; uid?: string }
 
 /**
  * The staff DevicePowerOperation: a generated name, the Device's UID as the
@@ -229,8 +230,8 @@ export async function fetchCaller(): Promise<Caller> {
     method: 'POST', body: { apiVersion: 'authentication.k8s.io/v1', kind: 'SelfSubjectReview' },
   });
   const user = review?.status?.userInfo;
-  if (!user?.username || !user.uid) throw new ApiError(502, 'The API server did not return your username and UID.');
-  return { username: user.username, uid: user.uid };
+  if (!user?.username) throw new ApiError(502, 'The API server did not return your username.');
+  return { username: user.username, uid: user.uid || undefined };
 }
 
 /** Whether the caller may create DevicePowerOperations: the staff power operator role. */
@@ -248,6 +249,7 @@ export async function createPowerOperation(device: Device, action: PowerAction, 
   operation.assertCurrent();
   const body = powerRequest(device, action, reason, caller);
   if (!await powerPermission()) throw new ApiError(403, 'Power operator permission is not available.');
+  await operation.settle();
   operation.dispatch();
   if (fixtures) {
     const created: DevicePowerOperation = { ...body, metadata: { ...body.metadata, name: `${body.metadata.generateName}${Math.random().toString(36).slice(2, 7)}`, uid: crypto.randomUUID(), creationTimestamp: new Date().toISOString() }, status: { phase: 'Pending' } };

@@ -52,7 +52,7 @@ for crd in installations machineallocations machinecapacities machineclasses mac
     exit 1
   fi
 done
-for crd in devices devicecustodies deviceinstallations devicewipes devicepoweroperations devicerecoveries; do
+for crd in devices devicecustodies deviceinstallations devicewipes devicepoweroperations devicerecoveries devicecommissionings devicecommissioningplans devicecommissioningplanapprovals; do
   if kubectl --context "$context" get crd "$crd.fleet.datumapis.com" >/dev/null 2>&1; then
     echo "fixed Fleet CRD $crd already exists; use a fresh dedicated kind cluster" >&2
     exit 1
@@ -106,6 +106,30 @@ run_phase() {
   kubectl --context "$context" -n fleet-system logs "job/$run"
 }
 
+# Commissioning, not a fixture, makes the server Prepared, Healthy and
+# Available. The projector is the only status writer.
+run_phase commission fleet-smoke-commission-run
+test "$(kubectl --context "$context" -n fleet-provider get devicecommissionings -o jsonpath='{range .items[*]}{.status.phase}{"\n"}{end}')" = "Succeeded"
+test "$(kubectl --context "$context" -n fleet-provider get machinecapacity central1-baremetal-01 -o jsonpath='{.status.conditions[?(@.type=="Available")].status}')" = "True"
+test "$(kubectl --context "$context" auth can-i update machinecapacities/status --as=system:serviceaccount:fleet-system:fleet-standalone-smoke -n fleet-provider)" = "no"
+test "$(kubectl --context "$context" auth can-i create devicecommissioningplanapprovals --as=system:serviceaccount:fleet-system:fleet-plan-author -n fleet-provider)" = "no"
+# Power is Unknown after an operation that may have changed it, until
+# discovery reads the server again. The simulator rediscovers each minute, so
+# wait for a read after the commissioning finished before allocating.
+finished=$(kubectl --context "$context" -n fleet-provider get devicecustody synthetic-device-central-01 -o jsonpath='{.spec.lastResult.finishedAt}')
+test -n "$finished"
+observed=
+for _ in $(seq 1 75); do
+  observed=$(kubectl --context "$context" -n fleet-provider get device synthetic-device-central-01 -o jsonpath='{.status.discovery.inventory.observedAt}')
+  if [ "$observed" != "$finished" ] && [ "$(printf '%s\n%s\n' "$finished" "$observed" | sort | tail -n 1)" = "$observed" ]; then
+    break
+  fi
+  sleep 2
+done
+if [ "$observed" = "$finished" ] || [ "$(printf '%s\n%s\n' "$finished" "$observed" | sort | tail -n 1)" != "$observed" ]; then
+  echo "discovery did not read the server after commissioning finished" >&2
+  exit 1
+fi
 run_phase allocate fleet-smoke-allocate-run
 kubectl --context "$context" get machines -A
 test "$(kubectl --context "$context" -n fleet-project-a get machine -o name)" = "machine.metal.datumapis.com/allocation"
@@ -143,7 +167,7 @@ test "$(kubectl --context "$context" -n fleet-project-b get machine allocation -
 
 for project in fleet-project-a fleet-project-b; do
   subject="system:serviceaccount:$project:default"
-  for resource in devicecustodies deviceinstallations devicewipes devicepoweroperations devicerecoveries machineallocations; do
+  for resource in devicecustodies deviceinstallations devicewipes devicepoweroperations devicerecoveries devicecommissionings devicecommissioningplans devicecommissioningplanapprovals machineallocations; do
     for verb in get list watch create update patch delete; do
       if [ "$(kubectl --context "$context" auth can-i "$verb" "$resource" --as="$subject" -n fleet-provider)" != "no" ]; then
         echo "$subject unexpectedly has $verb access to $resource" >&2
@@ -151,7 +175,7 @@ for project in fleet-project-a fleet-project-b; do
       fi
     done
   done
-  for secret in fleet-simulator-runtime fleet-custody-coordinator-token fleet-release-controller-token; do
+  for secret in fleet-simulator-runtime fleet-custody-coordinator-token fleet-release-controller-token fleet-capacity-projector-token fleet-plan-author-token fleet-plan-approver-token fleet-commissioning-operator-token; do
     if [ "$(kubectl --context "$context" auth can-i get "secret/$secret" --as="$subject" -n fleet-system)" != "no" ]; then
       echo "$subject unexpectedly has access to $secret" >&2
       exit 1

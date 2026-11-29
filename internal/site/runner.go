@@ -238,6 +238,9 @@ type Runner struct {
 	// waiting, when set, is called each time a worker waits for the run
 	// lock. Tests use it to know a copy is waiting.
 	waiting func()
+	// watchStopped, when set, is called as a worker's fence watcher stops.
+	// Tests use it to know the watcher no longer reads the store.
+	watchStopped func()
 }
 
 func (r *Runner) now() time.Time {
@@ -370,8 +373,17 @@ func (r *Runner) Run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	ctx, cancel := context.WithDeadlineCause(ctx, assignment.Deadline, errDeadline)
 	defer cancel()
 	ctx, stop := context.WithCancelCause(ctx)
-	defer stop(nil)
-	go r.watch(ctx, assignment, stop)
+	// Run waits for the watcher before it returns and before the run lock is
+	// released, so nothing this worker started touches the store after it.
+	watching := make(chan struct{})
+	go func() {
+		defer close(watching)
+		r.watch(ctx, assignment, stop)
+	}()
+	defer func() {
+		stop(nil)
+		<-watching
+	}()
 
 	work := &Work{Assignment: assignment, store: r.Store}
 	if work.sent, err = sent(); err != nil {
@@ -404,6 +416,10 @@ func (r *Runner) Run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		return custody.SiteResult{}, context.Cause(parent)
 	}
 	if err != nil {
+		var unsent *Unsent
+		if errors.As(err, &unsent) {
+			return finish(ops.PhaseFailed, unsent.Refusal.Reason, unsent.Refusal.Message, nil)
+		}
 		var refusal *custody.Refusal
 		if errors.As(err, &refusal) {
 			return end(refusal.Reason, refusal.Message)
@@ -419,6 +435,18 @@ func (r *Runner) Run(ctx context.Context, assignment Assignment) (custody.SiteRe
 }
 
 var errDeadline = errors.New("the operation's deadline passed")
+
+// Unsent is a refusal a kind raises after it journaled steps that it knows
+// took no effect anywhere: each was refused outright by the service it was
+// sent to, and none reached the server. The operation ends Failed rather
+// than unknown. A kind raises it only when its journal proves that.
+type Unsent struct{ Refusal *custody.Refusal }
+
+func (u *Unsent) Error() string { return u.Refusal.Reason + ": " + u.Refusal.Message }
+
+// DeadlinePassed reports whether ctx ended because the operation's deadline
+// passed. No replacement worker can resume such an operation.
+func DeadlinePassed(ctx context.Context) bool { return errors.Is(context.Cause(ctx), errDeadline) }
 
 func outcomeReason(ctx context.Context, err error) string {
 	switch cause := context.Cause(ctx); {
@@ -445,6 +473,9 @@ func sanitize(err error) string {
 
 // watch cancels the worker when a newer fence is stored for the Device.
 func (r *Runner) watch(ctx context.Context, assignment Assignment, stop context.CancelCauseFunc) {
+	if r.watchStopped != nil {
+		defer r.watchStopped()
+	}
 	ticker := time.NewTicker(r.poll())
 	defer ticker.Stop()
 	for {

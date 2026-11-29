@@ -340,6 +340,7 @@ export interface ObservedSystem {
   networkInterfaces?: ObservedNetworkInterface[];
   /** The ComputerSystem.Reset types the BMC advertises, read but never invoked. */
   resetTypes?: string[];
+  resetTypesObserved?: boolean;
 }
 
 export interface ObservedNetworkInterface {
@@ -450,7 +451,7 @@ export type CustodyHolderType = 'None' | 'Allocation' | 'Release' | 'Service' | 
 export type OperationPhase = 'Pending' | 'Admitted' | 'Dispatched' | 'Verifying' | 'Succeeded' | 'Failed' | 'Cancelled' | 'OutcomeUnknown';
 
 export interface OperationReference { kind: string; name: string }
-export interface OperationCreator { username: string; uid: string }
+export interface OperationCreator { username: string; uid?: string }
 
 export interface DeviceCustody {
   metadata: ObjectMeta;

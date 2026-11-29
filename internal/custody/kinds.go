@@ -9,8 +9,10 @@ import (
 	"strconv"
 	"time"
 
-	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/bootaddress"
 )
 
 // Per-kind deadlines. The site worker stops at the deadline exactly; the
@@ -36,15 +38,83 @@ const (
 	ReasonRetryAuthorized      = "RetryAlreadyAuthorized"
 	ReasonDisposalRequired     = "DisposalRequired"
 	ReasonInvalidResolve       = "InvalidResolve"
+	// ReasonBootAddress means the boot address claim's source could not be
+	// read. The operation waits and is checked again.
+	ReasonBootAddress = "BootAddressUnavailable"
+	// ReasonBootAddressMismatch means the boot address claim is not the
+	// operation's own, or does not hold its address. The operation fails.
+	ReasonBootAddressMismatch = "BootAddressClaimMismatch"
+	// ReasonBootAddressUnsupported means no check is registered for the
+	// boot address claim's kind, so it can never be checked.
+	ReasonBootAddressUnsupported = "UnsupportedBootAddressClaim"
 	// Reasons every site's install and wipe workers raise.
 	ReasonTargetUnsupported = "TargetUnsupported"
 	ReasonTargetDisks       = "TargetDisksUnknown"
 	ReasonInputsUnreadable  = "InputsUnreadable"
+	// Reasons a site raises when an operation's boot network input does not
+	// fit the site's DHCP.
+	ReasonBootNetworkRequired    = "BootNetworkRequired"
+	ReasonBootNetworkUnsupported = "BootNetworkUnsupported"
 )
 
 // workerReasons are the reasons every site's install and wipe workers
 // raise before sending anything.
-var workerReasons = []Reason{{Name: ReasonTargetUnsupported, RaisedBy: RaisedByWorker}, {Name: ReasonTargetDisks, RaisedBy: RaisedByWorker}, {Name: ReasonInputsUnreadable, RaisedBy: RaisedByWorker}}
+var workerReasons = []Reason{{Name: ReasonTargetUnsupported, RaisedBy: RaisedByWorker}, {Name: ReasonTargetDisks, RaisedBy: RaisedByWorker}, {Name: ReasonInputsUnreadable, RaisedBy: RaisedByWorker},
+	{Name: ReasonBootNetworkRequired, RaisedBy: RaisedByWorker}, {Name: ReasonBootNetworkUnsupported, RaisedBy: RaisedByWorker}}
+
+// NoBootNetwork refuses a boot address at a site whose DHCP Fleet does not
+// synchronize. Every such site's install and wipe workers call it.
+func NoBootNetwork(network *ops.BootNetworkInput) *Refusal {
+	if network != nil {
+		return refuse(ReasonBootNetworkUnsupported, "this site's DHCP is not synchronized, so it cannot serve a boot address")
+	}
+	return nil
+}
+
+// networkBootReasons are the coordinator's reasons for a network boot's
+// inputs.
+var networkBootReasons = []Reason{{Name: ReasonBootInterfaceUnknown, RaisedBy: RaisedByCoordinator}, {Name: ReasonBootAddress, RaisedBy: RaisedByCoordinator},
+	{Name: ReasonBootAddressMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonBootAddressUnsupported, RaisedBy: RaisedByCoordinator}}
+
+// checkNetworkBoot requires the boot interface to have a MAC in Device
+// inventory and a boot address, when given, to still be bound to the
+// operation's claim. The check is the one registered for the claim's kind;
+// a kind with none is refused for good.
+func checkNetworkBoot(ctx context.Context, admission *Admission, kind, bootInterface string, network *ops.BootNetworkInput) *Refusal {
+	found := false
+	for _, iface := range admission.Device.Spec.Interfaces {
+		if iface.Name == bootInterface && iface.MACAddress != "" {
+			found = true
+		}
+	}
+	if !found {
+		return refuse(ReasonBootInterfaceUnknown, "the Device records no interface %q with a MAC address", bootInterface)
+	}
+	if network == nil {
+		return nil
+	}
+	return checkAddressClaim(ctx, admission, kind, *network)
+}
+
+// checkAddressClaim requires an operation's recorded address to still be
+// bound to the operation's own claim, through the check registered for the
+// claim's kind.
+func checkAddressClaim(ctx context.Context, admission *Admission, kind string, network ops.BootNetworkInput) *Refusal {
+	claim := network.AddressClaim
+	check := admission.Registry.BootAddressClaim(claim.APIGroup, claim.Kind)
+	if check == nil {
+		return refuse(ReasonBootAddressUnsupported, "boot address claims of kind %s/%s cannot be checked", claim.APIGroup, claim.Kind)
+	}
+	if err := check(ctx, admission.Reader, admission.Operation, kind, network); errors.Is(err, bootaddress.ErrUnreachable) {
+		// Fail closed without deciding: the claim may still hold the address.
+		refusal := refuse(ReasonBootAddress, "waiting: the boot address claim %s could not be read: %v", claim.Name, err)
+		refusal.Retry = true
+		return refusal
+	} else if err != nil {
+		return refuse(ReasonBootAddressMismatch, "the boot address claim %s does not hold %s: %v", claim.Name, network.Address, err)
+	}
+	return nil
+}
 
 const evidenceLimit = 4096
 
@@ -97,24 +167,34 @@ func DeviceInstallationKind() Kind {
 		Name: func(operation ops.Operation) string {
 			return InstallationName(allocationName(operation), operation.GetLabels()[ops.LabelInstallationUID])
 		},
-		Deadline:      InstallationDeadline,
+		Deadline: InstallationDeadline,
+		DeadlineFor: func(operation ops.Operation) time.Duration {
+			return DeliveryDeadline(operation.(*ops.DeviceInstallation).Spec.Delivery)
+		},
 		Effectful:     true,
 		BootInterface: func(operation ops.Operation) string { return operation.(*ops.DeviceInstallation).Spec.BootInterface },
-		Check: func(_ context.Context, admission *Admission) *Refusal {
+		Check: func(ctx context.Context, admission *Admission) *Refusal {
 			installation := admission.Operation.(*ops.DeviceInstallation)
 			// Bootstrap stays refused until the sealed store exists.
 			if installation.Spec.Bootstrap != nil {
 				return refuse(ReasonBootstrapUnsupported, "bootstrap payloads need the sealed store, which is not implemented")
 			}
-			for _, iface := range admission.Device.Spec.Interfaces {
-				if iface.Name == installation.Spec.BootInterface && iface.MACAddress != "" {
-					return nil
-				}
+			if refusal := checkDelivery(admission, &installation.Spec); refusal != nil {
+				return refusal
 			}
-			return refuse(ReasonBootInterfaceUnknown, "the Device records no interface %q with a MAC address", installation.Spec.BootInterface)
+			if refusal := checkNetworkBoot(ctx, admission, "DeviceInstallation", installation.Spec.BootInterface, installation.Spec.BootNetwork); refusal != nil {
+				return refusal
+			}
+			if report := installation.Spec.Delivery.ReportAddress; report != nil {
+				return checkAddressClaim(ctx, admission, "DeviceInstallation", *report)
+			}
+			return nil
+		},
+		SnapshotExtra: func(admission *Admission) map[string]string {
+			return map[string]string{ExtraDeliveryMethod: string(admission.Operation.(*ops.DeviceInstallation).Spec.Delivery.Method)}
 		},
 		Settles: []SettleRule{{Held: "DeviceInstallation"}},
-		Reasons: append([]Reason{{Name: ReasonBootstrapUnsupported, RaisedBy: RaisedByBoth}, {Name: ReasonBootInterfaceUnknown, RaisedBy: RaisedByCoordinator}}, workerReasons...),
+		Reasons: append(append(append([]Reason{{Name: ReasonBootstrapUnsupported, RaisedBy: RaisedByBoth}}, networkBootReasons...), workerReasons...), deliveryReasons...),
 		Evidence: StrictEvidence(evidenceLimit, func(_ ops.Operation, evidence *ops.InstallationEvidence) error {
 			return validateSteps(evidence.Steps)
 		}),
@@ -137,13 +217,21 @@ func DeviceWipeKind() Kind {
 		Name: func(operation ops.Operation) string {
 			return WipeName(allocationName(operation), operation.(*ops.DeviceWipe).Spec.Step)
 		},
-		Deadline:  WipeDeadline,
-		Effectful: true,
+		Deadline:      WipeDeadline,
+		Effectful:     true,
+		BootInterface: func(operation ops.Operation) string { return operation.(*ops.DeviceWipe).Spec.BootInterface },
+		Check: func(ctx context.Context, admission *Admission) *Refusal {
+			wipe := admission.Operation.(*ops.DeviceWipe)
+			if refusal := checkWipeDelivery(admission); refusal != nil {
+				return refusal
+			}
+			return checkNetworkBoot(ctx, admission, "DeviceWipe", wipe.Spec.BootInterface, wipe.Spec.BootNetwork)
+		},
 		// A wipe after release settles an installation hold. A held wipe is
 		// settled by a later wipe only after a DeviceRecovery with Retry.
 		Settles:   []SettleRule{{Held: "DeviceInstallation"}, {Held: "DeviceWipe", RequiresRetry: true}},
 		Retryable: true,
-		Reasons:   workerReasons,
+		Reasons:   append(append([]Reason{{Name: ReasonDeliveryMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryNotOffered, RaisedBy: RaisedByCoordinator}}, networkBootReasons...), workerReasons...),
 		Evidence: StrictEvidence(evidenceLimit, func(_ ops.Operation, evidence *ops.WipeEvidence) error {
 			if len(evidence.WipedDisks) > 16 {
 				return errors.New("evidence records at most 16 disks")
@@ -328,15 +416,19 @@ func applyRecovery(ctx context.Context, apply *ApplyContext) (*ops.DeviceCustody
 // for them.
 func DefaultRegistry() (*Registry, error) {
 	registry := NewRegistry()
-	for _, kind := range []Kind{DeviceInstallationKind(), DeviceWipeKind(), DevicePowerOperationKind(), DeviceRecoveryKind()} {
+	for _, kind := range []Kind{DeviceInstallationKind(), DeviceWipeKind(), DevicePowerOperationKind(), DeviceRecoveryKind(), DeviceCommissioningKind()} {
 		if err := registry.Register(kind); err != nil {
 			return nil, err
 		}
 	}
-	for _, rule := range slices.Concat(DefaultRules(), PowerRules()) {
+	for _, rule := range slices.Concat(DefaultRules(), CommissioningRules(), PowerRules()) {
 		if err := registry.AddRule(rule); err != nil {
 			return nil, err
 		}
+	}
+	// IPAM's claim is the only boot address claim kind built in.
+	if err := registry.RegisterBootAddressClaim(bootaddress.GVK.Group, bootaddress.GVK.Kind, bootaddress.Verify); err != nil {
+		return nil, err
 	}
 	return registry, nil
 }

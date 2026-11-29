@@ -17,7 +17,7 @@ interface Api {
   allowed?: boolean;
   custody?: DeviceCustody | null | number;
   operations?: DevicePowerOperation[] | number;
-  caller?: { username: string; uid: string } | number;
+  caller?: { username: string; uid?: string } | number;
   create?: (body: unknown) => Response | Promise<Response>;
 }
 
@@ -137,14 +137,15 @@ describe('Power control', () => {
     expect(JSON.parse(String(posts(fetch)[0][1]!.body)).spec.action).toBe(action);
   });
 
-  it('powers on without a second question', async () => {
-    const fetch = stub();
+  it('powers on without a second question and omits the UID for a username-only credential', async () => {
+    const fetch = stub({ caller: { username: 'staff@example.com' } });
     show(named(SERVER));
     await openDialog();
     chooseValue(actionField(), 'On');
     fireEvent.change(screen.getByRole('textbox', { name: 'Reason' }), { target: { value: 'Racked' } });
     fireEvent.click(screen.getByRole('button', { name: 'Power on' }));
     await waitFor(() => expect(posts(fetch)).toHaveLength(1));
+    expect(JSON.parse(String(posts(fetch)[0][1]!.body)).spec.creator).toEqual({ username: 'staff@example.com' });
   });
 
   it('is hidden without the power operator permission', async () => {
@@ -177,7 +178,8 @@ describe('Power control', () => {
     ['No system UUID recorded', device => { device.spec.identity.systemUUID = undefined; }, {}],
     ['The BMC offers no power actions', device => { device.status!.discovery!.inventory!.systems![0].resetTypes = undefined; }, {}],
     ['Discovery read another BMC endpoint', device => { device.status!.discovery!.inventory!.endpoint = 'https://192.0.2.99:443'; }, {}],
-    ['Your username and UID could not be read', () => undefined, { caller: 500 }],
+    ['Your username could not be read', () => undefined, { caller: 500 }],
+    ['The BMC offers no power actions', device => { device.status!.discovery!.inventory!.systems![0].resetTypesObserved = false; }, {}],
     ['Power operations unreadable', () => undefined, { operations: 403 }],
     ['Identity not matched', device => { device.status!.conditions = device.status!.conditions!.map(item => item.type === 'IdentityMatched' ? { ...item, status: 'False', reason: 'SerialMismatch' } : item); }, {}],
     ['Identity not matched', device => { device.metadata.generation = 2; }, {}],
@@ -279,8 +281,11 @@ describe('Power control', () => {
     await openDialog();
     chooseValue(actionField(), 'On');
     fireEvent.change(screen.getByRole('textbox', { name: 'Reason' }), { target: { value: 'Racked' } });
-    session.invalidate();
+    session.hold('checking');
     fireEvent.click(screen.getByRole('button', { name: 'Power on' }));
+    await waitFor(() => expect(fetch.mock.calls.filter(([url]) => url.includes('selfsubjectaccessreviews'))).toHaveLength(2));
+    expect(posts(fetch)).toHaveLength(0);
+    session.invalidate();
     await waitFor(() => expect(within(screen.getByRole('dialog')).getByRole('status')).toHaveTextContent('The session changed. Nothing was sent.'));
     expect(posts(fetch)).toHaveLength(0);
   });

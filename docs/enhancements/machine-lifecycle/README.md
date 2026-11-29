@@ -536,7 +536,7 @@ spec:
       # Omission requests none. Delete is the default and requires verified release.
       addresses: []
       reclaimPolicy: Delete
-  # Off is the default so creating a Machine does not request runtime power-on.
+  # Unset leaves power unmanaged, so creating a Machine requests no power change.
   # On expresses intent; authorization and activation gates still control effects.
   powerState: "On"
 
@@ -1324,7 +1324,7 @@ release without Milo downtime or machine reprovisioning.
 
 #### Does enabling the feature change any default behavior?
 
-No. MachineCapacity resources default to `Disabled` and Machines to power `Off`.
+No. MachineCapacity resources default to `Disabled`, and a Machine without `powerState` leaves its power unmanaged.
 Creating or importing records cannot trigger provisioning.
 
 #### Can operators disable the feature after enabling it?

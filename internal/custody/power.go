@@ -3,6 +3,7 @@ package custody
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,15 +19,16 @@ import (
 // three-minute observation of the outcome, and a minute of margin.
 const PowerDeadline = 8 * time.Minute
 
-// Power refusal reasons the coordinator raises. The worker's own reasons
-// (Stale, NotPoweredOn, and PowerStateNotSettled before a command) arrive
-// with the site worker; SystemUUIDMismatch and ResetTypeNotOffered are
-// raised by both.
+// Power refusal reasons. SystemUUIDMismatch and ResetTypeNotOffered are
+// raised by the coordinator and the site worker, NotPoweredOn by the worker
+// only, and PowerStateNotSettled by the worker before a command and by the
+// settle hook. Stale is the site framework's shared reason.
 const (
 	ReasonSystemUUIDNotRecorded = "SystemUUIDNotRecorded"
 	ReasonSystemUUIDMismatch    = "SystemUUIDMismatch"
 	ReasonDiscoveryNotCurrent   = "DiscoveryNotCurrent"
 	ReasonResetTypeNotOffered   = "ResetTypeNotOffered"
+	ReasonNotPoweredOn          = "NotPoweredOn"
 	// The reasons a DeviceRecovery Settle of a power hold is refused with.
 	ReasonPowerEvidenceNotCurrent    = "PowerEvidenceNotCurrent"
 	ReasonPowerEvidenceWrongEndpoint = "PowerEvidenceWrongEndpoint"
@@ -89,12 +91,14 @@ func DevicePowerOperationKind() Kind {
 			{Name: ReasonResetTypeNotOffered, RaisedBy: RaisedByBoth},
 			{Name: ReasonPowerEvidenceNotCurrent, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonPowerEvidenceWrongEndpoint, RaisedBy: RaisedByCoordinator},
-			{Name: ReasonPowerStateNotSettled, RaisedBy: RaisedByCoordinator},
+			{Name: ReasonPowerStateNotSettled, RaisedBy: RaisedByBoth},
+			{Name: ReasonNotPoweredOn, RaisedBy: RaisedByWorker},
 			{Name: ReasonPowerEvidenceMismatch, RaisedBy: RaisedByCoordinator},
 		},
 		SnapshotExtra:    powerSnapshot,
 		Evidence:         StrictEvidence(powerEvidenceLimit, validatePowerEvidence),
 		EvidenceRequired: true,
+		ProvesSuccess:    TypedProof(provePowerSuccess),
 		RecoverySettle:   settlePower,
 	}
 }
@@ -141,27 +145,46 @@ func checkPower(_ context.Context, admission *Admission) *Refusal {
 		}
 	}
 	// The facts below must come from a read of the current BMC within twice
-	// the discovery interval.
+	// the discovery interval. Discovery that is not current can return, so
+	// a provider operation waits for it for as long again; a staff one
+	// fails at once.
 	discovery := device.Status.Discovery
 	maxAge := 2 * admission.DiscoveryInterval
+	notCurrent := func(format string, args ...any) *Refusal {
+		refusal := refuse(ReasonDiscoveryNotCurrent, format, args...)
+		refusal.Wait = maxAge
+		return refusal
+	}
 	if discovery == nil || discovery.Inventory == nil || device.Spec.BMC == nil || discovery.Inventory.Endpoint != device.Spec.BMC.Endpoint {
-		return refuse(ReasonDiscoveryNotCurrent, "discovery has not read the inventory at the current BMC endpoint")
+		return notCurrent("discovery has not read the inventory at the current BMC endpoint")
 	}
 	if age := admission.Now.Sub(discovery.Inventory.ObservedAt.Time); age > maxAge {
-		return refuse(ReasonDiscoveryNotCurrent, "discovery last read the BMC %s ago; the limit is %s", age.Truncate(time.Second), maxAge)
+		return notCurrent("discovery last read the BMC %s ago; the limit is %s", age.Truncate(time.Second), maxAge)
 	}
 	system := discoveredSystem(device)
 	if system == nil {
-		return refuse(ReasonDiscoveryNotCurrent, "discovery has not read the system with the recorded UUID")
+		return notCurrent("discovery has not read the system with the recorded UUID")
 	}
-	if !slices.Contains(system.ResetTypes, string(power.Spec.Action)) {
+	// Only reset actions discovery observed prove what the BMC offers.
+	// Otherwise the coordinator admits and the worker's live check at the
+	// BMC decides, with nothing sent if the action is not offered.
+	if resetTypesObserved(system) && !slices.Contains(system.ResetTypes, string(power.Spec.Action)) {
 		return refuse(ReasonResetTypeNotOffered, "the BMC does not offer %s for system %s", power.Spec.Action, system.ID)
 	}
 	return nil
 }
 
+// resetTypesObserved reports whether this discovery pass read the system's
+// advertised reset actions, even an empty list. Without that read, an
+// omitted list may mean the BMC offers none or that the ActionInfo read
+// failed.
+func resetTypesObserved(system *inventory.ObservedSystem) bool {
+	return system.ResetTypesObserved
+}
+
 // powerSnapshot records what the reset-type check read: the power actions
-// the system offered, the system, and when discovery read them.
+// the system offered, the system, and when discovery read them. An empty
+// resetTypes means discovery recorded none.
 func powerSnapshot(admission *Admission) map[string]string {
 	system := discoveredSystem(admission.Device)
 	if system == nil {
@@ -230,6 +253,32 @@ func validatePowerEvidence(operation ops.Operation, evidence *ops.PowerEvidence)
 		}
 	default:
 		return errors.New("resetEvidence is LastResetTime or ObservedOff")
+	}
+	return nil
+}
+
+// provePowerSuccess accepts a Succeeded result only with evidence of the
+// requested power state, read after the command, and for a restart or power
+// cycle, proof of the reset. A server already in the requested state needs
+// no command: both reads then show that state.
+func provePowerSuccess(operation ops.Operation, evidence *ops.PowerEvidence) error {
+	action := operation.(*ops.DevicePowerOperation).Spec.Action
+	want := ops.PowerStateOn
+	if action == ops.PowerForceOff {
+		want = ops.PowerStateOff
+	}
+	if evidence.Power == nil || evidence.Power.Before == nil || evidence.Power.After == nil {
+		return errors.New("a power success needs power.before and power.after")
+	}
+	before, after := evidence.Power.Before, evidence.Power.After
+	if after.State != want {
+		return fmt.Errorf("%s needs power.after %s, not %s", action, want, after.State)
+	}
+	switch {
+	case action.Resets() && (evidence.RequestSentAt == nil || evidence.ResetEvidence == ""):
+		return fmt.Errorf("%s needs the command and proof of the reset", action)
+	case evidence.RequestSentAt == nil && before.State != want:
+		return fmt.Errorf("the server was %s before, so %s needs the command", before.State, action)
 	}
 	return nil
 }
