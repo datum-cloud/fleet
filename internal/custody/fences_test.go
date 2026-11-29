@@ -42,7 +42,7 @@ func TestARecoveryOnADeviceNoSiteServesIsNeverConfirmed(t *testing.T) {
 	if status := e.status(retire); status.Phase == ops.PhaseSucceeded {
 		t.Fatalf("a recovery applied with no serving site after its deadline: %+v", status)
 	}
-	if custody := e.custody(device.Name); custody.Spec.RecoveryHold == nil || custody.Spec.RecoveryHold.UID != hold.UID || custody.Spec.Holder.Type == ops.HolderRetired {
+	if custody := e.custody(device.Name); custody.Spec.RecoveryHold == nil || *heldRef(*custody.Spec.RecoveryHold) != *heldRef(hold) || custody.Spec.Holder.Type == ops.HolderRetired {
 		t.Fatalf("custody after an unconfirmed recovery = %+v", custody.Spec)
 	}
 }
@@ -82,7 +82,7 @@ func TestAResolveRaisesTheFenceAboveEverySeenFence(t *testing.T) {
 	// Two unproven installations make the rebuild need a Resolve.
 	for index, fence := range []int64{2, 5} {
 		install := e.installation(device, allocation, fmt.Sprintf("request-%d", index))
-		install.Status = ops.OperationStatus{Phase: ops.PhaseOutcomeUnknown, Fence: fence, FinishedAt: ptrTime(e.clock.Now())}
+		install.Status = ops.OperationStatus{Admission: admitted(fence), Phase: ops.PhaseOutcomeUnknown, Fence: fence, FinishedAt: ptrTime(e.clock.Now())}
 		if err := e.admin.Status().Update(e.ctx, install); err != nil {
 			t.Fatal(err)
 		}

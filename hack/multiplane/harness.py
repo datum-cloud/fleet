@@ -20,7 +20,20 @@ import sys
 import time
 
 PROFILE = os.environ.get('FLEET_MULTIPLANE_PROFILE', 'fleet-acceptance-tcg')
-CONTEXT = 'colima-' + PROFILE
+# Run parameters (docs/operations/multiplane.md#ci-mode). The defaults are the
+# task-owned Colima profile: an arm64 runtime running the amd64 guest under
+# TCG. CI mode uses a disposable GitHub-hosted runner's own Docker daemon.
+RUNTIME = os.environ.get('FLEET_MULTIPLANE_RUNTIME', 'colima')
+CONTEXT = os.environ.get('FLEET_MULTIPLANE_DOCKER_CONTEXT', 'colima-' + PROFILE)
+ARCH = os.environ.get('FLEET_MULTIPLANE_ARCH', 'arm64')
+ACCEL = os.environ.get('FLEET_MULTIPLANE_ACCEL', 'tcg')
+# Scenario group: all runs every scenario in one topology. CI shards a suite
+# into flux and release, each on its own runner after the same setup and core
+# install scenarios, and requires both to pass.
+GROUP = os.environ.get('FLEET_MULTIPLANE_GROUP', 'all')
+GROUPS = ('all', 'flux', 'release')
+DOCKER_ARCHITECTURES = {'arm64': ('aarch64', 'arm64'), 'amd64': ('x86_64', 'amd64')}
+CI_ENDPOINT = 'unix:///var/run/docker.sock'
 EXIT_PASSED, EXIT_FAILED, EXIT_PREFLIGHT, EXIT_BLOCKED, EXIT_TIMEOUT, EXIT_USAGE = 0, 1, 2, 3, 4, 64
 STATUS_BY_EXIT = {EXIT_PASSED: 'passed', EXIT_FAILED: 'failed', EXIT_PREFLIGHT: 'preflight-failed',
                   EXIT_BLOCKED: 'blocked', EXIT_TIMEOUT: 'timeout', EXIT_USAGE: 'usage'}
@@ -35,7 +48,7 @@ class Interrupted(Exception):
     pass
 DEBIAN = 'debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc'
 # Subcommands and errors the live harness depends on. A missing one blocks before any resource exists.
-REQUIRED_SOURCE_MARKERS = tuple('"%s"' % c for c in ('seed', 'allocate', 'admit-install', 'install', 'release', 'release-b', 'reuse',
+REQUIRED_SOURCE_MARKERS = tuple('"%s"' % c for c in ('seed', 'commission', 'allocate', 'admit-install', 'install', 'release', 'release-b', 'reuse',
                                                      'coordinator', 'image', 'boot-service', 'boot-denials', 'site-worker', 'site-observer',
                                                      'admit-install-b', 'recovery-mismatch', 'probe-unallocatable', 'tenant-isolation')) + ('multiplane.ErrLocationNotServed',)
 READINESS_PACKAGES = ('./internal/coordination', './internal/custody', './internal/site/...', './internal/multiplane', './cmd/fleet-multiplane')
@@ -64,7 +77,8 @@ RESULTS_DIR = device_dir() + '/results'
 FINAL_STEPS = {'DeviceInstallation': ('disk-verified',), 'DeviceWipe': ('wipe', 'wipe-verified')}
 # Provider-project custody records, read with the provider's bootstrap credential.
 CUSTODY_KINDS = ('devicecustodies.fleet.datumapis.com', 'deviceinstallations.fleet.datumapis.com', 'devicewipes.fleet.datumapis.com',
-                 'devicerecoveries.fleet.datumapis.com', 'machineallocations.metal.datumapis.com')
+                 'devicepoweroperations.fleet.datumapis.com', 'devicerecoveries.fleet.datumapis.com', 'devicecommissionings.fleet.datumapis.com', 'devicecommissioningplans.fleet.datumapis.com',
+                 'devicecommissioningplanapprovals.fleet.datumapis.com', 'machineallocations.metal.datumapis.com')
 
 
 def now():
@@ -193,7 +207,8 @@ def record_preflight(args, checks, code):
     path = evidence_dir(args.state) / 'preflight.json'
     earlier = json.loads(path.read_text())['checks'] if args.checks == 'contention' and path.exists() else []
     earlier = [c for c in earlier if c['name'] not in {n['name'] for n in checks}]
-    write_json(path, {'schemaVersion': 1, 'observedAt': now(), 'profile': PROFILE, 'status': STATUS_BY_EXIT[code], 'checks': earlier + checks})
+    write_json(path, {'schemaVersion': 1, 'observedAt': now(), 'profile': PROFILE, 'status': STATUS_BY_EXIT[code], 'checks': earlier + checks,
+                      'runtime': {'mode': RUNTIME, 'dockerContext': CONTEXT, 'architecture': ARCH, 'accelerator': ACCEL}, 'group': GROUP})
     for c in checks:
         print('%-4s %-34s %s' % ('ok' if c['ok'] else 'FAIL', c['name'], c['detail']))
     return code
@@ -223,10 +238,21 @@ def preflight(args):
     for tool in ('go', 'python3', 'openssl', 'docker', 'kind', 'kubectl', 'kustomize', 'curl', 'git'):
         check('tool:' + tool, shutil.which(tool), 'required on PATH')
     check('python>=3.12', sys.version_info >= (3, 12), sys.version.split()[0] + ' (evidence extraction uses the tarfile data filter)')
+    check('runtime-mode', RUNTIME in ('colima', 'ci'), 'FLEET_MULTIPLANE_RUNTIME=%s; colima or ci' % RUNTIME)
+    if RUNTIME == 'ci':
+        # The run adjusts host kernel settings and fills the Docker data root:
+        # only a disposable runner, never a workstation's daemon.
+        check('ci-runner', os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted',
+              'CI mode runs only on a disposable GitHub-hosted runner (GITHUB_ACTIONS=true, RUNNER_ENVIRONMENT=github-hosted)')
+    check('runtime-parameter:architecture', ARCH in DOCKER_ARCHITECTURES, 'FLEET_MULTIPLANE_ARCH=%s; arm64 or amd64' % ARCH)
+    # KVM runs the amd64 guest natively, so it needs an amd64 runtime.
+    accel_ok = ACCEL == 'tcg' or (ACCEL == 'kvm' and ARCH == 'amd64')
+    check('accelerator', accel_ok, 'FLEET_MULTIPLANE_ACCEL=%s; tcg, or kvm with an amd64 runtime' % ACCEL)
+    check('scenario-group', GROUP in GROUPS, 'FLEET_MULTIPLANE_GROUP=%s; %s' % (GROUP, ', '.join(GROUPS)))
 
     code, out, _ = capture(['docker', 'context', 'inspect', CONTEXT, '--format', '{{.Endpoints.docker.Host}}'], 20)
-    endpoint_ok = code == 0 and out.strip().endswith('/.colima/%s/docker.sock' % PROFILE)
-    if not endpoint_ok and args.bootstrap and shutil.which('colima'):
+    endpoint_ok = endpoint_matches(code, out)
+    if not endpoint_ok and RUNTIME == 'colima' and args.bootstrap and shutil.which('colima'):
         # Only start an existing task-owned profile with its saved configuration.
         code, out, err = capture(['colima', 'list', '--json'], 30, cwd='/')
         known = any(json.loads(line).get('name') == PROFILE for line in out.splitlines() if line.strip().startswith('{')) if code == 0 else False
@@ -234,16 +260,16 @@ def preflight(args):
             code, _, err = capture(['colima', 'start', '--profile', PROFILE], 600, cwd='/')
             check('bootstrap:colima-start', code == 0, 'started existing profile ' + PROFILE if code == 0 else err.strip()[-300:])
             code, out, _ = capture(['docker', 'context', 'inspect', CONTEXT, '--format', '{{.Endpoints.docker.Host}}'], 20)
-            endpoint_ok = code == 0 and out.strip().endswith('/.colima/%s/docker.sock' % PROFILE)
-    check('docker-context', endpoint_ok, CONTEXT + ' must point at the task-owned Colima profile socket; never fleet-e2e-x86')
+            endpoint_ok = endpoint_matches(code, out)
+    check('docker-context', endpoint_ok, CONTEXT + (' must point at the runner daemon ' + CI_ENDPOINT if RUNTIME == 'ci' else ' must point at the task-owned Colima profile socket; never fleet-e2e-x86'))
 
     info = {}
     if endpoint_ok:
         code, out, err = capture(['docker', 'info', '--format', '{{json .}}'], 30)
-        if check('docker-reachable', code == 0, 'start the profile: colima start --profile %s (or run with --bootstrap)' % PROFILE if code else 'reachable'):
+        if check('docker-reachable', code == 0, ('start the profile: colima start --profile %s (or run with --bootstrap)' % PROFILE if RUNTIME == 'colima' else 'the runner daemon is unreachable') if code else 'reachable'):
             info = json.loads(out)
     if info:
-        check('runtime-architecture', info.get('Architecture') in ('aarch64', 'arm64'), '%s (the Milo image pin is native arm64)' % info.get('Architecture'))
+        check('runtime-architecture', info.get('Architecture') in DOCKER_ARCHITECTURES.get(ARCH, ()), '%s; FLEET_MULTIPLANE_ARCH=%s' % (info.get('Architecture'), ARCH))
         check('runtime-memory', int(info.get('MemTotal', 0)) >= 7_800_000_000, '%.2f GiB; 8 GiB required' % (int(info.get('MemTotal', 0)) / 2**30))
         check('runtime-cpus', int(info.get('NCPU', 0)) >= 4, '%s CPUs; 4 required' % info.get('NCPU'))
         if args.checks != 'host':
@@ -253,6 +279,9 @@ def preflight(args):
         limit = vm_inotify()
         opted = os.environ.get('FLEET_MULTIPLANE_INOTIFY') == '1024'
         check('inotify-instances', limit is not None and (limit >= 1024 or opted), 'current %s; requires >=1024 or FLEET_MULTIPLANE_INOTIFY=1024 (reversible task-VM adjustment)' % limit)
+        if ACCEL == 'kvm':
+            check('kvm-device', vm_exec('test -c /dev/kvm && test -r /dev/kvm && test -w /dev/kvm && echo present') == 'present',
+                  'a readable and writable /dev/kvm on the Docker host; no automatic software fallback')
 
     readiness_checks(check, args)
     pre = [c for c in checks if c['kind'] == 'preflight' and not c['ok']]
@@ -261,7 +290,20 @@ def preflight(args):
     return record_preflight(args, checks, code)
 
 
+def endpoint_matches(code, out):
+    """Whether the context reaches exactly the selected runtime's daemon."""
+    if code != 0:
+        return False
+    if RUNTIME == 'ci':
+        return out.strip() == CI_ENDPOINT
+    return RUNTIME == 'colima' and out.strip().endswith('/.colima/%s/docker.sock' % PROFILE)
+
+
 def vm_exec(command, timeout=30):
+    """A read-only command on the Docker host: the Colima VM, or the runner itself in CI mode."""
+    if RUNTIME == 'ci':
+        code, out, _ = capture(['sh', '-c', command], timeout, cwd='/')
+        return out.strip() if code == 0 else None
     if not shutil.which('colima'):
         return None
     code, out, _ = capture(['colima', 'ssh', '--profile', PROFILE, '--', 'sh', '-c', command], timeout, cwd='/')
@@ -629,16 +671,40 @@ def operation_kind(steps):
     return 'DeviceWipe' if any(s == 'wipe' or s.startswith('wipe-') for s in steps) else 'DeviceInstallation'
 
 
+def operation_key(kind, name, fence):
+    """The site's key for one admission of an operation, as
+    custody.OperationKey builds it: no object UID is in any spec."""
+    key = '%s.%s.%d' % (kind.lower(), name, fence)
+    if len(key) <= 128:
+        return key
+    return '%s.%s.%d' % (kind.lower(), hashlib.sha256(name.encode()).hexdigest()[:32], fence)
+
+
+def provider_key(item):
+    """A provider-project operation's site key, from its admitted fence."""
+    return operation_key(item['kind'], item['metadata']['name'], item.get('status', {}).get('fence', 0))
+
+
+def is_commissioning(operation):
+    """Whether a site key is a DeviceCommissioning's. The commission phase
+    runs before any allocation and records its own evidence, so the install
+    and wipe evidence leaves it out."""
+    return operation.startswith('devicecommissioning.')
+
+
 def sanitized_operations(store, results=(), redfish=None):
-    """Each journaled operation in admission order: its UID, fence, kind (from
-    its step names), steps with their states, and its stored result phase.
-    Step payloads are never read out."""
+    """Each journaled install or wipe in admission order: its site key, fence,
+    kind (from its step names), steps with their states, and its stored
+    result phase. Step payloads are never read out. Commissionings are left
+    out; commissionings() returns them."""
     redfish = PROVIDER == 'redfish' if redfish is None else redfish
     ops = {}
     for e in (store or {}).get('journal') or []:
+        if is_commissioning(e['operation']):
+            continue
         o = ops.setdefault(e['operation'], {'operation': e['operation'], 'fence': e['fence'], 'steps': []})
         o['steps'].append([e['step'], e['state']])
-    phases = {(r['result']['operation']['uid'], r['result']['fence']): r['result'].get('phase') for r in results}
+    phases = {(operation_key(r['result']['operation']['kind'], r['result']['operation']['name'], r['result']['fence']), r['result']['fence']): r['result'].get('phase') for r in results}
     out = []
     for o in ops.values():
         kind = operation_kind([n for n, _ in o['steps']])
@@ -647,6 +713,57 @@ def sanitized_operations(store, results=(), redfish=None):
                  phase=phases.get((o['operation'], o['fence'])), domain=LAB_DOMAIN if redfish else domain_name(o['operation']))
         out.append(o)
     return out
+
+
+def commissionings(store):
+    """Each journaled commissioning: its site key, fence and steps."""
+    ops = {}
+    for e in (store or {}).get('journal') or []:
+        if is_commissioning(e['operation']):
+            o = ops.setdefault(e['operation'], {'operation': e['operation'], 'fence': e['fence'], 'steps': []})
+            o['steps'].append([e['step'], e['state']])
+    return list(ops.values())
+
+
+def commission_digest(store, boot):
+    """The one finished commissioning in a site store, with digests of its
+    journal entries (times and payloads included) and of its boot record,
+    or an error. boot(operation) returns the parsed boot record, or None. A
+    replay that sent anything would journal a step or touch the record."""
+    found = commissionings(store)
+    if len(found) != 1 or ['burnin-disk-removed', 'Done'] not in found[0]['steps']:
+        return None, 'expected one finished commissioning, got %s' % found
+    c = found[0]
+    entries = [e for e in (store or {}).get('journal') or [] if e['operation'] == c['operation']]
+    record = boot(c['operation'])
+    if not record:
+        return None, 'the commissioning has no boot record'
+    return dict(c, journalSHA256=hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest(),
+                bootRecordSHA256=hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()), None
+
+
+def boot_record_path(operation):
+    """Where the local VM site stores an operation's boot admission."""
+    return device_dir() + '/vmboot/' + key(operation) + '.json'
+
+
+def commission_mark(args):
+    """After the local VM commission phase: record the commissioning's journal
+    and boot record, so the evidence phase can prove the Job kro recreates
+    for it later changed neither."""
+    store, _ = site_store(args.state)
+
+    def boot(operation):
+        code, out, _ = runtime_exec(args.state, 'sh', '-c', "cat '%s' 2>/dev/null || true" % boot_record_path(operation))
+        return json.loads(out) if code == 0 and out.strip() else None
+    mark, error = commission_digest(store, boot)
+    if error:
+        print(json.dumps({'error': error}))
+        return EXIT_FAILED
+    write_json(pathlib.Path(args.state) / 'commission.json', mark)
+    write_json(evidence_dir(args.state) / 'commission.json', mark)
+    print('commission-mark: one finished commissioning; its journal and boot record are recorded')
+    return 0
 
 
 def past_installer(op):
@@ -729,6 +846,12 @@ def secrets(state):
                 found.add(json.loads(text).get('token') or '')
             except (ValueError, AttributeError):
                 pass
+        # A copied rendered config medium carries its URL capability.
+        if p.suffix == '.json' and p.parent.name == 'mediacfg':
+            try:
+                found.add(json.loads(text).get('capability') or '')
+            except (ValueError, AttributeError):
+                pass
         for m in re.finditer(r'-----BEGIN [A-Z ]*PRIVATE KEY-----[^-]+', text):
             found.add(m.group(0)[40:100])
     return {s for s in found if s and len(s) >= 16}
@@ -737,15 +860,17 @@ def secrets(state):
 def scan(args):
     values = secrets(args.state) | set(args.extra or [])
     leaked = []
-    for p in evidence_dir(args.state).rglob('*'):
+    ev = evidence_dir(args.state)
+    for p in ev.rglob('*'):
         if p.is_file():
             data = p.read_bytes()
             if any(v.encode() in data for v in values):
-                leaked.append(p.name)
+                leaked.append(p)
     if leaked:
-        for name in leaked:
-            (evidence_dir(args.state) / name).write_text('{"redacted":"secret scan matched; see private state"}\n')
-        print('secret scan matched and redacted: ' + ', '.join(sorted(leaked)), file=sys.stderr)
+        # Redact the matching file itself, wherever it is under evidence/.
+        for path in leaked:
+            path.write_text('{"redacted":"secret scan matched; see private state"}\n')
+        print('secret scan matched and redacted: ' + ', '.join(sorted(str(p.relative_to(ev)) for p in leaked)), file=sys.stderr)
         return EXIT_FAILED
     print('secret scan: %d evidence files clean against %d retained secrets' % (sum(1 for p in evidence_dir(args.state).rglob('*') if p.is_file()), len(values)))
     return 0
@@ -781,17 +906,43 @@ def result(args):
     if failed is None and lock_record and lock_record['status'] != 'acquired':
         failed = {'name': 'runtime-lock'}
     summary = ev / 'summary.json'
-    value = {'schemaVersion': 1, 'observedAt': now(), 'status': status, 'exitCode': code, 'prefix': prefix, 'suite': suite,
+    value = {'schemaVersion': 1, 'observedAt': now(), 'status': status, 'exitCode': code, 'prefix': prefix, 'group': GROUP, 'suite': suite,
              'failedPhase': failed['name'] if failed else None, 'phases': phases,
              'runtimeLock': {k: lock_record.get(k) for k in ('status', 'positionAtQueue', 'waitedSeconds')} if lock_record else None, 'retainedContainers': retained,
              'stateDirectory': str(state), 'evidenceDirectory': str(ev),
              'summary': 'summary.json' if summary.exists() and status == 'passed' else None,
-             'custody': 'released and verified' if status == 'passed' else 'Unknown: inspect private state before any cleanup',
+             'custody': ('released and verified' if GROUP != 'flux' else 'allocated at teardown; this group runs no release') if status == 'passed'
+             else 'Unknown: inspect private state before any cleanup',
              'productionAuthority': False}
     write_json(ev / 'result.json', value)
     print('RESULT %s suite=%s exit=%s evidence=%s' % (status, suite, code, ev / 'result.json'))
     # run.sh exits with this code, so only a completed run exits 0.
     return code
+
+
+def verify(args):
+    """Whether a recorded result counts as a pass: status passed, every phase
+    passed, and the run reached teardown. A killed, timed-out or interrupted
+    run never does, whatever its exit code."""
+    path = evidence_dir(args.state) / 'result.json'
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, ValueError):
+        print('VERIFY failed: no readable result.json')
+        return EXIT_FAILED
+    phases = value.get('phases') or []
+    problems = []
+    if value.get('status') != 'passed' or value.get('exitCode') != EXIT_PASSED:
+        problems.append('status %s exit %s' % (value.get('status'), value.get('exitCode')))
+    problems += ['phase %s %s' % (p.get('name'), p.get('status')) for p in phases if p.get('status') != 'passed']
+    if not any(p.get('name') == 'teardown' and p.get('status') == 'passed' for p in phases):
+        problems.append('teardown did not pass')
+    if value.get('retainedContainers'):
+        problems.append('retained containers: %d' % len(value['retainedContainers']))
+    if args.group and value.get('group') != args.group:
+        problems.append('scenario group %s, expected %s' % (value.get('group'), args.group))
+    print('VERIFY %s phases=%d%s' % ('failed' if problems else 'passed', len(phases), (': ' + '; '.join(problems[:8])) if problems else ''))
+    return EXIT_FAILED if problems else EXIT_PASSED
 
 
 def main():
@@ -825,12 +976,17 @@ def main():
     s.add_argument('--state', required=True)
     s = sub.add_parser('custody-digest')
     s.add_argument('--state', required=True)
+    s = sub.add_parser('commission-mark')
+    s.add_argument('--state', required=True)
     s = sub.add_parser('scan')
     s.add_argument('--state', required=True)
     s.add_argument('--extra', nargs='*')
     s = sub.add_parser('result')
     s.add_argument('--state', required=True)
     s.add_argument('--exit-code', type=int, required=True)
+    s = sub.add_parser('verify')
+    s.add_argument('--state', required=True)
+    s.add_argument('--group', choices=GROUPS, help='the scenario group the run must have recorded')
     a = p.parse_args()
     if a.cmd == 'phase':
         if a.command[:1] == ['--']:
@@ -838,7 +994,7 @@ def main():
         if not a.command or not re.match(r'^[a-z0-9-]+$', a.name):
             return EXIT_USAGE
     return {'preflight': preflight, 'lock': lock, 'phase': phase, 'wait-stage': wait_stage, 'journal': journal_cmd, 'custody-digest': custody_cmd,
-            'scan': scan, 'result': result}[a.cmd](a)
+            'commission-mark': commission_mark, 'scan': scan, 'result': result, 'verify': verify}[a.cmd](a)
 
 
 if __name__ == '__main__':

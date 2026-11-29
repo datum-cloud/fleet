@@ -40,7 +40,9 @@ func fixture(t *testing.T) (*Handler, *inventory.Device) {
 	api := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(device).Build()
 	return &Handler{Projects: []string{"provider"}, Resolve: func(context.Context, string) (Project, error) {
 		return Project{Identity: controller.ProjectIdentity{AuthorityID: "milo", RouteName: "provider", UID: "project-1"}, Client: api}, nil
-	}, Authorize: func(context.Context, Project, authenticationv1.UserInfo, string, string, string) error { return nil }}, device
+	}, Authorize: func(context.Context, Project, authenticationv1.UserInfo, string, string, string, string) error {
+		return nil
+	}}, device
 }
 
 func registrationRequest(t *testing.T, device *inventory.Device) admission.Request {
@@ -85,6 +87,32 @@ func TestRegistrationAllowsLiveEligibleDeviceWithoutEffects(t *testing.T) {
 	}
 }
 
+// A caller is identified by username, as Kubernetes RBAC identifies it. Some
+// credentials, such as client certificates, carry no UID.
+func TestRegistrationIdentifiesTheCallerByUsername(t *testing.T) {
+	handler, device := fixture(t)
+	var reviewed []authenticationv1.UserInfo
+	handler.Authorize = func(_ context.Context, _ Project, actor authenticationv1.UserInfo, _, _, _, _ string) error {
+		reviewed = append(reviewed, actor)
+		return nil
+	}
+	request := registrationRequest(t, device)
+	request.UserInfo.UID = ""
+	dryRun := true
+	request.DryRun = &dryRun
+	if response := handler.Handle(context.Background(), request); !response.Allowed {
+		t.Fatalf("a caller without a UID was denied: %s", response.Result.Message)
+	}
+	if len(reviewed) == 0 {
+		t.Fatal("the caller's permission was not reviewed")
+	}
+	for _, actor := range reviewed {
+		if actor.Username != "operator" || actor.UID != "" {
+			t.Fatalf("reviewed %+v, want the caller's username and no UID", actor)
+		}
+	}
+}
+
 func TestRegistrationNegatives(t *testing.T) {
 	tests := map[string]func(*Handler, *inventory.Device, *admission.Request){
 		"stale UID": func(_ *Handler, _ *inventory.Device, request *admission.Request) {
@@ -126,7 +154,7 @@ func TestRegistrationNegatives(t *testing.T) {
 			request.Resource.Resource = "devices"
 		},
 		"missing project": func(_ *Handler, _ *inventory.Device, request *admission.Request) { request.UserInfo.Extra = nil },
-		"missing actor":   func(_ *Handler, _ *inventory.Device, request *admission.Request) { request.UserInfo.UID = "" },
+		"missing actor":   func(_ *Handler, _ *inventory.Device, request *admission.Request) { request.UserInfo.Username = "" },
 		"organization context": func(_ *Handler, _ *inventory.Device, request *admission.Request) {
 			request.UserInfo.Extra[iam.ParentKindExtraKey] = authenticationv1.ExtraValue{"Organization"}
 		},
@@ -138,7 +166,7 @@ func TestRegistrationNegatives(t *testing.T) {
 			handler.Resolve = func(context.Context, string) (Project, error) { return Project{}, errors.New("deleting") }
 		},
 		"capacity permission revoked": func(handler *Handler, _ *inventory.Device, _ *admission.Request) {
-			handler.Authorize = func(_ context.Context, _ Project, _ authenticationv1.UserInfo, _, resource, _ string) error {
+			handler.Authorize = func(_ context.Context, _ Project, _ authenticationv1.UserInfo, _, _, resource, _ string) error {
 				if resource == "machinecapacities" {
 					return errors.New("denied")
 				}
@@ -146,7 +174,7 @@ func TestRegistrationNegatives(t *testing.T) {
 			}
 		},
 		"device permission revoked": func(handler *Handler, _ *inventory.Device, _ *admission.Request) {
-			handler.Authorize = func(_ context.Context, _ Project, _ authenticationv1.UserInfo, _, resource, _ string) error {
+			handler.Authorize = func(_ context.Context, _ Project, _ authenticationv1.UserInfo, _, _, resource, _ string) error {
 				if resource == "devices" {
 					return errors.New("denied")
 				}
@@ -199,7 +227,7 @@ func TestUnauthorizedCallerCannotProbeDeviceExistence(t *testing.T) {
 	if err := providerClient(t, handler).Delete(context.Background(), device); err != nil {
 		t.Fatal(err)
 	}
-	handler.Authorize = func(context.Context, Project, authenticationv1.UserInfo, string, string, string) error {
+	handler.Authorize = func(context.Context, Project, authenticationv1.UserInfo, string, string, string, string) error {
 		return errors.New("current get permission on devices is required")
 	}
 	response := handler.Handle(context.Background(), registrationRequest(t, device))

@@ -21,6 +21,7 @@ annotation, or explicit fault injection whose repair is left to Flux.
 Nothing here stores credentials in a source revision.
 """
 import argparse
+import base64
 import datetime
 import hashlib
 import json
@@ -51,6 +52,12 @@ KRO_CHART_LAYER_SHA256 = 'ceeb630764eb79ca4220dfdcc2907b819a27c30f68cb60d09c1ae3
 KARMADA_CHART_SHA256 = '773ab194cb92dad81d479d2199b968a2c6b0b8366306ba47961afd67616834fe'
 # A well-formed digest that no registry serves: the fail-closed revision.
 MISSING_DIGEST = 'sha256:' + hashlib.sha256(b'fleet: deliberately absent chart').hexdigest()
+# The fail-closed revision also shortens the kro layer's health timeout, so
+# kro reports not Ready within a minute rather than after its usual three.
+# The recovery revision restores the usual timeout with the chart.
+FAIL_CLOSED_TIMEOUT = os.environ.get('FLEET_MULTIPLANE_FAIL_CLOSED_TIMEOUT', '45s')
+if not re.fullmatch(r'[1-9][0-9]*[sm]', FAIL_CLOSED_TIMEOUT):
+    raise SystemExit('FLEET_MULTIPLANE_FAIL_CLOSED_TIMEOUT must be a whole number of seconds or minutes, such as 45s')
 TAG = 'local'
 CLUSTERS = ('platform', 'hub', 'cell')
 KUBECONFIG = {'platform': 'platform-admin.yaml', 'hub': 'host.yaml', 'cell': 'cell-admin.yaml'}
@@ -75,7 +82,7 @@ RGD = 'fleet-handoff-dispatcher'
 # Flux-owned shared site objects and the layer (Kustomization) that writes each.
 SHARED = {('deployments', SITE, 'fleet-site-runtime'): 'fleet-site-services', ('deployments', SITE, 'fleet-site-boot'): 'fleet-site-services',
           ('deployments', SITE, 'fleet-site-observer'): 'fleet-site-services', ('services', SITE, 'fleet-site-boot'): 'fleet-site-services',
-          ('configmaps', SITE, 'fleet-site-worker-policy'): 'fleet-site-services',
+          ('configmaps', SITE, 'fleet-site-worker-policy'): 'fleet-site-services', ('configmaps', SITE, 'fleet-site-delivery'): 'fleet-site-services',
           ('serviceaccounts', SITE, 'fleet-site-runtime'): 'fleet-site-base', ('serviceaccounts', SITE, 'fleet-site-boot'): 'fleet-site-base',
           ('serviceaccounts', SITE, 'fleet-site-observer'): 'fleet-site-base', ('persistentvolumeclaims', SITE, 'fleet-site-state'): 'fleet-site-base',
           ('roles', COORD, 'fleet-site-observer'): 'fleet-site-base', ('rolebindings', COORD, 'fleet-site-observer'): 'fleet-site-base',
@@ -95,11 +102,45 @@ SITE_DEPLOYMENTS = ('fleet-site-runtime', 'fleet-site-boot', 'fleet-site-observe
 if PROVIDER == 'redfish':
     SHARED.update({('deployments', SITE, 'fleet-site-bmc'): 'fleet-site-services', ('services', SITE, 'fleet-site-bmc'): 'fleet-site-services',
                    ('serviceaccounts', SITE, 'fleet-site-bmc'): 'fleet-site-base'})
+# Lab DHCP: static (libvirt dnsmasq) or synced (run.sh --synced-dhcp, Redfish
+# only): the site's Kea, fed by Fleet's reservation feed, from the
+# config/site/redfish/synced overlays.
+LAB_DHCP = os.environ.get('FLEET_LAB_DHCP', 'static')
+if LAB_DHCP not in ('static', 'synced') or (LAB_DHCP == 'synced' and PROVIDER != 'redfish'):
+    raise SystemExit('FLEET_LAB_DHCP=synced needs the Redfish provider')
+# IPAM runs with synchronized DHCP, and in the virtual media suite for each
+# install's report address (run.sh sets FLEET_LAB_IPAM).
+LAB_IPAM = LAB_DHCP == 'synced' or os.environ.get('FLEET_LAB_IPAM') == '1'
+SYNCED_OBJECTS = ['fleet-site_fleet-site-dhcp-base__ConfigMap', 'fleet-site_fleet-site-dhcp-feed__Service', 'fleet-site_fleet-site-redfish-enrollment__ConfigMap'] if LAB_DHCP == 'synced' else []
+if LAB_DHCP == 'synced':
+    SHARED.update({('configmaps', SITE, 'fleet-site-dhcp-base'): 'fleet-site-services', ('services', SITE, 'fleet-site-dhcp-feed'): 'fleet-site-services',
+                   ('configmaps', SITE, 'fleet-site-redfish-enrollment'): 'fleet-site-services'})
+# Synced mode also runs IPAM (milo-os/ipam v0.6.0) on the platform cluster,
+# aggregated by the provider project's Milo API: its namespace and PostgreSQL
+# from this source, and its apiserver from IPAM's published manifests. The
+# published auth-reader RoleBinding renders into ipam-system, not kube-system,
+# so it grants nothing; it is inert here because IPAM reads Milo's
+# extension-apiserver-authentication through its authentication kubeconfig.
+IPAM_KUSTOMIZE_DIGEST = 'sha256:62305dde600b8efa10a68a786e60b2e826837897cd93378c9e94d7adbff3f647'
+IPAM_IMAGE = 'ghcr.io/milo-os/ipam@sha256:18d472179ddff8db77a812fd0f0874248dd08e5a2425197152cc4cc2e9a7ce0d'
+PLATFORM_LAYER_INVENTORY = {
+    'flux-system/ipam-system': sorted(['_ipam-system__Namespace', 'ipam-system_ipam-postgres__Service', 'ipam-system_ipam-postgres_apps_StatefulSet',
+                                       'ipam-system_ipam-apiserver-milo_networking.k8s.io_NetworkPolicy']),
+    'flux-system/ipam-apiserver': sorted(['ipam-system_ipam-apiserver__ServiceAccount', '_ipam-apiserver_rbac.authorization.k8s.io_ClusterRole',
+                                          'ipam-system_ipam-apiserver-auth-reader_rbac.authorization.k8s.io_RoleBinding',
+                                          '_ipam-apiserver_rbac.authorization.k8s.io_ClusterRoleBinding',
+                                          # Flux's inventory writes each colon in a name as two
+                                          # underscores.
+                                          '_ipam-apiserver__system__auth-delegator_rbac.authorization.k8s.io_ClusterRoleBinding',
+                                          'ipam-system_ipam-apiserver__Service', 'ipam-system_ipam-apiserver_apps_Deployment',
+                                          'ipam-system_ipam-apiserver_policy_PodDisruptionBudget', 'ipam-system_ipam-apiserver_networking.k8s.io_NetworkPolicy']),
+} if LAB_IPAM else {}
+EXPECTED['platform'] += list(PLATFORM_LAYER_INVENTORY)
 LAYER_INVENTORY = {
-    'flux-system/fleet-site-services': sorted(['fleet-site_fleet-site-boot__Service', 'fleet-site_fleet-site-worker-policy__ConfigMap',
+    'flux-system/fleet-site-services': sorted(['fleet-site_fleet-site-boot__Service', 'fleet-site_fleet-site-worker-policy__ConfigMap', 'fleet-site_fleet-site-delivery__ConfigMap',
                                                'fleet-site_fleet-site-runtime_apps_Deployment', 'fleet-site_fleet-site-boot_apps_Deployment',
                                                'fleet-site_fleet-site-observer_apps_Deployment'] + (
-                                                   ['fleet-site_fleet-site-bmc__Service', 'fleet-site_fleet-site-bmc_apps_Deployment'] if PROVIDER == 'redfish' else [])),
+                                                   ['fleet-site_fleet-site-bmc__Service', 'fleet-site_fleet-site-bmc_apps_Deployment'] if PROVIDER == 'redfish' else []) + SYNCED_OBJECTS),
     'flux-system/fleet-site-graph': ['_fleet-handoff-dispatcher_kro.run_ResourceGraphDefinition'],
     'flux-system/fleet-site-dispatch': ['fleet-site_dispatcher_site.fleet.datumapis.com_HandoffDispatcher'],
 }
@@ -229,6 +270,20 @@ def config_map(name, namespace, data):
     return '\n'.join(lines) + '\n'
 
 
+def delivery_methods(state, given):
+    """The site enrollment's delivery declaration for this revision, base64
+    encoded for the ConfigMap's binaryData: the one given, kept for later
+    revisions, else the last one given, else network boot only."""
+    path = pathlib.Path(state) / 'site-delivery.json'
+    if given:
+        methods = json.loads(given)
+        if not isinstance(methods, list):
+            raise SystemExit('--delivery-methods must be a JSON list of offers')
+        path.write_text(json.dumps(methods, separators=(',', ':')))
+    declared = path.read_text() if path.exists() else '[{"method":"NetworkBoot"}]'
+    return base64.b64encode(declared.encode()).decode()
+
+
 def stage(args):
     s = pathlib.Path(args.state).resolve()
     root = pathlib.Path(args.root).resolve()
@@ -258,6 +313,8 @@ def stage(args):
         data = {'FLEET_CELL': env['cell'], 'FLEET_CELL_ENDPOINT': env['cellEndpoint'], 'FLEET_SOURCE_MARKER': marker}
         maps = []
         patches = []
+        if cluster == 'platform' and LAB_IPAM:
+            resources.insert(2, '../../config/multiplane/clusters/platform-ipam')
         if cluster == 'hub':
             # Karmada-API Kustomizations live beside their kubeconfig Secret.
             maps.append(config_map('fleet-environment', 'karmada-system', data))
@@ -266,16 +323,27 @@ def stage(args):
                 # Environment selection, as a commit would make it: the cell's
                 # site layers reconcile the Redfish overlays of the same source.
                 for layer in ('fleet-site-base', 'fleet-site-graph') + (('fleet-site-services',) if args.site != 'absent' else ()):
-                    patches.append(child_path(layer, './config/site/redfish/' + layer.rsplit('-', 1)[1]))
+                    kind = layer.rsplit('-', 1)[1]
+                    overlay = 'synced/' + kind if LAB_DHCP == 'synced' and kind != 'base' else kind
+                    patches.append(child_path(layer, './config/site/redfish/' + overlay))
                 if args.site != 'absent':
                     data.update(FLEET_BMC_IMAGE=env['bmcImage'], FLEET_BMC_SERVICE_IP=BMC_SERVICE_IP)
             if args.site != 'absent':
                 resources.insert(2, '../../config/multiplane/clusters/cell-site')
                 data.update(FLEET_SITE_IMAGE=env['siteImage'], FLEET_BOOT_SERVICE_IP=BOOT_SERVICE_IP,
-                            FLEET_SITE_DISPATCH='true' if args.site == 'dispatch' else 'false')
+                            FLEET_SITE_DISPATCH='true' if args.site == 'dispatch' else 'false', FLEET_LOCAL_VM_ACCEL=harness.ACCEL,
+                            # The central media service's certificate (public), so
+                            # Redfish workers verify it; empty where none runs.
+                            FLEET_MEDIA_CA=env.get('mediaCA', ''),
+                            # Where lab Pods reach the central media service.
+                            FLEET_MEDIA_HOST=(s / 'media-host').read_text().strip() if (s / 'media-host').exists() else '192.168.5.2',
+                            # The site enrollment's delivery declaration, which
+                            # the observer publishes to the coordinator.
+                            FLEET_SITE_DELIVERY_METHODS=delivery_methods(s, args.delivery_methods))
             if args.bad_kro_chart:
                 patches.append(child_patch('kro', [{'target': {'kind': 'OCIRepository', 'name': 'kro-chart'},
-                                                    'patch': '- op: replace\n  path: /spec/ref/digest\n  value: %s\n' % MISSING_DIGEST}]))
+                                                    'patch': '- op: replace\n  path: /spec/ref/digest\n  value: %s\n' % MISSING_DIGEST}],
+                                           timeout=FAIL_CLOSED_TIMEOUT))
             if args.drop_site_volume:
                 patches.append(child_patch('fleet-site-base', [{'patch': '$patch: delete\napiVersion: v1\nkind: PersistentVolumeClaim\n'
                                                                          'metadata:\n  name: fleet-site-state\n  namespace: fleet-site\n'}]))
@@ -309,10 +377,13 @@ def child_path(name, path):
     return '  - target: {kind: Kustomization, name: %s}\n    patch: |-\n      - op: replace\n        path: /spec/path\n        value: %s\n' % (name, path)
 
 
-def child_patch(name, patches):
-    """Patch a child Kustomization's spec.patches: the effect of a source commit."""
-    return '  - target: {kind: Kustomization, name: %s}\n    patch: |-\n      - op: add\n        path: /spec/patches\n        value: %s\n' % (
-        name, json.dumps(patches))
+def child_patch(name, patches, timeout=None):
+    """Patch a child Kustomization's spec.patches, and optionally its health
+    timeout: the effect of a source commit."""
+    ops = '      - op: add\n        path: /spec/patches\n        value: %s\n' % json.dumps(patches)
+    if timeout:
+        ops += '      - op: replace\n        path: /spec/timeout\n        value: %s\n' % timeout
+    return '  - target: {kind: Kustomization, name: %s}\n    patch: |-\n%s' % (name, ops)
 
 
 def revisions(state):
@@ -388,6 +459,15 @@ def kustomizations(state, cluster):
     return {i['metadata']['namespace'] + '/' + i['metadata']['name']: i for i in kget(state, cluster, 'get', 'kustomizations.kustomize.toolkit.fluxcd.io', '-A')['items']}
 
 
+def at_revision(name, applied, revision):
+    """Whether a Kustomization applied what this run expects: the pushed
+    revision, or for IPAM's apiserver layer, which reconciles IPAM's own
+    published manifests, their pinned digest."""
+    if name == 'flux-system/ipam-apiserver':
+        return str(applied or '').endswith(IPAM_KUSTOMIZE_DIGEST)
+    return applied == revision
+
+
 def wait_cluster(state, cluster, timeout, names=None, revision=None, skip=(), observe_also=()):
     """All named (default: every) Kustomizations Ready, current generation, at the pushed revision.
 
@@ -423,7 +503,7 @@ def wait_cluster(state, cluster, timeout, names=None, revision=None, skip=(), ob
                 except SystemExit:
                     pass  # an unreachable cluster is sampled on the next poll
         if ready(source) and source.get('status', {}).get('lastHandledReconcileAt') == source_token and source.get('status', {}).get('artifact', {}).get('revision') == revision and all(
-                v['ready'] and v['revision'] == revision and v['requestedAt'] is not None and v['lastHandledReconcileAt'] == v['requestedAt'] for v in last.values()):
+                v['ready'] and at_revision(n, v['revision'], revision) and v['requestedAt'] is not None and v['lastHandledReconcileAt'] == v['requestedAt'] for n, v in last.items()):
             path = pathlib.Path(state) / 'evidence' / 'flux-reconciles.json'
             records = json.loads(path.read_text()) if path.exists() else []
             records.append({'cluster': cluster, 'revision': revision, 'observedAt': now(), 'sourceRequestedAt': source_token, 'sourceLastHandledReconcileAt': source['status']['lastHandledReconcileAt'], 'kustomizations': last,
@@ -638,7 +718,7 @@ def verify(args):
             problems.append('%s source at %s, pushed %s' % (cluster, src.get('artifactRevision'), rev['fluxRevision']))
         for n in ['flux-system/fleet-cluster'] + EXPECTED[cluster] + (SITE_LAYERS if cluster == 'cell' else []):
             k = snap['kustomizations'].get(n)
-            if not k or ['Ready', 'True', 'ReconciliationSucceeded'] not in k['conditions'] or k['generation'] != k['observedGeneration'] or k['lastAppliedRevision'] != rev['fluxRevision']:
+            if not k or ['Ready', 'True', 'ReconciliationSucceeded'] not in k['conditions'] or k['generation'] != k['observedGeneration'] or not at_revision(n, k['lastAppliedRevision'], rev['fluxRevision']):
                 problems.append('%s %s not Ready at the pushed revision: %s' % (cluster, n, k and (k['conditions'], k['lastAppliedRevision'])))
         for n in HELMRELEASES.get(cluster, []):
             h = snap['helmReleases'].get(n)
@@ -662,6 +742,19 @@ def verify(args):
     karmada_hist = (hub['helmReleases'].get('flux-system/karmada', {}).get('history') or [{}])[0]
     if karmada_hist.get('chartVersion') != 'v1.16.0' or karmada_hist.get('status') != 'deployed':
         problems.append('karmada release history: %s' % karmada_hist)
+    if PLATFORM_LAYER_INVENTORY:
+        platform = snaps['platform']
+        ipam_src = platform['sources'].get('flux-system/ipam-kustomize', {})
+        if (ipam_src.get('ref') or {}).get('digest') != IPAM_KUSTOMIZE_DIGEST or not str(ipam_src.get('artifactRevision', '')).endswith(IPAM_KUSTOMIZE_DIGEST):
+            problems.append('IPAM manifests source not at pinned digest: %s' % ipam_src)
+        for layer, expected in PLATFORM_LAYER_INVENTORY.items():
+            got = platform['kustomizations'].get(layer, {}).get('inventory')
+            if got != expected:
+                problems.append('%s inventory is not exactly %s: %s' % (layer, expected, got))
+        images = sorted({c['image'] for p in kget(s, 'platform', '-n', 'ipam-system', 'get', 'pods', '-l', 'app=ipam-apiserver')['items']
+                         for c in p['spec']['containers'] + p['spec'].get('initContainers', [])})
+        if images != [IPAM_IMAGE]:
+            problems.append('IPAM Pods do not run only the pinned image %s: %s' % (IPAM_IMAGE, images))
     # Ownership: Flux layers own the shared site; kro alone owns per-operation workers.
     owners, owner_problems = ownership(s, snaps)
     problems += owner_problems
@@ -692,9 +785,9 @@ def verify(args):
     # apply is a dependency re-reconciling at the same revision (for example on
     # a fresh request) and is recorded, not counted as either evidence or fault.
     gated = [o for o in events if o['revision'] == first and not o['lastAppliedRevision'] and not o['inventoryEntries']]
-    regated = [o for o in events if o['revision'] == first and o['lastAppliedRevision'] == first]
+    regated = [o for o in events if o['revision'] == first and o['lastAppliedRevision'] and at_revision(o['kustomization'], o['lastAppliedRevision'], first)]
     for o in events:
-        if o['revision'] == first and o['lastAppliedRevision'] not in (None, first):
+        if o['revision'] == first and o['lastAppliedRevision'] and not at_revision(o['kustomization'], o['lastAppliedRevision'], first):
             problems.append('dependent applied another revision during bootstrap: %s' % o)
         elif o['revision'] == first and not o['lastAppliedRevision'] and o['inventoryEntries']:
             problems.append('dependent has an inventory before applying while its dependency is not Ready: %s' % o)
@@ -877,7 +970,10 @@ def handoff_outcome(s, handoff):
     if r.returncode != 0:
         return None
     current = json.loads(r.stdout)
-    return current.get('status', {}).get('phase') if current['metadata']['uid'] == operation['uid'] else None
+    # The operation admitted at the handoff's fence; a same-name operation
+    # created later has another fence.
+    status = current.get('status', {})
+    return status.get('phase') if status.get('fence') == json.loads(obj['spec']['assignmentJSON'])['fence'] else None
 
 
 def graph_lifecycle(args):
@@ -1026,7 +1122,7 @@ def fail_closed(args):
     shared_before = shared_uids(s)
     services_before = {d: kget(s, 'cell', '-n', SITE, 'get', 'deployment', d)['metadata']['generation'] for d in SITE_DEPLOYMENTS}
     good = current(s)
-    bad = argparse.Namespace(state=str(s), root=args.root, revision=good['revision'] + 1, site='dispatch', bad_kro_chart=True, drop_site_volume=False,
+    bad = argparse.Namespace(state=str(s), root=args.root, revision=good['revision'] + 1, site='dispatch', bad_kro_chart=True, drop_site_volume=False, delivery_methods='',
                              purpose='fail-closed: kro chart pinned to an absent digest', cluster=[], timeout=0)
     stage(bad)
     push(bad)
@@ -1064,7 +1160,7 @@ def fail_closed(args):
                       'siteLastAppliedRevision': site['status'].get('lastAppliedRevision'), 'siteMarkerUnchanged': marker,
                       'kroDeploymentUnchanged': True, 'siteFactsUnchanged': True, 'sharedLayersAppliedBadRevision': True,
                       'sharedServiceGenerationsUnchanged': services_during, 'sharedObjectUIDsUnchanged': True}
-    fixed = argparse.Namespace(state=str(s), root=args.root, revision=good['revision'] + 2, site='dispatch', bad_kro_chart=False, drop_site_volume=False,
+    fixed = argparse.Namespace(state=str(s), root=args.root, revision=good['revision'] + 2, site='dispatch', bad_kro_chart=False, drop_site_volume=False, delivery_methods='',
                                purpose='fail-closed recovery: pinned kro chart restored', cluster=['cell'], timeout=600)
     publish(fixed)
     site_obj = kget(s, 'cell', '-n', SITE, 'get', DISPATCHER[0], DISPATCHER[1])
@@ -1083,7 +1179,7 @@ def retention(args):
     s = pathlib.Path(args.state)
     before = site_facts(s)
     base = current(s)['revision']
-    drop = argparse.Namespace(state=str(s), root=args.root, revision=base + 1, site='dispatch', bad_kro_chart=False, drop_site_volume=True,
+    drop = argparse.Namespace(state=str(s), root=args.root, revision=base + 1, site='dispatch', bad_kro_chart=False, drop_site_volume=True, delivery_methods='',
                               purpose='retention: site volume claim removed from the source', cluster=['cell'], timeout=600)
     publish(drop)
     inv = kustomizations(s, 'cell')['flux-system/fleet-site-base']
@@ -1094,7 +1190,7 @@ def retention(args):
         die('Flux garbage-collected the journal volume claim')
     removed = site_facts(s)
     same_facts(before, removed, 'source removal of the volume claim')
-    restore = argparse.Namespace(state=str(s), root=args.root, revision=base + 2, site='dispatch', bad_kro_chart=False, drop_site_volume=False,
+    restore = argparse.Namespace(state=str(s), root=args.root, revision=base + 2, site='dispatch', bad_kro_chart=False, drop_site_volume=False, delivery_methods='',
                                  purpose='retention: site volume claim restored to the source (create-once policy)', cluster=['cell'], timeout=600)
     publish(restore)
     inv = kustomizations(s, 'cell')['flux-system/fleet-site-base']
@@ -1172,6 +1268,7 @@ def main():
         s.add_argument('--bad-kro-chart', action='store_true')
         s.add_argument('--drop-site-volume', action='store_true')
         s.add_argument('--purpose', default='')
+        s.add_argument('--delivery-methods', default='', help='the site enrollment\'s delivery declaration, a JSON list of offers; kept for later revisions')
 
     def clusters(s):
         s.add_argument('--cluster', action='append', default=[], choices=CLUSTERS)

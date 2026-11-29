@@ -200,7 +200,7 @@ func (r *recordingHandlers) all(name multicluster.ClusterName) []ProjectRequest 
 func mcMachine(name, uid, profile string) *fleetv1.Machine {
 	return &fleetv1.Machine{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name, UID: types.UID(uid), Generation: 1},
-		Spec:       fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: "standard"}, MachineProfileRef: fleetv1.LocalReference{Name: profile}, LocationRef: fleetv1.LocalReference{Name: "us-central-1"}, PowerState: "Off"},
+		Spec:       fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: "standard"}, MachineProfileRef: fleetv1.LocalReference{Name: profile}, LocationRef: fleetv1.LocalReference{Name: "us-central-1"}},
 	}
 }
 

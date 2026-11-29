@@ -14,12 +14,17 @@ marked **implemented and verified**, **implemented and inert**, or
 | --- | --- | --- |
 | A: control-plane foundation | API types and CRDs for `DeviceCustody`, `DeviceInstallation`, `DeviceWipe` and `DeviceRecovery`; CEL rules; IAM resources and roles; the creator webhook; the kind registry and admission rule table; the coordinator's custody reconciler, admission, results, recovery, rebuild and retention; the capacity projector | **Implemented and verified**, except the capacity projector, which is **implemented and inert**. Verified with unit tests and with tests against a real API server. Increment C wires the rest into every mode. |
 | B: site execution | Per-Device fence store and journal, older-worker stop with a confirmation, deadlines, fenced typed results, per-Device credentials, pinned TLS, identity checks, the handoff payload, the site fence report, and the Redfish install and wipe phases behind the worker contract | **Implemented and verified.** Unit tested, including against TLS BMC stubs. Increment C delivers to it. |
-| C: cutover | MachineAllocations and quota claims named from the Machine UID, allocation and release on custody, the delivery loop, the simulator, local VM and Redfish sites, the creator webhook in the production Milo root, the manager's power projector, and deletion of the Secret-backed records and executors. See [Cutover](#cutover-increment-c). | **Implemented and verified.** Verified by unit tests, tests against a real API server, the standalone smoke (`task standalone:test`) and both multi-plane runs, local VM and Redfish. |
-| D: end-to-end failure scenarios | Harness phases and evidence checks for the #174 acceptance tests, and the two site fixes they found. See [Failure scenarios](#failure-scenarios-increment-d). | **Implemented.** Unit tested. Verification of both multi-plane runs is pending. |
+| C: cutover | MachineAllocations and quota claims named from the Machine UID, allocation and release on custody, the delivery loop, the simulator, local VM and Redfish sites, the creator webhook in the production Milo root, the manager's power projector, and deletion of the Secret-backed records and executors. See [Cutover](#cutover-increment-c). | **Implemented.** Verified by unit tests, tests against a real API server, the standalone smoke (`task standalone:test`), and both multi-plane runs, local VM and Redfish. |
+| D: end-to-end failure scenarios | Harness phases and evidence checks for the #174 acceptance tests, and the two site fixes they found. See [Failure scenarios](#failure-scenarios-increment-d). | **Implemented and verified** by unit tests and both multi-plane runs, local VM and Redfish. |
+| Commissioning, step 1 | `DeviceCommissioning`, `DeviceCommissioningPlan` and `DeviceCommissioningPlanApproval`: CRDs, ProtectedResources, roles, the creator webhook route, the kind and its rows, plan qualification and the current plan. See [Commissioning](#commissioning). | **Implemented and inert.** Verified by tests against a real API server. No site runs a commissioning worker yet, and no mode creates one. |
+| Power P1: control plane | `DevicePowerOperation`, its registry entry, rows, checks, evidence and settle hook, its roles, and the Device field for offered reset types. See [Device power operations](#device-power-operations). | **Implemented.** The kind ships with the component in every root C wires, and the creator webhook, standalone's creator policy and each coordinator's access cover it. Nothing creates power operations yet. Discovery records the reset types each server offers. |
+| Power P2: site worker | The power worker behind the site worker contract, registered at Redfish sites | **Implemented.** No end-to-end run creates power operations yet; see [Worker gaps that remain](#worker-gaps-that-remain). |
+| Power P3: customer power | The Metal provider's power request from `Machine.spec.powerState`, the projector's proven power, and the simulator's power worker | **Implemented and verified** against a real API server with the simulator site. No running provider calls it yet. |
+| Power P4 | The UI | **Proposed** |
 
 ## What Increment A adds
 
-- **Kinds.** `DeviceCustody` and three operation kinds in
+- **Kinds.** `DeviceCustody` and the operation kinds in
   `fleet.datumapis.com`, served only in provider project control planes. The
   component that registers them, with their ProtectedResources, roles and
   webhook, is in the production Milo root. The synthetic Milo root has it
@@ -31,7 +36,7 @@ marked **implemented and verified**, **implemented and inert**, or
   the fence from decreasing, keeps `Retired` terminal, and requires the active
   operation to carry the current fence.
 - **Operations.** Every kind starts with one envelope: `creator`, `deviceRef`
-  (name and UID) and `authority` (exactly one of `allocationRef` and
+  (the Device's name) and `authority` (exactly one of `allocationRef` and
   `serviceRequest`). The spec is immutable after create. Status phases move
   forward only, and an ended phase is final. `Pending` may end
   `OutcomeUnknown`, because rebuild holds an operation whose status still
@@ -40,11 +45,10 @@ marked **implemented and verified**, **implemented and inert**, or
   operation status. Every custody change is one update that carries the
   resourceVersion just read. On a conflict it reads again and decides again.
 - **The creator webhook** (`internal/custody/creatorwebhook`) admits a create
-  only when `spec.creator` is the authenticated caller's username and UID, and
-  an update only when the creator is unchanged.
+  only when `spec.creator` is the authenticated caller's username, plus its UID
+  when the caller has one, and an update only when the creator is unchanged.
 - **The capacity projector** is a pure function that derives `Prepared`,
-  `Healthy` and `Available`. Nothing calls it outside tests (**implemented and
-  inert**; see [Capacity](#other-decisions)).
+  `Healthy` and `Available`. [Capacity status](#capacity-status) wires it.
 
 Creating or importing a Device creates `Unverified` custody. That sends
 nothing to a BMC and makes no capacity `Available`.
@@ -152,40 +156,76 @@ added no change to the worker contract.
 ## Cutover (Increment C)
 
 Increment C moves every mode onto custody and deletes the old path. All of it
-is **implemented**. The standalone smoke (`task standalone:test`) verifies it
-end to end. Verification of the multi-plane local VM and Redfish runs is
-pending. Increment C adds no migration and no compatibility code. The
-Secret-backed coordinator and its records are gone, and a person re-imports
-records where an environment needs them.
+is **implemented**. The standalone smoke (`task standalone:test`) and both
+multi-plane runs, local VM and Redfish, verify it end to end. Increment C adds
+no migration and no compatibility code. The Secret-backed coordinator and its
+records are gone, and a person re-imports records where an environment needs
+them.
 
 | Piece | Status |
 | --- | --- |
 | MachineAllocation, allocation, installation and release | **Implemented and verified** by tests against a real API server and the standalone smoke |
 | Quota claim | **Implemented and verified** by unit tests. **Inert** end to end: no run exercises it |
-| Delivery and the coordinator loop | **Implemented and verified** by the standalone smoke. The multi-plane runs use it too, and their verification is pending |
-| Federation handoffs | **Implemented and verified** by unit tests. The multi-plane run is pending |
+| Delivery and the coordinator loop | **Implemented and verified** by the standalone smoke and both multi-plane runs |
+| Federation handoffs | **Implemented and verified** by unit tests and both multi-plane runs |
 | Creator webhook in the production Milo root | **Implemented and verified** by unit tests and a test against a real API server. The root registers it, and nothing runs the coordinator there |
 | Simulator site | **Implemented and verified** by the standalone smoke |
-| Local VM site | **Implemented and verified** by unit tests. The multi-plane run is pending |
-| Redfish site workers | **Implemented and verified** by unit tests. The multi-plane run is pending |
+| Local VM site | **Implemented and verified** by unit tests and the multi-plane local VM run |
+| Redfish site workers | **Implemented and verified** by unit tests and the multi-plane Redfish run |
 | Synthetic staging mode | **Implemented.** The manager's flag handling is unit tested, and no run exercises the mode |
 | Power projector | **Implemented and verified** by the standalone smoke |
 | Synchronized DHCP feed on the site store | **Implemented and verified** by a unit test. Not exercised at a site |
+| Boot addresses from IPAM as installation and wipe inputs | **Implemented and verified** by tests against a real API server with a stand-in for IPAM's claim API. **Inert** end to end: no run sets a provisioning class. See [Boot network](../operations/boot-network.md) |
 
 ### MachineAllocation
 
 A `MachineAllocation` holds the allocation's private facts (O8). It lives in the
 provider project, and only the Metal provider writes it.
 
-- **Spec (immutable).** The exact Machine and consumer project incarnation, the
-  capacity, the Device incarnation, the accepted class, profile, CPU and
-  memory, the hardware snapshot, the admission authority, an optional quota
-  claim, the pinned cleaning policy digest, the boot interface and the target
-  disks.
+- **Spec (immutable).** The consumer as a typed reference, the Machine by
+  namespace and name, the capacity, the Device by name, the accepted class and profile pinned by
+  generation and spec digest, the CPU and memory, the hardware snapshot, the
+  admission authority, an optional quota claim, the pinned cleaning policy
+  digest, the boot interface and the target disks.
+- **Labels.** `fleet.datumapis.com/machine-uid`,
+  `fleet.datumapis.com/consumer-uid` and
+  `fleet.datumapis.com/device-uid` record the incarnations the allocation was
+  made for. See [No object UIDs in spec](#no-object-uids-in-spec).
 - **Status.** A phase, `Active`, `Releasing` or `Released`, and the latest wipe.
 - **Name.** `alloc-` and the first 16 hex characters of the SHA-256 of
-  `<consumer project UID>/<Machine UID>`. See [the decision](#cutover-decisions).
+  `<consumer UID>/<Machine UID>`. See [the decision](#cutover-decisions).
 - **Secrets.** None. Staff recovery operators may read it.
+
+### Consumers
+
+An allocation names its consumer with `consumerRef`, a typed reference of API
+group, kind and name in the shape of Milo's quota consumer reference. The
+consumer's UID is never in the spec; the allocation's name and
+`consumer-uid` label carry it.
+
+| Consumer | `consumerRef` | Served by |
+| --- | --- | --- |
+| Milo project | `{apiGroup: resourcemanager.miloapis.com, kind: Project, name: consumer-a}` | The managed and multi-plane modes, through project discovery |
+| Standalone namespace | `{apiGroup: "", kind: Namespace, name: fleet-project-a}` | The standalone mode, where each namespace stands in for a project |
+
+The allocator and the API both refuse any other kind. The allocator refuses
+it before it reserves quota or looks for capacity.
+
+A published MachineClass names its source the same way:
+`source: {publisherRef: {apiGroup, kind, name}, name}`, the provider that
+publishes the class and the source class's name. The same kinds are allowed.
+A claim allocates through a published class only when its `publisherRef`
+resolves to the provider incarnation that published it.
+
+One tenancy interface resolves a reference to the consumer's current
+incarnation, its UID, and the client of its API. The allocator, release,
+quota claims, the Machine power projector, staging and the standalone and
+multi-plane runners reach a consumer only through it. The managed mode
+resolves a project through the engaged project runtimes, so a project that is
+not engaged is unavailable, never assumed gone. Only a Milo project has
+quota. A quota claim is never made in a project recreated under the same
+name, and releasing the Machine's claim in a recreated project finds nothing,
+because the claim went with the earlier project.
 
 ### Allocation, installation and release
 
@@ -199,11 +239,14 @@ update). A retry finds the same allocation by its name.
   not repaired. The allocator returns `ErrCustodyLost`, the Machine reports
   `Pending` with reason `CustodyLost`, and an operator resolves it.
 - **Installation.** The `DeviceInstallation` is named from the allocation and the
-  Installation UID. Its predecessor must be the Machine's current installation.
+  Installation UID, which its `fleet.datumapis.com/installation-uid` label
+  records. Its predecessor must be the Machine's current installation.
   A bootstrap reference is refused.
 - **Release.** The allocation's holder moves to `Release` with all six gates
   open. Then:
-  - Access, Network and Address close at once.
+  - Access closes at once.
+  - Network and Address close when every interface claim the allocation
+    recorded is gone. See [Network attachment](../operations/network-attachment.md).
   - Operations closes when no installation of the allocation is active or
     unended.
   - Cleaning creates a `DeviceWipe`, step 1. A wipe that ended `Failed` sent
@@ -243,8 +286,8 @@ Every mode uses three identities, one per component:
 
 An operation's creator is the identity a `SelfSubjectReview` reports.
 
-- **Standalone** enforces the creator rule with a ValidatingAdmissionPolicy
-  (`config/standalone/site.yaml`).
+- **Standalone** enforces the same creator rule as the webhook with a
+  ValidatingAdmissionPolicy (`config/standalone/site.yaml`).
 - **The production Milo root** (`config/milo`) includes the device-operations
   component, with the creator webhook served by `fleet-registration`.
 - **The synthetic Milo root** (`config/milo-synthetic`) includes the kinds,
@@ -273,6 +316,48 @@ An operation's creator is the identity a `SelfSubjectReview` reports.
   Fixture discovery writes Device status the way BMC discovery would. Who writes
   it depends on the mode; see [Modes](#modes).
 
+### Boot delivery methods (prototype)
+
+A prototype of [#227](https://github.com/datum-cloud/fleet/pull/227). The
+operations guide describes how it runs in the [Redfish lab](../operations/redfish-lab.md#virtual-media-suite-prototype).
+
+- **Every installation records its method.** `spec.delivery` names
+  `NetworkBoot` or `VirtualMedia`, and for virtual media the central media
+  service, the address mode, the fetch and report windows, and the
+  Machine's report address. The Metal provider claims that address from the
+  same source as a network boot's provisioning address, and admission checks
+  it is still bound to the operation's own claim. The media service takes the
+  first-boot report only from it. A virtual
+  media installation's deadline is the sum of its windows.
+- **Sites declare their methods in their enrollment.** Each site's
+  enrollment lists its methods in its order of preference. The site reports
+  that declaration with its fence report, and `custody.Sites` returns it
+  through `DeliveryMethods`. The coordinator keeps no copy. Admission sees
+  the methods every serving site offers, and the Metal provider selects from
+  the same report. A site that has not reported a current, valid
+  declaration decides nothing: admission leaves the operation `Pending`, and
+  the provider creates no installation until the site reports one.
+- **Admission checks the method** under the custody update: offered,
+  qualified, consistent with the other inputs, and every installer download
+  pinned by digest. The admission snapshot records the method, so a
+  recovery hold records it too. A settling installation must use the held
+  method, and a wipe cannot settle a virtual media hold.
+- **Wipes and commissionings need network boot.** Both only network-boot,
+  so admission refuses either with `DeliveryMethodNotOffered` unless every
+  serving site offers network boot. The Metal provider makes no release wipe,
+  and claims no boot address for one, at a site that does not offer it, and
+  the release reports why. A site that declares only virtual media, or
+  nothing, therefore never uses its DHCP, boot addresses or boot NIC
+  attachment.
+- **Burn-in timing stays network boot only.** Burn-in starts when the boot
+  server finished delivering the image, from its `write-complete` lines.
+  Virtual media writes none: the central media service records the BMC's
+  fetches. No burn-in runs over virtual media, because commissioning
+  records no delivery method and admission refuses it without network boot.
+- **Workers dispatch on the method.** The Redfish install worker hands the
+  install to the method's own steps; network boot is unchanged. The local
+  VM and simulator workers refuse any method but network boot.
+
 ### Federation
 
 `internal/coordination` carries one site assignment per `MachineAllocationHandoff`
@@ -292,17 +377,21 @@ private custody namespace on the hub host is gone.
 | --- | --- | --- | --- | --- |
 | Standalone smoke | A Deployment | The simulator | The simulator site | **Implemented and verified** by `task standalone:test`. The phases run as the Metal provider, with the coordinator's and release controller's tokens. |
 | Synthetic staging | `fleet-manager`, under its leader lease | The simulator | The manager | **Implemented.** The manager's flag handling is unit tested. No run in this repository exercises it. |
-| Multi-plane, local VM and Redfish | A workstation process for the run (`hack/multiplane/coordinator.sh`) | The cell, over Karmada | A separate discovery identity on the workstation | **Implemented.** Verification of both runs is pending. |
+| Multi-plane, local VM and Redfish | A workstation process for the run (`hack/multiplane/coordinator.sh`) | The cell, over Karmada | A separate discovery identity on the workstation | **Implemented and verified** by both runs. |
 
 - **Synthetic staging.** The manager runs the coordinator loop and fixture
-  discovery. Its flags are `--synthetic-coordinator-token-file`,
-  `--synthetic-release-token-file`, `--synthetic-site-enrollment-file` and
-  `--synthetic-device-namespace`. The overlay mounts two environment-supplied
-  Secrets, `fleet-custody-coordinator-auth` and `fleet-release-controller-auth`,
+  discovery. Its flags are `--synthetic-coordinator-client-cert-dir`,
+  `--synthetic-release-client-cert-dir`, `--synthetic-site-enrollment-file` and
+  `--synthetic-device-namespace`. The coordinator and the release controller
+  each sign in to Milo with their own client certificate, on the manager's
+  endpoint and server CA and without its credentials. The overlay mounts two
+  environment-supplied cert-manager Secrets,
+  `fleet-custody-coordinator-client-cert` and
+  `fleet-release-controller-client-cert`, each with `tls.crt` and `tls.key`,
   and a `fleet-synthetic-site-enrollment` ConfigMap. The ConfigMap in the overlay
   holds a synthetic placeholder, and an environment replaces it. An environment
-  must also re-import its records and create the two credentials; see [Points for
-  a person](#points-for-a-person).
+  must also make sure its records exist and create the two client-certificate
+  identities; see [Points for a person](#points-for-a-person).
 - **Multi-plane.** The provider project gets the inventory and custody CRDs and one
   token per component. The lab BMC serves TLS with a key generated per run, and
   each Device's credential carries that key's digest as its pin. Real BMC
@@ -321,6 +410,32 @@ manager, custody, allocation and Device events in the provider project wake
 the consumer's Machines, so a new hold shows as `Unknown` without a Machine
 event.
 
+Admission keeps power to that one writer. RBAC alone cannot: Milo authorizes a
+status write with the Machine's `update` and `patch` permissions, which the
+consumer and claimant roles hold, and the manager's other status writers share
+the projector's identity.
+
+| Mode | Guard | Writer |
+| --- | --- | --- |
+| Production Milo root (`config/milo`) | The Machine power webhook, served by `fleet-registration` at `/validate-machine-power`. Only status writes that change `status.power` are routed, fail-closed. | The username in `fleet-registration`'s `--machine-power-writer` flag: the manager's Milo identity. Unset, every power change is refused. Set it before a power projector runs against this root. |
+| Standalone (`config/standalone`) | A ValidatingAdmissionPolicy on `machines/status` | The smoke runner's service account, which runs the projector for its fixtures |
+| Synthetic Milo root and multi-plane local Milo | None. Neither runs `fleet-registration`, and Milo ignores policies stored in a project. RBAC grants Machine status only to the manager, but the consumer roles' `update` permission still reaches it. | See [Points for a person](#points-for-a-person) |
+
+Who can write Machine status, and who can change power:
+
+| Identity | Machine status | Power |
+| --- | --- | --- |
+| The manager: the power projector, the staging handler and the requested-hardware projector | All fields | The only writer, once the flag names it |
+| The standalone smoke runner | Its fixture Machine | The only writer in standalone |
+| Milo consumer and claimant roles | All fields, through `update` and `patch` | Refused |
+| The Metal provider and allocator, the release controller, the custody coordinator, discovery, the inventory and operation roles, Karmada, kro and federation | None | None |
+
+Within the manager, the staging handler, the requested-hardware projector and
+the runners carry power forward unchanged; admission cannot tell them apart
+from the projector. A render check over every root in `config` fails if any
+other Kubernetes role gains Machine status writes, or any other Milo role gains
+a Machine status, update or patch permission.
+
 ### Deleted, with no compatibility
 
 - The Secret-backed coordinator and its records, the private-record RBAC, the
@@ -336,8 +451,6 @@ event.
 
 ### Unchanged and still open
 
-- The capacity projector stays unwired (O1), so the synthetic fixtures still write
-  `Prepared`, `Healthy` and `Available`.
 - Bootstrap stays refused (O10).
 - `DeviceRecovery` needs no second person.
 
@@ -355,7 +468,7 @@ phases](../operations/multiplane.md#acceptance-phases) describe each one.
 | Staff access | A staff token in the provider project reads custody and creates recoveries, and is forbidden everything else |
 | Contention | Custody names the one MachineAllocation, the winner's |
 | Tenant isolation | The losing consumer's project has no Device API, and an installation for its unheld allocation is refused before delivery |
-| Deadline | The coordinator restarts with a six-minute installation deadline for one admission, and a lab-only boot hook withholds every boot while it is armed, so the installer is never served |
+| Deadline | The coordinator restarts with a short installation deadline for one admission, and a lab-only boot hook withholds every boot while it is armed, so the installer is never served |
 | Machine deleted mid-install | The customer deletes the Machine; release holds the Device and waits for the installation |
 | Recovery for the wrong hold | Staff name the held installation at the wrong fence; admission refuses it with nothing delivered or sent |
 | A wipe settles the hold | The release wipe is admitted above the held fence after the worker stopped |
@@ -378,9 +491,13 @@ The shorter installation deadline is a flag of the acceptance binary's
 coordinator, and only the deadline scenario sets it. The boot hook lives in
 the acceptance binary's boot service, and only the local multi-plane site's
 Flux source configures it, which no production root may reference.
-`TestOnlyTheLabSiteSourceSetsTheWithholdHook` fails if any other
-configuration sets it, any production root references that source, or any
-other package names it. The emulator lab's limits
+`TestOnlyTheLabSiteSourceSetsTheWithholdHook` fails if any production root
+references that source or any other package names it, and
+`TestNothingElseInTheRepositorySetsTheWithholdHook` fails if any file outside
+the docs, the acceptance binary and the lab steps names it, or the boot
+service sets it more than once. The hook counts each boot it denies, and the
+`deadline-hold` phase requires at least one denial, so a boot that never
+arrived for another reason does not pass as withheld. The emulator lab's limits
 are listed in the coverage inventory.
 
 ## Implementation decisions
@@ -389,10 +506,13 @@ Each decision lists the open point from the implementation brief it settles.
 
 ### Who created an operation (O14)
 
-- The client sets `spec.creator` to its own username and UID. The webhook
-  rejects any other value and any change. That is how #174 at `d4d17f9` reads,
-  so "clients cannot set the creator" becomes "clients can set only
-  themselves". CEL also makes the creator immutable, as part of the spec.
+- The client sets `spec.creator` to its own username, and to its UID only when
+  its credential carries one. A caller is identified by username, as Kubernetes
+  RBAC identifies it, because some credentials, such as client certificates,
+  carry no UID. The webhook rejects any other value and any change. That is
+  how #174 at `d4d17f9` reads, so "clients cannot set the creator" becomes
+  "clients can set only themselves". CEL also makes the creator immutable, as
+  part of the spec.
 - Milo's root API server calls the webhook, because Milo v0.32.5 does not
   evaluate admission policies stored in a project. The webhook reads the
   original caller from the admission request, with the project in Milo's
@@ -404,9 +524,11 @@ Each decision lists the open point from the implementation brief it settles.
   keeps no state. The production Milo root registers it (Increment C).
 - The coordinator classifies a creator by configuration. Each service class,
   such as the Fleet provider for Metal or the release controller, maps to
-  configured principals by username and, optionally, UID. Any other creator is
-  staff. IAM decides which staff may create which kind, and the API server has
-  already authorized the create. No identity is hard-coded.
+  configured principals by username. A principal configured with a UID
+  matches only a creator with that UID; one without a UID matches the username
+  alone. Any other creator is staff. IAM decides which staff may create which
+  kind, and the API server has already authorized the create. No identity is
+  hard-coded.
 
 ### Admission
 
@@ -442,7 +564,11 @@ Each decision lists the open point from the implementation brief it settles.
   before the shared identity and key checks of rules 5 and 6, so a kind's more
   specific reason, such as power's `SystemUUIDNotRecorded`, is the one
   reported. All rules must hold either way; the order decides only the
-  reason. A staff
+  reason. A rule 7 refusal may wait instead, for a condition that can clear
+  by itself: an operation on a queue row then stays `Pending` with that
+  reason for a bounded time the refusal sets, counted from when the operation
+  was created or the Device's last operation finished, whichever is later,
+  and ends `Failed` only after that. A staff row never waits. A staff
   operation not admitted within five minutes ends `Cancelled` with reason
   `Expired`. This implementation adds `NameMismatch`, for an operation not
   named by its rule, and outcome reasons: `Superseded`, `Withdrawn`,
@@ -481,7 +607,8 @@ Each decision lists the open point from the implementation brief it settles.
 - **Only `Retire` and `Resolve` skip checks 5 and 6.** A `DeviceRecovery`
   with `Retire` or `Resolve` skips current discovery and the shared-key check,
   because it must work when a BMC is unreachable, for example to retire a dead
-  server. The Device UID is always checked. `Settle` still needs current
+  server. The operation's `device-uid` label is always checked against the
+  Device's UID. `Settle` still needs current
   discovery: settling a power hold needs fresh discovery evidence of the power
   state, as the #174 settlement table says. `Retry` needs no evidence of its
   own, and it still passes both checks. The settling operation it authorizes
@@ -492,10 +619,10 @@ Each decision lists the open point from the implementation brief it settles.
   staff power and generation-based names for provider power; otherwise the
   kind's rule applies. An operation that does not follow its rule ends
   `Failed` with `NameMismatch`. A `DeviceInstallation` is named from its allocation and
-  a digest of the Installation UID. A `DeviceWipe` is named from its allocation
+  a digest of the Installation UID in its `installation-uid` label. A `DeviceWipe` is named from its allocation
   and step. Staff kinds must use a generated name.
 - **Order.** Pending operations are admitted oldest first. Ties break on kind,
-  then name, then UID, so every coordinator picks the same one.
+  then name, then the object UID, so every coordinator picks the same one.
 - **Refusals use current custody.** The coordinator reads custody, lists the
   operations, and reads custody again. It decides only if custody did not
   change in between. A claim followed by its installation's create is
@@ -517,6 +644,7 @@ Each decision lists the open point from the implementation brief it settles.
 | --- | --- |
 | `DeviceInstallation` | 40 minutes, the Redfish executor's install bound |
 | `DeviceWipe` | 40 minutes, the Redfish executor's cleanup bound |
+| `DevicePowerOperation` | 8 minutes: the two-minute start-by window, four BMC requests of at most 30 seconds, the three-minute observation, and a minute of margin |
 | `DeviceRecovery` | 10 minutes to collect the sites' fence reports |
 
 The worker stops at the deadline exactly (Increment B). The coordinator
@@ -527,12 +655,14 @@ Each value is configurable.
 ### Unknown outcomes and recovery (O2, O3, O6, O7)
 
 - `OutcomeUnknown` moves the operation from `activeOperation` to
-  `recoveryHold` in the same update, keeping its kind, name, UID and fence.
+  `recoveryHold` in the same update, keeping its kind, name and fence.
   The holder stays.
 - A result whose evidence does not match the kind's schema proves nothing, and
   ends `OutcomeUnknown` with `InvalidEvidence`.
 - A settling operation records the hold it settles. If it succeeds, the hold
-  is cleared. If it also ends unknown, its hold replaces the old one.
+  is cleared, unless its kind settles only on some results: a commissioning
+  settles only with a `Passed` verdict. If it also ends unknown, its hold
+  replaces the old one.
 - A `DeviceRecovery` is admitted like any operation and raises the fence. The
   coordinator applies it only after every site serving the Device confirms
   that every worker below that fence stopped. If no site
@@ -554,7 +684,8 @@ Each value is configurable.
   `Release` requires a disk disposal record.
 - `Resolve` is the only operation `Unverified` custody admits. It records the
   holder (`None`, `Allocation`, `Release` or `Retired`), marks custody
-  `Verified`, and adopts the current Device UID. The holder must agree with
+  `Verified`, and adopts the current Device UID in custody's `device-uid`
+  label. The holder must agree with
   the Device's live MachineAllocations, both at admission and when it is
   applied: `None` or `Retired` when none names the Device, and `Allocation`
   or `Release` with the one that does. A rebuilt hold stays, to be settled
@@ -567,18 +698,21 @@ Each value is configurable.
   succeeded `Retire` recoveries, its MachineAllocations that are not
   `Released`, and its operations. A releasing allocation rebuilds `Release`
   with every gate open.
-- Every operation that has not ended is held, even if its status says
-  `Pending`, because custody is written before status. Its status is ended
-  `OutcomeUnknown` with reason `Rebuilt`, and it is never admitted again.
+- Every admitted operation that has not ended is held, even if its status
+  says `Pending`, because custody is written before the rest of its status.
+  Its status is ended `OutcomeUnknown` with reason `Rebuilt`, and it is never
+  admitted again. An operation records its admission before custody names
+  it, so one without an admission record was never admitted and is not held.
 - An operation that ended `OutcomeUnknown` is held again unless something
   later settled it: a succeeded operation with a higher fence whose kind
-  settles the held kind, or a succeeded recovery that cleared that exact
-  hold.
+  settles the held kind with the evidence it recorded, or a succeeded
+  recovery that cleared that exact hold.
 - If several operations would be held, the one with the highest fence is
   held and custody stays `Unverified`, so a `Resolve` must decide and the hold
   is never dropped.
 - Two live allocations, holder sources that disagree, a Device UID that
-  differs from custody, or a missing Device also keep custody `Unverified`
+  differs from custody's `device-uid` label, or a missing Device also keep
+  custody `Unverified`
   until a `Resolve`.
 - Custody becomes `Verified` only after every site configured to serve the
   Device reports its stored fence. The new fence is above every fence those
@@ -643,12 +777,47 @@ remains.
   policy record pinned at allocation. A resolver maps the capacity's cleaning
   policy reference to that digest when the allocator creates the allocation. The
   standalone, staging and multi-plane modes supply a fixture resolver.
-- **Capacity (O1).** The projector stays a pure function. `Prepared` needs a
-  succeeded commissioning under the current plan, `Healthy` needs current
-  commissioning and discovery evidence, and `Available` also needs `Verified`
-  custody, holder `None`, no hold and an enabled allocation policy. Wiring it
-  as written would make every server unallocatable, because commissioning is
-  not built.
+- **Capacity (O1).** Settled by commissioning: see [Capacity
+  status](#capacity-status).
+
+### No object UIDs in spec
+
+No resource spec holds an object UID (#211). A deterministic name, a label or
+status pins each incarnation. The one exception is an operation's
+`creator.uid`, the authenticated caller's UID when its credential carries one,
+as in a Kubernetes CertificateSigningRequest. Each same-name recreation is
+guarded, and a test fails if its guard is removed:
+
+| Recreated | Guard | Test |
+| --- | --- | --- |
+| Machine or consumer | The allocation's name hashes both UIDs, and its `machine-uid` and `consumer-uid` labels must match | `TestAnAllocationForAnotherMachineIncarnationIsAConflict` |
+| Machine or consumer, against the authority | The allocator refuses an admission authority that records the Machine or consumer UID, so the decision is named by name | `TestTheAllocationAuthorityNamesNoIncarnation` |
+| Consumer, under another kind or name | The allocation's `consumerRef` must name the Machine's consumer | `TestAnAllocationForAnotherConsumerIsAConflict` |
+| Publisher, against a published class | A published class's `publisherRef` must resolve to the provider incarnation that published it | `TestAClassFromAnotherPublisherIsRejected` |
+| Consumer project, against quota | Quota resolves the project and requires the incarnation the Machine was admitted in | `TestQuotaServesOnlyTheMachinesProjectIncarnation` |
+| Device | Custody's `device-uid` label must match the Device, or custody stays `Unverified` until a `Resolve` | `TestARecreatedDeviceLeavesCustodyUnverified` |
+| Device, against free capacity | Custody for another Device incarnation is never free | `TestCustodyForAnotherDeviceIncarnationIsNotFree` |
+| Device, against a claim | `Claim` takes the Device incarnation the allocation names, and refuses unless both the live Device and custody's label match it | `TestCustodyForAnotherDeviceIncarnationIsNeverClaimed`, `TestARecreatedDeviceIsNeverClaimedUnderItsStaleLabel`, `TestARecreatedDeviceIsNeverClaimedForTheEarlierIncarnation` |
+| Device, against an operation | An operation's `device-uid` label must match the Device at admission | `TestAdmissionPreconditions` |
+| Device, against an existing operation | The Metal provider and release controller require an existing same-name operation to carry the same labels | `TestAnOperationForAnotherDeviceIncarnationIsAConflict` |
+| Installation | The `DeviceInstallation` name hashes the Installation UID, so a same-name Installation gets a new operation | `TestAllocateInstallReleaseReuse` |
+| Operation, as the active operation | Custody names an operation by kind and name with the fence it admitted it at, and an operation matches only if its `status.admission.fence` carries that fence | `TestARecreatedActiveOperationNeverGetsItsResult` |
+| Operation, as the last result | The same match: the result is never copied to a same-name operation created later | `TestARecreatedOperationNeverInheritsItsLastResult` |
+| Operation, as the recovery hold | The same match: a same-name operation is neither held nor excluded as the held one | `TestARecreatedHeldOperationNeverTakesTheHold` |
+| Operation, as a Retry's settling operation | The same match: a same-name operation is never admitted or settled as the Retry's | `TestARecreatedRetryIsNeverCountedAsTheRetry` |
+| Operation, as a later retry at rebuild | A later retry supersedes a held operation only if it carries an admission record | `TestARecreatedRetryNeverSupersedesARebuiltHold` |
+
+The coordinator writes `status.admission.fence` to the operation before it
+writes custody, so custody never names an operation that cannot prove it is
+the one admitted. A same-name object created later has no admission record,
+so it never matches custody's active operation, last result, hold or Retry
+lineage. An operation without an admission record was never admitted, so
+rebuild holds only operations that carry one.
+
+The site keys its journal, results and boot records by the admission, not by
+an object UID: `<lowercased kind>.<name>.<fence>`, with the name replaced by
+its digest if the key would exceed the site store's 128-character limit. A
+same-name operation admitted later has a higher fence and so another key.
 
 ### Cutover decisions
 
@@ -656,14 +825,16 @@ Each decision was made while building Increment C. Each is open for review by a
 person.
 
 - **Allocation names.** An allocation is named from the Machine UID within its
-  consumer project. A retried create then collides with the first, and equal
-  Machine UIDs in two consumer projects never share an allocation.
+  consumer project, and its labels record both UIDs. A retried create then
+  collides with the first, and equal Machine UIDs in two consumer projects
+  never share an allocation.
 - **Lost custody is not repaired.** An allocation that never held its Device is
   deleted and the allocator selects again, because it exposed nothing. An `Active`
   allocation that lost custody means the records disagree about who holds a
   server a customer may be using. Fleet leaves it to an operator.
-- **Release gates.** Access, Network and Address close at once, because no mode
-  provisions them. There is nothing to wait for.
+- **Release gates.** Access closes at once, because no mode provisions it.
+  Network and Address close on the absence of every interface claim, because
+  the network owner keeps a claim until it detached the port.
 - **Wipe retries.** A wipe that ended `Failed` sent nothing, so a new step is safe.
   A wipe that ended `OutcomeUnknown` may have written to disks, so only a
   `DeviceRecovery` `Retry` allows another.
@@ -688,12 +859,19 @@ person.
 - **Each worker reads only its Device's credential.** Each Device has its own
   BMC credential Secret, named from the Device (`bmc-` and 20 hex digits of
   the Device's SHA-256), bound to it by the discovery contract and its
-  approved pin; there is no shared credential. The coordinator writes that
-  name into the operation's handoff, and kro grants the operation's worker
-  `get` on exactly that Secret, with no list or watch. The worker refuses a
-  handoff whose name is not its Device's, reads the Secret with one get, and
-  still requires the contract's annotations and pin. Admission lets kro create
-  a credential Role only of that shape.
+  approved pin; there is no shared credential. No handoff field names a
+  Secret. kro derives the name from the Device the operation's own assignment
+  names, as the site does, and grants the operation's worker `get` on exactly
+  that Secret, with no list or watch. Only a handoff whose Device is its
+  assignment's gets that Role; any other gets no grant, and its worker
+  refuses it. The API refuses a handoff that names a credential, so no input
+  can get a worker another Device's Secret. The worker
+  refuses a handoff whose Device is not its assignment's, reads the Secret
+  with one get, and still requires the contract's annotations and pin.
+  Admission lets kro create a credential Role only of that shape. The
+  `delivery-faults` phase forges a handoff naming another Device's credential,
+  and one whose assignment names another Device, and checks that the first is
+  refused, the second gets no Role, and no Role grants that Secret.
 - **The observer deletes answered results.** The site observer is the only
   handoff status writer, and it deletes the site's copy of a result once the
   coordinator answered it. Its mount of the site store is therefore writable.
@@ -716,36 +894,306 @@ these seams. Each is decided here.
 | 4 | The settle hook sees the hold's end time, its deadline and current Device status | The hold records when it ended (`Since`), the operation's deadline and its snapshot. The hook gets the Device as read when the recovery is admitted and again when it is applied. A hold that rebuild created has `Since` set to the rebuild time, and copies the deadline and snapshot from the operation's status, so both are absent for an operation whose status never recorded them. A hook checks for that. | Implemented and inert |
 | 5 | Kinds register their refusal reasons | Each reason is declared with where it is raised. The registry refuses a malformed name, a shared name, a duplicate, or a missing source. A coordinator refusal, or a site result, with an undeclared reason is recorded as `UndeclaredReason`. A recovery's refusal may carry the held kind's declared reason only when it comes from that kind's settle hook. The site framework's own reasons are shared, and the Redfish workers' reasons are declared on their kinds. | Implemented and inert |
 | 6 | A kind may settle no hold, and declares whether `Retry` applies | `Settles` may be empty. `Retryable` marks a kind whose holds a `Retry` may unblock: a wipe, and power, whose hold settles with `Settle` and fresh discovery evidence or with `Retry` and a later power operation. A hold counts the `Retry` decisions applied to it, and the operation created after a `Retry` is named from the held operation and that count, as [Retries](#admission) describes. | Implemented and inert |
-| 7 | End-to-end proof that Milo enforces the CRD rules | The `custody-crd-rules` phase of both local end-to-end runs installs only these CRDs into the provider project, requires the project API to refuse eight forbidden writes, and removes them. | Implemented and verified in the local end-to-end runs |
+| 7 | End-to-end proof that Milo enforces the CRD rules | The `custody-crd-rules` phase of both local end-to-end runs installs only these CRDs into the provider project, requires the project API to refuse 19 forbidden writes, eleven of them to the commissioning kinds, and removes them. | Implemented and verified in the local end-to-end runs |
 | 8 | Journal steps carry a kind's payload | A step records a payload of at most 1 KiB, such as the send time or the power state before, journaled before it is sent. Observation after a crash reads it back. | Implemented and inert |
 | 9 | Delivery carries the admission time, and kinds declare a start-by window | A kind that implements `StartBy` refuses as `Stale` when its worker starts later than the window after admission, with nothing sent. A worker resuming steps an earlier worker sent is not stale. | Implemented and inert |
 | 10 | The TLS and identity check is separate from install capabilities | The framework verifies the pin and the System only, through the Redfish client's identity walk. Each kind checks the capabilities it uses, such as the Pxe and Hdd boot targets, and drives the System through a connection bound to it. | Implemented and inert |
 | 11 | A worker refusal with nothing sent ends `Failed` | It ends `Failed` under the operation's fence and returns a `Service` holder to `None`. It never ends `OutcomeUnknown`. Whether anything was sent comes from the journal. | Implemented and inert |
 | 12 | The single writer of `Machine.status.power` | The manager's `PowerProjector` is the only writer. It reads the custody of the Machine's allocation: while a recovery hold exists, or custody is unverified, it reports power `Unknown`. Otherwise it reports the power state discovery last observed. A Machine with no active allocation has no power. The harness runners call the same projection. A power operation's evidence becomes a second source when the power kind exists. | Implemented and verified by the standalone smoke, which reads the projected state |
+| 13 | A deadline from the operation's inputs | `DeadlineFor` replaces the kind's fixed `Deadline` at admission. Commissioning uses its plan's burn-in duration plus one hour. | Implemented and verified by `TestCommissioning` |
+| 14 | Evidence kept past retention | `KeepsLatest` keeps each Device's latest succeeded operation of the kind. Commissioning uses it, because the capacity projector reads it. | Implemented and verified by `TestCommissioning` |
 
 Rows 1 to 11 keep the status recorded when Increment A added them. The
 install and wipe kinds use some of them, such as step payloads and the refusal
-rule. No power or commissioning kind exists yet, so no shipped kind uses the
-settle hook or `Supersedes`. None of these conflicts with #174.
+rule. No power kind exists yet, and commissioning uses neither, so no shipped
+kind uses the settle hook or `Supersedes`. None of these conflicts with #174.
+
+## Commissioning
+
+This implements the kinds of the [commissioning
+proposal](https://github.com/datum-cloud/fleet/pull/185). Step 1 is
+**implemented and inert**: custody admits, holds and settles commissioning,
+but no site runs its worker. Staff with the commissioning operator role can
+still create one. It then holds the Device as `Service` until its deadline
+and ends `OutcomeUnknown`, leaving a commissioning hold that only a later
+commissioning settles. Every mode's coordinator role can read the new kinds,
+which a test pins, because the coordinator lists every registered kind.
+
+- **Plans.** `DeviceCommissioningPlan` has an immutable spec with a creator, a
+  non-empty Device selector, plans it supersedes, the content the site runs,
+  and an evidence lifetime of 1 hour to 365 days. Burn-in runs 1 minute to 24
+  hours. No spec holds an object UID. An approval's name is the plan's name
+  and a suffix derived from the plan's UID (`custody.ApprovalName`), and its
+  spec names the plan's generation and the digest of its whole spec
+  (`custody.PlanDigest`). A commissioning names the plan the same way plus
+  the approval's name, which pins the plan incarnation. The creator webhook
+  governs all three, so each creator is the caller.
+- **Qualified.** An approval qualifies its plan when it has the plan's
+  approval name, names the plan's current generation and digest, and its
+  creator is someone else: both creators have a username and the usernames
+  differ ignoring case. A client certificate carries no UID, so UIDs are
+  compared only when both creators have one, and then they must differ. A plan re-created under the same name has
+  another approval name, so it inherits no approval, and no commissioning
+  under the old plan is admitted under it.
+- **Two people in IAM.** The username comparison is only the last check. The
+  rule it backs is an IAM rule: the plan author and plan approver roles are
+  never bound to the same principal, nor to groups that share a member, and
+  no role grants both. Fleet does not own IAM bindings, so it cannot refuse
+  such a binding when it is made; the role descriptions state the rule for
+  whoever binds them. A test pins what Fleet packages: no role, counting the
+  roles it inherits, both writes and approves plans, and no packaged
+  PolicyBinding grants one subject both.
+- **Residual window.** Admission reads the plan and its approval before the
+  custody update, which re-checks only the Device. A plan revoked in between
+  can still be admitted once. The capacity projector reads the Device's
+  current plan, and so its qualification, again on every pass, so that run
+  cannot make a server `Prepared` under a revoked plan (see [Capacity
+  status](#capacity-status)).
+- **Current plan.** The qualified plans whose selector matches the Device's
+  labels, minus those another of them supersedes. One left is the current
+  plan. None left with none matching is `NoCurrentPlan`. More than one, or
+  none left because the matching plans supersede each other, is
+  `PlanAmbiguous`. A supersession reaches only Devices the superseding plan
+  selects, and revoking it restores the old plan. `supersedes` names plans,
+  so a plan re-created under a superseded name stays superseded. That fails
+  closed: the plan inherits no approval, only the supersession.
+- **Admission.** Two staff rows: from `None`, and from `Service` only to settle
+  a commissioning hold. The kind refuses a Device that is not `Active`, one
+  without a `primary` interface MAC (`BootInterfaceUnknown`), a plan that is
+  missing, re-created or not qualified (`PlanNotQualified`), a copied
+  content, generation or digest that differs from the plan (`PlanMismatch`), and a plan that is
+  not the Device's current plan (`PlanNotCurrent`).
+- **Results.** A proven verdict ends `Succeeded` with result `Passed` or
+  `Failed` in its evidence. Every result must record the serial number,
+  system UUID and BMC key the admission snapshot holds, so no verdict is
+  about another server. A `Passed` result must also record hardware that
+  meets the plan, every firmware baseline at its version, and a passed
+  burn-in at least as long as the plan's. A `Failed` result must name the
+  phase and what failed. Other evidence proves nothing, and the operation
+  ends `OutcomeUnknown`. Evidence is limited to 16 KiB.
+- **Retention.** Each existing Device incarnation's latest succeeded
+  commissioning is kept past retention. Once the Device is deleted or
+  re-created, the old incarnation's record ages out normally.
+- **Holds.** Only a later commissioning that ends `Succeeded` with a
+  `Passed` result settles a commissioning hold. A `Failed` verdict proves the
+  server unfit, not that an earlier run cut off mid-flash or mid-burn-in
+  left it as the plan says, so the hold and the `Service` holder stay.
+  Rebuild applies the same rule to the evidence the operation recorded. It
+  needs no `Retry`.
+
+The boot interface is fixed at `primary`, like the allocator's in every mode.
+
+### The Redfish commissioning worker
+
+The Redfish worker for `DeviceCommissioning` is **implemented**. It is tested
+against a TLS BMC stub, and the multi-plane Redfish site runs it against the
+lab emulator in its `commission` phase (see [Capacity
+status](#capacity-status)). The lab adapter reports each target's serial, its
+one disk and a firmware inventory. No production site registers it yet.
+
+- **Preflight.** It reads the system's identity, processors, memory, storage,
+  network interfaces and firmware inventory with GETs only. A serial number
+  or system UUID other than the admission snapshot's gets no verdict: the
+  operation is refused with `DeviceIdentityMismatch` before anything is sent.
+  Otherwise it compares the hardware and firmware with the plan, and a
+  mismatch is a `Failed` result with nothing sent. The passing evidence is
+  stored before burn-in sends anything, and a resumed worker reuses it.
+- **Collections.** Every member of each hardware and firmware collection is
+  read, following `Members@odata.nextLink`, so no component goes uncounted
+  or unchecked. A collection that reaches 1,024 members or 64 pages, or a
+  Storage controller set that links 1,024 drives, fails the inspection
+  rather than being read in part. Each GET is bounded by the Redfish
+  client's per-request timeout, 30 seconds for a pinned client, and the
+  whole inspection by the operation's deadline.
+- **Firmware.** A baseline component matches the inventory entry whose `Id`
+  it names. Only when no entry has that `Id` does it match by `Name`, and
+  only a `Name` exactly one entry has: a BMC may list a previous version
+  beside the running one under the same name.
+- **Health.** Only `Warning` or `Critical` is unhealthy. Redfish lets a
+  component omit its health, and an omitted health counts as healthy.
+- **Disks.** Drives come from `Storage`, or from `SimpleStorage` when
+  `Storage` yields no disk, as on a BMC that links an empty `Storage`
+  collection. A drive may sit under the System or under a Chassis, and a
+  drive linked twice counts once.
+- **Memory.** An `Absent` or `Disabled` module does not count.
+- **Burn-in.** The site serves one burn-in image, and a plan that names
+  another digest is refused before anything is sent. The worker powers the
+  server off, arms a one-time network boot, powers it on once, and waits for
+  exactly one result receipt. The boot server passes the plan's duration to
+  the image. Burn-in starts when the boot server finished delivering the
+  image, not at power-on, so firmware start and the network boot do not
+  count. It ends at the last time a worker saw the console without the
+  receipt, which is never after the image reported. A worker stores that
+  time at least every 30 seconds while burn-in runs, and exactly when it
+  sees the receipt appear. A worker restarted after the receipt appeared
+  uses the stored time, so a restart can shorten the recorded burn-in but
+  never lengthen it. With no stored time, the burn-in measures zero. A
+  burn-in shorter than the plan's duration is a `Failed` result. Its
+  mismatch says the image reported early when a worker watched the receipt
+  appear, and that the burn-in could not be proven long enough across a
+  worker restart when none did, so staff know a re-run may pass. The boot
+  server and the worker share the site's clock. The local VM worker times
+  burn-in the same way.
+- **Evidence.** Strings the BMC supplies are cut to 128 bytes, and the
+  component lists are dropped before the verdict if the evidence would pass
+  the kind's limit.
+
+## Capacity status
+
+The capacity projector is **implemented** in every mode, and verified by tests
+against a real API server and by the standalone smoke. It derives
+`Prepared`, `Healthy`, `Available` and the hardware of every MachineCapacity
+from the [commissioning proposal](https://github.com/datum-cloud/fleet/pull/185)'s
+inputs, and nothing else writes them.
+
+- **Where it runs.** The coordinator loop runs it after each pass, with the
+  projector's own identity: the `fleet.datumapis.com-capacity-projector` role
+  in Milo, a `fleet-capacity-projector` ServiceAccount in standalone, the
+  `--synthetic-projector-client-cert-dir` client certificate in synthetic staging, and a
+  `projector` token in the multi-plane run. The Metal controller role no
+  longer holds `machinecapacities.updateStatus`.
+- **The allocator does not read conditions.** It asks the projector to
+  evaluate each candidate from live inputs (`Offer`), matches the profile
+  against the hardware that evaluation returns, and pins that hardware on the
+  allocation. Custody still decides. It reads each candidate's Device and
+  custody first and evaluates only identified, visibly free capacity. One
+  pass lists the provider project's Devices, plans, approvals and
+  commissionings once, not once per capacity, and so does each projector
+  pass. A capacity whose reads or evaluation fail is skipped; the error is
+  returned only when nothing is offered.
+- **Grants.** Every identity that evaluates capacity, the Metal provider and
+  the projector, lists Devices across the provider project, because a
+  duplicate in any namespace withdraws an offer.
+  `TestEveryEvaluatorListsDevicesProjectWide` pins that in every mode. `TestOnlyEvidenceOffersCapacity` edits a
+  failed server's status to `Available` and shows the allocator refuses it and
+  the projector restores the derived status.
+- **Inputs.** The Device and its lifecycle, custody for the same Device UID,
+  the Device's current plan, its latest succeeded commissioning for the same
+  Device UID, discovery currency by the admission rule, the cleaning policy
+  resolver, and whether another Device in the namespace shares an identity
+  alias anywhere in the provider project. Registration admission checks the
+  other provider projects when capacity is registered and enabled; the
+  projector does not read across projects. Aliases moved from registration to
+  the inventory API package, so both compute them the same way.
+- **Device pin.** Registered capacity counts its Device only while the
+  Device's UID is the one registration recorded when it created the
+  capacity. Capacity behind a Device recreated under the same name is not
+  `Prepared` (`DeviceReplaced`), so the allocator never offers it.
+- **Hardware ID.** A Device without a hardware ID never backs capacity
+  ([#131](https://github.com/datum-cloud/fleet/issues/131)). The projector
+  calls `inventory.CapacityBackingError` on the Device it reads and, when it
+  fails, reads nothing else and leaves the capacity not `Prepared`
+  (`DeviceUnidentified`). The allocator makes the same check on the Device it
+  reads, whatever the evaluation offered.
+  `TestAServerWithoutAHardwareIDIsNeverOffered` and
+  `TestTheAllocatorNeverSelectsAServerWithoutAHardwareID` pin both.
+- **Plan pin.** `Prepared` needs the latest commissioning's evidence to name
+  the current plan's name, generation, digest and approval name. The approval
+  name is derived from the plan's UID, so evidence under a plan recreated with
+  the same name and content proves nothing (`PlanChanged`).
+- **Cleaning policy.** The projector takes a resolver that returns a digest,
+  `ErrUnresolved`, or another error, which makes `Available` `Unknown`. Every
+  mode supplies a fixture resolver for its one fixture policy. No production
+  resolver exists yet; it belongs to the cleaning policy owner.
+- **Simulated commissioning.** The simulator site runs a `DeviceCommissioning`
+  worker that inspects the hardware and firmware its enrollment records for
+  the Device. Its burn-in sends nothing and takes no time: it journals one
+  step named `simulated-burnin` and records the plan's duration, so its
+  evidence is synthetic and says so. The enrollment gains `hardware` and
+  `firmware` fields for it.
+- **Standalone.** A `commission` phase runs before `allocate`, as three
+  ServiceAccounts: a plan author, an approver and an operator. The fixture
+  Device carries a `fleet.datumapis.com/hardware-model` label that the plan
+  selects. The smoke checks that the provider cannot write capacity status
+  and that the author cannot approve.
+- **Multi-plane.** The provider project gets the projector, the three staff
+  identities and a capacity operator, and the Metal provider reads
+  commissioning evidence. The seed no longer writes capacity conditions. A
+  `commission` phase runs before `allocate` in both runs: the plan author
+  writes the local plan, another identity approves it, the operator
+  commissions the Device, and the phase waits until the projector offers the
+  capacity. The seeded Device carries the `fleet.datumapis.com/hardware-model`
+  label the plan selects. The plan requires the fixture profile's hardware
+  and a one-minute burn-in of the site image. In Redfish mode it also requires
+  the lab's firmware inventory; the local VM reports no firmware, so its plan
+  has no baseline.
+  - The site needs a worker before any allocation exists, while the install
+    must still be delivered before any worker Job for the partition scenario.
+    So one source revision enables dispatch for the commissioning and the next
+    disables it again, and kro prunes the finished commissioning's Job. Its
+    handoff stays delivered and answered, and the install's scenarios count
+    only the other assignments. When dispatch is enabled again, or the graph
+    lifecycle recreates the workers, kro recreates the commissioning's Job:
+    it replays a verified no-op, or the site refuses it at exit 65 once the
+    install raised the Device's fence. It sends nothing either way.
+  - The local VM site runs a `DeviceCommissioning` worker. The local VM has
+    no BMC, so inspection compares the hardware the site enrolls for the
+    Device, which describes the guest it defines, with the plan. Burn-in is
+    real: one network boot of the site image in burn-in mode on a scratch
+    disk, proven by its one console receipt, after which the scratch disk is
+    removed. It is timed like the Redfish worker's, from the boot server's
+    delivery to the last sighting without the receipt, so a site that boots
+    its guest directly, with no boot server, refuses commissioning.
+  - The Redfish site registers the Redfish worker against the lab emulator.
+    The `redfish-commission-mark` step requires exactly one effective `On` to
+    target A, one passed burn-in receipt and no effect on target B, and the
+    later Redfish counts start after it.
+  - The harness keeps commissionings out of its install and wipe evidence by
+    their site key.
+- **Synthetic staging.** The staging handler no longer writes capacity
+  status; the projector does.
 
 ## Points for a person
 
 These need a decision before the increment that depends on them.
 
-- **O1: the interim source of `Prepared` and `Healthy`.** Still open after C.
-  The projector stays unwired, so the synthetic fixtures write `Prepared`,
-  `Healthy` and `Available` themselves.
+- **Who approves commissioning plans.** No team holds the plan approver role
+  in any deployed environment yet, so no plan qualifies there. The roles keep
+  the author and the approver apart by username.
 - **O10: the sealed store for bootstrap payloads.** Bootstrap stays refused in
   every increment until a store is chosen.
+- **Machine status writes by consumers in Milo.** Milo's authorizer, with
+  subresource authorization off, checks a status write against `update` and
+  `patch`, which the consumer and claimant roles hold. The power webhook refuses
+  their power changes, but they can still write every other Machine status
+  field. Closing it needs subresource authorization enabled in Milo, the
+  Machine ProtectedResource to declare its status subresource, and the
+  controller role alone to hold `machines/status.update` and `.patch`.
+- **The power guard in synthetic staging and the multi-plane local Milo.**
+  Neither runs `fleet-registration`, so neither has the power webhook, as
+  neither has the creator webhook.
 - **A second person for `DeviceRecovery`.** Not required yet. A person
   accepted this for now, and it stays open for a later decision.
-- **Synthetic staging needs its records imported again, and two new
-  credentials.** The cutover deletes the old records and reads none of them.
-  Before the new manager runs in an environment, a person must re-import the
-  Devices with their BMC endpoints and identities and the capacities, create two
-  credentials with the `fleet.datumapis.com-device-coordinator` and
-  `fleet.datumapis.com-device-wipe-requester` roles, and supply
-  the site's enrollment. See [Modes](#modes).
+- **Synthetic staging needs its records imported again, new credentials and
+  roles, and its old namespace deleted.** The cutover deletes the old records
+  and reads none of them. Before the new manager runs in an environment, a
+  person must, in order:
+  1. Release every old synthetic allocation, or discard the synthetic state.
+  2. Make sure each Device, with its BMC endpoint and identity, and each
+     capacity exists in the provider project. Records GitOps already manages
+     stay with it; import by hand only the ones it does not.
+  3. Create three Milo identities that sign in with client certificates,
+     bound to the `fleet.datumapis.com-device-coordinator`,
+     `fleet.datumapis.com-device-wipe-requester` and
+     `fleet.datumapis.com-capacity-projector` roles, and issue each a
+     cert-manager client certificate.
+  4. Grant the manager's own identity, the Metal provider, the
+     `metal.datumapis.com-controller`,
+     `fleet.datumapis.com-device-installation-requester` and
+     `fleet.datumapis.com-inventory-discoverer` roles in the provider project.
+     Bind these roles and the projector's on the project, not on one
+     namespace: evaluating capacity lists Devices in every namespace.
+  5. Supply the site's enrollment.
+  6. Delete the old `fleet-system-private` namespace and its Secrets.
+  7. Delete the publisher's copy of the MachineClass in the consumer project.
+     Its source names the old `project` field and is immutable, so the
+     publisher recreates it with `publisherRef`.
+  8. After rollout, verify a fresh allocation and a verified release.
+
+  The commands are in [Moving from the Secret-backed
+  staging](../../config/README.md#moving-from-the-secret-backed-staging). No
+  run in this repository exercises synthetic staging, so a person runs these
+  steps in a staging environment before merge.
 - **Retiring the single-plane local VM harness.** C removed
   `hack/local-vm/run.sh`, `task local-vm:acceptance` and `cmd/fleet-local-vm`,
   because the multi-plane local VM mode runs the same workers. A person should
@@ -784,7 +1232,9 @@ four seams. It needs no change to the coordinator. The test-only kinds in
      preconditions, before the custody update, and return a named refusal,
      such as power's `SystemUUIDMismatch` or `DiscoveryNotCurrent`. A check
      sees the same Device object the snapshot records, the coordinator's
-     injected clock as `Admission.Now`, and `Admission.DiscoveryInterval`;
+     injected clock as `Admission.Now`, and `Admission.DiscoveryInterval`.
+     A refusal whose condition can clear by itself sets `Wait`, the most a
+     queue row's operation waits for it in `Pending`;
    - `Reasons`, every refusal reason the kind raises, each marked as raised
      by the coordinator, the worker, or both. A refusal with a reason that is
      neither shared nor declared is recorded as `UndeclaredReason`;
@@ -822,10 +1272,12 @@ four seams. It needs no change to the coordinator. The test-only kinds in
    the site's `Runner.Kinds` under the kind's name. See
    `internal/site/redfishwork` and its tests.
 4. **Define its evidence.** Set `Evidence` to `custody.StrictEvidence` over a
-   typed, bounded Go struct. Its validator receives the operation, so it can
-   require what that operation must prove, such as reset proof for a
-   restart. Set `EvidenceRequired` if a success without evidence proves
-   nothing. Unknown fields, oversized evidence and trailing
+   typed, bounded Go struct. Its validator receives the operation, and sees
+   the evidence of every phase, so it checks only what holds for all of them.
+   Set `EvidenceRequired` if a success without evidence proves nothing, and
+   `ProvesSuccess`, with `custody.TypedProof`, to require what only a success
+   must prove, such as reset proof for a restart. A success it rejects ends
+   `OutcomeUnknown` with `InvalidEvidence`, under a hold. Unknown fields, oversized evidence and trailing
    data are rejected, and the result then proves nothing. Evidence never
    carries a credential or a raw BMC response. If a `DeviceRecovery` `Settle`
    can settle a hold of the kind, set `RecoverySettle` to validate the staff
@@ -838,6 +1290,108 @@ four seams. It needs no change to the coordinator. The test-only kinds in
 Test the kind with the shared harness in `internal/custody`: register it
 beside the defaults, and run its refusals, admission, results and holds
 against a real API server.
+
+## Device power operations
+
+This section records how Fleet implements the power kind of the [device power
+operations proposal](https://github.com/datum-cloud/fleet/pull/173) (#173,
+pinned at `d6744ab`) on this foundation. Step P1, the control plane, is
+**implemented**: the coordinator admits, holds and settles power operations in
+every mode the cutover wires. Step P2, the site worker, is **implemented**
+behind the site worker contract. Nothing creates power operations yet. It
+follows [Adding an operation kind](#adding-an-operation-kind), and adds the
+two [foundation seams](#foundation-seams-power-added) below. The worker
+changes no coordinator behavior and no site framework code, and adds only
+reasons to the kind's reason table. The kind joins the creator webhook's
+governed kinds, standalone's creator policy and each coordinator's access, and
+`TestEveryOperationKindIsGoverned` requires every operation kind to be
+governed.
+
+| Piece | Decision |
+| --- | --- |
+| Inputs | `action` is `On`, `ForceOff`, `ForceRestart` or `PowerCycle`. A staff operation requires `expectedSystemUUID`, in lowercase canonical form. Its reason is the envelope's `serviceRequest.reason`, which is already required, rather than a second field. A provider operation omits `expectedSystemUUID` and requires `machineGeneration`. CEL enforces both. |
+| Names | The kind's rule is a generated name, which the staff rows use. The provider row sets its own rule: `<allocation>-power-<Machine generation>`, so its allocation name is at most 200 characters. A retry takes the foundation's retry name, and a staff retry created before its `Retry` waits in `Pending`. |
+| Rows | The Fleet provider for Metal, with `allocationRef`, from holder `Allocation`, queued. Staff, with `serviceRequest`, from holder `None`, and from `Service` only to settle a power hold. |
+| Admission checks | `SystemUUIDMismatch` compares `expectedSystemUUID` with the recorded UUID. `DiscoveryNotCurrent` requires the inventory read to come from the current BMC endpoint, within twice the discovery interval on the injected clock, and to include the recorded system. `ResetTypeNotOffered` refuses only when discovery observed the system's reset actions and they lack this one. Otherwise, as when the BMC offers none or discovery could not read its ActionInfo, admission goes ahead and the worker checks the live BMC, ending `Failed` with nothing sent if the action is not offered. Discovery marks each system whose reset actions it read in that pass, even when the list is empty, and only that mark counts as observed. `SystemUUIDNotRecorded` refuses a staff request for a Device with no recorded UUID. These run before rules 5 and 6, so their reasons are the ones reported. Discovery can return, so a provider operation refused `DiscoveryNotCurrent` waits in `Pending` for up to twice the discovery interval, counted from when it was created or the Device's last operation finished, and only then ends `Failed`. A staff operation fails at once. |
+| Snapshot | `resetTypes`, the power actions the system offered; `systemID`; and `resetTypesObservedAt`, when discovery read them. |
+| Replacement | The kind sets `Supersedes`, so a newer pending provider operation for the same allocation replaces an older one. It never replaces another kind's operation or the operation that settles a hold. Under a hold, newer operations wait in `Pending`. Only an operation the provider row admits replaces anything, so staff requests, and a staff request naming a customer's allocation, replace nothing. |
+| Holds | A power success settles only a power hold, and only after a `DeviceRecovery` with `Retry`. Power is `Retryable`. |
+| Settle | The Device's discovery must have read the BMC after the held operation ended, from its current endpoint, and read the recorded system `On` or `Off`. The recovery must cite that state in `evidence.data.powerState`, with an `observedAt` after the operation ended. Otherwise the recovery ends `Failed` with `PowerEvidenceNotCurrent`, `PowerEvidenceWrongEndpoint`, `PowerStateNotSettled` or `PowerEvidenceMismatch`. |
+| Evidence | `requestSentAt`, `power.before`, `power.after` and `resetEvidence`, typed in the CRD and decoded strictly, at most 1 KiB, and required for a `Succeeded` result. Observations are in time order. `resetEvidence` needs a sent command, and only a restart or power cycle may carry it. A success must also prove itself: both reads, `power.after` in the requested state (`Off` for `ForceOff`, `On` otherwise), a sent command unless `power.before` already showed that state, and for a restart or power cycle, a sent command and `resetEvidence`. Anything less ends `OutcomeUnknown` with `InvalidEvidence`, under a hold. They are recorded in `status.evidence`, where every kind's evidence lives, not at the top level of status as #173's example shows. |
+| Roles | The **device power operator** inherits the viewer and creates only `DevicePowerOperation`. It does not read MachineAllocations. The **device power requester** is the Fleet provider for Metal's role. The viewer and coordinator cover the new kind. |
+| Discovery | Power reads the `ComputerSystem.Reset` types the Device's observed System offers, which BMC discovery records with GETs only. |
+
+### The power worker
+
+| Piece | Decision |
+| --- | --- |
+| Before the command | The framework checks the credential, the pin and the System's identity. The worker then checks the expected system UUID against that System (`SystemUUIDMismatch`) and that the BMC still offers the action (`ResetTypeNotOffered`). It reads the power state once: a transition state refuses with `PowerStateNotSettled`, and a restart or power cycle of a server that is off refuses with `NotPoweredOn`. Each refusal sends nothing and ends `Failed`. |
+| Start-by window | Two minutes after admission. A later start with nothing sent ends `Failed` with the shared reason `Stale`. |
+| Already in the requested state | `On` of a server that is on and `ForceOff` of one that is off send nothing and succeed, with no `requestSentAt`. |
+| The one reset | One journaled step. Its payload records when the command was sent, the power state read before it, and the BMC's `LastResetTime` as the baseline. A response the BMC returns refusing the command is an error. A lost response is not: the worker watches for the effect. |
+| Success | `On` and `ForceOff`: the requested state appears within three minutes of the command. A restart or power cycle: the BMC's `LastResetTime` moves past the baseline, or the worker sees the server off, and then the server is on again. `resetEvidence` records which. When the BMC reported no reset time before the command, only seeing the server off proves a restart. A restart the server made by itself between the baseline read and the command would also move the reset time; the window is one request long, and the BMC's clock is not trusted enough to compare against the send time. |
+| Crash or lost response | A resumed worker reads the journaled payload instead of reading the server again, and watches for the effect. It never sends a second reset. |
+| Not proven | A reset whose effect does not appear in time, a BMC that refused the command, and a BMC that starts reporting another system after the command all end `OutcomeUnknown`, which places a recovery hold. |
+| Registration | A Redfish site registers the worker as `DevicePowerOperation`. The local VM and simulator sites have no BMC and no power worker, so they refuse a power operation as an unsupported kind, with nothing sent. |
+
+The lab BMC records `LastResetTime` and adds faults for a withheld request, a
+hidden reset time and an identity swap, as [the Redfish
+lab](../operations/redfish-lab.md) describes.
+
+### Customer power
+
+| Piece | Decision |
+| --- | --- |
+| Request | The Metal provider asks the allocator for the Machine's power. `powerState` `On` is the action `On`, and `Off` is `ForceOff`. `powerState` has no default: unset means Fleet does not manage the Machine's power, and no operation is created whatever the server's state, so a freshly installed server that boots on is never forced off. A request created before `powerState` was cleared still runs. Machines stored with `Off` before the default was removed keep it, and stay managed. The operation is named from the allocation and the Machine generation, so a refused one is not created again until the generation changes. A request whose discovery lapsed waits in `Pending` instead, as [the admission checks](#device-power-operations) describe, and runs once discovery reads the server again. If discovery stays away past that bound, the request ends `Failed` and, like any refused one, is not created again until the generation changes. |
+| When it is due | When `powerState` differs from the Machine's observed power, or when this allocation's request for another action has not run yet, so a newer request replaces it. A Machine generation runs at most one power operation, so power that drifts after it succeeded is not corrected until the generation changes. Observed power must be `On` or `Off`, so power not yet observed, or `Unknown`, asks for nothing, and no server is forced to a state before its power is known. |
+| During a power hold | Observed power is `Unknown`, so nothing is created. After staff apply a `Retry`, the provider creates the retry under the foundation's retry name, repeating the held operation's inputs, and only while `powerState` still maps to the held action. Otherwise staff settle the hold, and the newer request runs after it. |
+| Observed power | The manager's power projector stays the only writer of `Machine.status.power`. It reports `Unknown` during any hold or unverified custody, and otherwise the newer of discovery's power state and the state custody's last succeeded power operation proved, a tie going to the operation. When any other operation except a recovery finished at or after discovery's read, power is `Unknown` until discovery reads it again, because that operation may have changed it. |
+| Simulator | The simulator site registers a power worker for its simulated servers, and its fixture discovery reports each server's power and offers every action. A restart is proven only by the server's reset time moving to the command. The reset step journals the power read before the command and the send time. A resumed run, whether the step finished or not, reports both, and never treats the command's effect as a server that needed none. A test-only fault makes a server ignore resets, so a power operation ends unknown. |
+| Not yet wired | No running provider calls the power request. The synthetic staging provider accepts only Machines that ask for power `Off`, and the harness runners do not change power. |
+
+### Foundation seams power added
+
+Power needed two general seams in the foundation, and adds them rather than
+working around their absence:
+
+- **A kind check can wait.** Rule 7 runs before rule 5, and a kind check
+  could only refuse, so a short discovery lapse failed a provider power
+  request for good: it is named from the Machine generation, and is not
+  created again until the generation changes. A check refusal now sets
+  `Wait` for a condition that can clear by itself, and a queue row's
+  operation waits for it in `Pending`, bounded as above.
+- **A kind can require proof of a success.** The evidence hook sees every
+  phase's evidence, so it could not require what only a success proves, and
+  a `Succeeded` restart with no reset proof, or with the empty object `{}`,
+  was accepted. `ProvesSuccess` runs on a `Succeeded` result's evidence only.
+
+### Worker gaps that remain
+
+Each needs a change in the site framework or the harness, and none is worked
+around here.
+
+- **No end-to-end run creates a power operation yet.** Both multi-plane runs
+  and the synthetic staging write fixture discovery, which reports every
+  server off and records no reset types. Admission then leaves the reset-type
+  check to the worker's live read, but no run's phases create a power
+  operation, and a `Settle` has no real power state to cite. The power phases
+  need real BMC discovery in the Redfish run, or fixture discovery that
+  reports the server's power.
+- **The two-minute start window against delivery latency.** A power worker
+  that starts more than two minutes after admission refuses as `Stale`, with
+  nothing sent. The multi-plane harness allows up to about eight minutes for
+  Karmada delivery, kro and the worker Pod, so a slow delivery would fail a
+  power operation safely once a run creates one.
+- **A swap before the command is reported as `DeviceIdentityMismatch`.** The
+  framework verifies the System's identity before a kind runs, with the
+  shared reason. #173 names this refusal `SystemUUIDMismatch` at the worker.
+  Power raises `SystemUUIDMismatch` only for a swap after the framework's
+  check.
+- **A command the BMC refused ends `OutcomeUnknown`, not `Failed`.** Once a
+  step is journaled, the framework ends any refusal as `OutcomeUnknown`.
+  #173 asks for `Failed` when the BMC refused and the power state did not
+  change. The result is safe, but it places a hold that a recovery must
+  settle.
 
 ## Tests
 
@@ -859,8 +1413,14 @@ a real API server:
 | A crash between each pair of custody and status writes, with dropped and lost responses | `TestWriteOrderCrashRecovery` |
 | CEL rules | `TestCRDRules` |
 | Seams, rows, principals, ordering, evidence bounds, capacity for every input | `TestRegistryRejectsIncompleteKindsAndRows`, `TestAddingRowsLeavesExistingRowsAlone`, `TestPrincipals`, `TestCandidatesOrderOldestFirstWithADeterministicTieBreak`, `TestEvidenceIsTypedAndBounded`, `TestCapacityProjection` |
-| Creator recording and caller preservation | `TestHandler`, `TestCreatorAgainstAPIServer` |
+| Creator recording and caller preservation, including callers whose credential carries no UID | `TestHandler`, `TestCreatorAgainstAPIServer`, `TestStandaloneCreatorPolicyAgainstAPIServer`, `TestCreatorIdentifiesTheCallerByUsername` |
 | CRD contract, roles, and that nothing ships the component or the test-only kinds | `TestCRDContract`, `TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets`, `TestComponentIsInert` |
+| Power: each refusal with custody unchanged, both rows and every other pair, staff racing an allocation, replacement only by the provider row and waiting under a hold, expiry, an early staff retry settling after `Retry`, `Settle` evidence, required evidence, a provider request waiting for discovery (its bound, its replacement, and two coordinators admitting it once), and proof of a success, including a retry's | `TestPowerOperations` |
+| A check refusal that waits only on a queue row, within its bound from when the Device was last free, and only with a declared reason; proof of success needs required evidence | `TestExtensionSeams`, `TestRegistryRequiresEvidenceForProofOfSuccess` |
+| Power: CEL inputs and evidence pruning, checks, input digest, evidence bounds, registration | `TestPowerCRDRules`, `TestPowerChecks`, `TestPowerInputDigestIsStable`, `TestPowerEvidenceIsTypedAndBounded`, `TestPowerRegistration` |
+| Customer power: an unset `powerState` leaving power unmanaged after an install until the Machine asks for `Off`, power under an allocation, waiting behind an installation, a newer request replacing a pending one, a hold reporting `Unknown` through release and settling with fresh discovery, a retry repeating only the held action, a request waiting through a discovery lapse | `TestCustomerPower` |
+| Power worker: one reset per action and its proof, sending nothing when already in the requested state, each refusal with nothing sent, a lost response, a request never applied, an unprovable restart, a swap after the command, a resumed worker, two workers for one assignment | `go test ./internal/site/powerwork` |
+| The BMC's reset time and the lab's power faults | `TestObserveReadsTheLastResetTime`; the lab adapter self-test |
 
 Increment A has no site, so "nothing was sent" means custody admitted nothing
 and the fence did not rise. Increment D's phases prove it end to end, with the

@@ -3,6 +3,7 @@ package coordination
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -115,12 +116,12 @@ func newFixture(t *testing.T) *rig {
 }
 
 func (f *rig) wipe(fence int64, uid string) site.Assignment {
-	spec := ops.DeviceWipeSpec{OperationEnvelope: ops.OperationEnvelope{Creator: ops.Creator{Username: "release", UID: "u"}, DeviceRef: ops.DeviceReference{Name: "server-example-001", UID: "d"}, Authority: ops.Authority{AllocationRef: &ops.LocalReference{Name: "alloc-example"}}},
+	spec := ops.DeviceWipeSpec{OperationEnvelope: ops.OperationEnvelope{Creator: ops.Creator{Username: "release", UID: "u"}, DeviceRef: ops.DeviceReference{Name: "server-example-001"}, Authority: ops.Authority{AllocationRef: &ops.LocalReference{Name: "alloc-example"}}},
 		Step: 1, CleaningPolicyDigest: "sha256:" + keyDigest, TargetDisks: []string{"disk-0"}}
 	inputs, _ := json.Marshal(spec)
 	digest, _ := custody.SpecDigest(spec)
 	now := time.Now().UTC()
-	return site.Assignment{Device: device, Operation: ops.OperationReference{Kind: "DeviceWipe", Name: "alloc-example-wipe-1", UID: uid}, Fence: fence, AdmittedAt: now, Deadline: now.Add(time.Minute), Snapshot: f.snapshot, InputDigest: digest, Inputs: inputs}
+	return site.Assignment{Device: device, Operation: ops.OperationReference{Kind: "DeviceWipe", Name: "alloc-example-wipe-1-" + uid}, Fence: fence, AdmittedAt: now, Deadline: now.Add(time.Minute), Snapshot: f.snapshot, InputDigest: digest, Inputs: inputs}
 }
 
 func (f *rig) observe() {
@@ -179,7 +180,7 @@ func TestAssignmentRoundTrip(t *testing.T) {
 	}
 	f.fed.sync()
 	f.observe()
-	if _, found, _ := f.results.Get(device, assignment.Operation.UID, 3); found {
+	if _, found, _ := f.results.Get(device, assignment.Operation, 3); found {
 		t.Fatal("the cell kept a result the coordinator answered")
 	}
 	if held, _ := f.hub.Results(f.ctx); len(held) != 0 {
@@ -198,7 +199,7 @@ func TestReflectionIsRejectedUnlessItIsThisCellsObservation(t *testing.T) {
 		"future":           func(s *HubStatus, _ *Spec) { s.Reflected[0].Observation.ObservedAt = time.Now().Add(time.Hour) },
 		"other inputs":     func(s *HubStatus, _ *Spec) { s.Reflected[0].Observation.AssignmentDigest = keyDigest },
 		"another fence":    func(s *HubStatus, _ *Spec) { s.Reflected[0].Observation.Result.Fence++ },
-		"another op":       func(s *HubStatus, _ *Spec) { s.Reflected[0].Observation.Result.Operation.UID = "other" },
+		"another op":       func(s *HubStatus, _ *Spec) { s.Reflected[0].Observation.Result.Operation.Name = "other" },
 		"another device":   func(s *HubStatus, _ *Spec) { s.Reflected[0].Observation.Result.Device = "server-example-002" },
 		"spec of another":  func(_ *HubStatus, spec *Spec) { spec.Cell = "cell-example-b" },
 		"no observed time": func(s *HubStatus, _ *Spec) { s.Reflected[0].Observation.ObservedAt = time.Time{} },
@@ -273,11 +274,11 @@ func TestTheCellRunsOnlyItsOwnAssignments(t *testing.T) {
 	assignment := f.wipe(4, "00000000-0000-4000-8000-000000000104")
 	data, _ := json.Marshal(assignment)
 	for name, object := range map[string]*unstructured.Unstructured{
-		"another cell": newObject(namespace, AssignmentName(assignment), RoleAssignment, Spec{Cell: "cell-example-b", Device: device, AssignmentJSON: string(data), Credential: site.CredentialSecretName(device)}),
-		// The worker would be granted get on another Device's credential.
-		"another credential": newObject(namespace, AssignmentName(assignment), RoleAssignment, Spec{Cell: cellName, Device: device, AssignmentJSON: string(data), Credential: site.CredentialSecretName("fleet-provider/server-example-002")}),
-		"another name":       newObject(namespace, "op-"+fmt.Sprintf("%040d", 1), RoleAssignment, Spec{Cell: cellName, Device: device, AssignmentJSON: string(data), Credential: site.CredentialSecretName(device)}),
-		"a report":           newObject(namespace, ReportName(device)+"x", RoleReport, Spec{Cell: cellName, Device: device, AssignmentJSON: string(data)}),
+		"another cell": newObject(namespace, AssignmentName(assignment), RoleAssignment, Spec{Cell: "cell-example-b", Device: device, AssignmentJSON: string(data)}),
+		// The handoff names another Device than its assignment.
+		"another device": newObject(namespace, AssignmentName(assignment), RoleAssignment, Spec{Cell: cellName, Device: "fleet-provider/server-example-002", AssignmentJSON: string(data)}),
+		"another name":   newObject(namespace, "op-"+fmt.Sprintf("%040d", 1), RoleAssignment, Spec{Cell: cellName, Device: device, AssignmentJSON: string(data)}),
+		"a report":       newObject(namespace, ReportName(device)+"x", RoleReport, Spec{Cell: cellName, Device: device, AssignmentJSON: string(data)}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -291,5 +292,51 @@ func TestTheCellRunsOnlyItsOwnAssignments(t *testing.T) {
 				t.Fatalf("journal = %+v", journal)
 			}
 		})
+	}
+}
+
+// TestTheHubReadsTheSiteDeliveryDeclaration reads the declaration the
+// site's observer publishes on the report handoff, follows its changes, and
+// counts a missing, unreadable or stale one as no declaration.
+func TestTheHubReadsTheSiteDeliveryDeclaration(t *testing.T) {
+	f := newFixture(t)
+	if _, _, err := f.hub.DeliveryMethods(f.ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	f.fed.sync()
+	f.observe()
+	if _, known, err := f.hub.DeliveryMethods(f.ctx, device); err != nil || known {
+		t.Fatalf("a site with no declaration declared one: %v %v", known, err)
+	}
+	media := custody.OfferedMethod{Method: ops.DeliveryVirtualMedia, Addresses: ops.AddressesDataNetwork, MediaService: "https://192.0.2.10:8443"}
+	declared := []custody.OfferedMethod{{Method: ops.DeliveryNetworkBoot}, media}
+	var unreadable error
+	f.cell.Delivery = func() ([]custody.OfferedMethod, error) { return declared, unreadable }
+	f.observe()
+	if methods, known, err := f.hub.DeliveryMethods(f.ctx, device); err != nil || !known || len(methods) != 2 || methods[1] != media {
+		t.Fatalf("declaration = %+v, %v, %v", methods, known, err)
+	}
+	// The site removes network boot; the next report carries only media.
+	declared = []custody.OfferedMethod{media}
+	f.observe()
+	if methods, known, _ := f.hub.DeliveryMethods(f.ctx, device); !known || len(methods) != 1 || methods[0] != media {
+		t.Fatalf("a removed method is still declared: %+v", methods)
+	}
+	// A site may offer nothing: that is a declaration, not a missing one.
+	declared = []custody.OfferedMethod{}
+	f.observe()
+	if methods, known, _ := f.hub.DeliveryMethods(f.ctx, device); !known || len(methods) != 0 {
+		t.Fatalf("an empty declaration = %+v, %v", methods, known)
+	}
+	unreadable = errors.New("unreadable")
+	f.observe()
+	if _, known, _ := f.hub.DeliveryMethods(f.ctx, device); known {
+		t.Fatal("an unreadable declaration keeps the last one")
+	}
+	unreadable = nil
+	f.observe()
+	f.hub.Now = func() time.Time { return time.Now().Add(2 * time.Minute) }
+	if _, known, _ := f.hub.DeliveryMethods(f.ctx, device); known {
+		t.Fatal("a stale declaration counts")
 	}
 }

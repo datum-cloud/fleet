@@ -8,11 +8,16 @@ step=${1:?step required}
 state=${2:?private state directory required}
 prefix=$(cat "$state/prefix")
 [[ $prefix =~ ^fleet-mp-[a-f0-9]{8}$ ]] || { echo "unexpected prefix" >&2; exit 1; }
-export DOCKER_CONTEXT=colima-fleet-acceptance-tcg
+export DOCKER_CONTEXT=${FLEET_MULTIPLANE_DOCKER_CONTEXT:-colima-fleet-acceptance-tcg}
 harness=(python3 hack/multiplane/harness.py)
 host="$state/fleet-multiplane-host"
 ns=fleet-coordination
 helpers=hack/multiplane/k8s_evidence.py
+# Lab-only deadline for the one short-deadline admission. The scenario needs
+# time to journal the installer boot and delete the Machine before it
+# expires, which takes seconds; production keeps its own deadline.
+deadline=${FLEET_MULTIPLANE_INSTALLATION_DEADLINE:-2m}
+[[ $deadline =~ ^[1-9][0-9]*[sm]$ ]] || { echo "FLEET_MULTIPLANE_INSTALLATION_DEADLINE must be seconds or minutes, such as 2m" >&2; exit 64; }
 
 k() { kubectl --kubeconfig "$1" --request-timeout=20s "${@:2}"; }
 cell() { k "$state/cell-admin.yaml" "$@"; }
@@ -32,8 +37,20 @@ wait_api() {
  echo "API did not recover: $(basename "$1")" >&2; return 1
 }
 assignments=coordination.fleet.datumapis.com/role=assignment
+# Delivered assignments other than the commission phase's commissioning,
+# which stays delivered for the rest of the run: one "name phase" line each,
+# with the result phase the observer published, if any.
+operation_handoffs() {
+ cell -n "$ns" get machineallocationhandoffs -l "$assignments" -o json | python3 -c '
+import json,sys
+for h in json.load(sys.stdin)["items"]:
+    if json.loads(h["spec"]["assignmentJSON"])["operation"]["kind"] != "DeviceCommissioning":
+        print(h["metadata"]["name"], ((h.get("status") or {}).get("observation") or {}).get("result", {}).get("phase", ""))'
+}
 # The site results the observer publishes: only it writes handoff status.
-local_phase() { cell -n "$ns" get machineallocationhandoffs -l "$assignments" -o jsonpath='{.items[*].status.observation.result.phase}'; }
+local_phase() { operation_handoffs | awk '{print $2}' | tr -s '\n' ' ' | sed 's/^ *//;s/ *$//'; }
+# The next Flux source revision number.
+next_revision() { python3 -c 'import json,sys; print(max(r["revision"] for r in json.load(open(sys.argv[1]))) + 1)' "$state/flux-revisions.json"; }
 # Provider-project custody digest: the spec, phase and fence of every custody
 # record, operation and allocation; the records never leave memory.
 custody_digest() { "${harness[@]}" custody-digest --state "$state"; }
@@ -49,6 +66,9 @@ print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
 installer_step=installer-start
 [[ $(cat "$state/site-provider" 2>/dev/null) != redfish ]] || installer_step=installer-power-on
 scenario() { python3 hack/multiplane/scenarios.py "$@"; }
+libvirt='qemu:///system?socket=/run/fleet-libvirt/libvirt-sock'
+# The local VM installer hold (hold-installer, release-installer).
+hold_file=/tmp/fleet-installer-hold
 redfish() { [[ $(cat "$state/site-provider" 2>/dev/null) == redfish ]]; }
 # Effects on servers, independent of the site journal: the hypervisor's
 # running domains and its append-only QEMU logs, in both modes, and the lab
@@ -104,7 +124,7 @@ case "$step" in
   audit_mark
   "$host" tenant-isolation --config "$state/acceptance.json"
   [[ $before == "$(journal_digest)" ]] || { echo 'site store changed for an unheld tenant' >&2; exit 1; }
-  [[ -z $(cell -n "$ns" get machineallocationhandoffs -l "$assignments" -o name) ]] || { echo 'an assignment was delivered for an unheld tenant' >&2; exit 1; }
+  [[ -z $(operation_handoffs) ]] || { echo 'an assignment was delivered for an unheld tenant' >&2; exit 1; }
   audit_unchanged
   ;;
  import-inert)
@@ -114,7 +134,8 @@ case "$step" in
   scenario staff-access "$state"
   ;;
  deadline-admit)
-  # Consumer B's installation is admitted under a six-minute deadline with
+  # Consumer B's installation is admitted under a short deadline
+  # (FLEET_MULTIPLANE_INSTALLATION_DEADLINE, two minutes by default) with
   # the lab boot hook armed: the boot service stays Ready, so kro creates
   # the worker, and withholds every boot, so the installer never runs and
   # the worker waits for its receipt until the deadline. Only this admission
@@ -122,13 +143,13 @@ case "$step" in
   # coordinator and clears the hook, so a rerun starts clean.
   trap 'bash hack/multiplane/coordinator.sh restart "$state" >/dev/null; site exec deploy/fleet-site-boot -c boot -- fleet-multiplane boot-withhold clear' ERR
   site exec deploy/fleet-site-boot -c boot -- fleet-multiplane boot-withhold arm
-  bash hack/multiplane/coordinator.sh restart "$state" --installation-deadline=6m >/dev/null
+  bash hack/multiplane/coordinator.sh restart "$state" "--installation-deadline=$deadline" >/dev/null
   "$host" admit-install-b --config "$state/acceptance.json" >/dev/null
   bash hack/multiplane/coordinator.sh restart "$state" >/dev/null
   trap 'site exec deploy/fleet-site-boot -c boot -- fleet-multiplane boot-withhold clear' ERR
   scenario wait-installer "$state" "$installer_step"
   trap - ERR
-  printf 'deadline-admit: the second installation was admitted under a six-minute deadline and journaled its installer boot with the lab boot hook withholding it\n'
+  printf 'deadline-admit: the second installation was admitted under a %s deadline and journaled its installer boot with the lab boot hook withholding it\n' "$deadline"
   ;;
  machine-delete)
   # The customer deletes Machine B mid-install. One release pass begins the
@@ -147,9 +168,14 @@ case "$step" in
   "$host" recovery-mismatch --config "$state/acceptance.json"
   [[ $before == "$(journal_digest)" ]] || { echo 'site store changed for a refused recovery' >&2; exit 1; }
   audit_unchanged
+  # The hook withheld the installation's boot: it counted at least one
+  # denial since it was armed.
+  denied=$(site exec deploy/fleet-site-boot -c boot -- fleet-multiplane boot-withhold denied)
+  [[ $denied =~ ^[0-9]+$ ]] && (( denied > 0 )) || { echo "the lab boot hook denied no boot request: ${denied:-none}" >&2; exit 1; }
   # The release's wipe boots normally.
   trap - ERR
   site exec deploy/fleet-site-boot -c boot -- fleet-multiplane boot-withhold clear
+  printf 'deadline-hold: the lab boot hook denied %s boot requests\n' "$denied"
   ;;
  deadline-settled)
   scenario deadline-settled "$state"
@@ -172,16 +198,38 @@ case "$step" in
   customer="$state/consumer-a/customer-project.json"
   k "$customer" -n default delete machine allocation --wait --timeout=60s >/dev/null
   k "$customer" -n default create -f - >/dev/null <<'JSON'
-{"apiVersion":"metal.datumapis.com/v1alpha1","kind":"Machine","metadata":{"name":"allocation","namespace":"default"},"spec":{"machineClassRef":{"name":"local-class"},"machineProfileRef":{"name":"local-profile"},"locationRef":{"name":"local"},"powerState":"Off"}}
+{"apiVersion":"metal.datumapis.com/v1alpha1","kind":"Machine","metadata":{"name":"allocation","namespace":"default"},"spec":{"machineClassRef":{"name":"local-class"},"machineProfileRef":{"name":"local-profile"},"locationRef":{"name":"local"}}}
 JSON
   "$host" probe-unallocatable --config "$state/acceptance.json" --once
   trap - ERR
   site_restore fleet-site-observer
   scenario rebuild-verified "$state"
   ;;
+ commission-dispatch)
+  # The commission phase needs a site worker before any allocation exists, so
+  # one source revision enables dispatch for it and the next disables it
+  # again: the install below is still delivered before any worker Job.
+  flux publish "$state" --revision "$(next_revision)" --site dispatch --purpose 'enable dispatch for commissioning' --cluster cell --cluster hub --cluster platform --timeout 600 >/dev/null
+  [[ $(site get handoffdispatcher dispatcher -o jsonpath='{.spec.dispatch}') == true ]] || { echo 'commissioning dispatch revision not applied' >&2; exit 1; }
+  printf 'commission-dispatch: cell Flux enabled dispatch for the commissioning before any allocation\n'
+  ;;
+ commission-settle)
+  # Disable dispatch again. kro prunes the commissioning's finished worker
+  # Job; its delivered handoff stays, answered, for the rest of the run.
+  flux publish "$state" --revision "$(next_revision)" --site off --purpose 'disable dispatch after commissioning' --cluster cell --cluster hub --cluster platform --timeout 600 >/dev/null
+  [[ $(site get handoffdispatcher dispatcher -o jsonpath='{.spec.dispatch}') == false ]] || { echo 'dispatch-off revision not applied' >&2; exit 1; }
+  for _ in $(seq 1 180); do [[ -z $(site get jobs -o name) ]] && break; sleep 1; done
+  [[ -z $(site get jobs -o name) ]] || { echo 'kro did not prune the commissioning worker Job' >&2; exit 1; }
+  [[ -z $(operation_handoffs) ]] || { echo 'an assignment other than the commissioning was delivered before any allocation' >&2; exit 1; }
+  cell -n "$ns" get machineallocationhandoffs -l "$assignments" -o json | python3 -c '
+import json,sys
+kinds=[json.loads(h["spec"]["assignmentJSON"])["operation"]["kind"] for h in json.load(sys.stdin)["items"]]
+if kinds != ["DeviceCommissioning"]: raise SystemExit("expected the one delivered commissioning, got %s" % kinds)'
+  printf 'commission-settle: dispatch disabled again; kro pruned the commissioning worker Job; only the commissioning was delivered\n'
+  ;;
  await-delivery)
   for _ in $(seq 1 120); do
-   names=$(cell -n "$ns" get machineallocationhandoffs -l "$assignments" -o jsonpath='{.items[*].metadata.name}')
+   names=$(operation_handoffs | awk '{print $1}')
    [[ -z $names ]] || break
    sleep 1
   done
@@ -189,7 +237,9 @@ JSON
   [[ $(wc -w <<<"$names") -eq 1 ]] || { echo 'more than one delivered assignment' >&2; exit 1; }
   printf '%s\n' "$names" > "$state/install-handoff"
   [[ -z $(local_phase) ]] || { echo 'cell status existed before any worker started' >&2; exit 1; }
-  site wait --for=jsonpath='{.status.deliveredHandoffs}'=1 handoffdispatcher/dispatcher --timeout=120s >/dev/null
+  # kro also counts the commission phase's delivered commissioning.
+  delivered=$(cell -n "$ns" get machineallocationhandoffs -l "$assignments" -o name | wc -l | tr -d ' ')
+  site wait --for=jsonpath='{.status.deliveredHandoffs}'="$delivered" handoffdispatcher/dispatcher --timeout=120s >/dev/null
   [[ -z $(site get jobs -o name) ]] || { echo 'worker Job exists before dispatch' >&2; exit 1; }
   printf 'delivery: Karmada delivered exactly one retained assignment; kro observed it; no worker Job before dispatch\n'
   ;;
@@ -205,7 +255,7 @@ JSON
  dispatch)
   # Dispatch is a source revision, reconciled by the cell's own Flux from the
   # registry while the hub is paused; kro then creates per-operation RBAC and the Job.
-  flux publish "$state" --revision 3 --site dispatch --purpose 'enable dispatch' --cluster cell --timeout 600 >/dev/null
+  flux publish "$state" --revision "$(next_revision)" --site dispatch --purpose 'enable dispatch' --cluster cell --timeout 600 >/dev/null
   [[ $(site get handoffdispatcher dispatcher -o jsonpath='{.spec.dispatch}') == true ]] || { echo 'dispatch revision not applied' >&2; exit 1; }
   name=$(cat "$state/install-handoff")
   for _ in $(seq 1 120); do site get job "w-$name" >/dev/null 2>&1 && break; sleep 1; done
@@ -218,8 +268,52 @@ JSON
   py worker-rbac "$state" "$name"
   rm -f "$state/worker-kubeconfig.json"
   ;;
+ hold-installer)
+  # Hold the installer guest paused as soon as its kernel prints, so the
+  # worker and BMC interruptions below always land mid-install, however fast
+  # the accelerator. A watcher in the runtime Pod suspends it; a guest that
+  # printed its receipt first is reported missed, never held. In Redfish mode
+  # the guest is lab target A, whose console log is append-only, so only
+  # output after the hold is armed counts.
+  runtime sh -c "[ ! -e $hold_file.pid ] && rm -f $hold_file" || { echo 'an installer hold is already armed' >&2; exit 1; }
+  if redfish; then mode=redfish; else mode=libvirt; fi
+  runtime sh -c 'setsid sh -c "$1" sh "$3" >/dev/null 2>&1 </dev/null & echo $! > "$2.pid"' sh "$(cat <<'SH'
+uri='qemu:///system?socket=/run/fleet-libvirt/libvirt-sock' out=/tmp/fleet-installer-hold mode=$1
+lab=fleet-lab-target-a console=/var/lib/fleet-lab-console/target-a.log
+offset=$(( $(wc -c < "$console" 2>/dev/null || echo 0) + 1 ))
+since() { tail -c "+$offset" "$1" 2>/dev/null; }
+end=$(($(date +%s) + 1500))
+while [ "$(date +%s)" -lt "$end" ]; do
+ for d in $(virsh --connect "$uri" list --name); do
+  if [ "$mode" = redfish ]; then
+   [ "$d" = "$lab" ] && since "$console" | grep -q 'Linux version' || continue
+   receipt() { since "$console" | grep -q 'FLEET-INSTALLED:'; }
+  else
+   case "$d" in fleet-local-*) ;; *) continue ;; esac
+   log=$(ls /var/lib/fleet-local/vm/*/"${d#fleet-local-}"/installer.log 2>/dev/null | head -1)
+   [ -n "$log" ] && grep -q 'Linux version' "$log" || continue
+   receipt() { grep -q 'FLEET-INSTALLED:' "$log"; }
+  fi
+  if virsh --connect "$uri" suspend "$d" >/dev/null 2>&1 && [ "$(virsh --connect "$uri" domstate "$d")" = paused ] && ! receipt; then
+   printf 'held %s %s %s\n' "$d" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$offset" > "$out.tmp"
+  else
+   printf 'missed %s\n' "$d" > "$out.tmp"
+  fi
+  mv "$out.tmp" "$out"; exit 0
+ done
+ sleep 0.1
+done
+echo expired > "$out"
+SH
+)" "$hold_file" "$mode"
+  printf 'hold-installer: armed; the installer guest is suspended once its kernel starts and before any receipt\n'
+  ;;
  interrupt-pod)
   name=$(cat "$state/install-handoff")
+  held=
+  for _ in $(seq 1 900); do held=$(runtime sh -c "cat $hold_file 2>/dev/null || true"); [[ -z $held ]] || break; sleep 1; done
+  [[ $held == held\ fleet-local-* || $held == held\ fleet-lab-target-a\ * ]] || { echo "installer guest was not held mid-install: ${held:-no hold}" >&2; exit 1; }
+  printf '%s\n' "$held" > "$state/installer-hold"
   "${harness[@]}" wait-stage --state "$state" --stage "$installer_step" --timeout 900 --interval 0.5 > "$state/interrupt-observed.json"
   before=$(wait_running_pod "$name" 30)
   py job "$state" "$name" > "$state/interrupt-job-before-pod.json"
@@ -237,7 +331,7 @@ JSON
   py job "$state" "$name" > "$state/interrupt-job-after-pod.json"
   "${harness[@]}" journal --state "$state" > "$state/interrupt-after.json"
   py record-pod-interrupt "$state" "$before" "$after"
-  printf 'interrupt-pod: worker Pod force-deleted after the installer boot was journaled with its domain running; Job controller replaced it; no local result\n'
+  printf 'interrupt-pod: worker Pod force-deleted after the installer boot was journaled with its domain held paused; Job controller replaced it; no local result\n'
   ;;
  interrupt-job)
   name=$(cat "$state/install-handoff")
@@ -269,6 +363,31 @@ JSON
   site wait --for=condition=Complete "job/w-$name" --timeout=30m >/dev/null
   cell -n "$ns" wait --for=jsonpath='{.status.observation.result.phase}'=Succeeded machineallocationhandoff "$name" --timeout=5m >/dev/null
   printf 'complete: the worker Job completed the install and the observer published Succeeded\n'
+  ;;
+ release-installer)
+  # The guest is still paused with no receipt; resume it for the replacement
+  # worker to observe, and record the hold in the interruption evidence.
+  read -r _ domain held_at offset < "$state/installer-hold"
+  [[ $(runtime virsh --connect "$libvirt" domstate "$domain" | head -1) == paused ]] || { echo 'held installer guest is no longer paused' >&2; exit 1; }
+  if redfish; then
+   runtime sh -c "! tail -c +$offset /var/lib/fleet-lab-console/target-a.log | grep -q FLEET-INSTALLED:" || { echo 'held installer printed a receipt while paused' >&2; exit 1; }
+  else
+   runtime sh -c "! grep -q FLEET-INSTALLED: /var/lib/fleet-local/vm/*/${domain#fleet-local-}/installer.log" || { echo 'held installer printed a receipt while paused' >&2; exit 1; }
+  fi
+  runtime virsh --connect "$libvirt" resume "$domain" >/dev/null
+  [[ $(runtime virsh --connect "$libvirt" domstate "$domain" | head -1) == running ]] || { echo 'held installer guest did not resume' >&2; exit 1; }
+  python3 - "$state/evidence/interrupt.json" "$domain" "$held_at" <<'PY'
+import datetime,json,sys
+p,domain,held=sys.argv[1:]
+i=json.load(open(p))
+if i.get('domain')!=domain:raise SystemExit('held guest is not the interrupted operation domain')
+i['installerHold']={'held':True,'domain':domain,'heldAt':held,'releasedAt':datetime.datetime.now(datetime.timezone.utc).isoformat(),
+ 'domainStateDuringInterruptions':'paused',
+ 'method':'runtime Pod watcher suspended the guest once its kernel printed and before any receipt; resumed after the Pod and Job interruptions'}
+json.dump(i,open(p,'w'),indent=2,sort_keys=True)
+PY
+  runtime rm -f "$hold_file" "$hold_file.pid"
+  printf 'release-installer: the held installer guest resumed with no receipt printed during the interruptions\n'
   ;;
  resume)
   name=$(cat "$state/install-handoff")
@@ -392,7 +511,7 @@ JSON
   customer="$state/consumer-a/customer-project.json"
   k "$customer" -n default delete machine allocation --wait --timeout=60s >/dev/null
   k "$customer" -n default create -f - >/dev/null <<'JSON'
-{"apiVersion":"metal.datumapis.com/v1alpha1","kind":"Machine","metadata":{"name":"allocation","namespace":"default"},"spec":{"machineClassRef":{"name":"local-class"},"machineProfileRef":{"name":"local-profile"},"locationRef":{"name":"remote-elsewhere"},"powerState":"Off"}}
+{"apiVersion":"metal.datumapis.com/v1alpha1","kind":"Machine","metadata":{"name":"allocation","namespace":"default"},"spec":{"machineClassRef":{"name":"local-class"},"machineProfileRef":{"name":"local-profile"},"locationRef":{"name":"remote-elsewhere"}}}
 JSON
   set +e
   "$host" allocate --config "$state/acceptance.json" > "$state/wrong-location.out" 2> "$state/wrong-location.err"
