@@ -31,7 +31,7 @@ run allocate 900
 # refused at admission and nothing is delivered.
 run media-not-offered 600
 ph media-central 300 bash hack/multiplane/media-central.sh start "$state"
-# The operator adds virtual media to the site enrollment as revision 3; the
+# The operator adds virtual media to the site enrollment as a revision; the
 # coordinator reads it from the cell's report, with no restart.
 md offer 900
 run media-offered 600
