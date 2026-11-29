@@ -79,10 +79,10 @@ func nsoModuleDir(t *testing.T) string {
 	return dir
 }
 
-// nsoCRDs loads NSO's Network, NetworkInterfaceClaim and NetworkInterface
+// nsoBootCRDs loads NSO's Network, NetworkInterfaceClaim and NetworkInterface
 // CRDs from the pinned module, with the assumed Physical attachment mode
 // added.
-func nsoCRDs(t *testing.T) []*apiextensionsv1.CustomResourceDefinition {
+func nsoBootCRDs(t *testing.T) []*apiextensionsv1.CustomResourceDefinition {
 	t.Helper()
 	dir := filepath.Join(nsoModuleDir(t), "config", "crd", "bases")
 	var crds []*apiextensionsv1.CustomResourceDefinition
@@ -330,7 +330,7 @@ func (s *sampler) run(ctx context.Context, api client.Client) {
 // admission check, a cabled server, and synchronized sites.
 func nsoEnv(t *testing.T) (*env, *inventory.Device) {
 	t.Helper()
-	e := startEnvWith(t, nsoCRDs(t)...)
+	e := startEnvWith(t, nsoBootCRDs(t)...)
 	e.create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ipamNamespace}})
 	e.runner.Kinds["DeviceInstallation"] = syncedSite{simwork.Installation{}}
 	e.runner.Kinds["DeviceWipe"] = syncedSite{simwork.Wipe{}}
