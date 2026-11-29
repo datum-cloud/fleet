@@ -336,6 +336,18 @@ operations guide describes how it runs in the [Redfish lab](../operations/redfis
   pinned by digest. The admission snapshot records the method, so a
   recovery hold records it too. A settling installation must use the held
   method, and a wipe cannot settle a virtual media hold.
+- **Wipes and commissionings need network boot.** Both only network-boot,
+  so admission refuses either with `DeliveryMethodNotOffered` unless every
+  serving site offers network boot. The Metal provider makes no release wipe,
+  and claims no boot address for one, at a site that does not offer it, and
+  the release reports why. A site that declares only virtual media, or
+  nothing, therefore never uses its DHCP, boot addresses or boot NIC
+  attachment.
+- **Burn-in timing stays network boot only.** Burn-in starts when the boot
+  server finished delivering the image, from its `write-complete` lines.
+  Virtual media writes none: the central media service records the BMC's
+  fetches. No burn-in runs over virtual media, because commissioning
+  records no delivery method and admission refuses it without network boot.
 - **Workers dispatch on the method.** The Redfish install worker hands the
   install to the method's own steps; network boot is unchanged. The local
   VM and simulator workers refuse any method but network boot.

@@ -182,6 +182,10 @@ var ErrNoReportAddress = errors.New("allocation: virtual media needs an address 
 // is qualified for, so nothing can install it.
 var ErrNoDeliveryMethod = errors.New("allocation: the site offers no delivery method the server is qualified for")
 
+// ErrNoWipeMethod means the site offers no network boot, the only method a
+// wipe uses, so a release cannot wipe the server there.
+var ErrNoWipeMethod = errors.New("allocation: the site offers no network boot, the only method a wipe uses")
+
 // selectDelivery reads the Device and its custody and selects the method an
 // installation records.
 func (a *Allocator) selectDelivery(ctx context.Context, allocation *fleetv1.MachineAllocation) (ops.DeliveryInput, error) {

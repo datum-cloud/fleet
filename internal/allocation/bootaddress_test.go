@@ -151,6 +151,53 @@ func TestTheDefaultAllocatorClaimsNoBootAddress(t *testing.T) {
 	}
 }
 
+// TestAReleaseWipesOnlyWhereTheSiteOffersNetworkBoot releases a server at a
+// site that offers only virtual media. A wipe network-boots, its only
+// method, so release makes no wipe and claims no boot address there, even
+// with a boot address source configured, and says why.
+func TestAReleaseWipesOnlyWhereTheSiteOffersNetworkBoot(t *testing.T) {
+	e := startEnv(t)
+	recorder := &ipam{Client: e.admin}
+	e.allocator.Provider, e.allocator.Releaser = writer{recorder, "DeviceInstallation"}, writer{recorder, "DeviceWipe"}
+	e.allocator.BootAddresses = &bootaddress.Claimer{Class: "provisioning"}
+	e.allocator.DeliveryMethods = []custody.OfferedMethod{{Method: ops.DeliveryVirtualMedia, Addresses: ops.AddressesDataNetwork, MediaService: "https://192.0.2.10:8443"}}
+	e.server(1)
+	allocation, err := e.allocator.Allocate(e.ctx, e.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Release begins, closes the gates before cleaning, then stops at the
+	// wipe.
+	var last error
+	for range 20 {
+		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(allocation), allocation); err != nil {
+			t.Fatal(err)
+		}
+		released, err := e.allocator.Release(e.ctx, allocation, machine(1))
+		if released {
+			t.Fatal("the allocation was released without a wipe")
+		}
+		if last = err; last != nil {
+			break
+		}
+	}
+	if !errors.Is(last, ErrNoWipeMethod) {
+		t.Fatalf("release = %v, want %v", last, ErrNoWipeMethod)
+	}
+	if allocation.Status.Wipe != nil {
+		t.Fatalf("release recorded wipe %+v", allocation.Status.Wipe)
+	}
+	var wipes ops.DeviceWipeList
+	if err := e.admin.List(e.ctx, &wipes); err != nil || len(wipes.Items) != 0 {
+		t.Fatalf("wipes = %d, %v, want none", len(wipes.Items), err)
+	}
+	for _, name := range recorder.created() {
+		if name != allocation.Name {
+			t.Fatalf("release created %s; it may create nothing", name)
+		}
+	}
+}
+
 // TestBootAddressesFollowTheirOperations claims each installation's and
 // wipe's boot address before the operation exists, carries it into the
 // admitted inputs, and releases a claim only once its operation ended and

@@ -262,12 +262,30 @@ func checkDelivery(admission *Admission, spec *ops.DeviceInstallationSpec) *Refu
 
 // checkWipeDelivery refuses a wipe that would settle an installation hold
 // prepared with a method other than network boot, the only method a wipe
-// uses: it could not prove that method's release.
+// uses: it could not prove that method's release. It also refuses a wipe
+// where the sites serving the Device do not offer network boot.
 func checkWipeDelivery(admission *Admission) *Refusal {
 	if held, ok := HeldMethod(admission.Custody, "DeviceInstallation"); ok && held != ops.DeliveryNetworkBoot {
 		return refuse(ReasonDeliveryMismatch, "the held installation was prepared with %s, which a wipe cannot release", held)
 	}
-	return nil
+	return requireNetworkBoot(admission, "a wipe")
+}
+
+// requireNetworkBoot refuses an operation that only network-boots, a wipe
+// or a commissioning, unless every site serving the Device offers network
+// boot. A site that declares only virtual media, or declares nothing, never
+// network-boots a server, so its DHCP, boot addresses and boot NIC
+// attachments are never used.
+func requireNetworkBoot(admission *Admission, what string) *Refusal {
+	if NetworkBootOffered(admission.Offered) {
+		return nil
+	}
+	return refuse(ReasonDeliveryNotOffered, "no site serving the Device offers network boot, the only method %s uses", what)
+}
+
+// NetworkBootOffered reports whether the offer includes network boot.
+func NetworkBootOffered(offered []OfferedMethod) bool {
+	return slices.ContainsFunc(offered, func(offer OfferedMethod) bool { return offer.Method == ops.DeliveryNetworkBoot })
 }
 
 // NetworkBootOnly is the declaration of a site that offers only network

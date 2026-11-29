@@ -280,6 +280,33 @@ func TestDeliveryMethodAdmission(t *testing.T) {
 		e.requireUntouched(device.Name, custody.Spec.Fence)
 	})
 
+	t.Run("a wipe is refused where no site offers network boot", func(t *testing.T) {
+		for name, methods := range map[string][]OfferedMethod{"only virtual media": {{Method: ops.DeliveryVirtualMedia, Addresses: ops.AddressesDataNetwork, MediaService: mediaService}}, "nothing": {}} {
+			t.Run(name, func(t *testing.T) {
+				e := e.sub(t)
+				device := held(e, "")
+				allocation := "alloc-d-" + device.Name
+				if err := e.coord.BeginRelease(e.ctx, device.Name, allocation); err != nil {
+					t.Fatal(err)
+				}
+				e.settle(device.Name)
+				e.sites.mu.Lock()
+				e.sites.methods = methods
+				e.sites.mu.Unlock()
+				defer func() {
+					e.sites.mu.Lock()
+					e.sites.methods = nil
+					e.sites.mu.Unlock()
+				}()
+				fence := e.custody(device.Name).Spec.Fence
+				wipe := e.wipe(device, allocation, 1)
+				e.settle(device.Name)
+				e.requirePhase(wipe, ops.PhaseFailed, ReasonDeliveryNotOffered)
+				e.requireUntouched(device.Name, fence)
+			})
+		}
+	})
+
 	t.Run("an unpinned installer download is refused", func(t *testing.T) {
 		e := e.sub(t)
 		device := held(e, "VirtualMedia")
