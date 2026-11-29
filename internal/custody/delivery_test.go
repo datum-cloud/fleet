@@ -155,7 +155,7 @@ func TestDeliveryMethodAdmission(t *testing.T) {
 		}
 		// The schema leaves delivery optional for installations stored
 		// before it existed; admission refuses one that records no method.
-		if refusal := checkDelivery(&Admission{Device: device, Custody: e.custody(device.Name), Offered: e.sites.DeliveryMethods("")}, &ops.DeviceInstallationSpec{}); refusal == nil || refusal.Reason != ReasonDeliveryInputs {
+		if refusal := checkDelivery(&Admission{Device: device, Custody: e.custody(device.Name), Offered: offers, OfferedKnown: true}, &ops.DeviceInstallationSpec{}); refusal == nil || refusal.Reason != ReasonDeliveryInputs {
 			t.Fatalf("an installation with no delivery method: %+v", refusal)
 		}
 		network := &ops.BootNetworkInput{AddressClaim: fleetv1.TypedReference{APIGroup: "ipam.miloapis.com", Kind: "IPAddressClaim", Name: "claim-example"}, Address: "198.51.100.30"}
@@ -331,6 +331,31 @@ func TestDeliveryMethodAdmission(t *testing.T) {
 				e.requirePhase(wipe, ops.PhaseFailed, ReasonDeliveryNotOffered)
 				e.requireUntouched(device.Name, fence)
 			})
+		}
+	})
+
+	t.Run("a wipe waits while a serving site has not reported its methods", func(t *testing.T) {
+		e := e.sub(t)
+		device := held(e, "")
+		allocation := "alloc-d-" + device.Name
+		if err := e.coord.BeginRelease(e.ctx, device.Name, allocation); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+		fence := e.custody(device.Name).Spec.Fence
+		e.sites.mu.Lock()
+		e.sites.unknown = true
+		e.sites.mu.Unlock()
+		wipe := e.wipe(device, allocation, 1)
+		e.settle(device.Name)
+		e.requirePhase(wipe, ops.PhasePending, ReasonDeliveryNotOffered)
+		e.requireUntouched(device.Name, fence)
+		e.sites.mu.Lock()
+		e.sites.unknown = false
+		e.sites.mu.Unlock()
+		e.settle(device.Name)
+		if active := e.custody(device.Name).Spec.ActiveOperation; active == nil || active.Name != wipe.Name {
+			t.Fatalf("the wipe was not admitted once the site reported its methods: %+v", active)
 		}
 	})
 

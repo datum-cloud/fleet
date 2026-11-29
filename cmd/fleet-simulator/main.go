@@ -77,6 +77,9 @@ func main() {
 		Kinds: map[string]site.Kind{"DeviceInstallation": simwork.Installation{}, "DeviceWipe": simwork.Wipe{}, "DeviceCommissioning": simwork.Commissioning{}}}
 	runner.Kinds["DevicePowerOperation"] = simwork.Power{}
 	dispatcher := &siteapi.Dispatcher{Runner: runner, Context: ctx, Logger: logger}
+	// The simulator's installs and wipes are simulated, so its declaration
+	// keeps the lifecycle it always had: it starts no DHCP, claims no boot
+	// address and attaches no boot NIC, and offers no virtual media.
 	server := newServer(address, siteapi.Handler(dispatcher, store, results, custody.NetworkBootOnly, func() (string, error) { return readToken(tokenPath) }), logger)
 	if discover {
 		api, err := discoveryClient()

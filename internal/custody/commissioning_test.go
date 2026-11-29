@@ -297,6 +297,27 @@ func TestCommissioning(t *testing.T) {
 		}
 	})
 
+	t.Run("a commissioning waits while a serving site has not reported its methods", func(t *testing.T) {
+		e, device := next(t, "undeclared")
+		plan := e.plan("undeclared-v1", "undeclared", planAuthor)
+		e.approve(plan, planApprover)
+		e.sites.mu.Lock()
+		e.sites.unknown = true
+		e.sites.mu.Unlock()
+		defer func() {
+			e.sites.mu.Lock()
+			e.sites.unknown = false
+			e.sites.mu.Unlock()
+		}()
+		before := e.custody(device.Name).Spec.Fence
+		operation := e.commission(device, plan, plan.Spec.Content)
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhasePending, ReasonDeliveryNotOffered)
+		if custody := e.custody(device.Name); custody.Spec.Fence != before || custody.Spec.Holder.Type != ops.HolderNone {
+			t.Fatalf("a waiting commissioning changed custody: %+v", custody.Spec)
+		}
+	})
+
 	t.Run("an inactive Device is refused", func(t *testing.T) {
 		e, device := next(t, "inactive")
 		plan := e.plan("inactive-v1", "inactive", planAuthor)

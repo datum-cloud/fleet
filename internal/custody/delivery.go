@@ -338,6 +338,12 @@ func checkWipeDelivery(admission *Admission) *Refusal {
 // network-boots a server, so its DHCP, boot addresses and boot NIC
 // attachments are never used.
 func requireNetworkBoot(admission *Admission, what string) *Refusal {
+	if !admission.OfferedKnown {
+		// Undecided, not refused: the site's declaration is not current.
+		refusal := refuse(ReasonDeliveryNotOffered, "waiting: a site serving the Device has not reported its delivery methods")
+		refusal.Retry = true
+		return refusal
+	}
 	if NetworkBootOffered(admission.Offered) {
 		return nil
 	}
