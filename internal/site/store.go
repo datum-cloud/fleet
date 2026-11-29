@@ -365,7 +365,10 @@ func (s *Store) DeleteRecord(device, collection, name string) error {
 		if os.IsNotExist(err) {
 			return false, nil
 		}
-		return false, err
+		if err != nil {
+			return false, err
+		}
+		return false, syncPath(filepath.Join(s.deviceDir(device), collection))
 	})
 }
 
@@ -382,6 +385,18 @@ func (s *Store) GetRecord(device, collection, name string, into any) (bool, erro
 		return false, err
 	}
 	return true, json.Unmarshal(data, into)
+}
+
+func syncPath(dir string) error {
+	file, err := os.Open(dir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	return file.Sync()
 }
 
 func validRecordName(name string) bool {
