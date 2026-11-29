@@ -30,6 +30,8 @@ if cmd == 'domuuid':
     d = s['domains'].get(args[1]); done(d['uuid']) if d else done(code=1)
 if cmd == 'domstate':
     done('running' if s['domains'][args[1]]['running'] else 'shut off')
+if cmd == 'start' and os.environ.get('FAKE_VIRSH_FAIL_START'):
+    print('start failed', file=sys.stderr); done(code=1)
 if cmd == 'start':
     d = s['domains'][args[1]]; d['running'] = True; d['starts'].append(d['boot']); done()
 if cmd == 'destroy':

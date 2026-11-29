@@ -333,6 +333,42 @@ class AdapterTest(unittest.TestCase):
             self.assertEqual(len(starts()), before, 'a cancelled power-on started the target')
             post('/VirtualMedia/CD1/Actions/VirtualMedia.EjectMedia', {})
 
+            # A deferred start that fails leaves the target Off and its boot
+            # override unconsumed.
+            release.clear()
+            self.assertEqual(post('/VirtualMedia/CD1/Actions/VirtualMedia.InsertMedia', {'Image': url}), 204)
+            self.app.patch(system, headers=AUTH, json={'Boot': {'BootSourceOverrideTarget': 'Cd', 'BootSourceOverrideEnabled': 'Once'}})
+            before = len(starts())
+            self.assertEqual(post('/Actions/ComputerSystem.Reset', {'ResetType': 'On'}), 204)
+            self.assertEqual(self.app.get(system, headers=AUTH).json['PowerState'], 'On')
+            os.environ['FAKE_VIRSH_FAIL_START'] = '1'
+            try:
+                release.set()
+                self.until('the failed start still reports On', lambda: self.app.get(system, headers=AUTH).json['PowerState'] == 'Off')
+            finally:
+                del os.environ['FAKE_VIRSH_FAIL_START']
+            self.assertEqual(len(starts()), before)
+            boot = self.app.get(system, headers=AUTH).json['Boot']
+            self.assertEqual((boot['BootSourceOverrideEnabled'], boot['BootSourceOverrideTarget']), ('Once', 'Cd'))
+            self.app.patch(system, headers=AUTH, json={'Boot': {'BootSourceOverrideEnabled': 'Disabled'}})
+            post('/VirtualMedia/CD1/Actions/VirtualMedia.EjectMedia', {})
+
+            # A ForceRestart while a power-on waits replaces it: one start,
+            # once the media are in.
+            release.clear()
+            self.assertEqual(post('/VirtualMedia/CD1/Actions/VirtualMedia.InsertMedia', {'Image': url}), 204)
+            before = len(starts())
+            self.assertEqual(post('/Actions/ComputerSystem.Reset', {'ResetType': 'On'}), 204)
+            self.assertEqual(post('/Actions/ComputerSystem.Reset', {'ResetType': 'ForceRestart'}), 204)
+            self.assertEqual(self.app.get(system, headers=AUTH).json['PowerState'], 'On')
+            self.assertEqual(len(starts()), before)
+            release.set()
+            self.until('the restarted target never started', lambda: len(starts()) == before + 1)
+            time.sleep(0.2)
+            self.assertEqual(len(starts()), before + 1, 'the replaced power-on also started the target')
+            post('/Actions/ComputerSystem.Reset', {'ResetType': 'ForceOff'})
+            post('/VirtualMedia/CD1/Actions/VirtualMedia.EjectMedia', {})
+
             # An eject during the fetch keeps nothing of it.
             release.clear()
             self.assertEqual(post('/VirtualMedia/CD1/Actions/VirtualMedia.InsertMedia', {'Image': url}), 204)

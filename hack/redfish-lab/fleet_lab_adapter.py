@@ -293,11 +293,13 @@ class Lab:
         """Power on once the System's media fetches end, within MEDIA_WAIT, as a
         server whose firmware waits for its virtual media. Called under LOCK;
         a ForceOff in the meantime cancels it. The reset time is the time the
-        reset was accepted, as a BMC reports it, not the later start. Returns
-        the boot device."""
+        reset was accepted, as a BMC reports it, not the later start. A start
+        that fails leaves the System Off and its boot override unconsumed.
+        Returns the boot device the override selects when the reset is
+        accepted; the device actually started is logged."""
         token = os.urandom(8).hex()
-        self.pending[sid] = token
         self.stamp_reset(sid)
+        self.pending[sid] = token
 
         def run():
             # Every fetch of the System counts, including one that starts
@@ -305,15 +307,16 @@ class Lab:
             deadline = time.monotonic() + MEDIA_WAIT
             while True:
                 with LOCK:
+                    if self.pending.get(sid) != token:
+                        return
                     waiting = [f for (s, _), f in self.fetches.items() if s == sid and f.is_alive()]
                     if not waiting or time.monotonic() >= deadline:
-                        if self.pending.get(sid) != token:
-                            return
                         del self.pending[sid]
                         try:
-                            self.power_on(sid, stamp=False)
-                        except LibvirtError as e:
-                            print('fleet-lab-adapter: %s deferred power-on failed: %s' % (sid, e), file=sys.stderr, flush=True)
+                            boot = self.power_on(sid, stamp=False)
+                            print('fleet-lab-adapter: %s deferred power-on started:%s' % (sid, boot), file=sys.stderr, flush=True)
+                        except Exception as e:  # noqa: BLE001  the System stays Off
+                            print('fleet-lab-adapter: %s deferred power-on failed: %s' % (sid, type(e).__name__), file=sys.stderr, flush=True)
                         return
                 waiting[0].join(max(0, min(1, deadline - time.monotonic())))
         threading.Thread(target=run, daemon=True).start()
@@ -335,9 +338,15 @@ class Lab:
             # Once is consumed by this boot. Persisted before start, like NVRAM.
             self.nvram[sid] = {'BootSourceOverrideEnabled': 'Disabled', 'BootSourceOverrideTarget': 'None'}
             self.save()
-        require_accelerator()
-        virsh('define', '/dev/stdin', input=domain_xml(t, boot, self.media[sid]))
-        virsh('start', t['domain'])
+        try:
+            require_accelerator()
+            virsh('define', '/dev/stdin', input=domain_xml(t, boot, self.media[sid]))
+            virsh('start', t['domain'])
+        except Exception:
+            # Nothing booted, so nothing consumed the override.
+            self.nvram[sid] = override
+            self.save()
+            raise
         if stamp:
             self.stamp_reset(sid)
         return boot
