@@ -6,6 +6,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"go.datum.net/fleet/internal/custody/creatorwebhook"
+	"go.datum.net/fleet/internal/machineadmission"
 	"go.datum.net/fleet/internal/powerwebhook"
 )
 
@@ -19,6 +20,8 @@ func (handler *Handler) Transport(creator *creatorwebhook.Handler, power *powerw
 	mux.Handle("/validate-registration", &admission.Webhook{Handler: handler})
 	mux.Handle(creatorwebhook.Path, &admission.Webhook{Handler: creator})
 	mux.Handle(powerwebhook.Path, &admission.Webhook{Handler: power})
+	mux.Handle(machineadmission.MutatePath, &admission.Webhook{Handler: machineadmission.Mutator{}})
+	mux.Handle(machineadmission.ValidatePath, &admission.Webhook{Handler: machineadmission.Validator{}})
 	mux.HandleFunc("/transportz", func(writer http.ResponseWriter, _ *http.Request) {
 		writer.WriteHeader(http.StatusNoContent)
 	})
