@@ -29,6 +29,7 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/bootaddress"
 	"go.datum.net/fleet/internal/capacity"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/tenancy"
@@ -142,6 +143,11 @@ type Allocator struct {
 	// BootInterface and TargetDisks are pinned on each allocation.
 	BootInterface string
 	TargetDisks   []string
+	// BootAddresses claims each installation's and wipe's provisioning
+	// address from IPAM when the site's DHCP is synchronized. Its client is
+	// replaced by the requester's own. Nil means the site's DHCP is
+	// configured independently of Fleet.
+	BootAddresses *bootaddress.Claimer
 }
 
 // Get returns the Machine's allocation, or nil.
@@ -484,7 +490,50 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 			TargetDisks:       slices.Clone(allocation.Spec.TargetDisks),
 		},
 	}
+	// An existing installation keeps the boot address it was created with,
+	// which may already be released.
+	existing := &ops.DeviceInstallation{}
+	if err := a.Provider.Get(ctx, client.ObjectKeyFromObject(operation), existing); err == nil {
+		operation.Spec.BootNetwork = existing.Spec.BootNetwork
+		return operation, matchExisting(operation, existing)
+	} else if !apierrors.IsNotFound(err) {
+		return nil, err
+	}
+	network, err := a.bootNetwork(ctx, a.installClaims(), allocation, operation.Name)
+	if err != nil {
+		return nil, err
+	}
+	operation.Spec.BootNetwork = network
 	return operation, a.createOnce(ctx, a.Provider, operation, &ops.DeviceInstallation{})
+}
+
+// installClaims and wipeClaims are each requester's boot address claimer,
+// with the requester's own client. They are nil when the site's DHCP is not
+// synchronized.
+func (a *Allocator) installClaims() *bootaddress.Claimer {
+	return a.claims(a.Provider, "DeviceInstallation")
+}
+
+func (a *Allocator) wipeClaims() *bootaddress.Claimer {
+	return a.claims(a.Releaser, "DeviceWipe")
+}
+
+func (a *Allocator) claims(api client.Client, kind string) *bootaddress.Claimer {
+	if a.BootAddresses == nil {
+		return nil
+	}
+	claimer := *a.BootAddresses
+	claimer.Client, claimer.Namespace, claimer.Kind = api, a.Namespace, kind
+	return &claimer
+}
+
+// bootNetwork claims the operation's boot address before the operation
+// exists. It returns nil when the site's DHCP is not synchronized.
+func (a *Allocator) bootNetwork(ctx context.Context, claimer *bootaddress.Claimer, allocation *fleetv1.MachineAllocation, operation string) (*ops.BootNetworkInput, error) {
+	if claimer == nil {
+		return nil, nil
+	}
+	return claimer.Claim(ctx, allocation.Name, operation)
 }
 
 func (a *Allocator) envelope(allocation *fleetv1.MachineAllocation, creator ops.Creator) ops.OperationEnvelope {
@@ -511,6 +560,12 @@ func (a *Allocator) createOnce(ctx context.Context, api client.Client, operation
 	if err := api.Get(ctx, client.ObjectKeyFromObject(operation), existing); err != nil {
 		return err
 	}
+	return matchExisting(operation, existing)
+}
+
+// matchExisting accepts an existing operation only when it has the same spec
+// and was made for the same incarnations, then copies it into operation.
+func matchExisting(operation ops.Operation, existing ops.Operation) error {
 	want, err := specDigest(operation)
 	if err != nil {
 		return err

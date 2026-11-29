@@ -499,3 +499,53 @@ func boundToBoth(roles []role, bindings []policyBinding) string {
 	}
 	return ""
 }
+
+// TestBootAddressRolesAreOptIn keeps every IPAM permission out of the
+// device operations roles, which every environment applies, and in the
+// boot address roles, which no overlay includes. An environment grants
+// them only when it enables boot addresses.
+func TestBootAddressRolesAreOptIn(t *testing.T) {
+	root := filepath.Join(configRoot, "components", "boot-addresses")
+	claims := func(verbs ...string) []string {
+		var out []string
+		for _, verb := range verbs {
+			out = append(out, "ipam.miloapis.com/ipclaims."+verb)
+		}
+		return out
+	}
+	want := map[string][]string{
+		"fleet.datumapis.com-boot-address-requester": claims("create", "delete", "get", "list"),
+		"fleet.datumapis.com-boot-address-checker":   claims("get"),
+	}
+	roles := decodeDir[role](t, root)
+	if len(roles) != len(want) {
+		t.Fatalf("boot address roles = %d, want %d", len(roles), len(want))
+	}
+	for _, r := range roles {
+		actual := slices.Clone(r.Spec.Included)
+		slices.Sort(actual)
+		if !slices.Equal(actual, want[r.Metadata.Name]) || len(r.Spec.Inherited) != 0 {
+			t.Fatalf("%s = %v, want %v", r.Metadata.Name, actual, want[r.Metadata.Name])
+		}
+	}
+	for _, r := range decodeDir[role](t, filepath.Join(componentRoot, "roles")) {
+		for _, permission := range r.Spec.Included {
+			if strings.HasPrefix(permission, "ipam.miloapis.com/") {
+				t.Fatalf("%s grants %s, which only the boot address roles may", r.Metadata.Name, permission)
+			}
+		}
+	}
+	err := filepath.WalkDir(configRoot, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || entry.Name() != "kustomization.yaml" || filepath.Dir(path) == root {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err == nil && bytes.Contains(data, []byte("boot-addresses")) {
+			t.Errorf("%s includes the boot address roles", path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
