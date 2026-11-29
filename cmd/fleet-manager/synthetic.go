@@ -79,6 +79,9 @@ func syntheticCustody(ctx context.Context, scheme *runtime.Scheme, providerConfi
 		return nil, nil, nil, err
 	}
 	namespace := flags.syntheticDeviceNamespace
+	// The simulator's installs and wipes are simulated, so its declaration
+	// keeps the lifecycle it always had: it starts no DHCP, claims no boot
+	// address and attaches no boot NIC, and offers no virtual media.
 	sites := &delivery.Sites{Sites: map[string]delivery.Site{syntheticSite: remote}, Devices: map[string][]string{}, Methods: map[string][]custody.OfferedMethod{syntheticSite: custody.NetworkBootOnly}}
 	for device := range enrollment {
 		deviceNamespace, name, _ := strings.Cut(device, "/")

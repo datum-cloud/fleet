@@ -576,6 +576,9 @@ spec:
                 required:
                 - addressClaim
                 - address
+              # Optional in the schema so installations stored before it
+              # existed stay valid; admission refuses an installation that
+              # records no known method.
               delivery:
                 type: object
                 properties:
@@ -643,7 +646,6 @@ spec:
             - image
             - bootInterface
             - targetDisks
-            - delivery
             x-kubernetes-validations:
             - rule: self == oldSelf
               message: an operation spec is immutable after create

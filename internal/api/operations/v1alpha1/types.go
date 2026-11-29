@@ -322,7 +322,9 @@ type DeviceInstallationSpec struct {
 	// A virtual media installation never carries one.
 	BootNetwork *BootNetworkInput `json:"bootNetwork,omitempty"`
 	// Delivery is how the image reaches the server. The requester selects
-	// it when it creates the operation, and it never changes.
+	// it when it creates the operation, and it never changes. Admission
+	// requires it; the schema leaves it optional so installations stored
+	// before it existed stay valid.
 	Delivery DeliveryInput `json:"delivery"`
 }
 

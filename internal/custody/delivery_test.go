@@ -152,6 +152,11 @@ func TestDeliveryMethodAdmission(t *testing.T) {
 		if refusal := checkDelivery(&Admission{Device: device, Custody: e.custody(device.Name), Offered: e.sites.DeliveryMethods("")}, &ops.DeviceInstallationSpec{Delivery: notURL}); refusal == nil || refusal.Reason != ReasonDeliveryInputs {
 			t.Fatalf("a media service that is not https://IPv4:port: %+v", refusal)
 		}
+		// The schema leaves delivery optional for installations stored
+		// before it existed; admission refuses one that records no method.
+		if refusal := checkDelivery(&Admission{Device: device, Custody: e.custody(device.Name), Offered: e.sites.DeliveryMethods("")}, &ops.DeviceInstallationSpec{}); refusal == nil || refusal.Reason != ReasonDeliveryInputs {
+			t.Fatalf("an installation with no delivery method: %+v", refusal)
+		}
 		network := &ops.BootNetworkInput{AddressClaim: fleetv1.TypedReference{APIGroup: "ipam.miloapis.com", Kind: "IPAddressClaim", Name: "claim-example"}, Address: "198.51.100.30"}
 		operation := install(e, device, "request-1", virtualMedia, network)
 		e.settle(device.Name)
