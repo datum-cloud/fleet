@@ -103,8 +103,8 @@ func (c *Coordinator) rebuiltSpec(ctx context.Context, device *inventory.Device)
 		}
 	}
 	// settled reports whether a later success settled an unknown outcome:
-	// an operation whose kind settles the held kind, or a recovery that
-	// cleared that exact hold.
+	// an operation whose kind settles the held kind with the evidence it
+	// recorded, or a recovery that cleared that exact hold.
 	settled := func(held found) bool {
 		fence := admissionFence(held.operation)
 		for _, other := range all {
@@ -121,7 +121,7 @@ func (c *Coordinator) rebuiltSpec(ctx context.Context, device *inventory.Device)
 					return true
 				}
 			}
-			if admissionFence(other.operation) > fence && slices.ContainsFunc(other.kind.Settles, func(rule SettleRule) bool { return rule.Held == held.kind.GVK.Kind }) {
+			if admissionFence(other.operation) > fence && slices.ContainsFunc(other.kind.Settles, func(rule SettleRule) bool { return rule.Held == held.kind.GVK.Kind }) && other.kind.settlesWith(rawBytes(status.Evidence)) {
 				return true
 			}
 		}
@@ -243,4 +243,11 @@ func rawEvidence(value any) (*runtime.RawExtension, error) {
 
 func rawExtension(data []byte) *runtime.RawExtension {
 	return &runtime.RawExtension{Raw: append([]byte(nil), data...)}
+}
+
+func rawBytes(extension *runtime.RawExtension) []byte {
+	if extension == nil {
+		return nil
+	}
+	return extension.Raw
 }

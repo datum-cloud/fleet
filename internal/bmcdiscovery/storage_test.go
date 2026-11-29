@@ -17,11 +17,14 @@ func TestObservedStorageKeepsUnknownApartFromEmpty(t *testing.T) {
 	inv := redfish.Inventory{Systems: []redfish.InventorySystem{
 		{ID: "unknown"},
 		{ID: "empty", StorageReported: true},
-		{ID: "full", StorageReported: true, Drives: many},
+		{ID: "full", StorageReported: true, Drives: many, ResetTypesAdvertised: true, ResetTypes: []string{"On"}},
 		{ID: "blank-id", StorageReported: true, Drives: []redfish.Drive{{ID: "Storage/1/Drives/0"}, {ID: "   "}}},
 		{ID: "too-many", StorageReported: true, Drives: make([]redfish.Drive, 33)},
 	}}
-	out := observedInventory(inv, metav1.Now(), "https://bmc.example")
+	out, _ := observedInventory(inv, metav1.Now(), "https://bmc.example")
+	if system := out.Systems[2]; !system.ResetTypesObserved || len(system.ResetTypes) != 1 || system.ResetTypes[0] != "On" {
+		t.Fatalf("drive inventory lost the System's reset capabilities: %+v", system.ResetTypes)
+	}
 	if out.Systems[0].Storage != nil {
 		t.Fatal("a System that links no Storage must stay unknown")
 	}

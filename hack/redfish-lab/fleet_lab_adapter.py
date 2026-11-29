@@ -10,12 +10,24 @@ authentication. This module, loaded into the same Flask process, adds only:
   * HTTP Basic authentication against a mounted synthetic credential;
   * ComputerSystem.Reset (On, ForceOff, ForceRestart) applied to an exact
     persistent libvirt domain per System, and PowerState read from libvirt;
-  * Boot source override (Pxe or Hdd, Once) persisted like BMC NVRAM and
+  * Boot source override (Pxe, Hdd or Cd, Once) persisted like BMC NVRAM and
     consumed when the domain is started;
   * a Storage collection with one Drive per System: the target's emulated
     NVMe drive, with its fixed serial number and size. The emulator's
     SimpleStorage reports only a capacity;
-  * an append-only request audit log (no bodies, no credentials);
+  * a firmware inventory (UpdateService and FirmwareInventory) from
+    firmware.json, which upstream does not serve, so a commissioning plan's
+    firmware baseline can be checked against the lab;
+  * LastResetTime, persisted per System and moved forward each time a reset
+    starts the domain, or, for a power-on that waits for media, when the
+    reset is accepted;
+  * VirtualMedia on each System: two CD devices with InsertMedia, which
+    accepts the mount at once and then fetches the image over HTTPS,
+    verifying the lab media service's CA, as a BMC does, and EjectMedia,
+    persisted like BMC state; fetched media are attached to the domain as
+    CD-ROMs, and a power-on waits for its System's fetches;
+  * an append-only request audit log (no bodies, no credentials), each
+    entry naming the client's User-Agent so a check can tell readers apart;
   * bounded, one-shot lab fault injection driven by a state file.
 
 It is never part of Fleet's production code. It is the only component in
@@ -25,7 +37,10 @@ socket and reach the lab hardware only through Redfish.
 import base64
 import datetime
 import fcntl
+import hashlib
 import hmac
+import ipaddress
+import ssl
 import json
 import os
 import re
@@ -34,6 +49,8 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
+import urllib.request
 
 UPSTREAM = os.environ.get('FLEET_BMC_UPSTREAM', '/opt/redfish-emulator')
 CONFIG_DIR = os.environ.get('FLEET_BMC_CONFIG', '/etc/fleet-bmc')
@@ -46,11 +63,31 @@ PORT = int(os.environ.get('FLEET_BMC_PORT', '8443'))
 # workers reach it only over a connection pinned to that key.
 TLS_DIR = os.environ.get('FLEET_BMC_TLS', '/etc/fleet-bmc-tls')
 RESET_TYPES = ('On', 'ForceOff', 'ForceRestart')
-BOOT_TARGETS = ('None', 'Pxe', 'Hdd')
+BOOT_TARGETS = ('None', 'Pxe', 'Hdd', 'Cd')
+# Virtual media: two CD devices per System, attached to the domain as IDE
+# CD-ROMs in this order. Fetched media live on a volume the hypervisor also
+# mounts at the same path.
+MEDIA_DEVICES = (('CD1', 'hdc'), ('CD2', 'hdd'))
+MEDIA_DIR = os.environ.get('FLEET_BMC_MEDIA', '/var/lib/fleet-lab-media')
+MEDIA_CA = os.environ.get('FLEET_BMC_MEDIA_CA', '/etc/fleet-bmc-media-ca/ca.crt')
+MEDIA_LIMIT = 1 << 30
+# How long a deferred power-on waits for its System's media fetches. A target
+# then boots with the media that arrived; one that boots without its medium
+# sends no report, as behind a BMC that could not fetch it.
+MEDIA_WAIT = int(os.environ.get('FLEET_BMC_MEDIA_WAIT', '600'))
 BOOT_ENABLED = ('Disabled', 'Once')
 # Every lab target has one 2 GiB disk (hack/local-vm/site-runtime creates it).
 LAB_DISK_BYTES = 2 << 30
 NETWORK = 'fleet-lab-pxe'
+# The accelerator the lab targets run under, kvm or tcg. The site runtime that
+# hosts libvirt publishes its own beside the socket; the adapter defines and
+# starts a target only while the two agree, with no software fallback.
+ACCEL = os.environ.get('FLEET_LAB_ACCEL', '')
+RUNTIME_ACCELERATOR = os.environ.get('FLEET_LAB_RUNTIME_ACCELERATOR', '/run/fleet-libvirt/accelerator')
+# Lab DHCP mode. static: libvirt's dnsmasq hands each target a fixed lease.
+# synced: the network has no DHCP of its own, and the site's Kea, fed by
+# Fleet's reservation feed, is the only DHCP server on the bridge.
+LAB_DHCP = os.environ.get('FLEET_LAB_DHCP', 'static')
 LOCK = threading.RLock()
 
 
@@ -113,7 +150,24 @@ class LibvirtError(Exception):
     pass
 
 
-def domain_xml(t, boot):
+def require_accelerator():
+    if ACCEL not in ('kvm', 'tcg'):
+        raise LibvirtError('FLEET_LAB_ACCEL must be kvm or tcg')
+    try:
+        published = open(RUNTIME_ACCELERATOR).read().strip()
+    except OSError:
+        published = ''
+    if published != ACCEL:
+        raise LibvirtError('the site runtime publishes accelerator %r, not %r' % (published, ACCEL))
+
+
+def media_xml(media):
+    # Only a medium fetched in full is attached.
+    return ''.join("<disk type='file' device='cdrom'><driver name='qemu' type='raw'/><source file='%s'/><target dev='%s' bus='ide'/><readonly/></disk>"
+                   % (media[dev]['file'], target) for dev, target in MEDIA_DEVICES if media.get(dev, {}).get('Inserted') and media[dev].get('file'))
+
+
+def domain_xml(t, boot, media=None):
     # Persistent lab target: fixed UUID, MAC, disk and console. Only the boot
     # device changes, from the Redfish boot override at power-on. The disk is
     # an emulated NVMe drive with the target's fixed serial number, attached
@@ -122,25 +176,31 @@ def domain_xml(t, boot):
     # root with no security driver. libvirt 9.0 emits -boot strict=on and gives
     # the NIC boot index 1 for a network boot; the drive's boot index 2 keeps it
     # bootable in both modes.
-    return ("<domain type='qemu' xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'><name>{domain}</name><uuid>{uuid}</uuid><memory unit='MiB'>2048</memory><vcpu>2</vcpu>"
+    return ("<domain type='" + ('kvm' if ACCEL == 'kvm' else 'qemu') + "' xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'><name>{domain}</name><uuid>{uuid}</uuid><memory unit='MiB'>2048</memory><vcpu>2</vcpu>"
             "<cpu><topology sockets='1' cores='2' threads='1'/></cpu><features><acpi/><apic/></features>"
             "<os><type arch='x86_64' machine='pc'>hvm</type><boot dev='{boot}'/></os>"
             "<on_poweroff>destroy</on_poweroff><on_reboot>destroy</on_reboot><on_crash>destroy</on_crash>"
             "<devices><emulator>/usr/bin/qemu-system-x86_64</emulator>"
             "<interface type='network'><source network='" + NETWORK + "'/><mac address='{mac}'/><model type='e1000'/></interface>"
             "<serial type='file'><source path='{console}' append='on'/><target port='0'/></serial>"
+            + media_xml(media or {}).replace('{', '{{').replace('}', '}}') +
             "</devices><qemu:commandline>"
             "<qemu:arg value='-drive'/><qemu:arg value='file={disk},if=none,id=lab-disk,format=raw,discard=unmap,detect-zeroes=unmap'/>"
             "<qemu:arg value='-device'/><qemu:arg value='nvme,serial={diskSerial},drive=lab-disk,bootindex=2'/>"
             "</qemu:commandline></domain>").format(boot=boot, **t)
 
 
-def network_xml(targets, boot_ip):
+def network_xml(targets, boot_ip, dhcp=None):
+    head = ("<network><name>" + NETWORK + "</name><forward mode='nat'/><bridge name='fleetpxe0' stp='off' delay='0'/><dns enable='no'/>"
+            "<ip address='192.168.77.1' netmask='255.255.255.0'>")
+    if (dhcp or LAB_DHCP) == 'synced':
+        return head + "</ip></network>"
+    if (dhcp or LAB_DHCP) != 'static':
+        raise ValueError('FLEET_LAB_DHCP must be static or synced')
     hosts = ''.join("<host mac='%s' ip='%s'/>" % (t['mac'], t['ip']) for t in targets.values())
     ips = sorted(t['ip'] for t in targets.values())
-    return ("<network><name>" + NETWORK + "</name><forward mode='nat'/><bridge name='fleetpxe0' stp='off' delay='0'/><dns enable='no'/>"
-            "<ip address='192.168.77.1' netmask='255.255.255.0'><dhcp><range start='%s' end='%s'/>%s"
-            "<bootp file='http://%s:8080/pxe/boot.ipxe'/></dhcp></ip></network>") % (ips[0], ips[-1], hosts, boot_ip)
+    return head + ("<dhcp><range start='%s' end='%s'/>%s"
+                   "<bootp file='http://%s:8080/pxe/boot.ipxe'/></dhcp></ip></network>") % (ips[0], ips[-1], hosts, boot_ip)
 
 
 class Lab:
@@ -150,13 +210,37 @@ class Lab:
         self.targets, self.state, self.boot_ip = targets, state, boot_ip
         self.nvram_path = os.path.join(state, 'nvram.json')
         self.nvram = read_json(self.nvram_path, {})
+        self.media_path = os.path.join(state, 'media.json')
+        self.media = read_json(self.media_path, {})
         for sid in targets:
             self.nvram.setdefault(sid, {'BootSourceOverrideEnabled': 'Disabled', 'BootSourceOverrideTarget': 'None'})
+            for dev, _ in MEDIA_DEVICES:
+                self.media.setdefault(sid, {}).setdefault(dev, {'Inserted': False, 'Image': None, 'file': None})
         atomic_write(self.nvram_path, self.nvram)
+        atomic_write(self.media_path, self.media)
+        self.reset_path = os.path.join(state, 'last-reset.json')
+        self.last_reset = read_json(self.reset_path, {})
+        # A real BMC reports a reset time from its first read, so a restart
+        # always has a baseline to move past.
+        for sid in targets:
+            self.last_reset.setdefault(sid, now())
+        atomic_write(self.reset_path, self.last_reset)
+        # In-flight media fetches by (System, device), and power-ons that wait
+        # for them, by System. Neither survives a restart: a medium whose
+        # fetch a restart interrupted stays inserted but is never attached,
+        # and its partial file is swept with every other file no state names.
+        self.fetches, self.pending = {}, {}
+        kept = {d.get('file') for devices in self.media.values() for d in devices.values()}
+        if os.path.isdir(MEDIA_DIR):
+            for name in os.listdir(MEDIA_DIR):
+                path = os.path.join(MEDIA_DIR, name)
+                if path not in kept and os.path.isfile(path):
+                    os.remove(path)
 
     def ensure(self, sid):
         """Define lost libvirt objects (the runtime Pod's libvirt config is not durable)."""
         t = self.targets[sid]
+        require_accelerator()
         try:
             info = virsh('net-info', NETWORK)
             if not re.search(r'^Active:\s+yes', info, re.M):
@@ -173,6 +257,9 @@ class Lab:
             raise LibvirtError('lab domain identity changed; refusing to control it')
 
     def power(self, sid):
+        if sid in self.pending:
+            # Powered on, waiting for its media: the firmware has not booted.
+            return 'On'
         state = virsh('domstate', self.targets[sid]['domain'])
         if state in ('running', 'paused', 'idle', 'blocked'):
             return 'On'
@@ -182,18 +269,197 @@ class Lab:
 
     def save(self):
         atomic_write(self.nvram_path, self.nvram)
+        atomic_write(self.media_path, self.media)
 
-    def power_on(self, sid):
+    def fetching(self, sid):
+        return any(s == sid and fetch.is_alive() for (s, _), fetch in self.fetches.items())
+
+    def fetch_medium(self, sid, dev, insert, url, path, fault, stray):
+        """Start fetching an accepted medium in the background, then apply the
+        lab fault its insert took. The medium is attached only once fetched in
+        full and still the one inserted. Called under LOCK."""
+        def run():
+            outcome = {}
+            try:
+                outcome['bytes'] = fetch(url, path)
+                applied = {'corrupt-config-token': lambda: corrupt_token(path), 'add-config-download': lambda: add_download(path),
+                           'add-stray-source': lambda: add_stray_source(path, stray['address'])}.get(fault, lambda: True)()
+                if not applied:
+                    raise ValueError('the medium did not take the lab fault')
+            except Exception as e:  # noqa: BLE001  the class of failure only, never the URL
+                outcome = {'fetchError': type(e).__name__}
+                print('fleet-lab-adapter: %s %s fetch failed: %s' % (sid, dev, type(e).__name__), file=sys.stderr, flush=True)
+            with LOCK:
+                current = self.media[sid][dev]
+                if current.get('insert') != insert or 'fetchError' in outcome:
+                    # Ejected or replaced while it was fetched, or not fetched.
+                    remove(path)
+                if current.get('insert') == insert:
+                    current.update(outcome, file=None if 'fetchError' in outcome else path)
+                    self.save()
+        thread = threading.Thread(target=run, daemon=True)
+        self.fetches[(sid, dev)] = thread
+        thread.start()
+
+    def defer_power_on(self, sid):
+        """Power on once the System's media fetches end, within MEDIA_WAIT, as a
+        server whose firmware waits for its virtual media. Called under LOCK;
+        a ForceOff in the meantime cancels it. The reset time is the time the
+        reset was accepted, as a BMC reports it, not the later start. A start
+        that fails leaves the System Off and its boot override unconsumed.
+        Returns the boot device the override selects when the reset is
+        accepted; the device actually started is logged."""
+        token = os.urandom(8).hex()
+        self.stamp_reset(sid)
+        self.pending[sid] = token
+
+        def run():
+            # Every fetch of the System counts, including one that starts
+            # while this waits; each check is under LOCK.
+            deadline = time.monotonic() + MEDIA_WAIT
+            while True:
+                with LOCK:
+                    if self.pending.get(sid) != token:
+                        return
+                    waiting = [f for (s, _), f in self.fetches.items() if s == sid and f.is_alive()]
+                    if not waiting or time.monotonic() >= deadline:
+                        del self.pending[sid]
+                        try:
+                            boot = self.power_on(sid, stamp=False)
+                            print('fleet-lab-adapter: %s deferred power-on started:%s' % (sid, boot), file=sys.stderr, flush=True)
+                        except Exception as e:  # noqa: BLE001  the System stays Off
+                            print('fleet-lab-adapter: %s deferred power-on failed: %s' % (sid, type(e).__name__), file=sys.stderr, flush=True)
+                        return
+                waiting[0].join(max(0, min(1, deadline - time.monotonic())))
+        threading.Thread(target=run, daemon=True).start()
+        override = self.nvram[sid]
+        if override['BootSourceOverrideEnabled'] == 'Once' and override['BootSourceOverrideTarget'] in ('Pxe', 'Hdd', 'Cd'):
+            return {'Pxe': 'network', 'Hdd': 'hd', 'Cd': 'cdrom'}[override['BootSourceOverrideTarget']]
+        return 'hd'
+
+    def stamp_reset(self, sid):
+        # The System came out of a reset now, as a BMC reports it.
+        self.last_reset[sid] = now()
+        atomic_write(self.reset_path, self.last_reset)
+
+    def power_on(self, sid, stamp=True):
         t, boot = self.targets[sid], 'hd'
         override = self.nvram[sid]
-        if override['BootSourceOverrideEnabled'] == 'Once' and override['BootSourceOverrideTarget'] in ('Pxe', 'Hdd'):
-            boot = 'network' if override['BootSourceOverrideTarget'] == 'Pxe' else 'hd'
+        if override['BootSourceOverrideEnabled'] == 'Once' and override['BootSourceOverrideTarget'] in ('Pxe', 'Hdd', 'Cd'):
+            boot = {'Pxe': 'network', 'Hdd': 'hd', 'Cd': 'cdrom'}[override['BootSourceOverrideTarget']]
             # Once is consumed by this boot. Persisted before start, like NVRAM.
             self.nvram[sid] = {'BootSourceOverrideEnabled': 'Disabled', 'BootSourceOverrideTarget': 'None'}
             self.save()
-        virsh('define', '/dev/stdin', input=domain_xml(t, boot))
-        virsh('start', t['domain'])
+        try:
+            require_accelerator()
+            virsh('define', '/dev/stdin', input=domain_xml(t, boot, self.media[sid]))
+            virsh('start', t['domain'])
+        except Exception:
+            # Nothing booted, so nothing consumed the override.
+            self.nvram[sid] = override
+            self.save()
+            raise
+        if stamp:
+            self.stamp_reset(sid)
         return boot
+
+
+def client(user_agent):
+    """The User-Agent as the audit records it: printable ASCII, at most 128
+    characters. It identifies a reader; it is not a credential."""
+    return ''.join(c for c in user_agent if ' ' <= c <= '~')[:128]
+
+
+def remove(path):
+    for p in (path, path + '.part'):
+        try:
+            os.remove(p)
+        except FileNotFoundError:
+            pass
+
+
+def corrupt_token(path):
+    """Replace a config medium's report token with another value of the
+    same shape, in place. Returns False for any other medium."""
+    with open(path, 'r+b') as f:
+        data = f.read()
+        m = re.search(rb'\ntoken=([0-9a-f]{64})\n', data)
+        if not data.startswith(b'FLEET-CONFIG-V1') or not m:
+            return False
+        other = hashlib.sha256(m.group(1)).hexdigest().encode()
+        f.seek(0)
+        f.write(data[:m.start(1)] + other + data[m.end(1):])
+    return True
+
+
+def add_stray_source(path, address):
+    """Add a stray source to a config medium, in place, within its padded
+    size: the installed OS then posts its report, with the right token, from
+    that address first. Returns False for any other medium."""
+    if not re.fullmatch(r'[0-9]{1,3}(\.[0-9]{1,3}){3}', address):
+        return False
+    with open(path, 'r+b') as f:
+        data = f.read()
+        if not data.startswith(b'FLEET-CONFIG-V1') or b'\nend\n' not in data:
+            return False
+        text = data.rstrip(b'\x00').replace(b'\nend\n', b'\nstraysource=' + address.encode() + b'\nend\n')
+        if len(text) > len(data):
+            return False
+        f.seek(0)
+        f.write(text.ljust(len(data), b'\x00'))
+    return True
+
+
+def add_download(path):
+    """Add a download line the operation never pinned to a config medium,
+    in place, within its padded size. Returns False for any other medium."""
+    with open(path, 'r+b') as f:
+        data = f.read()
+        if not data.startswith(b'FLEET-CONFIG-V1') or b'\nend\n' not in data:
+            return False
+        line = b'download=extension registry.example/extension@sha256:' + hashlib.sha256(b'unpinned').hexdigest().encode() + b'\n'
+        text = data.rstrip(b'\x00').replace(b'\nend\n', b'\n' + line + b'end\n')
+        if len(text) > len(data):
+            return False
+        f.seek(0)
+        f.write(text.ljust(len(data), b'\x00'))
+    return True
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect: the response then fails the fetch."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def fetch(url, path):
+    """Fetch a medium the way a BMC does: HTTPS only, to a literal IPv4
+    endpoint, verifying the lab media service's certificate. Returns the
+    byte count."""
+    u = urllib.parse.urlsplit(url)
+    if u.scheme != 'https' or u.username or u.password or u.query or u.fragment:
+        raise ValueError('media must be fetched over HTTPS without credentials or a query')
+    ipaddress.IPv4Address(u.hostname)
+    context = ssl.create_default_context(cafile=MEDIA_CA)
+    # No proxy, and no redirect, which could lead away from HTTPS to the
+    # literal address.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context), NoRedirect())
+    tmp = path + '.part'
+    with opener.open(url, timeout=25) as r, open(tmp, 'wb') as f:
+        n = 0
+        while True:
+            chunk = r.read(1 << 20)
+            if not chunk:
+                break
+            n += len(chunk)
+            if n > MEDIA_LIMIT:
+                raise ValueError('medium exceeds the size bound')
+            f.write(chunk)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    return n
 
 
 def error(status, message):
@@ -222,17 +488,27 @@ def create_app(targets, state, credentials, boot_ip):
 
     def publish(sid, power=None):
         m = cs.members[sid]
-        m['UUID'] = targets[sid]['uuid']
+        current = faults.read()
+        # Lab fault: the BMC reports another server, as after a board swap.
+        m['UUID'] = current.get('swapIdentity', {}).get(sid, targets[sid]['uuid'])
+        # The serial the target's synthetic Device records, so commissioning
+        # can match the chassis to the Device.
+        m['SerialNumber'] = targets[sid]['serial']
         m['Name'] = targets[sid]['name']
         m['Manufacturer'] = 'DMTF Redfish Interface Emulator (Fleet lab adapter)'
         m['Model'] = 'libvirt/QEMU lab target'
+        m['VirtualMedia'] = {'@odata.id': '/redfish/v1/Systems/%s/VirtualMedia' % sid}
         m['Boot'] = dict(lab.nvram[sid], BootSourceOverrideMode='Legacy', **{
             'BootSourceOverrideTarget@Redfish.AllowableValues': list(BOOT_TARGETS),
             'BootSourceOverrideEnabled@Redfish.AllowableValues': list(BOOT_ENABLED)})
         m['Storage'] = {'@odata.id': '/redfish/v1/Systems/%s/Storage' % sid}
         if power:
             m['PowerState'] = power
-        hidden = set(faults.read().get('hideResetTypes', []))
+        if sid in lab.last_reset and sid not in current.get('hideResetTime', []):
+            m['LastResetTime'] = lab.last_reset[sid]
+        else:
+            m.pop('LastResetTime', None)
+        hidden = set(current.get('hideResetTypes', []))
         rai.members[sid]['Parameters'][0]['AllowableValues'] = [v for v in RESET_TYPES if v not in hidden]
 
     for sid in targets:
@@ -270,6 +546,18 @@ def create_app(targets, state, credentials, boot_ip):
             return None
         return faults.update(fn)
 
+    firmware = load_firmware()
+    inventory = '/redfish/v1/UpdateService/FirmwareInventory'
+    firmware_docs = {
+        '/redfish/v1/UpdateService': {'@odata.id': '/redfish/v1/UpdateService', '@odata.type': '#UpdateService.v1_11_0.UpdateService',
+                                      'Id': 'UpdateService', 'Name': 'Update Service', 'FirmwareInventory': {'@odata.id': inventory}},
+        inventory: {'@odata.id': inventory, '@odata.type': '#SoftwareInventoryCollection.SoftwareInventoryCollection', 'Name': 'Firmware Inventory',
+                    'Members@odata.count': len(firmware), 'Members': [{'@odata.id': inventory + '/' + f['Id']} for f in firmware]},
+    }
+    for f in firmware:
+        firmware_docs[inventory + '/' + f['Id']] = dict(f, **{'@odata.id': inventory + '/' + f['Id'], '@odata.type': '#SoftwareInventory.v1_10_0.SoftwareInventory',
+                                                              'Status': {'State': 'Enabled', 'Health': 'OK'}, 'Updateable': False})
+
     @g.app.before_request
     def guard():
         request_context.principal, request_context.detail = 'anonymous', {}
@@ -290,6 +578,11 @@ def create_app(targets, state, credentials, boot_ip):
             if request.method != 'GET':
                 return error(405, 'lab Storage is read-only')
             return storage(s.group(1), s.group(2), s.group(3))
+        if path in firmware_docs:
+            return (firmware_docs[path], 200) if request.method == 'GET' else error(405, 'the lab firmware inventory is read-only')
+        v = re.fullmatch(r'/redfish/v1/Systems/([^/]+)/VirtualMedia(?:/([^/]+)(/Actions/VirtualMedia\.(InsertMedia|EjectMedia))?)?', path)
+        if v and v.group(1) in targets:
+            return virtual_media(v.group(1), v.group(2), v.group(4))
         m = re.fullmatch(r'/redfish/v1/Systems/([^/]+)(/Actions/ComputerSystem\.Reset|/ResetActionInfo)?', path)
         if not m:
             return None
@@ -342,6 +635,94 @@ def create_app(targets, state, credentials, boot_ip):
         request_context.detail = {'boot': current}
         return cs.members[sid], 200
 
+    def media_resource(sid, dev):
+        state = lab.media[sid][dev]
+        base = '/redfish/v1/Systems/%s/VirtualMedia/%s' % (sid, dev)
+        return {'@odata.id': base, '@odata.type': '#VirtualMedia.v1_6_0.VirtualMedia', 'Id': dev, 'Name': 'Virtual ' + dev,
+                'MediaTypes': ['CD', 'DVD'], 'Inserted': state['Inserted'], 'Image': state['Image'], 'WriteProtected': True,
+                'TransferProtocolType': 'HTTPS' if state['Inserted'] else None, 'ConnectedVia': 'URI' if state['Inserted'] else 'NotConnected',
+                'Actions': {'#VirtualMedia.InsertMedia': {'target': base + '/Actions/VirtualMedia.InsertMedia'},
+                            '#VirtualMedia.EjectMedia': {'target': base + '/Actions/VirtualMedia.EjectMedia'}}}
+
+    def virtual_media(sid, dev, action):
+        devices = [d for d, _ in MEDIA_DEVICES]
+        if dev is None:
+            if request.method != 'GET':
+                return error(405, 'method not allowed')
+            base = '/redfish/v1/Systems/%s/VirtualMedia' % sid
+            return {'@odata.id': base, '@odata.type': '#VirtualMediaCollection.VirtualMediaCollection', 'Name': 'Virtual media',
+                    'Members': [{'@odata.id': base + '/' + d} for d in devices], 'Members@odata.count': len(devices)}, 200
+        if dev not in devices:
+            return error(404, 'no such virtual media device')
+        if action is None:
+            if request.method != 'GET':
+                return error(405, 'method not allowed')
+            return media_resource(sid, dev), 200
+        if request.method != 'POST':
+            return error(405, 'method not allowed')
+        body = request.get_json(force=True, silent=True)
+        if not isinstance(body, dict):
+            return error(400, 'a JSON object is required')
+        if action == 'InsertMedia':
+            if not set(body) <= {'Image', 'Inserted', 'WriteProtected', 'TransferProtocolType', 'TransferMethod'} or not isinstance(body.get('Image'), str) or body.get('Inserted', True) is not True:
+                return error(400, 'unsupported InsertMedia parameters')
+            if body.get('TransferProtocolType', 'HTTPS') != 'HTTPS':
+                return error(400, 'only HTTPS media are accepted')
+            url = body['Image']
+            request_context.detail = {'media': dev, 'urlSHA256': hashlib.sha256(url.encode()).hexdigest()}
+            # The device state is read and changed under LOCK, so two inserts
+            # cannot both be accepted.
+            with LOCK:
+                if lab.media[sid][dev]['Inserted']:
+                    return error(400, 'a medium is already inserted')
+                # A BMC accepts the mount, then fetches the medium. The
+                # insert's lab fault, which only a config medium takes, is
+                # chosen now and recorded with the insert; the fetch applies it.
+                fault, stray = None, None
+                if urllib.parse.urlsplit(url).path.split('/')[3:4] == ['config']:
+                    if take('corruptConfig', lambda f: f.get('system') == sid):
+                        # Lab fault: the medium the BMC holds carries another
+                        # report token than the one the media service served.
+                        fault = 'corrupt-config-token'
+                    elif take('addDownload', lambda f: f.get('system') == sid):
+                        # Lab fault: the medium the BMC holds lists a download
+                        # the operation never pinned.
+                        fault = 'add-config-download'
+                    elif stray := take('straySource', lambda f: f.get('system') == sid):
+                        # Lab fault: another server in the site's ranges posts
+                        # the report with the right token before the Machine
+                        # does.
+                        fault = 'add-stray-source'
+                insert = os.urandom(8).hex()
+                path = os.path.join(MEDIA_DIR, '%s-%s-%s.img' % (targets[sid]['domain'], dev, insert))
+                lab.media[sid][dev] = {'Inserted': True, 'Image': url, 'file': None, 'insert': insert}
+                lab.save()
+                lab.fetch_medium(sid, dev, insert, url, path, fault, stray)
+            request_context.detail['effect'] = 'inserted'
+            if fault:
+                request_context.detail['fault'] = fault
+            return '', 204
+        if set(body) - {'Inserted'}:
+            return error(400, 'unsupported EjectMedia parameters')
+        with LOCK:
+            # The state ejected, and the file removed, are the ones inserted
+            # now, not before LOCK was taken.
+            state = lab.media[sid][dev]
+            drop = take('dropEject', lambda f: f.get('system') == sid and f.get('device') == dev) if state['Inserted'] else None
+            effect = 'none'
+            if state['Inserted']:
+                if state.get('file'):
+                    remove(state['file'])
+                lab.media[sid][dev] = {'Inserted': False, 'Image': None, 'file': None}
+                lab.save()
+                effect = 'ejected'
+        request_context.detail = {'media': dev, 'effect': effect}
+        if drop:
+            # Lab fault: the eject is applied, the response is withheld past the client timeout.
+            request_context.detail['fault'] = 'drop-response-after-effect'
+            time.sleep(min(int(drop.get('seconds', 45)), 120))
+        return '', 204
+
     def reset(sid):
         body = request.get_json(force=True, silent=True)
         kind = body.get('ResetType') if isinstance(body, dict) and set(body) == {'ResetType'} else None
@@ -349,20 +730,31 @@ def create_app(targets, state, credentials, boot_ip):
         if kind not in allowed:
             return error(400, 'unsupported ResetType')
         domain = targets[sid]['domain']
+        withheld = take('dropRequest', lambda f: f.get('system') == sid and f.get('resetType') == kind)
+        if withheld:
+            # Lab fault: the request is withheld past the client timeout and
+            # never applied.
+            request_context.detail = {'resetType': kind, 'effect': 'none', 'fault': 'drop-request'}
+            time.sleep(min(int(withheld.get('seconds', 45)), 120))
+            return error(503, 'lab BMC dropped the request')
         try:
             with LOCK:
                 power = lab.power(sid)
                 effect = 'none'
                 if kind in ('ForceOff', 'ForceRestart') and power != 'Off':
-                    virsh('destroy', domain)
+                    # A power-on still waiting for media has started nothing.
+                    if lab.pending.pop(sid, None) is None:
+                        virsh('destroy', domain)
                     effect = 'destroyed'
                 if kind in ('On', 'ForceRestart') and (kind == 'ForceRestart' or power == 'Off'):
-                    effect = 'started:' + lab.power_on(sid)
+                    # Answer at once; the target starts once its media are
+                    # fetched, so a slow fetch never outlasts the request.
+                    effect = 'started:' + (lab.defer_power_on(sid) if lab.fetching(sid) else lab.power_on(sid))
                 publish(sid, lab.power(sid))
         except LibvirtError as e:
             return error(503, 'lab hardware unavailable: %s' % e)
         request_context.detail = {'resetType': kind, 'effect': effect}
-        drop = take('dropResponse', lambda f: f.get('system') == sid and f.get('resetType') == kind) if effect.startswith('started') else None
+        drop = take('dropResponse', lambda f: f.get('system') == sid and f.get('resetType') == kind) if effect != 'none' else None
         if drop:
             # Lab fault: the effect is applied, the response is withheld past the client timeout.
             request_context.detail['fault'] = 'drop-response-after-effect'
@@ -370,9 +762,19 @@ def create_app(targets, state, credentials, boot_ip):
         return '', 204
 
     @g.app.after_request
+    def link_update_service(response):
+        # Upstream's service root names no UpdateService; link the adapter's.
+        if request.method == 'GET' and (request.path.rstrip('/') or '/') == '/redfish/v1' and response.status_code == 200:
+            root = response.get_json(silent=True)
+            if isinstance(root, dict):
+                root['UpdateService'] = {'@odata.id': '/redfish/v1/UpdateService'}
+                response.set_data(json.dumps(root))
+        return response
+
+    @g.app.after_request
     def audit(response):
         entry = {'at': now(), 'method': request.method, 'path': request.path, 'status': response.status_code,
-                 'principal': getattr(request_context, 'principal', 'anonymous')}
+                 'principal': getattr(request_context, 'principal', 'anonymous'), 'client': client(request.headers.get('User-Agent', ''))}
         entry.update(getattr(request_context, 'detail', {}))
         with LOCK, open(audit_path, 'a') as f:
             f.write(json.dumps(entry, sort_keys=True) + '\n')
@@ -381,6 +783,11 @@ def create_app(targets, state, credentials, boot_ip):
         return response
 
     return g.app
+
+
+def load_firmware():
+    with open(os.path.join(CONFIG_DIR, 'firmware.json')) as f:
+        return json.load(f)
 
 
 def load_targets():
@@ -393,16 +800,33 @@ def fault_cli(args):
     if args[:1] == ['drop-response'] and len(args) in (4, 5):
         skip = int(args[4]) if len(args) == 5 else 0
         faults.update(lambda v: v.setdefault('dropResponse', []).append({'system': args[1], 'resetType': args[2], 'seconds': int(args[3]), 'skip': skip}))
+    elif args[:1] == ['drop-eject'] and len(args) == 4:
+        faults.update(lambda v: v.setdefault('dropEject', []).append({'system': args[1], 'device': args[2], 'seconds': int(args[3])}))
+    elif args[:1] == ['stray-source'] and len(args) == 3:
+        faults.update(lambda v: v.setdefault('straySource', []).append({'system': args[1], 'address': args[2]}))
+    elif args[:1] == ['add-download'] and len(args) == 2:
+        faults.update(lambda v: v.setdefault('addDownload', []).append({'system': args[1]}))
+    elif args[:1] == ['corrupt-config'] and len(args) == 2:
+        faults.update(lambda v: v.setdefault('corruptConfig', []).append({'system': args[1]}))
     elif args[:1] == ['reject-auth'] and len(args) == 2:
         faults.update(lambda v: v.__setitem__('rejectAuth', int(args[1])))
     elif args[:1] == ['hide-reset'] and len(args) == 2:
         faults.update(lambda v: v.setdefault('hideResetTypes', []).append(args[1]))
+    elif args[:1] == ['drop-request'] and len(args) in (4, 5):
+        skip = int(args[4]) if len(args) == 5 else 0
+        faults.update(lambda v: v.setdefault('dropRequest', []).append({'system': args[1], 'resetType': args[2], 'seconds': int(args[3]), 'skip': skip}))
+    elif args[:1] == ['swap-identity'] and len(args) == 3:
+        faults.update(lambda v: v.setdefault('swapIdentity', {}).__setitem__(args[1], args[2]))
+    elif args[:1] == ['hide-reset-time'] and len(args) == 2:
+        faults.update(lambda v: v.setdefault('hideResetTime', []).append(args[1]))
     elif args == ['clear']:
         faults.update(lambda v: v.clear())
     elif args == ['show']:
         pass
     else:
-        raise SystemExit('usage: fault drop-response SYSTEM RESETTYPE SECONDS [SKIP] | reject-auth COUNT | hide-reset TYPE | clear | show')
+        raise SystemExit('usage: fault drop-response SYSTEM RESETTYPE SECONDS [SKIP] | drop-request SYSTEM RESETTYPE SECONDS [SKIP]'
+                         ' | swap-identity SYSTEM UUID | hide-reset-time SYSTEM | drop-eject SYSTEM DEVICE SECONDS | corrupt-config SYSTEM | add-download SYSTEM'
+                         ' | reject-auth COUNT | hide-reset TYPE | clear | show')
     print(json.dumps(faults.read(), sort_keys=True))
 
 
@@ -411,6 +835,8 @@ def main():
         boot_ip = os.environ.get('FLEET_BOOT_IP', '')
         if not re.fullmatch(r'\d+\.\d+\.\d+\.\d+', boot_ip):
             raise SystemExit('FLEET_BOOT_IP must be the boot Service IPv4 address')
+        if ACCEL not in ('kvm', 'tcg'):
+            raise SystemExit('FLEET_LAB_ACCEL must be kvm or tcg')
         tls = (os.path.join(TLS_DIR, 'tls.crt'), os.path.join(TLS_DIR, 'tls.key'))
         create_app(load_targets(), STATE, CREDENTIALS, boot_ip).run(host='0.0.0.0', port=PORT, threaded=True, ssl_context=tls)
     elif sys.argv[1:2] == ['fault']:

@@ -182,6 +182,40 @@ func TestHandlerStatusWritesPreserveStatusPower(t *testing.T) {
 	}
 }
 
+// TestHandlerAcceptsUnmanagedOrOffPower requires the synthetic provider to
+// hand off a claim that leaves power unset, so Fleet does not manage it, or
+// asks for Off, and to refuse one that asks for On.
+func TestHandlerAcceptsUnmanagedOrOffPower(t *testing.T) {
+	s := startStack(t)
+	s.server(1)
+	s.server(2)
+	handler := s.handler()
+	for _, tt := range []struct {
+		name, state, phase, condition, reason string
+		status                                metav1.ConditionStatus
+	}{
+		{"power-unset", "", "Ready", "Ready", "PoweredOffHandoff", metav1.ConditionTrue},
+		{"power-off", "Off", "Ready", "Ready", "PoweredOffHandoff", metav1.ConditionTrue},
+		{"power-on", "On", "Pending", "Accepted", "UnsupportedSyntheticRequest", metav1.ConditionFalse},
+	} {
+		claim := s.claim(tt.name)
+		if tt.state != "" {
+			current := s.get(claim)
+			current.Spec.PowerState = tt.state
+			if err := s.admin.Update(s.ctx, current); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := s.get(claim).Spec.PowerState; got != tt.state {
+			t.Fatalf("%s: powerState = %q, want %q", tt.name, got, tt.state)
+		}
+		drive(t, s.ctx, handler, consumerProject, claim, 2)
+		got := s.get(claim)
+		assertPhase(t, got, tt.phase)
+		assertCondition(t, got, tt.condition, tt.status, tt.reason)
+	}
+}
+
 func TestPublishedConsumerClaimAllocatesProviderMachine(t *testing.T) {
 	s := startStack(t)
 	device := s.server(1)
@@ -201,7 +235,7 @@ func TestPublishedConsumerClaimAllocatesProviderMachine(t *testing.T) {
 	localClass := &fleetv1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: sourceClass.Name, UID: "local-class-uid", Generation: 1, Annotations: provenance(sourceClass)}, Spec: fleetv1.MachineClassSpec{Source: &fleetv1.SourceReference{PublisherRef: tenancy.Project(provider.RouteName), Name: sourceClass.Name}}, Status: fleetv1.MachineClassStatus{EvaluatedRevision: revision, ResolvedClass: &fleetv1.ResolvedClass{ProfilePolicy: *sourceClass.Spec.ProfilePolicy}, Conditions: []metav1.Condition{publicationCondition("SourceResolved", metav1.ConditionTrue, 1, "AuthorizedSource", "resolved")}}}
 	localProfile := &fleetv1.MachineProfile{ObjectMeta: metav1.ObjectMeta{Name: sourceProfile.Name, UID: "local-profile-uid", Generation: 1, Annotations: provenance(sourceProfile)}, Spec: sourceProfile.Spec}
 	localProfile.Status.Conditions = []metav1.Condition{publicationCondition("Published", metav1.ConditionTrue, 1, "SourceCopied", "copied")}
-	claim := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "cross-project", UID: types.UID(uid(901))}, Spec: fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: localClass.Name}, MachineProfileRef: fleetv1.LocalReference{Name: localProfile.Name}, LocationRef: fleetv1.LocalReference{Name: locationName}, PowerState: "Off"}}
+	claim := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "cross-project", UID: types.UID(uid(901))}, Spec: fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: localClass.Name}, MachineProfileRef: fleetv1.LocalReference{Name: localProfile.Name}, LocationRef: fleetv1.LocalReference{Name: locationName}}}
 	consumerKube := fake.NewClientBuilder().WithScheme(stackScheme(t)).WithStatusSubresource(&fleetv1.Machine{}).WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default", UID: "namespace-uid"}}, localClass, localProfile, claim).Build()
 	handler := Handler{Public: consumerKube, Provider: s.admin, Allocator: s.allocator, Project: consumer, ProviderProject: provider, Location: locationName, Now: time.Now}
 
@@ -225,10 +259,11 @@ func TestPublishedConsumerClaimAllocatesProviderMachine(t *testing.T) {
 	if holder := s.custody(device.Name).Spec.Holder; holder.Type != ops.HolderAllocation || holder.AllocationRef.Name != allocated.Name {
 		t.Fatalf("holder = %+v", holder)
 	}
-	capacity := s.capacity(device.Name)
-	if c := apiMeta.FindStatusCondition(capacity.Status.Conditions, "Available"); c == nil || c.Status != metav1.ConditionFalse {
-		t.Fatalf("provider capacity not marked allocated: %#v", capacity.Status.Conditions)
-	}
+	// The capacity projector, not the handler, withdraws the offer.
+	s.until("the projector withdraws the allocated capacity", func() bool {
+		c := apiMeta.FindStatusCondition(s.capacity(device.Name).Status.Conditions, "Available")
+		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == "Held"
+	})
 
 	if err := consumerKube.Delete(s.ctx, &got); err != nil {
 		t.Fatal(err)
@@ -242,10 +277,10 @@ func TestPublishedConsumerClaimAllocatesProviderMachine(t *testing.T) {
 	if holder := s.custody(device.Name).Spec.Holder; holder.Type != ops.HolderNone {
 		t.Fatalf("holder after release = %+v", holder)
 	}
-	capacity = s.capacity(device.Name)
-	if c := apiMeta.FindStatusCondition(capacity.Status.Conditions, "Available"); c == nil || c.Status != metav1.ConditionTrue {
-		t.Fatalf("provider capacity did not become reusable: %#v", capacity.Status.Conditions)
-	}
+	s.until("the projector offers the released capacity again", func() bool {
+		c := apiMeta.FindStatusCondition(s.capacity(device.Name).Status.Conditions, "Available")
+		return c != nil && c.Status == metav1.ConditionTrue
+	})
 }
 
 func (s *stack) capacity(device string) *fleetv1.MachineCapacity {
@@ -312,7 +347,7 @@ func TestAClassFromAnotherPublisherIsRejected(t *testing.T) {
 		localClass := &fleetv1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: sourceClass.Name, UID: "local-class-uid", Generation: 1, Annotations: provenance(sourceClass)}, Spec: fleetv1.MachineClassSpec{Source: &fleetv1.SourceReference{PublisherRef: publisher, Name: sourceClass.Name}}, Status: fleetv1.MachineClassStatus{EvaluatedRevision: revision, ResolvedClass: &fleetv1.ResolvedClass{ProfilePolicy: *sourceClass.Spec.ProfilePolicy}, Conditions: []metav1.Condition{publicationCondition("SourceResolved", metav1.ConditionTrue, 1, "AuthorizedSource", "resolved")}}}
 		localProfile := &fleetv1.MachineProfile{ObjectMeta: metav1.ObjectMeta{Name: sourceProfile.Name, UID: "local-profile-uid", Generation: 1, Annotations: provenance(sourceProfile)}, Spec: sourceProfile.Spec}
 		localProfile.Status.Conditions = []metav1.Condition{publicationCondition("Published", metav1.ConditionTrue, 1, "SourceCopied", "copied")}
-		claim := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "cross-project", UID: types.UID(uid(910 + i))}, Spec: fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: localClass.Name}, MachineProfileRef: fleetv1.LocalReference{Name: localProfile.Name}, LocationRef: fleetv1.LocalReference{Name: locationName}, PowerState: "Off"}}
+		claim := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "cross-project", UID: types.UID(uid(910 + i))}, Spec: fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: localClass.Name}, MachineProfileRef: fleetv1.LocalReference{Name: localProfile.Name}, LocationRef: fleetv1.LocalReference{Name: locationName}}}
 		consumerKube := fake.NewClientBuilder().WithScheme(stackScheme(t)).WithStatusSubresource(&fleetv1.Machine{}).WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default", UID: "namespace-uid"}}, localClass, localProfile, claim).Build()
 		handler := Handler{Public: consumerKube, Provider: s.admin, Allocator: s.allocator, Project: consumer, ProviderProject: provider, Location: locationName, Now: time.Now}
 		handler.ReconcileEvent(s.ctx, projectRequest(consumer, claim))
@@ -324,5 +359,27 @@ func TestAClassFromAnotherPublisherIsRejected(t *testing.T) {
 		if allocated, err := s.allocator.Get(s.ctx, machineIdentity(consumer, claim)); err != nil || allocated != nil {
 			t.Fatalf("publisher %+v: allocation = %v, %v", publisher, allocated, err)
 		}
+	}
+}
+
+// TestInterfacesWithoutANetworkOwnerReserveNothing keeps a Machine that
+// requests network interfaces Pending, before any capacity is reserved,
+// while no network owner can attach a physical interface.
+func TestInterfacesWithoutANetworkOwnerReserveNothing(t *testing.T) {
+	s := startStack(t)
+	s.server(1)
+	handler := s.handler()
+	claim := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "networked"}, Spec: fleetv1.MachineSpec{
+		MachineClassRef: fleetv1.LocalReference{Name: className}, MachineProfileRef: fleetv1.LocalReference{Name: profileName}, LocationRef: fleetv1.LocalReference{Name: locationName}, PowerState: "Off",
+		NetworkInterfaces: []fleetv1.NetworkInterfaceRequest{{Name: "primary", Network: fleetv1.NamespacedReference{Name: "customer-a"}}},
+	}}
+	s.create(claim)
+	drive(t, s.ctx, handler, consumerProject, claim, 2)
+	got := s.get(claim)
+	assertPhase(t, got, "Pending")
+	assertCondition(t, got, "Accepted", metav1.ConditionTrue, "")
+	assertCondition(t, got, "Bound", metav1.ConditionFalse, "NetworkAttachmentUnsupported")
+	if allocation, err := s.allocator.Get(s.ctx, machineIdentity(consumerProject, claim)); err != nil || allocation != nil {
+		t.Fatalf("allocation = %v, %v: nothing may be reserved", allocation, err)
 	}
 }

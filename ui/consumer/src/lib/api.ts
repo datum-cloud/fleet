@@ -153,8 +153,9 @@ export interface CreateMachineInput {
   machineProfile: string;
 }
 
-// Deploying allocates a machine and hands it over powered off; installing an
-// OS is a separate Installation, which this plugin does not offer yet.
+// Deploying allocates a machine and leaves its power unmanaged, so Fleet never
+// forces a freshly installed server off; installing an OS is a separate
+// Installation, which this plugin does not offer yet.
 export function toRawMachine(input: CreateMachineInput): RawMachine {
   return {
     metadata: { name: input.name, namespace: MACHINE_NAMESPACE },
@@ -162,7 +163,6 @@ export function toRawMachine(input: CreateMachineInput): RawMachine {
       machineClassRef: { name: input.machineClass },
       machineProfileRef: { name: input.machineProfile },
       locationRef: { name: DEFAULT_LOCATION },
-      powerState: 'Off',
     },
   };
 }

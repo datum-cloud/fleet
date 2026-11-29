@@ -14,6 +14,7 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/bootaddress"
 	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/custody"
 )
@@ -69,7 +70,13 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 		if err := a.releaseQuota(ctx, allocation, machine); err != nil {
 			return false, err
 		}
+		if gone, err := a.releaseBootAddresses(ctx, allocation, true); err != nil || !gone {
+			return false, err
+		}
 		return true, a.setPhase(ctx, allocation, fleetv1.AllocationReleased)
+	}
+	if _, err := a.releaseBootAddresses(ctx, allocation, false); err != nil {
+		return false, err
 	}
 	if err := a.setPhase(ctx, allocation, fleetv1.AllocationReleasing); err != nil {
 		return false, err
@@ -77,11 +84,23 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 	if holder.Type == ops.HolderAllocation {
 		return false, a.Custody.BeginRelease(ctx, state.Name, allocation.Name)
 	}
-	// No mode provisions access, networks or addresses for a Machine, so
-	// those gates have nothing to release.
-	for _, gate := range []ops.ReleaseGate{ops.GateAccess, ops.GateNetwork, ops.GateAddress} {
-		if slices.Contains(holder.OpenGates, gate) {
-			return false, a.Custody.CloseGate(ctx, state.Name, allocation.Name, gate)
+	// No mode provisions access for a Machine, so that gate has nothing to
+	// release.
+	if slices.Contains(holder.OpenGates, ops.GateAccess) {
+		return false, a.Custody.CloseGate(ctx, state.Name, allocation.Name, ops.GateAccess)
+	}
+	// The network owner keeps each interface claim until it detached the
+	// port and returned or retained the addresses, so absence closes both
+	// gates.
+	if slices.Contains(holder.OpenGates, ops.GateNetwork) || slices.Contains(holder.OpenGates, ops.GateAddress) {
+		gone, err := a.releaseNetwork(ctx, allocation)
+		if err != nil || !gone {
+			return false, err
+		}
+		for _, gate := range []ops.ReleaseGate{ops.GateNetwork, ops.GateAddress} {
+			if slices.Contains(holder.OpenGates, gate) {
+				return false, a.Custody.CloseGate(ctx, state.Name, allocation.Name, gate)
+			}
 		}
 	}
 	if slices.Contains(holder.OpenGates, ops.GateOperations) {
@@ -105,6 +124,147 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 		return false, a.Custody.CloseGate(ctx, state.Name, allocation.Name, ops.GateQuota)
 	}
 	return false, nil
+}
+
+// releaseBootAddresses releases the boot addresses, then detaches the boot
+// NICs, of the allocation's ended operations, each with its requester's
+// client and through the source of its claim's kind, and reports whether
+// none remain of any kind. An operation's claims count as gone only once
+// both are verified. The operations come from the claims that remain and
+// from the allocation's record of the claims it made, so a release is
+// verified again after its claim, or its operation, is gone; a record is
+// removed only once its release is verified. A held operation keeps its claim, because a silent DHCP
+// instance may still serve its address, and so does an operation not yet
+// created. The hold names the held operation, and, after a retry that also
+// ended unknown, the original operation as its retry name; both keep their
+// claims. Custody is read after the operation, because the coordinator writes
+// a hold before it copies OutcomeUnknown to the operation. With all, it
+// deletes every claim: the Device left the allocation, so no operation of it
+// is held or can still be created.
+func (a *Allocator) releaseBootAddresses(ctx context.Context, allocation *fleetv1.MachineAllocation, all bool) (bool, error) {
+	none := true
+	var verified []fleetv1.BootClaimRecord
+	type requester struct {
+		claimer  bootaddress.Source
+		implicit bool
+		api      client.Client
+		kind     string
+		new      func() ops.Operation
+	}
+	var pairs []requester
+	for _, known := range a.releaseSources(a.Provider, "DeviceInstallation") {
+		pairs = append(pairs, requester{known.source, known.implicit, a.Provider, "DeviceInstallation", func() ops.Operation { return &ops.DeviceInstallation{} }})
+	}
+	for _, known := range a.releaseSources(a.Releaser, "DeviceWipe") {
+		pairs = append(pairs, requester{known.source, known.implicit, a.Releaser, "DeviceWipe", func() ops.Operation { return &ops.DeviceWipe{} }})
+	}
+	for _, pair := range pairs {
+		operations, err := pair.claimer.Operations(ctx, allocation.Name)
+		if pair.implicit && absentAPI(err) {
+			// No IPAM API, so no IPAM claim to release.
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		surviving := slices.Clone(operations)
+		for _, name := range recordedBootClaims(allocation, pair.kind, pair.claimer.ClaimKind()) {
+			if !slices.Contains(operations, name) {
+				operations = append(operations, name)
+			}
+		}
+		for _, name := range operations {
+			recordOnly := false
+			if !all {
+				operation := pair.new()
+				err := pair.api.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: name}, operation)
+				switch {
+				case apierrors.IsNotFound(err) && slices.Contains(surviving, name):
+					// A claim whose operation does not exist yet stays: its
+					// requester may still create the operation.
+					none = false
+					continue
+				case apierrors.IsNotFound(err):
+					// A record with neither a claim nor an operation, such as
+					// one whose attach failed before any claim was made, is
+					// verified now and cleared once verified. Its requester
+					// may be creating the claim, so this only reads.
+					recordOnly = true
+				case err != nil:
+					return false, err
+				default:
+					if !operation.OperationStatus().Phase.Ended() {
+						none = false
+						continue
+					}
+					held, err := a.held(ctx, allocation, name)
+					if err != nil {
+						return false, err
+					}
+					if held {
+						none = false
+						continue
+					}
+				}
+			}
+			claimKind := pair.claimer.ClaimKind()
+			record := fleetv1.BootClaimRecord{OperationKind: pair.kind, Operation: name,
+				Claim: fleetv1.TypedReference{APIGroup: claimKind.Group, Kind: claimKind.Kind, Name: bootaddress.ClaimName(name)}}
+			if recordOnly {
+				lingering, ok := pair.claimer.(bootaddress.Lingering)
+				if !ok {
+					none = false
+					continue
+				}
+				released, err := lingering.Released(ctx, name)
+				if err != nil {
+					return false, err
+				}
+				if !released {
+					none = false
+					continue
+				}
+				verified = append(verified, record)
+				continue
+			}
+			released, err := pair.claimer.Release(ctx, name)
+			if err != nil {
+				return false, err
+			}
+			if !released {
+				none = false
+				continue
+			}
+			detached, err := pair.claimer.Detach(ctx, name)
+			if err != nil {
+				return false, err
+			}
+			none = none && detached
+			if detached {
+				verified = append(verified, record)
+			}
+		}
+	}
+	if kept := slices.DeleteFunc(slices.Clone(allocation.Status.BootClaims), func(record fleetv1.BootClaimRecord) bool {
+		return slices.Contains(verified, record)
+	}); len(kept) != len(allocation.Status.BootClaims) {
+		allocation.Status.BootClaims = kept
+		if err := a.Provider.Status().Update(ctx, allocation); err != nil {
+			return false, err
+		}
+	}
+	return none, nil
+}
+
+// held reports whether custody's recovery hold names the operation, as the
+// held operation or as the original of a held retry.
+func (a *Allocator) held(ctx context.Context, allocation *fleetv1.MachineAllocation, operation string) (bool, error) {
+	state := &ops.DeviceCustody{}
+	if err := a.Releaser.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, state); err != nil {
+		return false, err
+	}
+	hold := state.Spec.RecoveryHold
+	return hold != nil && (hold.Name == operation || hold.RetryName == operation), nil
 }
 
 func (a *Allocator) releaseQuota(ctx context.Context, _ *fleetv1.MachineAllocation, machine Machine) error {
@@ -238,6 +398,12 @@ func (a *Allocator) wipe(ctx context.Context, allocation *fleetv1.MachineAllocat
 			return err
 		}
 	}
+	// A wipe network-boots, the only method it has. Where the site offers
+	// no network boot, or has not reported what it offers, nothing claims a
+	// boot address and no wipe is made.
+	if err := a.offersNetworkBoot(ctx, allocation); err != nil {
+		return err
+	}
 	if current := allocation.Status.Wipe; current == nil || *current != reference {
 		allocation.Status.Wipe = &reference
 		if err := a.Provider.Status().Update(ctx, allocation); err != nil {
@@ -252,16 +418,25 @@ func (a *Allocator) wipe(ctx context.Context, allocation *fleetv1.MachineAllocat
 			Policy:            pin.CleaningPolicyReference,
 			Assurance:         pin.Spec.Assurance,
 			Drives:            plan,
+			BootInterface:     allocation.Spec.BootInterface,
 		},
 	}
-	err = a.createOnce(ctx, a.Releaser, wipe, &ops.DeviceWipe{})
-	if errors.Is(err, ErrConflict) {
-		// A wipe with this name exists with another plan: a crash lost the
-		// response, and discovery changed before the retry. Admission plans
-		// that wipe again, so it stands.
-		return nil
+	// An existing wipe keeps the boot address it was created with, which may
+	// already be released.
+	existing := &ops.DeviceWipe{}
+	if err := a.Releaser.Get(ctx, client.ObjectKeyFromObject(wipe), existing); err == nil {
+		wipe.Spec.BootNetwork = existing.Spec.BootNetwork
+		wipe.Spec.Drives = existing.Spec.Drives
+		return matchExisting(wipe, existing)
+	} else if !apierrors.IsNotFound(err) {
+		return err
 	}
-	return err
+	network, err := a.bootNetwork(ctx, a.wipeClaims(), allocation, "DeviceWipe", reference.Name)
+	if err != nil {
+		return err
+	}
+	wipe.Spec.BootNetwork = network
+	return a.createOnce(ctx, a.Releaser, wipe, &ops.DeviceWipe{})
 }
 
 // blockedReason is the Cleaning condition for a plan with a drive that
@@ -279,6 +454,26 @@ func blockedReason(plan []ops.PlannedDrive) *metav1.Condition {
 		}
 		return &metav1.Condition{Type: ConditionCleaning, Status: metav1.ConditionFalse, Reason: reason,
 			Message: fmt.Sprintf("drive %s (%s) cannot be cleaned", d.Name, d.SerialNumber)}
+	}
+	return nil
+}
+
+// offersNetworkBoot reports ErrNoWipeMethod unless every site serving the
+// allocation's Device offers network boot, and ErrDeliveryUnknown while a
+// serving site has no current declaration.
+func (a *Allocator) offersNetworkBoot(ctx context.Context, allocation *fleetv1.MachineAllocation) error {
+	device := &inventory.Device{}
+	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, device); err != nil {
+		return err
+	}
+	offered, known, err := custody.Offered(ctx, a.Sites, device)
+	switch {
+	case err != nil:
+		return err
+	case !known:
+		return ErrDeliveryUnknown
+	case !custody.NetworkBootOffered(offered):
+		return ErrNoWipeMethod
 	}
 	return nil
 }

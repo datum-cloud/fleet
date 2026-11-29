@@ -4,5 +4,9 @@ resources:
   - devicecustody.yaml
   - deviceinstallation.yaml
   - devicewipe.yaml
+  - devicepoweroperation.yaml
   - devicerecovery.yaml
   - cleaningpolicy.yaml
+  - devicecommissioning.yaml
+  - devicecommissioningplan.yaml
+  - devicecommissioningplanapproval.yaml
