@@ -353,8 +353,11 @@ with tempfile.TemporaryDirectory() as tmp:
     receipt = 'ab' * 32
     traced = subprocess.run(['sh', '-xc', "printf 'FLEET-PARTITIONED:%s\\n' \"$1\"", 'sh', receipt], text=True, capture_output=True)
     log = traced.stderr + '[    1.5] vda: vda1\n' + traced.stdout.replace('FLEET-', '[    1.6] virtio_blk: ok FLEET-', 1)
-    check('init prints the partition marker after sfdisk', "sfdisk /dev/vda\n# One line" in (root / 'hack/local-vm/init').read_text()
-          and "printf 'FLEET-PARTITIONED:%s\\n' \"$receipt\"" in (root / 'hack/local-vm/init').read_text())
+    init = (root / 'hack/local-vm/init').read_text().splitlines()
+    commands = [line for line in init if line.strip() and not line.lstrip().startswith('#')]
+    check('init prints the partition marker after sfdisk', any(
+        partition.endswith('| sfdisk /dev/$disk') and marker == "printf 'FLEET-PARTITIONED:%s\\n' \"$receipt\""
+        for partition, marker in zip(commands, commands[1:])))
     check('partition marker ignores its own trace', 'FLEET-PARTITIONED:' in traced.stderr and partitioned.findall(log) == [receipt], log)
     check('partition marker counts a second partition', partitioned.findall(log + traced.stdout) == [receipt, receipt])
     for name, text in (('steps', steps), ('evidence', evidence), ('harness', harness.read_text())):
