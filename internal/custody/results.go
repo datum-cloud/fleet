@@ -174,6 +174,12 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 			}
 			evidence = canonical
 		}
+		if result.Phase == ops.PhaseSucceeded && kind.ProvesSuccess != nil {
+			if err := kind.ProvesSuccess(operation, evidence); err != nil {
+				c.holdUnknown(custody, *active, ReasonInvalidEvidence, "the evidence does not prove the success: "+err.Error(), evidence)
+				return nil
+			}
+		}
 		switch result.Phase {
 		case ops.PhaseOutcomeUnknown:
 			reason := result.Reason
@@ -184,7 +190,7 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 		case ops.PhaseFailed:
 			c.finishActive(custody, *active, ops.PhaseFailed, result.Reason, result.Message, evidence)
 		case ops.PhaseSucceeded:
-			if hold := spec.RecoveryHold; hold != nil && active.Settles != nil && *active.Settles == heldReference(*hold) {
+			if hold := spec.RecoveryHold; hold != nil && active.Settles != nil && *active.Settles == heldReference(*hold) && kind.settlesWith(evidence) {
 				spec.RecoveryHold = nil
 			}
 			c.finishActive(custody, *active, ops.PhaseSucceeded, result.Reason, result.Message, evidence)

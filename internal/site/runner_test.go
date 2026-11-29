@@ -193,7 +193,7 @@ func newFixture(t *testing.T, uuid string) *fixture {
 		Site: "site-example-a", Store: store, Results: NewResults(store),
 		Access: &RedfishAccess{
 			Credentials: fixedCredentials{credential: bmcdiscovery.Credential{Username: "operator", Password: "synthetic-secret", Pin: b.pin()}, found: true},
-			Targets:     StaticTargets{testDevice: {Device: "server-example-001", Endpoint: b.server.URL, SystemID: "A", SystemUUID: testUUID, MAC: testMAC}},
+			Targets:     StaticTargets{testDevice: {Device: "server-example-001", Endpoint: b.server.URL, SystemID: "A", SystemUUID: testUUID}},
 		},
 		Kinds: map[string]Kind{"DeviceInstallation": kind},
 		Poll:  10 * time.Millisecond,
@@ -253,7 +253,7 @@ func TestPinMismatchSendsNothing(t *testing.T) {
 	impostor := newBMC(t, testUUID)
 	// Enrollment and the snapshot name the impostor's endpoint, while the
 	// approved pin and the snapshot's key are the real BMC's.
-	f.access().Targets = StaticTargets{testDevice: {Endpoint: impostor.server.URL, SystemID: "A", SystemUUID: testUUID, MAC: testMAC}}
+	f.access().Targets = StaticTargets{testDevice: {Endpoint: impostor.server.URL, SystemID: "A", SystemUUID: testUUID}}
 	assignment := f.assignment(1, "op-pin")
 	assignment.Snapshot.BMCEndpoint = impostor.server.URL
 	result, err := f.runner.Run(context.Background(), assignment)
@@ -298,7 +298,7 @@ func TestIdentityMismatchSendsNothing(t *testing.T) {
 	// is contacted.
 	g := newFixture(t, testUUID)
 	moved := g.assignment(1, "op-moved")
-	moved.Snapshot.BootMACAddress = "02:00:00:00:00:99"
+	moved.Snapshot.BMCEndpoint = "https://192.0.2.99:443"
 	result, _ = g.runner.Run(context.Background(), moved)
 	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonDeviceIdentityMismatch || g.bmc.count(any_) != 0 {
 		t.Fatalf("result = %+v, requests %d", result, g.bmc.count(any_))
@@ -551,6 +551,47 @@ func TestALateStartIsStaleAndSendsNothing(t *testing.T) {
 	resumed.AdmittedAt = time.Now().Add(-time.Minute)
 	if result, _ := g.runner.Run(context.Background(), resumed); result.Phase != ops.PhaseSucceeded {
 		t.Fatalf("resumed result = %+v", result)
+	}
+}
+
+// TestRunWaitsForItsFenceWatcher proves the fence watcher has stopped, while
+// the worker still holds the run lock, by the time Run returns. A watcher
+// that outlives Run reads the store, which recreates the Device's directory
+// and lock file, after the worker is gone.
+func TestRunWaitsForItsFenceWatcher(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*fixture, *Assignment)
+		phase ops.Phase
+	}{
+		{name: "succeeded", phase: ops.PhaseSucceeded},
+		{name: "stale", phase: ops.PhaseFailed, setup: func(f *fixture, a *Assignment) {
+			f.runner.Kinds["DeviceInstallation"] = startingKind{f.kind}
+			a.AdmittedAt = time.Now().Add(-time.Minute)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, testUUID)
+			assignment := f.assignment(1, "op-watched")
+			if tc.setup != nil {
+				tc.setup(f, &assignment)
+			}
+			var stopped, unlocked atomic.Bool
+			f.runner.watchStopped = func() {
+				if lock, err := f.runner.Store.tryRunLock(testDevice); err == nil && lock != nil {
+					unlocked.Store(true)
+					lock.release()
+				}
+				stopped.Store(true)
+			}
+			result, err := f.runner.Run(context.Background(), assignment)
+			if err != nil || result.Phase != tc.phase {
+				t.Fatalf("result = %+v, %v", result, err)
+			}
+			if !stopped.Load() || unlocked.Load() {
+				t.Fatalf("Run returned with its fence watcher running (stopped=%v) or the run lock released first (%v)", stopped.Load(), unlocked.Load())
+			}
+		})
 	}
 }
 

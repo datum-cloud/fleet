@@ -106,6 +106,26 @@ func newClient(endpoint, user, password string, timeout time.Duration, tlsConfig
 	}}, nil
 }
 
+// SetUserAgent makes every request this client sends carry userAgent, so a
+// lab BMC's audit can tell its requests from another reader's. Without it the
+// client sends gofish's default. It must be called before the first request.
+func (c *Client) SetUserAgent(userAgent string) error {
+	if userAgent == "" || len(userAgent) > 128 || strings.ContainsFunc(userAgent, func(r rune) bool { return r < 0x20 || r > 0x7e }) {
+		return errors.New("redfish: a user agent must be 1 to 128 printable ASCII characters")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.api != nil {
+		return errors.New("redfish: the user agent must be set before the first request")
+	}
+	httpClient := *c.config.HTTPClient
+	g := httpClient.Transport.(guard)
+	g.userAgent = userAgent
+	httpClient.Transport = g
+	c.config.HTTPClient = &httpClient
+	return nil
+}
+
 func cleanPath(p string) (string, error) {
 	if (p != "/redfish/v1" && !strings.HasPrefix(p, "/redfish/v1/")) || strings.Contains(p, "..") || strings.ContainsAny(p, "?#\\ ") {
 		return "", fmt.Errorf("%w: unexpected resource path", ErrIdentity)
@@ -118,6 +138,7 @@ func cleanPath(p string) (string, error) {
 // mutation cannot carry a query.
 type guard struct {
 	scheme, host string
+	userAgent    string
 	next         http.RoundTripper
 }
 
@@ -131,6 +152,9 @@ func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	r = r.Clone(r.Context())
 	r.Header.Set("OData-Version", "4.0")
+	if g.userAgent != "" {
+		r.Header.Set("User-Agent", g.userAgent)
+	}
 	resp, err := g.next.RoundTrip(r)
 	if err != nil {
 		return nil, err
@@ -239,7 +263,10 @@ type Power struct {
 	State           string `json:"state"`
 	OverrideEnabled string `json:"overrideEnabled"`
 	OverrideTarget  string `json:"overrideTarget"`
-	etag            string
+	// LastResetTime is when the BMC reports the System last came out of a
+	// reset. It is zero when the BMC reports none or an unreadable time.
+	LastResetTime time.Time `json:"lastResetTime,omitzero"`
+	etag          string
 }
 
 // resetAction holds the annotations gofish decodes into unexported fields.
@@ -341,40 +368,8 @@ func (c *Client) Identify(ctx context.Context, t Target) (System, error) {
 	if err := json.Unmarshal(s.RawData, &raw); err != nil {
 		return System{}, classify(err)
 	}
-	reset := raw.Actions.Reset
-	target, err := cleanPath(reset.Target)
-	if err != nil || !strings.HasPrefix(target, sys.Path+"/") {
-		return System{}, fmt.Errorf("%w: ComputerSystem.Reset target not on the enrolled System", ErrUnsupported)
-	}
-	sys.ResetTarget = target
-	sys.ResetTypes = reset.Allowed
-	if len(sys.ResetTypes) == 0 && reset.Info != "" {
-		info, err := cleanPath(reset.Info)
-		if err != nil || !strings.HasPrefix(info, sys.Path+"/") {
-			return System{}, fmt.Errorf("%w: ActionInfo not on the enrolled System", ErrUnsupported)
-		}
-		// Not schemas.ActionInfo: its typed decode rejects the whole document
-		// for one off-schema property, as the DMTF emulator's string
-		// "Required": "true". Only the ResetType values are read.
-		resp, err := api.Get(info)
-		var ai struct {
-			Parameters []struct {
-				Name, DataType  string
-				AllowableValues []string
-			}
-		}
-		if err == nil {
-			err = json.NewDecoder(resp.Body).Decode(&ai)
-		}
-		schemas.DeferredCleanupHTTPResponse(resp)
-		if err != nil {
-			return System{}, classify(err)
-		}
-		for _, p := range ai.Parameters {
-			if p.Name == "ResetType" && (p.DataType == "" || p.DataType == "String") {
-				sys.ResetTypes = p.AllowableValues
-			}
-		}
+	if sys.ResetTarget, sys.ResetTypes, _, err = resetTypes(api, sys.Path, raw); err != nil {
+		return System{}, err
 	}
 	for _, b := range s.Boot.AllowableBootSourceOverrideTargetValues {
 		sys.BootTargets = append(sys.BootTargets, string(b))
@@ -391,8 +386,9 @@ func observe(api *gofish.APIClient, sys System) (Power, error) {
 	if s.ID != sys.ID || !strings.EqualFold(s.UUID, sys.UUID) {
 		return Power{}, fmt.Errorf("%w: retained System path changed identity", ErrIdentity)
 	}
+	lastReset, _ := time.Parse(time.RFC3339, s.LastResetTime)
 	return Power{State: string(s.PowerState), OverrideEnabled: string(s.Boot.BootSourceOverrideEnabled),
-		OverrideTarget: string(s.Boot.BootSourceOverrideTarget), etag: s.ODataEtag}, nil
+		OverrideTarget: string(s.Boot.BootSourceOverrideTarget), LastResetTime: lastReset.UTC(), etag: s.ODataEtag}, nil
 }
 
 // Observe reads the retained System again and re-checks its identity.

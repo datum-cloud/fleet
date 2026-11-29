@@ -15,7 +15,6 @@ const SPEC = {
   machineClassRef: { name: 'standard-metal' },
   machineProfileRef: { name: 'general-purpose-24c-128g' },
   locationRef: { name: 'us-central-1' },
-  powerState: 'Off',
 } as const;
 
 const PLACEMENT = { locationRef: { name: 'us-central-1' } };

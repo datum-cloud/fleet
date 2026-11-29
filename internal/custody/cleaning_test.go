@@ -37,7 +37,7 @@ func TestWipeAdmissionChecksThePlan(t *testing.T) {
 		wipe := &ops.DeviceWipe{}
 		wipe.Name, wipe.Namespace = WipeName("alloc-pm", 1), "default"
 		wipe.Spec = ops.DeviceWipeSpec{OperationEnvelope: envelope(device, releaseUser, allocated("alloc-pm")), Step: 1,
-			Policy: ops.CleaningPolicyReference{Name: "tenant-reuse-v1", Generation: 1, Digest: policyDigest}, Assurance: ops.AssuranceClear, Drives: e.plan(device, "alloc-pm")}
+			Policy: ops.CleaningPolicyReference{Name: "tenant-reuse-v1", Generation: 1, Digest: policyDigest}, BootInterface: "primary", Assurance: ops.AssuranceClear, Drives: e.wipePlan(device, "alloc-pm")}
 		// Drop the check the pinned rule requires.
 		wipe.Spec.Drives[0].Verify = nil
 		e.create(wipe)
@@ -62,7 +62,7 @@ func TestWipeAdmissionChecksThePlan(t *testing.T) {
 		wipe := &ops.DeviceWipe{}
 		wipe.Name, wipe.Namespace = WipeName("alloc-dm", 1), "default"
 		wipe.Spec = ops.DeviceWipeSpec{OperationEnvelope: envelope(device, releaseUser, allocated("alloc-dm")), Step: 1,
-			Policy: ops.CleaningPolicyReference{Name: "tenant-reuse-v1", Generation: 1, Digest: policyDigest}, Assurance: ops.AssuranceClear, Drives: plan}
+			Policy: ops.CleaningPolicyReference{Name: "tenant-reuse-v1", Generation: 1, Digest: policyDigest}, BootInterface: "primary", Assurance: ops.AssuranceClear, Drives: plan}
 		e.create(wipe)
 		fence := e.custody(device.Name).Spec.Fence
 		e.settle(device.Name)
@@ -113,7 +113,7 @@ func TestWipeAdmissionChecksThePlan(t *testing.T) {
 			wipe.Name, wipe.Namespace = WipeName("alloc-dr", 1), "default"
 			wipe.Labels = map[string]string{ops.LabelDeviceUID: string(device.UID)}
 			wipe.Spec = ops.DeviceWipeSpec{OperationEnvelope: envelope(device, releaseUser, allocated("alloc-dr")), Step: 1,
-				Policy: ops.CleaningPolicyReference{Name: "tenant-reuse-v1", Generation: 1, Digest: policyDigest}, Assurance: ops.AssuranceClear, Drives: drives}
+				Policy: ops.CleaningPolicyReference{Name: "tenant-reuse-v1", Generation: 1, Digest: policyDigest}, BootInterface: "primary", Assurance: ops.AssuranceClear, Drives: drives}
 			return wipe
 		}
 		held := newWipe(plan)
@@ -160,7 +160,7 @@ func TestWipeAdmissionChecksThePlan(t *testing.T) {
 		wipe := &ops.DeviceWipe{}
 		wipe.Name, wipe.Namespace = WipeName("alloc-du", 1), "default"
 		wipe.Spec = ops.DeviceWipeSpec{OperationEnvelope: envelope(device, releaseUser, allocated("alloc-du")), Step: 1,
-			Policy: ops.CleaningPolicyReference{Name: "tenant-reuse-v1", Generation: 1, Digest: policyDigest}, Assurance: ops.AssuranceClear, Drives: plan}
+			Policy: ops.CleaningPolicyReference{Name: "tenant-reuse-v1", Generation: 1, Digest: policyDigest}, BootInterface: "primary", Assurance: ops.AssuranceClear, Drives: plan}
 		e.create(wipe)
 		e.settle(device.Name)
 		e.requirePhase(wipe, ops.PhaseOutcomeUnknown, ReasonDriveUncovered)
