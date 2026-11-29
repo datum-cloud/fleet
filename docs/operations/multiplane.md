@@ -264,11 +264,10 @@ worker never resumes an installation under another. Evidence then requires both
 domain definitions and every QEMU command line to show the selected accelerator,
 and `summary.json` records it.
 
-On a labeled pull request the workflow runs each suite as two shards on
+On a labeled pull request the workflow runs the local VM and Redfish acceptance suites as two shards each on
 separate runners, so the result arrives in about half the time. Both shards
 build the same topology and run the same scenarios up to the Pod and Job
-lifecycle checks. The `flux` shard then runs the Flux scenarios: graph
-lifecycle, drift, restart, fail-closed and retention. The `release` shard runs
+lifecycle checks. The `flux` shard then runs volume retention; the four packaging scenarios run separately in Flux qualification. The `release` shard runs
 the reflection faults, release, reuse, deadline, rebuild, wrong-location and
 closed-boot scenarios. Each shard checks the evidence its scenarios produce:
 the `flux` shard leaves the Device allocated, so the release, wipe and final
@@ -276,13 +275,12 @@ custody checks run in the `release` shard. A local run defaults to `all` and
 runs every scenario in one topology.
 
 The split leaves one gap: in a pull request run, the release, reuse, deadline
-and rebuild scenarios never follow the Flux restart, fail-closed recovery and
-retention scenarios on the same topology, so a recovery that leaves kro or the
+and rebuild scenarios never follow the volume retention scenario on the same topology, so a recovery that leaves kro or the
 dispatcher subtly wrong would pass there. The nightly run and a manual run
 without `split` run the `all` group per mode, every scenario in order on one
 topology, which covers it:
 
-| Run | Groups per mode | Release scenarios after the Flux disruptions |
+| Run | Groups per mode | Release after volume retention |
 | --- | --- | --- |
 | Labeled pull request | `flux`, `release` | No |
 | Nightly | `all` | Yes |
@@ -315,8 +313,8 @@ mode-0700 `/tmp/fleet-multiplane.*` state directory (override the parent with
 | `phases.jsonl` | One record per bounded phase: name, status, exit code, bound, duration |
 | `failure-snapshot.json` | Failed or timed-out runs only: why the run stopped, recorded before its containers stop. It ships only if the secret scan passes |
 | `preflight.json` | Each prerequisite and readiness check |
-| `summary.json` | Written when the evidence checks pass, with `acceptance: evidence-verified`: allowlisted scenario evidence, operations, digests, receipt hashes, qualification flags. It does not say the run passed; `result.json` does |
-| `flux-verify.json`, `flux-initial.json`, `flux-rbac-restore.json`, `flux-drift.json`, `flux-graph-lifecycle.json`, `flux-restart.json`, `flux-fail-closed.json`, `flux-retention.json`, `flux-final.json`, `flux-ownership-final.json`, `flux-reconciles.json`, `flux-partition.json`, `flux-reflection-suspension.json`, `gitops-r<N>.SHA256SUMS` | Flux source revisions and digests, Ready/generation/revision of every Kustomization and HelmRelease, inventories and single-writer ownership, and each GitOps scenario ([details](gitops.md#acceptance-coverage)) |
+| `summary.json` | Written when the evidence checks pass, with `acceptance: evidence-verified` and the `suite` that ran: allowlisted scenario evidence, operations, digests, receipt hashes, qualification flags. It does not say the run passed; `result.json` does, and names the suite |
+| `flux-verify.json`, `flux-initial.json`, `flux-rbac-restore.json`, `flux-retention.json`, `flux-final.json`, `flux-ownership-final.json`, `flux-reconciles.json`, `flux-partition.json`, `flux-reflection-suspension.json`, `gitops-r<N>.SHA256SUMS` | Flux source revisions and digests, Ready/generation/revision of every Kustomization and HelmRelease, inventories and single-writer ownership, and each GitOps scenario ([details](gitops.md#acceptance-coverage)). The Flux qualification suite adds `flux-graph-lifecycle.json`, `flux-drift.json`, `flux-restart.json` and `flux-fail-closed.json` |
 | `kro-rbac.json` | kro's allowed and denied verbs and each admission probe's outcome |
 | `custody-crd-rules.json` | Each forbidden custody or operation write and whether the provider project API refused it, and that the CRDs were removed |
 | `kubernetes-execution.json` | kro version, image and RGD/instance state; Flux-owned site Deployments; retained volume identity; every worker Job's UID, conditions, Pods, exit codes and policies; per-operation RBAC |
@@ -495,20 +493,10 @@ The phases are then:
     - domains;
     - consumer A's Ready/Bound allocation.
 
-    The restarted observer must republish.
-
-    The GitOps phases follow:
-    - `flux-graph-lifecycle`: deleting the dispatcher removes only kro's
-      per-operation objects, and shared services and storage are untouched;
-    - `flux-drift`: Flux corrects drift, including the shared boot Service and
-      observer;
-    - `flux-restart`: controllers restart without duplicate effects;
-    - `flux-fail-closed`: a broken kro release blocks only the dispatcher
-      layers;
-    - `flux-retention`: the site volume is retained when its claim is
-      removed from the source.
-
-    See [acceptance coverage](gitops.md#acceptance-coverage).
+    The restarted observer must republish. Then `flux-retention` checks that
+    the site volume, with the journal, is retained when its claim is removed
+    from the source. The other GitOps behavior scenarios that once followed run
+    in the [Flux qualification suite](#flux-qualification-suite).
 11. **Invalid and stale results.** With the Karmada `HelmRelease` suspended and its
     controller stopped, the harness reopens the answered install handoff and
     substitutes one attribute of the real reflected result at a time: wrong
@@ -577,6 +565,42 @@ The phases are then:
     clusters at the last revision with nothing suspended, and repeats the
     single-writer ownership audit. After a pass, only exact-prefix resources are deleted, the
     inotify value is restored, and private credentials are removed.
+
+### Flux qualification suite
+
+`task multiplane:flux-qualification` (`run.sh --suite flux-qualification`)
+runs the GitOps behavior scenarios that test Fleet's Flux packaging rather
+than Fleet itself. It uses the same preflight, lock, fresh topology, Flux
+bootstrap and site install as the acceptance runs, and the same exit codes.
+Then it completes one installation without interruption, runs the scenarios,
+releases the Device and verifies the release:
+
+- `flux-graph-lifecycle`: deleting the dispatcher removes only kro's
+  per-operation objects, and shared services and storage are untouched;
+- `flux-drift`: Flux corrects drift, including the shared boot Service and
+  observer;
+- `flux-restart`: controllers restart without duplicate effects;
+- `flux-fail-closed`: a broken kro release blocks only the dispatcher layers.
+
+Each scenario checks that the delivered handoff's Job, the journal, the volume
+and custody are unchanged ([coverage](gitops.md#acceptance-coverage)). The
+acceptance runs keep Flux bootstrap, site install, `flux-verify`, every Flux
+fault guard, `flux-retention` and `flux-final`, so they still prove the
+services Fleet runs on are Flux-installed, single-writer and converged, and
+that the journal volume survives its source. The suite does not repeat
+`flux-retention`.
+
+Run the suite, and require it to pass, when a change touches any of the
+following:
+
+- the Flux, kro or site packaging under `config/`;
+- the Flux harness, `flux.py`, or the suite's own phases;
+- the pinned Flux, kro or Karmada versions.
+
+Also run it once on the exact head before merging the change. Add
+`--redfish` when the change touches the Redfish site packaging. A pass of the
+suite never stands in for an acceptance pass, and an acceptance pass is not a
+Flux qualification: `result.json` and `summary.json` name the suite that ran.
 
 ### Failed or interrupted runs
 
