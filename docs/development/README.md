@@ -36,7 +36,10 @@ Increment C, the cutover. Every mode allocates, installs and releases on
 `DeviceCustody`, with the custody coordinator as its only writer. The
 Secret-backed coordinator, its private records and the old executors are deleted,
 and an allocation's private facts live on its MachineAllocation. The standalone
-smoke verifies it. The end-to-end failure scenarios (Increment D) are proposed.
+smoke and both multi-plane runs verify it. The end-to-end failure scenarios
+(Increment D) are implemented, and both multi-plane runs verify them.
+The [power kind's control plane](device-custody.md#device-power-operations)
+is implemented on the same custody, and nothing creates power operations yet.
 
 The opt-in [multi-plane acceptance harness](../operations/multiplane.md) composes
 the [local VM site](../operations/local-vm.md) with native Milo project APIs, the
@@ -46,14 +49,24 @@ Each local cluster's [Flux](../operations/gitops.md) installs Milo, Karmada, kro
 an OCI artifact staged from the checkout. Run it
 with `task multiplane:acceptance`. Its exit codes, bounded phases and sanitized
 `evidence/` directory are documented there; `task multiplane:test-harness` runs its
-offline tests, which CI also runs. Verification of that run on custody is
-pending. The Redfish site workers (`internal/site/redfishwork`) read each
+offline tests, which CI also runs. The run passes every phase on custody. The
+Redfish site workers (`internal/site/redfishwork`) read each
 Device's own credential and connect only to its approved TLS key.
 [Redfish-mode acceptance](../operations/redfish-lab.md)
 (`task multiplane:redfish-acceptance`) exercises them against the unmodified DMTF
-Redfish Interface Emulator and a lab-only libvirt adapter, and its verification is
-pending too. They are not qualified against a physical BMC or server, and the
+Redfish Interface Emulator and a lab-only libvirt adapter, and that run passes
+every phase on custody too. They are not qualified against a physical BMC or server, and the
 production manager does not use them.
+
+Machine creator admission is **implemented** and not packaged in any root.
+Two webhooks that the registration server serves record the authenticated
+caller in a Machine's `spec.creator`, replacing any value the client sent, and
+add the Machine protection finalizer in the same create. They refuse a caller
+without a Milo project context and any later change to the creator, and a CRD
+rule keeps the creator unchanged if the webhooks are bypassed. Tests against a
+real API server verify it. No handler reads the creator yet, and no Machine
+without one is refused. See the [production admission
+proposal](https://github.com/datum-cloud/fleet/pull/187).
 
 Production Kustomize roots now package the implemented manager, admission, API,
 Milo IAM, service, and quota boundaries; packaging is not runtime readiness.
@@ -461,16 +474,16 @@ it after object creation, so this increment does not fabricate that authority
 with annotations or controller credentials.
 
 The opt-in `--synthetic-staging` mode is a temporary acceptance boundary. It
-accepts only powered-off, networkless claims in `us-central-1`, synthesizes
-clearly labelled admission and provider evidence, and uses the same allocation
-library on Device custody as the standalone smoke. The manager also runs the
-custody coordinator loop and fixture discovery under its leader lease. It is
-event-driven: claim, class, profile, Machine, namespace, and deletion events
-route exact work; it adds no periodic re-sync. One synthetic Machine is
+accepts only networkless claims in `us-central-1` whose power is unset or `Off`,
+synthesizes clearly labelled admission and provider evidence, and uses the same
+allocation library on Device custody as the standalone smoke. The manager also
+runs the custody coordinator loop and fixture discovery under its leader lease.
+It is event-driven: claim, class, profile, Machine, namespace, and deletion
+events route exact work; it adds no periodic re-sync. One synthetic Machine is
 exclusively bound, competing claims remain pending, release must complete before
-finalizer removal, and release wakes waiting claims for reuse.
-Public conditions say `SyntheticStagingAdmission`, so this result cannot be
-mistaken for Milo caller-preserving authorization.
+finalizer removal, and release wakes waiting claims for reuse. Public conditions
+say `SyntheticStagingAdmission`, so this result cannot be mistaken for Milo
+caller-preserving authorization.
 
 `config/overlays/synthetic-staging` is the only packaged activation path. It
 packages the simulator site as a separate single-replica Deployment and
@@ -616,12 +629,19 @@ SHA-256 of the consumer project UID and the Machine UID, in the Machine's
 namespace, before it creates the MachineAllocation. A retried create finds the
 claim by name. Only a granted claim reserves quota, so a pending claim returns
 `ErrQuotaPending` and the allocator retries. A claim that is not the claim Fleet
-would create for that Machine is `ErrQuotaInvalid`. Release deletes the claim and
-reports it released only once it is gone (`TestReleaseIsObservedNotAssumed`).
+would create for that Machine is `ErrQuotaInvalid`.
 
-Milo v0.32.5 supplies ResourceClaim evidence but no service-owned quota custody
-anchor or explicit release acknowledgment, so deletion is observed, not
-acknowledged.
+Fleet holds each claim with its quota custody finalizer from the moment it
+creates it, so a claim deleted by anyone else, or by namespace purge, keeps its
+quota until release. Milo still counts a deleting claim while a finalizer
+holds it. Release deletes the claim, removes the finalizer with a conditional
+update, and reports the quota free only once the claim is gone
+(`TestReleaseIsObservedNotAssumed`). Removing the finalizer is the release
+acknowledgment. A finalizer removed from a live claim is restored on the next
+acquire. Milo itself supplies neither a custody anchor nor an acknowledgment,
+and it lets anyone who can update the claim remove the finalizer. See the
+[production admission
+proposal](https://github.com/datum-cloud/fleet/pull/187).
 
 ## Simulator site
 
@@ -682,10 +702,15 @@ reservation, deletion safety, adoption or new hardware-effect path is establishe
 Run the implemented checks from the repository root:
 
 ```sh
-go test ./...
 go test -race ./...
 go vet ./...
 ```
+
+CI runs every Go test once, with the race detector, split across parallel
+jobs by package and, for the custody package, by test. A skipped test fails
+its job, because each skip here means a missing tool or envtest assets.
+Render, kustomize and script checks run in their own jobs. The documentation
+link check needs ripgrep and fails without it.
 
 The manager's multi-project envtest test needs envtest binaries. CI installs
 them; locally, run:
@@ -777,7 +802,8 @@ acceptance inventory.
   authorization. The network adapter remains deliberately unwired until
   production location, authorization, and object-guard owners are available.
 - Milo v0.32.5 supplies ResourceClaim evidence but no service-owned quota custody
-  anchor or explicit release acknowledgment. It also does not supply Fleet's
+  anchor or explicit release acknowledgment; Fleet's own finalizer stands in
+  for both and is not protected. It also does not supply Fleet's
   caller-preserving source/provenance receipt, atomic invalidation-versus-bind
   fence, consumer-project deletion recovery, or provider-project purge guard.
   Production cross-project allocation therefore fails closed, and the quota claim

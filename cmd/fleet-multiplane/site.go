@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,9 +16,11 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
 	"go.datum.net/fleet/internal/site/fixture"
+	"go.datum.net/fleet/internal/site/powerwork"
 	"go.datum.net/fleet/internal/site/redfishwork"
 	"go.datum.net/fleet/internal/site/vmwork"
 )
@@ -96,14 +100,15 @@ func vmConfig() (vmwork.Config, fixture.Enrollment, error) {
 	default:
 		return vmwork.Config{}, nil, errors.New("FLEET_LOCAL_VM_ACCEL must be kvm or tcg")
 	}
-	if accelerator == "kvm" {
-		if _, err := os.Stat("/dev/kvm"); err != nil {
-			return vmwork.Config{}, nil, err
-		}
-	}
 	uri := os.Getenv("FLEET_LIBVIRT_URI")
 	if !strings.HasPrefix(uri, "qemu:///system?socket="+libvirtSocketDir+"/") {
 		return vmwork.Config{}, nil, errors.New("FLEET_LIBVIRT_URI must name the site's libvirt socket")
+	}
+	// The worker starts no hypervisor itself: the runtime behind the socket
+	// does, and it checks its own device. A worker runs only against a
+	// runtime that published the same accelerator.
+	if err := runtimeAccelerator(libvirtSocketDir, accelerator); err != nil {
+		return vmwork.Config{}, nil, err
 	}
 	var enrollment fixture.Enrollment
 	decoder := json.NewDecoder(strings.NewReader(os.Getenv("FLEET_SITE_ENROLLMENT")))
@@ -113,6 +118,19 @@ func vmConfig() (vmwork.Config, fixture.Enrollment, error) {
 	}
 	config.Accelerator, config.URI = accelerator, uri
 	return config, enrollment, nil
+}
+
+// runtimeAccelerator checks that the VM runtime sharing dir published
+// accelerator.
+func runtimeAccelerator(dir, accelerator string) error {
+	data, err := os.ReadFile(filepath.Join(dir, "accelerator"))
+	if err != nil {
+		return errors.New("the site's VM runtime has not published its accelerator")
+	}
+	if published := strings.TrimSpace(string(data)); published != accelerator {
+		return fmt.Errorf("the site's VM runtime runs %s guests, not %s", published, accelerator)
+	}
+	return nil
 }
 
 // redfishBootServer is what the Redfish boot server needs: the artifacts it
@@ -155,7 +173,38 @@ func redfishConfig() (redfishwork.Config, redfish.Enrollment, error) {
 	if err != nil {
 		return redfishwork.Config{}, redfish.Enrollment{}, err
 	}
-	return redfishwork.Config{ConsoleRoot: console, BootRoot: boot, Synced: enrollment.DHCP == redfish.DHCPSynced}, enrollment, nil
+	work := redfishwork.Config{ConsoleRoot: console, BootRoot: boot, Synced: enrollment.DHCP == redfish.DHCPSynced, DHCPInstances: enrollment.DHCPInstances, Artifacts: artifacts}
+	// The site's trust for the central media service: its certificate in
+	// PEM, base64 encoded. A site without it cannot use virtual media.
+	if value := os.Getenv("FLEET_MEDIA_CA"); value != "" {
+		ca, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return redfishwork.Config{}, redfish.Enrollment{}, errors.New("FLEET_MEDIA_CA must be a base64 PEM certificate")
+		}
+		work.MediaCA = ca
+	}
+	// Where the media service sees this site's installed servers report
+	// from: IPv4 or IPv6 prefixes, comma separated.
+	for _, value := range strings.Split(os.Getenv("FLEET_MEDIA_REPORT_FROM"), ",") {
+		if value = strings.TrimSpace(value); value == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil {
+			return redfishwork.Config{}, redfish.Enrollment{}, errors.New("FLEET_MEDIA_REPORT_FROM must list address prefixes")
+		}
+		work.ReportFrom = append(work.ReportFrom, prefix.Masked())
+	}
+	// How this site's installed servers reach the media service, when not
+	// at its recorded endpoint.
+	if value := os.Getenv("FLEET_MEDIA_REPORT_ORIGIN"); value != "" {
+		origin, err := redfish.ParseEndpoint(value)
+		if err != nil || !strings.HasPrefix(origin, "https://") {
+			return redfishwork.Config{}, redfish.Enrollment{}, errors.New("FLEET_MEDIA_REPORT_ORIGIN must be https://IP:port")
+		}
+		work.ReportOrigin = origin
+	}
+	return work, enrollment, nil
 }
 
 // siteRunner is the site runner for this cell's mode. A Redfish worker reads
@@ -168,7 +217,7 @@ func siteRunner(_ context.Context, config *rest.Config, cell string, store *site
 			return nil, err
 		}
 		runner.Access = fixture.Access{Enrollment: enrollment}
-		runner.Kinds = map[string]site.Kind{"DeviceInstallation": vmwork.Installation{Config: vm}, "DeviceWipe": vmwork.Wipe{Config: vm}}
+		runner.Kinds = map[string]site.Kind{"DeviceInstallation": vmwork.Installation{Config: vm}, "DeviceWipe": vmwork.Wipe{Config: vm}, "DeviceCommissioning": vmwork.Commissioning{Config: vm}}
 		return runner, nil
 	}
 	work, enrollment, err := redfishConfig()
@@ -191,14 +240,35 @@ func siteRunner(_ context.Context, config *rest.Config, cell string, store *site
 	for _, target := range enrollment.Targets {
 		targets[target.Device] = target
 	}
-	runner.Access = site.RedfishAccess{Credentials: site.SecretCredentials{Reader: reader, Namespace: namespace, Project: project}, Targets: targets}
-	runner.Kinds = map[string]site.Kind{"DeviceInstallation": redfishwork.Installation{Config: work}, "DeviceWipe": redfishwork.Wipe{Config: work}}
+	access := site.RedfishAccess{Credentials: site.SecretCredentials{Reader: reader, Namespace: namespace, Project: project}, Targets: targets}
+	// The site worker's media service identity is its own Secret, read under
+	// a grant of its own, never part of a Device's BMC credential.
+	if identity := os.Getenv("FLEET_SITE_WORKER_IDENTITY_NAMESPACE"); identity != "" {
+		access.MediaIdentity = site.SecretWorkerIdentity{Reader: reader, Namespace: identity}
+	}
+	runner.Access = access
+	// The site serves one boot image, which also burns in.
+	image, err := siteImage()
+	if err != nil {
+		return nil, err
+	}
+	_, burnIn, _ := strings.Cut(image, "@")
+	runner.Kinds = redfishKinds(work, burnIn)
 	return runner, nil
+}
+
+// redfishKinds are the workers a Redfish site runs. Power runs only over
+// Redfish: the local VM site has no BMC, so it refuses a power operation as
+// an unsupported kind with nothing sent.
+func redfishKinds(work redfishwork.Config, burnIn string) map[string]site.Kind {
+	return map[string]site.Kind{"DeviceInstallation": redfishwork.Installation{Config: work}, "DeviceWipe": redfishwork.Wipe{Config: work},
+		"DeviceCommissioning":  redfishwork.Commissioning{Config: work, BurnInDigest: burnIn},
+		"DevicePowerOperation": powerwork.Power{}}
 }
 
 // boot serves network boots, the DHCP reservation feed, or probes that
 // every closed admission is denied.
-func boot(command, origin, extraMAC, syncToken string) error {
+func boot(command, origin, extraMAC, syncToken, tlsCert, tlsKey, deliveryFile string) error {
 	store, err := openStore()
 	if err != nil {
 		return err
@@ -226,26 +296,36 @@ func boot(command, origin, extraMAC, syncToken string) error {
 		fmt.Println(summary)
 		return nil
 	}
+	if redfishMode() && command == "dhcp-feed" {
+		// Reservations come from the admitted operations in the store, and
+		// reports go beside the boot evidence. The feed serves no boot
+		// artifacts, so it needs no boot origin or installer image. It reads
+		// the workers' enrollment for one thing: the expected DHCP instances,
+		// the only ones it serves and takes reports from.
+		root, err := bootRoot()
+		if err != nil {
+			return err
+		}
+		declaration, err := os.ReadFile(deliveryFile)
+		if err != nil {
+			return fmt.Errorf("the site enrollment's delivery declaration: %w", err)
+		}
+		enrollment, err := feedEnrollment([]byte(os.Getenv("FLEET_REDFISH_ENROLLMENT")), declaration)
+		if err != nil {
+			return err
+		}
+		token, err := os.ReadFile(syncToken)
+		if err != nil {
+			return fmt.Errorf("DHCP synchronizer token: %w", err)
+		}
+		return redfishwork.BootServer{Store: store, BootRoot: root, DHCPInstances: enrollment.DHCPInstances}.ServeDHCP(strings.TrimSpace(string(token)), tlsCert, tlsKey)
+	}
 	if redfishMode() {
 		server, err := redfishBootServer(store)
 		if err != nil {
 			return err
 		}
-		if command == "dhcp-feed" {
-			// Reservations name each Device's provisioning attachment, which
-			// only the enrollment records.
-			enrollment, err := redfish.ParseEnrollment([]byte(os.Getenv("FLEET_REDFISH_ENROLLMENT")))
-			if err != nil {
-				return err
-			}
-			server.Enrollment = enrollment
-			token, err := os.ReadFile(syncToken)
-			if err != nil {
-				return fmt.Errorf("DHCP synchronizer token: %w", err)
-			}
-			return server.ServeDHCP(strings.TrimSpace(string(token)))
-		}
-		return server.Serve(vmwork.DefaultBootWindow * 2)
+		return serveBoot(server.Handler(), vmwork.DefaultBootWindow*2)
 	}
 	if command == "dhcp-feed" {
 		return errors.New("the DHCP reservation feed serves only a Redfish site")
@@ -254,5 +334,55 @@ func boot(command, origin, extraMAC, syncToken string) error {
 	if err != nil {
 		return err
 	}
-	return vm.ServeBoot(store)
+	// Emulated firmware takes minutes to fetch the installer.
+	return serveBoot(vm.BootHandler(store), vmwork.DefaultBootWindow)
+}
+
+// feedEnrollment is the enrollment the DHCP reservation feed serves. Only a
+// site whose enrollment has synced DHCP and declares network boot has a
+// feed. The defaults, static DHCP and no declaration, leave DHCP to the site
+// and start no feed, and a site that declares only virtual media never
+// network-boots, so it starts none either.
+func feedEnrollment(raw, declaration []byte) (redfish.Enrollment, error) {
+	enrollment, err := redfish.ParseEnrollment(raw)
+	if err != nil {
+		return redfish.Enrollment{}, err
+	}
+	if enrollment.DHCP != redfish.DHCPSynced {
+		return redfish.Enrollment{}, errors.New("the DHCP reservation feed serves only a site whose enrollment has synced DHCP")
+	}
+	offered, err := custody.ParseOffered(declaration)
+	if err != nil {
+		return redfish.Enrollment{}, fmt.Errorf("the site enrollment's delivery declaration: %w", err)
+	}
+	if !custody.NetworkBootOffered(offered) {
+		return redfish.Enrollment{}, errors.New("the DHCP reservation feed serves only a site whose enrollment declares network boot")
+	}
+	return enrollment, nil
+}
+
+// mediaStale probes the site store for a delayed worker: below the Device's
+// stored fence it can neither open a media window nor journal a media step.
+// Both attempts are refused, so the probe writes nothing.
+func mediaStale(device string) error {
+	store, err := openStore()
+	if err != nil {
+		return err
+	}
+	fence, _, err := store.Peek(device)
+	if err != nil {
+		return err
+	}
+	if fence < 2 {
+		return fmt.Errorf("media-stale: the Device has no fence above the first")
+	}
+	stale := fence - 1
+	if err := store.PutRecord(device, stale, "media", "stale-probe", map[string]any{"operation": "stale-probe", "fence": stale}); !errors.Is(err, site.ErrStaleFence) {
+		return fmt.Errorf("media-stale: a media window at fence %d was not refused: %v", stale, err)
+	}
+	if _, _, err := store.IntendWithPayload(device, stale, "stale-probe", "media-insert-boot", nil); !errors.Is(err, site.ErrStaleFence) {
+		return fmt.Errorf("media-stale: a media step at fence %d was not refused: %v", stale, err)
+	}
+	fmt.Printf("PASS at stored fence %d, a worker at fence %d was refused a media window and the media-insert-boot step\n", fence, stale)
+	return nil
 }

@@ -139,7 +139,7 @@ func (c Config) BootHandler(store *site.Store) http.Handler {
 		switch name {
 		case "boot.ipxe":
 			base := c.origin() + "/" + parts[1] + "/" + boot.Token
-			data = []byte(fmt.Sprintf("#!ipxe\nkernel %s/kernel console=ttyS0 rdinit=/init fleet.receipt=%s\ninitrd %s/installer.gz\nboot\n", base, boot.Receipt, base))
+			data = []byte(fmt.Sprintf("#!ipxe\nkernel %s/kernel console=ttyS0 rdinit=/init fleet.receipt=%s%s\ninitrd %s/installer.gz\nboot\n", base, boot.Receipt, modeArgs(boot), base))
 			size = int64(len(data))
 		case "kernel", "installer.gz":
 			// Hash the pinned artifact, then serve the same open file.
@@ -207,13 +207,6 @@ func appendEvidence(dir, line string) error {
 		return err
 	}
 	return syncDir(dir)
-}
-
-// ServeBoot serves the boot handler. The write bound matches the boot
-// window: emulated firmware takes minutes to fetch the installer.
-func (c Config) ServeBoot(store *site.Store) error {
-	server := &http.Server{Addr: ":8080", Handler: c.BootHandler(store), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: c.window(), IdleTimeout: 5 * time.Second}
-	return server.ListenAndServe()
 }
 
 // CheckClosedBoot probes a live boot server with every installation's
