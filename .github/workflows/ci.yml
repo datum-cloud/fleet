@@ -132,6 +132,8 @@ jobs:
     - name: Install ripgrep for the link check
       run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ripgrep
     - run: ./hack/test-run-standalone-smoke.sh
+    - run: ./hack/validate-site-dhcp-render.sh
+    - run: ./hack/validate-network-boot-inactive.sh
     - run: ./hack/validate-doc-links.sh
     - run: ./hack/multiplane/test-harness.sh
     - run: shellcheck -S warning hack/multiplane/*.sh hack/local-vm/start-libvirt hack/local-vm/site-runtime

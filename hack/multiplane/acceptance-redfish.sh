@@ -73,6 +73,10 @@ if runs release; then
  step wrong-location 300
  step boot-denials 300
 fi
+# Synchronized lab DHCP (run.sh --synced-dhcp): every boot of the release group
+# took its reservation from its own IPAM claim, and Kea served it only while the
+# boot was open.
+if runs release && [[ ${FLEET_LAB_DHCP:-static} == synced ]]; then rf dhcp-synced 300; fi
 step flux-final 900
 rf isolation 600
 ph evidence 600 python3 hack/multiplane/evidence.py "$state"

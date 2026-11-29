@@ -28,6 +28,7 @@ ACCEL, RUNTIME, GROUP = harness.ACCEL, harness.RUNTIME, harness.GROUP
 # the shell's trace of that printf shows the format, not a receipt.
 PARTITIONED = re.compile(r'FLEET-PARTITIONED:([0-9a-f]{64})')
 REDFISH = (s / 'site-provider').exists() and (s / 'site-provider').read_text().strip() == 'redfish'
+SYNCED = (s / 'lab-dhcp').exists() and (s / 'lab-dhcp').read_text().strip() == 'synced'
 
 
 def out(*args):
@@ -112,6 +113,11 @@ RELEASE_MARKERS = ('delivery-faults: duplicate refused by the API', 'boot-denial
 if not set(FLUX_MARKERS + RELEASE_MARKERS) <= set(markers):
     fail('a group marker is not an acceptance marker')
 skipped = RELEASE_MARKERS if GROUP == 'flux' else FLUX_MARKERS if GROUP == 'release' else ()
+# The synchronized DHCP check needs the release group's installations and wipes.
+if SYNCED and GROUP != 'flux':
+    markers += ('redfish-dhcp-synced: ',)
+    if not (s / 'evidence' / 'redfish-dhcp.json').exists():
+        fail('synchronized lab DHCP left no redfish-dhcp.json evidence')
 if REDFISH:
     markers += ('bmc-upstream: DMTF Redfish-Interface-Emulator 1.2.2 archive verified', 'bmc-self-test: upstream emulator and lab adapter self-test passed',
                 'redfish-enroll: synthetic per-Device BMC credentials', 'redfish-baseline: both lab target disks present', 'redfish-discovery-faults: real emulator discovery',
@@ -591,7 +597,8 @@ if REDFISH:
     summary['seams'] = [x for x in summary['seams'] if 'root libvirtd' not in x] + [
         'DMTF Redfish Interface Emulator with a lab-only adapter in place of a physical BMC; libvirt/QEMU TCG VMs in place of servers',
         'Basic authentication over TLS pinned to a lab key generated per run, with synthetic per-Device credential Secrets enrolled by the harness (no rotation or vault)',
-        'static lab provisioning network (libvirt dnsmasq) with MAC-chained iPXE; MAC is routing, not authentication',
+        ('synchronized lab DHCP: Kea in the runtime Pod fed by the site reservation feed, boot addresses from a synthetic IPAM stand-in, no relay or switch'
+         if SYNCED else 'static lab provisioning network (libvirt dnsmasq)') + ' with MAC-chained iPXE; MAC is routing, not authentication',
         'installation receipts read from a read-only serial-console capture (stand-in for SOL or an installer callback)',
         'trusted graph authors: worker Jobs list the site BMC credential Secrets; only the runtime and the lab BMC hold the libvirt socket',
         'one allocatable lab target; the site store fences each Device separately']

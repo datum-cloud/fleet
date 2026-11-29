@@ -43,3 +43,26 @@ func TestARedfishSiteRunsPowerOperations(t *testing.T) {
 		}
 	}
 }
+
+// syntheticEnrollment is a one-target site enrollment with the given DHCP
+// fields.
+func syntheticEnrollment(dhcp string) []byte {
+	return []byte(`{` + dhcp + `"targets":[{"device":"fleet-provider/server-example-001","endpoint":"https://192.0.2.10:8443","systemID":"System-1",` +
+		`"systemUUID":"00000000-0000-4000-8000-000000000001","diskBytes":2147483648,"console":"server-example-001.log"}]}`)
+}
+
+// TestTheDHCPFeedStartsOnlyForSyncedDHCP refuses to start the reservation
+// feed for an enrollment that leaves DHCP to the site, or names no DHCP
+// mode.
+func TestTheDHCPFeedStartsOnlyForSyncedDHCP(t *testing.T) {
+	if _, err := feedEnrollment(syntheticEnrollment(`"dhcp":"static",`)); err == nil || !strings.Contains(err.Error(), "synced DHCP") {
+		t.Errorf("static DHCP: the feed started: %v", err)
+	}
+	if _, err := feedEnrollment(syntheticEnrollment(``)); err == nil {
+		t.Error("no DHCP mode: the feed started")
+	}
+	enrollment, err := feedEnrollment(syntheticEnrollment(`"dhcp":"synced","dhcpInstances":["fleet-site-dhcp-0"],`))
+	if err != nil || len(enrollment.DHCPInstances) != 1 {
+		t.Fatalf("synced DHCP: %+v, %v", enrollment, err)
+	}
+}
