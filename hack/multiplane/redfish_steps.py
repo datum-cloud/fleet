@@ -662,9 +662,12 @@ def dhcp_synced(s):
     # that lease, not a new grant.
     granted, live = [], {}
     for r in rows:
+        lease = (r['address'], r['hwaddr'].lower())
         if not int(r['valid_lifetime']):
+            # A released lease ends: the next grant is a new one.
+            live.pop(lease, None)
             continue
-        lease, grant, expire = (r['address'], r['hwaddr'].lower()), int(r['expire']) - int(r['valid_lifetime']), int(r['expire'])
+        grant, expire = int(r['expire']) - int(r['valid_lifetime']), int(r['expire'])
         if lease in live and grant <= live[lease]:
             live[lease] = max(live[lease], expire)
             continue
