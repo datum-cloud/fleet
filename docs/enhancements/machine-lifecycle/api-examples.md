@@ -444,6 +444,11 @@ status:
 
 ## Installation
 
+Future API example: the audited implementation has top-level `imageRef` and
+optional `bootstrapConfigRef`, with `phase`, `completedAt` and `conditions` in
+status. It does not implement the source union, driver, completion or assurance
+fields shown here. See the [pinned baseline](../pxe-installation/README.md#implementation-baseline).
+
 ```yaml
 apiVersion: metal.datumapis.com/v1alpha1
 kind: Installation
@@ -519,6 +524,9 @@ expectedPredecessor:
 ```
 
 ## Delegated PXE Installation
+
+Future design only: delegated PXE, CustomerRedfish and its callback/assurance
+contract are not implemented by the current image-based Installation API.
 
 This alternative successor uses the same retained allocation and consumes its
 predecessor atomically. It cannot run concurrently with another installation.

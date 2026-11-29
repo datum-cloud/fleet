@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="720" viewBox="0 0 1240 720" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="750" viewBox="0 0 1240 750" role="img" aria-labelledby="title desc">
   <title id="title">Managed image and delegated PXE installation workflows</title>
   <desc id="desc">A shared admission and network preparation flow branches into a managed golden-image installation or a delegated customer PXE installation. Both paths converge on PXE revocation, local boot, verification, and status projection.</desc>
   <defs>
@@ -16,8 +16,8 @@
     </style>
   </defs>
 
-  <rect width="1240" height="720" fill="#ffffff"/>
-  <text x="40" y="42" class="title">Both modes share admission, fencing, and release</text>
+  <rect width="1240" height="750" fill="#ffffff"/>
+  <text x="40" y="42" class="title">Proposed modes share admission, fencing, and release</text>
 
   <rect x="40" y="80" width="180" height="82" class="box" fill="#ecfdf5" stroke="#059669"/>
   <text x="60" y="111" class="head">1. Installation request</text>
@@ -31,7 +31,7 @@
 
   <rect x="510" y="80" width="190" height="82" class="box" fill="#ede9fe" stroke="#7c3aed"/>
   <text x="530" y="111" class="head">3. Deliver handoff</text>
-  <text x="530" y="135" class="body">One selected location</text>
+  <text x="530" y="135" class="body">One logical site</text>
 
   <rect x="750" y="80" width="190" height="82" class="box" fill="#ecfeff" stroke="#0891b2"/>
   <text x="770" y="111" class="head">4. Prepare network</text>
@@ -107,4 +107,5 @@
   <path d="M770 460 H1015" class="arrow unknown"/>
   <text x="800" y="437" class="body">Timeout or stale evidence</text>
   <text x="40" y="699" class="body">One admitted driver: ProviderAutomatic or bound CustomerRedfish steps. Managed consumers require QualifiedImage, not delegated Ready.</text>
+<text x="40" y="730" class="body">Target design: central DHCP and boot files via site-router relays; delegated API, driver and assurance remain future scope.</text>
 </svg>

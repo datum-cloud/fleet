@@ -6,6 +6,7 @@ stage: alpha
 # PXE installation and delegated network boot
 
 - [Summary](#summary)
+- [Implementation baseline](#implementation-baseline)
 - [Motivation](#motivation)
 - [Proposal](#proposal)
   - [User stories](#user-stories)
@@ -38,9 +39,10 @@ chain the machine to a customer-supplied PXE service. Both paths use the same
 immutable `Installation`, allocation, federation handoff, power, boot fencing,
 and release contracts.
 
-All behavior below is proposed, not implemented or hardware-qualified. These are
-target contracts, with no compatibility or migration requirement for earlier
-draft shapes. The [canonical lifecycle design](../machine-lifecycle/README.md)
+The two-source public API and delegated execution below are target contracts,
+not implemented or hardware-qualified. The implementation baseline below separates
+the existing image-based path from that future scope. These proposed shapes do
+not impose a compatibility or migration requirement on earlier drafts. The [canonical lifecycle design](../machine-lifecycle/README.md)
 and [examples](../machine-lifecycle/api-examples.md) use the same source union.
 
 Companion review on 2026-11-14 used [BMC #41](https://github.com/datum-cloud/fleet/pull/41)
@@ -65,6 +67,78 @@ but those resources are execution details and cannot allocate a machine, expand
 the admitted operation, or release capacity.
 
 ![Control-plane architecture for managed and delegated PXE installation](diagrams/architecture.svg)
+
+## Implementation baseline
+
+Source audit on 2026-11-29 compares [PR #59](https://github.com/datum-cloud/fleet/pull/59)
+at `9722b295fc96ef49312f253d18c5dad68ffc82ec` with
+[`feat/manual-inventory-records` at `fd0f33f7a740871850b97abc190e28f6f71a3477`][implementation].
+This records source behavior and existing local acceptance documentation; it does
+not establish deployment, production readiness, or physical hardware qualification.
+
+| Surface | Implemented at the audited revision | Future contract in this proposal |
+| --- | --- | --- |
+| Public Installation | Immutable `machineRef`, `expectedPredecessor`, `imageRef`, optional `bootstrapConfigRef`; status has `phase`, `completedAt`, `conditions`. | `source.managedImage` / `source.delegatedPXE`, `execution.driver`, `completion`, and reported source mode / completion mode / assurance. |
+| Image execution | Private `DeviceInstallation` pins image, optional sealed bootstrap input, boot interface, target disks and delivery inputs. Delivery selects `NetworkBoot` or `VirtualMedia` from the site's declaration. Schema support for bootstrap does not establish support by every worker. | Delegated endpoint/trust/credential resolution and the customer PXE callback contract. Virtual media is a delivery mechanism, not a third public source mode. |
+| Effect authority | `MachineAllocation` retains the consumer, Device, accepted contract, hardware, authority, cleaning policy and targets. `DeviceCustody` serializes admitted Device operations; assignments carry exact inputs, snapshot and fence. | A customer provisioning session bound to that admission, `CustomerRedfish` driver selection and shared session-step deduplication. Existing Redfish workers are provider execution, not customer Redfish delegation. |
+| Release | `DeviceWipe` retains the cleaning policy digest, target disks, boot interface and operation-scoped boot inputs. `OutcomeUnknown` leaves a custody hold; a terminal operation does not make capacity free. | The same cleanup gates extended to every delegated endpoint, session and remote installer effect path. |
+| Boot network | Per-operation IPAM claims, synchronized reservations, served/withdrawn evidence and central Kea integration exist in source. | Qualification of the selected central DHCP and boot-file topology through site-router relays; see the [boot-network contract](https://github.com/datum-cloud/fleet/pull/87). |
+| Completion | Typed site evidence and validated results drive the image-based lifecycle. | `QualifiedImage` / `DelegatedContract` are proposed assurance values, not current status fields or a qualification conferred by a successful lab run. |
+
+The current Redfish network-boot phases arm `Pxe`; the boot service serves iPXE
+scripts, not an EFI loader. Central UEFI HTTP loader delivery and firmware
+boot-URL selection remain unqualified future work, not an implemented alternative
+established by this source audit.
+
+For comparison, this synthetic request uses the current public field shape. Its
+image name is illustrative; it makes no claim that a catalog entry or qualified
+hardware exists:
+
+```yaml
+apiVersion: metal.datumapis.com/v1alpha1
+kind: Installation
+metadata:
+  name: example-os-current
+  namespace: default
+spec:
+  machineRef: {name: example}
+  expectedPredecessor: {type: None}
+  imageRef: {name: example-linux}
+```
+
+The source map is [public types][public-types], [Device operation types][operation-types],
+[custody coordinator][custody-source], [site runner][site-source], and
+[federation transport][transport-source]. The allocation, physical Device,
+installation incarnation and any managed node identity remain distinct.
+Creating or importing inventory starts unverified custody; it neither provisions
+the Device nor exposes occupied capacity.
+
+The current result path is management-authored `MachineAllocationHandoff` on the
+hub → selected-cell assignment → worker journal/result → cell observer status →
+Karmada reflection → management validation and projection. `Cell.Work` runs the
+assignment without writing status; the observer publishes stored results. The
+transport checks selected-cell identity, assignment digest, Device, operation and
+fence. Fence and delivery observations have freshness checks; this is not a claim
+that every terminal result has a uniform maximum age. The target evidence freshness
+requirements below still need qualification for each evidence type. A Job's
+success or kro readiness grants no allocation or completion authority.
+
+[Site execution][site-execution-source] documents an implemented **local acceptance**
+composition. Its libvirt runtime, in-cell boot Service, shared volume and lab
+Redfish emulator do not prescribe production placement. The [graph source][graph-source]
+references Flux-owned shared services and storage; kro creates only per-handoff
+Jobs, ServiceAccounts, Roles and RoleBindings. Central hosting preserves this
+single-writer split. Neither graph deletion nor worker expiry proves a remote
+installer stopped; uncertain execution, withdrawal or cleaning keeps custody held.
+
+[implementation]: https://github.com/datum-cloud/fleet/tree/fd0f33f7a740871850b97abc190e28f6f71a3477
+[public-types]: https://github.com/datum-cloud/fleet/blob/fd0f33f7a740871850b97abc190e28f6f71a3477/internal/api/v1alpha1/types.go
+[operation-types]: https://github.com/datum-cloud/fleet/blob/fd0f33f7a740871850b97abc190e28f6f71a3477/internal/api/operations/v1alpha1/types.go
+[custody-source]: https://github.com/datum-cloud/fleet/tree/fd0f33f7a740871850b97abc190e28f6f71a3477/internal/custody
+[site-source]: https://github.com/datum-cloud/fleet/blob/fd0f33f7a740871850b97abc190e28f6f71a3477/internal/site/runner.go
+[transport-source]: https://github.com/datum-cloud/fleet/blob/fd0f33f7a740871850b97abc190e28f6f71a3477/internal/coordination/transport.go
+[site-execution-source]: https://github.com/datum-cloud/fleet/blob/fd0f33f7a740871850b97abc190e28f6f71a3477/docs/operations/site-execution.md
+[graph-source]: https://github.com/datum-cloud/fleet/blob/fd0f33f7a740871850b97abc190e28f6f71a3477/config/site/graph/rgd.yaml
 
 ## Motivation
 
@@ -158,8 +232,8 @@ revisions before dispatch. The selected location then:
 
 The customer provides an HTTPS iPXE endpoint, trust configuration, optional
 endpoint credentials, and a completion policy. Fleet retains protected copies of
-those inputs before dispatch. The location boot service remains the first boot
-decision point and chains only the admitted machine to the customer endpoint.
+those inputs before dispatch. The centrally hosted boot service remains the first boot
+decision point for that logical site and chains only the admitted machine to the customer endpoint.
 
 The customer does not receive BMC credentials or DHCP authority. Its system may
 install any OS allowed by service policy, then sends an operation-scoped completion
@@ -184,7 +258,9 @@ The design follows the Fleet management control-plane boundaries:
 | Fleet private storage | Exact allocation, caller authority, admitted inputs, operation journal, credentials, and cleanup custody. |
 | Fleet management runtime | Admission, allocation coordination, handoff creation, and result validation. |
 | Federation hub | Management-authored admitted intent and Karmada-reflected selected-cell results. |
-| Selected location control plane | Delivered intent, locally written execution results, network integration, PXE, power, fencing, and evidence. |
+| Selected logical site/cell | Delivered intent, cell-local results, network integration, power, fencing and evidence; assignment does not require on-premises hosting. |
+| Central provisioning services | DHCP and boot-file hosting, scoped to the admitted operation and logical site; Flux owns shared service configuration. |
+| Physical site | Machine, BMC and site-router DHCP relay; no provisioning appliance. |
 
 The Fleet runtime's deployment cluster is not the canonical store for project
 objects or federation intent. Kubernetes UIDs are local evidence and do not cross
@@ -201,7 +277,10 @@ of a result never proves completion or cancellation.
 
 ### API design
 
-The following shapes are proposals, not implemented schemas. `Installation.spec`
+The following shapes are future proposals, not implemented schemas. The current
+API uses top-level `imageRef` and optional `bootstrapConfigRef`, as recorded in
+the [implementation baseline](#implementation-baseline). Do not submit these
+source-union examples to the current API. `Installation.spec`
 remains immutable and keeps the existing predecessor contract.
 
 ```yaml
@@ -346,32 +425,59 @@ Safety/release fencing is retained recovery authority, not a second install driv
 
 ### Location execution
 
-A qualified location runs a small platform boot service. Provider DHCP directs
-eligible firmware to that service. With no active admitted boot session, the
-service returns local boot. With a valid session, it serves the Fleet installer or
-chains through an allocation-scoped proxy to the admitted customer endpoint.
+The selected topology centrally hosts **both DHCP and boot files**. Site routers
+relay firmware DHCP requests to the central DHCP service; firmware fetches the
+selected boot files over the routed provisioning network. No provisioning
+appliance, DHCP server or boot-file server is required in the physical cell/site.
+A logical site's assignment, enrollment, journal and fencing scope identify which
+machines it may serve, not where its Kubernetes workers or shared services run.
+
+The networking owner controls relays, routing, IPAM and isolation. Fleet supplies
+only admitted operation-scoped boot intent and consumes served/withdrawn evidence.
+The central boot service serves an installer only for a live, exact admission;
+without one it returns local boot and must not authorize installation. The
+proposed delegated path adds
+an allocation-scoped proxy to the admitted customer endpoint. A central service
+outage blocks new boot progress and can leave withdrawal unknown; it never proves
+cleanup. The [boot-network enhancement](https://github.com/datum-cloud/fleet/pull/87) owns the detailed
+relay, DHCP and address contract.
 
 The proxy validates the endpoint and TLS policy, prevents unapproved redirects,
 keeps endpoint credentials away from the machine, and records the response digest.
 Customer artifacts referenced by the returned script must use approved HTTPS
 origins or the same scoped proxy.
 
-Location implementation may use:
+The centrally hosted implementation may use:
 
-- a Deployment or facility-edge DaemonSet for boot scripts and callbacks;
+- shared Deployments for boot files and, in future, delegated proxies/callbacks;
 - a private execution CRD for the delivered handoff;
 - Jobs for bounded Redfish, power, verification, and fencing actions; and
-- KRO to create and order those local resources.
+- KRO to create and order the per-operation resources: one bounded Job and its
+  scoped identity and RBAC for each delivered handoff.
 
-Jobs must recover a retained provider operation before retrying. Job completion
-does not by itself prove a remote effect. A KRO instance is derived state and
-cannot replace the hub handoff, operation journal, or provider fence.
+Long-lived shared services, their policies and RBAC, and durable provider state
+have one configuration owner: the environment's GitOps writer (Flux), not an
+operation graph. An operation graph references them and cannot create, change or
+delete them, so its lifecycle cannot remove a shared service or a provider
+journal. Jobs must recover a retained provider operation before retrying. Job
+completion does not by itself prove a remote effect. A KRO instance is derived
+state and cannot replace the hub handoff, operation journal, or provider fence.
+
+The local multi-plane acceptance implements this pattern for a disposable
+libvirt cell with kro v0.9.4. Flux owns the VM runtime Deployment, the boot
+Deployment and Service, the journal-only status observer and the retained
+journal volume. kro creates only per-handoff RBAC and bounded Jobs. See
+[Kubernetes-native site execution][site-execution-source]. That is
+local evidence for ownership and execution, not the selected physical hosting
+topology or hardware qualification. In particular, the lab boot Service running
+in the disposable cell does not imply a production appliance at each site.
 
 ![Shared installation workflow and mode-specific execution](diagrams/installation-workflows.svg)
 
 ### Completion and evidence
 
-The cell issues a short-lived callback capability for delegated PXE. The callback
+In the future delegated contract, the logical site issues a short-lived callback
+capability through the centrally hosted callback service. The callback
 can report the retained operation's result but cannot choose another target,
 extend authority, request release, or write public status.
 
@@ -475,8 +581,9 @@ no backwards-compatibility contract on earlier draft APIs.
 
 ## Drawbacks
 
-The platform must operate a boot service and small ephemeral installer at each
-qualified location. Delegated PXE adds endpoint security and weaker OS assurance.
+The platform must operate central DHCP and boot services reachable through each
+qualified site's routers, and a small ephemeral installer on each admitted machine.
+Delegated PXE adds endpoint security and weaker OS assurance.
 Strict fencing can keep a machine unavailable when a customer system or location
 cannot prove that work stopped.
 
@@ -508,8 +615,8 @@ Record these decisions and their rationale before enabling hardware effects.
 ## Infrastructure needed
 
 Testing needs one provider project, two consumer projects, a federation hub, one
-selected location control plane, networking-owner integration, a platform boot
-service, an independent customer PXE endpoint, protected artifact and credential
-storage, and disposable Redfish/UEFI hardware. Failure injection must cover lost
+selected logical site control plane, networking-owner integration, central DHCP
+and boot services, a site-router relay, an independent customer PXE endpoint,
+protected artifact and credential storage, and disposable Redfish/UEFI hardware. Failure injection must cover lost
 responses, duplicate delivery, stale workers, endpoint outages, control-plane
 outages, credential revocation, and storage restoration.

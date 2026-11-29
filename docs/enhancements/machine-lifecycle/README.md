@@ -44,16 +44,15 @@ implementation. Consumers use `MachineClass`, `MachineProfile`, `Machine`, and
 allocation and operation records in the provider project. These internal records retain
 ownership, execution authority, exact inputs, and cleanup obligations.
 
-The current implementation encodes the renamed allocation surface in Go types,
-CRDs, IAM resources, controller watches, the synthetic fixtures, and tests:
-customer `Machine`, provider `MachineCapacity`, protected `MachineAllocation`,
-and `Installation.machineRef`. API-authored references are names; exact object
-incarnations remain in service-owned records. The existing lifecycle library
-still stores its protected allocation and operation encoding in private Secrets,
-and the simulator's binding and epoch fields are private executor-fencing details,
-not fields in the proposed API contract. Fleet has no production allocation
-controller or real provider effects yet. The implemented subset and gaps are recorded in
-[`docs/development/README.md`](../../development/README.md).
+The [PXE implementation baseline](../pxe-installation/README.md#implementation-baseline)
+pins the current source audit. The public Installation still uses top-level
+`imageRef` and optional `bootstrapConfigRef`; the source union, execution driver,
+completion and assurance fields below are future API design. Current execution
+uses provider-project `MachineAllocation`, `DeviceCustody`, `DeviceInstallation`
+and `DeviceWipe`, with per-Device journals and fences; the old Secret-backed
+allocation/operation path has been removed in that revision. Local acceptance
+is not production deployment or hardware qualification. The implemented subset
+and gaps are recorded in [`docs/development/README.md`](../../development/README.md).
 
 ## Motivation
 

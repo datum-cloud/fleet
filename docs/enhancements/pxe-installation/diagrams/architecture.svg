@@ -1,136 +1,75 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="820" viewBox="0 0 1240 820" role="img" aria-labelledby="title desc">
-  <title id="title">Fleet PXE installation control-plane architecture</title>
-  <desc id="desc">Provider and consumer project APIs feed Fleet management. Fleet writes admitted work to a Karmada hub, which targets one location cell. The cell controls networking, boot, power, managed installation, or delegation to a customer PXE endpoint, and writes local evidence. Karmada reflects selected-cell results; management validates before public projection. Cells have no hub credentials. Fleet is an optional Metal provider implementation.</desc>
-  <defs>
-    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
-      <path d="M0,0 L0,6 L9,3 z" fill="#334155"/>
-    </marker>
-    <style>
-      .title { font: 700 24px system-ui, sans-serif; fill: #0f172a; }
-      .lane { font: 700 15px system-ui, sans-serif; fill: #334155; letter-spacing: .3px; }
-      .head { font: 700 16px system-ui, sans-serif; fill: #0f172a; }
-      .body { font: 13px system-ui, sans-serif; fill: #334155; }
-      .small { font: 12px system-ui, sans-serif; fill: #475569; }
-      .box { stroke-width: 1.5; rx: 10; }
-      .arrow { stroke: #334155; stroke-width: 2; fill: none; marker-end: url(#arrow); }
-      .dash { stroke-dasharray: 7 6; }
-    </style>
-  </defs>
-
-  <rect width="1240" height="820" fill="#ffffff"/>
-  <text x="40" y="42" class="title">Metal contract / optional Fleet execution: one retained authority</text>
-
-  <rect x="30" y="70" width="280" height="700" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
-  <text x="50" y="100" class="lane">PROJECT CONTROL PLANES</text>
-
-  <rect x="50" y="125" width="240" height="185" class="box" fill="#e0f2fe" stroke="#0284c7"/>
-  <text x="70" y="155" class="head">Provider project API</text>
-  <text x="70" y="182" class="body">MachineOffering policy</text>
-  <text x="70" y="204" class="body">MachineCapacity</text>
-  <text x="70" y="226" class="body">Assignments: acquisition access</text>
-  <text x="70" y="257" class="small">Provider and allocator-owned state</text>
-  <text x="70" y="278" class="small">remains canonical here.</text>
-
-  <rect x="50" y="350" width="240" height="180" class="box" fill="#ecfdf5" stroke="#059669"/>
-  <text x="70" y="380" class="head">Consumer project API</text>
-  <text x="70" y="407" class="body">Machine + published MachineClass</text>
-  <text x="70" y="429" class="body">Immutable Installation</text>
-  <text x="70" y="451" class="body">ManagedImage or DelegatedPXE</text>
-  <text x="70" y="482" class="small">Customers write requests;</text>
-  <text x="70" y="503" class="small">Fleet projects verified status.</text>
-
-  <rect x="50" y="570" width="240" height="150" class="box" fill="#fff7ed" stroke="#ea580c"/>
-  <text x="70" y="600" class="head">Fleet private storage</text>
-  <text x="70" y="627" class="body">Allocation custody</text>
-  <text x="70" y="649" class="body">Exact admitted inputs</text>
-  <text x="70" y="671" class="body">Journal, credentials, cleanup</text>
-  <text x="70" y="700" class="small">Not reconstructed from status.</text>
-
-  <rect x="340" y="70" width="270" height="700" rx="14" fill="#faf5ff" stroke="#d8b4fe"/>
-  <text x="360" y="100" class="lane">MANAGEMENT AND DELIVERY</text>
-
-  <rect x="365" y="160" width="220" height="220" class="box" fill="#f3e8ff" stroke="#9333ea"/>
-  <text x="385" y="192" class="head">Fleet management</text>
-  <text x="385" y="220" class="body">Authenticate and authorize</text>
-  <text x="385" y="242" class="body">Allocate and hold quota</text>
-  <text x="385" y="264" class="body">Resolve and pin inputs</text>
-  <text x="385" y="286" class="body">Admit one exact operation</text>
-  <text x="385" y="308" class="body">Validate returned evidence</text>
-  <text x="385" y="340" class="small">Its deployment cluster is not</text>
-  <text x="385" y="361" class="small">the canonical project store.</text>
-
-  <rect x="365" y="475" width="220" height="160" class="box" fill="#ede9fe" stroke="#7c3aed"/>
-  <text x="385" y="507" class="head">Karmada federation hub</text>
-  <text x="385" y="535" class="body">MachineAllocationHandoff</text>
-  <text x="385" y="557" class="body">Exact target and operation</text>
-  <text x="385" y="579" class="body">Selected-cell delivery</text>
-  <text x="385" y="607" class="small">Management writes intent;</text>
-  <text x="385" y="626" class="small">Karmada reflects local results.</text>
-
-  <rect x="640" y="70" width="570" height="700" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
-  <text x="660" y="100" class="lane">SELECTED LOCATION / CELL</text>
-
-  <rect x="670" y="125" width="230" height="155" class="box" fill="#fef3c7" stroke="#d97706"/>
-  <text x="690" y="157" class="head">Cell execution</text>
-  <text x="690" y="185" class="body">Delivered intent / local results</text>
-  <text x="690" y="207" class="body">Jobs and optional KRO</text>
-  <text x="690" y="229" class="body">Provider operation recovery</text>
-  <text x="690" y="257" class="small">No hub or project credentials.</text>
-
-  <rect x="950" y="125" width="230" height="155" class="box" fill="#ecfeff" stroke="#0891b2"/>
-  <text x="970" y="157" class="head">Networking owner</text>
-  <text x="970" y="185" class="body">Provisioning attachment</text>
-  <text x="970" y="207" class="body">Address and switch state</text>
-  <text x="970" y="229" class="body">Cleanup or fencing evidence</text>
-  <text x="970" y="257" class="small">Fleet is not another IPAM writer.</text>
-
-  <rect x="670" y="340" width="230" height="175" class="box" fill="#dbeafe" stroke="#2563eb"/>
-  <text x="690" y="372" class="head">Platform boot service</text>
-  <text x="690" y="400" class="body">First iPXE decision</text>
-  <text x="690" y="422" class="body">One-machine boot session</text>
-  <text x="690" y="444" class="body">Installer or endpoint proxy</text>
-  <text x="690" y="466" class="body">Callback and evidence</text>
-  <text x="690" y="494" class="small">No session means local boot.</text>
-
-  <rect x="950" y="340" width="230" height="175" class="box" fill="#fee2e2" stroke="#dc2626"/>
-  <text x="970" y="372" class="head">Provider executor</text>
-  <text x="970" y="400" class="body">One admitted execution driver</text>
-  <text x="970" y="422" class="body">PXE / power / release fence</text>
-  <text x="970" y="444" class="body">Local boot transition</text>
-  <text x="970" y="466" class="body">Release and cleaning</text>
-  <text x="970" y="494" class="small">Credentials remain private.</text>
-
-  <rect x="670" y="585" width="230" height="125" class="box" fill="#ecfdf5" stroke="#059669"/>
-  <text x="690" y="617" class="head">Bare-metal machine</text>
-  <text x="690" y="645" class="body">Fleet installer or customer installer</text>
-  <text x="690" y="667" class="body">Then local-disk boot</text>
-  <text x="690" y="694" class="small">Never becomes allocation authority.</text>
-
-  <rect x="950" y="585" width="230" height="125" class="box" fill="#f0fdf4" stroke="#16a34a"/>
-  <text x="970" y="617" class="head">Customer PXE endpoint</text>
-  <text x="970" y="645" class="body">Customer-owned script and workflow</text>
-  <text x="970" y="667" class="body">Operation-scoped callback</text>
-  <text x="970" y="694" class="small">Used only for DelegatedPXE.</text>
-
-  <path d="M290 220 H365" class="arrow"/>
-  <path d="M290 430 H335 V300 H365" class="arrow"/>
-  <path d="M365 330 H320 V645 H290" class="arrow"/>
-  <path d="M475 380 V475" class="arrow"/>
-  <path d="M585 555 H625 V205 H670" class="arrow"/>
-  <path d="M900 205 H950" class="arrow"/>
-  <path d="M785 280 V340" class="arrow"/>
-  <path d="M900 425 H950" class="arrow"/>
-  <path d="M785 515 V585" class="arrow"/>
-  <path d="M900 455 H925 V625 H950" class="arrow dash"/>
-  <path d="M1065 585 V535 H900 V465" class="arrow dash"/>
-  <path d="M670 175 H630 V535 H585" class="arrow dash"/>
-  <path d="M455 475 V380" class="arrow dash"/>
-
-  <path d="M365 300 H315 V470 H290" class="arrow dash"/>
-  <text x="380" y="430" class="small">Reflected results to validation</text>
-  <text x="650" y="310" class="small">Dashed return: Karmada reflection, not a cell hub write</text>
-  <text x="615" y="542" class="small" transform="rotate(-90 615 542)">targeted delivery</text>
-  <text x="928" y="582" class="small">admitted request</text>
-  <text x="915" y="548" class="small">result</text>
-  <text x="310" y="493" class="small" transform="rotate(-90 310 493)">verified status</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="900" viewBox="0 0 1240 900" role="img" aria-labelledby="title desc">
+<title id="title">PXE target architecture with central DHCP and boot hosting</title>
+<desc id="desc">Logical site assignment is separate from physical hosting. Central DHCP receives site-router relays; machines fetch centrally hosted boot files. No provisioning appliance runs at the physical site. Workers journal exact assignments; observers publish cell-local results for Karmada reflection and management validation. Delegated source, driver and assurance remain future API scope.</desc>
+<defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#475569"/></marker></defs>
+<style>text {font:14px system-ui,sans-serif;fill:#334155} .title {font-size:24px;font-weight:700;fill:#0f172a} .head {font-size:17px;font-weight:700} .small {font-size:13px} .arrow {fill:none;stroke:#475569;stroke-width:2;marker-end:url(#arrow)} .return {stroke-dasharray:6 5}</style>
+<rect width="1240" height="900" fill="white"/>
+<text x="30" y="38" class="title">PXE target design: central services, logical site authority</text>
+<text x="30" y="64">Source union, CustomerRedfish, callback and assurance are future scope; this is not a deployment record.</text>
+<rect x="30" y="95" width="350" height="170" rx="10" fill="#f8fafc" stroke="#94a3b8"/>
+<text x="48" y="125" class="head">Project APIs / retained custody</text>
+<text x="48" y="152">Machine and immutable Installation</text>
+<text x="48" y="175">MachineAllocation / DeviceCustody</text>
+<text x="48" y="198">Private DeviceInstallation / DeviceWipe</text>
+<text x="48" y="221">Exact authority, targets and cleanup</text>
+<rect x="440" y="95" width="340" height="170" rx="10" fill="#f3e8ff" stroke="#94a3b8"/>
+<text x="458" y="125" class="head">Management and federation</text>
+<text x="458" y="152">Admit operation before effects</text>
+<text x="458" y="175">Hub: MachineAllocationHandoff</text>
+<text x="458" y="198">Karmada delivers to selected cell</text>
+<text x="458" y="221">Validate results; project public status</text>
+<rect x="840" y="95" width="370" height="170" rx="10" fill="#fef3c7" stroke="#94a3b8"/>
+<text x="858" y="125" class="head">Logical site / cell assignment</text>
+<text x="858" y="152">Worker: exact assignment, journal, fence</text>
+<text x="858" y="175">Observer: stored results to local status</text>
+<text x="858" y="198">Karmada reflects; no cell hub credentials</text>
+<text x="858" y="221">No on-premises hosting requirement</text>
+<path d="M380 170 H440" class="arrow"/>
+<path d="M780 150 H840" class="arrow"/>
+<path d="M840 230 H780" class="arrow return"/>
+<rect x="30" y="325" width="750" height="330" rx="12" fill="#eff6ff" stroke="#60a5fa"/>
+<text x="50" y="356" class="head">CENTRAL HOSTING — shared services owned by Flux</text>
+<rect x="50" y="380" width="330" height="165" rx="10" fill="#dbeafe" stroke="#94a3b8"/>
+<text x="68" y="410" class="head">Central DHCP (Kea)</text>
+<text x="68" y="437">Networking-owned base and relays</text>
+<text x="68" y="460">Per-operation IPAM reservation</text>
+<text x="68" y="483">Served / withdrawn evidence</text>
+<text x="68" y="506">No admission means no install grant</text>
+<rect x="410" y="380" width="350" height="165" rx="10" fill="#dbeafe" stroke="#94a3b8"/>
+<text x="428" y="410" class="head">Central boot-file service</text>
+<text x="428" y="437">Exact admitted boot decision</text>
+<text x="428" y="460">Installer files / operation evidence</text>
+<text x="428" y="483">Future: delegated endpoint proxy</text>
+<text x="428" y="506">Future: scoped callback service</text>
+<text x="50" y="582">kro owns only per-operation Jobs and scoped identities/RBAC.</text>
+<text x="50" y="607">Logical site journals/fences remain durable; graph deletion is not fencing.</text>
+<text x="50" y="632">Central hosting does not transfer IPAM, routing or service-policy ownership.</text>
+<path d="M1025 265 V295 H585 V380" class="arrow"/>
+<text x="615" y="289" class="small">admitted intent / evidence</text>
+<rect x="840" y="325" width="370" height="150" rx="10" fill="#ecfdf5" stroke="#94a3b8"/>
+<text x="858" y="355" class="head">Physical site: router</text>
+<text x="858" y="382">DHCP relay to central DHCP</text>
+<text x="858" y="405">Routed access to central boot files</text>
+<text x="858" y="428">No provisioning appliance</text>
+<rect x="840" y="540" width="370" height="115" rx="10" fill="#ecfdf5" stroke="#94a3b8"/>
+<text x="858" y="570" class="head">Physical machine / BMC</text>
+<text x="858" y="597">One-time boot; pinned installer inputs</text>
+<text x="858" y="620">Then verified local-disk transition</text>
+<path d="M840 420 H800 V310 H15 V460 H50" class="arrow"/>
+<text x="398" y="302" class="small">DHCP relay</text>
+<path d="M1025 540 V475" class="arrow"/>
+<path d="M840 585 H800 V490 H760" class="arrow"/>
+<text x="848" y="512" class="small">firmware DHCP / routed file fetch</text>
+<rect x="30" y="710" width="350" height="120" rx="10" fill="#f0fdf4" stroke="#94a3b8"/>
+<text x="48" y="740" class="head">Future customer PXE endpoint</text>
+<text x="48" y="767">Only through admitted scoped proxy</text>
+<text x="48" y="790">Customer assertion is not fencing</text>
+<text x="48" y="813">No customer DHCP or BMC authority</text>
+<path d="M585 655 V685 H205 V710" class="arrow return"/>
+<rect x="440" y="710" width="770" height="120" rx="10" fill="#fff7ed" stroke="#94a3b8"/>
+<text x="458" y="740" class="head">Completion and release gates</text>
+<text x="458" y="767">Job success, callback, session closure or timeout cannot prove stop.</text>
+<text x="458" y="790">Validate exact operation, revoke boot/network access and verify required cleanup.</text>
+<text x="458" y="813">Uncertain effects or withdrawal keep custody held; capacity remains unavailable.</text>
+<text x="30" y="873" class="small">Local libvirt / in-cell boot acceptance validates execution composition, not this production topology or physical hardware.</text>
 </svg>
