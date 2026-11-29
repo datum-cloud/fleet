@@ -14,7 +14,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"go.datum.net/fleet/internal/allocation"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleet "go.datum.net/fleet/internal/api/v1alpha1"
@@ -73,7 +72,7 @@ func (r *Runner) Commission(ctx context.Context) error {
 		}
 		staff[who] = api
 	}
-	image, err := allocation.ParseImage(r.Config.Image)
+	image, err := cellImage(r.Config.Image)
 	if err != nil {
 		return fmt.Errorf("%w: the site image: %v", errTerminal, err)
 	}

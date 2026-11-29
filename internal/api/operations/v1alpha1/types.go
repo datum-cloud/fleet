@@ -405,6 +405,9 @@ type BootNetworkInput struct {
 type ImageInput struct {
 	Name   string `json:"name"`
 	Digest string `json:"digest"`
+	// FirmwareModes are the image's firmware modes. The worker reads the
+	// server's mode again before it sends anything.
+	FirmwareModes []string `json:"firmwareModes,omitempty"`
 	// Downloads are the artifacts the installer fetches during the
 	// install, such as Talos's installer container image. Each is pinned
 	// by digest; admission refuses one that is not.

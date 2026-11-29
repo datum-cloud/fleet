@@ -51,6 +51,9 @@ const (
 	ReasonTargetUnsupported = "TargetUnsupported"
 	ReasonTargetDisks       = "TargetDisksUnknown"
 	ReasonInputsUnreadable  = "InputsUnreadable"
+	// ReasonImageIncompatible is raised by an install worker that reads the
+	// server's firmware mode and finds the image does not list it.
+	ReasonImageIncompatible = "ImageIncompatible"
 	// Reasons a site raises when an operation's boot network input does not
 	// fit the site's DHCP.
 	ReasonBootNetworkRequired    = "BootNetworkRequired"
@@ -194,7 +197,7 @@ func DeviceInstallationKind() Kind {
 			return map[string]string{ExtraDeliveryMethod: string(admission.Operation.(*ops.DeviceInstallation).Spec.Delivery.Method)}
 		},
 		Settles: []SettleRule{{Held: "DeviceInstallation"}},
-		Reasons: append(append(append([]Reason{{Name: ReasonBootstrapUnsupported, RaisedBy: RaisedByBoth}}, networkBootReasons...), workerReasons...), deliveryReasons...),
+		Reasons: append(append(append([]Reason{{Name: ReasonImageIncompatible, RaisedBy: RaisedByWorker}, {Name: ReasonBootstrapUnsupported, RaisedBy: RaisedByBoth}}, networkBootReasons...), workerReasons...), deliveryReasons...),
 		Evidence: StrictEvidence(evidenceLimit, func(_ ops.Operation, evidence *ops.InstallationEvidence) error {
 			return validateSteps(evidence.Steps)
 		}),

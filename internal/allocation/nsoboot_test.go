@@ -384,7 +384,7 @@ func TestNSOBootWaitsForTheAttachment(t *testing.T) {
 		}
 		return len(list.Items)
 	}
-	request := Installation{Installation: e.installation(1, "debian-12", "")}
+	request := Installation{Image: image(), Installation: e.installation(1, "debian-12", "")}
 	healthy := e.allocator.Provider
 	e.allocator.Provider = nsoDown{healthy}
 	if _, err := e.allocator.Install(e.ctx, allocation, request); err == nil || errors.Is(err, bootaddress.ErrPending) || installations() != 0 {
@@ -445,7 +445,7 @@ func TestNSOBootNICWaitsForCustody(t *testing.T) {
 		}
 		return len(list.Items)
 	}
-	request := Installation{Installation: e.installation(1, "debian-12", "")}
+	request := Installation{Image: image(), Installation: e.installation(1, "debian-12", "")}
 	healthy := e.allocator.Provider
 	for name, set := range map[string]func(*ops.DeviceCustody){
 		"another operation is running": func(state *ops.DeviceCustody) {
@@ -557,7 +557,7 @@ func TestOneWriterPerPortThroughHandover(t *testing.T) {
 
 	// First install on the shared boot NIC; the customer's claim, made
 	// while it runs as #198's attachment would, stays unprogrammed.
-	first := e.installed(allocation, Installation{Installation: e.installation(1, "debian-12", "")})
+	first := e.installed(allocation, Installation{Image: image(), Installation: e.installation(1, "debian-12", "")})
 	customerClaim := &networkingv1.NetworkInterfaceClaim{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "fleet-customer-primary", Labels: map[string]string{bootaddress.AllocationLabel: allocation.Name}},
 		Spec: networkingv1.NetworkInterfaceClaimSpec{Network: networkingv1.LocalNetworkRef{Name: customerNetwork}, InterfaceName: "primary", AttachmentMode: nso.PhysicalMode, IPFamilies: []networkingv1.IPFamily{networkingv1.IPv4Protocol}}}
 	nso.SetAttachmentPoint(customerClaim, nso.AttachmentPoint{MACAddress: "02:00:00:00:00:01", Switch: "switch-example-a", Port: "ethernet7"})
@@ -569,7 +569,7 @@ func TestOneWriterPerPortThroughHandover(t *testing.T) {
 	handedOver("the port is handed to the customer after the first install")
 
 	// A reinstall moves the port back to the boot network for the install.
-	second := e.installed(allocation, Installation{Installation: e.installation(2, "debian-12-second", "debian-12"), Current: "debian-12"})
+	second := e.installed(allocation, Installation{Image: image(), Installation: e.installation(2, "debian-12-second", "debian-12"), Current: "debian-12"})
 	if condition := networkReady(); condition.Status != metav1.ConditionFalse {
 		t.Fatalf("NetworkReady during the reinstall = %+v", condition)
 	}

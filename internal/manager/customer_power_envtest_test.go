@@ -24,6 +24,7 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/catalog"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
 	"go.datum.net/fleet/internal/site"
@@ -43,7 +44,7 @@ const (
 	siteName     = "site-example-a"
 	siteToken    = "synthetic-site-token"
 	keyDigest    = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	imageRef     = "debian-12@sha256:9f4ad8d8b8a6f6fc64d2cf2c7e70b9184b74f089adf8c36d84f4fcb99892f3cb"
+	imageDigest  = "sha256:9f4ad8d8b8a6f6fc64d2cf2c7e70b9184b74f089adf8c36d84f4fcb99892f3cb"
 	policyDigest = "sha256:0c2b77e1d9a4000000000000000000000000000000000000000000000000cafe"
 )
 
@@ -181,7 +182,7 @@ func (e *env) server(n int) *inventory.Device {
 	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "capacity-" + name, Namespace: namespace, Labels: map[string]string{"pool": "example"}},
 		Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: name}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
 	e.create(capacity)
-	capacity.Status.Hardware = fleetv1.Hardware{CPU: fleetv1.HardwareCPU{Architecture: "amd64", Cores: 2}, Memory: fleetv1.HardwareMemory{Capacity: "2Gi"}}
+	capacity.Status.Hardware = fleetv1.Hardware{Firmware: &fleetv1.HardwareFirmware{BootMode: fleetv1.FirmwareUEFI}, CPU: fleetv1.HardwareCPU{Architecture: "amd64", Cores: 2}, Memory: fleetv1.HardwareMemory{Capacity: "2Gi"}}
 	for _, kind := range []string{"Prepared", "Healthy", "Available"} {
 		capacity.Status.Conditions = append(capacity.Status.Conditions, metav1.Condition{Type: kind, Status: metav1.ConditionTrue, Reason: "Fixture", ObservedGeneration: capacity.Generation, LastTransitionTime: metav1.Now()})
 	}
@@ -236,13 +237,13 @@ func (e *env) request(n int) allocation.Request {
 	return allocation.Request{Machine: machine(n), Class: e.class, Profile: e.profile, Authority: fleetv1.AllocationAuthority{Principal: "fixture", Decision: fmt.Sprintf("fixture-%d", n)}}
 }
 
-func (e *env) installation(n int, name, predecessor string) *fleetv1.Installation {
+func (e *env) installation(n int, name, predecessor string) allocation.Installation {
 	installation := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", UID: types.UID(uid(700 + n))},
-		Spec: fleetv1.InstallationSpec{MachineRef: fleetv1.MachineReference{Name: "allocation"}, ImageRef: fleetv1.LocalReference{Name: imageRef}, ExpectedPredecessor: fleetv1.InstallationPredecessor{Type: "None"}}}
+		Spec: fleetv1.InstallationSpec{MachineRef: fleetv1.MachineReference{Name: "allocation"}, ImageRef: fleetv1.LocalReference{Name: "debian-12"}, ExpectedPredecessor: fleetv1.InstallationPredecessor{Type: "None"}}}
 	if predecessor != "" {
 		installation.Spec.ExpectedPredecessor = fleetv1.InstallationPredecessor{Type: "Installation", Name: predecessor}
 	}
-	return installation
+	return allocation.Installation{Installation: installation, Image: catalog.Image{Name: "debian-12", Definition: fleetv1.ImageDefinition{Digest: imageDigest, Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}}}}
 }
 
 // release repeats Release while the coordinator runs, until it is Released.
@@ -459,7 +460,7 @@ func TestCustomerPower(t *testing.T) {
 		}
 		// An installation that finishes after discovery's read proves no
 		// power, so power is unknown until discovery reads it again.
-		install, err := e.allocator.Install(e.ctx, p.allocation, allocation.Installation{Installation: e.installation(11, "debian-12", "")})
+		install, err := e.allocator.Install(e.ctx, p.allocation, e.installation(11, "debian-12", ""))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -482,7 +483,7 @@ func TestCustomerPower(t *testing.T) {
 		if p.machine.Spec.PowerState != "" {
 			t.Fatalf("powerState = %q", p.machine.Spec.PowerState)
 		}
-		install, err := e.allocator.Install(e.ctx, p.allocation, allocation.Installation{Installation: e.installation(19, "debian-12", "")})
+		install, err := e.allocator.Install(e.ctx, p.allocation, e.installation(19, "debian-12", ""))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -573,7 +574,7 @@ func TestCustomerPower(t *testing.T) {
 
 	t.Run("a power change waits behind a running installation", func(t *testing.T) {
 		p := e.allocatePowered(12)
-		install, err := e.allocator.Install(e.ctx, p.allocation, allocation.Installation{Installation: e.installation(12, "debian-12", "")})
+		install, err := e.allocator.Install(e.ctx, p.allocation, e.installation(12, "debian-12", ""))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -594,7 +595,7 @@ func TestCustomerPower(t *testing.T) {
 
 	t.Run("a newer power request replaces a pending one", func(t *testing.T) {
 		p := e.allocatePowered(13)
-		install, err := e.allocator.Install(e.ctx, p.allocation, allocation.Installation{Installation: e.installation(13, "debian-12", "")})
+		install, err := e.allocator.Install(e.ctx, p.allocation, e.installation(13, "debian-12", ""))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -623,7 +624,7 @@ func TestCustomerPower(t *testing.T) {
 
 	t.Run("an intent that returns to the observed state replaces the request that has not run", func(t *testing.T) {
 		p := e.allocatePowered(16)
-		install, err := e.allocator.Install(e.ctx, p.allocation, allocation.Installation{Installation: e.installation(16, "debian-12", "")})
+		install, err := e.allocator.Install(e.ctx, p.allocation, e.installation(16, "debian-12", ""))
 		if err != nil {
 			t.Fatal(err)
 		}

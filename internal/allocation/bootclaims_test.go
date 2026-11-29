@@ -44,7 +44,7 @@ func TestAFullBootClaimRecordRefusesTheNextClaim(t *testing.T) {
 	full := slices.Clone(allocation.Status.BootClaims)
 
 	installation := e.installation(1, "debian-12", "")
-	if _, err := e.allocator.Install(e.ctx, allocation, Installation{Installation: installation}); !errors.Is(err, ErrBootClaimsFull) {
+	if _, err := e.allocator.Install(e.ctx, allocation, Installation{Image: image(), Installation: installation}); !errors.Is(err, ErrBootClaimsFull) {
 		t.Fatalf("install with a full record: %v", err)
 	}
 	name := custody.InstallationName(allocation.Name, string(installation.UID))
@@ -85,7 +85,7 @@ func TestTheRecordIsWrittenBeforeTheClaim(t *testing.T) {
 	}
 	e.allocator.Provider = noStatus{e.admin}
 	installation := e.installation(1, "debian-12", "")
-	if _, err := e.allocator.Install(e.ctx, allocation, Installation{Installation: installation}); err == nil {
+	if _, err := e.allocator.Install(e.ctx, allocation, Installation{Image: image(), Installation: installation}); err == nil {
 		t.Fatal("installed without recording its boot claim")
 	}
 	name := custody.InstallationName(allocation.Name, string(installation.UID))
@@ -118,7 +118,7 @@ func TestIPAMClaimsAreNotRecorded(t *testing.T) {
 	full := slices.Clone(allocation.Status.BootClaims)
 	previous := ""
 	for n, name := range []string{"debian-12", "debian-12-second", "debian-12-third"} {
-		request := Installation{Installation: e.installation(n+1, name, previous), Current: previous}
+		request := Installation{Image: image(), Installation: e.installation(n+1, name, previous), Current: previous}
 		operation := e.installed(allocation, request)
 		if claim := operation.Spec.BootNetwork.AddressClaim; claim.Kind != bootaddress.GVK.Kind {
 			t.Fatalf("installation %d claimed %+v, want IPAM's", n, claim)
@@ -147,7 +147,7 @@ func TestARecordWithNoClaimIsCleared(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.allocator.Install(e.ctx, allocation, Installation{Installation: e.installation(1, "debian-12", "")}); !errors.Is(err, nso.ErrAttachmentUnknown) {
+	if _, err := e.allocator.Install(e.ctx, allocation, Installation{Image: image(), Installation: e.installation(1, "debian-12", "")}); !errors.Is(err, nso.ErrAttachmentUnknown) {
 		t.Fatalf("install without a cable record: %v", err)
 	}
 	if len(allocation.Status.BootClaims) != 1 {

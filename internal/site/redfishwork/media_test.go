@@ -221,7 +221,7 @@ func (b *mediaBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"/redfish/v1":         map[string]any{"@odata.id": "/redfish/v1", "Systems": map[string]string{"@odata.id": "/redfish/v1/Systems"}},
 		"/redfish/v1/Systems": map[string]any{"Members": []any{map[string]string{"@odata.id": system}}},
 		system: map[string]any{"@odata.id": system, "Id": "A", "UUID": uuid, "PowerState": b.power, "VirtualMedia": map[string]string{"@odata.id": collection},
-			"Boot":    map[string]any{"BootSourceOverrideEnabled": b.enabled, "BootSourceOverrideTarget": b.target, "BootSourceOverrideTarget@Redfish.AllowableValues": []string{"Pxe", "Hdd", "Cd"}},
+			"Boot":    map[string]any{"BootSourceOverrideEnabled": b.enabled, "BootSourceOverrideMode": "Legacy", "BootSourceOverrideTarget": b.target, "BootSourceOverrideTarget@Redfish.AllowableValues": []string{"Pxe", "Hdd", "Cd"}},
 			"Actions": map[string]any{"#ComputerSystem.Reset": map[string]any{"target": system + "/Actions/ComputerSystem.Reset", "ResetType@Redfish.AllowableValues": []string{"On", "ForceOff"}}}},
 		collection: map[string]any{"Members": []any{map[string]string{"@odata.id": collection + "/CD1"}, map[string]string{"@odata.id": collection + "/CD2"}}},
 	}
@@ -329,7 +329,7 @@ func artifacts(t *testing.T) (string, ops.ImageInput) {
 		t.Fatal(err)
 	}
 	name, value, _ := strings.Cut(identity, "@")
-	return dir, ops.ImageInput{Name: name, Digest: value}
+	return dir, ops.ImageInput{Name: name, Digest: value, FirmwareModes: []string{"BIOS"}}
 }
 
 type mediaEnv struct {
