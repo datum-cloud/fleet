@@ -2,6 +2,7 @@
 """Offline tests for hack/multiplane/flux.py: source staging, push records and
 reconcile waits, with fake flux and kubectl executables. Needs kustomize."""
 import argparse
+import base64
 import importlib.util
 import json
 import os
@@ -100,7 +101,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (s / 'gitops-environment.json').write_text(json.dumps(env))
 
     def ns(**kw):
-        base = dict(state=str(s), root=str(root), revision=1, site='absent', bad_kro_chart=False, drop_site_volume=False, purpose='test', cluster=[], timeout=5)
+        base = dict(state=str(s), root=str(root), revision=1, site='absent', bad_kro_chart=False, drop_site_volume=False, delivery_methods='', purpose='test', cluster=[], timeout=5)
         base.update(kw)
         return argparse.Namespace(**base)
 
@@ -108,6 +109,11 @@ with tempfile.TemporaryDirectory() as tmp:
         out = subprocess.run(['kustomize', 'build', str(s / 'gitops' / ('r%d' % rev) / 'environment' / cluster)], text=True, capture_output=True, check=True).stdout
         return out
 
+    pushed = 'local@sha256:' + 'd' * 64
+    check('a layer counts at the pushed revision only', flux.at_revision('flux-system/fleet-site-base', pushed, pushed)
+          and not flux.at_revision('flux-system/fleet-site-base', 'sha256:' + 'e' * 64, pushed))
+    check('IPAM\'s apiserver layer counts at its own pinned manifests', flux.at_revision('flux-system/ipam-apiserver', flux.IPAM_KUSTOMIZE_DIGEST, pushed)
+          and not flux.at_revision('flux-system/ipam-apiserver', pushed, pushed) and not flux.at_revision('flux-system/ipam-apiserver', None, pushed))
     check('stage platform revision', flux.stage(ns(revision=1)) == 0)
     cell1 = render(1, 'cell')
     check('r1 has no site layers', 'name: fleet-site-services' not in cell1 and 'name: fleet-site-dispatch' not in cell1 and 'name: fleet-site-base' in cell1)
@@ -129,10 +135,25 @@ with tempfile.TemporaryDirectory() as tmp:
         for f in (root / layer).glob('*.yaml'):
             used |= set(re.findall(r'\$\{(FLEET_[A-Z_]+)\}', f.read_text()))
     check('substituted variables defined', used and used <= env_keys, str(sorted(used - env_keys)))
+    check('site accelerator is the run parameter, TCG by default', 'FLEET_LOCAL_VM_ACCEL: tcg\n' in cell3.replace('"', ''))
     check('graph uses no Flux variables', not re.findall(r'\$\{FLEET_', (root / 'config/site/graph/rgd.yaml').read_text()))
     check('stage off revision', flux.stage(ns(revision=2, site='off')) == 0 and 'FLEET_SITE_DISPATCH: "false"' in render(2, 'cell'))
+    def declared(rev):
+        found = re.search(r'^  FLEET_SITE_DELIVERY_METHODS: "?([A-Za-z0-9+/=]+)"?$', render(rev, 'cell'), re.M)
+        return found and base64.b64decode(found.group(1)).decode()
+    check('the site declares network boot by default', declared(2) == '[{"method":"NetworkBoot"}]')
+    media = '[{"method":"NetworkBoot"},{"method":"VirtualMedia","addresses":"DataNetwork","mediaService":"https://192.0.2.10:8443"}]'
+    flux.stage(ns(revision=7, site='off', delivery_methods=media))
+    flux.stage(ns(revision=8, site='dispatch'))
+    check('a declaration is kept by later revisions', declared(7) == media and declared(8) == media)
+    expect_exit('a declaration must be a list', lambda: flux.stage(ns(revision=10, site='off', delivery_methods='{"method":"NetworkBoot"}')), '--delivery-methods must be a JSON list of offers')
     flux.stage(ns(revision=4, site='dispatch', bad_kro_chart=True))
     check('bad chart revision patches only kro', flux.MISSING_DIGEST in render(4, 'cell') and flux.KRO_CHART_DIGEST not in render(4, 'cell'))
+    def kro_timeout(revision):
+        docs = [d for d in render(revision, 'cell').split('\n---\n') if 'kind: Kustomization\n' in d and re.search(r'^  name: kro$', d, re.M)]
+        return re.findall(r'^  timeout: (\S+)$', docs[0], re.M) if len(docs) == 1 else docs
+    check('bad chart revision shortens only the kro health timeout', kro_timeout(4) == [flux.FAIL_CLOSED_TIMEOUT] and kro_timeout(3) == ['3m'],
+          '%s %s' % (kro_timeout(4), kro_timeout(3)))
     flux.stage(ns(revision=6, site='dispatch', drop_site_volume=True))
     check('volume removal revision', '$patch: delete' in render(6, 'cell') and 'fleet-site-state' in render(6, 'cell'))
     sums = (s / 'gitops' / 'r3.SHA256SUMS').read_text()

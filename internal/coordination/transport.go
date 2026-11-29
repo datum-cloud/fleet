@@ -57,10 +57,6 @@ type Spec struct {
 	// AssignmentJSON is the exact assignment, as a string so an API server
 	// cannot reorder it. A report handoff has none.
 	AssignmentJSON string `json:"assignmentJSON,omitempty"`
-	// Credential is the name of the Device's BMC credential Secret at the
-	// site, derived from the Device. The site grants the assignment's worker
-	// get on exactly that Secret. A report handoff has none.
-	Credential string `json:"credential,omitempty"`
 }
 
 // FenceReport is the cell's stored fences for the Device.
@@ -78,6 +74,17 @@ type Observation struct {
 	ObservedAt       time.Time           `json:"observedAt"`
 	Fence            FenceReport         `json:"fence"`
 	Result           *custody.SiteResult `json:"result,omitempty"`
+	// Delivery is the site enrollment's delivery declaration, on a report
+	// handoff. Nil means the site could not read a valid one.
+	Delivery *DeliveryDeclaration `json:"delivery,omitempty"`
+}
+
+// DeliveryDeclaration is the delivery methods the site's enrollment
+// declares, in its order of preference, as the declaration's JSON. A string
+// survives Karmada's status aggregation exactly, where an empty list could
+// come back as an object or not at all. "[]" offers none.
+type DeliveryDeclaration struct {
+	Methods string `json:"methods"`
 }
 
 // CellStatus is the status the cell writes.
@@ -198,7 +205,7 @@ func (h *Hub) Deliver(ctx context.Context, assignment site.Assignment, payload *
 	if err != nil {
 		return err
 	}
-	_, err = h.ensure(ctx, AssignmentName(assignment), RoleAssignment, Spec{Cell: h.Cell, Device: assignment.Device, AssignmentJSON: string(data), Credential: site.CredentialSecretName(assignment.Device)})
+	_, err = h.ensure(ctx, AssignmentName(assignment), RoleAssignment, Spec{Cell: h.Cell, Device: assignment.Device, AssignmentJSON: string(data)})
 	return err
 }
 
@@ -229,6 +236,25 @@ func (h *Hub) Fence(ctx context.Context, device string) (custody.SiteFence, bool
 		return custody.SiteFence{}, false, nil
 	}
 	return custody.SiteFence{Seen: observation.Fence.Seen, Stopped: observation.Fence.Stopped}, true, nil
+}
+
+// DeliveryMethods reads the site's delivery declaration from the Device's
+// report handoff. A missing, stale or foreign report, or one with no valid
+// declaration, is no declaration: the coordinator then decides nothing.
+func (h *Hub) DeliveryMethods(ctx context.Context, device string) ([]custody.OfferedMethod, bool, error) {
+	object, err := h.ensure(ctx, ReportName(device), RoleReport, Spec{Cell: h.Cell, Device: device})
+	if err != nil {
+		return nil, false, err
+	}
+	spec, observation, err := h.reflected(object)
+	if err != nil || spec.Device != device || observation.AssignmentDigest != "" || h.now().Sub(observation.ObservedAt) > h.MaxAge || observation.Delivery == nil {
+		return nil, false, nil
+	}
+	methods, err := custody.ParseOffered([]byte(observation.Delivery.Methods))
+	if err != nil {
+		return nil, false, nil
+	}
+	return methods, true, nil
 }
 
 // Results returns each unanswered assignment's reflected result. A result

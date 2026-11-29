@@ -10,8 +10,8 @@ artifact built from the checkout; see [Flux-reconciled local environment](gitops
 production overlay. Production authority and deployment equivalence remain
 **unqualified**.
 
-Status: the run on Device custody is **implemented**. Verification of the local VM
-run and of the [Redfish run](redfish-lab.md) on custody is pending. The run
+Status: the run on Device custody is **implemented and verified**: the local VM
+run and the [Redfish run](redfish-lab.md) both pass every phase on custody. The run
 records under [Verification and remaining gaps](#verification-and-remaining-gaps)
 were observed on the path before the cutover, with the Secret-backed coordinator,
 and are not evidence for the custody path.
@@ -34,7 +34,7 @@ and reach two persistent lab VMs only through the DMTF Redfish Interface Emulato
 | Coordination intent | Karmada v1.16.0 API (hub Flux `HelmRelease`), separate from the host Kubernetes API | The coordinator's credential creates immutable handoffs and labels them answered; it cannot write status |
 | Selected cell | Separate kind Kubernetes API running its own Flux, the Flux-owned shared site services, kro v0.9.4 and the `HandoffDispatcher` graph | Karmada delivers intent; the site observer ServiceAccount is the only local status writer |
 | Reflected results | Karmada interpreter aggregates each member's identity and observation | Karmada; management validates before projection |
-| Physical effects | Privileged, Flux-owned VM runtime Deployment (libvirt/QEMU) on the cell; amd64 guest under native arm64 TCG | One bounded kro-created worker Job per assignment runs the site worker; the site store holds each Device's fence, journal and results, and the boot evidence, on a retained, Flux-owned PVC |
+| Physical effects | Privileged, Flux-owned VM runtime Deployment (libvirt/QEMU) on the cell; amd64 guest under native arm64 TCG on Colima, or under KVM on an amd64 runner in [CI mode](#ci-mode) | One bounded kro-created worker Job per assignment runs the site worker; the site store holds each Device's fence, journal and results, and the boot evidence, on a retained, Flux-owned PVC |
 
 The platform integration choices were discovered in these connected sources:
 
@@ -121,17 +121,26 @@ Exit codes and `evidence/result.json` status:
 
 | Exit | Status | Meaning | Resources |
 | --- | --- | --- | --- |
-| 0 | `passed` | Every phase and evidence assertion passed | Owned containers, clusters and image tag deleted; private credentials removed |
+| 0 | `passed` | Every phase and evidence assertion passed, and the run reached its last line | Owned containers, clusters and image tag deleted; private credentials removed |
+| 0 | `preflight-passed` | `--preflight-only`: every prerequisite is present; no acceptance ran | None created |
 | 1 | `failed` | A phase or assertion failed | Owned containers stopped, state retained, custody Unknown |
 | 2 | `preflight-failed` | A local prerequisite is missing | None created |
 | 3 | `blocked` | Implementation readiness gate failed | None created |
 | 4 | `timeout` | A bounded phase expired; its process group was terminated | Stopped and retained as for 1 |
 | 64 | `usage` | Invalid option | None created |
+| 129, 130, 143 | `interrupted` | The run received HUP, INT or TERM. It stops every phase it started, records the phase it was in as `interrupted`, and names it as the failed phase | Stopped and retained as for 1 |
+| 1 | `interrupted` | The run exited 0 before its last line, so nothing proves it finished | Stopped and retained as for 1 |
+
+Only a run that reaches its last line writes the completion marker the result
+requires for `passed`. A result recorded as `passed` before this rule, by a run
+that was interrupted, proves nothing.
 
 The full run uses three kind nodes (platform, hub, cell), a registry, Flux on
 each node, three small Milo/etcd pairs, Karmada and kro. Node caps are
-2300 MiB (platform), 2600 MiB (hub), 4400 MiB (cell) and 128 MiB (registry).
-They total about 9.2 GiB and deliberately overcommit the 8 GiB VM, because
+2300 MiB (platform), 2600 MiB (hub), 4400 MiB (cell) and 512 MiB (registry).
+The registry's cap also counts the page cache of the image layers it writes;
+at 128 MiB the kernel killed it during a fast runner's site image push. They
+total about 9.6 GiB and deliberately overcommit the 8 GiB VM, because
 actual usage is much lower. In a debug run the cgroup peaks were 1.99 GiB for
 the platform node (under reclaim pressure at the earlier 1900 MiB cap), 2.06 GiB
 for the hub and 1.6 GiB for the cell after its restart; VM usage was about 4 GiB
@@ -144,6 +153,112 @@ in the runtime Pod, any kind node, or the site, kro, Flux, Karmada or Milo conta
 mostly bootstrap, image pulls and builds. Every phase has an explicit bound.
 Do not run another full acceptance topology concurrently on an 8 GiB VM.
 
+Host ports are loopback only. Docker assigns the registry's port as it binds
+it. kind chooses each cluster's ports before it starts the node, so another
+process can take one in between. When Docker then reports the port already
+allocated, the run deletes that cluster, which has run nothing yet, and creates
+it again with fresh ports, at most three times. Any other failure stops the run.
+
+### CI mode
+
+The `multiplane-acceptance` workflow runs the same acceptance on a disposable
+GitHub-hosted `ubuntu-24.04` runner: two shards per mode for a labeled pull
+request, one combined run per mode nightly. Status: **verified** in both modes
+under KVM, split and combined.
+
+To run it, apply the `multiplane-acceptance` label to a pull request whose
+branch contains the workflow. Each application starts one run of both modes,
+and a newer run for the same pull request cancels the older one. Pushing to a
+labeled pull request does not start a run, so its result goes stale: remove and
+reapply the label to test the new head. The workflow
+also runs nightly on `main`, and on demand from `main` with a `mode` input
+(`both`, `localvm` or `redfish`) and a `groups` input (`all` by default, or
+`split`). It never runs on every push.
+
+Explicit run parameters select the runtime. Their defaults are the Colima run
+above, unchanged:
+
+| Variable | Default | CI value |
+| --- | --- | --- |
+| `FLEET_MULTIPLANE_RUNTIME` | `colima` | `ci` |
+| `FLEET_MULTIPLANE_DOCKER_CONTEXT` | `colima-fleet-acceptance-tcg` | `default` |
+| `FLEET_MULTIPLANE_ARCH` (site binary and runtime architecture) | `arm64` | `amd64` |
+| `FLEET_MULTIPLANE_ACCEL` | `tcg` | `kvm` |
+| `FLEET_MULTIPLANE_GROUP` (scenario group) | `all` | `flux` or `release` per shard on a pull request; `all` nightly |
+
+Lab timers shorten the waits the scenarios provoke, in every runtime. Each
+scenario still proves the same outcome, and production defaults are unchanged:
+
+| Variable | Default | Production | Scenario |
+| --- | --- | --- | --- |
+| `FLEET_MULTIPLANE_INSTALLATION_DEADLINE` | `2m` | 40 minutes | The short-deadline installation ends `OutcomeUnknown` |
+| `FLEET_MULTIPLANE_SKEW_MARGIN` | `30s` in CI mode, `2m` otherwise | 2 minutes | The coordinator waits this long past a deadline before declaring it exceeded |
+| `FLEET_MULTIPLANE_FAIL_CLOSED_TIMEOUT` | `45s` | 3 minutes in the lab topology | The bad kro revision reports not Ready; the recovery revision restores the usual timeout |
+
+The skew margin covers clock skew between the coordinator and a site. In CI
+mode every process reads one Linux kernel clock. A Colima VM's clock can drift
+from the workstation's, so that run keeps the production margin. The deadline
+scenario still requires the wipe to be admitted after the worker stopped. On a
+host too slow to journal the installer boot and delete the Machine within the
+deadline, the scenario fails saying so; raise
+`FLEET_MULTIPLANE_INSTALLATION_DEADLINE` there.
+
+In CI mode, preflight requires a GitHub-hosted runner (`GITHUB_ACTIONS=true` and
+`RUNNER_ENVIRONMENT=github-hosted`) and a context that points at
+exactly `unix:///var/run/docker.sock`. It reads free disk, inotify and a readable, writable `/dev/kvm`
+on the runner itself, and memory and CPUs from the runner's daemon. It never
+calls Colima. Every other check still applies. Preflight fails closed on an
+accelerator it cannot honor: KVM without an amd64 runtime or without
+`/dev/kvm`, and any unknown value. `preflight.json` records the
+parameters.
+
+Every component must agree on the accelerator. The site runtime refuses KVM
+without `/dev/kvm`, with no software fallback, and publishes the accelerator it
+runs. A worker runs only against a runtime that published its own accelerator,
+and each installation's journaled boot admission binds it, so a replacement
+worker never resumes an installation under another. Evidence then requires both
+domain definitions and every QEMU command line to show the selected accelerator,
+and `summary.json` records it.
+
+On a labeled pull request the workflow runs each suite as two shards on
+separate runners, so the result arrives in about half the time. Both shards
+build the same topology and run the same scenarios up to the Pod and Job
+lifecycle checks. The `flux` shard then runs the Flux scenarios: graph
+lifecycle, drift, restart, fail-closed and retention. The `release` shard runs
+the reflection faults, release, reuse, deadline, rebuild, wrong-location and
+closed-boot scenarios. Each shard checks the evidence its scenarios produce:
+the `flux` shard leaves the Device allocated, so the release, wipe and final
+custody checks run in the `release` shard. A local run defaults to `all` and
+runs every scenario in one topology.
+
+The split leaves one gap: in a pull request run, the release, reuse, deadline
+and rebuild scenarios never follow the Flux restart, fail-closed recovery and
+retention scenarios on the same topology, so a recovery that leaves kro or the
+dispatcher subtly wrong would pass there. The nightly run and a manual run
+without `split` run the `all` group per mode, every scenario in order on one
+topology, which covers it:
+
+| Run | Groups per mode | Release scenarios after the Flux disruptions |
+| --- | --- | --- |
+| Labeled pull request | `flux`, `release` | No |
+| Nightly | `all` | Yes |
+| Manual | `all`, or `flux` and `release` with `split` | Yes unless `split` |
+
+A shard, or a combined run, passes only if exactly one run recorded `passed` with every phase
+passed, teardown passed, the expected scenario group and no retained
+container. The workflow's `acceptance` result passes only if every shard of
+every suite passed. After the run, including
+after a timeout or cancellation, the job scans the evidence for secrets again
+and redacts any match. It uploads only `evidence/`, and only after a clean scan.
+A match fails the job even after its redaction.
+The evidence includes `runner/`, the runner's memory, swap and free disk in
+the Docker data root sampled every 10 seconds, per-container memory, and any
+kernel OOM events. Every tool and action is pinned.
+
+KVM on a GitHub-hosted runner is nested virtualization in a cloud VM. It is a
+qualification target of its own, separate from the Colima TCG runs and from
+physical hardware, and a pass in one qualifies neither of the others.
+
 ### State and evidence layout
 
 All containers have one fresh `fleet-mp-<random>` prefix. The command prints a
@@ -155,12 +270,13 @@ mode-0700 `/tmp/fleet-multiplane.*` state directory (override the parent with
 | `result.json` | Final status, exit code, failed phase, every phase record, retained containers, custody statement |
 | `phases.jsonl` | One record per bounded phase: name, status, exit code, bound, duration |
 | `preflight.json` | Each prerequisite and readiness check |
-| `summary.json` | Pass only: allowlisted scenario evidence, operations, digests, receipt hashes, qualification flags |
+| `summary.json` | Written when the evidence checks pass, with `acceptance: evidence-verified`: allowlisted scenario evidence, operations, digests, receipt hashes, qualification flags. It does not say the run passed; `result.json` does |
 | `flux-verify.json`, `flux-initial.json`, `flux-rbac-restore.json`, `flux-drift.json`, `flux-graph-lifecycle.json`, `flux-restart.json`, `flux-fail-closed.json`, `flux-retention.json`, `flux-final.json`, `flux-ownership-final.json`, `flux-reconciles.json`, `flux-partition.json`, `flux-reflection-suspension.json`, `gitops-r<N>.SHA256SUMS` | Flux source revisions and digests, Ready/generation/revision of every Kustomization and HelmRelease, inventories and single-writer ownership, and each GitOps scenario ([details](gitops.md#acceptance-coverage)) |
 | `kro-rbac.json` | kro's allowed and denied verbs and each admission probe's outcome |
 | `custody-crd-rules.json` | Each forbidden custody or operation write and whether the provider project API refused it, and that the CRDs were removed |
 | `kubernetes-execution.json` | kro version, image and RGD/instance state; Flux-owned site Deployments; retained volume identity; every worker Job's UID, conditions, Pods, exit codes and policies; per-operation RBAC |
 | `interrupt.json`, `lifecycle.json`, `delivery-faults.json`, `wrong-location.json` | Scenario-specific observations, no secrets |
+| `import-inert.json`, `staff-access.json`, `contention.json`, `release-waits.json`, `deadline-hold.json`, `deadline-settled.json`, `rebuild.json` | The #174 failure scenarios ([coverage](../../test/acceptance/coverage.md#device-custody-and-operations)) |
 | `source-SHA256SUMS`, `binary-SHA256SUMS`, `image-id`, `sysctl.json`, `teardown.json` | Tested inputs and teardown record |
 
 Before reporting, the harness scans `evidence/` for every retained static token,
@@ -212,16 +328,45 @@ The phases are then:
    it proves the narrowed grant and the admission policies on kro's writes
    ([trust model](site-execution.md#ownership-and-trust-model)).
    `custody-crd-rules` then installs only the [Device custody](../development/device-custody.md)
-   CRDs into the provider project. It requires the project API to refuse eight
+   CRDs into the provider project. It requires the project API to refuse 19
    writes their CEL rules forbid: changing an operation's spec or creator,
    moving a phase backward or out of an ended phase, setting both authorities,
    lowering a custody fence, leaving `Retired`, and naming custody after
-   another Device. It then removes the objects and the CRDs. Milo ignores
+   another Device; and for the commissioning kinds, changing a plan's,
+   approval's or commissioning's spec, a plan that selects nothing, an
+   evidence lifetime or burn-in outside its bounds, a plan name with no room
+   for its approval's suffix, an approval not named for its plan, and moving a
+   commissioning's phase backward or out of an ended phase. It then removes the objects and the CRDs. Milo ignores
    admission policies stored in a project, so this proves the rules hold
    there. It sends nothing to any server.
+   `import-inert` then requires that importing the Devices admitted,
+   delivered and sent nothing: no operation, allocation, assignment, worker
+   Job or journal entry, and custody with no operation, result or hold. In
+   Redfish mode the BMC audit must hold no effect. `staff-access` requires
+   the staff identity to read custody and list recoveries, and to be
+   forbidden Secrets, every other operation, allocations and custody writes.
+   Staff hold no consumer-project or hub credential. `commission-dispatch`
+   publishes a source revision that enables dispatch, `commission` then
+   commissions the Device as three people, a plan author, an approver and an
+   operator, and waits until the capacity projector offers its capacity, and
+   `commission-settle` publishes the next revision, which disables dispatch
+   again so the install is delivered before any worker Job. The site boots
+   the site image once in burn-in mode. In Redfish mode
+   `redfish-commission-mark` requires that burn-in to be target A's one
+   effective `On`, with one passed receipt and no effect on target B. In local
+   VM mode `commission-mark` records digests of the commissioning's journal
+   and boot record. kro later recreates the finished commissioning's Job, and
+   the evidence phase requires both to be unchanged, so that replay sent
+   nothing.
 2. **Contention.** Two consumers request one provider capacity. Custody grants one
    allocation; `verify-contention` independently reads Bound for A and
-   Pending/InsufficientCapacity for B.
+   Pending/InsufficientCapacity for B, and requires custody to name the one
+   MachineAllocation, A's. `tenant-isolation` then requires that B, which
+   holds nothing, cannot reach the server: its project serves no Device API,
+   and an installation the Metal provider names for its unheld allocation is
+   refused by custody admission for `HolderMismatch`. The fence, the site
+   store and, in Redfish mode, the BMC audit stay unchanged, and nothing is
+   delivered.
 3. **Admission before effects.** The coordinator admits the `DeviceInstallation`
    and raises the Device's fence, then writes one immutable hub handoff carrying
    that exact assignment, before any effect. `await-delivery` requires the
@@ -234,7 +379,14 @@ The phases are then:
    The cell's own Flux reconciles it from the registry with no hub access. kro
    creates the per-operation ServiceAccount, Role, RoleBinding and Job from its
    local replica.
-5. **Pod interruption.** `interrupt-pod` waits until the Device's journal shows
+5. **Pod interruption.** Before dispatch, `hold-installer` arms a watcher in the
+   runtime Pod. It suspends the installer guest as soon as its kernel prints,
+   and reports it missed if the guest printed its receipt first, so the
+   interruptions land mid-install at any accelerator speed. The guest is
+   therefore paused, not running, while its worker is lost. A guest that
+   finishes while no worker runs is covered by the site worker's unit tests and
+   by Redfish mode, not by this phase. `interrupt-pod`
+   requires that hold, then waits until the Device's journal shows
    the install's installer boot requested *and* its libvirt domain running. It then
    force-deletes the worker Pod with no grace period. It requires:
    - no local result;
@@ -243,12 +395,16 @@ The phases are then:
    - the same unfinished operation.
 6. **Job interruption.** `interrupt-job` deletes the whole worker Job as soon as
    the replacement exists, still mid-install. kro must recreate the Job under
-   a new UID for the same operation.
+   a new UID for the same operation. `release-installer` then resumes the
+   guest, which still has printed no receipt, and records the hold in
+   `interrupt.json`. Evidence fails without it. Redfish mode holds lab target A
+   the same way, from its append-only console, through the BMC interruption
+   as well.
 7. **Exact resume.** `resume` requires the recreated Job to be `Complete` with
    one succeeded Pod, and the observer to publish the stored `Succeeded` result.
    The Device's journal must show the installer boot requested exactly once. Evidence later proves exactly one
    firmware-network installer start followed by exactly one disk-only start.
-   It uses libvirt's append-only QEMU log, plus one `sfdisk`, one installer
+   It uses libvirt's append-only QEMU log, plus one partition marker, one installer
    receipt and one disk-boot receipt in the guest serial logs. `worker-rbac`
    then proves the worker token can read only its own handoff: no list, no
    other names, no status or spec writes, no Secrets, no site writes.
@@ -316,24 +472,48 @@ The phases are then:
 
     Each of the last two creates a kro Job that must fail once with exit 65 by
     `podFailurePolicy`. The site store must be unchanged, no status may appear,
-    consumer B must stay Bound, and kro must prune them once deleted. After B
-    installs and is released, `release-status-b` repeats the released checks for
-    B.
-14. **Wrong location.** With capacity free, the consumer A customer recreates its
+    consumer B must stay Bound, and kro must prune them once deleted. In
+    Redfish mode the BMC audit must gain no effect.
+14. **Deadline and Machine deletion.** `deadline-admit` arms a lab-only hook
+    in the boot service, which then withholds every boot while staying Ready,
+    and restarts the coordinator with the lab installation deadline for
+    consumer B's installation only. kro still creates the worker, and the
+    installer boot is requested but never served. `machine-delete` has the
+    customer delete B's Machine mid-install. One release pass must leave
+    custody holding the Device for release with the installation still active
+    and no wipe. `deadline-hold` requires the hook to have denied at least
+    one boot request, and the installation to end
+    `OutcomeUnknown` with `DeadlineExceeded`, custody to hold it at its fence,
+    and its worker to have stopped. A staff `DeviceRecovery` naming the
+    held operation at the wrong fence must be refused for `HoldMismatch`, with custody, the site
+    store and, in Redfish mode, the BMC audit unchanged. The hook is then
+    cleared. The release's wipe must be admitted above the held fence
+    after the worker stopped, succeed, and clear the hold. `release-status-b`
+    requires the deleted Machine to be gone.
+15. **Custody rebuild.** `rebuild` stops the site observer, so the cell cannot
+    report its fence, and deletes the free Device's custody as the provider
+    bootstrap admin. The coordinator must rebuild it `Unverified`, and a new
+    consumer A Machine must find no eligible capacity and record no
+    allocation. Once Flux restores the observer, custody must become
+    `Verified` with a fence above every fence the site stored.
+16. **Wrong location.** With capacity free, the consumer A customer recreates its
     request with `locationRef: remote-elsewhere`. Allocation must fail with the
     location-not-served error. The custody records, the site store's state, and the
     Machine's finalizers and status must be unchanged. Free capacity rules out contention as the reason for denial.
-15. **Closed boot and evidence.** Live HTTP probes from the runtime Pod to the
+17. **Closed boot and evidence.** Live HTTP probes from the runtime Pod to the
     boot Service are denied after closure. Evidence requires all of:
-    - PXE mode, one install and two wipes, each `Succeeded` at its own fence, with
-      the fences strictly increasing;
+    - PXE mode, one install and two wipes, each `Succeeded` at its own fence,
+      and B's installation `OutcomeUnknown` at its deadline, with the fences
+      strictly increasing;
     - completed broker writes and a DHCP lease for the installer NIC;
     - network-only installer XML, and disk XML with no NIC or direct kernel;
     - closed boot admission, no remaining domain or disk;
-    - kro-created, `Complete` worker Jobs for exactly the one install and two
-      wipes, each with one successful Pod;
+    - kro-created, `Complete` worker Jobs for exactly these four operations,
+      each with one successful Pod;
+    - custody `Verified` with no holder at the rebuilt fence, and only the
+      refused recovery;
     - zero OOM kills.
-16. **Final convergence and teardown.** `flux-final` requires all three
+18. **Final convergence and teardown.** `flux-final` requires all three
     clusters at the last revision with nothing suspended, and repeats the
     single-writer ownership audit. After a pass, only exact-prefix resources are deleted, the
     inotify value is restored, and private credentials are removed.
@@ -350,7 +530,7 @@ hack/multiplane/teardown.sh /tmp/fleet-multiplane.REPLACE --discard-unknown
 ```
 
 `teardown.sh` without `--discard-unknown` refuses unless `summary.json` records
-a pass. `--discard-unknown` is an explicit human decision after inspection: it
+verified acceptance evidence. `--discard-unknown` is an explicit human decision after inspection: it
 deletes the same exact-prefix resources, keeps every private file, and records
 in `teardown.json` that it is not release evidence. Neither script touches other
 prefixes. The original limit of 128 inotify instances was insufficient for this
@@ -478,7 +658,7 @@ path before the cutover to Device custody. They used the Secret-backed
 coordinator, a site-wide provider journal and a single-writer `executor.Client`.
 They show what the earlier composition proved, and the Flux, kro and Karmada
 findings there still describe the same infrastructure. They are not evidence for
-the custody path. Verification of the local VM run on custody is pending.
+the custody path. The local VM and Redfish runs on custody pass every phase.
 
 ### Flux-owned shared site acceptance (2026-11-16)
 

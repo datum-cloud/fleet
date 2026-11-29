@@ -276,11 +276,11 @@ func TestTheCellRunsOnlyItsOwnAssignments(t *testing.T) {
 	assignment := f.wipe(4, "00000000-0000-4000-8000-000000000104")
 	data, _ := json.Marshal(assignment)
 	for name, object := range map[string]*unstructured.Unstructured{
-		"another cell": newObject(namespace, AssignmentName(assignment), RoleAssignment, Spec{Cell: "cell-example-b", Device: device, AssignmentJSON: string(data), Credential: site.CredentialSecretName(device)}),
-		// The worker would be granted get on another Device's credential.
-		"another credential": newObject(namespace, AssignmentName(assignment), RoleAssignment, Spec{Cell: cellName, Device: device, AssignmentJSON: string(data), Credential: site.CredentialSecretName("fleet-provider/server-example-002")}),
-		"another name":       newObject(namespace, "op-"+fmt.Sprintf("%040d", 1), RoleAssignment, Spec{Cell: cellName, Device: device, AssignmentJSON: string(data), Credential: site.CredentialSecretName(device)}),
-		"a report":           newObject(namespace, ReportName(device)+"x", RoleReport, Spec{Cell: cellName, Device: device, AssignmentJSON: string(data)}),
+		"another cell": newObject(namespace, AssignmentName(assignment), RoleAssignment, Spec{Cell: "cell-example-b", Device: device, AssignmentJSON: string(data)}),
+		// The handoff names another Device than its assignment.
+		"another device": newObject(namespace, AssignmentName(assignment), RoleAssignment, Spec{Cell: cellName, Device: "fleet-provider/server-example-002", AssignmentJSON: string(data)}),
+		"another name":   newObject(namespace, "op-"+fmt.Sprintf("%040d", 1), RoleAssignment, Spec{Cell: cellName, Device: device, AssignmentJSON: string(data)}),
+		"a report":       newObject(namespace, ReportName(device)+"x", RoleReport, Spec{Cell: cellName, Device: device, AssignmentJSON: string(data)}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -312,5 +312,51 @@ func TestTheHubRefusesABootstrapPayload(t *testing.T) {
 	}
 	if _, ok := any(f.hub).(interface{ CarriesPayloads() bool }); ok {
 		t.Fatal("the hub claims to carry payloads")
+	}
+}
+
+// TestTheHubReadsTheSiteDeliveryDeclaration reads the declaration the
+// site's observer publishes on the report handoff, follows its changes, and
+// counts a missing, unreadable or stale one as no declaration.
+func TestTheHubReadsTheSiteDeliveryDeclaration(t *testing.T) {
+	f := newFixture(t)
+	if _, _, err := f.hub.DeliveryMethods(f.ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	f.fed.sync()
+	f.observe()
+	if _, known, err := f.hub.DeliveryMethods(f.ctx, device); err != nil || known {
+		t.Fatalf("a site with no declaration declared one: %v %v", known, err)
+	}
+	media := custody.OfferedMethod{Method: ops.DeliveryVirtualMedia, Addresses: ops.AddressesDataNetwork, MediaService: "https://192.0.2.10:8443"}
+	declared := []custody.OfferedMethod{{Method: ops.DeliveryNetworkBoot}, media}
+	var unreadable error
+	f.cell.Delivery = func() ([]custody.OfferedMethod, error) { return declared, unreadable }
+	f.observe()
+	if methods, known, err := f.hub.DeliveryMethods(f.ctx, device); err != nil || !known || len(methods) != 2 || methods[1] != media {
+		t.Fatalf("declaration = %+v, %v, %v", methods, known, err)
+	}
+	// The site removes network boot; the next report carries only media.
+	declared = []custody.OfferedMethod{media}
+	f.observe()
+	if methods, known, _ := f.hub.DeliveryMethods(f.ctx, device); !known || len(methods) != 1 || methods[0] != media {
+		t.Fatalf("a removed method is still declared: %+v", methods)
+	}
+	// A site may offer nothing: that is a declaration, not a missing one.
+	declared = []custody.OfferedMethod{}
+	f.observe()
+	if methods, known, _ := f.hub.DeliveryMethods(f.ctx, device); !known || len(methods) != 0 {
+		t.Fatalf("an empty declaration = %+v, %v", methods, known)
+	}
+	unreadable = errors.New("unreadable")
+	f.observe()
+	if _, known, _ := f.hub.DeliveryMethods(f.ctx, device); known {
+		t.Fatal("an unreadable declaration keeps the last one")
+	}
+	unreadable = nil
+	f.observe()
+	f.hub.Now = func() time.Time { return time.Now().Add(2 * time.Minute) }
+	if _, known, _ := f.hub.DeliveryMethods(f.ctx, device); known {
+		t.Fatal("a stale declaration counts")
 	}
 }

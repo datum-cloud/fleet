@@ -12,6 +12,7 @@ import (
 	"time"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/site"
 )
 
@@ -59,7 +60,7 @@ func TestTheSiteAPICarriesAPayloadBesideItsAssignment(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	dispatcher := &Dispatcher{Runner: runner, Context: ctx}
-	server := httptest.NewServer(Handler(dispatcher, store, results, func() (string, error) { return token, nil }))
+	server := httptest.NewServer(Handler(dispatcher, store, results, custody.NetworkBootOnly, func() (string, error) { return token, nil }))
 	defer server.Close()
 	remote, err := NewClient(server.URL, func() (string, error) { return token, nil }, server.Client())
 	if err != nil {

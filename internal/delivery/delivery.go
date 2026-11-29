@@ -35,6 +35,10 @@ type Site interface {
 	Results(ctx context.Context) ([]site.Stored, error)
 	// Forget tells the site the coordinator answered a result.
 	Forget(ctx context.Context, stored site.Stored) error
+	// DeliveryMethods returns the delivery methods the site's enrollment
+	// declares, as the site reports them for a "<namespace>/<name>"
+	// Device, and false if it has reported no current declaration.
+	DeliveryMethods(ctx context.Context, device string) ([]custody.OfferedMethod, bool, error)
 }
 
 // Sites is the coordinator's explicit site configuration: which sites serve
@@ -44,6 +48,16 @@ type Sites struct {
 	Sites map[string]Site
 	// Devices maps a Device name to the names of the sites serving it.
 	Devices map[string][]string
+}
+
+// DeliveryMethods reads the site's own declaration, from its enrollment, as
+// the site reports it. The coordinator keeps no copy.
+func (s *Sites) DeliveryMethods(ctx context.Context, name string, device *inventory.Device) ([]custody.OfferedMethod, bool, error) {
+	remote, ok := s.Sites[name]
+	if !ok {
+		return nil, false, nil
+	}
+	return remote.DeliveryMethods(ctx, device.Namespace+"/"+device.Name)
 }
 
 var (
@@ -230,7 +244,8 @@ func (c *Courier) Collect(ctx context.Context) error {
 }
 
 // Loop is the coordinator process: it reconciles every Device's custody,
-// delivers active operations, collects results and sweeps retention.
+// delivers active operations, collects results, projects capacity status and
+// sweeps retention.
 type Loop struct {
 	Client      client.Reader
 	Coordinator *custody.Coordinator
@@ -240,6 +255,11 @@ type Loop struct {
 	Interval time.Duration
 	// OnError reports a pass's errors. The loop keeps running.
 	OnError func(error)
+	// Capacity, when set, projects every MachineCapacity's status after the
+	// Devices settle, with the capacity projector's own identity.
+	Capacity interface {
+		ProjectAll(ctx context.Context) error
+	}
 	// lastSweep is when retention last ran.
 	lastSweep time.Time
 }
@@ -286,6 +306,11 @@ func (l *Loop) Pass(ctx context.Context) error {
 	// operation ended is deleted in the same pass.
 	if _, err := sealed.Sweep(ctx, l.Coordinator.Client, l.Namespace); err != nil {
 		failed = errors.Join(failed, err)
+	}
+	if l.Capacity != nil {
+		if err := l.Capacity.ProjectAll(ctx); err != nil {
+			failed = errors.Join(failed, fmt.Errorf("capacity: %w", err))
+		}
 	}
 	if time.Since(l.lastSweep) > time.Hour {
 		if _, err := l.Coordinator.SweepRetention(ctx); err != nil {

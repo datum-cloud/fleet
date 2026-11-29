@@ -330,6 +330,10 @@ func (s *Store) tryRunLock(device string) (*runLock, error) {
 
 func (l *runLock) release() { l.file.Close() }
 
+// Now is the store's clock, which stamps the journal. A kind records
+// times it compares with journal times on it.
+func (s *Store) Now() time.Time { return s.now() }
+
 // PutRecord stores a kind's per-operation record for a Device, such as its
 // boot admission, beside the journal. A record below the stored fence is
 // refused.
@@ -349,6 +353,25 @@ func (s *Store) PutRecord(device string, fence int64, collection, name string, v
 	})
 }
 
+// DeleteRecord removes a kind's record, such as a rendered config medium
+// once its operation ended. Removing never needs the fence: a worker a newer
+// fence stopped still deletes what it rendered.
+func (s *Store) DeleteRecord(device, collection, name string) error {
+	if !validRecordName(collection) || !validRecordName(name) {
+		return errors.New("site: invalid record name")
+	}
+	return s.locked(device, func(*deviceState) (bool, error) {
+		err := os.Remove(filepath.Join(s.deviceDir(device), collection, name+".json"))
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return false, syncPath(filepath.Join(s.deviceDir(device), collection))
+	})
+}
+
 // GetRecord reads a kind's record. It returns false if there is none.
 func (s *Store) GetRecord(device, collection, name string, into any) (bool, error) {
 	if !validRecordName(collection) || !validRecordName(name) {
@@ -362,18 +385,6 @@ func (s *Store) GetRecord(device, collection, name string, into any) (bool, erro
 		return false, err
 	}
 	return true, json.Unmarshal(data, into)
-}
-
-// DeleteRecord removes a kind's record. It is idempotent.
-func (s *Store) DeleteRecord(device, collection, name string) error {
-	if !validRecordName(collection) || !validRecordName(name) {
-		return errors.New("site: invalid record name")
-	}
-	err := os.Remove(filepath.Join(s.deviceDir(device), collection, name+".json"))
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return syncPath(filepath.Join(s.deviceDir(device), collection))
 }
 
 func syncPath(dir string) error {
