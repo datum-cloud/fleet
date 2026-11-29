@@ -59,6 +59,16 @@ type Config struct {
 	// Command runs libvirt's virsh. Tests replace it.
 	Command func(ctx context.Context, name string, args ...string) (string, error)
 	Now     func() time.Time
+	// Poll is how often a worker reads a running burn-in guest. Zero means
+	// a second.
+	Poll time.Duration
+}
+
+func (c Config) poll() time.Duration {
+	if c.Poll > 0 {
+		return c.Poll
+	}
+	return time.Second
 }
 
 func (c Config) now() time.Time {
@@ -149,6 +159,12 @@ func (k Installation) Check(_ context.Context, work *site.Work) *custody.Refusal
 	if spec.Bootstrap != nil {
 		return &custody.Refusal{Reason: custody.ReasonBootstrapUnsupported, Message: "bootstrap payloads need the sealed store, which is not implemented"}
 	}
+	if refusal := custody.OnlyNetworkBoot(spec.Delivery); refusal != nil {
+		return refusal
+	}
+	if refusal := custody.NoBootNetwork(spec.BootNetwork); refusal != nil {
+		return refusal
+	}
 	if spec.Image.Name+"@"+spec.Image.Digest != k.Image {
 		return &custody.Refusal{Reason: custody.ReasonTargetUnsupported, Message: "the site installs only its verified local image"}
 	}
@@ -166,6 +182,13 @@ type Boot struct {
 	Expires   time.Time `json:"expires"`
 	Open      bool      `json:"open,omitempty"`
 	Closed    bool      `json:"closed,omitempty"`
+	// Accelerator is the one the installation runs under, fixed before any
+	// boot, so a replacement worker never resumes it under another.
+	Accelerator string `json:"accelerator"`
+	// Mode is the boot image's mode: empty to install, burnin for a
+	// commissioning's burn-in. DurationSeconds is how long a burn-in runs.
+	Mode            string `json:"mode,omitempty"`
+	DurationSeconds int64  `json:"durationSeconds,omitempty"`
 }
 
 const bootRecords = "vmboot"
@@ -174,7 +197,7 @@ const bootRecords = "vmboot"
 // receipt is fixed before any boot, so a replay waits for the same receipt.
 func (k Installation) boot(work *site.Work) (Boot, error) {
 	var boot Boot
-	found, err := work.Store().GetRecord(work.Device, bootRecords, Key(work.Operation.UID), &boot)
+	found, err := work.Store().GetRecord(work.Device, bootRecords, Key(work.Key()), &boot)
 	if err != nil || found {
 		return boot, err
 	}
@@ -185,12 +208,12 @@ func (k Installation) boot(work *site.Work) (Boot, error) {
 	if _, err := rand.Read(token); err != nil {
 		return boot, err
 	}
-	boot = Boot{Operation: work.Operation.UID, Fence: work.Fence, Receipt: hex.EncodeToString(receipt), Token: hex.EncodeToString(token), Expires: k.now().Add(k.window())}
+	boot = Boot{Operation: work.Key(), Fence: work.Fence, Receipt: hex.EncodeToString(receipt), Token: hex.EncodeToString(token), Expires: k.now().Add(k.window()), Accelerator: k.Accelerator}
 	return boot, k.save(work, boot)
 }
 
 func (k Installation) save(work *site.Work, boot Boot) error {
-	return work.Store().PutRecord(work.Device, work.Fence, bootRecords, Key(work.Operation.UID), boot)
+	return work.Store().PutRecord(work.Device, work.Fence, bootRecords, Key(work.Key()), boot)
 }
 
 func (k Installation) Run(ctx context.Context, work *site.Work) (any, error) {
@@ -201,7 +224,10 @@ func (k Installation) Run(ctx context.Context, work *site.Work) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir := k.directory(work.Device, work.Operation.UID)
+	if boot.Accelerator != k.Accelerator {
+		return nil, fmt.Errorf("the installation is bound to accelerator %q, not %q", boot.Accelerator, k.Accelerator)
+	}
+	dir := k.directory(work.Device, work.Key())
 	var evidence ops.InstallationEvidence
 	record := func(step string) {
 		at, _ := work.JournaledAt(step)
@@ -267,7 +293,7 @@ func (k Installation) Run(ctx context.Context, work *site.Work) (any, error) {
 				return err
 			},
 			Observe: func(ctx context.Context, _ json.RawMessage) (bool, error) {
-				running, err := k.running(ctx, work.Operation.UID)
+				running, err := k.running(ctx, work.Key())
 				if err != nil || running {
 					return running, err
 				}
@@ -343,11 +369,11 @@ func (k Installation) running(ctx context.Context, operationUID string) (bool, e
 }
 
 func (k Installation) domainXML(work *site.Work, boot Boot, stage string) string {
-	dir := k.directory(work.Device, work.Operation.UID)
+	dir := k.directory(work.Device, work.Key())
 	bootXML := "<boot dev='hd'/>"
 	nic := ""
-	if stage == "installer" {
-		bootXML = fmt.Sprintf("<kernel>%s/kernel</kernel><initrd>%s/installer.gz</initrd><cmdline>console=ttyS0 rdinit=/init fleet.receipt=%s</cmdline>", k.Artifacts, k.Artifacts, boot.Receipt)
+	if stage == "installer" || stage == burnInStage {
+		bootXML = fmt.Sprintf("<kernel>%s/kernel</kernel><initrd>%s/installer.gz</initrd><cmdline>console=ttyS0 rdinit=/init fleet.receipt=%s%s</cmdline>", k.Artifacts, k.Artifacts, boot.Receipt, modeArgs(boot))
 		if k.PXE {
 			bootXML = "<boot dev='network'/>"
 			nic = "<interface type='network'><source network='fleet-pxe'/><mac address='" + guestMAC + "'/><model type='e1000'/></interface>"
@@ -357,7 +383,15 @@ func (k Installation) domainXML(work *site.Work, boot Boot, stage string) string
 	if k.Accelerator == "tcg" {
 		domainType = "qemu"
 	}
-	return fmt.Sprintf(`<domain type='%s'><name>%s</name><memory unit='MiB'>2048</memory><vcpu>2</vcpu><cpu><topology sockets='1' cores='2' threads='1'/></cpu><features><acpi/><apic/></features><os><type arch='x86_64' machine='pc'>hvm</type>%s</os><on_poweroff>destroy</on_poweroff><on_reboot>destroy</on_reboot><on_crash>destroy</on_crash><devices>%s<emulator>/usr/bin/qemu-system-x86_64</emulator><disk type='file' device='disk'><driver name='qemu' type='raw'/><source file='%s/disk.raw'/><target dev='vda' bus='virtio'/></disk><serial type='file'><source path='%s/%s.log'/><target port='0'/></serial></devices></domain>`, domainType, domain(work.Operation.UID), bootXML, nic, dir, dir, stage)
+	return fmt.Sprintf(`<domain type='%s'><name>%s</name><memory unit='MiB'>2048</memory><vcpu>2</vcpu><cpu><topology sockets='1' cores='2' threads='1'/></cpu><features><acpi/><apic/></features><os><type arch='x86_64' machine='pc'>hvm</type>%s</os><on_poweroff>destroy</on_poweroff><on_reboot>destroy</on_reboot><on_crash>destroy</on_crash><devices>%s<emulator>/usr/bin/qemu-system-x86_64</emulator><disk type='file' device='disk'><driver name='qemu' type='raw'/><source file='%s/disk.raw'/><target dev='vda' bus='virtio'/></disk><serial type='file'><source path='%s/%s.log'/><target port='0'/></serial></devices></domain>`, domainType, domain(work.Key()), bootXML, nic, dir, dir, stage)
+}
+
+// modeArgs is the kernel arguments that select the boot image's mode.
+func modeArgs(boot Boot) string {
+	if boot.Mode == "" {
+		return ""
+	}
+	return fmt.Sprintf(" fleet.mode=%s fleet.duration=%d", boot.Mode, boot.DurationSeconds)
 }
 
 // waitReceipt waits for the guest to stop with exactly this phase's receipt.
@@ -366,9 +400,9 @@ func (k Installation) waitReceipt(ctx context.Context, work *site.Work, boot Boo
 	if stage == "disk" {
 		marker = "FLEET-DISK-BOOT:"
 	}
-	log := filepath.Join(k.directory(work.Device, work.Operation.UID), stage+".log")
+	log := filepath.Join(k.directory(work.Device, work.Key()), stage+".log")
 	for {
-		running, err := k.running(ctx, work.Operation.UID)
+		running, err := k.running(ctx, work.Key())
 		if err != nil {
 			return err
 		}
@@ -418,6 +452,9 @@ func (k Installation) wipeSpec(work *site.Work) (ops.DeviceWipeSpec, *custody.Re
 func (k Wipe) Check(_ context.Context, work *site.Work) *custody.Refusal {
 	spec, refusal := Installation(k).wipeSpec(work)
 	if refusal != nil {
+		return refusal
+	}
+	if refusal := custody.NoBootNetwork(spec.BootNetwork); refusal != nil {
 		return refusal
 	}
 	return enrolled(work, spec.TargetDisks)

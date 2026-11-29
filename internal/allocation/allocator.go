@@ -24,13 +24,17 @@ import (
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/bootaddress"
+	"go.datum.net/fleet/internal/capacity"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/tenancy"
 )
 
 var (
@@ -48,31 +52,52 @@ var (
 	// ErrUnsupported means a request Fleet does not implement, such as a
 	// bootstrap payload.
 	ErrUnsupported = errors.New("unsupported request")
+	// ErrBootClaimsFull means the allocation's boot claim record is full:
+	// no new boot claim is made until earlier ones are verified released.
+	ErrBootClaimsFull = errors.New("the allocation's boot claims are not yet verified released, so no new boot claim is made")
 )
 
-// Machine names one Machine incarnation in one consumer project
-// incarnation.
+// MaxBootClaims is how many boot claims an allocation's status records at
+// once. It matches the CRD's limit on status.bootClaims.
+const MaxBootClaims = 64
+
+// Machine names one Machine incarnation in one consumer incarnation.
 type Machine struct {
-	Project    string
-	ProjectUID types.UID
-	Namespace  string
-	Name       string
-	UID        types.UID
+	// Consumer is the consumer's typed reference, as recorded in the
+	// allocation's consumerRef.
+	Consumer fleetv1.TypedReference
+	// ConsumerUID is the consumer's incarnation. It goes into the
+	// allocation's name and labels, never its spec.
+	ConsumerUID types.UID
+	Namespace   string
+	Name        string
+	UID         types.UID
+}
+
+// MachineOf is a resolved consumer's Machine.
+func MachineOf(consumer tenancy.Consumer, machine *fleetv1.Machine) Machine {
+	return Machine{Consumer: consumer.Ref, ConsumerUID: consumer.UID, Namespace: machine.Namespace, Name: machine.Name, UID: machine.UID}
 }
 
 func (m Machine) Valid() bool {
-	return m.Project != "" && m.ProjectUID != "" && m.Namespace != "" && m.Name != "" && m.UID != ""
+	return tenancy.Supported(m.Consumer) == nil && m.ConsumerUID != "" && m.Namespace != "" && m.Name != "" && m.UID != ""
 }
 
 func (m Machine) reference() fleetv1.AllocatedMachineReference {
-	return fleetv1.AllocatedMachineReference{Project: m.Project, ProjectUID: string(m.ProjectUID), Namespace: m.Namespace, Name: m.Name, UID: string(m.UID)}
+	return fleetv1.AllocatedMachineReference{Namespace: m.Namespace, Name: m.Name}
+}
+
+// labels pin the Machine and consumer incarnations. No spec holds an object
+// UID; the allocation's name hashes both, and these labels confirm them.
+func (m Machine) labels() map[string]string {
+	return map[string]string{fleetv1.LabelMachineUID: string(m.UID), fleetv1.LabelConsumerUID: string(m.ConsumerUID)}
 }
 
 // Name is the only name a Machine's allocation may have. It derives from the
-// Machine UID within its consumer project, so a retried create collides and
-// equal UIDs in two projects never share an allocation.
+// Machine UID within its consumer, so a retried create collides and equal
+// UIDs in two consumers never share an allocation.
 func Name(machine Machine) string {
-	sum := sha256.Sum256([]byte(string(machine.ProjectUID) + "/" + string(machine.UID)))
+	sum := sha256.Sum256([]byte(string(machine.ConsumerUID) + "/" + string(machine.UID)))
 	return "alloc-" + hex.EncodeToString(sum[:])[:16]
 }
 
@@ -88,6 +113,14 @@ type Quota interface {
 // CleaningPolicies resolves a MachineCapacity's cleaning policy reference
 // to the digest of the policy record pinned at allocation.
 type CleaningPolicies func(name string) (string, error)
+
+// Offers evaluates, from live inputs, whether a capacity may be offered and
+// the hardware its latest passed commissioning inspected. The capacity
+// projector implements it. The allocator never reads capacity conditions, so
+// editing status cannot make a server allocatable.
+type Offers interface {
+	Offer(ctx context.Context, capacity *fleetv1.MachineCapacity) (bool, fleetv1.Hardware, error)
+}
 
 // Request is one Machine's allocation request, already admitted.
 type Request struct {
@@ -114,9 +147,74 @@ type Allocator struct {
 	Namespace string
 	Quota     Quota
 	Cleaning  CleaningPolicies
+	// Capacity decides which capacity may be offered.
+	Capacity Offers
 	// BootInterface and TargetDisks are pinned on each allocation.
 	BootInterface string
 	TargetDisks   []string
+	// BootAddresses attaches each installation's and wipe's boot NIC and
+	// claims its provisioning address when the site's DHCP is synchronized.
+	// IPAM's bootaddress.Claimer is the default source. Each requester uses
+	// it with its own client. Nil means the site's DHCP is configured
+	// independently of Fleet. New claims go through it; claims an operation
+	// already holds are released through the source of their claim kind, so
+	// after a switch to another source IPAM's claims are still released by
+	// IPAM's verified release.
+	BootAddresses bootaddress.Source
+	// PreviousBootAddresses are sources the requesters used before
+	// BootAddresses. Their claims are still released, listed and checked
+	// through them, by claim kind, until no operation names their kind.
+	// IPAM's claimer always takes part as the default.
+	PreviousBootAddresses []bootaddress.Source
+	// Network attaches Machine interfaces through the network owner. Nil
+	// refuses every Machine that requests interfaces.
+	Network Networks
+	// Sites reads the boot delivery methods each serving site's enrollment
+	// declares, the same declaration the coordinator admits against. Each
+	// installation records the method selected from it.
+	Sites custody.Sites
+}
+
+// ErrNoReportAddress means the site has no address source that claims a
+// Machine's address without a boot attachment, so a virtual media install
+// could not record the address its report must come from.
+var ErrNoReportAddress = errors.New("allocation: virtual media needs an address source that claims the Machine's address")
+
+// ErrNoDeliveryMethod means the site offers no delivery method the server
+// is qualified for, so nothing can install it.
+var ErrNoDeliveryMethod = errors.New("allocation: the site offers no delivery method the server is qualified for")
+
+// ErrNoWipeMethod means the site offers no network boot, the only method a
+// wipe uses, so a release cannot wipe the server there.
+var ErrNoWipeMethod = errors.New("allocation: the site offers no network boot, the only method a wipe uses")
+
+// ErrDeliveryUnknown means a serving site has not reported a current
+// delivery declaration, so no method is selected yet.
+var ErrDeliveryUnknown = errors.New("allocation: a serving site has not reported its delivery methods")
+
+// selectDelivery reads the Device and its custody and selects the method an
+// installation records.
+func (a *Allocator) selectDelivery(ctx context.Context, allocation *fleetv1.MachineAllocation) (ops.DeliveryInput, error) {
+	key := client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}
+	device, state := &inventory.Device{}, &ops.DeviceCustody{}
+	if err := a.Provider.Get(ctx, key, device); err != nil {
+		return ops.DeliveryInput{}, err
+	}
+	if err := a.Provider.Get(ctx, key, state); err != nil {
+		return ops.DeliveryInput{}, err
+	}
+	offered, known, err := custody.Offered(ctx, a.Sites, device)
+	if err != nil {
+		return ops.DeliveryInput{}, err
+	}
+	if !known {
+		return ops.DeliveryInput{}, ErrDeliveryUnknown
+	}
+	input, ok := custody.SelectMethod(offered, custody.QualifiedMethods(device), state)
+	if !ok {
+		return ops.DeliveryInput{}, ErrNoDeliveryMethod
+	}
+	return input, nil
 }
 
 // Get returns the Machine's allocation, or nil.
@@ -127,7 +225,8 @@ func (a *Allocator) Get(ctx context.Context, machine Machine) (*fleetv1.MachineA
 	} else if err != nil {
 		return nil, err
 	}
-	if allocation.Spec.MachineRef != machine.reference() {
+	// A same-name Machine or consumer never inherits the allocation.
+	if allocation.Spec.ConsumerRef != machine.Consumer || allocation.Spec.MachineRef != machine.reference() || allocation.Labels[fleetv1.LabelMachineUID] != string(machine.UID) || allocation.Labels[fleetv1.LabelConsumerUID] != string(machine.ConsumerUID) {
 		return nil, ErrConflict
 	}
 	return allocation, nil
@@ -137,8 +236,18 @@ func (a *Allocator) Get(ctx context.Context, machine Machine) (*fleetv1.MachineA
 // A retry after a lost response finds the same allocation by name and never
 // claims a second Device.
 func (a *Allocator) Allocate(ctx context.Context, request Request) (*fleetv1.MachineAllocation, error) {
+	if err := tenancy.Supported(request.Machine.Consumer); err != nil {
+		return nil, err
+	}
 	if !request.Machine.Valid() || request.Class == nil || request.Profile == nil || request.Class.Spec.Capacity == nil {
 		return nil, errors.New("allocation: an exact Machine, class and profile are required")
+	}
+	// No spec holds an object UID: the allocation's name and labels carry
+	// the incarnations, so the authority names its decision by name.
+	for _, uid := range []types.UID{request.Machine.UID, request.Machine.ConsumerUID} {
+		if strings.Contains(request.Authority.Principal, string(uid)) || strings.Contains(request.Authority.Decision, string(uid)) {
+			return nil, fmt.Errorf("%w: the allocation authority records an object UID", ErrUnsupported)
+		}
 	}
 	if request.Class.Spec.Capacity.MachineCapacities.Namespace != a.Namespace {
 		return nil, errors.New("allocation: the class selects capacity outside the Device namespace")
@@ -164,12 +273,12 @@ func (a *Allocator) Allocate(ctx context.Context, request Request) (*fleetv1.Mac
 			tried[allocation.Spec.MachineCapacityRef.Name] = true
 			continue
 		}
-		candidate, device, err := a.candidate(ctx, request, tried)
+		candidate, device, hardware, err := a.candidate(ctx, request, tried)
 		if err != nil {
 			return nil, err
 		}
 		tried[candidate.Name] = true
-		allocation, err = a.newAllocation(request, candidate, device, claim)
+		allocation, err = a.newAllocation(request, candidate, device, hardware, claim)
 		if err != nil {
 			return nil, err
 		}
@@ -187,7 +296,20 @@ func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAlloca
 	case fleetv1.AllocationReleasing, fleetv1.AllocationReleased:
 		return false, ErrReleased
 	}
-	err := a.Custody.Claim(ctx, allocation.Spec.DeviceRef.Name, allocation.Name)
+	// The capacity may have been disabled or removed, or its Device
+	// recreated, after it was selected. An allocation that has not claimed
+	// its Device yet is withdrawn then, so removing Disabled capacity never
+	// races an allocation onto it and a recreated Device inherits nothing.
+	if allocation.Status.Phase != fleetv1.AllocationActive {
+		usable, err := a.capacityUsable(ctx, allocation)
+		if err != nil {
+			return false, err
+		}
+		if !usable && !a.holds(ctx, allocation) {
+			return false, a.withdraw(ctx, allocation)
+		}
+	}
+	err := a.Custody.Claim(ctx, allocation.Spec.DeviceRef.Name, types.UID(allocation.Labels[fleetv1.LabelDeviceUID]), allocation.Name)
 	switch {
 	case err == nil:
 		return true, a.setPhase(ctx, allocation, fleetv1.AllocationActive)
@@ -197,76 +319,145 @@ func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAlloca
 		return false, ErrCustodyLost
 	}
 	// No effect ran under this allocation: it never held the Device.
-	uid, version := allocation.UID, allocation.ResourceVersion
-	if err := a.Provider.Delete(ctx, allocation, client.Preconditions{UID: &uid, ResourceVersion: &version}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
-		return false, err
-	}
-	return false, nil
+	return false, a.withdraw(ctx, allocation)
 }
 
-// candidate returns the first eligible capacity, by name, whose Device
-// custody looks free. Custody decides; this only skips Devices that are
-// visibly taken.
-func (a *Allocator) candidate(ctx context.Context, request Request, tried map[string]bool) (*fleetv1.MachineCapacity, *inventory.Device, error) {
+// withdraw deletes an allocation that never held its Device.
+func (a *Allocator) withdraw(ctx context.Context, allocation *fleetv1.MachineAllocation) error {
+	uid, version := allocation.UID, allocation.ResourceVersion
+	if err := a.Provider.Delete(ctx, allocation, client.Preconditions{UID: &uid, ResourceVersion: &version}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		return err
+	}
+	return nil
+}
+
+// capacityUsable reports whether the allocation's capacity still exists,
+// enabled and not deleting, and its Device is still the incarnation the
+// allocation and the capacity's registration name.
+func (a *Allocator) capacityUsable(ctx context.Context, allocation *fleetv1.MachineAllocation) (bool, error) {
+	reference := allocation.Spec.MachineCapacityRef
+	machine := &fleetv1.MachineCapacity{}
+	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: reference.Namespace, Name: reference.Name}, machine); apierrors.IsNotFound(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	if machine.Spec.AllocationPolicy != "Enabled" || !machine.DeletionTimestamp.IsZero() {
+		return false, nil
+	}
+	device := &inventory.Device{}
+	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, device); apierrors.IsNotFound(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	return string(device.UID) == allocation.Labels[fleetv1.LabelDeviceUID] && registeredFor(machine, device), nil
+}
+
+// registeredFor reports whether registered capacity was created for this
+// Device incarnation. Capacity that registration did not create records
+// none.
+func registeredFor(machine *fleetv1.MachineCapacity, device *inventory.Device) bool {
+	registered, ok := machine.Annotations[capacity.RegisteredDeviceUID]
+	return !ok || registered == string(device.UID)
+}
+
+// holds reports whether custody already names the allocation, as after a
+// claim whose phase write was lost.
+func (a *Allocator) holds(ctx context.Context, allocation *fleetv1.MachineAllocation) bool {
+	state := &ops.DeviceCustody{}
+	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, state); err != nil {
+		return false
+	}
+	holder := state.Spec.Holder
+	return holder.AllocationRef != nil && holder.AllocationRef.Name == allocation.Name
+}
+
+// candidate returns the first capacity, by name, that the projection offers
+// for the profile and whose Device custody looks free, with the hardware its
+// commissioning inspected. Custody decides; this only skips Devices that are
+// visibly taken. The cheap per-capacity reads, the Device's identity and its
+// custody, come before the evaluation, which lists the provider project. A
+// capacity whose reads or evaluation fail is skipped; the error is returned
+// only when no capacity is offered.
+func (a *Allocator) candidate(ctx context.Context, request Request, tried map[string]bool) (*fleetv1.MachineCapacity, *inventory.Device, fleetv1.Hardware, error) {
 	selector, err := metav1.LabelSelectorAsSelector(&request.Class.Spec.Capacity.MachineCapacities.Selector)
 	if err != nil {
-		return nil, nil, fmt.Errorf("invalid MachineClass selector: %w", err)
+		return nil, nil, fleetv1.Hardware{}, fmt.Errorf("invalid MachineClass selector: %w", err)
 	}
 	var capacities fleetv1.MachineCapacityList
 	if err := a.Provider.List(ctx, &capacities, client.InNamespace(a.Namespace), client.MatchingLabelsSelector{Selector: selector}); err != nil {
-		return nil, nil, err
+		return nil, nil, fleetv1.Hardware{}, err
 	}
 	sort.Slice(capacities.Items, func(i, j int) bool { return capacities.Items[i].Name < capacities.Items[j].Name })
+	if a.Capacity == nil {
+		return nil, nil, fleetv1.Hardware{}, errors.New("allocation: no capacity evaluator")
+	}
+	// One pass reads each list the evaluation needs once, when the
+	// evaluator supports it, instead of once per capacity.
+	offer := a.Capacity.Offer
+	if passes, ok := a.Capacity.(interface {
+		Pass() func(context.Context, *fleetv1.MachineCapacity) (bool, fleetv1.Hardware, error)
+	}); ok {
+		offer = passes.Pass()
+	}
+	var failed error
 	for index := range capacities.Items {
 		capacity := &capacities.Items[index]
-		if tried[capacity.Name] || !Eligible(capacity, request.Profile.Spec) || !selector.Matches(labels.Set(capacity.Labels)) {
+		if tried[capacity.Name] || capacity.Spec.AllocationPolicy != "Enabled" || !capacity.DeletionTimestamp.IsZero() || !selector.Matches(labels.Set(capacity.Labels)) {
 			continue
 		}
 		device := &inventory.Device{}
 		if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: capacity.Spec.DeviceRef.Name}, device); apierrors.IsNotFound(err) {
 			continue
 		} else if err != nil {
-			return nil, nil, err
+			failed = errors.Join(failed, fmt.Errorf("capacity %s: %w", capacity.Name, err))
+			continue
+		}
+		// A server without a hardware ID never backs capacity, whatever the
+		// evaluation would say.
+		if inventory.CapacityBackingError(device) != nil {
+			continue
+		}
+		// The Device may have been recreated since the projection read it.
+		if !registeredFor(capacity, device) {
+			continue
 		}
 		state := &ops.DeviceCustody{}
 		if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: device.Name}, state); apierrors.IsNotFound(err) {
 			continue
 		} else if err != nil {
-			return nil, nil, err
+			failed = errors.Join(failed, fmt.Errorf("capacity %s: %w", capacity.Name, err))
+			continue
 		}
 		if !Free(state, device) {
 			continue
 		}
-		return capacity, device, nil
-	}
-	return nil, nil, ErrInsufficientCapacity
-}
-
-// Eligible reports whether a capacity may be offered for the profile: its
-// allocation policy is enabled, its Prepared, Healthy and Available
-// conditions are current, and its hardware matches exactly.
-func Eligible(capacity *fleetv1.MachineCapacity, profile fleetv1.MachineProfileSpec) bool {
-	if capacity.Spec.AllocationPolicy != "Enabled" || !capacity.DeletionTimestamp.IsZero() {
-		return false
-	}
-	for _, conditionType := range []string{"Prepared", "Healthy", "Available"} {
-		condition := apiMeta.FindStatusCondition(capacity.Status.Conditions, conditionType)
-		if condition == nil || condition.Status != metav1.ConditionTrue || condition.ObservedGeneration != capacity.Generation {
-			return false
+		offered, hardware, err := offer(ctx, capacity)
+		if err != nil {
+			failed = errors.Join(failed, fmt.Errorf("capacity %s: %w", capacity.Name, err))
+			continue
 		}
+		if !offered || !matches(request.Profile.Spec, hardware) {
+			continue
+		}
+		return capacity, device, hardware, nil
 	}
-	return matches(profile, capacity.Status.Hardware)
+	if failed != nil {
+		return nil, nil, fleetv1.Hardware{}, failed
+	}
+	return nil, nil, fleetv1.Hardware{}, ErrInsufficientCapacity
 }
 
 // Free reports whether custody shows the Device free: Verified, for this
 // Device incarnation, holder None, no hold and no active operation.
 func Free(state *ops.DeviceCustody, device *inventory.Device) bool {
 	spec := state.Spec
-	return state.DeletionTimestamp.IsZero() && spec.DeviceRef.UID == string(device.UID) && spec.State == ops.CustodyVerified && spec.Holder.Type == ops.HolderNone &&
+	return state.DeletionTimestamp.IsZero() && state.Labels[ops.LabelDeviceUID] == string(device.UID) && spec.State == ops.CustodyVerified && spec.Holder.Type == ops.HolderNone &&
 		spec.RecoveryHold == nil && spec.ActiveOperation == nil && inventory.LifecycleOf(device) == inventory.DeviceActive
 }
 
-func (a *Allocator) newAllocation(request Request, capacity *fleetv1.MachineCapacity, device *inventory.Device, claim string) (*fleetv1.MachineAllocation, error) {
+func (a *Allocator) newAllocation(request Request, capacity *fleetv1.MachineCapacity, device *inventory.Device, hardware fleetv1.Hardware, claim string) (*fleetv1.MachineAllocation, error) {
 	if a.Cleaning == nil {
 		return nil, errors.New("allocation: no cleaning policy resolver")
 	}
@@ -274,19 +465,30 @@ func (a *Allocator) newAllocation(request Request, capacity *fleetv1.MachineCapa
 	if err != nil {
 		return nil, fmt.Errorf("resolve cleaning policy: %w", err)
 	}
+	classDigest, err := custody.SpecDigest(request.Class.Spec)
+	if err != nil {
+		return nil, err
+	}
+	profileDigest, err := custody.SpecDigest(request.Profile.Spec)
+	if err != nil {
+		return nil, err
+	}
+	labels := request.Machine.labels()
+	labels[fleetv1.LabelDeviceUID] = string(device.UID)
 	allocation := &fleetv1.MachineAllocation{
-		ObjectMeta: metav1.ObjectMeta{Name: Name(request.Machine), Namespace: a.Namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: Name(request.Machine), Namespace: a.Namespace, Labels: labels},
 		Spec: fleetv1.MachineAllocationSpec{
+			ConsumerRef:        request.Machine.Consumer,
 			MachineRef:         request.Machine.reference(),
 			MachineCapacityRef: fleetv1.NamespacedReference{Namespace: capacity.Namespace, Name: capacity.Name},
-			DeviceRef:          fleetv1.AllocatedDeviceReference{Name: device.Name, UID: string(device.UID)},
+			DeviceRef:          fleetv1.AllocatedDeviceReference{Name: device.Name},
 			Accepted: fleetv1.AcceptedContract{
-				MachineClassRef:   fleetv1.UIDReference{Name: request.Class.Name, UID: string(request.Class.UID)},
-				MachineProfileRef: fleetv1.UIDReference{Name: request.Profile.Name, UID: string(request.Profile.UID)},
+				MachineClassRef:   fleetv1.ContentReference{Name: request.Class.Name, Generation: request.Class.Generation, Digest: classDigest},
+				MachineProfileRef: fleetv1.ContentReference{Name: request.Profile.Name, Generation: request.Profile.Generation, Digest: profileDigest},
 				CPU:               request.Profile.Spec.CPU,
 				Memory:            request.Profile.Spec.Memory,
 			},
-			Hardware:             capacity.Status.Hardware,
+			Hardware:             hardware,
 			Authority:            request.Authority,
 			CleaningPolicyDigest: digest,
 			BootInterface:        a.BootInterface,
@@ -344,29 +546,226 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	if err != nil {
 		return nil, err
 	}
+	labels := operationLabels(allocation)
+	labels[ops.LabelInstallationUID] = string(installation.UID)
 	operation := &ops.DeviceInstallation{
-		ObjectMeta: metav1.ObjectMeta{Name: custody.InstallationName(allocation.Name, string(installation.UID)), Namespace: a.Namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: custody.InstallationName(allocation.Name, string(installation.UID)), Namespace: a.Namespace, Labels: labels},
 		Spec: ops.DeviceInstallationSpec{
 			OperationEnvelope: a.envelope(allocation, a.ProviderCreator),
-			RequestUID:        string(installation.UID),
 			Image:             image,
 			BootInterface:     allocation.Spec.BootInterface,
 			TargetDisks:       slices.Clone(allocation.Spec.TargetDisks),
 		},
 	}
+	// An existing installation keeps the delivery and boot address it was
+	// created with; the address may already be released.
+	existing := &ops.DeviceInstallation{}
+	if err := a.Provider.Get(ctx, client.ObjectKeyFromObject(operation), existing); err == nil {
+		operation.Spec.BootNetwork = existing.Spec.BootNetwork
+		operation.Spec.Delivery = existing.Spec.Delivery
+		return operation, matchExisting(operation, existing)
+	} else if !apierrors.IsNotFound(err) {
+		return nil, err
+	}
+	delivery, err := a.selectDelivery(ctx, allocation)
+	if err != nil {
+		return nil, err
+	}
+	// Network boot needs a provisioning address. Virtual media needs the
+	// Machine's address instead, which its installed OS reports from; it
+	// is claimed, recorded and released the same way, with no boot
+	// attachment.
+	switch delivery.Method {
+	case ops.DeliveryNetworkBoot:
+		if operation.Spec.BootNetwork, err = a.bootNetwork(ctx, a.installClaims(), allocation, "DeviceInstallation", operation.Name); err != nil {
+			return nil, err
+		}
+	case ops.DeliveryVirtualMedia:
+		source := a.installClaims()
+		if _, attaching := source.(attaches); source == nil || attaching {
+			return nil, ErrNoReportAddress
+		}
+		if delivery.ReportAddress, err = a.bootNetwork(ctx, source, allocation, "DeviceInstallation", operation.Name); err != nil {
+			return nil, err
+		}
+	}
+	operation.Spec.Delivery = delivery
 	return operation, a.createOnce(ctx, a.Provider, operation, &ops.DeviceInstallation{})
+}
+
+// installClaims and wipeClaims are each requester's boot address source,
+// with the requester's own client. They are nil when the site's DHCP is not
+// synchronized.
+func (a *Allocator) installClaims() bootaddress.Source {
+	return a.claims(a.Provider, "DeviceInstallation")
+}
+
+func (a *Allocator) wipeClaims() bootaddress.Source {
+	return a.claims(a.Releaser, "DeviceWipe")
+}
+
+func (a *Allocator) claims(api client.Client, kind string) bootaddress.Source {
+	if a.BootAddresses == nil {
+		return nil
+	}
+	return a.BootAddresses.Requester(api, a.Namespace, kind)
+}
+
+// knownSource is one source a requester's claims may belong to. Implicit is
+// IPAM's default claimer when no one configured it: a provider API without
+// IPAM's kinds has no IPAM claims for it to release.
+type knownSource struct {
+	source   bootaddress.Source
+	implicit bool
+}
+
+// releaseSources returns, by claim kind, every source whose claims a
+// requester may still hold: the configured source, the previous ones, and
+// IPAM's claimer, which is the default and so holds the claims made before a
+// switch. Each is the requester's own. It is empty when the site's DHCP is
+// not synchronized.
+func (a *Allocator) releaseSources(api client.Client, kind string) []knownSource {
+	if a.BootAddresses == nil {
+		return nil
+	}
+	byKind := map[schema.GroupKind]knownSource{bootaddress.GVK.GroupKind(): {bootaddress.Claimer{}, true}}
+	for _, previous := range a.PreviousBootAddresses {
+		byKind[previous.ClaimKind()] = knownSource{previous, false}
+	}
+	byKind[a.BootAddresses.ClaimKind()] = knownSource{a.BootAddresses, false}
+	kinds := make([]schema.GroupKind, 0, len(byKind))
+	for claimKind := range byKind {
+		kinds = append(kinds, claimKind)
+	}
+	sort.Slice(kinds, func(i, j int) bool { return kinds[i].String() < kinds[j].String() })
+	sources := make([]knownSource, 0, len(kinds))
+	for _, claimKind := range kinds {
+		known := byKind[claimKind]
+		sources = append(sources, knownSource{known.source.Requester(api, a.Namespace, kind), known.implicit})
+	}
+	return sources
+}
+
+// absentAPI reports whether an error means the API does not serve the kind.
+// A failed or partial discovery is not absence: it may hide a real claim.
+func absentAPI(err error) bool {
+	return apiMeta.IsNoMatchError(err)
+}
+
+// recordBootClaim records, in the allocation's status, the boot claim the
+// requester is about to make for an operation, so its release is verified
+// from the record even after the claim and the operation are gone. Only a
+// source whose address can outlive its claim needs the record; IPAM's
+// claims are verified from the claims that remain, as before.
+func (a *Allocator) recordBootClaim(ctx context.Context, allocation *fleetv1.MachineAllocation, source bootaddress.Source, kind, operation string) error {
+	if _, ok := source.(bootaddress.Lingering); !ok {
+		return nil
+	}
+	claimKind := source.ClaimKind()
+	record := fleetv1.BootClaimRecord{OperationKind: kind, Operation: operation,
+		Claim: fleetv1.TypedReference{APIGroup: claimKind.Group, Kind: claimKind.Kind, Name: bootaddress.ClaimName(operation)}}
+	if slices.Contains(allocation.Status.BootClaims, record) {
+		return nil
+	}
+	// A full record fails closed: no entry is ever dropped or overwritten
+	// before its release is verified.
+	if len(allocation.Status.BootClaims) >= MaxBootClaims {
+		return fmt.Errorf("%w: %d recorded", ErrBootClaimsFull, len(allocation.Status.BootClaims))
+	}
+	allocation.Status.BootClaims = append(allocation.Status.BootClaims, record)
+	return a.Provider.Status().Update(ctx, allocation)
+}
+
+// recordedBootClaims returns the operations of one kind whose recorded boot
+// claim is of the claim kind.
+func recordedBootClaims(allocation *fleetv1.MachineAllocation, kind string, claimKind schema.GroupKind) []string {
+	var operations []string
+	for _, record := range allocation.Status.BootClaims {
+		if record.OperationKind == kind && (schema.GroupKind{Group: record.Claim.APIGroup, Kind: record.Claim.Kind}) == claimKind {
+			operations = append(operations, record.Operation)
+		}
+	}
+	return operations
+}
+
+// bootNetwork records the operation's boot claim in the allocation's status,
+// attaches the operation's boot NIC, then claims its boot address, before
+// the operation exists. No address is claimed until the boot NIC is on the
+// boot network. It returns nil when the site's DHCP is not synchronized.
+func (a *Allocator) bootNetwork(ctx context.Context, source bootaddress.Source, allocation *fleetv1.MachineAllocation, kind, operation string) (*ops.BootNetworkInput, error) {
+	if source == nil {
+		return nil, nil
+	}
+	if _, moves := source.(attaches); moves {
+		if err := a.mayAttach(ctx, allocation, kind, operation); err != nil {
+			return nil, err
+		}
+	}
+	if err := a.recordBootClaim(ctx, allocation, source, kind, operation); err != nil {
+		return nil, err
+	}
+	if err := source.Attach(ctx, allocation, operation); err != nil {
+		return nil, err
+	}
+	// A release pass may have found no claim and cleared the record while
+	// the claim was being made, so the record is written again from the
+	// stored allocation before any address is handed out.
+	if _, ok := source.(bootaddress.Lingering); ok {
+		stored := &fleetv1.MachineAllocation{}
+		if err := a.Provider.Get(ctx, client.ObjectKeyFromObject(allocation), stored); err != nil {
+			return nil, err
+		}
+		if err := a.recordBootClaim(ctx, stored, source, kind, operation); err != nil {
+			return nil, err
+		}
+		*allocation = *stored.DeepCopyObject().(*fleetv1.MachineAllocation)
+	}
+	return source.Claim(ctx, allocation.Name, operation)
+}
+
+// ErrBootNICBusy means custody does not yet let this operation move the
+// Device's boot NIC: another holder has the Device, or another operation is
+// running on it. The requester tries again later.
+var ErrBootNICBusy = errors.New("allocation: the boot NIC waits until custody can admit this operation")
+
+// mayAttach lets a source that moves the boot NIC move it only for an
+// operation custody can admit next: while custody holds the Device for this
+// allocation and runs no other operation. Otherwise the port could leave
+// the customer's networks, or join the boot network, while another
+// operation or holder owns the server. A held operation runs nothing, so
+// the operation that settles it may attach.
+func (a *Allocator) mayAttach(ctx context.Context, allocation *fleetv1.MachineAllocation, kind, operation string) error {
+	state := &ops.DeviceCustody{}
+	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, state); err != nil {
+		return err
+	}
+	holder := state.Spec.Holder
+	if holder.AllocationRef == nil || holder.AllocationRef.Name != allocation.Name || state.Labels[ops.LabelDeviceUID] != allocation.Labels[fleetv1.LabelDeviceUID] {
+		return fmt.Errorf("%w: custody does not hold the Device for allocation %s", ErrBootNICBusy, allocation.Name)
+	}
+	if active := state.Spec.ActiveOperation; active != nil && (active.Kind != kind || active.Name != operation) {
+		return fmt.Errorf("%w: %s %s is running", ErrBootNICBusy, active.Kind, active.Name)
+	}
+	return nil
 }
 
 func (a *Allocator) envelope(allocation *fleetv1.MachineAllocation, creator ops.Creator) ops.OperationEnvelope {
 	return ops.OperationEnvelope{
 		Creator:   creator,
-		DeviceRef: ops.DeviceReference{Name: allocation.Spec.DeviceRef.Name, UID: allocation.Spec.DeviceRef.UID},
+		DeviceRef: ops.DeviceReference{Name: allocation.Spec.DeviceRef.Name},
 		Authority: ops.Authority{AllocationRef: &ops.LocalReference{Name: allocation.Name}},
 	}
 }
 
+// operationLabels carries the allocation's Device incarnation onto an
+// operation, where admission compares it with the Device.
+func operationLabels(allocation *fleetv1.MachineAllocation) map[string]string {
+	return map[string]string{ops.LabelDeviceUID: allocation.Labels[fleetv1.LabelDeviceUID]}
+}
+
 // createOnce creates an operation, or reads the existing one and requires it
-// to carry the same spec.
+// to carry the same spec and the same incarnation labels, so an operation for
+// a same-name Device or Installation is never taken for this one.
 func (a *Allocator) createOnce(ctx context.Context, api client.Client, operation ops.Operation, existing ops.Operation) error {
 	if err := api.Create(ctx, operation); err == nil || !apierrors.IsAlreadyExists(err) {
 		return err
@@ -374,6 +773,12 @@ func (a *Allocator) createOnce(ctx context.Context, api client.Client, operation
 	if err := api.Get(ctx, client.ObjectKeyFromObject(operation), existing); err != nil {
 		return err
 	}
+	return matchExisting(operation, existing)
+}
+
+// matchExisting accepts an existing operation only when it has the same spec
+// and was made for the same incarnations, then copies it into operation.
+func matchExisting(operation ops.Operation, existing ops.Operation) error {
 	want, err := specDigest(operation)
 	if err != nil {
 		return err
@@ -384,6 +789,11 @@ func (a *Allocator) createOnce(ctx context.Context, api client.Client, operation
 	}
 	if want != got {
 		return fmt.Errorf("%w: %s exists with other inputs", ErrConflict, operation.GetName())
+	}
+	for key, value := range operation.GetLabels() {
+		if existing.GetLabels()[key] != value {
+			return fmt.Errorf("%w: %s exists for another %s", ErrConflict, operation.GetName(), key)
+		}
 	}
 	data, err := json.Marshal(existing)
 	if err != nil {

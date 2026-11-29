@@ -1,16 +1,32 @@
 package custody
 
 import (
+	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/bootaddress"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+// ipamDown answers every IPAM claim read as an outage.
+type ipamDown struct{ client.Client }
+
+func (c ipamDown) Get(ctx context.Context, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+	if object.GetObjectKind().GroupVersionKind().Group == bootaddress.GVK.Group {
+		return apierrors.NewServiceUnavailable("ipam is down")
+	}
+	return c.Client.Get(ctx, key, object, opts...)
+}
 
 // requireUntouched fails if custody admitted anything or raised the fence.
 func (e *env) requireUntouched(name string, fence int64) {
@@ -83,7 +99,7 @@ func TestAdmissionPreconditions(t *testing.T) {
 		named := &DeviceTestStaffOperation{ObjectMeta: metav1.ObjectMeta{GenerateName: "named-", Namespace: "default"}, Spec: testSpec{OperationEnvelope: envelope(device, staffUser, allocated("alloc-x")), Input: "a"}}
 		e.create(named)
 		// Staff cannot create the release kind either.
-		wipe := &ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Name: WipeName("alloc-x", 1), Namespace: "default"}, Spec: ops.DeviceWipeSpec{OperationEnvelope: envelope(device, staffUser, allocated("alloc-x")), Step: 1, CleaningPolicyDigest: policyDigest, TargetDisks: []string{"disk-0"}}}
+		wipe := &ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Name: WipeName("alloc-x", 1), Namespace: "default"}, Spec: ops.DeviceWipeSpec{OperationEnvelope: envelope(device, staffUser, allocated("alloc-x")), Step: 1, CleaningPolicyDigest: policyDigest, TargetDisks: []string{"disk-0"}, BootInterface: "primary"}}
 		e.create(wipe)
 		e.settle(device.Name)
 		for _, operation := range []ops.Operation{spoof, service, named, wipe} {
@@ -95,7 +111,7 @@ func TestAdmissionPreconditions(t *testing.T) {
 	t.Run("2: a staff operation on an allocated or releasing server is refused", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh()
-		if err := e.coord.Claim(e.ctx, device.Name, "alloc-held"); err != nil {
+		if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-held"); err != nil {
 			t.Fatal(err)
 		}
 		fence := e.custody(device.Name).Spec.Fence
@@ -114,7 +130,7 @@ func TestAdmissionPreconditions(t *testing.T) {
 	t.Run("3: an allocationRef must name the holder's allocation", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh()
-		if err := e.coord.Claim(e.ctx, device.Name, "alloc-mine"); err != nil {
+		if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-mine"); err != nil {
 			t.Fatal(err)
 		}
 		fence := e.custody(device.Name).Spec.Fence
@@ -136,7 +152,7 @@ func TestAdmissionPreconditions(t *testing.T) {
 		e.requirePhase(second, ops.PhaseFailed, ReasonHolderMismatch)
 
 		queued := fresh()
-		if err := e.coord.Claim(e.ctx, queued.Name, "alloc-queue"); err != nil {
+		if err := e.coord.Claim(e.ctx, queued.Name, queued.UID, "alloc-queue"); err != nil {
 			t.Fatal(err)
 		}
 		running := e.providerOp(queued, "alloc-queue", "a")
@@ -153,12 +169,12 @@ func TestAdmissionPreconditions(t *testing.T) {
 		e.requirePhase(waiting, ops.PhaseAdmitted, "")
 	})
 
-	t.Run("5: the Device UID must match deviceRef.uid", func(t *testing.T) {
+	t.Run("5: the Device UID must match the operation's device-uid label", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh()
 		fence := e.custody(device.Name).Spec.Fence
 		operation := &DeviceTestStaffOperation{ObjectMeta: metav1.ObjectMeta{GenerateName: "stale-", Namespace: "default"}, Spec: testSpec{OperationEnvelope: envelope(device, staffUser, service("old record")), Input: "a"}}
-		operation.Spec.DeviceRef.UID = "00000000-0000-4000-8000-ffffffffffff"
+		labelDevice(operation, "00000000-0000-4000-8000-ffffffffffff")
 		e.create(operation)
 		e.settle(device.Name)
 		e.requirePhase(operation, ops.PhaseFailed, ReasonDeviceIdentityMismatch)
@@ -218,7 +234,7 @@ func TestAdmissionPreconditions(t *testing.T) {
 	t.Run("names: deterministic kinds must use their rule, staff kinds a generated name", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh()
-		if err := e.coord.Claim(e.ctx, device.Name, "alloc-name"); err != nil {
+		if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-name"); err != nil {
 			t.Fatal(err)
 		}
 		fence := e.custody(device.Name).Spec.Fence
@@ -248,23 +264,135 @@ func TestAdmissionPreconditions(t *testing.T) {
 	t.Run("bootstrap stays refused", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh()
-		if err := e.coord.Claim(e.ctx, device.Name, "alloc-boot"); err != nil {
+		if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-boot"); err != nil {
 			t.Fatal(err)
 		}
 		fence := e.custody(device.Name).Spec.Fence
-		operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName("alloc-boot", "request-1"), Namespace: "default"}, Spec: ops.DeviceInstallationSpec{
-			OperationEnvelope: envelope(device, providerUser, allocated("alloc-boot")), RequestUID: "request-1",
-			Image: ops.ImageInput{Name: "debian-12", Digest: imageDigest}, Bootstrap: &ops.SealedInput{Ref: "sealed-example", Digest: imageDigest}, BootInterface: "primary", TargetDisks: []string{"disk-0"},
+		operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName("alloc-boot", "request-1"), Namespace: "default", Labels: map[string]string{ops.LabelInstallationUID: "request-1"}}, Spec: ops.DeviceInstallationSpec{
+			OperationEnvelope: envelope(device, providerUser, allocated("alloc-boot")),
+			Image:             ops.ImageInput{Name: "debian-12", Digest: imageDigest}, Bootstrap: &ops.SealedInput{Ref: "sealed-example", Digest: imageDigest}, BootInterface: "primary", TargetDisks: []string{"disk-0"}, Delivery: ops.DeliveryInput{Method: ops.DeliveryNetworkBoot},
 		}}
 		e.create(operation)
-		missing := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName("alloc-boot", "request-2"), Namespace: "default"}, Spec: ops.DeviceInstallationSpec{
-			OperationEnvelope: envelope(device, providerUser, allocated("alloc-boot")), RequestUID: "request-2",
-			Image: ops.ImageInput{Name: "debian-12", Digest: imageDigest}, BootInterface: "absent", TargetDisks: []string{"disk-0"},
+		missing := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName("alloc-boot", "request-2"), Namespace: "default", Labels: map[string]string{ops.LabelInstallationUID: "request-2"}}, Spec: ops.DeviceInstallationSpec{
+			OperationEnvelope: envelope(device, providerUser, allocated("alloc-boot")),
+			Image:             ops.ImageInput{Name: "debian-12", Digest: imageDigest}, BootInterface: "absent", TargetDisks: []string{"disk-0"}, Delivery: ops.DeliveryInput{Method: ops.DeliveryNetworkBoot},
 		}}
 		e.create(missing)
 		e.settle(device.Name)
 		e.requirePhase(operation, ops.PhaseFailed, ReasonBootstrapUnsupported)
 		e.requirePhase(missing, ops.PhaseFailed, ReasonBootInterfaceUnknown)
+		e.requireUntouched(device.Name, fence)
+	})
+
+	t.Run("a boot address must still be bound to its claim", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-net"); err != nil {
+			t.Fatal(err)
+		}
+		fence := e.custody(device.Name).Spec.Fence
+		name := func(request string) string { return InstallationName("alloc-net", request) }
+		// claim creates the operation's own claim and returns the input that
+		// names it.
+		claim := func(request, phase, address string) *ops.BootNetworkInput {
+			created := e.ipClaim(bootaddress.ClaimName(name(request)), name(request), "DeviceInstallation", phase, address)
+			return &ops.BootNetworkInput{AddressClaim: bootaddress.Reference(created.GetName()), Address: address}
+		}
+		withAddress := func(request string, input *ops.BootNetworkInput) *ops.DeviceInstallation {
+			operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: name(request), Namespace: "default", Labels: map[string]string{ops.LabelInstallationUID: request}}, Spec: ops.DeviceInstallationSpec{
+				OperationEnvelope: envelope(device, providerUser, allocated("alloc-net")),
+				Image:             ops.ImageInput{Name: "debian-12", Digest: imageDigest}, BootInterface: "primary", TargetDisks: []string{"disk-0"}, Delivery: ops.DeliveryInput{Method: ops.DeliveryNetworkBoot}, BootNetwork: input,
+			}}
+			e.create(operation)
+			return operation
+		}
+		// A claim deleted and recreated under its name, with the same labels
+		// and address, after its operation was created is not the claim the
+		// operation was built from.
+		recreated := claim("recreated", "Bound", "198.51.100.10")
+		recreatedOperation := withAddress("recreated", recreated)
+		old := &unstructured.Unstructured{}
+		old.SetGroupVersionKind(bootaddress.GVK)
+		if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: "default", Name: recreated.AddressClaim.Name}, old); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.admin.Delete(e.ctx, old); err != nil {
+			t.Fatal(err)
+		}
+		// Creation times have one-second resolution.
+		time.Sleep(1100 * time.Millisecond)
+		claim("recreated", "Bound", "198.51.100.10")
+		otherAddress := claim("other-address", "Bound", "198.51.100.11")
+		otherAddress.Address = "198.51.100.99"
+		good := claim("bound", "Bound", "198.51.100.13")
+		refused := []*ops.DeviceInstallation{
+			recreatedOperation,
+			withAddress("other-address", otherAddress),
+			withAddress("unbound", claim("unbound", "Pending", "198.51.100.12")),
+			withAddress("missing", &ops.BootNetworkInput{AddressClaim: bootaddress.Reference(bootaddress.ClaimName(name("missing"))), Address: good.Address}),
+			// Another operation's bound claim is not this operation's.
+			withAddress("foreign", good),
+		}
+		e.settle(device.Name)
+		for _, operation := range refused {
+			e.requirePhase(operation, ops.PhaseFailed, ReasonBootAddressMismatch)
+		}
+		e.requireUntouched(device.Name, fence)
+		admitted := withAddress("bound", good)
+		// While IPAM cannot be read, the claim's state is unknown: the
+		// operation waits, admitted no further, and is checked again.
+		outage := e.coordinator(ipamDown{e.admin})
+		if outcome := settleWith(t, e.ctx, outage, device.Name); outcome.RequeueAfter == 0 {
+			t.Fatalf("an undecided check did not ask to run again: %+v", outcome)
+		}
+		e.requirePhase(admitted, ops.PhasePending, ReasonBootAddress)
+		e.requireUntouched(device.Name, fence)
+		e.settle(device.Name)
+		if active := e.custody(device.Name).Spec.ActiveOperation; active == nil || active.Name != admitted.Name || active.Snapshot.BootMACAddress == "" {
+			t.Fatalf("active = %+v, want the bound installation with the boot MAC from inventory", active)
+		}
+		// A wipe network-boots too, so its boot interface must have a MAC.
+		releasing := fresh()
+		if err := e.coord.Claim(e.ctx, releasing.Name, releasing.UID, "alloc-net-wipe"); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.coord.BeginRelease(e.ctx, releasing.Name, "alloc-net-wipe"); err != nil {
+			t.Fatal(err)
+		}
+		wipeFence := e.custody(releasing.Name).Spec.Fence
+		wipe := &ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Name: WipeName("alloc-net-wipe", 1), Namespace: "default"}, Spec: ops.DeviceWipeSpec{
+			OperationEnvelope: envelope(releasing, releaseUser, allocated("alloc-net-wipe")), Step: 1, CleaningPolicyDigest: policyDigest, TargetDisks: []string{"disk-0"}, BootInterface: "absent",
+		}}
+		e.create(wipe)
+		e.settle(releasing.Name)
+		e.requirePhase(wipe, ops.PhaseFailed, ReasonBootInterfaceUnknown)
+		e.requireUntouched(releasing.Name, wipeFence)
+	})
+
+	t.Run("a boot address claim of a kind with no check fails for good", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-kind"); err != nil {
+			t.Fatal(err)
+		}
+		fence := e.custody(device.Name).Spec.Fence
+		name := InstallationName("alloc-kind", "request-1")
+		// A claim of the unknown kind exists with the operation's labels and
+		// address; no check can read it, so it never counts.
+		e.ipClaim(bootaddress.ClaimName(name), name, "DeviceInstallation", "Bound", "198.51.100.20")
+		operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", Labels: map[string]string{ops.LabelInstallationUID: "request-1"}}, Spec: ops.DeviceInstallationSpec{
+			OperationEnvelope: envelope(device, providerUser, allocated("alloc-kind")),
+			Image:             ops.ImageInput{Name: "debian-12", Digest: imageDigest}, BootInterface: "primary", TargetDisks: []string{"disk-0"}, Delivery: ops.DeliveryInput{Method: ops.DeliveryNetworkBoot},
+			BootNetwork: &ops.BootNetworkInput{AddressClaim: fleetv1.TypedReference{APIGroup: "networking.example.com", Kind: "AddressLease", Name: bootaddress.ClaimName(name)}, Address: "198.51.100.20"},
+		}}
+		e.create(operation)
+		if outcome := e.settle(device.Name); outcome.RequeueAfter != 0 {
+			t.Fatalf("an unsupported claim kind asked to be checked again: %+v", outcome)
+		}
+		status := e.requirePhase(operation, ops.PhaseFailed, ReasonBootAddressUnsupported)
+		if !strings.Contains(status.Message, "networking.example.com/AddressLease") {
+			t.Fatalf("message = %q, want the claim's group and kind", status.Message)
+		}
 		e.requireUntouched(device.Name, fence)
 	})
 
