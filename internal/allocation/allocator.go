@@ -34,6 +34,7 @@ import (
 	"go.datum.net/fleet/internal/bootaddress"
 	"go.datum.net/fleet/internal/capacity"
 	"go.datum.net/fleet/internal/catalog"
+	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/sealed"
 	"go.datum.net/fleet/internal/tenancy"
@@ -54,6 +55,9 @@ var (
 	// ErrUnsupported means a request Fleet cannot act on, such as an
 	// Installation whose image or bootstrap data the caller did not resolve.
 	ErrUnsupported = errors.New("unsupported request")
+	// ErrCleaningUncovered means the capacity names no CleaningPolicy, or
+	// one that does not exist or is not valid.
+	ErrCleaningUncovered = capacity.ErrUnresolved
 	// ErrBootClaimsFull means the allocation's boot claim record is full:
 	// no new boot claim is made until earlier ones are verified released.
 	ErrBootClaimsFull = errors.New("the allocation's boot claims are not yet verified released, so no new boot claim is made")
@@ -112,10 +116,6 @@ type Quota interface {
 	Release(ctx context.Context, machine Machine) error
 }
 
-// CleaningPolicies resolves a MachineCapacity's cleaning policy reference
-// to the digest of the policy record pinned at allocation.
-type CleaningPolicies func(name string) (string, error)
-
 // Offers evaluates, from live inputs, whether a capacity may be offered and
 // the hardware its latest passed commissioning inspected. The capacity
 // projector implements it. The allocator never reads capacity conditions, so
@@ -148,7 +148,6 @@ type Allocator struct {
 	// in it too.
 	Namespace string
 	Quota     Quota
-	Cleaning  CleaningPolicies
 	// Capacity decides which capacity may be offered.
 	Capacity Offers
 	// BootInterface and TargetDisks are pinned on each allocation.
@@ -262,6 +261,7 @@ func (a *Allocator) Allocate(ctx context.Context, request Request) (*fleetv1.Mac
 		}
 	}
 	tried := map[string]bool{}
+	var uncovered error
 	for {
 		allocation, err := a.Get(ctx, request.Machine)
 		if err != nil {
@@ -276,11 +276,21 @@ func (a *Allocator) Allocate(ctx context.Context, request Request) (*fleetv1.Mac
 			continue
 		}
 		candidate, device, hardware, err := a.candidate(ctx, request, tried)
+		if errors.Is(err, ErrInsufficientCapacity) && uncovered != nil {
+			return nil, fmt.Errorf("%w; skipped: %w", err, uncovered)
+		}
 		if err != nil {
 			return nil, err
 		}
 		tried[candidate.Name] = true
-		allocation, err = a.newAllocation(request, candidate, device, hardware, claim)
+		allocation, err = a.newAllocation(ctx, request, candidate, device, hardware, claim)
+		if errors.Is(err, ErrCleaningUncovered) {
+			// Capacity without a usable cleaning policy is not eligible.
+			// Nothing was claimed; try the next candidate, and report why
+			// if none is left.
+			uncovered = err
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -404,6 +414,7 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 		offer = passes.Pass()
 	}
 	var failed error
+	var uncovered error
 	for index := range capacities.Items {
 		capacity := &capacities.Items[index]
 		if tried[capacity.Name] || capacity.Spec.AllocationPolicy != "Enabled" || !capacity.DeletionTimestamp.IsZero() || !selector.Matches(labels.Set(capacity.Labels)) {
@@ -436,6 +447,10 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 			continue
 		}
 		offered, hardware, err := offer(ctx, capacity)
+		if errors.Is(err, ErrCleaningUncovered) {
+			uncovered = fmt.Errorf("capacity %s: %w", capacity.Name, err)
+			continue
+		}
 		if err != nil {
 			failed = errors.Join(failed, fmt.Errorf("capacity %s: %w", capacity.Name, err))
 			continue
@@ -448,6 +463,9 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 	if failed != nil {
 		return nil, nil, fleetv1.Hardware{}, failed
 	}
+	if uncovered != nil {
+		return nil, nil, fleetv1.Hardware{}, fmt.Errorf("%w; skipped: %w", ErrInsufficientCapacity, uncovered)
+	}
 	return nil, nil, fleetv1.Hardware{}, ErrInsufficientCapacity
 }
 
@@ -459,13 +477,10 @@ func Free(state *ops.DeviceCustody, device *inventory.Device) bool {
 		spec.RecoveryHold == nil && spec.ActiveOperation == nil && inventory.LifecycleOf(device) == inventory.DeviceActive
 }
 
-func (a *Allocator) newAllocation(request Request, capacity *fleetv1.MachineCapacity, device *inventory.Device, hardware fleetv1.Hardware, claim string) (*fleetv1.MachineAllocation, error) {
-	if a.Cleaning == nil {
-		return nil, errors.New("allocation: no cleaning policy resolver")
-	}
-	digest, err := a.Cleaning(capacity.Spec.CleaningPolicyRef.Name)
+func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity *fleetv1.MachineCapacity, device *inventory.Device, hardware fleetv1.Hardware, claim string) (*fleetv1.MachineAllocation, error) {
+	policy, err := a.pinCleaning(ctx, capacity)
 	if err != nil {
-		return nil, fmt.Errorf("resolve cleaning policy: %w", err)
+		return nil, err
 	}
 	classDigest, err := custody.SpecDigest(request.Class.Spec)
 	if err != nil {
@@ -490,11 +505,11 @@ func (a *Allocator) newAllocation(request Request, capacity *fleetv1.MachineCapa
 				CPU:               request.Profile.Spec.CPU,
 				Memory:            request.Profile.Spec.Memory,
 			},
-			Hardware:             hardware,
-			Authority:            request.Authority,
-			CleaningPolicyDigest: digest,
-			BootInterface:        a.BootInterface,
-			TargetDisks:          slices.Clone(a.TargetDisks),
+			Hardware:       hardware,
+			Authority:      request.Authority,
+			CleaningPolicy: policy,
+			BootInterface:  a.BootInterface,
+			TargetDisks:    slices.Clone(a.TargetDisks),
 		},
 	}
 	if claim != "" {
@@ -871,4 +886,28 @@ func specDigest(operation ops.Operation) (string, error) {
 	}
 	sum := sha256.Sum256(object.Spec)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// pinCleaning copies the capacity's CleaningPolicy for the allocation to
+// keep. A policy that is missing or invalid refuses the allocation.
+func (a *Allocator) pinCleaning(ctx context.Context, capacity *fleetv1.MachineCapacity) (ops.PinnedCleaningPolicy, error) {
+	name := capacity.Spec.CleaningPolicyRef.Name
+	if name == "" {
+		return ops.PinnedCleaningPolicy{}, fmt.Errorf("%w: capacity %s names no cleaning policy", ErrCleaningUncovered, capacity.Name)
+	}
+	policy := &ops.CleaningPolicy{}
+	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: capacity.Namespace, Name: name}, policy); err != nil {
+		if apierrors.IsNotFound(err) {
+			return ops.PinnedCleaningPolicy{}, fmt.Errorf("%w: cleaning policy %s does not exist", ErrCleaningUncovered, name)
+		}
+		return ops.PinnedCleaningPolicy{}, err
+	}
+	if err := cleaning.Validate(policy.Spec); err != nil {
+		return ops.PinnedCleaningPolicy{}, fmt.Errorf("%w: cleaning policy %s: %v", ErrCleaningUncovered, name, err)
+	}
+	digest, err := cleaning.Digest(policy.Spec)
+	if err != nil {
+		return ops.PinnedCleaningPolicy{}, err
+	}
+	return ops.PinnedCleaningPolicy{CleaningPolicyReference: ops.CleaningPolicyReference{Name: policy.Name, Generation: policy.Generation, Digest: digest}, Spec: policy.Spec}, nil
 }

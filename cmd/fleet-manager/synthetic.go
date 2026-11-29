@@ -28,10 +28,6 @@ import (
 // syntheticSite is the synthetic provider: the simulator site.
 const syntheticSite = "synthetic-provider"
 
-// syntheticCleaningPolicy is the fixture cleaning policy record every
-// synthetic capacity names. Its digest is what each allocation pins.
-const syntheticCleaningPolicy = `{"method":"overwrite","disks":"all"}`
-
 // syntheticCustody builds the allocator, the custody coordinator loop and
 // fixture discovery for synthetic staging. The manager's own identity is the
 // Metal provider; the coordinator and the release controller authenticate
@@ -96,8 +92,8 @@ func syntheticCustody(ctx context.Context, scheme *runtime.Scheme, providerConfi
 	}
 	coordinator := &custody.Coordinator{Client: coordinatorClient, Registry: registry, Sites: sites, Config: custody.Config{Namespace: namespace, Principals: principals}}
 	log := ctrl.Log.WithName("custody")
-	cleaning := func(context.Context, string) (string, error) { return custody.SpecDigest(syntheticCleaningPolicy) }
-	projector := &capacity.Projector{Reader: projectorClient, Writer: projectorClient, Namespace: namespace, Cleaning: cleaning}
+
+	projector := &capacity.Projector{Reader: projectorClient, Writer: projectorClient, Namespace: namespace, Cleaning: capacity.Policies(projectorClient, namespace)}
 	loop := &delivery.Loop{Client: coordinatorClient, Coordinator: coordinator, Namespace: namespace, Capacity: projector,
 		Courier: &delivery.Courier{Client: coordinatorClient, Registry: registry, Coordinator: coordinator, Sites: sites, Namespace: namespace},
 		OnError: func(err error) { log.Info("coordinator pass incomplete", "error", err.Error()) }}
@@ -105,8 +101,7 @@ func syntheticCustody(ctx context.Context, scheme *runtime.Scheme, providerConfi
 		Provider: provider, ProviderCreator: providerCreator,
 		Releaser: releaseClient, ReleaseCreator: releaseCreator,
 		Custody: coordinator, Namespace: namespace,
-		Cleaning: func(string) (string, error) { return custody.SpecDigest(syntheticCleaningPolicy) },
-		Capacity: &capacity.Projector{Reader: provider, Namespace: namespace, Cleaning: cleaning},
+		Capacity: &capacity.Projector{Reader: provider, Namespace: namespace, Cleaning: capacity.Policies(provider, namespace)},
 		// The synthetic site enrolls one boot NIC and one disk per Device.
 		BootInterface: "primary", TargetDisks: []string{"disk-0"},
 		Sites: sites,

@@ -168,7 +168,7 @@ func TestAnAllocationOnDisabledCapacityIsWithdrawn(t *testing.T) {
 	e := startEnv(t)
 	device := e.server(1)
 	capacity := e.capacity(device.Name)
-	stale, err := e.allocator.newAllocation(e.request(1), capacity, device, fleetv1.Hardware{}, "")
+	stale, err := e.allocator.newAllocation(e.ctx, e.request(1), capacity, device, fleetv1.Hardware{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestARecreatedDeviceIsNotClaimed(t *testing.T) {
 	e := startEnv(t)
 	device := e.server(1)
 	capacity := e.capacity(device.Name)
-	stale, err := e.allocator.newAllocation(e.request(1), capacity, device, fleetv1.Hardware{}, "")
+	stale, err := e.allocator.newAllocation(e.ctx, e.request(1), capacity, device, fleetv1.Hardware{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +375,7 @@ func TestDisablingAfterTheLastCheckDoesNotStopTheClaim(t *testing.T) {
 	e := startEnv(t)
 	device := e.server(1)
 	capacity := e.capacity(device.Name)
-	allocation, err := e.allocator.newAllocation(e.request(1), capacity, device, fleetv1.Hardware{}, "")
+	allocation, err := e.allocator.newAllocation(e.ctx, e.request(1), capacity, device, fleetv1.Hardware{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

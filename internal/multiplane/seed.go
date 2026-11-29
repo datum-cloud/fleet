@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	core "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,6 +33,7 @@ func Seed(ctx context.Context, c Config) error {
 	var profile fleet.MachineProfile
 	var class fleet.MachineClass
 	var capacity fleet.MachineCapacity
+	policy := LabCleaningPolicy()
 	if err := json.Unmarshal([]byte(`{"metadata":{"name":"local-profile"},"spec":{"cpu":{"architecture":"amd64","cores":2},"memory":{"capacity":"2Gi"}}}`), &profile); err != nil {
 		return err
 	}
@@ -49,7 +51,7 @@ func Seed(ctx context.Context, c Config) error {
 	if err != nil {
 		return err
 	}
-	for _, obj := range append([]client.Object{&profile, &class, &capacity}, devices...) {
+	for _, obj := range append([]client.Object{&profile, &class, policy, &capacity}, devices...) {
 		if err := ensure(ctx, provider, obj); err != nil {
 			return err
 		}
@@ -188,4 +190,18 @@ func cellImage(reference string) (ops.ImageInput, error) {
 		return ops.ImageInput{}, fmt.Errorf("the cell image must be name@sha256:<64 hex>")
 	}
 	return ops.ImageInput{Name: name, Digest: digest, FirmwareModes: []string{fleet.FirmwareBIOS}}, nil
+}
+
+// LabCleaningPolicy is the lab's CleaningPolicy: Clear, by overwriting every
+// block and reading it back, the only method the lab proves.
+func LabCleaningPolicy() *ops.CleaningPolicy {
+	hour := metav1.Duration{Duration: time.Hour}
+	rule := func(protocol ops.DriveProtocol, media ops.MediaType) ops.CleaningRule {
+		return ops.CleaningRule{Name: strings.ToLower(string(protocol) + "-" + string(media)), Match: ops.DriveMatch{Protocol: protocol, MediaType: media},
+			Methods: []ops.CleaningMethod{ops.MethodOverwrite}, Verify: ops.VerifySpec{Mode: ops.VerifyFull}, TimePerTiB: hour}
+	}
+	return &ops.CleaningPolicy{ObjectMeta: metav1.ObjectMeta{Name: "local-cleaning", Namespace: DeviceNamespace}, Spec: ops.CleaningPolicySpec{
+		Assurance: ops.AssuranceClear,
+		Rules:     []ops.CleaningRule{rule(ops.ProtocolNVMe, ops.MediaSSD), rule(ops.ProtocolSATA, ops.MediaSSD), rule(ops.ProtocolSATA, ops.MediaHDD)},
+	}}
 }

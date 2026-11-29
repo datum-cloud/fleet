@@ -11,10 +11,16 @@ import (
 	"github.com/stmcginnis/gofish/schemas"
 )
 
+// MaxInventoryDrives bounds a System's drives and its RAID volumes. Unlike the
+// other bounds, storage is never truncated: a System that reports more fails
+// the whole inventory, so a partial drive list can never look complete.
+const MaxInventoryDrives = 32
+
 // Inventory bounds. A BMC that reports more is read only up to these limits.
 const (
 	maxInventoryMembers    = 16
 	maxInventoryInterfaces = 32
+	maxInventoryStorage    = 8
 	maxCollectionPages     = 8
 )
 
@@ -53,6 +59,24 @@ type InventorySystem struct {
 	// ResetTypesUnread is why the reset types could not be read, with
 	// ResetTypes nil. The rest of the System is still read.
 	ResetTypesUnread error
+	// Drives are the System's Storage drives. StorageReported is false when
+	// the System links no Storage collection.
+	Drives          []Drive
+	StorageReported bool
+}
+
+// Drive is one Redfish Drive under a System's Storage.
+type Drive struct {
+	ID               string
+	SerialNumber     string
+	Model            string
+	Revision         string
+	Protocol         string
+	MediaType        string
+	CapacityBytes    int64
+	EncryptionStatus string
+	// InVolume means a Volume with a RAID type links the drive.
+	InVolume bool
 }
 
 // NetworkInterface is one Redfish EthernetInterface.
@@ -121,6 +145,7 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 				SKU                string
 				PowerState         string
 				EthernetInterfaces link
+				Storage            link
 				// Decoded on its own below, so an off-schema action
 				// annotation cannot fail the rest of the System.
 				Actions json.RawMessage
@@ -132,8 +157,12 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 			if err != nil {
 				return Inventory{}, err
 			}
+			drives, err := storageDrives(api, p, doc.Storage.ID)
+			if err != nil {
+				return Inventory{}, err
+			}
 			system := InventorySystem{ID: doc.ID, UUID: canonicalUUID(doc.UUID), Manufacturer: doc.Manufacturer,
-				Model: doc.Model, SerialNumber: doc.SerialNumber, SKU: doc.SKU, PowerState: doc.PowerState, NetworkInterfaces: nics}
+				Model: doc.Model, SerialNumber: doc.SerialNumber, SKU: doc.SKU, PowerState: doc.PowerState, NetworkInterfaces: nics, Drives: drives, StorageReported: doc.Storage.ID != ""}
 			if system.ResetTypes, system.ResetTypesAdvertised, system.ResetTypesUnread, err = systemResetTypes(api, p, doc.Actions); err != nil {
 				return Inventory{}, err
 			}
@@ -260,6 +289,117 @@ func interfacesFrom(api *gofish.APIClient, owner, collection string, list func(*
 		out = append(out, nic)
 	}
 	return out, nil
+}
+
+// storageDrives reads every Drive of every Storage in a collection that must
+// belong to owner, then marks drives that a RAID Volume links. Volumes are read
+// after every drive, because a Volume can link a drive under another Storage.
+// A drive linked from two Storage resources is read once. Its ID is its path
+// under the System, which is unique; a document Id is not. Any storage beyond
+// the bounds fails the read rather than being dropped.
+func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, error) {
+	if collection == "" {
+		return nil, nil
+	}
+	if p, err := cleanPath(collection); err != nil || !strings.HasPrefix(p, owner+"/") {
+		return nil, errors.New("redfish: Storage outside its owner")
+	}
+	storages, err := exactMembers(api, collection, maxInventoryStorage)
+	if err != nil {
+		return nil, err
+	}
+	out := []Drive{}
+	index := map[string]int{}
+	var volumeCollections []string
+	for _, storage := range storages {
+		var doc struct {
+			Drives  []link
+			Volumes link
+		}
+		if err := getJSON(api, storage, &doc); err != nil {
+			return nil, err
+		}
+		for _, d := range doc.Drives {
+			p, err := cleanPath(d.ID)
+			if err != nil || !strings.HasPrefix(p, owner+"/") {
+				return nil, errors.New("redfish: Drive outside its System")
+			}
+			if _, seen := index[p]; seen {
+				continue
+			}
+			if len(out) == MaxInventoryDrives {
+				return nil, errors.New("redfish: the System reports more drives than Fleet reads")
+			}
+			var drive struct {
+				SerialNumber     string
+				Model            string
+				Revision         string
+				Protocol         string
+				MediaType        string
+				CapacityBytes    *json.Number
+				EncryptionStatus string
+			}
+			if err := getJSON(api, p, &drive); err != nil {
+				return nil, err
+			}
+			found := Drive{ID: strings.TrimPrefix(p, owner+"/"), SerialNumber: strings.TrimSpace(drive.SerialNumber), Model: strings.TrimSpace(drive.Model), Revision: strings.TrimSpace(drive.Revision),
+				Protocol: drive.Protocol, MediaType: drive.MediaType, EncryptionStatus: drive.EncryptionStatus}
+			if drive.CapacityBytes != nil {
+				if v, err := drive.CapacityBytes.Int64(); err == nil && v > 0 {
+					found.CapacityBytes = v
+				}
+			}
+			index[p] = len(out)
+			out = append(out, found)
+		}
+		if doc.Volumes.ID != "" {
+			if p, err := cleanPath(doc.Volumes.ID); err != nil || !strings.HasPrefix(p, storage+"/") {
+				return nil, errors.New("redfish: Volumes outside its Storage")
+			}
+			volumeCollections = append(volumeCollections, doc.Volumes.ID)
+		}
+	}
+	for _, collection := range volumeCollections {
+		volumes, err := exactMembers(api, collection, MaxInventoryDrives)
+		if err != nil {
+			return nil, err
+		}
+		for _, v := range volumes {
+			var volume struct {
+				RAIDType string
+				Links    struct{ Drives []link }
+			}
+			if err := getJSON(api, v, &volume); err != nil {
+				return nil, err
+			}
+			if volume.RAIDType == "" || volume.RAIDType == "None" {
+				continue
+			}
+			for _, d := range volume.Links.Drives {
+				p, err := cleanPath(d.ID)
+				if err != nil {
+					return nil, errors.New("redfish: a Volume links an invalid Drive")
+				}
+				if i, ok := index[p]; ok {
+					out[i].InVolume = true
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// exactMembers is members that fails, instead of truncating, when the
+// collection holds members it did not read.
+func exactMembers(api *gofish.APIClient, collection string, limit int) ([]string, error) {
+	paths, more, err := walkMembers(api, collection, limit, maxCollectionPages)
+	if err != nil {
+		return nil, err
+	}
+	if more {
+		return nil, errors.New("redfish: a storage collection holds more members than Fleet reads")
+	}
+	return paths, nil
 }
 
 // canonicalMAC returns a 48-bit MAC in lowercase colon form, or "" when the

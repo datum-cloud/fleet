@@ -47,6 +47,22 @@ spec:
     digest: "sha256:9f4ad8d8b8a6f6fc64d2cf2c7e70b9184b74f089adf8c36d84f4fcb99892f3cb"
   availability: Available
 ---
+# The synthetic site overwrites its one disk and reads it back, so the
+# fixture policy claims only Clear.
+apiVersion: fleet.datumapis.com/v1alpha1
+kind: CleaningPolicy
+metadata:
+  name: synthetic-tenant-reuse-v1
+  namespace: fleet-provider
+spec:
+  assurance: Clear
+  rules:
+    - name: nvme-ssd
+      match: {protocol: NVMe, mediaType: SSD}
+      methods: [Overwrite]
+      verify: {mode: Full}
+      timePerTiB: 1h
+---
 apiVersion: metal.datumapis.com/v1alpha1
 kind: MachineCapacity
 metadata:

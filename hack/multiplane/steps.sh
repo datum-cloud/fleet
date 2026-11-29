@@ -356,6 +356,37 @@ SH
   py record-job-interrupt "$state" "$old_job" "$new_job" "$(cat "$state/interrupt-job-pod-before")" "$pod"
   printf 'interrupt-job: running worker Job deleted mid-install; kro recreated it under a new UID for the same operation\n'
   ;;
+ resume-topology)
+  # A resumed run: bring this run's stopped or paused topology back, the
+  # registry first, then wait for every API, Flux and the site before the
+  # coordinator restarts.
+  for suffix in registry platform-control-plane hub-control-plane cell-control-plane; do
+   name="$prefix-$suffix"
+   docker inspect "$name" >/dev/null 2>&1 || { echo "retained container missing: $name" >&2; exit 1; }
+   [[ $(docker inspect -f '{{.State.Paused}}' "$name") != true ]] || docker unpause "$name" >/dev/null
+   [[ $(docker inspect -f '{{.State.Running}}' "$name") == true ]] || docker start "$name" >/dev/null
+  done
+  # Set the inotify limit again only if stop.sh restored it.
+  python3 hack/multiplane/sysctl.py "$state" resume >/dev/null
+  for config in platform-admin.yaml host.yaml cell-admin.yaml; do wait_api "$state/$config"; done
+  k "$state/host.yaml" -n karmada-system wait --for=condition=Available deployment --all --timeout=300s >/dev/null
+  cell -n kro-system wait --for=condition=Available deployment --all --timeout=300s >/dev/null
+  for d in fleet-site-runtime fleet-site-boot fleet-site-observer $(redfish && echo fleet-site-bmc); do
+   site wait --for=condition=Available "deployment/$d" --timeout=300s >/dev/null
+  done
+  for config in "$state"/*/bootstrap.json; do [[ ! -f $config ]] || wait_api "$config"; done
+  flux wait "$state" --cluster platform --cluster hub --cluster cell --timeout 600 >/dev/null
+  bash hack/multiplane/coordinator.sh start "$state" >/dev/null
+  printf 'resume-topology: retained containers running; every API, Flux and the site available; coordinator restarted\n'
+  ;;
+ complete)
+  # The Flux qualification suite: the one install runs to completion without
+  # interruption before the GitOps scenarios disturb its surroundings.
+  name=$(cat "$state/install-handoff")
+  site wait --for=condition=Complete "job/w-$name" --timeout=30m >/dev/null
+  cell -n "$ns" wait --for=jsonpath='{.status.observation.result.phase}'=Succeeded machineallocationhandoff "$name" --timeout=5m >/dev/null
+  printf 'complete: the worker Job completed the install and the observer published Succeeded\n'
+  ;;
  release-installer)
   # The guest is still paused with no receipt; resume it for the replacement
   # worker to observe, and record the hold in the interruption evidence.
@@ -528,7 +559,7 @@ PY
   ;;
  boot-denials)
   # Probe the boot Service from the runtime Pod: the same path firmware uses.
-  # The origin comes from the Flux-owned Service, which drift repair recreated.
+  # The origin comes from the Flux-owned Service.
   origin="http://$(site get service fleet-site-boot -o jsonpath='{.spec.clusterIP}'):8080"
   [[ $origin == "$(site get handoffdispatcher dispatcher -o jsonpath='{.status.bootOrigin}')" ]] || { echo 'dispatcher boot origin differs from the boot Service' >&2; exit 1; }
   if [[ $(cat "$state/site-provider" 2>/dev/null) == redfish ]]; then

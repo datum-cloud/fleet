@@ -35,9 +35,6 @@ import (
 const (
 	providerPrincipal = "system:serviceaccount:fleet-system:fleet-standalone-smoke"
 	releasePrincipal  = "system:serviceaccount:fleet-system:fleet-release-controller"
-	// cleaningPolicy is the fixture's cleaning policy record. Its digest is
-	// what each allocation pins.
-	cleaningPolicy = `{"name":"synthetic-tenant-reuse-v1","method":"overwrite","disks":"all"}`
 )
 
 func main() {
@@ -81,13 +78,12 @@ func main() {
 	must(err)
 	releaseCreator, err := allocation.Creator(ctx, releaseConfig)
 	must(err)
-	offers := &capacity.Projector{Reader: provider, Namespace: options.ProviderNamespace, Cleaning: fixtureResolver}
+	offers := &capacity.Projector{Reader: provider, Namespace: options.ProviderNamespace, Cleaning: capacity.Policies(provider, options.ProviderNamespace)}
 	allocator := &allocation.Allocator{
 		Provider: provider, ProviderCreator: providerCreator,
 		Releaser: releaseClient, ReleaseCreator: releaseCreator,
 		Custody:   &custody.Coordinator{Client: coordinatorClient, Registry: registry, Config: custody.Config{Namespace: options.ProviderNamespace, Principals: principals()}},
 		Namespace: options.ProviderNamespace,
-		Cleaning:  fixtureCleaning,
 		Capacity:  offers,
 		// The fixture Device's boot NIC and the simulator's one enrolled disk.
 		BootInterface: "primary", TargetDisks: []string{"disk-0"},
@@ -144,7 +140,7 @@ func coordinate(ctx context.Context, config *rest.Config, registry *custody.Regi
 	}
 	coordinator := &custody.Coordinator{Client: api, Registry: registry, Sites: sites, Config: custody.Config{Namespace: namespace, Principals: principals()}}
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	projector := &capacity.Projector{Reader: projectorClient, Writer: projectorClient, Namespace: namespace, Cleaning: fixtureResolver}
+	projector := &capacity.Projector{Reader: projectorClient, Writer: projectorClient, Namespace: namespace, Cleaning: capacity.Policies(projectorClient, namespace)}
 	loop := &delivery.Loop{Client: api, Coordinator: coordinator, Namespace: namespace, Capacity: projector, Courier: &delivery.Courier{Client: api, Registry: registry, Coordinator: coordinator, Sites: sites, Namespace: namespace},
 		OnError: func(err error) { logger.Info("coordinator pass incomplete", "error", err.Error()) }}
 	logger.Info("custody coordinator running", "namespace", namespace, "site", siteName)
@@ -177,24 +173,8 @@ func staff(ctx context.Context, config *rest.Config, author, approver, operator 
 	return out, nil
 }
 
-// fixtureResolver is the projector's view of the fixture cleaning policy.
-func fixtureResolver(_ context.Context, name string) (string, error) {
-	digest, err := fixtureCleaning(name)
-	if err != nil {
-		return "", capacity.ErrUnresolved
-	}
-	return digest, nil
-}
-
 func principals() custody.Principals {
 	return custody.Principals{custody.CreatorMetalProvider: {{Username: providerPrincipal}}, custody.CreatorReleaseController: {{Username: releasePrincipal}}}
-}
-
-func fixtureCleaning(name string) (string, error) {
-	if name != "synthetic-tenant-reuse-v1" {
-		return "", fmt.Errorf("no fixture cleaning policy %q", name)
-	}
-	return custody.SpecDigest(cleaningPolicy)
 }
 
 func newClient(config *rest.Config) (client.Client, error) {
