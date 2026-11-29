@@ -365,7 +365,7 @@ func (c *Client) Identify(ctx context.Context, t Target) (System, error) {
 	if err := json.Unmarshal(s.RawData, &raw); err != nil {
 		return System{}, classify(err)
 	}
-	if sys.ResetTarget, sys.ResetTypes, err = resetTypes(api, sys.Path, raw); err != nil {
+	if sys.ResetTarget, sys.ResetTypes, _, err = resetTypes(api, sys.Path, raw); err != nil {
 		return System{}, err
 	}
 	for _, b := range s.Boot.AllowableBootSourceOverrideTargetValues {

@@ -13,13 +13,18 @@ import (
 )
 
 // Discovery reads offered reset types inline or from the System's own
-// ActionInfo, with GETs only. A reset target off the System records none.
+// ActionInfo, with GETs only. An empty list is advertised, a reset action
+// without a list is not, and a reset target off the System records none with
+// the reason.
 func TestInventoryRecordsResetTypes(t *testing.T) {
 	bmc := newInventoryBMC()
 	bmc.docs["/redfish/v1/Systems"] = map[string]any{"Members": []any{
 		map[string]string{"@odata.id": "/redfish/v1/Systems/1"},
 		map[string]string{"@odata.id": "/redfish/v1/Systems/2"},
 		map[string]string{"@odata.id": "/redfish/v1/Systems/3"},
+		map[string]string{"@odata.id": "/redfish/v1/Systems/4"},
+		map[string]string{"@odata.id": "/redfish/v1/Systems/5"},
+		map[string]string{"@odata.id": "/redfish/v1/Systems/6"},
 	}}
 	bmc.docs["/redfish/v1/Systems/1"].(map[string]any)["Actions"] = map[string]any{"#ComputerSystem.Reset": map[string]any{
 		"target": "/redfish/v1/Systems/1/Actions/ComputerSystem.Reset", "@Redfish.ActionInfo": "/redfish/v1/Systems/1/ResetActionInfo"}}
@@ -29,6 +34,13 @@ func TestInventoryRecordsResetTypes(t *testing.T) {
 		"target": "/redfish/v1/Systems/2/Actions/ComputerSystem.Reset", "ResetType@Redfish.AllowableValues": []string{"On", "PowerCycle"}}}}
 	bmc.docs["/redfish/v1/Systems/3"] = map[string]any{"Id": "3", "UUID": "00000000-0000-4000-8000-0000000000c3", "Actions": map[string]any{"#ComputerSystem.Reset": map[string]any{
 		"target": "/redfish/v1/Systems/1/Actions/ComputerSystem.Reset", "ResetType@Redfish.AllowableValues": []string{"On"}}}}
+	bmc.docs["/redfish/v1/Systems/4"] = map[string]any{"Id": "4", "Actions": map[string]any{"#ComputerSystem.Reset": map[string]any{
+		"target": "/redfish/v1/Systems/4/Actions/ComputerSystem.Reset", "ResetType@Redfish.AllowableValues": []string{}}}}
+	bmc.docs["/redfish/v1/Systems/5"] = map[string]any{"Id": "5", "Actions": map[string]any{"#ComputerSystem.Reset": map[string]any{
+		"target": "/redfish/v1/Systems/5/Actions/ComputerSystem.Reset", "@Redfish.ActionInfo": "/redfish/v1/Systems/5/ResetActionInfo"}}}
+	bmc.docs["/redfish/v1/Systems/5/ResetActionInfo"] = map[string]any{"Parameters": []any{map[string]any{"Name": "ResetType", "DataType": "String", "AllowableValues": []string{}}}}
+	bmc.docs["/redfish/v1/Systems/6"] = map[string]any{"Id": "6", "Actions": map[string]any{"#ComputerSystem.Reset": map[string]any{
+		"target": "/redfish/v1/Systems/6/Actions/ComputerSystem.Reset"}}}
 	server := httptest.NewTLSServer(bmc)
 	t.Cleanup(server.Close)
 	client, err := NewPinnedClient(server.URL, "operator", "synthetic-secret", PublicKeySHA256(server.Certificate()), 5*time.Second)
@@ -39,9 +51,19 @@ func TestInventoryRecordsResetTypes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(inv.Systems) != 3 || !slices.Equal(inv.Systems[0].ResetTypes, []string{"On", "ForceOff", "ForceRestart"}) ||
-		!slices.Equal(inv.Systems[1].ResetTypes, []string{"On", "PowerCycle"}) || inv.Systems[2].ResetTypes != nil {
+	if len(inv.Systems) != 6 || !slices.Equal(inv.Systems[0].ResetTypes, []string{"On", "ForceOff", "ForceRestart"}) ||
+		!slices.Equal(inv.Systems[1].ResetTypes, []string{"On", "PowerCycle"}) || inv.Systems[2].ResetTypes != nil || inv.Systems[2].ResetTypesAdvertised || !errors.Is(inv.Systems[2].ResetTypesUnread, ErrUnsupported) {
 		t.Fatalf("systems = %+v", inv.Systems)
+	}
+	for _, i := range []int{3, 4} {
+		if s := inv.Systems[i]; !s.ResetTypesAdvertised || len(s.ResetTypes) != 0 || s.ResetTypesUnread != nil {
+			t.Fatalf("System %s offers none: %#v, %v", s.ID, s.ResetTypes, s.ResetTypesUnread)
+		}
+	}
+	for _, i := range []int{0, 1, 5} {
+		if s := inv.Systems[i]; s.ResetTypesUnread != nil || s.ResetTypesAdvertised != (i != 5) || (i == 5 && s.ResetTypes != nil) {
+			t.Fatalf("System %s: %#v, %v", s.ID, s.ResetTypes, s.ResetTypesUnread)
+		}
 	}
 	requests, _ := bmc.seen()
 	for _, request := range requests {
@@ -51,8 +73,8 @@ func TestInventoryRecordsResetTypes(t *testing.T) {
 	}
 }
 
-// An ActionInfo that cannot be read records no reset types and keeps the
-// rest of the inventory.
+// An ActionInfo that cannot be read records no reset types, keeps the rest of
+// the inventory, and says why.
 func TestInventoryKeepsTheSystemWhenActionInfoFails(t *testing.T) {
 	for name, info := range map[string]any{"missing": nil, "malformed": "not an ActionInfo"} {
 		t.Run(name, func(t *testing.T) {
@@ -72,8 +94,12 @@ func TestInventoryKeepsTheSystemWhenActionInfoFails(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(inv.Systems) != 1 || inv.Systems[0].ResetTypes != nil || inv.Systems[0].PowerState != "Off" || len(inv.Systems[0].NetworkInterfaces) != 1 {
+			if len(inv.Systems) != 1 || inv.Systems[0].ResetTypes != nil || inv.Systems[0].ResetTypesAdvertised || inv.Systems[0].PowerState != "Off" || len(inv.Systems[0].NetworkInterfaces) != 1 {
 				t.Fatalf("systems = %+v", inv.Systems)
+			}
+			unread := inv.Systems[0].ResetTypesUnread
+			if name == "missing" && unread != (Status{http.StatusNotFound}) || name == "malformed" && !errors.Is(unread, ErrMalformed) {
+				t.Fatalf("unread = %v", unread)
 			}
 		})
 	}
@@ -93,7 +119,8 @@ func TestInventoryKeepsTheSystemWhenActionsAreMalformed(t *testing.T) {
 			bmc := newInventoryBMC()
 			bmc.docs["/redfish/v1/Systems/1"].(map[string]any)["Actions"] = actions
 			inv := inventoryOf(t, bmc)
-			if len(inv.Systems) != 1 || inv.Systems[0].ResetTypes != nil || inv.Systems[0].PowerState != "Off" || len(inv.Systems[0].NetworkInterfaces) != 1 {
+			if len(inv.Systems) != 1 || inv.Systems[0].ResetTypes != nil || inv.Systems[0].ResetTypesAdvertised || inv.Systems[0].PowerState != "Off" || len(inv.Systems[0].NetworkInterfaces) != 1 ||
+				!errors.Is(inv.Systems[0].ResetTypesUnread, ErrUnsupported) {
 				t.Fatalf("systems = %+v", inv.Systems)
 			}
 		})
@@ -121,7 +148,7 @@ func TestInventoryNeverReadsAGuardedActionInfo(t *testing.T) {
 				bmc.docs[p] = offered
 			}
 			inv := inventoryOf(t, bmc)
-			if len(inv.Systems) != 1 || inv.Systems[0].ResetTypes != nil || len(inv.Systems[0].NetworkInterfaces) != 1 {
+			if len(inv.Systems) != 1 || inv.Systems[0].ResetTypes != nil || inv.Systems[0].ResetTypesAdvertised || len(inv.Systems[0].NetworkInterfaces) != 1 || inv.Systems[0].ResetTypesUnread == nil {
 				t.Fatalf("systems = %+v", inv.Systems)
 			}
 			requests, _ := bmc.seen()
@@ -164,10 +191,42 @@ func TestInventoryActionInfoStatus(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || len(inv.Systems) != 1 || inv.Systems[0].ResetTypes != nil || len(inv.Systems[0].NetworkInterfaces) != 1 {
+			if err != nil || len(inv.Systems) != 1 || inv.Systems[0].ResetTypes != nil || inv.Systems[0].ResetTypesAdvertised || len(inv.Systems[0].NetworkInterfaces) != 1 ||
+				inv.Systems[0].ResetTypesUnread != (Status{tc.status}) {
 				t.Fatalf("inventory = %+v, err = %v", inv, err)
 			}
 		})
+	}
+}
+
+// An ActionInfo read that times out records no reset types and keeps the
+// inventory, as unreadable rather than missing or malformed.
+func TestInventoryActionInfoTimeout(t *testing.T) {
+	bmc := newInventoryBMC()
+	bmc.docs["/redfish/v1/Systems/1"].(map[string]any)["Actions"] = map[string]any{"#ComputerSystem.Reset": map[string]any{
+		"target": "/redfish/v1/Systems/1/Actions/ComputerSystem.Reset", "@Redfish.ActionInfo": "/redfish/v1/Systems/1/ResetActionInfo"}}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redfish/v1/Systems/1/ResetActionInfo" {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+			return
+		}
+		bmc.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewPinnedClient(server.URL, "operator", "synthetic-secret", PublicKeySHA256(server.Certificate()), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := client.Inventory(context.Background())
+	if err != nil || len(inv.Systems) != 1 || inv.Systems[0].ResetTypes != nil || inv.Systems[0].ResetTypesAdvertised || len(inv.Systems[0].NetworkInterfaces) != 1 {
+		t.Fatalf("inventory = %+v, err = %v", inv, err)
+	}
+	var status Status
+	if unread := inv.Systems[0].ResetTypesUnread; unread == nil || errors.As(unread, &status) || errors.Is(unread, ErrMalformed) {
+		t.Fatalf("unread = %v", unread)
 	}
 }
 
