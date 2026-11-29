@@ -95,15 +95,10 @@ markers = ('custody-crd-rules: the provider project API refused every forbidden 
            'recovery-mismatch: refused', 'deadline-settled: the release wipe was admitted', 'rebuild-unverified: custody rebuilt Unverified',
            'probe-unallocatable: no eligible capacity while custody is Unverified', 'rebuild-verified: custody Verified',
            'wrong-location: denied before allocation', 'Flux restored the binding', 'flux-verify: 3 clusters Ready', 'cell Flux applied the dispatch revision',
-           'Flux restored consumer-a', 'Flux on every cluster Ready at the current revision', 'flux-drift: helm-controller restored kro',
-           'recreated the shared boot Service at its fixed ClusterIP and restored the observer', 'flux-graph-lifecycle: deleting the dispatcher removed only kro per-operation objects',
-           'kro RBAC and admission confine it to per-operation objects',
-           'flux-restart: every Flux controller', 'flux-fail-closed: absent kro chart digest', 'shared site layers applied it with services untouched',
-           'flux-retention: removing the volume claim', 'flux-final: platform, hub and cell Ready', 'one writer per site object') + tuple(m + ': management rejected' for m in REFLECTION_FAULTS)
+           'Flux restored consumer-a', 'Flux on every cluster Ready at the current revision',
+           'kro RBAC and admission confine it to per-operation objects', 'flux-retention: removing the volume claim', 'flux-final: platform, hub and cell Ready', 'one writer per site object') + tuple(m + ': management rejected' for m in REFLECTION_FAULTS)
 # Markers only one scenario group prints. Every group prints the rest.
-FLUX_MARKERS = ('flux-drift: helm-controller restored kro', 'recreated the shared boot Service at its fixed ClusterIP and restored the observer',
-                'flux-graph-lifecycle: deleting the dispatcher removed only kro per-operation objects', 'flux-restart: every Flux controller',
-                'flux-fail-closed: absent kro chart digest', 'shared site layers applied it with services untouched', 'flux-retention: removing the volume claim')
+FLUX_MARKERS = ('flux-retention: removing the volume claim',)
 RELEASE_MARKERS = ('delivery-faults: duplicate refused by the API', 'boot-denials: PASS', 'release: verified', 'release-status-a: consumer-a Machine Released',
                    'Installation Released, Ready False', 'reuse: verified', 'reuse-status: consumer-b Bound', 'release-b: verified', 'release-status-b: consumer-b Machine deleted',
                    'deadline-admit: the second installation was admitted', 'release-waits: the Machine is deleting', 'deadline-hold: the installation ended OutcomeUnknown at its deadline',
@@ -417,7 +412,7 @@ def redfish_provider():
     return ops, installs, wipes, custody, interrupt, receipts, starts, denials
 
 
-FLUX_SCENARIO_FILES = ('flux-drift.json', 'flux-restart.json', 'flux-fail-closed.json', 'flux-retention.json', 'flux-graph-lifecycle.json')
+FLUX_SCENARIO_FILES = ('flux-retention.json',)
 flux_files = ('flux-verify.json', 'flux-initial.json', 'flux-rbac-restore.json', 'flux-final.json', 'flux-ownership-final.json', 'kro-rbac.json') + (
     FLUX_SCENARIO_FILES if GROUP != 'release' else ())
 
@@ -442,7 +437,7 @@ if GROUP == 'flux':
     # checks belong to the release group, which runs the same core install.
     flux_revisions = flux_evidence()
     failure_scenarios = {name: json.loads((ev / (name + '.json')).read_text()) for name in ('import-inert', 'staff-access', 'contention')}
-    summary = {'schemaVersion': 3, 'acceptance': 'evidence-verified', 'group': GROUP,
+    summary = {'schemaVersion': 3, 'acceptance': 'evidence-verified', 'suite': 'acceptance', 'group': GROUP,
                'observedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'prefix': prefix,
                'qualification': {'kvm': ACCEL == 'kvm', 'productionAuthority': False, 'productionEquivalence': False},
                'scenarios': {'gitops': {'sourceRevisions': [{k: r[k] for k in ('revision', 'digest', 'purpose', 'gitHead', 'contentSumsSHA256', 'files')} for r in flux_revisions],
@@ -553,7 +548,7 @@ for name in FAILURE_SCENARIOS:
 summary = {
     # The evidence verified; the run is not finished. Only result.json, which
     # run.sh writes last, records whether the run passed.
-    'schemaVersion': 3, 'acceptance': 'evidence-verified', 'group': GROUP,
+    'schemaVersion': 3, 'acceptance': 'evidence-verified', 'resumed': (s / 'resume.json').exists(), 'suite': 'acceptance', 'group': GROUP,
     'observedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'prefix': prefix,
     'qualification': {'nativeMiloProjectAPIs': True, 'actualKarmadaDeliveryAndReflection': True, 'realLocalPXE': True,
                       'kubernetesJobExecution': True, 'actualKroController': True, 'fluxReconciledServices': True,
@@ -565,7 +560,8 @@ summary = {
         'interruptedWorkerResumedExactOperation': interrupt,
         'kubernetesExecution': 'kubernetes-execution.json',
         'gitops': {'sourceRevisions': [{k: r[k] for k in ('revision', 'digest', 'purpose', 'gitHead', 'contentSumsSHA256', 'files')} for r in flux_revisions],
-                   'evidence': list(flux_files), 'siteImage': write_env['siteImage']},
+                   'evidence': list(flux_files), 'siteImage': write_env['siteImage'],
+                   'behaviorScenarios': 'not run; the Flux qualification suite runs them'},
         'installerStarts': starts,
         'reflectionRejections': list(REFLECTION_FAULTS),
         'fluxScenarios': GROUP != 'release',

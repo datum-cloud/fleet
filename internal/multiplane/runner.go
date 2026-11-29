@@ -208,7 +208,7 @@ func Coordinate(ctx context.Context, c Config, o CoordinatorOptions, onError fun
 	if err != nil {
 		return err
 	}
-	projector := &capacity.Projector{Reader: projectorAPI, Writer: projectorAPI, Namespace: DeviceNamespace, Cleaning: cleaningResolver}
+	projector := &capacity.Projector{Reader: projectorAPI, Writer: projectorAPI, Namespace: DeviceNamespace, Cleaning: capacity.Policies(projectorAPI, DeviceNamespace)}
 	loop := &delivery.Loop{Client: api, Coordinator: coord, Namespace: DeviceNamespace, OnError: onError, Capacity: projector,
 		Courier: &delivery.Courier{Client: api, Registry: registry, Coordinator: coord, Sites: sites, Namespace: DeviceNamespace}}
 	go fixture.Run(ctx, discovery, c.Enrollment, 30*time.Second, func(err error) { onError(fmt.Errorf("fixture discovery: %w", err)) })
@@ -258,13 +258,7 @@ func New(ctx context.Context, c Config) (*Runner, error) {
 		Provider: r.Provider.API, ProviderCreator: providerCreator,
 		Releaser: releaser, ReleaseCreator: releaseCreator,
 		Custody: coord, Namespace: DeviceNamespace,
-		Cleaning: func(name string) (string, error) {
-			if name != "local-cleaning" {
-				return "", fmt.Errorf("no fixture cleaning policy %q", name)
-			}
-			return custody.SpecDigest(localCleaningPolicy)
-		},
-		Capacity:      &capacity.Projector{Reader: r.Provider.API, Namespace: DeviceNamespace, Cleaning: cleaningResolver},
+		Capacity:      &capacity.Projector{Reader: r.Provider.API, Namespace: DeviceNamespace, Cleaning: capacity.Policies(r.Provider.API, DeviceNamespace)},
 		BootInterface: "primary", TargetDisks: []string{"disk-0"},
 		Sites: sites,
 	}
@@ -275,18 +269,6 @@ func New(ctx context.Context, c Config) (*Runner, error) {
 		r.Allocator.BootAddresses = &bootaddress.Claimer{Class: c.BootAddressClass, Scope: map[string]bootaddress.ScopeRef{"location": {APIGroup: "networking.datumapis.com", Kind: "Location", Name: Location}}}
 	}
 	return r, nil
-}
-
-// localCleaningPolicy is the fixture cleaning policy record. The cleaning
-// policy owner's resolution contract does not exist yet, so the run resolves
-// this one name itself.
-const localCleaningPolicy = `{"method":"overwrite","disks":"all"}`
-
-func cleaningResolver(_ context.Context, name string) (string, error) {
-	if name != "local-cleaning" {
-		return "", capacity.ErrUnresolved
-	}
-	return custody.SpecDigest(localCleaningPolicy)
 }
 
 func condition(kind string, status metav1.ConditionStatus, generation int64, reason string) metav1.Condition {

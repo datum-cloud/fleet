@@ -215,7 +215,7 @@ func installSpec() ops.DeviceInstallationSpec {
 }
 
 func wipeSpec() ops.DeviceWipeSpec {
-	return ops.DeviceWipeSpec{OperationEnvelope: envelope(), Step: 1, CleaningPolicyDigest: "sha256:" + key, TargetDisks: []string{"disk-0"}, BootInterface: "primary"}
+	return ops.DeviceWipeSpec{OperationEnvelope: envelope(), Step: 1, Policy: ops.CleaningPolicyReference{Name: "tenant-reuse-v1", Generation: 1, Digest: "sha256:" + key}, TargetDisks: []string{"disk-0"}, BootInterface: "primary"}
 }
 
 // TestAUEFIOnlyImageSendsNothing refuses an image the local guest's BIOS

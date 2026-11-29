@@ -345,11 +345,11 @@ func (a *Allocator) wipe(ctx context.Context, allocation *fleetv1.MachineAllocat
 	wipe := &ops.DeviceWipe{
 		ObjectMeta: metav1.ObjectMeta{Name: reference.Name, Namespace: a.Namespace, Labels: operationLabels(allocation)},
 		Spec: ops.DeviceWipeSpec{
-			OperationEnvelope:    a.envelope(allocation, a.ReleaseCreator),
-			Step:                 reference.Step,
-			CleaningPolicyDigest: allocation.Spec.CleaningPolicyDigest,
-			TargetDisks:          slices.Clone(allocation.Spec.TargetDisks),
-			BootInterface:        allocation.Spec.BootInterface,
+			OperationEnvelope: a.envelope(allocation, a.ReleaseCreator),
+			Step:              reference.Step,
+			Policy:            allocation.Spec.CleaningPolicy.CleaningPolicyReference,
+			TargetDisks:       slices.Clone(allocation.Spec.TargetDisks),
+			BootInterface:     allocation.Spec.BootInterface,
 		},
 	}
 	// An existing wipe keeps the boot address it was created with, which may

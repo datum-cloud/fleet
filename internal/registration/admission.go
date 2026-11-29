@@ -75,8 +75,8 @@ type Handler struct {
 	// resource and object name.
 	Authorize func(ctx context.Context, project Project, actor authenticationv1.UserInfo, verb, group, resource, name string) error
 	// Cleaning resolves a cleaning policy name to its digest. It returns
-	// capacity.ErrUnresolved for a name that does not resolve. Nil resolves
-	// nothing, so no registered capacity can be enabled.
+	// capacity.ErrUnresolved for a name that does not resolve. Nil reads the
+	// policy in the request’s provider project and namespace.
 	Cleaning capacity.CleaningResolver
 	// Projectors are the usernames of the capacity projector, the only
 	// identity that may write the status of registered capacity.
@@ -264,7 +264,7 @@ func (handler *Handler) evaluateUpdate(ctx context.Context, name string, request
 	}
 	resolve := handler.Cleaning
 	if resolve == nil {
-		resolve = capacity.Unresolved
+		resolve = capacity.Policies(project.Client, request.Namespace)
 	}
 	if next.Spec.CleaningPolicyRef.Name == "" {
 		return errors.New("capacity cannot leave Disabled without a cleaning policy")
