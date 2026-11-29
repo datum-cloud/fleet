@@ -548,7 +548,7 @@ for name in FAILURE_SCENARIOS:
 summary = {
     # The evidence verified; the run is not finished. Only result.json, which
     # run.sh writes last, records whether the run passed.
-    'schemaVersion': 3, 'acceptance': 'evidence-verified', 'suite': 'acceptance', 'group': GROUP,
+    'schemaVersion': 3, 'acceptance': 'evidence-verified', 'resumed': (s / 'resume.json').exists(), 'suite': 'acceptance', 'group': GROUP,
     'observedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'prefix': prefix,
     'qualification': {'nativeMiloProjectAPIs': True, 'actualKarmadaDeliveryAndReflection': True, 'realLocalPXE': True,
                       'kubernetesJobExecution': True, 'actualKroController': True, 'fluxReconciledServices': True,
