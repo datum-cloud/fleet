@@ -276,7 +276,7 @@ func TestDeliveryMethodAdmission(t *testing.T) {
 		e.sites.unknown = false
 		e.sites.mu.Unlock()
 		e.settle(device.Name)
-		if active := e.custody(device.Name).Spec.ActiveOperation; active == nil || active.UID != string(operation.UID) {
+		if active := e.custody(device.Name).Spec.ActiveOperation; active == nil || active.Name != operation.Name {
 			t.Fatalf("the install was not admitted once the site reported its methods: %+v", active)
 		}
 	})
