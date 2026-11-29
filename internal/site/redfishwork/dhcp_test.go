@@ -125,6 +125,31 @@ func synced(r *site.Runner) {
 	}
 }
 
+// TestAStaticSiteStoresNoReservation runs an install and a wipe at a site
+// whose DHCP Fleet does not synchronize, the default: both boot, and no boot
+// record carries an address the reservation feed could publish.
+func TestAStaticSiteStoresNoReservation(t *testing.T) {
+	l := newLab(t)
+	r := runner(t, l)
+	if result, err := r.Run(context.Background(), assignment(l, "DeviceInstallation", "op-static-install", 1, installSpec())); err != nil || result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("install: %+v, %v", result, err)
+	}
+	wipe := ops.DeviceWipeSpec{Step: 1, CleaningPolicyDigest: "sha256:" + strings.Repeat("b", 64), TargetDisks: []string{"disk-0"}, BootInterface: "primary"}
+	if result, err := r.Run(context.Background(), assignment(l, "DeviceWipe", "op-static-wipe", 2, wipe)); err != nil || result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("wipe: %+v, %v", result, err)
+	}
+	records, err := r.Store.Records(bootRecords)
+	if err != nil || len(records) != 2 {
+		t.Fatalf("boot records = %d, %v, want one per boot", len(records), err)
+	}
+	for _, record := range records {
+		var boot Boot
+		if err := json.Unmarshal(record.Data, &boot); err != nil || boot.Address != "" {
+			t.Fatalf("boot record %s carries address %q, %v", record.Name, boot.Address, err)
+		}
+	}
+}
+
 // TestABootAddressMustFitTheSiteDHCP refuses, with nothing sent, a network
 // boot without a boot address at a synchronized site and one with a boot
 // address elsewhere.

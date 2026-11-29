@@ -93,6 +93,53 @@ func (k syncedSite) Run(ctx context.Context, work *site.Work) (any, error) {
 	return k.inner.Run(ctx, stripped)
 }
 
+// TestTheDefaultAllocatorClaimsNoBootAddress keeps boot addresses off by
+// default: an allocator with no boot address claimer installs and releases
+// with no boot network input and never creates an IPAM claim.
+func TestTheDefaultAllocatorClaimsNoBootAddress(t *testing.T) {
+	e := startEnv(t)
+	if e.allocator.BootAddresses != nil {
+		t.Fatal("the test allocator has a boot address claimer")
+	}
+	e.server(1)
+	allocation, err := e.allocator.Allocate(e.ctx, e.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation, err := e.allocator.Install(e.ctx, allocation, Installation{Installation: e.installation(1, "debian-12", "")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if operation.Spec.BootNetwork != nil {
+		t.Fatalf("installation boot network = %+v, want none", operation.Spec.BootNetwork)
+	}
+	e.until("the installation succeeds", func() bool {
+		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(operation), operation); err != nil {
+			t.Fatal(err)
+		}
+		if operation.Status.Phase.Ended() && operation.Status.Phase != ops.PhaseSucceeded {
+			t.Fatalf("installation ended %s: %s", operation.Status.Phase, operation.Status.Message)
+		}
+		return operation.Status.Phase == ops.PhaseSucceeded
+	})
+	e.release(allocation, machine(1))
+	if allocation.Status.Wipe == nil {
+		t.Fatal("release did not wipe")
+	}
+	wipe := &ops.DeviceWipe{}
+	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: allocation.Status.Wipe.Name}, wipe); err != nil {
+		t.Fatal(err)
+	}
+	if wipe.Spec.BootNetwork != nil {
+		t.Fatalf("wipe boot network = %+v, want none", wipe.Spec.BootNetwork)
+	}
+	claims := &unstructured.UnstructuredList{}
+	claims.SetGroupVersionKind(bootaddress.GVK.GroupVersion().WithKind(bootaddress.GVK.Kind + "List"))
+	if err := e.admin.List(e.ctx, claims); err != nil || len(claims.Items) != 0 {
+		t.Fatalf("IPAM claims = %d, %v, want none", len(claims.Items), err)
+	}
+}
+
 // TestBootAddressesFollowTheirOperations claims each installation's and
 // wipe's boot address before the operation exists, carries it into the
 // admitted inputs, and releases a claim only once its operation ended and
