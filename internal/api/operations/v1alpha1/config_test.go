@@ -180,11 +180,6 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 	declared(t, filepath.Join(componentRoot, "protected-resources"), permissions)
 	declared(t, filepath.Join(configRoot, "components", "inventory", "protected-resources"), permissions)
 	declared(t, filepath.Join(configRoot, "components", "iam", "protected-resources"), permissions)
-	// IPAM declares its own ProtectedResources. The requesters claim boot
-	// addresses, and the coordinator reads them at admission.
-	for _, verb := range []string{"create", "get", "list", "delete"} {
-		permissions["ipam.miloapis.com/ipclaims."+verb] = true
-	}
 	roles := map[string]role{}
 	for _, r := range decodeDir[role](t, filepath.Join(componentRoot, "roles")) {
 		roles[r.Metadata.Name] = r
@@ -211,12 +206,12 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 		"fleet.datumapis.com-device-commissioning-plan-approver": p(group+"devicecommissioningplanapprovals", "create", "delete"),
 		"fleet.datumapis.com-device-recovery-operator":           slices.Concat(p(group+"devicerecoveries", "create"), p("metal.datumapis.com/machineallocations", read...)),
 		"fleet.datumapis.com-device-installation-requester": slices.Concat(p(group+"deviceinstallations", "create", "get", "list", "watch"), p(group+"devicecustodies", read...),
-			p(group+"devices", read...), p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...), p("ipam.miloapis.com/ipclaims", "create", "get", "list", "delete")),
+			p(group+"devices", read...), p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...)),
 		"fleet.datumapis.com-capacity-projector": slices.Concat(p("metal.datumapis.com/machinecapacities", "get", "list", "watch", "updateStatus"), p(group+"devices", read...), p(group+"devicecustodies", read...),
 			p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...)),
-		"fleet.datumapis.com-device-wipe-requester": slices.Concat(p(group+"devicewipes", "create", "get", "list", "watch"), p(group+"devicecustodies", read...), p("ipam.miloapis.com/ipclaims", "create", "get", "list", "delete")),
+		"fleet.datumapis.com-device-wipe-requester": slices.Concat(p(group+"devicewipes", "create", "get", "list", "watch"), p(group+"devicecustodies", read...)),
 	}
-	coordinator := slices.Concat(p(group+"devicecustodies", "get", "list", "watch", "create", "update", "delete"), p(group+"devices", read...), p("metal.datumapis.com/machineallocations", read...), p("metal.datumapis.com/machinecapacities", read...), p("ipam.miloapis.com/ipclaims", "get"))
+	coordinator := slices.Concat(p(group+"devicecustodies", "get", "list", "watch", "create", "update", "delete"), p(group+"devices", read...), p("metal.datumapis.com/machineallocations", read...), p("metal.datumapis.com/machinecapacities", read...))
 	for _, plural := range []string{"deviceinstallations", "devicewipes", "devicerecoveries", "devicecommissionings"} {
 		coordinator = slices.Concat(coordinator, p(group+plural, "get", "list", "watch", "delete", "updateStatus"), []string{group + plural + "/status.update"})
 	}
@@ -456,4 +451,54 @@ func boundToBoth(roles []role, bindings []policyBinding) string {
 		}
 	}
 	return ""
+}
+
+// TestBootAddressRolesAreOptIn keeps every IPAM permission out of the
+// device operations roles, which every environment applies, and in the
+// boot address roles, which no overlay includes. An environment grants
+// them only when it enables boot addresses.
+func TestBootAddressRolesAreOptIn(t *testing.T) {
+	root := filepath.Join(configRoot, "components", "boot-addresses")
+	claims := func(verbs ...string) []string {
+		var out []string
+		for _, verb := range verbs {
+			out = append(out, "ipam.miloapis.com/ipclaims."+verb)
+		}
+		return out
+	}
+	want := map[string][]string{
+		"fleet.datumapis.com-boot-address-requester": claims("create", "delete", "get", "list"),
+		"fleet.datumapis.com-boot-address-checker":   claims("get"),
+	}
+	roles := decodeDir[role](t, root)
+	if len(roles) != len(want) {
+		t.Fatalf("boot address roles = %d, want %d", len(roles), len(want))
+	}
+	for _, r := range roles {
+		actual := slices.Clone(r.Spec.Included)
+		slices.Sort(actual)
+		if !slices.Equal(actual, want[r.Metadata.Name]) || len(r.Spec.Inherited) != 0 {
+			t.Fatalf("%s = %v, want %v", r.Metadata.Name, actual, want[r.Metadata.Name])
+		}
+	}
+	for _, r := range decodeDir[role](t, filepath.Join(componentRoot, "roles")) {
+		for _, permission := range r.Spec.Included {
+			if strings.HasPrefix(permission, "ipam.miloapis.com/") {
+				t.Fatalf("%s grants %s, which only the boot address roles may", r.Metadata.Name, permission)
+			}
+		}
+	}
+	err := filepath.WalkDir(configRoot, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || entry.Name() != "kustomization.yaml" || filepath.Dir(path) == root {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err == nil && bytes.Contains(data, []byte("boot-addresses")) {
+			t.Errorf("%s includes the boot address roles", path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }

@@ -70,9 +70,16 @@ The allocator reads custody after it reads the operation, because the
 coordinator writes a hold before it copies `OutcomeUnknown` to the operation.
 
 A claim whose operation does not exist yet stays, so a requester that crashed
-between the claim and the operation still finds it. The roles grant each
-requester `create`, `get`, `list` and `delete` on `ipclaims`, and the
-coordinator `get`.
+between the claim and the operation still finds it.
+
+The IPAM permissions are in their own roles, in
+`config/components/boot-addresses`, which no overlay includes. The
+`boot-address-requester` role grants `create`, `get`, `list` and `delete` on
+`ipclaims`, and the `boot-address-checker` role grants `get`. An environment
+that enables boot addresses includes that component and binds the requester
+role to the installation and wipe requesters and the checker role to the
+coordinator. The device operations roles every environment applies grant no
+IPAM permission.
 
 ## Enrollment
 

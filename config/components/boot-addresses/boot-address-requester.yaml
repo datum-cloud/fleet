@@ -1,0 +1,14 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: fleet.datumapis.com-boot-address-requester
+  annotations:
+    kubernetes.io/display-name: Fleet Boot Address Requester
+    kubernetes.io/description: The Fleet provider for Metal and the release controller at a site whose DHCP Fleet synchronizes. Claims and releases the boot address of each installation and wipe.
+spec:
+  launchStage: Alpha
+  includedPermissions:
+    - ipam.miloapis.com/ipclaims.create
+    - ipam.miloapis.com/ipclaims.get
+    - ipam.miloapis.com/ipclaims.list
+    - ipam.miloapis.com/ipclaims.delete
