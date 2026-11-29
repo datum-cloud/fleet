@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -21,20 +22,24 @@ const maxProxyHeader = 107
 // report's source even when the path to it does not keep source addresses.
 // It drops any connection from outside trusted, and any whose header is
 // missing or malformed, before TLS starts. Each header is read on its own,
-// so a slow peer delays only its own connection.
+// so a slow peer delays only its own connection. Once the listener is closed
+// or fails, a connection that has not been accepted is closed, so no reader
+// waits on it.
 type ProxyListener struct {
 	net.Listener
 	trusted []netip.Prefix
 	onDrop  func(error)
 	ready   chan net.Conn
 	failed  chan error
+	done    chan struct{}
+	stop    sync.Once
 }
 
 // NewProxyListener wraps a listener. trusted are the relays' own
 // addresses; only they may name a source. onDrop, when set, is told why a
 // connection was dropped.
 func NewProxyListener(inner net.Listener, trusted []netip.Prefix, onDrop func(error)) *ProxyListener {
-	l := &ProxyListener{Listener: inner, trusted: trusted, onDrop: onDrop, ready: make(chan net.Conn), failed: make(chan error, 1)}
+	l := &ProxyListener{Listener: inner, trusted: trusted, onDrop: onDrop, ready: make(chan net.Conn), failed: make(chan error, 1), done: make(chan struct{})}
 	go l.accept()
 	return l
 }
@@ -44,6 +49,7 @@ func (l *ProxyListener) accept() {
 		conn, err := l.Listener.Accept()
 		if err != nil {
 			l.failed <- err
+			l.stop.Do(func() { close(l.done) })
 			return
 		}
 		go func() {
@@ -55,7 +61,11 @@ func (l *ProxyListener) accept() {
 				}
 				return
 			}
-			l.ready <- proxied{Conn: conn, source: source}
+			select {
+			case l.ready <- proxied{Conn: conn, source: source}:
+			case <-l.done:
+				_ = conn.Close()
+			}
 		}()
 	}
 }
@@ -70,6 +80,12 @@ func (l *ProxyListener) Accept() (net.Conn, error) {
 		l.failed <- err
 		return nil, err
 	}
+}
+
+// Close stops accepting and closes every connection not yet accepted.
+func (l *ProxyListener) Close() error {
+	l.stop.Do(func() { close(l.done) })
+	return l.Listener.Close()
 }
 
 // header checks the peer and reads exactly one header line, so the TLS

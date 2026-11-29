@@ -1,6 +1,7 @@
 package redfishwork
 
 import (
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -84,5 +85,40 @@ func TestTheProxyListenerTrustsOnlyItsRelays(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatalf("%s was not dropped", name)
 		}
+	}
+}
+
+// TestAClosedProxyListenerClosesConnectionsItNeverAccepted keeps no
+// connection, and no goroutine waiting to hand it over, once the listener is
+// closed: a relayed connection with a valid header that nothing accepted is
+// closed.
+func TestAClosedProxyListenerClosesConnectionsItNeverAccepted(t *testing.T) {
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener := NewProxyListener(inner, []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, nil)
+	conn, err := net.Dial("tcp", inner.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(conn, ProxyHeader(netip.MustParseAddrPort("192.0.2.70:40000"), netip.MustParseAddrPort("192.0.2.1:28443"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// Closed either way: EOF once the header was read, a reset if the
+	// listener closed before reading it. Only a timeout means it was kept.
+	var timeout net.Error
+	if n, err := conn.Read(make([]byte, 1)); err == nil || (errors.As(err, &timeout) && timeout.Timeout()) {
+		t.Fatalf("read = %d, %v; want the unaccepted connection closed", n, err)
+	}
+	if _, err := listener.Accept(); err == nil {
+		t.Fatal("a closed listener accepted a connection")
 	}
 }
