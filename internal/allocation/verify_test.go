@@ -35,7 +35,7 @@ func TestAnNSOReleaseIsVerifiedAfterTheClaimIsGone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	operation := e.installed(allocation, Installation{Installation: e.installation(1, "debian-12", "")})
+	operation := e.installed(allocation, Installation{Image: image(), Installation: e.installation(1, "debian-12", "")})
 	stop()
 	claimName := bootaddress.ClaimName(operation.Name)
 	var allocations unstructured.UnstructuredList
@@ -108,7 +108,7 @@ func TestNSOReleaseNeedsNoIPAMAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	operation := e.installed(allocation, Installation{Installation: e.installation(1, "debian-12", "")})
+	operation := e.installed(allocation, Installation{Image: image(), Installation: e.installation(1, "debian-12", "")})
 	e.allocator.Provider, e.allocator.Releaser = noIPAM{e.admin}, noIPAM{e.admin}
 	var last error
 	e.until("the NSO boot attachment is released", func() bool {
@@ -188,7 +188,7 @@ func TestARetainedAwayOperationsReleaseIsStillVerified(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	operation := e.installed(allocation, Installation{Installation: e.installation(1, "debian-12", "")})
+	operation := e.installed(allocation, Installation{Image: image(), Installation: e.installation(1, "debian-12", "")})
 	stop()
 	held := e.ipamAllocations()
 	if len(held) != 1 || len(allocation.Status.BootClaims) != 1 {
