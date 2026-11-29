@@ -17,6 +17,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import harness  # noqa: E402  (site store layout)
 
 NS, SITE, CREDENTIALS = 'fleet-coordination', 'fleet-site', 'fleet-site-credentials'
+IDENTITY, IDENTITY_SECRET = 'fleet-site-worker-identity', 'fleet-site-worker-media'
+BMC_CREDENTIAL_KEYS = ['password', 'tlsPublicKeySHA256', 'username']
 LIBVIRT = 'qemu:///system?socket=/run/fleet-libvirt/libvirt-sock'
 REDFISH = os.environ.get('FLEET_SITE_PROVIDER') == 'redfish'
 CELL_LABEL, ROLE_LABEL = 'coordination.fleet.datumapis.com/cell', 'coordination.fleet.datumapis.com/role'
@@ -143,10 +145,28 @@ def worker_rbac(state, name):
         creds = get(state, '-n', CREDENTIALS, 'get', 'role', 'w-' + name)
         if creds['rules'] != [{'apiGroups': [''], 'resources': ['secrets'], 'resourceNames': [own], 'verbs': ['get']}]:
             raise SystemExit('Redfish worker credential Role is not get on its one Secret: %s' % creds['rules'])
-        record.update(ownCredentialReadable=True, credentialRoleRules=creds['rules'])
+        # The worker's media service identity is its own Secret: the worker
+        # gets exactly the site's, never another site's, and lists none. The
+        # BMC credential carries no client certificate.
+        own_identity = kubectl(state, '-n', IDENTITY, 'get', 'secret', IDENTITY_SECRET, '-o', 'name', check=False, config='worker-kubeconfig.json')
+        if own_identity.returncode:
+            raise SystemExit('Redfish worker cannot get the site worker identity Secret: ' + own_identity.stderr[:200])
+        for args in (('-n', IDENTITY, 'get', 'secret', IDENTITY_SECRET + '-another-cell'), ('-n', IDENTITY, 'get', 'secrets')):
+            r = kubectl(state, *args, check=False, config='worker-kubeconfig.json')
+            if r.returncode == 0 or 'forbidden' not in r.stderr.lower():
+                raise SystemExit('worker identity access allowed: ' + ' '.join(args[:4]) + ' ' + r.stderr[:200])
+            denied.append(args[1] + ' ' + ' '.join(args[2:4]))
+        identity_role = get(state, '-n', IDENTITY, 'get', 'role', 'w-' + name)
+        if identity_role['rules'] != [{'apiGroups': [''], 'resources': ['secrets'], 'resourceNames': [IDENTITY_SECRET], 'verbs': ['get']}]:
+            raise SystemExit('Redfish worker identity Role is not get on the one identity Secret: %s' % identity_role['rules'])
+        keys = sorted(get(state, '-n', CREDENTIALS, 'get', 'secret', own).get('data', {}))
+        if keys != BMC_CREDENTIAL_KEYS:
+            raise SystemExit('the BMC credential Secret holds more than BMC credentials: %s' % keys)
+        record.update(ownCredentialReadable=True, credentialRoleRules=creds['rules'], ownIdentityReadable=True, identityRoleRules=identity_role['rules'],
+                      bmcCredentialKeys=keys)
     write(s / 'k8s-worker-rbac.json', record)
     print('worker-rbac: per-operation ServiceAccount reads only its own handoff; list, other names, status, spec, Secrets and site writes forbidden'
-          + ("; it gets only its own Device's BMC credential Secret, never another's, and lists none" if REDFISH else ''))
+          + ("; it gets only its own Device's BMC credential Secret, never another's, and lists none; it gets the site worker identity Secret, never another site's; the BMC credential holds only BMC keys" if REDFISH else ''))
 
 
 def record_pod_interrupt(state, before, after):
@@ -229,7 +249,10 @@ def record_lifecycle(state, old, new):
     for key in ('siteStoreSHA256', 'qemuStarts', 'pvcUID', 'pvUID', 'pvReclaimPolicy', 'domains', 'machineA'):
         if a[key] != b[key]:
             raise SystemExit('%s changed across Pod/Job lifecycle: %s -> %s' % (key, a[key], b[key]))
-    if a['machineA'] != {'phase': 'Ready', 'bound': 'True', 'ready': 'True'} or a['qemuStarts'] != 2 or a['domains'] or a['pvReclaimPolicy'] != 'Retain':
+    # Lab target A carries the commissioning's burn-in boot before the
+    # install's two; a local VM install has its own domain.
+    starts = 2 + (json.loads((s / 'redfish' / 'commission.json').read_text())['qemuStartsTargetA'] if REDFISH else 0)
+    if a['machineA'] != {'phase': 'Ready', 'bound': 'True', 'ready': 'True'} or a['qemuStarts'] != starts or a['domains'] or a['pvReclaimPolicy'] != 'Retain':
         raise SystemExit('unexpected lifecycle baseline: %s' % a)
     for d, uids in a['sitePods'].items():
         if set(uids) & set(b['sitePods'][d]) or len(b['sitePods'][d]) != 1:
@@ -246,7 +269,7 @@ def record_lifecycle(state, old, new):
 
 FAULTS = ('duplicate', 'wrong-cell', 'stale-fence')
 # Faults delivered to the cell; the duplicate never exists.
-JOB_FAULTS = ('wrong-cell', 'stale-fence')
+JOB_FAULTS = ('wrong-cell', 'stale-fence', 'device-mismatch')
 
 
 def handoff(name, cell, spec, fault):
@@ -257,8 +280,9 @@ def handoff(name, cell, spec, fault):
 def delivery_faults(state, action):
     """Each fault derives from the latest delivered assignment, whose fence is
     the Device's stored fence: a duplicate of it, the same assignment for
-    another cell, the same operation below that fence, and a handoff that
-    names another Device's credential Secret."""
+    another cell, the same operation below that fence, a handoff that names
+    another Device's credential Secret, and a handoff whose assignment names
+    another Device than the handoff does."""
     s = pathlib.Path(state)
     cell = (s / 'prefix').read_text().strip() + '-cell'
     private = s / 'fault-handoffs.json'
@@ -285,6 +309,13 @@ def delivery_faults(state, action):
         stale = dict(assignment, fence=assignment['fence'] - 1)
         faults['stale-fence'] = {'handoff': assignment_name(stale), 'operation': harness.operation_key(stale['operation']['kind'], stale['operation']['name'], stale['fence']), 'fence': stale['fence'],
                                  'spec': {'cell': cell, 'device': assignment['device'], 'assignmentJSON': json.dumps(stale, separators=(',', ':'))}}
+        # The handoff names this Device, but its assignment names another, below
+        # the stored fence. Its worker refuses it, and it gets no credential
+        # Role, so neither Device's Secret is granted for it.
+        mismatched = dict(assignment, device=OTHER_DEVICE, fence=assignment['fence'] - 1,
+                          operation=dict(assignment['operation'], name=assignment['operation']['name'] + '-fault-device'))
+        faults['device-mismatch'] = {'handoff': assignment_name(mismatched), 'spec': {'cell': cell, 'device': assignment['device'],
+                                                                                    'assignmentJSON': json.dumps(mismatched, separators=(',', ':'))}}
         for fault in JOB_FAULTS:
             f = faults[fault]
             kubectl(state, 'create', '-f', '-', input=json.dumps(handoff(f['handoff'], cell, f.pop('spec'), fault)))
@@ -325,6 +356,8 @@ def delivery_faults(state, action):
                 raise SystemExit('the wrong-cell handoff gained an observation')
             if fault == 'stale-fence' and (seen or {}).get('result'):
                 raise SystemExit('the stale-fence handoff gained a result')
+            if fault == 'device-mismatch' and kubectl(state, '-n', CREDENTIALS, 'get', 'role', 'w-' + name, check=False).returncode == 0:
+                raise SystemExit('the device-mismatch handoff was granted a credential Role')
             record['faults'][fault] = {'handoff': name, 'job': j, 'pods': ps, 'observedFence': (seen or {}).get('fence'), 'result': None}
         stored = kubectl(state, '-n', SITE, 'exec', 'deploy/fleet-site-runtime', '-c', 'libvirt', '--', 'test', '-e',
                          '%s/%s.json' % (harness.RESULTS_DIR, faults['stale-fence']['operation']), check=False)

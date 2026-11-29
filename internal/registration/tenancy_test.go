@@ -7,7 +7,9 @@ import (
 
 	"go.datum.net/fleet/internal/controller"
 	iam "go.miloapis.com/milo/pkg/apis/iam/v1alpha1"
+	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -38,21 +40,29 @@ func tripwire(t *testing.T, why string) client.Client {
 }
 
 // tripwireAuthorize fails the test if a SubjectAccessReview is attempted.
-func tripwireAuthorize(t *testing.T, why string) func(context.Context, Project, authenticationv1.UserInfo, string, string, string) error {
-	return func(_ context.Context, _ Project, _ authenticationv1.UserInfo, _, resource, _ string) error {
+func tripwireAuthorize(t *testing.T, why string) func(context.Context, Project, authenticationv1.UserInfo, string, string, string, string) error {
+	return func(_ context.Context, _ Project, _ authenticationv1.UserInfo, _, _, resource, _ string) error {
 		t.Errorf("%s: SubjectAccessReview for %s was attempted", why, resource)
 		return context.Canceled
 	}
 }
 
-// decisionPaths are the two admission paths that resolve a project: a
-// registration create, and an update that tries to leave Disabled.
+// decisionPaths are the admission paths of registered capacity: a
+// registration create, an update that tries to leave Disabled, the delete
+// of Disabled capacity, and the projector's status write. All but the status
+// write resolve the project; the status write must read nothing.
 func decisionPaths(t *testing.T) map[string]admission.Request {
 	t.Helper()
 	_, device := fixture(t)
+	removal := registrationRequest(t, device)
+	removal.Operation, removal.OldObject, removal.Object = admissionv1.Delete, removal.Object, runtime.RawExtension{}
+	status := capacityUpdate(t, device, "Disabled")
+	status.SubResource, status.UserInfo.Username = "status", "capacity-projector"
 	return map[string]admission.Request{
 		"create":          registrationRequest(t, device),
 		"enabling update": capacityUpdate(t, device, "Enabled"),
+		"delete":          removal,
+		"status":          status,
 	}
 }
 
@@ -87,10 +97,20 @@ func TestResolvedRouteMismatchIsDenied(t *testing.T) {
 	for path, request := range decisionPaths(t) {
 		t.Run(path, func(t *testing.T) {
 			why := "mismatched route"
-			handler := &Handler{Projects: []string{"provider"}, Resolve: func(context.Context, string) (Project, error) {
+			resolved := false
+			handler := &Handler{Projects: []string{"provider"}, Projectors: []string{"capacity-projector"}, Resolve: func(context.Context, string) (Project, error) {
+				resolved = true
 				return Project{Identity: controller.ProjectIdentity{AuthorityID: "milo", RouteName: "elsewhere", UID: "project-elsewhere"}, Client: tripwire(t, why)}, nil
 			}, Authorize: tripwireAuthorize(t, why)}
 			response := handler.Handle(context.Background(), request)
+			if request.SubResource == "status" {
+				// The projector's status write is judged by its identity
+				// alone: it resolves no project and reads nothing.
+				if resolved || !response.Allowed {
+					t.Fatalf("status write: resolved %v, %+v", resolved, response.Result)
+				}
+				return
+			}
 			if response.Allowed || response.Result.Message != "provider project lifetime is unavailable" {
 				t.Fatalf("mismatched route: %+v", response.Result)
 			}

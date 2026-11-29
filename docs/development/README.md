@@ -36,7 +36,10 @@ Increment C, the cutover. Every mode allocates, installs and releases on
 `DeviceCustody`, with the custody coordinator as its only writer. The
 Secret-backed coordinator, its private records and the old executors are deleted,
 and an allocation's private facts live on its MachineAllocation. The standalone
-smoke verifies it. The end-to-end failure scenarios (Increment D) are proposed.
+smoke and both multi-plane runs verify it. The end-to-end failure scenarios
+(Increment D) are implemented, and both multi-plane runs verify them.
+The [power kind's control plane](device-custody.md#device-power-operations)
+is implemented on the same custody, and nothing creates power operations yet.
 
 The opt-in [multi-plane acceptance harness](../operations/multiplane.md) composes
 the [local VM site](../operations/local-vm.md) with native Milo project APIs, the
@@ -46,13 +49,13 @@ Each local cluster's [Flux](../operations/gitops.md) installs Milo, Karmada, kro
 an OCI artifact staged from the checkout. Run it
 with `task multiplane:acceptance`. Its exit codes, bounded phases and sanitized
 `evidence/` directory are documented there; `task multiplane:test-harness` runs its
-offline tests, which CI also runs. Verification of that run on custody is
-pending. The Redfish site workers (`internal/site/redfishwork`) read each
+offline tests, which CI also runs. The run passes every phase on custody. The
+Redfish site workers (`internal/site/redfishwork`) read each
 Device's own credential and connect only to its approved TLS key.
 [Redfish-mode acceptance](../operations/redfish-lab.md)
 (`task multiplane:redfish-acceptance`) exercises them against the unmodified DMTF
-Redfish Interface Emulator and a lab-only libvirt adapter, and its verification is
-pending too. They are not qualified against a physical BMC or server, and the
+Redfish Interface Emulator and a lab-only libvirt adapter, and that run passes
+every phase on custody too. They are not qualified against a physical BMC or server, and the
 production manager does not use them.
 
 Production Kustomize roots now package the implemented manager, admission, API,
@@ -461,16 +464,16 @@ it after object creation, so this increment does not fabricate that authority
 with annotations or controller credentials.
 
 The opt-in `--synthetic-staging` mode is a temporary acceptance boundary. It
-accepts only powered-off, networkless claims in `us-central-1`, synthesizes
-clearly labelled admission and provider evidence, and uses the same allocation
-library on Device custody as the standalone smoke. The manager also runs the
-custody coordinator loop and fixture discovery under its leader lease. It is
-event-driven: claim, class, profile, Machine, namespace, and deletion events
-route exact work; it adds no periodic re-sync. One synthetic Machine is
+accepts only networkless claims in `us-central-1` whose power is unset or `Off`,
+synthesizes clearly labelled admission and provider evidence, and uses the same
+allocation library on Device custody as the standalone smoke. The manager also
+runs the custody coordinator loop and fixture discovery under its leader lease.
+It is event-driven: claim, class, profile, Machine, namespace, and deletion
+events route exact work; it adds no periodic re-sync. One synthetic Machine is
 exclusively bound, competing claims remain pending, release must complete before
-finalizer removal, and release wakes waiting claims for reuse.
-Public conditions say `SyntheticStagingAdmission`, so this result cannot be
-mistaken for Milo caller-preserving authorization.
+finalizer removal, and release wakes waiting claims for reuse. Public conditions
+say `SyntheticStagingAdmission`, so this result cannot be mistaken for Milo
+caller-preserving authorization.
 
 `config/overlays/synthetic-staging` is the only packaged activation path. It
 packages the simulator site as a separate single-replica Deployment and
@@ -679,10 +682,15 @@ reservation, deletion safety, adoption or new hardware-effect path is establishe
 Run the implemented checks from the repository root:
 
 ```sh
-go test ./...
 go test -race ./...
 go vet ./...
 ```
+
+CI runs every Go test once, with the race detector, split across parallel
+jobs by package and, for the custody package, by test. A skipped test fails
+its job, because each skip here means a missing tool or envtest assets.
+Render, kustomize and script checks run in their own jobs. The documentation
+link check needs ripgrep and fails without it.
 
 The manager's multi-project envtest test needs envtest binaries. CI installs
 them; locally, run:

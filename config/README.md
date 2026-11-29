@@ -71,15 +71,15 @@ legacy management-cluster install and will be removed. See
 [Planning and registering physical devices](../docs/operations/physical-inventory.md).
 
 `config/components/device-operations` registers `DeviceCustody`, the Device
-operation kinds, their ProtectedResources, the coordinator, requester, viewer
-and recovery operator roles, and the creator webhook. `config/milo` includes all
-of it, and the `fleet-registration` server serves the webhook at
-`/validate-operation-creator`. `config/milo-synthetic` includes the kinds,
-ProtectedResources and roles without the webhook, because it installs no
-registration webhook. `config/standalone` includes only the CRDs and enforces the
-creator rule with a ValidatingAdmissionPolicy. Including the kinds installs no
-coordinator: the production manager has no provider, so nothing creates
-custody operations there. See [device custody](../docs/development/device-custody.md#cutover-increment-c).
+operation kinds, their ProtectedResources, the coordinator, requester, viewer,
+recovery operator and power operator roles, and the creator webhook.
+`config/milo` includes all of it, and the `fleet-registration` server serves
+the webhook at `/validate-operation-creator`. `config/milo-synthetic` includes
+the kinds, ProtectedResources and roles without the webhook, because it
+installs no registration webhook. `config/standalone` includes only the CRDs
+and enforces the creator rule with a ValidatingAdmissionPolicy. Including the
+kinds installs no coordinator: the production manager has no provider, so
+nothing creates custody operations there. See [device custody](../docs/development/device-custody.md#cutover-increment-c).
 
 `config/base/bmc-discovery` runs read-only BMC discovery for one Milo project
 in a cluster that can reach the BMC network: one replica, no leader election,
@@ -101,14 +101,14 @@ production roots, and neither production root may reference them.
 `config/overlays/synthetic-staging` is the temporary Milo-routed acceptance
 environment. It uses the real Device custody, exclusivity, release, and reuse
 implementation, but substitutes synthetic admission and provider evidence. It
-accepts only powered-off, networkless claims in `us-central-1`; its status
-conditions identify that boundary. The manager still engages every consuming
-project, but the synthetic handler and publisher act only for the one
-configured consumer project (`consumerProjectName`); every other engaged
-project gets blocked lifecycle handlers and requested-hardware resolution. With
-the publication keys documented below it uses one distinct provider project,
-publishes a locked class reference and exact profile copy into the consumer,
-and records both project lifetimes on each allocation. Provider Machine events wake
+accepts only networkless claims in `us-central-1` whose power is unset or `Off`;
+its status conditions identify that boundary. The manager still engages every
+consuming project, but the synthetic handler and publisher act only for the one
+configured consumer project (`consumerProjectName`); every other engaged project
+gets blocked lifecycle handlers and requested-hardware resolution. With the
+publication keys documented below it uses one distinct provider project,
+publishes a locked class reference and exact profile copy into the consumer, and
+records both project lifetimes on each allocation. Provider Machine events wake
 consumer claims directly; no polling resync is enabled.
 
 The simulator is a site. It runs in a separate `fleet-synthetic-provider`
@@ -141,13 +141,19 @@ following before the new manager runs:
 
 1. Release every old synthetic allocation, or discard the synthetic state. Do not
    treat missing public Machines as proof of cleanup.
-2. Import the provider project's records again: Devices with their BMC endpoints
-   and identities, and the capacities, as in [Planning and registering physical
-   devices](../docs/operations/physical-inventory.md).
-3. Create two credentials for the provider project, with the
-   `fleet.datumapis.com-device-coordinator` and
-   `fleet.datumapis.com-device-wipe-requester` roles, and supply them as the
-   Secrets below.
+2. Make sure the provider project has its records: Devices with their BMC
+   endpoints and identities, and the capacities, as in [Planning and
+   registering physical devices](../docs/operations/physical-inventory.md).
+   Records GitOps already manages stay with it; import by hand only the ones it
+   does not.
+3. Create three Milo identities that sign in with client certificates, bind
+   one to `fleet.datumapis.com-device-coordinator`, one to
+   `fleet.datumapis.com-device-wipe-requester` and one to
+   `fleet.datumapis.com-capacity-projector` in the provider project, and
+   issue each a client certificate with a cert-manager Certificate whose
+   Secret is the one below. Bind each role on the provider project, not on
+   one namespace: evaluating capacity lists Devices in every namespace to
+   find a duplicate identity.
 4. Give the manager's own identity, the Metal provider, these roles in the
    provider project: `metal.datumapis.com-controller`, which now deletes an
    allocation that lost its Device before it held it;
@@ -160,9 +166,178 @@ following before the new manager runs:
 5. Replace the site enrollment placeholder with the Devices the site serves.
 6. Delete the old `fleet-system-private` namespace and its Secrets by hand.
    Its manifest was never pruned, so Flux leaves it in place.
-7. After rollout, verify both Deployments, Service routing, PVC binding, and a
-   fresh allocation and verified release. Do not delete the PVC as a recovery
-   shortcut.
+7. Delete the publisher's copy of the MachineClass in the consumer project. Its
+   source names the old `project` field and is immutable, so the publisher
+   recreates it with `publisherRef`.
+8. After rollout, verify both Deployments, Service routing and PVC binding.
+   Do not delete the PVC as a recovery shortcut. Do not test an allocation
+   yet: no capacity is allocatable until its Device is commissioned.
+
+#### Commissioning the synthetic Devices
+
+The new manager no longer marks synthetic capacity `Prepared`, `Healthy` and
+`Available` by itself. The capacity projector derives them from evidence, so
+after rollout every existing capacity reads `Prepared=False` with reason
+`NotCommissioned`, and an allocation fails with insufficient capacity. That is
+correct: nothing has proven the servers yet. Commission each synthetic Device
+before testing an allocation. The examples use the synthetic names this
+repository ships; substitute your own Devices, namespace and people.
+
+1. **Choose three identities.** A plan author, a plan approver and a
+   commissioning operator. The author and the approver must be two different
+   people: custody refuses an approval whose creator has the author's
+   username. Never bind the author and approver roles to the same principal,
+   or to groups that share a member. The operator may be either person or a
+   third. Bind each role on the provider project:
+
+   ```yaml
+   apiVersion: iam.miloapis.com/v1alpha1
+   kind: PolicyBinding
+   metadata:
+     name: fleet-plan-author-example
+     namespace: example-provider-project
+   spec:
+     roleRef:
+       name: fleet.datumapis.com-device-commissioning-plan-author
+       namespace: milo-system # where the environment installs the Fleet roles
+     subjects:
+       - kind: User
+         name: plan-author@example.com
+         uid: 00000000-0000-4000-8000-0000000000a1
+     resourceSelector:
+       resourceRef:
+         apiGroup: resourcemanager.miloapis.com
+         kind: Project
+         name: example-provider-project
+         uid: 00000000-0000-4000-8000-0000000000f1
+   ```
+
+   Create the same binding for `plan-approver@example.com` with
+   `fleet.datumapis.com-device-commissioning-plan-approver`, and for
+   `operator@example.com` with
+   `fleet.datumapis.com-device-commissioning-operator`.
+
+2. **Author the plan.** An inventory editor labels the Devices the plan
+   covers, and the plan author creates the plan. `creator` must be the author's own username, and
+   `uid` only if their credential carries one. The content describes the
+   hardware every covered Device must have.
+
+   ```sh
+   kubectl label device server-example-001 -n default fleet.datumapis.com/hardware-model=synthetic
+   ```
+
+   ```yaml
+   apiVersion: fleet.datumapis.com/v1alpha1
+   kind: DeviceCommissioningPlan
+   metadata:
+     name: synthetic-plan-v1
+     namespace: default
+   spec:
+     creator:
+       username: plan-author@example.com
+     deviceSelector:
+       matchLabels:
+         fleet.datumapis.com/hardware-model: synthetic
+     content:
+       inspection:
+         cpu: {architecture: amd64, cores: 2}
+         memory: {capacity: 2Gi}
+         disks: {count: 1, minCapacity: 2Gi}
+         interfaces: {count: 1}
+       firmware:
+         - {component: BMC, version: 1.0.0}
+       burnIn:
+         image:
+           name: synthetic-burn-in
+           digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+         duration: 1m
+     evidenceLifetime: 720h
+   ```
+
+3. **A different person approves it.** The approval's name, and the
+   generation and digest it names, must match the plan exactly as the API
+   server stores it, so compute them from the stored plan rather than by
+   hand. The approver runs, from a checkout:
+
+   ```sh
+   kubectl get devicecommissioningplan synthetic-plan-v1 -n default -o json > plan.json
+   go run ./hack/commissioning-request approval --plan plan.json \
+     --username plan-approver@example.com | kubectl create -f -
+   ```
+
+   The printed approval looks like this; the name's suffix and the digest
+   are derived from the plan:
+
+   ```yaml
+   apiVersion: fleet.datumapis.com/v1alpha1
+   kind: DeviceCommissioningPlanApproval
+   metadata:
+     name: synthetic-plan-v1-<16 hex characters>
+     namespace: default
+   spec:
+     creator:
+       username: plan-approver@example.com
+     planRef:
+       name: synthetic-plan-v1
+       generation: 1
+       digest: sha256:<digest of the plan spec>
+   ```
+
+4. **Add hardware and firmware to the site enrollment.** The synthetic site
+   inspects what its enrollment says each Device has. Give every Device in
+   the `fleet-synthetic-site-enrollment` ConfigMap a `hardware` field and a
+   `firmware` list that meet the plan; a Device without `hardware` cannot be
+   commissioned. The manager and the synthetic provider read the ConfigMap
+   only when they start, so this is best done with step 5 above, before the
+   new manager runs. A change made later takes effect after a rollout of
+   both; the provider's `Recreate` strategy keeps its store safe:
+
+   ```sh
+   kubectl rollout restart deployment/fleet-synthetic-provider deployment/fleet-manager -n fleet-system
+   ```
+
+   ```json
+   {"default/server-example-001": {
+     "bmcEndpoint": "https://[2001:db8::31]",
+     "systemUUID": "00000000-0000-4000-8000-000000000031",
+     "bootMACAddress": "02:00:00:00:00:31",
+     "bmcPublicKeySHA256": "3131313131313131313131313131313131313131313131313131313131313131",
+     "disks": ["disk-0"],
+     "hardware": {
+       "cpu": {"architecture": "amd64", "cores": 2},
+       "memory": "2Gi",
+       "disks": [{"name": "disk-0", "capacity": "2Gi"}],
+       "interfaces": [{"name": "primary", "macAddress": "02:00:00:00:00:31"}]
+     },
+     "firmware": [{"component": "BMC", "version": "1.0.0"}]
+   }}
+   ```
+
+5. **Create one commissioning per Device.** The operator creates each one
+   under the plan, with an exact copy of its content and the Device's
+   incarnation label, again computed from the stored objects. Create, do not
+   apply: the name is generated.
+
+   ```sh
+   kubectl get device server-example-001 -n default -o json > device.json
+   go run ./hack/commissioning-request commission --plan plan.json --device device.json \
+     --username operator@example.com --reason "synthetic intake" | kubectl create -f -
+   ```
+
+6. **Wait for `Prepared` and `Available`.** Each commissioning should end
+   `Succeeded` with result `Passed`, and the capacity projector then sets
+   `Prepared`, `Healthy` and `Available` to `True`:
+
+   ```sh
+   kubectl get devicecommissionings -n default
+   kubectl wait machinecapacity --all -n default --for=condition=Available --timeout=10m
+   ```
+
+   A `Failed` result names what did not match the plan in its evidence. Fix
+   the enrollment or the plan (a changed plan is a new plan, approved again)
+   and commission again.
+
+7. **Then verify a fresh allocation** and its verified release.
 
 
 Render the Milo and management-cluster roots before publishing the Kustomize bundle:
@@ -254,8 +429,9 @@ manager runs under its leader lease together with fixture discovery:
 
 | Input | Flag | Content |
 | --- | --- | --- |
-| Secret `fleet-system/fleet-custody-coordinator-auth`, key `token` | `--synthetic-coordinator-token-file` | A credential for the provider project with the `fleet.datumapis.com-device-coordinator` role. Supplied by the environment. |
-| Secret `fleet-system/fleet-release-controller-auth`, key `token` | `--synthetic-release-token-file` | A credential for the provider project with the `fleet.datumapis.com-device-wipe-requester` role. Supplied by the environment. |
+| Secret `fleet-system/fleet-custody-coordinator-client-cert`, keys `tls.crt` and `tls.key` | `--synthetic-coordinator-client-cert-dir` | The Milo client certificate of an identity with the `fleet.datumapis.com-device-coordinator` role in the provider project, as a cert-manager Certificate writes it. Supplied by the environment. |
+| Secret `fleet-system/fleet-release-controller-client-cert`, keys `tls.crt` and `tls.key` | `--synthetic-release-client-cert-dir` | The Milo client certificate of an identity with the `fleet.datumapis.com-device-wipe-requester` role in the provider project. Supplied by the environment. |
+| Secret `fleet-system/fleet-capacity-projector-client-cert`, keys `tls.crt` and `tls.key` | `--synthetic-projector-client-cert-dir` | The Milo client certificate of an identity with the `fleet.datumapis.com-capacity-projector` role in the provider project. Supplied by the environment. |
 | ConfigMap `fleet-system/fleet-synthetic-site-enrollment`, key `enrollment.json` | `--synthetic-site-enrollment-file` | The Devices the synthetic site serves, keyed `<namespace>/<name>`, each with its BMC endpoint, system UUID, boot MAC address, key digest and disks. The overlay ships a synthetic placeholder for `server-example-001`, and an environment replaces it with the Devices it imports. |
 | `--synthetic-device-namespace` | Default `default` | The namespace of the Devices, capacities and allocations in the provider project. Every enrolled Device must be in it. |
 
@@ -315,7 +491,8 @@ the discovery role and the project identity needs the controller role plus
 
 Fleet, NSO, quota, entitlement, Namespace, and Event access goes through the
 routed Milo project credential. The management-cluster service account has no
-cluster-wide role. It receives only leader-election access in `fleet-system`.
+cluster-wide role. It receives only leader-election access in `fleet-system`:
+its lease, and the Events leader election records there.
 It holds no Secret access: allocations, custody and operations live in the
 provider project, not in the management cluster. `fleet-system` has Flux pruning
 disabled.

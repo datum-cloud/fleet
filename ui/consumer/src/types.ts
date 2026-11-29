@@ -23,7 +23,8 @@ export interface Machine {
   machineProfile: string;
   location: string;
   /** Requested power state (spec). */
-  powerIntent: 'On' | 'Off';
+  // powerIntent is absent when the Machine leaves its power unmanaged.
+  powerIntent?: 'On' | 'Off';
   /** Observed power state (status); absent until reported. */
   powerObserved?: 'On' | 'Off' | 'Unknown';
   /** Requested CPU pinned in status.requestedHardware; absent until resolved. */
@@ -137,7 +138,7 @@ export function toMachine(raw: RawMachine): Machine {
     machineClass: raw.spec.machineClassRef.name,
     machineProfile: raw.spec.machineProfileRef.name,
     location: raw.spec.locationRef.name,
-    powerIntent: raw.spec.powerState ?? 'Off',
+    powerIntent: raw.spec.powerState,
     powerObserved: raw.status?.power?.state,
     cpu: requested ? `${requested.cpu.cores} cores · ${requested.cpu.architecture}` : undefined,
     memory: requested?.memory.capacity,
