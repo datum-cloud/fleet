@@ -19,7 +19,7 @@ config = state / 'provider' / 'bootstrap-project.json'
 namespace = 'fleet-rules'
 objects = (('devicerecovery', 'rules-recovery'), ('devicecustody', 'server-example-001'), ('devicecommissioning', 'rules-commissioning'),
            ('devicecommissioningplanapproval', 'rules-plan-0123456789abcdef'), ('devicecommissioningplan', 'rules-plan'))
-names = ('devicecustodies', 'deviceinstallations', 'devicewipes', 'devicerecoveries', 'devicecommissionings', 'devicecommissioningplans',
+names = ('devicecustodies', 'deviceinstallations', 'devicewipes', 'devicepoweroperations', 'devicerecoveries', 'devicecommissionings', 'devicecommissioningplans',
          'devicecommissioningplanapprovals')
 DIGEST = 'sha256:' + '0' * 64
 

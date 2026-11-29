@@ -17,10 +17,12 @@ marked **implemented and verified**, **implemented and inert**, or
 | C: cutover | MachineAllocations and quota claims named from the Machine UID, allocation and release on custody, the delivery loop, the simulator, local VM and Redfish sites, the creator webhook in the production Milo root, the manager's power projector, and deletion of the Secret-backed records and executors. See [Cutover](#cutover-increment-c). | **Implemented.** Verified by unit tests, tests against a real API server, the standalone smoke (`task standalone:test`), and both multi-plane runs, local VM and Redfish. |
 | D: end-to-end failure scenarios | Harness phases and evidence checks for the #174 acceptance tests, and the two site fixes they found. See [Failure scenarios](#failure-scenarios-increment-d). | **Implemented and verified** by unit tests and both multi-plane runs, local VM and Redfish. |
 | Commissioning, step 1 | `DeviceCommissioning`, `DeviceCommissioningPlan` and `DeviceCommissioningPlanApproval`: CRDs, ProtectedResources, roles, the creator webhook route, the kind and its rows, plan qualification and the current plan. See [Commissioning](#commissioning). | **Implemented and inert.** Verified by tests against a real API server. No site runs a commissioning worker yet, and no mode creates one. |
+| Power P1: control plane | `DevicePowerOperation`, its registry entry, rows, checks, evidence and settle hook, its roles, and the Device field for offered reset types. See [Device power operations](#device-power-operations). | **Implemented.** The kind ships with the component in every root C wires, and the creator webhook, standalone's creator policy and each coordinator's access cover it. Nothing creates power operations yet. Discovery records the reset types each server offers. |
+| Power P2 to P4 | The site worker (on B), customer power from `Machine.spec.powerState` (on C), and the UI | **Proposed** |
 
 ## What Increment A adds
 
-- **Kinds.** `DeviceCustody` and three operation kinds in
+- **Kinds.** `DeviceCustody` and the operation kinds in
   `fleet.datumapis.com`, served only in provider project control planes. The
   component that registers them, with their ProtectedResources, roles and
   webhook, is in the production Milo root. The synthetic Milo root has it
@@ -489,7 +491,11 @@ Each decision lists the open point from the implementation brief it settles.
   before the shared identity and key checks of rules 5 and 6, so a kind's more
   specific reason, such as power's `SystemUUIDNotRecorded`, is the one
   reported. All rules must hold either way; the order decides only the
-  reason. A staff
+  reason. A rule 7 refusal may wait instead, for a condition that can clear
+  by itself: an operation on a queue row then stays `Pending` with that
+  reason for a bounded time the refusal sets, counted from when the operation
+  was created or the Device's last operation finished, whichever is later,
+  and ends `Failed` only after that. A staff row never waits. A staff
   operation not admitted within five minutes ends `Cancelled` with reason
   `Expired`. This implementation adds `NameMismatch`, for an operation not
   named by its rule, and outcome reasons: `Superseded`, `Withdrawn`,
@@ -565,6 +571,7 @@ Each decision lists the open point from the implementation brief it settles.
 | --- | --- |
 | `DeviceInstallation` | 40 minutes, the Redfish executor's install bound |
 | `DeviceWipe` | 40 minutes, the Redfish executor's cleanup bound |
+| `DevicePowerOperation` | 8 minutes: the two-minute start-by window, four BMC requests of at most 30 seconds, the three-minute observation, and a minute of margin |
 | `DeviceRecovery` | 10 minutes to collect the sites' fence reports |
 
 The worker stops at the deadline exactly (Increment B). The coordinator
@@ -1141,7 +1148,9 @@ four seams. It needs no change to the coordinator. The test-only kinds in
      preconditions, before the custody update, and return a named refusal,
      such as power's `SystemUUIDMismatch` or `DiscoveryNotCurrent`. A check
      sees the same Device object the snapshot records, the coordinator's
-     injected clock as `Admission.Now`, and `Admission.DiscoveryInterval`;
+     injected clock as `Admission.Now`, and `Admission.DiscoveryInterval`.
+     A refusal whose condition can clear by itself sets `Wait`, the most a
+     queue row's operation waits for it in `Pending`;
    - `Reasons`, every refusal reason the kind raises, each marked as raised
      by the coordinator, the worker, or both. A refusal with a reason that is
      neither shared nor declared is recorded as `UndeclaredReason`;
@@ -1179,10 +1188,12 @@ four seams. It needs no change to the coordinator. The test-only kinds in
    the site's `Runner.Kinds` under the kind's name. See
    `internal/site/redfishwork` and its tests.
 4. **Define its evidence.** Set `Evidence` to `custody.StrictEvidence` over a
-   typed, bounded Go struct. Its validator receives the operation, so it can
-   require what that operation must prove, such as reset proof for a
-   restart. Set `EvidenceRequired` if a success without evidence proves
-   nothing. Unknown fields, oversized evidence and trailing
+   typed, bounded Go struct. Its validator receives the operation, and sees
+   the evidence of every phase, so it checks only what holds for all of them.
+   Set `EvidenceRequired` if a success without evidence proves nothing, and
+   `ProvesSuccess`, with `custody.TypedProof`, to require what only a success
+   must prove, such as reset proof for a restart. A success it rejects ends
+   `OutcomeUnknown` with `InvalidEvidence`, under a hold. Unknown fields, oversized evidence and trailing
    data are rejected, and the result then proves nothing. Evidence never
    carries a credential or a raw BMC response. If a `DeviceRecovery` `Settle`
    can settle a hold of the kind, set `RecoverySettle` to validate the staff
@@ -1195,6 +1206,53 @@ four seams. It needs no change to the coordinator. The test-only kinds in
 Test the kind with the shared harness in `internal/custody`: register it
 beside the defaults, and run its refusals, admission, results and holds
 against a real API server.
+
+## Device power operations
+
+This section records how Fleet implements the power kind of the [device power
+operations proposal](https://github.com/datum-cloud/fleet/pull/173) (#173,
+pinned at `d6744ab`) on this foundation. Step P1 is **implemented**: the
+coordinator admits, holds and settles power operations in every mode the
+cutover wires, but no site worker runs them and nothing creates them. It
+follows [Adding an operation kind](#adding-an-operation-kind), and adds no
+change to the coordinator. The kind joins the creator webhook's governed
+kinds, standalone's creator policy and each coordinator's access, and
+`TestEveryOperationKindIsGoverned` requires every operation kind to be
+governed.
+
+| Piece | Decision |
+| --- | --- |
+| Inputs | `action` is `On`, `ForceOff`, `ForceRestart` or `PowerCycle`. A staff operation requires `expectedSystemUUID`, in lowercase canonical form. Its reason is the envelope's `serviceRequest.reason`, which is already required, rather than a second field. A provider operation omits `expectedSystemUUID` and requires `machineGeneration`. CEL enforces both. |
+| Names | The kind's rule is a generated name, which the staff rows use. The provider row sets its own rule: `<allocation>-power-<Machine generation>`, so its allocation name is at most 200 characters. A retry takes the foundation's retry name, and a staff retry created before its `Retry` waits in `Pending`. |
+| Rows | The Fleet provider for Metal, with `allocationRef`, from holder `Allocation`, queued. Staff, with `serviceRequest`, from holder `None`, and from `Service` only to settle a power hold. |
+| Admission checks | `SystemUUIDMismatch` compares `expectedSystemUUID` with the recorded UUID. `DiscoveryNotCurrent` requires the inventory read to come from the current BMC endpoint, within twice the discovery interval on the injected clock, and to include the recorded system. `ResetTypeNotOffered` refuses only when discovery observed the system's reset actions and they lack this one. Otherwise, as when the BMC offers none or discovery could not read its ActionInfo, admission goes ahead and the worker checks the live BMC, ending `Failed` with nothing sent if the action is not offered. Discovery marks each system whose reset actions it read in that pass, even when the list is empty, and only that mark counts as observed. `SystemUUIDNotRecorded` refuses a staff request for a Device with no recorded UUID. These run before rules 5 and 6, so their reasons are the ones reported. Discovery can return, so a provider operation refused `DiscoveryNotCurrent` waits in `Pending` for up to twice the discovery interval, counted from when it was created or the Device's last operation finished, and only then ends `Failed`. A staff operation fails at once. |
+| Snapshot | `resetTypes`, the power actions the system offered; `systemID`; and `resetTypesObservedAt`, when discovery read them. |
+| Replacement | The kind sets `Supersedes`, so a newer pending provider operation for the same allocation replaces an older one. It never replaces another kind's operation or the operation that settles a hold. Under a hold, newer operations wait in `Pending`. Only an operation the provider row admits replaces anything, so staff requests, and a staff request naming a customer's allocation, replace nothing. |
+| Holds | A power success settles only a power hold, and only after a `DeviceRecovery` with `Retry`. Power is `Retryable`. |
+| Settle | The Device's discovery must have read the BMC after the held operation ended, from its current endpoint, and read the recorded system `On` or `Off`. The recovery must cite that state in `evidence.data.powerState`, with an `observedAt` after the operation ended. Otherwise the recovery ends `Failed` with `PowerEvidenceNotCurrent`, `PowerEvidenceWrongEndpoint`, `PowerStateNotSettled` or `PowerEvidenceMismatch`. |
+| Evidence | `requestSentAt`, `power.before`, `power.after` and `resetEvidence`, typed in the CRD and decoded strictly, at most 1 KiB, and required for a `Succeeded` result. Observations are in time order. `resetEvidence` needs a sent command, and only a restart or power cycle may carry it. A success must also prove itself: both reads, `power.after` in the requested state (`Off` for `ForceOff`, `On` otherwise), a sent command unless `power.before` already showed that state, and for a restart or power cycle, a sent command and `resetEvidence`. Anything less ends `OutcomeUnknown` with `InvalidEvidence`, under a hold. They are recorded in `status.evidence`, where every kind's evidence lives, not at the top level of status as #173's example shows. |
+| Roles | The **device power operator** inherits the viewer and creates only `DevicePowerOperation`. It does not read MachineAllocations. The **device power requester** is the Fleet provider for Metal's role. The viewer and coordinator cover the new kind. |
+| Discovery | Power reads the `ComputerSystem.Reset` types the Device's observed System offers, which BMC discovery records with GETs only. |
+
+The worker reasons `Stale`, `NotPoweredOn` and `PowerStateNotSettled` before
+a command, the start-by window and the journal payload arrive with the worker
+in B.
+
+### Foundation seams power added
+
+Power needed two general seams in the foundation, and adds them rather than
+working around their absence:
+
+- **A kind check can wait.** Rule 7 runs before rule 5, and a kind check
+  could only refuse, so a short discovery lapse failed a provider power
+  request for good: it is named from the Machine generation, and is not
+  created again until the generation changes. A check refusal now sets
+  `Wait` for a condition that can clear by itself, and a queue row's
+  operation waits for it in `Pending`, bounded as above.
+- **A kind can require proof of a success.** The evidence hook sees every
+  phase's evidence, so it could not require what only a success proves, and
+  a `Succeeded` restart with no reset proof, or with the empty object `{}`,
+  was accepted. `ProvesSuccess` runs on a `Succeeded` result's evidence only.
 
 ## Tests
 
@@ -1218,6 +1276,9 @@ a real API server:
 | Seams, rows, principals, ordering, evidence bounds, capacity for every input | `TestRegistryRejectsIncompleteKindsAndRows`, `TestAddingRowsLeavesExistingRowsAlone`, `TestPrincipals`, `TestCandidatesOrderOldestFirstWithADeterministicTieBreak`, `TestEvidenceIsTypedAndBounded`, `TestCapacityProjection` |
 | Creator recording and caller preservation, including callers whose credential carries no UID | `TestHandler`, `TestCreatorAgainstAPIServer`, `TestStandaloneCreatorPolicyAgainstAPIServer`, `TestCreatorIdentifiesTheCallerByUsername` |
 | CRD contract, roles, and that nothing ships the component or the test-only kinds | `TestCRDContract`, `TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets`, `TestComponentIsInert` |
+| Power: each refusal with custody unchanged, both rows and every other pair, staff racing an allocation, replacement only by the provider row and waiting under a hold, expiry, an early staff retry settling after `Retry`, `Settle` evidence, required evidence, a provider request waiting for discovery (its bound, its replacement, and two coordinators admitting it once), and proof of a success, including a retry's | `TestPowerOperations` |
+| A check refusal that waits only on a queue row, within its bound from when the Device was last free, and only with a declared reason; proof of success needs required evidence | `TestExtensionSeams`, `TestRegistryRequiresEvidenceForProofOfSuccess` |
+| Power: CEL inputs and evidence pruning, checks, input digest, evidence bounds, registration | `TestPowerCRDRules`, `TestPowerChecks`, `TestPowerInputDigestIsStable`, `TestPowerEvidenceIsTypedAndBounded`, `TestPowerRegistration` |
 
 Increment A has no site, so "nothing was sent" means custody admitted nothing
 and the fence did not rise. Increment D's phases prove it end to end, with the

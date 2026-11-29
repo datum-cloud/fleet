@@ -22,5 +22,5 @@ webhooks:
         operations: [CREATE, UPDATE]
         # The same list as creatorwebhook.Resources and the standalone creator
         # policy; TestPackagedResourcesMatch keeps them in step.
-        resources: [deviceinstallations, devicewipes, devicerecoveries, devicecommissionings, devicecommissioningplans, devicecommissioningplanapprovals]
+        resources: [deviceinstallations, devicewipes, devicepoweroperations, devicerecoveries, devicecommissionings, devicecommissioningplans, devicecommissioningplanapprovals]
         scope: Namespaced

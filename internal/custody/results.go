@@ -174,6 +174,12 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 			}
 			evidence = canonical
 		}
+		if result.Phase == ops.PhaseSucceeded && kind.ProvesSuccess != nil {
+			if err := kind.ProvesSuccess(operation, evidence); err != nil {
+				c.holdUnknown(custody, *active, ReasonInvalidEvidence, "the evidence does not prove the success: "+err.Error(), evidence)
+				return nil
+			}
+		}
 		switch result.Phase {
 		case ops.PhaseOutcomeUnknown:
 			reason := result.Reason
