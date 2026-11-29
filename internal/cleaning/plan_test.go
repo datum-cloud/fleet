@@ -60,6 +60,8 @@ func TestPlan(t *testing.T) {
 		}
 		return out
 	}
+	raid := nvme("SN-A", "EX1.3")
+	raid.InVolume = true
 	cases := []struct {
 		name     string
 		current  *inventory.ObservedStorage
@@ -67,6 +69,7 @@ func TestPlan(t *testing.T) {
 		want     []string
 	}{
 		{"unchanged", storage(nvme("SN-A", "EX1.3"), nvme("SN-B", "EX1.3")), nil, []string{"disk-0=SN-A:", "disk-1=SN-B:"}},
+		{"pinned drive joined a volume", storage(raid, nvme("SN-B", "EX1.3")), nil, []string{"disk-0=SN-A:Uncovered", "disk-1=SN-B:"}},
 		{"missing", storage(nvme("SN-A", "EX1.3")), nil, []string{"disk-0=SN-A:", "disk-1=SN-B:Missing"}},
 		{"disposed", storage(nvme("SN-A", "EX1.3")), []string{"disk-1"}, []string{"disk-0=SN-A:"}},
 		{"unqualified firmware flashed during the allocation", storage(nvme("SN-A", "EX9.9"), nvme("SN-B", "EX1.3")), nil, []string{"disk-0=SN-A:Uncovered", "disk-1=SN-B:"}},
