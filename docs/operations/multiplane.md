@@ -625,6 +625,28 @@ prefixes. The original limit of 128 inotify instances was insufficient for this
 API count: the real Karmada webhook exited with `too many open files`. The bounded
 value 1024 resolves that local prerequisite.
 
+### Automatic cleanup
+
+After `FLEET_MULTIPLANE_CLEANUP_AGE_HOURS` (default 12), cleanup removes only runs whose result records a fresh pass with verified release and whose summary verifies the evidence. Failed, resumed or unknown runs, failure snapshots, and containers without retained state remain for manual inspection. Set `FLEET_MULTIPLANE_CLEANUP=0` to disable automatic cleanup. It never touches the following:
+
+- a run that holds or waits for the lock;
+- a run being resumed, or one a live process names;
+- a run with no result;
+- a run with a running container, or a container that was never started;
+- containers outside the `fleet-mp-` prefix;
+- anything that needs Docker, when Docker cannot be read;
+- orphaned containers, when any state directory cannot be read.
+
+It checks a run again just before acting, and first renames its state out of
+every search, so a resume cannot pick it up while it is removed. A cleanup
+that stopped part way is finished by the next one. Each cleanup tears down at
+most two runs (`FLEET_MULTIPLANE_CLEANUP_MAX_TEARDOWNS`), so a backlog cannot
+hold the lock for long. `evidence/cleanup.json` lists each removed run with its
+status and failed phase, and what was kept and why.
+`task multiplane:cleanup -- --dry-run` lists what would be removed; without
+`--dry-run` it removes it. A CI runner is single-use, so CI mode does not
+clean up.
+
 ### Resuming a failed run
 
 To debug a late failure without rebuilding everything, resume the failed run:
@@ -672,7 +694,7 @@ They use fake runtime tools to cover preflight outcomes, the runtime lock
 (concurrent starts, arrival order, release on exit and TERM, recovery from a
 killed holder, waiter or unreaped owner, the bounded wait, the checks repeated
 under the lock, waiting for a live run without the lock), resuming (refusals,
-skipped phases, the `resumed` result), Flux source staging
+skipped phases, the `resumed` result), cleanup (only old, finished, unlocked runs), Flux source staging
 (credential refusal, revision variants, rendering), push records, reconcile waits
 (stale acknowledgements rejected, stripped requests reissued), fault-guard
 suspension and root-revision receipts, bounded phase timeouts
