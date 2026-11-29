@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/sealed"
@@ -47,10 +48,13 @@ const (
 	ReasonRetryAuthorized      = "RetryAlreadyAuthorized"
 	ReasonDisposalRequired     = "DisposalRequired"
 	ReasonInvalidResolve       = "InvalidResolve"
-	// A wipe plans a drive it cannot clean. These refuse the wipe until the
-	// recovery hold that #183 specifies replaces the refusal.
+	// A wipe plans a drive it cannot clean. The wipe is admitted and held
+	// at once: nothing is sent, and DisposeDrive settles the hold.
 	ReasonDriveMissing   = "DriveMissing"
 	ReasonDriveUncovered = "DriveUncovered"
+	// A DisposeDrive names a drive the held wipe did not hold for, or one
+	// discovery still reports.
+	ReasonDisposalInvalid = "DisposalInvalid"
 	// ReasonBootAddress means the boot address claim's source could not be
 	// read. The operation waits and is checked again.
 	ReasonBootAddress = "BootAddressUnavailable"
@@ -273,9 +277,11 @@ func DeviceWipeKind() Kind {
 		},
 		// A wipe after release settles an installation hold. A held wipe is
 		// settled by a later wipe only after a DeviceRecovery with Retry.
-		Settles:   []SettleRule{{Held: "DeviceInstallation"}, {Held: "DeviceWipe", RequiresRetry: true}},
-		Retryable: true,
-		Reasons:   append(append([]Reason{{Name: ReasonPlanMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveMissing, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveUncovered, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryNotOffered, RaisedBy: RaisedByCoordinator}}, networkBootReasons...), workerReasons...),
+		HoldOnAdmit: holdUncleanableDrive,
+		HeldDrives:  heldDrives,
+		Settles:     []SettleRule{{Held: "DeviceInstallation"}, {Held: "DeviceWipe", RequiresRetry: true}},
+		Retryable:   true,
+		Reasons:     append(append([]Reason{{Name: ReasonPlanMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveMissing, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveUncovered, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryNotOffered, RaisedBy: RaisedByCoordinator}}, networkBootReasons...), workerReasons...),
 		Evidence: StrictEvidence(evidenceLimit, func(_ ops.Operation, evidence *ops.WipeEvidence) error {
 			if len(evidence.WipedDisks) > 16 {
 				return errors.New("evidence records at most 16 disks")
@@ -300,14 +306,21 @@ func checkWipePlan(ctx context.Context, admission *Admission) *Refusal {
 		return refuse(ReasonPlanMismatch, "the wipe's allocation cannot be read: %v", err)
 	}
 	pin := allocation.Spec.CleaningPolicy
-	plan, err := cleaning.Plan(pin.Spec, allocation.Spec.Drives, cleaning.StorageOf(admission.Device), nil)
+	plan, err := cleaning.Plan(pin.Spec, allocation.Spec.Drives, cleaning.StorageOf(admission.Device), DisposedDriveNames(admission.Custody))
 	if err != nil {
 		return refuse(ReasonPlanMismatch, "the wipe cannot be planned: %v", err)
 	}
 	if wipe.Spec.Policy != pin.CleaningPolicyReference || wipe.Spec.Assurance != pin.Spec.Assurance || !equality.Semantic.DeepEqual(wipe.Spec.Drives, plan) {
 		return refuse(ReasonPlanMismatch, "the wipe's plan differs from the plan its allocation and current discovery give")
 	}
-	for _, d := range plan {
+	return nil
+}
+
+// holdUncleanableDrive holds a wipe whose checked plan has a drive it cannot
+// clean: Fleet cannot account for that drive's data, so the outcome is
+// already unknown. Nothing is sent.
+func holdUncleanableDrive(_ context.Context, admission *Admission) *Refusal {
+	for _, d := range admission.Operation.(*ops.DeviceWipe).Spec.Drives {
 		switch d.State {
 		case ops.DriveMissing:
 			return refuse(ReasonDriveMissing, "drive %s (%s) is pinned but discovery no longer reports it", d.Name, d.SerialNumber)
@@ -316,6 +329,35 @@ func checkWipePlan(ctx context.Context, admission *Admission) *Refusal {
 		}
 	}
 	return nil
+}
+
+// DisposedDriveNames returns the drives a Release holder records as disposed.
+func DisposedDriveNames(custody *ops.DeviceCustody) []string {
+	var names []string
+	if custody != nil && custody.Spec.Holder.Type == ops.HolderRelease {
+		for _, d := range custody.Spec.Holder.DisposedDrives {
+			names = append(names, d.Name)
+		}
+	}
+	return names
+}
+
+// heldDrives returns the drives a wipe's plan cannot clean, which custody
+// records with the hold.
+func heldDrives(operation ops.Operation) []ops.HeldDrive {
+	var out []ops.HeldDrive
+	for _, d := range operation.(*ops.DeviceWipe).Spec.Drives {
+		if d.State != "" {
+			out = append(out, ops.HeldDrive{Name: d.Name, SerialNumber: d.SerialNumber, State: d.State})
+		}
+	}
+	return out
+}
+
+// drivesHold reports whether a hold is a wipe held for a drive it could not
+// clean, which only DisposeDrive or Retire settles.
+func drivesHold(hold *ops.RecoveryHold) bool {
+	return hold != nil && hold.Kind == "DeviceWipe" && (hold.Reason == ReasonDriveMissing || hold.Reason == ReasonDriveUncovered)
 }
 
 // DeviceRecoveryKind is the registry entry for DeviceRecovery. It sends
@@ -337,7 +379,8 @@ func DeviceRecoveryKind() Kind {
 		Deadline: RecoveryDeadline,
 		Variant:  func(operation ops.Operation) string { return string(operation.(*ops.DeviceRecovery).Spec.Decision) },
 		Reasons: []Reason{{Name: ReasonHoldMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonNotSettleable, RaisedBy: RaisedByCoordinator}, {Name: ReasonNotRetryable, RaisedBy: RaisedByCoordinator},
-			{Name: ReasonRetryAuthorized, RaisedBy: RaisedByCoordinator}, {Name: ReasonDisposalRequired, RaisedBy: RaisedByCoordinator}, {Name: ReasonInvalidResolve, RaisedBy: RaisedByCoordinator}},
+			{Name: ReasonRetryAuthorized, RaisedBy: RaisedByCoordinator}, {Name: ReasonDisposalRequired, RaisedBy: RaisedByCoordinator}, {Name: ReasonInvalidResolve, RaisedBy: RaisedByCoordinator},
+			{Name: ReasonDisposalInvalid, RaisedBy: RaisedByCoordinator}},
 		// Retire and Resolve must work on a server whose BMC is
 		// unreachable. Settle and Retry still need current discovery.
 		SkipsDiscovery: func(operation ops.Operation) bool {
@@ -350,7 +393,7 @@ func DeviceRecoveryKind() Kind {
 		Apply: applyRecovery,
 		Clears: func(operation ops.Operation) *ops.HeldOperationReference {
 			spec := operation.(*ops.DeviceRecovery).Spec
-			if spec.Decision == ops.DecisionSettle || spec.Decision == ops.DecisionRetire {
+			if spec.Decision == ops.DecisionSettle || spec.Decision == ops.DecisionRetire || spec.Decision == ops.DecisionDisposeDrive {
 				return spec.Hold
 			}
 			return nil
@@ -394,6 +437,9 @@ func checkRecovery(ctx context.Context, recovery *ops.DeviceRecovery, custody *o
 		}
 		return held.RecoverySettle(ctx, &RecoverySettleContext{Hold: *hold, Recovery: recovery, Device: admission.Device, Custody: custody, Now: admission.Now})
 	case ops.DecisionRetry:
+		if drivesHold(hold) {
+			return refuse(ReasonNotRetryable, "a retried wipe would plan the same drive; record DisposeDrive or retire the server")
+		}
 		if hold.RetryAuthorizedBy != nil {
 			return refuse(ReasonRetryAuthorized, "a retry is already authorized for this hold")
 		}
@@ -413,8 +459,42 @@ func checkRecovery(ctx context.Context, recovery *ops.DeviceRecovery, custody *o
 			return refuse(ReasonDisposalRequired, "retiring from Release records how the disks were disposed of")
 		}
 		return nil
+	case ops.DecisionDisposeDrive:
+		_, refusal := disposedDrive(ctx, recovery, custody, admission)
+		return refusal
 	}
 	return refuse(ReasonCreatorNotPermitted, "unknown decision %q", spec.Decision)
+}
+
+// disposedDrive checks a DisposeDrive and returns the disposed drive's serial
+// number. The hold must be a wipe held for drives it could not clean, the
+// holder Release, and the drive one that custody recorded with that hold and
+// that is not already disposed of. Discovery must no longer report it: an
+// uncovered drive is pulled before its disposal is recorded.
+func disposedDrive(_ context.Context, recovery *ops.DeviceRecovery, custody *ops.DeviceCustody, admission *Admission) (string, *Refusal) {
+	hold, drive := custody.Spec.RecoveryHold, recovery.Spec.Drive
+	switch {
+	case !drivesHold(hold):
+		return "", refuse(ReasonNotSettleable, "DisposeDrive settles only a wipe held for a drive it could not clean")
+	case custody.Spec.Holder.Type != ops.HolderRelease:
+		return "", refuse(ReasonDisposalInvalid, "DisposeDrive applies only while the server is in Release")
+	case drive == nil || drive.Reference == "":
+		return "", refuse(ReasonDisposalInvalid, "DisposeDrive names the drive and a disposal reference")
+	case slices.Contains(DisposedDriveNames(custody), drive.Name):
+		return "", refuse(ReasonDisposalInvalid, "drive %s is already disposed of", drive.Name)
+	}
+	// Custody recorded, when it formed the hold, the drives the held wipe
+	// could not clean. Only those can be disposed of; a same-name wipe
+	// created later never matches custody, and its plan is never read.
+	i := slices.IndexFunc(hold.Drives, func(d ops.HeldDrive) bool { return d.Name == drive.Name })
+	if i < 0 {
+		return "", refuse(ReasonDisposalInvalid, "the hold records no drive %s the wipe could not clean", drive.Name)
+	}
+	serial := hold.Drives[i].SerialNumber
+	if storage := cleaning.StorageOf(admission.Device); storage == nil || slices.ContainsFunc(storage.Drives, func(d inventory.ObservedDrive) bool { return d.SerialNumber == serial }) {
+		return "", refuse(ReasonDisposalInvalid, "discovery still reports drive %s (%s), or reports no drives; pull it first", drive.Name, serial)
+	}
+	return serial, nil
 }
 
 // resolveMatchesAllocations requires the holder a Resolve records to agree
@@ -473,6 +553,15 @@ func applyRecovery(ctx context.Context, apply *ApplyContext) (*ops.DeviceCustody
 	case ops.DecisionRetire:
 		spec.RecoveryHold = nil
 		spec.Holder = ops.Holder{Type: ops.HolderRetired}
+	case ops.DecisionDisposeDrive:
+		serial, refusal := disposedDrive(ctx, recovery, custody, &Admission{Operation: recovery, Custody: custody, Device: apply.Device, Registry: apply.Registry, Reader: apply.Reader, Now: apply.Now})
+		if refusal != nil {
+			return nil, refusal
+		}
+		drive := recovery.Spec.Drive
+		spec.RecoveryHold = nil
+		spec.Holder.DisposedDrives = append(slices.Clone(spec.Holder.DisposedDrives), ops.DisposedDrive{Name: drive.Name, SerialNumber: serial,
+			Method: drive.Method, Reference: drive.Reference, Recovery: recovery.Name})
 	case ops.DecisionResolve:
 		resolve := recovery.Spec.Resolve
 		spec.State = ops.CustodyVerified
@@ -520,6 +609,9 @@ func DefaultRules() []Rule {
 		{Kind: "DeviceRecovery", Variant: string(ops.DecisionRetry), Creator: CreatorStaff, Authority: AuthorityService, Hold: HoldRequired},
 		{Kind: "DeviceRecovery", Variant: string(ops.DecisionRetire), Creator: CreatorStaff, Authority: AuthorityService, Holders: []ops.HolderType{ops.HolderService, ops.HolderRelease}, Hold: HoldRequired},
 		{Kind: "DeviceRecovery", Variant: string(ops.DecisionResolve), Creator: CreatorStaff, Authority: AuthorityService, Custody: ops.CustodyUnverified, Hold: HoldIgnored},
+		// #183: DisposeDrive settles a wipe held for a drive it could not
+		// clean, only while the server is in Release.
+		{Kind: "DeviceRecovery", Variant: string(ops.DecisionDisposeDrive), Creator: CreatorStaff, Authority: AuthorityService, Holders: []ops.HolderType{ops.HolderRelease}, Hold: HoldRequired},
 	}
 }
 
