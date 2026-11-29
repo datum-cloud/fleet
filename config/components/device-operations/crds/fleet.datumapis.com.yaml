@@ -521,11 +521,21 @@ spec:
                   addressClaim:
                     type: object
                     properties:
+                      apiGroup:
+                        type: string
+                        minLength: 1
+                        maxLength: 253
+                      kind:
+                        type: string
+                        minLength: 1
+                        maxLength: 63
                       name:
                         type: string
                         minLength: 1
                         maxLength: 253
                     required:
+                    - apiGroup
+                    - kind
                     - name
                   address:
                     type: string
@@ -749,11 +759,21 @@ spec:
                   addressClaim:
                     type: object
                     properties:
+                      apiGroup:
+                        type: string
+                        minLength: 1
+                        maxLength: 253
+                      kind:
+                        type: string
+                        minLength: 1
+                        maxLength: 63
                       name:
                         type: string
                         minLength: 1
                         maxLength: 253
                     required:
+                    - apiGroup
+                    - kind
                     - name
                   address:
                     type: string
