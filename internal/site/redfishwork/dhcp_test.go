@@ -139,7 +139,7 @@ func TestAStaticSiteStoresNoReservation(t *testing.T) {
 	if result, err := r.Run(context.Background(), assignment(l, "DeviceInstallation", "op-static-install", 1, installSpec())); err != nil || result.Phase != ops.PhaseSucceeded {
 		t.Fatalf("install: %+v, %v", result, err)
 	}
-	wipe := ops.DeviceWipeSpec{Step: 1, CleaningPolicyDigest: "sha256:" + strings.Repeat("b", 64), TargetDisks: []string{"disk-0"}, BootInterface: "primary"}
+	wipe := ops.DeviceWipeSpec{Step: 1, Policy: ops.CleaningPolicyReference{Name: "tenant-reuse-v1", Generation: 1, Digest: "sha256:" + strings.Repeat("b", 64)}, TargetDisks: []string{"disk-0"}, BootInterface: "primary"}
 	if result, err := r.Run(context.Background(), assignment(l, "DeviceWipe", "op-static-wipe", 2, wipe)); err != nil || result.Phase != ops.PhaseSucceeded {
 		t.Fatalf("wipe: %+v, %v", result, err)
 	}
@@ -170,7 +170,7 @@ func TestABootAddressMustFitTheSiteDHCP(t *testing.T) {
 	m := newLab(t)
 	s := runner(t, m)
 	synced(s)
-	wipe := ops.DeviceWipeSpec{Step: 1, CleaningPolicyDigest: "sha256:" + strings.Repeat("b", 64), TargetDisks: []string{"disk-0"}, BootInterface: "primary"}
+	wipe := ops.DeviceWipeSpec{Step: 1, Policy: ops.CleaningPolicyReference{Name: "tenant-reuse-v1", Generation: 1, Digest: "sha256:" + strings.Repeat("b", 64)}, TargetDisks: []string{"disk-0"}, BootInterface: "primary"}
 	result, _ = s.Run(context.Background(), assignment(m, "DeviceWipe", "op-no-address", 1, wipe))
 	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonBootNetworkRequired || m.onCount() != 0 {
 		t.Fatalf("synced site without an address: %+v", result)

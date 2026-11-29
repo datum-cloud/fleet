@@ -19,7 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
-	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/api"
 )
 
 var GroupVersion = schema.GroupVersion{Group: "fleet.datumapis.com", Version: "v1alpha1"}
@@ -397,7 +397,7 @@ type BootNetworkInput struct {
 	// and its only name. Admission picks its check by the group and kind.
 	// The claim's incarnation is pinned by that name, its labels, and its
 	// creation no later than the operation's; no UID is held in spec.
-	AddressClaim fleetv1.TypedReference `json:"addressClaim"`
+	AddressClaim api.TypedReference `json:"addressClaim"`
 	// Address is the bound host address, without a prefix length.
 	Address string `json:"address"`
 }
@@ -450,10 +450,9 @@ type DeviceWipeSpec struct {
 	// Step numbers the wipes of one release, from 1. The name is derived
 	// from it.
 	Step int32 `json:"step"`
-	// CleaningPolicyDigest is the digest of the cleaning policy record
-	// pinned at allocation.
-	CleaningPolicyDigest string   `json:"cleaningPolicyDigest"`
-	TargetDisks          []string `json:"targetDisks"`
+	// Policy is the cleaning policy pinned at allocation.
+	Policy      CleaningPolicyReference `json:"policy"`
+	TargetDisks []string                `json:"targetDisks"`
 	// BootInterface names the Device interface the wipe network-boots.
 	// Admission requires it; the schema leaves it optional so wipes stored
 	// before it existed stay valid.
@@ -572,7 +571,7 @@ type DeviceRecoveryList struct {
 }
 
 func addKnown(s *runtime.Scheme) error {
-	s.AddKnownTypes(GroupVersion, &DeviceCustody{}, &DeviceCustodyList{}, &DeviceInstallation{}, &DeviceInstallationList{}, &DeviceWipe{}, &DeviceWipeList{}, &DeviceRecovery{}, &DeviceRecoveryList{})
+	s.AddKnownTypes(GroupVersion, &DeviceCustody{}, &DeviceCustodyList{}, &DeviceInstallation{}, &DeviceInstallationList{}, &DeviceWipe{}, &DeviceWipeList{}, &DeviceRecovery{}, &DeviceRecoveryList{}, &CleaningPolicy{}, &CleaningPolicyList{})
 	if err := addPower(s); err != nil {
 		return err
 	}

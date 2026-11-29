@@ -35,12 +35,12 @@ import (
 )
 
 const (
+	fixtureDigest     = "sha256:0c2b77e1d9a4000000000000000000000000000000000000000000000000cafe"
 	providerNamespace = "fleet-provider"
 	providerUser      = "system:serviceaccount:fleet-system:metal-provider"
 	releaseUser       = "system:serviceaccount:fleet-system:release-controller"
 	siteName          = "site-example-a"
 	siteToken         = "synthetic-site-token"
-	policyDigest      = "sha256:0c2b77e1d9a4000000000000000000000000000000000000000000000000cafe"
 	locationName      = "us-central-1"
 	className         = "central-metal"
 	profileName       = "general-purpose-24c-128g"
@@ -129,14 +129,13 @@ func startStack(t *testing.T) *stack {
 	coordinator := &custody.Coordinator{Client: admin, Registry: registry, Sites: sites, Config: custody.Config{Namespace: providerNamespace, Principals: custody.Principals{
 		custody.CreatorMetalProvider: {{Username: providerUser}}, custody.CreatorReleaseController: {{Username: releaseUser}},
 	}}}
-	s.projector = &capacity.Projector{Reader: admin, Writer: admin, Namespace: providerNamespace, Cleaning: capacity.Fixed(map[string]string{"example-cleaning": policyDigest})}
+	s.projector = &capacity.Projector{Reader: admin, Writer: admin, Namespace: providerNamespace, Cleaning: capacity.Policies(admin, providerNamespace)}
 	s.loop = &delivery.Loop{Client: admin, Coordinator: coordinator, Namespace: providerNamespace, Capacity: s.projector,
 		Courier: &delivery.Courier{Client: admin, Registry: registry, Coordinator: coordinator, Sites: sites, Namespace: providerNamespace}}
 	s.allocator = &allocation.Allocator{
 		Provider: admin, ProviderCreator: ops.Creator{Username: providerUser, UID: uid(801)},
 		Releaser: admin, ReleaseCreator: ops.Creator{Username: releaseUser, UID: uid(802)},
 		Custody: coordinator, Namespace: providerNamespace,
-		Cleaning:      func(string) (string, error) { return policyDigest, nil },
 		Capacity:      s.projector,
 		BootInterface: "primary", TargetDisks: []string{"disk-0"},
 		Sites: sites,
@@ -148,7 +147,7 @@ func startStack(t *testing.T) *stack {
 		Content: ops.CommissioningPlanContent{
 			Inspection: ops.CommissioningInspection{CPU: ops.InspectionCPU{Architecture: "amd64", Cores: 24}, Memory: ops.InspectionValue{Capacity: "128Gi"},
 				Disks: ops.InspectionDisks{Count: 1, MinCapacity: "100Gi"}, Interfaces: ops.InspectionCount{Count: 1}},
-			BurnIn: ops.CommissioningBurnIn{Image: ops.ImageInput{Name: "burn-in", Digest: policyDigest}, Duration: metav1.Duration{Duration: time.Minute}},
+			BurnIn: ops.CommissioningBurnIn{Image: ops.ImageInput{Name: "burn-in", Digest: fixtureDigest}, Duration: metav1.Duration{Duration: time.Minute}},
 		},
 		EvidenceLifetime: metav1.Duration{Duration: 24 * time.Hour},
 	}}
@@ -162,6 +161,7 @@ func startStack(t *testing.T) *stack {
 	s.sites = sites
 	s.class = &fleetv1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: className}, Spec: fleetv1.MachineClassSpec{ProfilePolicy: &fleetv1.ProfilePolicy{AllowedProfiles: []fleetv1.LocalReference{{Name: profileName}}}, Access: &fleetv1.AccessPolicy{}, Capacity: &fleetv1.CapacityPolicy{MachineCapacities: fleetv1.MachineSelector{Namespace: providerNamespace, Selector: metav1.LabelSelector{MatchLabels: map[string]string{"pool": "example"}}}}}}
 	s.create(s.class)
+	s.create(examplePolicy(providerNamespace))
 	s.profile = &fleetv1.MachineProfile{ObjectMeta: metav1.ObjectMeta{Name: profileName}, Spec: fleetv1.MachineProfileSpec{CPU: fleetv1.CPURequirement{Architecture: "amd64", Cores: 24}, Memory: fleetv1.MemoryRequirement{Capacity: "128Gi"}}}
 	s.create(s.profile)
 	return s
@@ -282,4 +282,13 @@ func drive(t *testing.T, ctx context.Context, handler manager.Handler, project c
 
 func machineIdentity(project controller.ProjectIdentity, claim *fleetv1.Machine) allocation.Machine {
 	return allocation.MachineOf(manager.ProjectConsumer(project, nil), claim)
+}
+
+// examplePolicy is the CleaningPolicy every fixture capacity names.
+func examplePolicy(namespace string) *ops.CleaningPolicy {
+	return &ops.CleaningPolicy{ObjectMeta: metav1.ObjectMeta{Name: "example-cleaning", Namespace: namespace}, Spec: ops.CleaningPolicySpec{
+		Assurance: ops.AssuranceClear,
+		Rules: []ops.CleaningRule{{Name: "nvme-ssd", Match: ops.DriveMatch{Protocol: ops.ProtocolNVMe, MediaType: ops.MediaSSD},
+			Methods: []ops.CleaningMethod{ops.MethodOverwrite}, Verify: ops.VerifySpec{Mode: ops.VerifyFull}, TimePerTiB: metav1.Duration{Duration: time.Hour}}},
+	}}
 }

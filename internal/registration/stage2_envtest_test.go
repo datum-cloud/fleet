@@ -2,11 +2,13 @@ package registration
 
 import (
 	"context"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"testing"
+	"time"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
-	"go.datum.net/fleet/internal/capacity"
+	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/controller"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -23,9 +25,17 @@ const stageTwoPolicyDigest = "sha256:0c2b77e1d9a40000000000000000000000000000000
 func TestStageTwoEnablesRegisteredCapacity(t *testing.T) {
 	api := startAPI(t)
 	ctx := context.Background()
+	policy := &ops.CleaningPolicy{ObjectMeta: metav1.ObjectMeta{Name: "tenant-reuse", Namespace: InventoryNamespace}, Spec: ops.CleaningPolicySpec{Assurance: ops.AssuranceClear, Rules: []ops.CleaningRule{{Name: "nvme", Match: ops.DriveMatch{Protocol: ops.ProtocolNVMe, MediaType: ops.MediaSSD}, Methods: []ops.CleaningMethod{ops.MethodOverwrite}, Verify: ops.VerifySpec{Mode: ops.VerifyFull}, TimePerTiB: metav1.Duration{Duration: time.Hour}}}}}
+	if err := api.admin.Create(ctx, policy); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := cleaning.Digest(policy.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
 	api.installHandler(&Handler{Projects: []string{"datum-cloud"}, Resolve: func(context.Context, string) (Project, error) {
 		return Project{Identity: controller.ProjectIdentity{AuthorityID: "milo", RouteName: "datum-cloud", UID: "project-1"}, Client: api.admin}, nil
-	}, Authorize: Authorize, Cleaning: capacity.Fixed(map[string]string{"tenant-reuse": stageTwoPolicyDigest}), Projectors: []string{"capacity-projector"}})
+	}, Authorize: Authorize, Projectors: []string{"capacity-projector"}})
 	operator := api.actor("operator", "system:masters")
 	projector := api.actor("capacity-projector", "system:masters")
 	register := func(device *inventory.Device) *metal.MachineCapacity {
@@ -125,8 +135,8 @@ func TestStageTwoEnablesRegisteredCapacity(t *testing.T) {
 			DeviceRef:          metal.AllocatedDeviceReference{Name: device.Name},
 			Accepted: metal.AcceptedContract{MachineClassRef: metal.ContentReference{Name: "class", Generation: 1, Digest: stageTwoPolicyDigest}, MachineProfileRef: metal.ContentReference{Name: "profile", Generation: 1, Digest: stageTwoPolicyDigest},
 				CPU: metal.CPURequirement{Architecture: "amd64", Cores: 2}, Memory: metal.MemoryRequirement{Capacity: "2Gi"}},
-			Authority:            metal.AllocationAuthority{Principal: "fixture", Decision: "fixture"},
-			CleaningPolicyDigest: stageTwoPolicyDigest, BootInterface: "primary", TargetDisks: []string{"disk-0"},
+			Authority:      metal.AllocationAuthority{Principal: "fixture", Decision: "fixture"},
+			CleaningPolicy: ops.PinnedCleaningPolicy{CleaningPolicyReference: ops.CleaningPolicyReference{Name: policy.Name, Generation: policy.Generation, Digest: digest}, Spec: policy.Spec}, BootInterface: "primary", TargetDisks: []string{"disk-0"},
 		}}
 		if err := api.admin.Create(ctx, allocation); err != nil {
 			t.Fatal(err)

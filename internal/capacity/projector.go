@@ -19,6 +19,7 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/custody"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -38,6 +39,25 @@ var ErrUnresolved = errors.New("the cleaning policy does not resolve")
 // CleaningResolver maps a cleaning policy name in the provider project to its
 // current digest. The cleaning policy owner provides it.
 type CleaningResolver func(ctx context.Context, name string) (string, error)
+
+func Policies(reader client.Reader, namespace string) CleaningResolver {
+	return func(ctx context.Context, name string) (string, error) {
+		if name == "" {
+			return "", ErrUnresolved
+		}
+		policy := &ops.CleaningPolicy{}
+		if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, policy); err != nil {
+			if apierrors.IsNotFound(err) {
+				return "", ErrUnresolved
+			}
+			return "", err
+		}
+		if err := cleaning.Validate(policy.Spec); err != nil {
+			return "", fmt.Errorf("%w: %v", ErrUnresolved, err)
+		}
+		return cleaning.Digest(policy.Spec)
+	}
+}
 
 // Unresolved is the resolver to use until the cleaning policy owner provides
 // one: no name resolves, so no capacity is Available.
@@ -273,6 +293,9 @@ func (p *Projector) Offer(ctx context.Context, capacity *metal.MachineCapacity) 
 	projection, err := p.Evaluate(ctx, capacity)
 	if err != nil {
 		return false, metal.Hardware{}, err
+	}
+	if available := apiMeta.FindStatusCondition(projection.Conditions, custody.ConditionAvailable); available != nil && available.Reason == "CleaningPolicyUnresolved" {
+		return false, metal.Hardware{}, fmt.Errorf("%w: %s", ErrUnresolved, capacity.Spec.CleaningPolicyRef.Name)
 	}
 	return projection.Available(), hardware(projection.Hardware), nil
 }

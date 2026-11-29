@@ -21,7 +21,7 @@ var governed = []string{
 }
 
 // TestEveryOperationKindIsGoverned requires the webhook's resource list to
-// name every kind the custody CRDs define except DeviceCustody, so a new kind
+// name every kind except DeviceCustody and CleaningPolicy, so a new kind
 // cannot ship with an unchecked creator. TestPackagedResourcesMatch keeps the
 // packaged webhook and standalone's policy in step with the list.
 func TestEveryOperationKindIsGoverned(t *testing.T) {
@@ -32,7 +32,7 @@ func TestEveryOperationKindIsGoverned(t *testing.T) {
 		if err := yaml.Unmarshal(document, &crd); err != nil {
 			t.Fatal(err)
 		}
-		if crd.Spec.Names.Kind != "DeviceCustody" {
+		if crd.Spec.Names.Kind != "DeviceCustody" && crd.Spec.Names.Kind != "CleaningPolicy" {
 			kinds = append(kinds, crd.Spec.Names.Plural)
 		}
 	}

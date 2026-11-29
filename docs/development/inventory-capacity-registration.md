@@ -595,7 +595,7 @@ Environment-owned inputs, none of which this repository supplies:
 1. Keep the existing `fleet-manager-config` authority and discovery paths.
    Supply `fleet-registration-milo-kubeconfig` (Project reads) and
    `fleet-registration-project-kubeconfig` (Device and capacity get/list
-   across the complete provider scope, and SubjectAccessReview create). It
+   across the complete provider scope, CleaningPolicy get, and SubjectAccessReview create). It
    needs no public writes, allocation permissions or provider credentials.
 2. Supply `fleet-registration-tls` with `tls.crt`, `tls.key` and a dedicated
    `client-ca.crt`. Configure Milo's admission webhook client with an
@@ -702,12 +702,10 @@ or while the capacity is `Disabled`. It is frozen while the capacity is
 capacity being disabled first.
 
 **The cleaning policy.** The webhook resolves the policy name through a
-resolver that returns a digest, `ErrUnresolved`, or another error. Fleet owns
-the production cleaning-policy resolver. It is built on the cleaning policy
-pinned at allocation ([#183](https://github.com/datum-cloud/fleet/pull/183),
-[#193](https://github.com/datum-cloud/fleet/pull/193)) and lands with the
-cleaning stack. Until then the webhook uses one that resolves nothing, so no
-registered capacity can be enabled in production.
+resolver that returns a digest, `ErrUnresolved`, or another error. The webhook reads the named CleaningPolicy with its provider-project client in the
+capacity namespace and validates the spec. Missing or invalid policy denies enablement;
+a failed read is not evidence of a usable policy. The allocator separately pins the
+policy it reads at allocation time.
 
 ### The duplicate race
 

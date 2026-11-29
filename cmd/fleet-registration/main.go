@@ -25,7 +25,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"go.datum.net/fleet/internal/capacity"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody/creatorwebhook"
 	"go.datum.net/fleet/internal/powerwebhook"
 )
@@ -57,7 +57,7 @@ func run(ctx context.Context, configFile, providers, powerWriter, cert, key, cli
 		return err
 	}
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, inventory.AddToScheme, metal.AddToScheme, resourcemanager.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, inventory.AddToScheme, ops.AddToScheme, metal.AddToScheme, resourcemanager.AddToScheme} {
 		if err := add(scheme); err != nil {
 			return err
 		}
@@ -79,9 +79,6 @@ func run(ctx context.Context, configFile, providers, powerWriter, cert, key, cli
 	}
 	handler := registration.NewHandler(config.AuthorityID, projects, root, template, scheme)
 	handler.Projectors = projectors
-	// No cleaning policy resolver exists yet: the cleaning policy owner
-	// provides it. Until then no registered capacity can be enabled.
-	handler.Cleaning = capacity.Unresolved
 	tlsConfig, err := webhookTLS(clientCA, clients)
 	if err != nil {
 		return err
