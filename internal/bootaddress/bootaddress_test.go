@@ -309,6 +309,19 @@ func TestReleaseIsVerifiedAndAnUnknownOutcomeKeepsTheAddressHeld(t *testing.T) {
 	if gone, err := c.Release(ctx, "alloc-a-install-3"); !errors.Is(err, ErrReleaseUnverified) || gone {
 		t.Fatalf("a release with a remaining allocation = %v, %v", gone, err)
 	}
+
+	// The delete removes the claim, but an allocation still names it.
+	claim("alloc-a-install-4")
+	held := allocation.DeepCopy()
+	held.SetName("alloc-fedcba9876543210")
+	held.SetResourceVersion("")
+	held.Object["spec"] = map[string]any{"claimRef": map[string]any{"name": ClaimName("alloc-a-install-4")}}
+	if err := api.Create(ctx, held); err != nil {
+		t.Fatal(err)
+	}
+	if gone, err := c.Release(ctx, "alloc-a-install-4"); !errors.Is(err, ErrReleaseUnverified) || gone || exists("alloc-a-install-4") {
+		t.Fatalf("a deleted claim whose allocation remains = %v, %v", gone, err)
+	}
 }
 
 // TestVerifyWaitsWhenIPAMCannotBeRead tells an outage, which admission

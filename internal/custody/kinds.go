@@ -85,7 +85,7 @@ func checkNetworkBoot(ctx context.Context, admission *Admission, kind, bootInter
 	}
 	if err := bootaddress.Verify(ctx, admission.Reader, admission.Operation, kind, *network); errors.Is(err, bootaddress.ErrUnreachable) {
 		// Fail closed without deciding: the claim may still hold the address.
-		refusal := refuse(ReasonBootAddress, "waiting: IPAM could not be read to check the boot address claim %s", network.AddressClaim.Name)
+		refusal := refuse(ReasonBootAddress, "waiting: IPAM could not be read to check the boot address claim %s: %v", network.AddressClaim.Name, err)
 		refusal.Retry = true
 		return refusal
 	} else if err != nil {
