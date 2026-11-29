@@ -1,0 +1,28 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: fleet-uuid-ledger
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ['']
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [configmaps]
+  matchConditions:
+    - name: reservations-only
+      expression: request.namespace == 'fleet-uuid-reservations'
+  validations:
+    - expression: >-
+        request.operation == 'CREATE' && has(object.immutable) && object.immutable &&
+        !has(object.metadata.ownerReferences)
+      message: UUID ledger entries are permanent, unowned, immutable create-only records
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: fleet-uuid-ledger
+spec:
+  policyName: fleet-uuid-ledger
+  validationActions: [Deny]
