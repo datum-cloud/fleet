@@ -37,6 +37,10 @@ type Assignment struct {
 
 const maxInputs = 16 << 10
 
+// Key names this admission at the site: the journal, results and boot
+// records are keyed by it.
+func (a Assignment) Key() string { return custody.OperationKey(a.Operation, a.Fence) }
+
 // Validate checks the payload's shape. It does not check the inputs
 // against their digest; the worker does, before anything is sent.
 func (a Assignment) Validate() error {
@@ -44,8 +48,8 @@ func (a Assignment) Validate() error {
 	switch {
 	case !ok || namespace == "" || name == "" || strings.Contains(name, "/"):
 		return errors.New("site: an assignment names one Device as namespace/name")
-	case a.Operation.Kind == "" || a.Operation.Name == "" || a.Operation.UID == "":
-		return errors.New("site: an assignment names one operation incarnation")
+	case a.Operation.Kind == "" || a.Operation.Name == "":
+		return errors.New("site: an assignment names one operation")
 	case a.Fence < 1 || a.AdmittedAt.IsZero() || a.Deadline.IsZero() || !a.AdmittedAt.Before(a.Deadline) || a.InputDigest == "":
 		return errors.New("site: an assignment carries a fence, its admission time, a later deadline and an input digest")
 	case len(a.Inputs) == 0 || len(a.Inputs) > maxInputs:
@@ -134,7 +138,7 @@ func (w *Work) JournaledAt(step string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	for _, entry := range journal {
-		if entry.Operation == w.Operation.UID && entry.Step == step && entry.State == StepDone {
+		if entry.Operation == w.Key() && entry.Step == step && entry.State == StepDone {
 			return entry.At, true
 		}
 	}
@@ -159,7 +163,7 @@ func (w *Work) Step(ctx context.Context, step Step) error {
 		payload = data
 	}
 	name := step.Name
-	prior, recorded, err := w.store.IntendWithPayload(w.Device, w.Fence, w.Operation.UID, name, payload)
+	prior, recorded, err := w.store.IntendWithPayload(w.Device, w.Fence, w.Key(), name, payload)
 	switch {
 	case errors.Is(err, ErrStaleFence):
 		return errSuperseded
@@ -200,7 +204,7 @@ func (w *Work) Step(ctx context.Context, step Step) error {
 			return err
 		}
 	}
-	if err := w.store.Done(w.Device, w.Fence, w.Operation.UID, name); errors.Is(err, ErrStaleFence) {
+	if err := w.store.Done(w.Device, w.Fence, w.Key(), name); errors.Is(err, ErrStaleFence) {
 		return errSuperseded
 	} else if err != nil {
 		return err
@@ -234,6 +238,9 @@ type Runner struct {
 	// waiting, when set, is called each time a worker waits for the run
 	// lock. Tests use it to know a copy is waiting.
 	waiting func()
+	// watchStopped, when set, is called as a worker's fence watcher stops.
+	// Tests use it to know the watcher no longer reads the store.
+	watchStopped func()
 }
 
 func (r *Runner) now() time.Time {
@@ -310,7 +317,7 @@ func (r *Runner) Run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		return custody.SiteResult{}, err
 	}
 	// A redelivered assignment that already has a result returns it.
-	if stored, found, err := r.Results.Get(assignment.Device, assignment.Operation.UID, assignment.Fence); err != nil || found {
+	if stored, found, err := r.Results.Get(assignment.Device, assignment.Operation, assignment.Fence); err != nil || found {
 		return stored, err
 	}
 	result := custody.SiteResult{Site: r.Site, Device: deviceName(assignment.Device), Operation: assignment.Operation, Fence: assignment.Fence}
@@ -326,7 +333,7 @@ func (r *Runner) Run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		if err != nil {
 			return false, err
 		}
-		return slices.ContainsFunc(journal, func(entry Entry) bool { return entry.Operation == assignment.Operation.UID }), nil
+		return slices.ContainsFunc(journal, func(entry Entry) bool { return entry.Operation == assignment.Key() }), nil
 	}
 	lock, err := r.acquire(ctx, assignment)
 	switch {
@@ -357,7 +364,7 @@ func (r *Runner) Run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	// A worker for this same assignment may have stored its result while
 	// this one waited for the lock. Return that result; running the kind
 	// again could send to the server after the outcome was recorded.
-	if stored, found, err := r.Results.Get(assignment.Device, assignment.Operation.UID, assignment.Fence); err != nil || found {
+	if stored, found, err := r.Results.Get(assignment.Device, assignment.Operation, assignment.Fence); err != nil || found {
 		return stored, err
 	}
 	parent := ctx
@@ -366,8 +373,17 @@ func (r *Runner) Run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	ctx, cancel := context.WithDeadlineCause(ctx, assignment.Deadline, errDeadline)
 	defer cancel()
 	ctx, stop := context.WithCancelCause(ctx)
-	defer stop(nil)
-	go r.watch(ctx, assignment, stop)
+	// Run waits for the watcher before it returns and before the run lock is
+	// released, so nothing this worker started touches the store after it.
+	watching := make(chan struct{})
+	go func() {
+		defer close(watching)
+		r.watch(ctx, assignment, stop)
+	}()
+	defer func() {
+		stop(nil)
+		<-watching
+	}()
 
 	work := &Work{Assignment: assignment, store: r.Store}
 	if work.sent, err = sent(); err != nil {
@@ -400,6 +416,10 @@ func (r *Runner) Run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		return custody.SiteResult{}, context.Cause(parent)
 	}
 	if err != nil {
+		var unsent *Unsent
+		if errors.As(err, &unsent) {
+			return finish(ops.PhaseFailed, unsent.Refusal.Reason, unsent.Refusal.Message, nil)
+		}
 		var refusal *custody.Refusal
 		if errors.As(err, &refusal) {
 			return end(refusal.Reason, refusal.Message)
@@ -415,6 +435,14 @@ func (r *Runner) Run(ctx context.Context, assignment Assignment) (custody.SiteRe
 }
 
 var errDeadline = errors.New("the operation's deadline passed")
+
+// Unsent is a refusal a kind raises after it journaled steps that it knows
+// took no effect anywhere: each was refused outright by the service it was
+// sent to, and none reached the server. The operation ends Failed rather
+// than unknown. A kind raises it only when its journal proves that.
+type Unsent struct{ Refusal *custody.Refusal }
+
+func (u *Unsent) Error() string { return u.Refusal.Reason + ": " + u.Refusal.Message }
 
 // DeadlinePassed reports whether ctx ended because the operation's deadline
 // passed. No replacement worker can resume such an operation.
@@ -445,6 +473,9 @@ func sanitize(err error) string {
 
 // watch cancels the worker when a newer fence is stored for the Device.
 func (r *Runner) watch(ctx context.Context, assignment Assignment, stop context.CancelCauseFunc) {
+	if r.watchStopped != nil {
+		defer r.watchStopped()
+	}
 	ticker := time.NewTicker(r.poll())
 	defer ticker.Stop()
 	for {

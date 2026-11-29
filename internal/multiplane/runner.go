@@ -29,12 +29,15 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleet "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/bootaddress"
+	"go.datum.net/fleet/internal/capacity"
 	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/coordination"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
 	"go.datum.net/fleet/internal/manager"
 	"go.datum.net/fleet/internal/site/fixture"
+	"go.datum.net/fleet/internal/tenancy"
 )
 
 const Namespace = "default"
@@ -62,6 +65,13 @@ type Config struct {
 	State, HubKubeconfig, Cell, Image string
 	// Enrollment is the cell's fixture enrollment of each Device it serves.
 	Enrollment fixture.Enrollment
+	// BootAddressClass is the provisioning IPAM class for a site whose DHCP
+	// Fleet synchronizes. Empty means the site's DHCP is configured
+	// independently, as in the lab.
+	BootAddressClass string `json:",omitempty"`
+	// MediaService is the central media service's endpoint, as BMCs and
+	// installed servers reach it, when the acceptance runs one.
+	MediaService string `json:",omitempty"`
 }
 
 type Project struct {
@@ -70,11 +80,13 @@ type Project struct {
 }
 
 type Runner struct {
-	Config    Config
-	Provider  Project
-	Consumers [2]Project
-	Allocator *allocation.Allocator
-	Hub       *coordination.Hub
+	Config Config
+	// PlanFirmware is the firmware baseline of the run's commissioning plan.
+	PlanFirmware []ops.FirmwareBaseline
+	Provider     Project
+	Consumers    [2]Project
+	Allocator    *allocation.Allocator
+	Hub          *coordination.Hub
 }
 
 func Scheme() *runtime.Scheme {
@@ -157,28 +169,46 @@ func coordinator(ctx context.Context, c Config, registry *custody.Registry) (*cu
 	return &custody.Coordinator{Client: api, Registry: registry, Sites: sites, Config: custody.Config{Namespace: DeviceNamespace, Principals: p}}, hub, sites, api, nil
 }
 
+// CoordinatorOptions are the lab coordinator's overrides; zero keeps the
+// default. The deadline scenario uses both.
+type CoordinatorOptions struct {
+	// InstallationDeadline replaces the installation kind's deadline for
+	// operations this process admits.
+	InstallationDeadline time.Duration
+	// SkewMargin replaces the margin added to a deadline before it is
+	// declared exceeded. Only the coordinator daemon declares deadlines
+	// exceeded; the one-shot phases built by New keep the default margin.
+	SkewMargin time.Duration
+}
+
 // Coordinate is the coordinator process: the custody loop, delivering
 // through Karmada, and fixture discovery for the cell's Devices under the
 // discovery identity.
-// A positive installationDeadline replaces the installation kind's deadline
-// for operations this process admits; the deadline scenario uses it.
-func Coordinate(ctx context.Context, c Config, installationDeadline time.Duration, onError func(error)) error {
+func Coordinate(ctx context.Context, c Config, o CoordinatorOptions, onError func(error)) error {
 	registry, err := custody.DefaultRegistry()
 	if err != nil {
 		return err
 	}
-	if installationDeadline > 0 {
-		registry.Kind("DeviceInstallation").Deadline = installationDeadline
+	if o.InstallationDeadline > 0 {
+		registry.Kind("DeviceInstallation").Deadline = o.InstallationDeadline
 	}
 	coord, _, sites, api, err := coordinator(ctx, c, registry)
 	if err != nil {
 		return err
 	}
+	if o.SkewMargin > 0 {
+		coord.Config.SkewMargin = o.SkewMargin
+	}
 	discovery, err := API(filepath.Join(c.State, "provider", "discovery-project.json"))
 	if err != nil {
 		return err
 	}
-	loop := &delivery.Loop{Client: api, Coordinator: coord, Namespace: DeviceNamespace, OnError: onError,
+	projectorAPI, err := API(filepath.Join(c.State, "provider", "projector-project.json"))
+	if err != nil {
+		return err
+	}
+	projector := &capacity.Projector{Reader: projectorAPI, Writer: projectorAPI, Namespace: DeviceNamespace, Cleaning: cleaningResolver}
+	loop := &delivery.Loop{Client: api, Coordinator: coord, Namespace: DeviceNamespace, OnError: onError, Capacity: projector,
 		Courier: &delivery.Courier{Client: api, Registry: registry, Coordinator: coord, Sites: sites, Namespace: DeviceNamespace}}
 	go fixture.Run(ctx, discovery, c.Enrollment, 30*time.Second, func(err error) { onError(fmt.Errorf("fixture discovery: %w", err)) })
 	return loop.Run(ctx)
@@ -190,7 +220,7 @@ func New(ctx context.Context, c Config) (*Runner, error) {
 	if err != nil {
 		return nil, err
 	}
-	coord, hub, _, _, err := coordinator(ctx, c, registry)
+	coord, hub, sites, _, err := coordinator(ctx, c, registry)
 	if err != nil {
 		return nil, err
 	}
@@ -231,11 +261,31 @@ func New(ctx context.Context, c Config) (*Runner, error) {
 			if name != "local-cleaning" {
 				return "", fmt.Errorf("no fixture cleaning policy %q", name)
 			}
-			return custody.SpecDigest(`{"method":"overwrite","disks":"all"}`)
+			return custody.SpecDigest(localCleaningPolicy)
 		},
+		Capacity:      &capacity.Projector{Reader: r.Provider.API, Namespace: DeviceNamespace, Cleaning: cleaningResolver},
 		BootInterface: "primary", TargetDisks: []string{"disk-0"},
+		Sites: sites,
+	}
+	if c.BootAddressClass != "" {
+		// IPAM, aggregated by the provider project's Milo API, binds each claim
+		// from the lab pool, which allocates only 192.168.77.100-199: the
+		// static leases sit below .100, so a boot address is never one.
+		r.Allocator.BootAddresses = &bootaddress.Claimer{Class: c.BootAddressClass, Scope: map[string]bootaddress.ScopeRef{"location": {APIGroup: "networking.datumapis.com", Kind: "Location", Name: Location}}}
 	}
 	return r, nil
+}
+
+// localCleaningPolicy is the fixture cleaning policy record. The cleaning
+// policy owner's resolution contract does not exist yet, so the run resolves
+// this one name itself.
+const localCleaningPolicy = `{"method":"overwrite","disks":"all"}`
+
+func cleaningResolver(_ context.Context, name string) (string, error) {
+	if name != "local-cleaning" {
+		return "", capacity.ErrUnresolved
+	}
+	return custody.SpecDigest(localCleaningPolicy)
 }
 
 func condition(kind string, status metav1.ConditionStatus, generation int64, reason string) metav1.Condition {
@@ -290,13 +340,20 @@ func (r *Runner) request(ctx context.Context, index int) (*request, error) {
 	if m.Spec.LocationRef.Name != Location || r.Config.Cell == "" || r.Hub != nil && r.Hub.Cell != r.Config.Cell {
 		return nil, fmt.Errorf("%w: %q", ErrLocationNotServed, m.Spec.LocationRef.Name)
 	}
-	if localClass.Spec.Source == nil || localClass.Spec.Source.Project != "provider" || localClass.Spec.Source.Name != class.Name {
+	if localClass.Spec.Source == nil || localClass.Spec.Source.Name != class.Name {
 		return nil, errors.New("publication source mismatch")
 	}
+	if _, err := tenancy.Incarnation(ctx, r.publishers(), localClass.Spec.Source.PublisherRef, r.Provider.Identity.UID); err != nil {
+		return nil, fmt.Errorf("publication source mismatch: %w", err)
+	}
+	consumer, err := r.Resolve(ctx, tenancy.Project(p.Identity.RouteName))
+	if err != nil {
+		return nil, err
+	}
 	return &request{project: p, machine: &m, alloc: allocation.Request{
-		Machine: allocation.Machine{Project: p.Identity.RouteName, ProjectUID: p.Identity.UID, Namespace: m.Namespace, Name: m.Name, UID: m.UID},
+		Machine: allocation.MachineOf(consumer, &m),
 		Class:   &class, Profile: &profile,
-		Authority: fleet.AllocationAuthority{Principal: "local-fixture:" + string(p.Identity.UID), Decision: "local-fixture:" + string(m.UID)},
+		Authority: fleet.AllocationAuthority{Principal: "local-fixture:" + p.Identity.RouteName, Decision: "local-fixture:" + m.Namespace + "/" + m.Name},
 	}}, nil
 }
 
@@ -378,6 +435,12 @@ func (r *Runner) projectPower(ctx context.Context, q *request) error {
 // installation creates the consumer's DeviceInstallation once and returns
 // it with the allocation.
 func (r *Runner) installation(ctx context.Context, index int) (*request, *fleet.MachineAllocation, *fleet.Installation, *ops.DeviceInstallation, error) {
+	return r.installationNamed(ctx, index, "debian-pxe")
+}
+
+// installationNamed creates the DeviceInstallation for one of the
+// consumer's Installations once and returns it with the allocation.
+func (r *Runner) installationNamed(ctx context.Context, index int, name string) (*request, *fleet.MachineAllocation, *fleet.Installation, *ops.DeviceInstallation, error) {
 	q, err := r.request(ctx, index)
 	if err != nil {
 		return nil, nil, nil, nil, err
@@ -390,12 +453,12 @@ func (r *Runner) installation(ctx context.Context, index int) (*request, *fleet.
 		return nil, nil, nil, nil, errNoActiveAllocation
 	}
 	var install fleet.Installation
-	if err := q.project.API.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: "debian-pxe"}, &install); err != nil {
+	if err := q.project.API.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: name}, &install); err != nil {
 		return nil, nil, nil, nil, err
 	}
 	operation := &ops.DeviceInstallation{}
-	name := custody.InstallationName(current.Name, string(install.UID))
-	if err := r.Provider.API.Get(ctx, client.ObjectKey{Namespace: DeviceNamespace, Name: name}, operation); apierrors.IsNotFound(err) {
+	key := client.ObjectKey{Namespace: DeviceNamespace, Name: custody.InstallationName(current.Name, string(install.UID))}
+	if err := r.Provider.API.Get(ctx, key, operation); apierrors.IsNotFound(err) {
 		previous := ""
 		if ref := q.machine.Status.CurrentInstallationRef; ref != nil {
 			previous = ref.Name
@@ -562,4 +625,23 @@ func ReadConfig(path string) (Config, error) {
 	}
 	err = json.Unmarshal(b, &c)
 	return c, err
+}
+
+// Resolve resolves a consumer project of the lab to its recorded identity
+// and API.
+func (r *Runner) Resolve(_ context.Context, ref fleet.TypedReference) (tenancy.Consumer, error) {
+	if err := tenancy.Supported(ref); err != nil {
+		return tenancy.Consumer{}, err
+	}
+	for _, p := range r.Consumers {
+		if ref.Kind == tenancy.ProjectKind && p.Identity.RouteName == ref.Name {
+			return tenancy.Consumer{Ref: ref, UID: p.Identity.UID, Client: p.API}, nil
+		}
+	}
+	return tenancy.Consumer{}, fmt.Errorf("%w: project %s is not a lab consumer", tenancy.ErrConsumerGone, ref.Name)
+}
+
+// publishers resolves the lab's one provider project.
+func (r *Runner) publishers() tenancy.Resolver {
+	return tenancy.Fixed(tenancy.Consumer{Ref: tenancy.Project(r.Provider.Identity.RouteName), UID: r.Provider.Identity.UID, Client: r.Provider.API})
 }

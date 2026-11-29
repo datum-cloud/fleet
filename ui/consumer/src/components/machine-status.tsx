@@ -44,13 +44,13 @@ export function MachineStatus({ machine }: { machine: StatusInput }) {
 
 /**
  * Observed power, then the requested state in amber when it differs. Intent
- * alone never says the machine is on.
+ * alone never says the machine is on, and an unmanaged machine has none.
  */
 export function Power({ machine, lower }: { machine: PowerInput; lower?: boolean }) {
   const { powerObserved, powerIntent } = machine;
   if (!powerObserved) return <>—</>;
   const say = (s: string) => (lower ? s.toLowerCase() : s);
-  const differs = powerIntent !== powerObserved;
+  const differs = powerIntent !== undefined && powerIntent !== powerObserved;
   return (
     <span
       data-testid="fleet-plugin-power"

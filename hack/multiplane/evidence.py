@@ -20,8 +20,15 @@ import harness  # noqa: E402  (site store layout, provider custody)
 s = pathlib.Path(sys.argv[1])
 prefix = (s / 'prefix').read_text().strip()
 ev = s / 'evidence'
-os.environ['DOCKER_CONTEXT'] = 'colima-fleet-acceptance-tcg'
+os.environ['DOCKER_CONTEXT'] = os.environ.get('FLEET_MULTIPLANE_DOCKER_CONTEXT', 'colima-fleet-acceptance-tcg')
+# The run parameters; the guest evidence below must show the accelerator.
+ACCEL, RUNTIME, GROUP = harness.ACCEL, harness.RUNTIME, harness.GROUP
+# The installer prints this with its receipt once it has partitioned the
+# disk. A kernel message can still share the line, so it is found mid-line;
+# the shell's trace of that printf shows the format, not a receipt.
+PARTITIONED = re.compile(r'FLEET-PARTITIONED:([0-9a-f]{64})')
 REDFISH = (s / 'site-provider').exists() and (s / 'site-provider').read_text().strip() == 'redfish'
+SYNCED = (s / 'lab-dhcp').exists() and (s / 'lab-dhcp').read_text().strip() == 'synced'
 
 
 def out(*args):
@@ -73,7 +80,7 @@ if len(routing) != 2 or any(x['namespace'] != 'default' or x['watch'] != 'Added 
     fail('missing independent native project create/watch evidence')
 
 custody_rules = json.loads((ev / 'custody-crd-rules.json').read_text())
-if not custody_rules.get('objectsRemoved') or len(custody_rules.get('checks', [])) != 8 or not all(c.get('refused') for c in custody_rules['checks']):
+if not custody_rules.get('objectsRemoved') or len(custody_rules.get('checks', [])) != 19 or not all(c.get('refused') for c in custody_rules['checks']):
     fail('the provider project API did not refuse every forbidden custody write')
 
 phases = (s / 'phases.log').read_text()
@@ -93,31 +100,60 @@ markers = ('custody-crd-rules: the provider project API refused every forbidden 
            'kro RBAC and admission confine it to per-operation objects',
            'flux-restart: every Flux controller', 'flux-fail-closed: absent kro chart digest', 'shared site layers applied it with services untouched',
            'flux-retention: removing the volume claim', 'flux-final: platform, hub and cell Ready', 'one writer per site object') + tuple(m + ': management rejected' for m in REFLECTION_FAULTS)
+# Markers only one scenario group prints. Every group prints the rest.
+FLUX_MARKERS = ('flux-drift: helm-controller restored kro', 'recreated the shared boot Service at its fixed ClusterIP and restored the observer',
+                'flux-graph-lifecycle: deleting the dispatcher removed only kro per-operation objects', 'flux-restart: every Flux controller',
+                'flux-fail-closed: absent kro chart digest', 'shared site layers applied it with services untouched', 'flux-retention: removing the volume claim')
+RELEASE_MARKERS = ('delivery-faults: duplicate refused by the API', 'boot-denials: PASS', 'release: verified', 'release-status-a: consumer-a Machine Released',
+                   'Installation Released, Ready False', 'reuse: verified', 'reuse-status: consumer-b Bound', 'release-b: verified', 'release-status-b: consumer-b Machine deleted',
+                   'deadline-admit: the second installation was admitted', 'release-waits: the Machine is deleting', 'deadline-hold: the installation ended OutcomeUnknown at its deadline',
+                   'recovery-mismatch: refused', 'deadline-settled: the release wipe was admitted', 'rebuild-unverified: custody rebuilt Unverified',
+                   'probe-unallocatable: no eligible capacity while custody is Unverified', 'rebuild-verified: custody Verified',
+                   'wrong-location: denied before allocation') + tuple(m + ': management rejected' for m in REFLECTION_FAULTS)
+if not set(FLUX_MARKERS + RELEASE_MARKERS) <= set(markers):
+    fail('a group marker is not an acceptance marker')
+skipped = RELEASE_MARKERS if GROUP == 'flux' else FLUX_MARKERS if GROUP == 'release' else ()
+# The synchronized DHCP check needs the release group's installations and wipes.
+if SYNCED and GROUP != 'flux':
+    markers += ('redfish-dhcp-synced: ',)
+    markers += ('ipam: milo-os/ipam v0.6.0 aggregated by the provider Milo API', 'IPAM allocated every leased address')
+    if not (s / 'evidence' / 'redfish-dhcp.json').exists():
+        fail('synchronized lab DHCP left no redfish-dhcp.json evidence')
+    if not (s / 'evidence' / 'ipam.json').exists():
+        fail('synchronized lab DHCP left no ipam.json evidence')
+    dhcp = json.loads((s / 'evidence' / 'redfish-dhcp.json').read_text())
+    published = [o for o in dhcp['operations'] if o.get('published')]
+    if not published or any(not o.get('ipam') or o['ipam']['claim'] != o['name'] + '-boot' or o['ipam']['allocationClaimRef'] != o['ipam']['claim']
+                            or o['ipam']['allocatedCIDR'] != o['address'] + '/32' for o in published):
+        fail('an operation booted without IPAM allocating its address to its own claim')
+    if dhcp.get('claimsRemaining') != 0 or dhcp.get('allocationsRemaining') != 0:
+        fail('IPAM still held boot address claims or allocations after the run')
 if REDFISH:
     markers += ('bmc-upstream: DMTF Redfish-Interface-Emulator 1.2.2 archive verified', 'bmc-self-test: upstream emulator and lab adapter self-test passed',
                 'redfish-enroll: synthetic per-Device BMC credentials', 'redfish-baseline: both lab target disks present', 'redfish-discovery-faults: real emulator discovery',
                 'redfish-lost-response: On took effect but its response was lost', 'redfish-bmc-interrupt: lab BMC Pod force-deleted mid-install',
                 'a TLS key other than the pin reached no request', 'redfish-isolation: target B never started')
 for marker in markers:
-    if marker not in phases:
+    if marker not in skipped and marker not in phases:
         fail('missing acceptance phase: ' + marker)
 
 def site_operations(raw):
     """The Device's journaled operations from the copied site store, matched to
-    the provider project's operations by UID. Expected order: consumer A's
+    the provider project's operations by site key: kind, name and fence. Expected order: consumer A's
     install, A's release wipe, consumer B's install, held at its deadline,
     and B's release wipe, with strictly increasing fences. Each operation
     but the held one Succeeded at its fence; that one is returned apart."""
     store = json.loads((raw / 'site' / 'devices' / harness.device_dir().rsplit('/', 1)[1] / 'state.json').read_text())
     journaled = harness.sanitized_operations(store, redfish=REDFISH)
-    provider = {i['metadata']['uid']: i for i in harness.custody(s)}
-    held_uid = json.loads((s / 'deadline-install.json').read_text())['uid']
+    # Operations by site key; custody and allocations by kind and name.
+    provider = {(i['kind'] + '/' + i['metadata']['name'] if i['kind'] in ('DeviceCustody', 'MachineAllocation') else harness.provider_key(i)): i for i in harness.custody(s)}
+    held_key = json.loads((s / 'deadline-install.json').read_text())['key']
     ops, held = [], None
     if [o['fence'] for o in journaled] != sorted({o['fence'] for o in journaled}):
         fail('journaled fences are not strictly increasing: %s' % [o['fence'] for o in journaled])
     for o in journaled:
         p = provider.get(o['operation'])
-        if o['operation'] == held_uid:
+        if o['operation'] == held_key:
             st = (p or {}).get('status', {})
             if not p or p['kind'] != 'DeviceInstallation' or o['done'] or st.get('phase') != 'OutcomeUnknown' or st.get('reason') != 'DeadlineExceeded' or st.get('fence') != o['fence']:
                 fail('the deadline installation is not held OutcomeUnknown at its fence: %s' % {k: st.get(k) for k in ('phase', 'reason', 'fence')})
@@ -132,6 +168,11 @@ def site_operations(raw):
     if held is None:
         fail('the site journal holds no deadline installation')
     return store, ops, provider, held
+
+
+def lab_mac(system):
+    """The boot NIC of a lab target, as the lab's VM definitions record it."""
+    return next(t['mac'] for t in json.loads(pathlib.Path('hack/redfish-lab/targets.json').read_text()) if t['system'] == system).lower()
 
 
 def check_sequence(ops, held, interrupt):
@@ -176,7 +217,7 @@ def custody_evidence(store, ops, provider, a, b):
         m = allocations[name]
         if m.get('status', {}).get('phase') != 'Released' or m['spec']['deviceRef']['name'] != harness.DEVICE.split('/')[1]:
             fail('%s allocation %s is not Released for the Device' % (consumer, name))
-        record['allocations'][consumer] = {'name': name, 'phase': 'Released', 'machine': {k: m['spec']['machineRef'].get(k) for k in ('project', 'namespace', 'name')},
+        record['allocations'][consumer] = {'name': name, 'phase': 'Released', 'consumer': m['spec']['consumerRef'], 'machine': {k: m['spec']['machineRef'].get(k) for k in ('namespace', 'name')},
                                            'wipe': m['status'].get('wipe')}
     record['operations'] = [{k: o[k] for k in ('kind', 'name', 'operation', 'allocation', 'fence', 'phase')} for o in ops]
     (ev / 'custody.json').write_text(json.dumps(record, indent=2, sort_keys=True) + '\n')
@@ -196,9 +237,21 @@ def libvirt_provider():
     copy_out('/var/log/libvirt/qemu', raw / 'libvirt-qemu')
     store, ops, provider, held = site_operations(raw)
     interrupt = json.loads((ev / 'interrupt.json').read_text())
+    if not interrupt.get('installerHold', {}).get('held') or interrupt['installerHold'].get('domain') != interrupt.get('domain'):
+        fail('the interruptions did not land while the installer guest was held')
     a, b = check_sequence(ops, held, interrupt)
     installs = [o for o in ops if o['kind'] == 'DeviceInstallation']
     wipes = [o for o in ops if o['kind'] == 'DeviceWipe']
+
+    # kro recreated the finished commissioning's Job after the commission
+    # phase. Its journal and boot record are as the phase left them, so the
+    # replay sent nothing.
+    mark = json.loads((s / 'commission.json').read_text())
+    current, error = harness.commission_digest(store, lambda operation: boot_record(raw, 'vmboot', harness.key(operation)) or None)
+    if error or current != mark:
+        fail('the commissioning changed after its phase: %s' % (error or {'mark': mark, 'now': current}))
+    if not boot_record(raw, 'vmboot', harness.key(mark['operation'])).get('closed'):
+        fail('the commissioning did not close its boot admission')
 
     receipts, starts = [], {}
     for o in installs:
@@ -207,6 +260,8 @@ def libvirt_provider():
         boot = boot_record(raw, 'vmboot', harness.key(uid))
         if not boot.get('closed') or boot.get('open') or boot.get('fence') != o['fence']:
             fail('boot admission not closed at the install fence')
+        if boot.get('accelerator') != ACCEL:
+            fail('the journal bound accelerator %s, not %s' % (boot.get('accelerator'), ACCEL))
         log = raw / 'boot-evidence' / harness.key(uid) / 'boot-delivery.log'
         written = log.read_text() if log.exists() else ''
         for name in ('boot.ipxe', 'kernel', 'installer.gz'):
@@ -218,8 +273,9 @@ def libvirt_provider():
             if lines.count(marker + boot['receipt']) != 1 or sum(1 for l in lines if l.startswith(marker)) != 1:
                 fail('expected exactly one exact guest receipt in ' + filename)
             receipts.append({'operation': uid, 'fence': o['fence'], 'path': str(p.relative_to(raw)), 'marker': marker.rstrip(':'), 'sha256': hashlib.sha256(p.read_bytes()).hexdigest()})
-        if sum(1 for l in (directory / 'installer.log').read_text(errors='replace').splitlines() if re.match(r'^\+ sfdisk /dev/vda', l.strip())) != 1:
-            fail('installer partitioned the disk other than exactly once')
+        partitions = PARTITIONED.findall((directory / 'installer.log').read_text(errors='replace'))
+        if partitions != [boot['receipt']]:
+            fail('installer partitioned the disk %d times, not exactly once for this operation' % len(partitions))
         installer, disk = (directory / 'installer.xml').read_text(), (directory / 'disk.xml').read_text()
         if "boot dev='network'" not in installer or '<kernel>' in installer or '<initrd>' in installer:
             fail('installer domain is not firmware network boot only')
@@ -233,7 +289,13 @@ def libvirt_provider():
         blocks = [b for b in re.split(r'^\S+ \S+: starting up ', qemu, flags=re.M)[1:]]
         network = [b for b in blocks if '-netdev' in b and '52:54:00:77:00:02' in b]
         disk_only = [b for b in blocks if '-netdev' not in b and 'virtio-disk0' in b]
-        starts[uid] = {'qemuStarts': len(blocks), 'networkInstallerStarts': len(network), 'diskOnlyStarts': len(disk_only)}
+        # Every component ran the selected accelerator: both domain definitions
+        # and every QEMU command line libvirt logged.
+        domain_types = {re.match(r"<domain type='(\w+)'", x).group(1) for x in (installer, disk)}
+        qemu_accels = [re.findall(r'-accel (\w+)', b) for b in blocks]
+        if domain_types != {'kvm' if ACCEL == 'kvm' else 'qemu'} or any(a != [ACCEL] for a in qemu_accels):
+            fail('guest accelerator is not %s: domain types %s, QEMU accelerators %s' % (ACCEL, sorted(domain_types), qemu_accels))
+        starts[uid] = {'qemuStarts': len(blocks), 'networkInstallerStarts': len(network), 'diskOnlyStarts': len(disk_only), 'accelerator': ACCEL}
         if len(blocks) != 2 or len(network) != 1 or len(disk_only) != 1 or blocks.index(network[0]) != 0:
             fail('expected exactly one network installer start followed by one disk-only start, got %s' % starts[uid])
     # The release wipes deleted every installation disk of the Device.
@@ -261,6 +323,8 @@ def redfish_provider():
     copy_out('/var/lib/fleet-lab-console', raw / 'lab-console')
     store, ops, provider, held = site_operations(raw)
     interrupt = json.loads((ev / 'interrupt.json').read_text())
+    if not interrupt.get('installerHold', {}).get('held') or interrupt['installerHold'].get('domain') != interrupt.get('domain'):
+        fail('the interruptions did not land while the installer guest was held')
     a_alloc, b_alloc = check_sequence(ops, held, interrupt)
     installs = [o for o in ops if o['kind'] == 'DeviceInstallation']
     wipes = [o for o in ops if o['kind'] == 'DeviceWipe']
@@ -272,7 +336,7 @@ def redfish_provider():
     expected, receipts = [], []
     for o in ops:
         boot = boot_record(raw, 'boot', o['operation'])
-        if not boot.get('closed') or boot.get('phase') or boot.get('fence') != o['fence'] or boot.get('mac') != a['mac'].lower():
+        if not boot.get('closed') or boot.get('phase') or boot.get('fence') != o['fence'] or boot.get('mac') != lab_mac(a['systemID']):
             fail('an operation did not keep a closed boot admission for target A at its fence')
         want = ['FLEET-INSTALLED:' + boot['receipt'], 'FLEET-DISK-BOOT:' + boot['receipt']] if o['kind'] == 'DeviceInstallation' else ['FLEET-WIPED:%s:%d' % (boot['receipt'], a['diskBytes'])]
         for line in want:
@@ -286,23 +350,43 @@ def redfish_provider():
         for name in ('boot.ipxe', 'kernel', 'installer.gz'):
             if 'write-complete ' + name + ' bytes=' not in written:
                 fail('missing completed boot delivery of %s for %s' % (name, o['kind']))
-    if expected != sorted(expected) or sum(1 for l in console if l.startswith('FLEET-')) != len(expected):
+    # The commissioning's one burn-in receipt came before every operation's.
+    burnin = [i for i, l in enumerate(console) if l.startswith('FLEET-BURNIN:')]
+    if len(burnin) != 1 or not console[burnin[0]].endswith(':passed') or (expected and burnin[0] > min(expected)):
+        fail('expected exactly one passed burn-in receipt before the first operation receipt')
+    if expected != sorted(expected) or sum(1 for l in console if l.startswith(('FLEET-INSTALLED:', 'FLEET-DISK-BOOT:', 'FLEET-WIPED:'))) != len(expected):
         fail('console receipts are out of order or include another operation')
-    if sum(1 for l in console if l.startswith('+ sfdisk /dev/vda')) != 1:
-        fail('the installer partitioned the target disk other than once for the one finished install')
+    installed = [boot_record(raw, 'boot', o['operation'])['receipt'] for o in ops if o['kind'] == 'DeviceInstallation']
+    partitions = [r for l in console for r in PARTITIONED.findall(l)]
+    if len(installed) != 1 or partitions != installed:
+        fail('the installer partitioned the target disk %d times, not once for the one finished install' % len(partitions))
     qemu = (raw / 'libvirt-qemu' / 'fleet-lab-target-a.log').read_text(errors='replace')
     blocks = re.split(r'^\S+ \S+: starting up ', qemu, flags=re.M)[1:]
     def network(block):
-        return any(a['mac'] in seg and ('"bootindex":1' in seg or 'bootindex=1' in seg) for seg in re.split(r'\s-device\s', block))
+        return any(lab_mac(a['systemID']) in seg and ('"bootindex":1' in seg or 'bootindex=1' in seg) for seg in re.split(r'\s-device\s', block))
     order = ['network' if network(b) else 'disk' for b in blocks]
     starts = {'targetA': order, 'targetB': (raw / 'libvirt-qemu' / 'fleet-lab-target-b.log').read_text(errors='replace').count(': starting up ')
               if (raw / 'libvirt-qemu' / 'fleet-lab-target-b.log').exists() else 0}
-    # A install (network, disk), A wipe, B's held install (its network boot
-    # was withheld by the lab boot hook), B wipe.
-    if order != ['network', 'disk', 'network', 'network', 'network'] or starts['targetB']:
-        fail('expected target A boots network, disk, network, network, network and no target B start; got %s' % starts)
+    # The commissioning's burn-in, A install (network, disk), A wipe, B's held
+    # install (its network boot was withheld by the lab boot hook), B wipe.
+    if order != ['network', 'network', 'disk', 'network', 'network', 'network'] or starts['targetB']:
+        fail('expected target A boots network (burn-in), network, disk, network, network, network and no target B start; got %s' % starts)
+    # Every lab target start ran the selected accelerator: libvirt logs each
+    # QEMU command line, which names the accelerator it ran. The adapter
+    # defines a target only while the site runtime publishes the same one.
+    qemu_accels = [re.findall(r'-accel (\w+)', b) for b in blocks]
+    if any(x != [ACCEL] for x in qemu_accels):
+        fail('lab target accelerator is not %s: QEMU accelerators %s' % (ACCEL, qemu_accels))
+    starts['accelerator'] = ACCEL
     audit = [json.loads(l) for l in (ev / 'redfish-audit.jsonl').read_text().splitlines()]
-    effects = [e for e in audit if e['method'] not in ('GET', 'HEAD')]
+    # The commission phase's effects were checked at its mark; these are the
+    # operations' after it.
+    commission = json.loads((s / 'redfish' / 'commission.json').read_text())
+    if commission['onRequestsToTargetA'] != 1:
+        fail('the commissioning did not boot target A exactly once')
+    if any('/System-1' not in e['path'] for e in audit if e['method'] not in ('GET', 'HEAD')):
+        fail('a target other than System-1 received an effect')
+    effects = [e for e in audit[commission['auditEntries']:] if e['method'] not in ('GET', 'HEAD')]
     ons = [e for e in effects if e.get('resetType') == 'On']
     if len(ons) != 5 or any(not e.get('effect', '').startswith('started') for e in ons) or any('/System-1' not in e['path'] for e in effects):
         fail('expected exactly five effective On requests, all to System-1, and no other target effect')
@@ -333,6 +417,43 @@ def redfish_provider():
     return ops, installs, wipes, custody, interrupt, receipts, starts, denials
 
 
+FLUX_SCENARIO_FILES = ('flux-drift.json', 'flux-restart.json', 'flux-fail-closed.json', 'flux-retention.json', 'flux-graph-lifecycle.json')
+flux_files = ('flux-verify.json', 'flux-initial.json', 'flux-rbac-restore.json', 'flux-final.json', 'flux-ownership-final.json', 'kro-rbac.json') + (
+    FLUX_SCENARIO_FILES if GROUP != 'release' else ())
+
+
+def flux_evidence():
+    for name in flux_files:
+        if not (ev / name).exists():
+            fail('missing Flux evidence ' + name)
+    flux_revisions = json.loads((s / 'flux-revisions.json').read_text())
+    final = json.loads((ev / 'flux-final.json').read_text())
+    for cluster, snap in final.items():
+        if snap['sources']['flux-system/fleet-gitops']['artifactRevision'] != flux_revisions[-1]['fluxRevision']:
+            fail('%s did not end on the final source revision' % cluster)
+        if any(k['lastAppliedRevision'] != flux_revisions[-1]['fluxRevision'] or k['suspend'] for n, k in snap['kustomizations'].items()):
+            fail('%s has a Kustomization not at the final revision' % cluster)
+    return flux_revisions
+
+
+if GROUP == 'flux':
+    # The Flux group stops after the core install and the Flux scenarios: the
+    # Device stays allocated to consumer A, so the release, wipe and custody
+    # checks belong to the release group, which runs the same core install.
+    flux_revisions = flux_evidence()
+    failure_scenarios = {name: json.loads((ev / (name + '.json')).read_text()) for name in ('import-inert', 'staff-access', 'contention')}
+    summary = {'schemaVersion': 3, 'acceptance': 'evidence-verified', 'group': GROUP,
+               'observedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'prefix': prefix,
+               'qualification': {'kvm': ACCEL == 'kvm', 'productionAuthority': False, 'productionEquivalence': False},
+               'scenarios': {'gitops': {'sourceRevisions': [{k: r[k] for k in ('revision', 'digest', 'purpose', 'gitHead', 'contentSumsSHA256', 'files')} for r in flux_revisions],
+                                        'evidence': list(flux_files)},
+                             'failureScenarios': failure_scenarios, 'custodyCRDRules': custody_rules},
+               'runtimePodMemoryEvents': {key: int(value) for key, value in memory_events.items()},
+               'nodeMemoryEvents': {node: {key: int(value) for key, value in e.items()} for node, e in node_events.items()}}
+    (ev / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
+    print('evidence: sanitized summary ' + str(ev / 'summary.json') + ' (flux group)')
+    sys.exit(0)
+
 raw = s / 'provider-private'
 ops, installs, wipes, custody, interrupt, receipts, starts, denials = (redfish_provider if REDFISH else libvirt_provider)()
 
@@ -349,19 +470,25 @@ worker_jobs = []
 for job in jobs:
     handoff = job['metadata']['labels']['fleet.datumapis.com/handoff']
     conditions = sorted([c['type'], c['status'], c.get('reason', '')] for c in job['status'].get('conditions', []))
-    if ['Complete', 'True', 'CompletionsReached'] not in conditions:
-        fail('worker Job not Complete: ' + job['metadata']['name'])
     job_pods = kget('-n', 'fleet-site', 'get', 'pods', '-l', 'batch.kubernetes.io/controller-uid=' + job['metadata']['uid'])['items']
     exits = [next((c['state']['terminated']['exitCode'] for c in p['status'].get('containerStatuses', []) if 'terminated' in c.get('state', {})), None) for p in job_pods]
-    if exits.count(0) != 1:
-        fail('worker Job without exactly one successful Pod: ' + job['metadata']['name'])
     operation = handoffs[handoff]['operation']
-    worker_jobs.append({'job': job['metadata']['name'], 'uid': job['metadata']['uid'], 'operationID': operation['uid'], 'kind': operation['kind'], 'name': operation['name'],
+    # Dispatch was disabled after the commission phase and enabled again, and
+    # the graph lifecycle recreates every worker, so kro recreated the
+    # finished commissioning's Job. It replays a verified no-op, or, once a
+    # newer operation raised the Device's fence, the site refuses it at exit
+    # 65 before reading anything, and the Job fails without a retry.
+    fenced = operation['kind'] == 'DeviceCommissioning' and ['Failed', 'True', 'PodFailurePolicy'] in conditions and exits and set(exits) == {65}
+    if not fenced and ['Complete', 'True', 'CompletionsReached'] not in conditions:
+        fail('worker Job not Complete: ' + job['metadata']['name'])
+    if not fenced and exits.count(0) != 1:
+        fail('worker Job without exactly one successful Pod: ' + job['metadata']['name'])
+    worker_jobs.append({'job': job['metadata']['name'], 'uid': job['metadata']['uid'], 'operationID': harness.operation_key(operation['kind'], operation['name'], handoffs[handoff]['fence']), 'kind': operation['kind'], 'name': operation['name'],
                         'fence': handoffs[handoff]['fence'], 'conditions': conditions, 'succeeded': job['status'].get('succeeded', 0), 'failed': job['status'].get('failed', 0),
                         'pods': [{'uid': p['metadata']['uid'], 'phase': p['status'].get('phase'), 'exitCode': e} for p, e in zip(job_pods, exits)],
                         'serviceAccount': job['spec']['template']['spec']['serviceAccountName'], 'podReplacementPolicy': job['spec'].get('podReplacementPolicy'),
                         'podFailurePolicy': job['spec'].get('podFailurePolicy'), 'backoffLimit': job['spec'].get('backoffLimit'),
-                        'activeDeadlineSeconds': job['spec'].get('activeDeadlineSeconds'), 'createdBy': job['metadata']['labels'].get('kro.run/node-id')})
+                        'activeDeadlineSeconds': job['spec'].get('activeDeadlineSeconds'), 'createdBy': job['metadata']['labels'].get('kro.run/node-id'), 'fencedReplay': bool(fenced)})
 if REDFISH:
     # Every Redfish worker that ran: Redfish provider, no hypervisor path.
     for job in jobs:
@@ -372,9 +499,13 @@ if REDFISH:
         if env.get('FLEET_SITE_PROVIDER') != 'redfish' or 'FLEET_LIBVIRT_URI' in env or any('libvirt' in m or 'lab-disks' in m for m in mounts) or any('hostPath' in v for v in pod.get('volumes', [])):
             fail('a Redfish worker Job had a hypervisor path: ' + job['metadata']['name'])
 # One kro-created worker Job per admitted operation, at that operation's
-# fence, including the installation held at its deadline.
-held_job = (json.loads((s / 'deadline-install.json').read_text())['uid'], json.loads((s / 'deadline-hold.json').read_text())['fence'])
-if sorted((j['operationID'], j['fence']) for j in worker_jobs) != sorted([(o['operation'], o['fence']) for o in ops] + [held_job]) or any(j['createdBy'] != 'workers' for j in worker_jobs):
+# fence, including the installation held at its deadline, and one for the
+# commission phase's commissioning.
+held_job = (json.loads((s / 'deadline-install.json').read_text())['key'], json.loads((s / 'deadline-hold.json').read_text())['fence'])
+if [j['kind'] for j in worker_jobs].count('DeviceCommissioning') != 1:
+    fail('expected one worker Job for the commissioning, got %s' % [(j['kind'], j['name'], j['fence']) for j in worker_jobs])
+operation_jobs = [j for j in worker_jobs if j['kind'] != 'DeviceCommissioning']
+if sorted((j['operationID'], j['fence']) for j in operation_jobs) != sorted([(o['operation'], o['fence']) for o in ops] + [held_job]) or any(j['createdBy'] != 'workers' for j in worker_jobs):
     fail('expected one kro-created worker Job per operation at its fence, got %s' % [(j['kind'], j['name'], j['fence'], j['createdBy']) for j in worker_jobs])
 pvc = kget('-n', 'fleet-site', 'get', 'pvc', 'fleet-site-state')
 pv = kget('get', 'pv', pvc['spec']['volumeName'])
@@ -409,18 +540,7 @@ if pv['spec']['persistentVolumeReclaimPolicy'] != 'Retain' or sorted(deployments
     fail('site volume or Flux-owned shared Deployments not as expected')
 (ev / 'kubernetes-execution.json').write_text(json.dumps(execution, indent=2, sort_keys=True) + '\n')
 arch = out('docker', 'info', '--format', '{{.Architecture}}').strip()
-flux_files = ('flux-verify.json', 'flux-initial.json', 'flux-rbac-restore.json', 'flux-drift.json', 'flux-restart.json', 'flux-fail-closed.json', 'flux-retention.json', 'flux-final.json',
-              'flux-graph-lifecycle.json', 'flux-ownership-final.json', 'kro-rbac.json')
-for name in flux_files:
-    if not (ev / name).exists():
-        fail('missing Flux evidence ' + name)
-flux_revisions = json.loads((s / 'flux-revisions.json').read_text())
-final = json.loads((ev / 'flux-final.json').read_text())
-for cluster, snap in final.items():
-    if snap['sources']['flux-system/fleet-gitops']['artifactRevision'] != flux_revisions[-1]['fluxRevision']:
-        fail('%s did not end on the final source revision' % cluster)
-    if any(k['lastAppliedRevision'] != flux_revisions[-1]['fluxRevision'] or k['suspend'] for n, k in snap['kustomizations'].items()):
-        fail('%s has a Kustomization not at the final revision' % cluster)
+flux_revisions = flux_evidence()
 write_env = json.loads((s / 'gitops-environment.json').read_text())
 # The #174 failure scenarios, each written by hack/multiplane/scenarios.py.
 FAILURE_SCENARIOS = ('import-inert', 'staff-access', 'contention', 'release-waits', 'deadline-hold', 'deadline-settled', 'rebuild')
@@ -433,12 +553,12 @@ for name in FAILURE_SCENARIOS:
 summary = {
     # The evidence verified; the run is not finished. Only result.json, which
     # run.sh writes last, records whether the run passed.
-    'schemaVersion': 3, 'acceptance': 'evidence-verified',
+    'schemaVersion': 3, 'acceptance': 'evidence-verified', 'group': GROUP,
     'observedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'prefix': prefix,
     'qualification': {'nativeMiloProjectAPIs': True, 'actualKarmadaDeliveryAndReflection': True, 'realLocalPXE': True,
                       'kubernetesJobExecution': True, 'actualKroController': True, 'fluxReconciledServices': True,
-                      'kvm': False, 'uefi': False, 'productionAuthority': False, 'productionEquivalence': False},
-    'versions': {'milo': 'v0.32.5', 'karmada': 'v1.16.0', 'kro': 'v0.9.4', 'flux': 'v2.9.6', 'kindNode': 'v1.35.0', 'architecture': arch, 'guestArchitecture': 'amd64', 'accelerator': 'tcg', 'firmware': 'SeaBIOS/iPXE (legacy BIOS)'},
+                      'kvm': ACCEL == 'kvm', 'uefi': False, 'productionAuthority': False, 'productionEquivalence': False},
+    'versions': {'milo': 'v0.32.5', 'karmada': 'v1.16.0', 'kro': 'v0.9.4', 'flux': 'v2.9.6', 'kindNode': 'v1.35.0', 'architecture': arch, 'guestArchitecture': 'amd64', 'accelerator': ACCEL, 'firmware': 'SeaBIOS/iPXE (legacy BIOS)'},
     'scenarios': {
         'exclusiveContention': True,
         'partitionPublicReadyStayedFalse': True,
@@ -448,6 +568,7 @@ summary = {
                    'evidence': list(flux_files), 'siteImage': write_env['siteImage']},
         'installerStarts': starts,
         'reflectionRejections': list(REFLECTION_FAULTS),
+        'fluxScenarios': GROUP != 'release',
         'failureScenarios': failure_scenarios,
         'wrongLocationDeniedBeforeAllocation': json.loads((ev / 'wrong-location.json').read_text()),
         'custodyCRDRules': custody_rules,
@@ -458,7 +579,7 @@ summary = {
         'closedBootDenials': denials,
     },
     'operations': [{'operation': o['operation'], 'kind': o['kind'], 'name': o['name'], 'allocation': o['allocation'], 'fence': o['fence'], 'phase': o['phase'],
-                    'inputDigest': next((h['inputDigest'] for h in handoffs.values() if h['operation']['uid'] == o['operation']), None)} for o in ops],
+                    'inputDigest': next((h['inputDigest'] for h in handoffs.values() if harness.operation_key(h['operation']['kind'], h['operation']['name'], h['fence']) == o['operation']), None)} for o in ops],
     'projectRouting': routing, 'brokerWriteCompletion': True, 'guestEvidence': receipts,
     'runtimePodMemoryEvents': {key: int(value) for key, value in memory_events.items()},
     'cellNodeMemoryEvents': {key: int(value) for key, value in node_memory_events.items()},
@@ -471,6 +592,10 @@ summary = {
               'reflection faults injected with bootstrap credentials while the Karmada controller is stopped'],
     'privateArtifacts': 'state directory outside evidence/ contains authority; do not publish',
 }
+if RUNTIME == 'ci':
+    # A GitHub-hosted runner is a cloud VM: KVM there is nested virtualization,
+    # a qualification target separate from the Colima TCG runs and from hardware.
+    summary['qualification'].update(runtime='GitHub-hosted runner (CI mode)', physicalHardware=False)
 if REDFISH:
     summary['qualification'].update(redfishExecutor=True, dmtfRedfishInterfaceEmulator='1.2.2 (unmodified) + lab-only libvirt adapter', bootedWipeEnvironment=True,
                                     physicalHardware=False, physicalBMC=False, vendorRedfishQualified=False, bmcTLS=True, mediaSanitization=False)
@@ -482,10 +607,18 @@ if REDFISH:
     summary['seams'] = [x for x in summary['seams'] if 'root libvirtd' not in x] + [
         'DMTF Redfish Interface Emulator with a lab-only adapter in place of a physical BMC; libvirt/QEMU TCG VMs in place of servers',
         'Basic authentication over TLS pinned to a lab key generated per run, with synthetic per-Device credential Secrets enrolled by the harness (no rotation or vault)',
-        'static lab provisioning network (libvirt dnsmasq) with MAC-chained iPXE; MAC is routing, not authentication',
+        ('synchronized lab DHCP: Kea in the runtime Pod fed by the site reservation feed, boot addresses from IPAM (milo-os/ipam v0.6.0, its own PostgreSQL, quota off) '
+         'aggregated by the provider Milo API with a bootstrap-marked Available APIService, no relay or switch'
+         if SYNCED else 'static lab provisioning network (libvirt dnsmasq)') + ' with MAC-chained iPXE; MAC is routing, not authentication',
         'installation receipts read from a read-only serial-console capture (stand-in for SOL or an installer callback)',
         'trusted graph authors: worker Jobs list the site BMC credential Secrets; only the runtime and the lab BMC hold the libvirt socket',
         'one allocatable lab target; the site store fences each Device separately']
+    if SYNCED:
+        service = json.loads((ev / 'ipam.json').read_text())
+        summary['scenarios']['bootAddresses'] = {'evidence': ['ipam.json', 'redfish-dhcp.json'], 'ipam': service['service'], 'image': service['image'], 'imageID': service['imageID'],
+                                                 'storage': service['storage'], 'quota': service['quota'], 'pool': service['pool']['spec']['cidr'],
+                                                 'operations': [{k: o[k] for k in ('kind', 'name', 'address')} | {'allocation': o['ipam']['allocation']} for o in published],
+                                                 'claimsRemaining': 0, 'allocationsRemaining': 0, 'poolCapacityAfter': dhcp['poolCapacityAfter']}
 (ev / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
 for name in ('source-SHA256SUMS', 'sysctl.json'):
     if (s / name).exists():
