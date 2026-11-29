@@ -51,7 +51,6 @@ spec:
   machineClassRef: {name: standard-metal}
   machineProfileRef: {name: general-purpose-24c-128g}
   locationRef: {name: us-central-1}
-  powerState: "Off"
 ---
 apiVersion: metal.datumapis.com/v1alpha1
 kind: Machine
@@ -60,7 +59,6 @@ spec:
   machineClassRef: {name: standard-metal}
   machineProfileRef: {name: general-purpose-24c-128g}
   locationRef: {name: us-central-1}
-  powerState: "Off"
 ---
 apiVersion: metal.datumapis.com/v1alpha1
 kind: Installation

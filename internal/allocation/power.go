@@ -34,9 +34,12 @@ func PowerAction(state string) (ops.PowerAction, error) {
 // a refused one is not created again until the generation changes. It is
 // due only when powerState differs from the Machine's observed power, which
 // the power projector alone writes, or when a request for another action has
-// not run yet. Power not yet observed, or Unknown, differs from nothing:
-// every Machine defaults to Off, and a server is not forced off before its
-// power is known. A generation runs at most one power operation, so power
+// not run yet. An unset powerState leaves the Machine's power unmanaged, so
+// nothing is created whatever the server's state. A request created before
+// powerState was cleared still runs: clearing it creates nothing to replace
+// that request. Power not yet observed, or
+// Unknown, differs from nothing, so a server is not forced to a state before
+// its power is known. A generation runs at most one power operation, so power
 // that drifts after it succeeded, as after a crash, is not corrected until the
 // generation changes.
 //

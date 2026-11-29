@@ -272,10 +272,17 @@ type powered struct {
 // Device, and projects its observed power.
 func (e *env) allocatePowered(n int) *powered {
 	e.t.Helper()
+	return e.allocateWithPower(n, "Off")
+}
+
+// allocateWithPower is allocatePowered with the Machine's powerState, which
+// may be unset.
+func (e *env) allocateWithPower(n int, state string) *powered {
+	e.t.Helper()
 	e.server(n)
 	object := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("machine-%d", n), Namespace: "default"}, Spec: fleetv1.MachineSpec{
 		MachineClassRef: fleetv1.LocalReference{Name: e.class.Name}, MachineProfileRef: fleetv1.LocalReference{Name: e.profile.Name},
-		LocationRef: fleetv1.LocalReference{Name: "location-example"}, PowerState: "Off",
+		LocationRef: fleetv1.LocalReference{Name: "location-example"}, PowerState: state,
 	}}
 	e.create(object)
 	owner := machine(n)
@@ -415,9 +422,8 @@ func TestCustomerPower(t *testing.T) {
 			t.Fatalf("an operation was created with nothing to change: %s", operation.Name)
 		}
 		p.want("On")
-		// Before the projector reports power, nothing is due: every Machine
-		// defaults to Off, and a server is not forced to a state before its
-		// power is known.
+		// Before the projector reports power, nothing is due: a server is not
+		// forced to a state before its power is known.
 		unobserved := p.machine.DeepCopyObject().(*fleetv1.Machine)
 		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(p.machine), unobserved); err != nil {
 			t.Fatal(err)
@@ -462,6 +468,52 @@ func TestCustomerPower(t *testing.T) {
 		e.discover(p.device)
 		if observed := p.project(); observed != "On" {
 			t.Fatalf("observed power after discovery read it again = %q", observed)
+		}
+	})
+
+	t.Run("a Machine with no powerState leaves its power unmanaged until it asks", func(t *testing.T) {
+		p := e.allocateWithPower(19, "")
+		// The API server applies no default: unset stays unset.
+		if p.machine.Spec.PowerState != "" {
+			t.Fatalf("powerState = %q", p.machine.Spec.PowerState)
+		}
+		install, err := e.allocator.Install(e.ctx, p.allocation, allocation.Installation{Installation: e.installation(19, "debian-12", "")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if phase := e.ended(install); phase != ops.PhaseSucceeded {
+			t.Fatalf("installation ended %s", phase)
+		}
+		// The installed server boots, so it is on, and discovery reads it.
+		p.setServer(func(s *simwork.Server) { s.Power = "On" })
+		time.Sleep(1100 * time.Millisecond)
+		e.discover(p.device)
+		if observed := p.project(); observed != "On" {
+			t.Fatalf("observed power = %q", observed)
+		}
+		if operation := p.power(); operation != nil {
+			t.Fatalf("an unmanaged Machine created %s", operation.Name)
+		}
+		var operations ops.DevicePowerOperationList
+		if err := e.admin.List(e.ctx, &operations, client.InNamespace(namespace)); err != nil {
+			t.Fatal(err)
+		}
+		for _, operation := range operations.Items {
+			if reference := operation.Spec.Authority.AllocationRef; reference != nil && reference.Name == p.allocation.Name {
+				t.Fatalf("power operation %s exists for an unmanaged Machine", operation.Name)
+			}
+		}
+		// Once it asks for Off, the server that is on is forced off.
+		p.want("Off")
+		operation := p.power()
+		if operation == nil || operation.Spec.Action != ops.PowerForceOff {
+			t.Fatalf("operation = %+v", operation)
+		}
+		if phase := e.ended(operation); phase != ops.PhaseSucceeded {
+			t.Fatalf("power ended %s: %s", phase, operation.Status.Message)
+		}
+		if simwork.State(p.server()) != ops.PowerStateOff {
+			t.Fatalf("server = %+v", p.server())
 		}
 	})
 

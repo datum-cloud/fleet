@@ -51,6 +51,14 @@ type Options struct {
 	Wait time.Duration
 }
 
+// matchesFixture reports whether a claim asks for the configured synthetic
+// fixture. Its server is off, so power may be unset, leaving it unmanaged,
+// or Off, but not On.
+func (o Options) matchesFixture(spec fleetv1.MachineSpec) bool {
+	return spec.LocationRef.Name == o.LocationName && spec.MachineClassRef.Name == o.ClassName && spec.MachineProfileRef.Name == o.ProfileName &&
+		len(spec.NetworkInterfaces) == 0 && (spec.PowerState == "" || spec.PowerState == "Off")
+}
+
 func DefaultOptions() Options {
 	return Options{
 		ProviderNamespace: "fleet-provider",
@@ -334,8 +342,7 @@ func (r Runner) prepareClaim(ctx context.Context, namespaceName string) (claim, 
 	if err != nil {
 		return claim{}, err
 	}
-	spec := current.claim.Spec
-	if spec.LocationRef.Name != r.Options.LocationName || spec.MachineClassRef.Name != r.Options.ClassName || spec.MachineProfileRef.Name != r.Options.ProfileName || len(spec.NetworkInterfaces) != 0 || spec.PowerState != "Off" {
+	if !r.Options.matchesFixture(current.claim.Spec) {
 		return claim{}, errors.New("the claim does not match the configured synthetic fixture")
 	}
 	if !contains(current.claim.Finalizers, allocation.MachineFinalizer) {
