@@ -299,13 +299,20 @@ class AdapterTest(unittest.TestCase):
             self.assertIsNone(self.media('CD1')['file'])
             # Boot once from CD while the fetch runs.
             self.app.patch(system, headers=AUTH, json={'Boot': {'BootSourceOverrideTarget': 'Cd', 'BootSourceOverrideEnabled': 'Once'}})
-            before = len(starts())
+            before, reset = len(starts()), self.app.get(system, headers=AUTH).json['LastResetTime']
+            time.sleep(1.1)
             self.assertEqual(post('/Actions/ComputerSystem.Reset', {'ResetType': 'On'}), 204)
             self.assertEqual(self.audit()[-1]['effect'], 'started:cdrom')
             self.assertEqual(self.app.get(system, headers=AUTH).json['PowerState'], 'On')
             self.assertEqual(len(starts()), before, 'the target started before its medium was fetched')
+            # The reset time moves when the reset is accepted, not at the
+            # later start.
+            accepted = self.app.get(system, headers=AUTH).json['LastResetTime']
+            self.assertGreater(accepted, reset)
+            time.sleep(1.1)
             release.set()
             self.until('the target never started', lambda: len(starts()) == before + 1)
+            self.assertEqual(self.app.get(system, headers=AUTH).json['LastResetTime'], accepted)
             domain = virsh_state()['domains']['fleet-lab-target-a']
             self.assertEqual((domain['starts'][-1], domain['media']), ('cdrom', [self.media('CD1')['file']]))
             self.assertEqual(self.app.get(system, headers=AUTH).json['Boot']['BootSourceOverrideEnabled'], 'Disabled')

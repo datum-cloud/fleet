@@ -16,7 +16,8 @@ authentication. This module, loaded into the same Flask process, adds only:
     firmware.json, which upstream does not serve, so a commissioning plan's
     firmware baseline can be checked against the lab;
   * LastResetTime, persisted per System and moved forward each time a reset
-    starts the domain;
+    starts the domain, or, for a power-on that waits for media, when the
+    reset is accepted;
   * VirtualMedia on each System: two CD devices with InsertMedia, which
     accepts the mount at once and then fetches the image over HTTPS,
     verifying the lab media service's CA, as a BMC does, and EjectMedia,
@@ -291,9 +292,12 @@ class Lab:
     def defer_power_on(self, sid):
         """Power on once the System's media fetches end, within MEDIA_WAIT, as a
         server whose firmware waits for its virtual media. Called under LOCK;
-        a ForceOff in the meantime cancels it. Returns the boot device."""
+        a ForceOff in the meantime cancels it. The reset time is the time the
+        reset was accepted, as a BMC reports it, not the later start. Returns
+        the boot device."""
         token = os.urandom(8).hex()
         self.pending[sid] = token
+        self.stamp_reset(sid)
 
         def run():
             # Every fetch of the System counts, including one that starts
@@ -307,7 +311,7 @@ class Lab:
                             return
                         del self.pending[sid]
                         try:
-                            self.power_on(sid)
+                            self.power_on(sid, stamp=False)
                         except LibvirtError as e:
                             print('fleet-lab-adapter: %s deferred power-on failed: %s' % (sid, e), file=sys.stderr, flush=True)
                         return
@@ -318,7 +322,12 @@ class Lab:
             return {'Pxe': 'network', 'Hdd': 'hd', 'Cd': 'cdrom'}[override['BootSourceOverrideTarget']]
         return 'hd'
 
-    def power_on(self, sid):
+    def stamp_reset(self, sid):
+        # The System came out of a reset now, as a BMC reports it.
+        self.last_reset[sid] = now()
+        atomic_write(self.reset_path, self.last_reset)
+
+    def power_on(self, sid, stamp=True):
         t, boot = self.targets[sid], 'hd'
         override = self.nvram[sid]
         if override['BootSourceOverrideEnabled'] == 'Once' and override['BootSourceOverrideTarget'] in ('Pxe', 'Hdd', 'Cd'):
@@ -329,9 +338,8 @@ class Lab:
         require_accelerator()
         virsh('define', '/dev/stdin', input=domain_xml(t, boot, self.media[sid]))
         virsh('start', t['domain'])
-        # The System came out of a reset now, as a BMC reports it.
-        self.last_reset[sid] = now()
-        atomic_write(self.reset_path, self.last_reset)
+        if stamp:
+            self.stamp_reset(sid)
         return boot
 
 
