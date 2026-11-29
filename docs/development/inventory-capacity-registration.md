@@ -558,8 +558,13 @@ webhook was installed.
   unreachable service blocks writes to inventory-backed capacity, including
   the projector's status writes, and nothing else: unmarked capacity, Device,
   namespace and Project writes do not pass through the registration webhook.
+- `config/milo` also includes the fail-closed
+  [Machine power webhook](device-custody.md#machine-power) on the same
+  service. It matches only Machine status writes that change `status.power`,
+  so an unreachable service also blocks power changes, and no other Machine
+  write.
 - The same server serves the creator webhook for Device operations. Its
-  `--client-identities` pin applies to both, so until an environment sets the
+  `--client-identities` pin applies to all three webhooks, so until an environment sets the
   real API-server identities, the base manifest's placeholder refuses every
   caller: no capacity registration and no operation create succeeds. `args`
   is a list, so an overlay replaces it as a whole.
@@ -595,12 +600,16 @@ Environment-owned inputs, none of which this repository supplies:
 2. Supply `fleet-registration-tls` with `tls.crt`, `tls.key` and a dedicated
    `client-ca.crt`. Configure Milo's admission webhook client with an
    API-server client certificate signed by that CA, patch the webhook URL for
-   reachability, and set `clientConfig.caBundle` to the serving CA.
+   reachability, and set `clientConfig.caBundle` to the serving CA. Do the
+   same for the Machine power webhook, or every power change fails closed.
 3. Keep `--provider-projects` equal to the complete provider scope. Set
    `--client-identities` to the subjects of the API-server webhook client
    certificates, and `--capacity-projectors` to the capacity projector's
    username. The projector writes status through the provider project, so
    its requests carry the project context the webhook requires.
+   Before a power projector runs against the root, set `--machine-power-writer`
+   to the username Milo reports for the manager in a routed project request.
+   A mismatch refuses every power change.
 4. Decide whether the Milo root you apply includes
    `config/components/device-deletion-protection`. With it, the only Device
    deletes admitted are of Retired Devices, of Devices in a deleting namespace,
