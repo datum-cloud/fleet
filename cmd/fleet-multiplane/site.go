@@ -16,6 +16,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
 	"go.datum.net/fleet/internal/site/fixture"
@@ -267,7 +268,7 @@ func redfishKinds(work redfishwork.Config, burnIn string) map[string]site.Kind {
 
 // boot serves network boots, the DHCP reservation feed, or probes that
 // every closed admission is denied.
-func boot(command, origin, extraMAC, syncToken, tlsCert, tlsKey string) error {
+func boot(command, origin, extraMAC, syncToken, tlsCert, tlsKey, deliveryFile string) error {
 	store, err := openStore()
 	if err != nil {
 		return err
@@ -305,7 +306,11 @@ func boot(command, origin, extraMAC, syncToken, tlsCert, tlsKey string) error {
 		if err != nil {
 			return err
 		}
-		enrollment, err := feedEnrollment([]byte(os.Getenv("FLEET_REDFISH_ENROLLMENT")))
+		declaration, err := os.ReadFile(deliveryFile)
+		if err != nil {
+			return fmt.Errorf("the site enrollment's delivery declaration: %w", err)
+		}
+		enrollment, err := feedEnrollment([]byte(os.Getenv("FLEET_REDFISH_ENROLLMENT")), declaration)
 		if err != nil {
 			return err
 		}
@@ -334,15 +339,24 @@ func boot(command, origin, extraMAC, syncToken, tlsCert, tlsKey string) error {
 }
 
 // feedEnrollment is the enrollment the DHCP reservation feed serves. Only a
-// site whose enrollment has synced DHCP has a feed; the default, static,
-// leaves DHCP to the site and starts no feed.
-func feedEnrollment(raw []byte) (redfish.Enrollment, error) {
+// site whose enrollment has synced DHCP and declares network boot has a
+// feed. The defaults, static DHCP and no declaration, leave DHCP to the site
+// and start no feed, and a site that declares only virtual media never
+// network-boots, so it starts none either.
+func feedEnrollment(raw, declaration []byte) (redfish.Enrollment, error) {
 	enrollment, err := redfish.ParseEnrollment(raw)
 	if err != nil {
 		return redfish.Enrollment{}, err
 	}
 	if enrollment.DHCP != redfish.DHCPSynced {
 		return redfish.Enrollment{}, errors.New("the DHCP reservation feed serves only a site whose enrollment has synced DHCP")
+	}
+	offered, err := custody.ParseOffered(declaration)
+	if err != nil {
+		return redfish.Enrollment{}, fmt.Errorf("the site enrollment's delivery declaration: %w", err)
+	}
+	if !custody.NetworkBootOffered(offered) {
+		return redfish.Enrollment{}, errors.New("the DHCP reservation feed serves only a site whose enrollment declares network boot")
 	}
 	return enrollment, nil
 }

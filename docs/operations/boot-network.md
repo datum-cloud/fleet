@@ -528,13 +528,23 @@ CI. ISC builds the Kea image for `linux/amd64` only.
 
 Synchronized DHCP is off by default. Outside the opt-in roots below, no
 overlay or site base includes either component, a site enrollment must name
-its `dhcp` mode, and the feed refuses to start for a `static` enrollment. In
-CI,
+its `dhcp` mode, and the feed refuses to start for a `static` enrollment. It
+also refuses to start unless the site's delivery declaration, which it reads
+from the `fleet-site-delivery` ConfigMap at start, offers network boot. No
+packaged root declares any method, so a site offers nothing until its
+environment declares one. A site that declares only virtual media never
+starts the feed, and admission refuses every network boot there, including
+wipes and commissionings. Including the DHCP component is itself a site's
+choice of network boot: without a feed, its Kea instances hold no
+reservation and answer no server. A site that stops declaring network boot
+admits no new network boot, while the operations already admitted finish,
+so a running feed keeps serving them until its next restart. In CI,
 `hack/validate-network-boot-inactive.sh` renders every kustomization root under
 `config/`. It checks that only the DHCP components, their example and the
 Redfish lab's synchronized mode render a Kea server, the synchronizer, the
-feed, a UDP 67 listener, or a synced enrollment or lab switch, and that only
-the boot address roles grant IPAM permissions.
+feed, a UDP 67 listener, or a synced enrollment or lab switch, that only the
+boot address roles grant IPAM permissions, and that no root declares
+delivery methods.
 
 ## Network operations requirements
 

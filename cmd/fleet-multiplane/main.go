@@ -41,7 +41,7 @@ func run() error {
 	handoff := fs.String("handoff", "", "exact delivered handoff name (site-worker)")
 	origin := fs.String("origin", "", "boot listener origin to probe, http://IPv4:port (boot-denials; required)")
 	interval := fs.Duration("interval", 10*time.Second, "observation refresh interval (site-observer)")
-	deliveryFile := fs.String("delivery-methods", "", "the site enrollment's delivery declaration, a JSON list of offers (site-observer)")
+	deliveryFile := fs.String("delivery-methods", "", "the site enrollment's delivery declaration, a JSON list of offers (site-observer, dhcp-feed)")
 	configPath := fs.String("config", "", "private acceptance config JSON")
 	kubeconfig := fs.String("kubeconfig", "", "cell-local kubeconfig; default in-cluster ServiceAccount")
 	cell := fs.String("cell", "", "exact Karmada member name")
@@ -93,7 +93,7 @@ func run() error {
 		fmt.Println(image)
 		return nil
 	case "boot-service", "boot-denials", "dhcp-feed":
-		return boot(os.Args[1], *origin, *extraMAC, *syncToken, *tlsCert, *tlsKey)
+		return boot(os.Args[1], *origin, *extraMAC, *syncToken, *tlsCert, *tlsKey, *deliveryFile)
 	case "boot-withhold":
 		return armWithhold(fs.Arg(0))
 	case "media-stale":

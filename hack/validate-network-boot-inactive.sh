@@ -6,7 +6,10 @@
 # enrollment or lab switch with synced DHCP, or a grant of IPAM permissions
 # for boot address claims. Every other root, including every overlay an
 # environment deploys, renders none of them. Each opt-in root must render one,
-# so the list stays exact.
+# so the list stays exact. No root declares a site's delivery methods: the
+# fleet-site-delivery ConfigMap carries only the environment's substitution,
+# so a site offers nothing, network boot included, until its environment
+# declares it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 opt_in=(
@@ -107,13 +110,18 @@ for root in roots:
         continue
     parts = set()
     for doc in yaml.safe_load_all(render.stdout):
-        if doc:
-            parts |= found(doc)
+        if not doc:
+            continue
+        parts |= found(doc)
+        if doc.get('kind') == 'ConfigMap' and (doc.get('metadata') or {}).get('name') == 'fleet-site-delivery':
+            methods = {**(doc.get('data') or {}), **(doc.get('binaryData') or {})}
+            if methods != {'methods': '${FLEET_SITE_DELIVERY_METHODS}'}:
+                failures.append('%s declares delivery methods %s; only the environment may' % (root, methods))
     if root in opt_in and not parts:
         failures.append('%s is listed as opt in but renders no synchronized DHCP' % root)
     if root not in opt_in and parts:
         failures.append('%s renders %s, which only an opt-in root may' % (root, ', '.join(sorted(parts))))
 if failures:
     sys.exit('FAIL network boot inactive by default:\n  ' + '\n  '.join(failures))
-print('PASS network boot inactive by default: %d roots render no synchronized DHCP or IPAM grant; only the %d opt-in roots do' % (len(roots) - len(opt_in), len(opt_in)))
+print('PASS network boot inactive by default: %d roots render no synchronized DHCP or IPAM grant; only the %d opt-in roots do; no root declares delivery methods' % (len(roots) - len(opt_in), len(opt_in)))
 PY
