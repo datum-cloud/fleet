@@ -23,9 +23,12 @@ type AccessPolicy struct {
 	ConsoleModes []string `json:"consoleModes,omitempty"`
 	PowerControl bool     `json:"powerControl,omitempty"`
 }
+
+// SourceReference names the provider class a published class copies: the
+// provider that publishes it, as a typed reference, and the class's name.
 type SourceReference struct {
-	Project string `json:"project"`
-	Name    string `json:"name"`
+	PublisherRef TypedReference `json:"publisherRef"`
+	Name         string         `json:"name"`
 }
 type ProfilePolicy struct {
 	AllowedProfiles []LocalReference    `json:"allowedProfiles,omitempty"`
@@ -202,6 +205,16 @@ type MachineSpec struct {
 	InitialInstallationRef *LocalReference           `json:"initialInstallationRef,omitempty"`
 	NetworkInterfaces      []NetworkInterfaceRequest `json:"networkInterfaces,omitempty"`
 	PowerState             string                    `json:"powerState,omitempty"`
+	// Creator is the authenticated caller that created the Machine. Fleet's
+	// admission webhooks set it on create and refuse any other value or any
+	// change, so a client cannot choose it.
+	Creator *MachineCreator `json:"creator,omitempty"`
+}
+
+// MachineCreator names the caller that created a Machine.
+type MachineCreator struct {
+	Username string `json:"username"`
+	UID      string `json:"uid"`
 }
 type NamespacedReference struct {
 	Namespace string `json:"namespace,omitempty"`
@@ -335,22 +348,165 @@ type InstallationStatus struct {
 	Conditions  []metav1.Condition `json:"conditions,omitempty"`
 }
 
-// MachineAllocation is a protected, service-owned record. Its generated name is
-// the allocation identity. The spec is immutable and release is terminal.
+// MachineAllocation is a protected, service-owned record in the provider
+// project, in the namespace of its Device. It holds an allocation's private
+// facts: which Machine holds which Device, the contract Fleet accepted, the
+// hardware it saw, and the authority it acted on. Nothing secret is on it.
+// Its name derives from the Machine's UID, so each Machine gets one
+// allocation. Fleet writes the spec once and the API server keeps it
+// immutable; status carries the lifecycle, and release is terminal.
 type MachineAllocationSpec struct {
-	MachineRef         ProjectNamespacedReference `json:"machineRef"`
-	MachineCapacityRef NamespacedReference        `json:"machineCapacityRef"`
+	// ConsumerRef is the consumer the Machine belongs to: a Milo Project, or
+	// a Namespace in standalone mode. It stays in spec because release needs
+	// it after the consumer is deleted.
+	ConsumerRef        TypedReference            `json:"consumerRef"`
+	MachineRef         AllocatedMachineReference `json:"machineRef"`
+	MachineCapacityRef NamespacedReference       `json:"machineCapacityRef"`
+	DeviceRef          AllocatedDeviceReference  `json:"deviceRef"`
+	Accepted           AcceptedContract          `json:"accepted"`
+	// Hardware is the capacity's hardware when Fleet allocated it.
+	Hardware  Hardware            `json:"hardware"`
+	Authority AllocationAuthority `json:"authority"`
+	// QuotaClaimRef names the quota claim Fleet reserved before the
+	// allocation, in the Machine's namespace. It is absent where no quota
+	// system serves the consumer.
+	QuotaClaimRef *LocalReference `json:"quotaClaimRef,omitempty"`
+	// CleaningPolicyDigest pins the cleaning policy record the release
+	// wipes under.
+	CleaningPolicyDigest string `json:"cleaningPolicyDigest"`
+	// BootInterface and TargetDisks are what installations and wipes for
+	// this allocation use.
+	BootInterface string   `json:"bootInterface"`
+	TargetDisks   []string `json:"targetDisks"`
 }
 
-type ProjectNamespacedReference struct {
-	Project   string `json:"project"`
+// Labels that pin the object incarnations a MachineAllocation was made for.
+// No spec holds an object UID: the allocation's name hashes the consumer
+// project and Machine UIDs, and these labels let a reader confirm them, so a
+// same-name Machine, project or Device never inherits the allocation.
+const (
+	LabelMachineUID  = "fleet.datumapis.com/machine-uid"
+	LabelConsumerUID = "fleet.datumapis.com/consumer-uid"
+	LabelDeviceUID   = "fleet.datumapis.com/device-uid"
+)
+
+// TypedReference names an object by API group, kind and name, with no UID,
+// in the shape of Milo's ResourceClaim consumerRef. An empty APIGroup is the
+// core group.
+type TypedReference struct {
+	APIGroup string `json:"apiGroup"`
+	Kind     string `json:"kind"`
+	Name     string `json:"name"`
+}
+
+// AllocatedMachineReference names the Machine within its consumer. The
+// incarnation is in the allocation's name and labels.
+type AllocatedMachineReference struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
 }
 
+// AllocatedDeviceReference names the Device in the allocation's namespace.
+// The incarnation is in the allocation's device-uid label.
+type AllocatedDeviceReference struct {
+	Name string `json:"name"`
+}
+
+// AcceptedContract is the class and profile Fleet accepted, with the exact
+// CPU and memory it allocated against.
+type AcceptedContract struct {
+	MachineClassRef   ContentReference  `json:"machineClassRef"`
+	MachineProfileRef ContentReference  `json:"machineProfileRef"`
+	CPU               CPURequirement    `json:"cpu"`
+	Memory            MemoryRequirement `json:"memory"`
+}
+
+// ContentReference pins an object's content by its generation and a digest
+// of its spec, which also tells same-name recreations apart.
+type ContentReference struct {
+	Name       string `json:"name"`
+	Generation int64  `json:"generation"`
+	// Digest is "sha256:<hex>" over the object's complete spec.
+	Digest string `json:"digest"`
+}
+
+// AllocationAuthority is the admission decision Fleet acted on.
+type AllocationAuthority struct {
+	Principal string `json:"principal"`
+	Decision  string `json:"decision"`
+}
+
+// MachineAllocation phases.
+const (
+	AllocationPending   = "Pending"
+	AllocationActive    = "Active"
+	AllocationReleasing = "Releasing"
+	AllocationReleased  = "Released"
+)
+
 type MachineAllocationStatus struct {
-	Phase      string             `json:"phase,omitempty"`
+	Phase string `json:"phase,omitempty"`
+	// Wipe is the latest DeviceWipe the release created.
+	Wipe *WipeReference `json:"wipe,omitempty"`
+	// BootClaims are the boot claims the allocator made for its
+	// operations, each recorded before the claim is created and removed
+	// only once its release is verified.
+	BootClaims []BootClaimRecord `json:"bootClaims,omitempty"`
+	// Network is the allocation's attached interfaces. The Metal provider
+	// is its only writer.
+	Network    *AllocationNetwork `json:"network,omitempty"`
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// BootClaimRecord is one boot claim an allocation's requester made for an
+// operation, by the operation's kind and name and the claim's typed
+// reference.
+type BootClaimRecord struct {
+	OperationKind string         `json:"operationKind"`
+	Operation     string         `json:"operation"`
+	Claim         TypedReference `json:"claim"`
+}
+
+// AllocationNetwork records each Machine interface Fleet asked NSO to
+// attach, the physical attachment point it named, and the interface claim
+// it created. A network owner's realizer checks an attachment point against
+// this record before it connects a switch port.
+type AllocationNetwork struct {
+	Interfaces []AllocatedInterface `json:"interfaces,omitempty"`
+}
+
+// AllocatedInterface is one Machine interface on the allocated Device.
+type AllocatedInterface struct {
+	// Name is the Machine interface, which is also the MachineProfile slot
+	// and the Device inventory interface.
+	Name       string              `json:"name"`
+	Network    NamespacedReference `json:"network"`
+	Attachment AttachmentPoint     `json:"attachment"`
+	// Claim is the NSO interface claim. Its name is recorded before Fleet
+	// creates it and its UID after, so a crash between the two is recovered
+	// by name.
+	Claim ClaimReference `json:"claim"`
+}
+
+// AttachmentPoint is where a host interface meets the network: its MAC, from
+// Device inventory, and the switch port inventory's cable record lands it on.
+type AttachmentPoint struct {
+	MACAddress string `json:"macAddress"`
+	Switch     string `json:"switch"`
+	Port       string `json:"port"`
+}
+
+// ClaimReference names an interface claim, and its UID once created.
+type ClaimReference struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	UID       string `json:"uid,omitempty"`
+}
+
+// WipeReference names a release's DeviceWipe and its step.
+type WipeReference struct {
+	Name string `json:"name"`
+	Step int32  `json:"step"`
 }
 
 type MachineAllocation struct {

@@ -19,22 +19,65 @@ import sys
 import time
 
 PROFILE = os.environ.get('FLEET_MULTIPLANE_PROFILE', 'fleet-acceptance-tcg')
-CONTEXT = 'colima-' + PROFILE
+# Run parameters (docs/operations/multiplane.md#ci-mode). The defaults are the
+# task-owned Colima profile: an arm64 runtime running the amd64 guest under
+# TCG. CI mode uses a disposable GitHub-hosted runner's own Docker daemon.
+RUNTIME = os.environ.get('FLEET_MULTIPLANE_RUNTIME', 'colima')
+CONTEXT = os.environ.get('FLEET_MULTIPLANE_DOCKER_CONTEXT', 'colima-' + PROFILE)
+ARCH = os.environ.get('FLEET_MULTIPLANE_ARCH', 'arm64')
+ACCEL = os.environ.get('FLEET_MULTIPLANE_ACCEL', 'tcg')
+# Scenario group: all runs every scenario in one topology. CI shards a suite
+# into flux and release, each on its own runner after the same setup and core
+# install scenarios, and requires both to pass.
+GROUP = os.environ.get('FLEET_MULTIPLANE_GROUP', 'all')
+GROUPS = ('all', 'flux', 'release')
+DOCKER_ARCHITECTURES = {'arm64': ('aarch64', 'arm64'), 'amd64': ('x86_64', 'amd64')}
+CI_ENDPOINT = 'unix:///var/run/docker.sock'
 EXIT_PASSED, EXIT_FAILED, EXIT_PREFLIGHT, EXIT_BLOCKED, EXIT_TIMEOUT, EXIT_USAGE = 0, 1, 2, 3, 4, 64
 STATUS_BY_EXIT = {EXIT_PASSED: 'passed', EXIT_FAILED: 'failed', EXIT_PREFLIGHT: 'preflight-failed',
                   EXIT_BLOCKED: 'blocked', EXIT_TIMEOUT: 'timeout', EXIT_USAGE: 'usage'}
+# A run or phase ended by a signal exits 128 plus the signal number.
+INTERRUPT_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+# run.sh writes these markers as its last act, so exit 0 without one is an
+# interrupted run, never a pass.
+COMPLETED, PREFLIGHT_COMPLETED = 'completed', 'preflight-completed'
+
+
+class Interrupted(Exception):
+    pass
 DEBIAN = 'debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc'
 # Subcommands and errors the live harness depends on. A missing one blocks before any resource exists.
-REQUIRED_SOURCE_MARKERS = tuple('"%s"' % c for c in ('seed', 'allocate', 'admit-install', 'install', 'release', 'release-b', 'reuse',
-                                                     'asset', 'image', 'boot-service', 'boot-denials', 'site-worker', 'site-observer')) + ('multiplane.ErrLocationNotServed',)
-READINESS_PACKAGES = ('./internal/coordination', './internal/multiplane', './internal/localvm', './cmd/fleet-multiplane')
+REQUIRED_SOURCE_MARKERS = tuple('"%s"' % c for c in ('seed', 'commission', 'allocate', 'admit-install', 'install', 'release', 'release-b', 'reuse',
+                                                     'coordinator', 'image', 'boot-service', 'boot-denials', 'site-worker', 'site-observer',
+                                                     'admit-install-b', 'recovery-mismatch', 'probe-unallocatable', 'tenant-isolation')) + ('multiplane.ErrLocationNotServed',)
+READINESS_PACKAGES = ('./internal/coordination', './internal/custody', './internal/site/...', './internal/multiplane', './cmd/fleet-multiplane')
 # Redfish mode (run.sh --redfish) adds its executor and probe to the readiness gate.
 PROVIDER = os.environ.get('FLEET_SITE_PROVIDER', 'libvirt')
 if PROVIDER == 'redfish':
-    REQUIRED_SOURCE_MARKERS += ('"redfish-probe"', '"install-b"', 'redfish.Open()')
+    REQUIRED_SOURCE_MARKERS += ('"redfish-probe"', 'redfish.NewPinnedClient')
     READINESS_PACKAGES += ('./internal/redfish',)
-# Lab targets behind the Redfish emulator: System Id -> persistent libvirt domain.
-LAB_DOMAINS = {'System-1': 'fleet-lab-target-a', 'System-2': 'fleet-lab-target-b'}
+# The one Device the acceptance allocates, as the site store names it. In
+# Redfish mode it is enrolled as lab target A (System-1), a persistent domain.
+DEVICE = 'fleet-provider/synthetic-device-central-01'
+LAB_DOMAIN = 'fleet-lab-target-a'
+# The site store on the cell's retained volume (internal/site/store.go): one
+# directory per Device, named by the first 16 bytes of the Device's SHA-256.
+SITE_STORE = '/var/lib/fleet-local/site'
+
+
+def device_dir(device=DEVICE):
+    return SITE_STORE + '/devices/' + hashlib.sha256(device.encode()).hexdigest()[:32]
+
+
+STATE_PATH = device_dir() + '/state.json'
+RESULTS_DIR = device_dir() + '/results'
+# The journaled step that ends each kind, in either mode (internal/site/vmwork
+# and internal/site/redfishwork).
+FINAL_STEPS = {'DeviceInstallation': ('disk-verified',), 'DeviceWipe': ('wipe', 'wipe-verified')}
+# Provider-project custody records, read with the provider's bootstrap credential.
+CUSTODY_KINDS = ('devicecustodies.fleet.datumapis.com', 'deviceinstallations.fleet.datumapis.com', 'devicewipes.fleet.datumapis.com',
+                 'devicepoweroperations.fleet.datumapis.com', 'devicerecoveries.fleet.datumapis.com', 'devicecommissionings.fleet.datumapis.com', 'devicecommissioningplans.fleet.datumapis.com',
+                 'devicecommissioningplanapprovals.fleet.datumapis.com', 'machineallocations.metal.datumapis.com')
 
 
 def now():
@@ -84,10 +127,21 @@ def preflight(args):
     for tool in ('go', 'python3', 'openssl', 'docker', 'kind', 'kubectl', 'kustomize', 'curl', 'git'):
         check('tool:' + tool, shutil.which(tool), 'required on PATH')
     check('python>=3.12', sys.version_info >= (3, 12), sys.version.split()[0] + ' (evidence extraction uses the tarfile data filter)')
+    check('runtime-mode', RUNTIME in ('colima', 'ci'), 'FLEET_MULTIPLANE_RUNTIME=%s; colima or ci' % RUNTIME)
+    if RUNTIME == 'ci':
+        # The run adjusts host kernel settings and fills the Docker data root:
+        # only a disposable runner, never a workstation's daemon.
+        check('ci-runner', os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted',
+              'CI mode runs only on a disposable GitHub-hosted runner (GITHUB_ACTIONS=true, RUNNER_ENVIRONMENT=github-hosted)')
+    check('runtime-parameter:architecture', ARCH in DOCKER_ARCHITECTURES, 'FLEET_MULTIPLANE_ARCH=%s; arm64 or amd64' % ARCH)
+    # KVM runs the amd64 guest natively, so it needs an amd64 runtime.
+    accel_ok = ACCEL == 'tcg' or (ACCEL == 'kvm' and ARCH == 'amd64')
+    check('accelerator', accel_ok, 'FLEET_MULTIPLANE_ACCEL=%s; tcg, or kvm with an amd64 runtime' % ACCEL)
+    check('scenario-group', GROUP in GROUPS, 'FLEET_MULTIPLANE_GROUP=%s; %s' % (GROUP, ', '.join(GROUPS)))
 
     code, out, _ = capture(['docker', 'context', 'inspect', CONTEXT, '--format', '{{.Endpoints.docker.Host}}'], 20)
-    endpoint_ok = code == 0 and out.strip().endswith('/.colima/%s/docker.sock' % PROFILE)
-    if not endpoint_ok and args.bootstrap and shutil.which('colima'):
+    endpoint_ok = endpoint_matches(code, out)
+    if not endpoint_ok and RUNTIME == 'colima' and args.bootstrap and shutil.which('colima'):
         # Only start an existing task-owned profile with its saved configuration.
         code, out, err = capture(['colima', 'list', '--json'], 30, cwd='/')
         known = any(json.loads(line).get('name') == PROFILE for line in out.splitlines() if line.strip().startswith('{')) if code == 0 else False
@@ -95,16 +149,16 @@ def preflight(args):
             code, _, err = capture(['colima', 'start', '--profile', PROFILE], 600, cwd='/')
             check('bootstrap:colima-start', code == 0, 'started existing profile ' + PROFILE if code == 0 else err.strip()[-300:])
             code, out, _ = capture(['docker', 'context', 'inspect', CONTEXT, '--format', '{{.Endpoints.docker.Host}}'], 20)
-            endpoint_ok = code == 0 and out.strip().endswith('/.colima/%s/docker.sock' % PROFILE)
-    check('docker-context', endpoint_ok, CONTEXT + ' must point at the task-owned Colima profile socket; never fleet-e2e-x86')
+            endpoint_ok = endpoint_matches(code, out)
+    check('docker-context', endpoint_ok, CONTEXT + (' must point at the runner daemon ' + CI_ENDPOINT if RUNTIME == 'ci' else ' must point at the task-owned Colima profile socket; never fleet-e2e-x86'))
 
     info = {}
     if endpoint_ok:
         code, out, err = capture(['docker', 'info', '--format', '{{json .}}'], 30)
-        if check('docker-reachable', code == 0, 'start the profile: colima start --profile %s (or run with --bootstrap)' % PROFILE if code else 'reachable'):
+        if check('docker-reachable', code == 0, ('start the profile: colima start --profile %s (or run with --bootstrap)' % PROFILE if RUNTIME == 'colima' else 'the runner daemon is unreachable') if code else 'reachable'):
             info = json.loads(out)
     if info:
-        check('runtime-architecture', info.get('Architecture') in ('aarch64', 'arm64'), '%s (the Milo image pin is native arm64)' % info.get('Architecture'))
+        check('runtime-architecture', info.get('Architecture') in DOCKER_ARCHITECTURES.get(ARCH, ()), '%s; FLEET_MULTIPLANE_ARCH=%s' % (info.get('Architecture'), ARCH))
         check('runtime-memory', int(info.get('MemTotal', 0)) >= 7_800_000_000, '%.2f GiB; 8 GiB required' % (int(info.get('MemTotal', 0)) / 2**30))
         check('runtime-cpus', int(info.get('NCPU', 0)) >= 4, '%s CPUs; 4 required' % info.get('NCPU'))
         code, out, _ = capture(['docker', 'ps', '--format', '{{.Names}}'], 30)
@@ -117,6 +171,9 @@ def preflight(args):
         limit = vm_inotify()
         opted = os.environ.get('FLEET_MULTIPLANE_INOTIFY') == '1024'
         check('inotify-instances', limit is not None and (limit >= 1024 or opted), 'current %s; requires >=1024 or FLEET_MULTIPLANE_INOTIFY=1024 (reversible task-VM adjustment)' % limit)
+        if ACCEL == 'kvm':
+            check('kvm-device', vm_exec('test -c /dev/kvm && test -r /dev/kvm && test -w /dev/kvm && echo present') == 'present',
+                  'a readable and writable /dev/kvm on the Docker host; no automatic software fallback')
 
     root = pathlib.Path(args.root)
     main = (root / 'cmd/fleet-multiplane/main.go')
@@ -133,13 +190,27 @@ def preflight(args):
     pre = [c for c in checks if c['kind'] == 'preflight' and not c['ok']]
     ready = [c for c in checks if c['kind'] == 'readiness' and not c['ok']]
     code = EXIT_PREFLIGHT if pre else EXIT_BLOCKED if ready else EXIT_PASSED
-    write_json(evidence_dir(args.state) / 'preflight.json', {'schemaVersion': 1, 'observedAt': now(), 'profile': PROFILE, 'status': STATUS_BY_EXIT[code], 'checks': checks})
+    write_json(evidence_dir(args.state) / 'preflight.json', {'schemaVersion': 1, 'observedAt': now(), 'profile': PROFILE, 'status': STATUS_BY_EXIT[code], 'checks': checks,
+                                                           'runtime': {'mode': RUNTIME, 'dockerContext': CONTEXT, 'architecture': ARCH, 'accelerator': ACCEL}, 'group': GROUP})
     for c in checks:
         print('%-4s %-34s %s' % ('ok' if c['ok'] else 'FAIL', c['name'], c['detail']))
     return code
 
 
+def endpoint_matches(code, out):
+    """Whether the context reaches exactly the selected runtime's daemon."""
+    if code != 0:
+        return False
+    if RUNTIME == 'ci':
+        return out.strip() == CI_ENDPOINT
+    return RUNTIME == 'colima' and out.strip().endswith('/.colima/%s/docker.sock' % PROFILE)
+
+
 def vm_exec(command, timeout=30):
+    """A read-only command on the Docker host: the Colima VM, or the runner itself in CI mode."""
+    if RUNTIME == 'ci':
+        code, out, _ = capture(['sh', '-c', command], timeout, cwd='/')
+        return out.strip() if code == 0 else None
     if not shutil.which('colima'):
         return None
     code, out, _ = capture(['colima', 'ssh', '--profile', PROFILE, '--', 'sh', '-c', command], timeout, cwd='/')
@@ -173,56 +244,77 @@ def phase(args):
     started = time.monotonic()
     record = {'name': args.name, 'startedAt': now(), 'timeoutSeconds': args.timeout}
     print('==> %s (bound %ss)' % (args.name, args.timeout), flush=True)
+    # A signal stops the phase's command and records the phase interrupted.
+    received = []
+
+    def on_signal(signum, _frame):
+        received.append(signum)
+        raise Interrupted()
+    for sig in INTERRUPT_SIGNALS:
+        signal.signal(sig, on_signal)
+    (state / 'current-phase').write_text(args.name + '\n')
     with open(log, 'ab') as out, open(state / 'phases.log', 'ab') as markers:
         p = subprocess.Popen(args.command, stdout=subprocess.PIPE, stderr=out, start_new_session=True)
-        deadline = started + args.timeout
-        timed_out = False
-        import selectors
-        sel = selectors.DefaultSelector()
-        os.set_blocking(p.stdout.fileno(), False)
-        sel.register(p.stdout, selectors.EVENT_READ)
-        eof = False
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                timed_out = True
-                break
-            if eof:
-                try:
-                    p.wait(timeout=remaining)
-                except subprocess.TimeoutExpired:
+        try:
+            deadline = started + args.timeout
+            timed_out = False
+            import selectors
+            sel = selectors.DefaultSelector()
+            os.set_blocking(p.stdout.fileno(), False)
+            sel.register(p.stdout, selectors.EVENT_READ)
+            eof = False
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     timed_out = True
-                break
-            if sel.select(timeout=min(remaining, 1.0)):
-                line = os.read(p.stdout.fileno(), 65536)
-                if not line:
-                    sel.unregister(p.stdout)
-                    eof = True
-                    continue
-                out.write(line)
-                markers.write(line)
-                out.flush()
-                markers.flush()
-                if args.echo:
-                    sys.stdout.write(''.join('    ' + l for l in line.decode(errors='replace').splitlines(True)))
-                    sys.stdout.flush()
-        sel.close()
-        p.stdout.close()
-        if timed_out:
+                    break
+                if eof:
+                    try:
+                        p.wait(timeout=remaining)
+                    except subprocess.TimeoutExpired:
+                        timed_out = True
+                    break
+                if sel.select(timeout=min(remaining, 1.0)):
+                    line = os.read(p.stdout.fileno(), 65536)
+                    if not line:
+                        sel.unregister(p.stdout)
+                        eof = True
+                        continue
+                    out.write(line)
+                    markers.write(line)
+                    out.flush()
+                    markers.flush()
+                    if args.echo:
+                        sys.stdout.write(''.join('    ' + l for l in line.decode(errors='replace').splitlines(True)))
+                        sys.stdout.flush()
+            sel.close()
+            p.stdout.close()
+            if timed_out:
+                terminate(p)
+            code = p.wait(timeout=5)
+        except Interrupted:
+            for sig in INTERRUPT_SIGNALS:
+                signal.signal(sig, signal.SIG_IGN)
             terminate(p)
-        code = p.wait(timeout=5)
+            p.stdout.close()
+            code = 128 + received[0]
     record['durationSeconds'] = round(time.monotonic() - started, 1)
     record['finishedAt'] = now()
-    if timed_out:
+    if received:
+        record.update(status='interrupted', exitCode=code)
+    elif timed_out:
         record.update(status='timeout', exitCode=EXIT_TIMEOUT)
     else:
         record.update(status='passed' if code == 0 else 'blocked' if code == EXIT_BLOCKED else 'failed', exitCode=code)
     with open(evidence_dir(state) / 'phases.jsonl', 'a') as f:
         f.write(json.dumps(record, sort_keys=True) + '\n')
+    (state / 'current-phase').unlink(missing_ok=True)
     if record['status'] != 'passed':
         print('<== %s %s (exit %s); private log: %s' % (args.name, record['status'], record['exitCode'], log), flush=True)
         tail = log.read_bytes()[-1500:].decode(errors='replace')
         print('\n'.join('    ' + l for l in tail.splitlines()[-15:]), flush=True)
+    if received:
+        return code
     return EXIT_TIMEOUT if timed_out else (0 if code == 0 else EXIT_BLOCKED if code == EXIT_BLOCKED else EXIT_FAILED)
 
 
@@ -256,11 +348,25 @@ def runtime_exec(state, *command, timeout=20):
                     'deploy/fleet-site-runtime', '-c', 'libvirt', '--', *command], timeout)
 
 
-def journal(state):
-    code, out, err = runtime_exec(state, 'cat', '/var/lib/fleet-local/journal.json')
+def read_site_store(run):
+    """The Device's site store state and its stored results, or (None, []).
+    run(*command) runs a read-only command in the runtime Pod and returns
+    (exit code, stdout)."""
+    code, out = run('cat', STATE_PATH)
     if code != 0:
-        return None
-    return json.loads(out)
+        return None, []
+    store = json.loads(out)
+    code, out = run('sh', '-c', 'for f in %s/*.json; do [ -f "$f" ] && cat "$f" && echo; done; true' % RESULTS_DIR)
+    return store, [json.loads(l) for l in out.splitlines() if l.strip()] if code == 0 else []
+
+
+def site_store(state):
+    return read_site_store(lambda *command: runtime_exec(state, *command)[:2])
+
+
+def journal(state):
+    store, results = site_store(state)
+    return None if store is None else sanitized_operations(store, results)
 
 
 def domains(state):
@@ -269,18 +375,133 @@ def domains(state):
     return out.split() if code == 0 else None
 
 
-def domain_name(operation_id):
-    return 'fleet-local-' + hashlib.sha256(operation_id.encode()).hexdigest()[:24]
+def key(operation_uid):
+    """An operation's 16-character key in domain, disk and boot evidence names."""
+    return hashlib.sha256(operation_uid.encode()).hexdigest()[:16]
 
 
-def sanitized_operations(j):
-    """Only non-secret fields: no fence, boot capability or receipt."""
-    ops = []
-    for r in (j or {}).get('operations', {}).values():
-        ops.append({'id': r['request']['id'], 'kind': r['request']['kind'], 'epoch': r['request']['epoch'],
-                    'stage': r.get('stage'), 'phase': r.get('result', {}).get('phase'), 'bootClosed': r.get('bootClosed', False),
-                    'domain': LAB_DOMAINS.get(r.get('target', {}).get('systemID'), '?') if (j or {}).get('provider') == 'redfish' else domain_name(r['request']['id'])})
-    return ops
+def domain_name(operation_uid):
+    return 'fleet-local-' + key(operation_uid)
+
+
+def operation_kind(steps):
+    return 'DeviceWipe' if any(s == 'wipe' or s.startswith('wipe-') for s in steps) else 'DeviceInstallation'
+
+
+def operation_key(kind, name, fence):
+    """The site's key for one admission of an operation, as
+    custody.OperationKey builds it: no object UID is in any spec."""
+    key = '%s.%s.%d' % (kind.lower(), name, fence)
+    if len(key) <= 128:
+        return key
+    return '%s.%s.%d' % (kind.lower(), hashlib.sha256(name.encode()).hexdigest()[:32], fence)
+
+
+def provider_key(item):
+    """A provider-project operation's site key, from its admitted fence."""
+    return operation_key(item['kind'], item['metadata']['name'], item.get('status', {}).get('fence', 0))
+
+
+def is_commissioning(operation):
+    """Whether a site key is a DeviceCommissioning's. The commission phase
+    runs before any allocation and records its own evidence, so the install
+    and wipe evidence leaves it out."""
+    return operation.startswith('devicecommissioning.')
+
+
+def sanitized_operations(store, results=(), redfish=None):
+    """Each journaled install or wipe in admission order: its site key, fence,
+    kind (from its step names), steps with their states, and its stored
+    result phase. Step payloads are never read out. Commissionings are left
+    out; commissionings() returns them."""
+    redfish = PROVIDER == 'redfish' if redfish is None else redfish
+    ops = {}
+    for e in (store or {}).get('journal') or []:
+        if is_commissioning(e['operation']):
+            continue
+        o = ops.setdefault(e['operation'], {'operation': e['operation'], 'fence': e['fence'], 'steps': []})
+        o['steps'].append([e['step'], e['state']])
+    phases = {(operation_key(r['result']['operation']['kind'], r['result']['operation']['name'], r['result']['fence']), r['result']['fence']): r['result'].get('phase') for r in results}
+    out = []
+    for o in ops.values():
+        kind = operation_kind([n for n, _ in o['steps']])
+        o.update(kind=kind, stage=o['steps'][-1][0], stageState=o['steps'][-1][1],
+                 done=any(n in FINAL_STEPS[kind] and st == 'Done' for n, st in o['steps']),
+                 phase=phases.get((o['operation'], o['fence'])), domain=LAB_DOMAIN if redfish else domain_name(o['operation']))
+        out.append(o)
+    return out
+
+
+def commissionings(store):
+    """Each journaled commissioning: its site key, fence and steps."""
+    ops = {}
+    for e in (store or {}).get('journal') or []:
+        if is_commissioning(e['operation']):
+            o = ops.setdefault(e['operation'], {'operation': e['operation'], 'fence': e['fence'], 'steps': []})
+            o['steps'].append([e['step'], e['state']])
+    return list(ops.values())
+
+
+def commission_digest(store, boot):
+    """The one finished commissioning in a site store, with digests of its
+    journal entries (times and payloads included) and of its boot record,
+    or an error. boot(operation) returns the parsed boot record, or None. A
+    replay that sent anything would journal a step or touch the record."""
+    found = commissionings(store)
+    if len(found) != 1 or ['burnin-disk-removed', 'Done'] not in found[0]['steps']:
+        return None, 'expected one finished commissioning, got %s' % found
+    c = found[0]
+    entries = [e for e in (store or {}).get('journal') or [] if e['operation'] == c['operation']]
+    record = boot(c['operation'])
+    if not record:
+        return None, 'the commissioning has no boot record'
+    return dict(c, journalSHA256=hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest(),
+                bootRecordSHA256=hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()), None
+
+
+def boot_record_path(operation):
+    """Where the local VM site stores an operation's boot admission."""
+    return device_dir() + '/vmboot/' + key(operation) + '.json'
+
+
+def commission_mark(args):
+    """After the local VM commission phase: record the commissioning's journal
+    and boot record, so the evidence phase can prove the Job kro recreates
+    for it later changed neither."""
+    store, _ = site_store(args.state)
+
+    def boot(operation):
+        code, out, _ = runtime_exec(args.state, 'sh', '-c', "cat '%s' 2>/dev/null || true" % boot_record_path(operation))
+        return json.loads(out) if code == 0 and out.strip() else None
+    mark, error = commission_digest(store, boot)
+    if error:
+        print(json.dumps({'error': error}))
+        return EXIT_FAILED
+    write_json(pathlib.Path(args.state) / 'commission.json', mark)
+    write_json(evidence_dir(args.state) / 'commission.json', mark)
+    print('commission-mark: one finished commissioning; its journal and boot record are recorded')
+    return 0
+
+
+def past_installer(op):
+    """Whether an install verified its installer phase or began its disk phase."""
+    return any(n == 'installer-verified' or n.startswith('disk-') for n, _ in op['steps'])
+
+
+def custody(state):
+    """The provider project's custody, operations and allocations."""
+    config = pathlib.Path(state) / 'provider' / 'bootstrap-project.json'
+    code, out, err = capture(['kubectl', '--kubeconfig', str(config), '--request-timeout=15s', '-n', 'fleet-provider', 'get', ','.join(CUSTODY_KINDS), '-o', 'json'], 30)
+    if code != 0:
+        raise SystemExit('provider custody unreadable: ' + err.strip()[-200:])
+    return json.loads(out)['items']
+
+
+def custody_digest(state):
+    """Count and digest of the custody facts: spec, phase and fence of each record."""
+    rows = sorted((i['kind'], i['metadata']['name'], i['metadata']['uid'], json.dumps(i.get('spec'), sort_keys=True),
+                   i.get('status', {}).get('phase'), i.get('status', {}).get('fence')) for i in custody(state))
+    return len(rows), hashlib.sha256(json.dumps(rows).encode()).hexdigest()
 
 
 def wait_stage(args):
@@ -288,14 +509,13 @@ def wait_stage(args):
     deadline = time.monotonic() + args.timeout
     last = None
     while time.monotonic() < deadline:
-        ops = sanitized_operations(journal(args.state))
-        installs = [o for o in ops if o['kind'] == 'install']
+        installs = [o for o in journal(args.state) or [] if o['kind'] == 'DeviceInstallation']
         running = domains(args.state) or []
         last = {'installs': installs, 'runningDomains': len(running)}
         if len(installs) > 1:
             print(json.dumps({'error': 'more than one install operation', **last}))
             return EXIT_FAILED
-        if installs and installs[0]['stage'] in ('installer-verified', 'disk-armed', 'disk-requested', 'disk-started', 'disk-verified', 'done'):
+        if installs and past_installer(installs[0]):
             print(json.dumps({'error': 'installer completed before the interrupt window', **last}))
             return EXIT_FAILED
         if installs and installs[0]['stage'] == args.stage and installs[0]['domain'] in running:
@@ -307,7 +527,12 @@ def wait_stage(args):
 
 
 def journal_cmd(args):
-    print(json.dumps(sanitized_operations(journal(args.state)), sort_keys=True))
+    print(json.dumps(journal(args.state) or [], sort_keys=True))
+    return 0
+
+
+def custody_cmd(args):
+    print('%d %s' % custody_digest(args.state))
     return 0
 
 
@@ -332,17 +557,18 @@ def secrets(state):
             found.update(line.split(',')[0] for line in text.splitlines() if line.count(',') >= 2)
         for m in TOKEN.finditer(text):
             found.add(m.group(1))
-        if p.name == 'journal.json':
+        # Copied site store boot admissions carry the one-time boot capability.
+        if p.suffix == '.json' and p.parent.name in ('vmboot', 'boot'):
             try:
-                j = json.loads(text)
-            except ValueError:
-                continue
-            if j.get('fence'):
-                found.add(j['fence'])
-            for r in j.get('operations', {}).values():
-                for value in (r.get('bootToken'), r.get('request', {}).get('fenceToken')):
-                    if value:
-                        found.add(value)
+                found.add(json.loads(text).get('token') or '')
+            except (ValueError, AttributeError):
+                pass
+        # A copied rendered config medium carries its URL capability.
+        if p.suffix == '.json' and p.parent.name == 'mediacfg':
+            try:
+                found.add(json.loads(text).get('capability') or '')
+            except (ValueError, AttributeError):
+                pass
         for m in re.finditer(r'-----BEGIN [A-Z ]*PRIVATE KEY-----[^-]+', text):
             found.add(m.group(0)[40:100])
     return {s for s in found if s and len(s) >= 16}
@@ -351,15 +577,17 @@ def secrets(state):
 def scan(args):
     values = secrets(args.state) | set(args.extra or [])
     leaked = []
-    for p in evidence_dir(args.state).rglob('*'):
+    ev = evidence_dir(args.state)
+    for p in ev.rglob('*'):
         if p.is_file():
             data = p.read_bytes()
             if any(v.encode() in data for v in values):
-                leaked.append(p.name)
+                leaked.append(p)
     if leaked:
-        for name in leaked:
-            (evidence_dir(args.state) / name).write_text('{"redacted":"secret scan matched; see private state"}\n')
-        print('secret scan matched and redacted: ' + ', '.join(sorted(leaked)), file=sys.stderr)
+        # Redact the matching file itself, wherever it is under evidence/.
+        for path in leaked:
+            path.write_text('{"redacted":"secret scan matched; see private state"}\n')
+        print('secret scan matched and redacted: ' + ', '.join(sorted(str(p.relative_to(ev)) for p in leaked)), file=sys.stderr)
         return EXIT_FAILED
     print('secret scan: %d evidence files clean against %d retained secrets' % (sum(1 for p in evidence_dir(args.state).rglob('*') if p.is_file()), len(values)))
     return 0
@@ -376,18 +604,57 @@ def result(args):
     if prefix:
         code, out, _ = capture(['docker', 'ps', '-a', '--filter', 'name=^' + prefix + '-', '--format', '{{.Names}}\t{{.State}}'], 30)
         retained = [dict(zip(('name', 'state'), l.split('\t'))) for l in out.splitlines() if code == 0 and l.strip()]
+    code = args.exit_code
+    status = STATUS_BY_EXIT.get(code, 'interrupted' if code in [128 + s for s in INTERRUPT_SIGNALS] else 'failed')
+    # Exit 0 is a pass only if run.sh reached its last line.
+    if code == EXIT_PASSED:
+        if (state / COMPLETED).exists():
+            status = 'passed'
+        elif (state / PREFLIGHT_COMPLETED).exists():
+            status = 'preflight-passed'
+        else:
+            status, code = 'interrupted', EXIT_FAILED
     failed = next((p for p in phases if p['status'] != 'passed'), None)
-    status = STATUS_BY_EXIT.get(args.exit_code, 'failed')
+    running = state / 'current-phase'
+    if failed is None and status != 'passed' and running.exists():
+        failed = {'name': running.read_text().strip()}
     summary = ev / 'summary.json'
-    value = {'schemaVersion': 1, 'observedAt': now(), 'status': status, 'exitCode': args.exit_code, 'prefix': prefix,
+    value = {'schemaVersion': 1, 'observedAt': now(), 'status': status, 'exitCode': code, 'prefix': prefix, 'group': GROUP,
              'failedPhase': failed['name'] if failed else None, 'phases': phases, 'retainedContainers': retained,
              'stateDirectory': str(state), 'evidenceDirectory': str(ev),
              'summary': 'summary.json' if summary.exists() and status == 'passed' else None,
-             'custody': 'released and verified' if status == 'passed' else 'Unknown: inspect private state before any cleanup',
+             'custody': ('released and verified' if GROUP != 'flux' else 'allocated at teardown; this group runs no release') if status == 'passed'
+             else 'Unknown: inspect private state before any cleanup',
              'productionAuthority': False}
     write_json(ev / 'result.json', value)
-    print('RESULT %s exit=%s evidence=%s' % (status, args.exit_code, ev / 'result.json'))
-    return 0
+    print('RESULT %s exit=%s evidence=%s' % (status, code, ev / 'result.json'))
+    # run.sh exits with this code, so only a completed run exits 0.
+    return code
+
+
+def verify(args):
+    """Whether a recorded result counts as a pass: status passed, every phase
+    passed, and the run reached teardown. A killed, timed-out or interrupted
+    run never does, whatever its exit code."""
+    path = evidence_dir(args.state) / 'result.json'
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, ValueError):
+        print('VERIFY failed: no readable result.json')
+        return EXIT_FAILED
+    phases = value.get('phases') or []
+    problems = []
+    if value.get('status') != 'passed' or value.get('exitCode') != EXIT_PASSED:
+        problems.append('status %s exit %s' % (value.get('status'), value.get('exitCode')))
+    problems += ['phase %s %s' % (p.get('name'), p.get('status')) for p in phases if p.get('status') != 'passed']
+    if not any(p.get('name') == 'teardown' and p.get('status') == 'passed' for p in phases):
+        problems.append('teardown did not pass')
+    if value.get('retainedContainers'):
+        problems.append('retained containers: %d' % len(value['retainedContainers']))
+    if args.group and value.get('group') != args.group:
+        problems.append('scenario group %s, expected %s' % (value.get('group'), args.group))
+    print('VERIFY %s phases=%d%s' % ('failed' if problems else 'passed', len(phases), (': ' + '; '.join(problems[:8])) if problems else ''))
+    return EXIT_FAILED if problems else EXIT_PASSED
 
 
 def main():
@@ -411,20 +678,27 @@ def main():
     s.add_argument('--interval', type=float, default=1.0)
     s = sub.add_parser('journal')
     s.add_argument('--state', required=True)
+    s = sub.add_parser('custody-digest')
+    s.add_argument('--state', required=True)
+    s = sub.add_parser('commission-mark')
+    s.add_argument('--state', required=True)
     s = sub.add_parser('scan')
     s.add_argument('--state', required=True)
     s.add_argument('--extra', nargs='*')
     s = sub.add_parser('result')
     s.add_argument('--state', required=True)
     s.add_argument('--exit-code', type=int, required=True)
+    s = sub.add_parser('verify')
+    s.add_argument('--state', required=True)
+    s.add_argument('--group', choices=GROUPS, help='the scenario group the run must have recorded')
     a = p.parse_args()
     if a.cmd == 'phase':
         if a.command[:1] == ['--']:
             a.command = a.command[1:]
         if not a.command or not re.match(r'^[a-z0-9-]+$', a.name):
             return EXIT_USAGE
-    return {'preflight': preflight, 'phase': phase, 'wait-stage': wait_stage, 'journal': journal_cmd,
-            'scan': scan, 'result': result}[a.cmd](a)
+    return {'preflight': preflight, 'phase': phase, 'wait-stage': wait_stage, 'journal': journal_cmd, 'custody-digest': custody_cmd,
+            'commission-mark': commission_mark, 'scan': scan, 'result': result, 'verify': verify}[a.cmd](a)
 
 
 if __name__ == '__main__':

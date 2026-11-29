@@ -44,6 +44,15 @@ type InventorySystem struct {
 	PowerState   string
 	// NetworkInterfaces are the System's EthernetInterfaces.
 	NetworkInterfaces []NetworkInterface
+	// ResetTypes are the ComputerSystem.Reset types the System advertises.
+	// Discovery reads them and never invokes the action.
+	ResetTypes []string
+	// ResetTypesAdvertised reports whether the System advertised a list of
+	// reset types, which may be empty.
+	ResetTypesAdvertised bool
+	// ResetTypesUnread is why the reset types could not be read, with
+	// ResetTypes nil. The rest of the System is still read.
+	ResetTypesUnread error
 }
 
 // NetworkInterface is one Redfish EthernetInterface.
@@ -59,7 +68,10 @@ type NetworkInterface struct {
 // action, so it cannot change power, boot or any setting. Documents are
 // decoded leniently: only the named properties are read, and a vendor
 // property with an off-schema type elsewhere in a document is ignored. Any
-// failed read fails the whole observation; nothing partial is returned.
+// failed read fails the whole observation; nothing partial is returned. The
+// optional reset types are the exception: an unreadable reset action is
+// recorded per System, and only a rejected credential, pin or identity fails
+// the read.
 func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 	api, err := c.connect(ctx)
 	if err != nil {
@@ -109,6 +121,9 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 				SKU                string
 				PowerState         string
 				EthernetInterfaces link
+				// Decoded on its own below, so an off-schema action
+				// annotation cannot fail the rest of the System.
+				Actions json.RawMessage
 			}
 			if err := getJSON(api, p, &doc); err != nil {
 				return Inventory{}, err
@@ -117,8 +132,12 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 			if err != nil {
 				return Inventory{}, err
 			}
-			inv.Systems = append(inv.Systems, InventorySystem{ID: doc.ID, UUID: canonicalUUID(doc.UUID), Manufacturer: doc.Manufacturer,
-				Model: doc.Model, SerialNumber: doc.SerialNumber, SKU: doc.SKU, PowerState: doc.PowerState, NetworkInterfaces: nics})
+			system := InventorySystem{ID: doc.ID, UUID: canonicalUUID(doc.UUID), Manufacturer: doc.Manufacturer,
+				Model: doc.Model, SerialNumber: doc.SerialNumber, SKU: doc.SKU, PowerState: doc.PowerState, NetworkInterfaces: nics}
+			if system.ResetTypes, system.ResetTypesAdvertised, system.ResetTypesUnread, err = systemResetTypes(api, p, doc.Actions); err != nil {
+				return Inventory{}, err
+			}
+			inv.Systems = append(inv.Systems, system)
 		}
 	}
 	return inv, nil
@@ -142,21 +161,31 @@ func getJSON(api *gofish.APIClient, path string, out any) error {
 
 // members returns up to limit member paths of a collection, following
 // Members@odata.nextLink pages. Every member must sit under the collection.
+// Discovery reads only up to its bounds.
 func members(api *gofish.APIClient, collection string, limit int) ([]string, error) {
+	out, _, err := walkMembers(api, collection, limit, maxCollectionPages)
+	return out, err
+}
+
+// walkMembers reads at most pages pages and keeps at most limit members. more
+// reports whether the collection has members or pages past those bounds.
+func walkMembers(api *gofish.APIClient, collection string, limit, pages int) (out []string, more bool, err error) {
 	base, err := cleanPath(collection)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	var out []string
 	next := base
-	for page := 0; next != "" && page < maxCollectionPages && len(out) < limit; page++ {
+	for page := 0; next != ""; page++ {
+		if page >= pages || len(out) >= limit {
+			return out, true, nil
+		}
 		var doc struct {
 			Members  []link
 			NextLink string `json:"Members@odata.nextLink"`
 		}
 		path, query, _ := strings.Cut(next, "?")
 		if _, err := cleanPath(path); err != nil || (path != base && !strings.HasPrefix(path, base+"/")) {
-			return nil, errors.New("redfish: collection page outside the collection")
+			return nil, false, errors.New("redfish: collection page outside the collection")
 		}
 		if query != "" {
 			path += "?" + query
@@ -167,31 +196,41 @@ func members(api *gofish.APIClient, collection string, limit int) ([]string, err
 		}
 		schemas.DeferredCleanupHTTPResponse(resp)
 		if err != nil {
-			return nil, classify(err)
+			return nil, false, classify(err)
 		}
 		for _, m := range doc.Members {
 			p, err := cleanPath(m.ID)
 			if err != nil || !strings.HasPrefix(p, base+"/") {
-				return nil, errors.New("redfish: collection member outside the collection")
+				return nil, false, errors.New("redfish: collection member outside the collection")
 			}
 			if len(out) < limit {
 				out = append(out, p)
+			} else {
+				more = true
 			}
 		}
 		next = doc.NextLink
 	}
-	return out, nil
+	return out, more, nil
 }
 
-// interfaces reads an EthernetInterfaces collection that must belong to owner.
+// interfaces reads an EthernetInterfaces collection that must belong to
+// owner, up to discovery's bounds.
 func interfaces(api *gofish.APIClient, owner, collection string) ([]NetworkInterface, error) {
+	return interfacesFrom(api, owner, collection, func(api *gofish.APIClient, collection string) ([]string, error) {
+		return members(api, collection, maxInventoryInterfaces)
+	})
+}
+
+// interfacesFrom reads the interfaces at the member paths list returns.
+func interfacesFrom(api *gofish.APIClient, owner, collection string, list func(*gofish.APIClient, string) ([]string, error)) ([]NetworkInterface, error) {
 	if collection == "" {
 		return nil, nil
 	}
 	if p, err := cleanPath(collection); err != nil || !strings.HasPrefix(p, owner+"/") {
 		return nil, errors.New("redfish: EthernetInterfaces outside its owner")
 	}
-	paths, err := members(api, collection, maxInventoryInterfaces)
+	paths, err := list(api, collection)
 	if err != nil {
 		return nil, err
 	}

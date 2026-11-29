@@ -158,7 +158,7 @@ datumctl metal machines wait worker-01 \
 ```
 
 Require exactly one of `--allocate-only` or `--image` so the handoff is deliberate.
-Allocation-only defaults to power off and no network attachments. Its ready
+Allocation-only sets power Off and no network attachments. Its ready
 message explicitly says: “Allocation handoff complete; no OS installation was
 requested; desired power is Off.” It does not claim a bootable machine, guest
 connectivity, or application health.

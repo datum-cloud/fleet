@@ -42,7 +42,8 @@ never runs two.
 It needs:
 
 - a kubeconfig for **one Milo project**, mounted from a Secret;
-- read access to credential Secrets in the namespace where it runs;
+- list and watch on Secrets in the namespace where it runs, which must hold
+  credential Secrets only (see [Credential namespace](#credential-namespace));
 - network reachability to each `spec.bmc.endpoint`. It needs no privilege,
   capability or host networking of its own.
 
@@ -62,9 +63,48 @@ filesystem, no privilege escalation, all capabilities dropped and the
 | Configuration | A patch of `config.yaml` or the generated ConfigMap. |
 
 The ServiceAccount token is mounted because discovery reads Secrets through
-the Kubernetes API. Kubernetes RBAC cannot narrow a Role to labelled Secrets,
-so run discovery in a namespace that holds nothing else it should not read.
-To avoid the token, set `localKubeconfig` and mount a kubeconfig instead.
+the Kubernetes API. To avoid the token, set `localKubeconfig` and mount a
+kubeconfig instead.
+
+### Credential namespace
+
+The Role grants `list` and `watch` on Secrets in discovery's namespace, and no
+`get`: discovery reads Secrets only through a label-selected watch and, for
+`--once`, a label-selected list. RBAC cannot filter by label, so the Role
+still lets discovery read every Secret in that namespace. The namespace must
+therefore hold credential Secrets only, plus discovery's own Milo kubeconfig
+Secret. A pod mounts Secrets from its own namespace only, so that Secret sits
+beside discovery and the Role can read it. That exposes nothing discovery
+does not already mount.
+
+`hack/validate-bmc-credential-namespace.sh` runs in CI. It renders every
+Kustomize entry point under `config/` and fails when a Secret without the
+credential label and the three Device annotations lands in a credential
+namespace. A credential namespace is one that holds discovery's
+ServiceAccount or Role, holds a labelled credential Secret, or is a Namespace
+labelled `fleet.datumapis.com/bmc-credential-namespace: "true"`. The site's
+Redfish credential namespace carries that label. A namespace found in any
+root is checked in every root, because Flux may apply a namespace and the
+objects in it from different Kustomizations. For a render that leaves the
+namespace unset, such as `config/base/bmc-discovery`, every unnamespaced
+Secret in that render counts. The only other Secret admitted is
+`fleet-bmc-discovery-milo-kubeconfig`, and only in a namespace that runs
+discovery. The check covers this repository's roots only. A deploying
+repository that adds Secrets to discovery's namespace must keep the same rule.
+
+The Role stays namespace-wide for these reasons:
+
+- `resourceNames` does not apply to an unfiltered `list` or `watch`. A Role
+  limited by name would need discovery to `get` each Device's Secret by a
+  derived name, as the Redfish site workers do. Today a discovery Secret may
+  have any name; requiring the derived name changes the credential contract
+  for every deploying repository.
+- The names would have to be rendered from the Devices enrolled in Milo,
+  which change at run time. No root in this repository deploys discovery, so
+  the deploying repository would need to re-render the Role on every
+  enrollment. A Device added before the Role updates gets no credential.
+- Polling by name loses the watch. Today an approved pin takes effect at once.
+  Keeping that would need one name-filtered watch per Device.
 
 ### Sidecar in another pod
 
@@ -77,7 +117,10 @@ and volume snippet to merge into that pod's template. In that case:
 - create the ConfigMap and Milo kubeconfig Secret yourself; the snippet uses
   fixed names;
 - bind the Role in `rbac.yaml` to that pod's ServiceAccount, or set
-  `localKubeconfig`;
+  `localKubeconfig`. Either identity reads every Secret in the credential
+  namespace. When the pod's own namespace holds other Secrets, create the
+  Role and its binding in a namespace that holds credential Secrets only, and
+  set `credentialNamespace` to it;
 - set `healthProbeAddress: ""` if port 8081 is already in use in the pod.
   The snippet defines no probes.
 
@@ -196,8 +239,9 @@ Each attempt runs in this order:
 All requests go through the shared Redfish transport guard: the enrolled
 `https://IPv4:port` only, paths under `/redfish/v1`, no redirects, no
 environment proxy, and a 1 MiB bound on each response.
-`redfish.NewPinnedClient` and `redfish.PinnedTLSConfig` are available to the
-provisioning executor too; its behavior is unchanged.
+The Redfish site workers use `redfish.NewPinnedClient` and
+`redfish.PinnedTLSConfig` too, with the same per-Device credential Secret and
+approved pin. A pin the workers cannot match sends nothing.
 
 ### Approving a pin
 
@@ -273,6 +317,8 @@ status:
           serialNumber: SYNTHETIC-0001
           sku: TAG0001
           powerState: "On"
+          resetTypes: ["On", ForceOff, ForceRestart]
+          resetTypesObserved: true
           networkInterfaces:
             - {id: NIC.1, macAddress: "00:00:5e:00:53:01", linkStatus: LinkUp, speedMbps: 25000}
   conditions: [...]
@@ -294,6 +340,7 @@ lowercase canonical. Power state is an observation; discovery never changes it.
 | `Discovered` | `InventoryRead`; False for a definite refusal (the reason above); Unknown `Unreachable`, `ReadFailed` |
 | `IdentityMatched` | `Matched`; False `SystemUUIDMismatch`, `SerialMismatch`, `ModelMismatch`; Unknown `NotObserved`, `StaleObservation`, `AmbiguousSystem` |
 | `PublicKeyUnique` | `Unique`; False `SharedPublicKey`; Unknown `NotObserved` |
+| `ResetTypesRead` | `ResetTypesRead`; False `ResetActionMalformed`, `ActionInfoNotFound`, `ActionInfoUnreadable`, `ActionInfoMalformed`, `TooManyResetTypes`. Set with each recorded inventory; see [What is read](#what-is-read) |
 
 Messages never carry a URL, credential, header or response body.
 
@@ -324,11 +371,48 @@ is `StaleObservation`.
 ## What is read
 
 Service root, then every Manager and every ComputerSystem (up to 16 of each),
-with each one's EthernetInterfaces (up to 32). Collections follow
-`Members@odata.nextLink` for up to 8 pages. Every member must sit under its
-collection. Documents are decoded leniently: only the named properties are
-read, so an off-schema vendor property elsewhere in a document does not fail
-the read.
+with each one's EthernetInterfaces (up to 32). For each System it records
+the `ComputerSystem.Reset` types the BMC advertises, inline or from the
+System's own ActionInfo, as `resetTypes`. It reads the action's description
+and never invokes it.
+
+| `resetTypesObserved` | `resetTypes` | Meaning |
+| --- | --- | --- |
+| `true` | `["On", ForceOff]` | The BMC advertised these types. Any type not listed is not offered. |
+| `true` | omitted | The BMC advertised an empty list. It offers no reset type. |
+| omitted | omitted | Unknown. The System advertises no list (no reset action, or one without allowable values), or the list could not be read. |
+
+Readers use `resetTypesObserved`, never whether `resetTypes` is empty: an
+empty list is not serialized, so it is indistinguishable from an omitted one.
+`resetTypesObserved` is per System and true only when this read succeeded.
+
+`ResetTypesRead` explains, for operators, why a System's types are unknown.
+It is False when the reset action is malformed or not on the System, or the
+list holds only blank values (`ResetActionMalformed`), the ActionInfo is
+missing (`ActionInfoNotFound`), a server error or timeout stops the read
+(`ActionInfoUnreadable`), the response is not an ActionInfo
+(`ActionInfoMalformed`), or the BMC advertises more than 16 distinct types
+(`TooManyResetTypes`), since a partial list would refuse a type the BMC
+offers. The message names each affected System. True means no read failed,
+not that a list was observed. The rest of the inventory is kept and
+`Discovered` stays True. A rejected credential (401 or 403), a pin mismatch
+or an unexpected resource path on the ActionInfo fails the whole read, as for
+any other document.
+
+A separate condition, rather than a reason on `Discovered` or an event, keeps
+`Discovered` meaning the inventory was read, and keeps the explanation in
+status after events expire. It is per Device, so the per-System field carries
+the signal. It changes only when a new inventory is recorded.
+
+Nothing reads these fields yet. Planned Device power operations will refuse
+an action with `ResetTypeNotOffered` when `resetTypesObserved` is true and
+`resetTypes` lacks it. When `resetTypesObserved` is omitted they will admit
+it, and the worker's live BMC check decides.
+
+Collections follow `Members@odata.nextLink` for up to 8 pages. Every member
+must sit under its collection. Documents are decoded leniently: only the
+named properties are read, so an off-schema vendor property elsewhere in a
+document does not fail the read.
 
 Not read: `Chassis`, `NetworkAdapters` and their ports, firmware inventory,
 sessions. Basic authentication is used; no Redfish session is created.
@@ -354,8 +438,17 @@ sessions. Basic authentication is used; no Redfish session is created.
 - end to end against an `httptest` TLS service: first contact records the pin
   with no credential sent, then approval yields inventory and
   `IdentityMatched=True`;
+- each reset type outcome as stored through the status patch: observed with a
+  list, observed with an empty list, or unobserved with the `ResetTypesRead`
+  reason, and a status round trip of `resetTypesObserved` through a disposable
+  API server;
 - the Device status schema, the discoverer role, and the shipped Deployment's
-  single unprivileged replica.
+  single unprivileged replica;
+- with envtest assets, that the shipped Role serves the credential cache and
+  `--once`, refuses `get` and any other namespace.
+
+`./hack/test-bmc-credential-namespace.sh` proves the render check passes the
+real roots and fails on a stray Secret in each kind of credential namespace.
 
 ## Not yet qualified
 
