@@ -272,6 +272,9 @@ func hardware(in *ops.InspectedHardware) metal.Hardware {
 		return metal.Hardware{}
 	}
 	out := metal.Hardware{CPU: metal.HardwareCPU{Architecture: in.CPU.Architecture, Model: in.CPU.Model, Sockets: in.CPU.Sockets, Cores: in.CPU.Cores}, Memory: metal.HardwareMemory{Capacity: in.Memory}}
+	if in.BootMode != "" {
+		out.Firmware = &metal.HardwareFirmware{BootMode: in.BootMode}
+	}
 	for _, disk := range in.Disks {
 		out.Disks = append(out.Disks, metal.HardwareDisk{Name: disk.Name, Capacity: disk.Capacity})
 	}

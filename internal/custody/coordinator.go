@@ -36,6 +36,14 @@ type Sites interface {
 	DeliveryMethods(ctx context.Context, site string, device *inventory.Device) ([]OfferedMethod, bool, error)
 }
 
+// PayloadCarriers is implemented by Sites that can tell whether every site
+// serving a Device can receive bootstrap payloads. Admission refuses an
+// operation with bootstrap data for a Device one of them cannot serve, so
+// it never holds the Device only to fail at its deadline.
+type PayloadCarriers interface {
+	CarriesPayloads(device *inventory.Device) bool
+}
+
 // SiteFence is one site's fence report for one Device.
 type SiteFence struct {
 	// Seen is the highest fence the site has stored. Admission and rebuild
@@ -812,7 +820,7 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 		}
 		return fail(ReasonOperationInProgress, "another operation is running, and staff operations never wait")
 	}
-	admission := &Admission{Operation: operation, Custody: custody.DeepCopy(), Device: device, Row: row, Registry: c.Registry, Reader: c.Client, Now: now, DiscoveryInterval: cfg.DiscoveryInterval}
+	admission := &Admission{Operation: operation, Custody: custody.DeepCopy(), Device: device, Row: row, Registry: c.Registry, Reader: c.Client, Sites: c.Sites, Now: now, DiscoveryInterval: cfg.DiscoveryInterval}
 	// A declaration that cannot be read counts as not current: a check that
 	// needs it waits instead of deciding.
 	if offers, known, err := Offered(ctx, c.Sites, device); err == nil {

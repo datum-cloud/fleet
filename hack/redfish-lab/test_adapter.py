@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+from xml.etree import ElementTree
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORK = pathlib.Path(tempfile.mkdtemp())
@@ -443,10 +444,10 @@ class AdapterTest(unittest.TestCase):
 
     def test_7_targets_run_only_under_the_runtime_accelerator(self):
         target = adapter.load_targets()['System-1']
-        self.assertTrue(adapter.domain_xml(target, 'hd').startswith("<domain type='qemu'>"))
+        self.assertEqual(ElementTree.fromstring(adapter.domain_xml(target, 'hd')).get('type'), 'qemu')
         adapter.ACCEL = 'kvm'
         try:
-            self.assertTrue(adapter.domain_xml(target, 'hd').startswith("<domain type='kvm'>"))
+            self.assertEqual(ElementTree.fromstring(adapter.domain_xml(target, 'hd')).get('type'), 'kvm')
             # The runtime still publishes tcg: no definition or start, and the
             # System reports the hardware unavailable.
             self.app.post('/redfish/v1/Systems/System-1/Actions/ComputerSystem.Reset', headers=AUTH, json={'ResetType': 'ForceOff'})

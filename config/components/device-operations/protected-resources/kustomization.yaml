@@ -6,6 +6,7 @@ resources:
   - devicewipe.yaml
   - devicepoweroperation.yaml
   - devicerecovery.yaml
+  - sealedpayload.yaml
   - cleaningpolicy.yaml
   - devicecommissioning.yaml
   - devicecommissioningplan.yaml

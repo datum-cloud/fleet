@@ -83,8 +83,7 @@ kustomize, curl, Git, Colima, network access to GitHub releases, `ghcr.io`,
 with 4 CPUs, 8 GiB memory, amd64 container emulation, and at least 12 GiB free in
 its Docker data root. Never use `fleet-e2e-x86`. The harness never changes the
 global Docker context, never creates a Colima profile, and never stops or deletes
-another run's containers. Stopped diagnostics from earlier runs are left alone;
-only *running* `fleet-local-*`/`fleet-mp-*` containers block a launch.
+another run's containers. Stopped diagnostics from earlier runs are left alone.
 
 One command runs preflight, a fresh topology, every acceptance phase, sanitized
 evidence, and owned-resource teardown:
@@ -107,6 +106,7 @@ values are recorded in `sysctl.json`. Options:
 | `--keep` | After a pass, stop instead of delete this run's containers |
 | `--leave-running` | After a failure, leave containers running for live diagnosis instead of stopping them |
 | `--skip-readiness-tests` | Skip the implementation test gate (diagnosis only) |
+| `--resume STATE\|PREFIX [--from PHASE]` | Debugging only: restart a failed run's retained topology at a suite phase, by default its failed phase ([details](#resuming-a-failed-run)) |
 
 Preflight records `evidence/preflight.json`. Prerequisite checks cover tools,
 the exact Docker context socket, reachability, architecture, memory, CPUs, free
@@ -116,6 +116,51 @@ run `go test -race -count=1 ./internal/coordination ./internal/custody
 ./internal/site/... ./internal/multiplane ./cmd/fleet-multiplane`, plus
 `./internal/redfish` in Redfish mode. Failing either blocks before any resource is
 created.
+
+### One run at a time
+
+Runs share the profile through a lock, so concurrent starts queue instead of
+colliding. Only the shared Colima profile is locked; a run in CI mode
+(`FLEET_MULTIPLANE_RUNTIME=ci`) owns its single-use runner and takes no lock:
+
+1. A run first passes every check that no other run can change, including the
+   readiness tests, so it is ready when its turn comes.
+2. It then queues for the profile's lock. Waiting runs are served in arrival
+   order and print a status line at each change and once a minute: their queue
+   position, and the holder's process, state directory and current phase.
+3. Holding the lock, it repeats the checks another run can change: no running
+   `fleet-local-*` or `fleet-mp-*` container, and free disk. If the sources the
+   readiness tests cover changed while it waited, it runs those tests again.
+   It waits for the containers of a live run from an older checkout that does
+   not take the lock. A run is live while a process other than its coordinator
+   names its state directory, so an open `tail -f` on a dead run's state also
+   counts. Containers no live run owns, such as those left by `--leave-running`
+   or by a run killed outright, fail the check at once; they need a person to
+   inspect them.
+4. It keeps the lock until it exits, including after a signal, once it has
+   stopped its containers and written its result.
+
+The lock is a kernel file lock named for the profile. A detached holder keeps
+it while the owning run's process exists and is not a zombie, so a run killed
+outright cannot leave the profile locked. A waiter whose run was killed gives
+up its place, and the next waiter removes a killed waiter's ticket. The lock
+directory must be private to the user; the harness refuses one that is not.
+
+A script that starts runs without the lock, such as one queueing runs of an
+older checkout, gets its fair turn by running each through
+`hack/multiplane/with-lock.sh COMMAND...`. The wrapper takes a place in the same
+queue, holds the lock while the command runs, and a `run.sh` or another
+`with-lock.sh` inside it uses the lock the wrapper holds. Start the runs inside
+one wrapper one after another; runs it starts in parallel would share the
+lock. A script that only polls for an idle profile can keep
+losing the race to runs that queue.
+
+All waiting shares one bound, by default 4 hours
+(`FLEET_MULTIPLANE_LOCK_TIMEOUT`, in seconds), for the lock and then for a run
+without the lock. A run whose wait expires exits 4 having created nothing; if
+it expired waiting for the lock, `result.json` names `runtime-lock` as the
+failed phase. `evidence/lock.json` records the queue position on arrival, the
+time waited and the outcome. `--preflight-only` does not queue.
 
 Exit codes and `evidence/result.json` status:
 
@@ -127,7 +172,9 @@ Exit codes and `evidence/result.json` status:
 | 2 | `preflight-failed` | A local prerequisite is missing | None created |
 | 3 | `blocked` | Implementation readiness gate failed | None created |
 | 4 | `timeout` | A bounded phase expired; its process group was terminated | Stopped and retained as for 1 |
-| 64 | `usage` | Invalid option | None created |
+| 4 | `timeout` | The wait for the runtime lock, or for a run without the lock, expired | None created |
+| 5 | `resumed` | A resumed run reached its last line. It is never an acceptance pass | As for 0 |
+| 64 | `usage` | Invalid option, or a run that cannot be resumed | None created |
 | 129, 130, 143 | `interrupted` | The run received HUP, INT or TERM. It stops every phase it started, records the phase it was in as `interrupted`, and names it as the failed phase | Stopped and retained as for 1 |
 | 1 | `interrupted` | The run exited 0 before its last line, so nothing proves it finished | Stopped and retained as for 1 |
 
@@ -151,7 +198,6 @@ guest is configured with 2 GiB and 2 vCPUs, using TCG. A 2.5 GiB provider cap
 caused an installer OOM in an earlier fresh run. Evidence fails on any OOM kill
 in the runtime Pod, any kind node, or the site, kro, Flux, Karmada or Milo containers. Expect 20 to 60 minutes,
 mostly bootstrap, image pulls and builds. Every phase has an explicit bound.
-Do not run another full acceptance topology concurrently on an 8 GiB VM.
 
 Host ports are loopback only. Docker assigns the registry's port as it binds
 it. kind chooses each cluster's ports before it starts the node, so another
@@ -159,7 +205,9 @@ process can take one in between. When Docker then reports the port already
 allocated, the run deletes that cluster, which has run nothing yet, and creates
 it again with fresh ports, at most three times. Any other failure stops the run.
 
-### CI mode
+#Resume supports unsharded local PXE and Flux qualification runs only. Virtual media, synchronized DHCP and hosted runs require a fresh run. An existing failure snapshot is archived with its attempt before resume.
+
+## CI mode
 
 The `multiplane-acceptance` workflow runs the same acceptance on a disposable
 GitHub-hosted `ubuntu-24.04` runner: two shards per mode for a labeled pull
@@ -220,11 +268,10 @@ worker never resumes an installation under another. Evidence then requires both
 domain definitions and every QEMU command line to show the selected accelerator,
 and `summary.json` records it.
 
-On a labeled pull request the workflow runs each suite as two shards on
+On a labeled pull request the workflow runs the local VM and Redfish acceptance suites as two shards each on
 separate runners, so the result arrives in about half the time. Both shards
 build the same topology and run the same scenarios up to the Pod and Job
-lifecycle checks. The `flux` shard then runs the Flux scenarios: graph
-lifecycle, drift, restart, fail-closed and retention. The `release` shard runs
+lifecycle checks. The `flux` shard then runs volume retention; the four packaging scenarios run separately in Flux qualification. The `release` shard runs
 the reflection faults, release, reuse, deadline, rebuild, wrong-location and
 closed-boot scenarios. Each shard checks the evidence its scenarios produce:
 the `flux` shard leaves the Device allocated, so the release, wipe and final
@@ -232,13 +279,12 @@ custody checks run in the `release` shard. A local run defaults to `all` and
 runs every scenario in one topology.
 
 The split leaves one gap: in a pull request run, the release, reuse, deadline
-and rebuild scenarios never follow the Flux restart, fail-closed recovery and
-retention scenarios on the same topology, so a recovery that leaves kro or the
+and rebuild scenarios never follow the volume retention scenario on the same topology, so a recovery that leaves kro or the
 dispatcher subtly wrong would pass there. The nightly run and a manual run
 without `split` run the `all` group per mode, every scenario in order on one
 topology, which covers it:
 
-| Run | Groups per mode | Release scenarios after the Flux disruptions |
+| Run | Groups per mode | Release after volume retention |
 | --- | --- | --- |
 | Labeled pull request | `flux`, `release` | No |
 | Nightly | `all` | Yes |
@@ -269,15 +315,31 @@ mode-0700 `/tmp/fleet-multiplane.*` state directory (override the parent with
 | --- | --- |
 | `result.json` | Final status, exit code, failed phase, every phase record, retained containers, custody statement |
 | `phases.jsonl` | One record per bounded phase: name, status, exit code, bound, duration |
+| `failure-snapshot.json` | Failed or timed-out runs only: why the run stopped, recorded before its containers stop. It ships only if the secret scan passes |
 | `preflight.json` | Each prerequisite and readiness check |
-| `summary.json` | Written when the evidence checks pass, with `acceptance: evidence-verified`: allowlisted scenario evidence, operations, digests, receipt hashes, qualification flags. It does not say the run passed; `result.json` does |
-| `flux-verify.json`, `flux-initial.json`, `flux-rbac-restore.json`, `flux-drift.json`, `flux-graph-lifecycle.json`, `flux-restart.json`, `flux-fail-closed.json`, `flux-retention.json`, `flux-final.json`, `flux-ownership-final.json`, `flux-reconciles.json`, `flux-partition.json`, `flux-reflection-suspension.json`, `gitops-r<N>.SHA256SUMS` | Flux source revisions and digests, Ready/generation/revision of every Kustomization and HelmRelease, inventories and single-writer ownership, and each GitOps scenario ([details](gitops.md#acceptance-coverage)) |
+| `summary.json` | Written when the evidence checks pass, with `acceptance: evidence-verified` and the `suite` that ran: allowlisted scenario evidence, operations, digests, receipt hashes, qualification flags. It does not say the run passed; `result.json` does, and names the suite |
+| `flux-verify.json`, `flux-initial.json`, `flux-rbac-restore.json`, `flux-retention.json`, `flux-final.json`, `flux-ownership-final.json`, `flux-reconciles.json`, `flux-partition.json`, `flux-reflection-suspension.json`, `gitops-r<N>.SHA256SUMS` | Flux source revisions and digests, Ready/generation/revision of every Kustomization and HelmRelease, inventories and single-writer ownership, and each GitOps scenario ([details](gitops.md#acceptance-coverage)). The Flux qualification suite adds `flux-graph-lifecycle.json`, `flux-drift.json`, `flux-restart.json` and `flux-fail-closed.json` |
 | `kro-rbac.json` | kro's allowed and denied verbs and each admission probe's outcome |
 | `custody-crd-rules.json` | Each forbidden custody or operation write and whether the provider project API refused it, and that the CRDs were removed |
 | `kubernetes-execution.json` | kro version, image and RGD/instance state; Flux-owned site Deployments; retained volume identity; every worker Job's UID, conditions, Pods, exit codes and policies; per-operation RBAC |
 | `interrupt.json`, `lifecycle.json`, `delivery-faults.json`, `wrong-location.json` | Scenario-specific observations, no secrets |
 | `import-inert.json`, `staff-access.json`, `contention.json`, `release-waits.json`, `deadline-hold.json`, `deadline-settled.json`, `rebuild.json` | The #174 failure scenarios ([coverage](../../test/acceptance/coverage.md#device-custody-and-operations)) |
 | `source-SHA256SUMS`, `binary-SHA256SUMS`, `image-id`, `sysctl.json`, `teardown.json` | Tested inputs and teardown record |
+
+A failure snapshot holds custody and each Device operation's phase, reason
+and fence, each handoff's reported result on the cell and the hub, Karmada's
+ResourceBinding and Work conditions, and the recent error lines of the
+coordinator, site workers and observer. It copies no spec, Secret or receipt.
+Every copied string is masked for credential shapes, including ones the run
+never retained, and cut to a bounded length. After a credential keyword such
+as password, token, secret or cookie, or a credential flag such as `--pass`,
+`-P` or `-u`, the rest of the line is masked whatever its quoting or spacing.
+This errs towards hiding: an error about a missing Secret or an expired token
+loses the object names after the keyword, while the separate phase and reason
+fields still say what failed. A section it cannot read records
+why. A run stopped by a signal gives it 8 seconds, so its containers still
+stop; any other failure gives it 60. Status: verified against a fake API
+only, until a real failed run produces one.
 
 Before reporting, the harness scans `evidence/` for every retained static token,
 ServiceAccount token (including the short-lived observer and worker probe
@@ -435,20 +497,10 @@ The phases are then:
     - domains;
     - consumer A's Ready/Bound allocation.
 
-    The restarted observer must republish.
-
-    The GitOps phases follow:
-    - `flux-graph-lifecycle`: deleting the dispatcher removes only kro's
-      per-operation objects, and shared services and storage are untouched;
-    - `flux-drift`: Flux corrects drift, including the shared boot Service and
-      observer;
-    - `flux-restart`: controllers restart without duplicate effects;
-    - `flux-fail-closed`: a broken kro release blocks only the dispatcher
-      layers;
-    - `flux-retention`: the site volume is retained when its claim is
-      removed from the source.
-
-    See [acceptance coverage](gitops.md#acceptance-coverage).
+    The restarted observer must republish. Then `flux-retention` checks that
+    the site volume, with the journal, is retained when its claim is removed
+    from the source. The other GitOps behavior scenarios that once followed run
+    in the [Flux qualification suite](#flux-qualification-suite).
 11. **Invalid and stale results.** With the Karmada `HelmRelease` suspended and its
     controller stopped, the harness reopens the answered install handoff and
     substitutes one attribute of the real reflected result at a time: wrong
@@ -518,6 +570,42 @@ The phases are then:
     single-writer ownership audit. After a pass, only exact-prefix resources are deleted, the
     inotify value is restored, and private credentials are removed.
 
+### Flux qualification suite
+
+`task multiplane:flux-qualification` (`run.sh --suite flux-qualification`)
+runs the GitOps behavior scenarios that test Fleet's Flux packaging rather
+than Fleet itself. It uses the same preflight, lock, fresh topology, Flux
+bootstrap and site install as the acceptance runs, and the same exit codes.
+Then it completes one installation without interruption, runs the scenarios,
+releases the Device and verifies the release:
+
+- `flux-graph-lifecycle`: deleting the dispatcher removes only kro's
+  per-operation objects, and shared services and storage are untouched;
+- `flux-drift`: Flux corrects drift, including the shared boot Service and
+  observer;
+- `flux-restart`: controllers restart without duplicate effects;
+- `flux-fail-closed`: a broken kro release blocks only the dispatcher layers.
+
+Each scenario checks that the delivered handoff's Job, the journal, the volume
+and custody are unchanged ([coverage](gitops.md#acceptance-coverage)). The
+acceptance runs keep Flux bootstrap, site install, `flux-verify`, every Flux
+fault guard, `flux-retention` and `flux-final`, so they still prove the
+services Fleet runs on are Flux-installed, single-writer and converged, and
+that the journal volume survives its source. The suite does not repeat
+`flux-retention`.
+
+Run the suite, and require it to pass, when a change touches any of the
+following:
+
+- the Flux, kro or site packaging under `config/`;
+- the Flux harness, `flux.py`, or the suite's own phases;
+- the pinned Flux, kro or Karmada versions.
+
+Also run it once on the exact head before merging the change. Add
+`--redfish` when the change touches the Redfish site packaging. A pass of the
+suite never stands in for an acceptance pass, and an acceptance pass is not a
+Flux qualification: `result.json` and `summary.json` name the suite that ran.
+
 ### Failed or interrupted runs
 
 Failures stop this run's coordinator process and its exact containers (never
@@ -537,8 +625,76 @@ prefixes. The original limit of 128 inotify instances was insufficient for this
 API count: the real Karmada webhook exited with `too many open files`. The bounded
 value 1024 resolves that local prerequisite.
 
+### Automatic cleanup
+
+After `FLEET_MULTIPLANE_CLEANUP_AGE_HOURS` (default 12), cleanup removes only runs whose result records a fresh pass with verified release and whose summary verifies the evidence. Failed, resumed or unknown runs, failure snapshots, and containers without retained state remain for manual inspection. Set `FLEET_MULTIPLANE_CLEANUP=0` to disable automatic cleanup. It never touches the following:
+
+- a run that holds or waits for the lock;
+- a run being resumed, or one a live process names;
+- a run with no result;
+- a run with a running container, or a container that was never started;
+- containers outside the `fleet-mp-` prefix;
+- anything that needs Docker, when Docker cannot be read;
+- orphaned containers, when any state directory cannot be read.
+
+It checks a run again just before acting, and first renames its state out of
+every search, so a resume cannot pick it up while it is removed. A cleanup
+that stopped part way is finished by the next one. Each cleanup tears down at
+most two runs (`FLEET_MULTIPLANE_CLEANUP_MAX_TEARDOWNS`), so a backlog cannot
+hold the lock for long. `evidence/cleanup.json` lists each removed run with its
+status and failed phase, and what was kept and why.
+`task multiplane:cleanup -- --dry-run` lists what would be removed; without
+`--dry-run` it removes it. A CI runner is single-use, so CI mode does not
+clean up.
+
+### Resuming a failed run
+
+To debug a late failure without rebuilding everything, resume the failed run:
+
+```sh
+task multiplane:acceptance -- --resume /tmp/fleet-multiplane.REPLACE --from deadline-admit
+# or by its prefix; --from defaults to the failed phase:
+hack/multiplane/run.sh --resume fleet-mp-REPLACE
+```
+
+A resumed run takes the lock like any run, keeps the retained run's state
+directory, suite and site provider, and starts its stopped containers. It
+waits until every API, Flux and the site are available, restarts the
+coordinator, and runs the suite from the named phase. It records each earlier
+suite phase as `skipped`. It refuses a run that passed, a run with no result
+(still going, or killed before it stopped its containers), and a phase
+outside the suite: a run that failed during bootstrap must be run fresh. It
+cannot be combined with `--redfish`, `--suite` or `--preflight-only`. A resume
+that stops before its suite starts, for example in preflight, waiting for the
+lock or restarting the topology, leaves the run resumable at the same phase.
+
+Skipped phases are not replayed, so their side effects are not recreated:
+coordinator flags, a partition, a suspended Flux object, or a file an earlier
+phase wrote. Resuming at a phase that depends on such state starts from a
+different state than the original run did; pick `--from` with that in mind.
+If the Go sources changed while the resume waited for the lock, it runs the
+readiness tests again under the lock, as a fresh run does.
+
+A resumed run reuses the retained run's binaries and site image, so Go
+changes made since then are not under test; `resume-<N>.json` records
+whether the Go sources changed. Each attempt's phase records and result are
+kept as `phases-attempt<N>.jsonl` and `result-attempt<N>.json`.
+
+A resumed run is never an acceptance pass. Its `result.json` carries the
+resume record. When it completes, its status is `resumed`, it exits 5, it
+says it is not a pass, and its custody is recorded as unverified; when it
+fails, it records the failure like any run. Its `summary.json` says
+`resumed: true`, and a teardown after it records that it is not acceptance or
+release evidence. Only a fresh run whose
+every phase passed and that reached teardown counts. After debugging with
+`--resume`, a final fresh run is still required.
+
 Offline harness tests run in CI and locally with `task multiplane:test-harness`.
-They use fake runtime tools to cover preflight outcomes, Flux source staging
+They use fake runtime tools to cover preflight outcomes, the runtime lock
+(concurrent starts, arrival order, release on exit and TERM, recovery from a
+killed holder, waiter or unreaped owner, the bounded wait, the checks repeated
+under the lock, waiting for a live run without the lock), resuming (refusals,
+skipped phases, the `resumed` result), cleanup (only old, finished, unlocked runs), Flux source staging
 (credential refusal, revision variants, rendering), push records, reconcile waits
 (stale acknowledgements rejected, stripped requests reissued), fault-guard
 suspension and root-revision receipts, bounded phase timeouts

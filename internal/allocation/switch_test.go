@@ -28,7 +28,7 @@ func TestASwitchedSourceStillReleasesItsOldClaims(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	operation := e.installed(allocation, Installation{Installation: e.installation(1, "debian-12", "")})
+	operation := e.installed(allocation, Installation{Image: image(), Installation: e.installation(1, "debian-12", "")})
 	if claim := operation.Spec.BootNetwork.AddressClaim; claim != bootaddress.Reference(bootaddress.ClaimName(operation.Name)) {
 		t.Fatalf("claim = %+v, want IPAM's", claim)
 	}

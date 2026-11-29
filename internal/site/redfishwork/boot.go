@@ -27,6 +27,8 @@ const chainScript = "#!ipxe\nchain %s/pxe/${net0/mac:hexhyp}/boot.ipxe\n"
 
 // BootServer serves network boots from the site store's admissions.
 type BootServer struct {
+	fixtureSeeds bool // Enabled only by in-package tests; never configurable by a deployment.
+
 	Store *site.Store
 	// Origin is the boot server's URL as firmware reaches it.
 	Origin string
@@ -110,7 +112,7 @@ func (b BootServer) Handler() http.Handler {
 			boot, name = found, "boot.ipxe"
 		} else {
 			found, open := b.open(parts[1], parts[2])
-			if !open || (parts[3] != "kernel" && parts[3] != "installer.gz") {
+			if !open || (parts[3] != "kernel" && parts[3] != "installer.gz" && (parts[3] != "seed.cpio" || !b.fixtureSeeds || len(found.Seed) == 0)) {
 				deny()
 				return
 			}
@@ -125,7 +127,16 @@ func (b BootServer) Handler() http.Handler {
 			if boot.DurationSeconds > 0 {
 				args = " fleet.duration=" + strconv.FormatInt(boot.DurationSeconds, 10)
 			}
-			data = []byte(fmt.Sprintf("#!ipxe\nkernel %s/kernel console=ttyS0 rdinit=/init fleet.receipt=%s fleet.mode=%s%s\ninitrd %s/installer.gz\nboot\n", base, boot.Receipt, boot.Mode, args, base))
+			seed := ""
+			if b.fixtureSeeds && len(boot.Seed) > 0 {
+				seed = "initrd " + base + "/seed.cpio\n"
+			}
+			data = []byte(fmt.Sprintf("#!ipxe\nkernel %s/kernel console=ttyS0 rdinit=/init fleet.receipt=%s fleet.mode=%s%s\ninitrd %s/installer.gz\n%sboot\n", base, boot.Receipt, boot.Mode, args, base, seed))
+			size = int64(len(data))
+		} else if name == "seed.cpio" {
+			// The operation's bootstrap seed, only while its admission is
+			// open; it is never written to the delivery evidence.
+			data = boot.Seed
 			size = int64(len(data))
 		} else {
 			// Hash the pinned artifact, then serve the same open file.
@@ -229,7 +240,7 @@ func (b BootServer) CheckClosedBoot(origin string, extraMACs []string) (string, 
 			return "", fmt.Errorf("a boot admission is not closed")
 		}
 		base := origin + "/" + Key(boot.Operation) + "/" + boot.Token
-		for _, url := range []string{origin + "/pxe/" + strings.ReplaceAll(boot.MAC, ":", "-") + "/boot.ipxe", base + "/kernel", base + "/installer.gz", base + "/disk.raw", base + "/boot.ipxe"} {
+		for _, url := range []string{origin + "/pxe/" + strings.ReplaceAll(boot.MAC, ":", "-") + "/boot.ipxe", base + "/kernel", base + "/installer.gz", base + "/seed.cpio", base + "/disk.raw", base + "/boot.ipxe"} {
 			if err := probe(url); err != nil {
 				return "", err
 			}

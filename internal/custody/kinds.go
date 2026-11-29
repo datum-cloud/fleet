@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"go.datum.net/fleet/internal/sealed"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -30,6 +31,11 @@ const (
 
 // Kind-specific refusal reasons.
 const (
+	// ReasonBootstrapUnavailable: the sealed payload an installation names
+	// is missing or does not match it.
+	ReasonBootstrapUnavailable = "BootstrapUnavailable"
+	// ReasonBootstrapUnsupported: the site cannot yet hand bootstrap data
+	// to the server.
 	ReasonBootstrapUnsupported = "BootstrapUnsupported"
 	ReasonBootInterfaceUnknown = "BootInterfaceUnknown"
 	ReasonHoldMismatch         = "HoldMismatch"
@@ -51,6 +57,9 @@ const (
 	ReasonTargetUnsupported = "TargetUnsupported"
 	ReasonTargetDisks       = "TargetDisksUnknown"
 	ReasonInputsUnreadable  = "InputsUnreadable"
+	// ReasonImageIncompatible is raised by an install worker that reads the
+	// server's firmware mode and finds the image does not list it.
+	ReasonImageIncompatible = "ImageIncompatible"
 	// Reasons a site raises when an operation's boot network input does not
 	// fit the site's DHCP.
 	ReasonBootNetworkRequired    = "BootNetworkRequired"
@@ -175,9 +184,25 @@ func DeviceInstallationKind() Kind {
 		BootInterface: func(operation ops.Operation) string { return operation.(*ops.DeviceInstallation).Spec.BootInterface },
 		Check: func(ctx context.Context, admission *Admission) *Refusal {
 			installation := admission.Operation.(*ops.DeviceInstallation)
-			// Bootstrap stays refused until the sealed store exists.
-			if installation.Spec.Bootstrap != nil {
-				return refuse(ReasonBootstrapUnsupported, "bootstrap payloads need the sealed store, which is not implemented")
+			// The sealed payload must exist and match at this custody update.
+			// The sweep never deletes the payload of an operation that has
+			// not ended, so it stays until the site has it.
+			if reference := installation.Spec.Bootstrap; reference != nil {
+				if installation.Spec.Delivery.Method == ops.DeliveryVirtualMedia {
+					return refuse(ReasonBootstrapUnsupported, "virtual media cannot deliver the admitted customer seed")
+				}
+				if carriers, ok := admission.Sites.(PayloadCarriers); ok && !carriers.CarriesPayloads(admission.Device) {
+					return refuse(ReasonBootstrapUnsupported, "a site serving the Device cannot receive bootstrap data")
+				}
+				payload := &ops.SealedPayload{}
+				if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: reference.Ref}, payload); err != nil {
+					// Like every kind check, a read that fails refuses: the
+					// operation ends Failed and nothing is sent.
+					return refuse(ReasonBootstrapUnavailable, "the sealed bootstrap payload cannot be read")
+				}
+				if sealed.Verify(payload, installation.Name, *reference) != nil {
+					return refuse(ReasonBootstrapUnavailable, "the sealed bootstrap payload does not match the operation")
+				}
 			}
 			if refusal := checkDelivery(admission, &installation.Spec); refusal != nil {
 				return refusal
@@ -194,8 +219,17 @@ func DeviceInstallationKind() Kind {
 			return map[string]string{ExtraDeliveryMethod: string(admission.Operation.(*ops.DeviceInstallation).Spec.Delivery.Method)}
 		},
 		Settles: []SettleRule{{Held: "DeviceInstallation"}},
-		Reasons: append(append(append([]Reason{{Name: ReasonBootstrapUnsupported, RaisedBy: RaisedByBoth}}, networkBootReasons...), workerReasons...), deliveryReasons...),
-		Evidence: StrictEvidence(evidenceLimit, func(_ ops.Operation, evidence *ops.InstallationEvidence) error {
+		Reasons: append(append(append([]Reason{{Name: ReasonBootstrapUnavailable, RaisedBy: RaisedByCoordinator}, {Name: ReasonImageIncompatible, RaisedBy: RaisedByWorker}, {Name: ReasonBootstrapUnsupported, RaisedBy: RaisedByBoth}}, networkBootReasons...), workerReasons...), deliveryReasons...),
+		Evidence: StrictEvidence(evidenceLimit, func(operation ops.Operation, evidence *ops.InstallationEvidence) error {
+			// A success must prove the installer verified exactly the admitted
+			// bootstrap data on the target disk, and nothing when there was none.
+			want := ""
+			if reference := operation.(*ops.DeviceInstallation).Spec.Bootstrap; reference != nil {
+				want = reference.Digest
+			}
+			if evidence.InstallerVerifiedBootstrap != want {
+				return errors.New("the evidence does not prove the installer verified the admitted bootstrap data on disk")
+			}
 			return validateSteps(evidence.Steps)
 		}),
 	}

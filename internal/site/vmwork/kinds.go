@@ -38,6 +38,8 @@ const guestMAC = "52:54:00:77:00:02"
 
 // Config is one local VM site.
 type Config struct {
+	fixtureSeeds bool // Enabled only by in-package tests; never configurable by a deployment.
+
 	// Artifacts holds the installer kernel, initrd and their SHA256SUMS.
 	Artifacts string
 	// Image is the only image the site installs: the artifact manifest's
@@ -156,8 +158,10 @@ func (k Installation) Check(_ context.Context, work *site.Work) *custody.Refusal
 	if refusal != nil {
 		return refusal
 	}
-	if spec.Bootstrap != nil {
-		return &custody.Refusal{Reason: custody.ReasonBootstrapUnsupported, Message: "bootstrap payloads need the sealed store, which is not implemented"}
+	// Bootstrap data reaches the guest only as a second initrd of a network
+	// boot; a direct kernel boot has one initrd.
+	if spec.Bootstrap != nil && (!k.PXE || !k.fixtureSeeds) {
+		return &custody.Refusal{Reason: custody.ReasonBootstrapUnsupported, Message: "this site hands bootstrap data to the server only on a network boot"}
 	}
 	if refusal := custody.OnlyNetworkBoot(spec.Delivery); refusal != nil {
 		return refusal
@@ -167,6 +171,10 @@ func (k Installation) Check(_ context.Context, work *site.Work) *custody.Refusal
 	}
 	if spec.Image.Name+"@"+spec.Image.Digest != k.Image {
 		return &custody.Refusal{Reason: custody.ReasonTargetUnsupported, Message: "the site installs only its verified local image"}
+	}
+	// Every local guest boots the i440FX machine with SeaBIOS.
+	if !slices.Contains(spec.Image.FirmwareModes, "BIOS") {
+		return &custody.Refusal{Reason: custody.ReasonImageIncompatible, Message: "the image does not boot in BIOS mode"}
 	}
 	return enrolled(work, spec.TargetDisks)
 }
@@ -182,6 +190,9 @@ type Boot struct {
 	Expires   time.Time `json:"expires"`
 	Open      bool      `json:"open,omitempty"`
 	Closed    bool      `json:"closed,omitempty"`
+	// Seed is the operation's bootstrap seed archive, served only while the
+	// admission is open and dropped when it closes.
+	Seed []byte `json:"seed,omitempty"`
 	// Accelerator is the one the installation runs under, fixed before any
 	// boot, so a replacement worker never resumes it under another.
 	Accelerator string `json:"accelerator"`
@@ -190,6 +201,31 @@ type Boot struct {
 	Mode            string `json:"mode,omitempty"`
 	DurationSeconds int64  `json:"durationSeconds,omitempty"`
 }
+
+var _ site.Scrubber = Installation{}
+
+// Scrub drops the seed from every boot admission of the Device below the
+// fence, however its install ended.
+func (Installation) Scrub(store *site.Store, device string, below int64) error {
+	records, err := store.Records(bootRecords)
+	if err != nil {
+		return err
+	}
+	for _, record := range records {
+		var boot Boot
+		if record.Device != device || json.Unmarshal(record.Data, &boot) != nil || boot.Fence >= below || len(boot.Seed) == 0 {
+			continue
+		}
+		boot.Seed = nil
+		if err := store.RewriteRecord(device, bootRecords, record.Name, boot); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// closeBoot closes an admission and drops its seed.
+func closeBoot(boot *Boot) { boot.Open, boot.Closed, boot.Seed = false, true, nil }
 
 const bootRecords = "vmboot"
 
@@ -209,6 +245,11 @@ func (k Installation) boot(work *site.Work) (Boot, error) {
 		return boot, err
 	}
 	boot = Boot{Operation: work.Key(), Fence: work.Fence, Receipt: hex.EncodeToString(receipt), Token: hex.EncodeToString(token), Expires: k.now().Add(k.window()), Accelerator: k.Accelerator}
+	if payload := work.Bootstrap(); payload != nil {
+		if boot.Seed, err = site.SeedArchive(payload, "fleet-"+Key(work.Key())); err != nil {
+			return boot, err
+		}
+	}
 	return boot, k.save(work, boot)
 }
 
@@ -278,7 +319,7 @@ func (k Installation) Run(ctx context.Context, work *site.Work) (any, error) {
 		// outside leaves it open for its replacement to resume.
 		fail := func(err error) error {
 			if stage == "installer" && k.PXE && boot.Open && (ctx.Err() == nil || site.DeadlinePassed(ctx)) {
-				boot.Open, boot.Closed = false, true
+				closeBoot(&boot)
 				_ = k.save(work, boot)
 			}
 			return err
@@ -307,10 +348,10 @@ func (k Installation) Run(ctx context.Context, work *site.Work) (any, error) {
 			return nil, fail(err)
 		}
 		if stage == "installer" && k.PXE {
-			if err := k.verifyNetworkBoot(ctx, work); err != nil {
+			if err := k.verifyNetworkBoot(ctx, work, len(boot.Seed) > 0); err != nil {
 				return nil, fail(err)
 			}
-			boot.Open, boot.Closed = false, true
+			closeBoot(&boot)
 			if err := k.save(work, boot); err != nil {
 				return nil, err
 			}
@@ -319,6 +360,9 @@ func (k Installation) Run(ctx context.Context, work *site.Work) (any, error) {
 			return nil, err
 		}
 		record(stage)
+	}
+	if payload := work.Bootstrap(); payload != nil {
+		evidence.InstallerVerifiedBootstrap = payload.Digest
 	}
 	return evidence, nil
 }
@@ -386,6 +430,16 @@ func (k Installation) domainXML(work *site.Work, boot Boot, stage string) string
 	return fmt.Sprintf(`<domain type='%s'><name>%s</name><memory unit='MiB'>2048</memory><vcpu>2</vcpu><cpu><topology sockets='1' cores='2' threads='1'/></cpu><features><acpi/><apic/></features><os><type arch='x86_64' machine='pc'>hvm</type>%s</os><on_poweroff>destroy</on_poweroff><on_reboot>destroy</on_reboot><on_crash>destroy</on_crash><devices>%s<emulator>/usr/bin/qemu-system-x86_64</emulator><disk type='file' device='disk'><driver name='qemu' type='raw'/><source file='%s/disk.raw'/><target dev='vda' bus='virtio'/></disk><serial type='file'><source path='%s/%s.log'/><target port='0'/></serial></devices></domain>`, domainType, domain(work.Key()), bootXML, nic, dir, dir, stage)
 }
 
+// bootstrapLine is the console line the installer prints after it reads the
+// admitted bootstrap data back from the target disk, or a line no guest
+// prints when there is none.
+func bootstrapLine(work *site.Work, boot Boot) string {
+	if payload := work.Bootstrap(); payload != nil {
+		return site.BootstrapLine(boot.Receipt, payload.Digest)
+	}
+	return "\x00"
+}
+
 // modeArgs is the kernel arguments that select the boot image's mode.
 func modeArgs(boot Boot) string {
 	if boot.Mode == "" {
@@ -411,14 +465,22 @@ func (k Installation) waitReceipt(ctx context.Context, work *site.Work, boot Boo
 			if err != nil {
 				return err
 			}
-			count := 0
+			count, bootstrapped := 0, 0
 			for _, line := range strings.Split(string(data), "\n") {
-				if strings.TrimSpace(line) == marker+boot.Receipt {
+				switch strings.TrimSpace(line) {
+				case marker + boot.Receipt:
 					count++
+				case bootstrapLine(work, boot):
+					bootstrapped++
 				}
 			}
 			if count != 1 {
 				return errors.New("the guest stopped without exactly one boot receipt")
+			}
+			// The installer read the seed back from the target disk and
+			// reported its salted digest; the installed OS is not asked.
+			if stage == "installer" && work.Bootstrap() != nil && bootstrapped != 1 {
+				return errors.New("the installer did not verify the admitted bootstrap data on disk")
 			}
 			file, err := os.OpenFile(log, os.O_RDWR, 0)
 			if err != nil {

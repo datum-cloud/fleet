@@ -112,7 +112,7 @@ func TestTheDefaultAllocatorClaimsNoBootAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	operation, err := e.allocator.Install(e.ctx, allocation, Installation{Installation: e.installation(1, "debian-12", "")})
+	operation, err := e.allocator.Install(e.ctx, allocation, Installation{Image: image(), Installation: e.installation(1, "debian-12", "")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestBootAddressesFollowTheirOperations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	operation, err := e.allocator.Install(e.ctx, allocation, Installation{Installation: e.installation(1, "debian-12", "")})
+	operation, err := e.allocator.Install(e.ctx, allocation, Installation{Image: image(), Installation: e.installation(1, "debian-12", "")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestBootAddressesFollowTheirOperations(t *testing.T) {
 		t.Fatalf("custody = %+v", state.Spec)
 	}
 	// Asking again returns the existing operation and claims nothing new.
-	if _, err := e.allocator.Install(e.ctx, allocation, Installation{Installation: e.installation(1, "debian-12", "")}); err != nil || len(recorder.created()) != 3 {
+	if _, err := e.allocator.Install(e.ctx, allocation, Installation{Image: image(), Installation: e.installation(1, "debian-12", "")}); err != nil || len(recorder.created()) != 3 {
 		t.Fatalf("repeat install: %v, creates %v", err, recorder.created())
 	}
 
@@ -337,7 +337,7 @@ func TestAnExhaustedPoolSendsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	installation := e.installation(1, "debian-12", "")
-	if _, err := e.allocator.Install(e.ctx, allocation, Installation{Installation: installation}); !errors.Is(err, bootaddress.ErrExhausted) || !strings.Contains(err.Error(), "lab-provisioning") {
+	if _, err := e.allocator.Install(e.ctx, allocation, Installation{Image: image(), Installation: installation}); !errors.Is(err, bootaddress.ErrExhausted) || !strings.Contains(err.Error(), "lab-provisioning") {
 		t.Fatalf("install with a full pool: %v", err)
 	}
 	operations := &ops.DeviceInstallationList{}
@@ -367,7 +367,7 @@ func TestAVirtualMediaInstallRecordsTheMachinesAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.allocator.Install(e.ctx, allocation, Installation{Installation: e.installation(1, "debian-12", "")}); !errors.Is(err, ErrNoReportAddress) {
+	if _, err := e.allocator.Install(e.ctx, allocation, Installation{Image: image(), Installation: e.installation(1, "debian-12", "")}); !errors.Is(err, ErrNoReportAddress) {
 		t.Fatalf("an install with no address source = %v", err)
 	}
 	name := custody.InstallationName(allocation.Name, uid(701))
@@ -375,7 +375,7 @@ func TestAVirtualMediaInstallRecordsTheMachinesAddress(t *testing.T) {
 		t.Fatalf("an installation was created without a report address: %v", err)
 	}
 	e.allocator.BootAddresses = &bootaddress.Claimer{Class: "data"}
-	operation, err := e.allocator.Install(e.ctx, allocation, Installation{Installation: e.installation(1, "debian-12", "")})
+	operation, err := e.allocator.Install(e.ctx, allocation, Installation{Image: image(), Installation: e.installation(1, "debian-12", "")})
 	if err != nil {
 		t.Fatal(err)
 	}

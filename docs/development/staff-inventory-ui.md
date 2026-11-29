@@ -65,8 +65,8 @@ field or view.
    as one quiet **Record** line ("Record example-rack-a01 · created
    2026-10-01"), plus any fact the page shows nowhere else. The namespace
    (always `default`), the UID and a per-record verification row are not
-   shown. No page has a History tab; it returns when an activity timeline
-   exists. The breadcrumb is the way back; there is no separate back link.
+   shown. No page has a general History tab; it returns when an activity
+   timeline exists. A Device's Operations tab lists its power operations. The breadcrumb is the way back; there is no separate back link.
 2. **One primary view per kind**, above the fold:
 
    | Kind | Primary view |
@@ -388,7 +388,7 @@ Module Federation remote. The implemented six-kind API, not the broader
 
 ## Native Pencil comparison
 
-Read and rendered `/Users/scotwells/Downloads/asset-inventory.pen` with Pencil's
+Read and rendered the `asset-inventory.pen` design file with Pencil's
 native Get, TakeScreenshot and Export tools. No design mutations were made.
 Source SHA-256:
 `1c20996c68b29206597c69ad2bd6b7833854b906427b2ec30d63b6afd0c40590`.
@@ -651,14 +651,11 @@ coverage. These tests are local regression evidence, not independent signoff.
 
 Earlier synthetic browser geometry/keyboard checks at PR104 head `4a30bb7`
 exercised the now-superseded disabled-view behavior; they are not acceptance
-evidence for this revision. The real staging URL redirected to sign-in and no
-login was manipulated. Authenticated Safari URL-bar acceptance remains unverified.
+evidence for this revision. Authenticated Safari URL-bar acceptance remains
+unverified.
 Independent review, CI and authenticated staging/Safari acceptance remain release
 gates; this work does not merge, deploy or change live inventory/IAM/NetBox data.
 
-Revised local validation (2026-11-21): provider 495 tests in 32 files and consumer
-44 tests in 3 files pass, along with both TypeScript checks/production builds,
-`go test ./internal/api/inventory/...`, documentation links and whitespace.
 Temporarily restoring the management form's blur invalidation fails 29 of 56
 focused stable-controls/pending-save tests; the mutation was removed before the
 full passing run. This is sensitivity evidence, not independent review.
@@ -893,8 +890,9 @@ plain: there is no green. Every reason is a tooltip and accessible text.
   "BMC key shared"); else "BMC ?" in amber.
 - **Hardware: expected next to observed.** When discovery has read a
   System, a Field | Expected | Observed table replaces the reported model
-  and system UUID facts: Serial, Model, Manufacturer, System UUID, SKU and
-  Power (Redfish `powerState` as a short word). Expected is `spec.identity`
+  and system UUID facts: Serial, Model, Manufacturer, System UUID and SKU.
+  The observed power state is in the header strip (see
+  [Device page: power](#device-page-power-implemented-in-the-ui)). Expected is `spec.identity`
   and is blank where spec does not record the field. The compared System is
   the one reporting the spec system UUID, else the spec serial (as serial
   number or SKU), else the only System; with several candidates the table is
@@ -955,13 +953,86 @@ Cables. `inventory-record-layout.test.tsx` covers the drawn and tiled
 pictures on the fixture pages, the header strip and the Edit button's
 description.
 
+### Device page: power (implemented in the UI)
+
+Staff power a Device on or off, or reset it, from the Device page by creating a
+staff `DevicePowerOperation`. The UI is tested against synthetic data, not live
+hardware. It offers only actions discovery explicitly observed. The coordinator decides
+admission. The page repeats only the checks its records show; discovery age
+is left to the coordinator, because the page does not know the configured
+discovery interval.
+
+- **Header.** The identity strip shows **Power** with the observed state of the
+  System discovery compares (amber when read from another endpoint). The latest
+  power operation follows it as a badge while it runs, for an hour after it
+  ends, and while custody holds it for an unknown outcome.
+- **Power button.** It sits in the header actions. Users for whom a
+  SelfSubjectAccessReview does not allow `create` on `devicepoweroperations` in
+  `default` do not see it. The answer is cached and rechecked on
+  **Refresh inventory**, like the inventory management checks. The button is
+  disabled, with the reason as its tooltip and accessible description, when:
+  discovery has not read the inventory, read another BMC endpoint, or has not
+  read the System with the recorded system UUID; no system UUID is recorded;
+  the System offers no power action; IdentityMatched is not True at the
+  Device's generation; the BMC key was not read at the recorded endpoint, or
+  another Device shares it; custody is missing, unreadable or
+  Unverified; the holder is `Allocation` or `Release` ("Allocated to a
+  customer") or `Retired`; custody has a recovery hold ("Held") or an active
+  operation; the holder is `Service` without either; a power operation for the
+  Device has not ended; the caller's
+  identity or the operations list cannot be read.
+- **Dialog.** The user chooses an action and enters a required reason (at
+  most 512 characters). The actions are those the System with the recorded
+  system UUID lists in `resetTypes`, in the order On, Force off, Force restart,
+  Power cycle. `ForceOff`, `ForceRestart` and `PowerCycle` ask again: the
+  confirmation and its button name the server ("Force restart Compute
+  a01-01").
+- **Request.** One POST with `metadata.generateName`, the
+  `fleet.datumapis.com/device-uid` label set to the Device's UID, `spec.creator`
+  set to the caller's username and, when present, UID from a SelfSubjectReview through the
+  same proxy, `spec.deviceRef` with the Device's name,
+  `spec.authority.serviceRequest.reason`, `spec.action`, and
+  `spec.expectedSystemUUID` set to the recorded system UUID in lower case. The
+  creator UID identifies the authenticated caller, not an inventory object. No field is typed by hand except
+  the reason. A denied (401, 403) or rejected
+  (422) create, or a failure before the POST is sent, reports that nothing
+  was created. Any other failure after sending is an unknown outcome: because
+  the name is generated, a second POST would be a second operation, so the
+  control stays disabled until the Device page is opened again. As in the
+  location correction, leaving the page, a session or navigation change, or a
+  changed Device closes an open request without sending it.
+- **Operations tab.** Up to 20 power operations for the Device, newest first:
+  Time, Action, Result, Power (before → after, with when the command was sent
+  and the reset evidence as the tooltip), Creator, Reason. The tab carries the
+  count, or an amber `?` when the list is unreadable. Results: Pending,
+  Admitted, Sent and Verifying (dashed); Succeeded (plain); Refused (red, a
+  `Failed` that sent no command) or Failed (red, sent); Expired (amber,
+  `Cancelled` with `Expired`) or Cancelled (amber); Outcome unknown (red),
+  with "· held" and the hold time when custody's hold names that operation's
+  kind and name and the fence it was admitted at. A same-name operation
+  created later has no admission at that fence, so it is never shown as held.
+  The reason and message are the tooltip.
+- **Updates.** Operations and custody are polled every 10 seconds, and every
+  2 seconds while an operation runs; a failed read keeps polling. Operations
+  are listed with a selector on the Device's `device-uid` label, and kept only
+  when they name the Device. Custody counts as the Device's only when its
+  `device-uid` label is the Device's UID.
+
+Fixture builds grant the power permission, use a synthetic caller, and keep a
+created operation in memory as `Pending`; nothing is sent. a01-01 is free with
+a history covering each result, a01-02 is allocated, and a01-05 is held for a
+power cycle whose outcome is unknown. `device-power.test.tsx` and
+`device-power.test.ts` cover the offered actions, the required reason, the
+destructive confirmation, the exact request body, the hidden and each disabled
+state, each phase and result, the hold, and the unknown create outcome.
+
 ### Names
 
 Views never show a generated resource name (`netbox-ca213d185ea9153b853f295e`,
 or any name with a run of twelve or more hex digits, or a UID) by default.
 `humanName()` in `ui/provider/src/lib/display-names.ts`, the single home for
 name condensing, uses the display name, or the resource name when it reads as a
-human name (`pdu-a.rk105.yul3`). Without one, a Cable is named by its medium
+human name (`pdu-a.rack-01.ex1`). Without one, a Cable is named by its medium
 ("Copper cable") and a peer by its kind ("Unnamed device"). When two different
 records would read the same, `viewNames()` adds a short suffix from the
 resource name ("Copper cable #295e"). A denied peer is never named or
@@ -1465,8 +1536,8 @@ go test ./internal/api/inventory/...
 git diff --check
 ```
 
-Prior UI phase results: 278 tests in 20 files, TypeScript check, production build,
-and the Go inventory package tests pass. Build warnings concern the existing
+Prior UI phase results: the UI tests, TypeScript check, production build and the
+Go inventory package tests pass. Build warnings concern the existing
 transitive undici share and Zod annotation handling; they do not fail the build.
 Documentation relative links and whitespace were checked. At that phase, the 68
 independent tests remained byte-for-byte identical to the supplied review suite.
@@ -1488,7 +1559,7 @@ Screenshots are local browser artifacts; the original Pencil exports are separat
 
 ### Local visual evidence
 
-Screenshots below are in `/Users/scotwells/.t3/userdata/browser-artifacts/`
+Screenshots below were kept in a local browser-artifacts directory
 (synthetic data only, not committed application assets):
 
 | Check | Screenshot file |
@@ -1592,7 +1663,5 @@ browser or authenticated host acceptance, live inventory reads/writes, deploymen
 or operational readiness is claimed. Responsive behavior uses the existing scoped
 layout and scrollable Datum tables; visual layout remains unverified in a browser.
 
-Local validation on 2026-11-22: all 41 provider test files / 678 tests passed;
-provider `pnpm typecheck`, `pnpm build`, `bash hack/validate-doc-links.sh` and
-`git diff --check` passed. Consumer/shared API code is unchanged; consumer checks
-were not required for this provider-only presentation change.
+Consumer/shared API code is unchanged by this provider-only presentation
+change.
