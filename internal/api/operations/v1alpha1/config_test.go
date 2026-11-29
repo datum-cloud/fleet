@@ -514,7 +514,8 @@ func TestBootAddressRolesAreOptIn(t *testing.T) {
 		return out
 	}
 	want := map[string][]string{
-		"fleet.datumapis.com-boot-address-requester": claims("create", "delete", "get", "list"),
+		// Requesters also read IPAM's allocations to confirm a release.
+		"fleet.datumapis.com-boot-address-requester": append(claims("create", "delete", "get", "list"), "ipam.miloapis.com/ipallocations.get", "ipam.miloapis.com/ipallocations.list"),
 		"fleet.datumapis.com-boot-address-checker":   claims("get"),
 	}
 	roles := decodeDir[role](t, root)
@@ -522,9 +523,10 @@ func TestBootAddressRolesAreOptIn(t *testing.T) {
 		t.Fatalf("boot address roles = %d, want %d", len(roles), len(want))
 	}
 	for _, r := range roles {
-		actual := slices.Clone(r.Spec.Included)
+		actual, expected := slices.Clone(r.Spec.Included), slices.Clone(want[r.Metadata.Name])
 		slices.Sort(actual)
-		if !slices.Equal(actual, want[r.Metadata.Name]) || len(r.Spec.Inherited) != 0 {
+		slices.Sort(expected)
+		if !slices.Equal(actual, expected) || len(r.Spec.Inherited) != 0 {
 			t.Fatalf("%s = %v, want %v", r.Metadata.Name, actual, want[r.Metadata.Name])
 		}
 	}

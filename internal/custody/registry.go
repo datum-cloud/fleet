@@ -230,6 +230,10 @@ type Refusal struct {
 	// waiting for current discovery does. Any other row's operation ends
 	// Failed at once. Zero never waits.
 	Wait time.Duration
+	// Retry means the check could not decide, for example because a service
+	// it reads is unreachable. The operation stays Pending and is checked
+	// again; it is never admitted on an undecided check.
+	Retry bool
 }
 
 func (r *Refusal) Error() string { return r.Reason + ": " + r.Message }
