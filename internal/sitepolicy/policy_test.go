@@ -263,7 +263,7 @@ const (
 	commandClause      = "c.command[0] == 'fleet-multiplane'"
 	ownHandoffClause   = "c.command[3] == variables.handoff"
 	argsClause         = "!has(c.args)"
-	credentialSize     = "size(object.rules) == 1"
+	credentialSize     = "size(object.rules) == 1 && object.rules.all(r, r.apiGroups == [''] && r.resources == ['secrets'] && r.verbs == ['get'] && has(r.resourceNames) && size(r.resourceNames) == 1 && r.resourceNames.all(n, n.matches('^bmc-[a-f0-9]{20}$')))"
 	payloadNamedClause = "has(object.rules[1].resourceNames)"
 )
 

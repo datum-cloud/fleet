@@ -218,6 +218,16 @@ type MachineSpec struct {
 	InitialInstallationRef *LocalReference           `json:"initialInstallationRef,omitempty"`
 	NetworkInterfaces      []NetworkInterfaceRequest `json:"networkInterfaces,omitempty"`
 	PowerState             string                    `json:"powerState,omitempty"`
+	// Creator is the authenticated caller that created the Machine. Fleet's
+	// admission webhooks set it on create and refuse any other value or any
+	// change, so a client cannot choose it.
+	Creator *MachineCreator `json:"creator,omitempty"`
+}
+
+// MachineCreator names the caller that created a Machine.
+type MachineCreator struct {
+	Username string `json:"username"`
+	UID      string `json:"uid"`
 }
 type NamespacedReference struct {
 	Namespace string `json:"namespace,omitempty"`
@@ -535,8 +545,60 @@ const (
 type MachineAllocationStatus struct {
 	Phase string `json:"phase,omitempty"`
 	// Wipe is the latest DeviceWipe the release created.
-	Wipe       *WipeReference     `json:"wipe,omitempty"`
+	Wipe *WipeReference `json:"wipe,omitempty"`
+	// BootClaims are the boot claims the allocator made for its
+	// operations, each recorded before the claim is created and removed
+	// only once its release is verified.
+	BootClaims []BootClaimRecord `json:"bootClaims,omitempty"`
+	// Network is the allocation's attached interfaces. The Metal provider
+	// is its only writer.
+	Network    *AllocationNetwork `json:"network,omitempty"`
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// BootClaimRecord is one boot claim an allocation's requester made for an
+// operation, by the operation's kind and name and the claim's typed
+// reference.
+type BootClaimRecord struct {
+	OperationKind string         `json:"operationKind"`
+	Operation     string         `json:"operation"`
+	Claim         TypedReference `json:"claim"`
+}
+
+// AllocationNetwork records each Machine interface Fleet asked NSO to
+// attach, the physical attachment point it named, and the interface claim
+// it created. A network owner's realizer checks an attachment point against
+// this record before it connects a switch port.
+type AllocationNetwork struct {
+	Interfaces []AllocatedInterface `json:"interfaces,omitempty"`
+}
+
+// AllocatedInterface is one Machine interface on the allocated Device.
+type AllocatedInterface struct {
+	// Name is the Machine interface, which is also the MachineProfile slot
+	// and the Device inventory interface.
+	Name       string              `json:"name"`
+	Network    NamespacedReference `json:"network"`
+	Attachment AttachmentPoint     `json:"attachment"`
+	// Claim is the NSO interface claim. Its name is recorded before Fleet
+	// creates it and its UID after, so a crash between the two is recovered
+	// by name.
+	Claim ClaimReference `json:"claim"`
+}
+
+// AttachmentPoint is where a host interface meets the network: its MAC, from
+// Device inventory, and the switch port inventory's cable record lands it on.
+type AttachmentPoint struct {
+	MACAddress string `json:"macAddress"`
+	Switch     string `json:"switch"`
+	Port       string `json:"port"`
+}
+
+// ClaimReference names an interface claim, and its UID once created.
+type ClaimReference struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	UID       string `json:"uid,omitempty"`
 }
 
 // WipeReference names a release's DeviceWipe and its step.

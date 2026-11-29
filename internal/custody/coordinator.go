@@ -29,6 +29,11 @@ type Sites interface {
 	// Fence returns the site's fence report for the Device, and false if
 	// the site has not reported one.
 	Fence(ctx context.Context, site string, device *inventory.Device) (SiteFence, bool, error)
+	// DeliveryMethods returns the boot delivery methods the site's
+	// enrollment declares, in its order of preference, as the site reports
+	// them for the Device. It returns false when the site has not reported
+	// a current declaration: the coordinator then decides nothing on it.
+	DeliveryMethods(ctx context.Context, site string, device *inventory.Device) ([]OfferedMethod, bool, error)
 }
 
 // PayloadCarriers is implemented by Sites that can tell whether every site
@@ -188,6 +193,7 @@ func (c *Coordinator) Reconcile(ctx context.Context, name string) (Outcome, erro
 			return c.progressActive(ctx, custody, device)
 		},
 		func() (Outcome, error) { return c.settleHolder(ctx, custody, device) },
+		func() (Outcome, error) { return c.holdWaiting(ctx, custody, device) },
 		func() (Outcome, error) { return c.admit(ctx, custody, device) },
 	}
 	for _, step := range steps {
@@ -601,7 +607,13 @@ type decision struct {
 	row     Rule
 	settles *ops.HeldOperationReference
 	extra   map[string]string
+	// retry means a check could not decide; the operation waits and is
+	// checked again.
+	retry bool
 }
+
+// undecidedRetry is how soon a check that could not decide runs again.
+const undecidedRetry = 5 * time.Second
 
 // admit evaluates pending candidates and admits at most one with a single
 // conditional custody update.
@@ -624,6 +636,7 @@ func (c *Coordinator) admit(ctx context.Context, custody *ops.DeviceCustody, dev
 	superseded := c.superseded(candidates, custody)
 	queued := false
 	changed := false
+	var requeue time.Duration
 	for _, candidate := range candidates {
 		operation, kind := candidate.operation, candidate.kind
 		var d decision
@@ -648,8 +661,11 @@ func (c *Coordinator) admit(ctx context.Context, custody *ops.DeviceCustody, dev
 			return Outcome{}, err
 		}
 		changed = changed || wrote
+		if d.retry {
+			requeue = undecidedRetry
+		}
 	}
-	return Outcome{Changed: changed}, nil
+	return Outcome{Changed: changed, RequeueAfter: requeue}, nil
 }
 
 // superseded returns pending operations replaced by a newer one of the same
@@ -795,17 +811,35 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 	}
 	// Precondition 4: one active operation.
 	if custody.Spec.ActiveOperation != nil || (row.Queue && queueAhead) {
+		if row.Queue && custody.Spec.ActiveOperation == nil {
+			// An older queued operation is waiting, such as for discovery.
+			return decision{phase: ops.PhasePending, reason: ReasonOperationInProgress, message: "waiting for an older queued operation"}
+		}
 		if row.Queue {
 			return decision{phase: ops.PhasePending, reason: ReasonOperationInProgress, message: "waiting for the running operation"}
 		}
 		return fail(ReasonOperationInProgress, "another operation is running, and staff operations never wait")
 	}
 	admission := &Admission{Operation: operation, Custody: custody.DeepCopy(), Device: device, Row: row, Registry: c.Registry, Reader: c.Client, Sites: c.Sites, Now: now, DiscoveryInterval: cfg.DiscoveryInterval}
+	// A declaration that cannot be read counts as not current: a check that
+	// needs it waits instead of deciding.
+	if offers, known, err := Offered(ctx, c.Sites, device); err == nil {
+		admission.Offered, admission.OfferedKnown = offers, known
+	}
 	// Rule 7, the kind's own checks, runs before the shared identity and
 	// key checks, so a kind's more specific reason, such as a system UUID
 	// that is not recorded, is the one reported.
 	if kind.Check != nil {
 		if refusal := c.Registry.declaredRefusal(kind.GVK.Kind, settleHookKind(kind, row, custody), kind.Check(ctx, admission)); refusal != nil {
+			// An undecided check is not a refusal: every row waits for
+			// it, and a staff operation still expires if it is never
+			// admitted.
+			if refusal.Retry {
+				return decision{phase: ops.PhasePending, reason: refusal.Reason, message: refusal.Message, retry: true}
+			}
+			if since := waitingSince(operation, custody); row.Queue && refusal.Wait > 0 && now.Before(since.Add(refusal.Wait)) {
+				return decision{phase: ops.PhasePending, reason: refusal.Reason, message: "waiting: " + refusal.Message}
+			}
 			return fail(refusal.Reason, "%s", refusal.Message)
 		}
 	}
@@ -831,6 +865,18 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 		}
 	}
 	return decision{row: row, settles: settles, extra: extra}
+}
+
+// waitingSince is when the operation could first have been admitted: when it
+// was created, or when the Device's last operation finished, if later. A
+// Check refusal that waits counts its bound from here, so time spent queued
+// behind another operation or a hold does not use the bound up.
+func waitingSince(operation ops.Operation, custody *ops.DeviceCustody) time.Time {
+	since := operation.GetCreationTimestamp().Time
+	if last := custody.Spec.LastResult; last != nil && last.FinishedAt.After(since) {
+		since = last.FinishedAt.Time
+	}
+	return since
 }
 
 // wait returns Pending for queue rows and Failed otherwise.
@@ -886,6 +932,16 @@ func isRetry(kind *Kind, hold *ops.RecoveryHold, operation ops.Operation) bool {
 // generation, completed an inventory read within DiscoveryMaxAge, and
 // recorded the BMC key at the current endpoint.
 func (c *Coordinator) identityCurrent(device *inventory.Device, now time.Time) *Refusal {
+	return identityRefusal(device, now, c.config().DiscoveryMaxAge)
+}
+
+// DiscoveryCurrent reports whether discovery evidence for the Device is
+// current, by the same rule admission uses.
+func DiscoveryCurrent(device *inventory.Device, now time.Time, maxAge time.Duration) bool {
+	return identityRefusal(device, now, maxAge) == nil
+}
+
+func identityRefusal(device *inventory.Device, now time.Time, maxAge time.Duration) *Refusal {
 	if device.Spec.BMC == nil || device.Spec.Identity.SystemUUID == "" {
 		return refuse(ReasonDeviceIdentityMismatch, "the Device records no BMC endpoint or system UUID")
 	}
@@ -894,8 +950,8 @@ func (c *Coordinator) identityCurrent(device *inventory.Device, now time.Time) *
 		return refuse(ReasonDeviceIdentityMismatch, "discovery has not matched the Device identity at its current generation")
 	}
 	discovery := device.Status.Discovery
-	if discovery == nil || discovery.Inventory == nil || now.Sub(discovery.Inventory.ObservedAt.Time) > c.config().DiscoveryMaxAge {
-		return refuse(ReasonDeviceIdentityMismatch, "discovery is older than %s", c.config().DiscoveryMaxAge)
+	if discovery == nil || discovery.Inventory == nil || now.Sub(discovery.Inventory.ObservedAt.Time) > maxAge {
+		return refuse(ReasonDeviceIdentityMismatch, "discovery is older than %s", maxAge)
 	}
 	if discovery.TLS == nil || discovery.TLS.PublicKeySHA256 == "" || discovery.TLS.Endpoint != device.Spec.BMC.Endpoint {
 		return refuse(ReasonDeviceIdentityMismatch, "discovery has not recorded the BMC key at the current endpoint")
@@ -949,12 +1005,18 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 		return Outcome{}, err
 	}
 	spec.Fence = max(spec.Fence, seen) + 1
+	deadline := kind.Deadline
+	if kind.DeadlineFor != nil {
+		if d := kind.DeadlineFor(operation); d > 0 {
+			deadline = d
+		}
+	}
 	active := &ops.ActiveOperation{
 		OperationReference: ops.OperationReference{Kind: kind.GVK.Kind, Name: operation.GetName()},
 		Fence:              spec.Fence,
 		Phase:              ops.PhaseAdmitted,
 		AdmittedAt:         metav1.NewTime(now),
-		Deadline:           metav1.NewTime(now.Add(kind.Deadline)),
+		Deadline:           metav1.NewTime(now.Add(deadline)),
 		InputDigest:        digest,
 		Snapshot:           snapshot(kind, operation, device, d.extra),
 		Creator:            operation.Envelope().Creator,

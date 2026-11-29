@@ -59,6 +59,15 @@ type Kind struct {
 	Name func(ops.Operation) string
 	// Deadline is how long the site may work on an admitted operation.
 	Deadline time.Duration
+	// DeadlineFor, when set and positive for an operation, replaces Deadline
+	// with one derived from the operation's own inputs, such as a
+	// commissioning plan's burn-in duration or an installation's virtual
+	// media phases.
+	DeadlineFor func(ops.Operation) time.Duration
+	// KeepsLatest means retention keeps each Device's latest succeeded
+	// operation of this kind, because it is evidence another reader needs,
+	// such as the capacity projector reading the latest commissioning.
+	KeepsLatest bool
 	// Effectful kinds can reach the server. A non-effectful kind, such as
 	// DeviceRecovery, that passes its deadline ends Failed: nothing it does
 	// can leave the server in an unknown state.
@@ -80,12 +89,18 @@ type Kind struct {
 	BootInterface func(ops.Operation) string
 	// Check runs kind-specific admission checks after the shared
 	// preconditions pass and before the custody update. A non-nil refusal
-	// ends the operation Failed with that reason, and nothing is sent.
+	// ends the operation Failed with that reason, and nothing is sent,
+	// unless the refusal sets Wait and the operation's row queues.
 	Check func(context.Context, *Admission) *Refusal
 	// Settles lists the held kinds a success of this kind settles. It may be
 	// empty: a kind whose holds only a DeviceRecovery settles, such as power,
 	// settles no hold itself.
 	Settles []SettleRule
+	// SettlesWith, when set, decides from a success's canonical evidence
+	// whether it settles the hold it was admitted to settle. A success it
+	// rejects ends Succeeded and leaves the hold in place. Nil means every
+	// success settles.
+	SettlesWith func(evidence []byte) bool
 	// Retryable means a DeviceRecovery with Retry applies to this kind's
 	// holds: it lets the held operation's requester create one settling
 	// operation.
@@ -98,13 +113,19 @@ type Kind struct {
 	// It sees the same Device the checks saw.
 	SnapshotExtra func(*Admission) map[string]string
 	// Evidence validates the kind's typed, bounded result evidence against
-	// the operation it is for, such as requiring reset proof for a restart,
-	// and returns it in canonical form. Nil means the kind's results carry
-	// none.
+	// the operation it is for, and returns it in canonical form. It sees
+	// every phase's evidence, so it checks only what holds for all of them.
+	// Nil means the kind's results carry none.
 	Evidence func(ops.Operation, []byte) ([]byte, error)
 	// EvidenceRequired means a Succeeded result without evidence proves
 	// nothing and ends OutcomeUnknown.
 	EvidenceRequired bool
+	// ProvesSuccess, when set, checks that a Succeeded result's canonical
+	// evidence proves the success, such as reset proof for a restart. An
+	// error ends the operation OutcomeUnknown with InvalidEvidence, so a
+	// success it cannot prove never counts as one. It needs
+	// EvidenceRequired.
+	ProvesSuccess func(ops.Operation, []byte) error
 	// RecoverySettle validates DeviceRecovery Settle evidence for a hold of
 	// this kind. A kind without it cannot be settled by a DeviceRecovery.
 	RecoverySettle func(context.Context, *RecoverySettleContext) *Refusal
@@ -118,6 +139,12 @@ type Kind struct {
 	// any. Rebuild reads it to tell a settled unknown outcome from one that
 	// is still held.
 	Clears func(ops.Operation) *ops.HeldOperationReference
+}
+
+// settlesWith reports whether a success with this evidence settles the hold
+// it was admitted to settle.
+func (k *Kind) settlesWith(evidence []byte) bool {
+	return k.SettlesWith == nil || k.SettlesWith(evidence)
 }
 
 func (k *Kind) checksDiscovery(operation ops.Operation) bool {
@@ -162,6 +189,11 @@ type Admission struct {
 	Now time.Time
 	// DiscoveryInterval is how often BMC discovery reads each BMC.
 	DiscoveryInterval time.Duration
+	// Offered is the boot delivery methods every site serving the Device
+	// offers, in the first site's order of preference. OfferedKnown is
+	// false while a serving site has not reported a current declaration.
+	Offered      []OfferedMethod
+	OfferedKnown bool
 }
 
 // RecoverySettleContext is what a held kind's settle hook sees. Hold carries
@@ -197,6 +229,20 @@ type ApplyContext struct {
 type Refusal struct {
 	Reason  string
 	Message string
+	// Wait, on a Check refusal, means the condition can clear by itself,
+	// such as discovery that has not read the BMC lately. An operation on a
+	// queue row then waits in Pending with the reason, for at most Wait
+	// after it was created or the Device's last operation finished,
+	// whichever is later, and only then ends Failed. Rebuilt custody has no
+	// last operation, so the bound then counts from creation. A waiting
+	// operation holds back later queued operations on the Device, as one
+	// waiting for current discovery does. Any other row's operation ends
+	// Failed at once. Zero never waits.
+	Wait time.Duration
+	// Retry means the check could not decide, for example because a service
+	// it reads is unreachable. The operation stays Pending and is checked
+	// again; it is never admitted on an undecided check.
+	Retry bool
 }
 
 func (r *Refusal) Error() string { return r.Reason + ": " + r.Message }
@@ -252,14 +298,45 @@ var sharedReasons = []string{ReasonUnsupportedKind, ReasonInputMismatch, ReasonC
 
 var reasonPattern = regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,62}$`)
 
-// Registry holds the operation kinds and the admission rules.
+// Registry holds the operation kinds, the admission rules, and the checks
+// for each kind of boot address claim.
 type Registry struct {
-	kinds map[string]*Kind
-	order []string
-	rules []Rule
+	kinds      map[string]*Kind
+	order      []string
+	rules      []Rule
+	bootClaims map[schema.GroupKind]BootAddressCheck
 }
 
-func NewRegistry() *Registry { return &Registry{kinds: map[string]*Kind{}} }
+func NewRegistry() *Registry {
+	return &Registry{kinds: map[string]*Kind{}, bootClaims: map[schema.GroupKind]BootAddressCheck{}}
+}
+
+// BootAddressCheck checks at admission that an operation's boot address
+// claim is the operation's own and holds exactly the input's address. kind
+// is the operation's kind. It must not write. It returns an error wrapping
+// bootaddress.ErrUnreachable when the claim's source cannot be read, so the
+// operation waits, and any other error when the claim does not hold the
+// address, so the operation fails.
+type BootAddressCheck func(ctx context.Context, reader client.Reader, operation ops.Operation, kind string, input ops.BootNetworkInput) error
+
+// RegisterBootAddressClaim adds the check for one kind of boot address
+// claim. Registering a claim kind twice is an error.
+func (r *Registry) RegisterBootAddressClaim(apiGroup, kind string, check BootAddressCheck) error {
+	key := schema.GroupKind{Group: apiGroup, Kind: kind}
+	if apiGroup == "" || kind == "" || check == nil {
+		return errors.New("a boot address claim check needs an API group, a kind and a check")
+	}
+	if _, ok := r.bootClaims[key]; ok {
+		return fmt.Errorf("boot address claim %s/%s is already registered", apiGroup, kind)
+	}
+	r.bootClaims[key] = check
+	return nil
+}
+
+// BootAddressClaim returns the check for a boot address claim kind, or nil.
+func (r *Registry) BootAddressClaim(apiGroup, kind string) BootAddressCheck {
+	return r.bootClaims[schema.GroupKind{Group: apiGroup, Kind: kind}]
+}
 
 // Register adds a kind. Registering a kind twice is an error.
 func (r *Registry) Register(kind Kind) error {
@@ -275,6 +352,9 @@ func (r *Registry) Register(kind Kind) error {
 	}
 	if kind.EvidenceRequired && kind.Evidence == nil {
 		return fmt.Errorf("%s: required evidence needs a validator", name)
+	}
+	if kind.ProvesSuccess != nil && !kind.EvidenceRequired {
+		return fmt.Errorf("%s: proof of success needs required evidence", name)
 	}
 	if !kind.Effectful && kind.Apply == nil {
 		return fmt.Errorf("%s: a non-effectful kind needs Apply", name)
@@ -382,6 +462,18 @@ func SpecDigest(spec any) (string, error) {
 	}
 	sum := sha256.Sum256(data)
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+// TypedProof returns a ProvesSuccess function that decodes canonical evidence
+// into T and runs prove with the operation the evidence is for.
+func TypedProof[T any](prove func(ops.Operation, *T) error) func(ops.Operation, []byte) error {
+	return func(operation ops.Operation, canonical []byte) error {
+		value := new(T)
+		if err := json.Unmarshal(canonical, value); err != nil {
+			return fmt.Errorf("evidence does not match the kind's schema: %w", err)
+		}
+		return prove(operation, value)
+	}
 }
 
 // StrictEvidence returns an Evidence function that decodes into T, rejecting

@@ -38,6 +38,8 @@ const guestMAC = "52:54:00:77:00:02"
 
 // Config is one local VM site.
 type Config struct {
+	fixtureSeeds bool // Enabled only by in-package tests; never configurable by a deployment.
+
 	// Artifacts holds the installer kernel, initrd and their SHA256SUMS.
 	Artifacts string
 	// Image is the only image the site installs: the artifact manifest's
@@ -59,6 +61,16 @@ type Config struct {
 	// Command runs libvirt's virsh. Tests replace it.
 	Command func(ctx context.Context, name string, args ...string) (string, error)
 	Now     func() time.Time
+	// Poll is how often a worker reads a running burn-in guest. Zero means
+	// a second.
+	Poll time.Duration
+}
+
+func (c Config) poll() time.Duration {
+	if c.Poll > 0 {
+		return c.Poll
+	}
+	return time.Second
 }
 
 func (c Config) now() time.Time {
@@ -148,8 +160,14 @@ func (k Installation) Check(_ context.Context, work *site.Work) *custody.Refusal
 	}
 	// Bootstrap data reaches the guest only as a second initrd of a network
 	// boot; a direct kernel boot has one initrd.
-	if spec.Bootstrap != nil && !k.PXE {
+	if spec.Bootstrap != nil && (!k.PXE || !k.fixtureSeeds) {
 		return &custody.Refusal{Reason: custody.ReasonBootstrapUnsupported, Message: "this site hands bootstrap data to the server only on a network boot"}
+	}
+	if refusal := custody.OnlyNetworkBoot(spec.Delivery); refusal != nil {
+		return refusal
+	}
+	if refusal := custody.NoBootNetwork(spec.BootNetwork); refusal != nil {
+		return refusal
 	}
 	if spec.Image.Name+"@"+spec.Image.Digest != k.Image {
 		return &custody.Refusal{Reason: custody.ReasonTargetUnsupported, Message: "the site installs only its verified local image"}
@@ -175,6 +193,13 @@ type Boot struct {
 	// Seed is the operation's bootstrap seed archive, served only while the
 	// admission is open and dropped when it closes.
 	Seed []byte `json:"seed,omitempty"`
+	// Accelerator is the one the installation runs under, fixed before any
+	// boot, so a replacement worker never resumes it under another.
+	Accelerator string `json:"accelerator"`
+	// Mode is the boot image's mode: empty to install, burnin for a
+	// commissioning's burn-in. DurationSeconds is how long a burn-in runs.
+	Mode            string `json:"mode,omitempty"`
+	DurationSeconds int64  `json:"durationSeconds,omitempty"`
 }
 
 var _ site.Scrubber = Installation{}
@@ -219,7 +244,7 @@ func (k Installation) boot(work *site.Work) (Boot, error) {
 	if _, err := rand.Read(token); err != nil {
 		return boot, err
 	}
-	boot = Boot{Operation: work.Key(), Fence: work.Fence, Receipt: hex.EncodeToString(receipt), Token: hex.EncodeToString(token), Expires: k.now().Add(k.window())}
+	boot = Boot{Operation: work.Key(), Fence: work.Fence, Receipt: hex.EncodeToString(receipt), Token: hex.EncodeToString(token), Expires: k.now().Add(k.window()), Accelerator: k.Accelerator}
 	if payload := work.Bootstrap(); payload != nil {
 		if boot.Seed, err = site.SeedArchive(payload, "fleet-"+Key(work.Key())); err != nil {
 			return boot, err
@@ -239,6 +264,9 @@ func (k Installation) Run(ctx context.Context, work *site.Work) (any, error) {
 	boot, err := k.boot(work)
 	if err != nil {
 		return nil, err
+	}
+	if boot.Accelerator != k.Accelerator {
+		return nil, fmt.Errorf("the installation is bound to accelerator %q, not %q", boot.Accelerator, k.Accelerator)
 	}
 	dir := k.directory(work.Device, work.Key())
 	var evidence ops.InstallationEvidence
@@ -286,10 +314,11 @@ func (k Installation) Run(ctx context.Context, work *site.Work) (any, error) {
 			return nil, err
 		}
 		// A failed network boot closes its admission at once, so the boot
-		// server stops serving the installer. A worker stopped from outside
-		// leaves it open for its replacement to resume.
+		// server stops serving the installer, and so does a worker stopped at
+		// its deadline, which nothing can resume. A worker stopped from
+		// outside leaves it open for its replacement to resume.
 		fail := func(err error) error {
-			if stage == "installer" && k.PXE && boot.Open && ctx.Err() == nil {
+			if stage == "installer" && k.PXE && boot.Open && (ctx.Err() == nil || site.DeadlinePassed(ctx)) {
 				closeBoot(&boot)
 				_ = k.save(work, boot)
 			}
@@ -387,8 +416,8 @@ func (k Installation) domainXML(work *site.Work, boot Boot, stage string) string
 	dir := k.directory(work.Device, work.Key())
 	bootXML := "<boot dev='hd'/>"
 	nic := ""
-	if stage == "installer" {
-		bootXML = fmt.Sprintf("<kernel>%s/kernel</kernel><initrd>%s/installer.gz</initrd><cmdline>console=ttyS0 rdinit=/init fleet.receipt=%s</cmdline>", k.Artifacts, k.Artifacts, boot.Receipt)
+	if stage == "installer" || stage == burnInStage {
+		bootXML = fmt.Sprintf("<kernel>%s/kernel</kernel><initrd>%s/installer.gz</initrd><cmdline>console=ttyS0 rdinit=/init fleet.receipt=%s%s</cmdline>", k.Artifacts, k.Artifacts, boot.Receipt, modeArgs(boot))
 		if k.PXE {
 			bootXML = "<boot dev='network'/>"
 			nic = "<interface type='network'><source network='fleet-pxe'/><mac address='" + guestMAC + "'/><model type='e1000'/></interface>"
@@ -409,6 +438,14 @@ func bootstrapLine(work *site.Work, boot Boot) string {
 		return site.BootstrapLine(boot.Receipt, payload.Digest)
 	}
 	return "\x00"
+}
+
+// modeArgs is the kernel arguments that select the boot image's mode.
+func modeArgs(boot Boot) string {
+	if boot.Mode == "" {
+		return ""
+	}
+	return fmt.Sprintf(" fleet.mode=%s fleet.duration=%d", boot.Mode, boot.DurationSeconds)
 }
 
 // waitReceipt waits for the guest to stop with exactly this phase's receipt.
@@ -479,6 +516,9 @@ func (k Wipe) Check(_ context.Context, work *site.Work) *custody.Refusal {
 	if refusal != nil {
 		return refusal
 	}
+	if refusal := custody.NoBootNetwork(spec.BootNetwork); refusal != nil {
+		return refusal
+	}
 	return enrolled(work, spec.TargetDisks)
 }
 
@@ -488,6 +528,41 @@ func (k Wipe) Run(ctx context.Context, work *site.Work) (any, error) {
 	spec, refusal := Installation(k).wipeSpec(work)
 	if refusal != nil {
 		return nil, refusal
+	}
+	// Power the guest off first, as a Redfish wipe does: an installation
+	// stopped at its deadline can leave it running. The local VM serves one
+	// guest, so every local domain is the Device's, and the fence and run
+	// lock already stopped every older worker. Sending it again is safe.
+	running := func(ctx context.Context) ([]string, error) {
+		names, err := k.virsh(ctx, "list", "--name")
+		var local []string
+		for _, name := range strings.Fields(names) {
+			if strings.HasPrefix(name, "fleet-local-") {
+				local = append(local, name)
+			}
+		}
+		return local, err
+	}
+	if err := work.Step(ctx, site.Step{
+		Name: "wipe-power-off",
+		Send: func(ctx context.Context) error {
+			names, err := running(ctx)
+			if err != nil {
+				return err
+			}
+			for _, name := range names {
+				if _, err := k.virsh(ctx, "destroy", name); err != nil {
+					// A guest that exited after the list is already off.
+					if still, lerr := running(ctx); lerr != nil || slices.Contains(still, name) {
+						return err
+					}
+				}
+			}
+			return nil
+		},
+		Idempotent: true,
+	}); err != nil {
+		return nil, err
 	}
 	root := filepath.Join(k.Disks, deviceKey(work.Device))
 	remaining := func() ([]string, error) {

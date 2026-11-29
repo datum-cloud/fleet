@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -16,14 +17,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleet "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/manager"
-	"go.datum.net/fleet/internal/sealed"
 	"go.datum.net/fleet/internal/tenancy"
 )
-
-// BootstrapSecret is consumer A's bootstrap Secret.
-const BootstrapSecret = "debian-pxe-bootstrap"
 
 // Seed uses bootstrap only for provider facts and publication: the profile,
 // class and capacity, and one Device for each enrolled Device. Requests use
@@ -60,24 +58,15 @@ func Seed(ctx context.Context, c Config) error {
 	if err := provider.Status().Update(ctx, &class); err != nil {
 		return err
 	}
-	// The capacity projector is not wired, so the fixture writes Prepared,
-	// Healthy and Available. Custody decides which Machine gets the Device.
-	// Local guests and the Redfish lab VMs boot SeaBIOS.
-	capacity.Status.Hardware = fleet.Hardware{CPU: fleet.HardwareCPU{Architecture: "amd64", Cores: 2}, Firmware: &fleet.HardwareFirmware{BootMode: fleet.FirmwareBIOS}, Memory: fleet.HardwareMemory{Capacity: "2Gi"}}
-	for _, kind := range []string{"Available", "Prepared", "Healthy"} {
-		capacity.Status.Conditions = append(capacity.Status.Conditions, condition(kind, metav1.ConditionTrue, capacity.Generation, "SyntheticHardwareObservation"))
-	}
-	if err := provider.Status().Update(ctx, &capacity); err != nil {
-		return err
-	}
 	// The provider defines the one image the cell holds: the pinned
 	// installer manifest's digest.
-	imageName, imageDigest, ok := strings.Cut(c.Image, "@")
-	if !ok {
-		return errors.New("the cell image is not name@digest")
+	artifact, err := cellImage(c.Image)
+	if err != nil {
+		return err
 	}
+	imageName := artifact.Name
 	image := &fleet.MachineImage{ObjectMeta: metav1.ObjectMeta{Name: imageName, Namespace: DeviceNamespace}, Spec: fleet.MachineImageSpec{
-		Definition:   &fleet.ImageDefinition{Family: "fleet-local-linux", Version: "1", Architecture: "amd64", FirmwareModes: []string{fleet.FirmwareBIOS}, BootstrapFormats: []string{fleet.BootstrapNoCloud}, Digest: imageDigest},
+		Definition:   &fleet.ImageDefinition{Family: "fleet-local-linux", Version: "1", Architecture: "amd64", FirmwareModes: artifact.FirmwareModes, Digest: artifact.Digest},
 		Availability: fleet.ImageAvailable,
 	}}
 	if err := ensure(ctx, provider, image); err != nil {
@@ -117,7 +106,7 @@ func Seed(ctx context.Context, c Config) error {
 			w.Stop()
 			return err
 		}
-		machine := &fleet.Machine{ObjectMeta: metav1.ObjectMeta{Name: "allocation", Namespace: Namespace}, Spec: fleet.MachineSpec{MachineClassRef: fleet.LocalReference{Name: class.Name}, MachineProfileRef: fleet.LocalReference{Name: profile.Name}, LocationRef: fleet.LocalReference{Name: Location}, PowerState: "Off"}}
+		machine := &fleet.Machine{ObjectMeta: metav1.ObjectMeta{Name: "allocation", Namespace: Namespace}, Spec: fleet.MachineSpec{MachineClassRef: fleet.LocalReference{Name: class.Name}, MachineProfileRef: fleet.LocalReference{Name: profile.Name}, LocationRef: fleet.LocalReference{Name: Location}}}
 		if err := ensure(ctx, user, machine); err != nil {
 			w.Stop()
 			return err
@@ -151,18 +140,6 @@ func Seed(ctx context.Context, c Config) error {
 			return err
 		}
 		installation := &fleet.Installation{ObjectMeta: metav1.ObjectMeta{Name: "debian-pxe", Namespace: Namespace}, Spec: fleet.InstallationSpec{MachineRef: fleet.MachineReference{Name: machine.Name}, ExpectedPredecessor: fleet.InstallationPredecessor{Type: "None"}, ImageRef: fleet.LocalReference{Name: imageName}}}
-		// Consumer A stores synthetic bootstrap data in its own project, as
-		// the customer, and its first install names it.
-		if name == "consumer-a" {
-			secret := &core.Secret{ObjectMeta: metav1.ObjectMeta{Name: BootstrapSecret, Namespace: Namespace}, Type: sealed.SecretType, StringData: map[string]string{
-				sealed.KeyUserData:          "#cloud-config\nhostname: synthetic-example\n",
-				sealed.KeySSHAuthorizedKeys: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISyntheticExampleOnly synthetic@example.com\n",
-			}}
-			if err := ensure(ctx, user, secret); err != nil {
-				return err
-			}
-			installation.Spec.BootstrapConfigRef = &fleet.LocalReference{Name: BootstrapSecret}
-		}
 		if err := ensure(ctx, user, installation); err != nil {
 			return err
 		}
@@ -190,7 +167,8 @@ func enrolledDevices(c Config) ([]client.Object, error) {
 			return nil, errors.New("an enrolled Device is outside the provider's Device namespace")
 		}
 		target := c.Enrollment[key]
-		out = append(out, &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Spec: inventory.DeviceSpec{
+		// The label is what the local commissioning plan selects.
+		out = append(out, &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: map[string]string{HardwareModelLabel: "synthetic"}}, Spec: inventory.DeviceSpec{
 			ClaimRef:   inventory.LocalReference{Name: "claim-" + name},
 			Identity:   inventory.DeviceIdentity{Model: "synthetic", Serial: "serial-" + name, SystemUUID: target.SystemUUID},
 			BMC:        &inventory.BMC{Endpoint: target.BMCEndpoint},
@@ -201,4 +179,13 @@ func enrolledDevices(c Config) ([]client.Object, error) {
 		return nil, errors.New("the cell enrolls no Device")
 	}
 	return out, nil
+}
+
+func cellImage(reference string) (ops.ImageInput, error) {
+	name, digest, ok := strings.Cut(reference, "@")
+	hexDigest, sha := strings.CutPrefix(digest, "sha256:")
+	if !ok || name == "" || !sha || len(hexDigest) != 64 || strings.Trim(hexDigest, "0123456789abcdef") != "" {
+		return ops.ImageInput{}, fmt.Errorf("the cell image must be name@sha256:<64 hex>")
+	}
+	return ops.ImageInput{Name: name, Digest: digest, FirmwareModes: []string{fleet.FirmwareBIOS}}, nil
 }

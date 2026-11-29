@@ -147,8 +147,8 @@ func newFixture(t *testing.T) *rig {
 	results := site.NewResults(store)
 	return &rig{
 		t: t, ctx: context.Background(), store: store, results: results, snapshot: snapshot,
-		hub:    &Hub{API: hubAPI, Namespace: namespace, Cell: cellName, MaxAge: time.Minute},
-		cell:   &Cell{API: cellAPI, Namespace: namespace, Name: cellName},
+		hub:    &Hub{fixtureSeeds: true, API: hubAPI, Namespace: namespace, Cell: cellName, MaxAge: time.Minute},
+		cell:   &Cell{fixtureSeeds: true, API: cellAPI, Namespace: namespace, Name: cellName},
 		fed:    federation{t: t, hub: hubAPI, cell: cellAPI, clusterFor: cellName},
 		runner: &site.Runner{Site: cellName, Store: store, Results: results, Access: fixture.Access{Enrollment: enrollment}, Kinds: map[string]site.Kind{"DeviceWipe": simwork.Wipe{}}, Poll: 10 * time.Millisecond},
 	}
@@ -313,11 +313,11 @@ func TestTheCellRunsOnlyItsOwnAssignments(t *testing.T) {
 	assignment := f.wipe(4, "00000000-0000-4000-8000-000000000104")
 	data, _ := json.Marshal(assignment)
 	for name, object := range map[string]*unstructured.Unstructured{
-		"another cell": newObject(namespace, AssignmentName(assignment), RoleAssignment, Spec{Cell: "cell-example-b", Device: device, AssignmentJSON: string(data), Credential: site.CredentialSecretName(device)}),
-		// The worker would be granted get on another Device's credential.
-		"another credential": newObject(namespace, AssignmentName(assignment), RoleAssignment, Spec{Cell: cellName, Device: device, AssignmentJSON: string(data), Credential: site.CredentialSecretName("fleet-provider/server-example-002")}),
-		"another name":       newObject(namespace, "op-"+fmt.Sprintf("%040d", 1), RoleAssignment, Spec{Cell: cellName, Device: device, AssignmentJSON: string(data), Credential: site.CredentialSecretName(device)}),
-		"a report":           newObject(namespace, ReportName(device)+"x", RoleReport, Spec{Cell: cellName, Device: device, AssignmentJSON: string(data)}),
+		"another cell": newObject(namespace, AssignmentName(assignment), RoleAssignment, Spec{Cell: "cell-example-b", Device: device, AssignmentJSON: string(data)}),
+		// The handoff names another Device than its assignment.
+		"another device": newObject(namespace, AssignmentName(assignment), RoleAssignment, Spec{Cell: cellName, Device: "fleet-provider/server-example-002", AssignmentJSON: string(data)}),
+		"another name":   newObject(namespace, "op-"+fmt.Sprintf("%040d", 1), RoleAssignment, Spec{Cell: cellName, Device: device, AssignmentJSON: string(data)}),
+		"a report":       newObject(namespace, ReportName(device)+"x", RoleReport, Spec{Cell: cellName, Device: device, AssignmentJSON: string(data)}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -351,6 +351,23 @@ func (f *rig) sealedWipe(fence int64, uid string) (site.Assignment, site.Payload
 	sum := sha256.Sum256(assignment.Inputs)
 	assignment.InputDigest = "sha256:" + hex.EncodeToString(sum[:])
 	return assignment, payload
+}
+
+func TestFederationRefusesSeedsBeforeAnyWrite(t *testing.T) {
+	fixture := newFixture(t)
+	assignment, payload := fixture.sealedWipe(2, "00000000-0000-4000-8000-000000000121")
+	hub := &Hub{API: fixture.fed.hub, Namespace: namespace, Cell: cellName}
+	if hub.CarriesPayloads() {
+		t.Fatal("ordinary federation advertises seed transport")
+	}
+	for _, candidate := range []*site.Payload{nil, &payload} {
+		if err := hub.Deliver(fixture.ctx, assignment, candidate); !errors.Is(err, ErrBootstrapUnsupported) {
+			t.Fatalf("deliver: %v", err)
+		}
+	}
+	if len(fixture.fed.hub.(*fake.FakeDynamicClient).Actions()) != 0 {
+		t.Fatal("refusal touched the hub API")
+	}
 }
 
 // TestFederationCarriesAPayloadBesideItsHandoff: the hub writes the payload
@@ -421,8 +438,9 @@ func TestACellRefusesAHandoffNamingAnotherPayload(t *testing.T) {
 	assignment, _ := f.sealedWipe(3, "00000000-0000-4000-8000-000000000131")
 	data, _ := json.Marshal(assignment)
 	for name, spec := range map[string]Spec{
-		"another Secret": {Cell: cellName, Device: device, AssignmentJSON: string(data), Credential: site.CredentialSecretName(device), Payload: "bmc-0123456789abcdef0123"},
-		"no Secret":      {Cell: cellName, Device: device, AssignmentJSON: string(data), Credential: site.CredentialSecretName(device)},
+		"another operation": {Cell: cellName, Device: device, AssignmentJSON: string(data), Payload: PayloadName(f.wipe(4, "00000000-0000-4000-8000-000000000132"))},
+		"another object":    {Cell: cellName, Device: device, AssignmentJSON: string(data), Payload: "bmc-0123456789abcdef0123"},
+		"no payload":        {Cell: cellName, Device: device, AssignmentJSON: string(data)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -452,7 +470,7 @@ func TestTheHubSweepsPayloadsNoOperationNeeds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	other := &Hub{API: f.hub.API, Namespace: namespace, Cell: "cell-example-b", MaxAge: time.Minute}
+	other := &Hub{fixtureSeeds: true, API: f.hub.API, Namespace: namespace, Cell: "cell-example-b", MaxAge: time.Minute}
 	foreign, foreignPayload := f.sealedWipe(5, "00000000-0000-4000-8000-000000000143")
 	if err := other.Deliver(f.ctx, foreign, &foreignPayload); err != nil {
 		t.Fatal(err)
@@ -557,5 +575,51 @@ func TestASweepDeletesOnlyThePayloadItListed(t *testing.T) {
 	}
 	if len(preconditions) != 1 || preconditions[0] == nil || preconditions[0].UID == nil || *preconditions[0].UID != listed.GetUID() {
 		t.Fatalf("delete preconditions = %+v, want the listed UID %s", preconditions, listed.GetUID())
+	}
+}
+
+// TestTheHubReadsTheSiteDeliveryDeclaration reads the declaration the
+// site's observer publishes on the report handoff, follows its changes, and
+// counts a missing, unreadable or stale one as no declaration.
+func TestTheHubReadsTheSiteDeliveryDeclaration(t *testing.T) {
+	f := newFixture(t)
+	if _, _, err := f.hub.DeliveryMethods(f.ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	f.fed.sync()
+	f.observe()
+	if _, known, err := f.hub.DeliveryMethods(f.ctx, device); err != nil || known {
+		t.Fatalf("a site with no declaration declared one: %v %v", known, err)
+	}
+	media := custody.OfferedMethod{Method: ops.DeliveryVirtualMedia, Addresses: ops.AddressesDataNetwork, MediaService: "https://192.0.2.10:8443"}
+	declared := []custody.OfferedMethod{{Method: ops.DeliveryNetworkBoot}, media}
+	var unreadable error
+	f.cell.Delivery = func() ([]custody.OfferedMethod, error) { return declared, unreadable }
+	f.observe()
+	if methods, known, err := f.hub.DeliveryMethods(f.ctx, device); err != nil || !known || len(methods) != 2 || methods[1] != media {
+		t.Fatalf("declaration = %+v, %v, %v", methods, known, err)
+	}
+	// The site removes network boot; the next report carries only media.
+	declared = []custody.OfferedMethod{media}
+	f.observe()
+	if methods, known, _ := f.hub.DeliveryMethods(f.ctx, device); !known || len(methods) != 1 || methods[0] != media {
+		t.Fatalf("a removed method is still declared: %+v", methods)
+	}
+	// A site may offer nothing: that is a declaration, not a missing one.
+	declared = []custody.OfferedMethod{}
+	f.observe()
+	if methods, known, _ := f.hub.DeliveryMethods(f.ctx, device); !known || len(methods) != 0 {
+		t.Fatalf("an empty declaration = %+v, %v", methods, known)
+	}
+	unreadable = errors.New("unreadable")
+	f.observe()
+	if _, known, _ := f.hub.DeliveryMethods(f.ctx, device); known {
+		t.Fatal("an unreadable declaration keeps the last one")
+	}
+	unreadable = nil
+	f.observe()
+	f.hub.Now = func() time.Time { return time.Now().Add(2 * time.Minute) }
+	if _, known, _ := f.hub.DeliveryMethods(f.ctx, device); known {
+		t.Fatal("a stale declaration counts")
 	}
 }

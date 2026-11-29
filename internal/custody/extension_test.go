@@ -174,6 +174,84 @@ func TestExtensionSeams(t *testing.T) {
 		}
 	})
 
+	t.Run("a check refusal that waits keeps a queue row Pending until it clears, and fails staff at once", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-wait"); err != nil {
+			t.Fatal(err)
+		}
+		before := e.custody(device.Name).Spec
+		waiting := e.providerOp(device, "alloc-wait", "wait")
+		e.settle(device.Name)
+		status := e.requirePhase(waiting, ops.PhasePending, reasonTestRefuse)
+		if !strings.Contains(status.Message, "waits for its Device") {
+			t.Fatalf("message = %s", status.Message)
+		}
+		e.requireUntouched(device.Name, before.Fence)
+		// A later queued operation waits behind it, and says so. Newer by
+		// at least the API server's one-second timestamp.
+		time.Sleep(1100 * time.Millisecond)
+		behind := e.installation(device, "alloc-wait", "request-behind")
+		e.settle(device.Name)
+		if status := e.requirePhase(behind, ops.PhasePending, ReasonOperationInProgress); !strings.Contains(status.Message, "older queued operation") {
+			t.Fatalf("message = %s", status.Message)
+		}
+		// The condition clears within the bound, and the operation is
+		// admitted on the next pass with nothing else changed.
+		e.clock.Advance(testWait - time.Minute)
+		ready(e, device)
+		e.settle(device.Name)
+		e.requirePhase(waiting, ops.PhaseAdmitted, "")
+		e.requirePhase(behind, ops.PhasePending, ReasonOperationInProgress)
+
+		// A staff row never waits, even for a refusal that would.
+		staff := fresh()
+		refused := e.staffOp(staff, "wait")
+		e.settle(staff.Name)
+		e.requirePhase(refused, ops.PhaseFailed, reasonTestRefuse)
+	})
+
+	t.Run("a waiting refusal ends Failed after its bound, counted from when the Device was last free", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-bound"); err != nil {
+			t.Fatal(err)
+		}
+		running := e.providerOp(device, "alloc-bound", "ok")
+		e.settle(device.Name)
+		e.requirePhase(running, ops.PhaseAdmitted, "")
+		waiting := e.providerOp(device, "alloc-bound", "wait")
+		e.settle(device.Name)
+		e.requirePhase(waiting, ops.PhasePending, ReasonOperationInProgress)
+		// Queued behind the running operation for longer than the bound.
+		e.clock.Advance(testWait + 3*time.Minute)
+		if err := e.result(device.Name, ops.PhaseSucceeded, ""); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+		e.requirePhase(running, ops.PhaseSucceeded, "")
+		e.requirePhase(waiting, ops.PhasePending, reasonTestRefuse)
+		e.clock.Advance(testWait - time.Second)
+		e.settle(device.Name)
+		e.requirePhase(waiting, ops.PhasePending, reasonTestRefuse)
+		before := e.custody(device.Name).Spec
+		e.clock.Advance(2 * time.Second)
+		e.settle(device.Name)
+		e.requirePhase(waiting, ops.PhaseFailed, reasonTestRefuse)
+		e.requireUntouched(device.Name, before.Fence)
+	})
+
+	t.Run("a waiting refusal with a reason the kind never declared fails at once", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-undeclared-wait"); err != nil {
+			t.Fatal(err)
+		}
+		operation := e.providerOp(device, "alloc-undeclared-wait", "wait-undeclared")
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhaseFailed, ReasonUndeclared)
+	})
+
 	t.Run("Retry applies only to a kind that declares it", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh()
@@ -234,6 +312,33 @@ func TestExtensionSeams(t *testing.T) {
 			t.Fatalf("custody = %+v", custody.Spec)
 		}
 	})
+}
+
+// ready marks the Device ready for the test kinds' waiting check.
+func ready(e *env, device *inventory.Device) {
+	e.t.Helper()
+	if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(device), device); err != nil {
+		e.t.Fatal(err)
+	}
+	if device.Annotations == nil {
+		device.Annotations = map[string]string{}
+	}
+	device.Annotations[testReadyAnnotation] = "true"
+	if err := e.admin.Update(e.ctx, device); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func TestRegistryRequiresEvidenceForProofOfSuccess(t *testing.T) {
+	kind := testKinds()[0]
+	kind.ProvesSuccess = func(ops.Operation, []byte) error { return nil }
+	if err := NewRegistry().Register(kind); err == nil {
+		t.Fatal("registered proof of success without required evidence")
+	}
+	kind.EvidenceRequired = true
+	if err := NewRegistry().Register(kind); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRegistryValidatesDeclaredReasons(t *testing.T) {

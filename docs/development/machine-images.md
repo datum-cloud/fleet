@@ -14,7 +14,7 @@ proposal's API names are provisional. Each piece below is marked
 | --- | --- | --- |
 | 1: image catalog | `MachineImage` and `MachineImagePublication` kinds, publication, admission-time resolution to a pinned digest, architecture and firmware mode checks, the worker's firmware mode check, and IAM | **Implemented and verified.** The CRD rules are checked with the API server's own schema validator, resolution and publication with a fake API server, and installs of a resolved image against a real API server and in the standalone smoke. The multi-plane runs are not yet verified. |
 | 2: sealed bootstrap store | `SealedPayload`, the coordinator's check and sweep, delivery to the operation's worker, deletion at the site, IAM | **Implemented and verified** through the simulator site, by unit tests, tests against a real API server, and the standalone smoke. Admission refuses bootstrap data for a Device served through federation, which the local VM and Redfish labs use. |
-| 3: lab delivery | Federation carries a payload to the cell, the local VM and Redfish boot services hand it to the installer, and the installer verifies it on the target disk | **Implemented**, verified by unit tests and tests against a real API server. The local VM and Redfish multi-plane runs are pending. |
+| 3: federation and network-boot seed prototype | Per-operation payload transport, worker authorization, installer readback and scrubbing | **Test-only.** No runtime flag, deployment or acceptance fixture enables customer seed delivery. |
 
 ## What increment 1 adds
 
@@ -50,8 +50,10 @@ proposal's API names are provisional. Each piece below is marked
 - **Republishing.** A record never changes. If a copy or its source is
   recreated, publishing it again writes a new record under its own name. The
   old record entitles nothing, and the publisher may delete it.
-- **Compatibility.** The allocation's hardware snapshot records the server's
-  firmware mode. Admission refuses an image whose architecture differs, whose
+- **Compatibility.** Commissioning records the observed firmware mode (Redfish discovery
+  or synthetic site enrollment). The capacity projector carries that evidence into
+  the allocator’s hardware snapshot. Catalog publication never writes capacity
+  status. Admission refuses an image whose architecture differs, whose
   firmware modes do not include the server's, or which takes no bootstrap data
   when the Installation has some. An unknown firmware mode installs nothing.
 - **Retention.** The DeviceInstallation keeps the image name, digest and
@@ -115,6 +117,8 @@ proposal's API names are provisional. Each piece below is marked
 
 ## What increment 3 adds
 
+These contracts are exercised with synthetic fixtures in package tests only. Ordinary hubs refuse before writing a payload or handoff; cells and HTTP boot services independently refuse a seed. Neither the lab harness nor staging enables this path.
+
 - **Federation.** The hub writes each payload as a `MachineAllocationPayload`
   beside its handoff, before the handoff that names it. It is its own kind,
   not a Secret, because Karmada's member identity watches every kind it
@@ -146,15 +150,9 @@ proposal's API names are provisional. Each piece below is marked
   the keys in the default user's `authorized_keys`, reads it all back from the
   disk past the page cache, and reports the salted digest. The worker requires
   exactly that digest before it lets the disk boot run; a wrong, truncated or
-  missing report fails the install. Fleet does not own the installed OS, so
-  success never depends on what the installed OS prints. A direct kernel boot,
+  missing report fails the install. This installer readback is a test assertion, not production installation success. A direct kernel boot,
   which has one initrd, refuses bootstrap data.
-- **Lab first-boot evidence.** On its first disk boot, the lab guest checks
-  that the user data and keys sit where NoCloud and SSH read them and prints
-  the salted digest on a separate line. The multi-plane evidence requires that
-  line for consumer A's install; no worker reads it. The lab guest has no
-  cloud-init, so this proves the booted system found the data in place, not
-  that a datasource consumed it.
+- **Transport and success.** The #227 virtual-media path requires certificate-verified HTTPS and an authenticated first-boot report from the installed OS. Installer readback or console output is not that proof. Customer bootstrap via virtual media is refused. Only the installed NoCloud files and authorized keys belong on the disk; the network installer keeps its raw JSON and salt in the initramfs.
 
 ## Not implemented yet
 
@@ -171,5 +169,4 @@ proposal's API names are provisional. Each piece below is marked
 - Encryption at rest for `SealedPayload` and `MachineAllocationPayload`, on
   the provider project, the federation hub and its Work objects, and the
   cell, and an audit policy that omits their bodies.
-- HTTPS for the boot service. The lab serves the seed over HTTP on its
-  isolated provisioning bridge.
+- Verified transport for a customer network-boot seed. HTTP seed serving stays disabled outside package tests.

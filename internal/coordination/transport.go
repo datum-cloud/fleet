@@ -62,10 +62,6 @@ type Spec struct {
 	// AssignmentJSON is the exact assignment, as a string so an API server
 	// cannot reorder it. A report handoff has none.
 	AssignmentJSON string `json:"assignmentJSON,omitempty"`
-	// Credential is the name of the Device's BMC credential Secret at the
-	// site, derived from the Device. The site grants the assignment's worker
-	// get on exactly that Secret. A report handoff has none.
-	Credential string `json:"credential,omitempty"`
 	// Payload is the name of the MachineAllocationPayload that carries the
 	// assignment's bootstrap payload, set exactly when the admitted inputs
 	// name one. The site grants the assignment's worker get on exactly that
@@ -88,6 +84,17 @@ type Observation struct {
 	ObservedAt       time.Time           `json:"observedAt"`
 	Fence            FenceReport         `json:"fence"`
 	Result           *custody.SiteResult `json:"result,omitempty"`
+	// Delivery is the site enrollment's delivery declaration, on a report
+	// handoff. Nil means the site could not read a valid one.
+	Delivery *DeliveryDeclaration `json:"delivery,omitempty"`
+}
+
+// DeliveryDeclaration is the delivery methods the site's enrollment
+// declares, in its order of preference, as the declaration's JSON. A string
+// survives Karmada's status aggregation exactly, where an empty list could
+// come back as an object or not at all. "[]" offers none.
+type DeliveryDeclaration struct {
+	Methods string `json:"methods"`
 }
 
 // CellStatus is the status the cell writes.
@@ -171,6 +178,8 @@ func newObject(namespace, name, role string, spec Spec) *unstructured.Unstructur
 // delivery.Site. It writes handoffs and their answered label; it never
 // writes status.
 type Hub struct {
+	fixtureSeeds bool // Enabled only by in-package tests; never configurable by a deployment.
+
 	API       dynamic.Interface
 	Namespace string
 	Cell      string
@@ -205,15 +214,18 @@ func (h *Hub) ensure(ctx context.Context, name, role string, spec Spec) (*unstru
 	return object, nil
 }
 
-// CarriesPayloads is true: the hub delivers a payload as its own object
-// beside the handoff.
-func (h *Hub) CarriesPayloads() bool { return true }
+var ErrBootstrapUnsupported = errors.New("coordination: federated bootstrap delivery is disabled")
+
+func (h *Hub) CarriesPayloads() bool { return h.fixtureSeeds }
 
 // Deliver writes the payload object, if the assignment's admitted inputs
 // name one, and then the handoff that names it, so a cell never sees a
 // handoff whose payload was never written.
 func (h *Hub) Deliver(ctx context.Context, assignment site.Assignment, payload *site.Payload) error {
-	spec := Spec{Cell: h.Cell, Device: assignment.Device, Credential: site.CredentialSecretName(assignment.Device)}
+	if !h.CarriesPayloads() && (payload != nil || assignment.Sealed() != nil) {
+		return ErrBootstrapUnsupported
+	}
+	spec := Spec{Cell: h.Cell, Device: assignment.Device}
 	if (payload != nil) != (assignment.Sealed() != nil) || (payload != nil && !payload.Matches(assignment.Sealed())) {
 		return ErrConflict
 	}
@@ -316,6 +328,25 @@ func (h *Hub) Fence(ctx context.Context, device string) (custody.SiteFence, bool
 		return custody.SiteFence{}, false, nil
 	}
 	return custody.SiteFence{Seen: observation.Fence.Seen, Stopped: observation.Fence.Stopped}, true, nil
+}
+
+// DeliveryMethods reads the site's delivery declaration from the Device's
+// report handoff. A missing, stale or foreign report, or one with no valid
+// declaration, is no declaration: the coordinator then decides nothing.
+func (h *Hub) DeliveryMethods(ctx context.Context, device string) ([]custody.OfferedMethod, bool, error) {
+	object, err := h.ensure(ctx, ReportName(device), RoleReport, Spec{Cell: h.Cell, Device: device})
+	if err != nil {
+		return nil, false, err
+	}
+	spec, observation, err := h.reflected(object)
+	if err != nil || spec.Device != device || observation.AssignmentDigest != "" || h.now().Sub(observation.ObservedAt) > h.MaxAge || observation.Delivery == nil {
+		return nil, false, nil
+	}
+	methods, err := custody.ParseOffered([]byte(observation.Delivery.Methods))
+	if err != nil {
+		return nil, false, nil
+	}
+	return methods, true, nil
 }
 
 // Results returns each unanswered assignment's reflected result. A result

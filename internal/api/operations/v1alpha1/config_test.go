@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -20,7 +21,10 @@ import (
 var (
 	configRoot     = filepath.Join("..", "..", "..", "..", "config")
 	componentRoot  = filepath.Join(configRoot, "components", "device-operations")
-	operationKinds = []string{"DeviceInstallation", "DeviceWipe", "DeviceRecovery"}
+	operationKinds = []string{"DeviceInstallation", "DeviceWipe", "DevicePowerOperation", "DeviceRecovery", "DeviceCommissioning"}
+	// planKinds are staff records, not operations: an immutable spec with a
+	// creator, and no status.
+	planKinds = []string{"DeviceCommissioningPlan", "DeviceCommissioningPlanApproval"}
 )
 
 func decodeAll[T any](t *testing.T, path string) []T {
@@ -69,8 +73,8 @@ func loadCRDs(t *testing.T) map[string]*extensionsv1.CustomResourceDefinition {
 
 func TestCRDContract(t *testing.T) {
 	crds := loadCRDs(t)
-	if len(crds) != 5 || crds["DeviceCustody"] == nil || crds["SealedPayload"] == nil {
-		t.Fatalf("got %d CRDs, want DeviceCustody, three operation kinds and SealedPayload", len(crds))
+	if len(crds) != 2+len(operationKinds)+len(planKinds) || crds["DeviceCustody"] == nil || crds["SealedPayload"] == nil {
+		t.Fatalf("got %d CRDs, want DeviceCustody, the operation kinds and the plan kinds", len(crds))
 	}
 	for kind, crd := range crds {
 		version := crd.Spec.Versions[0]
@@ -91,6 +95,14 @@ func TestCRDContract(t *testing.T) {
 			// Custody keeps its fields in spec, like a Lease.
 			if version.Subresources != nil || len(properties["status"].Properties) != 0 {
 				t.Fatal("DeviceCustody has no status")
+			}
+		} else if slices.Contains(planKinds, kind) {
+			spec := properties["spec"]
+			if version.Subresources != nil || len(properties["status"].Properties) != 0 || !slices.Contains(spec.Required, "creator") {
+				t.Fatalf("%s is a record with a creator and no status", kind)
+			}
+			if len(spec.XValidations) == 0 || spec.XValidations[0].Rule != "self == oldSelf" {
+				t.Fatalf("%s spec must be immutable", kind)
 			}
 		} else {
 			if version.Subresources == nil || version.Subresources.Status == nil {
@@ -119,6 +131,36 @@ func TestCRDContract(t *testing.T) {
 	bootstrap := crds["DeviceInstallation"].Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"].Properties["bootstrap"]
 	if len(bootstrap.Properties) != 2 || bootstrap.Properties["ref"].Type != "string" || bootstrap.Properties["digest"].Pattern == "" {
 		t.Fatalf("bootstrap = %+v", bootstrap.Properties)
+	}
+	// Every operation kind repeats the same envelope and shared status, so a
+	// field the coordinator writes, such as status.admission, is never pruned
+	// from one kind.
+	reference := crds["DeviceWipe"].Spec.Versions[0].Schema.OpenAPIV3Schema
+	for _, kind := range operationKinds {
+		schema := crds[kind].Spec.Versions[0].Schema.OpenAPIV3Schema
+		for _, field := range []string{"creator", "deviceRef", "authority"} {
+			if !reflect.DeepEqual(schema.Properties["spec"].Properties[field], reference.Properties["spec"].Properties[field]) {
+				t.Fatalf("%s spec.%s differs from the shared envelope", kind, field)
+			}
+		}
+		for field, want := range reference.Properties["status"].Properties {
+			if got, ok := schema.Properties["status"].Properties[field]; field != "evidence" && (!ok || !reflect.DeepEqual(got, want)) {
+				t.Fatalf("%s status.%s differs from the shared status", kind, field)
+			}
+		}
+	}
+	// Power evidence is typed, so the API server prunes anything else.
+	power := crds["DevicePowerOperation"].Spec.Versions[0].Schema.OpenAPIV3Schema
+	evidence := power.Properties["status"].Properties["evidence"]
+	if evidence.XPreserveUnknownFields != nil || len(evidence.Properties) != 3 || len(evidence.Properties["power"].Properties) != 2 || len(evidence.Properties["resetEvidence"].Enum) != 2 {
+		t.Fatalf("power evidence = %+v", evidence)
+	}
+	rules := map[string]bool{}
+	for _, rule := range power.Properties["spec"].XValidations {
+		rules[rule.Rule] = true
+	}
+	if !rules["has(self.authority.serviceRequest) == has(self.expectedSystemUUID)"] || !rules["has(self.authority.allocationRef) == has(self.machineGeneration)"] {
+		t.Fatalf("power spec rules = %v", power.Properties["spec"].XValidations)
 	}
 }
 
@@ -194,15 +236,25 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 	group := GroupVersion.Group + "/"
 	read := []string{"get", "list", "watch"}
 	want := map[string][]string{
-		"fleet.datumapis.com-device-operations-viewer":      slices.Concat(p(group+"devicecustodies", read...), p(group+"deviceinstallations", read...), p(group+"devicewipes", read...), p(group+"devicerecoveries", read...)),
-		"fleet.datumapis.com-device-recovery-operator":      slices.Concat(p(group+"devicerecoveries", "create"), p("metal.datumapis.com/machineallocations", read...)),
-		"fleet.datumapis.com-device-installation-requester": slices.Concat(p(group+"deviceinstallations", "create", "get", "list", "watch"), p(group+"devicecustodies", read...), p(group+"sealedpayloads", "create")),
-		"fleet.datumapis.com-device-wipe-requester":         slices.Concat(p(group+"devicewipes", "create", "get", "list", "watch"), p(group+"devicecustodies", read...)),
+		"fleet.datumapis.com-device-operations-viewer": slices.Concat(p(group+"devicecustodies", read...), p(group+"deviceinstallations", read...), p(group+"devicewipes", read...), p(group+"devicepoweroperations", read...), p(group+"devicerecoveries", read...),
+			p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...)),
+		"fleet.datumapis.com-device-commissioning-operator":      p(group+"devicecommissionings", "create"),
+		"fleet.datumapis.com-device-commissioning-plan-author":   p(group+"devicecommissioningplans", "create", "delete"),
+		"fleet.datumapis.com-device-commissioning-plan-approver": p(group+"devicecommissioningplanapprovals", "create", "delete"),
+		"fleet.datumapis.com-device-power-operator":              p(group+"devicepoweroperations", "create"),
+		"fleet.datumapis.com-device-power-requester":             slices.Concat(p(group+"devicepoweroperations", "create", "get", "list", "watch"), p(group+"devicecustodies", read...)),
+		"fleet.datumapis.com-device-recovery-operator":           slices.Concat(p(group+"devicerecoveries", "create"), p("metal.datumapis.com/machineallocations", read...)),
+		"fleet.datumapis.com-device-installation-requester": slices.Concat(p(group+"sealedpayloads", "create"), p(group+"deviceinstallations", "create", "get", "list", "watch"), p(group+"devicecustodies", read...),
+			p(group+"devices", read...), p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...)),
+		"fleet.datumapis.com-capacity-projector": slices.Concat(p("metal.datumapis.com/machinecapacities", "get", "list", "watch", "updateStatus"), p(group+"devices", read...), p(group+"devicecustodies", read...),
+			p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...)),
+		"fleet.datumapis.com-device-wipe-requester": slices.Concat(p(group+"devicewipes", "create", "get", "list", "watch"), p(group+"devicecustodies", read...)),
 	}
-	coordinator := slices.Concat(p(group+"devicecustodies", "get", "list", "watch", "create", "update", "delete"), p(group+"devices", read...), p("metal.datumapis.com/machineallocations", read...), p("metal.datumapis.com/machinecapacities", read...), p(group+"sealedpayloads", "get", "list", "watch", "delete"))
-	for _, plural := range []string{"deviceinstallations", "devicewipes", "devicerecoveries"} {
+	coordinator := slices.Concat(p(group+"sealedpayloads", "get", "list", "watch", "delete"), p(group+"devicecustodies", "get", "list", "watch", "create", "update", "delete"), p(group+"devices", read...), p("metal.datumapis.com/machineallocations", read...), p("metal.datumapis.com/machinecapacities", read...))
+	for _, plural := range []string{"deviceinstallations", "devicewipes", "devicepoweroperations", "devicerecoveries", "devicecommissionings"} {
 		coordinator = slices.Concat(coordinator, p(group+plural, "get", "list", "watch", "delete", "updateStatus"), []string{group + plural + "/status.update"})
 	}
+	coordinator = slices.Concat(coordinator, p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...))
 	want["fleet.datumapis.com-device-coordinator"] = coordinator
 	if len(roles) != len(want) {
 		t.Fatalf("roles = %v", roles)
@@ -219,9 +271,9 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 			t.Fatalf("%s = %v, want %v", name, actual, expected)
 		}
 		inherits := len(current.Spec.Inherited) != 0
-		if name == "fleet.datumapis.com-device-recovery-operator" {
+		if name == "fleet.datumapis.com-device-recovery-operator" || name == "fleet.datumapis.com-device-power-operator" || strings.HasPrefix(name, "fleet.datumapis.com-device-commissioning-") {
 			if len(current.Spec.Inherited) != 1 || current.Spec.Inherited[0].Name != "fleet.datumapis.com-device-operations-viewer" {
-				t.Fatal("the recovery operator inherits only the viewer")
+				t.Fatalf("%s inherits only the viewer", name)
 			}
 		} else if inherits {
 			t.Fatalf("%s must not inherit", name)
@@ -229,7 +281,11 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 		for _, permission := range actual {
 			parts := strings.SplitN(strings.TrimPrefix(permission, group), ".", 2)
 			resource, verb := parts[0], parts[1]
-			// Only the coordinator writes custody or operation status.
+			// Only the coordinator writes custody or operation status; the
+			// projector writes only capacity status.
+			if name == "fleet.datumapis.com-capacity-projector" && strings.HasPrefix(permission, "metal.datumapis.com/machinecapacities.") {
+				continue
+			}
 			if name != "fleet.datumapis.com-device-coordinator" && (strings.Contains(permission, "/status.") || strings.HasSuffix(permission, ".updateStatus") || (resource == "devicecustodies" && !slices.Contains(read, verb))) {
 				t.Fatalf("%s writes custody or status: %s", name, permission)
 			}
@@ -244,11 +300,26 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 			}
 		}
 	}
-	// Staff can never create provider or release kinds.
-	for _, staff := range []string{"fleet.datumapis.com-device-operations-viewer", "fleet.datumapis.com-device-recovery-operator"} {
-		for _, permission := range roles[staff].Spec.Included {
-			if strings.HasSuffix(permission, ".create") && permission != group+"devicerecoveries.create" {
+	// Each staff role creates at most its own kind, and never a provider or
+	// release kind. Staff power does not read MachineAllocations.
+	for staff, own := range map[string]string{
+		"fleet.datumapis.com-device-operations-viewer":           "",
+		"fleet.datumapis.com-device-recovery-operator":           group + "devicerecoveries.create",
+		"fleet.datumapis.com-device-power-operator":              group + "devicepoweroperations.create",
+		"fleet.datumapis.com-device-commissioning-operator":      group + "devicecommissionings.create",
+		"fleet.datumapis.com-device-commissioning-plan-author":   group + "devicecommissioningplans.create",
+		"fleet.datumapis.com-device-commissioning-plan-approver": group + "devicecommissioningplanapprovals.create",
+	} {
+		permissions := slices.Clone(roles[staff].Spec.Included)
+		for _, inherited := range roles[staff].Spec.Inherited {
+			permissions = append(permissions, roles[inherited.Name].Spec.Included...)
+		}
+		for _, permission := range permissions {
+			if strings.HasSuffix(permission, ".create") && permission != own {
 				t.Fatalf("%s may create %s", staff, permission)
+			}
+			if staff == "fleet.datumapis.com-device-power-operator" && strings.Contains(permission, "machineallocations") {
+				t.Fatalf("%s reads %s", staff, permission)
 			}
 		}
 	}
@@ -315,6 +386,180 @@ func TestPhases(t *testing.T) {
 		if _, ok := loadCRDs(t)[kind]; !ok {
 			t.Fatalf("missing %s", kind)
 		}
+	}
+}
+
+// TestPlanAuthorsCannotApprove keeps the two-person rule in the packaged
+// IAM: no role, counting the roles it inherits, both writes plans and
+// approves them, and no packaged PolicyBinding binds the author and approver
+// roles to one subject. Bindings an operator makes are outside the package;
+// device-custody.md states the rule they must follow.
+func TestPlanAuthorsCannotApprove(t *testing.T) {
+	roles := decodeDir[role](t, filepath.Join(componentRoot, "roles"))
+	if name := writesAndApproves(roles); name != "" {
+		t.Fatalf("%s both writes and approves plans", name)
+	}
+	// A role that only inherits both is caught too.
+	combined := role{}
+	combined.Metadata.Name = "combined"
+	combined.Spec.Inherited = []struct{ Name string }{{Name: planAuthorRole}, {Name: planApproverRole}}
+	if writesAndApproves(append(slices.Clone(roles), combined)) != "combined" {
+		t.Fatal("a role inheriting the author and approver roles was not caught")
+	}
+	var bindings []policyBinding
+	if err := filepath.WalkDir(configRoot, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || (filepath.Ext(path) != ".yaml" && filepath.Ext(path) != ".yml") {
+			return err
+		}
+		for _, binding := range decodeAll[policyBinding](t, path) {
+			if binding.Kind == "PolicyBinding" {
+				bindings = append(bindings, binding)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if subject := boundToBoth(roles, bindings); subject != "" {
+		t.Fatalf("a packaged PolicyBinding grants %s both plan roles", subject)
+	}
+	same := policyBinding{Kind: "PolicyBinding"}
+	same.Spec.RoleRef.Name = planAuthorRole
+	same.Spec.Subjects = []struct{ Kind, Name string }{{Kind: "User", Name: "someone@example.com"}}
+	other := same
+	other.Spec.RoleRef.Name = planApproverRole
+	if boundToBoth(roles, []policyBinding{same, other}) == "" {
+		t.Fatal("bindings granting one subject both plan roles were not caught")
+	}
+}
+
+const (
+	planAuthorRole   = "fleet.datumapis.com-device-commissioning-plan-author"
+	planApproverRole = "fleet.datumapis.com-device-commissioning-plan-approver"
+)
+
+type policyBinding struct {
+	Kind string `json:"kind"`
+	Spec struct {
+		RoleRef  struct{ Name string }         `json:"roleRef"`
+		Subjects []struct{ Kind, Name string } `json:"subjects"`
+	} `json:"spec"`
+}
+
+// effective returns the permissions a role grants with the roles it
+// inherits.
+func effective(roles []role, name string) map[string]bool {
+	byName := map[string]role{}
+	for _, r := range roles {
+		byName[r.Metadata.Name] = r
+	}
+	out, seen := map[string]bool{}, map[string]bool{}
+	var walk func(string)
+	walk = func(name string) {
+		if seen[name] {
+			return
+		}
+		seen[name] = true
+		r := byName[name]
+		for _, permission := range r.Spec.Included {
+			out[permission] = true
+		}
+		for _, inherited := range r.Spec.Inherited {
+			walk(inherited.Name)
+		}
+	}
+	walk(name)
+	return out
+}
+
+var (
+	writePlan   = GroupVersion.Group + "/devicecommissioningplans.create"
+	approvePlan = GroupVersion.Group + "/devicecommissioningplanapprovals.create"
+)
+
+// writesAndApproves names a role that both writes and approves plans.
+func writesAndApproves(roles []role) string {
+	for _, r := range roles {
+		if granted := effective(roles, r.Metadata.Name); granted[writePlan] && granted[approvePlan] {
+			return r.Metadata.Name
+		}
+	}
+	return ""
+}
+
+// boundToBoth names a subject the bindings grant both plan writing and
+// plan approval.
+func boundToBoth(roles []role, bindings []policyBinding) string {
+	granted := map[string]map[string]bool{}
+	for _, binding := range bindings {
+		permissions := effective(roles, binding.Spec.RoleRef.Name)
+		for _, subject := range binding.Spec.Subjects {
+			key := subject.Kind + "/" + strings.ToLower(subject.Name)
+			if granted[key] == nil {
+				granted[key] = map[string]bool{}
+			}
+			for permission := range permissions {
+				granted[key][permission] = true
+			}
+		}
+	}
+	for subject, permissions := range granted {
+		if permissions[writePlan] && permissions[approvePlan] {
+			return subject
+		}
+	}
+	return ""
+}
+
+// TestBootAddressRolesAreOptIn keeps every IPAM permission out of the
+// device operations roles, which every environment applies, and in the
+// boot address roles, which no overlay includes. An environment grants
+// them only when it enables boot addresses.
+func TestBootAddressRolesAreOptIn(t *testing.T) {
+	root := filepath.Join(configRoot, "components", "boot-addresses")
+	claims := func(verbs ...string) []string {
+		var out []string
+		for _, verb := range verbs {
+			out = append(out, "ipam.miloapis.com/ipclaims."+verb)
+		}
+		return out
+	}
+	want := map[string][]string{
+		// Requesters also read IPAM's allocations to confirm a release.
+		"fleet.datumapis.com-boot-address-requester": append(claims("create", "delete", "get", "list"), "ipam.miloapis.com/ipallocations.get", "ipam.miloapis.com/ipallocations.list"),
+		"fleet.datumapis.com-boot-address-checker":   claims("get"),
+	}
+	roles := decodeDir[role](t, root)
+	if len(roles) != len(want) {
+		t.Fatalf("boot address roles = %d, want %d", len(roles), len(want))
+	}
+	for _, r := range roles {
+		actual, expected := slices.Clone(r.Spec.Included), slices.Clone(want[r.Metadata.Name])
+		slices.Sort(actual)
+		slices.Sort(expected)
+		if !slices.Equal(actual, expected) || len(r.Spec.Inherited) != 0 {
+			t.Fatalf("%s = %v, want %v", r.Metadata.Name, actual, want[r.Metadata.Name])
+		}
+	}
+	for _, r := range decodeDir[role](t, filepath.Join(componentRoot, "roles")) {
+		for _, permission := range r.Spec.Included {
+			if strings.HasPrefix(permission, "ipam.miloapis.com/") {
+				t.Fatalf("%s grants %s, which only the boot address roles may", r.Metadata.Name, permission)
+			}
+		}
+	}
+	err := filepath.WalkDir(configRoot, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || entry.Name() != "kustomization.yaml" || filepath.Dir(path) == root {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err == nil && bytes.Contains(data, []byte("boot-addresses")) {
+			t.Errorf("%s includes the boot address roles", path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 

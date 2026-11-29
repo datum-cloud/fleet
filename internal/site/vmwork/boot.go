@@ -144,15 +144,15 @@ func (c Config) BootHandler(store *site.Store) http.Handler {
 		case "boot.ipxe":
 			base := c.origin() + "/" + parts[1] + "/" + boot.Token
 			seed := ""
-			if len(boot.Seed) > 0 {
+			if c.fixtureSeeds && len(boot.Seed) > 0 {
 				seed = "initrd " + base + "/seed.cpio\n"
 			}
-			data = []byte(fmt.Sprintf("#!ipxe\nkernel %s/kernel console=ttyS0 rdinit=/init fleet.receipt=%s\ninitrd %s/installer.gz\n%sboot\n", base, boot.Receipt, base, seed))
+			data = []byte(fmt.Sprintf("#!ipxe\nkernel %s/kernel console=ttyS0 rdinit=/init fleet.receipt=%s%s\ninitrd %s/installer.gz\n%sboot\n", base, boot.Receipt, modeArgs(boot), base, seed))
 			size = int64(len(data))
 		case "seed.cpio":
 			// The operation's bootstrap seed, only while its admission is
 			// open; it is never written to the delivery evidence.
-			if len(boot.Seed) == 0 {
+			if !c.fixtureSeeds || len(boot.Seed) == 0 {
 				deny()
 				return
 			}
@@ -224,13 +224,6 @@ func appendEvidence(dir, line string) error {
 		return err
 	}
 	return syncDir(dir)
-}
-
-// ServeBoot serves the boot handler. The write bound matches the boot
-// window: emulated firmware takes minutes to fetch the installer.
-func (c Config) ServeBoot(store *site.Store) error {
-	server := &http.Server{Addr: ":8080", Handler: c.BootHandler(store), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: c.window(), IdleTimeout: 5 * time.Second}
-	return server.ListenAndServe()
 }
 
 // CheckClosedBoot probes a live boot server with every installation's

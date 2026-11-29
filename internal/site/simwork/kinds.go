@@ -31,6 +31,13 @@ type Server struct {
 	// image, recomputed from what was written, as the guest would read it
 	// on first boot. The data itself is not kept.
 	Bootstrap string `json:"bootstrap,omitempty"`
+	// Power is On or Off; empty is Off.
+	Power string `json:"power,omitempty"`
+	// LastReset is when the server last came out of a reset.
+	LastReset *metav1.Time `json:"lastReset,omitempty"`
+	// Unresponsive is a test fault: the server ignores power resets, so a
+	// power operation cannot prove its outcome.
+	Unresponsive bool `json:"unresponsive,omitempty"`
 }
 
 const serverRecords = "simulator"
@@ -46,6 +53,17 @@ func read(work *site.Work) (Server, error) {
 
 func write(work *site.Work, server Server) error {
 	return work.Store().PutRecord(work.Device, work.Fence, serverRecords, serverName, server)
+}
+
+// WriteServer replaces a Device's simulated server at its stored fence. Tests
+// use it to set the server's power or a fault, only while no worker runs for
+// the Device: it reads the fence and writes under separate locks.
+func WriteServer(store *site.Store, device string, server Server) error {
+	fence, _, err := store.Current(device)
+	if err != nil {
+		return err
+	}
+	return store.PutRecord(device, fence, serverRecords, serverName, server)
 }
 
 // ReadServer returns a Device's simulated server, for evidence checks.
@@ -92,6 +110,12 @@ func installSpec(work *site.Work) (ops.DeviceInstallationSpec, *custody.Refusal)
 func (Installation) Check(_ context.Context, work *site.Work) *custody.Refusal {
 	spec, refusal := installSpec(work)
 	if refusal != nil {
+		return refusal
+	}
+	if refusal := custody.OnlyNetworkBoot(spec.Delivery); refusal != nil {
+		return refusal
+	}
+	if refusal := custody.NoBootNetwork(spec.BootNetwork); refusal != nil {
 		return refusal
 	}
 	return checkDisks(work, spec.TargetDisks)
@@ -172,6 +196,9 @@ func wipeSpec(work *site.Work) (ops.DeviceWipeSpec, *custody.Refusal) {
 func (Wipe) Check(_ context.Context, work *site.Work) *custody.Refusal {
 	spec, refusal := wipeSpec(work)
 	if refusal != nil {
+		return refusal
+	}
+	if refusal := custody.NoBootNetwork(spec.BootNetwork); refusal != nil {
 		return refusal
 	}
 	return checkDisks(work, spec.TargetDisks)
