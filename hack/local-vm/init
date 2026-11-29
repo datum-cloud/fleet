@@ -111,7 +111,7 @@ fi
 printf 'label: dos\n, , L, *\n' | sfdisk /dev/vda
 # One line, in one write, once the disk is partitioned: the shell trace above
 # reaches the console in pieces the kernel's own messages can split.
-printf 'FLEET-PARTITIONED:%s\n' "$receipt"
+[ "$delivery" = media ] || printf 'FLEET-PARTITIONED:%s\n' "$receipt"
 mkfs.ext4 -F /dev/vda1
 mkdir -p /target
 mount /dev/vda1 /target
@@ -133,6 +133,14 @@ if [ "$delivery" = media ]; then
  [ -z "$stray" ] || printf '%s' "$stray" > /target/fleet-report/stray
 else
  printf '%s\n' "$receipt" > /target/fleet-receipt
+fi
+# Only the NoCloud files and authorized keys go on disk, not the raw seed.
+if [ -d /fleet-bootstrap ]; then
+ mkdir -p /target/var/lib/cloud/seed/nocloud /target/root/.ssh
+ cp /fleet-bootstrap/user-data /fleet-bootstrap/meta-data /target/var/lib/cloud/seed/nocloud/
+ cp /fleet-bootstrap/authorized_keys /target/root/.ssh/authorized_keys
+ chmod 700 /target/root/.ssh
+ chmod 600 /target/root/.ssh/authorized_keys
 fi
 chroot /target grub-install --target=i386-pc /dev/vda
 kernel=$(basename /boot/vmlinuz-*)
@@ -163,6 +171,18 @@ if [ "$delivery" = media ]; then
  umount /target
  echo 'fleet: virtual media installer finished'
  /bin/busybox poweroff -f
+fi
+# Read the installed seed back from the disk, past the page cache, and report
+# its salted digest. The worker requires exactly the admitted digest; the
+# installed OS is not asked to prove anything. A copy that differs from the
+# seed on disk stops the install before its receipt.
+if [ -d /fleet-bootstrap ]; then
+ echo 3 > /proc/sys/vm/drop_caches
+ cmp -s /fleet-bootstrap/user-data /target/var/lib/cloud/seed/nocloud/user-data
+ cmp -s /fleet-bootstrap/meta-data /target/var/lib/cloud/seed/nocloud/meta-data
+ cmp -s /fleet-bootstrap/authorized_keys /target/root/.ssh/authorized_keys
+ digest=$(cat /fleet-bootstrap/salt /fleet-bootstrap/data | sha256sum | cut -d' ' -f1)
+ printf 'FLEET-BOOTSTRAP:%s:sha256:%s\n' "$receipt" "$digest"
 fi
 printf 'FLEET-INSTALLED:%s\n' "$receipt"
 /bin/busybox poweroff -f

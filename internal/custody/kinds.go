@@ -188,6 +188,9 @@ func DeviceInstallationKind() Kind {
 			// The sweep never deletes the payload of an operation that has
 			// not ended, so it stays until the site has it.
 			if reference := installation.Spec.Bootstrap; reference != nil {
+				if installation.Spec.Delivery.Method == ops.DeliveryVirtualMedia {
+					return refuse(ReasonBootstrapUnsupported, "virtual media cannot deliver the admitted customer seed")
+				}
 				if carriers, ok := admission.Sites.(PayloadCarriers); ok && !carriers.CarriesPayloads(admission.Device) {
 					return refuse(ReasonBootstrapUnsupported, "a site serving the Device cannot receive bootstrap data")
 				}
@@ -218,14 +221,14 @@ func DeviceInstallationKind() Kind {
 		Settles: []SettleRule{{Held: "DeviceInstallation"}},
 		Reasons: append(append(append([]Reason{{Name: ReasonBootstrapUnavailable, RaisedBy: RaisedByCoordinator}, {Name: ReasonImageIncompatible, RaisedBy: RaisedByWorker}, {Name: ReasonBootstrapUnsupported, RaisedBy: RaisedByBoth}}, networkBootReasons...), workerReasons...), deliveryReasons...),
 		Evidence: StrictEvidence(evidenceLimit, func(operation ops.Operation, evidence *ops.InstallationEvidence) error {
-			// A success must prove the server was handed exactly the admitted
-			// bootstrap data, and nothing when there was none.
+			// A success must prove the installer verified exactly the admitted
+			// bootstrap data on the target disk, and nothing when there was none.
 			want := ""
 			if reference := operation.(*ops.DeviceInstallation).Spec.Bootstrap; reference != nil {
 				want = reference.Digest
 			}
-			if evidence.Bootstrap != want {
-				return errors.New("the evidence does not prove the admitted bootstrap data was handed to the server")
+			if evidence.InstallerVerifiedBootstrap != want {
+				return errors.New("the evidence does not prove the installer verified the admitted bootstrap data on disk")
 			}
 			return validateSteps(evidence.Steps)
 		}),
