@@ -266,12 +266,9 @@ func boot(command, origin, extraMAC, syncToken, tlsCert, tlsKey string) error {
 		if err != nil {
 			return err
 		}
-		enrollment, err := redfish.ParseEnrollment([]byte(os.Getenv("FLEET_REDFISH_ENROLLMENT")))
+		enrollment, err := feedEnrollment([]byte(os.Getenv("FLEET_REDFISH_ENROLLMENT")))
 		if err != nil {
 			return err
-		}
-		if enrollment.DHCP != redfish.DHCPSynced {
-			return errors.New("the DHCP reservation feed serves only a site whose enrollment has synced DHCP")
 		}
 		token, err := os.ReadFile(syncToken)
 		if err != nil {
@@ -295,4 +292,18 @@ func boot(command, origin, extraMAC, syncToken, tlsCert, tlsKey string) error {
 	}
 	// Emulated firmware takes minutes to fetch the installer.
 	return serveBoot(vm.BootHandler(store), vmwork.DefaultBootWindow)
+}
+
+// feedEnrollment is the enrollment the DHCP reservation feed serves. Only a
+// site whose enrollment has synced DHCP has a feed; the default, static,
+// leaves DHCP to the site and starts no feed.
+func feedEnrollment(raw []byte) (redfish.Enrollment, error) {
+	enrollment, err := redfish.ParseEnrollment(raw)
+	if err != nil {
+		return redfish.Enrollment{}, err
+	}
+	if enrollment.DHCP != redfish.DHCPSynced {
+		return redfish.Enrollment{}, errors.New("the DHCP reservation feed serves only a site whose enrollment has synced DHCP")
+	}
+	return enrollment, nil
 }

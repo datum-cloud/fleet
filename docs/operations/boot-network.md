@@ -337,6 +337,14 @@ Pods.
 configuration, and `hack/validate-site-dhcp-render.sh` checks that render in
 CI. ISC builds the Kea image for `linux/amd64` only.
 
+Synchronized DHCP is off by default. No overlay or site base includes either
+component, a site enrollment must name its `dhcp` mode, and the feed refuses
+to start for a `static` enrollment. In CI,
+`hack/validate-network-boot-inactive.sh` renders every kustomization root under
+`config/`. It checks that only the DHCP components, their example and the
+Redfish lab's synchronized mode render a Kea server, the synchronizer, the
+feed, a UDP 67 listener or a synced enrollment.
+
 ## Network operations requirements
 
 Fleet configures no switch, router or relay. A synchronized site needs:
