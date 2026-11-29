@@ -746,7 +746,10 @@ def cleanup(args):
                 return False
         elif prefix:
             # No containers, but a coordinator may outlive its run.
-            capture(['bash', 'hack/multiplane/coordinator.sh', 'stop', str(tomb)], 60, cwd=args.root)
+            code, _, err = capture(['bash', 'hack/multiplane/coordinator.sh', 'stop', str(tomb)], 60, cwd=args.root)
+            if code != 0:
+                keep(tomb.name, 'coordinator stop failed: ' + err.strip()[-200:])
+                return False
         try:
             shutil.rmtree(tomb)
         except OSError as e:
@@ -761,7 +764,7 @@ def cleanup(args):
     else:
         # An earlier cleanup that stopped part way finishes first.
         for tomb in tombstones:
-            if not verified_run(tomb):
+            if not verified_run(tomb) or any(c['state'] not in ('exited', 'dead') for c in by_prefix.get(prefix_of(tomb), [])):
                 keep(tomb.name, 'unverified removal; inspect manually')
             elif not args.dry_run:
                 remove(tomb, {'state': 'fleet-multiplane.' + tomb.name[len(TOMBSTONE):], 'resumedCleanup': True})
@@ -770,7 +773,7 @@ def cleanup(args):
             prefix = prefix_of(d)
             why = removable(d, age, protected)
             mine = by_prefix.get(prefix, []) if prefix else []
-            if not why and any(c['state'] not in ('exited', 'created', 'dead') for c in mine):
+            if not why and any(c['state'] not in ('exited', 'dead') for c in mine):
                 why = 'a container is still running'
             if not why and mine and budget <= 0:
                 why = 'teardown budget for this cleanup spent'

@@ -77,6 +77,8 @@ with tempfile.TemporaryDirectory() as t:
 
     passed = run_state('Passd1', 'fleet-mp-00000001', 2 * DAY, status='passed')
     failed = run_state('Faild1', 'fleet-mp-00000002', 2 * DAY, stopped=2 * DAY)
+    snapshot = run_state('Snap01', 'fleet-mp-00000009', 2 * DAY, status='passed')
+    (snapshot / 'evidence/failure-snapshot-attempt0.json').write_text('{}')
     recent = run_state('Recnt1', 'fleet-mp-00000003', 3600, stopped=3600)
     noresult = run_state('NoRes1', 'fleet-mp-00000004', 2 * DAY, result=False, stopped=2 * DAY)
     running = run_state('Runng1', 'fleet-mp-00000005', 2 * DAY, running=True)
@@ -113,6 +115,7 @@ with tempfile.TemporaryDirectory() as t:
 
         r = cleanup()
         check('cleanup succeeds', r.returncode == 0, r.stderr)
+        check('preserves archived snapshots', (snapshot / 'evidence/failure-snapshot-attempt0.json').exists())
         check('an old passed run is removed', not passed.exists())
         check('an old failed run is preserved', failed.exists() and 'Faild1' not in trace.read_text(), trace.read_text())
         for name, s in (('recent', recent), ('without a result', noresult), ('with a running container', running), ('holding the lock', holder),
