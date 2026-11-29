@@ -103,7 +103,7 @@ func (k syncedSite) Run(ctx context.Context, work *site.Work) (any, error) {
 // with no boot network input, and never creates an IPAM claim or an NSO boot
 // attachment claim.
 func TestTheDefaultAllocatorClaimsNoBootAddress(t *testing.T) {
-	e := startEnvWith(t, nsoCRDs(t)...)
+	e := startEnvWith(t, nsoBootCRDs(t)...)
 	if e.allocator.BootAddresses != nil {
 		t.Fatal("the test allocator has a boot address claimer")
 	}
