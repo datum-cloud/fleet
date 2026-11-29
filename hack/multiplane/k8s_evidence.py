@@ -159,7 +159,7 @@ def worker_rbac(state, name):
         identity_role = get(state, '-n', IDENTITY, 'get', 'role', 'w-' + name)
         if identity_role['rules'] != [{'apiGroups': [''], 'resources': ['secrets'], 'resourceNames': [IDENTITY_SECRET], 'verbs': ['get']}]:
             raise SystemExit('Redfish worker identity Role is not get on the one identity Secret: %s' % identity_role['rules'])
-        keys = sorted(get(state, '-n', CREDENTIALS, 'get', 'secret', spec['credential']).get('data', {}))
+        keys = sorted(get(state, '-n', CREDENTIALS, 'get', 'secret', own).get('data', {}))
         if keys != BMC_CREDENTIAL_KEYS:
             raise SystemExit('the BMC credential Secret holds more than BMC credentials: %s' % keys)
         record.update(ownCredentialReadable=True, credentialRoleRules=creds['rules'], ownIdentityReadable=True, identityRoleRules=identity_role['rules'],
