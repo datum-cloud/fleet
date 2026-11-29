@@ -233,7 +233,7 @@ func observedInventory(inv redfish.Inventory, at metav1.Time, endpoint string) (
 			types, observed, reason, why := resetTypes(s.ResetTypes, s.ResetTypesAdvertised, s.ResetTypesUnread)
 			out.Systems = append(out.Systems, inventory.ObservedSystem{ID: clip(s.ID, 253), UUID: canonicalUUIDOrEmpty(s.UUID), Manufacturer: clip(s.Manufacturer, 253),
 				Model: clip(s.Model, 253), SerialNumber: clip(s.SerialNumber, 253), SKU: clip(s.SKU, 253), PowerState: clip(s.PowerState, 63), NetworkInterfaces: nics(s.NetworkInterfaces),
-				ResetTypes: types, ResetTypesObserved: observed})
+				Storage: storage(s), ResetTypes: types, ResetTypesObserved: observed})
 			if reason != "" {
 				if len(unread) == 0 {
 					read.Reason = reason
@@ -281,6 +281,28 @@ func resetTypes(in []string, advertised bool, unread error) (types []string, obs
 		return nil, false, ReasonResetActionMalformed, "the BMC advertises only blank reset types"
 	}
 	return types, true, "", ""
+}
+
+// storage keeps the drives a System reports. A System that links no Storage
+// collection keeps nil, so a reader can tell unknown from empty.
+func storage(s redfish.InventorySystem) *inventory.ObservedStorage {
+	if !s.StorageReported {
+		return nil
+	}
+	out := &inventory.ObservedStorage{}
+	if len(s.Drives) > redfish.MaxInventoryDrives {
+		return nil
+	}
+	for _, d := range s.Drives {
+		// A drive that cannot be recorded makes the list incomplete, so
+		// storage stays unknown rather than looking complete.
+		if clip(d.ID, 253) == "" {
+			return nil
+		}
+		out.Drives = append(out.Drives, inventory.ObservedDrive{ID: clip(d.ID, 253), SerialNumber: clip(d.SerialNumber, 253), Model: clip(d.Model, 253), Firmware: clip(d.Revision, 63),
+			Protocol: clip(d.Protocol, 31), MediaType: clip(d.MediaType, 31), CapacityBytes: max(d.CapacityBytes, 0), EncryptionStatus: clip(d.EncryptionStatus, 63), InVolume: d.InVolume})
+	}
+	return out
 }
 
 func clip(s string, n int) string {

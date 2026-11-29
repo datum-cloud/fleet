@@ -12,6 +12,9 @@ authentication. This module, loaded into the same Flask process, adds only:
     persistent libvirt domain per System, and PowerState read from libvirt;
   * Boot source override (Pxe, Hdd or Cd, Once) persisted like BMC NVRAM and
     consumed when the domain is started;
+  * a Storage collection with one Drive per System: the target's disk, with a
+    fixed lab serial number and its size. The emulator's SimpleStorage
+    reports only a capacity;
   * a firmware inventory (UpdateService and FirmwareInventory) from
     firmware.json, which upstream does not serve, so a commissioning plan's
     firmware baseline can be checked against the lab;
@@ -73,6 +76,8 @@ MEDIA_LIMIT = 1 << 30
 # sends no report, as behind a BMC that could not fetch it.
 MEDIA_WAIT = int(os.environ.get('FLEET_BMC_MEDIA_WAIT', '600'))
 BOOT_ENABLED = ('Disabled', 'Once')
+# Every lab target has one 2 GiB disk (hack/local-vm/site-runtime creates it).
+LAB_DISK_BYTES = 2 << 30
 NETWORK = 'fleet-lab-pxe'
 # The accelerator the lab targets run under, kvm or tcg. The site runtime that
 # hosts libvirt publishes its own beside the socket; the adapter defines and
@@ -482,10 +487,6 @@ def create_app(targets, state, credentials, boot_ip):
         # The serial the target's synthetic Device records, so commissioning
         # can match the chassis to the Device.
         m['SerialNumber'] = targets[sid]['serial']
-        # The target's one disk is the populated SimpleStorage device. The
-        # upstream Storage collection links sample drives the target does not
-        # have, so the System does not link it.
-        m.pop('Storage', None)
         m['Name'] = targets[sid]['name']
         m['Manufacturer'] = 'DMTF Redfish Interface Emulator (Fleet lab adapter)'
         m['Model'] = 'libvirt/QEMU lab target'
@@ -493,6 +494,7 @@ def create_app(targets, state, credentials, boot_ip):
         m['Boot'] = dict(lab.nvram[sid], BootSourceOverrideMode='Legacy', **{
             'BootSourceOverrideTarget@Redfish.AllowableValues': list(BOOT_TARGETS),
             'BootSourceOverrideEnabled@Redfish.AllowableValues': list(BOOT_ENABLED)})
+        m['Storage'] = {'@odata.id': '/redfish/v1/Systems/%s/Storage' % sid}
         if power:
             m['PowerState'] = power
         if sid in lab.last_reset and sid not in current.get('hideResetTime', []):
@@ -564,6 +566,11 @@ def create_app(targets, state, credentials, boot_ip):
             request_context.principal, request_context.detail = 'rejected', {'fault': 'reject-auth'}
             return challenge()
         request_context.principal = 'authenticated'
+        s = re.fullmatch(r'/redfish/v1/Systems/([^/]+)/Storage(/1(/Drives/0)?)?', path)
+        if s and s.group(1) in targets:
+            if request.method != 'GET':
+                return error(405, 'lab Storage is read-only')
+            return storage(s.group(1), s.group(2), s.group(3))
         if path in firmware_docs:
             return (firmware_docs[path], 200) if request.method == 'GET' else error(405, 'the lab firmware inventory is read-only')
         v = re.fullmatch(r'/redfish/v1/Systems/([^/]+)/VirtualMedia(?:/([^/]+)(/Actions/VirtualMedia\.(InsertMedia|EjectMedia))?)?', path)
@@ -589,6 +596,20 @@ def create_app(targets, state, credentials, boot_ip):
         if sub == '/Actions/ComputerSystem.Reset' and request.method == 'POST':
             return reset(sid)
         return None
+
+    def storage(sid, one, drive):
+        """The lab target's one disk. Protocol and media type are absent: a
+        virtio disk is neither NVMe nor SATA, so the lab does not claim one."""
+        base = '/redfish/v1/Systems/%s/Storage' % sid
+        if drive:
+            t = targets[sid]
+            return {'@odata.id': base + '/1/Drives/0', '@odata.type': '#Drive.v1_17_0.Drive', 'Id': '0', 'Name': 'Lab disk',
+                    'SerialNumber': t['diskSerial'], 'Model': 'Fleet lab virtio disk', 'Revision': 'lab', 'CapacityBytes': LAB_DISK_BYTES}, 200
+        if one:
+            return {'@odata.id': base + '/1', '@odata.type': '#Storage.v1_15_0.Storage', 'Id': '1', 'Name': 'Lab storage',
+                    'Drives': [{'@odata.id': base + '/1/Drives/0'}]}, 200
+        return {'@odata.id': base, '@odata.type': '#StorageCollection.StorageCollection', 'Name': 'Storage',
+                'Members@odata.count': 1, 'Members': [{'@odata.id': base + '/1'}]}, 200
 
     def patch_boot(sid, body):
         boot = body['Boot']

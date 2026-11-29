@@ -30,6 +30,9 @@ func TestPackagedResourcesMatch(t *testing.T) {
 	}
 	var registered []string
 	for _, webhook := range webhooks.Webhooks {
+		if webhook.Name != "creator.operations.fleet.datumapis.com" {
+			continue
+		}
 		for _, rule := range webhook.Rules {
 			registered = append(registered, rule.Resources...)
 		}

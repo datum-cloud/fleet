@@ -412,7 +412,7 @@ func TestNetworkBootNeedsNoWorkerIdentity(t *testing.T) {
 	if result, err := r.Run(context.Background(), assignment(l, "DeviceInstallation", "op-nb-identity", 1, installSpec())); err != nil || result.Phase != ops.PhaseSucceeded {
 		t.Fatalf("install = %+v, %v", result, err)
 	}
-	spec := ops.DeviceWipeSpec{Step: 1, CleaningPolicyDigest: "sha256:" + strings.Repeat("b", 64), TargetDisks: []string{"disk-0"}, BootInterface: "primary"}
+	spec := ops.DeviceWipeSpec{Step: 1, Policy: ops.CleaningPolicyReference{Name: "tenant-reuse-v1", Generation: 1, Digest: "sha256:" + strings.Repeat("b", 64)}, TargetDisks: []string{"disk-0"}, BootInterface: "primary"}
 	if result, err := r.Run(context.Background(), assignment(l, "DeviceWipe", "op-wipe-identity", 2, spec)); err != nil || result.Phase != ops.PhaseSucceeded {
 		t.Fatalf("wipe = %+v, %v", result, err)
 	}
@@ -421,7 +421,7 @@ func TestNetworkBootNeedsNoWorkerIdentity(t *testing.T) {
 func TestWipeChecksTheEnrolledDisk(t *testing.T) {
 	l := newLab(t)
 	r := runner(t, l)
-	spec := ops.DeviceWipeSpec{Step: 1, CleaningPolicyDigest: "sha256:" + strings.Repeat("b", 64), TargetDisks: []string{"disk-0"}, BootInterface: "primary"}
+	spec := ops.DeviceWipeSpec{Step: 1, Policy: ops.CleaningPolicyReference{Name: "tenant-reuse-v1", Generation: 1, Digest: "sha256:" + strings.Repeat("b", 64)}, TargetDisks: []string{"disk-0"}, BootInterface: "primary"}
 	result, err := r.Run(context.Background(), assignment(l, "DeviceWipe", "op-wipe", 1, spec))
 	if err != nil {
 		t.Fatal(err)

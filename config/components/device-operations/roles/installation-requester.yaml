@@ -4,7 +4,7 @@ metadata:
   name: fleet.datumapis.com-device-installation-requester
   annotations:
     kubernetes.io/display-name: Fleet Device Installation Requester
-    kubernetes.io/description: The Fleet provider for Metal. Creates DeviceInstallations from Installations, and reads custody and the commissioning evidence it evaluates capacity from.
+    kubernetes.io/description: The Fleet provider for Metal. Creates DeviceInstallations from Installations, and pins cleaning policies, and reads custody and the commissioning evidence it evaluates capacity from.
 spec:
   launchStage: Alpha
   includedPermissions:
@@ -17,6 +17,7 @@ spec:
     - fleet.datumapis.com/devicecustodies.get
     - fleet.datumapis.com/devicecustodies.list
     - fleet.datumapis.com/devicecustodies.watch
+    - fleet.datumapis.com/cleaningpolicies.get
     - fleet.datumapis.com/devices.get
     - fleet.datumapis.com/devices.list
     - fleet.datumapis.com/devices.watch
