@@ -240,7 +240,11 @@ func (k Wipe) Check(_ context.Context, work *site.Work) *custody.Refusal {
 	if refusal := k.checkBootNetwork(work, spec.BootNetwork); refusal != nil {
 		return refusal
 	}
-	return checkTarget(work, spec.TargetDisks, wipePhases)
+	names, ok := spec.OverwriteDrives()
+	if !ok {
+		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "this site cleans only by overwriting every planned drive and reading it back"}
+	}
+	return checkTarget(work, names, wipePhases)
 }
 
 // checkBootNetwork requires a boot address exactly at a synchronized site,

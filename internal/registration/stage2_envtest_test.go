@@ -137,6 +137,7 @@ func TestStageTwoEnablesRegisteredCapacity(t *testing.T) {
 				CPU: metal.CPURequirement{Architecture: "amd64", Cores: 2}, Memory: metal.MemoryRequirement{Capacity: "2Gi"}},
 			Authority:      metal.AllocationAuthority{Principal: "fixture", Decision: "fixture"},
 			CleaningPolicy: ops.PinnedCleaningPolicy{CleaningPolicyReference: ops.CleaningPolicyReference{Name: policy.Name, Generation: policy.Generation, Digest: digest}, Spec: policy.Spec}, BootInterface: "primary", TargetDisks: []string{"disk-0"},
+			Drives: []ops.ManifestDrive{{Name: "disk-0", SerialNumber: "fixture-orphan", Model: "fixture", Firmware: "v1", Protocol: ops.ProtocolNVMe, MediaType: ops.MediaSSD, CapacityBytes: 1}},
 		}}
 		if err := api.admin.Create(ctx, allocation); err != nil {
 			t.Fatal(err)
