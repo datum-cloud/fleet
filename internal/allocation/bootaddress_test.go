@@ -21,6 +21,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/site"
 	"go.datum.net/fleet/internal/site/simwork"
+	networkingv1 "go.datum.net/network-services-operator/api/v1alpha"
 )
 
 // ipam binds each IPAM claim as it is created, as IPAM's API does, and
@@ -98,10 +99,11 @@ func (k syncedSite) Run(ctx context.Context, work *site.Work) (any, error) {
 }
 
 // TestTheDefaultAllocatorClaimsNoBootAddress keeps boot addresses off by
-// default: an allocator with no boot address claimer installs and releases
-// with no boot network input and never creates an IPAM claim.
+// default: an allocator with no boot address source installs and releases
+// with no boot network input, and never creates an IPAM claim or an NSO boot
+// attachment claim.
 func TestTheDefaultAllocatorClaimsNoBootAddress(t *testing.T) {
-	e := startEnv(t)
+	e := startEnvWith(t, nsoCRDs(t)...)
 	if e.allocator.BootAddresses != nil {
 		t.Fatal("the test allocator has a boot address claimer")
 	}
@@ -141,6 +143,11 @@ func TestTheDefaultAllocatorClaimsNoBootAddress(t *testing.T) {
 	claims.SetGroupVersionKind(bootaddress.GVK.GroupVersion().WithKind(bootaddress.GVK.Kind + "List"))
 	if err := e.admin.List(e.ctx, claims); err != nil || len(claims.Items) != 0 {
 		t.Fatalf("IPAM claims = %d, %v, want none", len(claims.Items), err)
+	}
+	// Nor does it attach a boot NIC through NSO.
+	var attachments networkingv1.NetworkInterfaceClaimList
+	if err := e.admin.List(e.ctx, &attachments); err != nil || len(attachments.Items) != 0 {
+		t.Fatalf("NSO interface claims = %d, %v, want none", len(attachments.Items), err)
 	}
 }
 
