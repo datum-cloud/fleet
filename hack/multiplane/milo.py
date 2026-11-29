@@ -82,7 +82,8 @@ for role in roles:
   d.mkdir(mode=0o700)
   # IPAM delegates TokenReview and SubjectAccessReview to the provider API
   # as system:masters, as the platform's IPAM client identity does.
-  who=('bootstrap','management','customer')+(('coordinator','release','discovery','staff','projector','plan-author','plan-approver','operator','capacity-operator','ipam') if role=='provider' else ())
+  # Only synchronized DHCP runs IPAM, so only it gets IPAM's token.
+  who=('bootstrap','management','customer')+(('coordinator','release','discovery','staff','projector','plan-author','plan-approver','operator','capacity-operator')+(('ipam',) if synced else ()) if role=='provider' else ())
   tokens={r:secrets.token_hex(32) for r in who}
   (d/'tokens.csv').write_text('\n'.join(f'{v},{k},{k},'+('system:masters' if k in ('bootstrap','ipam') else 'fleet-local') for k,v in tokens.items())+'\n')
   run('openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(d/'tls.key'),'-out',str(d/'tls.crt'),'-days','2','-subj','/CN=fleet-local','-addext',f'subjectAltName=DNS:milo-apiserver.{ns}.svc,IP:127.0.0.1',stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)

@@ -486,7 +486,12 @@ def ipam_sample(s):
         return {'error': r.stderr.strip()[-200:]}
     items = json.loads(r.stdout)['items']
     status = lambda i: i.get('status') or {}
-    return {'claims': sorted(({'name': i['metadata']['name'], 'phase': status(i).get('phase'), 'address': status(i).get('address'),
+    def address(i):
+        # The bound address, or the single host the allocated CIDR names, as
+        # bootaddress reads a claim.
+        cidr = status(i).get('allocatedCIDR') or ''
+        return status(i).get('address') or (cidr[:-3] if cidr.endswith('/32') else None)
+    return {'claims': sorted(({'name': i['metadata']['name'], 'phase': status(i).get('phase'), 'address': address(i),
                                'allocation': (status(i).get('boundAllocationRef') or {}).get('name')} for i in items if i['kind'] == 'IPClaim'), key=lambda c: c['name']),
             'allocations': sorted(({'name': i['metadata']['name'], 'claim': ((i.get('spec') or {}).get('claimRef') or {}).get('name'), 'cidr': status(i).get('allocatedCIDR'),
                                     'phase': status(i).get('phase')} for i in items if i['kind'] == 'IPAllocation'), key=lambda a: a['name'])}
@@ -653,7 +658,18 @@ def dhcp_synced(s):
     # A row with no lifetime records a released or deleted lease. Its grant
     # time is unknown, so it is only counted among the answers; the row that
     # granted the lease carries the grant time.
-    granted = [(r['address'], r['hwaddr'].lower(), int(r['expire']) - int(r['valid_lifetime'])) for r in rows if int(r['valid_lifetime'])]
+    # A row that renews a lease still live for the same address and MAC is
+    # that lease, not a new grant.
+    granted, live = [], {}
+    for r in rows:
+        if not int(r['valid_lifetime']):
+            continue
+        lease, grant, expire = (r['address'], r['hwaddr'].lower()), int(r['expire']) - int(r['valid_lifetime']), int(r['expire'])
+        if lease in live and grant <= live[lease]:
+            live[lease] = max(live[lease], expire)
+            continue
+        live[lease] = expire
+        granted.append((*lease, grant))
     windows = {}
     # An operation asked for a network boot once its power-on was journaled,
     # whether or not the boot server then served it.
@@ -691,7 +707,7 @@ def dhcp_synced(s):
         ipam = ipam_record(states, o['claim'], o['address'], start, end)
         if not ipam:
             die('%s %s: IPAM recorded no allocation of %s to claim %s during its boot' % (o['kind'], o['name'], o['address'], o['claim']))
-        windows[o['name']] = (o['address'], start, end)
+        windows[o['key']] = (o['address'], start, end)
         entry.update(published=True, servedAt=served[0]['at'], withdrawnAt=withdrawn[0]['at'], networkBoot=o['key'] in network_boots,
                      bootScriptDelivered='admitted boot.ipxe' in delivered, keaLeasesInWindow=len(leased), ipam=ipam)
         if entry['networkBoot'] and not leased:

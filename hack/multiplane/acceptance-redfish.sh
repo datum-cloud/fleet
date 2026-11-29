@@ -20,7 +20,7 @@ runs() { [[ $group == all || $group == "$1" ]]; }
 # Synchronized lab DHCP: sample IPAM's claims and allocations for the whole
 # run, so dhcp-synced can show what IPAM held during each boot. The sampler
 # stops when this script exits.
-if [[ ${FLEET_LAB_DHCP:-static} == synced ]]; then
+if [[ ${FLEET_LAB_DHCP:-static} == synced ]] && runs release; then
  python3 hack/multiplane/redfish_steps.py ipam-watch "$state" >/dev/null 2>&1 &
  watcher=$!
  trap 'kill "$watcher" 2>/dev/null || true' EXIT
