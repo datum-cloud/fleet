@@ -28,8 +28,8 @@ import (
 
 // Handler is an event-driven synthetic provider and claim coordinator. It uses
 // the real durable allocator but substitutes an explicit synthetic admission
-// decision and provider observation. It accepts only powered-off, networkless
-// claims in one configured location.
+// decision and provider observation. It accepts only networkless claims in
+// one configured location whose power is unset, so unmanaged, or Off.
 type Handler struct {
 	Public   client.Client
 	Provider client.Client
@@ -64,8 +64,8 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	if claim.DeletionTimestamp != nil {
 		return h.release(ctx, claim.Namespace, claim.UID, &claim)
 	}
-	if claim.Spec.LocationRef.Name != h.Location || claim.Spec.PowerState != "Off" || len(claim.Spec.NetworkInterfaces) != 0 || claim.Spec.InitialInstallationRef != nil {
-		return h.rejected(ctx, &claim, "UnsupportedSyntheticRequest", "Synthetic staging accepts powered-off, networkless claims without an initial installation.")
+	if claim.Spec.LocationRef.Name != h.Location || !poweredOff(claim.Spec.PowerState) || len(claim.Spec.NetworkInterfaces) != 0 || claim.Spec.InitialInstallationRef != nil {
+		return h.rejected(ctx, &claim, "UnsupportedSyntheticRequest", "Synthetic staging accepts networkless claims without an initial installation whose power is unmanaged or Off.")
 	}
 
 	var namespace corev1.Namespace
@@ -380,3 +380,7 @@ func ConsumerHandlers(base manager.HandlerFactory, consumer controller.ProjectId
 		return handlers, nil
 	}
 }
+
+// poweredOff reports whether a claim's power intent fits a synthetic server,
+// which is always off: unset, so Fleet does not manage its power, or Off.
+func poweredOff(state string) bool { return state == "" || state == "Off" }

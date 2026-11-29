@@ -259,7 +259,7 @@ spec:
                             required: [name]
                             properties: {name: {type: string, minLength: 1}}
                     reclaimPolicy: {type: string, enum: [Delete, Retain], default: Delete}
-              powerState: {type: string, enum: ["On", "Off"], default: "Off"}
+              powerState: {type: string, enum: ["On", "Off"]}
           status:
             type: object
             x-kubernetes-validations:

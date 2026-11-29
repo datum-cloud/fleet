@@ -93,14 +93,14 @@ production roots, and neither production root may reference them.
 `config/overlays/synthetic-staging` is the temporary Milo-routed acceptance
 environment. It uses the real Device custody, exclusivity, release, and reuse
 implementation, but substitutes synthetic admission and provider evidence. It
-accepts only powered-off, networkless claims in `us-central-1`; its status
-conditions identify that boundary. The manager still engages every consuming
-project, but the synthetic handler and publisher act only for the one
-configured consumer project (`consumerProjectName`); every other engaged
-project gets blocked lifecycle handlers and requested-hardware resolution. With
-the publication keys documented below it uses one distinct provider project,
-publishes a locked class reference and exact profile copy into the consumer,
-and records both project lifetimes on each allocation. Provider Machine events wake
+accepts only networkless claims in `us-central-1` whose power is unset or `Off`;
+its status conditions identify that boundary. The manager still engages every
+consuming project, but the synthetic handler and publisher act only for the one
+configured consumer project (`consumerProjectName`); every other engaged project
+gets blocked lifecycle handlers and requested-hardware resolution. With the
+publication keys documented below it uses one distinct provider project,
+publishes a locked class reference and exact profile copy into the consumer, and
+records both project lifetimes on each allocation. Provider Machine events wake
 consumer claims directly; no polling resync is enabled.
 
 The simulator is a site. It runs in a separate `fleet-synthetic-provider`

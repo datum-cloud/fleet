@@ -198,7 +198,7 @@ case "$step" in
   customer="$state/consumer-a/customer-project.json"
   k "$customer" -n default delete machine allocation --wait --timeout=60s >/dev/null
   k "$customer" -n default create -f - >/dev/null <<'JSON'
-{"apiVersion":"metal.datumapis.com/v1alpha1","kind":"Machine","metadata":{"name":"allocation","namespace":"default"},"spec":{"machineClassRef":{"name":"local-class"},"machineProfileRef":{"name":"local-profile"},"locationRef":{"name":"local"},"powerState":"Off"}}
+{"apiVersion":"metal.datumapis.com/v1alpha1","kind":"Machine","metadata":{"name":"allocation","namespace":"default"},"spec":{"machineClassRef":{"name":"local-class"},"machineProfileRef":{"name":"local-profile"},"locationRef":{"name":"local"}}}
 JSON
   "$host" probe-unallocatable --config "$state/acceptance.json" --once
   trap - ERR
@@ -503,7 +503,7 @@ PY
   customer="$state/consumer-a/customer-project.json"
   k "$customer" -n default delete machine allocation --wait --timeout=60s >/dev/null
   k "$customer" -n default create -f - >/dev/null <<'JSON'
-{"apiVersion":"metal.datumapis.com/v1alpha1","kind":"Machine","metadata":{"name":"allocation","namespace":"default"},"spec":{"machineClassRef":{"name":"local-class"},"machineProfileRef":{"name":"local-profile"},"locationRef":{"name":"remote-elsewhere"},"powerState":"Off"}}
+{"apiVersion":"metal.datumapis.com/v1alpha1","kind":"Machine","metadata":{"name":"allocation","namespace":"default"},"spec":{"machineClassRef":{"name":"local-class"},"machineProfileRef":{"name":"local-profile"},"locationRef":{"name":"remote-elsewhere"}}}
 JSON
   set +e
   "$host" allocate --config "$state/acceptance.json" > "$state/wrong-location.out" 2> "$state/wrong-location.err"

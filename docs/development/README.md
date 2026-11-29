@@ -464,16 +464,16 @@ it after object creation, so this increment does not fabricate that authority
 with annotations or controller credentials.
 
 The opt-in `--synthetic-staging` mode is a temporary acceptance boundary. It
-accepts only powered-off, networkless claims in `us-central-1`, synthesizes
-clearly labelled admission and provider evidence, and uses the same allocation
-library on Device custody as the standalone smoke. The manager also runs the
-custody coordinator loop and fixture discovery under its leader lease. It is
-event-driven: claim, class, profile, Machine, namespace, and deletion events
-route exact work; it adds no periodic re-sync. One synthetic Machine is
+accepts only networkless claims in `us-central-1` whose power is unset or `Off`,
+synthesizes clearly labelled admission and provider evidence, and uses the same
+allocation library on Device custody as the standalone smoke. The manager also
+runs the custody coordinator loop and fixture discovery under its leader lease.
+It is event-driven: claim, class, profile, Machine, namespace, and deletion
+events route exact work; it adds no periodic re-sync. One synthetic Machine is
 exclusively bound, competing claims remain pending, release must complete before
-finalizer removal, and release wakes waiting claims for reuse.
-Public conditions say `SyntheticStagingAdmission`, so this result cannot be
-mistaken for Milo caller-preserving authorization.
+finalizer removal, and release wakes waiting claims for reuse. Public conditions
+say `SyntheticStagingAdmission`, so this result cannot be mistaken for Milo
+caller-preserving authorization.
 
 `config/overlays/synthetic-staging` is the only packaged activation path. It
 packages the simulator site as a separate single-replica Deployment and
