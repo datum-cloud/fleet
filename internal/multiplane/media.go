@@ -20,7 +20,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"go.datum.net/fleet/internal/allocation"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleet "go.datum.net/fleet/internal/api/v1alpha1"
@@ -136,7 +135,7 @@ func (r *Runner) refusedInstallation(ctx context.Context, request string, delive
 	if err := r.Provider.API.Get(ctx, client.ObjectKey{Namespace: DeviceNamespace, Name: Device}, device); err != nil {
 		return err
 	}
-	image, err := allocation.ParseImage(r.Config.Image)
+	image, err := cellImage(r.Config.Image)
 	if err != nil {
 		return err
 	}
@@ -188,8 +187,12 @@ func (r *Runner) mediaInstallation(ctx context.Context, name string) (*request, 
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	artifact, err := cellImage(r.Config.Image)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	install := &fleet.Installation{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: Namespace}, Spec: fleet.InstallationSpec{MachineRef: fleet.MachineReference{Name: "allocation"},
-		ExpectedPredecessor: fleet.InstallationPredecessor{Type: "None"}, ImageRef: fleet.LocalReference{Name: r.Config.Image}}}
+		ExpectedPredecessor: fleet.InstallationPredecessor{Type: "None"}, ImageRef: fleet.LocalReference{Name: artifact.Name}}}
 	if err := ensure(ctx, customer, install); err != nil {
 		return nil, nil, nil, err
 	}

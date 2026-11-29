@@ -3,6 +3,8 @@
 # allocator, installation, Karmada, kro and Flux path as acceptance.sh; the
 # site worker drives lab targets only through the DMTF Redfish emulator.
 # Each phase is bounded and recorded; the first failure stops the run.
+# The GitOps behavior scenarios that test packaging run in their own suite,
+# flux-qualification.sh; flux-retention stays, as it guards Fleet's journal volume.
 set -euo pipefail
 umask 077
 state=${1:?private state directory}
@@ -10,7 +12,6 @@ export DOCKER_CONTEXT=${FLEET_MULTIPLANE_DOCKER_CONTEXT:-colima-fleet-acceptance
 host="$state/fleet-multiplane-host"
 ph() { python3 hack/multiplane/harness.py phase --state "$state" --name "$1" --timeout "$2" --echo -- "${@:3}"; }
 step() { ph "$1" "$2" bash hack/multiplane/steps.sh "$1" "$state"; }
-rf() { ph "redfish-$1" "$2" python3 hack/multiplane/redfish_steps.py "$1" "$state"; }
 flux() { ph "flux-$1" "$2" python3 hack/multiplane/flux.py "$1" "$state"; }
 # Scenario group (docs/operations/multiplane.md#ci-mode). Every group runs the
 # ungated scenarios and each gated block below that names it;
@@ -58,10 +59,6 @@ ph install 900 "$host" install --config "$state/acceptance.json"
 ph install-repeat 900 "$host" install --config "$state/acceptance.json"
 step lifecycle 900
 if runs flux; then
- flux graph-lifecycle 1200
- flux drift 900
- flux restart 1200
- flux fail-closed 1500
  flux retention 1500
 fi
 if runs release; then

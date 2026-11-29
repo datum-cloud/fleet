@@ -33,8 +33,10 @@ import (
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/bootaddress"
 	"go.datum.net/fleet/internal/capacity"
+	"go.datum.net/fleet/internal/catalog"
 	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/sealed"
 	"go.datum.net/fleet/internal/tenancy"
 )
 
@@ -50,8 +52,8 @@ var (
 	ErrCustodyLost = errors.New("the allocation no longer holds its Device")
 	// ErrPredecessor means an Installation does not follow the current one.
 	ErrPredecessor = errors.New("the installation does not name the current installation as its predecessor")
-	// ErrUnsupported means a request Fleet does not implement, such as a
-	// bootstrap payload.
+	// ErrUnsupported means a request Fleet cannot act on, such as an
+	// Installation whose image or bootstrap data the caller did not resolve.
 	ErrUnsupported = errors.New("unsupported request")
 	// ErrCleaningUncovered means the capacity names no CleaningPolicy, or
 	// one that does not exist or is not valid.
@@ -540,20 +542,17 @@ func (a *Allocator) setPhase(ctx context.Context, allocation *fleetv1.MachineAll
 
 // Installation is one Installation an allocation's Machine requested.
 type Installation struct {
+	// Bootstrap is the bootstrap data the caller read, under the
+	// Installation creator's authority, from its bootstrap Secret. It is
+	// set exactly when the Installation names one.
+	Bootstrap    *sealed.Payload
 	Installation *fleetv1.Installation
 	// Current is the Machine's current installation, or empty.
 	Current string
-}
-
-// ParseImage splits an image reference into its name and digest. Fleet
-// installs only images pinned by digest.
-func ParseImage(reference string) (ops.ImageInput, error) {
-	name, digest, ok := strings.Cut(reference, "@")
-	hexDigest, sha := strings.CutPrefix(digest, "sha256:")
-	if !ok || name == "" || !sha || len(hexDigest) != 64 || strings.Trim(hexDigest, "0123456789abcdef") != "" {
-		return ops.ImageInput{}, fmt.Errorf("%w: the image must be name@sha256:<64 hex>", ErrUnsupported)
-	}
-	return ops.ImageInput{Name: name, Digest: digest}, nil
+	// Image is the provider image the catalog resolved for the
+	// Installation. Install checks it against the allocation's hardware
+	// and retains its digest on the operation.
+	Image catalog.Image
 }
 
 // Install creates the DeviceInstallation for an Installation. It is
@@ -563,24 +562,28 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	if allocation.Status.Phase != fleetv1.AllocationActive {
 		return nil, ErrReleased
 	}
-	if installation.Spec.BootstrapConfigRef != nil {
-		return nil, fmt.Errorf("%w: bootstrap payloads need the sealed store, which is not implemented", ErrUnsupported)
+	if (installation.Spec.BootstrapConfigRef != nil) != (request.Bootstrap != nil) {
+		return nil, fmt.Errorf("%w: the bootstrap data is not read", ErrUnsupported)
 	}
 	predecessor := installation.Spec.ExpectedPredecessor
 	if (request.Current == "" && predecessor.Type != "None") || (request.Current != "" && (predecessor.Type != "Installation" || predecessor.Name != request.Current)) {
 		return nil, ErrPredecessor
 	}
-	image, err := ParseImage(installation.Spec.ImageRef.Name)
-	if err != nil {
+	image := request.Image
+	if image.Name == "" || image.Definition.Digest == "" {
+		return nil, fmt.Errorf("%w: the image is not resolved", ErrUnsupported)
+	}
+	if err := catalog.Compatible(image.Definition, allocation.Spec.Hardware, installation.Spec.BootstrapConfigRef != nil); err != nil {
 		return nil, err
 	}
+	name := custody.InstallationName(allocation.Name, string(installation.UID))
 	labels := operationLabels(allocation)
 	labels[ops.LabelInstallationUID] = string(installation.UID)
 	operation := &ops.DeviceInstallation{
-		ObjectMeta: metav1.ObjectMeta{Name: custody.InstallationName(allocation.Name, string(installation.UID)), Namespace: a.Namespace, Labels: labels},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: a.Namespace, Labels: labels},
 		Spec: ops.DeviceInstallationSpec{
 			OperationEnvelope: a.envelope(allocation, a.ProviderCreator),
-			Image:             image,
+			Image:             ops.ImageInput{Name: image.Name, Digest: image.Definition.Digest, FirmwareModes: slices.Clone(image.Definition.FirmwareModes)},
 			BootInterface:     allocation.Spec.BootInterface,
 			TargetDisks:       slices.Clone(allocation.Spec.TargetDisks),
 		},
@@ -591,7 +594,7 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	if err := a.Provider.Get(ctx, client.ObjectKeyFromObject(operation), existing); err == nil {
 		operation.Spec.BootNetwork = existing.Spec.BootNetwork
 		operation.Spec.Delivery = existing.Spec.Delivery
-		return operation, matchExisting(operation, existing)
+		return sameInstallation(operation, request.Bootstrap != nil, existing)
 	} else if !apierrors.IsNotFound(err) {
 		return nil, err
 	}
@@ -618,7 +621,60 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 		}
 	}
 	operation.Spec.Delivery = delivery
-	return operation, a.createOnce(ctx, a.Provider, operation, &ops.DeviceInstallation{})
+	if request.Bootstrap != nil {
+		// The payload is written before the operation that names it. A
+		// payload left by a crash is named by no operation, and the
+		// coordinator's sweep deletes it.
+		payload, err := sealed.Seal(*request.Bootstrap, name, allocation.Name, a.Namespace)
+		if err != nil {
+			return nil, err
+		}
+		if err := a.Provider.Create(ctx, payload); err != nil {
+			return nil, err
+		}
+		operation.Spec.Bootstrap = &ops.SealedInput{Ref: payload.Name, Digest: payload.Spec.Digest}
+	}
+	if err := a.Provider.Create(ctx, operation); apierrors.IsAlreadyExists(err) {
+		// A concurrent admission won. Its payload is the admitted one, and
+		// the sweep deletes this one.
+		if err := a.Provider.Get(ctx, client.ObjectKeyFromObject(operation), existing); err != nil {
+			return nil, err
+		}
+		return sameInstallation(operation, request.Bootstrap != nil, existing)
+	} else if err != nil {
+		return nil, err
+	}
+	return operation, nil
+}
+
+// sameInstallation returns an existing installation only if it is the one
+// this request would create: the same spec and the same incarnation labels,
+// so one for another Device or Installation incarnation is a conflict. Each
+// seal has a fresh salt, so of the sealed reference only its presence is
+// compared.
+func sameInstallation(want *ops.DeviceInstallation, bootstrap bool, existing *ops.DeviceInstallation) (*ops.DeviceInstallation, error) {
+	if (existing.Spec.Bootstrap != nil) != bootstrap {
+		return nil, fmt.Errorf("%w: %s exists with other bootstrap data", ErrConflict, want.Name)
+	}
+	mine, theirs := *want, *existing
+	mine.Spec.Bootstrap, theirs.Spec.Bootstrap = nil, nil
+	wantDigest, err := specDigest(&mine)
+	if err != nil {
+		return nil, err
+	}
+	gotDigest, err := specDigest(&theirs)
+	if err != nil {
+		return nil, err
+	}
+	if wantDigest != gotDigest {
+		return nil, fmt.Errorf("%w: %s exists with other inputs", ErrConflict, want.Name)
+	}
+	for key, value := range want.Labels {
+		if existing.Labels[key] != value {
+			return nil, fmt.Errorf("%w: %s exists for another %s", ErrConflict, want.Name, key)
+		}
+	}
+	return existing, nil
 }
 
 // installClaims and wipeClaims are each requester's boot address source,

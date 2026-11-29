@@ -8,7 +8,11 @@ python3 -m py_compile "$root"/hack/multiplane/*.py
 python3 "$root"/hack/multiplane/test-k8s-evidence.py "$root"
 python3 "$root"/hack/multiplane/test-redfish.py "$root"
 python3 "$root"/hack/multiplane/test-interrupt.py "$root"
+python3 "$root"/hack/multiplane/test-lock.py "$root"
+python3 "$root"/hack/multiplane/test-resume.py "$root"
+python3 "$root"/hack/multiplane/test-cleanup.py "$root"
 python3 "$root"/hack/multiplane/test-kind-create.py "$root"
+python3 "$root"/hack/multiplane/test-snapshot.py "$root"
 python3 -m py_compile "$root"/hack/redfish-lab/*.py
 exec python3 - "$root" <<'PY'
 import json, os, pathlib, re, stat, subprocess, sys, tempfile, time
@@ -356,7 +360,7 @@ with tempfile.TemporaryDirectory() as tmp:
     init = (root / 'hack/local-vm/init').read_text().splitlines()
     commands = [line for line in init if line.strip() and not line.lstrip().startswith('#')]
     check('init prints the partition marker after sfdisk', any(
-        partition.endswith('| sfdisk /dev/$disk') and marker == "printf 'FLEET-PARTITIONED:%s\\n' \"$receipt\""
+        partition.endswith('| sfdisk /dev/$disk') and marker == "[ \"$delivery\" = media ] || printf 'FLEET-PARTITIONED:%s\\n' \"$receipt\""
         for partition, marker in zip(commands, commands[1:])))
     check('partition marker ignores its own trace', 'FLEET-PARTITIONED:' in traced.stderr and partitioned.findall(log) == [receipt], log)
     check('partition marker counts a second partition', partitioned.findall(log + traced.stdout) == [receipt, receipt])
@@ -364,7 +368,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check('no docker process launch in site execution: ' + name, '-vm' not in text and 'cell.pid' not in text)
     sequence = (root / 'hack/multiplane/acceptance.sh').read_text()
     order = ['custody-crd-rules', 'import-inert', 'staff-access', 'commission-dispatch', 'commission', 'commission-settle', 'allocate', 'verify-contention', 'tenant-isolation', 'admit-install', 'await-delivery', 'partition', 'hold-installer', 'dispatch', 'interrupt-pod', 'interrupt-job', 'release-installer', 'resume',
-             'worker-rbac', 'partition-readiness', 'heal', 'install', 'install-repeat', 'lifecycle', 'graph-lifecycle', 'drift', 'restart', 'fail-closed', 'retention',
+             'worker-rbac', 'partition-readiness', 'heal', 'install', 'install-repeat', 'lifecycle', 'retention',
              'reflection-faults', 'release', 'release-status-a',
              'reuse', 'reuse-status', 'delivery-faults', 'deadline-admit', 'machine-delete', 'deadline-hold', 'release-b', 'deadline-settled', 'release-status-b',
              'rebuild', 'wrong-location', 'boot-denials', 'flux-final', 'evidence']
@@ -382,15 +386,63 @@ with tempfile.TemporaryDirectory() as tmp:
     for suite in ('acceptance.sh', 'acceptance-redfish.sh'):
         text = (root / 'hack/multiplane' / suite).read_text()
         blocks = {g: [l.split()[1] for l in b.strip().splitlines()] for g, b in _re.findall(r'^if runs (\w+); then\n(.*?)^fi$', text, _re.M | _re.S)}
-        check(suite + ' flux group', blocks.get('flux') == ['graph-lifecycle', 'drift', 'restart', 'fail-closed', 'retention'], str(blocks.get('flux')))
+        check(suite + ' flux group', blocks.get('flux') == ['retention'], str(blocks.get('flux')))
         check(suite + ' release group', blocks.get('release') == ['reflection-faults', 'release', 'release-status-a', 'reuse', 'reuse-status', 'delivery-faults', 'deadline-admit',
                                                                   'machine-delete', 'deadline-hold', 'release-b', 'deadline-settled', 'release-status-b', 'rebuild', 'wrong-location', 'boot-denials'],
               str(blocks.get('release')))
     for name in order:
         if name in ('custody-crd-rules', 'commission', 'allocate', 'admit-install', 'install', 'install-repeat', 'release', 'reuse', 'release-b', 'reflection-faults', 'evidence',
-                    'graph-lifecycle', 'drift', 'restart', 'fail-closed', 'retention'):
+                    'retention'):
             continue
         check('step implemented: ' + name, ' %s)' % name in steps or '|%s)' % name in steps or ' %s|' % name in steps)
+
+    # The GitOps behavior scenarios that test packaging run only in the Flux
+    # qualification suite, after one completed installation; every Fleet phase,
+    # flux-retention (the journal volume) among them, stays in both modes.
+    qualification = (root / 'hack/multiplane/flux-qualification.sh').read_text()
+    redfish_sequence = (root / 'hack/multiplane/acceptance-redfish.sh').read_text()
+    check('retention stays in both acceptance modes', 'flux retention ' in sequence and 'flux retention ' in redfish_sequence and 'retention' not in qualification)
+    check('acceptance evidence requires retention', "'flux-retention.json'" in evidence and "'flux-retention: removing the volume claim'" in evidence)
+    for name in ('graph-lifecycle', 'drift', 'restart', 'fail-closed'):
+        check('acceptance evidence does not require ' + name, 'flux-%s' % name not in evidence, name)
+        check('scenario only in qualification: ' + name, 'flux %s ' % name in qualification and ' %s ' % name not in sequence and ' %s ' % name not in redfish_sequence)
+        check('scenario evidence checked: ' + name, "'%s':" % name in (root / 'hack/multiplane/flux.py').read_text().split('SCENARIOS = ')[1].split('\n\n')[0])
+    q_order = ['commission-dispatch', 'commission', 'commission-settle', 'allocate', 'admit-install', 'await-delivery', 'dispatch', 'complete', 'install', 'graph-lifecycle', 'drift', 'restart', 'fail-closed',
+               'release', 'release-status-a', 'flux-final', 'evidence']
+    q_positions = [qualification.find(' ' + name + ' ') for name in q_order]
+    check('qualification phase order', all(p >= 0 for p in q_positions) and q_positions == sorted(q_positions), str(list(zip(q_order, q_positions))))
+    check('step implemented: complete', ' complete)' in steps)
+    check('flux-final stays in both acceptance modes', 'step flux-final ' in sequence and 'step flux-final ' in redfish_sequence)
+    for arg in (['--suite'], ['--suite', 'bogus'], ['--suite', '--redfish']):
+        r = subprocess.run(['bash', str(root / 'hack/multiplane/run.sh'), *arg], text=True, capture_output=True, env=base)
+        check('run usage: ' + ' '.join(arg), r.returncode == 64, str(r.returncode))
+    # The qualification suite's own evidence check, over synthetic state.
+    s = state()
+    (s / 'prefix').write_text('fleet-mp-0000aaaa\n')
+    (s / 'evidence').mkdir(exist_ok=True)
+    flux_py = (root / 'hack/multiplane/flux.py').read_text()
+    scenario_lines = [l.split("': '", 1)[1].rstrip("',}") for l in flux_py.split('SCENARIOS = ')[1].split('\n\n')[0].splitlines()]
+    q_markers = ['flux-verify: 3 clusters Ready', 'cell Flux applied the dispatch revision', 'complete: the worker Job completed the install', 'install: verified',
+               'release: verified', 'release-status-a: consumer-a Machine Released', 'flux-final: platform, hub and cell Ready', 'one writer per site object']
+    for name in ['flux-verify', 'flux-initial', 'flux-ownership-final', 'flux-graph-lifecycle', 'flux-drift', 'flux-restart', 'flux-fail-closed']:
+        (s / 'evidence' / (name + '.json')).write_text('{}')
+    rev = {'revision': 3, 'digest': 'sha256:' + '1' * 64, 'purpose': 'enable dispatch', 'gitHead': 'f' * 40, 'contentSumsSHA256': '2' * 64, 'files': 1, 'fluxRevision': 'r3@sha256:1'}
+    (s / 'flux-revisions.json').write_text(json.dumps([rev]))
+    snap = {'sources': {'flux-system/fleet-gitops': {'artifactRevision': 'r3@sha256:1'}}, 'kustomizations': {'flux-system/fleet-cluster': {'lastAppliedRevision': 'r3@sha256:1', 'suspend': False}}}
+    (s / 'evidence/flux-final.json').write_text(json.dumps({c: snap for c in ('platform', 'hub', 'cell')}))
+    def qualify():
+        return subprocess.run([sys.executable, str(root / 'hack/multiplane/flux.py'), 'qualification-evidence', str(s)], text=True, capture_output=True, env=base, cwd=root)
+    (s / 'phases.log').write_text('\n'.join(q_markers + [m for m in scenario_lines if m != scenario_lines[1]]))
+    r = qualify()
+    check('qualification evidence refuses a missing scenario', r.returncode != 0 and not (s / 'evidence/summary.json').exists(), r.stdout + r.stderr[-300:])
+    (s / 'phases.log').write_text('\n'.join(q_markers + scenario_lines))
+    r = qualify()
+    summary = json.loads((s / 'evidence/summary.json').read_text()) if (s / 'evidence/summary.json').exists() else {}
+    check('qualification evidence verifies', r.returncode == 0 and summary.get('suite') == 'flux-qualification' and summary.get('acceptance') == 'evidence-verified'
+          and summary.get('scenarios') == ['drift', 'fail-closed', 'graph-lifecycle', 'restart'], r.stdout + r.stderr[-400:])
+    s = state(); (s / 'suite').write_text('flux-qualification\n')
+    r = run(['result', '--state', str(s), '--exit-code', '1'])
+    check('result records the suite', json.loads((s / 'evidence/result.json').read_text())['suite'] == 'flux-qualification' and 'suite=flux-qualification' in r.stdout, r.stdout)
 
     # The custody CRD rule phase proves the provider project API enforces the
     # CEL rules in its own namespace, then deletes every object it created, in
@@ -441,8 +493,11 @@ with tempfile.TemporaryDirectory() as tmp:
     check('kro writes only worker kinds in their namespaces', sorted(roles) == sorted(write_roles) and all(
         all(k in roles[n] for k in kinds) and not any(x in roles[n] for x in ('deployments', 'services', 'persistentvolumeclaims', 'configmaps', 'secrets'))
         for n, kinds in write_roles.items()), str(sorted(roles)))
-    check('kro writes are shape-checked by admission', kro_rbac.count('kind: ValidatingAdmissionPolicy\n') == 2 and kro_rbac.count('kind: ValidatingAdmissionPolicyBinding\n') == 2
-          and kro_rbac.count("request.userInfo.username == 'system:serviceaccount:kro-system:kro'") == 2 and 'parameterNotFoundAction: Deny' in kro_rbac)
+    check('kro writes are shape-checked by admission', kro_rbac.count('kind: ValidatingAdmissionPolicy\n') == 3 and kro_rbac.count('kind: ValidatingAdmissionPolicyBinding\n') == 3
+          and kro_rbac.count("request.userInfo.username == 'system:serviceaccount:kro-system:kro'") == 3 and 'parameterNotFoundAction: Deny' in kro_rbac)
+    check('kro may not write cluster-wide RBAC', 'name: fleet-site-kro-cluster-rbac' in kro_rbac and 'resources: [clusterroles, clusterrolebindings], operations: [CREATE, UPDATE, DELETE]' in kro_rbac)
+    kro_rules = '\n'.join(line for line in kro_rbac.splitlines() if not line.lstrip().startswith('#'))
+    check('kro holds no escalate or bind', 'escalate' not in kro_rules and not re.search(r'verbs: \[[^]]*\bbind\b', kro_rules))
     kro = (root / 'config/multiplane/kro/kro.yaml').read_text()
     check('unused chart ConfigMap grant removed, failing closed', 'postRenderers:' in kro and 'op: test' in kro and 'resources: [configmaps]' in kro and 'op: remove' in kro)
     check('kro version pinned consistently', 'tag: v0.9.4@sha256:' in kro and "'version': 'v0.9.4'" in evidence and 'digest: sha256:4e8de4d3' in kro)

@@ -42,7 +42,7 @@ func TestNoInstallationUntilTheSiteDeclaresItsMethods(t *testing.T) {
 	}
 	declared := e.allocator.Sites
 	e.allocator.Sites = undeclared{declared}
-	request := Installation{Installation: e.installation(1, "debian-12", "")}
+	request := Installation{Image: image(), Installation: e.installation(1, "debian-12", "")}
 	if _, err := e.allocator.Install(e.ctx, allocation, request); !errors.Is(err, ErrDeliveryUnknown) {
 		t.Fatalf("install err = %v", err)
 	}

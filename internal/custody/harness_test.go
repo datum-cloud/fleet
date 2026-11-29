@@ -73,6 +73,9 @@ type fakeSites struct {
 	// place of its stopped fence, as a site whose older worker has not yet
 	// stopped would report.
 	seen map[string]int64
+	// noPayloads names Devices a site serves that cannot receive bootstrap
+	// payloads, as a federated cell cannot yet.
+	noPayloads map[string]bool
 	// methods, when set, replaces the site's declared delivery methods,
 	// which default to network boot then virtual media.
 	methods []OfferedMethod
@@ -92,8 +95,14 @@ func (s *fakeSites) DeliveryMethods(context.Context, string, *inventory.Device) 
 	return []OfferedMethod{{Method: ops.DeliveryNetworkBoot}, {Method: ops.DeliveryVirtualMedia, Addresses: ops.AddressesDataNetwork, MediaService: "https://192.0.2.10:8443"}}, true, nil
 }
 
+func (s *fakeSites) CarriesPayloads(device *inventory.Device) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.noPayloads[device.Name]
+}
+
 func newFakeSites() *fakeSites {
-	return &fakeSites{serving: map[string][]string{}, fences: map[string]int64{}, seen: map[string]int64{}}
+	return &fakeSites{serving: map[string][]string{}, fences: map[string]int64{}, seen: map[string]int64{}, noPayloads: map[string]bool{}}
 }
 
 func (s *fakeSites) Serving(device *inventory.Device) []string {

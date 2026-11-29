@@ -204,7 +204,7 @@ func (k Commissioning) burnIn(ctx context.Context, work *site.Work, duration tim
 		if err := k.waitBurnIn(ctx, work, boot); err != nil {
 			return "", fail(err)
 		}
-		if err := install.verifyNetworkBoot(ctx, work); err != nil {
+		if err := install.verifyNetworkBoot(ctx, work, false); err != nil {
 			return "", fail(err)
 		}
 		boot.Open, boot.Closed = false, true

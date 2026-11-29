@@ -19,13 +19,15 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/sealed"
 	"go.datum.net/fleet/internal/site"
 )
 
 // Site is the coordinator's view of one remote site.
 type Site interface {
-	// Deliver hands the site one assignment. It is idempotent.
-	Deliver(ctx context.Context, assignment site.Assignment) error
+	// Deliver hands the site one assignment and, beside it, the bootstrap
+	// payload its inputs name, if any. It is idempotent.
+	Deliver(ctx context.Context, assignment site.Assignment, payload *site.Payload) error
 	// Fence returns the site's fence report for a "<namespace>/<name>"
 	// Device, and false if the site has not reported one.
 	Fence(ctx context.Context, device string) (custody.SiteFence, bool, error)
@@ -58,7 +60,10 @@ func (s *Sites) DeliveryMethods(ctx context.Context, name string, device *invent
 	return remote.DeliveryMethods(ctx, device.Namespace+"/"+device.Name)
 }
 
-var _ custody.Sites = (*Sites)(nil)
+var (
+	_ custody.Sites           = (*Sites)(nil)
+	_ custody.PayloadCarriers = (*Sites)(nil)
+)
 
 func (s *Sites) Serving(device *inventory.Device) []string {
 	var out []string
@@ -68,6 +73,31 @@ func (s *Sites) Serving(device *inventory.Device) []string {
 		}
 	}
 	return out
+}
+
+// PayloadSweeper is implemented by a site that keeps delivered payloads
+// itself, such as the federation hub. SweepPayloads deletes every payload
+// it holds that is not for one of the assignments to keep.
+type PayloadSweeper interface {
+	SweepPayloads(ctx context.Context, keep []site.Assignment) error
+}
+
+// PayloadSite is implemented by a site that reports whether it can receive
+// bootstrap payloads. A site that does not implement it cannot.
+type PayloadSite interface {
+	CarriesPayloads() bool
+}
+
+// CarriesPayloads reports whether every site serving the Device can
+// receive bootstrap payloads. A Device no site serves carries none.
+func (s *Sites) CarriesPayloads(device *inventory.Device) bool {
+	serving := s.Serving(device)
+	for _, name := range serving {
+		if site, ok := s.Sites[name].(PayloadSite); !ok || !site.CarriesPayloads() {
+			return false
+		}
+	}
+	return len(serving) > 0
 }
 
 func (s *Sites) Fence(ctx context.Context, name string, device *inventory.Device) (custody.SiteFence, bool, error) {
@@ -119,6 +149,11 @@ type Courier struct {
 	Coordinator *custody.Coordinator
 	Sites       *Sites
 	Namespace   string
+	// delivered are this pass's delivered assignments that carry a
+	// payload, and complete says every Device was reconciled and delivered
+	// without error, so the rest of the sites' payloads are not needed.
+	delivered []site.Assignment
+	complete  bool
 }
 
 // Deliver sends a Device's active operation to every site serving it, once
@@ -152,14 +187,61 @@ func (c *Courier) Deliver(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	payload, err := c.payload(ctx, assignment)
+	if err != nil {
+		return err
+	}
+	if payload != nil {
+		c.delivered = append(c.delivered, assignment)
+	}
 	device := &inventory.Device{}
 	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: name}, device); err != nil {
 		return err
 	}
 	var failed error
 	for _, serving := range c.Sites.Serving(device) {
-		if err := c.Sites.Sites[serving].Deliver(ctx, assignment); err != nil {
+		if err := c.Sites.Sites[serving].Deliver(ctx, assignment, payload); err != nil {
 			failed = errors.Join(failed, fmt.Errorf("deliver to %s: %w", serving, err))
+		}
+	}
+	return failed
+}
+
+// payload reads the sealed payload the assignment's inputs name, and
+// checks it again. The courier is part of the coordinator, the only reader
+// of the sealed store.
+func (c *Courier) payload(ctx context.Context, assignment site.Assignment) (*site.Payload, error) {
+	reference := assignment.Sealed()
+	if reference == nil {
+		return nil, nil
+	}
+	sealed := &ops.SealedPayload{}
+	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: reference.Ref}, sealed); err != nil {
+		return nil, fmt.Errorf("delivery: the sealed payload: %w", err)
+	}
+	payload := &site.Payload{Ref: sealed.Name, Digest: sealed.Spec.Digest, Salt: sealed.Spec.Salt, Data: sealed.Spec.Data}
+	if sealed.Spec.OperationName != assignment.Operation.Name || !payload.Matches(reference) {
+		return nil, errors.New("delivery: the sealed payload does not match the operation")
+	}
+	return payload, nil
+}
+
+// SweepPayloads tells every site that keeps payloads which assignments
+// still need one: the active operations delivered in this pass. It does
+// nothing after a pass that failed to reconcile or deliver any Device, so
+// a payload an active operation needs is never deleted. A payload whose
+// operation ended, was cancelled or superseded, or never got a handoff, is
+// deleted, whether or not its result was collected.
+func (c *Courier) SweepPayloads(ctx context.Context) error {
+	if !c.complete {
+		return nil
+	}
+	var failed error
+	for name, remote := range c.Sites.Sites {
+		if sweeper, ok := remote.(PayloadSweeper); ok {
+			if err := sweeper.SweepPayloads(ctx, c.delivered); err != nil {
+				failed = errors.Join(failed, fmt.Errorf("sweep payloads at %s: %w", name, err))
+			}
 		}
 	}
 	return failed
@@ -244,16 +326,27 @@ func (l *Loop) Pass(ctx context.Context) error {
 	}
 	slices.Sort(sorted)
 	var failed error
+	l.Courier.delivered, l.Courier.complete = nil, true
 	for _, name := range sorted {
 		if err := l.Settle(ctx, name); err != nil {
 			failed = errors.Join(failed, fmt.Errorf("%s: %w", name, err))
+			l.Courier.complete = false
 			continue
 		}
 		if err := l.Courier.Deliver(ctx, name); err != nil {
 			failed = errors.Join(failed, fmt.Errorf("%s: %w", name, err))
+			l.Courier.complete = false
 		}
 	}
 	if err := l.Courier.Collect(ctx); err != nil {
+		failed = errors.Join(failed, err)
+	}
+	if err := l.Courier.SweepPayloads(ctx); err != nil {
+		failed = errors.Join(failed, err)
+	}
+	// Results were copied to operation status above, so a payload whose
+	// operation ended is deleted in the same pass.
+	if _, err := sealed.Sweep(ctx, l.Coordinator.Client, l.Namespace); err != nil {
 		failed = errors.Join(failed, err)
 	}
 	if l.Capacity != nil {

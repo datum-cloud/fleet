@@ -171,7 +171,11 @@ func (r *Runner) TenantIsolation(ctx context.Context) error {
 		return err
 	}
 	unheld := allocation.Name(q.alloc.Machine)
-	image, err := allocation.ParseImage(install.Spec.ImageRef.Name)
+	consumer, err := r.Resolve(ctx, q.alloc.Machine.Consumer)
+	if err != nil {
+		return err
+	}
+	resolved, err := ImageCatalog(r.Provider.API).Resolve(ctx, consumer, &install)
 	if err != nil {
 		return err
 	}
@@ -189,7 +193,7 @@ func (r *Runner) TenantIsolation(ctx context.Context) error {
 			Spec: ops.DeviceInstallationSpec{
 				OperationEnvelope: ops.OperationEnvelope{Creator: r.Allocator.ProviderCreator, DeviceRef: ops.DeviceReference{Name: device.Name},
 					Authority: ops.Authority{AllocationRef: &ops.LocalReference{Name: unheld}}},
-				Image: image, BootInterface: "primary", TargetDisks: []string{"disk-0"}, Delivery: ops.DeliveryInput{Method: ops.DeliveryNetworkBoot},
+				Image: ops.ImageInput{Name: resolved.Name, Digest: resolved.Definition.Digest, FirmwareModes: resolved.Definition.FirmwareModes}, BootInterface: "primary", TargetDisks: []string{"disk-0"}, Delivery: ops.DeliveryInput{Method: ops.DeliveryNetworkBoot},
 			},
 		}
 		if err := r.Provider.API.Create(ctx, operation); err != nil {
