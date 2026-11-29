@@ -6,7 +6,10 @@ s = json.load(open(state_path)) if os.path.exists(state_path) else {'domains': {
 args = sys.argv[3:]  # drop --connect URI
 s['calls'].append(args[0])
 def done(out='', code=0):
-    json.dump(s, open(state_path, 'w'))
+    # Atomic, so a reader never sees a half-written state.
+    with open(state_path + '.tmp', 'w') as f:
+        json.dump(s, f)
+    os.replace(state_path + '.tmp', state_path)
     print(out); sys.exit(code)
 cmd = args[0]
 if os.environ.get('FAKE_VIRSH_DOWN'):

@@ -214,8 +214,15 @@ class Lab:
         atomic_write(self.reset_path, self.last_reset)
         # In-flight media fetches by (System, device), and power-ons that wait
         # for them, by System. Neither survives a restart: a medium whose
-        # fetch a restart interrupted stays inserted but is never attached.
+        # fetch a restart interrupted stays inserted but is never attached,
+        # and its partial file is swept with every other file no state names.
         self.fetches, self.pending = {}, {}
+        kept = {d.get('file') for devices in self.media.values() for d in devices.values()}
+        if os.path.isdir(MEDIA_DIR):
+            for name in os.listdir(MEDIA_DIR):
+                path = os.path.join(MEDIA_DIR, name)
+                if path not in kept and os.path.isfile(path):
+                    os.remove(path)
 
     def ensure(self, sid):
         """Define lost libvirt objects (the runtime Pod's libvirt config is not durable)."""
@@ -289,18 +296,22 @@ class Lab:
         self.pending[sid] = token
 
         def run():
+            # Every fetch of the System counts, including one that starts
+            # while this waits; each check is under LOCK.
             deadline = time.monotonic() + MEDIA_WAIT
-            for (s, _), fetch in list(self.fetches.items()):
-                if s == sid:
-                    fetch.join(max(0, deadline - time.monotonic()))
-            with LOCK:
-                if self.pending.get(sid) != token:
-                    return
-                del self.pending[sid]
-                try:
-                    self.power_on(sid)
-                except LibvirtError as e:
-                    print('fleet-lab-adapter: %s deferred power-on failed: %s' % (sid, e), file=sys.stderr, flush=True)
+            while True:
+                with LOCK:
+                    waiting = [f for (s, _), f in self.fetches.items() if s == sid and f.is_alive()]
+                    if not waiting or time.monotonic() >= deadline:
+                        if self.pending.get(sid) != token:
+                            return
+                        del self.pending[sid]
+                        try:
+                            self.power_on(sid)
+                        except LibvirtError as e:
+                            print('fleet-lab-adapter: %s deferred power-on failed: %s' % (sid, e), file=sys.stderr, flush=True)
+                        return
+                waiting[0].join(max(0, min(1, deadline - time.monotonic())))
         threading.Thread(target=run, daemon=True).start()
         override = self.nvram[sid]
         if override['BootSourceOverrideEnabled'] == 'Once' and override['BootSourceOverrideTarget'] in ('Pxe', 'Hdd', 'Cd'):
@@ -386,6 +397,13 @@ def add_download(path):
     return True
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect: the response then fails the fetch."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 def fetch(url, path):
     """Fetch a medium the way a BMC does: HTTPS only, to a literal IPv4
     endpoint, verifying the lab media service's certificate. Returns the
@@ -395,8 +413,11 @@ def fetch(url, path):
         raise ValueError('media must be fetched over HTTPS without credentials or a query')
     ipaddress.IPv4Address(u.hostname)
     context = ssl.create_default_context(cafile=MEDIA_CA)
+    # No proxy, and no redirect, which could lead away from HTTPS to the
+    # literal address.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context), NoRedirect())
     tmp = path + '.part'
-    with urllib.request.urlopen(url, context=context, timeout=25) as r, open(tmp, 'wb') as f:
+    with opener.open(url, timeout=25) as r, open(tmp, 'wb') as f:
         n = 0
         while True:
             chunk = r.read(1 << 20)
@@ -597,36 +618,38 @@ def create_app(targets, state, credentials, boot_ip):
         body = request.get_json(force=True, silent=True)
         if not isinstance(body, dict):
             return error(400, 'a JSON object is required')
-        state = lab.media[sid][dev]
         if action == 'InsertMedia':
             if not set(body) <= {'Image', 'Inserted', 'WriteProtected', 'TransferProtocolType', 'TransferMethod'} or not isinstance(body.get('Image'), str) or body.get('Inserted', True) is not True:
                 return error(400, 'unsupported InsertMedia parameters')
             if body.get('TransferProtocolType', 'HTTPS') != 'HTTPS':
                 return error(400, 'only HTTPS media are accepted')
-            if state['Inserted']:
-                return error(400, 'a medium is already inserted')
             url = body['Image']
             request_context.detail = {'media': dev, 'urlSHA256': hashlib.sha256(url.encode()).hexdigest()}
-            # A BMC accepts the mount, then fetches the medium. The insert's
-            # lab fault, which only a config medium takes, is chosen now and
-            # recorded with the insert; the fetch applies it.
-            fault, stray = None, None
-            if urllib.parse.urlsplit(url).path.split('/')[3:4] == ['config']:
-                if take('corruptConfig', lambda f: f.get('system') == sid):
-                    # Lab fault: the medium the BMC holds carries another
-                    # report token than the one the media service served.
-                    fault = 'corrupt-config-token'
-                elif take('addDownload', lambda f: f.get('system') == sid):
-                    # Lab fault: the medium the BMC holds lists a download
-                    # the operation never pinned.
-                    fault = 'add-config-download'
-                elif stray := take('straySource', lambda f: f.get('system') == sid):
-                    # Lab fault: another server in the site's ranges posts the
-                    # report with the right token before the Machine does.
-                    fault = 'add-stray-source'
-            insert = os.urandom(8).hex()
-            path = os.path.join(MEDIA_DIR, '%s-%s-%s.img' % (targets[sid]['domain'], dev, insert))
+            # The device state is read and changed under LOCK, so two inserts
+            # cannot both be accepted.
             with LOCK:
+                if lab.media[sid][dev]['Inserted']:
+                    return error(400, 'a medium is already inserted')
+                # A BMC accepts the mount, then fetches the medium. The
+                # insert's lab fault, which only a config medium takes, is
+                # chosen now and recorded with the insert; the fetch applies it.
+                fault, stray = None, None
+                if urllib.parse.urlsplit(url).path.split('/')[3:4] == ['config']:
+                    if take('corruptConfig', lambda f: f.get('system') == sid):
+                        # Lab fault: the medium the BMC holds carries another
+                        # report token than the one the media service served.
+                        fault = 'corrupt-config-token'
+                    elif take('addDownload', lambda f: f.get('system') == sid):
+                        # Lab fault: the medium the BMC holds lists a download
+                        # the operation never pinned.
+                        fault = 'add-config-download'
+                    elif stray := take('straySource', lambda f: f.get('system') == sid):
+                        # Lab fault: another server in the site's ranges posts
+                        # the report with the right token before the Machine
+                        # does.
+                        fault = 'add-stray-source'
+                insert = os.urandom(8).hex()
+                path = os.path.join(MEDIA_DIR, '%s-%s-%s.img' % (targets[sid]['domain'], dev, insert))
                 lab.media[sid][dev] = {'Inserted': True, 'Image': url, 'file': None, 'insert': insert}
                 lab.save()
                 lab.fetch_medium(sid, dev, insert, url, path, fault, stray)
@@ -636,15 +659,18 @@ def create_app(targets, state, credentials, boot_ip):
             return '', 204
         if set(body) - {'Inserted'}:
             return error(400, 'unsupported EjectMedia parameters')
-        drop = take('dropEject', lambda f: f.get('system') == sid and f.get('device') == dev) if state['Inserted'] else None
-        effect = 'none'
-        if state['Inserted']:
-            with LOCK:
+        with LOCK:
+            # The state ejected, and the file removed, are the ones inserted
+            # now, not before LOCK was taken.
+            state = lab.media[sid][dev]
+            drop = take('dropEject', lambda f: f.get('system') == sid and f.get('device') == dev) if state['Inserted'] else None
+            effect = 'none'
+            if state['Inserted']:
                 if state.get('file'):
                     remove(state['file'])
                 lab.media[sid][dev] = {'Inserted': False, 'Image': None, 'file': None}
                 lab.save()
-            effect = 'ejected'
+                effect = 'ejected'
         request_context.detail = {'media': dev, 'effect': effect}
         if drop:
             # Lab fault: the eject is applied, the response is withheld past the client timeout.
