@@ -338,8 +338,8 @@ The provider contract separates capacity acquisition from effect execution:
 
 The owned provider integrates a pluggable
 [provisioning execution layer](bare-metal-provisioning.md#execution-layer-contract).
-A static servers.com adapter adopts rented hosts and performs qualified operations; a
-NetActuate adapter may acquire instances under procurement policy. Vendor region
+A static inventory adapter adopts rented hosts and performs qualified operations;
+a procurement adapter may acquire instances under procurement policy. Vendor region
 and facility codes map to provider-neutral Facility references inside adapters.
 Routing policy and logical connectivity remain with networking rather than
 MachineClass or vendor install configuration.

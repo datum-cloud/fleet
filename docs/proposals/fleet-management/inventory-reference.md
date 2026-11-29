@@ -201,7 +201,7 @@ metadata:
   name: ex1
   namespace: fleet-ops
 spec:
-  displayName: Ashburn Facility 1
+  displayName: Example Facility 1
   locationRef:
     name: region-1
 ---

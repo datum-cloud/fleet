@@ -377,8 +377,8 @@ independently of that release.
    console access, release and reuse, and rejection of stale operations after
    reassignment. Managed consumers use
    the same binder and installation contracts.
-5. **Adopt rented providers and managed clusters.** Reconcile servers.com and
-   NetActuate inputs; adopt active claims without reinstalling. Take ownership
+5. **Adopt rented providers and managed clusters.** Reconcile inventory from
+   rented providers; adopt active claims without reinstalling. Take ownership
    of one generated output at a time, with byte-equivalent managed configuration
    before retiring its old writer. Add cluster readiness and Karmada output.
 6. **Enable controlled changes and wider rollout.** Qualify managed replacement,
