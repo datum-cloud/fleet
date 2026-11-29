@@ -615,6 +615,7 @@ it pulled that reference, installed, and booted the installed disk.
 
 | Phase | What it proves |
 | --- | --- |
+| `commission-dispatch` to `commission-settle` | As in the Redfish suite, target A passes a commissioning, whose burn-in boots it once over the network, so the projector offers its capacity. |
 | `media-not-offered` | While the cell declares network boot only, a virtual media installation is refused with `DeliveryMethodNotOffered`. The fence does not change and nothing is delivered. |
 | `media-central`, `media-offer` | The central media service starts with the image's pinned artifacts. The operator adds virtual media after network boot; staff record target A as qualified for virtual media only. |
 | `media-unpinned` | An installation whose installer downloads an image by tag is refused with `InstallDownloadUnpinned`. |

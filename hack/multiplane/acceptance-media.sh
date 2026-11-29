@@ -11,12 +11,21 @@ state=${1:?private state directory}
 export DOCKER_CONTEXT=${FLEET_MULTIPLANE_DOCKER_CONTEXT:-colima-fleet-acceptance-tcg} FLEET_SITE_PROVIDER=redfish
 host="$state/fleet-multiplane-host"
 ph() { python3 hack/multiplane/harness.py phase --state "$state" --name "$1" --timeout "$2" --echo -- "${@:3}"; }
+step() { ph "$1" "$2" bash hack/multiplane/steps.sh "$1" "$state"; }
 rf() { ph "redfish-$1" "$2" python3 hack/multiplane/redfish_steps.py "$1" "$state"; }
 md() { ph "media-$1" "$2" python3 hack/multiplane/media_steps.py "$1" "$state"; }
 run() { ph "$1" "$2" "$host" "$1" --config "$state/acceptance.json"; }
+# The next source revision after every one published so far.
+next_revision() { python3 -c 'import json,sys; print(max(r["revision"] for r in json.load(open(sys.argv[1]))) + 1)' "$state/flux-revisions.json"; }
 
 ph rbac 600 python3 hack/multiplane/verify-rbac.py "$state"
 rf baseline 300
+# Capacity is offered only after a passed commissioning, as in the Redfish
+# suite: one revision enables dispatch for it, and the next disables it.
+step commission-dispatch 900
+ph commission 1500 "$host" commission --config "$state/acceptance.json"
+rf commission-mark 120
+step commission-settle 900
 run allocate 900
 # The cell declares network boot only: a virtual media installation is
 # refused at admission and nothing is delivered.
@@ -27,7 +36,7 @@ md offer 300
 run media-unpinned 600
 # Dispatch is a source revision the cell's Flux reconciles, as in the
 # Redfish suite; kro then creates a worker Job per delivered operation.
-ph dispatch 900 python3 hack/multiplane/flux.py publish "$state" --revision 3 --site dispatch --purpose 'enable dispatch' --cluster cell --timeout 600
+ph dispatch 900 python3 hack/multiplane/flux.py publish "$state" --revision "$(next_revision)" --site dispatch --purpose 'enable dispatch' --cluster cell --timeout 600
 # The first install's report carries another token: it is held.
 md arm-corrupt-token 120
 run media-install-held 3000

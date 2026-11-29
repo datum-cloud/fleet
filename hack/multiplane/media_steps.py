@@ -11,7 +11,7 @@ capability or a report token.
                     the central media service and the lab's short phases, and
                     restarts the coordinator; staff record target A as
                     qualified for virtual media only (the lab stand-in for
-                    commissioning)
+                    delivery qualification by commissioning)
   arm-corrupt-token one-shot: the lab BMC's next config medium carries another
                     report token than the one the media service served
   held-report       the first install booted from media and its OS posted a
@@ -186,7 +186,7 @@ def offer(s):
     provider(s, '-n', 'fleet-provider', 'annotate', '--overwrite', 'device', DEVICE_NAME, QUALIFIED + '=VirtualMedia')
     subprocess.run(['bash', 'hack/multiplane/coordinator.sh', 'restart', str(s)], check=True, capture_output=True, text=True)
     rf.write(s / 'evidence' / 'media-offer.json', {'observedAt': now(), 'deliveryMethods': config['DeliveryMethods'],
-                                                    'qualified': {'device': harness.DEVICE, 'methods': ['VirtualMedia'], 'source': 'lab-set annotation; commissioning is not implemented'}})
+                                                    'qualified': {'device': harness.DEVICE, 'methods': ['VirtualMedia'], 'source': 'lab-set annotation; commissioning does not qualify delivery methods yet'}})
     print('media-offer: the cell declares NetworkBoot then VirtualMedia (central media service, %s fetch and %s report phases); target A is qualified for VirtualMedia only; coordinator restarted' % (FETCH, REPORT))
 
 
@@ -477,8 +477,10 @@ def evidence(s):
                          'mutatingRedfishRequests': len(rf.mutating(entries, b['system']))}
     if not record['targetB']['diskSHA256Unchanged'] or record['targetB']['qemuStarts'] or record['targetB']['mutatingRedfishRequests']:
         die('target B was touched: %s' % record['targetB'])
-    if starts != ['cdrom', 'disk'] * 4:
-        die('expected target A to boot from media then disk, four times; got %s' % starts)
+    # The commissioning that makes target A allocatable network-boots its
+    # burn-in once, before any install.
+    if starts != ['network'] + ['cdrom', 'disk'] * 4:
+        die('expected target A to boot its burn-in from the network, then from media then disk four times; got %s' % starts)
     rf.write(s / 'evidence' / 'virtual-media.json', record)
     # Every check above passed. Only result.json, which run.sh writes last,
     # records whether the run passed.
