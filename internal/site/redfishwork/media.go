@@ -406,9 +406,13 @@ func (c Config) runMedia(ctx context.Context, work *site.Work, spec ops.DeviceIn
 	window, err := c.window(ctx, work, media, plan)
 	if errors.Is(err, ErrMediaStale) || errors.Is(err, ErrMediaUnauthorized) {
 		// The media service refused the window outright, so it holds no
-		// window. If the journal shows no BMC step either, nothing reached
-		// the server and the operation fails; any BMC step leaves it
-		// unknown.
+		// window and no BMC can fetch the config medium: delete it, with
+		// its report token, now. If the journal shows no BMC step either,
+		// nothing reached the server and the operation fails; any BMC step
+		// leaves it unknown.
+		if deleteErr := work.Store().DeleteRecord(work.Device, mediaConfigs, work.Key()); deleteErr != nil {
+			return nil, errors.Join(err, deleteErr)
+		}
 		if !bmcStepJournaled(work) {
 			return nil, &site.Unsent{Refusal: &custody.Refusal{Reason: custody.ReasonMediaWindowRefused, Message: err.Error()}}
 		}
@@ -761,7 +765,9 @@ func (c Config) releaseMedia(ctx context.Context, work *site.Work, media *mediaC
 	if err != nil {
 		return err
 	}
-	if power.OverrideEnabled != "Disabled" && power.OverrideTarget != "None" {
+	// Any enabled override is still set, whatever its target: a cleared one
+	// is Disabled, while its target may stay as it was.
+	if power.OverrideEnabled != "Disabled" {
 		return fmt.Errorf("a boot override is still set: %s %s", power.OverrideEnabled, power.OverrideTarget)
 	}
 	status, err := media.device(ctx, work.Device)

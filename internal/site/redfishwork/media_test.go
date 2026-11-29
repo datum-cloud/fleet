@@ -90,6 +90,9 @@ type mediaBMC struct {
 	// lag keeps the server reporting Off, with the override still armed,
 	// for a while after it accepted a power-on, as some BMCs do.
 	lag time.Duration
+	// enabledAfterBoot keeps the override reported enabled after a boot,
+	// with no target, as a BMC that clears only the target does.
+	enabledAfterBoot bool
 }
 
 func selfSigned(t *testing.T) tls.Certificate {
@@ -171,6 +174,9 @@ func (b *mediaBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			} else {
 				b.power = "On"
 				b.enabled, b.target = "Disabled", "None"
+				if b.enabledAfterBoot {
+					b.enabled = "Once"
+				}
 				go b.boot(target)
 			}
 		}
@@ -633,6 +639,12 @@ func TestTheMediaServiceOpensAWindowOnlyForCustodysOperation(t *testing.T) {
 	if _, found, _ := e.central.load(e.key("op-unadmitted")); found {
 		t.Fatal("the media service opened a window custody does not name")
 	}
+	// The config medium, which holds the report token, does not outlive
+	// the refusal.
+	var medium configMedium
+	if found, err := e.store.GetRecord(device, mediaConfigs, assignment.Key(), &medium); err != nil || found {
+		t.Fatalf("the refused window left its config medium: %v, %v", found, err)
+	}
 }
 
 // TestALostEjectResponseEndsUnknown withholds the response to the first
@@ -661,6 +673,17 @@ func TestALostEjectResponseEndsUnknown(t *testing.T) {
 	// The undo closed the window; that is never proof.
 	if !e.window(t, "op-lost").Closed {
 		t.Fatal("the undo left the window open")
+	}
+}
+
+// TestAnOverrideStillEnabledIsUnproven has the BMC report its boot override
+// still enabled after the boots, though with no target. Release needs the
+// override disabled, so the install ends unknown.
+func TestAnOverrideStillEnabledIsUnproven(t *testing.T) {
+	e := newMediaEnv(t)
+	e.bmc.enabledAfterBoot = true
+	if result := e.run(t, "op-armed", 1); result.Phase != ops.PhaseOutcomeUnknown || e.journaled("op-armed")["media-released"] != "" {
+		t.Fatalf("result = %+v", result)
 	}
 }
 
