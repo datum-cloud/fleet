@@ -9,8 +9,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 umask 077
-usage() { echo 'usage: hack/multiplane/run.sh [--redfish [--synced-dhcp]] [--preflight-only] [--bootstrap] [--keep] [--leave-running] [--skip-readiness-tests]' >&2; exit 64; }
-preflight_only=0 bootstrap=() keep=0 leave=0 skip_tests=() provider=libvirt lab_dhcp=static
+usage() { echo 'usage: hack/multiplane/run.sh [--redfish [--synced-dhcp | --virtual-media]] [--preflight-only] [--bootstrap] [--keep] [--leave-running] [--skip-readiness-tests]' >&2; exit 64; }
+preflight_only=0 bootstrap=() keep=0 leave=0 skip_tests=() provider=libvirt lab_dhcp=static media=0
 for arg in "$@"; do
  case "$arg" in
   --preflight-only) preflight_only=1 ;;
@@ -26,10 +26,18 @@ for arg in "$@"; do
   # (milo-os/ipam) aggregated by the provider Milo API
   # (docs/operations/redfish-lab.md).
   --synced-dhcp) lab_dhcp=synced ;;
+  # Virtual media: the Redfish lab's suite that installs over Redfish
+  # VirtualMedia and the site's media service (docs/operations/redfish-lab.md).
+  --virtual-media) media=1 ;;
   *) usage ;;
  esac
 done
 [[ $lab_dhcp == static || $provider == redfish ]] || usage
+[[ $media == 0 || ($provider == redfish && $lab_dhcp == static) ]] || usage
+# IPAM runs with synchronized DHCP, for boot addresses, and in the virtual
+# media suite, for each install's report address.
+lab_ipam=0
+[[ $lab_dhcp == static && $media == 0 ]] || lab_ipam=1
 # Run parameters (docs/operations/multiplane.md#ci-mode). The defaults are the
 # task-owned Colima profile: arm64 runtime, TCG guest. Preflight validates them
 # before any resource exists.
@@ -37,7 +45,7 @@ export FLEET_MULTIPLANE_RUNTIME=${FLEET_MULTIPLANE_RUNTIME:-colima} FLEET_MULTIP
 export FLEET_MULTIPLANE_ARCH=${FLEET_MULTIPLANE_ARCH:-arm64} FLEET_MULTIPLANE_ACCEL=${FLEET_MULTIPLANE_ACCEL:-tcg}
 # Scenario group: all by default; CI shards each suite into flux and release.
 export FLEET_MULTIPLANE_GROUP=${FLEET_MULTIPLANE_GROUP:-all}
-export DOCKER_CONTEXT=$FLEET_MULTIPLANE_DOCKER_CONTEXT KIND_EXPERIMENTAL_PROVIDER=docker FLEET_SITE_PROVIDER=$provider FLEET_LAB_DHCP=$lab_dhcp
+export DOCKER_CONTEXT=$FLEET_MULTIPLANE_DOCKER_CONTEXT KIND_EXPERIMENTAL_PROVIDER=docker FLEET_SITE_PROVIDER=$provider FLEET_LAB_DHCP=$lab_dhcp FLEET_LAB_IPAM=$lab_ipam
 harness=(python3 hack/multiplane/harness.py)
 state=$(mktemp -d "${FLEET_MULTIPLANE_STATE_ROOT:-/tmp}/fleet-multiplane.XXXXXX")
 mkdir -m 0700 "$state/evidence"
@@ -124,6 +132,17 @@ ph flux-tools 300 "${flux[@]}" tools "$state"
 docker network inspect kind >/dev/null 2>&1 || docker network create kind >/dev/null
 # Disposable infrastructure only: registry and three kind clusters, no services.
 ph topology 900 bash hack/multiplane/topology.sh "$state"
+# Where lab Pods reach this host's central media service, and the network
+# their connections arrive from: Colima's host gateway, which arrives on
+# loopback, or on a CI runner the kind network's gateway and subnet.
+if [[ $FLEET_MULTIPLANE_RUNTIME == ci ]]; then
+ docker network inspect kind -f '{{range .IPAM.Config}}{{.Gateway}} {{.Subnet}}{{"\n"}}{{end}}' |
+  awk -v host="$state/media-host" -v clients="$state/media-clients" '$1 ~ /^[0-9.]+$/ {print $1 > host; print $2 > clients; exit}'
+ [[ -s $state/media-host && -s $state/media-clients ]] || { echo 'the kind network has no IPv4 gateway' >&2; exit 1; }
+else
+ printf '192.168.5.2\n' > "$state/media-host"
+ printf '127.0.0.0/8\n' > "$state/media-clients"
+fi
 ph site-image-push 600 bash hack/multiplane/site.sh push "$state"
 # Revision 1: platform services only. The bootstrap boundary applies each
 # cluster's Flux components and sync objects once; Flux then owns them too.
@@ -138,12 +157,17 @@ ph federation-enrollment 600 python3 hack/multiplane/roles.py "$state"
 # Redfish mode enrolls the per-Device BMC credentials and the lab BMC's TLS
 # key first: fixture discovery reports that key's digest.
 [[ $provider != redfish ]] || ph redfish-enroll 120 python3 hack/multiplane/redfish_steps.py enroll "$state"
-python3 - "$state" "$provider" "$lab_dhcp" <<'PY'
+python3 - "$state" "$provider" "$lab_ipam" <<'PY'
 import json,pathlib,sys
 s=pathlib.Path(sys.argv[1]).resolve()
 enrollment=json.loads((s/'redfish'/'fixture-enrollment.json').read_text() if sys.argv[2]=='redfish' else pathlib.Path('config/site/base/enrollment.json').read_text())
-c={'State':str(s),'HubKubeconfig':str(s/'management-hub.json'),'Cell':(s/'prefix').read_text().strip()+'-cell','Image':(s/'image').read_text().strip(),'Enrollment':enrollment}
-if sys.argv[3]=='synced':c['BootAddressClass']='lab-provisioning'
+c={'State':str(s),'HubKubeconfig':str(s/'management-hub.json'),'Cell':(s/'prefix').read_text().strip()+'-cell','Image':(s/'image').read_text().strip(),'Enrollment':enrollment,
+   # The cell's declared boot delivery methods: network boot only. The
+   # virtual media suite adds virtual media as an operator would.
+   'DeliveryMethods':[{'method':'NetworkBoot'}],
+   # The central media service, as lab Pods and guests reach the workstation.
+   'MediaService':'https://%s:28443'%(s/'media-host').read_text().strip()}
+if sys.argv[3]=='1':c['BootAddressClass']='lab-provisioning'
 (s/'acceptance.json').write_text(json.dumps(c))
 PY
 ph seed 600 "$state/fleet-multiplane-host" seed --config "$state/acceptance.json"
@@ -153,7 +177,9 @@ ph coordinator 120 bash hack/multiplane/coordinator.sh start "$state"
 ph flux-site 1200 "${flux[@]}" publish "$state" --revision 2 --site off --purpose 'shared site services and dispatcher, dispatch disabled' --cluster cell --cluster hub --cluster platform --timeout 900
 ph site-install 900 bash hack/multiplane/site.sh check "$state"
 ph flux-verify 300 "${flux[@]}" verify "$state"
-if [[ $provider == redfish ]]; then
+if [[ $media == 1 ]]; then
+ bash hack/multiplane/acceptance-media.sh "$state" & wait $!
+elif [[ $provider == redfish ]]; then
  bash hack/multiplane/acceptance-redfish.sh "$state" & wait $!
 else
  bash hack/multiplane/acceptance.sh "$state" & wait $!

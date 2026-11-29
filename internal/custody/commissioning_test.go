@@ -272,6 +272,31 @@ func TestCommissioning(t *testing.T) {
 		e.requirePhase(operation, ops.PhaseFailed, ReasonPlanMismatch)
 	})
 
+	t.Run("a site that offers no network boot refuses commissioning", func(t *testing.T) {
+		e, device := next(t, "no-network-boot")
+		plan := e.plan("no-network-boot-v1", "no-network-boot", planAuthor)
+		e.approve(plan, planApprover)
+		defer func() {
+			e.sites.mu.Lock()
+			e.sites.methods = nil
+			e.sites.mu.Unlock()
+		}()
+		// Burn-in boots over the network only, so neither a site that
+		// offers only virtual media nor one that declares nothing may run it.
+		for name, methods := range map[string][]OfferedMethod{"only virtual media": {{Method: ops.DeliveryVirtualMedia, Addresses: ops.AddressesDataNetwork, MediaService: "https://192.0.2.10:8443"}}, "nothing": {}} {
+			e.sites.mu.Lock()
+			e.sites.methods = methods
+			e.sites.mu.Unlock()
+			before := e.custody(device.Name).Spec.Fence
+			operation := e.commission(device, plan, plan.Spec.Content)
+			e.settle(device.Name)
+			e.requirePhase(operation, ops.PhaseFailed, ReasonDeliveryNotOffered)
+			if custody := e.custody(device.Name); custody.Spec.Fence != before || custody.Spec.Holder.Type != ops.HolderNone {
+				t.Fatalf("%s: a refusal changed custody: %+v", name, custody.Spec)
+			}
+		}
+	})
+
 	t.Run("an inactive Device is refused", func(t *testing.T) {
 		e, device := next(t, "inactive")
 		plan := e.plan("inactive-v1", "inactive", planAuthor)

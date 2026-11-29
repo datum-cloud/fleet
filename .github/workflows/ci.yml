@@ -14,8 +14,10 @@ jobs:
   # Every Go test runs once, with the race detector. No package is excluded
   # from race runs by a build tag. The shards partition `go list ./...`: the
   # rest shard takes every package the others do not name, so a new package
-  # is always tested. The custody package runs its envtest-backed tests one
-  # after another, so its tests are dealt round-robin across three shards.
+  # is always tested. The custody and allocation packages run their
+  # envtest-backed tests one after another, so their tests are dealt
+  # round-robin across shards: three for custody and two for allocation,
+  # whose tests together come near go test's ten-minute package timeout.
   # -count=1 keeps a restored cache from replaying results, and a skipped test
   # fails the shard: every skip in this repository means a missing tool or
   # envtest assets.
@@ -30,6 +32,8 @@ jobs:
         - {shard: custody-1, packages: custody, part: 1, parts: 3}
         - {shard: custody-2, packages: custody, part: 2, parts: 3}
         - {shard: custody-3, packages: custody, part: 3, parts: 3}
+        - {shard: allocation-1, packages: allocation, part: 1, parts: 2}
+        - {shard: allocation-2, packages: allocation, part: 2, parts: 2}
         - {shard: api, packages: api, part: 1, parts: 1}
         - {shard: rest, packages: rest, part: 1, parts: 1}
     steps:
@@ -69,8 +73,9 @@ jobs:
         all=$(go list ./...)
         case "$PACKAGES" in
           custody) packages=$(grep -x "$module/internal/custody" <<<"$all") ;;
+          allocation) packages=$(grep -x "$module/internal/allocation" <<<"$all") ;;
           api) packages=$(grep "^$module/internal/api/" <<<"$all") ;;
-          rest) packages=$(grep -vx -e "$module/internal/custody" -e "$module/internal/api/.*" <<<"$all") ;;
+          rest) packages=$(grep -vx -e "$module/internal/custody" -e "$module/internal/allocation" -e "$module/internal/api/.*" <<<"$all") ;;
         esac
         [ -n "$packages" ] || { echo "shard $PACKAGES has no packages"; exit 1; }
         run=()

@@ -11,7 +11,7 @@ on:
       mode:
         description: Site provider
         type: choice
-        options: [both, localvm, redfish]
+        options: [both, localvm, redfish, media]
         default: both
       groups:
         description: Scenario groups
@@ -40,8 +40,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.mode != 'both' && format('["{0}"]', inputs.mode) || '["localvm","redfish"]') }}
-        group: ${{ fromJSON((github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.groups == 'split')) && '["flux","release"]' || '["all"]') }}
+        # Each shard is one suite in one scenario group. A labeled pull request
+        # run, or a manual run that asks for split, runs the local VM and
+        # Redfish suites as their flux and release shards; the nightly run, and
+        # a manual run unless it asks for split, runs each in the all group. The
+        # virtual media suite (run.sh --redfish --virtual-media) always runs as
+        # one all shard: its scenarios are one ordered sequence of installs.
+        # Both selects every suite.
+        include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.mode == 'media' && '[{"mode":"media","group":"all"}]' || github.event_name == 'workflow_dispatch' && inputs.mode == 'localvm' && (inputs.groups == 'split' && '[{"mode":"localvm","group":"flux"},{"mode":"localvm","group":"release"}]' || '[{"mode":"localvm","group":"all"}]') || github.event_name == 'workflow_dispatch' && inputs.mode == 'redfish' && (inputs.groups == 'split' && '[{"mode":"redfish","group":"flux"},{"mode":"redfish","group":"release"}]' || '[{"mode":"redfish","group":"all"}]') || (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.groups == 'split')) && '[{"mode":"localvm","group":"flux"},{"mode":"localvm","group":"release"},{"mode":"redfish","group":"flux"},{"mode":"redfish","group":"release"},{"mode":"media","group":"all"}]' || '[{"mode":"localvm","group":"all"},{"mode":"redfish","group":"all"},{"mode":"media","group":"all"}]') }}
     # A newer labeled run for the same pull request replaces an older one;
     # nightly and manual runs never cancel each other. A cancelled run never
     # counts as passed.
@@ -134,7 +140,11 @@ jobs:
     - name: Run multi-plane acceptance (${{ matrix.mode }})
       timeout-minutes: 100
       env:
-        TASK: ${{ matrix.mode == 'localvm' && 'multiplane:acceptance' || 'multiplane:redfish-acceptance' }}
+        TASK: ${{ matrix.mode == 'localvm' && 'multiplane:acceptance' || matrix.mode == 'media' && 'multiplane:media-acceptance' || 'multiplane:redfish-acceptance' }}
+        # The virtual media suite's lab windows, short enough for KVM guests:
+        # each held installation waits out both.
+        FLEET_MULTIPLANE_MEDIA_FETCH: ${{ matrix.mode == 'media' && '2m0s' || '' }}
+        FLEET_MULTIPLANE_MEDIA_REPORT: ${{ matrix.mode == 'media' && '3m0s' || '' }}
       run: |
         mkdir -m 0700 "$FLEET_MULTIPLANE_STATE_ROOT"
         task "$TASK"

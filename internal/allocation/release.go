@@ -329,6 +329,11 @@ func (a *Allocator) clean(ctx context.Context, state *ops.DeviceCustody, allocat
 // wipe records the wipe in status, then creates it, so a crash between the
 // two creates the same wipe again.
 func (a *Allocator) wipe(ctx context.Context, allocation *fleetv1.MachineAllocation, reference fleetv1.WipeReference) error {
+	// A wipe network-boots, the only method it has. Where the site offers
+	// no network boot, nothing claims a boot address and no wipe is made.
+	if !custody.NetworkBootOffered(a.DeliveryMethods) {
+		return ErrNoWipeMethod
+	}
 	if current := allocation.Status.Wipe; current == nil || *current != reference {
 		allocation.Status.Wipe = &reference
 		if err := a.Provider.Status().Update(ctx, allocation); err != nil {

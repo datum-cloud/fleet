@@ -371,7 +371,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # the all group, so release follows the Flux disruptions somewhere in CI.
     workflow = (root / '.github/workflows/multiplane-acceptance.yml').read_text()
     check('pull requests split, nightly and manual runs combine',
-          "group: ${{ fromJSON((github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.groups == 'split')) && '[\"flux\",\"release\"]' || '[\"all\"]') }}" in workflow
+          "(github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.groups == 'split')) && '[{\"mode\":\"localvm\",\"group\":\"flux\"},{\"mode\":\"localvm\",\"group\":\"release\"},{\"mode\":\"redfish\",\"group\":\"flux\"},{\"mode\":\"redfish\",\"group\":\"release\"},{\"mode\":\"media\",\"group\":\"all\"}]' || '[{\"mode\":\"localvm\",\"group\":\"all\"},{\"mode\":\"redfish\",\"group\":\"all\"},{\"mode\":\"media\",\"group\":\"all\"}]') }}" in workflow
           and 'options: [all, split]\n        default: all' in workflow and "if: always() && matrix.group != 'flux'" in workflow
           and '--group "$FLEET_MULTIPLANE_GROUP"' in workflow and '[ "$RESULT" = success ]' in workflow)
     # Each group gates exactly its scenarios in both suites; the rest run in every group.
@@ -454,6 +454,25 @@ with tempfile.TemporaryDirectory() as tmp:
     for f in ('flux-tools', 'topology', 'flux-source', 'flux-bootstrap-$c', 'flux-platform', 'flux-milo', 'federation-enrollment', 'flux-site', 'flux-verify'):
         check('bootstrap phase present: ' + f, 'ph %s ' % f in run_sh or 'ph "%s" ' % f in run_sh)
     check('dispatch is a source revision', "--site dispatch" in steps and 'patch handoffdispatcher' not in steps)
+    steps_py = (root / 'hack/multiplane/media_steps.py').read_text()
+    # The stale-fence probe's opens must be well-formed, so only the fence
+    # decides the cell worker's answer: the body it sends has exactly the
+    # fields a window open takes, by key, not by a name seen anywhere.
+    import ast
+    server = (root / 'internal/site/redfishwork/mediaserver.go').read_text()
+    fields = re.findall(r'json:"([a-zA-Z0-9]+)', server[server.index('type OpenRequest struct'):server.index('}', server.index('type OpenRequest struct'))])
+    stale = next(n for n in ast.parse(steps_py).body if isinstance(n, ast.FunctionDef) and n.name == 'stale_fence')
+    bodies = [n.value for n in ast.walk(stale) if isinstance(n, ast.Assign) and [getattr(t, 'id', None) for t in n.targets] == ['body'] and isinstance(n.value, ast.Dict)]
+    sent = [k.value for k in bodies[0].keys if isinstance(k, ast.Constant)] if len(bodies) == 1 else []
+    check('the stale-fence probe sends exactly the window open fields', fields and sorted(sent) == sorted(fields), 'sent %s, open takes %s' % (sorted(sent), sorted(fields)))
+    arms = re.findall(r'^\s+arm\(([^,)]*)', steps_py, re.M)
+    check('every media lab fault is armed with the run state', arms and all(a == 's' for a in arms), str(arms))
+    graph = (root / 'config/site/redfish/graph/kustomization.yaml').read_text()
+    report_from = re.search(r'FLEET_MEDIA_REPORT_FROM, value: ([0-9./]+)', graph)
+    central = (root / 'hack/multiplane/media-central.sh').read_text()
+    clients = re.search(r'--clients "?(\S+?)"? ', central)
+    check('the central media service admits the site\'s report range as clients',
+          report_from is not None and clients is not None and report_from.group(1) in clients.group(1).split(','))
     check('fault injection suspends Flux first', 'suspend milo-consumer-a true' in steps and '"suspend":true' in (root / 'hack/multiplane/reflection-faults.py').read_text())
     check('RBAC revocation repaired by Flux, not the harness', "'apply'" not in (root / 'hack/multiplane/verify-rbac.py').read_text())
     for path in ('config/site/base/site.yaml', 'config/site/graph/rgd.yaml', 'config/site/instance/dispatcher.yaml', 'config/multiplane/coordination/crd.yaml',

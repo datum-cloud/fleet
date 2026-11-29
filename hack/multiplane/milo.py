@@ -14,7 +14,7 @@ source revision must never hold:
   components each get their own token: the Metal provider (management), the
   custody coordinator, the release controller and fixture discovery. A staff
   token creates recoveries.
-- in synchronized lab DHCP mode (FLEET_LAB_DHCP=synced), IPAM's credentials
+- with IPAM (synchronized lab DHCP or the virtual media suite), IPAM's credentials
   (its Milo token, serving key and database password), the APIService that
   aggregates IPAM into the provider API, and the boot address class and pool
   inside the provider project.
@@ -27,7 +27,7 @@ root=pathlib.Path(a.state).resolve();root.mkdir(mode=0o700,parents=True,exist_ok
 if not a.prefix.startswith('fleet-mp-'):raise SystemExit('task-owned fleet-mp- prefix required')
 os.environ['DOCKER_CONTEXT']=os.environ.get('FLEET_MULTIPLANE_DOCKER_CONTEXT','colima-fleet-acceptance-tcg')
 platform=root/'platform-admin.yaml'
-synced=os.environ.get('FLEET_LAB_DHCP')=='synced'
+with_ipam=os.environ.get('FLEET_LAB_DHCP')=='synced' or os.environ.get('FLEET_LAB_IPAM')=='1'
 ports=json.loads((root/'platform-ports.json').read_text())
 def run(*args,**kw):return subprocess.run(args,check=True,text=True,**kw)
 def kubectl(config,*args,**kw):return run('kubectl','--kubeconfig',str(config),'--request-timeout=15s',*args,**kw)
@@ -58,9 +58,21 @@ def ipam(d,config):
  wait(lambda:subprocess.run(['kubectl','--kubeconfig',str(config),'--request-timeout=10s','get','ipclasses.ipam.miloapis.com'],capture_output=True).returncode==0,300,'IPAM is not served through the provider project')
  # Kea's base subnet is 192.168.77.0/24 and the bridge is .1: the pool
  # withholds .0-.99 and .200-.255, so IPAM hands out only .100-.199.
- apply(config,{'apiVersion':'ipam.miloapis.com/v1alpha1','kind':'IPClass','metadata':{'name':'lab-provisioning'},
+ def write(obj):
+  # IPAM's first writes reach its fresh database through the provider API's
+  # aggregation and may take longer than a request's usual bound; retry
+  # them, and say why the last was refused.
+  last=''
+  for _ in range(12):
+   r=subprocess.run(['kubectl','--kubeconfig',str(config),'--request-timeout=60s','apply','-f','-'],input=json.dumps(obj),capture_output=True,text=True)
+   if r.returncode==0:return
+   last=(r.stderr or r.stdout).strip()[-600:]
+   print('ipam: %s %s not applied yet: %s'%(obj['kind'],obj['metadata']['name'],last),flush=True)
+   time.sleep(10)
+  raise SystemExit('IPAM refused %s %s: %s'%(obj['kind'],obj['metadata']['name'],last))
+ write({'apiVersion':'ipam.miloapis.com/v1alpha1','kind':'IPClass','metadata':{'name':'lab-provisioning'},
                'spec':{'ipFamily':'IPv4','addressScope':'Private','allowedPrefixLengths':{'min':32,'max':32},'defaultPrefixLength':32,'reclaimPolicy':'Delete'}})
- apply(config,{'apiVersion':'ipam.miloapis.com/v1alpha1','kind':'IPPool','metadata':{'name':'lab-provisioning'},
+ write({'apiVersion':'ipam.miloapis.com/v1alpha1','kind':'IPPool','metadata':{'name':'lab-provisioning'},
                'spec':{'cidr':'192.168.77.0/24','ipFamily':'IPv4','classNames':['lab-provisioning'],'scope':{'location':LOCATION},
                        'allocation':{'minPrefixLength':32,'maxPrefixLength':32,'strategy':'FirstFit'},'reservations':{'leading':100,'trailing':56,'unitPrefixLength':32}}})
  get=lambda *a:json.loads(kubectl(config,'get',*a,'-o','json',capture_output=True).stdout)
@@ -82,8 +94,8 @@ for role in roles:
   d.mkdir(mode=0o700)
   # IPAM delegates TokenReview and SubjectAccessReview to the provider API
   # as system:masters, as the platform's IPAM client identity does.
-  # Only synchronized DHCP runs IPAM, so only it gets IPAM's token.
-  who=('bootstrap','management','customer')+(('coordinator','release','discovery','staff','projector','plan-author','plan-approver','operator','capacity-operator')+(('ipam',) if synced else ()) if role=='provider' else ())
+  # Only a run with IPAM, synchronized DHCP or virtual media, gets its token.
+  who=('bootstrap','management','customer')+(('coordinator','release','discovery','staff','projector','plan-author','plan-approver','operator','capacity-operator')+(('ipam',) if with_ipam else ()) if role=='provider' else ())
   tokens={r:secrets.token_hex(32) for r in who}
   (d/'tokens.csv').write_text('\n'.join(f'{v},{k},{k},'+('system:masters' if k in ('bootstrap','ipam') else 'fleet-local') for k,v in tokens.items())+'\n')
   run('openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(d/'tls.key'),'-out',str(d/'tls.crt'),'-days','2','-subj','/CN=fleet-local','-addext',f'subjectAltName=DNS:milo-apiserver.{ns}.svc,IP:127.0.0.1',stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -105,7 +117,7 @@ for role in roles:
 # password and the DSN IPAM reads, its serving key (whose certificate is the
 # APIService caBundle), its kubeconfig for the provider Milo API, and Milo's
 # front-proxy CA in the control-plane-ca ConfigMap IPAM's manifests mount.
-if synced:
+if with_ipam:
  i=root/'ipam';pd=root/'provider'
  if not i.exists():
   i.mkdir(mode=0o700)
@@ -124,9 +136,9 @@ if synced:
  enroll('ipam-system','configmap','control-plane-ca',f'--from-file=ca.crt={pd/"front-proxy-ca.crt"}')
  print('ipam: credentials enrolled (not in the source)',flush=True)
 # 2. Flux must report each Milo Kustomization Ready (Deployment and etcd
-# healthy), and in synced mode IPAM's: PostgreSQL, then the apiserver, which is
+# healthy), and with IPAM, IPAM's: PostgreSQL, then the apiserver, which is
 # Ready only once its delegated authentication has read the provider API.
-layers=['milo-'+r for r in roles]+(['ipam-system','ipam-apiserver'] if synced else [])
+layers=['milo-'+r for r in roles]+(['ipam-system','ipam-apiserver'] if with_ipam else [])
 for layer in layers:
  kubectl(platform,'-n','flux-system','annotate','--overwrite','kustomization',layer,'reconcile.fluxcd.io/requestedAt='+str(time.time()),stdout=subprocess.DEVNULL)
 for layer in layers:
@@ -177,7 +189,7 @@ for role in roles:
   # release controller reads custody to keep a held operation's claim.
   claims={'apiGroups':['ipam.miloapis.com'],'resources':['ipclaims'],'verbs':['get','list','create','delete']}
   allocations={'apiGroups':['ipam.miloapis.com'],'resources':['ipallocations'],'verbs':['get','list']}
-  if synced:rules+=[claims,allocations]
+  if with_ipam:rules+=[claims,allocations]
   # The coordinator rules mirror config/components/device-operations/roles/
   # coordinator.yaml: it lists and settles every registered operation kind.
   components={
@@ -185,8 +197,8 @@ for role in roles:
                   {'apiGroups':['fleet.datumapis.com'],'resources':['deviceinstallations','devicewipes','devicepoweroperations','devicerecoveries','devicecommissionings'],'verbs':['get','list','watch','delete']},
                   {'apiGroups':['fleet.datumapis.com'],'resources':['deviceinstallations/status','devicewipes/status','devicepoweroperations/status','devicerecoveries/status','devicecommissionings/status'],'verbs':['get','update']},
                   {'apiGroups':['fleet.datumapis.com'],'resources':['devicecommissioningplans','devicecommissioningplanapprovals'],'verbs':['get','list','watch']},
-                  {'apiGroups':['metal.datumapis.com'],'resources':['machineallocations'],'verbs':['get','list','watch']}]+([{'apiGroups':['ipam.miloapis.com'],'resources':['ipclaims'],'verbs':['get']}] if synced else []),
-   'release':[{'apiGroups':['fleet.datumapis.com'],'resources':['devicewipes'],'verbs':['get','create']}]+([claims,allocations,{'apiGroups':['fleet.datumapis.com'],'resources':['devicecustodies'],'verbs':['get']}] if synced else []),
+                  {'apiGroups':['metal.datumapis.com'],'resources':['machineallocations'],'verbs':['get','list','watch']}]+([{'apiGroups':['ipam.miloapis.com'],'resources':['ipclaims'],'verbs':['get']}] if with_ipam else []),
+   'release':[{'apiGroups':['fleet.datumapis.com'],'resources':['devicewipes'],'verbs':['get','create']}]+([claims,allocations,{'apiGroups':['fleet.datumapis.com'],'resources':['devicecustodies'],'verbs':['get']}] if with_ipam else []),
    # The capacity projector is the only writer of capacity status.
    'projector':[{'apiGroups':['metal.datumapis.com'],'resources':['machinecapacities'],'verbs':['get','list','watch']},{'apiGroups':['metal.datumapis.com'],'resources':['machinecapacities/status'],'verbs':['get','update']},
                 {'apiGroups':['fleet.datumapis.com'],'resources':['devices','devicecustodies','devicecommissionings','devicecommissioningplans','devicecommissioningplanapprovals'],'verbs':['get','list','watch']}],
@@ -204,7 +216,7 @@ for role in roles:
   for who,component in components.items():
    apply(d/'bootstrap.json',{'apiVersion':'rbac.authorization.k8s.io/v1','kind':'ClusterRole','metadata':{'name':'fleet-'+who},'rules':component})
    apply(d/'bootstrap.json',{'apiVersion':'rbac.authorization.k8s.io/v1','kind':'ClusterRoleBinding','metadata':{'name':'fleet-'+who},'roleRef':{'apiGroup':'rbac.authorization.k8s.io','kind':'ClusterRole','name':'fleet-'+who},'subjects':[{'kind':'User','name':who}]})
-  if synced:ipam(d,config)
+  if with_ipam:ipam(d,config)
  if role!='provider':rules += [{'apiGroups':['metal.datumapis.com'],'resources':['machines'],'verbs':['update']},{'apiGroups':['metal.datumapis.com'],'resources':['machines/status','installations/status'],'verbs':['update','patch']}]
  apply(d/'bootstrap.json',{'apiVersion':'rbac.authorization.k8s.io/v1','kind':'ClusterRole','metadata':{'name':'fleet-management'},'rules':rules})
  apply(d/'bootstrap.json',{'apiVersion':'rbac.authorization.k8s.io/v1','kind':'ClusterRoleBinding','metadata':{'name':'fleet-management'},'roleRef':{'apiGroup':'rbac.authorization.k8s.io','kind':'ClusterRole','name':'fleet-management'},'subjects':[{'kind':'User','name':'management'}]})

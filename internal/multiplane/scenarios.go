@@ -189,7 +189,7 @@ func (r *Runner) TenantIsolation(ctx context.Context) error {
 			Spec: ops.DeviceInstallationSpec{
 				OperationEnvelope: ops.OperationEnvelope{Creator: r.Allocator.ProviderCreator, DeviceRef: ops.DeviceReference{Name: device.Name},
 					Authority: ops.Authority{AllocationRef: &ops.LocalReference{Name: unheld}}},
-				Image: image, BootInterface: "primary", TargetDisks: []string{"disk-0"},
+				Image: image, BootInterface: "primary", TargetDisks: []string{"disk-0"}, Delivery: ops.DeliveryInput{Method: ops.DeliveryNetworkBoot},
 			},
 		}
 		if err := r.Provider.API.Create(ctx, operation); err != nil {

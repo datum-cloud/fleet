@@ -151,6 +151,53 @@ func TestTheDefaultAllocatorClaimsNoBootAddress(t *testing.T) {
 	}
 }
 
+// TestAReleaseWipesOnlyWhereTheSiteOffersNetworkBoot releases a server at a
+// site that offers only virtual media. A wipe network-boots, its only
+// method, so release makes no wipe and claims no boot address there, even
+// with a boot address source configured, and says why.
+func TestAReleaseWipesOnlyWhereTheSiteOffersNetworkBoot(t *testing.T) {
+	e := startEnv(t)
+	recorder := &ipam{Client: e.admin}
+	e.allocator.Provider, e.allocator.Releaser = writer{recorder, "DeviceInstallation"}, writer{recorder, "DeviceWipe"}
+	e.allocator.BootAddresses = &bootaddress.Claimer{Class: "provisioning"}
+	e.allocator.DeliveryMethods = []custody.OfferedMethod{{Method: ops.DeliveryVirtualMedia, Addresses: ops.AddressesDataNetwork, MediaService: "https://192.0.2.10:8443"}}
+	e.server(1)
+	allocation, err := e.allocator.Allocate(e.ctx, e.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Release begins, closes the gates before cleaning, then stops at the
+	// wipe.
+	var last error
+	for range 20 {
+		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(allocation), allocation); err != nil {
+			t.Fatal(err)
+		}
+		released, err := e.allocator.Release(e.ctx, allocation, machine(1))
+		if released {
+			t.Fatal("the allocation was released without a wipe")
+		}
+		if last = err; last != nil {
+			break
+		}
+	}
+	if !errors.Is(last, ErrNoWipeMethod) {
+		t.Fatalf("release = %v, want %v", last, ErrNoWipeMethod)
+	}
+	if allocation.Status.Wipe != nil {
+		t.Fatalf("release recorded wipe %+v", allocation.Status.Wipe)
+	}
+	var wipes ops.DeviceWipeList
+	if err := e.admin.List(e.ctx, &wipes); err != nil || len(wipes.Items) != 0 {
+		t.Fatalf("wipes = %d, %v, want none", len(wipes.Items), err)
+	}
+	for _, name := range recorder.created() {
+		if name != allocation.Name {
+			t.Fatalf("release created %s; it may create nothing", name)
+		}
+	}
+}
+
 // TestBootAddressesFollowTheirOperations claims each installation's and
 // wipe's boot address before the operation exists, carries it into the
 // admitted inputs, and releases a claim only once its operation ended and
@@ -291,5 +338,47 @@ func TestAnExhaustedPoolSendsNothing(t *testing.T) {
 	operations := &ops.DeviceInstallationList{}
 	if err := e.admin.List(e.ctx, operations, client.InNamespace(e.allocator.Namespace)); err != nil || len(operations.Items) != 0 {
 		t.Fatalf("operations = %d, %v", len(operations.Items), err)
+	}
+}
+
+// TestAVirtualMediaInstallRecordsTheMachinesAddress claims the Machine's
+// address for a virtual media install from the same source as a boot
+// address, before the operation exists, and records it as the address its
+// report must come from; with no such source, no installation is created.
+func TestAVirtualMediaInstallRecordsTheMachinesAddress(t *testing.T) {
+	e := startEnv(t)
+	recorder := &ipam{Client: e.admin}
+	e.allocator.Provider, e.allocator.Releaser = writer{recorder, "DeviceInstallation"}, writer{recorder, "DeviceWipe"}
+	e.allocator.DeliveryMethods = []custody.OfferedMethod{{Method: ops.DeliveryVirtualMedia, Addresses: ops.AddressesDataNetwork, MediaService: "https://192.0.2.10:8443"}}
+	device := e.server(1)
+	e.until("staff record the server as qualified for virtual media", func() bool {
+		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(device), device); err != nil {
+			t.Fatal(err)
+		}
+		device.Annotations = map[string]string{custody.QualifiedMethodsAnnotation: "VirtualMedia"}
+		return e.admin.Update(e.ctx, device) == nil
+	})
+	allocation, err := e.allocator.Allocate(e.ctx, e.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.allocator.Install(e.ctx, allocation, Installation{Installation: e.installation(1, "debian-12", "")}); !errors.Is(err, ErrNoReportAddress) {
+		t.Fatalf("an install with no address source = %v", err)
+	}
+	name := custody.InstallationName(allocation.Name, uid(701))
+	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: name}, &ops.DeviceInstallation{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("an installation was created without a report address: %v", err)
+	}
+	e.allocator.BootAddresses = &bootaddress.Claimer{Class: "data"}
+	operation, err := e.allocator.Install(e.ctx, allocation, Installation{Installation: e.installation(1, "debian-12", "")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := operation.Spec.Delivery.ReportAddress
+	if operation.Spec.BootNetwork != nil || report == nil || report.AddressClaim.Name != bootaddress.ClaimName(operation.Name) || report.Address == "" {
+		t.Fatalf("boot network %+v, report address %+v", operation.Spec.BootNetwork, report)
+	}
+	if creates := recorder.created(); len(creates) < 2 || creates[len(creates)-2] != report.AddressClaim.Name || creates[len(creates)-1] != operation.Name {
+		t.Fatalf("creates = %v, want the claim before the operation", creates)
 	}
 }

@@ -232,6 +232,7 @@ func DeviceCommissioningKind() Kind {
 			{Name: ReasonPlanMismatch, RaisedBy: RaisedByBoth},
 			{Name: ReasonDeviceNotActive, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonBootInterfaceUnknown, RaisedBy: RaisedByCoordinator},
+			{Name: ReasonDeliveryNotOffered, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonTargetUnsupported, RaisedBy: RaisedByWorker},
 			{Name: ReasonInputsUnreadable, RaisedBy: RaisedByWorker},
 		},
@@ -255,6 +256,11 @@ func checkCommissioning(ctx context.Context, admission *Admission) *Refusal {
 	}
 	if !hasBootInterface(admission.Device) {
 		return refuse(ReasonBootInterfaceUnknown, "the Device records no interface %q with a MAC address", CommissioningBootInterface)
+	}
+	// Burn-in boots its image over the network, and its timing starts when
+	// the boot server finished delivering it.
+	if refusal := requireNetworkBoot(admission, "a commissioning"); refusal != nil {
+		return refusal
 	}
 	if admission.Reader == nil {
 		return refuse(ReasonPlanNotQualified, "the plan could not be read")

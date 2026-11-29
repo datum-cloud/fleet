@@ -39,9 +39,10 @@ nodes:
       - {containerPort: 30443, hostPort: @port:consumer-b@, listenAddress: 127.0.0.1}
 YAML
 kind_create "$prefix-platform" "$state/platform-kind.yaml.template" "$state/platform-ports.json" "$state/platform-admin.yaml"
-# Synchronized lab DHCP adds IPAM and its PostgreSQL beside the Milo APIs.
+# IPAM (synchronized DHCP or virtual media) adds its PostgreSQL beside the
+# Milo APIs.
 platform_memory=2300m
-[[ ${FLEET_LAB_DHCP:-static} != synced ]] || platform_memory=2800m
+[[ ${FLEET_LAB_IPAM:-0} != 1 ]] || platform_memory=2800m
 docker update --memory "$platform_memory" --memory-swap "$platform_memory" --cpus 2 "$prefix-platform-control-plane" >/dev/null
 
 cat > "$state/hub-kind.yaml.template" <<'YAML'
