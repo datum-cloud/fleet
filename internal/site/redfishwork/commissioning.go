@@ -169,6 +169,7 @@ func (k Commissioning) preflight(ctx context.Context, work *site.Work, spec ops.
 	}
 	evidence.SerialNumber, evidence.SystemUUID = clip(hw.SerialNumber), hw.UUID
 	evidence.Hardware = inspected(hw)
+	evidence.Hardware.BootMode = conn(work).System.BootMode
 	if mismatches := inspect(spec.Plan.Content.Inspection, hw); len(mismatches) > 0 {
 		return evidence, ops.PhaseInspect, mismatches, nil
 	}

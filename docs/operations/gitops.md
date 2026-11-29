@@ -116,16 +116,14 @@ hash.
 | r1 | Platform services: Milo, Karmada, host RBAC, Karmada API configuration, kro, site base and graph |
 | r2 | Adds the shared site services and the `HandoffDispatcher` instance with `dispatch: false` once the scoped asset is known |
 | r3 | `dispatch: true`, pushed while the hub is paused; the cell's Flux applies it from the registry |
-| r4 | Fail-closed: kro chart pinned to a digest no registry serves |
-| r5 | Recovery: pinned kro chart restored |
-| r6 | Retention: the site store PVC removed from the source |
-| r7 | Retention: the PVC restored to the source |
+| r4 | Acceptance: retention, the site store PVC removed from the source. Flux qualification: fail-closed, kro chart pinned to a digest no registry serves |
+| r5 | Acceptance: retention, the PVC restored to the source. Flux qualification: recovery, pinned kro chart restored |
 
 ## Versions and pins
 
 | Component | Pin | Why |
 | --- | --- | --- |
-| Flux | v2.9.6: `install.yaml` SHA-256 `9c1fda7e…4251c`; CLI `flux_2.9.6_darwin_arm64.tar.gz` SHA-256 `7008a758…c126`; controllers by digest in `config/multiplane/flux/components.yaml` (source v1.9.6, kustomize v1.9.6, helm v1.6.5, notification v1.9.4) | v2.10.0 (2026-10-26) requires Kubernetes ≥ 1.35.2, and the exercised kind node is v1.35.0. v2.9.6 (2026-10-01) is the newest patch of the newest compatible minor, and datum-cloud/infra staging runs v2.9.5. Image automation and source-watcher are removed; notification-controller is kept so controller events have a receiver. |
+| Flux | v2.9.6: `install.yaml` SHA-256 `9c1fda7e…4251c`; CLI `flux_2.9.6_darwin_arm64.tar.gz` SHA-256 `7008a758…c126`; controllers by digest in `config/multiplane/flux/components.yaml` (source v1.9.6, kustomize v1.9.6, helm v1.6.5, notification v1.9.4) | v2.10.0 (2026-10-26) requires Kubernetes ≥ 1.35.2, and the exercised kind node is v1.35.0. v2.9.6 (2026-10-01) is the newest patch of the newest compatible minor. Image automation and source-watcher are removed; notification-controller is kept so controller events have a receiver. |
 | Source | OCI artifact `fleet-gitops:local` in the run registry, `registry:3.0.0@sha256:6c5666b8…457e` | The Flux OCI pattern Datum uses for `*-kustomize` bundles, with no external publication of uncommitted changes |
 | Karmada | chart v1.16.0 from `HelmRepository` `raw.githubusercontent.com/karmada-io/karmada/master/charts`; chart archive SHA-256 `773ab194…34fe` verified in Flux's HelmChart artifact | Same chart as the connected test-infra federation. The repository and release shape follow datum-cloud/infra `infrastructure/karmada`. The chart's floating `cfssl` and `kubectl` hook images are now pinned by index digest. |
 | kro | `OCIRepository` `oci://registry.k8s.io/kro/charts/kro` at manifest digest `sha256:4e8de4d3…a67c` (chart layer `ceeb6307…`), image `v0.9.4@sha256:eaf9fbad…` | Unchanged from [site execution](site-execution.md#versions); `OCIRepository` as a chart source is the Flux-native way to pin an OCI chart by digest |
@@ -214,7 +212,10 @@ has the same effect as the
 ## Acceptance coverage
 
 These phases run in addition to the existing scenarios; see
-[acceptance phases](multiplane.md#acceptance-phases).
+[acceptance phases](multiplane.md#acceptance-phases). `flux-graph-lifecycle`,
+`flux-drift`, `flux-restart` and `flux-fail-closed` run only in the
+[Flux qualification suite](multiplane.md#flux-qualification-suite); the
+others run in both acceptance modes.
 
 | Phase | Asserts | Evidence |
 | --- | --- | --- |
@@ -227,7 +228,7 @@ These phases run in addition to the existing scenarios; see
 | `flux-drift` | Five out-of-band changes are each corrected by Flux, with the site store, Jobs, PVC/PV and custody unchanged. helm-controller restores the kro Deployment scaled to 0 (same UID). kustomize-controller recreates the Karmada interpreter deleted on the Karmada API, and reverts a widened `fleet-site-kro` grant. As `fleet-site-services-reconciler`, it recreates the deleted shared boot Service under a new UID with the same fixed ClusterIP, ports and selector, and no kro label. It also restores the shared observer Deployment scaled to 0 (same UID). The dispatcher returns to `ACTIVE` and the ownership audit passes. | `flux-drift.json` |
 | `flux-restart` | Every Flux controller Pod on the three clusters is deleted. Each source, Kustomization and HelmRelease then acknowledges a request token issued after the restart. No Helm release revision, inventory, Job, site store or custody changes. | `flux-restart.json`, `flux-reconciles.json` |
 | `flux-fail-closed` | r4 leaves the kro chart source and Kustomization not Ready. The graph and dispatcher report `DependencyNotReady` and their new revision is not applied (marker unchanged). The site base and shared services layers are Ready at r4, with every shared object UID and Deployment generation unchanged. The running kro Deployment and site are untouched. r5 converges. | `flux-fail-closed.json` |
-| `flux-retention` | r6 drops the PVC from the inventory without deleting it (same PVC/PV UID, site store and custody). r7 re-adopts the same claim. | `flux-retention.json` |
+| `flux-retention` | r4 drops the PVC from the inventory without deleting it (same PVC/PV UID, site store and custody). r5 re-adopts the same claim. | `flux-retention.json` |
 | `flux-final` | All three clusters are at the final revision with nothing suspended, and the ownership audit passes with the cleanup workers present | `flux-final.json`, `flux-ownership-final.json` |
 
 ## What is not production

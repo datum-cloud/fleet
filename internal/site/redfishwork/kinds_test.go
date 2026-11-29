@@ -25,6 +25,7 @@ import (
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/bmcdiscovery"
+	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
 	"go.datum.net/fleet/internal/site/burnin"
@@ -54,6 +55,14 @@ type lab struct {
 	bootRoot  string
 	store     *site.Store
 	operation string
+	// bootstrap, given the receipt, is the extra line the installer prints
+	// after it reads the seed back from the target disk.
+	bootstrap func(receipt string) string
+	// seeded records whether the network boot's script loaded the seed.
+	seeded bool
+	// unfetchedSeed leaves the seed out of the boot service's delivery log,
+	// as when the installer never fetched it.
+	unfetchedSeed bool
 	// silent keeps the server running with no console receipt.
 	silent bool
 	// Commissioning: the serial and firmware the BMC reports, a component
@@ -168,7 +177,7 @@ func (l *lab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"Processors": map[string]string{"@odata.id": path + "/Processors"}, "Memory": map[string]string{"@odata.id": path + "/Memory"},
 			"SimpleStorage": map[string]string{"@odata.id": path + "/SimpleStorage"}, "EthernetInterfaces": map[string]string{"@odata.id": path + "/EthernetInterfaces"},
 			"Storage": l.storageLink(path),
-			"Boot":    map[string]any{"BootSourceOverrideEnabled": l.enabled, "BootSourceOverrideTarget": l.target, "BootSourceOverrideTarget@Redfish.AllowableValues": []string{"Pxe", "Hdd"}},
+			"Boot":    map[string]any{"BootSourceOverrideEnabled": l.enabled, "BootSourceOverrideTarget": l.target, "BootSourceOverrideMode": "Legacy", "BootSourceOverrideTarget@Redfish.AllowableValues": []string{"Pxe", "Hdd"}},
 			"Actions": map[string]any{"#ComputerSystem.Reset": map[string]any{"target": path + "/Actions/ComputerSystem.Reset", "ResetType@Redfish.AllowableValues": []string{"On", "ForceOff"}}}},
 	}
 	doc, ok := docs[strings.TrimSuffix(r.URL.Path, "/")]
@@ -237,8 +246,14 @@ func (l *lab) boot(target string) {
 		l.deliver()
 		line = fmt.Sprintf("FLEET-WIPED:%s:%d", boot.Receipt, diskBytes)
 	case target == "Pxe":
+		l.mu.Lock()
+		l.seeded = len(boot.Seed) > 0
+		l.mu.Unlock()
 		l.deliver()
 		line = "FLEET-INSTALLED:" + boot.Receipt
+		if l.bootstrap != nil {
+			line = l.bootstrap(boot.Receipt) + "\n" + line
+		}
 	case target == "Hdd":
 		line = "FLEET-DISK-BOOT:" + boot.Receipt
 	}
@@ -310,7 +325,11 @@ func (l *lab) deliver() {
 	at := time.Now().Add(l.skew).UTC().Format(time.RFC3339)
 	l.mu.Unlock()
 	log := at + " admitted boot.ipxe bytes=1\n"
-	for _, name := range []string{"boot.ipxe", "kernel", "installer.gz"} {
+	names := []string{"boot.ipxe", "kernel", "installer.gz"}
+	if l.seeded && !l.unfetchedSeed {
+		names = append(names, "seed.cpio")
+	}
+	for _, name := range names {
 		log += at + " write-complete " + name + " bytes=1\n"
 	}
 	os.WriteFile(filepath.Join(dir, "boot-delivery.log"), []byte(log), 0o600)
@@ -339,7 +358,7 @@ func runner(t *testing.T, l *lab) *site.Runner {
 		t.Fatal(err)
 	}
 	l.store = store
-	config := Config{ConsoleRoot: filepath.Dir(l.console), BootRoot: l.bootRoot, Poll: 10 * time.Millisecond, OffGrace: 2 * time.Second}
+	config := Config{fixtureSeeds: true, ConsoleRoot: filepath.Dir(l.console), BootRoot: l.bootRoot, Poll: 10 * time.Millisecond, OffGrace: 2 * time.Second}
 	return &site.Runner{
 		Site: "site-example-a", Store: store, Results: site.NewResults(store),
 		Access: site.RedfishAccess{Credentials: credentials{pin: l.pin()},
@@ -363,7 +382,21 @@ func assignment(l *lab, kind, uid string, fence int64, spec any) site.Assignment
 }
 
 func installSpec() ops.DeviceInstallationSpec {
-	return ops.DeviceInstallationSpec{Image: ops.ImageInput{Name: "debian-12", Digest: "sha256:" + strings.Repeat("a", 64)}, BootInterface: "primary", TargetDisks: []string{"disk-0"}, Delivery: ops.DeliveryInput{Method: ops.DeliveryNetworkBoot}}
+	return ops.DeviceInstallationSpec{Image: ops.ImageInput{Name: "debian-12", Digest: "sha256:" + strings.Repeat("a", 64), FirmwareModes: []string{"BIOS"}}, BootInterface: "primary", TargetDisks: []string{"disk-0"}, Delivery: ops.DeliveryInput{Method: ops.DeliveryNetworkBoot}}
+}
+
+// TestAnImageForAnotherFirmwareModeSendsNothing reads the mode the server
+// boots in now, which can differ from what allocation recorded, and
+// refuses before any power or boot change.
+func TestAnImageForAnotherFirmwareModeSendsNothing(t *testing.T) {
+	l := newLab(t)
+	r := runner(t, l)
+	spec := installSpec()
+	spec.Image.FirmwareModes = []string{"UEFI"}
+	result, err := r.Run(context.Background(), assignment(l, "DeviceInstallation", "op-uefi", 1, spec))
+	if err != nil || result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonImageIncompatible || l.onCount() != 0 {
+		t.Fatalf("result = %+v, %v, %d power-ons", result, err, l.onCount())
+	}
 }
 
 func TestInstallationRunsBothPhasesWithOneOnEach(t *testing.T) {
@@ -424,14 +457,19 @@ func TestWipeChecksTheEnrolledDisk(t *testing.T) {
 	}
 }
 
-func TestBootstrapIsRefusedAtTheSiteToo(t *testing.T) {
+// TestBootstrapWithoutAPayloadSendsNothing: an install whose inputs name a
+// payload the site does not hold is refused before any power change.
+func TestBootstrapWithoutAPayloadSendsNothing(t *testing.T) {
 	l := newLab(t)
 	r := runner(t, l)
 	spec := installSpec()
 	spec.Bootstrap = &ops.SealedInput{Ref: "sealed-example", Digest: "sha256:" + strings.Repeat("c", 64)}
-	result, _ := r.Run(context.Background(), assignment(l, "DeviceInstallation", "op-bootstrap", 1, spec))
-	if result.Phase != ops.PhaseFailed || l.onCount() != 0 {
-		t.Fatalf("result = %+v", result)
+	for name, payloads := range map[string]site.Payloads{"a site that cannot receive payloads": nil, "a payload never delivered": site.StorePayloads{Store: r.Store}} {
+		r.Payloads = payloads
+		result, _ := r.Run(context.Background(), assignment(l, "DeviceInstallation", "op-bootstrap-"+strings.ReplaceAll(name, " ", "-"), 1, spec))
+		if result.Phase != ops.PhaseFailed || l.onCount() != 0 {
+			t.Fatalf("%s: result = %+v", name, result)
+		}
 	}
 }
 
@@ -556,4 +594,149 @@ func TestAServerThatNeverPowersOffEndsTheStep(t *testing.T) {
 func overwriteDrive(name string) ops.PlannedDrive {
 	return ops.PlannedDrive{ManifestDrive: ops.ManifestDrive{Name: name, SerialNumber: "EXAMPLE-SN-0001", Model: "EXAMPLE-NVME", Firmware: "EX1", Protocol: ops.ProtocolNVMe, MediaType: ops.MediaSSD, CapacityBytes: 2 << 30, Rule: "nvme-ssd"},
 		Methods: []ops.CleaningMethod{ops.MethodOverwrite}, Verify: &ops.VerifySpec{Mode: ops.VerifyFull}}
+}
+
+// TestTheInstallerVerifiesBootstrapDataOverRedfish: the network boot loads
+// the seed, and the install succeeds only if the installer reports the
+// admitted data's salted digest after reading it back from the disk. A
+// failed check stops before the disk boot.
+func TestTheInstallerVerifiesBootstrapDataOverRedfish(t *testing.T) {
+	salt := make([]byte, 32)
+	data := []byte(`{"sshAuthorizedKeys":"ssh-ed25519 AAAAExampleOnly\n"}`)
+	hash := sha256.New()
+	hash.Write(salt)
+	hash.Write(data)
+	payload := site.Payload{Ref: "sealed-example", Digest: "sha256:" + hex.EncodeToString(hash.Sum(nil)), Salt: salt, Data: data}
+	admitted := func(receipt string) string { return site.BootstrapLine(receipt, payload.Digest) }
+	for name, test := range map[string]struct {
+		line      func(receipt string) string
+		unfetched bool
+		ok        bool
+	}{
+		"the admitted seed":      {line: admitted, ok: true},
+		"a wrong seed read back": {line: func(receipt string) string { return site.BootstrapLine(receipt, "sha256:"+strings.Repeat("0", 64)) }},
+		"no verification line":   {line: func(string) string { return "booted" }},
+		"another receipt":        {line: func(string) string { return site.BootstrapLine(strings.Repeat("e", 64), payload.Digest) }},
+		"a seed never fetched":   {line: admitted, unfetched: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newLab(t)
+			r := runner(t, l)
+			r.Payloads = site.StorePayloads{Store: r.Store}
+			l.bootstrap = test.line
+			l.unfetchedSeed = test.unfetched
+			spec := installSpec()
+			spec.Bootstrap = &ops.SealedInput{Ref: payload.Ref, Digest: payload.Digest}
+			a := assignment(l, "DeviceInstallation", "op-seed", 1, spec)
+			if err := r.Store.Raise(device, 1); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Payloads.(site.StorePayloads).Put(a, payload); err != nil {
+				t.Fatal(err)
+			}
+			result, err := r.Run(context.Background(), a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !l.seeded {
+				t.Fatal("the network boot did not load the seed")
+			}
+			var boot Boot
+			if found, err := r.Store.GetRecord(device, bootRecords, a.Key(), &boot); err != nil || !found || len(boot.Seed) != 0 {
+				t.Fatalf("the admission kept its seed: %d bytes, %v, %v", len(boot.Seed), found, err)
+			}
+			var evidence ops.InstallationEvidence
+			_ = json.Unmarshal(result.Evidence, &evidence)
+			if succeeded := result.Phase == ops.PhaseSucceeded; succeeded != test.ok || (test.ok && evidence.InstallerVerifiedBootstrap != payload.Digest) {
+				t.Fatalf("result = %+v, evidence %+v", result, evidence)
+			}
+			if !test.ok && l.onCount() != 1 {
+				t.Fatalf("a failed check powered the server on %d times; it must stop before the disk boot", l.onCount())
+			}
+		})
+	}
+}
+
+// TestAFailedRedfishInstallDropsItsSeed: an admission that expires before
+// the network boot ends the install without a clean close, and the site
+// still drops the seed it held.
+func TestOrdinaryBootServerRefusesSeedBeforeClose(t *testing.T) {
+	lab := newLab(t)
+	store := runner(t, lab).Store
+	boot := Boot{Operation: uuid, Fence: 1, Phase: "installer", Expires: time.Now().Add(time.Minute), Token: strings.Repeat("c", 64), Seed: []byte("synthetic")}
+	if err := store.Raise(device, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutRecord(device, 1, bootRecords, boot.Operation, boot); err != nil {
+		t.Fatal(err)
+	}
+	server := BootServer{Store: store}
+	if _, open := server.open(Key(boot.Operation), boot.Token); !open {
+		t.Fatal("test admission is not open")
+	}
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, httptest.NewRequest("GET", "/"+Key(boot.Operation)+"/"+boot.Token+"/seed.cpio", nil))
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("ordinary seed request: %d", response.Code)
+	}
+	closeBoot(&boot)
+	if len(boot.Seed) != 0 {
+		t.Fatal("closed admission retained seed bytes")
+	}
+}
+
+func TestAFailedRedfishInstallDropsItsSeed(t *testing.T) {
+	l := newLab(t)
+	r := runner(t, l)
+	installation := r.Kinds["DeviceInstallation"].(Installation)
+	installation.BootWindow = time.Nanosecond
+	r.Kinds["DeviceInstallation"] = installation
+	r.Payloads = site.StorePayloads{Store: r.Store}
+	salt := make([]byte, 32)
+	data := []byte(`{"userData":"#cloud-config\n"}`)
+	hash := sha256.New()
+	hash.Write(salt)
+	hash.Write(data)
+	payload := site.Payload{Ref: "sealed-example", Digest: "sha256:" + hex.EncodeToString(hash.Sum(nil)), Salt: salt, Data: data}
+	spec := installSpec()
+	spec.Bootstrap = &ops.SealedInput{Ref: payload.Ref, Digest: payload.Digest}
+	a := assignment(l, "DeviceInstallation", "op-expired", 1, spec)
+	if err := r.Store.Raise(device, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Payloads.(site.StorePayloads).Put(a, payload); err != nil {
+		t.Fatal(err)
+	}
+	result, err := r.Run(context.Background(), a)
+	if err != nil || result.Phase == ops.PhaseSucceeded {
+		t.Fatalf("result = %+v, %v", result, err)
+	}
+	var boot Boot
+	if found, err := r.Store.GetRecord(device, bootRecords, a.Key(), &boot); err != nil || !found || len(boot.Seed) != 0 {
+		t.Fatalf("the site kept %d bytes of seed: %v, %v", len(boot.Seed), found, err)
+	}
+}
+
+// TestANewerFenceDropsASupersededSeed: a recovery only raises the fence,
+// and the site drops the seed a superseded install left in its boot
+// admission.
+func TestANewerFenceDropsASupersededSeed(t *testing.T) {
+	l := newLab(t)
+	r := runner(t, l)
+	uid := "op-superseded"
+	if err := r.Store.Raise(device, 1); err != nil {
+		t.Fatal(err)
+	}
+	boot := Boot{Operation: uid, Fence: 1, Mode: "install", MAC: mac, Receipt: strings.Repeat("d", 64), Token: strings.Repeat("c", 64), Expires: time.Now().Add(time.Minute), Seed: []byte("seed-bytes")}
+	if err := r.Store.PutRecord(device, 1, bootRecords, uid, boot); err != nil {
+		t.Fatal(err)
+	}
+	recovery := assignment(l, "DeviceRecovery", "op-recovery", 2, installSpec())
+	if err := r.Fence(context.Background(), recovery); err != nil {
+		t.Fatal(err)
+	}
+	var after Boot
+	if found, err := r.Store.GetRecord(device, bootRecords, uid, &after); err != nil || !found || len(after.Seed) != 0 {
+		t.Fatalf("a superseded admission kept %d bytes of seed: %v, %v", len(after.Seed), found, err)
+	}
 }

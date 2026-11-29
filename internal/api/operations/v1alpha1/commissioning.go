@@ -158,6 +158,7 @@ type CommissioningEvidence struct {
 // InspectedHardware is what inspection read, in the shape of MachineCapacity
 // hardware.
 type InspectedHardware struct {
+	BootMode   string               `json:"bootMode,omitempty"`
 	CPU        InspectedCPU         `json:"cpu"`
 	Memory     string               `json:"memory"`
 	Disks      []InspectedDisk      `json:"disks,omitempty"`

@@ -88,7 +88,7 @@ func TestCommissioningPassesAServerThatMeetsThePlan(t *testing.T) {
 		t.Fatalf("result = %+v, evidence %+v, %d power-ons", result, evidence, l.onCount())
 	}
 	hardware := evidence.Hardware
-	if hardware.CPU.Architecture != "amd64" || hardware.CPU.Cores != 2 || hardware.Memory != "2Gi" || len(hardware.Disks) != 1 || hardware.Disks[0].Capacity != "64Gi" || len(hardware.Interfaces) != 1 {
+	if hardware.BootMode != "BIOS" || hardware.CPU.Architecture != "amd64" || hardware.CPU.Cores != 2 || hardware.Memory != "2Gi" || len(hardware.Disks) != 1 || hardware.Disks[0].Capacity != "64Gi" || len(hardware.Interfaces) != 1 {
 		t.Fatalf("hardware = %+v", hardware)
 	}
 	if evidence.SerialNumber != "SERIAL-001" || evidence.BurnIn.Result != ops.BurnInPassed || len(evidence.Firmware) != 1 || evidence.Firmware[0].Version != "1.0.0" {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -59,6 +60,20 @@ func Seed(ctx context.Context, c Config) error {
 	if err := provider.Status().Update(ctx, &class); err != nil {
 		return err
 	}
+	// The provider defines the one image the cell holds: the pinned
+	// installer manifest's digest.
+	artifact, err := cellImage(c.Image)
+	if err != nil {
+		return err
+	}
+	imageName := artifact.Name
+	image := &fleet.MachineImage{ObjectMeta: metav1.ObjectMeta{Name: imageName, Namespace: DeviceNamespace}, Spec: fleet.MachineImageSpec{
+		Definition:   &fleet.ImageDefinition{Family: "fleet-local-linux", Version: "1", Architecture: "amd64", FirmwareModes: artifact.FirmwareModes, Digest: artifact.Digest},
+		Availability: fleet.ImageAvailable,
+	}}
+	if err := ensure(ctx, provider, image); err != nil {
+		return err
+	}
 	var routing []map[string]string
 	for _, name := range []string{"consumer-a", "consumer-b"} {
 		api, err := API(filepath.Join(c.State, name, "bootstrap-project.json"))
@@ -110,10 +125,6 @@ func Seed(ctx context.Context, c Config) error {
 			return ctx.Err()
 		}
 		w.Stop()
-		installation := &fleet.Installation{ObjectMeta: metav1.ObjectMeta{Name: "debian-pxe", Namespace: Namespace}, Spec: fleet.InstallationSpec{MachineRef: fleet.MachineReference{Name: machine.Name}, ExpectedPredecessor: fleet.InstallationPredecessor{Type: "None"}, ImageRef: fleet.LocalReference{Name: c.Image}}}
-		if err := ensure(ctx, user, installation); err != nil {
-			return err
-		}
 		var ns core.Namespace
 		if err := api.Get(ctx, client.ObjectKey{Name: Namespace}, &ns); err != nil {
 			return err
@@ -124,6 +135,14 @@ func Seed(ctx context.Context, c Config) error {
 		}
 		identity, err := manager.ResolveProjectIdentity(ctx, root, "local-milo", name)
 		if err != nil {
+			return err
+		}
+		// The provider's publisher publishes the image to the consumer.
+		if err := ImageCatalog(provider).Publish(ctx, provider, tenancy.Consumer{Ref: tenancy.Project(name), UID: identity.UID, Client: api}, Namespace, imageName); err != nil {
+			return err
+		}
+		installation := &fleet.Installation{ObjectMeta: metav1.ObjectMeta{Name: "debian-pxe", Namespace: Namespace}, Spec: fleet.InstallationSpec{MachineRef: fleet.MachineReference{Name: machine.Name}, ExpectedPredecessor: fleet.InstallationPredecessor{Type: "None"}, ImageRef: fleet.LocalReference{Name: imageName}}}
+		if err := ensure(ctx, user, installation); err != nil {
 			return err
 		}
 		routing = append(routing, map[string]string{"route": name, "namespace": Namespace, "namespaceUID": string(ns.UID), "projectUID": string(identity.UID), "machineUID": string(machine.UID), "watch": "Added exact UID"})
@@ -162,6 +181,15 @@ func enrolledDevices(c Config) ([]client.Object, error) {
 		return nil, errors.New("the cell enrolls no Device")
 	}
 	return out, nil
+}
+
+func cellImage(reference string) (ops.ImageInput, error) {
+	name, digest, ok := strings.Cut(reference, "@")
+	hexDigest, sha := strings.CutPrefix(digest, "sha256:")
+	if !ok || name == "" || !sha || len(hexDigest) != 64 || strings.Trim(hexDigest, "0123456789abcdef") != "" {
+		return ops.ImageInput{}, fmt.Errorf("the cell image must be name@sha256:<64 hex>")
+	}
+	return ops.ImageInput{Name: name, Digest: digest, FirmwareModes: []string{fleet.FirmwareBIOS}}, nil
 }
 
 // LabCleaningPolicy is the lab's CleaningPolicy: Clear, by overwriting every
