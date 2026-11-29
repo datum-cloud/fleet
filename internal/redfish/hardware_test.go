@@ -1,0 +1,98 @@
+package redfish
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+)
+
+func TestArchitecture(t *testing.T) {
+	for _, c := range []struct{ processor, set, want string }{
+		{"x86", "x86-64", "amd64"},
+		{"x86", "", "amd64"},
+		{"ARM", "ARM-A64", "arm64"},
+		{"ARM", "ARM-A32", "ARM-A32"},
+		{"ARM", "", "ARM"},
+		{"", "", ""},
+	} {
+		if got := architecture(c.processor, c.set); got != c.want {
+			t.Errorf("architecture(%q, %q) = %q, want %q", c.processor, c.set, got, c.want)
+		}
+	}
+}
+
+// memoryStub serves System A with n memory modules, perPage to a page of
+// the Memory collection. The last module reports Critical health.
+func memoryStub(n, perPage int) *bmcStub {
+	b := newStub()
+	sys := "/redfish/v1/Systems/A"
+	b.docs[sys].(map[string]any)["Memory"] = map[string]string{"@odata.id": sys + "/Memory"}
+	for page := 0; page*perPage < n || page == 0; page++ {
+		key := sys + "/Memory"
+		if page > 0 {
+			key += fmt.Sprintf("?$skip=%d", page*perPage)
+		}
+		var list []any
+		for i := page * perPage; i < min(n, (page+1)*perPage); i++ {
+			list = append(list, map[string]string{"@odata.id": fmt.Sprintf("%s/Memory/DIMM%d", sys, i)})
+		}
+		doc := map[string]any{"Members": list}
+		if (page+1)*perPage < n {
+			doc["Members@odata.nextLink"] = fmt.Sprintf("%s/Memory?$skip=%d", sys, (page+1)*perPage)
+		}
+		b.docs[key] = doc
+	}
+	for i := range n {
+		health := "OK"
+		if i == n-1 {
+			health = "Critical"
+		}
+		b.docs[fmt.Sprintf("%s/Memory/DIMM%d", sys, i)] = map[string]any{"Id": fmt.Sprintf("DIMM%d", i), "CapacityMiB": 1024, "Status": map[string]string{"State": "Enabled", "Health": health}}
+	}
+	return b
+}
+
+// Every module is read and health-checked, across pages, however many slots
+// the server has up to the bound: a faulty module past the 64th is found.
+func TestHardwareReadsEveryMemoryModule(t *testing.T) {
+	b := memoryStub(96, 40)
+	c := stubClient(t, b, time.Second)
+	hw, err := c.Hardware(context.Background(), System{Path: "/redfish/v1/Systems/A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hw.MemoryMiB != 96*1024 || hw.Healthy || len(hw.Unhealthy) != 1 || hw.Unhealthy[0] != "Memory DIMM95" {
+		t.Fatalf("memory %d MiB, healthy %v %v", hw.MemoryMiB, hw.Healthy, hw.Unhealthy)
+	}
+}
+
+// A collection that reaches the member or page bound fails the inspection
+// instead of being read in part.
+func TestHardwareFailsACollectionAtTheBound(t *testing.T) {
+	for name, b := range map[string]*bmcStub{
+		"members": memoryStub(maxComponents, maxComponents),
+		"pages":   memoryStub(maxComponentPages+1, 1),
+	} {
+		c := stubClient(t, b, time.Second)
+		if _, err := c.Hardware(context.Background(), System{Path: "/redfish/v1/Systems/A"}); !errors.Is(err, ErrTooManyMembers) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Each GET is bounded by the client's per-request timeout, not only by the
+// caller's context: one stalled member read fails the inspection.
+func TestHardwareBoundsEachRequest(t *testing.T) {
+	b := memoryStub(2, 2)
+	b.hold["GET /redfish/v1/Systems/A/Memory/DIMM1"] = 2 * time.Second
+	c := stubClient(t, b, 100*time.Millisecond)
+	start := time.Now()
+	if _, err := c.Hardware(context.Background(), System{Path: "/redfish/v1/Systems/A"}); err == nil {
+		t.Fatal("a stalled member read passed")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("a stalled read took %s, past the client's timeout", elapsed)
+	}
+}

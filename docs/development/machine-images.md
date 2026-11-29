@@ -50,8 +50,10 @@ proposal's API names are provisional. Each piece below is marked
 - **Republishing.** A record never changes. If a copy or its source is
   recreated, publishing it again writes a new record under its own name. The
   old record entitles nothing, and the publisher may delete it.
-- **Compatibility.** The allocation's hardware snapshot records the server's
-  firmware mode. Admission refuses an image whose architecture differs, whose
+- **Compatibility.** Commissioning records the observed firmware mode (Redfish discovery
+  or synthetic site enrollment). The capacity projector carries that evidence into
+  the allocator’s hardware snapshot. Catalog publication never writes capacity
+  status. Admission refuses an image whose architecture differs, whose
   firmware modes do not include the server's, or which takes no bootstrap data
   when the Installation has some. An unknown firmware mode installs nothing.
 - **Retention.** The DeviceInstallation keeps the image name, digest and

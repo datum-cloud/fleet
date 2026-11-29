@@ -32,7 +32,7 @@ func newRequestedFixture(t *testing.T, funcs interceptor.Funcs, objects ...clien
 	}
 	machine := &fleetv1.Machine{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "example", UID: "machine-uid", Generation: 1},
-		Spec:       fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: "standard"}, MachineProfileRef: fleetv1.LocalReference{Name: "general-8c-32g"}, LocationRef: fleetv1.LocalReference{Name: "us-central-1"}, PowerState: "Off"},
+		Spec:       fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: "standard"}, MachineProfileRef: fleetv1.LocalReference{Name: "general-8c-32g"}, LocationRef: fleetv1.LocalReference{Name: "us-central-1"}},
 	}
 	writes := 0
 	statusUpdate := funcs.SubResourceUpdate

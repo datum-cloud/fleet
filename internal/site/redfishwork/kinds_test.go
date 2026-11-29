@@ -28,6 +28,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
+	"go.datum.net/fleet/internal/site/burnin"
 )
 
 const (
@@ -54,6 +55,36 @@ type lab struct {
 	bootRoot  string
 	store     *site.Store
 	operation string
+	// silent keeps the server running with no console receipt.
+	silent bool
+	// Commissioning: the serial and firmware the BMC reports, a component
+	// to report unhealthy, the burn-in result, and every effectful request.
+	serial    string
+	bmcFW     string
+	unhealthy string
+	burnIn    string
+	effects   int
+	// noHealth omits Health from the memory module; both lists the drive
+	// under Storage as well as SimpleStorage; receipts is how many burn-in
+	// receipts one boot prints.
+	noHealth bool
+	both     bool
+	receipts int
+	// emptyStorage links a Storage collection that lists no drives, so the
+	// drive is only under SimpleStorage; disabledDIMM adds a Disabled memory
+	// module.
+	emptyStorage bool
+	disabledDIMM bool
+	// burnTime is how long a burn-in boot takes on the store's clock, and
+	// skew is how far that clock has moved ahead.
+	burnTime time.Duration
+	skew     time.Duration
+	// pxeTime is how long firmware start and the network boot take before
+	// the boot server delivers the image.
+	pxeTime time.Duration
+	// beforeReceipt runs just before the receipt is printed, and
+	// afterReceipt once it is on the console, before the server powers off.
+	beforeReceipt, afterReceipt func()
 }
 
 func newLab(t *testing.T) *lab {
@@ -67,7 +98,7 @@ func newLab(t *testing.T) *lab {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := &lab{t: t, power: "Off", enabled: "Disabled", target: "None", console: filepath.Join(t.TempDir(), "console.log"), bootRoot: t.TempDir()}
+	l := &lab{t: t, power: "Off", enabled: "Disabled", target: "None", console: filepath.Join(t.TempDir(), "console.log"), bootRoot: t.TempDir(), serial: "SERIAL-001", bmcFW: "1.0.0", burnIn: "passed", receipts: 1, burnTime: 2 * time.Minute}
 	l.server = httptest.NewUnstartedServer(l)
 	l.server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
 	l.server.StartTLS()
@@ -85,6 +116,9 @@ func (l *lab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := "/redfish/v1/Systems/A"
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if r.Method != http.MethodGet {
+		l.effects++
+	}
 	switch {
 	case r.Method == http.MethodPatch && r.URL.Path == path:
 		var body struct{ Boot map[string]string }
@@ -114,9 +148,27 @@ func (l *lab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	docs := map[string]any{
-		"/redfish/v1":         map[string]any{"@odata.id": "/redfish/v1", "Systems": map[string]string{"@odata.id": "/redfish/v1/Systems"}},
-		"/redfish/v1/Systems": map[string]any{"Members": []any{map[string]string{"@odata.id": path}}},
-		path: map[string]any{"@odata.id": path, "Id": "A", "UUID": uuid, "PowerState": l.power,
+		"/redfish/v1":                                     map[string]any{"@odata.id": "/redfish/v1", "Systems": map[string]string{"@odata.id": "/redfish/v1/Systems"}, "UpdateService": map[string]string{"@odata.id": "/redfish/v1/UpdateService"}},
+		"/redfish/v1/UpdateService":                       map[string]any{"FirmwareInventory": map[string]string{"@odata.id": "/redfish/v1/UpdateService/FirmwareInventory"}},
+		"/redfish/v1/UpdateService/FirmwareInventory":     map[string]any{"Members": []any{map[string]string{"@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/BMC"}}},
+		"/redfish/v1/UpdateService/FirmwareInventory/BMC": map[string]any{"Id": "BMC", "Name": "BMC firmware", "Version": l.bmcFW},
+		path + "/Processors":                              map[string]any{"Members": []any{map[string]string{"@odata.id": path + "/Processors/CPU0"}}},
+		path + "/Processors/CPU0":                         map[string]any{"Id": "CPU0", "Model": "Example CPU", "ProcessorArchitecture": "x86", "InstructionSet": "x86-64", "TotalCores": 2, "Status": l.health("CPU0")},
+		path + "/Memory":                                  map[string]any{"Members": l.dimms(path)},
+		path + "/Memory/DIMM0":                            map[string]any{"Id": "DIMM0", "CapacityMiB": 2048, "Status": l.health("DIMM0")},
+		path + "/Memory/DIMM1":                            map[string]any{"Id": "DIMM1", "CapacityMiB": 2048, "Status": map[string]string{"State": "Disabled", "Health": "OK"}},
+		path + "/Storage":                                 map[string]any{"Members": []any{map[string]string{"@odata.id": path + "/Storage/1"}}},
+		path + "/Storage/1":                               map[string]any{"Drives": l.drives()},
+		"/redfish/v1/Chassis/1/Drives/0":                  map[string]any{"Name": "disk-0", "CapacityBytes": diskBytes, "Status": l.health("disk-0")},
+		path + "/SimpleStorage":                           map[string]any{"Members": []any{map[string]string{"@odata.id": path + "/SimpleStorage/S0"}}},
+		path + "/SimpleStorage/S0":                        map[string]any{"Id": "S0", "Devices": []any{map[string]any{"Name": "disk-0", "CapacityBytes": diskBytes, "Status": l.health("disk-0")}}},
+		path + "/EthernetInterfaces":                      map[string]any{"Members": []any{map[string]string{"@odata.id": path + "/EthernetInterfaces/NIC0"}}},
+		path + "/EthernetInterfaces/NIC0":                 map[string]any{"Id": "NIC0", "MACAddress": mac, "SpeedMbps": 1000},
+		"/redfish/v1/Systems":                             map[string]any{"Members": []any{map[string]string{"@odata.id": path}}},
+		path: map[string]any{"@odata.id": path, "Id": "A", "UUID": uuid, "PowerState": l.power, "SerialNumber": l.serial, "Status": l.health("System"),
+			"Processors": map[string]string{"@odata.id": path + "/Processors"}, "Memory": map[string]string{"@odata.id": path + "/Memory"},
+			"SimpleStorage": map[string]string{"@odata.id": path + "/SimpleStorage"}, "EthernetInterfaces": map[string]string{"@odata.id": path + "/EthernetInterfaces"},
+			"Storage": l.storageLink(path),
 			"Boot":    map[string]any{"BootSourceOverrideEnabled": l.enabled, "BootSourceOverrideTarget": l.target, "BootSourceOverrideMode": "Legacy", "BootSourceOverrideTarget@Redfish.AllowableValues": []string{"Pxe", "Hdd"}},
 			"Actions": map[string]any{"#ComputerSystem.Reset": map[string]any{"target": path + "/Actions/ComputerSystem.Reset", "ResetType@Redfish.AllowableValues": []string{"On", "ForceOff"}}}},
 	}
@@ -128,9 +180,35 @@ func (l *lab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(doc)
 }
 
+// awaitSighting waits until the worker has stored a sighting of the console
+// without the receipt at or after moved. A worker stores its first sighting
+// at once and then at least every burnin.PersistEvery of store time, so a
+// shorter move waits only for the first one. A move of exactly PersistEvery
+// is stored because real time also passes between the polls.
+func (l *lab) awaitSighting(moved time.Time) {
+	short := l.burnTime < burnin.PersistEvery
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		var record burnin.Record
+		if _, err := l.store.GetRecord(device, burnin.Records, l.operation, &record); err != nil {
+			l.t.Error(err)
+			return
+		}
+		if short && !record.AbsentAt.IsZero() || !record.AbsentAt.Before(moved) {
+			return
+		}
+		if time.Now().After(deadline) {
+			l.t.Error("the worker never polled the console on the moved clock")
+			return
+		}
+	}
+}
+
 // boot runs the armed boot, as the server and the boot server would.
 func (l *lab) boot(target string) {
 	time.Sleep(30 * time.Millisecond)
+	if l.silent {
+		return
+	}
 	var boot Boot
 	if _, err := l.store.GetRecord(device, "boot", l.operation, &boot); err != nil {
 		l.t.Error(err)
@@ -138,6 +216,24 @@ func (l *lab) boot(target string) {
 	}
 	var line string
 	switch {
+	case target == "Pxe" && boot.Mode == "burnin":
+		l.mu.Lock()
+		l.skew += l.pxeTime
+		l.mu.Unlock()
+		l.deliver()
+		l.mu.Lock()
+		result := l.burnIn
+		l.skew += l.burnTime
+		moved := time.Now().Add(l.skew)
+		l.mu.Unlock()
+		// Let the worker see the console without the receipt on the moved
+		// clock before the receipt appears, as it would while a real burn-in
+		// ran. A sleep alone races the worker's poll on a loaded machine.
+		l.awaitSighting(moved)
+		line = fmt.Sprintf("FLEET-BURNIN:%s:%s", boot.Receipt, result)
+		for range l.receipts - 1 {
+			line += fmt.Sprintf("\nFLEET-BURNIN:%s:%s", boot.Receipt, result)
+		}
 	case target == "Pxe" && boot.Mode == "wipe":
 		l.deliver()
 		line = fmt.Sprintf("FLEET-WIPED:%s:%d", boot.Receipt, diskBytes)
@@ -147,22 +243,76 @@ func (l *lab) boot(target string) {
 	case target == "Hdd":
 		line = "FLEET-DISK-BOOT:" + boot.Receipt
 	}
+	if l.beforeReceipt != nil {
+		l.beforeReceipt()
+	}
 	file, err := os.OpenFile(l.console, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err == nil {
 		fmt.Fprintln(file, line)
 		file.Close()
+	}
+	if l.afterReceipt != nil {
+		l.afterReceipt()
 	}
 	l.mu.Lock()
 	l.power = "Off"
 	l.mu.Unlock()
 }
 
+func (l *lab) storageLink(path string) any {
+	if !l.both && !l.emptyStorage {
+		return nil
+	}
+	return map[string]string{"@odata.id": path + "/Storage"}
+}
+
+func (l *lab) drives() []any {
+	if l.emptyStorage {
+		return []any{}
+	}
+	return []any{map[string]string{"@odata.id": "/redfish/v1/Chassis/1/Drives/0"}, map[string]string{"@odata.id": "/redfish/v1/Chassis/1/Drives/0"}}
+}
+
+func (l *lab) dimms(path string) []any {
+	members := []any{map[string]string{"@odata.id": path + "/Memory/DIMM0"}}
+	if l.disabledDIMM {
+		members = append(members, map[string]string{"@odata.id": path + "/Memory/DIMM1"})
+	}
+	return members
+}
+
+func (l *lab) effectCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.effects
+}
+
+func (l *lab) setUnhealthy(component string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.unhealthy = component
+}
+
+func (l *lab) health(component string) map[string]string {
+	if component == "DIMM0" && l.noHealth {
+		return map[string]string{"State": "Enabled"}
+	}
+	if component == l.unhealthy {
+		return map[string]string{"State": "Enabled", "Health": "Critical"}
+	}
+	return map[string]string{"State": "Enabled", "Health": "OK"}
+}
+
 func (l *lab) deliver() {
 	dir := BootDirectory(l.bootRoot, l.operation)
 	os.MkdirAll(dir, 0o700)
-	log := "t admitted boot.ipxe bytes=1\n"
+	// The boot server logs on the site's clock, which the store shares.
+	l.mu.Lock()
+	at := time.Now().Add(l.skew).UTC().Format(time.RFC3339)
+	l.mu.Unlock()
+	log := at + " admitted boot.ipxe bytes=1\n"
 	for _, name := range []string{"boot.ipxe", "kernel", "installer.gz"} {
-		log += "t write-complete " + name + " bytes=1\n"
+		log += at + " write-complete " + name + " bytes=1\n"
 	}
 	os.WriteFile(filepath.Join(dir, "boot-delivery.log"), []byte(log), 0o600)
 }
@@ -194,7 +344,7 @@ func runner(t *testing.T, l *lab) *site.Runner {
 	return &site.Runner{
 		Site: "site-example-a", Store: store, Results: site.NewResults(store),
 		Access: site.RedfishAccess{Credentials: credentials{pin: l.pin()},
-			Targets: site.StaticTargets{device: {Device: "server-example-001", Endpoint: l.server.URL, SystemID: "A", SystemUUID: uuid, MAC: mac, DiskBytes: diskBytes, Console: filepath.Base(l.console)}}},
+			Targets: site.StaticTargets{device: {Device: "server-example-001", Endpoint: l.server.URL, SystemID: "A", SystemUUID: uuid, DiskBytes: diskBytes, Console: filepath.Base(l.console)}}},
 		Kinds: map[string]site.Kind{"DeviceInstallation": Installation{config}, "DeviceWipe": Wipe{config}},
 		Poll:  10 * time.Millisecond,
 	}
@@ -214,7 +364,7 @@ func assignment(l *lab, kind, uid string, fence int64, spec any) site.Assignment
 }
 
 func installSpec() ops.DeviceInstallationSpec {
-	return ops.DeviceInstallationSpec{Image: ops.ImageInput{Name: "debian-12", Digest: "sha256:" + strings.Repeat("a", 64), FirmwareModes: []string{"BIOS"}}, BootInterface: "primary", TargetDisks: []string{"disk-0"}}
+	return ops.DeviceInstallationSpec{Image: ops.ImageInput{Name: "debian-12", Digest: "sha256:" + strings.Repeat("a", 64), FirmwareModes: []string{"BIOS"}}, BootInterface: "primary", TargetDisks: []string{"disk-0"}, Delivery: ops.DeliveryInput{Method: ops.DeliveryNetworkBoot}}
 }
 
 // TestAnImageForAnotherFirmwareModeSendsNothing reads the mode the server
@@ -250,10 +400,28 @@ func TestInstallationRunsBothPhasesWithOneOnEach(t *testing.T) {
 	}
 }
 
+// TestNetworkBootNeedsNoWorkerIdentity runs a network boot install and a
+// wipe while the site worker's media identity cannot be read: neither reads
+// it, and both succeed.
+func TestNetworkBootNeedsNoWorkerIdentity(t *testing.T) {
+	l := newLab(t)
+	r := runner(t, l)
+	access := r.Access.(site.RedfishAccess)
+	access.MediaIdentity = failingIdentity{}
+	r.Access = access
+	if result, err := r.Run(context.Background(), assignment(l, "DeviceInstallation", "op-nb-identity", 1, installSpec())); err != nil || result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("install = %+v, %v", result, err)
+	}
+	spec := ops.DeviceWipeSpec{Step: 1, CleaningPolicyDigest: "sha256:" + strings.Repeat("b", 64), TargetDisks: []string{"disk-0"}, BootInterface: "primary"}
+	if result, err := r.Run(context.Background(), assignment(l, "DeviceWipe", "op-wipe-identity", 2, spec)); err != nil || result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("wipe = %+v, %v", result, err)
+	}
+}
+
 func TestWipeChecksTheEnrolledDisk(t *testing.T) {
 	l := newLab(t)
 	r := runner(t, l)
-	spec := ops.DeviceWipeSpec{Step: 1, CleaningPolicyDigest: "sha256:" + strings.Repeat("b", 64), TargetDisks: []string{"disk-0"}}
+	spec := ops.DeviceWipeSpec{Step: 1, CleaningPolicyDigest: "sha256:" + strings.Repeat("b", 64), TargetDisks: []string{"disk-0"}, BootInterface: "primary"}
 	result, err := r.Run(context.Background(), assignment(l, "DeviceWipe", "op-wipe", 1, spec))
 	if err != nil {
 		t.Fatal(err)
@@ -304,6 +472,25 @@ func TestAnInterruptedWorkerResumesWithoutASecondOn(t *testing.T) {
 	}
 	if second.Phase != ops.PhaseSucceeded || l.onCount() != 2 {
 		t.Fatalf("resumed result = %+v, %d power-ons, want one per phase", second, l.onCount())
+	}
+}
+
+func TestAWorkerStoppedAtItsDeadlineClosesItsAdmission(t *testing.T) {
+	l := newLab(t)
+	l.silent = true
+	r := runner(t, l)
+	a := assignment(l, "DeviceInstallation", "00000000-0000-4000-8000-000000000301", 2, installSpec())
+	a.Deadline = time.Now().Add(2 * time.Second)
+	result, err := r.Run(context.Background(), a)
+	if err != nil || result.Phase != ops.PhaseOutcomeUnknown || result.Reason != site.ReasonDeadline {
+		t.Fatalf("install past its deadline = %+v, %v", result, err)
+	}
+	var boot Boot
+	if found, err := r.Store.GetRecord(device, bootRecords, a.Key(), &boot); err != nil || !found || !boot.Closed || boot.Phase != "" {
+		t.Fatalf("admission after the deadline = %+v, %v, %v", boot, found, err)
+	}
+	if _, open, _ := OpenAdmission(r.Store, mac, time.Now()); open {
+		t.Fatal("a worker stopped at its deadline left its admission open")
 	}
 }
 
