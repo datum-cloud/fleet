@@ -180,21 +180,19 @@ func (l *lab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // awaitSighting waits until the worker has stored a sighting of the console
-// without the receipt at or after moved. A worker stores a sighting at least
-// every burnin.PersistEvery of store time, so a shorter move has nothing new
-// to wait for and gets a short pause instead.
+// without the receipt at or after moved. A worker stores its first sighting
+// at once and then at least every burnin.PersistEvery of store time, so a
+// shorter move waits only for the first one. A move of exactly PersistEvery
+// is stored because real time also passes between the polls.
 func (l *lab) awaitSighting(moved time.Time) {
-	if l.burnTime < burnin.PersistEvery {
-		time.Sleep(50 * time.Millisecond)
-		return
-	}
+	short := l.burnTime < burnin.PersistEvery
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		var record burnin.Record
 		if _, err := l.store.GetRecord(device, burnin.Records, l.operation, &record); err != nil {
 			l.t.Error(err)
 			return
 		}
-		if !record.AbsentAt.Before(moved) {
+		if short && !record.AbsentAt.IsZero() || !record.AbsentAt.Before(moved) {
 			return
 		}
 		if time.Now().After(deadline) {
