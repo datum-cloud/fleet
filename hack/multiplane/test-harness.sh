@@ -8,6 +8,7 @@ python3 -m py_compile "$root"/hack/multiplane/*.py
 python3 "$root"/hack/multiplane/test-k8s-evidence.py "$root"
 python3 "$root"/hack/multiplane/test-redfish.py "$root"
 python3 "$root"/hack/multiplane/test-interrupt.py "$root"
+python3 "$root"/hack/multiplane/test-lock.py "$root"
 python3 "$root"/hack/multiplane/test-kind-create.py "$root"
 python3 "$root"/hack/multiplane/test-snapshot.py "$root"
 python3 -m py_compile "$root"/hack/redfish-lab/*.py
