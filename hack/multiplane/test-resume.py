@@ -62,7 +62,9 @@ with tempfile.TemporaryDirectory() as t:
 
     # A failed run resumes at its failed phase by default, found by prefix.
     s = retained(tmp)
+    (s / 'evidence/failure-snapshot.json').write_text('original snapshot')
     r = run(['resume-plan', '--target', 'fleet-mp-0000beef'], env)
+    check('preserves failure snapshot', (s / 'evidence/failure-snapshot-attempt0.json').read_text() == 'original snapshot')
     check('plans a failed run', r.returncode == 0 and r.stdout.split() == [str(s), 'release'], r.stdout + r.stderr)
     record = json.loads((s / 'resume.json').read_text())
     check('records the attempt', record['attempt'] == 1 and record['from'] == 'release' and record['previousStatus'] == 'failed', str(record))

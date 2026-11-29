@@ -62,9 +62,10 @@ func (r *Runner) RecoveryMismatch(ctx context.Context) error {
 			return err
 		}
 		recovery = &ops.DeviceRecovery{
-			ObjectMeta: metav1.ObjectMeta{GenerateName: Device + "-recovery-", Namespace: DeviceNamespace, Labels: map[string]string{recoveryMismatchLabel: "recovery-mismatch"}},
+			ObjectMeta: metav1.ObjectMeta{GenerateName: Device + "-recovery-", Namespace: DeviceNamespace, Labels: map[string]string{
+				recoveryMismatchLabel: "recovery-mismatch", ops.LabelDeviceUID: string(device.UID)}},
 			Spec: ops.DeviceRecoverySpec{
-				OperationEnvelope: ops.OperationEnvelope{Creator: creator, DeviceRef: ops.DeviceReference{Name: device.Name, UID: string(device.UID)},
+				OperationEnvelope: ops.OperationEnvelope{Creator: creator, DeviceRef: ops.DeviceReference{Name: device.Name},
 					Authority: ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "synthetic acceptance: a recovery for another hold"}}},
 				Decision: ops.DecisionSettle,
 				Hold:     &ops.HeldOperationReference{Kind: hold.Kind, Name: hold.Name, Fence: hold.Fence + 1000},
@@ -92,7 +93,7 @@ func (r *Runner) RecoveryMismatch(ctx context.Context) error {
 	if err := r.Provider.API.Get(ctx, client.ObjectKey{Namespace: DeviceNamespace, Name: Device}, after); err != nil {
 		return err
 	}
-	if after.Spec.Fence != before.Spec.Fence || after.Spec.RecoveryHold == nil || after.Spec.RecoveryHold.UID != hold.UID || after.Spec.ActiveOperation != nil {
+	if after.Spec.Fence != before.Spec.Fence || after.Spec.RecoveryHold == nil || !sameHold(after.Spec.RecoveryHold, hold) || after.Spec.ActiveOperation != nil {
 		return fmt.Errorf("%w: the refused recovery changed custody", errTerminal)
 	}
 	if recovery.Status.Fence != 0 || recovery.Status.AdmittedAt != nil {
@@ -100,6 +101,12 @@ func (r *Runner) RecoveryMismatch(ctx context.Context) error {
 	}
 	fmt.Printf("recovery-mismatch: refused %s; fence %d and the hold unchanged\n", recovery.Status.Reason, after.Spec.Fence)
 	return nil
+}
+
+// sameHold reports whether two recovery holds name the same operation
+// admission: kind, name and fence.
+func sameHold(a, b *ops.RecoveryHold) bool {
+	return a.Kind == b.Kind && a.Name == b.Name && a.Fence == b.Fence
 }
 
 // ProbeUnallocatable tries to allocate consumer A's Machine while custody
@@ -132,19 +139,17 @@ func (r *Runner) ProbeUnallocatable(ctx context.Context) error {
 }
 
 // TenantIsolation runs while consumer A holds the Device and consumer B
-// holds nothing. B's project has no Device API at all; the allocator refuses
-// to install for B; and an installation the Metal provider names for B's
-// allocation, which never held the Device, is refused before anything is
-// delivered, with custody's fence unchanged.
+// holds nothing. B's project serves no Device API, and an installation the
+// Metal provider names for B's allocation, which never held the Device, is
+// refused by custody admission for HolderMismatch before anything is
+// delivered, with custody's fence unchanged. The holder check is the guard
+// this proves.
 func (r *Runner) TenantIsolation(ctx context.Context) error {
 	if err := r.Consumers[1].API.List(ctx, &ops.DeviceCustodyList{}); !meta.IsNoMatchError(err) && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("%w: a consumer project serves Device custody: %v", errTerminal, err)
 	}
 	if err := r.Consumers[1].API.List(ctx, &ops.DeviceInstallationList{}); !meta.IsNoMatchError(err) && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("%w: a consumer project serves Device operations: %v", errTerminal, err)
-	}
-	if _, _, _, _, err := r.installation(ctx, 1); !errors.Is(err, errNoActiveAllocation) {
-		return fmt.Errorf("%w: installing for a consumer that holds nothing was not refused for its missing allocation: %v", errTerminal, err)
 	}
 	q, err := r.request(ctx, 1)
 	if err != nil {
@@ -171,18 +176,20 @@ func (r *Runner) TenantIsolation(ctx context.Context) error {
 		return err
 	}
 	// B's allocation takes this name once B reuses the Device, so the refused
-	// installation carries a synthetic request UID to keep its name apart
-	// from B's later installation.
+	// installation names a synthetic Installation UID to keep its name apart
+	// from B's later installation. It labels the current Device incarnation,
+	// as the Metal provider does, so admission reaches the holder check.
 	const request = "00000000-0000-4000-8000-000000000174"
 	operation := &ops.DeviceInstallation{}
 	key := client.ObjectKey{Namespace: DeviceNamespace, Name: custody.InstallationName(unheld, request)}
 	if err := r.Provider.API.Get(ctx, key, operation); apierrors.IsNotFound(err) {
 		operation = &ops.DeviceInstallation{
-			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
+			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, Labels: map[string]string{
+				ops.LabelDeviceUID: string(device.UID), ops.LabelInstallationUID: request}},
 			Spec: ops.DeviceInstallationSpec{
-				OperationEnvelope: ops.OperationEnvelope{Creator: r.Allocator.ProviderCreator, DeviceRef: ops.DeviceReference{Name: device.Name, UID: string(device.UID)},
+				OperationEnvelope: ops.OperationEnvelope{Creator: r.Allocator.ProviderCreator, DeviceRef: ops.DeviceReference{Name: device.Name},
 					Authority: ops.Authority{AllocationRef: &ops.LocalReference{Name: unheld}}},
-				RequestUID: request, Image: image, BootInterface: "primary", TargetDisks: []string{"disk-0"},
+				Image: image, BootInterface: "primary", TargetDisks: []string{"disk-0"}, Delivery: ops.DeliveryInput{Method: ops.DeliveryNetworkBoot},
 			},
 		}
 		if err := r.Provider.API.Create(ctx, operation); err != nil {
@@ -205,6 +212,6 @@ func (r *Runner) TenantIsolation(ctx context.Context) error {
 	if after.Spec.Fence != before.Spec.Fence || after.Spec.ActiveOperation != nil || operation.Status.Fence != 0 {
 		return fmt.Errorf("%w: the refused installation changed custody", errTerminal)
 	}
-	fmt.Println("tenant-isolation: consumer B's project has no Device API; the allocator refused to install for it; an installation for its unheld allocation was refused for HolderMismatch with the fence unchanged")
+	fmt.Println("tenant-isolation: consumer B's project has no Device API; an installation for its unheld allocation was refused for HolderMismatch with the fence unchanged")
 	return nil
 }

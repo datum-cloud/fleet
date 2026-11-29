@@ -66,7 +66,8 @@ with tempfile.TemporaryDirectory() as t:
         (s / 'prefix').write_text(prefix + '\n')
         if result:
             r = s / 'evidence/result.json'
-            r.write_text(json.dumps({'status': status}))
+            r.write_text(json.dumps({'status': status, 'exitCode': 0, 'custody': 'released and verified'}))
+            (s / 'evidence/summary.json').write_text(json.dumps({'acceptance': 'evidence-verified'}))
             os.utime(r, (time.time() - age, time.time() - age))
         if stopped is not None or running:
             for suffix in ('cell-control-plane', 'registry'):
@@ -107,18 +108,18 @@ with tempfile.TemporaryDirectory() as t:
         check('dry run removes nothing', all(p.exists() for p in (passed, failed)) and 'teardown' not in trace.read_text()
               and not any('rm' in json.loads(l)[:1] for l in trace.read_text().splitlines()))
         dry = json.loads((mine / 'evidence/cleanup.json').read_text())
-        check('dry run reports what it would remove', sorted(x['prefix'] for x in dry['removed']) == ['fleet-mp-00000001', 'fleet-mp-00000002', 'fleet-mp-0000000a'],
+        check('dry run reports what it would remove', sorted(x['prefix'] for x in dry['removed']) == ['fleet-mp-00000001'],
               str(dry['removed']))
 
         r = cleanup()
         check('cleanup succeeds', r.returncode == 0, r.stderr)
         check('an old passed run is removed', not passed.exists())
-        check('an old failed run is torn down then removed', not failed.exists() and ('teardown %s --discard-unknown' % (runs / '.fleet-multiplane-removing.Faild1')) in trace.read_text(), trace.read_text())
+        check('an old failed run is preserved', failed.exists() and 'Faild1' not in trace.read_text(), trace.read_text())
         for name, s in (('recent', recent), ('without a result', noresult), ('with a running container', running), ('holding the lock', holder),
                         ('queued', queued), ('named by a live process', live), ('doing the cleanup', mine)):
             check('a run %s is kept' % name, s.exists() and str(s) not in trace.read_text().replace('fleet-multiplane.Faild1', ''))
         left = {c['name'] for c in json.loads(db.read_text())}
-        check('old orphaned stopped containers are removed', 'fleet-mp-0000000a-cell-control-plane' not in left)
+        check('old orphaned stopped containers are preserved', 'fleet-mp-0000000a-cell-control-plane' in left)
         check('recent and running orphans are kept', {'fleet-mp-0000000b-cell-control-plane', 'fleet-mp-0000000c-cell-control-plane'} <= left)
         check('other containers are never touched', 'fleet-local-0123456789ab' in left and 'fleet-local' not in trace.read_text())
         touched = [json.loads(l) for l in trace.read_text().splitlines() if l.startswith('[')]
@@ -148,7 +149,8 @@ with tempfile.TemporaryDirectory() as t:
         (s / 'evidence').mkdir(parents=True)
         (s / 'prefix').write_text(prefix + '\n')
         r = s / 'evidence/result.json'
-        r.write_text(json.dumps({'status': 'failed', 'failedPhase': 'release'}))
+        r.write_text(json.dumps({'status': 'passed', 'exitCode': 0, 'custody': 'released and verified'}))
+        (s / 'evidence/summary.json').write_text(json.dumps({'acceptance': 'evidence-verified'}))
         os.utime(r, (time.time() - 2 * DAY, time.time() - 2 * DAY))
         if with_containers:
             containers.append({'name': prefix + '-cell-control-plane', 'state': 'exited', 'finishedAt': stamp(2 * DAY)})
@@ -191,13 +193,13 @@ with tempfile.TemporaryDirectory() as t:
     r = cleanup(None, '--max-teardowns', '2')
     record = json.loads((mine / 'evidence/cleanup.json').read_text())
     kept = {k['what']: k['why'] for k in record['kept']}
-    check('an interrupted earlier cleanup is finished', not tomb.exists())
+    check('an unverified tombstone is preserved', tomb.exists())
     check('a run being resumed is kept', resuming.exists() and kept.get(resuming.name) == 'being resumed', str(kept))
     check('a failed teardown keeps the run, recorded', (runs / '.fleet-multiplane-removing.Brokn1').exists()
           and kept.get('.fleet-multiplane-removing.Brokn1', '').startswith('teardown failed'), str(kept))
     check('the teardown budget bounds the work', sum(1 for p in (first, second) if p.exists()) == 1 and 'teardown budget for this cleanup spent' in kept.values(), str(kept))
     check('a run without containers still stops its coordinator', not bare.exists() and ('coordinator stop %s' % (runs / '.fleet-multiplane-removing.Bare01')) in trace.read_text())
-    check('removed runs record their status', all(x.get('status') == 'failed' and x.get('failedPhase') == 'release' for x in record['removed'] if 'state' in x and not x.get('resumedCleanup')),
+    check('removed runs record their status', all(x.get('status') == 'passed' and x.get('failedPhase') is None for x in record['removed'] if 'state' in x and not x.get('resumedCleanup')),
           str(record['removed']))
     left = {c['name'] for c in json.loads(db.read_text())}
     check('a never-started orphan is kept', 'fleet-mp-00000017-registry' in left)

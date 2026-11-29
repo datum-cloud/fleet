@@ -40,6 +40,41 @@ type hypervisor struct {
 	stuck bool
 	// exited makes destroy fail because the guest exited first.
 	exited bool
+	// burnInFails makes a burn-in guest report a failure.
+	burnInFails bool
+	// burnIn, when set, scripts a burn-in guest instead of letting it
+	// report at once. It is called on each domain list while the guest
+	// runs, with the number of lists so far, and says whether the guest now
+	// prints its receipt and whether it stops.
+	burnIn      func(lists int) (receipt, stop bool)
+	burnInLists int
+	// pending is a scripted burn-in guest's receipt line, by domain.
+	pending map[string]string
+	// admission returns the open boot admission a network-booted guest's
+	// boot script carries, as the boot server would serve it.
+	admission func() (Boot, bool)
+}
+
+// finish prints every scripted guest's receipt and stops it, as a guest
+// that reported while no worker watched.
+func (h *hypervisor) finish() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for name := range h.running {
+		h.print(name)
+		delete(h.running, name)
+	}
+}
+
+func (h *hypervisor) print(name string) {
+	if line, ok := h.pending[name]; ok {
+		file, err := os.OpenFile(h.running[name], os.O_APPEND|os.O_WRONLY, 0o600)
+		if err == nil {
+			_, _ = file.WriteString(line + "\n")
+			file.Close()
+		}
+		delete(h.pending, name)
+	}
 }
 
 var receiptArg = regexp.MustCompile(`fleet.receipt=([0-9a-f]{64})`)
@@ -59,7 +94,20 @@ func (h *hypervisor) run(_ context.Context, _ string, args ...string) (string, e
 		log := regexp.MustCompile(`<serial type='file'><source path='([^']+)'/>`).FindStringSubmatch(xml)[1]
 		marker := "FLEET-DISK-BOOT:"
 		receipt := ""
-		if match := receiptArg.FindStringSubmatch(xml); match != nil {
+		if strings.Contains(xml, "<boot dev='network'/>") && h.admission != nil {
+			// The firmware fetches the boot script, which carries the
+			// admission's receipt and mode.
+			if boot, ok := h.admission(); ok {
+				xml += " fleet.receipt=" + boot.Receipt + modeArgs(boot)
+			}
+		}
+		if match := receiptArg.FindStringSubmatch(xml); match != nil && strings.Contains(xml, "fleet.mode=burnin") {
+			result := "passed"
+			if h.burnInFails {
+				result = "failed"
+			}
+			marker, receipt = "FLEET-BURNIN:", match[1]+":"+result
+		} else if match != nil {
 			marker, receipt = "FLEET-INSTALLED:", match[1]
 		} else {
 			// The disk boot prints the receipt the installer wrote.
@@ -72,11 +120,19 @@ func (h *hypervisor) run(_ context.Context, _ string, args ...string) (string, e
 		if h.noReceipt {
 			console = "booting\n"
 		}
+		scripted := marker == "FLEET-BURNIN:" && h.burnIn != nil
+		if scripted {
+			console = "booting\n"
+			if h.pending == nil {
+				h.pending = map[string]string{}
+			}
+			h.pending[name], h.burnInLists = marker+receipt, 0
+		}
 		if err := os.WriteFile(log, []byte(console), 0o600); err != nil {
 			return "", err
 		}
 		h.running[name] = log
-		if !h.hold {
+		if !h.hold && !scripted {
 			delete(h.running, name)
 		}
 	case "destroy":
@@ -88,11 +144,27 @@ func (h *hypervisor) run(_ context.Context, _ string, args ...string) (string, e
 			delete(h.running, args[1])
 		}
 	case "list":
+		for name := range h.running {
+			if _, ok := h.pending[name]; !ok {
+				continue
+			}
+			h.burnInLists++
+			receipt, stop := h.burnIn(h.burnInLists)
+			if receipt {
+				h.print(name)
+			}
+			if stop {
+				h.print(name)
+				delete(h.running, name)
+			}
+		}
 		var names []string
 		for name := range h.running {
 			names = append(names, name)
 		}
 		return strings.Join(names, "\n"), nil
+	case "net-dhcp-leases":
+		return guestMAC + " 192.168.77.2/24", nil
 	}
 	return "", nil
 }
@@ -103,6 +175,7 @@ type rig struct {
 	runner *site.Runner
 	config Config
 	vm     *hypervisor
+	clock  *clock
 }
 
 func newRig(t *testing.T) *rig {
@@ -128,21 +201,21 @@ func (r *rig) assignment(kind, uid string, fence int64, spec any) site.Assignmen
 	inputs, _ := json.Marshal(spec)
 	digest, _ := custody.SpecDigest(spec)
 	now := time.Now().UTC()
-	return site.Assignment{Device: device, Operation: ops.OperationReference{Kind: kind, Name: "op-" + uid[len(uid)-3:], UID: uid}, Fence: fence, AdmittedAt: now, Deadline: now.Add(30 * time.Second),
+	return site.Assignment{Device: device, Operation: ops.OperationReference{Kind: kind, Name: "op-" + uid[len(uid)-3:]}, Fence: fence, AdmittedAt: now, Deadline: now.Add(30 * time.Second),
 		Snapshot: ops.DeviceSnapshot{BMCEndpoint: "https://[2001:db8::1]", SystemUUID: "00000000-0000-4000-8000-000000000001", BootMACAddress: "02:00:00:00:00:01", BMCPublicKeySHA256: key}, InputDigest: digest, Inputs: inputs}
 }
 
 func envelope() ops.OperationEnvelope {
-	return ops.OperationEnvelope{Creator: ops.Creator{Username: "provider", UID: "u"}, DeviceRef: ops.DeviceReference{Name: "server-example-001", UID: "d"}, Authority: ops.Authority{AllocationRef: &ops.LocalReference{Name: "alloc-example"}}}
+	return ops.OperationEnvelope{Creator: ops.Creator{Username: "provider", UID: "u"}, DeviceRef: ops.DeviceReference{Name: "server-example-001"}, Authority: ops.Authority{AllocationRef: &ops.LocalReference{Name: "alloc-example"}}}
 }
 
 func installSpec() ops.DeviceInstallationSpec {
 	name, digest, _ := strings.Cut(image, "@")
-	return ops.DeviceInstallationSpec{OperationEnvelope: envelope(), RequestUID: "r", Image: ops.ImageInput{Name: name, Digest: digest}, BootInterface: "primary", TargetDisks: []string{"disk-0"}}
+	return ops.DeviceInstallationSpec{OperationEnvelope: envelope(), Image: ops.ImageInput{Name: name, Digest: digest}, BootInterface: "primary", TargetDisks: []string{"disk-0"}, Delivery: ops.DeliveryInput{Method: ops.DeliveryNetworkBoot}}
 }
 
 func wipeSpec() ops.DeviceWipeSpec {
-	return ops.DeviceWipeSpec{OperationEnvelope: envelope(), Step: 1, CleaningPolicyDigest: "sha256:" + key, TargetDisks: []string{"disk-0"}}
+	return ops.DeviceWipeSpec{OperationEnvelope: envelope(), Step: 1, CleaningPolicyDigest: "sha256:" + key, TargetDisks: []string{"disk-0"}, BootInterface: "primary"}
 }
 
 // TestInstallThenWipe installs directly, proves each phase by its receipt,
@@ -312,7 +385,7 @@ func TestAWorkerStoppedAtItsDeadlineClosesItsAdmission(t *testing.T) {
 		t.Fatalf("install past its deadline = %+v, %v", result, err)
 	}
 	var boot Boot
-	if found, err := r.store.GetRecord(device, bootRecords, Key(assignment.Operation.UID), &boot); err != nil || !found || boot.Open || !boot.Closed {
+	if found, err := r.store.GetRecord(device, bootRecords, Key(assignment.Key()), &boot); err != nil || !found || boot.Open || !boot.Closed {
 		t.Fatalf("admission after the deadline = %+v, %v, %v", boot, found, err)
 	}
 }
@@ -331,7 +404,84 @@ func TestAFailedNetworkBootClosesItsAdmission(t *testing.T) {
 		t.Fatalf("install without a receipt = %+v, %v", result, err)
 	}
 	var boot Boot
-	if found, err := r.store.GetRecord(device, bootRecords, Key(assignment.Operation.UID), &boot); err != nil || !found || boot.Open || !boot.Closed {
+	if found, err := r.store.GetRecord(device, bootRecords, Key(assignment.Key()), &boot); err != nil || !found || boot.Open || !boot.Closed {
 		t.Fatalf("admission after the failure = %+v, %v, %v", boot, found, err)
+	}
+}
+
+// TestAnInstallationResumesOnlyUnderItsBoundAccelerator starts an install
+// under TCG; a replacement worker configured for KVM boots nothing, and its
+// journaled boot admission still names TCG.
+func TestAnInstallationResumesOnlyUnderItsBoundAccelerator(t *testing.T) {
+	r := newRig(t)
+	r.vm.hold = true
+	tcg := r.config
+	tcg.Accelerator = "tcg"
+	r.runner.Kinds["DeviceInstallation"] = Installation{tcg}
+	assignment := r.assignment("DeviceInstallation", "00000000-0000-4000-8000-000000000210", 2, installSpec())
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = r.runner.Run(ctx, assignment)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		r.vm.mu.Lock()
+		creates := r.vm.creates
+		r.vm.mu.Unlock()
+		if creates == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the installer never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	r.vm.mu.Lock()
+	r.vm.hold = false
+	for name := range r.vm.running {
+		delete(r.vm.running, name)
+	}
+	r.vm.mu.Unlock()
+	var boot Boot
+	if found, err := r.store.GetRecord(device, bootRecords, Key(assignment.Key()), &boot); err != nil || !found || boot.Accelerator != "tcg" {
+		t.Fatalf("boot admission = %+v, %v, %v", boot, found, err)
+	}
+	kvm := r.config
+	kvm.Accelerator = "kvm"
+	r.runner.Kinds["DeviceInstallation"] = Installation{kvm}
+	// The boot already began under TCG, so the outcome is unknown, never
+	// a second boot under KVM.
+	if result, err := r.runner.Run(context.Background(), assignment); err != nil || result.Phase != ops.PhaseOutcomeUnknown {
+		t.Fatalf("install resumed under another accelerator = %+v, %v", result, err)
+	}
+	if r.vm.creates != 1 {
+		t.Fatalf("boots = %d, want only the TCG installer", r.vm.creates)
+	}
+}
+
+// TestANewInstallationBindsItsWorkersAccelerator records the accelerator in
+// the boot admission and defines the guest with the matching domain type.
+func TestANewInstallationBindsItsWorkersAccelerator(t *testing.T) {
+	for accelerator, domainType := range map[string]string{"kvm": "kvm", "tcg": "qemu"} {
+		r := newRig(t)
+		config := r.config
+		config.Accelerator = accelerator
+		r.runner.Kinds["DeviceInstallation"] = Installation{config}
+		assignment := r.assignment("DeviceInstallation", "00000000-0000-4000-8000-000000000211", 2, installSpec())
+		if result, err := r.runner.Run(context.Background(), assignment); err != nil || result.Phase != ops.PhaseSucceeded {
+			t.Fatalf("%s install = %+v, %v", accelerator, result, err)
+		}
+		var boot Boot
+		if found, err := r.store.GetRecord(device, bootRecords, Key(assignment.Key()), &boot); err != nil || !found || boot.Accelerator != accelerator {
+			t.Fatalf("%s boot admission = %+v, %v, %v", accelerator, boot, found, err)
+		}
+		xml, err := os.ReadFile(filepath.Join(config.directory(device, assignment.Key()), "installer.xml"))
+		if err != nil || !strings.HasPrefix(string(xml), "<domain type='"+domainType+"'>") {
+			t.Fatalf("%s installer domain = %.40s, %v", accelerator, xml, err)
+		}
 	}
 }

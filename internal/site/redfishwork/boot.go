@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"go.datum.net/fleet/internal/bootnet"
-	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
 )
 
@@ -38,10 +37,10 @@ type BootServer struct {
 	// BootRoot holds the per-operation delivery evidence and the retained
 	// DHCP reports the workers read.
 	BootRoot string
-	// Enrollment names each Device's provisioning attachment when the
-	// site's DHCP is synchronized.
-	Enrollment redfish.Enrollment
-	Now        func() time.Time
+	// DHCPInstances is the enrollment's expected DHCP instance set. The
+	// reservation feed serves, and retains reports from, only these.
+	DHCPInstances []string
+	Now           func() time.Time
 }
 
 func (b BootServer) now() time.Time {
@@ -122,7 +121,11 @@ func (b BootServer) Handler() http.Handler {
 		var size int64
 		if name == "boot.ipxe" {
 			base := b.Origin + "/" + Key(boot.Operation) + "/" + boot.Token
-			data = []byte(fmt.Sprintf("#!ipxe\nkernel %s/kernel console=ttyS0 rdinit=/init fleet.receipt=%s fleet.mode=%s\ninitrd %s/installer.gz\nboot\n", base, boot.Receipt, boot.Mode, base))
+			args := ""
+			if boot.DurationSeconds > 0 {
+				args = " fleet.duration=" + strconv.FormatInt(boot.DurationSeconds, 10)
+			}
+			data = []byte(fmt.Sprintf("#!ipxe\nkernel %s/kernel console=ttyS0 rdinit=/init fleet.receipt=%s fleet.mode=%s%s\ninitrd %s/installer.gz\nboot\n", base, boot.Receipt, boot.Mode, args, base))
 			size = int64(len(data))
 		} else {
 			// Hash the pinned artifact, then serve the same open file.

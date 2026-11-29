@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"go.datum.net/fleet/internal/allocation"
+	"go.datum.net/fleet/internal/capacity"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
 	"go.datum.net/fleet/internal/site/fixture"
@@ -32,22 +35,33 @@ const syntheticCleaningPolicy = `{"method":"overwrite","disks":"all"}`
 // syntheticCustody builds the allocator, the custody coordinator loop and
 // fixture discovery for synthetic staging. The manager's own identity is the
 // Metal provider; the coordinator and the release controller authenticate
-// with their own tokens, so each component's writes carry its identity.
+// to Milo with their own client certificates, so each component's writes
+// carry its identity.
 func syntheticCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig *rest.Config, flags *managerFlags) (*allocation.Allocator, *delivery.Loop, func(context.Context) error, error) {
 	enrollment, err := readEnrollment(flags.syntheticEnrollmentFile)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	coordinatorConfig := withToken(providerConfig, flags.syntheticCoordinatorTokenFile)
-	releaseConfig := withToken(providerConfig, flags.syntheticReleaseTokenFile)
-	clients := make([]ctrlclient.Client, 3)
-	for index, config := range []*rest.Config{providerConfig, coordinatorConfig, releaseConfig} {
+	coordinatorConfig, err := withClientCert(providerConfig, flags.syntheticCoordinatorCertDir)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("custody coordinator credential: %w", err)
+	}
+	releaseConfig, err := withClientCert(providerConfig, flags.syntheticReleaseCertDir)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("release controller credential: %w", err)
+	}
+	projectorConfig, err := withClientCert(providerConfig, flags.syntheticProjectorCertDir)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("capacity projector credential: %w", err)
+	}
+	clients := make([]ctrlclient.Client, 4)
+	for index, config := range []*rest.Config{providerConfig, coordinatorConfig, releaseConfig, projectorConfig} {
 		// Decisions read through to the API server, never a cache.
 		if clients[index], err = ctrlclient.New(config, ctrlclient.Options{Scheme: scheme}); err != nil {
 			return nil, nil, nil, err
 		}
 	}
-	provider, coordinatorClient, releaseClient := clients[0], clients[1], clients[2]
+	provider, coordinatorClient, releaseClient, projectorClient := clients[0], clients[1], clients[2], clients[3]
 	providerCreator, err := allocation.Creator(ctx, providerConfig)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("identify the Metal provider: %w", err)
@@ -82,7 +96,9 @@ func syntheticCustody(ctx context.Context, scheme *runtime.Scheme, providerConfi
 	}
 	coordinator := &custody.Coordinator{Client: coordinatorClient, Registry: registry, Sites: sites, Config: custody.Config{Namespace: namespace, Principals: principals}}
 	log := ctrl.Log.WithName("custody")
-	loop := &delivery.Loop{Client: coordinatorClient, Coordinator: coordinator, Namespace: namespace,
+	cleaning := func(context.Context, string) (string, error) { return custody.SpecDigest(syntheticCleaningPolicy) }
+	projector := &capacity.Projector{Reader: projectorClient, Writer: projectorClient, Namespace: namespace, Cleaning: cleaning}
+	loop := &delivery.Loop{Client: coordinatorClient, Coordinator: coordinator, Namespace: namespace, Capacity: projector,
 		Courier: &delivery.Courier{Client: coordinatorClient, Registry: registry, Coordinator: coordinator, Sites: sites, Namespace: namespace},
 		OnError: func(err error) { log.Info("coordinator pass incomplete", "error", err.Error()) }}
 	allocator := &allocation.Allocator{
@@ -90,8 +106,10 @@ func syntheticCustody(ctx context.Context, scheme *runtime.Scheme, providerConfi
 		Releaser: releaseClient, ReleaseCreator: releaseCreator,
 		Custody: coordinator, Namespace: namespace,
 		Cleaning: func(string) (string, error) { return custody.SpecDigest(syntheticCleaningPolicy) },
+		Capacity: &capacity.Projector{Reader: provider, Namespace: namespace, Cleaning: cleaning},
 		// The synthetic site enrolls one boot NIC and one disk per Device.
 		BootInterface: "primary", TargetDisks: []string{"disk-0"},
+		Sites: sites,
 	}
 	// Synthetic staging has no BMC discovery. The manager writes fixture
 	// discovery for the synthetic site's Devices instead.
@@ -102,10 +120,19 @@ func syntheticCustody(ctx context.Context, scheme *runtime.Scheme, providerConfi
 	return allocator, loop, discover, nil
 }
 
-func withToken(config *rest.Config, tokenFile string) *rest.Config {
+// withClientCert is the Milo connection of config, the same endpoint and
+// server CA, authenticated only by the client certificate in dir. The
+// directory holds a cert-manager certificate Secret's tls.crt and tls.key.
+// client-go rereads both files, so a renewed certificate is used without a
+// restart; mount the whole Secret, never a subPath.
+func withClientCert(config *rest.Config, dir string) (*rest.Config, error) {
+	certFile, keyFile := filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
+	if _, err := tls.LoadX509KeyPair(certFile, keyFile); err != nil {
+		return nil, fmt.Errorf("load the client certificate in %s: %w", dir, err)
+	}
 	copied := rest.AnonymousClientConfig(config)
-	copied.BearerTokenFile = tokenFile
-	return copied
+	copied.CertFile, copied.KeyFile = certFile, keyFile
+	return copied, nil
 }
 
 func readToken(path string) (string, error) {

@@ -6,6 +6,11 @@ tasks:
     cmds:
       - ./hack/run-standalone-smoke.sh
 
+  boot-network:kea-lab:
+    desc: Prove the site DHCP path with real Kea, the synchronizer and the feed on one container bridge.
+    cmds:
+      - ./hack/boot-network/kea-lab.sh
+
   multiplane:acceptance:
     desc: Fresh local Milo/Karmada/kro/PXE acceptance, every service installed by per-cluster Flux from the checkout, in the task-owned Colima profile (exit 0 pass, 1 fail, 2 preflight, 3 blocked, 4 timeout).
     env:
@@ -22,11 +27,18 @@ tasks:
       - ./hack/multiplane/run.sh --redfish {{.CLI_ARGS}}
 
   multiplane:flux-qualification:
-    desc: "The Flux qualification suite: the same fresh topology and Flux bootstrap, one completed installation, then the GitOps behavior scenarios (graph lifecycle, drift, restart, fail-closed, retention) the acceptance runs no longer repeat (same exit codes)."
+    desc: "The Flux qualification suite: the same fresh topology and Flux bootstrap, one completed installation, then the GitOps behavior scenarios (graph lifecycle, drift, restart, fail-closed) the acceptance runs no longer repeat (same exit codes)."
     env:
       FLEET_MULTIPLANE_INOTIFY: '1024'
     cmds:
       - ./hack/multiplane/run.sh --suite flux-qualification {{.CLI_ARGS}}
+
+  multiplane:media-acceptance:
+    desc: "The Redfish-mode virtual media suite: the worker installs a lab VM over Redfish VirtualMedia from the site's media service, then proves release (same exit codes)."
+    env:
+      FLEET_MULTIPLANE_INOTIFY: '1024'
+    cmds:
+      - ./hack/multiplane/run.sh --redfish --virtual-media {{.CLI_ARGS}}
 
   multiplane:preflight:
     desc: Check local prerequisites and implementation readiness without creating resources.

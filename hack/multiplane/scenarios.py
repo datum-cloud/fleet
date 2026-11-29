@@ -19,8 +19,8 @@ NS, SITE = 'fleet-coordination', 'fleet-site'
 PROVIDER_NS, DEVICE = 'fleet-provider', 'synthetic-device-central-01'
 ASSIGNMENTS = 'coordination.fleet.datumapis.com/role=assignment'
 REDFISH = harness.PROVIDER == 'redfish'
-# The request UID of the tenant-isolation phase's refused installation
-# (internal/multiplane/scenarios.go).
+# The Installation UID the tenant-isolation phase's refused installation
+# labels (internal/multiplane/scenarios.go).
 TENANT_REQUEST = '00000000-0000-4000-8000-000000000174'
 
 
@@ -74,11 +74,26 @@ def bmc_effects(s):
     return redfish_steps.mutating(redfish_steps.audit(s))
 
 
-def handoff_for(s, uid):
+def admitted_key(op):
+    """An operation's site key at the fence custody admitted it, or None
+    before the coordinator recorded the admission."""
+    fence = (op.get('status', {}).get('admission') or {}).get('fence')
+    return harness.operation_key(op['kind'], op['metadata']['name'], fence) if fence else None
+
+
+def handoff_for(s, key):
+    """The assignment handoff for the operation admission with this site key."""
     for h in get(s, 'cell-admin.yaml', '-n', NS, 'get', 'machineallocationhandoffs', '-l', ASSIGNMENTS)['items']:
-        if json.loads(h['spec']['assignmentJSON'])['operation']['uid'] == uid:
+        a = json.loads(h['spec']['assignmentJSON'])
+        if harness.operation_key(a['operation']['kind'], a['operation']['name'], a['fence']) == key:
             return h['metadata']['name']
     return None
+
+
+def same_admission(ref, key):
+    """Whether custody's operation reference (kind, name, fence) names the
+    admission with this site key."""
+    return bool(ref) and harness.operation_key(ref.get('kind', ''), ref.get('name', ''), ref.get('fence', 0)) == key
 
 
 def import_inert(s):
@@ -152,7 +167,8 @@ def contention(s):
     """Custody names the winner's MachineAllocation, and it is the only one."""
     allocations = [a for a in items(s, 'machineallocations') if a['spec']['deviceRef']['name'] == DEVICE]
     winner = get(s, 'consumer-a/management-project.json', '-n', 'default', 'get', 'machine', 'allocation')
-    if len(allocations) != 1 or allocations[0]['spec']['machineRef']['uid'] != winner['metadata']['uid']:
+    # The allocation labels the Machine incarnation it is for.
+    if len(allocations) != 1 or allocations[0]['metadata'].get('labels', {}).get('fleet.datumapis.com/machine-uid') != winner['metadata']['uid']:
         die('expected one MachineAllocation, for consumer-a: %s' % [a['metadata']['name'] for a in allocations])
     holder = custody(s)['spec']['holder']
     if holder['type'] != 'Allocation' or (holder.get('allocationRef') or {}).get('name') != allocations[0]['metadata']['name']:
@@ -166,7 +182,7 @@ def holder_install(s):
     tenant-isolation phase's refused installation."""
     allocation = (custody(s)['spec']['holder'].get('allocationRef') or {}).get('name')
     ops = [o for o in items(s, 'deviceinstallations') if (o['spec']['authority'].get('allocationRef') or {}).get('name') == allocation
-           and o['spec']['requestUID'] != TENANT_REQUEST]
+           and o['metadata'].get('labels', {}).get('fleet.datumapis.com/installation-uid') != TENANT_REQUEST]
     if not allocation or len(ops) != 1:
         die('expected one installation for the held allocation %s, found %d' % (allocation, len(ops)))
     return ops[0]
@@ -176,16 +192,19 @@ def wait_installer(s, step):
     """Record the held allocation's installation and its handoff, and wait
     until it journaled its installer step. It fails at once if the
     installation already ended, so a slow start is reported as itself."""
-    op = holder_install(s)
-    handoff = wait_for(lambda: handoff_for(s, op['metadata']['uid']), 300, 'the installation to be delivered', interval=1)
-    (s / 'deadline-install.json').write_text(json.dumps({'name': op['metadata']['name'], 'uid': op['metadata']['uid'], 'handoff': handoff}) + '\n')
+    name = holder_install(s)['metadata']['name']
+    # The site keys the operation by kind, name and the fence it was admitted
+    # at; a same-name installation created later is admitted at another.
+    key = wait_for(lambda: admitted_key(provider(s, 'get', 'deviceinstallation', name)), 300, 'the installation to be admitted', interval=1)
+    handoff = wait_for(lambda: handoff_for(s, key), 300, 'the installation to be delivered', interval=1)
+    (s / 'deadline-install.json').write_text(json.dumps({'name': name, 'key': key, 'handoff': handoff}) + '\n')
 
     def journaled():
-        phase = deadline_op(s).get('status', {}).get('phase')
+        phase = deadline_op(s)[0].get('status', {}).get('phase')
         if phase in ('Succeeded', 'Failed', 'Cancelled', 'OutcomeUnknown'):
             die('the installation ended %s before it journaled %s; its deadline left too little time' % (phase, step))
         for o in harness.journal(s) or []:
-            if o['operation'] == op['metadata']['uid'] and any(n == step for n, _ in o['steps']):
+            if o['operation'] == key and any(n == step for n, _ in o['steps']):
                 return o
         return None
     wait_for(journaled, 600, 'the second installation to journal %s' % step, interval=1)
@@ -194,9 +213,9 @@ def wait_installer(s, step):
 def deadline_op(s):
     ref = json.loads((s / 'deadline-install.json').read_text())
     op = provider(s, 'get', 'deviceinstallation', ref['name'])
-    if op['metadata']['uid'] != ref['uid']:
+    if admitted_key(op) != ref['key']:
         die('the deadline installation was replaced')
-    return op
+    return op, ref['key']
 
 
 def wipes_for(s, allocation):
@@ -207,11 +226,14 @@ def release_waits(s):
     """The Machine is deleted mid-install. Release begins, and waits: custody
     holds the Device for release with the installation still active, and no
     wipe exists."""
-    op = deadline_op(s)
+    op, key = deadline_op(s)
+    phase = op.get('status', {}).get('phase')
+    if phase in ('Succeeded', 'Failed', 'Cancelled', 'OutcomeUnknown'):
+        die('the installation ended %s before the release was observed; its deadline (FLEET_MULTIPLANE_INSTALLATION_DEADLINE) left too little time' % phase)
     allocation = op['spec']['authority']['allocationRef']['name']
     spec = custody(s)['spec']
     active = spec.get('activeOperation') or {}
-    if spec['holder']['type'] != 'Release' or active.get('uid') != op['metadata']['uid']:
+    if spec['holder']['type'] != 'Release' or not same_admission(active, key):
         die('release did not wait for the installation: holder %s, active %s' % (spec['holder']['type'], active.get('kind')))
     if wipes_for(s, allocation):
         die('a wipe was created while the installation was active')
@@ -228,14 +250,15 @@ def deadline_hold(s):
     """The installation passes its deadline: it ends OutcomeUnknown with
     DeadlineExceeded, custody holds it, and its worker has stopped."""
     def ended():
-        op = deadline_op(s)
+        op, _ = deadline_op(s)
         return op if op.get('status', {}).get('phase') == 'OutcomeUnknown' else None
     op = wait_for(ended, 900, 'the installation to end OutcomeUnknown')
+    key = admitted_key(op)
     status = op['status']
     if status.get('reason') != 'DeadlineExceeded':
         die('the installation ended OutcomeUnknown for %s, not its deadline' % status.get('reason'))
     hold = custody(s)['spec'].get('recoveryHold') or {}
-    if hold.get('uid') != op['metadata']['uid'] or hold.get('fence') != status.get('fence'):
+    if not same_admission(hold, key) or hold.get('fence') != status.get('fence'):
         die('custody does not hold the installation: %s' % hold.get('kind'))
     # The handoff was recorded at delivery: its worker Pods must show the
     # worker stopped. A missing Pod is a failure, never a pass.
@@ -246,7 +269,7 @@ def deadline_hold(s):
         ends = [c['state']['terminated']['finishedAt'] for p in pods for c in p['status'].get('containerStatuses', []) if 'terminated' in c.get('state', {})]
         return ends if pods and len(ends) == len(pods) else None
     finished = wait_for(stopped, 300, 'the installation worker to stop')
-    boots = [b for b in harness.journal(s) or [] if b['operation'] == op['metadata']['uid']]
+    boots = [b for b in harness.journal(s) or [] if b['operation'] == key]
     record = {'phase': 'OutcomeUnknown', 'reason': 'DeadlineExceeded', 'fence': status['fence'], 'deadline': status.get('deadline'),
               'holdFence': hold['fence'], 'workerFinishedAt': max(finished), 'journaledSteps': [n for o in boots for n, _ in o['steps']]}
     (s / 'deadline-hold.json').write_text(json.dumps(record) + '\n')
@@ -258,7 +281,7 @@ def deadline_settled(s):
     """The release's wipe settled the installation hold: admitted above the
     held fence after the worker stopped, Succeeded, the hold cleared, the
     Device free and the Machine gone."""
-    op = deadline_op(s)
+    op, _ = deadline_op(s)
     held = json.loads((s / 'deadline-hold.json').read_text())
     allocation = op['spec']['authority']['allocationRef']['name']
     wipes = [w for w in wipes_for(s, allocation) if w.get('status', {}).get('phase') == 'Succeeded']
@@ -316,7 +339,8 @@ def rebuild_verified(s):
         die('rebuilt custody fence %d is not above the site fence %d and the old fence %d' % (c['spec']['fence'], site_fence, before['oldFence']))
     probe = get(s, 'consumer-a/management-project.json', '-n', 'default', 'get', 'machine', 'allocation')['metadata']['uid']
     allocations = items(s, 'machineallocations')
-    probe_allocated = any(a['spec']['machineRef']['uid'] == probe for a in allocations)
+    # An allocation labels the Machine incarnation it is for.
+    probe_allocated = any(a['metadata'].get('labels', {}).get('fleet.datumapis.com/machine-uid') == probe for a in allocations)
     if probe_allocated or any(a.get('status', {}).get('phase') != 'Released' for a in allocations):
         die('an allocation was recorded during the rebuild')
     write(s, 'rebuild.json', dict(before, verifiedFence=c['spec']['fence'], verifiedHolder=c['spec']['holder']['type'], probeAllocated=probe_allocated))
