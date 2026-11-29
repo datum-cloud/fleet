@@ -109,3 +109,50 @@ func TestEnsureAdoptsOnlyFleetsOwnClaim(t *testing.T) {
 		t.Fatalf("no attachment mode: %v", err)
 	}
 }
+
+// networkUse allows a principal only the Networks it names.
+type networkUse map[string]bool
+
+func (n networkUse) AuthorizeNetworkUse(_ context.Context, _ string, network fleetv1.NamespacedReference) error {
+	if !n[network.Namespace+"/"+network.Name] {
+		return errors.New("network use denied")
+	}
+	return nil
+}
+
+// TestCheckRefusesAnotherTenantsNetworkAndFailsClosed refuses an interface on
+// a Network outside the Machine's namespace, even one the principal may use,
+// and refuses every interface when no network-use check can run: no
+// authorizer, no principal, or an authorizer that denies.
+func TestCheckRefusesAnotherTenantsNetworkAndFailsClosed(t *testing.T) {
+	ready := func(namespace string) *networkingv1.Network {
+		return &networkingv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "customer-a", Namespace: namespace, Generation: 1},
+			Status: networkingv1.NetworkStatus{Conditions: []metav1.Condition{{Type: networkingv1.NetworkReady, Status: metav1.ConditionTrue, ObservedGeneration: 1, Reason: "Ready", LastTransitionTime: metav1.Now()}}}}
+	}
+	adapter, _, _, machine, _ := fixture(t, ready("default"), ready("other-tenant"))
+	allowed := networkUse{"default/customer-a": true, "other-tenant/customer-a": true}
+	adapter.Authorizer = allowed
+	ctx := context.Background()
+	if err := adapter.Check(ctx, machine, "fixture"); err != nil {
+		t.Fatalf("a ready Network in the Machine's namespace: %v", err)
+	}
+	cross := *machine
+	cross.Spec.NetworkInterfaces = []fleetv1.NetworkInterfaceRequest{{Name: "primary", Network: fleetv1.NamespacedReference{Namespace: "other-tenant", Name: "customer-a"}}}
+	if err := adapter.Check(ctx, &cross, "fixture"); !errors.Is(err, network.ErrUnauthorized) {
+		t.Errorf("another tenant's Network: %v, want %v", err, network.ErrUnauthorized)
+	}
+	for name, c := range map[string]struct {
+		authorizer Authorizer
+		principal  string
+	}{
+		"no authorizer":             {nil, "fixture"},
+		"no principal":              {allowed, ""},
+		"an authorizer that denies": {networkUse{}, "fixture"},
+	} {
+		denied := adapter
+		denied.Authorizer = c.authorizer
+		if err := denied.Check(ctx, machine, c.principal); !errors.Is(err, network.ErrUnauthorized) {
+			t.Errorf("%s: %v, want %v", name, err, network.ErrUnauthorized)
+		}
+	}
+}
