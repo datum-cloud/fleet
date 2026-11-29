@@ -72,6 +72,8 @@ func TestPlan(t *testing.T) {
 		{"pinned drive joined a volume", storage(raid, nvme("SN-B", "EX1.3")), nil, []string{"disk-0=SN-A:Uncovered", "disk-1=SN-B:"}},
 		{"missing", storage(nvme("SN-A", "EX1.3")), nil, []string{"disk-0=SN-A:", "disk-1=SN-B:Missing"}},
 		{"disposed", storage(nvme("SN-A", "EX1.3")), []string{"disk-1"}, []string{"disk-0=SN-A:"}},
+		{"disposed serial returns", storage(nvme("SN-B", "EX1.3"), nvme("SN-A", "EX1.3")), []string{"disk-1"}, []string{"disk-0=SN-A:", "disk-1=SN-B:Uncovered"}},
+		{"all disposed serials return", storage(nvme("SN-A", "EX1.3"), nvme("SN-B", "EX1.3")), []string{"disk-0", "disk-1"}, []string{"disk-0=SN-A:Uncovered", "disk-1=SN-B:Uncovered"}},
 		{"unqualified firmware flashed during the allocation", storage(nvme("SN-A", "EX9.9"), nvme("SN-B", "EX1.3")), nil, []string{"disk-0=SN-A:Uncovered", "disk-1=SN-B:"}},
 		{"added drive", storage(nvme("SN-A", "EX1.3"), nvme("SN-B", "EX1.3"), nvme("SN-C", "EX1.2")), nil, []string{"disk-0=SN-A:", "disk-1=SN-B:", "disk-2=SN-C:"}},
 		{"added drive after a disposal keeps names unique", storage(nvme("SN-A", "EX1.3"), nvme("SN-C", "EX1.2")), []string{"disk-1"}, []string{"disk-0=SN-A:", "disk-2=SN-C:"}},

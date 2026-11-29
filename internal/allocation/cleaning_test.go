@@ -2,6 +2,7 @@ package allocation
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -319,6 +320,15 @@ func TestAWipeIsNeverPlannedForARecreatedDevice(t *testing.T) {
 // drive stays missing past the grace, and finishes release after staff record
 // the drive's disposal.
 func TestAPulledDriveIsDisposedAndReleaseFinishes(t *testing.T) {
+	testDriveDisposal(t, false)
+}
+
+func TestReturnedDisposedDriveHoldsReleaseDespiteRetryLineage(t *testing.T) {
+	testDriveDisposal(t, true)
+}
+
+func testDriveDisposal(t *testing.T, returns bool) {
+	t.Helper()
 	e := startEnv(t)
 	device := e.server(1)
 	allocation, err := e.allocator.Allocate(e.ctx, e.request(1))
@@ -328,6 +338,7 @@ func TestAPulledDriveIsDisposedAndReleaseFinishes(t *testing.T) {
 	zero := time.Duration(0)
 	e.allocator.CleaningGrace = &zero
 	pulled := e.device(device.Name)
+	original := pulled.Status.Discovery.Inventory.Systems[0].Storage.Drives
 	pulled.Status.Discovery.Inventory.Systems[0].Storage.Drives = nil
 	if err := e.admin.Status().Update(e.ctx, pulled); err != nil {
 		t.Fatal(err)
@@ -353,6 +364,38 @@ func TestAPulledDriveIsDisposedAndReleaseFinishes(t *testing.T) {
 		Drive:    &ops.DriveDisposal{Name: "disk-0", Method: ops.DisposalDestroyed, Reference: "ticket-example-1"},
 	}}
 	e.create(recovery)
+	if returns {
+		e.until("disposal recorded before the next release pass", func() bool {
+			state := e.custody(device.Name)
+			return state.Spec.RecoveryHold == nil && len(state.Spec.Holder.DisposedDrives) == 1
+		})
+		current := e.device(device.Name)
+		current.Status.Discovery.Inventory.Systems[0].Storage.Drives = original
+		if err := e.admin.Status().Update(e.ctx, current); err != nil {
+			t.Fatal(err)
+		}
+		e.until("returned serial produces an uncovered drive hold", func() bool {
+			if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(allocation), allocation); err != nil {
+				t.Fatal(err)
+			}
+			if done, err := e.allocator.Release(e.ctx, allocation, machine(1)); done || (err != nil && !errors.Is(err, ErrCleaningBlocked)) {
+				t.Fatalf("release with returned drive = %v, %v", done, err)
+			}
+			newHold := e.custody(device.Name).Spec.RecoveryHold
+			return newHold != nil && newHold.Reason == custody.ReasonDriveUncovered
+		})
+		state := e.custody(device.Name)
+		if state.Spec.Holder.Type != ops.HolderRelease || !slices.Contains(state.Spec.Holder.OpenGates, ops.GateCleaning) ||
+			!slices.Contains(state.Spec.RecoveryHold.Drives, ops.HeldDrive{Name: "disk-0", SerialNumber: original[0].SerialNumber, State: ops.DriveUncovered}) {
+			t.Fatalf("wrong custody for returned drive: %+v", state.Spec)
+		}
+		state.Spec.RecoveryHold.RetryName = hold.Name
+		before := *allocation.Status.Wipe
+		if done, err := e.allocator.clean(e.ctx, state, allocation); done || err != nil || *allocation.Status.Wipe != before {
+			t.Fatalf("retry lineage advanced held wipe: done=%v err=%v wipe=%+v, want %+v", done, err, allocation.Status.Wipe, before)
+		}
+		return
+	}
 	e.release(allocation, machine(1))
 	state := e.custody(device.Name)
 	if state.Spec.Holder.Type != ops.HolderNone || len(state.Spec.Holder.DisposedDrives) != 0 {

@@ -900,8 +900,10 @@ lab's targets each have one emulated NVMe drive.
   hold, because a retried wipe would plan the same drive. Like every
   recovery, it applies once the sites report its fence. It clears the hold
   and records the drive in custody's `holder.disposedDrives`; the planner
-  omits it, and the release controller plans the next step. If every pinned
-  drive was disposed of, no wipe remains to run and the `Cleaning` gate
+  omits it only while its serial number remains absent. If discovery reports
+  the serial again, the planner marks it `Uncovered` and the normal drive
+  hold applies after the grace period. If every pinned drive was disposed
+  of and discovery reports no drives, no wipe remains and the `Cleaning` gate
   closes. The record ends when the holder leaves `Release`; rebuilt custody
   does not have it, so staff record the disposal again. The recovery operator
   role, which creates `DeviceRecovery`, can record it.

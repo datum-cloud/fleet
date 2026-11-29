@@ -67,9 +67,10 @@ func Manifest(spec ops.CleaningPolicySpec, storage *inventory.ObservedStorage) (
 }
 
 // Plan is the one shared planner. The release controller uses it to create a
-// wipe, and admission uses it to check one. Every pinned drive that was not
-// disposed of gets a step, and so does every drive discovery reports now that
-// the manifest lacks. Methods come from the pinned policy and the drive as
+// wipe, and admission uses it to check one. Every pinned drive gets a step
+// unless it was disposed of and remains absent. A disposed serial reported
+// again is Uncovered. Drives outside the manifest also get a step.
+// Methods come from the pinned policy and the drive as
 // discovery reports it now, so changed firmware must still be qualified. A
 // pinned drive discovery no longer reports is Missing. A drive with no
 // planned method is Uncovered, and so is every drive that shares its serial
@@ -115,10 +116,13 @@ func Plan(policy ops.CleaningPolicySpec, manifest []ops.ManifestDrive, storage *
 	for _, m := range manifest {
 		pinned[m.SerialNumber] = true
 		used[m.Name] = true
+		d, ok := current[m.SerialNumber]
 		if slices.Contains(disposed, m.Name) {
+			if ok {
+				out = append(out, uncovered(ops.PlannedDrive{ManifestDrive: m}))
+			}
 			continue
 		}
-		d, ok := current[m.SerialNumber]
 		switch {
 		case !ok:
 			out = append(out, ops.PlannedDrive{ManifestDrive: m, State: ops.DriveMissing})
