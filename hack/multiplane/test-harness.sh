@@ -456,13 +456,15 @@ with tempfile.TemporaryDirectory() as tmp:
     check('dispatch is a source revision', "--site dispatch" in steps and 'patch handoffdispatcher' not in steps)
     steps_py = (root / 'hack/multiplane/media_steps.py').read_text()
     # The stale-fence probe's opens must be well-formed, so only the fence
-    # decides the cell worker's answer: they send every field a window open
-    # takes.
+    # decides the cell worker's answer: the body it sends has exactly the
+    # fields a window open takes, by key, not by a name seen anywhere.
+    import ast
     server = (root / 'internal/site/redfishwork/mediaserver.go').read_text()
     fields = re.findall(r'json:"([a-zA-Z0-9]+)', server[server.index('type OpenRequest struct'):server.index('}', server.index('type OpenRequest struct'))])
-    stale = steps_py[steps_py.index('def stale_fence'):steps_py.index('\ndef ', steps_py.index('def stale_fence') + 1)]
-    missing = [f for f in fields if "'%s'" % f not in stale]
-    check('the stale-fence probe sends every window open field', fields and not missing, str(missing))
+    stale = next(n for n in ast.parse(steps_py).body if isinstance(n, ast.FunctionDef) and n.name == 'stale_fence')
+    bodies = [n.value for n in ast.walk(stale) if isinstance(n, ast.Assign) and [getattr(t, 'id', None) for t in n.targets] == ['body'] and isinstance(n.value, ast.Dict)]
+    sent = [k.value for k in bodies[0].keys if isinstance(k, ast.Constant)] if len(bodies) == 1 else []
+    check('the stale-fence probe sends exactly the window open fields', fields and sorted(sent) == sorted(fields), 'sent %s, open takes %s' % (sorted(sent), sorted(fields)))
     arms = re.findall(r'^\s+arm\(([^,)]*)', steps_py, re.M)
     check('every media lab fault is armed with the run state', arms and all(a == 's' for a in arms), str(arms))
     graph = (root / 'config/site/redfish/graph/kustomization.yaml').read_text()
