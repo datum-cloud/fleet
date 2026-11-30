@@ -53,6 +53,25 @@ func TestRegistryRejectsIncompleteKindsAndRows(t *testing.T) {
 	}
 }
 
+// sameRows compares rows, with a row's Name rule compared by identity:
+// reflect.DeepEqual never finds two non-nil functions equal.
+func sameRows(left, right []Rule) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		a, b := left[index], right[index]
+		if (a.Name == nil) != (b.Name == nil) || (a.Name != nil && reflect.ValueOf(a.Name).Pointer() != reflect.ValueOf(b.Name).Pointer()) {
+			return false
+		}
+		a.Name, b.Name = nil, nil
+		if !reflect.DeepEqual(a, b) {
+			return false
+		}
+	}
+	return true
+}
+
 // TestAddingRowsLeavesExistingRowsAlone registers the test kinds and rows on
 // top of the defaults and checks every built-in kind matches exactly the same
 // rows for every creator class, authority and variant.
@@ -74,7 +93,7 @@ func TestAddingRowsLeavesExistingRowsAlone(t *testing.T) {
 					}
 					before := base.matchRows(kind, operation, class)
 					after := extended.matchRows(extended.Kind(kind.GVK.Kind), operation, class)
-					if !reflect.DeepEqual(before, after) {
+					if !sameRows(before, after) {
 						t.Fatalf("%s %s %+v: rows changed from %v to %v", kind.GVK.Kind, class, authority, before, after)
 					}
 				}
@@ -98,6 +117,24 @@ func TestPrincipals(t *testing.T) {
 		if got := principals.Classify(creator); got != want {
 			t.Fatalf("%+v classified %s, want %s", creator, got, want)
 		}
+	}
+	// Credentials that carry no UID are identified by username alone.
+	byName := Principals{CreatorMetalProvider: {{Username: "svc-a"}}, CreatorReleaseController: {{Username: "svc-b"}}}
+	if err := byName.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for creator, want := range map[ops.Creator]CreatorClass{
+		{Username: "svc-a"}: CreatorMetalProvider,
+		{Username: "svc-b"}: CreatorReleaseController,
+		{Username: "svc-c"}: CreatorStaff,
+	} {
+		if got := byName.Classify(creator); got != want {
+			t.Fatalf("%+v classified %s, want %s", creator, got, want)
+		}
+	}
+	// A configured UID is checked: a creator without it is staff.
+	if got := principals.Classify(ops.Creator{Username: "svc-a"}); got != CreatorStaff {
+		t.Fatalf("a creator without the configured UID classified %s", got)
 	}
 	for _, bad := range []Principals{{CreatorStaff: {{Username: "x"}}}, {CreatorMetalProvider: {{}}}, {CreatorMetalProvider: {{Username: "x"}}, CreatorReleaseController: {{Username: "x"}}}} {
 		if bad.Validate() == nil {
@@ -152,52 +189,88 @@ func TestEvidenceIsTypedAndBounded(t *testing.T) {
 }
 
 func TestCapacityProjection(t *testing.T) {
-	plan := "sha256:plan"
-	commissionings := map[string]*CommissioningEvidence{"none": nil, "old plan": {PlanDigest: "sha256:old", HealthCurrent: true}, "unhealthy": {PlanDigest: plan}, "current": {PlanDigest: plan, HealthCurrent: true}}
-	hold := &ops.RecoveryHold{Reason: "x"}
-	custodies := map[string]*ops.DeviceCustodySpec{
-		"missing":    nil,
-		"unverified": {State: ops.CustodyUnverified, Holder: ops.Holder{Type: ops.HolderNone}},
-		"held":       {State: ops.CustodyVerified, Holder: ops.Holder{Type: ops.HolderNone}, RecoveryHold: hold},
-		"allocated":  {State: ops.CustodyVerified, Holder: ops.Holder{Type: ops.HolderAllocation}},
-		"releasing":  {State: ops.CustodyVerified, Holder: ops.Holder{Type: ops.HolderRelease}},
-		"service":    {State: ops.CustodyVerified, Holder: ops.Holder{Type: ops.HolderService}},
-		"retired":    {State: ops.CustodyVerified, Holder: ops.Holder{Type: ops.HolderRetired}},
-		"free":       {State: ops.CustodyVerified, Holder: ops.Holder{Type: ops.HolderNone}},
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	plan := &ops.DeviceCommissioningPlan{ObjectMeta: metav1.ObjectMeta{Name: "plan", UID: "plan-uid", Generation: 1}, Spec: ops.DeviceCommissioningPlanSpec{EvidenceLifetime: metav1.Duration{Duration: 24 * time.Hour}}}
+	pinned := ops.ApprovedPlanReference{PlanReference: ops.PlanReference{Name: "plan", Generation: 1, Digest: "sha256:plan"}, Approval: ApprovalName(plan)}
+	passed := func(mutate func(*LatestCommissioning)) *LatestCommissioning {
+		latest := &LatestCommissioning{DeviceUID: "device-uid", FinishedAt: now.Add(-time.Hour), Evidence: ops.CommissioningEvidence{
+			Plan: pinned, Result: ops.CommissioningPassed,
+			SerialNumber: "SERIAL-1", SystemUUID: "uuid-1", BMCPublicKeySHA256: "key", Hardware: &ops.InspectedHardware{Memory: "2Gi"}}}
+		if mutate != nil {
+			mutate(latest)
+		}
+		return latest
 	}
-	available := 0
-	for commissioningName, commissioning := range commissionings {
-		for custodyName, custody := range custodies {
-			for _, discovery := range []bool{false, true} {
-				for _, enabled := range []bool{false, true} {
-					conditions := ProjectCapacity(CapacityInputs{Generation: 3, Commissioning: commissioning, CurrentPlanDigest: plan, DiscoveryCurrent: discovery, Custody: custody, AllocationPolicyEnabled: enabled})
-					prepared := conditions[0].Status == metav1.ConditionTrue
-					healthy := conditions[1].Status == metav1.ConditionTrue
-					free := conditions[2].Status == metav1.ConditionTrue
-					if prepared != (commissioningName == "current" || commissioningName == "unhealthy") {
-						t.Fatalf("%s: Prepared = %v", commissioningName, prepared)
-					}
-					if healthy != (commissioningName != "none" && commissioning.HealthCurrent && discovery) {
-						t.Fatalf("%s discovery %v: Healthy = %v", commissioningName, discovery, healthy)
-					}
-					want := prepared && healthy && custodyName == "free" && enabled
-					if free != want {
-						t.Fatalf("%s %s discovery %v enabled %v: Available = %v (%s)", commissioningName, custodyName, discovery, enabled, free, conditions[2].Reason)
-					}
-					if free {
-						available++
-					}
-					for _, condition := range conditions {
-						if condition.ObservedGeneration != 3 || condition.Reason == "" {
-							t.Fatalf("condition = %+v", condition)
-						}
-					}
-				}
+	free := &ops.DeviceCustodySpec{State: ops.CustodyVerified, Holder: ops.Holder{Type: ops.HolderNone}}
+	base := func() CapacityInputs {
+		return CapacityInputs{Generation: 3, Now: now, DeviceUID: "device-uid", DeviceSerial: "serial-1", DeviceSystemUUID: "UUID-1", DeviceActive: true,
+			Commissioning: passed(nil), CurrentPlan: CurrentPlanInput{Plan: plan, Reference: pinned}, Discovery: DiscoveryInput{Current: true, KeyDigest: "key"},
+			Custody: free, AllocationPolicyEnabled: true, Cleaning: CleaningResolved}
+	}
+	if projection := ProjectCapacity(base()); !projection.Available() || projection.Hardware == nil {
+		t.Fatalf("the base inputs are not Available: %+v", projection.Conditions)
+	}
+	for name, test := range map[string]struct {
+		mutate func(*CapacityInputs)
+		index  int
+		reason string
+		status metav1.ConditionStatus
+	}{
+		"never commissioned":  {func(in *CapacityInputs) { in.Commissioning = nil }, 0, "NotCommissioned", metav1.ConditionFalse},
+		"another incarnation": {func(in *CapacityInputs) { in.DeviceUID = "other" }, 0, "NotCommissioned", metav1.ConditionFalse},
+		"device replaced":     {func(in *CapacityInputs) { in.DeviceReplaced = true }, 0, "DeviceReplaced", metav1.ConditionFalse},
+		"no hardware ID":      {func(in *CapacityInputs) { in.DeviceUnidentified = true }, 0, "DeviceUnidentified", metav1.ConditionFalse},
+		"failed":              {func(in *CapacityInputs) { in.Commissioning.Evidence.Result = ops.CommissioningFailed }, 0, "CommissioningFailed", metav1.ConditionFalse},
+		"no plan":             {func(in *CapacityInputs) { in.CurrentPlan = CurrentPlanInput{Reason: ReasonNoCurrentPlan} }, 0, ReasonNoCurrentPlan, metav1.ConditionFalse},
+		"ambiguous":           {func(in *CapacityInputs) { in.CurrentPlan = CurrentPlanInput{Reason: ReasonPlanAmbiguous} }, 0, ReasonPlanAmbiguous, metav1.ConditionFalse},
+		"plan changed":        {func(in *CapacityInputs) { in.CurrentPlan.Reference.Digest = "sha256:new" }, 0, "PlanChanged", metav1.ConditionFalse},
+		"plan regenerated":    {func(in *CapacityInputs) { in.CurrentPlan.Reference.Generation = 2 }, 0, "PlanChanged", metav1.ConditionFalse},
+		"plan recreated": {func(in *CapacityInputs) {
+			again := *plan
+			again.UID = "plan-uid-2"
+			in.CurrentPlan = CurrentPlanInput{Plan: &again, Reference: ops.ApprovedPlanReference{PlanReference: pinned.PlanReference, Approval: ApprovalName(&again)}}
+		}, 0, "PlanChanged", metav1.ConditionFalse},
+		"expired":         {func(in *CapacityInputs) { in.Now = now.Add(48 * time.Hour) }, 1, "EvidenceExpired", metav1.ConditionFalse},
+		"discovery old":   {func(in *CapacityInputs) { in.Discovery.Current = false }, 1, "DiscoveryNotCurrent", metav1.ConditionFalse},
+		"key changed":     {func(in *CapacityInputs) { in.Discovery.KeyDigest = "other" }, 1, "IdentityChanged", metav1.ConditionFalse},
+		"serial changed":  {func(in *CapacityInputs) { in.DeviceSerial = "other" }, 1, "IdentityChanged", metav1.ConditionFalse},
+		"custody missing": {func(in *CapacityInputs) { in.Custody = nil }, 2, "CustodyMissing", metav1.ConditionFalse},
+		"unverified": {func(in *CapacityInputs) {
+			in.Custody = &ops.DeviceCustodySpec{State: ops.CustodyUnverified, Holder: ops.Holder{Type: ops.HolderNone}}
+		}, 2, "CustodyUnverified", metav1.ConditionFalse},
+		"hold":                    {func(in *CapacityInputs) { c := *free; c.RecoveryHold = &ops.RecoveryHold{}; in.Custody = &c }, 2, "RecoveryHold", metav1.ConditionFalse},
+		"allocated":               {func(in *CapacityInputs) { c := *free; c.Holder.Type = ops.HolderAllocation; in.Custody = &c }, 2, "Held", metav1.ConditionFalse},
+		"disabled":                {func(in *CapacityInputs) { in.AllocationPolicyEnabled = false }, 2, "AllocationDisabled", metav1.ConditionFalse},
+		"not active":              {func(in *CapacityInputs) { in.DeviceActive = false }, 2, "DeviceNotActive", metav1.ConditionFalse},
+		"duplicate":               {func(in *CapacityInputs) { in.Duplicate = true }, 2, "IdentityConflict", metav1.ConditionFalse},
+		"cleaning unresolved":     {func(in *CapacityInputs) { in.Cleaning = CleaningUnresolved }, 2, "CleaningPolicyUnresolved", metav1.ConditionFalse},
+		"cleaning owner unknown":  {func(in *CapacityInputs) { in.Cleaning = CleaningUnknown }, 2, "CleaningPolicyUnknown", metav1.ConditionUnknown},
+		"cleaning state is empty": {func(in *CapacityInputs) { in.Cleaning = "" }, 2, "CleaningPolicyUnresolved", metav1.ConditionFalse},
+	} {
+		in := base()
+		in.Commissioning = passed(nil)
+		test.mutate(&in)
+		projection := ProjectCapacity(in)
+		condition := projection.Conditions[test.index]
+		if condition.Status != test.status || condition.Reason != test.reason || projection.Available() {
+			t.Fatalf("%s: %+v", name, projection.Conditions)
+		}
+		if test.index == 0 && projection.Hardware != nil {
+			t.Fatalf("%s: unprepared capacity keeps hardware", name)
+		}
+		for _, condition := range projection.Conditions {
+			if condition.ObservedGeneration != 3 || condition.Reason == "" {
+				t.Fatalf("%s: condition = %+v", name, condition)
 			}
 		}
 	}
-	if available != 1 {
-		t.Fatalf("%d combinations are Available, want exactly one", available)
+	// Serials compare without surrounding space on either side.
+	padded := base()
+	padded.Commissioning = passed(nil)
+	padded.DeviceSerial = " SERIAL-1"
+	padded.Commissioning.Evidence.SerialNumber = "serial-1 "
+	if projection := ProjectCapacity(padded); !projection.Available() {
+		t.Fatalf("a padded serial changed the identity: %+v", projection.Conditions)
 	}
 }
 
@@ -252,6 +325,19 @@ func TestCRDRules(t *testing.T) {
 				s.Decision, s.Hold, s.DiskDisposal = ops.DecisionSettle, &ops.HeldOperationReference{Kind: "k", Name: "n"}, &ops.DiskDisposal{Method: ops.DisposalDestroyed, Reference: "r"}
 				return s
 			},
+			// DisposeDrive names its drive and hold, and only it names a drive.
+			func(s ops.DeviceRecoverySpec) ops.DeviceRecoverySpec {
+				s.Decision, s.Hold = ops.DecisionDisposeDrive, &ops.HeldOperationReference{Kind: "k", Name: "n"}
+				return s
+			},
+			func(s ops.DeviceRecoverySpec) ops.DeviceRecoverySpec {
+				s.Decision, s.Drive = ops.DecisionDisposeDrive, &ops.DriveDisposal{Name: "disk-0", Method: ops.DisposalRemoved, Reference: "r"}
+				return s
+			},
+			func(s ops.DeviceRecoverySpec) ops.DeviceRecoverySpec {
+				s.Decision, s.Hold, s.Drive = ops.DecisionSettle, &ops.HeldOperationReference{Kind: "k", Name: "n"}, &ops.DriveDisposal{Name: "disk-0", Method: ops.DisposalRemoved, Reference: "r"}
+				return s
+			},
 		} {
 			requireInvalid(t, e.admin.Create(ctx, &ops.DeviceRecovery{ObjectMeta: metav1.ObjectMeta{GenerateName: "r-", Namespace: "default"}, Spec: spec(base)}))
 		}
@@ -263,9 +349,12 @@ func TestCRDRules(t *testing.T) {
 		custody = e.custody(device.Name)
 		custody.Spec.DeviceRef.Name = "another"
 		requireInvalid(t, e.admin.Update(ctx, custody))
-		requireInvalid(t, e.admin.Create(ctx, &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: "mismatch", Namespace: "default"}, Spec: ops.DeviceCustodySpec{DeviceRef: ops.DeviceReference{Name: "other", UID: "u"}, State: ops.CustodyUnverified, Holder: ops.Holder{Type: ops.HolderNone}}}))
+		requireInvalid(t, e.admin.Create(ctx, &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: "mismatch", Namespace: "default"}, Spec: ops.DeviceCustodySpec{DeviceRef: ops.DeviceReference{Name: "other"}, State: ops.CustodyUnverified, Holder: ops.Holder{Type: ops.HolderNone}}}))
 		custody = e.custody(device.Name)
 		custody.Spec.Holder = ops.Holder{Type: ops.HolderAllocation}
+		requireInvalid(t, e.admin.Update(ctx, custody))
+		custody = e.custody(device.Name)
+		custody.Spec.Holder.DisposedDrives = []ops.DisposedDrive{{Name: "disk-0", SerialNumber: "SN", Method: ops.DisposalRemoved, Reference: "r", Recovery: "rec"}}
 		requireInvalid(t, e.admin.Update(ctx, custody))
 	})
 }

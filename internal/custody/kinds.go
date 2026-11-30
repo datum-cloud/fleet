@@ -9,8 +9,15 @@ import (
 	"strconv"
 	"time"
 
-	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/cleaning"
+	"go.datum.net/fleet/internal/sealed"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/bootaddress"
 )
 
 // Per-kind deadlines. The site worker stops at the deadline exactly; the
@@ -28,6 +35,11 @@ const (
 
 // Kind-specific refusal reasons.
 const (
+	// ReasonBootstrapUnavailable: the sealed payload an installation names
+	// is missing or does not match it.
+	ReasonBootstrapUnavailable = "BootstrapUnavailable"
+	// ReasonBootstrapUnsupported: the site cannot yet hand bootstrap data
+	// to the server.
 	ReasonBootstrapUnsupported = "BootstrapUnsupported"
 	ReasonBootInterfaceUnknown = "BootInterfaceUnknown"
 	ReasonHoldMismatch         = "HoldMismatch"
@@ -36,15 +48,93 @@ const (
 	ReasonRetryAuthorized      = "RetryAlreadyAuthorized"
 	ReasonDisposalRequired     = "DisposalRequired"
 	ReasonInvalidResolve       = "InvalidResolve"
-	// Reasons the Redfish install and wipe workers raise.
+	// A wipe plans a drive it cannot clean. The wipe is admitted and held
+	// at once: nothing is sent, and DisposeDrive settles the hold.
+	ReasonDriveMissing   = "DriveMissing"
+	ReasonDriveUncovered = "DriveUncovered"
+	// A DisposeDrive names a drive the held wipe did not hold for, or one
+	// discovery still reports.
+	ReasonDisposalInvalid = "DisposalInvalid"
+	// ReasonBootAddress means the boot address claim's source could not be
+	// read. The operation waits and is checked again.
+	ReasonBootAddress = "BootAddressUnavailable"
+	// ReasonBootAddressMismatch means the boot address claim is not the
+	// operation's own, or does not hold its address. The operation fails.
+	ReasonBootAddressMismatch = "BootAddressClaimMismatch"
+	// ReasonBootAddressUnsupported means no check is registered for the
+	// boot address claim's kind, so it can never be checked.
+	ReasonBootAddressUnsupported = "UnsupportedBootAddressClaim"
+	// Reasons every site's install and wipe workers raise.
 	ReasonTargetUnsupported = "TargetUnsupported"
 	ReasonTargetDisks       = "TargetDisksUnknown"
 	ReasonInputsUnreadable  = "InputsUnreadable"
+	// ReasonImageIncompatible is raised by an install worker that reads the
+	// server's firmware mode and finds the image does not list it.
+	ReasonImageIncompatible = "ImageIncompatible"
+	// Reasons a site raises when an operation's boot network input does not
+	// fit the site's DHCP.
+	ReasonBootNetworkRequired    = "BootNetworkRequired"
+	ReasonBootNetworkUnsupported = "BootNetworkUnsupported"
 )
 
-// redfishWorkerReasons are the reasons the site's install and wipe workers
+// workerReasons are the reasons every site's install and wipe workers
 // raise before sending anything.
-var redfishWorkerReasons = []Reason{{Name: ReasonTargetUnsupported, RaisedBy: RaisedByWorker}, {Name: ReasonTargetDisks, RaisedBy: RaisedByWorker}, {Name: ReasonInputsUnreadable, RaisedBy: RaisedByWorker}}
+var workerReasons = []Reason{{Name: ReasonTargetUnsupported, RaisedBy: RaisedByWorker}, {Name: ReasonTargetDisks, RaisedBy: RaisedByWorker}, {Name: ReasonInputsUnreadable, RaisedBy: RaisedByWorker},
+	{Name: ReasonBootNetworkRequired, RaisedBy: RaisedByWorker}, {Name: ReasonBootNetworkUnsupported, RaisedBy: RaisedByWorker}}
+
+// NoBootNetwork refuses a boot address at a site whose DHCP Fleet does not
+// synchronize. Every such site's install and wipe workers call it.
+func NoBootNetwork(network *ops.BootNetworkInput) *Refusal {
+	if network != nil {
+		return refuse(ReasonBootNetworkUnsupported, "this site's DHCP is not synchronized, so it cannot serve a boot address")
+	}
+	return nil
+}
+
+// networkBootReasons are the coordinator's reasons for a network boot's
+// inputs.
+var networkBootReasons = []Reason{{Name: ReasonBootInterfaceUnknown, RaisedBy: RaisedByCoordinator}, {Name: ReasonBootAddress, RaisedBy: RaisedByCoordinator},
+	{Name: ReasonBootAddressMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonBootAddressUnsupported, RaisedBy: RaisedByCoordinator}}
+
+// checkNetworkBoot requires the boot interface to have a MAC in Device
+// inventory and a boot address, when given, to still be bound to the
+// operation's claim. The check is the one registered for the claim's kind;
+// a kind with none is refused for good.
+func checkNetworkBoot(ctx context.Context, admission *Admission, kind, bootInterface string, network *ops.BootNetworkInput) *Refusal {
+	found := false
+	for _, iface := range admission.Device.Spec.Interfaces {
+		if iface.Name == bootInterface && iface.MACAddress != "" {
+			found = true
+		}
+	}
+	if !found {
+		return refuse(ReasonBootInterfaceUnknown, "the Device records no interface %q with a MAC address", bootInterface)
+	}
+	if network == nil {
+		return nil
+	}
+	return checkAddressClaim(ctx, admission, kind, *network)
+}
+
+// checkAddressClaim requires an operation's recorded address to still be
+// bound to the operation's own claim, through the check registered for the
+// claim's kind.
+func checkAddressClaim(ctx context.Context, admission *Admission, kind string, network ops.BootNetworkInput) *Refusal {
+	claim := network.AddressClaim
+	check := admission.Registry.BootAddressClaim(claim.APIGroup, claim.Kind)
+	if check == nil {
+		return refuse(ReasonBootAddressUnsupported, "boot address claims of kind %s/%s cannot be checked", claim.APIGroup, claim.Kind)
+	}
+	if err := check(ctx, admission.Reader, admission.Operation, kind, network); errors.Is(err, bootaddress.ErrUnreachable) {
+		// Fail closed without deciding: the claim may still hold the address.
+		refusal := refuse(ReasonBootAddress, "waiting: the boot address claim %s could not be read: %v", claim.Name, err)
+		refusal.Retry = true
+		return refusal
+	} else if err != nil {
+		return refuse(ReasonBootAddressMismatch, "the boot address claim %s does not hold %s: %v", claim.Name, network.Address, err)
+	}
+	return nil
+}
 
 const evidenceLimit = 4096
 
@@ -95,27 +185,62 @@ func DeviceInstallationKind() Kind {
 		},
 		Naming: DeterministicName,
 		Name: func(operation ops.Operation) string {
-			return InstallationName(allocationName(operation), operation.(*ops.DeviceInstallation).Spec.RequestUID)
+			return InstallationName(allocationName(operation), operation.GetLabels()[ops.LabelInstallationUID])
 		},
-		Deadline:      InstallationDeadline,
+		Deadline: InstallationDeadline,
+		DeadlineFor: func(operation ops.Operation) time.Duration {
+			return DeliveryDeadline(operation.(*ops.DeviceInstallation).Spec.Delivery)
+		},
 		Effectful:     true,
 		BootInterface: func(operation ops.Operation) string { return operation.(*ops.DeviceInstallation).Spec.BootInterface },
-		Check: func(_ context.Context, admission *Admission) *Refusal {
+		Check: func(ctx context.Context, admission *Admission) *Refusal {
 			installation := admission.Operation.(*ops.DeviceInstallation)
-			// Bootstrap stays refused until the sealed store exists.
-			if installation.Spec.Bootstrap != nil {
-				return refuse(ReasonBootstrapUnsupported, "bootstrap payloads need the sealed store, which is not implemented")
-			}
-			for _, iface := range admission.Device.Spec.Interfaces {
-				if iface.Name == installation.Spec.BootInterface && iface.MACAddress != "" {
-					return nil
+			// The sealed payload must exist and match at this custody update.
+			// The sweep never deletes the payload of an operation that has
+			// not ended, so it stays until the site has it.
+			if reference := installation.Spec.Bootstrap; reference != nil {
+				if installation.Spec.Delivery.Method == ops.DeliveryVirtualMedia {
+					return refuse(ReasonBootstrapUnsupported, "virtual media cannot deliver the admitted customer seed")
+				}
+				if carriers, ok := admission.Sites.(PayloadCarriers); ok && !carriers.CarriesPayloads(admission.Device) {
+					return refuse(ReasonBootstrapUnsupported, "a site serving the Device cannot receive bootstrap data")
+				}
+				payload := &ops.SealedPayload{}
+				if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: reference.Ref}, payload); err != nil {
+					// Like every kind check, a read that fails refuses: the
+					// operation ends Failed and nothing is sent.
+					return refuse(ReasonBootstrapUnavailable, "the sealed bootstrap payload cannot be read")
+				}
+				if sealed.Verify(payload, installation.Name, *reference) != nil {
+					return refuse(ReasonBootstrapUnavailable, "the sealed bootstrap payload does not match the operation")
 				}
 			}
-			return refuse(ReasonBootInterfaceUnknown, "the Device records no interface %q with a MAC address", installation.Spec.BootInterface)
+			if refusal := checkDelivery(admission, &installation.Spec); refusal != nil {
+				return refusal
+			}
+			if refusal := checkNetworkBoot(ctx, admission, "DeviceInstallation", installation.Spec.BootInterface, installation.Spec.BootNetwork); refusal != nil {
+				return refusal
+			}
+			if report := installation.Spec.Delivery.ReportAddress; report != nil {
+				return checkAddressClaim(ctx, admission, "DeviceInstallation", *report)
+			}
+			return nil
+		},
+		SnapshotExtra: func(admission *Admission) map[string]string {
+			return map[string]string{ExtraDeliveryMethod: string(admission.Operation.(*ops.DeviceInstallation).Spec.Delivery.Method)}
 		},
 		Settles: []SettleRule{{Held: "DeviceInstallation"}},
-		Reasons: append([]Reason{{Name: ReasonBootstrapUnsupported, RaisedBy: RaisedByBoth}, {Name: ReasonBootInterfaceUnknown, RaisedBy: RaisedByCoordinator}}, redfishWorkerReasons...),
-		Evidence: StrictEvidence(evidenceLimit, func(_ ops.Operation, evidence *ops.InstallationEvidence) error {
+		Reasons: append(append(append([]Reason{{Name: ReasonBootstrapUnavailable, RaisedBy: RaisedByCoordinator}, {Name: ReasonImageIncompatible, RaisedBy: RaisedByWorker}, {Name: ReasonBootstrapUnsupported, RaisedBy: RaisedByBoth}}, networkBootReasons...), workerReasons...), deliveryReasons...),
+		Evidence: StrictEvidence(evidenceLimit, func(operation ops.Operation, evidence *ops.InstallationEvidence) error {
+			// A success must prove the installer verified exactly the admitted
+			// bootstrap data on the target disk, and nothing when there was none.
+			want := ""
+			if reference := operation.(*ops.DeviceInstallation).Spec.Bootstrap; reference != nil {
+				want = reference.Digest
+			}
+			if evidence.InstallerVerifiedBootstrap != want {
+				return errors.New("the evidence does not prove the installer verified the admitted bootstrap data on disk")
+			}
 			return validateSteps(evidence.Steps)
 		}),
 	}
@@ -137,13 +262,26 @@ func DeviceWipeKind() Kind {
 		Name: func(operation ops.Operation) string {
 			return WipeName(allocationName(operation), operation.(*ops.DeviceWipe).Spec.Step)
 		},
-		Deadline:  WipeDeadline,
-		Effectful: true,
+		Deadline:      WipeDeadline,
+		Effectful:     true,
+		BootInterface: func(operation ops.Operation) string { return operation.(*ops.DeviceWipe).Spec.BootInterface },
+		Check: func(ctx context.Context, admission *Admission) *Refusal {
+			wipe := admission.Operation.(*ops.DeviceWipe)
+			if refusal := checkWipeDelivery(admission); refusal != nil {
+				return refusal
+			}
+			if refusal := checkNetworkBoot(ctx, admission, "DeviceWipe", wipe.Spec.BootInterface, wipe.Spec.BootNetwork); refusal != nil {
+				return refusal
+			}
+			return checkWipePlan(ctx, admission)
+		},
 		// A wipe after release settles an installation hold. A held wipe is
 		// settled by a later wipe only after a DeviceRecovery with Retry.
-		Settles:   []SettleRule{{Held: "DeviceInstallation"}, {Held: "DeviceWipe", RequiresRetry: true}},
-		Retryable: true,
-		Reasons:   redfishWorkerReasons,
+		HoldOnAdmit: holdUncleanableDrive,
+		HeldDrives:  heldDrives,
+		Settles:     []SettleRule{{Held: "DeviceInstallation"}, {Held: "DeviceWipe", RequiresRetry: true}},
+		Retryable:   true,
+		Reasons:     append(append([]Reason{{Name: ReasonPlanMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveMissing, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveUncovered, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryNotOffered, RaisedBy: RaisedByCoordinator}}, networkBootReasons...), workerReasons...),
 		Evidence: StrictEvidence(evidenceLimit, func(_ ops.Operation, evidence *ops.WipeEvidence) error {
 			if len(evidence.WipedDisks) > 16 {
 				return errors.New("evidence records at most 16 disks")
@@ -151,6 +289,75 @@ func DeviceWipeKind() Kind {
 			return validateSteps(evidence.Steps)
 		}),
 	}
+}
+
+// checkWipePlan admits a wipe only if its plan is exactly what the shared
+// planner makes from its allocation's pinned policy and manifest and the
+// drives discovery reports now, and only if every planned drive can be
+// cleaned.
+func checkWipePlan(ctx context.Context, admission *Admission) *Refusal {
+	wipe := admission.Operation.(*ops.DeviceWipe)
+	reference := wipe.Spec.Authority.AllocationRef
+	if reference == nil {
+		return refuse(ReasonPlanMismatch, "a wipe names no allocation")
+	}
+	allocation := &metal.MachineAllocation{}
+	if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: wipe.Namespace, Name: reference.Name}, allocation); err != nil {
+		return refuse(ReasonPlanMismatch, "the wipe's allocation cannot be read: %v", err)
+	}
+	pin := allocation.Spec.CleaningPolicy
+	plan, err := cleaning.Plan(pin.Spec, allocation.Spec.Drives, cleaning.StorageOf(admission.Device), DisposedDriveNames(admission.Custody))
+	if err != nil {
+		return refuse(ReasonPlanMismatch, "the wipe cannot be planned: %v", err)
+	}
+	if wipe.Spec.Policy != pin.CleaningPolicyReference || wipe.Spec.Assurance != pin.Spec.Assurance || !equality.Semantic.DeepEqual(wipe.Spec.Drives, plan) {
+		return refuse(ReasonPlanMismatch, "the wipe's plan differs from the plan its allocation and current discovery give")
+	}
+	return nil
+}
+
+// holdUncleanableDrive holds a wipe whose checked plan has a drive it cannot
+// clean: Fleet cannot account for that drive's data, so the outcome is
+// already unknown. Nothing is sent.
+func holdUncleanableDrive(_ context.Context, admission *Admission) *Refusal {
+	for _, d := range admission.Operation.(*ops.DeviceWipe).Spec.Drives {
+		switch d.State {
+		case ops.DriveMissing:
+			return refuse(ReasonDriveMissing, "drive %s (%s) is pinned but discovery no longer reports it", d.Name, d.SerialNumber)
+		case ops.DriveUncovered:
+			return refuse(ReasonDriveUncovered, "no qualified method of the pinned policy cleans drive %s (%s)", d.Name, d.SerialNumber)
+		}
+	}
+	return nil
+}
+
+// DisposedDriveNames returns the drives a Release holder records as disposed.
+func DisposedDriveNames(custody *ops.DeviceCustody) []string {
+	var names []string
+	if custody != nil && custody.Spec.Holder.Type == ops.HolderRelease {
+		for _, d := range custody.Spec.Holder.DisposedDrives {
+			names = append(names, d.Name)
+		}
+	}
+	return names
+}
+
+// heldDrives returns the drives a wipe's plan cannot clean, which custody
+// records with the hold.
+func heldDrives(operation ops.Operation) []ops.HeldDrive {
+	var out []ops.HeldDrive
+	for _, d := range operation.(*ops.DeviceWipe).Spec.Drives {
+		if d.State != "" {
+			out = append(out, ops.HeldDrive{Name: d.Name, SerialNumber: d.SerialNumber, State: d.State})
+		}
+	}
+	return out
+}
+
+// drivesHold reports whether a hold is a wipe held for a drive it could not
+// clean, which only DisposeDrive or Retire settles.
+func drivesHold(hold *ops.RecoveryHold) bool {
+	return hold != nil && hold.Kind == "DeviceWipe" && (hold.Reason == ReasonDriveMissing || hold.Reason == ReasonDriveUncovered)
 }
 
 // DeviceRecoveryKind is the registry entry for DeviceRecovery. It sends
@@ -172,7 +379,8 @@ func DeviceRecoveryKind() Kind {
 		Deadline: RecoveryDeadline,
 		Variant:  func(operation ops.Operation) string { return string(operation.(*ops.DeviceRecovery).Spec.Decision) },
 		Reasons: []Reason{{Name: ReasonHoldMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonNotSettleable, RaisedBy: RaisedByCoordinator}, {Name: ReasonNotRetryable, RaisedBy: RaisedByCoordinator},
-			{Name: ReasonRetryAuthorized, RaisedBy: RaisedByCoordinator}, {Name: ReasonDisposalRequired, RaisedBy: RaisedByCoordinator}, {Name: ReasonInvalidResolve, RaisedBy: RaisedByCoordinator}},
+			{Name: ReasonRetryAuthorized, RaisedBy: RaisedByCoordinator}, {Name: ReasonDisposalRequired, RaisedBy: RaisedByCoordinator}, {Name: ReasonInvalidResolve, RaisedBy: RaisedByCoordinator},
+			{Name: ReasonDisposalInvalid, RaisedBy: RaisedByCoordinator}},
 		// Retire and Resolve must work on a server whose BMC is
 		// unreachable. Settle and Retry still need current discovery.
 		SkipsDiscovery: func(operation ops.Operation) bool {
@@ -185,7 +393,7 @@ func DeviceRecoveryKind() Kind {
 		Apply: applyRecovery,
 		Clears: func(operation ops.Operation) *ops.HeldOperationReference {
 			spec := operation.(*ops.DeviceRecovery).Spec
-			if spec.Decision == ops.DecisionSettle || spec.Decision == ops.DecisionRetire {
+			if spec.Decision == ops.DecisionSettle || spec.Decision == ops.DecisionRetire || spec.Decision == ops.DecisionDisposeDrive {
 				return spec.Hold
 			}
 			return nil
@@ -229,6 +437,9 @@ func checkRecovery(ctx context.Context, recovery *ops.DeviceRecovery, custody *o
 		}
 		return held.RecoverySettle(ctx, &RecoverySettleContext{Hold: *hold, Recovery: recovery, Device: admission.Device, Custody: custody, Now: admission.Now})
 	case ops.DecisionRetry:
+		if drivesHold(hold) {
+			return refuse(ReasonNotRetryable, "a retried wipe would plan the same drive; record DisposeDrive or retire the server")
+		}
 		if hold.RetryAuthorizedBy != nil {
 			return refuse(ReasonRetryAuthorized, "a retry is already authorized for this hold")
 		}
@@ -248,8 +459,42 @@ func checkRecovery(ctx context.Context, recovery *ops.DeviceRecovery, custody *o
 			return refuse(ReasonDisposalRequired, "retiring from Release records how the disks were disposed of")
 		}
 		return nil
+	case ops.DecisionDisposeDrive:
+		_, refusal := disposedDrive(ctx, recovery, custody, admission)
+		return refusal
 	}
 	return refuse(ReasonCreatorNotPermitted, "unknown decision %q", spec.Decision)
+}
+
+// disposedDrive checks a DisposeDrive and returns the disposed drive's serial
+// number. The hold must be a wipe held for drives it could not clean, the
+// holder Release, and the drive one that custody recorded with that hold and
+// that is not already disposed of. Discovery must no longer report it: an
+// uncovered drive is pulled before its disposal is recorded.
+func disposedDrive(_ context.Context, recovery *ops.DeviceRecovery, custody *ops.DeviceCustody, admission *Admission) (string, *Refusal) {
+	hold, drive := custody.Spec.RecoveryHold, recovery.Spec.Drive
+	switch {
+	case !drivesHold(hold):
+		return "", refuse(ReasonNotSettleable, "DisposeDrive settles only a wipe held for a drive it could not clean")
+	case custody.Spec.Holder.Type != ops.HolderRelease:
+		return "", refuse(ReasonDisposalInvalid, "DisposeDrive applies only while the server is in Release")
+	case drive == nil || drive.Reference == "":
+		return "", refuse(ReasonDisposalInvalid, "DisposeDrive names the drive and a disposal reference")
+	case slices.Contains(DisposedDriveNames(custody), drive.Name):
+		return "", refuse(ReasonDisposalInvalid, "drive %s is already disposed of", drive.Name)
+	}
+	// Custody recorded, when it formed the hold, the drives the held wipe
+	// could not clean. Only those can be disposed of; a same-name wipe
+	// created later never matches custody, and its plan is never read.
+	i := slices.IndexFunc(hold.Drives, func(d ops.HeldDrive) bool { return d.Name == drive.Name })
+	if i < 0 {
+		return "", refuse(ReasonDisposalInvalid, "the hold records no drive %s the wipe could not clean", drive.Name)
+	}
+	serial := hold.Drives[i].SerialNumber
+	if storage := cleaning.StorageOf(admission.Device); storage == nil || slices.ContainsFunc(storage.Drives, func(d inventory.ObservedDrive) bool { return d.SerialNumber == serial }) {
+		return "", refuse(ReasonDisposalInvalid, "discovery still reports drive %s (%s), or reports no drives; pull it first", drive.Name, serial)
+	}
+	return serial, nil
 }
 
 // resolveMatchesAllocations requires the holder a Resolve records to agree
@@ -292,7 +537,8 @@ func applyRecovery(ctx context.Context, apply *ApplyContext) (*ops.DeviceCustody
 		return nil, refusal
 	}
 	spec := custody.Spec
-	reference := ops.OperationReference{Kind: "DeviceRecovery", Name: recovery.Name, UID: string(recovery.UID)}
+	// The recovery is applied while it is the active operation, at its fence.
+	reference := ops.HeldOperationReference{Kind: "DeviceRecovery", Name: recovery.Name, Fence: custody.Spec.ActiveOperation.Fence}
 	switch recovery.Spec.Decision {
 	case ops.DecisionSettle:
 		spec.RecoveryHold = nil
@@ -307,11 +553,19 @@ func applyRecovery(ctx context.Context, apply *ApplyContext) (*ops.DeviceCustody
 	case ops.DecisionRetire:
 		spec.RecoveryHold = nil
 		spec.Holder = ops.Holder{Type: ops.HolderRetired}
+	case ops.DecisionDisposeDrive:
+		serial, refusal := disposedDrive(ctx, recovery, custody, &Admission{Operation: recovery, Custody: custody, Device: apply.Device, Registry: apply.Registry, Reader: apply.Reader, Now: apply.Now})
+		if refusal != nil {
+			return nil, refusal
+		}
+		drive := recovery.Spec.Drive
+		spec.RecoveryHold = nil
+		spec.Holder.DisposedDrives = append(slices.Clone(spec.Holder.DisposedDrives), ops.DisposedDrive{Name: drive.Name, SerialNumber: serial,
+			Method: drive.Method, Reference: drive.Reference, Recovery: recovery.Name})
 	case ops.DecisionResolve:
 		resolve := recovery.Spec.Resolve
 		spec.State = ops.CustodyVerified
 		spec.Conflicts = nil
-		spec.DeviceRef.UID = string(apply.Device.UID)
 		spec.Fence = max(spec.Fence, apply.HighestFence)
 		spec.Holder = ops.Holder{Type: resolve.Holder}
 		if resolve.AllocationRef != nil {
@@ -328,20 +582,25 @@ func applyRecovery(ctx context.Context, apply *ApplyContext) (*ops.DeviceCustody
 // for them.
 func DefaultRegistry() (*Registry, error) {
 	registry := NewRegistry()
-	for _, kind := range []Kind{DeviceInstallationKind(), DeviceWipeKind(), DeviceRecoveryKind()} {
+	for _, kind := range []Kind{DeviceInstallationKind(), DeviceWipeKind(), DevicePowerOperationKind(), DeviceRecoveryKind(), DeviceCommissioningKind()} {
 		if err := registry.Register(kind); err != nil {
 			return nil, err
 		}
 	}
-	for _, rule := range DefaultRules() {
+	for _, rule := range slices.Concat(DefaultRules(), CommissioningRules(), PowerRules()) {
 		if err := registry.AddRule(rule); err != nil {
 			return nil, err
 		}
 	}
+	// IPAM's claim is the only boot address claim kind built in.
+	if err := registry.RegisterBootAddressClaim(bootaddress.GVK.Group, bootaddress.GVK.Kind, bootaddress.Verify); err != nil {
+		return nil, err
+	}
 	return registry, nil
 }
 
-// DefaultRules is the operations table of #174 for the built-in kinds.
+// DefaultRules is the operations table of #174 for installation, wipe and
+// recovery. PowerRules holds the power rows.
 func DefaultRules() []Rule {
 	return []Rule{
 		{Kind: "DeviceInstallation", Creator: CreatorMetalProvider, Authority: AuthorityAllocation, Holders: []ops.HolderType{ops.HolderAllocation}, Queue: true},
@@ -350,6 +609,9 @@ func DefaultRules() []Rule {
 		{Kind: "DeviceRecovery", Variant: string(ops.DecisionRetry), Creator: CreatorStaff, Authority: AuthorityService, Hold: HoldRequired},
 		{Kind: "DeviceRecovery", Variant: string(ops.DecisionRetire), Creator: CreatorStaff, Authority: AuthorityService, Holders: []ops.HolderType{ops.HolderService, ops.HolderRelease}, Hold: HoldRequired},
 		{Kind: "DeviceRecovery", Variant: string(ops.DecisionResolve), Creator: CreatorStaff, Authority: AuthorityService, Custody: ops.CustodyUnverified, Hold: HoldIgnored},
+		// #183: DisposeDrive settles a wipe held for a drive it could not
+		// clean, only while the server is in Release.
+		{Kind: "DeviceRecovery", Variant: string(ops.DecisionDisposeDrive), Creator: CreatorStaff, Authority: AuthorityService, Holders: []ops.HolderType{ops.HolderRelease}, Hold: HoldRequired},
 	}
 }
 

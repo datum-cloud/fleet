@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Delete only this run's exact containers, kind clusters and provider image tag.
-# Default: only after evidence/summary.json records passed acceptance (verified
-# cleanup and release), then remove private credentials and keep evidence.
+# Default: only after evidence/summary.json records verified acceptance evidence
+# (verified cleanup and release), then remove private credentials and keep
+# evidence. Whether the run passed is recorded only in evidence/result.json.
 # --discard-unknown is an explicit human decision to abandon an Unknown run; it
 # deletes the same exact resources, keeps all private state, and never claims release.
 set -euo pipefail
@@ -12,10 +13,13 @@ mode=${2:-passed}
 [[ $mode == passed || $mode == --discard-unknown ]] || { echo 'usage: teardown.sh STATE [--discard-unknown]' >&2; exit 64; }
 prefix=$(cat "$state/prefix")
 [[ $prefix =~ ^fleet-mp-[a-f0-9]{8}$ ]] || { echo 'unexpected prefix' >&2; exit 1; }
-export DOCKER_CONTEXT=colima-fleet-acceptance-tcg KIND_EXPERIMENTAL_PROVIDER=docker
+# The coordinator is a workstation process: stop it before its clusters.
+bash hack/multiplane/coordinator.sh stop "$state" >/dev/null
+bash hack/multiplane/media-central.sh stop "$state" >/dev/null
+export DOCKER_CONTEXT=${FLEET_MULTIPLANE_DOCKER_CONTEXT:-colima-fleet-acceptance-tcg} KIND_EXPERIMENTAL_PROVIDER=docker
 if [[ $mode == passed ]]; then
- python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("acceptance")!="passed")' "$state/evidence/summary.json" 2>/dev/null || {
-  echo 'No passed acceptance summary; refusing teardown. Use --discard-unknown only after inspection.' >&2; exit 1; }
+ python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("acceptance")!="evidence-verified")' "$state/evidence/summary.json" 2>/dev/null || {
+  echo 'No verified acceptance evidence; refusing teardown. Use --discard-unknown only after inspection.' >&2; exit 1; }
 fi
 hub="$prefix-hub-control-plane"
 if docker inspect "$hub" >/dev/null 2>&1; then
@@ -50,7 +54,7 @@ rm -f "$state/kind-delete.kubeconfig"
 if [[ $mode == passed ]]; then
  # Credentials and raw journals are no longer needed once the run has passed.
  rm -rf "$state/provider" "$state/consumer-a" "$state/consumer-b" "$state/provider-private" "$state/redfish"
- rm -f "$state"/*.yaml "$state"/*-hub.json "$state"/private.json "$state"/cell-worker*.json "$state"/federation-cell.json "$state"/*.token "$state"/*-kubeconfig.json \
+ rm -f "$state"/*.yaml "$state"/*-hub.json "$state"/cell-worker*.json "$state"/federation-cell.json "$state"/*.token "$state"/*-kubeconfig.json \
   "$state"/status-fault.json "$state"/acceptance.json "$state"/fleet-multiplane "$state"/fleet-multiplane-host
  rm -rf "$state/site-bin" "$state/kro-chart" "$state/flux-tools/flux" "$state"/flux-tools/*.tar.gz
 fi
@@ -59,7 +63,7 @@ python3 - "$state" "$prefix" "$mode" "$image_tag_removed" <<'PY'
 import datetime,json,pathlib,sys
 s,prefix,mode=pathlib.Path(sys.argv[1]),sys.argv[2],sys.argv[3]
 record={'observedAt':datetime.datetime.now(datetime.timezone.utc).isoformat(),'prefix':prefix,'deleted':'exact prefix containers (including the run registry) and platform, hub and cell kind clusters', 'providerImageTagRemoved':sys.argv[4]=='true', 'volumesVerifiedAbsent':False,
- 'mode':'after passed acceptance' if mode=='passed' else 'discarded Unknown run by explicit request; not release evidence',
+ 'mode':('after a resumed run; not acceptance or release evidence' if (s/'resume.json').exists() else 'after passed acceptance') if mode=='passed' else 'discarded Unknown run by explicit request; not release evidence',
  'privateCredentialsRemoved':mode=='passed','remainingContainers':[]}
 (s/'evidence'/'teardown.json').write_text(json.dumps(record,indent=2)+'\n')
 PY

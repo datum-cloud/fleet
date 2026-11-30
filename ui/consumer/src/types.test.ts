@@ -65,11 +65,11 @@ describe('toMachine', () => {
     expect(toMachine(FIXTURE_MACHINES[0]).addresses).toEqual([]);
   });
 
-  it('defaults power intent to Off and leaves an unresolved request absent', () => {
-    const { powerState: _, ...spec } = FIXTURE_MACHINES[1].spec;
+  it('leaves power intent and an unresolved request absent', () => {
+    const spec = FIXTURE_MACHINES[1].spec;
     const { requestedHardware: __, ...status } = FIXTURE_MACHINES[1].status ?? {};
     const machine = toMachine({ ...FIXTURE_MACHINES[1], spec, status });
-    expect(machine.powerIntent).toBe('Off');
+    expect(machine.powerIntent).toBeUndefined();
     expect(machine.powerObserved).toBeUndefined();
     expect(machine.cpu).toBeUndefined();
     expect(machine.memory).toBeUndefined();

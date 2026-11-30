@@ -1,36 +1,40 @@
 # Local Milo, Karmada and PXE acceptance
 
 This opt-in harness runs native Milo project routing, actual Karmada delivery and
-status reflection, and the local VM executor through the existing allocator and
-installation lifecycle. On the selected cell, execution runs as Flux-owned
-Kubernetes Deployments and kro-created per-operation Jobs; see [Kubernetes-native site execution](site-execution.md).
+status reflection, and the [local VM site](local-vm.md) through the allocator and
+[Device custody](../development/device-custody.md#cutover-increment-c). On the
+selected cell, execution runs as Flux-owned Kubernetes Deployments and
+kro-created per-assignment Jobs; see [Kubernetes-native site execution](site-execution.md).
 Every long-running service is installed by each cluster's own Flux from a source
 artifact built from the checkout; see [Flux-reconciled local environment](gitops.md). It is not enabled by the production manager or any
 production overlay. Production authority and deployment equivalence remain
 **unqualified**.
 
+Status: the run on Device custody is **implemented and verified**: the local VM
+run and the [Redfish run](redfish-lab.md) both pass every phase on custody. The run
+records under [Verification and remaining gaps](#verification-and-remaining-gaps)
+were observed on the path before the cutover, with the Secret-backed coordinator,
+and are not evidence for the custody path.
+
 Read the [writer placement contract](../architecture/README.md#control-plane-placement-and-writers),
 [pinned design sources](../architecture/design.md#source-proposals), and
-[local VM contract](local-vm.md) first. New multi-plane files implement this
-composition. The shared lifecycle adds only the read-only
-`Coordinator.ClaimReleased` custody query, and the executor interface documents
-exact-request replay and its narrow not-found-plus-Unknown lookup contract.
+[local VM site](local-vm.md) first.
 
 The [Redfish mode](redfish-lab.md) (`task multiplane:redfish-acceptance`) runs the
-same composition with a Redfish executor. Its workers have no libvirt socket and
-reach two persistent lab VMs only through the DMTF Redfish Interface Emulator.
+same composition with the Redfish site workers. Its workers have no libvirt socket
+and reach two persistent lab VMs only through the DMTF Redfish Interface Emulator.
 
 ## Topology and versions
 
 | Surface | Local implementation | Writer |
 | --- | --- | --- |
-| Provider project | Milo v0.32.5 native `/projects/provider/control-plane` route; dedicated API Deployment and etcd StatefulSet with its own PVC on the platform kind cluster, reconciled by Flux | Bootstrap fixture supplies definitions and observations; allocator retains exclusive custody |
+| Provider project | Milo v0.32.5 native `/projects/provider/control-plane` route; dedicated API Deployment and etcd StatefulSet with its own PVC on the platform kind cluster, reconciled by Flux. It holds the inventory and custody CRDs, the Devices, `DeviceCustody`, the operations and the MachineAllocations. It enforces the custody CRD rules. It registers no creator webhook. | Bootstrap fixture supplies definitions and observations. Each component has its own token: the custody coordinator (the only custody writer), the Metal provider (allocations and installations), the release controller (wipes), and a discovery identity (fixture discovery). |
 | Consumer A / B | Two independently restartable Milo v0.32.5 Deployments and etcds, one Flux Kustomization each; native project routes; both use namespace `default` and Machine name `allocation` | Separate customer credentials create/watch requests; management writes public status |
-| Private allocation custody | `fleet-system-private` Secrets on the management host Kubernetes API | Shared lifecycle coordinator, with its own scoped credential |
-| Coordination intent | Karmada v1.16.0 API (hub Flux `HelmRelease`), separate from the host Kubernetes API | Management credential creates immutable handoffs; cannot write status |
+| Custody coordinator | A workstation process for the run, started by `hack/multiplane/coordinator.sh` | The coordinator's own token. It admits operations, delivers each assignment through Karmada, and accepts the cell's results by fence. |
+| Coordination intent | Karmada v1.16.0 API (hub Flux `HelmRelease`), separate from the host Kubernetes API | The coordinator's credential creates immutable handoffs and labels them answered; it cannot write status |
 | Selected cell | Separate kind Kubernetes API running its own Flux, the Flux-owned shared site services, kro v0.9.4 and the `HandoffDispatcher` graph | Karmada delivers intent; the site observer ServiceAccount is the only local status writer |
 | Reflected results | Karmada interpreter aggregates each member's identity and observation | Karmada; management validates before projection |
-| Physical effects | Privileged, Flux-owned VM runtime Deployment (libvirt/QEMU) on the cell; amd64 guest under native arm64 TCG | One bounded kro-created worker Job per handoff invokes `executor.Client`; provider persists exact requests and boot evidence on a retained, Flux-owned PVC |
+| Physical effects | Privileged, Flux-owned VM runtime Deployment (libvirt/QEMU) on the cell; amd64 guest under native arm64 TCG on Colima, or under KVM on an amd64 runner in [CI mode](#ci-mode) | One bounded kro-created worker Job per assignment runs the site worker; the site store holds each Device's fence, journal and results, and the boot evidence, on a retained, Flux-owned PVC |
 
 The platform integration choices were discovered in these connected sources:
 
@@ -67,9 +71,9 @@ bare Docker container. **This is still a local placement seam:** it is not the
 platform's complete root/ProjectControlPlane provisioning machinery, Kyverno
 orchestration, shared root IAM, or project retirement path. Milo's
 native project routing and project storage are real. Separate roots and etcds
-prevent namespace-based isolation shortcuts. The management process runs on the
-host, and its private storage shares host infrastructure with Karmada, while
-using a distinct API endpoint, namespace and credential.
+prevent namespace-based isolation shortcuts. The coordinator and the
+management phases run on the host, each with its own credential, against the
+provider project's API and the Karmada API.
 
 ## Run
 
@@ -79,8 +83,7 @@ kustomize, curl, Git, Colima, network access to GitHub releases, `ghcr.io`,
 with 4 CPUs, 8 GiB memory, amd64 container emulation, and at least 12 GiB free in
 its Docker data root. Never use `fleet-e2e-x86`. The harness never changes the
 global Docker context, never creates a Colima profile, and never stops or deletes
-another run's containers. Stopped diagnostics from earlier runs are left alone;
-only *running* `fleet-local-*`/`fleet-mp-*` containers block a launch.
+another run's containers. Stopped diagnostics from earlier runs are left alone.
 
 One command runs preflight, a fresh topology, every acceptance phase, sanitized
 evidence, and owned-resource teardown:
@@ -103,30 +106,88 @@ values are recorded in `sysctl.json`. Options:
 | `--keep` | After a pass, stop instead of delete this run's containers |
 | `--leave-running` | After a failure, leave containers running for live diagnosis instead of stopping them |
 | `--skip-readiness-tests` | Skip the implementation test gate (diagnosis only) |
+| `--resume STATE\|PREFIX [--from PHASE]` | Debugging only: restart a failed run's retained topology at a suite phase, by default its failed phase ([details](#resuming-a-failed-run)) |
 
 Preflight records `evidence/preflight.json`. Prerequisite checks cover tools,
 the exact Docker context socket, reachability, architecture, memory, CPUs, free
 disk, amd64 emulation, inotify, and concurrent Fleet runtimes. Readiness checks
 require the CLI subcommands and location-denial error the harness drives, then
-run `go test -race -count=1 ./internal/coordination ./internal/multiplane
-./internal/localvm ./cmd/fleet-multiplane`. Failing either blocks before any
-resource is created.
+run `go test -race -count=1 ./internal/coordination ./internal/custody
+./internal/site/... ./internal/multiplane ./cmd/fleet-multiplane`, plus
+`./internal/redfish` in Redfish mode. Failing either blocks before any resource is
+created.
+
+### One run at a time
+
+Runs share the profile through a lock, so concurrent starts queue instead of
+colliding. Only the shared Colima profile is locked; a run in CI mode
+(`FLEET_MULTIPLANE_RUNTIME=ci`) owns its single-use runner and takes no lock:
+
+1. A run first passes every check that no other run can change, including the
+   readiness tests, so it is ready when its turn comes.
+2. It then queues for the profile's lock. Waiting runs are served in arrival
+   order and print a status line at each change and once a minute: their queue
+   position, and the holder's process, state directory and current phase.
+3. Holding the lock, it repeats the checks another run can change: no running
+   `fleet-local-*` or `fleet-mp-*` container, and free disk. If the sources the
+   readiness tests cover changed while it waited, it runs those tests again.
+   It waits for the containers of a live run from an older checkout that does
+   not take the lock. A run is live while a process other than its coordinator
+   names its state directory, so an open `tail -f` on a dead run's state also
+   counts. Containers no live run owns, such as those left by `--leave-running`
+   or by a run killed outright, fail the check at once; they need a person to
+   inspect them.
+4. It keeps the lock until it exits, including after a signal, once it has
+   stopped its containers and written its result.
+
+The lock is a kernel file lock named for the profile. A detached holder keeps
+it while the owning run's process exists and is not a zombie, so a run killed
+outright cannot leave the profile locked. A waiter whose run was killed gives
+up its place, and the next waiter removes a killed waiter's ticket. The lock
+directory must be private to the user; the harness refuses one that is not.
+
+A script that starts runs without the lock, such as one queueing runs of an
+older checkout, gets its fair turn by running each through
+`hack/multiplane/with-lock.sh COMMAND...`. The wrapper takes a place in the same
+queue, holds the lock while the command runs, and a `run.sh` or another
+`with-lock.sh` inside it uses the lock the wrapper holds. Start the runs inside
+one wrapper one after another; runs it starts in parallel would share the
+lock. A script that only polls for an idle profile can keep
+losing the race to runs that queue.
+
+All waiting shares one bound, by default 4 hours
+(`FLEET_MULTIPLANE_LOCK_TIMEOUT`, in seconds), for the lock and then for a run
+without the lock. A run whose wait expires exits 4 having created nothing; if
+it expired waiting for the lock, `result.json` names `runtime-lock` as the
+failed phase. `evidence/lock.json` records the queue position on arrival, the
+time waited and the outcome. `--preflight-only` does not queue.
 
 Exit codes and `evidence/result.json` status:
 
 | Exit | Status | Meaning | Resources |
 | --- | --- | --- | --- |
-| 0 | `passed` | Every phase and evidence assertion passed | Owned containers, clusters and image tag deleted; private credentials removed |
+| 0 | `passed` | Every phase and evidence assertion passed, and the run reached its last line | Owned containers, clusters and image tag deleted; private credentials removed |
+| 0 | `preflight-passed` | `--preflight-only`: every prerequisite is present; no acceptance ran | None created |
 | 1 | `failed` | A phase or assertion failed | Owned containers stopped, state retained, custody Unknown |
 | 2 | `preflight-failed` | A local prerequisite is missing | None created |
 | 3 | `blocked` | Implementation readiness gate failed | None created |
 | 4 | `timeout` | A bounded phase expired; its process group was terminated | Stopped and retained as for 1 |
-| 64 | `usage` | Invalid option | None created |
+| 4 | `timeout` | The wait for the runtime lock, or for a run without the lock, expired | None created |
+| 5 | `resumed` | A resumed run reached its last line. It is never an acceptance pass | As for 0 |
+| 64 | `usage` | Invalid option, or a run that cannot be resumed | None created |
+| 129, 130, 143 | `interrupted` | The run received HUP, INT or TERM. It stops every phase it started, records the phase it was in as `interrupted`, and names it as the failed phase | Stopped and retained as for 1 |
+| 1 | `interrupted` | The run exited 0 before its last line, so nothing proves it finished | Stopped and retained as for 1 |
+
+Only a run that reaches its last line writes the completion marker the result
+requires for `passed`. A result recorded as `passed` before this rule, by a run
+that was interrupted, proves nothing.
 
 The full run uses three kind nodes (platform, hub, cell), a registry, Flux on
 each node, three small Milo/etcd pairs, Karmada and kro. Node caps are
-2300 MiB (platform), 2600 MiB (hub), 4400 MiB (cell) and 128 MiB (registry).
-They total about 9.2 GiB and deliberately overcommit the 8 GiB VM, because
+2300 MiB (platform), 2600 MiB (hub), 4400 MiB (cell) and 512 MiB (registry).
+The registry's cap also counts the page cache of the image layers it writes;
+at 128 MiB the kernel killed it during a fast runner's site image push. They
+total about 9.6 GiB and deliberately overcommit the 8 GiB VM, because
 actual usage is much lower. In a debug run the cgroup peaks were 1.99 GiB for
 the platform node (under reclaim pressure at the earlier 1900 MiB cap), 2.06 GiB
 for the hub and 1.6 GiB for the cell after its restart; VM usage was about 4 GiB
@@ -137,7 +198,112 @@ guest is configured with 2 GiB and 2 vCPUs, using TCG. A 2.5 GiB provider cap
 caused an installer OOM in an earlier fresh run. Evidence fails on any OOM kill
 in the runtime Pod, any kind node, or the site, kro, Flux, Karmada or Milo containers. Expect 20 to 60 minutes,
 mostly bootstrap, image pulls and builds. Every phase has an explicit bound.
-Do not run another full acceptance topology concurrently on an 8 GiB VM.
+
+Host ports are loopback only. Docker assigns the registry's port as it binds
+it. kind chooses each cluster's ports before it starts the node, so another
+process can take one in between. When Docker then reports the port already
+allocated, the run deletes that cluster, which has run nothing yet, and creates
+it again with fresh ports, at most three times. Any other failure stops the run.
+
+#Resume supports unsharded local PXE and Flux qualification runs only. Virtual media, synchronized DHCP and hosted runs require a fresh run. An existing failure snapshot is archived with its attempt before resume.
+
+## CI mode
+
+The `multiplane-acceptance` workflow runs the same acceptance on a disposable
+GitHub-hosted `ubuntu-24.04` runner: two shards per mode for a labeled pull
+request, one combined run per mode nightly. Status: **verified** in both modes
+under KVM, split and combined.
+
+To run it, apply the `multiplane-acceptance` label to a pull request whose
+branch contains the workflow. Each application starts one run of both modes,
+and a newer run for the same pull request cancels the older one. Pushing to a
+labeled pull request does not start a run, so its result goes stale: remove and
+reapply the label to test the new head. The workflow
+also runs nightly on `main`, and on demand from `main` with a `mode` input
+(`both`, `localvm` or `redfish`) and a `groups` input (`all` by default, or
+`split`). It never runs on every push.
+
+Explicit run parameters select the runtime. Their defaults are the Colima run
+above, unchanged:
+
+| Variable | Default | CI value |
+| --- | --- | --- |
+| `FLEET_MULTIPLANE_RUNTIME` | `colima` | `ci` |
+| `FLEET_MULTIPLANE_DOCKER_CONTEXT` | `colima-fleet-acceptance-tcg` | `default` |
+| `FLEET_MULTIPLANE_ARCH` (site binary and runtime architecture) | `arm64` | `amd64` |
+| `FLEET_MULTIPLANE_ACCEL` | `tcg` | `kvm` |
+| `FLEET_MULTIPLANE_GROUP` (scenario group) | `all` | `flux` or `release` per shard on a pull request; `all` nightly |
+
+Lab timers shorten the waits the scenarios provoke, in every runtime. Each
+scenario still proves the same outcome, and production defaults are unchanged:
+
+| Variable | Default | Production | Scenario |
+| --- | --- | --- | --- |
+| `FLEET_MULTIPLANE_INSTALLATION_DEADLINE` | `2m` | 40 minutes | The short-deadline installation ends `OutcomeUnknown` |
+| `FLEET_MULTIPLANE_SKEW_MARGIN` | `30s` in CI mode, `2m` otherwise | 2 minutes | The coordinator waits this long past a deadline before declaring it exceeded |
+| `FLEET_MULTIPLANE_FAIL_CLOSED_TIMEOUT` | `45s` | 3 minutes in the lab topology | The bad kro revision reports not Ready; the recovery revision restores the usual timeout |
+
+The skew margin covers clock skew between the coordinator and a site. In CI
+mode every process reads one Linux kernel clock. A Colima VM's clock can drift
+from the workstation's, so that run keeps the production margin. The deadline
+scenario still requires the wipe to be admitted after the worker stopped. On a
+host too slow to journal the installer boot and delete the Machine within the
+deadline, the scenario fails saying so; raise
+`FLEET_MULTIPLANE_INSTALLATION_DEADLINE` there.
+
+In CI mode, preflight requires a GitHub-hosted runner (`GITHUB_ACTIONS=true` and
+`RUNNER_ENVIRONMENT=github-hosted`) and a context that points at
+exactly `unix:///var/run/docker.sock`. It reads free disk, inotify and a readable, writable `/dev/kvm`
+on the runner itself, and memory and CPUs from the runner's daemon. It never
+calls Colima. Every other check still applies. Preflight fails closed on an
+accelerator it cannot honor: KVM without an amd64 runtime or without
+`/dev/kvm`, and any unknown value. `preflight.json` records the
+parameters.
+
+Every component must agree on the accelerator. The site runtime refuses KVM
+without `/dev/kvm`, with no software fallback, and publishes the accelerator it
+runs. A worker runs only against a runtime that published its own accelerator,
+and each installation's journaled boot admission binds it, so a replacement
+worker never resumes an installation under another. Evidence then requires both
+domain definitions and every QEMU command line to show the selected accelerator,
+and `summary.json` records it.
+
+On a labeled pull request the workflow runs the local VM and Redfish acceptance suites as two shards each on
+separate runners, so the result arrives in about half the time. Both shards
+build the same topology and run the same scenarios up to the Pod and Job
+lifecycle checks. The `flux` shard then runs volume retention; the four packaging scenarios run separately in Flux qualification. The `release` shard runs
+the reflection faults, release, reuse, deadline, rebuild, wrong-location and
+closed-boot scenarios. Each shard checks the evidence its scenarios produce:
+the `flux` shard leaves the Device allocated, so the release, wipe and final
+custody checks run in the `release` shard. A local run defaults to `all` and
+runs every scenario in one topology.
+
+The split leaves one gap: in a pull request run, the release, reuse, deadline
+and rebuild scenarios never follow the volume retention scenario on the same topology, so a recovery that leaves kro or the
+dispatcher subtly wrong would pass there. The nightly run and a manual run
+without `split` run the `all` group per mode, every scenario in order on one
+topology, which covers it:
+
+| Run | Groups per mode | Release after volume retention |
+| --- | --- | --- |
+| Labeled pull request | `flux`, `release` | No |
+| Nightly | `all` | Yes |
+| Manual | `all`, or `flux` and `release` with `split` | Yes unless `split` |
+
+A shard, or a combined run, passes only if exactly one run recorded `passed` with every phase
+passed, teardown passed, the expected scenario group and no retained
+container. The workflow's `acceptance` result passes only if every shard of
+every suite passed. After the run, including
+after a timeout or cancellation, the job scans the evidence for secrets again
+and redacts any match. It uploads only `evidence/`, and only after a clean scan.
+A match fails the job even after its redaction.
+The evidence includes `runner/`, the runner's memory, swap and free disk in
+the Docker data root sampled every 10 seconds, per-container memory, and any
+kernel OOM events. Every tool and action is pinned.
+
+KVM on a GitHub-hosted runner is nested virtualization in a cloud VM. It is a
+qualification target of its own, separate from the Colima TCG runs and from
+physical hardware, and a pass in one qualifies neither of the others.
 
 ### State and evidence layout
 
@@ -149,14 +315,31 @@ mode-0700 `/tmp/fleet-multiplane.*` state directory (override the parent with
 | --- | --- |
 | `result.json` | Final status, exit code, failed phase, every phase record, retained containers, custody statement |
 | `phases.jsonl` | One record per bounded phase: name, status, exit code, bound, duration |
+| `failure-snapshot.json` | Failed or timed-out runs only: why the run stopped, recorded before its containers stop. It ships only if the secret scan passes |
 | `preflight.json` | Each prerequisite and readiness check |
-| `summary.json` | Pass only: allowlisted scenario evidence, operations, digests, receipt hashes, qualification flags |
-| `flux-verify.json`, `flux-initial.json`, `flux-rbac-restore.json`, `flux-drift.json`, `flux-graph-lifecycle.json`, `flux-restart.json`, `flux-fail-closed.json`, `flux-retention.json`, `flux-final.json`, `flux-ownership-final.json`, `flux-reconciles.json`, `flux-partition.json`, `flux-reflection-suspension.json`, `gitops-r<N>.SHA256SUMS` | Flux source revisions and digests, Ready/generation/revision of every Kustomization and HelmRelease, inventories and single-writer ownership, and each GitOps scenario ([details](gitops.md#acceptance-coverage)) |
+| `summary.json` | Written when the evidence checks pass, with `acceptance: evidence-verified` and the `suite` that ran: allowlisted scenario evidence, operations, digests, receipt hashes, qualification flags. It does not say the run passed; `result.json` does, and names the suite |
+| `flux-verify.json`, `flux-initial.json`, `flux-rbac-restore.json`, `flux-retention.json`, `flux-final.json`, `flux-ownership-final.json`, `flux-reconciles.json`, `flux-partition.json`, `flux-reflection-suspension.json`, `gitops-r<N>.SHA256SUMS` | Flux source revisions and digests, Ready/generation/revision of every Kustomization and HelmRelease, inventories and single-writer ownership, and each GitOps scenario ([details](gitops.md#acceptance-coverage)). The Flux qualification suite adds `flux-graph-lifecycle.json`, `flux-drift.json`, `flux-restart.json` and `flux-fail-closed.json` |
 | `kro-rbac.json` | kro's allowed and denied verbs and each admission probe's outcome |
 | `custody-crd-rules.json` | Each forbidden custody or operation write and whether the provider project API refused it, and that the CRDs were removed |
 | `kubernetes-execution.json` | kro version, image and RGD/instance state; Flux-owned site Deployments; retained volume identity; every worker Job's UID, conditions, Pods, exit codes and policies; per-operation RBAC |
 | `interrupt.json`, `lifecycle.json`, `delivery-faults.json`, `wrong-location.json` | Scenario-specific observations, no secrets |
+| `import-inert.json`, `staff-access.json`, `contention.json`, `release-waits.json`, `deadline-hold.json`, `deadline-settled.json`, `rebuild.json` | The #174 failure scenarios ([coverage](../../test/acceptance/coverage.md#device-custody-and-operations)) |
 | `source-SHA256SUMS`, `binary-SHA256SUMS`, `image-id`, `sysctl.json`, `teardown.json` | Tested inputs and teardown record |
+
+A failure snapshot holds custody and each Device operation's phase, reason
+and fence, each handoff's reported result on the cell and the hub, Karmada's
+ResourceBinding and Work conditions, and the recent error lines of the
+coordinator, site workers and observer. It copies no spec, Secret or receipt.
+Every copied string is masked for credential shapes, including ones the run
+never retained, and cut to a bounded length. After a credential keyword such
+as password, token, secret or cookie, or a credential flag such as `--pass`,
+`-P` or `-u`, the rest of the line is masked whatever its quoting or spacing.
+This errs towards hiding: an error about a missing Secret or an expired token
+loses the object names after the keyword, while the separate phase and reason
+fields still say what failed. A section it cannot read records
+why. A run stopped by a signal gives it 8 seconds, so its containers still
+stop; any other failure gives it 60. Status: verified against a fake API
+only, until a real failed run produces one.
 
 Before reporting, the harness scans `evidence/` for every retained static token,
 ServiceAccount token (including the short-lived observer and worker probe
@@ -179,7 +362,11 @@ acceptance starts, the run does the following:
   [bootstrap boundary](gitops.md#bootstrap-boundary)). Flux then installs
   Milo, Karmada, host RBAC, the Karmada API configuration, kro, the site base
   and the graph in dependency order;
-- enrolls credentials and seeds fixtures;
+- enrolls credentials, including one token per provider-project component, and
+  seeds fixtures;
+- starts the custody coordinator on the workstation (the `coordinator` phase,
+  `hack/multiplane/coordinator.sh`), which also writes fixture discovery through
+  its own discovery identity. Real BMC discovery is not part of this run;
 - publishes revision 2, which adds the shared site services and the
   `HandoffDispatcher` with dispatch disabled. `site.sh check` requires the
   following:
@@ -203,20 +390,50 @@ The phases are then:
    it proves the narrowed grant and the admission policies on kro's writes
    ([trust model](site-execution.md#ownership-and-trust-model)).
    `custody-crd-rules` then installs only the [Device custody](../development/device-custody.md)
-   CRDs into the provider project. It requires the project API to refuse eight
+   CRDs into the provider project. It requires the project API to refuse 19
    writes their CEL rules forbid: changing an operation's spec or creator,
    moving a phase backward or out of an ended phase, setting both authorities,
    lowering a custody fence, leaving `Retired`, and naming custody after
-   another Device. It then removes the objects and the CRDs. Milo ignores
+   another Device; and for the commissioning kinds, changing a plan's,
+   approval's or commissioning's spec, a plan that selects nothing, an
+   evidence lifetime or burn-in outside its bounds, a plan name with no room
+   for its approval's suffix, an approval not named for its plan, and moving a
+   commissioning's phase backward or out of an ended phase. It then removes the objects and the CRDs. Milo ignores
    admission policies stored in a project, so this proves the rules hold
    there. It sends nothing to any server.
-2. **Contention.** Two consumers request one provider capacity. One binding
-   succeeds; `verify-contention` independently reads Bound for A and
-   Pending/InsufficientCapacity for B.
-3. **Retained admission before effects.** Installation admission retains core
-   authority and inputs, then immutable hub intent, before any effect.
-   `await-delivery` requires the following:
-   - exactly one Karmada-delivered handoff;
+   `import-inert` then requires that importing the Devices admitted,
+   delivered and sent nothing: no operation, allocation, assignment, worker
+   Job or journal entry, and custody with no operation, result or hold. In
+   Redfish mode the BMC audit must hold no effect. `staff-access` requires
+   the staff identity to read custody and list recoveries, and to be
+   forbidden Secrets, every other operation, allocations and custody writes.
+   Staff hold no consumer-project or hub credential. `commission-dispatch`
+   publishes a source revision that enables dispatch, `commission` then
+   commissions the Device as three people, a plan author, an approver and an
+   operator, and waits until the capacity projector offers its capacity, and
+   `commission-settle` publishes the next revision, which disables dispatch
+   again so the install is delivered before any worker Job. The site boots
+   the site image once in burn-in mode. In Redfish mode
+   `redfish-commission-mark` requires that burn-in to be target A's one
+   effective `On`, with one passed receipt and no effect on target B. In local
+   VM mode `commission-mark` records digests of the commissioning's journal
+   and boot record. kro later recreates the finished commissioning's Job, and
+   the evidence phase requires both to be unchanged, so that replay sent
+   nothing.
+2. **Contention.** Two consumers request one provider capacity. Custody grants one
+   allocation; `verify-contention` independently reads Bound for A and
+   Pending/InsufficientCapacity for B, and requires custody to name the one
+   MachineAllocation, A's. `tenant-isolation` then requires that B, which
+   holds nothing, cannot reach the server: its project serves no Device API,
+   and an installation the Metal provider names for its unheld allocation is
+   refused by custody admission for `HolderMismatch`. The fence, the site
+   store and, in Redfish mode, the BMC audit stay unchanged, and nothing is
+   delivered.
+3. **Admission before effects.** The coordinator admits the `DeviceInstallation`
+   and raises the Device's fence, then writes one immutable hub handoff carrying
+   that exact assignment, before any effect. `await-delivery` requires the
+   following:
+   - exactly one Karmada-delivered assignment handoff;
    - kro reporting that handoff in `HandoffDispatcher.status.deliveredHandoffs`;
    - no cell status and no worker Job.
 4. **Partition.** Suspend consumer A's Flux Kustomization, stop its API and pause
@@ -224,8 +441,15 @@ The phases are then:
    The cell's own Flux reconciles it from the registry with no hub access. kro
    creates the per-operation ServiceAccount, Role, RoleBinding and Job from its
    local replica.
-5. **Pod interruption.** `interrupt-pod` waits until the provider journal shows
-   the install `installer-started` *and* its libvirt domain running. It then
+5. **Pod interruption.** Before dispatch, `hold-installer` arms a watcher in the
+   runtime Pod. It suspends the installer guest as soon as its kernel prints,
+   and reports it missed if the guest printed its receipt first, so the
+   interruptions land mid-install at any accelerator speed. The guest is
+   therefore paused, not running, while its worker is lost. A guest that
+   finishes while no worker runs is covered by the site worker's unit tests and
+   by Redfish mode, not by this phase. `interrupt-pod`
+   requires that hold, then waits until the Device's journal shows
+   the install's installer boot requested *and* its libvirt domain running. It then
    force-deletes the worker Pod with no grace period. It requires:
    - no local result;
    - the Job controller to record the lost Pod and start a replacement in the
@@ -233,12 +457,16 @@ The phases are then:
    - the same unfinished operation.
 6. **Job interruption.** `interrupt-job` deletes the whole worker Job as soon as
    the replacement exists, still mid-install. kro must recreate the Job under
-   a new UID for the same operation.
+   a new UID for the same operation. `release-installer` then resumes the
+   guest, which still has printed no receipt, and records the hold in
+   `interrupt.json`. Evidence fails without it. Redfish mode holds lab target A
+   the same way, from its append-only console, through the BMC interruption
+   as well.
 7. **Exact resume.** `resume` requires the recreated Job to be `Complete` with
-   one succeeded Pod, and the observer to publish `Succeeded` from the journal.
-   The journal must hold exactly one install. Evidence later proves exactly one
+   one succeeded Pod, and the observer to publish the stored `Succeeded` result.
+   The Device's journal must show the installer boot requested exactly once. Evidence later proves exactly one
    firmware-network installer start followed by exactly one disk-only start.
-   It uses libvirt's append-only QEMU log, plus one `sfdisk`, one installer
+   It uses libvirt's append-only QEMU log, plus one partition marker, one installer
    receipt and one disk-boot receipt in the guest serial logs. `worker-rbac`
    then proves the worker token can read only its own handoff: no list, no
    other names, no status or spec writes, no Secrets, no site writes.
@@ -251,78 +479,137 @@ The phases are then:
 9. **Heal and project.** Restart the hub and the cell node; the cell restart
    recreates every site Pod from the retained volume. Flux on every cluster
    must return to Ready at the current revision. Karmada reflects the
-   result, and management validates the following before public projection:
-   - the exact selected cell, request and operation;
-   - allocation, asset, epoch and fence;
-   - input digest and observation freshness.
+   result, and the coordinator accepts it only if it is this cell's observation
+   of exactly the assignment carried, with:
+   - the assignment's digest, Device, operation and fence;
+   - a result at the active operation's fence;
+   - observation freshness.
+
+   Public status then follows custody.
 
    Installation is repeated to confirm idempotent recovery.
 10. **Pod and Job lifecycle.** `lifecycle` recreates the runtime, boot and
     observer Pods and deletes the completed install Job; kro recreates the Job,
     which replays a verified no-op. The following must be unchanged:
-    - journal bytes;
+    - the site store's state;
     - QEMU start count;
     - PVC/PV identity and `Retain` policy;
     - domains;
     - consumer A's Ready/Bound allocation.
 
-    The restarted observer must republish.
+    The restarted observer must republish. Then `flux-retention` checks that
+    the site volume, with the journal, is retained when its claim is removed
+    from the source. The other GitOps behavior scenarios that once followed run
+    in the [Flux qualification suite](#flux-qualification-suite).
+11. **Invalid and stale results.** With the Karmada `HelmRelease` suspended and its
+    controller stopped, the harness reopens the answered install handoff and
+    substitutes one attribute of the real reflected result at a time: wrong
+    cluster name, foreign observer, duplicate replicas, a future time, wrong
+    assignment digest, wrong Device, wrong operation, a stale fence, and missing
+    reflection. The coordinator must ignore each: custody stays unchanged and the
+    handoff stays unanswered. This is fault injection, not a replacement status
+    relay.
+12. **Release and reuse.** Release creates a `DeviceWipe` through the release
+    controller. The wipe goes through the same federation path and kro-created
+    Jobs. `release-status-a` requires consumer A's Machine to be Released with
+    Ready False, no `currentInstallationRef`, and no Fleet finalizer, and its
+    Installation Released. Custody then names consumer B's allocation, and B
+    must show Bound under a higher fence. No mode here has Milo quota, so the quota
+    claim is not exercised.
+13. **Delivery faults.** `delivery-faults` injects three faults with cell
+    bootstrap credentials:
+    - the install assignment under a second name, which the API refuses;
+    - an assignment naming another cell;
+    - an assignment replayed below the Device's stored fence.
 
-    The GitOps phases follow:
-    - `flux-graph-lifecycle`: deleting the dispatcher removes only kro's
-      per-operation objects, and shared services and storage are untouched;
-    - `flux-drift`: Flux corrects drift, including the shared boot Service and
-      observer;
-    - `flux-restart`: controllers restart without duplicate effects;
-    - `flux-fail-closed`: a broken kro release blocks only the dispatcher
-      layers;
-    - `flux-retention`: the journal volume is retained when its claim is
-      removed from the source.
-
-    See [acceptance coverage](gitops.md#acceptance-coverage).
-11. **Invalid and stale results.** With the Karmada `HelmRelease` suspended and its controller stopped, bootstrap
-    credentials substitute one attribute of the real reflected result at a time:
-    wrong cell, stale, future, duplicate replicas, wrong intent digest, wrong input
-    digest, wrong operation ID, incomplete phase, and missing reflection. Management
-    must reject each. This is fault injection, not a replacement status relay.
-12. **Cleanup and reuse.** Cleanup goes through the same federation path and
-    kro-created Jobs, with synthetic quota settlement. `release-status-a`
-    requires consumer A's Machine to be Released with Ready False, no
-    `currentInstallationRef`, and no Fleet finalizer. Consumer B then reuses the
-    capacity in epoch 2 and must show Bound.
-13. **Delivery faults.** `delivery-faults` creates three cell-local handoffs
-    with cell bootstrap credentials:
-    - the epoch-1 install under a second name;
-    - a wrong-cell intent;
-    - a stale epoch-1 replay.
-
-    Each kro-created Job must fail once with exit 65 by `podFailurePolicy`.
-    The journal must be unchanged, no status may appear, consumer B must stay
-    Bound, and kro must prune them once deleted. After B's release,
-    `release-status-b` repeats the released checks for B.
-14. **Wrong location.** With capacity free, the consumer A customer recreates its
+    Each of the last two creates a kro Job that must fail once with exit 65 by
+    `podFailurePolicy`. The site store must be unchanged, no status may appear,
+    consumer B must stay Bound, and kro must prune them once deleted. In
+    Redfish mode the BMC audit must gain no effect.
+14. **Deadline and Machine deletion.** `deadline-admit` arms a lab-only hook
+    in the boot service, which then withholds every boot while staying Ready,
+    and restarts the coordinator with the lab installation deadline for
+    consumer B's installation only. kro still creates the worker, and the
+    installer boot is requested but never served. `machine-delete` has the
+    customer delete B's Machine mid-install. One release pass must leave
+    custody holding the Device for release with the installation still active
+    and no wipe. `deadline-hold` requires the hook to have denied at least
+    one boot request, and the installation to end
+    `OutcomeUnknown` with `DeadlineExceeded`, custody to hold it at its fence,
+    and its worker to have stopped. A staff `DeviceRecovery` naming the
+    held operation at the wrong fence must be refused for `HoldMismatch`, with custody, the site
+    store and, in Redfish mode, the BMC audit unchanged. The hook is then
+    cleared. The release's wipe must be admitted above the held fence
+    after the worker stopped, succeed, and clear the hold. `release-status-b`
+    requires the deleted Machine to be gone.
+15. **Custody rebuild.** `rebuild` stops the site observer, so the cell cannot
+    report its fence, and deletes the free Device's custody as the provider
+    bootstrap admin. The coordinator must rebuild it `Unverified`, and a new
+    consumer A Machine must find no eligible capacity and record no
+    allocation. Once Flux restores the observer, custody must become
+    `Verified` with a fence above every fence the site stored.
+16. **Wrong location.** With capacity free, the consumer A customer recreates its
     request with `locationRef: remote-elsewhere`. Allocation must fail with the
-    location-not-served error. Private custody Secret names/UIDs/resourceVersions,
-    the provider journal bytes, and the Machine's finalizers and status must be
-    unchanged. Free capacity rules out contention as the reason for denial.
-15. **Closed boot and evidence.** Live HTTP probes from the runtime Pod to the
+    location-not-served error. The custody records, the site store's state, and the
+    Machine's finalizers and status must be unchanged. Free capacity rules out contention as the reason for denial.
+17. **Closed boot and evidence.** Live HTTP probes from the runtime Pod to the
     boot Service are denied after closure. Evidence requires all of:
-    - PXE mode, one install and two cleanups, epochs 1 and 2;
+    - PXE mode, one install and two wipes, each `Succeeded` at its own fence,
+      and B's installation `OutcomeUnknown` at its deadline, with the fences
+      strictly increasing;
     - completed broker writes and a DHCP lease for the installer NIC;
     - network-only installer XML, and disk XML with no NIC or direct kernel;
     - closed boot admission, no remaining domain or disk;
-    - kro-created, `Complete` worker Jobs for exactly the one install and two
-      cleanups, each with one successful Pod;
+    - kro-created, `Complete` worker Jobs for exactly these four operations,
+      each with one successful Pod;
+    - custody `Verified` with no holder at the rebuilt fence, and only the
+      refused recovery;
     - zero OOM kills.
-16. **Final convergence and teardown.** `flux-final` requires all three
+18. **Final convergence and teardown.** `flux-final` requires all three
     clusters at the last revision with nothing suspended, and repeats the
     single-writer ownership audit. After a pass, only exact-prefix resources are deleted, the
     inotify value is restored, and private credentials are removed.
 
+### Flux qualification suite
+
+`task multiplane:flux-qualification` (`run.sh --suite flux-qualification`)
+runs the GitOps behavior scenarios that test Fleet's Flux packaging rather
+than Fleet itself. It uses the same preflight, lock, fresh topology, Flux
+bootstrap and site install as the acceptance runs, and the same exit codes.
+Then it completes one installation without interruption, runs the scenarios,
+releases the Device and verifies the release:
+
+- `flux-graph-lifecycle`: deleting the dispatcher removes only kro's
+  per-operation objects, and shared services and storage are untouched;
+- `flux-drift`: Flux corrects drift, including the shared boot Service and
+  observer;
+- `flux-restart`: controllers restart without duplicate effects;
+- `flux-fail-closed`: a broken kro release blocks only the dispatcher layers.
+
+Each scenario checks that the delivered handoff's Job, the journal, the volume
+and custody are unchanged ([coverage](gitops.md#acceptance-coverage)). The
+acceptance runs keep Flux bootstrap, site install, `flux-verify`, every Flux
+fault guard, `flux-retention` and `flux-final`, so they still prove the
+services Fleet runs on are Flux-installed, single-writer and converged, and
+that the journal volume survives its source. The suite does not repeat
+`flux-retention`.
+
+Run the suite, and require it to pass, when a change touches any of the
+following:
+
+- the Flux, kro or site packaging under `config/`;
+- the Flux harness, `flux.py`, or the suite's own phases;
+- the pinned Flux, kro or Karmada versions.
+
+Also run it once on the exact head before merging the change. Add
+`--redfish` when the change touches the Redfish site packaging. A pass of the
+suite never stands in for an acceptance pass, and an acceptance pass is not a
+Flux qualification: `result.json` and `summary.json` name the suite that ran.
+
 ### Failed or interrupted runs
 
-Failures stop this run's exact containers (never delete them) and retain the full
-private state; execution and custody are **Unknown**. `result.json` names the
+Failures stop this run's coordinator process and its exact containers (never
+delete them) and retain the full private state; execution and custody are **Unknown**. `result.json` names the
 failed phase and the retained containers. Stopping is not release evidence:
 
 ```sh
@@ -331,15 +618,83 @@ hack/multiplane/teardown.sh /tmp/fleet-multiplane.REPLACE --discard-unknown
 ```
 
 `teardown.sh` without `--discard-unknown` refuses unless `summary.json` records
-a pass. `--discard-unknown` is an explicit human decision after inspection: it
+verified acceptance evidence. `--discard-unknown` is an explicit human decision after inspection: it
 deletes the same exact-prefix resources, keeps every private file, and records
 in `teardown.json` that it is not release evidence. Neither script touches other
 prefixes. The original limit of 128 inotify instances was insufficient for this
 API count: the real Karmada webhook exited with `too many open files`. The bounded
 value 1024 resolves that local prerequisite.
 
+### Automatic cleanup
+
+After `FLEET_MULTIPLANE_CLEANUP_AGE_HOURS` (default 12), cleanup removes only runs whose result records a fresh pass with verified release and whose summary verifies the evidence. Failed, resumed or unknown runs, failure snapshots, and containers without retained state remain for manual inspection. Set `FLEET_MULTIPLANE_CLEANUP=0` to disable automatic cleanup. It never touches the following:
+
+- a run that holds or waits for the lock;
+- a run being resumed, or one a live process names;
+- a run with no result;
+- a run with a running container, or a container that was never started;
+- containers outside the `fleet-mp-` prefix;
+- anything that needs Docker, when Docker cannot be read;
+- orphaned containers, when any state directory cannot be read.
+
+It checks a run again just before acting, and first renames its state out of
+every search, so a resume cannot pick it up while it is removed. A cleanup
+that stopped part way is finished by the next one. Each cleanup tears down at
+most two runs (`FLEET_MULTIPLANE_CLEANUP_MAX_TEARDOWNS`), so a backlog cannot
+hold the lock for long. `evidence/cleanup.json` lists each removed run with its
+status and failed phase, and what was kept and why.
+`task multiplane:cleanup -- --dry-run` lists what would be removed; without
+`--dry-run` it removes it. A CI runner is single-use, so CI mode does not
+clean up.
+
+### Resuming a failed run
+
+To debug a late failure without rebuilding everything, resume the failed run:
+
+```sh
+task multiplane:acceptance -- --resume /tmp/fleet-multiplane.REPLACE --from deadline-admit
+# or by its prefix; --from defaults to the failed phase:
+hack/multiplane/run.sh --resume fleet-mp-REPLACE
+```
+
+A resumed run takes the lock like any run, keeps the retained run's state
+directory, suite and site provider, and starts its stopped containers. It
+waits until every API, Flux and the site are available, restarts the
+coordinator, and runs the suite from the named phase. It records each earlier
+suite phase as `skipped`. It refuses a run that passed, a run with no result
+(still going, or killed before it stopped its containers), and a phase
+outside the suite: a run that failed during bootstrap must be run fresh. It
+cannot be combined with `--redfish`, `--suite` or `--preflight-only`. A resume
+that stops before its suite starts, for example in preflight, waiting for the
+lock or restarting the topology, leaves the run resumable at the same phase.
+
+Skipped phases are not replayed, so their side effects are not recreated:
+coordinator flags, a partition, a suspended Flux object, or a file an earlier
+phase wrote. Resuming at a phase that depends on such state starts from a
+different state than the original run did; pick `--from` with that in mind.
+If the Go sources changed while the resume waited for the lock, it runs the
+readiness tests again under the lock, as a fresh run does.
+
+A resumed run reuses the retained run's binaries and site image, so Go
+changes made since then are not under test; `resume-<N>.json` records
+whether the Go sources changed. Each attempt's phase records and result are
+kept as `phases-attempt<N>.jsonl` and `result-attempt<N>.json`.
+
+A resumed run is never an acceptance pass. Its `result.json` carries the
+resume record. When it completes, its status is `resumed`, it exits 5, it
+says it is not a pass, and its custody is recorded as unverified; when it
+fails, it records the failure like any run. Its `summary.json` says
+`resumed: true`, and a teardown after it records that it is not acceptance or
+release evidence. Only a fresh run whose
+every phase passed and that reached teardown counts. After debugging with
+`--resume`, a final fresh run is still required.
+
 Offline harness tests run in CI and locally with `task multiplane:test-harness`.
-They use fake runtime tools to cover preflight outcomes, Flux source staging
+They use fake runtime tools to cover preflight outcomes, the runtime lock
+(concurrent starts, arrival order, release on exit and TERM, recovery from a
+killed holder, waiter or unreaped owner, the bounded wait, the checks repeated
+under the lock, waiting for a live run without the lock), resuming (refusals,
+skipped phases, the `resumed` result), cleanup (only old, finished, unlocked runs), Flux source staging
 (credential refusal, revision variants, rendering), push records, reconcile waits
 (stale acknowledgements rejected, stripped requests reissued), fault-guard
 suspension and root-revision receipts, bounded phase timeouts
@@ -348,62 +703,71 @@ result mapping, and effect-free teardown refusal.
 
 ## Implementation and trust boundaries
 
-`internal/coordination.Hub` implements `executor.Client`. It creates an immutable
-`MachineAllocationHandoff` under `coordination.fleet.datumapis.com/v1alpha1` and
-returns Unknown until a valid reflected observation exists. The request is stored
-as a JSON string so API-server normalization cannot reorder opaque input fields
-and change the retained executor digest. `spec` is immutable through CRD CEL.
-Names derive from the operation ID; a changed request under the same ID conflicts.
+**The coordinator.** The custody coordinator (`fleet-multiplane coordinator`) is a
+workstation process with its own token. Its loop (`internal/delivery`) reconciles
+each Device's custody, builds the assignment for the active operation from custody
+and the operation spec as admitted, creates its handoff, collects the cell's
+results, and runs the retention sweep. The coordinator configuration names the
+cell as the site serving each Device. It is the only custody writer. The Metal
+provider creates allocations and installations, and the release controller
+creates wipes, each with its own token. An operation's creator is the identity a
+`SelfSubjectReview` reports. The local Milo enforces the custody CRD rules and
+registers no creator webhook, so this run does not prove that rule.
+
+**Handoffs.** `internal/coordination.Hub` creates an immutable
+`MachineAllocationHandoff` under `coordination.fleet.datumapis.com/v1alpha1`,
+labelled with the cell and a role. An assignment handoff carries one assignment
+(`spec.device` and `spec.assignmentJSON`). A report handoff has no assignment and
+asks for a Device's fence report. The assignment is stored as a JSON string so
+API-server normalization cannot reorder it and change its digest. `spec` is
+immutable through CRD CEL. The name derives from the Device, the operation UID and
+the fence, so a changed assignment under the same name conflicts. kro creates a
+worker Job only for an assignment handoff.
 
 `internal/coordination.Cell` is split into two least-privilege roles. Both
 validate that the delivered handoff names this cell, that its name is derived
-from the operation ID, and that the intent is valid before anything else.
+from its assignment, and that the assignment is valid before anything else.
 
-- **`Cell.Execute`** runs in the per-operation worker Job (`fleet-multiplane
-  site-worker`). It looks up the provider journal first, and a terminal
-  result is not re-executed. When lookup reports the operation not found and
-  Unknown, the worker re-sends the identical retained request under the same
-  operation ID. The local provider reports exactly this for a retained but
-  unfinished operation. The provider replays it against its digest-checked
-  journal and resumes observing an already-started installer instead of
-  starting another. Conflict, fencing, transport errors and a found-but-errored
-  lookup stop before any effect. `Execute` never writes status.
+- **`Cell.Work`** runs in the per-assignment worker Job (`fleet-multiplane
+  site-worker`). It runs the assignment through the site runner, which fences,
+  checks and journals every step. A `DeviceRecovery` only raises the fence and
+  confirms the older worker stopped. An assignment below the Device's stored fence
+  is refused with exit 65. `Work` never writes status.
 - **`Cell.Publish`/`Cell.Observe`** run in the observer Deployment
-  (`fleet-multiplane site-observer`), which uses a read-only provider. Every 10
-  seconds it lists this cell's handoffs and publishes an observation only for
-  a terminal journal result that passes `ValidateResult`. Unknown is never
-  published, and periodic refresh keeps observation timestamps fresh.
+  (`fleet-multiplane site-observer`), which reads the site store read-only. Every
+  10 seconds it lists this cell's handoffs and publishes, for each, the Device's
+  seen and stopped fences and, for an assignment, its stored result. It deletes
+  the site's copy of a result once the coordinator has labelled the handoff
+  answered.
 
 Retries, Pod replacement and dependency ordering belong to the Job controller
-and kro. Neither role holds a hub, consumer, provider-project or
-private-custody credential. This proves recoverable operation completion, not
-ongoing guest health or live production hardware attestation.
+and kro. Neither role holds a hub, consumer or provider-project credential. The
+coordinator accepts only this cell's observation of exactly the assignment the
+handoff carries. This proves recoverable operation completion, not ongoing guest
+health or live production hardware attestation.
 
 Allocation serves exactly one location, `local`, bound to the configured cell.
-`Runner.request` rejects any other Machine `locationRef`, an empty `Config.Cell`,
-or a hub client with a different cell. It returns `ErrLocationNotServed` before
-claim custody, authority records, finalizers or allocation. The CLI treats this
-rejection, conflicts, fencing and invalid requests as terminal instead of
-retrying until timeout.
+`Runner.request` rejects any other Machine `locationRef` or an empty
+`Config.Cell`. It returns `ErrLocationNotServed` before the quota claim, the
+allocation or any finalizer. The CLI treats this rejection, conflicts, fencing
+and invalid requests as terminal instead of retrying until timeout.
 
-Release projection runs only after verified cleanup made finalizer removal safe.
-Each step is retry-safe. The referenced Installation is retired first (`Released`,
-Ready False), then `currentInstallationRef` is cleared and the Machine is
-published `Released` with Bound and Ready False. The Fleet finalizer is removed
-last, from the server's fresh copy, so the removal is not reverted. Later requests
-read terminal custody through `Coordinator.ClaimReleased` and never restore the
-finalizer on a released claim. Reuse writes consumer B's Bound status only from
-the coordinator's committed binding. The CRD types Installation `status.phase` as
-a free-form string with no enum or CEL rule, so `Released` is schema-valid.
-`release-status-a` reads it back from the real Milo API.
+Release projection runs only after the allocation is `Released`, which needs every
+release gate closed and custody back at `None`, so finalizer removal is safe. Each step is
+retry-safe. The referenced Installation is retired first (`Released`, Ready
+False), then `currentInstallationRef` is cleared and the Machine is published
+`Released` with Bound and Ready False. The Fleet finalizer is removed last, from
+the server's fresh copy, so the removal is not reverted. Reuse writes consumer B's
+Bound status only from the allocation custody committed. The CRD types
+Installation `status.phase` as a free-form string with no enum or CEL rule, so
+`Released` is schema-valid. `release-status-a` reads it back from the real Milo
+API.
 
-`LocalAssetMapping` maps exactly one configured provider-scoped Device identity
-to `localvm.AssetID`. It obtains the original retained request from the cell API,
-validates the translated provider digest, and returns the original digest.
-It never aliases by suffix or moves custody into the cell. This explicit
-synthetic hardware enrollment is necessary because the local VM provider accepts
-one fixed physical asset ID. No Device/capacity/allocation/Installation identity
-is substituted for another.
+The site enrolls each Device it serves. The local VM site's enrollment is
+`config/site/base/enrollment.json`, and the Redfish site's is built by
+`redfish-enroll`. Fixture access checks it against the admitted snapshot before
+any effect. No Device, capacity, allocation or Installation identity is
+substituted for another.
 
 Cell site identities are as follows:
 
@@ -418,30 +782,39 @@ Cell site identities are as follows:
   per-operation shape. It has no Deployment, Service, volume, Secret or
   handoff spec/status write.
 
-Management's hub Role grants intent create/get/list/watch but no status writes.
-Karmada uses a separate member ServiceAccount with namespace-scoped intent
-writes. It also has cluster-wide read/watch for handoffs, because its member
-informer lists that resource across namespaces, and it can read
-nodes/pods/namespaces and discovery/health endpoints. It has no Secret-reading
-permission or local status-writing grant. Management and Karmada tokens are
-24-hour local ServiceAccount tokens; the harness does not refresh them for
-long-running deployments. Bootstrap administrator credentials remain on the
-host. No cell credential leaves the cell: the cell kubeconfig export from the
-previous design was removed.
+The coordinator's hub Role grants handoff create, get, list, watch and patch (to
+label a result answered, while the spec stays immutable), but no status writes. Karmada uses a separate member
+ServiceAccount with namespace-scoped intent writes. It also has cluster-wide
+read/watch for handoffs, because its member informer lists that resource across
+namespaces, and it can read nodes/pods/namespaces and discovery/health endpoints.
+It has no Secret-reading permission or local status-writing grant. Coordinator and
+Karmada tokens are 24-hour local ServiceAccount tokens; the harness does not
+refresh them for long-running deployments. Bootstrap administrator credentials
+remain on the host. No cell credential leaves the cell.
 
 Milo static-token RBAC grants live in the native root RBAC store, where its RBAC
-authorizer reads them. Customer tokens cannot write status or read Secrets.
-Management uses separate project read/status roles. Tests also delete the cell
-RoleBinding, verify denial, and restore that exact binding. These tests establish
-Kubernetes RBAC behavior, not caller-preserving production Milo IAM.
+authorizer reads them. Customer tokens cannot write status or read Secrets. The
+coordinator, the Metal provider, the release controller and the discovery identity
+each have a separate provider-project role (`hack/multiplane/milo.py`). The
+management phases use separate project read/status roles. Tests also delete the
+cell RoleBinding, verify denial, and restore that exact binding. These tests
+establish Kubernetes RBAC behavior, not caller-preserving production Milo IAM.
 
 The local runner's catalog, publication, hardware observations, source-use
-admission, quota holds and settlement are explicit synthetic fixtures. Concrete
-synthetic contract records and the existing lifecycle custody are durable before
-effects. Networking is deliberately empty; no NSO/IPAM/routing implementation is
-substituted. Adoption and production service readiness are never enabled.
+admission and `Clear` cleaning policy are explicit synthetic fixtures, and no
+quota system serves the run. The MachineAllocation, custody and operation records
+are durable before effects. Networking is deliberately empty; no NSO/IPAM/routing
+implementation is substituted. Adoption and production service readiness are never
+enabled.
 
 ## Verification and remaining gaps
+
+The records below, up to [Offline checks](#offline-checks), were observed on the
+path before the cutover to Device custody. They used the Secret-backed
+coordinator, a site-wide provider journal and a single-writer `executor.Client`.
+They show what the earlier composition proved, and the Flux, kro and Karmada
+findings there still describe the same infrastructure. They are not evidence for
+the custody path. The local VM and Redfish runs on custody pass every phase.
 
 ### Flux-owned shared site acceptance (2026-11-16)
 
@@ -867,79 +1240,68 @@ were never treated as release evidence.
 go test -race -count=1 ./...
 go vet ./...
 task multiplane:test-harness        # includes hack/multiplane/test-k8s-evidence.py
-shellcheck -S warning hack/multiplane/*.sh hack/local-vm/run.sh hack/local-vm/start-libvirt hack/local-vm/site-runtime
+shellcheck -S warning hack/multiplane/*.sh hack/local-vm/start-libvirt hack/local-vm/site-runtime
 git diff --check
 ```
 
-Deterministic Go tests cover these result faults: wrong-cell, stale/future,
-duplicate, missing, wrong operation/digest/allocation/epoch/fence, and Unknown.
-They also cover:
+Deterministic Go tests cover, among others:
 
-- the worker/observer split: the worker never writes status, and the
-  observer never executes and never publishes Unknown, absent or mismatched
-  journal results;
-- delivery faults fencing before effects, and cell-label selection;
-- restart recovery and exact local asset mapping;
-- boot-origin and libvirt-URI validation, and read-only providers;
-- boot evidence kept outside the journal directory;
-- NAT forwarding only for a remote boot Service;
-- project identity collisions, concurrent allocation, and unknown cleanup
-  preventing capacity reuse.
+- allocation, installation, release and reuse on custody against a real API server
+  (`TestAllocateInstallReleaseReuse`, `TestConcurrentAllocatorsOneWinner`,
+  `TestAnAllocationThatLostItsDeviceIsReplaced`);
+- the federation layer: an assignment's round trip, only this cell's observation
+  accepted, a stale fence report ignored, and a cell running only its own
+  assignments (`internal/coordination`);
+- the local VM site: install then wipe, a resumed boot observed and not repeated,
+  and the boot server serving only an open admission at the stored fence
+  (`internal/site/vmwork`);
+- the site framework's fences, journal, deadlines and results (`internal/site`);
+- location rejection before allocation (`internal/multiplane`).
 
 They do not pretend to implement Karmada, kro or the Job controller in memory.
 Only the live command establishes federation, kro, Job and PXE acceptance.
 
-A known shared-lifecycle diagnostic edge remains: contenders with identical
-Machine UIDs in different projects can receive `ErrRecordInvalid` rather than
-`InsufficientCapacity`. Tests accept either fail-closed outcome and require one
-exclusive winner and no reuse after Unknown cleanup. This harness does not edit
-shared core lifecycle code to change that behavior.
-
 ### Known limitations of the local MVP
 
-Independent review on 2026-11-15 found no blocking safety issue for this
-disposable local MVP. It recorded these limits, which the harness does not hide:
+Independent review on 2026-11-15 found no blocking safety issue for the
+disposable local MVP of the earlier composition. These limits still apply, and
+the harness does not hide them:
 
-- **The provider journal is the sole fence.** The local provider's
-  `/var/lib/fleet-local/journal.json` alone binds operation IDs, allocation epoch,
-  fence and receipts to the physical asset. If provider state is deleted or
-  replaced and old handoffs are replayed, the provider admits them as new and can
-  re-image the disk. That is acceptable only because every site volume here is
-  disposable and created fresh per run. The volume uses `Retain` and is not
-  managed by kro, but nothing prevents an operator from deleting the PV. Never
-  reset, delete or replace a journal for a provider whose device or disk is
-  retained.
+- **The site store is the fence.** Each Device's highest fence, the older-worker
+  stop confirmation and its journal live in the site store on the retained
+  volume. If the store is deleted or replaced, the site reports a lower fence than
+  the coordinator last admitted, and it no longer refuses older assignments. That
+  is acceptable only because every site volume here is disposable and created
+  fresh per run. The volume uses `Retain` and is not managed by kro, but nothing
+  prevents an operator from deleting the PV. Never reset, delete or replace the
+  store of a site whose Device or disk is retained.
 - **Location validation is local to this runner.** `ErrLocationNotServed` is
   enforced by `internal/multiplane.Runner.request` for its single `local`
-  location and configured cell. The shared allocator, the standalone runner and
-  the production manager do not implement location binding.
-- **Some crash windows remain Unknown indefinitely.** These include an ambiguous
-  `virsh create` after `installer-started` or `disk-started` was retained, a crash
-  after disk creation but before `prepared` (exclusive creation then refuses to
-  overwrite), and a lost PXE network, lease or broker delivery. The provider will
-  not restart a possibly executed installer. Custody, capacity and diagnostics stay
-  retained. Do not reset the journal or retry under new authority to "unstick" it.
-  No automated operator resolution exists. Resolving such a run means discarding
-  the whole disposable topology after inspection (`teardown.sh --discard-unknown`).
-- **Test coverage seams.** Deterministic tests use identical scoped and physical
-  asset IDs in places and exercise recovery through the non-PXE provider path.
-  The live run is therefore the evidence for real firmware PXE with in-flight
-  worker Pod and Job interruption, exact resume and a single installer start.
+  location and configured cell. The shared allocator and the production manager
+  do not implement location binding.
+- **Some crash windows leave an operation unknown.** These include an ambiguous
+  `virsh create` after a boot step was journaled, a crash after disk creation but
+  before the step was recorded (exclusive creation then refuses to overwrite), and
+  a lost PXE network, lease or broker delivery. A worker does not start a possibly
+  executed boot again, and custody holds the Device. A person settles the hold
+  with a `DeviceRecovery`, which this run does not exercise. In the run, the only
+  resolution is to discard the whole disposable topology after inspection
+  (`teardown.sh --discard-unknown`).
 - **Single-node site.** The runtime, boot service, observer and workers share
-  one kind node and one `ReadWriteOnce` local-path volume; the journal lock
+  one kind node and one `ReadWriteOnce` local-path volume; the per-Device lock
   depends on that. Losing the runtime Pod stops any running guest; the
-  operation then stays Unknown. Multi-node or HA execution is not designed.
+  operation then stays unknown. Multi-node or HA execution is not designed.
 - **kro is a broad reader, and graph authors are trusted.** kro must read
-  delivered handoffs, including the fence token in `requestJSON`, to enumerate
-  them. Its informers need cluster-wide get/list/watch on every referenced
-  kind. Its writes are namespaced and admission-checked, but an admitted worker
-  still reaches root libvirtd and the journal; see the
+  delivered handoffs, including each assignment, to enumerate them. Its informers
+  need cluster-wide get/list/watch on every referenced kind. Its writes are
+  namespaced and admission-checked, but an admitted worker still reaches root
+  libvirtd and the site store; see the
   [trust model](site-execution.md#ownership-and-trust-model). Disabling
   `dispatch` or deleting a handoff prunes worker Jobs without cancelling
   effects. See [site execution](site-execution.md#lifecycle-and-retention).
 - **Shared-service revisions roll the runtime.** A services-layer change, such
   as a new site image, recreates the runtime Pod and stops any running guest.
-  The operation then stays Unknown. No migration from the earlier kro-owned
+  The operation then stays unknown. No migration from the earlier kro-owned
   composition is implemented. Retained historical Jobs also have immutable pod
   templates: changing the runtime-derived worker image may block kro dispatch.
   This upgrade risk has not been exercised; image upgrades require a fresh
@@ -954,8 +1316,12 @@ disposable local MVP. It recorded these limits, which the harness does not hide:
   External Secrets. The Karmada API is reconciled with its admin kubeconfig,
   and the three clusters share one VM. Revisions are staged from the checkout;
   nothing is published. See [what is not production](gitops.md#what-is-not-production).
-  The journal volume's Flux policy (`prune: disabled`, `ssa: IfNotPresent`)
+  The site volume's Flux policy (`prune: disabled`, `ssa: IfNotPresent`)
   protects it from reconciliation, but not from an operator deleting the PV.
+- **No creator webhook, and no real BMC discovery.** The local Milo enforces the
+  custody CRD rules but registers no creator webhook. Fixture discovery writes
+  Device status through a separate discovery identity on the workstation; real
+  BMC discovery is not part of the run.
 - **Qualification scope.** A non-disposable provider, KVM, UEFI, real hardware/BMC,
   production Milo IAM, quota and networking remain out of scope.
 

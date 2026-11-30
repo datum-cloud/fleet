@@ -1,19 +1,28 @@
 # Redfish-mode acceptance with the DMTF Redfish Interface Emulator
 
 This opt-in mode of the [multi-plane acceptance](multiplane.md) replaces the
-cell worker's libvirt path with a Redfish executor. Workers reach two persistent
-lab VMs only through the DMTF Redfish Interface Emulator and a small lab-only
-adapter. Everything else is the existing pipeline:
+cell worker's libvirt path with the Redfish site workers
+(`internal/site/redfishwork`). Workers reach two persistent lab VMs only through
+the DMTF Redfish Interface Emulator and a small lab-only adapter. Everything else
+is the same pipeline:
 
 - native Milo project APIs;
-- the shared allocator and installation lifecycle;
+- the allocator and [Device custody](../development/device-custody.md#cutover-increment-c),
+  with the coordinator running on the workstation;
 - Karmada delivery and reflection;
 - kro-created per-operation Jobs;
 - Flux-owned shared services.
 
+Status: the Redfish workers are **implemented and verified** by unit tests,
+including against TLS BMC stubs. The multi-plane Redfish run on custody is
+**implemented and verified**: it passes every phase. The execution records at the
+end of this page describe runs on the path before the cutover.
+
 It is a **local MVP proof**, not hardware qualification. No physical server, BMC,
-vendor Redfish implementation, UEFI firmware, TLS or production secret store
-was involved. See [what remains unqualified](#limitations-and-physical-hardware-readiness).
+vendor Redfish implementation, UEFI firmware or production secret store was
+involved. The lab BMC serves TLS with a key generated for each run, but that key
+is not a vendor certificate. See [what remains
+unqualified](#limitations-and-physical-hardware-readiness).
 
 ```sh
 task multiplane:redfish-acceptance
@@ -25,6 +34,15 @@ Prerequisites, exit codes, the state and evidence layout, `--keep`,
 `--leave-running`, `stop.sh` and `teardown.sh` are those of the
 [multi-plane harness](multiplane.md#run). Redfish mode also needs network access
 to GitHub release archives, Docker Hub and PyPI to build the lab BMC image.
+
+Redfish mode also runs in [CI mode](multiplane.md#ci-mode), as the `redfish`
+job of the `multiplane-acceptance` workflow, with the lab targets under KVM.
+Status: implemented, not yet verified under KVM.
+The lab adapter defines and starts a target only while the site runtime
+publishes the accelerator the adapter was given, and evidence requires every
+QEMU command line of target A to show it. KVM on a cloud runner is its own
+qualification target, separate from the Colima runs below and from physical
+hardware.
 
 ## Upstream emulator and provenance
 
@@ -40,12 +58,12 @@ to GitHub release archives, Docker Hub and PyPI to build the lab BMC image.
 The 1.2.2 release was 14 months old at integration and is the newest release.
 The emulator tree is copied into the image **unmodified**. Configuration comes
 from Fleet files: `emulator-config.json`, an infragen `populate-config.json`
-with one chassis and two Systems, and `targets.json`. The image ID, its registry
+with one chassis and two Systems, `targets.json` and `firmware.json`. The image ID, its registry
 digest and the archive provenance are recorded in `evidence/image-id` and
 `evidence/redfish-upstream.json`.
 
 **No OpenStack component is used.** The image contains no Sushy, sushy-tools,
-Ironic or VirtualBMC. The Fleet executor's Redfish client is built on gofish
+Ironic or VirtualBMC. Fleet's Redfish client is built on gofish
 ([BMC client library](#bmc-client-library)). `hack/multiplane/test-redfish.py`
 fails if any of these names appears in the lock file, adapter or image
 definition.
@@ -68,15 +86,19 @@ does not fork or patch upstream files.
 | Concern | Served by |
 | --- | --- |
 | Service root, Systems collection and members, Chassis, Managers, ActionInfo, routing and JSON serialization | Upstream, unmodified |
+| TLS on port 8443 with a certificate and key from a mounted Secret, generated for each run | Adapter |
 | HTTP Basic authentication against a mounted credential (the service root stays anonymous, per the Redfish specification) | Adapter |
 | `ComputerSystem.Reset` with `On`, `ForceOff` and `ForceRestart` applied to one exact persistent libvirt domain per System | Adapter (replaces upstream's in-memory handler for the two lab Systems) |
 | `PowerState` read from libvirt on every System read | Adapter |
 | `Boot` source override (`Pxe` or `Hdd`, `Once`), persisted in NVRAM state on the site volume and consumed at power-on | Adapter |
-| `ResetType` and boot `AllowableValues` narrowed to what the adapter implements; System `UUID` set from the lab target | Adapter |
+| `LastResetTime`, set for each System when the adapter first starts, persisted on the site volume, and moved forward each time a reset starts the domain or, for a power-on that waits for media, when the reset is accepted | Adapter |
+| `ResetType` and boot `AllowableValues` narrowed to what the adapter implements; System `UUID` and `SerialNumber` set from the lab target | Adapter |
+| A `Storage` collection with one Drive per System: the target's 2 GiB emulated NVMe drive with its fixed lab serial number. Upstream's `SimpleStorage` reports only a capacity. | Adapter |
+| A read-only `UpdateService` and `FirmwareInventory` from `firmware.json`, synthetic versions upstream does not serve, so a commissioning plan's firmware baseline can be checked | Adapter |
 | Definition of the lab domains and the provisioning network, re-created with the same identity if the runtime loses them | Adapter |
-| Append-only request audit: method, path, status, principal class, ResetType, boot override, effect and fault. It never records bodies or credentials. | Adapter |
+| Append-only request audit: method, path, status, principal class, client User-Agent, ResetType, boot override, effect and fault. It never records bodies or credentials. | Adapter |
 | `DELETE /redfish/v1/reset` and non-Redfish paths | Refused by the adapter |
-| Bounded, one-shot lab faults (`reject-auth`, `hide-reset`, `drop-response`) from a fault file | Adapter, lab only |
+| Bounded lab faults from a fault file: one-shot `reject-auth`, `drop-response` (any applied reset, response withheld) and `drop-request` (response withheld, reset never applied); and, until cleared, `hide-reset` (a reset type), `hide-reset-time` and `swap-identity` (the System reports another UUID) | Adapter, lab only |
 
 `hack/redfish-lab/test_adapter.py` runs inside the built image, with the real
 upstream emulator and a fake `virsh`, in the `bmc-self-test` phase.
@@ -86,23 +108,24 @@ upstream emulator and a fake `virsh`, in the `bmc-self-test` phase.
 ```text
              cell Flux layers (Redfish overlays of config/site)
  fleet-site-runtime (privileged)     fleet-site-bmc (unprivileged, all caps dropped)
-   libvirtd + QEMU TCG  ◀── libvirt socket ── DMTF emulator 1.2.2 + lab adapter
-   lab-target-a  lab-target-b                 ▲  Redfish over HTTP, Basic auth
-   (persistent disks, serial capture)         │  Service 10.96.0.81:8000
+   libvirtd + QEMU      ◀── libvirt socket ── DMTF emulator 1.2.2 + lab adapter
+   lab-target-a  lab-target-b                 ▲  Redfish over TLS (pinned key), Basic auth
+   (persistent disks, serial capture)         │  Service 10.96.0.81:8443
         │ firmware DHCP/iPXE (static)         │
         ▼                                     │
- fleet-site-boot (journal read-only)   kro worker Job (per handoff, Redfish only)
-   per-MAC chain, artifacts            journal rw, boot evidence ro,
-                                       console capture ro, BMC credential
+ fleet-site-boot (site store read-only) kro worker Job (per handoff, Redfish only)
+   per-MAC chain, artifacts            site store rw, boot evidence ro,
+                                       console capture ro, per-Device credentials
 ```
 
 | Component | Owner | Holds |
 | --- | --- | --- |
 | `fleet-site-runtime` Deployment | Flux `fleet-site-services` (Redfish overlay) | libvirtd and QEMU; creates the two 2 GiB target disks once on the retained volume (`lab-disks`) and the console capture directory (`lab-console`) |
-| `fleet-site-bmc` Deployment and Service (fixed ClusterIP `10.96.0.81`) | Flux `fleet-site-services` | The emulator and adapter; the libvirt socket, NVRAM and audit (`bmc-state`), and the credential Secret |
+| `fleet-site-bmc` Deployment and Service (fixed ClusterIP `10.96.0.81`, port 8443) | Flux `fleet-site-services` | The emulator and adapter; the libvirt socket, NVRAM and audit (`bmc-state`), the credential Secret and the TLS Secret |
 | `fleet-site-bmc` ServiceAccount | Flux `fleet-site-base` (Redfish overlay) | No API token |
-| `fleet-site-bmc-credentials` Secret | Created by the harness in the `redfish-enroll` phase; in no source revision or Flux inventory | A synthetic username and a random 256-bit password per run |
-| Boot service and observer | Flux, as before | The Redfish read-only provider; no credential |
+| `fleet-site-bmc-credentials` and `fleet-site-bmc-tls` Secrets | Created by the harness in the `redfish-enroll` phase; in no source revision or Flux inventory | A synthetic username, a random 256-bit password and a TLS key and certificate generated per run |
+| One credential Secret per Device in the `fleet-site-credentials` namespace, named `bmc-` and 20 hex digits of the Device's SHA-256, labelled `fleet.datumapis.com/bmc-credential` | The harness, in `redfish-enroll` | The same username and password, and `tlsPublicKeySHA256`, the digest of the run's BMC key: each Device's approved pin. This follows the [BMC discovery](bmc-discovery.md) contract. Each operation's worker may get only the Secret of the Device its assignment names. kro derives that name, no handoff field names it, and the worker cannot list, watch or get another's. The `worker-rbac` and `delivery-faults` phases check this. |
+| Boot service and observer | Flux, as before | They read the site store; no credential |
 | `w-<handoff>` Job, ServiceAccount, Role, RoleBinding | kro, as before | The Redfish worker; **no libvirt socket**, no lab disks |
 
 Flux selects the overlays with the same source revision: in Redfish mode the
@@ -113,87 +136,89 @@ ownership audit covers the BMC Deployment, Service and ServiceAccount.
 
 ### Lab targets: identity before allocation
 
-| Target | Redfish System | UUID | NIC MAC / lease | Fleet asset | Role |
+| Target | Redfish System | UUID | NIC MAC / lease | Device | Role |
 | --- | --- | --- | --- | --- | --- |
-| A | `System-1` | `7f3d0c2e-…-0a1b2c3d4e0a` | `52:54:00:77:01:0a` / `.10` | `…/Device/synthetic-device-central-01` | The only published capacity |
-| B | `System-2` | `7f3d0c2e-…-0a1b2c3d4e0b` | `52:54:00:77:01:0b` / `.11` | `…/Device/synthetic-device-central-02` | Enrolled, never allocated; proves target isolation |
+| A | `System-1` | `7f3d0c2e-…-0a1b2c3d4e0a` | `52:54:00:77:01:0a` / `.10` | `fleet-provider/synthetic-device-central-01` | The only published capacity |
+| B | `System-2` | `7f3d0c2e-…-0a1b2c3d4e0b` | `52:54:00:77:01:0b` / `.11` | `fleet-provider/synthetic-device-central-02` | Enrolled at the site only, never a Device: it shares the lab BMC's key; proves target isolation |
 
 The disks, domain UUIDs and MACs exist before any allocation. Each installation
 or cleanup reuses target A's single persistent disk. The site enrollment is an
-explicit asset-to-System mapping in the worker template, with each target's BMC
-endpoint, System Id, UUID, MAC, disk size and console capture name. The lab sets
-`"dhcp": "static"` because its dnsmasq leases are fixed; see
-[Boot network](boot-network.md) for synchronized DHCP. The executor writes the
-enrollment once into the journal directory and refuses a changed enrollment
-later.
+explicit Device-to-System mapping in the worker template, with each target's BMC
+endpoint, System Id, UUID, disk size and console capture name. Target A's boot
+NIC MAC is a Device inventory fact, seeded from the lab's VM definitions. The
+lab sets `"dhcp": "static"` because its dnsmasq leases are fixed; see
+[Boot network](boot-network.md) for synchronized DHCP. Before any request, the
+worker checks the enrollment against the admitted snapshot.
 
-## Redfish executor contract
+## Redfish worker contract
 
-The [site framework for Device custody](../development/device-custody.md#site-execution-increment-b)
-ports the install and wipe phases below to per-Device fencing, a per-Device
-journal and per-Device credentials with the approved TLS pin. It is
-implemented and inert. This lab still runs the executor described here until
-the cutover.
+The Redfish workers (`internal/site/redfishwork`) run on the [site framework for
+Device custody](../development/device-custody.md#site-execution-increment-b).
+The framework owns the per-Device fence, the journal, the credential lookup, the
+TLS pin and identity checks, the deadline and result delivery. A worker has no
+libvirt client or lab dependency. A Redfish site refuses a libvirt URI and a
+mounted libvirt socket, so a Redfish worker has no hypervisor fallback.
 
-`internal/redfish` implements `executor.Client` behind the unchanged
-`LocalAssetMapping`, coordination and lifecycle code. It has no process
-execution, libvirt client or lab dependency. A Go test parses its imports to
-enforce this. `Open` refuses a `FLEET_LIBVIRT_URI` and a mounted
-`/run/fleet-libvirt`, so a Redfish worker has no hypervisor fallback.
-
-**Discovery (GETs only).** The executor walks the service root to the Systems
-collection and reads every member. Exactly one member must carry the enrolled
-UUID, and it must have the enrolled Id. A member with the enrolled Id and
-another UUID is a renumbered or swapped target and is refused. The reset target
-and ActionInfo must belong to that System. `On`, `ForceOff`, `Pxe` and `Hdd` must
-be advertised, and `Once` too when the System advertises its enabled values. It
-never follows redirects or `@odata.id` paths outside `/redfish/v1`. A rejected
-credential, a missing capability or an identity mismatch leaves the operation
-`admitted`, Unknown and effect-free.
+**Credential, pin and identity (GETs only).** Before any effect, the framework
+reads the Device's own credential Secret and connects only to the key its
+approved pin names. It walks the service root to the Systems collection and
+reads every member. Exactly one member must carry the enrolled UUID, and it must
+have the enrolled Id. A member with the enrolled Id and another UUID is a
+renumbered or swapped target and is refused. The reset target and ActionInfo must
+belong to that System. `On`, `ForceOff`, `Pxe` and `Hdd` must be advertised, and
+`Once` too when the System advertises its enabled values. It never follows
+redirects or `@odata.id` paths outside `/redfish/v1`. A rejected credential, a
+missing capability or an identity mismatch sends nothing.
 
 **BMC client library.** See [BMC client library](#bmc-client-library) for
 which requests go through gofish and which helpers are deliberately not used.
 
-**Exact inputs before effects.** The journal retains these before any Redfish
-request, under the same lock and fencing rules as the libvirt provider:
-
-- the exact request and its digest;
-- the enrolled target;
-- a random receipt and boot capability, with a 20-minute boot window;
-- allocation epoch, binding and fence.
-
-The discovered System is retained before the first effect.
+**Exact inputs before effects.** The assignment carries the operation's inputs
+exactly as admitted, with their digest, the fence and the snapshot. The framework
+checks the digest, the fence and the enrollment, and journals each step before it
+sends it. The worker records a boot admission with a random receipt and
+capability and a 20-minute window, at the operation's fence.
 
 **Phases.** An install is a network-boot installer phase (`Pxe`) followed by a
-disk-boot phase (`Hdd`). A cleanup is one network-boot wipe phase. Each phase
-proceeds in order:
+disk-boot phase (`Hdd`). A wipe is one network-boot phase. Each phase proceeds in
+order:
 
-1. Power off if needed. This is idempotent, because nothing of the phase has
+1. Power off if needed. This is safe to repeat, because nothing of the phase has
    booted.
-2. Arm a one-time override and read it back.
-3. Retain `<phase>-requested`, then `POST Reset On`.
-4. Observe until the phase may have started.
-5. Wait for the exact receipt and power off.
+2. Arm a one-time override. This is safe to repeat.
+3. In synchronized DHCP mode, wait until DHCP applied the reservation. See [Boot
+   network](boot-network.md).
+4. Journal `<phase>-power-on`, then `POST Reset On`.
+5. Wait for exactly one console receipt, and for a network boot, the boot
+   server's delivery evidence, and power off.
 
-**Lost responses and recovery.** HTTP success is never evidence. Any sign of a
-boot is treated as "may have run", and the phase is never requested again:
-
-- power not `Off`;
-- the one-time override consumed;
-- a boot delivery for the operation;
-- a receipt.
-
-A repeated `On` is sent only when the target is still `Off`, still armed and
-silent after a 45-second settle window, within three retained attempts.
+**Lost responses and recovery.** HTTP success is never evidence. Power-on is the
+only step that is not sent again: after a crash or a lost response, a resumed
+worker observes whether the boot began. Any sign of a boot counts: power not
+`Off`, a consumed one-time override, a boot delivery for the operation, or a
+receipt. With no sign, the outcome is unknown and nothing is sent again. The old
+executor sent `On` again, up to a small budget, when the server was still off and
+armed after a settle window; the workers do not.
 
 **Completion.** A phase completes only with exactly one console line
 `FLEET-INSTALLED:<receipt>`, `FLEET-DISK-BOOT:<receipt>` or
 `FLEET-WIPED:<receipt>:<disk bytes>`, and power `Off`. A second identical receipt
 means a duplicate execution and fails rather than succeeding. The installer
 phase also requires completed boot deliveries of the script, kernel and initrd;
-boot admission then closes durably. Worker exit codes and the
-Job/observer/management split are unchanged:
+boot admission then closes. Each verified phase is journaled, so a resumed
+worker continues from the next phase. Worker exit codes and the
+Job/observer/coordinator split are unchanged:
 [exit 0 never implies readiness](site-execution.md#authority-and-failure-contract).
+
+**Lab drives are emulated NVMe.** Each Redfish lab target has one QEMU NVMe
+drive with a fixed serial number, attached with QEMU arguments because the lab's
+libvirt has no NVMe disk bus. libvirt therefore neither labels nor chowns the
+disk file, which works because the lab's libvirt runs QEMU as root with no
+security driver. libvirt 9.0 starts QEMU with `-boot strict=on` and gives the
+network interface boot index 1 for a network boot. The drive has boot index 2,
+so a network boot still goes first and a disk boot finds the drive. The installer and wipe
+environment use the NVMe drive when one exists and the virtio disk otherwise,
+which is what local VM targets have.
 
 **Cleanup uses a booted environment.** The wipe environment is the same pinned
 kernel and initrd with `fleet.mode=wipe`. It zeroes the whole disk with `dd`,
@@ -210,9 +235,9 @@ or DCO areas, firmware caches or crypto-erase.
 newest release at adoption, BSD-3-Clause, no transitive module dependencies). It
 replaced the handwritten `net/http` request helper and the `map[string]any`
 decoding of the service root, Systems collection and ComputerSystem. The
-provider (`provider.go`) is unchanged: it still owns validation, the journal,
-sequencing, recovery and results, and calls the same `Discover`, `Observe`,
-`SetBootOnce` and `Reset` methods.
+Redfish workers call its `Discover`, `Identify`, `Observe`, `SetBootOnce` and
+`Reset` methods. The site framework owns validation, the journal, sequencing,
+recovery and results.
 
 **What gofish provides here:**
 
@@ -232,11 +257,10 @@ sequencing, recovery and results, and calls the same `Discover`, `Observe`,
   query on a mutation, `OData-Version: 4.0`, and a 1 MiB response bound. A
   link returned by the BMC cannot send the credential elsewhere. Redirects are
   never followed. The environment proxy is not used, so the credential goes
-  only to the enrolled endpoint. The executor's TLS uses the system trust
-  store. `NewPinnedClient` verifies a BMC by the SHA-256 of its leaf public key
-  instead, through the same guard; [BMC discovery](bmc-discovery.md) uses it,
-  and the executor does not yet. The endpoint must still be a literal
-  `http(s)://IPv4:port`.
+  only to the enrolled endpoint. `NewPinnedClient` verifies a BMC by the SHA-256 of
+  its leaf public key instead of the system trust store, through the same guard.
+  [BMC discovery](bmc-discovery.md) and the site workers both use it, with the
+  Device's approved pin. The endpoint must still be a literal `http(s)://IPv4:port`.
 - **Identity and capability checks.** These are unchanged: one UUID match
   across all members with the enrolled Id, a reset target and ActionInfo on
   that System, and `On`, `ForceOff`, `Pxe`, `Hdd` and `Once` checked against
@@ -279,7 +303,7 @@ newest release) was rejected for these reasons:
 - Its `bmc` power facade tries the next provider after an error.
 
 Its vendor providers (Dell, Supermicro, ASRockRack, OpenBMC, IPMI) target BIOS,
-firmware and virtual-media work that this executor does not perform. **No
+firmware and virtual-media work that the workers do not perform. **No
 vendor-specific compatibility is added by this change.** It reuses a
 maintained Redfish client and schema model. It also fixes collection paging
 and adds `If-Match` on the boot override.
@@ -299,12 +323,16 @@ and adds `If-Match` on the boot override.
 
 These are documented lab seams, not production designs:
 
-- **Credential.** HTTP Basic over plain HTTP on the cell network, with one
-  synthetic per-run credential shared by the adapter (server side) and Redfish
-  workers (client side). There is no TLS, rotation, vault or per-BMC account.
-  The Secret is never in Git, a source revision or evidence. The harness keeps
-  the password in a `.token` file so the evidence secret scan covers it. Worker
-  and harness logs print outcome classes only.
+- **Credential and transport.** HTTP Basic over TLS. The harness generates one
+  synthetic username, password and TLS key for the run. The adapter serves that
+  key. Each Device has its own credential Secret, which holds the shared username
+  and password and the key's digest as its approved pin. A worker connects only to
+  that key, so a different key aborts the handshake before any credential is sent.
+  The lab seam is that one key and one account serve both targets. There is no
+  rotation, vault or per-BMC account. The Secrets are never in Git, a source
+  revision or evidence. The harness keeps the password in a `.token` file so the
+  evidence secret scan covers it. Worker and harness logs print outcome classes
+  only.
 - **Provisioning network.** The adapter defines one static libvirt network.
   dnsmasq gives each enrolled MAC a fixed address and the same boot file. That
   iPXE script chains to `/pxe/${net0/mac:hexhyp}/boot.ipxe`. The boot service
@@ -316,17 +344,145 @@ These are documented lab seams, not production designs:
   as a stand-in for serial-over-LAN or an installer callback. It is observation,
   not control.
 - **Admission.** The Redfish overlay's admission policy limits kro worker Jobs
-  to the journal claim, `emptyDir` and the BMC credential. It denies a
+  to the site state claim, `emptyDir` and the per-Device credentials. It denies a
   `libvirt*` subPath, `/run/fleet-libvirt` or lab-disk mount and a
   `FLEET_LIBVIRT_URI`, and requires `FLEET_SITE_PROVIDER=redfish`. The `rbac`
   phase proves each denial as kro's identity, and evidence re-checks every real
   worker Job spec.
 
+## Synchronized DHCP mode
+
+`hack/multiplane/run.sh --redfish --synced-dhcp` runs the same Redfish
+acceptance with the site's synchronized DHCP instead of the static leases. It
+exercises boot addresses, reservations and Kea end to end in the lab:
+
+- **No lab DHCP.** The lab BMC defines the provisioning network with
+  `FLEET_LAB_DHCP=synced`: the same bridge and NAT, with no `<dhcp>` element, so
+  libvirt starts no dnsmasq.
+- **Kea on the bridge.** The bridge lives in the runtime Pod's network
+  namespace, so Kea and `fleet-dhcp-sync` run as two more containers in that
+  Pod (`config/site/redfish/synced/services`). Kea is Debian's
+  `kea-dhcp4-server` from the site image, which is native to the arm64 lab;
+  ISC's image is amd64 only. Kea is not privileged: it adds only `NET_RAW` and
+  `NET_BIND_SERVICE`. It listens on `fleetpxe0` with a raw socket, has no pool,
+  and keeps its leases on the site volume. The production component differs:
+  its Kea answers relayed requests on a UDP socket and adds only
+  `NET_BIND_SERVICE`. The synchronizer reports as the one
+  fixed instance `lab-kea`, so a restarted runtime Pod never strands a
+  withdrawal. In production Kea runs in a central cluster behind the site's
+  relays; the lab has no WAN link or relay, so its Kea sits on the emulated
+  site's bridge instead. The feed, the reports and the gates are the same.
+- **Feed.** The `dhcp-feed` container from `config/site/dhcp/feed` runs beside
+  the boot service over TLS. Redfish enrollment generates the synchronizer
+  token and a self-signed feed key per run, as Secrets in `fleet-site`, never
+  in Git or evidence.
+- **Worker mode.** `config/site/redfish/synced/graph` sets the worker
+  enrollment's `dhcp` to `synced`, with `lab-kea` as its one expected DHCP
+  instance, so every network boot needs a boot address and waits for Kea to
+  apply and withdraw its reservation. The feed reads the same enrollment from
+  a ConfigMap in `config/site/redfish/synced/services`.
+- **IPAM.** Boot addresses come from the real IPAM service, described below.
+  Fleet's own code claims, checks at admission and releases the addresses.
+  The static leases (.10 and .11) are outside the range IPAM allocates.
+
+### IPAM in the lab
+
+Synced mode runs IPAM (`milo-os/ipam` v0.6.0) on the platform cluster, beside
+the provider project's Milo API. It is set up the way the platform runs it:
+
+- **Published manifests.** The `ipam-apiserver` Flux layer reconciles IPAM's
+  published Kustomize bundle (`oci://ghcr.io/milo-os/ipam-kustomize`, its
+  `base`). The bundle and the IPAM image are pinned by digest. The lab changes
+  only four things: the serving key is a Secret instead of a cert-manager CSI
+  volume, authentication and authorization go to the provider Milo API, quota
+  is off, and it runs one smaller replica.
+- **Its own PostgreSQL.** The `ipam-system` layer runs a single PostgreSQL
+  17.10 StatefulSet, pinned by digest, in IPAM's namespace. IPAM owns this
+  storage. Fleet adds no database and never connects to it. IPAM's own
+  PostgreSQL component is not used because its chart version and image float.
+- **Aggregated through Milo.** The provider Milo API runs its aggregation layer
+  with a front-proxy client key and a CA that bootstrap generates per run.
+  Bootstrap registers the `v1alpha1.ipam.miloapis.com` APIService in that API.
+  Milo proxies project requests
+  (`/apis/resourcemanager.miloapis.com/v1alpha1/projects/provider/control-plane/apis/ipam.miloapis.com/...`)
+  to IPAM, forwarding the caller and the project extras
+  (`iam.miloapis.com/parent-{api-group,type,name}`) as `X-Remote-*` headers.
+  IPAM trusts that CA for the headers. It sends TokenReview and
+  SubjectAccessReview to the same Milo API with its own static token, which is
+  in `system:masters` like the platform's IPAM client identity. The static-token
+  RBAC that bootstrap writes therefore decides what each Fleet identity may do
+  in IPAM.
+- **Availability seam.** On the platform, Milo's controller-manager marks a
+  remote APIService `Available`. The lab runs no controller-manager, so
+  bootstrap sets the condition once Flux reports IPAM's apiserver Ready.
+- **Quota off.** The lab Milo API serves no quota API, so IPAM runs with
+  `ENABLE_QUOTA=false`. Claims are not counted against any quota, which the
+  platform does count.
+- **Fixtures.** In the provider project, bootstrap creates the `lab-provisioning`
+  IPClass (IPv4, Private, /32 only, reclaim Delete). It also creates an IPPool
+  for 192.168.77.0/24 scoped to the lab Location, which reserves the first 100
+  and last 56 addresses, so IPAM allocates only .100–.199. Kea's base subnet is
+  the same /24 with the bridge at .1.
+- **Credentials.** Bootstrap generates IPAM's Milo token, serving key, database
+  password and kubeconfig per run and enrolls them as Secrets in `ipam-system`.
+  None is in the source or the evidence. `evidence/ipam.json` records the
+  running image digest, the APIService condition, the class and the pool.
+
+The `redfish-dhcp-synced` phase runs after `boot-denials` and writes
+`evidence/redfish-dhcp.json`. For the whole acceptance run, a background
+sampler (`redfish_steps.py ipam-watch`) reads every IPClaim and IPAllocation in
+`fleet-provider` every two seconds. Those records outlive the claims, which
+are gone by the time the phase runs. A failed read is recorded as such, never
+fatal, and the phase requires the sampler's last state to be under a minute
+old. The phase fails unless:
+
+1. every installation and wipe carried a boot address from its own claim
+   (`<operation>-boot`), within .100–.199;
+2. for each operation that ran at the site, while its boot was open, IPAM
+   recorded that claim Bound to the operation's address and naming an
+   IPAllocation, and that allocation names the claim back and holds exactly
+   the address as a /32. If IPAM could not be read for the whole window,
+   samples just before and just after it must show the same allocation, with
+   only failed reads between;
+3. each operation that ran at the site published the snapshot's boot MAC at its
+   address, and Kea reported serving it after that boot opened and reported it
+   withdrawn later;
+4. for every operation that powered on for a network boot, Kea leased the boot
+   MAC that operation's address during that operation's own boot window, and
+   at least two installations and two wipes did. Every lease Kea granted falls
+   in the boot window of an operation whose claim IPAM held that address for,
+   and no lease is a static or out-of-range address;
+5. after both releases, no IPClaim and no IPAllocation remain in
+   `fleet-provider`, and the pool reports 156 of 256 addresses allocated: its
+   reservations and nothing else;
+6. the lab network has no `<dhcp>` element and no dnsmasq runs; and
+7. Kea's last report serves nothing.
+
+The second installation is consumer B's, on the same server after consumer
+A's release. It gets its own claim and reservation, and its firmware leases
+that address from Kea, but the failure scenarios withhold its boot script and
+hold it at its deadline, so it never installs. Both release wipes boot and
+complete. IPAM's first-fit allocation hands a released address out again, so
+freshness is judged by claim, allocation, lease and report times, not by
+address.
+
+What the lab proves: Fleet's requesters, admission check and release
+verification work against the real IPAM API through Milo's project routing and
+aggregation, and Kea serves only addresses IPAM allocated to each operation's
+own claim. What it does not prove: quota, Milo's OpenFGA-backed IAM (the lab
+uses static-token RBAC), IPAM's high-availability deployment, pool exhaustion
+through IPAM (unit tests cover how Fleet handles a 507 `Exhausted`), and
+anything about a physical site's IPAM pools.
+
+The mode is implemented and its offline checks pass. No synced run has passed
+yet.
+
 ## Acceptance phases
 
 `hack/multiplane/acceptance-redfish.sh` runs every scenario of the
 [libvirt-mode sequence](multiplane.md#acceptance-phases) through the same
-federation and kro path, with these differences.
+federation and kro path, with these differences. The phase descriptions follow the
+harness at this change, and the run on custody passes every phase.
 
 **Before topology:**
 
@@ -335,30 +491,34 @@ federation and kro path, with these differences.
 - `bmc-self-test` runs the adapter self-test with no network.
 
 **Before Flux installs the shared services:** `redfish-enroll` creates the
-synthetic credential Secret.
+synthetic credential and TLS Secrets, one credential Secret per Device, and the
+fixture enrollment. The coordinator runs on the workstation
+(`hack/multiplane/coordinator.sh`), and a separate discovery identity writes
+fixture discovery for the lab Devices. Real BMC discovery is not part of this run.
 
 **Redfish phases:**
 
 | Phase | What it proves |
 | --- | --- |
 | `redfish-baseline` | Both target disks exist and neither target was ever started; records target B's disk digest |
-| `redfish-discovery-faults` | Uses the real emulator through `fleet-multiplane redfish-probe` and the production discovery code. Each enrolled System is discovered exactly. A wrong credential exits 10. Target A's Id with target B's UUID, or an unknown UUID, exits 12. An injected unadvertised `On` exits 11. The BMC audit shows only GETs in the window. |
+| `redfish-discovery-faults` | Uses the real emulator through `fleet-multiplane redfish-probe` and the production discovery code. Each enrolled System is discovered exactly. A wrong credential exits 10. Target A's Id with target B's UUID, or an unknown UUID, exits 12. An injected unadvertised `On` exits 11. A TLS key other than the pin exits 13 and reaches no request. Every probe carries one run-scoped User-Agent, and the checks read only audit entries with it, so discovery or a worker reading the same BMC with the same credential cannot change the result. Those entries are GETs only. |
 | `redfish-bmc-interrupt` | As soon as the installer is running, the BMC Pod is force-deleted and replaced. The guest keeps running; the worker tolerates a bounded BMC outage. |
 | `interrupt-pod`, `interrupt-job` | As in libvirt mode, now on the Redfish worker, still inside the installer phase |
 | `redfish-arm-lost-response`, `redfish-lost-response` | Armed before dispatch: the second effective `On` for System-1 (the first install's disk boot) is answered only after 45 seconds. The worker times out and exits 75 (Unknown). Its replacement observes the running or completed target and the consumed override. Exactly one `On` per phase was sent: `powerOnRequests` is one installer and one disk request. |
 | `resume` | The recreated Job completes the exact operation with one succeeded Pod |
-| `install-b` | After verified cleanup and reuse, consumer B installs on the same physical target in epoch 2 with a new receipt |
+| `deadline-admit`, `machine-delete`, `deadline-hold` | After the wipe and reuse, consumer B's installation runs under the lab installation deadline with the lab boot hook armed. Its `On` is sent and its installer is never served. The Machine is deleted mid-install, the installation ends `OutcomeUnknown` at its deadline, and a mismatched staff recovery is refused with no BMC effect. The release wipe powers the target off and settles the hold. |
 | `boot-denials` | Closed per-MAC scripts and capabilities of all four operations, target B's MAC and unknown identities are denied over the live boot Service |
-| `redfish-isolation` | Target B: unchanged disk digest, no QEMU start, no console line, no mutating Redfish request. Target A: disk hashes as all zeroes. No domain running. Exports the BMC audit. |
+| `redfish-isolation` | Target B: unchanged disk digest, no QEMU start, no console line, no mutating Redfish request. Target A: disk hashes as all zeroes, and no domain is running, except in the `flux` scenario group, which runs no release; there target B must not be running. Exports the BMC audit. |
 
 The final `evidence` phase adds these independent checks in Redfish mode:
 
 - **Console.** Target A's console holds exactly one receipt line per boot, in
-  operation order: install, disk boot, wipe, install, disk boot, wipe.
-- **QEMU.** libvirt's append-only log shows exactly six starts of target A, in
-  the boot order network, disk, network, network, disk, network (read from
+  operation order: install, disk boot, wipe, wipe. B's held installation
+  prints none.
+- **QEMU.** libvirt's append-only log shows exactly five starts of target A, in
+  the boot order network, disk, network, network, network (read from
   `bootindex`), and none of target B.
-- **BMC audit.** Exactly six effective `On` requests, all to System-1, of which
+- **BMC audit.** Exactly five effective `On` requests, all to System-1, of which
   exactly one carried the lost-response fault.
 - **Kubernetes and admission.** Every worker Job selects the Redfish provider
   with no hypervisor mount or URI, and the admission probes denied each
@@ -371,27 +531,143 @@ Redfish-specific evidence files are `redfish-upstream.json`,
 `physicalHardware`, `physicalBMC`, `vendorRedfishQualified`, `bmcTLS` and
 `mediaSanitization` flags as `false`.
 
+## Virtual media suite (prototype)
+
+A prototype of virtual media, the second boot delivery method proposed in
+[#227](https://github.com/datum-cloud/fleet/pull/227), built to the
+product owner's revision of that contract. It runs as its own Redfish-mode
+suite:
+
+```sh
+task multiplane:media-acceptance
+# equivalent:
+FLEET_MULTIPLANE_INOTIFY=1024 hack/multiplane/run.sh --redfish --virtual-media
+```
+
+Status: **implemented and verified by unit tests**. The end-to-end record is
+in the pull request that adds it. Network boot is unchanged behind the same
+seam; the regular Redfish suite above covers it.
+
+### How an install works
+
+1. The Metal provider selects the method: the held installation's method
+   when it settles a hold, or else the first method in the site's order the
+   server is qualified for. The installation records the method, the central
+   media service, the address mode and the two phase windows. Admission
+   checks them again under the custody update.
+2. The worker renders a config medium with a fresh report token and salt,
+   and opens the operation's window at the central media service. The
+   service opens it only while custody names that operation active at that
+   fence.
+3. The worker ejects any leftover media, inserts the boot and config media,
+   reads both URLs back by digest, sets a one-time boot from CD and powers
+   the server on. The BMC accepts each insert, then fetches the medium over
+   HTTPS it verifies.
+4. The installer installs the image, reads the bootstrap payload back from
+   disk, and powers off. It reports nothing.
+5. The worker boots the installed disk once. At first boot the installed OS
+   brings up its data network and posts its report over HTTPS, verifying the
+   media service: the report token, the boot medium's content digest and the
+   salted bootstrap digest.
+6. The worker takes exactly one report with the token and the expected
+   digests before the report deadline. It then closes every window of the
+   Device, ejects every device, and proves release from the BMC (every
+   device empty, no override) and the media service (no open window, no
+   transfer in progress, no reused token).
+
+Any step that was sent and cannot be proven ends `OutcomeUnknown` with a
+hold, after an attempt to undo delivery that is never proof. A window the
+media service refuses outright ends the operation `Failed` when the journal
+holds no BMC step, and `OutcomeUnknown` otherwise.
+
+A site may stop offering a method at any time: new operations no longer
+select it, and a running one finishes with it. A hold prepared with it waits,
+because only that method can prove its release. Admission refuses a settling
+operation while no serving site offers the method, and the coordinator
+records `HeldMethodNotOffered` on the hold for staff until a site offers it
+again. The serial
+console is diagnostics only and never carries a token.
+
+The deadline is the sum of the fetch window, 15 minutes by default, and the
+report window, 30 minutes by default. A site may set shorter ones; the lab
+uses 5 and 10 minutes. `FLEET_MULTIPLANE_MEDIA_FETCH` and
+`FLEET_MULTIPLANE_MEDIA_REPORT` shorten them for a faster runtime, such as
+a CI runner's KVM guests. Each held installation waits out both windows.
+
+### What is real and what is stubbed
+
+| Part | In the prototype |
+| --- | --- |
+| Delivery inputs | Real. Each installation records its method and the method's inputs before admission; the input digest pins them. |
+| Site declaration | Real. The site enrollment's `fleet-site-delivery` ConfigMap declares the site's methods in preference order. The observer publishes it on each report handoff, and the coordinator and the Metal provider read it there. A change is a source revision, with no coordinator restart. |
+| Admission | Real for the site and qualification checks, the settling-hold rule, input consistency and digest-pinned downloads. A machine class cannot restrict methods yet. |
+| Qualification | Stubbed. Staff set the `fleet.datumapis.com/qualified-delivery-methods` annotation on the Device. A Device without it is qualified for network boot only. Commissioning will replace it. |
+| Central media service | Real windows, fences from custody, media, report endpoint, transfer records and a background sweep that drops config media no window can serve. The sweep skips and counts a window file it cannot read, and goes on. In the lab it runs on the workstation beside the coordinator, on loopback, which lab Pods reach through the runtime's host gateway. Guests reach it through the report relay. |
+| Worker authentication | Real. Each site worker presents a client certificate from the site workers' CA. The certificate is its own Secret, `fleet-site-worker-media`, one per site worker identity, in the `fleet-site-worker-identity` namespace. Each worker gets exactly that Secret through a per-operation Role, and BMC credential Secrets hold only BMC credentials. Only virtual media reads it: network boot installs and wipes neither read nor need it. The service refuses every window operation from a client with no certificate, or one that is not the worker for that Device's site. |
+| BMC | Real Redfish VirtualMedia on the lab emulator: two CD devices, insert over verified HTTPS, eject, readback, one-time boot from CD. As a BMC does, the lab BMC accepts an insert at once and then fetches the medium, so a slow fetch never outlasts the worker's request. A power-on during a fetch answers at once and starts the target once its media are fetched. A medium the BMC cannot fetch stays inserted but is never attached, so the target boots without it and sends no report. |
+| First-boot report | Real. The installed lab OS posts it over HTTPS. The customer bootstrap field is refused for virtual media; the sealed simulator store does not change this transport or success criterion. |
+| Installer downloads | Admission refuses any download that is not pinned by digest. The config medium lists the pinned downloads, and the first-boot report names each download by the digest the installer fetched. The worker refuses a report whose downloads are not exactly the recorded ones. The lab installer fetches nothing; it reports what its config medium lists. |
+| Report source | Real. Each virtual media installation records the Machine's address, which IPAM bound to the operation's own claim. The media service takes the report only from that address, and only inside the site's report ranges; a report from another address in the ranges is refused and recorded, token or not. The path from lab guests to the workstation rewrites their addresses, so guests post to a relay on the lab bridge, which names each guest's address to the service's relay listener in a PROXY protocol header. The service trusts that header only from its configured relays. The installed OS adds its IPAM address beside its DHCP lease and reports from it. The lab proves the service's check, not the network's binding: its relay set is all of loopback, because every lab Pod arrives there, so any lab Pod could name any source and only the report token stops it. Guests cannot reach the relay listener, but on the shared lab bridge a guest can take any lab address, as the stray-source fault does. A real site network, where only the relay or load balancer reaches the relay listener and the data network serves only the Machine its address, still needs verifying. |
+| BMCs that do not verify HTTPS | Stubbed. Staff record `fleet.datumapis.com/virtual-media-tls: Unverified`, and admission refuses virtual media for that server. The fallback that mounts only the public medium and fetches bootstrap data with a single-use token is not implemented. |
+| Lab data network | The lab provisioning network stands in for the customer's data network. Its firewall lets guests reach the boot Service and the central media service's report endpoint, and nothing else. |
+| Addresses | `DataNetwork` only: the config medium carries no address and Fleet assigns none. `Static` needs NSO interface claims, which are not on this branch. |
+| Media service client scoping | Weaker than proposed. In the lab every request reaches it from loopback, so it cannot tell the Device's BMC from any other client. |
+
+Talos installs from its ISO by pulling the installer container image that
+`machine.install.image` names from a registry, so a Talos image offered on
+virtual media must list that image, pinned by digest, as a download. Talos
+v1.9.5 installs from a digest-only reference: booted from its metal ISO under
+QEMU with `machine.install.image` set to
+`ghcr.io/siderolabs/installer@sha256:9e6c6564b870813b0f88032dabf1140fd1157f9ecf8736dfbf8d3df25cb891dd`,
+it pulled that reference, installed, and booted the installed disk.
+
+### Suite phases
+
+| Phase | What it proves |
+| --- | --- |
+| `commission-dispatch` to `commission-settle` | As in the Redfish suite, target A passes a commissioning, whose burn-in boots it once over the network, so the projector offers its capacity. |
+| `media-not-offered` | While the cell declares network boot only, a virtual media installation is refused with `DeliveryMethodNotOffered`. The fence does not change and nothing is delivered. |
+| `media-central`, `media-offer`, `media-offered` | The central media service starts with the image's pinned artifacts. A source revision adds virtual media after network boot to the site enrollment, and the coordinator reads it from the cell's report without a restart. Staff record target A as qualified for virtual media only. |
+| `media-unpinned` | An installation whose installer downloads an image by tag is refused with `InstallDownloadUnpinned`. |
+| `media-arm-corrupt-token`, `media-install-held`, `media-held-report` | The lab BMC's config medium carries another report token. The installed OS's report, from its IPAM address, is refused for its token. Reports posted straight to the service, over IPv4 and IPv6 loopback, come from outside the site's report ranges and are refused for their source. No report is taken, and the installation ends `OutcomeUnknown` at its report deadline with a hold that records virtual media. |
+| `media-arm-add-download`, `media-install-download`, `media-held-download` | The next installation settles that hold with the held method. The lab BMC adds a download the operation never pinned to its config medium; the first-boot report names it, so the report is never verified and the installation is held. |
+| `media-arm-lost-eject`, `media-install-lost`, `media-held-eject` | The next installation settles that hold with the held method. Its report is taken, then the BMC withholds an eject response past the client timeout: `OutcomeUnknown`, release never journaled. |
+| `media-arm-stray-source`, `media-install`, `media-stray-address` | A fourth installation settles the third hold, succeeds, and clears it. Its config medium makes the installed OS post its report, with the right token, from another address in the site's ranges first. The media service refuses and records that report, then takes the one from the address IPAM bound to the installation's claim. |
+| `media-release-proof` | The BMC reads back both devices empty and no override. The media service reports four windows, none open, no transfer in progress and no reused token, and denies each one live. No config medium is kept anywhere. |
+| `media-stale-fence` | For each of the four operations, the media service refuses a window open with no client certificate (401), with another site's worker certificate (403), and as the cell's worker once custody no longer names the operation (409). The site store refuses a media window and step below the stored fence. |
+| `media-evidence` | Each taken report carries its operation's digests; target A booted media then disk four times; the console carries no token; target B was never touched. Writes `virtual-media.json`. |
+
 ## Offline checks
 
 ```sh
-go test -race -count=1 ./internal/redfish ./cmd/fleet-multiplane ./internal/multiplane
+go test -race -count=1 ./internal/redfish ./internal/site/... ./cmd/fleet-multiplane ./internal/multiplane
 task multiplane:test-harness       # includes hack/multiplane/test-redfish.py
 ```
 
-The Go tests use a fake BMC whose fake guest fetches its script and artifacts
-from the real boot handler and writes console receipts. They cover:
+The Go tests in `internal/site/redfishwork` use a fake BMC whose fake guest
+fetches its script and artifacts from the real boot handler and writes console
+receipts. The site framework's tests in `internal/site` run against TLS stubs.
+Together they cover:
 
-- install, disk boot, cleanup and reuse;
-- exact replay;
-- a rejected credential, unsupported reset and renumbered or swapped UUIDs,
-  each with no effect;
-- a lost response after the effect, recovered without a repeat;
-- a lost request repeated exactly once;
-- duplicate receipts and identity change failing;
-- changed-retry conflict, stale-epoch fencing and an unenrolled asset;
-- journal-lock exclusion;
-- boot scoping by MAC, capability, admission and fence;
-- refusal of libvirt configuration, and the import-graph guard.
+- an install with both phases and one power-on each, a wipe that checks the
+  enrolled disk, bootstrap data the installer must verify on the target disk
+  by its salted digest before the disk boot, and bootstrap data refused when
+  the site holds no payload
+  (`TestInstallationRunsBothPhasesWithOneOnEach`, `TestWipeChecksTheEnrolledDisk`,
+  `TestTheInstallerVerifiesBootstrapDataOverRedfish`,
+  `TestBootstrapWithoutAPayloadSendsNothing`);
+- a worker interrupted in either phase that resumes without a second power-on
+  (`TestAnInterruptedWorkerResumesWithoutASecondOn`,
+  `TestAWorkerInterruptedInTheDiskPhaseResumes`);
+- a server that never powers off ending the step
+  (`TestAServerThatNeverPowersOffEndsTheStep`);
+- a boot admission open only at the current fence
+  (`TestOnlyTheCurrentFenceHasAnOpenBootAdmission`);
+- synchronized DHCP following the open admission (`TestSyncedDHCPFollowsTheOpenAdmission`);
+- a pin mismatch and an identity mismatch sending nothing
+  (`TestPinMismatchSendsNothing`, `TestIdentityMismatchSendsNothing`), and a
+  rejected credential, unsupported reset and renumbered or swapped UUIDs, each
+  with no effect.
 
 `client_test.go` covers the gofish-backed client against a recording stub:
 
@@ -409,7 +685,7 @@ from the real boot handler and writes console receipts. They cover:
 - no environment proxy;
 - no credential, response body or endpoint in any error.
 
-The provider's fake BMC serves the emulator's string `"Required"` in
+The workers' fake BMC serves the emulator's string `"Required"` in
 ActionInfo.
 
 `test-redfish.py` renders the overlays and a staged Redfish revision with
@@ -421,9 +697,24 @@ kustomize and checks the following:
 - variable substitution;
 - phase coverage;
 - that no fault hook appears in `internal/redfish`;
-- source pins, and no OpenStack dependency.
+- source pins, and no OpenStack dependency;
+- in synced mode, the IPAM layer's exact inventory, the IPAM bundle and image
+  digests, the provider Milo API's aggregation flags, and the IPAM evidence
+  matching (a claim's record inside the boot window, an allocation naming it
+  back at exactly /32, and each Kea lease belonging to one boot window).
+
+The `ipam-apiserver` layer renders from IPAM's remote bundle, so CI does not
+render it. Its inventory in `flux.py` was taken from the v0.6.0 bundle
+rendered with the layer's patches. `flux-verify` checks the inventory, the
+pinned source and the running image on every live run.
 
 ## Execution record
+
+The records below describe runs on the path before the cutover to Device custody,
+with the old executor, a site-wide journal and a shared credential over plain
+HTTP. They show what the lab and the harness proved then. They are not evidence
+for the Redfish workers. The multi-plane Redfish run on custody is implemented
+and passes every phase.
 
 ### Attempts before the first pass (2026-11-16)
 
@@ -596,7 +887,7 @@ sanitization all remain `false` in `summary.json`.
 These differences from physical hardware are known and **not** addressed by this
 MVP. They are listed as an explicit qualification checklist:
 
-1. **Real BMC.** Qualify the executor against at least one vendor Redfish
+1. **Real BMC.** Qualify the Redfish workers against at least one vendor Redfish
    implementation. Check ActionInfo and inline `AllowableValues`, the actual
    reset semantics (some BMCs reject `On` while on, or report `PoweringOn`), and
    whether `Once` overrides are consumed at POST. Check ETag/`If-Match`
@@ -608,10 +899,11 @@ MVP. They are listed as an explicit qualification checklist:
    order persistence.
 3. **Receipts.** Replace the read-only console capture with serial-over-LAN or
    an authenticated installer callback, and decide its trust model.
-4. **Credentials and transport.** Public-key pinning exists
-   (`NewPinnedClient`) but the executor does not use it. Per-BMC
-   accounts, a credential broker so workers never hold a long-lived password,
-   and rotation and revocation.
+4. **Credentials and transport.** Workers read a per-Device credential Secret
+   and connect only to the approved pin, but the lab uses one account and one key
+   for both targets. Still open: per-BMC accounts, a credential broker so
+   workers never hold a long-lived password, and rotation and revocation of both
+   the credential and the pinned key.
 5. **Provisioning network.** Synchronized DHCP reservations with served and
    withdrawn evidence are implemented and unit tested
    ([Boot network](boot-network.md)) but not exercised at a site. Still open:
@@ -622,19 +914,22 @@ MVP. They are listed as an explicit qualification checklist:
    Distinguish it from this logical overwrite.
 7. **Power semantics.** Physical power transitions take longer, may fail and may
    report intermediate states. Revisit the settle window, the outage tolerance
-   and the three-attempt `On` budget. Revisit installer and disk-boot power-off
-   as the completion signal; a real OS reboots and keeps running.
-8. **Fencing and journal.** One site journal fences all targets with one
-   allocatable target. Per-asset fencing, journal durability and HA are not
-   designed. Never reset the journal of a retained target
+   and the five-minute power-off bound. A worker never sends `On` a second time;
+   it observes. Revisit installer and disk-boot power-off as the completion
+   signal; a real OS reboots and keeps running.
+8. **Fencing and the site store.** Each Device has its own fence and journal on
+   one retained volume. Store durability across volume loss and HA are not
+   designed. Never reset the store of a retained target
    ([known limitations](multiplane.md#known-limitations-of-the-local-mvp)).
-9. **Enrollment.** The asset-to-System mapping is a static source value.
+9. **Enrollment.** The Device-to-System mapping is a static source value.
    Enrollment trust and attestation of the System identity (beyond Id and
    UUID) are open. Read-only [BMC discovery](bmc-discovery.md) reports
    observed identity into Device status but does not enroll.
-10. **Operator recovery.** Unknown operations, for example a power-off without
-    a receipt or an exhausted `On` budget, have no automated resolution. The
-    only recovery is to discard the disposable topology after inspection.
+10. **Operator recovery.** An unknown operation, for example a power-on with no
+    sign that the boot began, holds the Device. A person settles it with a
+    `DeviceRecovery`. Nothing retries it automatically, and the multi-plane run
+    does not exercise recovery. Its only resolution there is to discard the
+    disposable topology after inspection.
 
 The existing local-MVP limitations also apply: single node, trusted graph and
 service authors, and no image upgrade lifecycle.

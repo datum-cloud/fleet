@@ -201,6 +201,24 @@ func (s *Store) Current(device string) (fence, stopped int64, err error) {
 	return fence, stopped, err
 }
 
+// Peek reads a Device's fences without its lock, for readers on a read-only
+// mount such as the boot server. Every write replaces the state file
+// atomically, so a reader sees one complete state or none.
+func (s *Store) Peek(device string) (fence, stopped int64, err error) {
+	data, err := os.ReadFile(filepath.Join(s.deviceDir(device), "state.json"))
+	if os.IsNotExist(err) {
+		return 0, 0, nil
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	var state deviceState
+	if err := json.Unmarshal(data, &state); err != nil || state.Device != device {
+		return 0, 0, errors.New("site: the Device's state is unreadable")
+	}
+	return state.Fence, state.Stopped, nil
+}
+
 // ConfirmStopped records that no worker below fence still runs for the
 // Device. It is refused if fence is no longer the stored fence.
 func (s *Store) ConfirmStopped(device string, fence int64) error {
@@ -312,6 +330,10 @@ func (s *Store) tryRunLock(device string) (*runLock, error) {
 
 func (l *runLock) release() { l.file.Close() }
 
+// Now is the store's clock, which stamps the journal. A kind records
+// times it compares with journal times on it.
+func (s *Store) Now() time.Time { return s.now() }
+
 // PutRecord stores a kind's per-operation record for a Device, such as its
 // boot admission, beside the journal. A record below the stored fence is
 // refused.
@@ -331,6 +353,25 @@ func (s *Store) PutRecord(device string, fence int64, collection, name string, v
 	})
 }
 
+// DeleteRecord removes a kind's record, such as a rendered config medium
+// once its operation ended. Removing never needs the fence: a worker a newer
+// fence stopped still deletes what it rendered.
+func (s *Store) DeleteRecord(device, collection, name string) error {
+	if !validRecordName(collection) || !validRecordName(name) {
+		return errors.New("site: invalid record name")
+	}
+	return s.locked(device, func(*deviceState) (bool, error) {
+		err := os.Remove(filepath.Join(s.deviceDir(device), collection, name+".json"))
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return false, syncPath(filepath.Join(s.deviceDir(device), collection))
+	})
+}
+
 // GetRecord reads a kind's record. It returns false if there is none.
 func (s *Store) GetRecord(device, collection, name string, into any) (bool, error) {
 	if !validRecordName(collection) || !validRecordName(name) {
@@ -344,6 +385,18 @@ func (s *Store) GetRecord(device, collection, name string, into any) (bool, erro
 		return false, err
 	}
 	return true, json.Unmarshal(data, into)
+}
+
+func syncPath(dir string) error {
+	file, err := os.Open(dir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	return file.Sync()
 }
 
 func validRecordName(name string) bool {
@@ -398,4 +451,22 @@ func (s *Store) Records(collection string) ([]Record, error) {
 		}
 	}
 	return out, nil
+}
+
+// RewriteRecord replaces a kind's existing record whatever the stored fence,
+// so a newer fence can remove secret material from a superseded one. It
+// writes nothing if there is no record.
+func (s *Store) RewriteRecord(device, collection, name string, value any) error {
+	if !validRecordName(collection) || !validRecordName(name) {
+		return errors.New("site: invalid record name")
+	}
+	return s.locked(device, func(*deviceState) (bool, error) {
+		dir := filepath.Join(s.deviceDir(device), collection)
+		if _, err := os.Stat(filepath.Join(dir, name+".json")); os.IsNotExist(err) {
+			return false, nil
+		} else if err != nil {
+			return false, err
+		}
+		return false, writeAtomic(dir, name+".json", value)
+	})
 }

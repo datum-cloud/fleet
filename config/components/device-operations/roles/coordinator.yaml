@@ -26,12 +26,30 @@ spec:
     - fleet.datumapis.com/devicewipes.delete
     - fleet.datumapis.com/devicewipes.updateStatus
     - fleet.datumapis.com/devicewipes/status.update
+    - fleet.datumapis.com/devicepoweroperations.get
+    - fleet.datumapis.com/devicepoweroperations.list
+    - fleet.datumapis.com/devicepoweroperations.watch
+    - fleet.datumapis.com/devicepoweroperations.delete
+    - fleet.datumapis.com/devicepoweroperations.updateStatus
+    - fleet.datumapis.com/devicepoweroperations/status.update
     - fleet.datumapis.com/devicerecoveries.get
     - fleet.datumapis.com/devicerecoveries.list
     - fleet.datumapis.com/devicerecoveries.watch
     - fleet.datumapis.com/devicerecoveries.delete
     - fleet.datumapis.com/devicerecoveries.updateStatus
     - fleet.datumapis.com/devicerecoveries/status.update
+    - fleet.datumapis.com/devicecommissionings.get
+    - fleet.datumapis.com/devicecommissionings.list
+    - fleet.datumapis.com/devicecommissionings.watch
+    - fleet.datumapis.com/devicecommissionings.delete
+    - fleet.datumapis.com/devicecommissionings.updateStatus
+    - fleet.datumapis.com/devicecommissionings/status.update
+    - fleet.datumapis.com/devicecommissioningplans.get
+    - fleet.datumapis.com/devicecommissioningplans.list
+    - fleet.datumapis.com/devicecommissioningplans.watch
+    - fleet.datumapis.com/devicecommissioningplanapprovals.get
+    - fleet.datumapis.com/devicecommissioningplanapprovals.list
+    - fleet.datumapis.com/devicecommissioningplanapprovals.watch
     - fleet.datumapis.com/devices.get
     - fleet.datumapis.com/devices.list
     - fleet.datumapis.com/devices.watch
@@ -41,3 +59,10 @@ spec:
     - metal.datumapis.com/machinecapacities.get
     - metal.datumapis.com/machinecapacities.list
     - metal.datumapis.com/machinecapacities.watch
+    # The coordinator checks each payload at admission, the federation
+    # courier in it delivers payloads to sites, and it deletes them. No
+    # other role can read the sealed store.
+    - fleet.datumapis.com/sealedpayloads.get
+    - fleet.datumapis.com/sealedpayloads.list
+    - fleet.datumapis.com/sealedpayloads.watch
+    - fleet.datumapis.com/sealedpayloads.delete

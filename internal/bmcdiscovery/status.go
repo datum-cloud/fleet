@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -65,6 +66,12 @@ const (
 	ReasonModelMismatch         = "ModelMismatch"
 	ReasonUnique                = "Unique"
 	ReasonSharedPublicKey       = "SharedPublicKey"
+	ReasonResetTypesRead        = "ResetTypesRead"
+	ReasonResetActionMalformed  = "ResetActionMalformed"
+	ReasonActionInfoNotFound    = "ActionInfoNotFound"
+	ReasonActionInfoUnreadable  = "ActionInfoUnreadable"
+	ReasonActionInfoMalformed   = "ActionInfoMalformed"
+	ReasonTooManyResetTypes     = "TooManyResetTypes"
 )
 
 // attempt is the outcome of contacting one BMC once.
@@ -74,7 +81,8 @@ type attempt struct {
 	cert     *redfish.Certificate
 	root     *redfish.ServiceRoot
 	inv      *redfish.Inventory
-	// conditions set by the attempt: Reachable, Authenticated, Discovered.
+	// conditions set by the attempt: Reachable, Authenticated, Discovered,
+	// and ResetTypesRead when an inventory is recorded.
 	conditions []metav1.Condition
 	// uncertain attempts are retried with backoff; definite refusals wait for
 	// the interval or a credential change. A rejected credential is never
@@ -185,7 +193,9 @@ func apply(status *inventory.DeviceStatus, a attempt, generation int64) {
 			UUID: canonicalUUIDOrEmpty(a.root.UUID), Vendor: clip(a.root.Vendor, 253), Product: clip(a.root.Product, 253)}
 	}
 	if a.inv != nil {
-		d.Inventory = observedInventory(*a.inv, a.at, a.endpoint)
+		var read metav1.Condition
+		d.Inventory, read = observedInventory(*a.inv, a.at, a.endpoint)
+		a.conditions = append(a.conditions, read)
 	}
 	for _, c := range a.conditions {
 		setCondition(status, c, generation, a.at)
@@ -197,7 +207,9 @@ func setCondition(status *inventory.DeviceStatus, c metav1.Condition, generation
 	meta.SetStatusCondition(&status.Conditions, c)
 }
 
-func observedInventory(inv redfish.Inventory, at metav1.Time, endpoint string) *inventory.ObservedInventory {
+// observedInventory also returns ResetTypesRead for the recorded Systems. It
+// describes the retained inventory, so it changes only with a new one.
+func observedInventory(inv redfish.Inventory, at metav1.Time, endpoint string) (*inventory.ObservedInventory, metav1.Condition) {
 	nics := func(in []redfish.NetworkInterface) []inventory.ObservedNetworkInterface {
 		var out []inventory.ObservedNetworkInterface
 		for _, n := range in {
@@ -214,11 +226,81 @@ func observedInventory(inv redfish.Inventory, at metav1.Time, endpoint string) *
 			out.Managers = append(out.Managers, inventory.ObservedManager{ID: clip(m.ID, 253), Model: clip(m.Model, 253), FirmwareVersion: clip(m.FirmwareVersion, 253), NetworkInterfaces: nics(m.NetworkInterfaces)})
 		}
 	}
+	read := cond(inventory.ConditionResetTypesRead, metav1.ConditionTrue, ReasonResetTypesRead, "no System's reset type read failed")
+	var unread []string
 	for _, s := range inv.Systems {
 		if s.ID != "" && len(out.Systems) < 16 {
+			types, observed, reason, why := resetTypes(s.ResetTypes, s.ResetTypesAdvertised, s.ResetTypesUnread)
 			out.Systems = append(out.Systems, inventory.ObservedSystem{ID: clip(s.ID, 253), UUID: canonicalUUIDOrEmpty(s.UUID), Manufacturer: clip(s.Manufacturer, 253),
-				Model: clip(s.Model, 253), SerialNumber: clip(s.SerialNumber, 253), SKU: clip(s.SKU, 253), PowerState: clip(s.PowerState, 63), NetworkInterfaces: nics(s.NetworkInterfaces)})
+				Model: clip(s.Model, 253), SerialNumber: clip(s.SerialNumber, 253), SKU: clip(s.SKU, 253), PowerState: clip(s.PowerState, 63), NetworkInterfaces: nics(s.NetworkInterfaces),
+				Storage: storage(s), ResetTypes: types, ResetTypesObserved: observed})
+			if reason != "" {
+				if len(unread) == 0 {
+					read.Reason = reason
+				}
+				unread = append(unread, "System "+clip(s.ID, 63)+": "+why)
+			}
 		}
+	}
+	if len(unread) > 0 {
+		read.Status, read.Message = metav1.ConditionFalse, "reset types are unknown for "+strings.Join(unread, "; ")
+	}
+	return out, read
+}
+
+// resetTypes keeps the advertised reset types, distinct and nonempty, and
+// reports whether they were observed: true only for an advertised list read
+// without error, which may be empty. A failed read, a list of only blank
+// values, or more than 16 distinct values is unobserved with a reason,
+// because a partial list would refuse an action the BMC offers. A System that
+// advertises no list is unobserved without one.
+func resetTypes(in []string, advertised bool, unread error) (types []string, observed bool, reason, why string) {
+	var status redfish.Status
+	switch {
+	case errors.Is(unread, redfish.ErrUnsupported):
+		return nil, false, ReasonResetActionMalformed, "the ComputerSystem.Reset action is malformed or not on the System"
+	case errors.As(unread, &status) && status.Code == 404:
+		return nil, false, ReasonActionInfoNotFound, "the reset ActionInfo returned HTTP 404"
+	case errors.Is(unread, redfish.ErrMalformed):
+		return nil, false, ReasonActionInfoMalformed, "the reset ActionInfo is not an ActionInfo document"
+	case unread != nil:
+		return nil, false, ReasonActionInfoUnreadable, "the reset ActionInfo read failed: " + safe(unread)
+	case !advertised:
+		return nil, false, "", ""
+	}
+	for _, v := range in {
+		v = clip(v, 63)
+		if v != "" && !slices.Contains(types, v) {
+			if len(types) == 16 {
+				return nil, false, ReasonTooManyResetTypes, "the BMC advertises more than 16 reset types"
+			}
+			types = append(types, v)
+		}
+	}
+	if len(types) == 0 && len(in) != 0 {
+		return nil, false, ReasonResetActionMalformed, "the BMC advertises only blank reset types"
+	}
+	return types, true, "", ""
+}
+
+// storage keeps the drives a System reports. A System that links no Storage
+// collection keeps nil, so a reader can tell unknown from empty.
+func storage(s redfish.InventorySystem) *inventory.ObservedStorage {
+	if !s.StorageReported {
+		return nil
+	}
+	out := &inventory.ObservedStorage{}
+	if len(s.Drives) > redfish.MaxInventoryDrives {
+		return nil
+	}
+	for _, d := range s.Drives {
+		// A drive that cannot be recorded makes the list incomplete, so
+		// storage stays unknown rather than looking complete.
+		if clip(d.ID, 253) == "" {
+			return nil
+		}
+		out.Drives = append(out.Drives, inventory.ObservedDrive{ID: clip(d.ID, 253), SerialNumber: clip(d.SerialNumber, 253), Model: clip(d.Model, 253), Firmware: clip(d.Revision, 63),
+			Protocol: clip(d.Protocol, 31), MediaType: clip(d.MediaType, 31), CapacityBytes: max(d.CapacityBytes, 0), EncryptionStatus: clip(d.EncryptionStatus, 63), InVolume: d.InVolume})
 	}
 	return out
 }

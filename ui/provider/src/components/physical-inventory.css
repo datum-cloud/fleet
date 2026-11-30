@@ -708,4 +708,11 @@
 .fleet-inventory .inventory-tab-row a[role="tab"] { color:var(--foreground); text-decoration:none; }
 .fleet-inventory .inventory-tab-row a[role="tab"]:hover,.fleet-inventory .inventory-tab-row a[role="tab"][data-state="active"] { color:var(--primary); }
 
-/* Rack face toggle: a segmented pill, like the host's ViewTabs. */
+/* Device power: the header control, its outcome badge and the Operations tab. */
+.inventory-title-actions .inventory-power-control { display:contents; }
+.inventory-title-actions .inventory-power-control .inventory-management-controls { flex-shrink:0; }
+@media(min-width:801px) { .inventory-title-actions:has(.inventory-power-control) { flex-wrap:nowrap; } }
+.fleet-inventory .inventory-power-control .inventory-management-controls,.fleet-inventory .inventory-power-control .inventory-management-controls > button { min-width:0; }
+.inventory-power-outcome[data-tone="progress"] { border-style:dashed; }
+.inventory-power-confirm { margin:8px 0; color:var(--destructive); }
+.inventory-power-reason { display:inline-block; max-width:32ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:bottom; }

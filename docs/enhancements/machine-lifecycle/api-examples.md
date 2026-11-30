@@ -170,7 +170,7 @@ kind: MachineCapacity
 metadata:
   generation: 1
   name: lab-server-01
-  namespace: infra-ops
+  namespace: fleet-ops
   labels:
     fleet.datumapis.com/capacity-pool: general-metal
 spec:
@@ -286,7 +286,7 @@ spec:
       # Omission requests none. Delete is the default and requires verified release.
       addresses: []
       reclaimPolicy: Delete
-  # Off is the default so creating a Machine does not request runtime power-on.
+  # Unset leaves power unmanaged, so creating a Machine requests no power change.
   # On expresses intent; authorization and activation gates still control effects.
   powerState: "On"
 

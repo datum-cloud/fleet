@@ -14,11 +14,15 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/bootaddress"
+	"go.datum.net/fleet/internal/cleaning"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -69,10 +73,36 @@ type fakeSites struct {
 	// place of its stopped fence, as a site whose older worker has not yet
 	// stopped would report.
 	seen map[string]int64
+	// noPayloads names Devices a site serves that cannot receive bootstrap
+	// payloads, as a federated cell cannot yet.
+	noPayloads map[string]bool
+	// methods, when set, replaces the site's declared delivery methods,
+	// which default to network boot then virtual media.
+	methods []OfferedMethod
+	// unknown makes the site report no current declaration.
+	unknown bool
+}
+
+func (s *fakeSites) DeliveryMethods(context.Context, string, *inventory.Device) ([]OfferedMethod, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.unknown {
+		return nil, false, nil
+	}
+	if s.methods != nil {
+		return s.methods, true, nil
+	}
+	return []OfferedMethod{{Method: ops.DeliveryNetworkBoot}, {Method: ops.DeliveryVirtualMedia, Addresses: ops.AddressesDataNetwork, MediaService: "https://192.0.2.10:8443"}}, true, nil
+}
+
+func (s *fakeSites) CarriesPayloads(device *inventory.Device) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.noPayloads[device.Name]
 }
 
 func newFakeSites() *fakeSites {
-	return &fakeSites{serving: map[string][]string{}, fences: map[string]int64{}, seen: map[string]int64{}}
+	return &fakeSites{serving: map[string][]string{}, fences: map[string]int64{}, seen: map[string]int64{}, noPayloads: map[string]bool{}}
 }
 
 func (s *fakeSites) Serving(device *inventory.Device) []string {
@@ -152,6 +182,7 @@ func startEnv(t *testing.T) *env {
 		filepath.Join(root, "config", "components", "inventory", "crds"),
 		filepath.Join(root, "config", "components", "device-operations", "crds"),
 		filepath.Join("testdata", "crds"),
+		filepath.Join(root, "internal", "bootaddress", "testdata"),
 	}, ErrorIfCRDPathMissing: true}
 	config, err := environment.Start()
 	if err != nil {
@@ -217,8 +248,10 @@ func (e *env) discover(device *inventory.Device, key string, at time.Time) {
 	}
 	observed := metav1.NewTime(at)
 	device.Status.Discovery = &inventory.DeviceDiscovery{
-		TLS:       &inventory.ObservedTLS{ObservedAt: observed, Endpoint: device.Spec.BMC.Endpoint, PublicKeySHA256: key},
-		Inventory: &inventory.ObservedInventory{ObservedAt: observed, Endpoint: device.Spec.BMC.Endpoint},
+		TLS: &inventory.ObservedTLS{ObservedAt: observed, Endpoint: device.Spec.BMC.Endpoint, PublicKeySHA256: key},
+		Inventory: &inventory.ObservedInventory{ObservedAt: observed, Endpoint: device.Spec.BMC.Endpoint, Systems: []inventory.ObservedSystem{{
+			ID: "System-1", UUID: device.Spec.Identity.SystemUUID, Storage: harnessStorage(device),
+		}}},
 	}
 	device.Status.Conditions = []metav1.Condition{{Type: inventory.ConditionIdentityMatched, Status: metav1.ConditionTrue, Reason: "Matched", ObservedGeneration: device.Generation, LastTransitionTime: observed}}
 	if err := e.admin.Status().Update(e.ctx, device); err != nil {
@@ -270,7 +303,7 @@ func (e *env) verified(name, uuid, key string) *inventory.Device {
 }
 
 func envelope(device *inventory.Device, user string, authority ops.Authority) ops.OperationEnvelope {
-	return ops.OperationEnvelope{Creator: ops.Creator{Username: user, UID: user + "-uid"}, DeviceRef: ops.DeviceReference{Name: device.Name, UID: string(device.UID)}, Authority: authority}
+	return ops.OperationEnvelope{Creator: ops.Creator{Username: user, UID: user + "-uid"}, DeviceRef: ops.DeviceReference{Name: device.Name}, Authority: authority}
 }
 
 func service(reason string) ops.Authority {
@@ -281,11 +314,44 @@ func allocated(name string) ops.Authority {
 	return ops.Authority{AllocationRef: &ops.LocalReference{Name: name}}
 }
 
+// create creates an object. An operation without a device-uid label gets
+// its Device's UID, as the operation's creator records it; a test that
+// needs another value sets the label itself.
 func (e *env) create(object client.Object) {
 	e.t.Helper()
+	if operation, ok := object.(ops.Operation); ok && operation.GetLabels()[ops.LabelDeviceUID] == "" {
+		device := &inventory.Device{}
+		if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: "default", Name: operation.Envelope().DeviceRef.Name}, device); err == nil {
+			labelDevice(operation, string(device.UID))
+		}
+	}
 	if err := e.admin.Create(e.ctx, object); err != nil {
 		e.t.Fatal(err)
 	}
+}
+
+// admitted is the admission record the coordinator writes to an operation
+// before custody names it.
+func admitted(fence int64) *ops.OperationAdmission { return &ops.OperationAdmission{Fence: fence} }
+
+// markAdmitted gives an operation the admission record the coordinator
+// would have written, as one admitted before custody was lost.
+func (e *env) markAdmitted(operation ops.Operation, fence int64) {
+	e.t.Helper()
+	operation.OperationStatus().Admission = admitted(fence)
+	if err := e.admin.Status().Update(e.ctx, operation); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// labelDevice sets an object's device-uid label.
+func labelDevice(object client.Object, uid string) {
+	labels := object.GetLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[ops.LabelDeviceUID] = uid
+	object.SetLabels(labels)
 }
 
 func (e *env) staffOp(device *inventory.Device, input string) *DeviceTestStaffOperation {
@@ -304,9 +370,9 @@ func (e *env) providerOp(device *inventory.Device, allocation, input string) *De
 
 func (e *env) installation(device *inventory.Device, allocation, request string) *ops.DeviceInstallation {
 	e.t.Helper()
-	operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName(allocation, request), Namespace: "default"}, Spec: ops.DeviceInstallationSpec{
-		OperationEnvelope: envelope(device, providerUser, allocated(allocation)), RequestUID: request,
-		Image: ops.ImageInput{Name: "debian-12", Digest: imageDigest}, BootInterface: "primary", TargetDisks: []string{"disk-0"},
+	operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName(allocation, request), Namespace: "default", Labels: map[string]string{ops.LabelInstallationUID: request}}, Spec: ops.DeviceInstallationSpec{
+		OperationEnvelope: envelope(device, providerUser, allocated(allocation)),
+		Image:             ops.ImageInput{Name: "debian-12", Digest: imageDigest}, BootInterface: "primary", TargetDisks: []string{"disk-0"}, Delivery: ops.DeliveryInput{Method: ops.DeliveryNetworkBoot},
 	}}
 	e.create(operation)
 	return operation
@@ -314,18 +380,42 @@ func (e *env) installation(device *inventory.Device, allocation, request string)
 
 func (e *env) wipe(device *inventory.Device, allocation string, step int32) *ops.DeviceWipe {
 	e.t.Helper()
+	e.ensureAllocation(device, allocation)
 	operation := &ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Name: WipeName(allocation, step), Namespace: "default"}, Spec: ops.DeviceWipeSpec{
-		OperationEnvelope: envelope(device, releaseUser, allocated(allocation)), Step: step, CleaningPolicyDigest: policyDigest, TargetDisks: []string{"disk-0"},
+		OperationEnvelope: envelope(device, releaseUser, allocated(allocation)), Step: step, Policy: ops.CleaningPolicyReference{Name: "tenant-reuse-v1", Generation: 1, Digest: policyDigest},
+		BootInterface: "primary", Assurance: ops.AssuranceClear, Drives: e.wipePlan(device, allocation),
 	}}
 	e.create(operation)
 	return operation
 }
 
+// ipClaim creates a stand-in IPAM claim for an operation, with the given
+// phase and address.
+func (e *env) ipClaim(name, operation, kind, phase, address string) *unstructured.Unstructured {
+	e.t.Helper()
+	claim := &unstructured.Unstructured{}
+	claim.SetGroupVersionKind(bootaddress.GVK)
+	claim.SetNamespace("default")
+	claim.SetName(name)
+	claim.SetLabels(map[string]string{bootaddress.OperationLabel: operation, bootaddress.KindLabel: kind})
+	claim.Object["spec"] = map[string]any{"className": "provisioning", "reclaimPolicy": "Delete"}
+	if err := e.admin.Create(e.ctx, claim); err != nil {
+		e.t.Fatal(err)
+	}
+	claim.Object["status"] = map[string]any{"phase": phase, "address": address}
+	if err := e.admin.Status().Update(e.ctx, claim); err != nil {
+		e.t.Fatal(err)
+	}
+	return claim
+}
+
 // namedWipe creates a wipe with an explicit name, such as a retry's.
 func (e *env) namedWipe(device *inventory.Device, allocation, name string, step int32) *ops.DeviceWipe {
 	e.t.Helper()
+	e.ensureAllocation(device, allocation)
 	operation := &ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Spec: ops.DeviceWipeSpec{
-		OperationEnvelope: envelope(device, releaseUser, allocated(allocation)), Step: step, CleaningPolicyDigest: policyDigest, TargetDisks: []string{"disk-0"},
+		OperationEnvelope: envelope(device, releaseUser, allocated(allocation)), Step: step, Policy: ops.CleaningPolicyReference{Name: "tenant-reuse-v1", Generation: 1, Digest: policyDigest},
+		BootInterface: "primary", Assurance: ops.AssuranceClear, Drives: e.wipePlan(device, allocation),
 	}}
 	e.create(operation)
 	return operation
@@ -361,7 +451,7 @@ func (e *env) requirePhase(operation ops.Operation, phase ops.Phase, reason stri
 }
 
 func reference(kind string, operation ops.Operation) ops.OperationReference {
-	return ops.OperationReference{Kind: kind, Name: operation.GetName(), UID: string(operation.GetUID())}
+	return ops.OperationReference{Kind: kind, Name: operation.GetName()}
 }
 
 // result reports a site result for the active operation.
@@ -387,9 +477,28 @@ func (e *env) allocation(device *inventory.Device, name, phase string) *metal.Ma
 	if err := e.admin.Create(e.ctx, capacity); err != nil && !apierrors.IsAlreadyExists(err) {
 		e.t.Fatal(err)
 	}
-	allocation := &metal.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Spec: metal.MachineAllocationSpec{
-		MachineRef: metal.ProjectNamespacedReference{Project: "consumer-example", Namespace: "default", Name: "machine-" + name}, MachineCapacityRef: metal.NamespacedReference{Namespace: "default", Name: capacityName},
+	allocation := &metal.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", Labels: map[string]string{
+		metal.LabelMachineUID: uid(901), metal.LabelConsumerUID: uid(900), metal.LabelDeviceUID: string(device.UID)}}, Spec: metal.MachineAllocationSpec{
+		ConsumerRef:        metal.TypedReference{APIGroup: "resourcemanager.miloapis.com", Kind: "Project", Name: "consumer-example"},
+		MachineRef:         metal.AllocatedMachineReference{Namespace: "default", Name: "machine-" + name},
+		MachineCapacityRef: metal.NamespacedReference{Namespace: "default", Name: capacityName},
+		DeviceRef:          metal.AllocatedDeviceReference{Name: device.Name},
+		Accepted: metal.AcceptedContract{MachineClassRef: metal.ContentReference{Name: "class-example", Generation: 1, Digest: policyDigest}, MachineProfileRef: metal.ContentReference{Name: "profile-example", Generation: 1, Digest: policyDigest},
+			CPU: metal.CPURequirement{Architecture: "amd64", Cores: 2}, Memory: metal.MemoryRequirement{Capacity: "2Gi"}},
+		Authority: metal.AllocationAuthority{Principal: "fixture", Decision: "fixture-" + name},
+		CleaningPolicy: ops.PinnedCleaningPolicy{CleaningPolicyReference: ops.CleaningPolicyReference{Name: "tenant-reuse-v1", Generation: 1, Digest: policyDigest}, Spec: ops.CleaningPolicySpec{
+			Assurance: ops.AssuranceClear,
+			Rules: []ops.CleaningRule{{Name: "nvme-ssd", Match: ops.DriveMatch{Protocol: ops.ProtocolNVMe, MediaType: ops.MediaSSD},
+				Methods: []ops.CleaningMethod{ops.MethodOverwrite}, Verify: ops.VerifySpec{Mode: ops.VerifyFull}, TimePerTiB: metav1.Duration{Duration: time.Hour}}},
+		}},
+		BootInterface: "primary",
+		TargetDisks:   []string{"disk-0"},
 	}}
+	drives, err := cleaning.Manifest(allocation.Spec.CleaningPolicy.Spec, harnessStorage(device))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	allocation.Spec.Drives = drives
 	e.create(allocation)
 	if phase != "" {
 		allocation.Status.Phase = phase
@@ -401,3 +510,52 @@ func (e *env) allocation(device *inventory.Device, name, phase string) *metal.Ma
 }
 
 func uid(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
+
+// deviceUID is the live Device's incarnation, as an allocation's
+// device-uid label records it.
+func (e *env) deviceUID(name string) types.UID {
+	e.t.Helper()
+	device := &inventory.Device{}
+	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: "default", Name: name}, device); err != nil {
+		e.t.Fatal(err)
+	}
+	return device.UID
+}
+
+// harnessStorage is the one drive fixture discovery reports for a Device.
+func harnessStorage(device *inventory.Device) *inventory.ObservedStorage {
+	return &inventory.ObservedStorage{Drives: []inventory.ObservedDrive{{ID: "Storage/1/Drives/0", SerialNumber: "EXAMPLE-SN-" + device.Name, Model: "EXAMPLE-NVME",
+		Firmware: "EX1", Protocol: "NVMe", MediaType: "SSD", CapacityBytes: 2 << 30}}}
+}
+
+// plan is what the shared planner makes for a wipe of the allocation now.
+func (e *env) wipePlan(device *inventory.Device, allocation string) []ops.PlannedDrive {
+	e.t.Helper()
+	pinned := &metal.MachineAllocation{}
+	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: "default", Name: allocation}, pinned); err != nil {
+		// A wipe for an allocation the test never created: plan the one
+		// harness drive under the harness policy.
+		pinned.Spec.CleaningPolicy.Spec = ops.CleaningPolicySpec{Assurance: ops.AssuranceClear, Rules: []ops.CleaningRule{{Name: "nvme-ssd", Match: ops.DriveMatch{Protocol: ops.ProtocolNVMe, MediaType: ops.MediaSSD},
+			Methods: []ops.CleaningMethod{ops.MethodOverwrite}, Verify: ops.VerifySpec{Mode: ops.VerifyFull}, TimePerTiB: metav1.Duration{Duration: time.Hour}}}}
+		pinned.Spec.Drives, _ = cleaning.Manifest(pinned.Spec.CleaningPolicy.Spec, harnessStorage(device))
+	}
+	plan, err := cleaning.Plan(pinned.Spec.CleaningPolicy.Spec, pinned.Spec.Drives, harnessStorage(device), nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return plan
+}
+
+// ensureAllocation creates the releasing allocation a wipe names, when the
+// test has not, because wipe admission plans from it.
+func (e *env) ensureAllocation(device *inventory.Device, name string) {
+	e.t.Helper()
+	err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: "default", Name: name}, &metal.MachineAllocation{})
+	if apierrors.IsNotFound(err) {
+		e.allocation(device, name, "Releasing")
+		return
+	}
+	if err != nil {
+		e.t.Fatal(err)
+	}
+}

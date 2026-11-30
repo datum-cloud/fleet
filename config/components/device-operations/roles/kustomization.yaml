@@ -6,3 +6,10 @@ resources:
   - recovery-operator.yaml
   - installation-requester.yaml
   - wipe-requester.yaml
+  - cleaning-policy-admin.yaml
+  - device-commissioning-operator.yaml
+  - device-commissioning-plan-author.yaml
+  - device-commissioning-plan-approver.yaml
+  - capacity-projector.yaml
+  - power-operator.yaml
+  - power-requester.yaml

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -60,8 +61,13 @@ func TestCreatorAgainstAPIServer(t *testing.T) {
 	if err := yaml.UnmarshalStrict(data, webhooks); err != nil {
 		t.Fatal(err)
 	}
-	if len(webhooks.Webhooks) != 1 || !strings.HasSuffix(*webhooks.Webhooks[0].ClientConfig.URL, Path) {
-		t.Fatalf("the packaged webhook must call %s", Path)
+	// The configuration also carries the cleaning policy webhook; this test
+	// installs only the creator webhook.
+	webhooks.Webhooks = slices.DeleteFunc(webhooks.Webhooks, func(webhook admissionregistrationv1.ValidatingWebhook) bool {
+		return !strings.HasSuffix(*webhook.ClientConfig.URL, Path)
+	})
+	if len(webhooks.Webhooks) != 1 {
+		t.Fatalf("the packaged configuration must have one webhook that calls %s", Path)
 	}
 	url := server.URL + Path
 	for index := range webhooks.Webhooks {
@@ -70,18 +76,19 @@ func TestCreatorAgainstAPIServer(t *testing.T) {
 	if err := admin.Create(context.Background(), webhooks); err != nil {
 		t.Fatal(err)
 	}
-	actor := func(name, project string) client.Client {
+	actorWithUID := func(name, uid, project string) client.Client {
 		cfg := rest.CopyConfig(config)
-		cfg.Impersonate = rest.ImpersonationConfig{UserName: name, UID: name + "-uid", Groups: []string{"system:masters"}, Extra: map[string][]string{iam.ParentKindExtraKey: {"Project"}, iam.ParentAPIGroupExtraKey: {"resourcemanager.miloapis.com"}, iam.ParentNameExtraKey: {project}}}
+		cfg.Impersonate = rest.ImpersonationConfig{UserName: name, UID: uid, Groups: []string{"system:masters"}, Extra: map[string][]string{iam.ParentKindExtraKey: {"Project"}, iam.ParentAPIGroupExtraKey: {"resourcemanager.miloapis.com"}, iam.ParentNameExtraKey: {project}}}
 		api, err := client.New(cfg, client.Options{Scheme: scheme})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return api
 	}
+	actor := func(name, project string) client.Client { return actorWithUID(name, name+"-uid", project) }
 	recovery := func(creator ops.Creator) *ops.DeviceRecovery {
 		return &ops.DeviceRecovery{ObjectMeta: metav1.ObjectMeta{GenerateName: "recovery-", Namespace: "default"}, Spec: ops.DeviceRecoverySpec{
-			OperationEnvelope: ops.OperationEnvelope{Creator: creator, DeviceRef: ops.DeviceReference{Name: "server-example-001", UID: "00000000-0000-4000-8000-000000000001"}, Authority: ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "settle"}}},
+			OperationEnvelope: ops.OperationEnvelope{Creator: creator, DeviceRef: ops.DeviceReference{Name: "server-example-001"}, Authority: ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "settle"}}},
 			Decision:          ops.DecisionSettle, Hold: &ops.HeldOperationReference{Kind: "DeviceWipe", Name: "alloc-example-wipe-1", Fence: 3},
 			Evidence: ops.RecoveryEvidence{ObservedAt: metav1.NewTime(time.Now()), Summary: "observed"},
 		}}
@@ -129,6 +136,25 @@ func TestCreatorAgainstAPIServer(t *testing.T) {
 		// Another caller cannot claim this caller's identity either.
 		if err := actor("other-staff", "provider-example").Create(ctx, recovery(ops.Creator{Username: "staff-example", UID: "staff-example-uid"})); !apierrors.IsForbidden(err) {
 			t.Fatalf("impersonated creator: %v", err)
+		}
+	})
+	t.Run("a caller without a UID is identified by username", func(t *testing.T) {
+		service := actorWithUID("service-example", "", "provider-example")
+		created := recovery(ops.Creator{Username: "service-example"})
+		if err := service.Create(ctx, created); err != nil {
+			t.Fatal(err)
+		}
+		stored := &ops.DeviceRecovery{}
+		if err := admin.Get(ctx, client.ObjectKeyFromObject(created), stored); err != nil {
+			t.Fatal(err)
+		}
+		if stored.Spec.Creator != (ops.Creator{Username: "service-example"}) {
+			t.Fatalf("creator = %+v", stored.Spec.Creator)
+		}
+		for _, creator := range []ops.Creator{{Username: "service-example", UID: "forged"}, {Username: "staff-example"}} {
+			if err := service.Create(ctx, recovery(creator)); !apierrors.IsForbidden(err) {
+				t.Fatalf("creator %+v: %v", creator, err)
+			}
 		}
 	})
 	t.Run("a caller outside the provider projects is refused", func(t *testing.T) {

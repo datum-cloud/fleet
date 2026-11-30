@@ -190,8 +190,8 @@ type DeviceStatus struct {
 	// Discovery holds the latest observations. A failed attempt never clears
 	// them: each keeps its own time and endpoint.
 	Discovery *DeviceDiscovery `json:"discovery,omitempty"`
-	// Conditions are Reachable, Authenticated, Discovered, IdentityMatched and
-	// PublicKeyUnique.
+	// Conditions are Reachable, Authenticated, Discovered, IdentityMatched,
+	// PublicKeyUnique and ResetTypesRead.
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
@@ -202,6 +202,7 @@ const (
 	ConditionDiscovered      = "Discovered"
 	ConditionIdentityMatched = "IdentityMatched"
 	ConditionPublicKeyUnique = "PublicKeyUnique"
+	ConditionResetTypesRead  = "ResetTypesRead"
 )
 
 // DeviceDiscovery is the retained BMC observation of a Device.
@@ -256,16 +257,48 @@ type ObservedManager struct {
 }
 
 // ObservedSystem is one Redfish ComputerSystem. PowerState is an observation
-// only; discovery never changes power.
+// only; discovery never changes power. ResetTypes are the ComputerSystem.Reset
+// types the BMC advertises for the System, read but never invoked.
+// ResetTypesObserved is true only when discovery read an advertised list of
+// them, which may be empty; otherwise the offered types are unknown. Readers
+// use it rather than whether ResetTypes is empty, which is not serialized.
 type ObservedSystem struct {
-	ID                string                     `json:"id"`
-	UUID              string                     `json:"uuid,omitempty"`
-	Manufacturer      string                     `json:"manufacturer,omitempty"`
-	Model             string                     `json:"model,omitempty"`
-	SerialNumber      string                     `json:"serialNumber,omitempty"`
-	SKU               string                     `json:"sku,omitempty"`
-	PowerState        string                     `json:"powerState,omitempty"`
-	NetworkInterfaces []ObservedNetworkInterface `json:"networkInterfaces,omitempty"`
+	ID                 string                     `json:"id"`
+	UUID               string                     `json:"uuid,omitempty"`
+	Manufacturer       string                     `json:"manufacturer,omitempty"`
+	Model              string                     `json:"model,omitempty"`
+	SerialNumber       string                     `json:"serialNumber,omitempty"`
+	SKU                string                     `json:"sku,omitempty"`
+	PowerState         string                     `json:"powerState,omitempty"`
+	NetworkInterfaces  []ObservedNetworkInterface `json:"networkInterfaces,omitempty"`
+	ResetTypes         []string                   `json:"resetTypes,omitempty"`
+	ResetTypesObserved bool                       `json:"resetTypesObserved,omitempty"`
+	// Storage is the System's drives. Nil means the BMC reported no Storage
+	// collection, which is unknown, not a verified empty list.
+	Storage *ObservedStorage `json:"storage,omitempty"`
+}
+
+// ObservedStorage is every drive a System's Storage collection reports.
+type ObservedStorage struct {
+	Drives []ObservedDrive `json:"drives,omitempty"`
+}
+
+// ObservedDrive is one Redfish Drive. The serial number is an identity claim
+// to match, not proof.
+type ObservedDrive struct {
+	ID            string `json:"id"`
+	SerialNumber  string `json:"serialNumber,omitempty"`
+	Model         string `json:"model,omitempty"`
+	Firmware      string `json:"firmware,omitempty"`
+	Protocol      string `json:"protocol,omitempty"`
+	MediaType     string `json:"mediaType,omitempty"`
+	CapacityBytes int64  `json:"capacityBytes,omitempty"`
+	// EncryptionStatus is what the BMC reports. It cannot tell always-on
+	// encryption from encryption a customer enabled.
+	EncryptionStatus string `json:"encryptionStatus,omitempty"`
+	// InVolume means the drive backs a RAID volume, so the host does not
+	// address it directly.
+	InVolume bool `json:"inVolume,omitempty"`
 }
 
 // ObservedNetworkInterface is one Redfish EthernetInterface.
