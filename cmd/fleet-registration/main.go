@@ -32,14 +32,6 @@ import (
 
 func main() {
 	var configFile, providers, powerWriter, cert, key, clientCA, clients, projectors string
-	var reviewed string
-	flag.Func("uuid-completion-binding", "single reviewed Device UUID binding as JSON; omit to disable", func(value string) error {
-		if reviewed != "" || value == "" {
-			return errors.New("expected exactly one nonempty binding")
-		}
-		reviewed = value
-		return nil
-	})
 	flag.StringVar(&configFile, "config", "", "Fleet manager discovery configuration")
 	flag.StringVar(&providers, "provider-projects", "", "complete comma-separated provider scope searched for duplicate hardware identity")
 	flag.StringVar(&powerWriter, "machine-power-writer", "", "username of the manager's Milo identity, the only writer of Machine status.power; empty refuses every power change")
@@ -49,22 +41,18 @@ func main() {
 	flag.StringVar(&clients, "client-identities", "", "required comma-separated subjects of the API-server webhook client certificates; any other certificate is refused")
 	flag.StringVar(&projectors, "capacity-projectors", "", "comma-separated usernames of the capacity projector, the only writer of registered capacity status")
 	flag.Parse()
-	if err := run(ctrl.SetupSignalHandler(), configFile, providers, powerWriter, cert, key, clientCA, list(clients), list(projectors), reviewed); err != nil {
+	if err := run(ctrl.SetupSignalHandler(), configFile, providers, powerWriter, cert, key, clientCA, list(clients), list(projectors)); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, configFile, providers, powerWriter, cert, key, clientCA string, clients, projectors []string, reviewed string) error {
+func run(ctx context.Context, configFile, providers, powerWriter, cert, key, clientCA string, clients, projectors []string) error {
 	config, err := projectdiscovery.LoadConfig(configFile)
 	if err != nil {
 		return err
 	}
 	projects, err := providerScope(providers)
-	if err != nil {
-		return err
-	}
-	binding, err := registration.ParseCompletionBinding(reviewed, config.AuthorityID, projects)
 	if err != nil {
 		return err
 	}
@@ -89,7 +77,7 @@ func run(ctx context.Context, configFile, providers, powerWriter, cert, key, cli
 			return err
 		}
 	}
-	handler := registration.NewHandler(config.AuthorityID, projects, root, template, scheme, binding)
+	handler := registration.NewHandler(config.AuthorityID, projects, root, template, scheme)
 	handler.Projectors = projectors
 	tlsConfig, err := webhookTLS(clientCA, clients)
 	if err != nil {

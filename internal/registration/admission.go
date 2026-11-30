@@ -67,7 +67,6 @@ type Project struct {
 }
 
 type Handler struct {
-	binding CompletionBinding
 	// Projects is the complete provider scope. Duplicate identities are
 	// searched across all of it.
 	Projects []string
@@ -95,11 +94,7 @@ func eligible(device *inventory.Device) bool {
 	}
 	serial := strings.ToLower(strings.TrimSpace(device.Spec.Identity.Serial))
 	uuid := device.Spec.Identity.SystemUUID
-	return inventory.CapacityBackingError(device) == nil && serial != "" && !slices.Contains([]string{"unknown", "none", "n/a", "default string", "to be filled by o.e.m."}, serial) && validCompletionUUID(uuid)
-}
-
-func validCompletionUUID(uuid string) bool {
-	return systemUUIDPattern.MatchString(uuid) && uuid != "00000000-0000-0000-0000-000000000000" && uuid != "ffffffff-ffff-ffff-ffff-ffffffffffff"
+	return inventory.CapacityBackingError(device) == nil && serial != "" && !slices.Contains([]string{"unknown", "none", "n/a", "default string", "to be filled by o.e.m."}, serial) && systemUUIDPattern.MatchString(uuid) && uuid != "00000000-0000-0000-0000-000000000000" && uuid != "ffffffff-ffff-ffff-ffff-ffffffffffff"
 }
 
 func projectName(actor authenticationv1.UserInfo) (string, error) {

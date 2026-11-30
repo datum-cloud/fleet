@@ -45,15 +45,14 @@ func TestDeviceUUIDCompletionAPI(t *testing.T) {
 		must(api.admin.Status().Update(ctx, device))
 		devices = append(devices, device)
 	}
-	patch := func(actor client.Client, device *inventory.Device, extra string) error {
-		return actor.Patch(ctx, device.DeepCopyObject().(*inventory.Device), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"resourceVersion":"`+device.ResourceVersion+`"`+extra+`},"spec":{"identity":{"systemUUID":"`+uuid+`"}}}`)))
+	patch := func(actor client.Client, device *inventory.Device, extra string, opts ...client.PatchOption) error {
+		return actor.Patch(ctx, device.DeepCopyObject().(*inventory.Device), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"resourceVersion":"`+device.ResourceVersion+`"`+extra+`},"spec":{"identity":{"systemUUID":"`+uuid+`"}}}`)), opts...)
 	}
 	if err := patch(api.admin, devices[0], ""); !apierrors.IsInvalid(err) {
 		t.Fatalf("stock CRD: %v", err)
 	}
 	target, other := devices[0], devices[1]
-	binding := CompletionBinding{Authority: "milo", Projects: "datum-cloud", ProjectUID: "project-uid", Namespace: target.Namespace, DeviceName: target.Name, DeviceUID: string(target.UID), ClaimName: target.Spec.ClaimRef.Name, Serial: target.Spec.Identity.Serial, SystemUUID: uuid}
-	handler := &Handler{Projects: []string{"datum-cloud"}, binding: binding, Authorize: Authorize, Resolve: func(context.Context, string) (Project, error) {
+	handler := &Handler{Projects: []string{"datum-cloud"}, Authorize: Authorize, Resolve: func(context.Context, string) (Project, error) {
 		return Project{Identity: controller.ProjectIdentity{AuthorityID: "milo", RouteName: "datum-cloud", UID: "project-uid"}, Client: api.admin}, nil
 	}}
 	server := httptest.NewTLSServer(handler.Transport(nil, nil))
@@ -72,9 +71,7 @@ func TestDeviceUUIDCompletionAPI(t *testing.T) {
 	crd.SetGroupVersionKind(schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"})
 	crd.SetName("devices.fleet.datumapis.com")
 	must(api.admin.Patch(ctx, crd, client.RawPatch(types.JSONPatchType, file("transition.json"))))
-	if err := patch(operator, other, ""); !apierrors.IsForbidden(err) {
-		t.Fatalf("other UID: %v", err)
-	}
+	api.eventually("second Device eligible without configuration", func() bool { return patch(operator, other, "", client.DryRunAll) == nil })
 	if err := patch(operator, target, `,"labels":{"added":"true"}`); !apierrors.IsForbidden(err) {
 		t.Fatalf("mixed write: %v", err)
 	}
@@ -92,6 +89,7 @@ func TestDeviceUUIDCompletionAPI(t *testing.T) {
 	limited := api.actor("patch-only")
 	requireDenied(t, patch(limited, other, ""), "completeuuid")
 	must(patch(limited, target, ""))
+	requireDenied(t, patch(operator, other, ""), "shares recorded hardware identity")
 	var stored inventory.Device
 	must(api.admin.Get(ctx, client.ObjectKeyFromObject(target), &stored))
 	if stored.UID != target.UID || stored.Spec.Identity.SystemUUID != uuid {
