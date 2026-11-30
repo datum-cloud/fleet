@@ -67,7 +67,6 @@ type Project struct {
 }
 
 type Handler struct {
-	ReservationReader client.Reader
 	// Projects is the complete provider scope. Duplicate identities are
 	// searched across all of it.
 	Projects []string
