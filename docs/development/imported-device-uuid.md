@@ -4,6 +4,8 @@ Stock installations reject all identity updates. An **optional** provider admiss
 
 ## Before enabling writes
 
+Deploy the optional [guard package](../../config/components/device-uuid-completion/kustomization.yaml) to the trusted root from the same Fleet release as registration. The deployment supplies the webhook CA, client credentials and a namespaced binding to the reader Role. Compose the [permission component](../../config/components/device-uuid-permission/kustomization.yaml) with the Milo root configuration to register `completeuuid` without granting it. Neither package installs the Device identity transition.
+
 The atomic lock is a ConfigMap **created**, never applied or reassigned, at `fleet-uuid-reservations/<canonical UUID>` in **one trusted root API**, shared by every provider project and registration replica. Admit only the Device incarnation named in the lock. An ordinary UUID-bearing CREATE cannot yet be bound to a persisted Device UID and is always denied. New identified devices in this mode must start serial-only and complete from discovery; UUID-only imports are not supported. Existing UUID-bearing Devices remain usable without modifying them.
 
 1. Verify that a serial-only importer reconciliation preserves an enriched Device's UID and UUID. Confirm the root API serves core ConfigMaps and validating admission policies. Require a complete, identical sorted `--provider-projects` scope, the same root store, authenticated Milo project routing, trusted discovery-only status writers, and uncached reads across every provider namespace. **Do not activate** on an unverified topology, a partial restore, or a plane allowing direct writes that bypass admission.
