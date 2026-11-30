@@ -14,6 +14,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
@@ -47,7 +48,8 @@ type Site interface {
 type Sites struct {
 	Sites map[string]Site
 	// Devices maps a Device name to the names of the sites serving it.
-	Devices map[string][]string
+	Devices    map[string][]string
+	DeviceUIDs map[string]types.UID
 }
 
 // DeliveryMethods reads the site's own declaration, from its enrollment, as
@@ -66,6 +68,9 @@ var (
 )
 
 func (s *Sites) Serving(device *inventory.Device) []string {
+	if uid, pinned := s.DeviceUIDs[device.Name]; pinned && uid != device.UID {
+		return nil
+	}
 	var out []string
 	for _, name := range s.Devices[device.Name] {
 		if _, ok := s.Sites[name]; ok {
@@ -198,6 +203,9 @@ func (c *Courier) Deliver(ctx context.Context, name string) error {
 	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: name}, device); err != nil {
 		return err
 	}
+	if uid, pinned := c.Sites.DeviceUIDs[name]; pinned && (device.UID != uid || state.Labels[ops.LabelDeviceUID] != string(uid)) {
+		return errors.New("delivery: custody and Device must match the enrolled incarnation")
+	}
 	var failed error
 	for _, serving := range c.Sites.Serving(device) {
 		if err := c.Sites.Sites[serving].Deliver(ctx, assignment, payload); err != nil {
@@ -264,6 +272,21 @@ func (c *Courier) Collect(ctx context.Context) error {
 			continue
 		}
 		for _, stored := range held {
+			if stored.Device != c.Namespace+"/"+stored.Result.Device || !slices.Contains(c.Sites.Devices[stored.Result.Device], name) {
+				failed = errors.Join(failed, fmt.Errorf("result from %s is outside its Device enrollment", name))
+				continue
+			}
+			if _, pinned := c.Sites.DeviceUIDs[stored.Result.Device]; pinned {
+				device := &inventory.Device{}
+				if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: stored.Result.Device}, device); err != nil {
+					failed = errors.Join(failed, err)
+					continue
+				}
+				if !slices.Contains(c.Sites.Serving(device), name) {
+					failed = errors.Join(failed, errors.New("result Device no longer matches enrollment"))
+					continue
+				}
+			}
 			// The site names itself; the coordinator records the site it
 			// asked.
 			stored.Result.Site = name
@@ -283,10 +306,11 @@ func (c *Courier) Collect(ctx context.Context) error {
 // delivers active operations, collects results, projects capacity status and
 // sweeps retention.
 type Loop struct {
-	Client      client.Reader
-	Coordinator *custody.Coordinator
-	Courier     *Courier
-	Namespace   string
+	VerifyProvider func(context.Context) error
+	Client         client.Reader
+	Coordinator    *custody.Coordinator
+	Courier        *Courier
+	Namespace      string
 	// Interval is the time between passes. It defaults to one second.
 	Interval time.Duration
 	// OnError reports a pass's errors. The loop keeps running.
@@ -305,6 +329,11 @@ const maxSteps = 32
 
 // Pass reconciles each Device until it settles, delivers, and collects.
 func (l *Loop) Pass(ctx context.Context) error {
+	if l.VerifyProvider != nil {
+		if err := l.VerifyProvider(ctx); err != nil {
+			return err
+		}
+	}
 	names := map[string]bool{}
 	var devices inventory.DeviceList
 	if err := l.Client.List(ctx, &devices, client.InNamespace(l.Namespace)); err != nil {

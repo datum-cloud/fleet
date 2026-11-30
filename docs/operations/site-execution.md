@@ -36,6 +36,54 @@ digest, and `flux-verify` checks the release history records that digest. See
 
 ## Topology on the selected cell
 
+### Routing a provider's physical Devices
+
+`fleet-manager --physical-site-config=/etc/fleet/routes/physical.yaml` attaches one
+Karmada member to the provider custody coordinator. The file is read at startup;
+the route is off by default. Example (invented identifiers, no credentials):
+
+```yaml
+providerProject: provider-example
+deviceNamespace: inventory
+cell: cell-example
+hubKubeconfig: /credentials/hub/config
+coordinatorCertDir: /credentials/coordinator
+releaseCertDir: /credentials/release
+projectorCertDir: /credentials/projector
+devices:
+  server-example: 00000000-0000-4000-8000-000000000001
+```
+
+`devices` maps Device names in `deviceNamespace` to their **Kubernetes UIDs**,
+not Redfish System UUIDs. The provider supplies reviewed enrollment, not a
+Facility selector. Mount the hub kubeconfig privately and the three separate
+Milo client certificate directories (`tls.crt`, `tls.key`). The manager's Milo
+project credential identifies the provider. Keep the normal discovery and
+leader-lease flags. The provider project lifetime is checked before each pass.
+This enables custody and capacity projection, not customer allocation or
+fixture discovery. With synthetic staging enabled, use the same provider,
+Device namespace and certificate paths: one coordinator serves both transports.
+The enrollments must be disjoint; synthetic allocation and discovery use only
+the fixture enrollment. Do not retarget a Device with outstanding work or
+reuse its journal for another asset; changing configuration is not cancellation.
+
+Give this coordinator exclusive ownership of the member's handoffs and payloads
+in `fleet-coordination`. Install the [coordination CRDs](../../config/multiplane/coordination)
+on the hub and member, the [management role and status interpreter](../../config/multiplane/karmada-api)
+on the hub, and a [member placement policy](../../config/multiplane/karmada-members/members.yaml)
+selecting only `cell`. Use the existing site observer, retained journal and kro
+dispatcher. Supply the physical site's own Redfish enrollment, project, trust,
+credentials and storage; the [lab graph](../../config/site/redfish/graph) and
+its emulator targets are not a physical deployment. No worker needs hub access.
+
+First verify a `fence-…` report handoff has reached the named member and its
+observer's fresh `seen` and `stopped` values have been reflected back. A hub
+object alone does not confirm a fence. An absent, foreign or stale report
+does not verify custody; a prior failed recovery is not replayed by enabling
+a route. Never write a fence, status or worker Job to stand in for this step.
+Federated bootstrap payloads remain disabled. This path has not been qualified
+on physical hardware.
+
 ```text
                  cell Flux (one source revision, scoped identity per layer)
    ┌──────────────────┬───────────────────────┬──────────────────────────┐

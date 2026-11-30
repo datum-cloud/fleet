@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -76,6 +77,32 @@ func TestTheCourierDeliversOnlyTheAdmittedPayload(t *testing.T) {
 type siteWith struct {
 	Site
 	carries bool
+}
+
+type foreignResultSite struct {
+	Site
+	held site.Stored
+}
+
+func (remote foreignResultSite) Results(context.Context) ([]site.Stored, error) {
+	return []site.Stored{remote.held}, nil
+}
+
+func TestForeignResultsNeverReachCustodyOrGetAcknowledged(t *testing.T) {
+	for _, held := range []site.Stored{{Device: "default/physical", Result: custody.SiteResult{Device: "physical"}}, {Device: "elsewhere/fixture", Result: custody.SiteResult{Device: "fixture"}}, {Device: "default/fixture", Result: custody.SiteResult{Device: "physical"}}} {
+		courier := Courier{Namespace: "default", Sites: &Sites{Devices: map[string][]string{"physical": {"cell"}, "fixture": {"sim"}}, Sites: map[string]Site{"sim": foreignResultSite{held: held}}}}
+		if err := courier.Collect(context.Background()); err == nil {
+			t.Fatal("accepted foreign result")
+		}
+	}
+}
+
+func TestProviderIdentityFailureStopsPassBeforeIO(t *testing.T) {
+	unavailable := errors.New("provider lifetime unavailable")
+	loop := Loop{VerifyProvider: func(context.Context) error { return unavailable }}
+	if err := loop.Pass(context.Background()); !errors.Is(err, unavailable) {
+		t.Fatal(err)
+	}
 }
 
 func (s siteWith) CarriesPayloads() bool { return s.carries }
