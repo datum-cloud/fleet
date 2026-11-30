@@ -28,25 +28,20 @@ import (
 // syntheticSite is the synthetic provider: the simulator site.
 const syntheticSite = "synthetic-provider"
 
-// syntheticCustody builds the allocator, the custody coordinator loop and
-// fixture discovery for synthetic staging. The manager's own identity is the
-// Metal provider; the coordinator and the release controller authenticate
-// to Milo with their own client certificates, so each component's writes
-// carry its identity.
-func syntheticCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig *rest.Config, flags *managerFlags) (*allocation.Allocator, *delivery.Loop, func(context.Context) error, error) {
-	enrollment, err := readEnrollment(flags.syntheticEnrollmentFile)
-	if err != nil {
-		return nil, nil, nil, err
+func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig *rest.Config, flags *managerFlags, physical *physicalSite) (*allocation.Allocator, *delivery.Loop, func(context.Context) error, error) {
+	namespace, coordinatorDir, releaseDir, projectorDir := flags.syntheticDeviceNamespace, flags.syntheticCoordinatorCertDir, flags.syntheticReleaseCertDir, flags.syntheticProjectorCertDir
+	if physical != nil {
+		namespace, coordinatorDir, releaseDir, projectorDir = physical.DeviceNamespace, physical.CoordinatorCertDir, physical.ReleaseCertDir, physical.ProjectorCertDir
 	}
-	coordinatorConfig, err := withClientCert(providerConfig, flags.syntheticCoordinatorCertDir)
+	coordinatorConfig, err := withClientCert(providerConfig, coordinatorDir)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("custody coordinator credential: %w", err)
 	}
-	releaseConfig, err := withClientCert(providerConfig, flags.syntheticReleaseCertDir)
+	releaseConfig, err := withClientCert(providerConfig, releaseDir)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("release controller credential: %w", err)
 	}
-	projectorConfig, err := withClientCert(providerConfig, flags.syntheticProjectorCertDir)
+	projectorConfig, err := withClientCert(providerConfig, projectorDir)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("capacity projector credential: %w", err)
 	}
@@ -70,18 +65,30 @@ func syntheticCustody(ctx context.Context, scheme *runtime.Scheme, providerConfi
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	remote, err := siteapi.NewClient(flags.syntheticProviderURL, func() (string, error) { return readToken(flags.syntheticTokenFile) }, &http.Client{Timeout: 30 * time.Second})
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	namespace := flags.syntheticDeviceNamespace
-	sites := &delivery.Sites{Sites: map[string]delivery.Site{syntheticSite: remote}, Devices: map[string][]string{}}
-	for device := range enrollment {
-		deviceNamespace, name, _ := strings.Cut(device, "/")
-		if deviceNamespace != namespace {
-			return nil, nil, nil, fmt.Errorf("enrolled Device %s is outside %s", device, namespace)
+	sites := &delivery.Sites{Sites: map[string]delivery.Site{}, Devices: map[string][]string{}}
+	var enrollment fixture.Enrollment
+	if flags.syntheticStaging {
+		enrollment, err = readEnrollment(flags.syntheticEnrollmentFile)
+		if err != nil {
+			return nil, nil, nil, err
 		}
-		sites.Devices[name] = []string{syntheticSite}
+		remote, err := siteapi.NewClient(flags.syntheticProviderURL, func() (string, error) { return readToken(flags.syntheticTokenFile) }, &http.Client{Timeout: 30 * time.Second})
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		sites.Sites[syntheticSite] = remote
+		for device := range enrollment {
+			deviceNamespace, name, _ := strings.Cut(device, "/")
+			if deviceNamespace != namespace {
+				return nil, nil, nil, fmt.Errorf("enrolled Device %s is outside %s", device, namespace)
+			}
+			sites.Devices[name] = []string{syntheticSite}
+		}
+	}
+	if physical != nil {
+		if err := physical.connect(sites); err != nil {
+			return nil, nil, nil, err
+		}
 	}
 	principals := custody.Principals{
 		custody.CreatorMetalProvider:     {{Username: providerCreator.Username, UID: providerCreator.UID}},
@@ -97,8 +104,12 @@ func syntheticCustody(ctx context.Context, scheme *runtime.Scheme, providerConfi
 	loop := &delivery.Loop{Client: coordinatorClient, Coordinator: coordinator, Namespace: namespace, Capacity: projector,
 		Courier: &delivery.Courier{Client: coordinatorClient, Registry: registry, Coordinator: coordinator, Sites: sites, Namespace: namespace},
 		OnError: func(err error) { log.Info("coordinator pass incomplete", "error", err.Error()) }}
+	if !flags.syntheticStaging {
+		return nil, loop, nil, nil
+	}
 	allocator := &allocation.Allocator{
-		Provider: provider, ProviderCreator: providerCreator,
+		AllowsDevice: func(name string) bool { _, ok := enrollment[namespace+"/"+name]; return ok },
+		Provider:     provider, ProviderCreator: providerCreator,
 		Releaser: releaseClient, ReleaseCreator: releaseCreator,
 		Custody: coordinator, Namespace: namespace,
 		Capacity: &capacity.Projector{Reader: provider, Namespace: namespace, Cleaning: capacity.Policies(provider, namespace)},

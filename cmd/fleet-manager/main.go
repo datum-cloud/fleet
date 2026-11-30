@@ -36,6 +36,7 @@ const leaseName = "fleet-manager.fleet.datumapis.com"
 
 type managerFlags struct {
 	configPath, leaderElectionNamespace string
+	physicalConfig                      string
 
 	syntheticStaging                                            bool
 	syntheticProviderURL, syntheticTokenFile, syntheticLocation string
@@ -49,6 +50,7 @@ type managerFlags struct {
 
 func bindFlags(flags *flag.FlagSet) *managerFlags {
 	f := &managerFlags{}
+	flags.StringVar(&f.physicalConfig, "physical-site-config", "", "provider custody route to a physical Karmada member")
 	flags.StringVar(&f.configPath, "config", "", "path to the FleetManager configuration file (authority and project discovery)")
 	flags.StringVar(&f.leaderElectionNamespace, "leader-election-namespace", "", "management-cluster namespace for the leader lease")
 	flags.BoolVar(&f.syntheticStaging, "synthetic-staging", false, "enable the explicit non-production synthetic allocation integration for one consumer project")
@@ -142,42 +144,54 @@ func main() {
 	}
 	setupOptions := eventmanager.SetupOptions{HandlersFor: eventmanager.DefaultHandlers}
 
-	// Without --synthetic-staging every project gets blocked lifecycle
-	// handlers: no allocation, installation, provider call, or custody write.
-	// Only the requested-hardware projector writes.
-	if flags.syntheticStaging {
-		consumerProject, err := eventmanager.ResolveProjectIdentity(ctx, rootMiloClient, cfg.AuthorityID, flags.syntheticConsumerProjectName)
+	var physical *physicalSite
+	if flags.physicalConfig != "" {
+		physical, err = readPhysicalSite(flags.physicalConfig)
 		must(err)
-		// Devices, capacities, allocations and custody live in the provider
-		// project, which is the consumer project when nothing is published.
-		providerProject := consumerProject
-		if flags.syntheticProviderProjectName != "" {
-			providerProject, err = eventmanager.ResolveProjectIdentity(ctx, rootMiloClient, cfg.AuthorityID, flags.syntheticProviderProjectName)
-			must(err)
-			if providerProject.SameLifetime(consumerProject) {
-				must(eventmanager.ErrEventWiringUnavailable)
-			}
+	}
+	if flags.syntheticStaging || physical != nil {
+		providerName := flags.syntheticProviderProjectName
+		if providerName == "" {
+			providerName = flags.syntheticConsumerProjectName
 		}
+		if physical != nil {
+			must(physical.checkScope(flags, providerName))
+			providerName = physical.ProviderProject
+		}
+		providerProject, err := eventmanager.ResolveProjectIdentity(ctx, rootMiloClient, cfg.AuthorityID, providerName)
+		must(err)
 		providerConfig, err := projectdiscovery.ProjectRESTConfig(selection.ProjectConfig, providerProject.RouteName)
 		must(err)
-		allocator, loop, discover, err := syntheticCustody(ctx, scheme, providerConfig, flags)
+		allocator, loop, discover, err := providerCustody(ctx, scheme, providerConfig, flags, physical)
 		must(err)
 		// Both need the leader lease: one coordinator writes custody.
-		must(mgr.GetLocalManager().Add(manager.RunnableFunc(loop.Run)))
-		must(mgr.GetLocalManager().Add(manager.RunnableFunc(discover)))
-		template := staging.Handler{Allocator: allocator, Location: flags.syntheticLocation}
-		if flags.syntheticProviderProjectName != "" {
-			providerCluster, err := ctrlcluster.New(providerConfig, func(options *ctrlcluster.Options) {
-				options.Scheme = scheme
-				options.Cache = eventmanager.ProjectCacheOptions()
-			})
-			must(err)
-			template.Provider, template.ProviderProject = providerCluster.GetClient(), providerProject
-			setupOptions.ProviderProject, setupOptions.ProviderCluster, setupOptions.ProviderVerifier = providerProject, providerCluster, verifierFor(providerProject)
-			setupOptions.ProviderConsumer = multicluster.ClusterName(consumerProject.RouteName)
-			must(staging.SetupPublisher(mgr, projects, providerCluster, staging.PublisherOptions{ConsumerProject: consumerProject, ProviderProject: providerProject, ClassName: flags.syntheticPublishedClassName, ProfileName: flags.syntheticPublishedProfileName}))
+		if physical != nil {
+			loop.VerifyProvider = func(ctx context.Context) error {
+				return verifierFor(providerProject).VerifyProject(ctx, providerProject)
+			}
 		}
-		setupOptions.HandlersFor = staging.ConsumerHandlers(eventmanager.DefaultHandlers, consumerProject, template)
+		must(mgr.GetLocalManager().Add(manager.RunnableFunc(loop.Run)))
+		if flags.syntheticStaging {
+			consumerProject, err := eventmanager.ResolveProjectIdentity(ctx, rootMiloClient, cfg.AuthorityID, flags.syntheticConsumerProjectName)
+			must(err)
+			if flags.syntheticProviderProjectName != "" && providerProject.SameLifetime(consumerProject) {
+				must(eventmanager.ErrEventWiringUnavailable)
+			}
+			must(mgr.GetLocalManager().Add(manager.RunnableFunc(discover)))
+			template := staging.Handler{Allocator: allocator, Location: flags.syntheticLocation}
+			if flags.syntheticProviderProjectName != "" {
+				providerCluster, err := ctrlcluster.New(providerConfig, func(options *ctrlcluster.Options) {
+					options.Scheme = scheme
+					options.Cache = eventmanager.ProjectCacheOptions()
+				})
+				must(err)
+				template.Provider, template.ProviderProject = providerCluster.GetClient(), providerProject
+				setupOptions.ProviderProject, setupOptions.ProviderCluster, setupOptions.ProviderVerifier = providerProject, providerCluster, verifierFor(providerProject)
+				setupOptions.ProviderConsumer = multicluster.ClusterName(consumerProject.RouteName)
+				must(staging.SetupPublisher(mgr, projects, providerCluster, staging.PublisherOptions{ConsumerProject: consumerProject, ProviderProject: providerProject, ClassName: flags.syntheticPublishedClassName, ProfileName: flags.syntheticPublishedProfileName}))
+			}
+			setupOptions.HandlersFor = staging.ConsumerHandlers(eventmanager.DefaultHandlers, consumerProject, template)
+		}
 	}
 	must(eventmanager.Setup(ctx, mgr, projects, setupOptions))
 	// Readiness reflects discovery and cache health only. It never depends on

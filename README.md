@@ -10,8 +10,9 @@ services. Each subsystem owns its resources and controls changes to them.
 
 Fleet is under development. This repository contains the service design, alpha
 APIs, lifecycle libraries, and synthetic validation environments. Production
-integration and real provider support are not complete; the production manager
-rejects work that requires those integrations and makes no provider changes. See the
+integration and real provider support are not complete. By default the manager
+makes no provider changes. An explicitly enrolled [physical site route](docs/operations/site-execution.md#routing-a-providers-physical-devices)
+can deliver admitted provider operations through Karmada without enabling customer allocation. See the
 [implementation status](docs/development/README.md) for the implemented subset and
 remaining gaps.
 
