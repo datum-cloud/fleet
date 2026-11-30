@@ -17,8 +17,8 @@ import (
 // NewHandler wires the handler to Milo. The root client resolves Project
 // lifetimes; the template is re-addressed to each provider project's control
 // plane for uncached Device and capacity reads and SubjectAccessReviews.
-func NewHandler(authority string, projects []string, root client.Client, template *rest.Config, scheme *runtime.Scheme) *Handler {
-	return &Handler{ReservationReader: root, Projects: projects, Resolve: func(ctx context.Context, name string) (Project, error) {
+func NewHandler(authority string, projects []string, root client.Client, template *rest.Config, scheme *runtime.Scheme, binding CompletionBinding) *Handler {
+	return &Handler{binding: binding, Projects: projects, Resolve: func(ctx context.Context, name string) (Project, error) {
 		identity, err := manager.ResolveProjectIdentity(ctx, root, authority, name)
 		if err != nil {
 			return Project{}, err
