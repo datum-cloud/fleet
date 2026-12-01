@@ -21,8 +21,8 @@ stage: alpha
 
 Providers describe a host's bonds and VLANs on its Device. Fleet uses that
 configuration when installing an OS, while IPAM remains responsible for addresses.
-Providers select a network; Fleet requests the address rather than requiring an
-IPAM claim to exist before the Device can be created.
+Providers specify IPAM selection and host settings; Fleet requests the address
+rather than requiring an IPAM claim to exist before the Device can be created.
 
 This is a proposed API, not implemented behavior. Saving configuration does not
 change a running host. NSO integration is not required for the initial version.
@@ -141,8 +141,8 @@ mismatch. There is no additional boot selector on Device.
 
 #### Set addressing policy
 
-A provider binding selects an approved network and how the host receives its
-address. The normal case does not require an existing IPAM claim:
+A provider binding specifies where to request an address and how the host uses
+it. The normal case does not require an existing IPAM claim:
 
 ```yaml
 name: primary
@@ -151,23 +151,42 @@ link:
   kind: Bond
   name: bond0
 network:
-  networkRef:
-    name: example-public
   ipv4:
     mode: DHCP
+    ipam:
+      className: example-host-ipv4
+      scope:
+        location:
+          apiGroup: networking.datumapis.com
+          kind: Location
+          name: example-location
+    subnet: "192.0.2.0/24"
+    gateway: "192.0.2.1"
+  dns:
+    servers:
+      - "192.0.2.53"
+    searchDomains: []
 ```
 
-`networkRef` selects a provider-approved network through Fleet's configured
-network adapter; it does not introduce a new Fleet Network resource or require
-NSO. That network supplies the subnet, gateway, DNS, IPAM class/scope, and default
-DHCP/IPv6 policy. It must be authorized for this Device and attachment.
+`ipam` selects an authorized address class and scope, not a VPC or network
+attachment. Fleet requests a single IPv4 address (/32) without specifying the
+address itself. `subnet`, `gateway`, and `dns` describe the host's settings;
+they do not create a subnet, configure a switch, or establish network authority.
+The provider must approve them for the existing attachment, and the allocated
+address must fall within that subnet. No Network resource or NSO adapter is
+required. VPC attachment references are deferred to future integration.
+
+In DHCP mode Fleet publishes these settings through the scoped DHCP service.
+In Static mode it writes them into the installed OS. Omitted DHCP controls default
+to accepting routes and DNS with route metric 200; omitted IPv6 is disabled.
+The renderer saves these defaults explicitly in the installation snapshot.
 
 When explicitly preparing an installation, Fleet creates or reuses a durable
 IPAM claim for this Device and binding. It waits for a Bound claim and matching
 Ready allocation before saving installation inputs or publishing a reservation.
 Creating or importing a Device alone does not allocate addresses, change DHCP,
 or start provisioning. Retries reuse the same claim; they do not request another
-address. Exhausted capacity or unresolved policy blocks preparation.
+address. Exhausted capacity or unapproved settings block preparation.
 
 `DHCP` describes how the installed OS receives the address, not whether it is
 stable. IPAM selects and holds the address; DHCP delivers it through a reservation.
@@ -177,16 +196,16 @@ installed OS's bond identity.
 #### Keep an existing address
 
 An optional `claimRef` selects an existing IPClaim instead of asking Fleet to
-create one. This is useful when preserving an existing host address:
+create one. It replaces `ipam`; specifying both is invalid. This fragment replaces
+the earlier `ipv4` section when preserving an existing host address:
 
 ```yaml
-network:
-  networkRef:
-    name: example-public
-  ipv4:
-    mode: DHCP
-    claimRef:
-      name: example-host-v4
+ipv4:
+  mode: DHCP
+  claimRef:
+    name: example-host-v4
+  subnet: "192.0.2.0/24"
+  gateway: "192.0.2.1"
 ```
 
 The referenced claim need not be Bound when the Device is created. Preparation
@@ -218,18 +237,14 @@ This reports address allocation, not successful DHCP delivery or installation.
 Tenant-owned assignments are reported only within their authorized allocation
 scope, not exposed through shared Device status.
 
-#### Override network defaults when needed
+#### Add IPv6 and advanced settings when needed
 
-The common path inherits network policy. Advanced settings can preserve a host's
-existing IPv6 behavior or routing requirements without making every Device repeat
-them. This example requests an IPAM-backed static IPv6 address alongside SLAAC:
+Advanced settings preserve existing IPv6 behavior or routing requirements. This
+fragment adds static IPv6 alongside SLAAC to the earlier `network` section and
+replaces its DNS settings:
 
 ```yaml
 network:
-  networkRef:
-    name: example-public
-  ipv4:
-    mode: DHCP
   ipv6:
     mode: Enabled
     dhcp: false
@@ -240,6 +255,7 @@ network:
       - mode: Static
         claimRef:
           name: example-host-v6
+        subnet: "2001:db8:100::/64"
   dhcp:
     useRoutes: true
     useDNS: false
@@ -264,18 +280,21 @@ proof of ownership. The DHCP address is served as a reservation, not written as 
 static guest address. Static assignments use the resolved address and approved
 subnet prefix. An IPAM /32 allocation does not imply a /32 host subnet.
 
-Static entries without `claimRef` request an address from the selected network,
-using the same preparation and ownership rules as DHCP. RA route learning, RA
-DNS, and SLAAC remain separate settings. Effective DHCP/RA route metrics are
-resolved from network policy or explicit overrides; they are never left to
-incidental OS defaults. A metric has no effect when its `useRoutes` is false.
-Unsupported renderer behavior is rejected.
+Each IPAM-backed assignment requires exactly one of `ipam` or `claimRef`.
+Static IPv6 entries can use `ipam` with an IPv6 class/scope to request a single
+address (/128), using the same preparation and ownership rules as DHCPv4.
+RA route learning, RA DNS, and SLAAC remain separate settings. Enabling IPv6
+requires explicit choices for the IPv6 settings shown above; accepting RAs also
+requires explicit `ra` controls. Metrics are never left to incidental OS defaults.
+A metric has no effect when its `useRoutes` is false. Unsupported renderer
+behavior is rejected.
 
-The private binding uses the same structure with its own `networkRef` and IPv4
-`mode: Static`. Bond members have no addresses of their own. DHCPv6 support is
-deferred initially. With multiple networks, default-route choices must be
-unambiguous in approved policy or explicit overrides; Fleet rejects conflicts.
-An override cannot bypass network-owner restrictions.
+The private binding uses the same structure with its own IPAM selection and host
+settings and IPv4 `mode: Static`. Bond members have no addresses of their own.
+DHCPv6 support is deferred initially. Omit `gateway` for a link that should not
+provide a default route. Fleet rejects conflicting default routes, including
+conflicts between gateway settings and explicit routes. Advanced settings cannot
+bypass network-owner restrictions.
 
 #### Offer customer networks separately
 
@@ -341,8 +360,8 @@ Device-owned addresses survive reinstall and allocation release. Customer
 addresses belong to their allocation or other explicitly approved network owner.
 Temporary provisioning claims end only after boot access and address use stop.
 Automatically requested provider-host claims have Device lifetime and retained
-address holds. Changing a network reference does not release the old assignment;
-retirement requires explicit cleanup after address use stops. Existing claims
+address holds. Changing IPAM selection or host settings does not release the old
+assignment; retirement requires explicit cleanup after address use stops. Existing claims
 keep their verified owner and retention rules, and cannot be adopted if those
 rules conflict with the intended lifetime. Allocation bindings create claims only
 for their authorized consumer and lifetime, never as shared Device assignments.
@@ -363,9 +382,9 @@ prove that separation and predecessor cleanup, allocation remains blocked.
 - Reject missing ports, duplicate members, cycles, conflicting addresses, and
   unsupported bond/VLAN settings. Do not identify bond members by their shared
   current MAC.
-- Resolve complete DHCP, RA, DNS, and route policy from the approved network and
-  optional host overrides before snapshotting. Retain its source revision and
-  resolved values; retries never recompute defaults from changed network policy.
+- Resolve complete DHCP, RA, DNS, and route policy from approved host settings
+  and versioned API defaults before snapshotting. Retain source revisions and
+  resolved values; retries never recompute settings from changed Device intent.
 - Preserve legacy single-NIC behavior. Topology-aware installs use a versioned v2
   configuration and proof contract; old executors must reject it.
 - Bind the image, physical boot identity, runtime topology, management/proof public
@@ -384,8 +403,9 @@ Verify four-member bonds and VLANs despite reordered NIC discovery or shared
 operational MACs. Test static IPv6 plus SLAAC, routes/DNS, IPAM binding changes,
 immutable retries, revoked grants, and consecutive-tenant isolation.
 Test creation without a claim, retry-safe automatic claims, pending/exhausted
-IPAM, explicit-claim authorization failures, reference scope, network-default
-changes, and preservation of adopted claims during cancellation and release.
+IPAM, explicit-claim authorization failures, reference scope, subnet mismatches,
+conflicting address sources, default expansion, and preservation of adopted
+claims during cancellation and release.
 
 Physical acceptance additionally requires firmware PXE, installed-disk boot,
 actual DHCP renewal, reboot with stable identity, and protection of neighboring
@@ -423,8 +443,9 @@ implementation validation; this proposal makes no production-readiness claim.
 - December 2026: proposed Device-owned topology and immutable installation inputs.
 - Review clarified Device address retention, IPv6 coexistence, digest coverage,
   admission-time storage, boot selection, and per-tenant usage grants.
-- Follow-up proposes network-selected defaults, automatic address claims during
-  preparation, and optional existing-claim references.
+- Follow-up proposes explicit IPAM selection and host settings, automatic address
+  claims during preparation, and optional existing-claim references. VPC
+  integration remains deferred.
 
 The design builds on the [OS configuration proposal](../../proposals/fleet-management/os-configuration.md)
 and [boot network design](../boot-network/README.md).
@@ -433,7 +454,7 @@ work, not functionality introduced by this document.
 
 ## Drawbacks
 
-Network owners must maintain reusable policy, and Fleet must manage claim
+Providers must maintain approved host settings, and Fleet must manage claim
 requests and retain resolved installation evidence. Some firmware and network
 layouts will remain unsupported until qualified.
 
