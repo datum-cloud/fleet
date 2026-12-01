@@ -127,6 +127,9 @@ jobs:
     - run: ./hack/test-standalone-source-id.sh
     - run: ./hack/test-standalone-preflight.sh
     - run: ./hack/test-standalone-build-context.sh
+    - name: Build commissioning member image
+      if: github.event_name == 'pull_request'
+      run: docker build -f build/commissioning-member.Dockerfile .
   # Script self-tests, shell lint and documentation links. None of them builds
   # Go code.
   harness:
