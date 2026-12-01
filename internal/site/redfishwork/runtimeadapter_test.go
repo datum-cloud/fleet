@@ -46,7 +46,7 @@ func enrollmentFixture(t *testing.T) (*site.Store, *runtimeproof.FileStore, site
 	if err := store.PutRecord(assignment.Device, assignment.Fence, "runtime-admissions", assignment.Key(), assignment); err != nil {
 		t.Fatal(err)
 	}
-	boot := Boot{Operation: assignment.Key(), Fence: 1, MAC: assignment.Snapshot.BootMACAddress, Token: strings.Repeat("a", 64), Expires: now.Add(time.Minute), Phase: "installer", Mode: "install"}
+	boot := Boot{Purpose: BootPurposeRuntimeInstaller, Operation: assignment.Key(), Fence: 1, MAC: assignment.Snapshot.BootMACAddress, Token: strings.Repeat("a", 64), Expires: now.Add(time.Minute), Phase: "installer", Mode: "install"}
 	if err := store.PutRecord(assignment.Device, 1, bootRecords, assignment.Key(), boot); err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func enrollmentFixture(t *testing.T) (*site.Store, *runtimeproof.FileStore, site
 }
 
 func TestRuntimeEnrollmentBindsOpenBootAndImmutableWork(t *testing.T) {
-	for _, scenario := range []string{"accepted", "wrong token", "no bearer", "no TLS", "closed", "expired", "new fence", "live authority unavailable", "receipt identity", "wrong phase", "no live authority"} {
+	for _, scenario := range []string{"accepted", "wrong token", "no bearer", "no TLS", "closed", "expired", "new fence", "live authority unavailable", "receipt identity", "wrong phase", "no live authority", "legacy purpose", "unknown purpose"} {
 		t.Run(scenario, func(t *testing.T) {
 			store, receipts, assignment, boot, raw := enrollmentFixture(t)
 			current := func(context.Context, site.Assignment) error { return nil }
@@ -76,6 +76,10 @@ func TestRuntimeEnrollmentBindsOpenBootAndImmutableWork(t *testing.T) {
 			request.TLS = &tls.ConnectionState{}
 			request.Header.Set("Authorization", "Bearer "+boot.Token)
 			switch scenario {
+			case "legacy purpose":
+				boot.Purpose = ""
+			case "unknown purpose":
+				boot.Purpose = "future-transport"
 			case "wrong token":
 				request.Header.Set("Authorization", "Bearer wrong")
 			case "no bearer":

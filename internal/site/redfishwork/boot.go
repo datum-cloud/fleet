@@ -65,6 +65,10 @@ func Key(operationUID string) string {
 // open returns the open admission whose key and token match, at the
 // Device's stored fence.
 func (b BootServer) open(key, token string) (Boot, bool) {
+	return b.openPurpose(key, token, "")
+}
+
+func (b BootServer) openPurpose(key, token string, purpose BootPurpose) (Boot, bool) {
 	records, err := b.Store.Records(bootRecords)
 	if err != nil {
 		return Boot{}, false
@@ -72,6 +76,9 @@ func (b BootServer) open(key, token string) (Boot, bool) {
 	for _, record := range records {
 		var boot Boot
 		if json.Unmarshal(record.Data, &boot) != nil || Key(boot.Operation) != key || len(boot.Token) != 64 || subtle.ConstantTimeCompare([]byte(token), []byte(boot.Token)) != 1 || boot.Phase == "" || boot.Closed || !b.now().Before(boot.Expires) {
+			continue
+		}
+		if boot.Purpose != purpose || (purpose == "" && !legacyBoot(b.Store, record.Device, boot)) {
 			continue
 		}
 		if fence, _, err := b.Store.Peek(record.Device); err == nil && fence == boot.Fence {

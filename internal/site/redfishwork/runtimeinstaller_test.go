@@ -146,7 +146,7 @@ func TestRuntimeInstallerDeliveryAdmission(t *testing.T) {
 }
 
 func TestRuntimeInstallerArtifactIntegrityAndRevalidation(t *testing.T) {
-	for _, scenario := range []string{"wrong artifact", "missing artifact", "directory", "revocation", "authority changed", "same open file"} {
+	for _, scenario := range []string{"wrong artifact", "missing artifact", "directory", "revocation", "purpose changed", "authority changed", "same open file"} {
 		t.Run(scenario, func(t *testing.T) {
 			delivery, assignment, boot, _ := installerDeliveryFixture(t)
 			calls := 0
@@ -154,6 +154,9 @@ func TestRuntimeInstallerArtifactIntegrityAndRevalidation(t *testing.T) {
 				calls++
 				if calls == 2 {
 					switch scenario {
+					case "purpose changed":
+						boot.Purpose = ""
+						return delivery.Store.PutRecord(assignment.Device, assignment.Fence, bootRecords, boot.Operation, boot)
 					case "revocation":
 						boot.Closed = true
 						return delivery.Store.PutRecord(assignment.Device, assignment.Fence, bootRecords, boot.Operation, boot)

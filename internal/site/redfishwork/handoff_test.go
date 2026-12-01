@@ -111,6 +111,7 @@ func TestRuntimePreparationFailurePreventsInstallerEffects(t *testing.T) {
 	runner := runner(t, lab)
 	config := runner.Kinds["DeviceInstallation"].(Installation).Config
 	config.RuntimeHandoff = &orderedRuntime{lab: lab, prepareFail: true}
+	config.fixtureRuntimeTransport = true
 	config.Synced = true
 	config.DHCPInstances = []string{"dhcp-a"}
 	config.DHCPBaseRevision = strings.Repeat("a", 64)
@@ -223,6 +224,7 @@ func TestRuntimeHandoffOrdersCheckpointTransitionAndLiveProof(t *testing.T) {
 			runtime := &orderedRuntime{lab: lab, fail: fail}
 			config := runner.Kinds["DeviceInstallation"].(Installation).Config
 			config.RuntimeHandoff = runtime
+			config.fixtureRuntimeTransport = true
 			config.Synced = true
 			config.DHCPInstances = []string{"dhcp-a"}
 			config.DHCPBaseRevision = strings.Repeat("a", 64)

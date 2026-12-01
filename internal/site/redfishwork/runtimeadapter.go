@@ -41,29 +41,8 @@ func RuntimeExpected(assignment site.Assignment) (runtimeproof.Expected, error) 
 	return expected, expected.Validate()
 }
 
-func (adapter RuntimeAdapter) Prepare(ctx context.Context, work *site.Work) error {
-	if adapter.Receipts == nil || adapter.Signer == nil || adapter.NetworkOwner == nil || adapter.Current == nil {
-		return errors.New("runtime handoff requires receipt store, verifier signer and implemented network owner")
-	}
-	if _, err := RuntimeExpected(work.Assignment); err != nil {
-		return err
-	}
-	if err := adapter.Current(ctx, work.Assignment); err != nil {
-		return err
-	}
-	var prior site.Assignment
-	found, err := work.Store().GetRecord(work.Device, "runtime-admissions", work.Key(), &prior)
-	if err != nil {
-		return err
-	}
-	if found {
-		previous, err := prior.Digest()
-		current, currentErr := work.Assignment.Digest()
-		if err != nil || currentErr != nil || previous != current {
-			return errors.New("runtime admission conflicts with retained work")
-		}
-	}
-	return work.Store().PutRecord(work.Device, work.Fence, "runtime-admissions", work.Key(), work.Assignment)
+func (adapter RuntimeAdapter) Prepare(context.Context, *site.Work) error {
+	return ErrRuntimeInstallerTransportUnavailable
 }
 
 func (adapter RuntimeAdapter) accepted(ctx context.Context, work *site.Work) (runtimeproof.Accepted, error) {
@@ -181,7 +160,7 @@ func authorizeRuntimeBoot(request *http.Request, store *site.Store, current func
 		return runtimeproof.Expected{}, denied
 	}
 	token := strings.TrimPrefix(request.Header.Get("Authorization"), "Bearer ")
-	boot, open := (BootServer{Store: store}).open(key, token)
+	boot, open := (BootServer{Store: store}).openPurpose(key, token, BootPurposeRuntimeInstaller)
 	if !open || boot.Phase != "installer" || boot.Mode != "install" {
 		return runtimeproof.Expected{}, denied
 	}
@@ -208,7 +187,7 @@ func authorizeRuntimeBoot(request *http.Request, store *site.Store, current func
 		if err := current(request.Context(), assignment); err != nil {
 			return runtimeproof.Expected{}, denied
 		}
-		latest, stillOpen := (BootServer{Store: store}).open(key, token)
+		latest, stillOpen := (BootServer{Store: store}).openPurpose(key, token, BootPurposeRuntimeInstaller)
 		if !stillOpen || latest.Operation != boot.Operation || latest.Fence != boot.Fence || latest.Phase != "installer" || latest.Mode != "install" || !store.Now().Before(assignment.Deadline) {
 			return runtimeproof.Expected{}, denied
 		}

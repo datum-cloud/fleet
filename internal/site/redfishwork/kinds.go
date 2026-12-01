@@ -54,11 +54,12 @@ var (
 
 // Config is what both kinds read at the site.
 type Config struct {
-	RuntimeHandoff   RuntimeHandoff
-	BootScope        string
-	BootSubnetID     uint32
-	DHCPBaseRevision string
-	fixtureSeeds     bool // Enabled only by in-package tests; never configurable by a deployment.
+	RuntimeHandoff          RuntimeHandoff
+	fixtureRuntimeTransport bool
+	BootScope               string
+	BootSubnetID            uint32
+	DHCPBaseRevision        string
+	fixtureSeeds            bool // Enabled only by in-package tests; never configurable by a deployment.
 
 	// ConsoleRoot holds each target's serial console capture.
 	ConsoleRoot string
@@ -156,6 +157,9 @@ func (k Installation) Check(ctx context.Context, work *site.Work) *custody.Refus
 		return &custody.Refusal{Reason: ReasonInputs, Message: "the admitted inputs are not a DeviceInstallation spec"}
 	}
 	if input := spec.RuntimeNetwork; input != nil {
+		if !k.fixtureRuntimeTransport {
+			return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: ErrRuntimeInstallerTransportUnavailable.Error()}
+		}
 		if k.RuntimeHandoff == nil || !k.Synced || len(k.DHCPInstances) != 1 || k.DHCPBaseRevision == "" || k.BootScope == "" || k.BootSubnetID == 0 || input.Scope == k.BootScope || input.SubnetID == k.BootSubnetID || input.Interface != spec.BootInterface || spec.Delivery.Method != ops.DeliveryNetworkBoot || spec.BootNetwork == nil {
 			return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "runtime handoff requires scoped DHCP and the enrolled network transition and authenticated proof adapters"}
 		}
@@ -337,6 +341,9 @@ func (k Installation) Run(ctx context.Context, work *site.Work) (any, error) {
 	if err := json.Unmarshal(work.Inputs, &spec); err != nil {
 		return nil, &custody.Refusal{Reason: ReasonInputs, Message: "the admitted inputs are not a DeviceInstallation spec"}
 	}
+	if spec.RuntimeNetwork != nil && !k.fixtureRuntimeTransport {
+		return nil, ErrRuntimeInstallerTransportUnavailable
+	}
 	method, ok := k.method(spec.Delivery.Method)
 	if !ok {
 		return nil, &custody.Refusal{Reason: custody.ReasonDeliveryInputs, Message: "this site runs no worker for the delivery method"}
@@ -378,12 +385,13 @@ type powerOn struct {
 // boot only while an admission is open and its fence is still the Device's
 // stored fence.
 type Boot struct {
-	Scope     string `json:"scope,omitempty"`
-	SubnetID  uint32 `json:"subnetID,omitempty"`
-	Operation string `json:"operation"`
-	Fence     int64  `json:"fence"`
-	Mode      string `json:"mode"`
-	MAC       string `json:"mac"`
+	Purpose   BootPurpose `json:"purpose,omitempty"`
+	Scope     string      `json:"scope,omitempty"`
+	SubnetID  uint32      `json:"subnetID,omitempty"`
+	Operation string      `json:"operation"`
+	Fence     int64       `json:"fence"`
+	Mode      string      `json:"mode"`
+	MAC       string      `json:"mac"`
 	// Address is the admitted boot address at a synchronized site. The
 	// reservation feed publishes MAC and Address while the boot is open.
 	Address string `json:"address,omitempty"`
@@ -410,6 +418,21 @@ type Boot struct {
 }
 
 const bootRecords = "boot"
+
+type BootPurpose string
+
+const BootPurposeRuntimeInstaller BootPurpose = "protected-runtime-installer"
+
+var ErrRuntimeInstallerTransportUnavailable = errors.New("trusted runtime installer transport is not implemented")
+
+func legacyBoot(store *site.Store, device string, boot Boot) bool {
+	if boot.Purpose != "" {
+		return false
+	}
+	var admission site.Assignment
+	found, err := store.GetRecord(device, "runtime-admissions", boot.Operation, &admission)
+	return err == nil && !found
+}
 
 var _ site.Scrubber = Installation{}
 
@@ -477,6 +500,9 @@ func (c Config) saveBoot(work *site.Work, boot Boot) error {
 
 func (c Config) run(ctx context.Context, work *site.Work, phases []phase) ([]ops.StepEvidence, error) {
 	if input := runtimeInput(work); input != nil {
+		if !c.fixtureRuntimeTransport {
+			return nil, ErrRuntimeInstallerTransportUnavailable
+		}
 		if c.RuntimeHandoff == nil {
 			return nil, errors.New("runtime enrollment adapter missing")
 		}
@@ -812,7 +838,7 @@ func OpenAdmission(store *site.Store, mac string, now time.Time) (Boot, bool, er
 		if err != nil {
 			return Boot{}, false, err
 		}
-		if fence == boot.Fence {
+		if fence == boot.Fence && legacyBoot(store, record.Device, boot) {
 			return boot, true, nil
 		}
 	}

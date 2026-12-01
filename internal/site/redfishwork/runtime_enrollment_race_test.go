@@ -29,12 +29,14 @@ func (body *enrollmentRevokingBody) Read(buffer []byte) (int, error) {
 
 func TestRuntimeEnrollmentRevocationBeforeCommit(t *testing.T) {
 	for _, stage := range []string{"body", "authority-read"} {
-		for _, change := range []string{"expiry", "closure", "fence"} {
+		for _, change := range []string{"expiry", "closure", "fence", "purpose"} {
 			t.Run(stage+"/"+change, func(t *testing.T) {
 				store, receipts, assignment, boot, raw := enrollmentFixture(t)
 				revoke := func() {
 					var err error
 					switch change {
+					case "purpose":
+						boot.Purpose = ""
 					case "expiry":
 						boot.Expires = time.Now().Add(-time.Second)
 					case "closure":

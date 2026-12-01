@@ -118,6 +118,9 @@ func (b BootServer) Reservations() (bootnet.Feed, error) {
 		if json.Unmarshal(record.Data, &boot) != nil || boot.Address == "" || boot.Closed || !b.now().Before(boot.Expires) {
 			continue
 		}
+		if !legacyBoot(b.Store, record.Device, boot) {
+			continue
+		}
 		if fence, _, err := b.Store.Peek(record.Device); err != nil || fence != boot.Fence {
 			continue
 		}
