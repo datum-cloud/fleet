@@ -328,6 +328,7 @@ func Run(ctx context.Context, bootstrapPath string, erase bool) error {
 		return e
 	}
 	installer := Installer{Exec: Command, SysNet: "/sys/class/net", ResolveDisk: BlockDevice, DropCaches: func() error { return os.WriteFile("/proc/sys/vm/drop_caches", []byte("3\n"), 0200) }}
+	installer.Actions = debianActions{exec: Command}
 	installer.Revalidate = func(ctx context.Context) error {
 		latest, e := delivery.Config(ctx)
 		if e != nil {

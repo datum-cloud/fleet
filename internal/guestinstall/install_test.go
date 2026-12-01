@@ -214,10 +214,13 @@ func TestDeliveryTLSOriginRedirectAndAck(t *testing.T) {
 	}
 }
 func TestInstallerEffectBoundaries(t *testing.T) {
-	for _, failure := range []string{"digest", "NIC", "mounted", "late-mounted", "late-active", "late-size", "late-resolver-error", "late-lsblk-error", "late-lsblk-json", "late-size-error", "late-size-invalid", "mapping", "stale", "readback", "enrollment", "mount-uncertain", "unmount-busy", "none"} {
+	for _, failure := range []string{"digest", "artifact-digest", "unsafe-archive", "NIC", "mounted", "late-mounted", "late-active", "late-size", "late-resolver-error", "late-lsblk-error", "late-lsblk-json", "late-size-error", "late-size-invalid", "mapping", "stale", "missing-actions", "prepare-action", "cancel-action", "extract-action", "bootloader-action", "readback", "enrollment", "mount-uncertain", "unmount-busy", "none"} {
 		t.Run(failure, func(t *testing.T) {
 			doc, _ := fixture(t)
 			artifact := archive(t)
+			if failure == "unsafe-archive" {
+				artifact = archive(t, &tar.Header{Name: "../outside-target", Mode: 0644, Typeflag: tar.TypeReg})
+			}
 			digest, _ := digestFile(artifact)
 			doc.Config.ImageDigest = digest
 			doc.Expected.ImageDigest = digest
@@ -226,6 +229,11 @@ func TestInstallerEffectBoundaries(t *testing.T) {
 				t.Fatal(e)
 			}
 			doc.Expected.ConfigDigest = v2.Hash(canonical)
+			if failure == "artifact-digest" {
+				if err := os.WriteFile(artifact, []byte("wrong artifact"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if failure == "digest" {
 				doc.Expected.ImageDigest = v2.Hash([]byte("other"))
 			}
@@ -347,7 +355,44 @@ func TestInstallerEffectBoundaries(t *testing.T) {
 				}
 				return nil, nil
 			}
+			actionFailure := strings.HasSuffix(failure, "-action")
+			actionErr := errors.New("injected action failure")
+			if failure == "cancel-action" {
+				actionErr = context.Canceled
+			}
+			actions := &observedActions{InstallationActions: debianActions{exec: installer.Exec}, failure: failure, err: actionErr}
+			if failure != "missing-actions" {
+				installer.Actions = actions
+			}
 			e = installer.Install(context.Background(), doc, artifact, root)
+			if failure == "artifact-digest" || failure == "unsafe-archive" {
+				if err := doc.Config.Validate(doc.Expected); err != nil {
+					t.Fatalf("fixture rejected before artifact validation: %v", err)
+				}
+				if failure == "artifact-digest" && (e == nil || e.Error() != "artifact digest mismatch") {
+					t.Fatalf("expected artifact hash refusal, got %v", e)
+				}
+				if failure == "unsafe-archive" {
+					actual, err := digestFile(artifact)
+					if err != nil || actual != doc.Expected.ImageDigest || PreflightArchive(artifact) == nil {
+						t.Fatalf("unsafe archive fixture did not reach archive validation: digest=%s err=%v", actual, err)
+					}
+				}
+			}
+			if actionFailure {
+				if !errors.Is(e, actionErr) || enrolled {
+					t.Fatalf("action failure was hidden or enrolled: err=%v enrolled=%t", e, enrolled)
+				}
+				wantCalls := 1
+				if failure == "extract-action" {
+					wantCalls = 2
+				} else if failure == "bootloader-action" {
+					wantCalls = 3
+				}
+				if len(actions.calls) != wantCalls {
+					t.Fatalf("action retried or continued after failure: %v", actions.calls)
+				}
+			}
 			if mountFailure {
 				removeEmptyWorkDirectory(base)
 				contents, err := os.ReadFile(sentinel)
@@ -385,10 +430,13 @@ func TestInstallerEffectBoundaries(t *testing.T) {
 			if failure == "none" && (!off || !enrolled) {
 				t.Fatal("success missing acknowledgment or off")
 			}
-			if failure != "none" && failure != "readback" && failure != "enrollment" && !mountFailure && destructive {
+			if failure != "none" && failure != "readback" && failure != "enrollment" && !mountFailure && !actionFailure && destructive {
 				t.Fatal("preflight failure reached disk writes")
 			}
-			if failure != "none" && failure != "readback" && failure != "enrollment" && !mountFailure {
+			if failure != "none" && failure != "readback" && failure != "enrollment" && !mountFailure && !actionFailure {
+				if len(actions.calls) != 0 {
+					t.Fatalf("preflight failure reached installation action: %v", actions.calls)
+				}
 				if enrolled {
 					t.Fatal("preflight failure enrolled")
 				}

@@ -201,6 +201,13 @@ the concrete resolver instead of refusing an absent hook.
 
 ## Transport and physical-effect stage
 
+Installation uses the [selective upstream execution boundary](installation-actions.md):
+Fleet owns authority and verification; a selected backend owns disk preparation,
+rootfs extraction and bootloader mechanics. The current backend uses Debian
+utilities. Unmodified Tinkerbell actions are not integrated or qualified, and
+HookOS adoption is a separate investigation. No Tinkerbell control plane is
+introduced by this boundary.
+
 After real sources are available, implement and qualify a v2-specific transport
 preflight and executor. The new public PXE handler is only a library seam; it
 does not install or authenticate a firmware bootloader, configure DHCP/TFTP,

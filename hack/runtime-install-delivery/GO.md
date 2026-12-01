@@ -7,6 +7,12 @@ Python runners, and their build/proof scripts are reference
 prototypes only; they are not dependencies or qualification evidence for this
 Go path. No manager endpoint or production authority is enabled by these recipes.
 
+The guest uses an explicit [installation action boundary](../../docs/development/installation-actions.md).
+Fleet retains authorization and proof; the current backend uses Debian utilities
+for partitioning, extraction and bootloader installation. No Tinkerbell control
+plane or action executable is packaged. Unmodified `archive2disk` failed source
+review for this rootfs contract; HookOS is a separate feasibility investigation.
+
 From the repository root, after image-build review:
 
 ```sh

@@ -56,6 +56,7 @@ func BlockDevice(path string) (string, error) {
 
 type Installer struct {
 	Exec        Executor
+	Actions     InstallationActions
 	SysNet      string
 	ResolveDisk func(string) (string, error)
 	Revalidate  func(context.Context) error
@@ -83,7 +84,7 @@ func inactive(b block) bool {
 	return true
 }
 func (i Installer) preflight(ctx context.Context, d Document, artifact string) (string, error) {
-	if i.Exec == nil || i.ResolveDisk == nil || i.Revalidate == nil || i.Enroll == nil || i.DropCaches == nil {
+	if i.Exec == nil || i.Actions == nil || i.ResolveDisk == nil || i.Revalidate == nil || i.Enroll == nil || i.DropCaches == nil {
 		return "", errors.New("installer dependencies required")
 	}
 	if e := d.Config.Validate(d.Expected); e != nil {
@@ -167,6 +168,10 @@ func (i Installer) Install(ctx context.Context, d Document, artifact, root strin
 	if e != nil {
 		return e
 	}
+	layout, e := diskLayout(disk)
+	if e != nil {
+		return e
+	}
 	if !filepath.IsAbs(root) || filepath.Clean(root) != root || root == "/" {
 		return errors.New("controlled target root required")
 	}
@@ -192,20 +197,10 @@ func (i Installer) Install(ctx context.Context, d Document, artifact, root strin
 	if e = i.validateInactiveDisk(ctx, disk); e != nil {
 		return e
 	}
-	_, e = i.Exec(ctx, []byte("label: gpt\nsize=1M,type=21686148-6449-6E6F-744E-656564454649\nsize=512M,type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B\ntype=0FC63DAF-8483-4772-8E79-3D69D8477DE4\n"), "sfdisk", "--wipe", "always", disk)
-	if e != nil {
+	if e = i.Actions.PrepareDisk(ctx, layout); e != nil {
 		return e
 	}
-	suffix := ""
-	if disk[len(disk)-1] >= '0' && disk[len(disk)-1] <= '9' {
-		suffix = "p"
-	}
-	esp, partition := disk+suffix+"2", disk+suffix+"3"
-	for _, c := range [][]string{{"udevadm", "settle"}, {"mkfs.vfat", "-F", "32", esp}, {"mkfs.ext4", "-F", partition}} {
-		if _, e = run(c[0], c[1:]...); e != nil {
-			return e
-		}
-	}
+	esp, partition := layout.ESP, layout.Root
 	uuid, e := run("blkid", "-s", "UUID", "-o", "value", partition)
 	if e != nil {
 		return e
@@ -238,7 +233,7 @@ func (i Installer) Install(ctx context.Context, d Document, artifact, root strin
 	if e = mount(partition, root); e != nil {
 		return e
 	}
-	if _, e = run("tar", "--numeric-owner", "-xzpf", artifact, "-C", root); e != nil {
+	if e = i.Actions.ExtractRootFS(ctx, artifact, root); e != nil {
 		return e
 	}
 	if e = SafeRoot(root); e != nil {
@@ -271,19 +266,7 @@ func (i Installer) Install(ctx context.Context, d Document, artifact, root strin
 	if _, e = run("chroot", root, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "/etc/ssh/ssh_host_ed25519_key"); e != nil {
 		return e
 	}
-	if _, e = run("chroot", root, "update-initramfs", "-u", "-k", "all"); e != nil {
-		return e
-	}
-	args := []string{root, "grub-install"}
-	if d.Config.Firmware == "uefi" {
-		args = append(args, "--target=x86_64-efi", "--efi-directory=/boot/efi", "--removable", "--no-nvram")
-	} else {
-		args = append(args, "--target=i386-pc", disk)
-	}
-	if _, e = run("chroot", args...); e != nil {
-		return e
-	}
-	if _, e = run("chroot", root, "update-grub"); e != nil {
+	if e = i.Actions.InstallBootloader(ctx, root, disk, d.Config.Firmware); e != nil {
 		return e
 	}
 	for len(mounts) > 2 {

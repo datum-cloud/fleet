@@ -6,6 +6,21 @@ in the production manager. This package supplies no production authority and
 has not been hardware-qualified. V1 and production RuntimeAdapter guards are
 unchanged.
 
+## Installation backend boundary
+
+Fleet owns authorization, artifact/disk guards, mount cleanup, configuration,
+enrollment and independent proof. `InstallationActions` owns only fixed disk
+preparation, extraction and bootloader mechanics. `Run` explicitly selects the
+Debian-tools backend; a missing backend fails before effects and a failed stage
+never falls back to another implementation. The backend receives no bootstrap
+credentials or enrollment client, but remains trusted privileged code, not a
+sandbox. The current implementation uses upstream distribution utilities, **not
+Tinkerbell actions**: source review found the proposed unmodified `archive2disk`
+replacement incompatible with rootfs metadata and integrity requirements.
+See the [division of responsibility and pinned audit](../../docs/development/installation-actions.md).
+HookOS is investigated separately; no Tinkerbell control plane is required.
+This refactor requires rebuilt/requalified installer artifacts before use.
+
 Build for the intended Linux guest, for example:
 
 ```sh
