@@ -191,6 +191,9 @@ func (c *Cell) publish(ctx context.Context, object *unstructured.Unstructured, s
 		if err != nil {
 			return err
 		}
+		if found && assignment.Snapshot.Extra[custody.PhysicalRouteKey] != "" && result.AssignmentDigest != observation.AssignmentDigest {
+			found = false
+		}
 		if found && object.GetLabels()[AnsweredLabel] == "true" {
 			if err := results.Forget(assignment.Device, result); err != nil {
 				return err

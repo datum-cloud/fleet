@@ -40,6 +40,15 @@ const maxInputs = 16 << 10
 // records are keyed by it.
 func (a Assignment) Key() string { return custody.OperationKey(a.Operation, a.Fence) }
 
+func (a Assignment) Digest() (string, error) {
+	data, err := json.Marshal(a)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
+}
+
 // Validate checks the payload's shape. It does not check the inputs
 // against their digest; the worker does, before anything is sent.
 func (a Assignment) Validate() error {
@@ -345,6 +354,13 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		return stored, err
 	}
 	result := custody.SiteResult{Site: r.Site, Device: deviceName(assignment.Device), Operation: assignment.Operation, Fence: assignment.Fence}
+	if assignment.Snapshot.Extra[custody.PhysicalRouteKey] != "" {
+		digest, err := assignment.Digest()
+		if err != nil {
+			return custody.SiteResult{}, err
+		}
+		result.AssignmentDigest = digest
+	}
 	finish := func(phase ops.Phase, reason, message string, evidence []byte) (custody.SiteResult, error) {
 		result.Phase, result.Reason, result.Message, result.Evidence = phase, reason, message, evidence
 		return r.Results.Put(assignment.Device, result)

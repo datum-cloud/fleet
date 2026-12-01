@@ -4,16 +4,21 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
-	"go.datum.net/fleet/internal/coordination"
+	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic/fake"
+	ktesting "k8s.io/client-go/testing"
 )
 
 const exampleRoute = `providerProject: provider-example
@@ -23,8 +28,7 @@ releaseCertDir: /credentials/release
 projectorCertDir: /credentials/projector
 hubKubeconfig: /credentials/hub/config
 cell: cell-example
-devices:
-  server-example: 00000000-0000-4000-8000-000000000001
+site: site-example
 `
 
 func routeFile(t *testing.T, content string) string {
@@ -36,43 +40,113 @@ func routeFile(t *testing.T, content string) string {
 	return path
 }
 
-func TestPhysicalEnrollmentRoutesOnlyNamedDeviceLifetime(t *testing.T) {
+type confirmedPlacementSite struct{ delivery.Site }
+
+func (confirmedPlacementSite) PhysicalFence(context.Context, string, types.UID) (custody.SiteFence, bool, error) {
+	return custody.SiteFence{}, true, nil
+}
+
+func TestPhysicalPlacement(t *testing.T) {
 	route, err := readPhysicalSite(routeFile(t, exampleRoute))
 	if err != nil {
 		t.Fatal(err)
 	}
-	api := fake.NewSimpleDynamicClient(runtime.NewScheme())
-	sites := &delivery.Sites{Sites: map[string]delivery.Site{syntheticSite: nil}, Devices: map[string][]string{"fixture": {syntheticSite}}}
-	if err := route.attach(sites, api); err != nil {
+	scheme := runtime.NewScheme()
+	if err := inventory.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-example", Namespace: "inventory", UID: route.Devices["server-example"]}}
-	if !slices.Equal(sites.Serving(device), []string{"cell-example"}) {
-		t.Fatal("physical Device not routed exclusively to member")
+	meta := func(name string) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Name: name, Namespace: "inventory", UID: types.UID(name)}
 	}
-	if _, reported, err := sites.Fence(context.Background(), route.Cell, device); err != nil || reported {
-		t.Fatalf("missing member observation was not unknown: %v, %v", reported, err)
+	ref := func(name string) inventory.LocalReference { return inventory.LocalReference{Name: name} }
+	facility := &inventory.Facility{ObjectMeta: meta("facility")}
+	rack := &inventory.Rack{ObjectMeta: meta("rack"), Spec: inventory.RackSpec{FacilityRef: ref("facility")}}
+	rackRef := ref("rack")
+	claim := &inventory.DeviceClaim{ObjectMeta: meta("claim"), Spec: inventory.DeviceClaimSpec{Placement: inventory.Placement{RackRef: &rackRef}}}
+	site := &inventory.Site{ObjectMeta: meta(route.Site), Spec: inventory.SiteSpec{FacilityRefs: []inventory.LocalReference{ref("facility")}}}
+	device := &inventory.Device{ObjectMeta: meta("existing"), Spec: inventory.DeviceSpec{ClaimRef: ref("claim")}}
+	ctx := context.Background()
+	reader := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(device, facility, claim, site, rack).Build()
+	api := fake.NewSimpleDynamicClient(runtime.NewScheme())
+	sites := &delivery.Sites{Sites: map[string]delivery.Site{}, Devices: map[string][]string{"fixture": {syntheticSite}}}
+	if err := route.attach(sites, api, reader); err != nil {
+		t.Fatal(err)
 	}
-	handoff, err := api.Resource(coordination.Resource).Namespace("fleet-coordination").Get(context.Background(), coordination.ReportName("inventory/server-example"), metav1.GetOptions{})
-	if err != nil || handoff.GetLabels()[coordination.CellLabel] != route.Cell {
-		t.Fatalf("missing cell-targeted report intent: %v", err)
+	for _, name := range []string{"existing", "new"} {
+		if name == "new" {
+			device.ObjectMeta = meta(name)
+			if err := reader.Create(ctx, device); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := reader.Get(ctx, client.ObjectKeyFromObject(device), device); err != nil {
+			t.Fatal(err)
+		}
+		if route.placement(ctx, reader, device) == "" {
+			t.Fatalf("no route for %s", name)
+		}
+		if _, allowed := sites.AdmissionRoute(ctx, device, &ops.DeviceWipe{}); allowed {
+			t.Fatal("missing fence accepted")
+		}
 	}
-	device.UID = "replacement"
-	if len(sites.Serving(device)) != 0 {
-		t.Fatal("replacement inherited route")
+	other := site.DeepCopyObject().(*inventory.Site)
+	fixture := &inventory.Device{ObjectMeta: meta("fixture"), Spec: device.Spec}
+	sites.Sites[syntheticSite] = nil
+	serving := sites.Serving(fixture)
+	if len(serving) != 1 || serving[0] != syntheticSite {
+		t.Fatalf("fixture escaped synthetic site: %v", serving)
 	}
-	device.Name = "fixture"
-	if !slices.Equal(sites.Serving(device), []string{syntheticSite}) {
-		t.Fatal("synthetic route changed")
+	device.Spec.ReportedPlacement = &inventory.ReportedPlacement{FacilityRef: &inventory.LocalReference{Name: "different"}, RackRef: &rackRef}
+	if route.placement(ctx, reader, device) != "" {
+		t.Fatal("conflicting reported rack and facility accepted")
 	}
-	fixtureSites := &delivery.Sites{Sites: map[string]delivery.Site{syntheticSite: nil}, Devices: map[string][]string{"server-example": {syntheticSite}}}
-	if err := route.attach(fixtureSites, api); err == nil || len(fixtureSites.Sites) != 1 {
-		t.Fatal("overlapping enrollment accepted")
+	device.Spec.ReportedPlacement = nil
+	observedRack := &inventory.Rack{ObjectMeta: meta("reported-rack"), Spec: rack.Spec}
+	if err := reader.Create(ctx, observedRack); err != nil {
+		t.Fatal(err)
+	}
+	for _, reportedRack := range []*inventory.LocalReference{nil, {Name: observedRack.Name}} {
+		device.Spec.ReportedPlacement = &inventory.ReportedPlacement{FacilityRef: &inventory.LocalReference{Name: facility.Name}, RackRef: reportedRack}
+		sites.Sites[route.Cell] = confirmedPlacementSite{}
+		sites.Reader, sites.Registry = reader, &custody.Registry{}
+		operation := &ops.DevicePowerOperation{ObjectMeta: meta("power")}
+		token, ok := sites.AdmissionRoute(ctx, device, operation)
+		snapshot := ops.DeviceSnapshot{Extra: map[string]string{custody.PhysicalRouteKey: token}}
+		if !ok || !sites.Current(ctx, device, snapshot) {
+			t.Fatal("expected current admission before rack replacement")
+		}
+		if err := reader.Delete(ctx, rack); err != nil {
+			t.Fatal(err)
+		}
+		rack.UID += "-replacement"
+		rack.ResourceVersion = ""
+		if err := reader.Create(ctx, rack); err != nil {
+			t.Fatal(err)
+		}
+		if route.placement(ctx, reader, device) == "" || sites.Current(ctx, device, snapshot) {
+			t.Fatal("same-facility rack replacement must leave placement valid but invalidate old admission")
+		}
+	}
+	device.Spec.ReportedPlacement = nil
+	other.ObjectMeta = meta("other")
+	if err := reader.Create(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if route.placement(ctx, reader, device) != "" {
+		t.Fatal("overlapping Sites accepted")
+	}
+	for _, action := range api.Actions() {
+		if action.GetVerb() == "create" {
+			obj := action.(ktesting.CreateAction).GetObject().(metav1.Object)
+			if !strings.HasPrefix(obj.GetName(), "fence-") {
+				t.Fatal("unexpected executable handoff")
+			}
+		}
 	}
 }
 
 func TestPhysicalConfigRejectsAmbiguousRoutes(t *testing.T) {
-	for _, bad := range []string{exampleRoute + "cel: elsewhere\n", exampleRoute + "cell: other\n", strings.Replace(exampleRoute, "cell-example", syntheticSite, 1), strings.Replace(exampleRoute, "server-example:", "inventory/server-example:", 1), strings.Replace(exampleRoute, "/credentials/hub/config", "''", 1)} {
+	for _, bad := range []string{exampleRoute + "cel: elsewhere\n", exampleRoute + "cell: other\n", strings.Replace(exampleRoute, "cell-example", syntheticSite, 1), exampleRoute + "devices: {}\n", strings.Replace(exampleRoute, "/credentials/hub/config", "''", 1)} {
 		if _, err := readPhysicalSite(routeFile(t, bad)); err == nil {
 			t.Fatal("accepted invalid config")
 		}

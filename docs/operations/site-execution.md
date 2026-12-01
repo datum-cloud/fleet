@@ -50,35 +50,67 @@ hubKubeconfig: /credentials/hub/config
 coordinatorCertDir: /credentials/coordinator
 releaseCertDir: /credentials/release
 projectorCertDir: /credentials/projector
-devices:
-  server-example: 00000000-0000-4000-8000-000000000001
+site: site-example
 ```
 
-`devices` maps Device names in `deviceNamespace` to their **Kubernetes UIDs**,
-not Redfish System UUIDs. The provider supplies reviewed enrollment, not a
-Facility selector. Mount the hub kubeconfig privately and the three separate
+A registered Device in this provider namespace is managed without a second enrollment.
+`site` names the inventory Site whose `spec.facilityRefs` map placement to this
+member. Reported placement, when present, must resolve to the same facility
+as the claim; rack placement resolves through the current Rack. Missing objects, disagreeing rack/facility,
+multiple Site memberships, and stale or absent member observations do not open
+a route. Mount the hub kubeconfig privately and the three separate
 Milo client certificate directories (`tls.crt`, `tls.key`). The manager's Milo
 project credential identifies the provider. Keep the normal discovery and
 leader-lease flags. The provider project lifetime is checked before each pass.
 This enables custody and capacity projection, not customer allocation or
 fixture discovery. With synthetic staging enabled, use the same provider,
 Device namespace and certificate paths: one coordinator serves both transports.
-The enrollments must be disjoint; synthetic allocation and discovery use only
-the fixture enrollment. Do not retarget a Device with outstanding work or
-reuse its journal for another asset; changing configuration is not cancellation.
+Explicit synthetic fixtures never use the physical transport. Registration and
+reimport do not request work or commission capacity. On first observing a
+confirmed route, the coordinator excludes all existing operation UIDs for the
+Device. Only a subsequent authorized operation can retain that route and its
+new custody fence. An observed route loss, relevant inventory generation or
+lifetime change, or coordinator restart closes that admission window. This includes
+the claimed rack even if the Device reports just its facility or a different rack.
+Old
+assignments are not released; already-dispatched work is not cancelled and
+unproven outcomes follow normal custody deadlines and recovery.
+
+Every physical fence read, including admission and delivery rechecks, closes
+the current window on missing, unreadable, invalid or regressing evidence.
+After a power deadline, a newly authorized `DeviceRecovery` with `Settle`
+must name the power hold and cite a settled state from fresh discovery.
+It sends only a higher fence; custody waits for the member to confirm older
+workers have stopped. Settlement records the observed state, not success of
+the original power request, and never repeats its hardware action.
+
+Physical results must carry the originating worker's digest of the full
+assignment, including the custody UID, operation UID and route token. The
+member may not relabel a stored result for another handoff. Custody checks
+the digest against the active admission on each conditional write attempt;
+a reused name and fence, or an older result without the digest, cannot count.
 
 Give this coordinator exclusive ownership of the member's handoffs and payloads
 in `fleet-coordination`. Install the [coordination CRDs](../../config/multiplane/coordination)
 on the hub and member, the [management role and status interpreter](../../config/multiplane/karmada-api)
 on the hub, and a [member placement policy](../../config/multiplane/karmada-members/members.yaml)
-selecting only `cell`. Use the existing site observer, retained journal and kro
-dispatcher. Supply the physical site's own Redfish enrollment, project, trust,
-credentials and storage; the [lab graph](../../config/site/redfish/graph) and
+selecting only `cell`. Before enabling physical dispatch, establish the retained
+journal's identity and exclusive writer, and rule out existing runnable handoffs
+or worker Jobs. The manager's queue cutoff cannot revoke work already propagated.
+Supply the site's DHCP settings, project, approved BMC credentials and storage.
+Physical power operations use the admitted endpoint, system ID and UUID, not a
+static Redfish target list. Lab-only disk and console operations are not enabled
+by a placement route. The [lab graph](../../config/site/redfish/graph) and
 its emulator targets are not a physical deployment. No worker needs hub access.
 
 First verify a `fence-…` report handoff has reached the named member and its
-observer's fresh `seen` and `stopped` values have been reflected back. A hub
-object alone does not confirm a fence. An absent, foreign or stale report
+observer's fresh `seen` and `stopped` values have been reflected back. The
+physical coordinator only reads reports. The member observation must identify
+`providerProject` and `deviceUID` from the retained custody evidence itself;
+never echo them from the report request, static annotations, or a new empty
+journal. The name-only lab observer does not meet this contract. A compatible
+physical observer is a rollout prerequisite, not verified here. A hub object
+alone does not confirm a fence. An absent, foreign or stale report
 does not verify custody; a prior failed recovery is not replayed by enabling
 a route. Never write a fence, status or worker Job to stand in for this step.
 Federated bootstrap payloads remain disabled. This path has not been qualified
