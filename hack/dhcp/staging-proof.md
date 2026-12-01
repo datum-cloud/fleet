@@ -27,7 +27,8 @@ image values. Example addresses in tests are synthetic documentation addresses.
 | `context`, `namespace`, `site`, `emulator` | Explicit isolated runtime identities; DFW3 is refused |
 | `runtime` | `linux-netns-relay` |
 | `netns`, `interface`, `mac` | Dedicated `fleet-proof-...` namespace, non-loopback interface, canonical locally administered unicast client MAC |
-| `ipamClass`, `ipamScope` | Reviewed existing provisioning class and scope name; no pool is created |
+| `ipamClass` | Reviewed existing provisioning class; no pool is created |
+| `ipamScope` | Complete nonempty scope map keyed by role, each reference containing exactly `apiGroup`, `kind`, and `name`; must match the claim scope exactly |
 | `seconds` | Probe deadline, integer 1–120 |
 | `reviewedCommit` | Reviewed 40-character lowercase commit SHA |
 | `isolated`, `syntheticEmulator`, `noPhysicalHosts`, `noPublicDHCP` | Explicit `true` attestations |
@@ -89,7 +90,9 @@ adding read-only authenticated collection is remaining work.
 
 `probe` starts an owned packet capture before bounded `udhcpc` acquisition. It
 writes `client.log`, `client.pcap`, `capture.log` and `probe.json` into a new private
-directory. It preserves all files on failure and stops only its own child process
+directory. Python opens the PCAP before starting tcpdump and supplies its stdout
+descriptor, allowing tcpdump to drop privileges without reopening a private path.
+Capture diagnostics use a separate log. It preserves all files on failure and stops only its own child process
 groups. It never deletes Kubernetes resources, a claim, a lease or a namespace.
 An udhcpc error, timeout or absence of a lease is **not** interpreted as denial:
 the capture may expose no relay, dropped replies, an invalid subnet or no server.

@@ -37,9 +37,16 @@ def stamp(value):
 def preflight(path):
     c = read(path)
     require(c["schema"] == 1, "unsupported manifest schema")
-    for key in ("context", "namespace", "site", "emulator", "runtime", "netns", "interface", "ipamClass", "ipamScope"):
+    for key in ("context", "namespace", "site", "emulator", "runtime", "netns", "interface", "ipamClass"):
         require(isinstance(c[key], str) and re.fullmatch(r"[a-zA-Z0-9_.:-]+", c[key]), "missing or invalid runtime identity")
         require("dfw3" not in c[key].lower(), "DFW3 is excluded")
+    require(isinstance(c["ipamScope"], dict) and c["ipamScope"], "complete IPAM scope required")
+    for role, reference in c["ipamScope"].items():
+        require(re.fullmatch(r"[a-zA-Z0-9_.:-]+", role), "invalid scope role")
+        require(isinstance(reference, dict) and set(reference) == {"apiGroup", "kind", "name"}, "complete scope reference required")
+        for field, value in reference.items():
+            require(isinstance(value, str) and (value == "" and field == "apiGroup" or re.fullmatch(r"[a-zA-Z0-9_.:-]+", value)), "invalid scope reference")
+            require("dfw3" not in value.lower(), "DFW3 is excluded")
     require(c["netns"].startswith("fleet-proof-"), "client requires a dedicated fleet-proof namespace")
     require(c["interface"] != "lo", "client interface cannot be loopback")
     require(c["runtime"] == "linux-netns-relay", "a prepared isolated Linux relay runtime is required")
@@ -93,7 +100,7 @@ def verify(c, root):
     require(op["metadata"]["namespace"] == claim["metadata"]["namespace"] == allocation["metadata"]["namespace"] == c["namespace"], "IPAM namespace mismatch")
     require(claim["metadata"]["name"] == name + "-boot", "claim is not operation-derived")
     require(claim["metadata"]["labels"]["fleet.datumapis.com/operation"] == name, "claim operation label mismatch")
-    require(claim["spec"]["className"] == c["ipamClass"] and any(ref["name"] == c["ipamScope"] for ref in claim["spec"]["scope"].values()), "claim class or scope mismatch")
+    require(claim["spec"]["className"] == c["ipamClass"] and claim["spec"]["scope"] == c["ipamScope"], "claim class or scope mismatch")
     require(claim["spec"]["reclaimPolicy"] == "Delete" and not claim["spec"].get("address"), "claim must use allocator-selected address and Fleet reclaim policy")
     require(stamp(claim["metadata"]["creationTimestamp"]) <= stamp(op["metadata"]["creationTimestamp"]), "claim postdates operation")
     status = claim["status"]
@@ -115,7 +122,7 @@ def verify(c, root):
         operation_key = f"deviceinstallation.{hashlib.sha256(name.encode()).hexdigest()[:32]}.{fence}"
     require(boot["operation"] == operation_key and boot["mac"] == c["mac"], "boot admission identity mismatch")
     require(op["status"]["admission"]["fence"] == boot["fence"], "operation admission fence mismatch")
-    require(not ({"token", "seed", "receipt"} & boot.keys()), "boot summary must omit secrets")
+    require(set(boot) == {"operation", "fence", "mac", "address", "created", "published", "expires"}, "boot summary must use only allowlisted fields and omit secrets")
     created, published, expires = [stamp(boot[k]) for k in ("created", "published", "expires")]
     require(created <= published < expires, "invalid admission window")
     reports = root / "dhcp-applied.log"
@@ -169,8 +176,8 @@ def probe(c, destination):
     dest.mkdir(mode=0o700)
     capture = client = None
     try:
-        with (dest / "capture.log").open("xb") as caplog, (dest / "client.log").open("xb") as clientlog:
-            capture = subprocess.Popen(base + ["tcpdump", "-U", "-n", "-i", c["interface"], "-w", str(dest / "client.pcap"), "udp and (port 67 or port 68)"], stdout=caplog, stderr=caplog, start_new_session=True)
+        with (dest / "capture.log").open("xb") as caplog, (dest / "client.log").open("xb") as clientlog, (dest / "client.pcap").open("xb") as pcap:
+            capture = subprocess.Popen(base + ["tcpdump", "-U", "-n", "-i", c["interface"], "-w", "-", "udp and (port 67 or port 68)"], stdout=pcap, stderr=caplog, start_new_session=True)
             time.sleep(0.5)
             require(capture.poll() is None, "packet capture failed to start")
             client = subprocess.Popen(base + ["udhcpc", "-i", c["interface"], "-n", "-q", "-f", "-t", "4", "-T", "2", "-s", "/bin/true"], stdout=clientlog, stderr=clientlog, start_new_session=True)

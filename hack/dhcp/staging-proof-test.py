@@ -26,12 +26,13 @@ class ProofTest(unittest.TestCase):
         self.c["images"] = {k: k + "@sha256:" + "b" * 64 for k in ("worker", "emulator", "kea", "synchronizer", "client")}
         (self.root / "reviewed").write_text("synthetic fixture")
         self.c["artifacts"] = {k: {"path": "reviewed", "sha256": hashlib.sha256(b"synthetic fixture").hexdigest()} for k in ("topology", "emulatorConfig", "keaConfig", "enrollment")}
+        self.c["ipamScope"] = {"site": {"apiGroup": "fleet.datumapis.com", "kind": "Site", "name": "reviewed-scope"}}
         self.write("manifest.json", self.c)
         meta = {"name": "op", "namespace": "proof", "uid": "operation-uid", "creationTimestamp": "2026-11-30T00:00:01Z"}
         self.op = {"metadata": meta, "spec": {"bootNetwork": {"address": "192.0.2.42", "addressClaim": {"apiGroup": "ipam.miloapis.com", "kind": "IPClaim", "name": "op-boot"}}}, "status": {"admission": {"fence": 7}}}
         self.claim = {"metadata": dict(meta, name="op-boot", uid="claim-uid", labels={"fleet.datumapis.com/operation": "op"}, creationTimestamp="2026-11-30T00:00:00Z"), "status": {"phase": "Bound", "address": "192.0.2.42", "allocatedCIDR": "192.0.2.42/32", "boundAllocationRef": {"name": "allocation"}}}
         self.allocation = {"metadata": dict(meta, name="allocation", uid="allocation-uid"), "spec": {"claimRef": {"name": "op-boot"}}, "status": {"address": "192.0.2.42", "allocatedCIDR": "192.0.2.42/32"}}
-        self.claim["spec"] = {"className": "reviewed-class", "scope": {"site": {"name": "reviewed-scope"}}, "reclaimPolicy": "Delete"}
+        self.claim["spec"] = {"className": "reviewed-class", "scope": json.loads(json.dumps(self.c["ipamScope"])), "reclaimPolicy": "Delete"}
         self.claim["status"]["poolRef"] = {"name": "fixture-pool"}
         self.allocation["spec"].update(purpose="Claim", poolRef={"name": "fixture-pool"})
         self.allocation["status"]["phase"] = "Ready"
@@ -118,8 +119,30 @@ class ProofTest(unittest.TestCase):
             self.verify()
 
     def test_secrets_not_accepted_in_summary(self):
-        self.boot["token"] = "secret-fixture"
-        with self.assertRaisesRegex(proof.Refused, "omit secrets"):
+        for field, value in (("token", "secret-fixture"), ("credentials", {"password": "secret-fixture"})):
+            with self.subTest(field=field):
+                self.boot[field] = value
+                with self.assertRaisesRegex(proof.Refused, "omit secrets"):
+                    self.verify()
+                del self.boot[field]
+
+    def test_complete_scope_reference_required(self):
+        for scope in ("reviewed-scope", {}, {"site": {"name": "reviewed-scope"}}):
+            self.write("manifest.json", dict(self.c, ipamScope=scope))
+            with self.assertRaises(proof.Refused):
+                proof.preflight(self.root / "manifest.json")
+
+    def test_scope_role_group_kind_and_name_must_match(self):
+        for field in ("apiGroup", "kind", "name"):
+            with self.subTest(field=field):
+                reference = self.claim["spec"]["scope"]["site"]
+                original = reference[field]
+                reference[field] = "unrelated"
+                with self.assertRaisesRegex(proof.Refused, "scope mismatch"):
+                    self.verify()
+                reference[field] = original
+        self.claim["spec"]["scope"] = {"unrelated": self.claim["spec"]["scope"]["site"]}
+        with self.assertRaisesRegex(proof.Refused, "scope mismatch"):
             self.verify()
 
     def test_probe_never_runs_on_non_linux(self):
@@ -141,14 +164,26 @@ class ProofTest(unittest.TestCase):
         link = json.dumps([{"address": self.c["mac"], "flags": ["UP"]}]).encode()
         destination = self.root / "capture"
         real_readlink = proof.os.readlink
+        def popen(command, **kwargs):
+            if "tcpdump" in command:
+                self.assertEqual(command[command.index("-w") + 1], "-")
+                self.assertEqual(Path(kwargs["stdout"].name), destination.resolve() / "client.pcap")
+                self.assertEqual(Path(kwargs["stderr"].name), destination.resolve() / "capture.log")
+                kwargs["stdout"].write(b"pcap-fixture")
+                kwargs["stderr"].write(b"diagnostic-fixture")
+                return capture
+            return client
         def readlink(path, *args, **kwargs):
             return "net:[123]" if str(path) == "/proc/self/ns/net" else real_readlink(path, *args, **kwargs)
-        with mock.patch.object(proof.sys, "platform", "linux"), mock.patch.object(proof.Path, "exists", return_value=True), mock.patch.object(proof.os, "readlink", side_effect=readlink), mock.patch.object(proof.subprocess, "run", side_effect=[mock.Mock(stdout=b"net:[456]\n"), mock.Mock(stdout=link)]), mock.patch.object(proof.subprocess, "Popen", side_effect=[capture, client]), mock.patch.object(proof.time, "sleep"), mock.patch.object(proof.os, "killpg") as kill:
+        with mock.patch.object(proof.sys, "platform", "linux"), mock.patch.object(proof.Path, "exists", return_value=True), mock.patch.object(proof.os, "readlink", side_effect=readlink), mock.patch.object(proof.subprocess, "run", side_effect=[mock.Mock(stdout=b"net:[456]\n"), mock.Mock(stdout=link)]), mock.patch.object(proof.subprocess, "Popen", side_effect=popen), mock.patch.object(proof.time, "sleep"), mock.patch.object(proof.os, "killpg") as kill:
             result = proof.probe(self.c, destination)
         self.assertEqual(result["status"], "RAW_EVIDENCE_ONLY")
         self.assertEqual({c.args[0] for c in kill.call_args_list}, {100, 101})
         self.assertIsNone(json.loads((destination / "probe.json").read_text())["clientExit"])
         self.assertTrue((destination / "client.log").is_file())
+        self.assertEqual((destination / "client.pcap").read_bytes(), b"pcap-fixture")
+        self.assertEqual((destination / "capture.log").read_bytes(), b"diagnostic-fixture")
+        self.assertEqual(destination.stat().st_mode & 0o777, 0o700)
 
 
 if __name__ == "__main__":
