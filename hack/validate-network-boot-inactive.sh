@@ -19,6 +19,7 @@ opt_in=(
   config/site/dhcp/feed
   config/site/dhcp/isolated
   config/site/dhcp/isolated-example
+  config/site/dhcp/producer
   config/site/redfish/synced/graph
   config/site/redfish/synced/services
 )

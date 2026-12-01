@@ -18,6 +18,18 @@ jobs:
       platforms: linux/amd64,linux/arm64
     secrets: inherit
 
+  publish-site-runtime-image:
+    permissions:
+      id-token: write
+      contents: read
+      packages: write
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.21.0
+    with:
+      image-name: fleet-site-runtime
+      dockerfile-path: build/site-runtime.Dockerfile
+      platforms: linux/amd64,linux/arm64
+    secrets: inherit
+
   # The plugin images are deployed by config/components/{consumer,provider}-ui-plugin
   # in the same kustomize bundle.
   publish-consumer-ui-plugin-image:

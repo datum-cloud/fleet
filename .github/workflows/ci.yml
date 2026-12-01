@@ -140,6 +140,8 @@ jobs:
       run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ripgrep
     - run: ./hack/test-run-standalone-smoke.sh
     - run: ./hack/validate-site-dhcp-render.sh
+    - run: bash hack/dhcp/validate-producer.sh
+    - run: python3 hack/dhcp/staging-proof-test.py
     - run: ./hack/validate-network-boot-inactive.sh
     - run: ./hack/validate-doc-links.sh
     - run: ./hack/multiplane/test-harness.sh
