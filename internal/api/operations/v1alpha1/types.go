@@ -578,6 +578,10 @@ type DriveDisposal struct {
 	Reference string             `json:"reference"`
 }
 
+func (spec DeviceRecoverySpec) ResolvesToNone() bool {
+	return spec.Decision == DecisionResolve && spec.Resolve != nil && spec.Resolve.Holder == HolderNone && spec.Resolve.AllocationRef == nil && spec.Hold == nil && spec.Drive == nil && spec.DiskDisposal == nil
+}
+
 // HeldOperationReference names an operation and the fence it was admitted
 // at.
 type HeldOperationReference struct {

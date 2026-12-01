@@ -56,11 +56,14 @@ func (k Commissioning) Check(_ context.Context, work *site.Work) *custody.Refusa
 	if k.BurnInDigest == "" || spec.Plan.Content.BurnIn.Image.Digest != k.BurnInDigest {
 		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "the site does not serve the plan's burn-in image"}
 	}
-	if conn(work).Target.Console == "" {
+	if conn(work).Target.Console == "" && k.BurnInReceipt == nil {
 		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "the site's enrollment names no console for receipts"}
 	}
 	if !contains(conn(work).System.BootTargets, "Pxe") || !conn(work).System.OffersOnce() {
 		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "the system does not offer a one-time network boot"}
+	}
+	if k.BurnInReceipt != nil && !conn(work).System.ExplicitPXEOnce() {
+		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "pinned System did not explicitly advertise Pxe and Once"}
 	}
 	for _, need := range []string{"On", "ForceOff"} {
 		if !contains(conn(work).System.ResetTypes, need) {
@@ -197,21 +200,75 @@ func (k Commissioning) burnIn(ctx context.Context, work *site.Work, duration tim
 			return nil, "", err
 		}
 	}
+	if err := k.checkBurnInReceipt(ctx, work, boot); err != nil {
+		return nil, "", err
+	}
 	steps, err := k.run(ctx, work, []phase{burnInPhase})
 	if err != nil {
 		return nil, "", err
 	}
-	result, err := k.burnInResult(work, boot)
+	result, err := k.burnInResult(ctx, work, boot)
 	if err != nil {
 		return nil, "", err
 	}
 	return steps, result, nil
 }
 
+const conflict = "burnin-receipt-unknown"
+
+func journaledBurnIn(work *site.Work) (bool, error) {
+	journal, err := work.Store().Journal(work.Device)
+	if err != nil {
+		return false, err
+	}
+	var off, armed, requested bool
+	for _, entry := range journal {
+		if entry.Operation != work.Key() || entry.Fence != work.Fence {
+			continue
+		}
+		switch entry.Step {
+		case conflict:
+			return false, errors.New("burn-in receipt preflight was inconclusive")
+		case "burnin-power-off":
+			off = entry.State == site.StepDone
+		case "burnin-arm":
+			armed = entry.State == site.StepDone
+		case "burnin-power-on":
+			requested = entry.State == site.StepIntended || entry.State == site.StepDone
+		}
+	}
+	return off && armed && requested, nil
+}
+
+func (k Commissioning) checkBurnInReceipt(ctx context.Context, work *site.Work, boot Boot) error {
+	journaled, err := journaledBurnIn(work)
+	if err != nil {
+		return err
+	}
+	seen, err := k.receipts(ctx, work, boot, burnInPhase)
+	if err == nil && (seen == 0 || journaled) {
+		return nil
+	}
+	if markErr := work.Step(ctx, site.Step{Name: conflict, Send: func(context.Context) error { return nil }}); markErr != nil {
+		return markErr
+	}
+	if err != nil {
+		return err
+	}
+	return errors.New("burn-in receipt exists without a matching journaled boot")
+}
+
 // burnInResult reads the result of the operation's one burn-in receipt.
 // More than one receipt, of either result, proves nothing.
-func (c Config) burnInResult(work *site.Work, boot Boot) (ops.BurnInResult, error) {
-	if n, err := c.receipts(work, boot, burnInPhase); err != nil {
+func (c Config) burnInResult(ctx context.Context, work *site.Work, boot Boot) (ops.BurnInResult, error) {
+	if c.BurnInReceipt != nil {
+		result, err := c.retainedReceipt(ctx, work, boot)
+		if err == nil && result == "" {
+			err = errors.New("missing final burn-in receipt")
+		}
+		return result, err
+	}
+	if n, err := c.receipts(ctx, work, boot, burnInPhase); err != nil {
 		return "", err
 	} else if n != 1 {
 		return "", fmt.Errorf("found %d burn-in receipts for this operation, want one", n)

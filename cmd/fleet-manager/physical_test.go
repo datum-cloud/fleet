@@ -111,7 +111,7 @@ func TestPhysicalPlacement(t *testing.T) {
 		sites.Reader, sites.Registry = reader, &custody.Registry{}
 		operation := &ops.DevicePowerOperation{ObjectMeta: meta("power")}
 		token, ok := sites.AdmissionRoute(ctx, device, operation)
-		snapshot := ops.DeviceSnapshot{Extra: map[string]string{custody.PhysicalRouteKey: token}}
+		snapshot := ops.DeviceSnapshot{Extra: map[string]string{custody.PhysicalRouteKey: token, custody.PhysicalDeviceUIDKey: string(device.UID)}}
 		if !ok || !sites.Current(ctx, device, snapshot) {
 			t.Fatal("expected current admission before rack replacement")
 		}
@@ -142,6 +142,22 @@ func TestPhysicalPlacement(t *testing.T) {
 				t.Fatal("unexpected executable handoff")
 			}
 		}
+	}
+}
+
+func TestCommissioningNeverFallsBackToSynthetic(t *testing.T) {
+	config := &physicalSite{CommissioningDeviceName: "server", CommissioningDeviceUID: "original"}
+	sites := &delivery.Sites{Devices: map[string][]string{"server": {syntheticSite}}}
+	if config.attach(sites, nil, nil) == nil {
+		t.Fatal("synthetic collision accepted")
+	}
+	sites = &delivery.Sites{Sites: map[string]delivery.Site{}}
+	if err := config.attach(sites, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server", UID: "replacement"}}
+	if sites.Resolve(context.Background(), device) != "" || len(sites.Serving(device)) != 0 {
+		t.Fatal("recreated device obtained a route")
 	}
 }
 

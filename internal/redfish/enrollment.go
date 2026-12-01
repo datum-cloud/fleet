@@ -68,6 +68,12 @@ func (e Enrollment) Target(device string) (Target, bool) {
 }
 
 func ParseEnrollment(b []byte) (Enrollment, error) {
+	return parseEnrollment(b, false)
+}
+
+func ParseCommissioningEnrollment(b []byte) (Enrollment, error) { return parseEnrollment(b, true) }
+
+func parseEnrollment(b []byte, commissioning bool) (Enrollment, error) {
 	var e Enrollment
 	d := json.NewDecoder(strings.NewReader(string(b)))
 	d.DisallowUnknownFields()
@@ -77,12 +83,16 @@ func ParseEnrollment(b []byte) (Enrollment, error) {
 	if err := checkInstances(e.DHCP, e.DHCPInstances); err != nil {
 		return Enrollment{}, err
 	}
+	if commissioning && (len(e.Targets) != 1 || d.Decode(new(any)) != io.EOF) {
+		return Enrollment{}, errors.New("requires exactly one commissioning target")
+	}
 	seen := map[string]bool{}
 	for i, t := range e.Targets {
 		endpoint, err := ParseEndpoint(t.Endpoint)
 		// A Redfish System ID is unique only within its BMC.
 		system := "s" + endpoint + " " + t.SystemID
-		if err != nil || !validDevice(t.Device) || t.SystemID == "" || len(t.SystemUUID) != 36 || t.DiskBytes <= 0 || t.Console == "" || filepath.Base(t.Console) != t.Console ||
+		invalidMode := !commissioning && (t.DiskBytes <= 0 || t.Console == "" || filepath.Base(t.Console) != t.Console) || commissioning && (!strings.HasPrefix(endpoint, "https://") || t.Console != "" || t.DiskBytes != 0)
+		if err != nil || !validDevice(t.Device) || t.SystemID == "" || len(t.SystemUUID) != 36 || invalidMode ||
 			seen["a"+t.Device] || seen[system] || seen["u"+strings.ToLower(t.SystemUUID)] {
 			return Enrollment{}, errors.New("invalid or duplicate Redfish enrollment target")
 		}
