@@ -255,6 +255,8 @@ Boot and runtime networks may be the same approved physical segment or separate
 ones. Preparation resolves each independently; it must not infer firmware
 reachability from a runtime bond/VLAN reference. The boot operation retains its
 own interface, address-use grant, DHCP reservation, and boot options.
+Boot delivery follows the existing boot-network contract; DHCP boot-file options
+require a separately approved extension.
 
 #### Keep an existing address
 
@@ -669,9 +671,10 @@ successful installation.
 
 ### What dependencies and limits remain?
 
-IPAM, scoped DHCP updates, protected input storage, and trusted bootstrap delivery
-are required. The selected firmware must PXE boot through the existing LACP
-configuration. Size limits, retention bounds, metrics, and SLOs still need
+IPAM, protected input storage, and trusted bootstrap delivery are required.
+For the PXE installation path, scoped DHCP updates and firmware capable of
+PXE boot through the existing LACP configuration are also required.
+Size limits, retention bounds, metrics, and SLOs still need
 implementation validation; this proposal makes no production-readiness claim.
 
 ## Implementation history
