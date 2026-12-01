@@ -1,0 +1,66 @@
+# Go v2 guest installer (unqualified)
+
+`cmd/fleet-install` ports the static v2 delivery and disk installation workflow
+into one Go binary. The v2 delivery/enrollment endpoints remain **unregistered**
+in the production manager. This package supplies no production authority and
+has not been hardware-qualified. V1 and production RuntimeAdapter guards are
+unchanged.
+
+Build for the intended Linux guest, for example:
+
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o fleet-install ./cmd/fleet-install
+go test ./internal/guestinstall ./cmd/fleet-install
+```
+
+Guest-only invocation is `fleet-install --bootstrap /run/fleet/bootstrap.json
+--erase-disk`. Bootstrap JSON has exactly `origin`, `operationKey`, `token`, and
+`caFile`, using the existing v2 contract. Bootstrap and CA paths must be absolute,
+root-owned regular files beneath real root-owned directories with no group/other
+write permission; bootstrap must also be private. Document and CA reads are
+bounded. The client verifies TLS with the supplied CA, disables proxies and
+redirects, and delivers the bearer capability only to the exact HTTPS origin.
+No token or server response is emitted in command diagnostics.
+
+The guest checks configuration identity, Go-rendered network file digests,
+Ed25519 keys, the artifact digest/archive, permanent NIC identities, and whole
+disk mount/mapping/size state before partitioning. It fetches the current admitted
+document again and rechecks the stable disk mapping and mount/mapping/size state
+immediately before partitioning. These observations do not provide an exclusive
+disk lock; the installer environment must prevent other storage writers.
+Archive hard links, special files, duplicate members, link ancestors, preexisting
+host keys and network policy are rejected. Only the controlled gzip tar image is
+supported. Runtime network configuration is never repaired by deleting vendor
+policy. Management keys retain normal root login; the separate proof key has
+OpenSSH `restrict` and the forced command `/usr/local/libexec/fleet-runtime-proof`
+with no arguments. The installed identity is `fleet-runtime-identity/v2`.
+
+After bootloader installation, the guest flushes, unmounts, drops caches and
+remounts both root and ESP read-only. Content, ownership, modes and symlink
+manifests must match before receipt submission. Only an exact durable enrollment
+acknowledgment permits unmount, sync and poweroff. Any uncertainty is an error,
+never a success or readiness claim. A failed run requires operation recovery;
+there is no automatic retry of disk effects.
+
+The tests use only temporary roots, synthetic archives, httptest TLS servers,
+and injected command execution. They never partition, mount, power off, or
+invoke disk tools on the developer host.
+
+## Image wiring (not yet qualified)
+
+The installer medium must build/copy this Linux binary and invoke it directly
+from its service, replacing the v2 Python runner/callback. The target rootfs must
+build/copy `cmd/fleet-runtime-proof` to `/usr/local/libexec/fleet-runtime-proof`.
+No Python runtime or shell business logic is required by these Go binaries.
+The additive [Go installer recipe](../../hack/runtime-install-delivery/GO.md)
+and [Go rootfs recipe](../../hack/runtime-os-proof/GO.md) provide this wiring.
+Static wiring tests are not image or guest qualification evidence.
+
+Installer Linux tools: `ethtool`, `lsblk`, `blockdev`, `sfdisk`, `udevadm`,
+`mkfs.vfat`, `mkfs.ext4`, `blkid`, `mount`, `umount`, `tar`, `chroot`, `sync`, and
+`systemctl`. Target tools: `ssh-keygen`, `update-initramfs`, `grub-install`, and
+`update-grub`, plus OpenSSH, systemd-networkd/resolved and the appropriate BIOS/
+UEFI bootloader packages. The installer needs access to `/proc/sys/vm/drop_caches`.
+The target image must have no `.network` or `.netdev` files in networkd search
+paths and no pre-generated SSH host keys. These constraints need validation when
+new image recipes are assembled; successful Go tests do not qualify an image.

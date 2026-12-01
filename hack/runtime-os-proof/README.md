@@ -1,5 +1,10 @@
 # Minimal installed-disk OS proof
 
+For the new **Go v2 integration**, use [the Go rootfs recipe](GO.md) and
+[Go installer ISO](../runtime-install-delivery/GO.md). The Python workflows
+below remain reference prototypes; their historical acceptance
+results do not qualify the Go path.
+
 Experimental amd64 Debian Bookworm profile, not a qualified image or production
 handoff. The base digest deliberately matches `../local-vm/Containerfile`'s
 installer lineage. Unlike that lab's ephemeral runtime, this installs an ext4

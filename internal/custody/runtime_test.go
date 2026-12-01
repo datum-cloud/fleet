@@ -27,3 +27,15 @@ func TestRuntimeInstallationRejectsLegacySuccessEvidence(t *testing.T) {
 		t.Fatal("duplicate runtime evidence accepted")
 	}
 }
+
+func TestRuntimeV2InstallationRejectsLegacySuccessEvidence(t *testing.T) {
+	operation := &ops.DeviceInstallation{Spec: ops.DeviceInstallationSpec{RuntimeV2: &ops.RuntimeInstallationV2Input{}}}
+	evidence := ops.InstallationEvidence{Steps: []ops.StepEvidence{{Name: "installer", CompletedAt: metav1.Now()}, {Name: "disk", CompletedAt: metav1.Now()}}}
+	raw, err := json.Marshal(evidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DeviceInstallationKind().Evidence(operation, raw); err == nil {
+		t.Fatal("v2 accepted console-only success")
+	}
+}

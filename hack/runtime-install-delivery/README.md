@@ -1,5 +1,10 @@
 # Authenticated runtime installer delivery
 
+For the new **Go v2 integration**, use [the Go installer recipes and bootstrap
+loader](GO.md), paired with the [Go target rootfs](../runtime-os-proof/GO.md).
+The Python workflows below are retained reference prototypes;
+they are not dependencies or qualification evidence for the new Go path.
+
 This adapter connects an **already trusted Linux installer environment** to the
 retained Fleet boot admission. It does not make the existing unauthenticated HTTP
 PXE environment trusted, manufacture allocations, enable fixture seeds, or supply
@@ -99,3 +104,7 @@ admissions, live-authority failures and revocation during delivery, artifact
 replacement, private guest files, bounded downloads, redirect refusal, exact
 durable acknowledgement and invocation of the existing installer. Guest disk
 effects are mocked; these tests are not hardware qualification.
+
+The [Go disposable acceptance harness](acceptance-vm/README.md) exercises isolated
+firmware network boot and records synthetic-network evidence separately from
+production admission and IPAM.

@@ -1,0 +1,20 @@
+[Unit]
+Description=Fleet Go private-medium runtime installer (unqualified)
+Wants=network-online.target
+After=network-online.target systemd-udev-settle.service
+Requires=systemd-udev-settle.service
+ConditionPathExists=/sys/firmware/efi
+
+[Service]
+Type=oneshot
+UMask=0077
+PrivateMounts=yes
+ExecStartPre=/usr/local/libexec/fleet-bootstrap load
+ExecStart=/usr/local/libexec/fleet-install --bootstrap /run/fleet-bootstrap/bootstrap.json --erase-disk
+TimeoutStartSec=30min
+Restart=no
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

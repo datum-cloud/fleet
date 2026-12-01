@@ -27,6 +27,7 @@ const chainScript = "#!ipxe\nchain %s/pxe/${net0/mac:hexhyp}/boot.ipxe\n"
 
 // BootServer serves network boots from the site store's admissions.
 type BootServer struct {
+	RuntimeV2           *RuntimePXEServerV2
 	BootScope           string
 	BootSubnetID        uint32
 	DHCPBaseRevision    string
@@ -92,6 +93,14 @@ func (b BootServer) openPurpose(key, token string, purpose BootPurpose) (Boot, b
 // without URLs, headers, receipts or capabilities.
 func (b BootServer) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/pxe-v2" || strings.HasPrefix(request.URL.Path, "/pxe-v2/") {
+			if b.RuntimeV2 == nil {
+				http.Error(w, "runtime v2 boot unavailable", http.StatusForbidden)
+				return
+			}
+			b.RuntimeV2.Handler().ServeHTTP(w, request)
+			return
+		}
 		w.Header().Set("Cache-Control", "no-store")
 		deny := func() { http.Error(w, "boot denied", http.StatusForbidden) }
 		parts := strings.Split(request.URL.Path, "/")

@@ -346,13 +346,21 @@ type DeviceInstallationSpec struct {
 	// BootNetwork is the provisioning address for the network boot. It is
 	// required at a site whose DHCP is synchronized and refused elsewhere.
 	// A virtual media installation never carries one.
-	BootNetwork    *BootNetworkInput    `json:"bootNetwork,omitempty"`
-	RuntimeNetwork *RuntimeNetworkInput `json:"runtimeNetwork,omitempty"`
+	BootNetwork    *BootNetworkInput           `json:"bootNetwork,omitempty"`
+	RuntimeNetwork *RuntimeNetworkInput        `json:"runtimeNetwork,omitempty"`
+	RuntimeV2      *RuntimeInstallationV2Input `json:"runtimeV2,omitempty"`
 	// Delivery is how the image reaches the server. The requester selects
 	// it when it creates the operation, and it never changes. Admission
 	// requires it; the schema leaves it optional so installations stored
 	// before it existed stay valid.
 	Delivery DeliveryInput `json:"delivery"`
+}
+
+type RuntimeInstallationV2Input struct {
+	ConfigDigest string `json:"configDigest"`
+	Config       string `json:"config"`
+	NetworkInput string `json:"networkInput"`
+	ProofAddress string `json:"proofAddress"`
 }
 
 type RuntimeNetworkInput struct {

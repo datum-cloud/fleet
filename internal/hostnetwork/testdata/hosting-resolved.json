@@ -1,0 +1,69 @@
+{
+  "schemaVersion": "fleet.hostnetwork/v1",
+  "physicalLinks": [
+    {
+      "name": "uplink0",
+      "inventoryInterface": "port0",
+      "mtu": 1500,
+      "permanentMAC": "02:00:00:00:10:01"
+    },
+    {
+      "name": "uplink1",
+      "inventoryInterface": "port1",
+      "mtu": 1500,
+      "permanentMAC": "02:00:00:00:10:02"
+    }
+  ],
+  "bonds": [
+    {
+      "name": "bond0",
+      "members": [
+        "uplink0",
+        "uplink1"
+      ],
+      "stableMAC": "02:00:00:00:20:01",
+      "mtu": 1500,
+      "mode": "802.3ad",
+      "lacpRate": "slow",
+      "transmitHashPolicy": "layer3+4"
+    }
+  ],
+  "vlans": [],
+  "bindings": [
+    {
+      "name": "public",
+      "link": {
+        "kind": "Bond",
+        "name": "bond0"
+      },
+      "addresses": [
+        "192.0.2.10/24"
+      ],
+      "routes": [
+        {
+          "destination": "0.0.0.0/0",
+          "gateway": "192.0.2.1",
+          "onLink": false,
+          "metric": 100
+        }
+      ],
+      "dns": {
+        "servers": [
+          "192.0.2.53",
+          "2001:db8::53"
+        ],
+        "searchDomains": [
+          "example.test"
+        ]
+      },
+      "ipv6": {
+        "mode": "Disabled",
+        "dhcp": false,
+        "slaac": false,
+        "routerAdvertisements": "Ignore",
+        "linkLocal": "Disabled",
+        "addresses": []
+      }
+    }
+  ]
+}

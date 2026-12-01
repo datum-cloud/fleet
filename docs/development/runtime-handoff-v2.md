@@ -1,0 +1,257 @@
+# Go runtime installation: retained v2 integration checkpoint
+
+This describes an implemented, locally tested integration increment, **not an
+enabled physical installation path or hardware acceptance report**. The Fleet API,
+custody admission, retained site assignment, protected delivery/enrollment handlers,
+and receipt/runtime verifier share the v2 contract. An explicit public PXE handler
+seam also serves the Go live payload, separately from private delivery. Production route registration,
+source approval resolution, and a qualified private bootstrap transport are still
+required. The executor refuses v2 effects rather than falling through to v1.
+
+## Implemented boundary
+
+- `DeviceInstallation.spec.runtimeV2` carries `configDigest`, canonical `config`
+  JSON text, retained `networkInput` JSON text, and `proofAddress`. The optional
+  input preserves v1 behavior. The existing immutable-spec CEL rule covers the
+  exact scalar texts; these are not preserve-unknown objects whose nested fields
+  could escape CEL equality. Each text is bounded, and contract validation limits
+  the serialized whole spec to the existing 16 KiB site assignment budget.
+- `internal/runtimeinstallv2/contract.go` strictly decodes the texts, recompiles
+  host-network configuration, and requires exact canonical config equality and
+  digest. It binds the image digest, whole-disk identity, firmware, installation
+  incarnation, permanent boot MAC, static proof address, and rendered network
+  bytes. V2 requires one target disk, boot networking and NetworkBoot delivery;
+  mixed v1 runtime networking or customer bootstrap inputs are refused.
+- `internal/custody/kinds.go` validates the retained Device identity and calls the
+  mandatory `Registry.RuntimeV2Check` before admission. `CoordinatorOptions`
+  exposes this hook; the absence of an actual source checker refuses admission.
+  V2 also requires runtime evidence; console-only success is insufficient.
+- `RuntimeAdapterV2.Retain` validates exact inputs and current authority, then
+  stores an immutable assignment in `runtime-admissions-v2`. `Store.RetainRecord`
+  serializes writes with the Device lock, requires the current equal fence and
+  authority even on retries, and fsyncs durable state. Conflicting retries fail.
+  The guest operation identity hashes both Device identity and assignment key;
+  delivery/enrollment paths cannot collide merely because two Devices reuse an
+  operation name and fence.
+- `RuntimeInstallerDeliveryV2` serves HTTPS-only, bearer-authenticated config and
+  rootfs GETs. Authorization requires a retained assignment plus an unexpired,
+  open, matching-fence Boot record with the distinct
+  `protected-runtime-installer-v2` purpose. Paths, method and query are restricted.
+  Rootfs bytes are opened without following the final symlink, bounded, and
+  checked against the pinned digest before delivery. Authority is rechecked
+  before output; a long download does not become a continuing authorization
+  lease for later effects.
+- `RuntimeEnrollmentHandlerV2` uses the same operation-scoped capability, repeats
+  authorization under the Device fence lock immediately before durable receipt
+  commit, and supports exact retry after reopening the receipt store. Revocation,
+  expiry, closed boot capability, changed fence and conflicting receipts refuse.
+- `RuntimeAdapterV2.Installed` checks receipt integrity against the exact retained
+  admission. `VerifyRuntime` verifies the authenticated SSH proof using the pinned
+  receipt/config/address and rechecks authority after verification. Neither alone
+  establishes physical disk-boot selection or boot-capability withdrawal.
+- `BootServer.RuntimeV2` optionally delegates only `/pxe-v2` requests to
+  `RuntimePXEServerV2`. The legacy script bytes and legacy artifact routes remain
+  unchanged. The new public script uses Go live `vmlinuz`, `initrd` and
+  `filesystem.squashfs`, not the legacy `kernel`/`installer.gz`/`rdinit` flow.
+
+The handlers and adapter are library integration points, not registered routes in
+`cmd/fleet-multiplane`. No production code mints a v2 Boot capability here.
+Synthetic Boot records and source approvals appear only in tests. The existing
+acceptance-server is a guest protocol reference, never Fleet's authority.
+
+## Public PXE bundle and selection
+
+The public handler accepts HTTPS GETs only. `/pxe-v2/boot.ipxe` is a credential-free
+chain to `/pxe-v2/${net0/mac:hexhyp}/boot.ipxe`; the MAC routes a request but is not
+authentication. Per-MAC selection requires one unambiguous open same-device Boot
+record with the v2 purpose, installer phase/mode, equal local fence, unexpired
+deadline, immutable retained inputs and the mandatory current-authority checker.
+The admitted image must equal the configured public bundle identity. The handler
+checks all three artifact hashes and repeats current selection before output.
+An active legacy boot or ambiguous active record for the MAC refuses selection.
+
+Artifact URLs are
+`/pxe-v2/artifacts/<manifest-sha256>/<artifact-sha256>/<fixed-name>`. They contain
+no capability and may be read without an active operation; closing an operation
+revokes boot selection/private enrollment, not public content. Every artifact
+response checks the pinned manifest and requested file hash. Files are bounded,
+regular, opened without following the final symlink, and served from the same
+descriptor that was hashed. The configured artifact directory and its ancestors
+must be operator-controlled and immutable while serving; hashes are not filesystem
+write protection. There is no directory browsing or caller-selected file path.
+
+No bearer, private CA, bootstrap document, seed, receipt, operation key or private
+delivery URL is rendered into the chain, boot script or public URLs. The source
+bundle must itself be reviewed as credential-free; the handler does not establish
+that an arbitrary binary has no embedded secrets.
+
+### Explicit public-manifest derivation
+
+`Containerfile.go-v2` exports a **five-file** `SHA256SUMS` covering
+`fleet-installer-go-amd64.iso`, `vmlinuz`, `initrd`, `filesystem.squashfs`, and
+`packages.tsv`. Do not point this handler at that manifest and silently drop
+entries. The handler deliberately accepts only this exact three-line form, in
+order, with lowercase 64-digit hashes, two ASCII spaces, and a final LF:
+
+```text
+<kernel-sha256>  vmlinuz
+<initrd-sha256>  initrd
+<squashfs-sha256>  filesystem.squashfs
+```
+
+Preparation is a distinct publication step, not a request-time transformation:
+
+1. Verify the full export manifest against its approved build digest, then verify
+   every one of its five files. Retain the full manifest/build provenance.
+2. Into a new public-only directory, copy only the three fixed live artifacts and
+   write their verified digest lines in the exact order above. Retain the mapping
+   from the approved full-export digest to this derived manifest digest.
+3. Publish this as an explicitly approved **new public-bundle identity**. Pin its
+   exact manifest SHA-256 in DeviceInstallation `spec.image.digest` and its name
+   in `spec.image.name`; configure `RuntimePXEServerV2.Image` to that same
+   `name@sha256:digest`. Never reuse the full-export digest for changed bytes or
+   rewrite an already admitted operation. The installed OS rootfs remains pinned
+   independently by `runtimeV2.config.imageDigest`.
+
+No derivation/publication tool, image approval or production configuration is
+created by this handler. Malformed, extra, duplicate, reordered, traversal and
+noncanonical manifest entries refuse even if an operator pins their digest.
+
+## Existing current-operation authority
+
+`RuntimeAuthorityV2.Current` in
+`internal/site/redfishwork/runtimeauthority_v2.go` resolves objects through an
+operator-selected provider `client.Reader`. Trusted Authority/Project aliases
+must match the retained network Device identity; request input cannot select an
+API server. This reader must provide fresh authoritative reads, not an arbitrarily
+stale informer cache. The implementation checks:
+
+1. Current DeviceInstallation spec digest, Device reference, installation UID
+   label, admission fence, running phase and deletion state. Status must match
+   the exact retained snapshot, input digest, fence, admitted time and deadline;
+   the object's UID must be present and creation must not postdate admission.
+2. Current Device UID, active lifecycle, retained generation and boot interface
+   MAC; the operation's Device UID label must agree.
+3. Current DeviceCustody verified state, Device UID label, active operation,
+   fence, exact input digest/snapshot, admitted time, running phase and deadline.
+4. The mandatory `CheckSources` resolver, followed by another custody check.
+
+This implements current operation/custody checks, not source ownership approval.
+The same source resolver must be used at admission and on each later protected
+effect. Missing source authority is a refusal, not permission to trust compiled
+JSON. API reads cannot atomically revoke already transmitted bytes or an in-flight
+BMC command: the effect executor still needs fencing, bounded capabilities and
+durable reconciliation of uncertain outcomes.
+
+## Source authority still required
+
+`hostnetwork.Assignment.GrantRef` is currently a nonempty opaque string. There is
+no production Grant API/store/controller behind it. A valid compiler output or
+the Device's observed MAC list does not prove provider approval of static host
+topology, physical network provenance, claim retention or destructive disk use.
+Do not invent an object in a resolver or map this field to a v1 claim silently.
+
+The next source-resolution implementation needs the following **proposed typed
+contract**, backed by explicitly chosen existing owners or separately reviewed
+new APIs, before any production checker is registered:
+
+| Source | Minimum retained identity and current checks | Owner/store |
+| --- | --- | --- |
+| Provider host approval | Device namespace/name/UID, approved topology and disk mapping revision/content digest, installation incarnation and permitted operation, expiry/revocation revision | Provider approval writer and durable API are not defined yet; inventory observations alone are insufficient |
+| Physical network provenance | Typed network reference, UID, immutable configuration revision/digest; prefix, gateway, DNS, attachment and address-family policy must agree with compiled input | Network owner's source API must be identified; no PhysicalNetwork API exists in the current Fleet API tree |
+| Address claim/allocation | API group/version/kind, namespace/name/UID for both objects, current binding UID, owner identity, current ready/bound state, address/family/class/scope/network identity, deletion and revocation state | Direct IPAM APIs exist; a static-runtime approval/ownership resolver is not implemented |
+| Retention/approval relationship | Typed approval reference/UID/revision linking Device, installation, operation and claim/allocation; durable hold before first effect; revocation blocks subsequent effects without prematurely releasing addresses | Claim and provider approval owners need an agreed durable release protocol; `GrantRef` is not that protocol |
+
+`hostnetwork.Identity` currently carries authority/project/namespace/name/UID and
+revision, but not API group/version/kind. A next version or separately typed
+retained authority envelope must add those distinctions rather than infer them
+from arbitrary names. Resolve the revision against its authoritative source and
+retain the approved content digest; do not treat a resourceVersion string as a
+portable numeric ordering. Existing Fleet OperationReference carries kind/name,
+not object UID: admission identity is name plus coordinator fence. Normal
+same-name recreation has no matching admission status and is refused. Explicit
+retention of the admitted operation UID is still needed for an independent UID
+check; creation time and exact status checks do not replace that stronger binding.
+Every resolver must reject missing/deleted/recreated objects, mismatched bindings,
+changed approved content, revoked approval or unheld claims. Approval must be
+written by its actual owner, not by the site executor validating its own request.
+
+### Reusable APIs versus new API work
+
+`internal/bootaddress/bootaddress.go` already reads
+`ipam.miloapis.com/v1alpha1` IPClaim and IPAllocation with typed identities and
+operation ownership. This is a concrete base for direct IPAM lookup and binding
+checks, but its current claims authorize **boot** addresses. Static runtime claims
+need their own documented ownership and retention relationship; allocation alone
+does not approve a host topology.
+
+`internal/network/nso/runtime.go` resolves MachineAllocation.Status.Network and
+NSO NetworkInterfaceClaim UID/labels/current Allocated condition for the existing
+IPv4 DHCP path. That is genuine v1 authority, not authority for static bonds,
+VLANs or v2 provider-host policy. The existing runtime hold is useful precedent,
+not an implicit migration. `cmd/fleet-multiplane/runtime.go` is likewise DHCP/v1
+specific and must not be reused by relabeling its output.
+
+No ad hoc public source CRD is added in this checkpoint. The next stage should
+first select the provider/network approval owners and their API schemas, then
+implement the typed retained source envelope and resolver with fake-client tests
+for revision changes, UID recreation, revocation, retention loss and custody
+changes during source reads. Only then can production admission and Current use
+the concrete resolver instead of refusing an absent hook.
+
+## Transport and physical-effect stage
+
+After real sources are available, implement and qualify a v2-specific transport
+preflight and executor. The new public PXE handler is only a library seam; it
+does not install or authenticate a firmware bootloader, configure DHCP/TFTP,
+or register a production listener. Deliver
+the CA, expiring bearer and operation binding through a separately authenticated
+private bootstrap channel; no secrets in DHCP, TFTP, public payloads or URLs.
+HTTPS URLs and server-side hashing do **not** authenticate code executed by
+firmware or initramfs. The actual bootloader, kernel, initrd and squashfs trust
+chain must be qualified independently, especially with Secure Boot disabled.
+Private-media confidentiality alone cannot make an untrusted installer safe.
+
+Preflight must also bind the approved disk serial/WWN/size/by-id identity to the
+actual Redfish physical boot target. Generic `Hdd` boot override alone is not
+proof that firmware will boot the disk the guest installed. Installer UEFI
+`--removable --no-nvram` fallback does not establish that mapping. Before boot,
+media insertion, power changes and disk selection, recheck source/custody/fence
+authority and journal intended effects; reconcile uncertain outcomes on restart.
+Keep runtime claims held until boot withdrawal, installed-disk-only boot and
+authenticated runtime proof have been durably established.
+
+SRV3's read-only investigation found disabled remote media; it did not establish
+absence of hardware support. Secure media protocol/CA validation, private
+bootstrap access and disk selection still need qualification. This code does not
+enable media, choose a disk, access hardware or deploy anything. The existing
+`FLEET_REDFISH_CONSOLE` configuration requirement is unchanged: removing it before
+a real private v2 transport exists would not make the physical path usable.
+The read-only provider observation also found no approved `spec.interfaces` on
+the active SRV3 Device. Current authority intentionally refuses without that
+approved boot-interface/MAC match; discovered NICs cannot be auto-copied into an
+approval. A boot pool's familiar name likewise does not prove the physical subnet
+or real IPAM ownership; placeholder staging pools must not be treated as evidence.
+
+## Local verification
+
+Run from the repository root with the shared acceptance cache:
+
+```sh
+GOCACHE=/private/tmp/fleet-acceptance-go-cache go test ./internal/api/operations/v1alpha1 ./internal/runtimeinstallv2 ./internal/site/redfishwork ./internal/site ./internal/custody ./internal/multiplane ./cmd/fleet-multiplane
+GOCACHE=/private/tmp/fleet-acceptance-go-cache go test -race ./internal/site/redfishwork ./internal/site -run 'TestRuntimeV2|TestStaticV2|TestRetainRecord' -count=1
+GOCACHE=/private/tmp/fleet-acceptance-go-cache go vet ./internal/runtimeinstallv2 ./internal/site/redfishwork ./internal/site
+```
+
+The tests cover the real Go guest document decoder, exact retained configuration,
+authenticated delivery denial cases, current provider custody, durable enrollment
+retry and local concurrent retention. The enrollment contention regression holds
+the Device fence lock across the first two authorization checks, revokes source
+authority, then releases the lock. The third check refuses the request without
+persisting a receipt; the focused enrollment tests passed ten race-enabled runs.
+This verifies local callback/lock ordering, not atomic remote API revocation.
+They do not prove a deployed listener,
+production source approval, physical transport, firmware disk selection or a
+complete Fleet-driven hardware installation. The integration fixture uses
+explicitly enabled dual-stack IPv6; it does not claim that leaving kernel IPv6
+enabled implements a disabled-IPv6 policy.

@@ -156,6 +156,9 @@ func (k Installation) Check(ctx context.Context, work *site.Work) *custody.Refus
 	if err := json.Unmarshal(work.Inputs, &spec); err != nil {
 		return &custody.Refusal{Reason: ReasonInputs, Message: "the admitted inputs are not a DeviceInstallation spec"}
 	}
+	if spec.RuntimeV2 != nil {
+		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: ErrRuntimeInstallerTransportUnavailable.Error()}
+	}
 	if input := spec.RuntimeNetwork; input != nil {
 		if !k.fixtureRuntimeTransport {
 			return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: ErrRuntimeInstallerTransportUnavailable.Error()}
@@ -341,7 +344,7 @@ func (k Installation) Run(ctx context.Context, work *site.Work) (any, error) {
 	if err := json.Unmarshal(work.Inputs, &spec); err != nil {
 		return nil, &custody.Refusal{Reason: ReasonInputs, Message: "the admitted inputs are not a DeviceInstallation spec"}
 	}
-	if spec.RuntimeNetwork != nil && !k.fixtureRuntimeTransport {
+	if spec.RuntimeV2 != nil || (spec.RuntimeNetwork != nil && !k.fixtureRuntimeTransport) {
 		return nil, ErrRuntimeInstallerTransportUnavailable
 	}
 	method, ok := k.method(spec.Delivery.Method)
@@ -422,6 +425,7 @@ const bootRecords = "boot"
 type BootPurpose string
 
 const BootPurposeRuntimeInstaller BootPurpose = "protected-runtime-installer"
+const BootPurposeRuntimeInstallerV2 BootPurpose = "protected-runtime-installer-v2"
 
 var ErrRuntimeInstallerTransportUnavailable = errors.New("trusted runtime installer transport is not implemented")
 
@@ -431,6 +435,10 @@ func legacyBoot(store *site.Store, device string, boot Boot) bool {
 	}
 	var admission site.Assignment
 	found, err := store.GetRecord(device, "runtime-admissions", boot.Operation, &admission)
+	if err != nil || found {
+		return false
+	}
+	found, err = store.GetRecord(device, runtimeAdmissionsV2, boot.Operation, &admission)
 	return err == nil && !found
 }
 
@@ -499,6 +507,10 @@ func (c Config) saveBoot(work *site.Work, boot Boot) error {
 }
 
 func (c Config) run(ctx context.Context, work *site.Work, phases []phase) ([]ops.StepEvidence, error) {
+	var spec ops.DeviceInstallationSpec
+	if json.Unmarshal(work.Inputs, &spec) != nil || spec.RuntimeV2 != nil {
+		return nil, ErrRuntimeInstallerTransportUnavailable
+	}
 	if input := runtimeInput(work); input != nil {
 		if !c.fixtureRuntimeTransport {
 			return nil, ErrRuntimeInstallerTransportUnavailable

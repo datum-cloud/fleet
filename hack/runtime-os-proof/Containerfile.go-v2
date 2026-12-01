@@ -1,0 +1,16 @@
+# Context is assembled by build-go.sh and contains only this recipe and Go binaries.
+FROM --platform=linux/amd64 debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS rootfs
+RUN printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d && chmod 755 /usr/sbin/policy-rc.d && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd-sysv systemd-resolved linux-image-amd64 initramfs-tools openssh-server iproute2 ethtool grub-pc-bin grub-efi-amd64-bin grub2-common e2fsprogs dosfstools util-linux ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY fleet-runtime-proof /usr/local/libexec/fleet-runtime-proof
+RUN chmod 755 /usr/local/libexec/fleet-runtime-proof && rm -f /etc/ssh/ssh_host_* /etc/machine-id /var/lib/dbus/machine-id /var/lib/systemd/random-seed /usr/sbin/policy-rc.d && touch /etc/machine-id && mkdir -p /etc/fleet-runtime-proof /root/.ssh /boot/efi && chmod 700 /root/.ssh && systemctl enable systemd-networkd systemd-resolved ssh && dpkg-query -W > /etc/fleet-runtime-proof/packages.tsv
+# This recipe owns its pristine image. Guest installation never deletes vendor policy.
+RUN find /etc/systemd/network /usr/lib/systemd/network -type f \( -name '*.network' -o -name '*.netdev' \) -delete
+# Preserve usr-merge symlinks without traversing them; expand hard links into files.
+# Exclude host/container mounts and volatile trees, including the archive checker.
+RUN mkdir /out && tar --format=gnu --hard-dereference --numeric-owner --exclude=./out --exclude=./proc --exclude=./sys --exclude=./dev --exclude=./run --exclude=./tmp --exclude=./.dockerenv --exclude=./etc/resolv.conf --exclude=./etc/hosts --exclude=./etc/hostname -C / -czf /out/rootfs-go.tar.gz .
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS validation
+COPY --from=rootfs /out/ /out/
+COPY check-go-rootfs /tmp/check-go-rootfs
+RUN chmod 755 /tmp/check-go-rootfs && /tmp/check-go-rootfs /out/rootfs-go.tar.gz && cd /out && sha256sum rootfs-go.tar.gz > SHA256SUMS
+FROM scratch AS artifacts
+COPY --from=validation /out/ /

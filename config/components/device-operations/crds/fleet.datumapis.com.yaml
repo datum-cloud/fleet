@@ -646,6 +646,26 @@ spec:
                 required:
                 - addressClaim
                 - address
+              runtimeV2:
+                type: object
+                required: [configDigest, config, networkInput, proofAddress]
+                properties:
+                  configDigest:
+                    type: string
+                    pattern: '^sha256:[a-f0-9]{64}$'
+                  config:
+                    type: string
+                    minLength: 1
+                    maxLength: 16384
+                  networkInput:
+                    type: string
+                    minLength: 1
+                    maxLength: 16384
+                  proofAddress:
+                    type: string
+                    x-kubernetes-validations:
+                    - rule: isIP(self)
+                      message: runtime proof target must be an IP address
               runtimeNetwork:
                 type: object
                 required: [scope, subnetID, interface, claim, address, configDigest, installationIncarnation, disk, firmware]
@@ -767,6 +787,8 @@ spec:
             x-kubernetes-validations:
             - rule: self == oldSelf
               message: an operation spec is immutable after create
+            - rule: '!has(self.runtimeV2) || (!has(self.runtimeNetwork) && !has(self.bootstrap) && has(self.bootNetwork) && has(self.delivery) && self.delivery.method == "NetworkBoot" && size(self.targetDisks) == 1)'
+              message: v2 installation requires one disk and network boot without v1 runtime or customer bootstrap inputs
           status:
             type: object
             properties:
