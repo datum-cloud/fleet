@@ -22,7 +22,7 @@ class ProofTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.c = dict(schema=1, context="gke-isolated", namespace="proof", site="proof", emulator="synthetic", runtime="linux-netns-relay", netns="fleet-proof-one", interface="eth0", ipamClass="reviewed-class", ipamScope="reviewed-scope", isolated=True, syntheticEmulator=True, noPhysicalHosts=True, noPublicDHCP=True, relayReturnRouteReviewed=True, directRenewalRouteReviewed=True, reviewedCommit="a" * 40, seconds=10, mac="02:00:00:00:00:01", expectedInstances=["kea-0", "kea-1"])
+        self.c = dict(schema=1, context="isolated-example", namespace="proof", site="proof", emulator="synthetic", runtime="linux-netns-relay", netns="fleet-proof-one", interface="eth0", ipamClass="reviewed-class", ipamScope="reviewed-scope", isolated=True, syntheticEmulator=True, noPhysicalHosts=True, noPublicDHCP=True, relayReturnRouteReviewed=True, directRenewalRouteReviewed=True, reviewedCommit="a" * 40, seconds=10, mac="02:00:00:00:00:01", expectedInstances=["kea-0", "kea-1"])
         self.c["images"] = {k: k + "@sha256:" + "b" * 64 for k in ("worker", "emulator", "kea", "synchronizer", "client")}
         (self.root / "reviewed").write_text("synthetic fixture")
         self.c["artifacts"] = {k: {"path": "reviewed", "sha256": hashlib.sha256(b"synthetic fixture").hexdigest()} for k in ("topology", "emulatorConfig", "keaConfig", "enrollment")}

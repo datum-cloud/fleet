@@ -2,7 +2,7 @@
 
 `staging-proof.py` is executable Python 3 with no third-party dependencies. It
 provides offline input checks, captured IPAM/feed consistency checks and a bounded
-fresh DHCP client capture. **It is not an end-to-end GKE proof runner.** No command
+fresh DHCP client capture. **It is not an end-to-end cluster proof runner.** No command
 creates an operation, claims an address, writes a reservation, deploys a runtime,
 or deletes a resource. Exit zero means only the explicitly reported partial check
 or capture completed. It never reports installation success or lease revocation.
