@@ -251,20 +251,36 @@ metadata:
   namespace: example-provider
 spec:
   interfaces:
-    - {name: port-a, permanentMAC: "02:00:00:00:10:01"}
-    - {name: port-b, permanentMAC: "02:00:00:00:10:02"}
-    - {name: port-c, permanentMAC: "02:00:00:00:10:03"}
-    - {name: port-d, permanentMAC: "02:00:00:00:10:04"}
+    - name: port-a
+      permanentMAC: "02:00:00:00:10:01"
+    - name: port-b
+      permanentMAC: "02:00:00:00:10:02"
+    - name: port-c
+      permanentMAC: "02:00:00:00:10:03"
+    - name: port-d
+      permanentMAC: "02:00:00:00:10:04"
   hostNetwork:
     schemaVersion: v1
     physicalLinks:
-      - {name: uplink-a, inventoryInterface: port-a, mtu: 1500}
-      - {name: uplink-b, inventoryInterface: port-b, mtu: 1500}
-      - {name: uplink-c, inventoryInterface: port-c, mtu: 1500}
-      - {name: uplink-d, inventoryInterface: port-d, mtu: 1500}
+      - name: uplink-a
+        inventoryInterface: port-a
+        mtu: 1500
+      - name: uplink-b
+        inventoryInterface: port-b
+        mtu: 1500
+      - name: uplink-c
+        inventoryInterface: port-c
+        mtu: 1500
+      - name: uplink-d
+        inventoryInterface: port-d
+        mtu: 1500
     bonds:
       - name: bond0
-        members: [uplink-a, uplink-b, uplink-c, uplink-d]
+        members:
+          - uplink-a
+          - uplink-b
+          - uplink-c
+          - uplink-d
         stableMAC: "02:00:00:00:20:01"
         mtu: 1500
         mode: 802.3ad
@@ -272,68 +288,154 @@ spec:
         transmitHashPolicy: encap3+4
     vlans:
       - name: private120
-        parent: {kind: Bond, name: bond0}
+        parent:
+          kind: Bond
+          name: bond0
         tag: 120
         mtu: 1500
         macPolicy: InheritParent
-    boot: {physicalInterface: port-a}
+    boot:
+      physicalInterface: port-a
     bindings:
       - name: primary
-        link: {kind: Bond, name: bond0}
+        link:
+          kind: Bond
+          name: bond0
         network:
           ipv4:
             mode: DHCP
             addresses:
               - family: IPv4
-                claimRef: {authority: provider, project: example-project, apiVersion: ipam.miloapis.com/v1alpha1, kind: IPClaim, namespace: example-provider, name: example-runtime-v4}
+                claimRef:
+                  authority: provider
+                  project: example-project
+                  apiVersion: ipam.miloapis.com/v1alpha1
+                  kind: IPClaim
+                  namespace: example-provider
+                  name: example-runtime-v4
                 lifetime: Device
-                ownerRef: {authority: provider, project: example-project, apiVersion: fleet.datumapis.com/v1alpha1, kind: Device, namespace: example-provider, name: example-host}
+                ownerRef:
+                  authority: provider
+                  project: example-project
+                  apiVersion: fleet.datumapis.com/v1alpha1
+                  kind: Device
+                  namespace: example-provider
+                  name: example-host
           ipv6:
             mode: Enabled
             dhcp: false
             slaac: true
             addresses:
               - family: IPv6
-                claimRef: {authority: provider, project: example-project, apiVersion: ipam.miloapis.com/v1alpha1, kind: IPClaim, namespace: example-provider, name: example-runtime-v6}
+                claimRef:
+                  authority: provider
+                  project: example-project
+                  apiVersion: ipam.miloapis.com/v1alpha1
+                  kind: IPClaim
+                  namespace: example-provider
+                  name: example-runtime-v6
                 lifetime: Device
-                ownerRef: {authority: provider, project: example-project, apiVersion: fleet.datumapis.com/v1alpha1, kind: Device, namespace: example-provider, name: example-host}
+                ownerRef:
+                  authority: provider
+                  project: example-project
+                  apiVersion: fleet.datumapis.com/v1alpha1
+                  kind: Device
+                  namespace: example-provider
+                  name: example-host
             routerAdvertisements: Accept
             linkLocal: Enabled
-          dhcp: {useRoutes: true, useDNS: false, routeMetric: 200}
-          ra: {useRoutes: true, useDNS: false, routeMetric: 1024}
+          dhcp:
+            useRoutes: true
+            useDNS: false
+            routeMetric: 200
+          ra:
+            useRoutes: true
+            useDNS: false
+            routeMetric: 1024
           routes:
-            - {destination: "::/0", gateway: "2001:db8:100::1", onLink: false, metric: 100}
-          dns: {servers: ["2001:db8::53"], searchDomains: [example.invalid]}
+            - destination: "::/0"
+              gateway: "2001:db8:100::1"
+              onLink: false
+              metric: 100
+          dns:
+            servers:
+              - "2001:db8::53"
+            searchDomains:
+              - example.invalid
       - name: private
-        link: {kind: VLAN, name: private120}
+        link:
+          kind: VLAN
+          name: private120
         network:
           ipv4:
             mode: Static
             addresses:
               - family: IPv4
-                claimRef: {authority: provider, project: example-project, apiVersion: ipam.miloapis.com/v1alpha1, kind: IPClaim, namespace: example-provider, name: example-private-v4}
+                claimRef:
+                  authority: provider
+                  project: example-project
+                  apiVersion: ipam.miloapis.com/v1alpha1
+                  kind: IPClaim
+                  namespace: example-provider
+                  name: example-private-v4
                 lifetime: Device
-                ownerRef: {authority: provider, project: example-project, apiVersion: fleet.datumapis.com/v1alpha1, kind: Device, namespace: example-provider, name: example-host}
+                ownerRef:
+                  authority: provider
+                  project: example-project
+                  apiVersion: fleet.datumapis.com/v1alpha1
+                  kind: Device
+                  namespace: example-provider
+                  name: example-host
           ipv6:
             mode: Enabled
             dhcp: false
             slaac: false
             addresses:
               - family: IPv6
-                claimRef: {authority: provider, project: example-project, apiVersion: ipam.miloapis.com/v1alpha1, kind: IPClaim, namespace: example-provider, name: example-private-v6}
+                claimRef:
+                  authority: provider
+                  project: example-project
+                  apiVersion: ipam.miloapis.com/v1alpha1
+                  kind: IPClaim
+                  namespace: example-provider
+                  name: example-private-v6
                 lifetime: Device
-                ownerRef: {authority: provider, project: example-project, apiVersion: fleet.datumapis.com/v1alpha1, kind: Device, namespace: example-provider, name: example-host}
+                ownerRef:
+                  authority: provider
+                  project: example-project
+                  apiVersion: fleet.datumapis.com/v1alpha1
+                  kind: Device
+                  namespace: example-provider
+                  name: example-host
             routerAdvertisements: Ignore
             linkLocal: Enabled
-          dhcp: {useRoutes: false, useDNS: false, routeMetric: 200}
-          ra: {useRoutes: false, useDNS: false, routeMetric: 1024}
+          dhcp:
+            useRoutes: false
+            useDNS: false
+            routeMetric: 200
+          ra:
+            useRoutes: false
+            useDNS: false
+            routeMetric: 1024
           routes:
-            - {destination: 198.51.100.0/24, gateway: 192.0.2.17, onLink: false, metric: 100}
-          dns: {servers: [], searchDomains: []}
+            - destination: 198.51.100.0/24
+              gateway: 192.0.2.17
+              onLink: false
+              metric: 100
+          dns:
+            servers: []
+            searchDomains: []
 ```
-Proposed MachineCapacity advertisement is only
-`spec.hostNetworkInterfaces: [{name: primary}, {name: private}]`; names must resolve in the
-associated Device's approved bindings. Consumer requirements and allocation refer
+Proposed MachineCapacity advertisement is only:
+
+```yaml
+spec:
+  hostNetworkInterfaces:
+    - name: primary
+    - name: private
+```
+
+Names must resolve in the associated Device's approved bindings. Consumer requirements and allocation refer
 to logical bindings, not physical ports or Linux interface names. Any public capability summary
 is derived and contains no duplicate topology authority. Legacy physical-name
 allocation keeps its old behavior until explicitly opted into this contract.
