@@ -218,6 +218,27 @@ func exercisePhysical(t *testing.T, scenario string) {
 		t.Fatalf("fresh operation: %+v", fresh.Status)
 	}
 	assignment := remote.assignments[0]
+	legacy := assignment.Snapshot
+	legacy.Extra = maps.Clone(legacy.Extra)
+	delete(legacy.Extra, custody.PhysicalDeviceUIDKey)
+	sites := loop.Courier.Sites
+	if !sites.Current(ctx, device, legacy) {
+		t.Fatal("matching legacy physical route rejected")
+	}
+	sites.CommissioningDeviceUID = string(device.UID)
+	if sites.Current(ctx, device, legacy) {
+		t.Fatal("commissioning accepted missing device identity")
+	}
+	sites.CommissioningDeviceUID = ""
+	legacy.Extra[custody.PhysicalDeviceUIDKey] = ""
+	if sites.Current(ctx, device, legacy) {
+		t.Fatal("explicitly empty device identity accepted")
+	}
+	delete(legacy.Extra, custody.PhysicalDeviceUIDKey)
+	legacy.Extra[custody.PhysicalRouteKey] = "obsolete-route-token"
+	if sites.Current(ctx, device, legacy) {
+		t.Fatal("legacy snapshot accepted on changed route")
+	}
 	if loop.Courier.Sites.Current(ctx, device, ops.DeviceSnapshot{}) {
 		t.Fatal("legacy admission acquired physical route")
 	}

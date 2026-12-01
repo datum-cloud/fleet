@@ -20,4 +20,6 @@ Only that observation can establish that a receipt is absent. A delayed feed,
 ambiguous result or unavailable source cannot establish absence or readiness.
 The profile includes a reader, not a receipt producer or a hardware qualification.
 
+Legacy physical snapshots without a Device UID retain their original route-token check outside the commissioning profile. An explicit UID must match; a missing UID never qualifies for commissioning. A token is not restored after a process restart or route replacement, so legacy work must drain before either transition.
+
 Run the synthetic checks with `go test -race ./cmd/fleet-manager ./cmd/fleet-multiplane ./internal/coordination ./internal/custody ./internal/delivery ./internal/redfish ./internal/site/...`.

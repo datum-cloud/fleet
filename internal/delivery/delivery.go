@@ -625,7 +625,11 @@ func (s *Sites) Current(ctx context.Context, d *inventory.Device, snapshot ops.D
 	if !s.physical(d) {
 		return token == ""
 	}
-	return d.UID != "" && snapshot.Extra[custody.PhysicalDeviceUIDKey] == string(d.UID) && token != "" && token == s.observe(ctx, d).token
+	uid, pinned := snapshot.Extra[custody.PhysicalDeviceUIDKey]
+	if d.UID == "" || (pinned && uid != string(d.UID)) || (!pinned && s.CommissioningDeviceUID != "") {
+		return false
+	}
+	return token != "" && token == s.observe(ctx, d).token
 }
 
 func (s *Sites) RequiresFence(device *inventory.Device) bool { return s.physical(device) }
