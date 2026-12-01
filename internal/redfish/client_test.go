@@ -111,6 +111,52 @@ func noSecret(t *testing.T, err error) {
 	}
 }
 
+func TestPinnedCommissioningBootRequiresExplicitAllowableValues(t *testing.T) {
+	for _, scenario := range []string{"both", "active-only", "missing-target", "missing-once", "wrong-uuid", "wrong-pin", "no-auth"} {
+		t.Run(scenario, func(t *testing.T) {
+			stub := newStub()
+			boot := stub.docs["/redfish/v1/Systems/A"].(map[string]any)["Boot"].(map[string]any)
+			boot["BootSourceOverrideEnabled"] = "Once"
+			boot["BootSourceOverrideTarget"] = "Pxe"
+			boot["BootSourceOverrideEnabled@Redfish.AllowableValues"] = []string{"Once"}
+			switch scenario {
+			case "active-only":
+				delete(boot, "BootSourceOverrideEnabled@Redfish.AllowableValues")
+				delete(boot, "BootSourceOverrideTarget@Redfish.AllowableValues")
+			case "missing-target":
+				boot["BootSourceOverrideTarget@Redfish.AllowableValues"] = []string{"Hdd"}
+			case "missing-once":
+				delete(boot, "BootSourceOverrideEnabled@Redfish.AllowableValues")
+			}
+			server := httptest.NewTLSServer(stub)
+			defer server.Close()
+			pin, uuid, password := PublicKeySHA256(server.Certificate()), uuidA, "synthetic-secret"
+			switch scenario {
+			case "wrong-pin":
+				pin = strings.Repeat("1", 64)
+			case "wrong-uuid":
+				uuid = uuidB
+			case "no-auth":
+				password = "wrong"
+			}
+			client, err := NewPinnedClient(server.URL, "operator", password, pin, time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			system, err := client.Identify(context.Background(), Target{SystemID: "A", SystemUUID: uuid})
+			if (err == nil && system.ExplicitPXEOnce()) != (scenario == "both") {
+				t.Fatalf("unexpected qualification: %v", err)
+			}
+			if stub.count("GET ") != len(stub.requests) {
+				t.Fatal("qualification mutated hardware")
+			}
+			if scenario == "wrong-pin" && len(stub.requests) != 0 {
+				t.Fatal("sent request to unpinned peer")
+			}
+		})
+	}
+}
+
 func TestDiscoveryWalksEveryPageOfTheSystemsCollection(t *testing.T) {
 	b := newStub()
 	c := stubClient(t, b, time.Second)

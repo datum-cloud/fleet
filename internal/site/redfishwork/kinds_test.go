@@ -177,7 +177,7 @@ func (l *lab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"Processors": map[string]string{"@odata.id": path + "/Processors"}, "Memory": map[string]string{"@odata.id": path + "/Memory"},
 			"SimpleStorage": map[string]string{"@odata.id": path + "/SimpleStorage"}, "EthernetInterfaces": map[string]string{"@odata.id": path + "/EthernetInterfaces"},
 			"Storage": l.storageLink(path),
-			"Boot":    map[string]any{"BootSourceOverrideEnabled": l.enabled, "BootSourceOverrideTarget": l.target, "BootSourceOverrideMode": "Legacy", "BootSourceOverrideTarget@Redfish.AllowableValues": []string{"Pxe", "Hdd"}},
+			"Boot":    map[string]any{"BootSourceOverrideEnabled": l.enabled, "BootSourceOverrideTarget": l.target, "BootSourceOverrideMode": "Legacy", "BootSourceOverrideTarget@Redfish.AllowableValues": []string{"Pxe", "Hdd"}, "BootSourceOverrideEnabled@Redfish.AllowableValues": []string{"Once", "Disabled"}},
 			"Actions": map[string]any{"#ComputerSystem.Reset": map[string]any{"target": path + "/Actions/ComputerSystem.Reset", "ResetType@Redfish.AllowableValues": []string{"On", "ForceOff"}}}},
 	}
 	doc, ok := docs[strings.TrimSuffix(r.URL.Path, "/")]

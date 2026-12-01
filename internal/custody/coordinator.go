@@ -39,6 +39,7 @@ type Sites interface {
 const PhysicalRouteKey = "physicalRoute"
 const PhysicalOperationUIDKey = "physicalOperationUID"
 const PhysicalCustodyUIDKey = "physicalCustodyUID"
+const PhysicalDeviceUIDKey = "physicalDeviceUID"
 
 type routeAuthority interface {
 	RequiresFence(*inventory.Device) bool
@@ -62,7 +63,10 @@ type SiteFence struct {
 	// Stopped is the highest fence for which the site confirmed that every
 	// older worker stopped. A DeviceRecovery applies only once it reaches
 	// the recovery's fence.
-	Stopped int64
+	Stopped           int64
+	RecoveryDigest    string
+	CommissioningUUID string
+	CommissioningKey  string
 }
 
 // Config holds the coordinator's tunable values. Zero values take the
@@ -444,10 +448,6 @@ func (c *Coordinator) progressActive(ctx context.Context, custody *ops.DeviceCus
 	if guard, ok := c.Sites.(routeAuthority); ok && !guard.Current(ctx, device, active.Snapshot) {
 		return Outcome{RequeueAfter: min(due.Sub(now), 5*time.Second)}, nil
 	}
-	confirmed, highest, ok, err := c.siteFence(ctx, device, active.Fence)
-	if err != nil || !ok {
-		return Outcome{RequeueAfter: min(due.Sub(now), 5*time.Second)}, err
-	}
 	operation, _, err := c.get(ctx, active.OperationReference, active.Fence)
 	if err != nil {
 		return Outcome{}, err
@@ -455,6 +455,28 @@ func (c *Coordinator) progressActive(ctx context.Context, custody *ops.DeviceCus
 	if operation == nil || (active.Snapshot.Extra[PhysicalRouteKey] != "" && (custody.UID == "" || active.Snapshot.Extra[PhysicalCustodyUIDKey] != string(custody.UID) || active.Snapshot.Extra[PhysicalOperationUIDKey] != string(operation.GetUID()))) {
 		c.finishActive(custody, active, ops.PhaseCancelled, ReasonWithdrawn, "the operation was deleted before it was applied", nil)
 		return c.writeCustody(ctx, custody)
+	}
+	var recoveryDigest string
+	if active.Snapshot.Extra[PhysicalRouteKey] != "" {
+		digest, err := kind.Digest(operation)
+		if err != nil || digest != active.InputDigest {
+			return Outcome{RequeueAfter: min(due.Sub(now), 5*time.Second)}, err
+		}
+	}
+	if active.Snapshot.Extra[PhysicalRouteKey] != "" && variantOf(kind, operation) == string(ops.DecisionResolve) {
+		guard, ok := c.Sites.(interface {
+			RecoveryDigest(*inventory.Device, *ops.DeviceCustody, ops.Operation) (string, error)
+		})
+		if ok {
+			recoveryDigest, err = guard.RecoveryDigest(device, custody, operation)
+		}
+		if err != nil || recoveryDigest == "" {
+			return Outcome{RequeueAfter: min(due.Sub(now), 5*time.Second)}, err
+		}
+	}
+	confirmed, highest, ok, err := c.siteFence(ctx, device, active.Fence, recoveryDigest)
+	if err != nil || !ok {
+		return Outcome{RequeueAfter: min(due.Sub(now), 5*time.Second)}, err
 	}
 	spec, refusal := kind.Apply(ctx, &ApplyContext{Operation: operation, Custody: custody.DeepCopy(), Device: device, Registry: c.Registry, Reader: c.Client, ConfirmedFence: confirmed, HighestFence: highest, Now: now})
 	if refusal = c.Registry.declaredRefusal(kind.GVK.Kind, settleHookKind(kind, Rule{Hold: HoldRequired}, custody), refusal); refusal != nil {
@@ -485,7 +507,7 @@ func variantOf(kind *Kind, operation ops.Operation) string {
 // siteFence reports whether every site serving the Device has stored at
 // least the fence, and the lowest and highest fences they report. A Device
 // with no configured site is never confirmed.
-func (c *Coordinator) siteFence(ctx context.Context, device *inventory.Device, fence int64) (int64, int64, bool, error) {
+func (c *Coordinator) siteFence(ctx context.Context, device *inventory.Device, fence int64, recoveryDigest string) (int64, int64, bool, error) {
 	lowest, highest := int64(-1), fence
 	sites := c.Sites.Serving(device)
 	if len(sites) == 0 {
@@ -494,7 +516,7 @@ func (c *Coordinator) siteFence(ctx context.Context, device *inventory.Device, f
 	for _, site := range sites {
 		report, reported, err := c.Sites.Fence(ctx, site, device)
 		stored := report.Stopped
-		if err != nil || !reported || stored < fence {
+		if err != nil || !reported || stored < fence || (recoveryDigest != "" && (stored != fence || report.Seen != fence || report.RecoveryDigest != recoveryDigest)) {
 			return 0, 0, false, err
 		}
 		if lowest < 0 || stored < lowest {
@@ -1036,7 +1058,7 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 	// or above it proves the site received this admission.
 	if guard, ok := c.Sites.(routeAuthority); ok {
 		token, allowed := guard.AdmissionRoute(ctx, current, operation)
-		if !allowed {
+		if !allowed || (token != "" && (current.UID == "" || custody.UID == "" || operation.GetUID() == "")) {
 			changed, err := c.mark(ctx, operation, decision{phase: ops.PhaseFailed, reason: ReasonSiteNotConfirmed, message: "operation predates the current confirmed physical route or placement is unresolved; submit a new operation"})
 			return Outcome{Changed: changed}, err
 		}
@@ -1047,6 +1069,7 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 			d.extra[PhysicalRouteKey] = token
 			d.extra[PhysicalOperationUIDKey] = string(operation.GetUID())
 			d.extra[PhysicalCustodyUIDKey] = string(custody.UID)
+			d.extra[PhysicalDeviceUIDKey] = string(current.UID)
 		}
 	}
 	seen, err := c.siteSeen(ctx, device)

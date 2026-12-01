@@ -49,13 +49,14 @@ type Site interface {
 type Sites struct {
 	Sites map[string]Site
 	// Devices maps a Device name to the names of the sites serving it.
-	Devices      map[string][]string
-	PhysicalCell string
-	Reader       client.Reader
-	Registry     *custody.Registry
-	Resolve      func(context.Context, *inventory.Device) string
-	mu           sync.Mutex
-	routes       map[string]observedRoute
+	Devices                map[string][]string
+	PhysicalCell           string
+	CommissioningDeviceUID string
+	Reader                 client.Reader
+	Registry               *custody.Registry
+	Resolve                func(context.Context, *inventory.Device) string
+	mu                     sync.Mutex
+	routes                 map[string]observedRoute
 }
 
 // DeliveryMethods reads the site's own declaration, from its enrollment, as
@@ -247,7 +248,7 @@ func (c *Courier) Deliver(ctx context.Context, name string) error {
 		return errors.New("delivery: admission is not for the current route")
 	}
 	if c.Sites.physical(device) {
-		if !physicalOperation(operation) || !physicalLifetime(state, operation) {
+		if !c.Sites.physicalOperation(device, operation) || !physicalLifetime(state, operation) {
 			return errors.New("delivery: physical operation does not match custody admission")
 		}
 		if state.Labels[ops.LabelDeviceUID] != string(device.UID) || operation.GetLabels()[ops.LabelDeviceUID] != string(device.UID) {
@@ -260,8 +261,20 @@ func (c *Courier) Deliver(ctx context.Context, name string) error {
 		if !ok || report.Seen > active.Fence {
 			return errors.New("delivery: physical fence unavailable or superseded")
 		}
+		if !bootSupported(operation, device, report) {
+			return errors.New("delivery: physical commissioning requires current one-time PXE evidence")
+		}
 		if report.Stopped == active.Fence {
-			return nil
+			if recovery, ok := operation.(*ops.DeviceRecovery); !ok || !recovery.Spec.ResolvesToNone() {
+				return nil
+			}
+			digest, err := assignment.Digest()
+			if err != nil {
+				return err
+			}
+			if report.RecoveryDigest == digest {
+				return nil
+			}
 		}
 	}
 	var failed error
@@ -542,19 +555,33 @@ func (s *Sites) AdmissionRoute(ctx context.Context, d *inventory.Device, operati
 	if !s.physical(d) {
 		return "", true
 	}
-	if !physicalOperation(operation) {
+	if !s.physicalOperation(d, operation) {
 		return "", false
 	}
 	r := s.observe(ctx, d)
-	return r.token, r.key != "" && operation.GetUID() != "" && !r.preexisting[operation.GetUID()]
+	return r.token, r.key != "" && operation.GetUID() != "" && !r.preexisting[operation.GetUID()] && bootSupported(operation, d, r.report)
 }
 
-func physicalOperation(operation ops.Operation) bool {
-	switch request := operation.(type) {
-	case *ops.DevicePowerOperation:
+func bootSupported(operation ops.Operation, device *inventory.Device, report custody.SiteFence) bool {
+	if _, commissioning := operation.(*ops.DeviceCommissioning); !commissioning {
 		return true
+	}
+	discovery := device.Status.Discovery
+	return report.CommissioningUUID != "" && report.CommissioningUUID == device.Spec.Identity.SystemUUID && report.CommissioningKey != "" && discovery != nil && discovery.TLS != nil && report.CommissioningKey == discovery.TLS.PublicKeySHA256
+}
+
+func (s *Sites) physicalOperation(device *inventory.Device, operation ops.Operation) bool {
+	commissioning := s.CommissioningDeviceUID != "" && string(device.UID) == s.CommissioningDeviceUID && operation.GetLabels()[ops.LabelDeviceUID] == s.CommissioningDeviceUID
+	switch request := operation.(type) {
+	case *ops.DeviceCommissioning:
+		return commissioning
+	case *ops.DevicePowerOperation:
+		return s.CommissioningDeviceUID == ""
 	case *ops.DeviceRecovery:
-		return request.Spec.Decision == ops.DecisionSettle && request.Spec.Hold != nil && request.Spec.Hold.Kind == "DevicePowerOperation"
+		if commissioning && request.Spec.ResolvesToNone() {
+			return true
+		}
+		return s.CommissioningDeviceUID == "" && request.Spec.Decision == ops.DecisionSettle && request.Spec.Hold != nil && request.Spec.Hold.Kind == "DevicePowerOperation"
 	}
 	return false
 }
@@ -562,6 +589,17 @@ func physicalOperation(operation ops.Operation) bool {
 func physicalLifetime(state *ops.DeviceCustody, operation ops.Operation) bool {
 	extra := state.Spec.ActiveOperation.Snapshot.Extra
 	return state.UID != "" && extra[custody.PhysicalCustodyUIDKey] == string(state.UID) && operation.GetUID() != "" && extra[custody.PhysicalOperationUIDKey] == string(operation.GetUID())
+}
+
+func (s *Sites) RecoveryDigest(device *inventory.Device, state *ops.DeviceCustody, operation ops.Operation) (string, error) {
+	if !s.physicalOperation(device, operation) || !physicalLifetime(state, operation) || state.Labels[ops.LabelDeviceUID] != string(device.UID) {
+		return "", nil
+	}
+	assignment, err := Assignment(state, operation)
+	if err != nil {
+		return "", err
+	}
+	return assignment.Digest()
 }
 
 func (s *Sites) MatchesResult(ctx context.Context, state *ops.DeviceCustody, operation ops.Operation, result custody.SiteResult) (bool, error) {
@@ -587,7 +625,7 @@ func (s *Sites) Current(ctx context.Context, d *inventory.Device, snapshot ops.D
 	if !s.physical(d) {
 		return token == ""
 	}
-	return token != "" && token == s.observe(ctx, d).token
+	return d.UID != "" && snapshot.Extra[custody.PhysicalDeviceUIDKey] == string(d.UID) && token != "" && token == s.observe(ctx, d).token
 }
 
 func (s *Sites) RequiresFence(device *inventory.Device) bool { return s.physical(device) }

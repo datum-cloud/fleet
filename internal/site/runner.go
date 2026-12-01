@@ -62,7 +62,7 @@ func (a Assignment) Validate() error {
 		return errors.New("site: an assignment carries a fence, its admission time, a later deadline and an input digest")
 	case len(a.Inputs) == 0 || len(a.Inputs) > maxInputs:
 		return errors.New("site: an assignment carries bounded inputs")
-	case a.Snapshot.BMCEndpoint == "" || a.Snapshot.SystemUUID == "" || a.Snapshot.BMCPublicKeySHA256 == "":
+	case a.Operation.Kind != "DeviceRecovery" && (a.Snapshot.BMCEndpoint == "" || a.Snapshot.SystemUUID == "" || a.Snapshot.BMCPublicKeySHA256 == ""):
 		return errors.New("site: an assignment carries the Device snapshot")
 	}
 	return nil
@@ -276,6 +276,20 @@ func (r *Runner) Fence(ctx context.Context, assignment Assignment) error {
 	if err := assignment.Validate(); err != nil {
 		return err
 	}
+	if r.Store.binding != nil {
+		if assignment.Operation.Kind != "DeviceRecovery" {
+			return errors.New("site: only recovery may request a member fence")
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !r.now().Before(assignment.Deadline) {
+			return context.DeadlineExceeded
+		}
+		if err := r.Store.RetainCommissioning(assignment); err != nil {
+			return err
+		}
+	}
 	lock, err := r.acquire(ctx, assignment)
 	if err != nil {
 		return err
@@ -287,18 +301,28 @@ func (r *Runner) Fence(ctx context.Context, assignment Assignment) error {
 // acquire raises the fence, waits for the run lock until the deadline, and
 // confirms that older workers stopped.
 func (r *Runner) acquire(ctx context.Context, assignment Assignment) (*runLock, error) {
+	var recoveryDigest string
+	if r.Store.binding != nil && assignment.Operation.Kind == "DeviceRecovery" {
+		var err error
+		recoveryDigest, err = assignment.Digest()
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err := r.Store.Raise(assignment.Device, assignment.Fence); err != nil {
 		return nil, err
 	}
 	// Nothing below the new fence may run, so no payload below it is read
 	// again: a recovery or a newer operation removes them.
-	if r.Payloads != nil {
+	if recoveryDigest == "" && r.Payloads != nil {
 		if err := r.Payloads.Prune(ctx, assignment.Device); err != nil {
 			return nil, err
 		}
 	}
-	if err := r.scrub(assignment.Device, assignment.Fence); err != nil {
-		return nil, err
+	if recoveryDigest == "" {
+		if err := r.scrub(assignment.Device, assignment.Fence); err != nil {
+			return nil, err
+		}
 	}
 	ctx, cancel := context.WithDeadline(ctx, assignment.Deadline)
 	defer cancel()
@@ -308,7 +332,11 @@ func (r *Runner) acquire(ctx context.Context, assignment Assignment) (*runLock, 
 			return nil, err
 		}
 		if lock != nil {
-			if err := r.Store.ConfirmStopped(assignment.Device, assignment.Fence); err != nil {
+			if recoveryDigest != "" && ctx.Err() != nil {
+				lock.release()
+				return nil, ctx.Err()
+			}
+			if err := r.Store.confirmStopped(assignment.Device, assignment.Fence, recoveryDigest); err != nil {
 				lock.release()
 				return nil, err
 			}
@@ -346,6 +374,9 @@ func (r *Runner) Run(ctx context.Context, assignment Assignment) (custody.SiteRe
 }
 
 func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteResult, error) {
+	if r.Store.binding != nil && assignment.Operation.Kind != "DeviceCommissioning" {
+		return custody.SiteResult{}, errors.New("site: only commissioning may run on a commissioning member")
+	}
 	if err := assignment.Validate(); err != nil {
 		return custody.SiteResult{}, err
 	}
@@ -362,6 +393,17 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		result.AssignmentDigest = digest
 	}
 	finish := func(phase ops.Phase, reason, message string, evidence []byte) (custody.SiteResult, error) {
+		if phase == ops.PhaseFailed {
+			if checker, ok := r.Kinds[assignment.Operation.Kind].(interface{ Unresolved(*Work) (bool, error) }); ok {
+				unresolved, err := checker.Unresolved(&Work{Assignment: assignment, store: r.Store})
+				if err != nil {
+					return custody.SiteResult{}, err
+				}
+				if unresolved {
+					phase, reason, message, evidence = ops.PhaseOutcomeUnknown, ReasonStep, "an earlier observation was inconclusive", nil
+				}
+			}
+		}
 		result.Phase, result.Reason, result.Message, result.Evidence = phase, reason, message, evidence
 		return r.Results.Put(assignment.Device, result)
 	}
@@ -426,6 +468,15 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	}()
 
 	work := &Work{Assignment: assignment, store: r.Store}
+	if checker, ok := r.Kinds[assignment.Operation.Kind].(interface{ Unresolved(*Work) (bool, error) }); ok {
+		unresolved, readErr := checker.Unresolved(work)
+		if readErr != nil {
+			return custody.SiteResult{}, readErr
+		}
+		if unresolved {
+			return finish(ops.PhaseOutcomeUnknown, ReasonStep, "an earlier observation was inconclusive", nil)
+		}
+	}
 	if work.sent, err = sent(); err != nil {
 		return custody.SiteResult{}, err
 	}

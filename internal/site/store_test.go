@@ -4,11 +4,45 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestRetainedMemberNeverSeedsOrRelabelsState(t *testing.T) {
+	store := newStore(t)
+	binding := MemberBinding{Device: "project/device", UID: "lifetime", Cell: "one", Project: "provider"}
+	if _, err := OpenRetainedStore(store.root, binding); err == nil {
+		t.Fatal("accepted empty volume")
+	}
+	dir := store.deviceDir(binding.Device)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomic(dir, "state.json", deviceState{Device: binding.Device, Fence: 11, Stopped: 10, Binding: &binding}); err != nil {
+		t.Fatal(err)
+	}
+	member, err := OpenRetainedStore(store.root, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := member.Raise(binding.Device, 9); !errors.Is(err, ErrStaleFence) {
+		t.Fatal(err)
+	}
+	previous := binding
+	previous.UID = "another"
+	if _, err := OpenRetainedStore(store.root, previous); err == nil {
+		t.Fatal("relabelled another incarnation")
+	}
+	if err := os.Remove(filepath.Join(dir, "state.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := member.Raise(binding.Device, 12); err == nil {
+		t.Fatal("recreated lost state")
+	}
+}
 
 func newStore(t *testing.T) *Store {
 	t.Helper()

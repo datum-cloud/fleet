@@ -81,6 +81,77 @@ func client() dynamic.Interface {
 	return fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[k8sschema.GroupVersionResource]string{Resource: Kind + "List", PayloadResource: PayloadKind + "List"})
 }
 
+func TestBootEvidenceRequiresFreshOneTimePXE(t *testing.T) {
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		target, enable string
+		age            time.Duration
+		want           bool
+	}{
+		{"Pxe", "Once", time.Second, true}, {"UefiHttp", "Once", 0, false}, {"Pxe", "Continuous", 0, false}, {"Pxe", "Once", time.Minute + 1, false}, {"Pxe", "Once", -time.Second, false},
+	} {
+		hub := Hub{API: client(), Namespace: namespace, Cell: cellName, ProviderProject: "provider", MaxAge: time.Minute, Now: func() time.Time { return now }}
+		object := newObject(namespace, ReportName(device), RoleReport, Spec{Cell: cellName, Device: device})
+		boot := map[string]any{"observedAt": now.Add(-tc.age).Format(time.RFC3339Nano), "target": tc.target, "enabled": tc.enable, "systemUUID": "system", "bmcPublicKeySHA256": keyDigest}
+		obs := map[string]any{"cell": cellName, "providerProject": "provider", "deviceUID": "asset", "observedAt": now.Format(time.RFC3339Nano), "fence": map[string]any{"seen": int64(0), "stopped": int64(0)}, "commissioningBoot": boot}
+		object.Object["status"] = map[string]any{"reflected": []any{map[string]any{"clusterName": cellName, "observation": obs}}}
+		if _, err := hub.api().Create(context.Background(), object, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		fence, ok, err := hub.PhysicalFence(context.Background(), device, "asset")
+		if err != nil || !ok || (fence.CommissioningUUID == "system" && fence.CommissioningKey == keyDigest) != tc.want {
+			t.Fatal(tc, fence, err)
+		}
+	}
+}
+
+func TestMemberBootObservationPreservesSourceTimeAndClearsOnFailure(t *testing.T) {
+	fixture := newFixture(t)
+	fixture.cell.Member = &site.MemberBinding{Device: device, Cell: cellName, Project: "provider", UID: "incarnation"}
+	clock := time.Unix(1000, 0).UTC()
+	fixture.cell.Now = func() time.Time { return clock }
+	fixture.hub.Now = fixture.cell.Now
+	fixture.hub.ProviderProject = "provider"
+	at := clock.Add(time.Second)
+	fixture.cell.ReadBoot = func(context.Context) (*CommissioningBoot, error) {
+		clock = at.Add(time.Second)
+		return &CommissioningBoot{Target: "Pxe", Enabled: "Once", SystemUUID: fixture.snapshot.SystemUUID, Pin: keyDigest, ObservedAt: at}, nil
+	}
+	report, err := fixture.hub.api().Create(fixture.ctx, newObject(namespace, ReportName(device), RoleReport, Spec{Cell: cellName, Device: device}), metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, successful := range []bool{true, false} {
+		fixture.fed.sync()
+		report, err = fixture.cell.api().Get(fixture.ctx, report.GetName(), metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !successful {
+			fixture.cell.ReadBoot = func(context.Context) (*CommissioningBoot, error) { return nil, errors.New("unavailable") }
+		}
+		if err := fixture.cell.Publish(fixture.ctx, report, fixture.store, fixture.results); err != nil {
+			t.Fatal(err)
+		}
+		report, err = fixture.cell.api().Get(fixture.ctx, report.GetName(), metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		boot, present, err := unstructured.NestedMap(report.Object, "status", "observation", "commissioningBoot")
+		if err != nil || present != successful {
+			t.Fatal(boot, err)
+		}
+		if present && (len(boot) != 5 || boot["target"] != "Pxe" || boot["enabled"] != "Once" || boot["systemUUID"] != fixture.snapshot.SystemUUID || boot["bmcPublicKeySHA256"] != keyDigest || boot["observedAt"] != at.Format(time.RFC3339Nano)) {
+			t.Fatal(boot)
+		}
+		fixture.fed.sync()
+		fence, valid, err := fixture.hub.PhysicalFence(fixture.ctx, device, "incarnation")
+		if err != nil || !valid || (fence.CommissioningUUID == fixture.snapshot.SystemUUID && fence.CommissioningKey == keyDigest) != successful {
+			t.Fatalf("successful=%v valid=%v fence=%+v err=%v", successful, valid, fence, err)
+		}
+	}
+}
+
 // federation copies hub handoffs to the cell and aggregates cell status
 // back, as Karmada's propagation and status interpreter do.
 type federation struct {
@@ -526,6 +597,43 @@ func TestACellRefusesAHandoffNamingAnotherPayload(t *testing.T) {
 			}
 			if err := f.cell.Work(f.ctx, AssignmentName(assignment), f.runner); !errors.Is(err, ErrNotDelivered) {
 				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+}
+
+func TestCommissioningMemberScope(t *testing.T) {
+	fixture := newFixture(t)
+	fixture.cell.Member = &site.MemberBinding{Device: device, UID: "incarnation", Cell: cellName, Project: "provider"}
+	for _, scenario := range []string{"enrolled", "wrong-device", "recovery", "power", "wipe", "install", "old-lifetime", "unrouted"} {
+		t.Run(scenario, func(t *testing.T) {
+			assignment := fixture.wipe(3, "example")
+			assignment.Operation.Kind = "DeviceCommissioning"
+			assignment.Snapshot.Extra = map[string]string{custody.PhysicalRouteKey: "route", custody.PhysicalOperationUIDKey: "op", custody.PhysicalCustodyUIDKey: "custody", "physicalDeviceUID": "incarnation"}
+			switch scenario {
+			case "wrong-device":
+				assignment.Device = "other/device"
+			case "recovery":
+				assignment.Operation.Kind = "DeviceRecovery"
+			case "power":
+				assignment.Operation.Kind = "DevicePowerOperation"
+			case "wipe":
+				assignment.Operation.Kind = "DeviceWipe"
+			case "install":
+				assignment.Operation.Kind = "DeviceInstallation"
+			case "old-lifetime":
+				assignment.Snapshot.Extra["physicalDeviceUID"] = "old"
+			case "unrouted":
+				delete(assignment.Snapshot.Extra, custody.PhysicalRouteKey)
+			}
+			data, err := json.Marshal(assignment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			obj := newObject(namespace, AssignmentName(assignment), RoleAssignment, Spec{Cell: cellName, Device: assignment.Device, AssignmentJSON: string(data)})
+			_, _, err = fixture.cell.assignment(obj)
+			if (err == nil) != (scenario == "enrolled") {
+				t.Fatalf("unexpected scope decision: %v", err)
 			}
 		})
 	}

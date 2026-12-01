@@ -31,6 +31,28 @@ type physicalProbe struct {
 	results     []site.Stored
 }
 
+func TestCommissioningRouteOptIn(t *testing.T) {
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{UID: "asset"}}
+	meta := metav1.ObjectMeta{Labels: map[string]string{ops.LabelDeviceUID: "asset"}}
+	for _, test := range []struct {
+		op      ops.Operation
+		allowed bool
+	}{
+		{&ops.DeviceRecovery{ObjectMeta: meta, Spec: ops.DeviceRecoverySpec{Decision: ops.DecisionResolve, Resolve: &ops.ResolveInput{Holder: ops.HolderNone}}}, true},
+		{&ops.DeviceCommissioning{ObjectMeta: meta}, true},
+		{&ops.DeviceCommissioning{}, false},
+		{&ops.DeviceRecovery{ObjectMeta: meta, Spec: ops.DeviceRecoverySpec{Decision: ops.DecisionResolve, Resolve: &ops.ResolveInput{Holder: ops.HolderAllocation}}}, false},
+		{&ops.DeviceWipe{ObjectMeta: meta}, false},
+	} {
+		for _, pin := range []string{"", "replacement", "asset"} {
+			sites := &Sites{CommissioningDeviceUID: pin}
+			if sites.physicalOperation(device, test.op) != (pin == "asset" && test.allowed) {
+				t.Fatalf("pin %q operation %#v", pin, test.op)
+			}
+		}
+	}
+}
+
 func (*physicalProbe) DeliveryMethods(context.Context, string) ([]custody.OfferedMethod, bool, error) {
 	return nil, true, nil
 }
@@ -57,7 +79,7 @@ func (probe *physicalProbe) Forget(context.Context, site.Stored) error {
 }
 
 func TestRegistrationRequiresFreshPhysicalWork(t *testing.T) {
-	for _, scenario := range []string{"restart-recover", "delivery-missing", "admission-error", "result-binding"} {
+	for _, scenario := range []string{"restart-recover", "delivery-missing", "admission-error", "result-binding", "boot-evidence-refresh"} {
 		t.Run(scenario, func(t *testing.T) { exercisePhysical(t, scenario) })
 	}
 }
@@ -93,6 +115,27 @@ func exercisePhysical(t *testing.T, scenario string) {
 		return &Loop{Client: store, Namespace: "inventory", Coordinator: coordinator, Courier: &Courier{Client: store, Registry: registry, Coordinator: coordinator, Sites: sites, Namespace: "inventory"}}
 	}
 	loop := start()
+	if scenario == "boot-evidence-refresh" {
+		sites := loop.Courier.Sites
+		sites.CommissioningDeviceUID = string(device.UID)
+		request := &ops.DeviceCommissioning{ObjectMeta: metav1.ObjectMeta{UID: "new-request", Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}}}
+		remote.confirmed = true
+		var originalToken string
+		for index, want := range []bool{true, false, true} {
+			remote.report.CommissioningUUID, remote.report.CommissioningKey = "", ""
+			if want {
+				remote.report.CommissioningUUID, remote.report.CommissioningKey = device.Spec.Identity.SystemUUID, device.Status.Discovery.TLS.PublicKeySHA256
+			}
+			token, allowed := sites.AdmissionRoute(ctx, device, request)
+			if index == 0 {
+				originalToken = token
+			}
+			if token == "" || token != originalToken || allowed != want {
+				t.Fatalf("observation %d: route unchanged=%t, admitted=%t, want %t", index, token == originalToken, allowed, want)
+			}
+		}
+		return
+	}
 	pass := func() {
 		t.Helper()
 		if err := loop.Pass(ctx); err != nil {
@@ -178,7 +221,7 @@ func exercisePhysical(t *testing.T, scenario string) {
 	if loop.Courier.Sites.Current(ctx, device, ops.DeviceSnapshot{}) {
 		t.Fatal("legacy admission acquired physical route")
 	}
-	if assignment.Operation.Name != fresh.Name || assignment.Fence <= 12 || assignment.Snapshot.Extra[custody.PhysicalRouteKey] == "" || assignment.Snapshot.Extra[custody.PhysicalOperationUIDKey] != string(fresh.UID) {
+	if assignment.Operation.Name != fresh.Name || assignment.Fence <= 12 || assignment.Snapshot.Extra[custody.PhysicalRouteKey] == "" || assignment.Snapshot.Extra[custody.PhysicalOperationUIDKey] != string(fresh.UID) || assignment.Snapshot.Extra[custody.PhysicalDeviceUIDKey] != string(device.UID) {
 		t.Fatal("not a fresh routed admission", assignment)
 	}
 	if scenario == "delivery-missing" {
@@ -209,7 +252,7 @@ func exercisePhysical(t *testing.T, scenario string) {
 				t.Fatalf("result credited=%t want %t", state.Spec.ActiveOperation == nil, want)
 			}
 		}
-		for _, key := range []string{custody.PhysicalCustodyUIDKey, custody.PhysicalOperationUIDKey, custody.PhysicalRouteKey} {
+		for _, key := range []string{custody.PhysicalCustodyUIDKey, custody.PhysicalOperationUIDKey, custody.PhysicalDeviceUIDKey, custody.PhysicalRouteKey} {
 			old := assignment
 			old.Snapshot.Extra = maps.Clone(assignment.Snapshot.Extra)
 			old.Snapshot.Extra[key] = "predecessor"

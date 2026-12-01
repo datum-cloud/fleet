@@ -24,6 +24,8 @@ import (
 	"strings"
 	"time"
 
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
 	"golang.org/x/sys/unix"
 )
 
@@ -64,7 +66,10 @@ const maxPayload = 1024
 
 // deviceState is the durable state of one Device at this site.
 type deviceState struct {
-	Device string `json:"device"`
+	RecoveryDigest string         `json:"recoveryDigest,omitempty"`
+	Admission      *Assignment    `json:"commissioningAdmission,omitempty"`
+	Binding        *MemberBinding `json:"memberBinding,omitempty"`
+	Device         string         `json:"device"`
 	// Fence is the highest fence the site has seen for the Device.
 	Fence int64 `json:"fence"`
 	// Stopped is the highest fence for which every older worker is known to
@@ -73,13 +78,90 @@ type deviceState struct {
 	Journal []Entry `json:"journal,omitempty"`
 }
 
+func (binding MemberBinding) Accepts(assignment Assignment) bool {
+	extra := assignment.Snapshot.Extra
+	if binding.Device != assignment.Device || binding.UID == "" || extra[custody.PhysicalDeviceUIDKey] != binding.UID || extra[custody.PhysicalRouteKey] == "" || extra[custody.PhysicalOperationUIDKey] == "" || extra[custody.PhysicalCustodyUIDKey] == "" || assignment.Sealed() != nil {
+		return false
+	}
+	switch assignment.Operation.Kind {
+	case "DeviceCommissioning":
+		return true
+	case "DeviceRecovery":
+		var spec ops.DeviceRecoverySpec
+		if json.Unmarshal(assignment.Inputs, &spec) != nil || !spec.ResolvesToNone() || deviceName(assignment.Device) != spec.DeviceRef.Name || spec.Authority.AllocationRef != nil || spec.Authority.ServiceRequest == nil || spec.Authority.ServiceRequest.Reason == "" || spec.Creator.UID == "" || spec.Creator.Username == "" {
+			return false
+		}
+		digest, err := custody.SpecDigest(spec)
+		return err == nil && digest == assignment.InputDigest
+	}
+	return false
+}
+
+func (s *Store) RetainCommissioning(assignment Assignment) error {
+	if err := assignment.Validate(); err != nil {
+		return err
+	}
+	if s.binding == nil || !s.binding.Accepts(assignment) {
+		return errors.New("site: scoped commissioning assignment required")
+	}
+	sum := sha256.Sum256(assignment.Inputs)
+	if assignment.InputDigest != "sha256:"+hex.EncodeToString(sum[:]) {
+		return errors.New("site: altered commissioning inputs")
+	}
+	return s.locked(assignment.Device, func(state *deviceState) (bool, error) {
+		if assignment.Fence < state.Fence {
+			return false, ErrStaleFence
+		}
+		if assignment.Fence == state.Fence {
+			if state.Admission != nil {
+				before, err := state.Admission.Digest()
+				after, nextErr := assignment.Digest()
+				if err == nil && nextErr == nil && before == after {
+					return false, nil
+				}
+			}
+			return false, errors.New("site: fence is not retained for this exact admission")
+		}
+		state.Fence, state.Admission = assignment.Fence, &assignment
+		state.RecoveryDigest = ""
+		return true, nil
+	})
+}
+
 // Store is the site's per-Device fence store and journal. It must live on
 // durable storage, the site's retained volume, so the site still refuses old
 // fences after a restart. Each Device has its own directory, lock and state
 // file, so work on one Device never waits for another.
 type Store struct {
-	root string
-	now  func() time.Time
+	binding *MemberBinding
+	root    string
+	now     func() time.Time
+}
+
+type MemberBinding struct {
+	Device  string `json:"device"`
+	UID     string `json:"deviceUID"`
+	Cell    string `json:"cell"`
+	Project string `json:"providerProject"`
+}
+
+func (s *Store) BoundTo(binding MemberBinding) bool {
+	return s != nil && s.binding != nil && *s.binding == binding
+}
+
+func OpenRetainedStore(root string, binding MemberBinding) (*Store, error) {
+	store, err := OpenStore(root, nil)
+	if err != nil {
+		return nil, err
+	}
+	store.binding = &binding
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root || binding.Device == "" || binding.UID == "" || binding.Cell == "" || binding.Project == "" {
+		return nil, errors.New("site: retained Device required")
+	}
+	if _, _, err := store.Peek(binding.Device); err != nil {
+		return nil, err
+	}
+	return store, nil
 }
 
 // OpenStore opens a store rooted at an existing, owner-only directory.
@@ -111,6 +193,9 @@ func (s *Store) locked(device string, change func(*deviceState) (bool, error)) e
 		return errors.New("site: a Device is required")
 	}
 	dir := s.deviceDir(device)
+	if s.binding != nil && device != s.binding.Device {
+		return errors.New("site: unenrolled Device")
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -122,14 +207,15 @@ func (s *Store) locked(device string, change func(*deviceState) (bool, error)) e
 	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
 		return err
 	}
-	state := &deviceState{Device: device}
+	state := &deviceState{}
 	data, err := os.ReadFile(filepath.Join(dir, "state.json"))
 	switch {
-	case os.IsNotExist(err):
+	case os.IsNotExist(err) && s.binding == nil:
+		state.Device = device
 	case err != nil:
 		return err
 	default:
-		if err := json.Unmarshal(data, state); err != nil || state.Device != device {
+		if err := json.Unmarshal(data, state); err != nil || state.Device != device || !s.validBinding(state, data) {
 			return errors.New("site: the Device's state file is unreadable; refusing to guess its fence")
 		}
 	}
@@ -138,6 +224,14 @@ func (s *Store) locked(device string, change func(*deviceState) (bool, error)) e
 		return err
 	}
 	return writeAtomic(dir, "state.json", state)
+}
+
+func (s *Store) validBinding(state *deviceState, data []byte) bool {
+	if s.binding == nil {
+		return true
+	}
+	var counters struct{ Fence, Stopped *int64 }
+	return json.Unmarshal(data, &counters) == nil && counters.Fence != nil && counters.Stopped != nil && state.Binding != nil && *state.Binding == *s.binding && state.Device == s.binding.Device && state.Fence >= 0 && state.Stopped >= 0 && state.Stopped <= state.Fence
 }
 
 func writeAtomic(dir, name string, value any) error {
@@ -205,31 +299,60 @@ func (s *Store) Current(device string) (fence, stopped int64, err error) {
 // mount such as the boot server. Every write replaces the state file
 // atomically, so a reader sees one complete state or none.
 func (s *Store) Peek(device string) (fence, stopped int64, err error) {
+	report, err := s.PeekFence(device)
+	return report.Seen, report.Stopped, err
+}
+
+func (s *Store) PeekFence(device string) (custody.SiteFence, error) {
 	data, err := os.ReadFile(filepath.Join(s.deviceDir(device), "state.json"))
-	if os.IsNotExist(err) {
-		return 0, 0, nil
+	if os.IsNotExist(err) && s.binding == nil {
+		return custody.SiteFence{}, nil
 	}
 	if err != nil {
-		return 0, 0, err
+		return custody.SiteFence{}, err
 	}
 	var state deviceState
-	if err := json.Unmarshal(data, &state); err != nil || state.Device != device {
-		return 0, 0, errors.New("site: the Device's state is unreadable")
+	if err := json.Unmarshal(data, &state); err != nil || state.Device != device || !s.validBinding(&state, data) {
+		return custody.SiteFence{}, errors.New("site: the Device's state is unreadable")
 	}
-	return state.Fence, state.Stopped, nil
+	report := custody.SiteFence{Seen: state.Fence, Stopped: state.Stopped}
+	if admission := state.Admission; state.RecoveryDigest != "" && s.binding != nil && admission != nil && admission.Operation.Kind == "DeviceRecovery" && admission.Fence == state.Stopped && state.Fence == state.Stopped && s.binding.Accepts(*admission) {
+		digest, err := admission.Digest()
+		if err != nil {
+			return custody.SiteFence{}, err
+		}
+		if digest == state.RecoveryDigest {
+			report.RecoveryDigest = digest
+		}
+	}
+	return report, err
 }
 
 // ConfirmStopped records that no worker below fence still runs for the
 // Device. It is refused if fence is no longer the stored fence.
 func (s *Store) ConfirmStopped(device string, fence int64) error {
+	return s.confirmStopped(device, fence, "")
+}
+
+func (s *Store) confirmStopped(device string, fence int64, recoveryDigest string) error {
 	return s.locked(device, func(state *deviceState) (bool, error) {
 		if fence != state.Fence {
 			return false, ErrStaleFence
 		}
-		if state.Stopped >= fence {
+		if recoveryDigest != "" {
+			if state.Admission == nil {
+				return false, ErrStaleFence
+			}
+			retained, err := state.Admission.Digest()
+			if err != nil || retained != recoveryDigest {
+				return false, ErrStaleFence
+			}
+		}
+		if state.Stopped >= fence && (recoveryDigest == "" || state.RecoveryDigest == recoveryDigest) {
 			return false, nil
 		}
 		state.Stopped = fence
+		state.RecoveryDigest = recoveryDigest
 		return true, nil
 	})
 }
@@ -348,6 +471,17 @@ func (s *Store) PutRecord(device string, fence int64, collection, name string, v
 		dir := filepath.Join(s.deviceDir(device), collection)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return false, err
+		}
+		for _, parentPath := range []string{s.root, s.deviceDir(device)} {
+			parent, err := os.Open(parentPath)
+			if err != nil {
+				return false, err
+			}
+			syncErr := parent.Sync()
+			closeErr := parent.Close()
+			if err := errors.Join(syncErr, closeErr); err != nil {
+				return false, err
+			}
 		}
 		return false, writeAtomic(dir, name+".json", value)
 	})
