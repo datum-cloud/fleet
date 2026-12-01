@@ -48,4 +48,4 @@ jq -n --slurpfile base "$work/kea-dhcp4.conf" '{command:"config-set",arguments:$
 printf '%s\n' '{"command":"config-get"}' | docker exec -i "$container" /proof/control > "$work/config.json"
 jq -e '.arguments.Dhcp4.subnet4 | length == 1' "$work/config.json" >/dev/null
 echo 'PASS pinned Kea UNIX status-get, config-set, config-get as UID 100:GID 101, read-only root and zero capabilities'
-echo 'NOT TESTED: Fleet operation, IPAM allocation, authenticated feed, DHCP lease, withdrawal, GKE or DFW3'
+echo 'NOT TESTED: Fleet operation, IPAM allocation, authenticated feed, DHCP lease, withdrawal, or any real cluster or site'
