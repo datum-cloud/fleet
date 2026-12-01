@@ -25,6 +25,8 @@ import (
 	"go.datum.net/fleet/internal/site"
 )
 
+var memberProfile string
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "multi-plane command failed:", err)
@@ -68,6 +70,10 @@ func run() error {
 	clientCA := fs.String("client-ca", "", "CA that signs the site workers' client certificates (media-service)")
 	if err := fs.Parse(os.Args[2:]); err != nil {
 		return err
+	}
+	device := os.Getenv("FLEET_COMMISSIONING_DEVICE")
+	if memberProfile != "" && (memberProfile != "commissioning" || (os.Args[1] != "site-worker" && os.Args[1] != "site-observer") || !redfishMode() || *kubeconfig != "" || device == "" || *cell == "" || *cell != os.Getenv("FLEET_COMMISSIONING_CELL")) {
+		return errors.New("unsupported member command or enrollment")
 	}
 	switch os.Args[1] {
 	case "coordinator":
@@ -167,12 +173,28 @@ func run() error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	store, err := openStore()
+	var store *site.Store
+	binding := site.MemberBinding{Device: device, Cell: *cell, Project: os.Getenv("FLEET_SITE_PROJECT"), UID: os.Getenv("FLEET_COMMISSIONING_DEVICE_UID")}
+	if memberProfile == "commissioning" {
+		store, err = site.OpenRetainedStore(os.Getenv("FLEET_SITE_STATE"), binding)
+	} else {
+		store, err = openStore()
+	}
 	if err != nil {
 		return err
 	}
 	cellView := &coordination.Cell{API: api, Namespace: coordinationNamespace, Name: *cell}
+	if memberProfile == "commissioning" {
+		cellView.Member = &binding
+		cellView.MemberHandoff = *handoff
+	}
 	if os.Args[1] == "site-observer" {
+		if memberProfile == "commissioning" {
+			cellView.ReadBoot, err = memberBootReader(cfg, binding)
+			if err != nil {
+				return err
+			}
+		}
 		// The observer never runs work: it reports what the store holds and
 		// the enrollment's delivery declaration, read again on every pass.
 		cellView.Delivery = func() ([]custody.OfferedMethod, error) {
@@ -186,14 +208,7 @@ func run() error {
 			fmt.Fprintf(os.Stderr, "observer: handoff %s not published: %s\n", name, classify(err))
 		})
 	}
-	runner, err := siteRunner(ctx, cfg, *cell, store)
-	if err != nil {
-		return err
-	}
-	// The worker may get only its own assignment's payload object, which
-	// federation delivers beside the handoff.
-	runner.Payloads = coordination.HandoffPayloads{API: api, Namespace: coordinationNamespace, Cell: *cell}
-	err = cellView.Work(ctx, *handoff, runner)
+	err = runSiteWorker(ctx, cfg, cellView, *handoff, store)
 	fmt.Fprintf(os.Stderr, "site-worker: handoff %s: %s\n", *handoff, classify(err))
 	switch {
 	case err == nil, errors.Is(err, site.ErrAlreadyRunning):
@@ -203,6 +218,17 @@ func run() error {
 	}
 	os.Exit(exitRetry)
 	return nil
+}
+
+func runSiteWorker(ctx context.Context, config *rest.Config, cell *coordination.Cell, handoff string, store *site.Store) error {
+	return cell.WorkWithRunner(ctx, handoff, store, func() (*site.Runner, error) {
+		runner, err := siteRunner(ctx, config, cell.Name, store)
+		if err != nil {
+			return nil, err
+		}
+		runner.Payloads = coordination.HandoffPayloads{API: cell.API, Namespace: cell.Namespace, Cell: cell.Name}
+		return runner, nil
+	})
 }
 
 // phase runs one management phase until it converges, retrying pending

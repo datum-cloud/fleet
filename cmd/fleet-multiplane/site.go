@@ -10,12 +10,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"go.datum.net/fleet/internal/coordination"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
@@ -24,6 +26,52 @@ import (
 	"go.datum.net/fleet/internal/site/redfishwork"
 	"go.datum.net/fleet/internal/site/vmwork"
 )
+
+func memberBootReader(config *rest.Config, binding site.MemberBinding) (func(context.Context) (*coordination.CommissioningBoot, error), error) {
+	enrollment, err := redfish.ParseCommissioningEnrollment([]byte(os.Getenv("FLEET_REDFISH_ENROLLMENT")))
+	if err != nil {
+		return nil, err
+	}
+	target, found := enrollment.Target(binding.Device)
+	if !found || len(enrollment.Targets) != 1 || !strings.HasPrefix(target.Endpoint, "https://") {
+		return nil, errors.New("one enrolled HTTPS system is required")
+	}
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		return nil, err
+	}
+	reader, err := client.New(config, client.Options{Scheme: scheme})
+	if err != nil {
+		return nil, err
+	}
+	credentials := site.SecretCredentials{Reader: reader, Namespace: os.Getenv("FLEET_SITE_CREDENTIALS_NAMESPACE"), Project: binding.Project}
+	if credentials.Namespace == "" {
+		return nil, errors.New("credential namespace required")
+	}
+	return func(ctx context.Context) (*coordination.CommissioningBoot, error) {
+		cred, found, err := credentials.Lookup(ctx, binding.Device)
+		if err != nil || !found {
+			return nil, errors.New("device credential unavailable")
+		}
+		pin, err := redfish.ParsePin(cred.Pin)
+		if err != nil {
+			return nil, err
+		}
+		bmc, err := redfish.NewPinnedClient(target.Endpoint, cred.Username, cred.Password, pin, 5*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		at := time.Now().UTC()
+		system, err := bmc.Identify(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		if !system.ExplicitPXEOnce() {
+			return nil, errors.New("no explicit Pxe/Once capability")
+		}
+		return &coordination.CommissioningBoot{Target: "Pxe", Enabled: "Once", SystemUUID: system.UUID, Pin: pin, ObservedAt: at}, nil
+	}, nil
+}
 
 // The site's retained volume: the site store, the local VM disks, and the
 // installer artifacts baked into the site image.
@@ -161,12 +209,16 @@ func redfishConfig() (redfishwork.Config, redfish.Enrollment, error) {
 	if _, err := os.Stat(libvirtSocketDir); err == nil {
 		return redfishwork.Config{}, redfish.Enrollment{}, errors.New("a Redfish site refuses a mounted libvirt socket")
 	}
-	enrollment, err := redfish.ParseEnrollment([]byte(os.Getenv("FLEET_REDFISH_ENROLLMENT")))
+	parse := redfish.ParseEnrollment
+	if memberProfile == "commissioning" {
+		parse = redfish.ParseCommissioningEnrollment
+	}
+	enrollment, err := parse([]byte(os.Getenv("FLEET_REDFISH_ENROLLMENT")))
 	if err != nil {
 		return redfishwork.Config{}, redfish.Enrollment{}, err
 	}
 	console := os.Getenv("FLEET_REDFISH_CONSOLE")
-	if !filepath.IsAbs(console) {
+	if memberProfile != "commissioning" && !filepath.IsAbs(console) {
 		return redfishwork.Config{}, redfish.Enrollment{}, errors.New("FLEET_REDFISH_CONSOLE must be an absolute path")
 	}
 	boot, err := bootRoot()
@@ -227,6 +279,16 @@ func siteRunner(_ context.Context, config *rest.Config, cell string, store *site
 	if err != nil {
 		return nil, err
 	}
+	if memberProfile == "commissioning" {
+		target, found := enrollment.Target(os.Getenv("FLEET_COMMISSIONING_DEVICE"))
+		if !found || len(enrollment.Targets) != 1 || !strings.HasPrefix(target.Endpoint, "https://") {
+			return nil, errors.New("physical commissioning requires one enrolled HTTPS target")
+		}
+		work.BurnInReceipt, err = redfishwork.OpenReceiptReader(os.Getenv("FLEET_RECEIPT_ORIGIN"), os.Getenv("FLEET_RECEIPT_PKI"))
+		if err != nil {
+			return nil, err
+		}
+	}
 	namespace, project := os.Getenv("FLEET_SITE_CREDENTIALS_NAMESPACE"), os.Getenv("FLEET_SITE_PROJECT")
 	if namespace == "" || project == "" {
 		return nil, errors.New("FLEET_SITE_CREDENTIALS_NAMESPACE and FLEET_SITE_PROJECT name the per-Device credential Secrets")
@@ -244,6 +306,9 @@ func siteRunner(_ context.Context, config *rest.Config, cell string, store *site
 		targets[target.Device] = target
 	}
 	access := site.RedfishAccess{Credentials: site.SecretCredentials{Reader: reader, Namespace: namespace, Project: project}, Targets: targets}
+	if memberProfile == "commissioning" {
+		access.CommissioningDevice = os.Getenv("FLEET_COMMISSIONING_DEVICE")
+	}
 	// The site worker's media service identity is its own Secret, read under
 	// a grant of its own, never part of a Device's BMC credential.
 	if identity := os.Getenv("FLEET_SITE_WORKER_IDENTITY_NAMESPACE"); identity != "" {
@@ -257,6 +322,9 @@ func siteRunner(_ context.Context, config *rest.Config, cell string, store *site
 	}
 	_, burnIn, _ := strings.Cut(image, "@")
 	runner.Kinds = redfishKinds(work, burnIn)
+	if memberProfile == "commissioning" {
+		runner.Kinds = map[string]site.Kind{"DeviceCommissioning": runner.Kinds["DeviceCommissioning"]}
+	}
 	return runner, nil
 }
 

@@ -10,6 +10,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	kubejson "k8s.io/apimachinery/pkg/util/json"
 	"k8s.io/client-go/dynamic"
 
 	"go.datum.net/fleet/internal/custody"
@@ -25,11 +26,14 @@ var ErrNotDelivered = errors.New("coordination: the handoff is not an assignment
 // read only its own handoff; the observer is the only writer of handoff
 // status, and reports only what the site store holds.
 type Cell struct {
-	fixtureSeeds bool // Enabled only by in-package tests; never configurable by a deployment.
+	MemberHandoff string
+	ReadBoot      func(context.Context) (*CommissioningBoot, error)
+	fixtureSeeds  bool // Enabled only by in-package tests; never configurable by a deployment.
 
 	API       dynamic.Interface
 	Namespace string
 	Name      string
+	Member    *site.MemberBinding
 	Now       func() time.Time
 	// Delivery reads the site enrollment's delivery declaration, once per
 	// observer pass. An error publishes no declaration.
@@ -66,6 +70,9 @@ func (c *Cell) assignment(object *unstructured.Unstructured) (site.Assignment, S
 	if spec.Payload != want {
 		return site.Assignment{}, spec, ErrNotDelivered
 	}
+	if c.Member != nil && (c.Member.Cell != c.Name || !c.Member.Accepts(assignment)) {
+		return site.Assignment{}, spec, ErrNotDelivered
+	}
 	return assignment, spec, nil
 }
 
@@ -73,6 +80,16 @@ func (c *Cell) assignment(object *unstructured.Unstructured) (site.Assignment, S
 // DeviceRecovery only raises the fence and confirms the older worker
 // stopped. Work never writes status.
 func (c *Cell) Work(ctx context.Context, name string, runner *site.Runner) error {
+	if runner == nil {
+		return ErrNotDelivered
+	}
+	return c.WorkWithRunner(ctx, name, runner.Store, func() (*site.Runner, error) { return runner, nil })
+}
+
+func (c *Cell) WorkWithRunner(ctx context.Context, name string, store *site.Store, configure func() (*site.Runner, error)) error {
+	if c.Member != nil && c.MemberHandoff != "" && c.MemberHandoff != name {
+		return ErrNotDelivered
+	}
 	object, err := c.api().Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return err
@@ -83,6 +100,29 @@ func (c *Cell) Work(ctx context.Context, name string, runner *site.Runner) error
 	}
 	if !c.fixtureSeeds && assignment.Sealed() != nil {
 		return ErrBootstrapUnsupported
+	}
+	if c.Member != nil {
+		if store == nil || !store.BoundTo(*c.Member) {
+			return ErrNotDelivered
+		}
+		if assignment.Operation.Kind == "DeviceRecovery" {
+			return (&site.Runner{Store: store, Site: c.Name, Now: c.Now}).Fence(ctx, assignment)
+		}
+	}
+	if configure == nil {
+		return ErrNotDelivered
+	}
+	runner, err := configure()
+	if err != nil {
+		return err
+	}
+	if runner == nil || runner.Store == nil || runner.Store != store {
+		return ErrNotDelivered
+	}
+	if c.Member != nil {
+		if err := store.RetainCommissioning(assignment); err != nil {
+			return err
+		}
 	}
 	if assignment.Operation.Kind == "DeviceRecovery" {
 		return runner.Fence(ctx, assignment)
@@ -154,6 +194,9 @@ func (HandoffPayloads) Prune(context.Context, string) error { return nil }
 
 // declaration reads the delivery declaration for one pass, or nil.
 func (c *Cell) declaration() (*DeliveryDeclaration, error) {
+	if c.Member != nil {
+		return nil, nil
+	}
 	if c.Delivery == nil {
 		return nil, errors.New("coordination: the cell has no delivery declaration")
 	}
@@ -178,7 +221,7 @@ func (c *Cell) Publish(ctx context.Context, object *unstructured.Unstructured, s
 }
 
 func (c *Cell) publish(ctx context.Context, object *unstructured.Unstructured, store *site.Store, results *site.Results, declared *DeliveryDeclaration) error {
-	observation := Observation{Cell: c.Name, ObservedAt: c.now()}
+	observation := Observation{Cell: c.Name}
 	var device string
 	switch object.GetLabels()[RoleLabel] {
 	case RoleAssignment:
@@ -207,20 +250,39 @@ func (c *Cell) publish(ctx context.Context, object *unstructured.Unstructured, s
 			return ErrNotDelivered
 		}
 		device, observation.Delivery = spec.Device, declared
+		if c.Member != nil {
+			if device != c.Member.Device || c.Name != c.Member.Cell || object.GetDeletionTimestamp() != nil {
+				return ErrNotDelivered
+			}
+			observation.ProviderProject, observation.DeviceUID, observation.Delivery = c.Member.Project, c.Member.UID, nil
+			if c.ReadBoot != nil {
+				boot, err := c.ReadBoot(ctx)
+				if err == nil {
+					observation.CommissioningBoot = boot
+				}
+			}
+		}
 	default:
 		return ErrNotDelivered
 	}
-	seen, stopped, err := store.Peek(device)
+	report, err := store.PeekFence(device)
 	if err != nil {
 		return err
 	}
-	observation.Fence = FenceReport{Seen: seen, Stopped: stopped}
+	observation.Fence = FenceReport{Seen: report.Seen, Stopped: report.Stopped}
+	if c.Member != nil && object.GetLabels()[RoleLabel] == RoleReport {
+		if report.RecoveryDigest != "" && !store.BoundTo(*c.Member) {
+			return ErrNotDelivered
+		}
+		observation.Fence.RecoveryDigest = report.RecoveryDigest
+	}
+	observation.ObservedAt = c.now()
 	data, err := json.Marshal(CellStatus{Observation: &observation})
 	if err != nil {
 		return err
 	}
 	var status map[string]any
-	if err := json.Unmarshal(data, &status); err != nil {
+	if err := kubejson.Unmarshal(data, &status); err != nil {
 		return err
 	}
 	object.Object["status"] = status
@@ -233,18 +295,34 @@ func (c *Cell) publish(ctx context.Context, object *unstructured.Unstructured, s
 // handoff contents.
 func (c *Cell) Observe(ctx context.Context, interval time.Duration, store *site.Store, results *site.Results, onError func(string, error)) error {
 	for {
-		list, err := c.api().List(ctx, metav1.ListOptions{LabelSelector: CellLabel + "=" + c.Name})
-		if err != nil {
-			onError("", err)
-		} else {
-			// One read per pass, so an invalid declaration is reported once.
-			declared, err := c.declaration()
-			if err != nil {
-				onError("delivery declaration", err)
+		if c.Member != nil {
+			names := []string{ReportName(c.Member.Device)}
+			if c.MemberHandoff != "" {
+				names = append(names, c.MemberHandoff)
 			}
-			for index := range list.Items {
-				if err := c.publish(ctx, &list.Items[index], store, results, declared); err != nil {
-					onError(list.Items[index].GetName(), err)
+			for _, name := range names {
+				obj, err := c.api().Get(ctx, name, metav1.GetOptions{})
+				if err == nil {
+					err = c.publish(ctx, obj, store, results, nil)
+				}
+				if err != nil {
+					onError(name, err)
+				}
+			}
+		} else {
+			list, err := c.api().List(ctx, metav1.ListOptions{LabelSelector: CellLabel + "=" + c.Name})
+			if err != nil {
+				onError("", err)
+			} else {
+				// One read per pass, so an invalid declaration is reported once.
+				declared, err := c.declaration()
+				if err != nil {
+					onError("delivery declaration", err)
+				}
+				for index := range list.Items {
+					if err := c.publish(ctx, &list.Items[index], store, results, declared); err != nil {
+						onError(list.Items[index].GetName(), err)
+					}
 				}
 			}
 		}

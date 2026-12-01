@@ -54,6 +54,7 @@ var (
 
 // Config is what both kinds read at the site.
 type Config struct {
+	BurnInReceipt           ReceiptReader
 	RuntimeHandoff          RuntimeHandoff
 	fixtureRuntimeTransport bool
 	BootScope               string
@@ -656,7 +657,7 @@ func (c Config) started(ctx context.Context, work *site.Work, boot Boot, ph phas
 	if err != nil {
 		return false, err
 	}
-	seen, err := c.receipts(work, boot, ph)
+	seen, err := c.receipts(ctx, work, boot, ph)
 	if err != nil {
 		return false, err
 	}
@@ -688,7 +689,7 @@ func (c Config) complete(ctx context.Context, work *site.Work, boot Boot, ph pha
 		default:
 			failingSince = time.Time{}
 			at := work.Store().Now()
-			seen, err := c.receipts(work, boot, ph)
+			seen, err := c.receipts(ctx, work, boot, ph)
 			if err != nil {
 				return err
 			}
@@ -729,7 +730,17 @@ func (c Config) complete(ctx context.Context, work *site.Work, boot Boot, ph pha
 
 // receipts counts exact receipt lines for this operation on the console.
 // More than one means the phase ran twice, which never succeeds.
-func (c Config) receipts(work *site.Work, boot Boot, ph phase) (int, error) {
+func (c Config) receipts(ctx context.Context, work *site.Work, boot Boot, ph phase) (int, error) {
+	if c.BurnInReceipt != nil {
+		if ph.name != burnInPhase.name {
+			return 0, errors.New("physical receipts support only burn-in")
+		}
+		result, err := c.retainedReceipt(ctx, work, boot)
+		if err != nil || result == "" {
+			return 0, err
+		}
+		return 1, nil
+	}
 	data, err := os.ReadFile(filepath.Join(c.ConsoleRoot, filepath.Base(conn(work).Target.Console)))
 	if os.IsNotExist(err) {
 		return 0, nil
@@ -752,7 +763,7 @@ func (c Config) receipts(work *site.Work, boot Boot, ph phase) (int, error) {
 		}
 	}
 	if ph.name == "disk" {
-		installed, err := c.receipts(work, boot, installPhases[0])
+		installed, err := c.receipts(ctx, work, boot, installPhases[0])
 		if err != nil {
 			return 0, err
 		}

@@ -255,8 +255,11 @@ type System struct {
 	// from its BootSourceOverrideMode. Empty when it reports neither.
 	BootMode string `json:"bootMode,omitempty"`
 	// noOnce records that the System does not offer a one-time override.
-	noOnce bool
+	noOnce       bool
+	qualifiedPXE bool
 }
+
+func (s System) ExplicitPXEOnce() bool { return s.qualifiedPXE }
 
 // OffersOnce reports whether the System offers a one-time boot override.
 func (s System) OffersOnce() bool { return !s.noOnce }
@@ -282,6 +285,7 @@ type resetAction struct {
 		} `json:"#ComputerSystem.Reset"`
 	}
 	Boot struct {
+		Targets []string  `json:"BootSourceOverrideTarget@Redfish.AllowableValues"`
 		Enabled *[]string `json:"BootSourceOverrideEnabled@Redfish.AllowableValues"`
 	}
 }
@@ -378,6 +382,8 @@ func (c *Client) Identify(ctx context.Context, t Target) (System, error) {
 		sys.BootTargets = append(sys.BootTargets, string(b))
 	}
 	sys.noOnce = raw.Boot.Enabled != nil && !contains(*raw.Boot.Enabled, "Once")
+	sys.qualifiedPXE = raw.Boot.Enabled != nil && contains(*raw.Boot.Enabled, "Once") && contains(raw.Boot.Targets, "Pxe")
+	sys.UUID = s.UUID
 	switch s.Boot.BootSourceOverrideMode {
 	case "UEFI":
 		sys.BootMode = "UEFI"
