@@ -39,10 +39,11 @@ var (
 // SiteResult is what a site reports for one operation. It always carries the
 // operation's fence.
 type SiteResult struct {
-	Site      string                 `json:"site"`
-	Device    string                 `json:"device"`
-	Operation ops.OperationReference `json:"operation"`
-	Fence     int64                  `json:"fence"`
+	AssignmentDigest string                 `json:"assignmentDigest,omitempty"`
+	Site             string                 `json:"site"`
+	Device           string                 `json:"device"`
+	Operation        ops.OperationReference `json:"operation"`
+	Fence            int64                  `json:"fence"`
 	// Phase is Dispatched, Verifying, Succeeded, Failed or OutcomeUnknown.
 	Phase   ops.Phase `json:"phase"`
 	Reason  string    `json:"reason,omitempty"`
@@ -126,7 +127,27 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 		if last := spec.LastResult; active == nil && last != nil && last.OperationReference == result.Operation && last.Fence == result.Fence && last.Phase == result.Phase {
 			return errNoChange
 		}
-		if active == nil || active.OperationReference != result.Operation || active.Fence != result.Fence || kind == nil || !kind.Effectful {
+		matches := active != nil && active.OperationReference == result.Operation && active.Fence == result.Fence && kind != nil && kind.Effectful
+		if matches && (active.Snapshot.Extra[PhysicalRouteKey] != "" || result.AssignmentDigest != "") {
+			guard, ok := c.Sites.(interface {
+				MatchesResult(context.Context, *ops.DeviceCustody, ops.Operation, SiteResult) (bool, error)
+			})
+			matches = false
+			if ok {
+				current, _, err := c.get(ctx, active.OperationReference, active.Fence)
+				if err != nil {
+					return err
+				}
+				if current != nil {
+					operation = current
+					matches, err = guard.MatchesResult(ctx, custody, current, result)
+					if err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if !matches {
 			stale = true
 			count := int64(1)
 			if spec.RejectedResults != nil {

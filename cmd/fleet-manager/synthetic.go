@@ -65,7 +65,7 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	sites := &delivery.Sites{Sites: map[string]delivery.Site{}, Devices: map[string][]string{}}
+	sites := &delivery.Sites{Registry: registry, Reader: coordinatorClient, Sites: map[string]delivery.Site{}, Devices: map[string][]string{}}
 	var enrollment fixture.Enrollment
 	if flags.syntheticStaging {
 		enrollment, err = readEnrollment(flags.syntheticEnrollmentFile)
@@ -86,7 +86,7 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 		}
 	}
 	if physical != nil {
-		if err := physical.connect(sites); err != nil {
+		if err := physical.connect(sites, coordinatorClient); err != nil {
 			return nil, nil, nil, err
 		}
 	}

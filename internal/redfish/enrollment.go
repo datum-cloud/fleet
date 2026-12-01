@@ -71,7 +71,7 @@ func ParseEnrollment(b []byte) (Enrollment, error) {
 	var e Enrollment
 	d := json.NewDecoder(strings.NewReader(string(b)))
 	d.DisallowUnknownFields()
-	if err := d.Decode(&e); err != nil || len(e.Targets) == 0 || (e.DHCP != DHCPStatic && e.DHCP != DHCPSynced) {
+	if err := d.Decode(&e); err != nil || (e.DHCP != DHCPStatic && e.DHCP != DHCPSynced) {
 		return Enrollment{}, errors.New("invalid Redfish enrollment")
 	}
 	if err := checkInstances(e.DHCP, e.DHCPInstances); err != nil {

@@ -24,7 +24,7 @@ import (
 // framework's Report implements it for one site; tests supply a fake.
 type Sites interface {
 	// Serving returns the sites explicitly configured to serve the Device.
-	// The coordinator never infers a site from placement.
+	// The provider resolves placement for physical Devices.
 	Serving(device *inventory.Device) []string
 	// Fence returns the site's fence report for the Device, and false if
 	// the site has not reported one.
@@ -34,6 +34,16 @@ type Sites interface {
 	// them for the Device. It returns false when the site has not reported
 	// a current declaration: the coordinator then decides nothing on it.
 	DeliveryMethods(ctx context.Context, site string, device *inventory.Device) ([]OfferedMethod, bool, error)
+}
+
+const PhysicalRouteKey = "physicalRoute"
+const PhysicalOperationUIDKey = "physicalOperationUID"
+const PhysicalCustodyUIDKey = "physicalCustodyUID"
+
+type routeAuthority interface {
+	RequiresFence(*inventory.Device) bool
+	AdmissionRoute(context.Context, *inventory.Device, ops.Operation) (string, bool)
+	Current(context.Context, *inventory.Device, ops.DeviceSnapshot) bool
 }
 
 // PayloadCarriers is implemented by Sites that can tell whether every site
@@ -431,6 +441,9 @@ func (c *Coordinator) progressActive(ctx context.Context, custody *ops.DeviceCus
 	if kind.Effectful {
 		return Outcome{RequeueAfter: due.Sub(now)}, nil
 	}
+	if guard, ok := c.Sites.(routeAuthority); ok && !guard.Current(ctx, device, active.Snapshot) {
+		return Outcome{RequeueAfter: min(due.Sub(now), 5*time.Second)}, nil
+	}
 	confirmed, highest, ok, err := c.siteFence(ctx, device, active.Fence)
 	if err != nil || !ok {
 		return Outcome{RequeueAfter: min(due.Sub(now), 5*time.Second)}, err
@@ -439,7 +452,7 @@ func (c *Coordinator) progressActive(ctx context.Context, custody *ops.DeviceCus
 	if err != nil {
 		return Outcome{}, err
 	}
-	if operation == nil {
+	if operation == nil || (active.Snapshot.Extra[PhysicalRouteKey] != "" && (custody.UID == "" || active.Snapshot.Extra[PhysicalCustodyUIDKey] != string(custody.UID) || active.Snapshot.Extra[PhysicalOperationUIDKey] != string(operation.GetUID()))) {
 		c.finishActive(custody, active, ops.PhaseCancelled, ReasonWithdrawn, "the operation was deleted before it was applied", nil)
 		return c.writeCustody(ctx, custody)
 	}
@@ -495,10 +508,19 @@ func (c *Coordinator) siteFence(ctx context.Context, device *inventory.Device, f
 // siteSeen returns the highest fence any serving site reports having seen.
 func (c *Coordinator) siteSeen(ctx context.Context, device *inventory.Device) (int64, error) {
 	var highest int64
-	for _, site := range c.Sites.Serving(device) {
+	sites := c.Sites.Serving(device)
+	if guard, ok := c.Sites.(routeAuthority); ok && guard.RequiresFence(device) && len(sites) == 0 {
+		return 0, errors.New("no current physical site")
+	}
+	for _, site := range sites {
 		report, reported, err := c.Sites.Fence(ctx, site, device)
 		if err != nil {
 			return 0, err
+		}
+		if !reported {
+			if guard, ok := c.Sites.(routeAuthority); ok && guard.RequiresFence(device) {
+				return 0, errors.New("physical fence is not current")
+			}
 		}
 		if reported {
 			highest = max(highest, report.Seen, report.Stopped)
@@ -1012,6 +1034,21 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 	spec := &custody.Spec
 	// The fence rises above every fence a site has seen, so a site report at
 	// or above it proves the site received this admission.
+	if guard, ok := c.Sites.(routeAuthority); ok {
+		token, allowed := guard.AdmissionRoute(ctx, current, operation)
+		if !allowed {
+			changed, err := c.mark(ctx, operation, decision{phase: ops.PhaseFailed, reason: ReasonSiteNotConfirmed, message: "operation predates the current confirmed physical route or placement is unresolved; submit a new operation"})
+			return Outcome{Changed: changed}, err
+		}
+		if token != "" {
+			if d.extra == nil {
+				d.extra = map[string]string{}
+			}
+			d.extra[PhysicalRouteKey] = token
+			d.extra[PhysicalOperationUIDKey] = string(operation.GetUID())
+			d.extra[PhysicalCustodyUIDKey] = string(custody.UID)
+		}
+	}
 	seen, err := c.siteSeen(ctx, device)
 	if err != nil {
 		return Outcome{}, err

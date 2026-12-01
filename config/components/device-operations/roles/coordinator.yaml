@@ -8,6 +8,10 @@ metadata:
 spec:
   launchStage: Alpha
   includedPermissions:
+    - fleet.datumapis.com/sites.list
+    - fleet.datumapis.com/deviceclaims.get
+    - fleet.datumapis.com/racks.get
+    - fleet.datumapis.com/facilities.get
     - fleet.datumapis.com/devicecustodies.get
     - fleet.datumapis.com/devicecustodies.list
     - fleet.datumapis.com/devicecustodies.watch

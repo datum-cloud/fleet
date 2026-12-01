@@ -13,6 +13,9 @@ import (
 	"slices"
 	"time"
 
+	"sync"
+
+	"github.com/google/uuid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -42,19 +45,25 @@ type Site interface {
 	DeliveryMethods(ctx context.Context, device string) ([]custody.OfferedMethod, bool, error)
 }
 
-// Sites is the coordinator's explicit site configuration: which sites serve
-// which Device. Inventory does not yet record a Device's sites, so this is
-// configuration, never inferred from placement.
+// Sites routes explicit fixtures separately from placement-resolved physical Devices.
 type Sites struct {
 	Sites map[string]Site
 	// Devices maps a Device name to the names of the sites serving it.
-	Devices    map[string][]string
-	DeviceUIDs map[string]types.UID
+	Devices      map[string][]string
+	PhysicalCell string
+	Reader       client.Reader
+	Registry     *custody.Registry
+	Resolve      func(context.Context, *inventory.Device) string
+	mu           sync.Mutex
+	routes       map[string]observedRoute
 }
 
 // DeliveryMethods reads the site's own declaration, from its enrollment, as
 // the site reports it. The coordinator keeps no copy.
 func (s *Sites) DeliveryMethods(ctx context.Context, name string, device *inventory.Device) ([]custody.OfferedMethod, bool, error) {
+	if name == s.PhysicalCell && s.physical(device) {
+		return nil, false, nil
+	}
 	remote, ok := s.Sites[name]
 	if !ok {
 		return nil, false, nil
@@ -68,7 +77,12 @@ var (
 )
 
 func (s *Sites) Serving(device *inventory.Device) []string {
-	if uid, pinned := s.DeviceUIDs[device.Name]; pinned && uid != device.UID {
+	if s.Resolve != nil && len(s.Devices[device.Name]) == 0 {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if r := s.routes[device.Name]; r.key != "" && r.uid == string(device.UID) {
+			return []string{s.PhysicalCell}
+		}
 		return nil
 	}
 	var out []string
@@ -106,11 +120,37 @@ func (s *Sites) CarriesPayloads(device *inventory.Device) bool {
 }
 
 func (s *Sites) Fence(ctx context.Context, name string, device *inventory.Device) (custody.SiteFence, bool, error) {
+	if name == s.PhysicalCell && s.physical(device) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.physicalFenceLocked(ctx, device)
+	}
 	remote, ok := s.Sites[name]
 	if !ok {
 		return custody.SiteFence{}, false, nil
 	}
 	return remote.Fence(ctx, device.Namespace+"/"+device.Name)
+}
+
+func (s *Sites) physicalFenceLocked(ctx context.Context, device *inventory.Device) (custody.SiteFence, bool, error) {
+	bound, ok := s.Sites[s.PhysicalCell].(interface {
+		PhysicalFence(context.Context, string, types.UID) (custody.SiteFence, bool, error)
+	})
+	var report custody.SiteFence
+	var err error
+	if ok {
+		report, ok, err = bound.PhysicalFence(ctx, device.Namespace+"/"+device.Name, device.UID)
+	}
+	route := s.routes[device.Name]
+	if !ok || err != nil || report.Stopped < 0 || report.Seen < report.Stopped || (route.uid == string(device.UID) && (report.Seen < route.report.Seen || report.Stopped < route.report.Stopped)) {
+		delete(s.routes, device.Name)
+		return custody.SiteFence{}, false, err
+	}
+	if route.key != "" && route.uid == string(device.UID) {
+		route.report = report
+		s.routes[device.Name] = route
+	}
+	return report, true, nil
 }
 
 // Assignment builds the assignment for the active operation from custody
@@ -203,8 +243,26 @@ func (c *Courier) Deliver(ctx context.Context, name string) error {
 	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: name}, device); err != nil {
 		return err
 	}
-	if uid, pinned := c.Sites.DeviceUIDs[name]; pinned && (device.UID != uid || state.Labels[ops.LabelDeviceUID] != string(uid)) {
-		return errors.New("delivery: custody and Device must match the enrolled incarnation")
+	if !c.Sites.Current(ctx, device, active.Snapshot) {
+		return errors.New("delivery: admission is not for the current route")
+	}
+	if c.Sites.physical(device) {
+		if !physicalOperation(operation) || !physicalLifetime(state, operation) {
+			return errors.New("delivery: physical operation does not match custody admission")
+		}
+		if state.Labels[ops.LabelDeviceUID] != string(device.UID) || operation.GetLabels()[ops.LabelDeviceUID] != string(device.UID) {
+			return errors.New("delivery: Device lifetime mismatch")
+		}
+		report, ok, err := c.Sites.Fence(ctx, c.Sites.PhysicalCell, device)
+		if err != nil {
+			return err
+		}
+		if !ok || report.Seen > active.Fence {
+			return errors.New("delivery: physical fence unavailable or superseded")
+		}
+		if report.Stopped == active.Fence {
+			return nil
+		}
 	}
 	var failed error
 	for _, serving := range c.Sites.Serving(device) {
@@ -272,17 +330,22 @@ func (c *Courier) Collect(ctx context.Context) error {
 			continue
 		}
 		for _, stored := range held {
-			if stored.Device != c.Namespace+"/"+stored.Result.Device || !slices.Contains(c.Sites.Devices[stored.Result.Device], name) {
+			if stored.Device != c.Namespace+"/"+stored.Result.Device || (name != c.Sites.PhysicalCell && !slices.Contains(c.Sites.Devices[stored.Result.Device], name)) {
 				failed = errors.Join(failed, fmt.Errorf("result from %s is outside its Device enrollment", name))
 				continue
 			}
-			if _, pinned := c.Sites.DeviceUIDs[stored.Result.Device]; pinned {
+			if name == c.Sites.PhysicalCell {
 				device := &inventory.Device{}
 				if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: stored.Result.Device}, device); err != nil {
 					failed = errors.Join(failed, err)
 					continue
 				}
-				if !slices.Contains(c.Sites.Serving(device), name) {
+				state := &ops.DeviceCustody{}
+				if err := c.Client.Get(ctx, client.ObjectKeyFromObject(device), state); err != nil {
+					failed = errors.Join(failed, err)
+					continue
+				}
+				if !c.Sites.physical(device) || state.Labels[ops.LabelDeviceUID] != string(device.UID) || (state.Spec.ActiveOperation != nil && !c.Sites.Current(ctx, device, state.Spec.ActiveOperation.Snapshot)) {
 					failed = errors.Join(failed, errors.New("result Device no longer matches enrollment"))
 					continue
 				}
@@ -341,6 +404,7 @@ func (l *Loop) Pass(ctx context.Context) error {
 	}
 	for _, device := range devices.Items {
 		names[device.Name] = true
+		l.Courier.Sites.observe(ctx, &device)
 	}
 	var custodies ops.DeviceCustodyList
 	if err := l.Client.List(ctx, &custodies, client.InNamespace(l.Namespace)); err != nil {
@@ -421,3 +485,109 @@ func (l *Loop) Run(ctx context.Context) error {
 		}
 	}
 }
+
+type observedRoute struct {
+	uid, key, token string
+	report          custody.SiteFence
+	preexisting     map[types.UID]bool
+}
+
+func (s *Sites) physical(d *inventory.Device) bool {
+	return s.Resolve != nil && len(s.Devices[d.Name]) == 0
+}
+func (s *Sites) observe(ctx context.Context, d *inventory.Device) observedRoute {
+	if !s.physical(d) {
+		return observedRoute{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := s.Resolve(ctx, d)
+	var report custody.SiteFence
+	if key != "" {
+		var reported bool
+		var err error
+		report, reported, err = s.physicalFenceLocked(ctx, d)
+		if err != nil || !reported {
+			key = ""
+		}
+	}
+	if key == "" {
+		delete(s.routes, d.Name)
+		return observedRoute{}
+	}
+	if r := s.routes[d.Name]; r.key == key && r.uid == string(d.UID) {
+		return r
+	}
+	preexisting := map[types.UID]bool{}
+	for _, kind := range s.Registry.Kinds() {
+		list := kind.NewList()
+		if err := s.Reader.List(ctx, list, client.InNamespace(d.Namespace)); err != nil {
+			delete(s.routes, d.Name)
+			return observedRoute{}
+		}
+		for _, operation := range kind.Items(list) {
+			if operation.Envelope().DeviceRef.Name == d.Name {
+				preexisting[operation.GetUID()] = true
+			}
+		}
+	}
+	r := observedRoute{uid: string(d.UID), key: key, token: uuid.NewString(), report: report, preexisting: preexisting}
+	if s.routes == nil {
+		s.routes = map[string]observedRoute{}
+	}
+	s.routes[d.Name] = r
+	return r
+}
+func (s *Sites) AdmissionRoute(ctx context.Context, d *inventory.Device, operation ops.Operation) (string, bool) {
+	if !s.physical(d) {
+		return "", true
+	}
+	if !physicalOperation(operation) {
+		return "", false
+	}
+	r := s.observe(ctx, d)
+	return r.token, r.key != "" && operation.GetUID() != "" && !r.preexisting[operation.GetUID()]
+}
+
+func physicalOperation(operation ops.Operation) bool {
+	switch request := operation.(type) {
+	case *ops.DevicePowerOperation:
+		return true
+	case *ops.DeviceRecovery:
+		return request.Spec.Decision == ops.DecisionSettle && request.Spec.Hold != nil && request.Spec.Hold.Kind == "DevicePowerOperation"
+	}
+	return false
+}
+
+func physicalLifetime(state *ops.DeviceCustody, operation ops.Operation) bool {
+	extra := state.Spec.ActiveOperation.Snapshot.Extra
+	return state.UID != "" && extra[custody.PhysicalCustodyUIDKey] == string(state.UID) && operation.GetUID() != "" && extra[custody.PhysicalOperationUIDKey] == string(operation.GetUID())
+}
+
+func (s *Sites) MatchesResult(ctx context.Context, state *ops.DeviceCustody, operation ops.Operation, result custody.SiteResult) (bool, error) {
+	if result.AssignmentDigest == "" || result.Site != s.PhysicalCell || !physicalLifetime(state, operation) {
+		return false, nil
+	}
+	device := &inventory.Device{}
+	if err := s.Reader.Get(ctx, client.ObjectKeyFromObject(state), device); err != nil {
+		return false, err
+	}
+	if !s.physical(device) || state.Labels[ops.LabelDeviceUID] != string(device.UID) || operation.GetLabels()[ops.LabelDeviceUID] != string(device.UID) || !s.Current(ctx, device, state.Spec.ActiveOperation.Snapshot) {
+		return false, nil
+	}
+	assignment, err := Assignment(state, operation)
+	if err != nil {
+		return false, err
+	}
+	digest, err := assignment.Digest()
+	return digest == result.AssignmentDigest, err
+}
+func (s *Sites) Current(ctx context.Context, d *inventory.Device, snapshot ops.DeviceSnapshot) bool {
+	token := snapshot.Extra[custody.PhysicalRouteKey]
+	if !s.physical(d) {
+		return token == ""
+	}
+	return token != "" && token == s.observe(ctx, d).token
+}
+
+func (s *Sites) RequiresFence(device *inventory.Device) bool { return s.physical(device) }

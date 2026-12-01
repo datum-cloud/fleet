@@ -203,6 +203,25 @@ func newFixture(t *testing.T, uuid string) *fixture {
 
 func (f *fixture) access() *RedfishAccess { return f.runner.Access.(*RedfishAccess) }
 
+func TestRegisteredPowerTargetNeedsNoStaticTarget(t *testing.T) {
+	fixture := newFixture(t, testUUID)
+	fixture.access().Targets = StaticTargets{}
+	assignment := fixture.assignment(1, "physical")
+	assignment.Operation.Kind = "DevicePowerOperation"
+	assignment.Snapshot.Extra = map[string]string{custody.PhysicalRouteKey: "route", custody.SnapshotSystemID: "A"}
+	if _, refusal := fixture.access().Prepare(context.Background(), assignment); refusal != nil {
+		t.Fatal(refusal)
+	}
+	assignment.Snapshot.Extra[custody.SnapshotSystemID] = "other"
+	if _, refusal := fixture.access().Prepare(context.Background(), assignment); refusal == nil || refusal.Reason != custody.ReasonDeviceIdentityMismatch {
+		t.Fatal("wrong Redfish system accepted", refusal)
+	}
+	delete(assignment.Snapshot.Extra, custody.PhysicalRouteKey)
+	if _, refusal := fixture.access().Prepare(context.Background(), assignment); refusal == nil || refusal.Reason != ReasonNotEnrolled {
+		t.Fatal("fixture used physical routing", refusal)
+	}
+}
+
 // testKey is the site key of the fixture's installation at fence.
 func testKey(fence int64, uid string) string {
 	return custody.OperationKey(ops.OperationReference{Kind: "DeviceInstallation", Name: "alloc-example-install-" + uid}, fence)

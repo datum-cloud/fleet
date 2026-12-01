@@ -180,9 +180,10 @@ func newObject(namespace, name, role string, spec Spec) *unstructured.Unstructur
 type Hub struct {
 	fixtureSeeds bool // Enabled only by in-package tests; never configurable by a deployment.
 
-	API       dynamic.Interface
-	Namespace string
-	Cell      string
+	API             dynamic.Interface
+	ProviderProject string
+	Namespace       string
+	Cell            string
 	// MaxAge is how old a fence report may be. A result is a durable fact
 	// and has no age limit.
 	MaxAge time.Duration
@@ -330,6 +331,33 @@ func (h *Hub) Fence(ctx context.Context, device string) (custody.SiteFence, bool
 	return custody.SiteFence{Seen: observation.Fence.Seen, Stopped: observation.Fence.Stopped}, true, nil
 }
 
+func (h *Hub) PhysicalFence(ctx context.Context, device string, uid types.UID) (custody.SiteFence, bool, error) {
+	if h.ProviderProject == "" || uid == "" || h.MaxAge <= 0 {
+		return custody.SiteFence{}, false, nil
+	}
+	report, err := h.api().Get(ctx, ReportName(device), metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return custody.SiteFence{}, false, nil
+	}
+	if err != nil {
+		return custody.SiteFence{}, false, err
+	}
+	spec, observed, err := h.reflected(report)
+	if err != nil || spec != (Spec{Cell: h.Cell, Device: device}) || report.GetDeletionTimestamp() != nil || report.GetLabels()[RoleLabel] != RoleReport || report.GetLabels()[CellLabel] != h.Cell || observed.AssignmentDigest != "" || observed.Result != nil || observed.Delivery != nil || h.now().Sub(observed.ObservedAt) > h.MaxAge {
+		return custody.SiteFence{}, false, nil
+	}
+	reflected, _, _ := unstructured.NestedSlice(report.Object, "status", "reflected")
+	member, _ := reflected[0].(map[string]any)
+	project, _, _ := unstructured.NestedString(member, "observation", "providerProject")
+	lifetime, _, _ := unstructured.NestedString(member, "observation", "deviceUID")
+	seen, hasSeen, _ := unstructured.NestedInt64(member, "observation", "fence", "seen")
+	stopped, hasStopped, _ := unstructured.NestedInt64(member, "observation", "fence", "stopped")
+	if project != h.ProviderProject || lifetime != string(uid) || !hasSeen || !hasStopped || stopped < 0 || seen < stopped {
+		return custody.SiteFence{}, false, nil
+	}
+	return custody.SiteFence{Seen: seen, Stopped: stopped}, true, nil
+}
+
 // DeliveryMethods reads the site's delivery declaration from the Device's
 // report handoff. A missing, stale or foreign report, or one with no valid
 // declaration, is no declaration: the coordinator then decides nothing.
@@ -367,6 +395,9 @@ func (h *Hub) Results(ctx context.Context) ([]site.Stored, error) {
 			continue
 		}
 		result := *observation.Result
+		if assignment.Snapshot.Extra[custody.PhysicalRouteKey] != "" && result.AssignmentDigest != observation.AssignmentDigest {
+			continue
+		}
 		if result.Operation != assignment.Operation || result.Fence != assignment.Fence || spec.Device != namespaceOf(spec.Device)+"/"+result.Device {
 			continue
 		}
