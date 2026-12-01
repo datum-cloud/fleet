@@ -1,0 +1,18 @@
+[Unit]
+Description=Fleet private-medium runtime installer
+Wants=network-online.target
+After=network-online.target systemd-udev-settle.service
+Requires=systemd-udev-settle.service
+ConditionPathExists=/sys/firmware/efi
+
+[Service]
+Type=oneshot
+UMask=0077
+PrivateMounts=yes
+ExecStart=/bin/sh /opt/fleet/runtime-install-delivery/start-install.sh
+TimeoutStartSec=30min
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

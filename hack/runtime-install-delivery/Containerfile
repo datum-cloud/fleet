@@ -1,0 +1,13 @@
+FROM --platform=linux/amd64 debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS installer
+RUN printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d && chmod 755 /usr/sbin/policy-rc.d && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd-sysv systemd-resolved udev linux-image-amd64 live-boot initramfs-tools python3 openssh-client iproute2 grub-efi-amd64-bin grub-pc-bin grub2-common e2fsprogs dosfstools util-linux fdisk ca-certificates squashfs-tools xorriso mtools && rm -rf /var/lib/apt/lists/*
+COPY run.py load-medium.py /opt/fleet/runtime-install-delivery/
+COPY start-install.sh /opt/fleet/runtime-install-delivery/start-install.sh
+COPY install.py /opt/fleet/runtime-os-proof/install.py
+COPY fleet-install.service /etc/systemd/system/fleet-install.service
+COPY installer.network /etc/systemd/network/10-installer.network
+RUN chmod 755 /opt/fleet/runtime-install-delivery/*.py /opt/fleet/runtime-os-proof/install.py && systemctl enable systemd-networkd systemd-networkd-wait-online systemd-resolved fleet-install && systemctl mask getty@tty1.service serial-getty@ttyS0.service debug-shell.service && rm -f /etc/machine-id /var/lib/dbus/machine-id /var/lib/systemd/random-seed /usr/sbin/policy-rc.d && touch /etc/machine-id && passwd -l root
+RUN mkdir -p /iso/live /iso/boot/grub /out && cp /boot/vmlinuz-* /iso/live/vmlinuz && cp /boot/initrd.img-* /iso/live/initrd && dpkg-query -W > /out/packages.tsv && mksquashfs / /iso/live/filesystem.squashfs -comp gzip -Xcompression-level 3 -noappend -processors 2 -wildcards -e iso out 'proc/*' 'sys/*' 'dev/*' 'run/*' 'tmp/*' .dockerenv
+COPY grub.cfg /iso/boot/grub/grub.cfg
+RUN grub-mkrescue -o /out/fleet-installer-amd64.iso /iso && cd /out && sha256sum fleet-installer-amd64.iso packages.tsv > SHA256SUMS
+FROM scratch AS artifacts
+COPY --from=installer /out/ /

@@ -24,7 +24,7 @@ jobs:
         PYTHONDONTWRITEBYTECODE: '1'
       run: |
         python hack/runtime-os-proof/run-tests.py
-        python hack/runtime-os-proof/run-tests.py hack/runtime-install-delivery
+        sudo env PYTHONDONTWRITEBYTECODE=1 "$(command -v python)" hack/runtime-os-proof/run-tests.py hack/runtime-install-delivery
   # Every Go test runs once, with the race detector. No package is excluded
   # from race runs by a build tag. The shards partition `go list ./...`: the
   # rest shard takes every package the others do not name, so a new package

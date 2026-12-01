@@ -3,7 +3,8 @@
 This adapter connects an **already trusted Linux installer environment** to the
 retained Fleet boot admission. It does not make the existing unauthenticated HTTP
 PXE environment trusted, manufacture allocations, enable fixture seeds, or supply
-a hardware boot-image/bootstrap-delivery mechanism.
+a hardware bootstrap-delivery integration. The bounded disposable ISO and private
+CD loader below supply a guest boot environment, not an admitted Redfish transport.
 
 The site mounts `redfishwork.RuntimeInstallerDelivery.Handler()` at
 `/runtime-install/` beside `RuntimeEnrollmentHandler` at `/runtime-enroll/`, on
@@ -85,6 +86,8 @@ the authenticated receipt. This adapter neither performs nor proves those later
 effects.
 
 ## Focused validation
+
+The additive boot increment is described in [installer ISO qualification](ISO.md).
 
 ```sh
 go test ./internal/site/redfishwork -run 'TestRuntime(Installer|Enrollment)' -count=1
