@@ -1,4 +1,39 @@
+---
+status: provisional
+stage: alpha
+---
+
 # Provider-approved host networking
+
+[Documentation overview](../../README.md) · [Functionality guide](../../functionality/README.md)
+
+- [Summary](#summary)
+- [Motivation](#motivation)
+  - [Goals](#goals)
+  - [Non-goals](#non-goals)
+- [Proposal](#proposal)
+  - [Decision and ownership](#decision-and-ownership)
+- [Design details](#design-details)
+  - [API design](#api-design)
+  - [Synthetic authoring example](#synthetic-authoring-example)
+  - [Resolution and immutable records](#resolution-and-immutable-records)
+  - [v1 compatibility and v2 canonical configuration](#v1-compatibility-and-v2-canonical-configuration)
+  - [Conflicts, phases, and address lifetime](#conflicts-phases-and-address-lifetime)
+  - [Implementation decisions](#implementation-decisions)
+  - [Acceptance tests](#acceptance-tests)
+- [Production readiness review questionnaire](#production-readiness-review-questionnaire)
+- [Implementation history](#implementation-history)
+- [Drawbacks](#drawbacks)
+- [Alternatives](#alternatives)
+- [Infrastructure needed](#infrastructure-needed)
+
+## Summary
+
+Fleet will represent provider-approved physical, bond, and VLAN topology on the
+Device and retain a fully resolved immutable network snapshot for installation.
+Logical capacity advertisement stays separate from physical topology. IPAM and
+network owners retain address and fabric authority; the installation executor
+renders only the admitted host configuration.
 
 Status: proposed design only. Target source baseline:
 `origin/feat/manual-inventory-records` at `57956701`. This document adds no API,
@@ -14,7 +49,38 @@ This proposal extends those contracts without editing their historical examples.
 The [implementation and acceptance plan](implementation.md) defines staged
 delivery and the evidence required before hardware enablement.
 
-## Decision and ownership
+## Motivation
+
+A single physical NIC and address cannot describe a host with a bonded uplink,
+tagged private networking, and simultaneous static and dynamically learned IPv6
+configuration. Firmware PXE and the installed OS also use different interface
+identities. Encoding those differences only in bootstrap scripts prevents Fleet
+from validating, pinning, and verifying the intended installation.
+
+### Goals
+
+- Represent approved host topology independently of capacity and allocation.
+- Preserve physical identity separately from shared operational MAC addresses.
+- Resolve direct-IPAM assignments and explicit L3 policy before effects.
+- Retain exact inputs across retries and verify the resulting network graph.
+- Preserve existing networking and unrelated DHCP reservations during adoption.
+
+### Non-goals
+
+This enhancement does not implement switch programming, NSO integration,
+continuous guest configuration, automatic adoption or rollback, new topology
+CRDs, or arbitrary routing/VRF support. Schema validity and documentation approval
+do not qualify a physical PXE path or authorize installation.
+
+## Proposal
+
+Providers author Device-level topology; consumers continue requesting logical
+interfaces. Allocation pins the approved revision, and installation resolves
+addressing and execution policy into immutable inputs. Discovery reports drift
+without rewriting intent. The same contract supports standalone and managed
+consumers without requiring a guest reconciliation agent.
+
+### Decision and ownership
 
 `Device.spec.hostNetwork` owns provider-approved host topology independently of
 allocation. A provider can record a bond, VLANs, and logical bindings before a
@@ -41,7 +107,9 @@ supported resolution path. An optional NSO adapter must supply equivalent exact
 reservation/attachment evidence and cannot become a second topology authority.
 Switch LAG/VLAN configuration remains network-owned; host intent does not create it.
 
-## Typed authored contract
+## Design details
+
+### API design
 
 The following notation defines one schema. `?` denotes optional; `[]` is a list.
 All other fields are required. Objects are closed: unknown fields and enum values
@@ -171,7 +239,7 @@ removed. Dynamic route conflicts fail the readiness check; they do not silently
 override approved routes. Link-scoped resolvers and multi-table routing are future
 extensions, not inferred from this schema.
 
-## Synthetic authoring example
+### Synthetic authoring example
 
 This is proposed YAML, not a manifest accepted by current CRDs. All names and
 addresses are synthetic. IPAM objects referenced here must already be authorized
@@ -280,7 +348,7 @@ pin that identity explicitly in the boot operation rather than guessing.
 Runtime DHCP client identifier/DUID behavior must likewise be pinned by the
 selected renderer and DHCP adapter; a MAC alone is not a universal DHCPv6 key.
 
-## Resolution and immutable records
+### Resolution and immutable records
 
 The allocator pins `MachineAllocation.spec.hostNetworkRevision` with required
 `deviceRef` (ObjectRef), `deviceUID`, `deviceGeneration`, `digest`, and `artifactRef`.
@@ -338,7 +406,7 @@ ConfigMap name is insufficient. Protected storage and IAM must prevent consumer
 mutation and public exposure of bootstrap secrets. Retention covers active,
 uncertain, quarantined and rollback-dependent incarnations.
 
-## v1 compatibility and v2 canonical configuration
+### v1 compatibility and v2 canonical configuration
 
 The unmerged #278 single-interface v1 runtime path remains a separate, opt-in
 contract; it must continue accepting its original bytes/digests and interpreting
@@ -387,7 +455,7 @@ Any v1-to-v2 conversion is a new validated candidate and admitted operation, not
 an in-place compatibility rewrite. Contract versions for config, delivery, proof,
 and DHCP feeds are separate and must not be conflated.
 
-## Conflicts, phases, and address lifetime
+### Conflicts, phases, and address lifetime
 
 Composition protects inventory identities, bond membership, stable MACs, VLAN
 parent/tag, provider bindings, and reserved uplink settings. OSConfigPolicy,
@@ -431,7 +499,7 @@ after predecessor fencing. Rollback dependencies also keep addresses reserved.
 No phase flag alone authorizes effects: exact operation authority and fresh
 network evidence must hold at the transition.
 
-## Qualification and remaining decisions
+### Implementation decisions
 
 Initial delivery is documentation and schema review only. Follow-on work must
 specify protected artifact storage/retention, cross-project IPAM authorization,
@@ -441,6 +509,10 @@ unknown today and must not be supplied by implicit defaults. Initial scope has
 no live topology update, automatic adoption, switch programming, NSO dependency,
 new public revision CRD, or production/hardware enablement.
 
+### Acceptance tests
+
+The [acceptance matrix](implementation.md#acceptance-matrix) specifies future
+tests and retained evidence, not tests already implemented or passed.
 Before implementation is enabled, validate permanent/current MAC separation,
 member reordering, bond/VLAN graph and MTU errors, duplicate identities, all
 address modes and dynamic-option policies, direct-IPAM /32 and /128 resolution,
@@ -449,3 +521,106 @@ source deletion/recreation, exact-byte replay, unchanged v1 fixtures, rejected
 version downgrade, late callbacks and uncertain handoff/release. Hardware
 qualification must separately prove firmware boot identity, LACP and VLAN setup,
 runtime DHCP identity, network isolation and fencing for each supported OS.
+
+## Production readiness review questionnaire
+
+### Feature enablement and rollback
+
+#### How do operators enable or disable the feature?
+
+There is no executable feature in this change. Future implementation must use
+explicit admission and qualified executor capabilities; adding Device intent
+alone must remain inert. Disabling admission must not discard active cleanup
+obligations or revoke durable address ownership accidentally.
+
+#### Does enabling the feature change existing behavior?
+
+Legacy records remain on their existing contract. A v2 installation requires
+explicit validated inputs; it cannot be inferred from discovered bonds or added
+as an in-place rewrite of v1 records.
+
+### Rollout, upgrade and rollback planning
+
+#### What can fail, and have upgrade and rollback tests passed?
+
+Incorrect interface identity, policy rendering, DHCP matching, or unsupported
+firmware/LACP behavior can make a host unreachable. Tests have not been
+implemented by this proposal. The [implementation sequence](implementation.md#implementation-sequence)
+requires isolated qualification before hardware effects. An older executor must
+reject unsupported v2 inputs rather than attempt a downgrade. Booting a retained
+old disk requires separately admitted recovery, not automatic rollback.
+
+### Monitoring requirements
+
+#### How do operators and consumers determine whether the feature works?
+
+Future status must distinguish intent revision, observed drift, admitted snapshot,
+DHCP application/withdrawal, and verified installation results. Fresh evidence
+must identify the exact operation and fence. Proposed operational signals include
+rejected graphs, unresolved claims, stale DHCP reports, failed runtime proofs,
+and age of retained cleanup obligations. Metrics and SLOs are not implemented or
+established by this design.
+
+### Dependencies
+
+#### Which services and qualifications are required?
+
+Trusted inventory, custody, authorized IPAM reads, the network owner's DHCP
+writer, protected artifact storage, an OS renderer, and authenticated execution
+and proof transports are required. Firmware PXE and LACP/fabric behavior need
+independent qualification. NSO is not a prerequisite for the direct-IPAM path.
+
+### Scalability
+
+#### Does the feature increase calls, objects, or resource use?
+
+Resolution adds source reads and retained configuration/evidence artifacts;
+verification adds bounded network observations. No new CRD is proposed. Exact
+list, artifact-size, timeout, and retention bounds must be defined and tested
+before implementation is enabled. This design provides no measured throughput,
+latency, or storage-capacity claim.
+
+### Troubleshooting
+
+#### What happens when a dependency or evidence source is unavailable?
+
+Missing authority or freshness blocks new effects and leaves ambiguous work
+retained for recovery. Operators inspect the pinned revision, source identities,
+claim binding, serving-instance reports, and fenced execution evidence. An
+unavailable API is not an empty desired state or permission to release an address.
+
+## Implementation history
+
+- December 2026: initial Device-owned host-network design, immutable snapshot
+  contract, and implementation/acceptance plan proposed.
+- Independent adversarial design review addressed reservation ownership,
+  IPv6/SLAAC coexistence, execution digest coverage, reference authority, topology
+  examples, and dynamic route metrics. This is not implementation qualification.
+
+## Drawbacks
+
+The contract adds provider-authored policy, retained revisions, and cross-service
+validation. Explicit configuration is more verbose than an opaque bootstrap
+script. Supporting multiple renderers requires proving equivalent semantics;
+unsupported combinations must remain blocked rather than silently approximated.
+
+## Alternatives
+
+- **Topology on MachineCapacity:** rejected because host configuration outlives
+  capacity publication and allocations; Device is the authoritative host record.
+- **Topology on consumer Machine or opaque bootstrap:** rejected because it
+  exposes provider details or bypasses typed validation and immutable resolution.
+- **Separate Bond/VLAN/profile CRDs:** deferred until demonstrated reuse warrants
+  additional reference, writer, and lifecycle complexity.
+- **Immediate NSO integration:** deferred; direct IPAM and approved preconfigured
+  networking satisfy the initial ownership boundary without pretending to program
+  switches.
+
+## Infrastructure needed
+
+Merging this design requires no infrastructure changes. Implementation needs
+protected immutable artifact storage, authorized project-scoped source access,
+bounded DHCP composition/readback, and disposable OS/network qualification
+environments. A physical pilot additionally needs trusted bootstrap delivery,
+verified firmware/LACP behavior, and attributable power/network evidence. None
+of these prerequisites is created or enabled by this documentation PR.
