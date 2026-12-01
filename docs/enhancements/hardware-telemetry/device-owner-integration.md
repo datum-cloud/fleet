@@ -148,8 +148,8 @@ Prefer an independent telemetry publisher deployment. The reported staging
 manager revision
 [`2f8ea74bcb6a81c8e841e844c8aafcbe4b6306f1`](https://github.com/datum-cloud/fleet/tree/2f8ea74bcb6a81c8e841e844c8aafcbe4b6306f1)
 diverges from this checkout; this library does not justify replacing that manager.
-Qualified raw readings have been reported for three DFW3 Devices in the
-datum-cloud Project, but this component has performed no live validation or
+Qualified raw readings have been reported for three Devices in one
+Project, but this component has performed no live validation or
 customer ingestion. Telemetry performs no provisioning, hardware writes,
 custody verification, cleanup, or capacity publication.
 
