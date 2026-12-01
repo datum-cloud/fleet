@@ -369,6 +369,144 @@ lower metrics prefer equivalent routes within the same address family.
 DNS comes from PhysicalNetwork: via DHCP when accepted, otherwise rendered into
 the OS. Advanced controls cannot bypass network-owner restrictions.
 
+#### Preserve the YUL3 build layout
+
+YUL3's build scripts render static IPv4 and IPv6 on a two-port 802.3ad bond,
+with slow LACP and `layer3+4` hashing. The public network is untagged on the
+host. Datum-owned hosts also have VLAN 51 with private IPv4/IPv6 and a route to
+the BMC subnet. Hosting servers use a different public network and do not receive
+that private attachment. BMC management interfaces themselves are not OS links.
+
+Model these as separate public-hosting, public-provider, and private-provider
+PhysicalNetworks. The two public records use the earlier dual-stack subnet,
+gateway, IPAM, and DNS fields. The private record has no default gateway; it
+supplies a specific route instead. This synthetic example uses documentation
+prefixes rather than YUL3's assigned addresses:
+
+```yaml
+apiVersion: fleet.datumapis.com/v1alpha1
+kind: PhysicalNetwork
+metadata:
+  name: example-provider-private
+  namespace: default
+spec:
+  siteRef:
+    name: example-site
+  ipv4:
+    subnet: "198.51.100.16/28"
+    ipam:
+      className: example-private-ipv4
+  ipv6:
+    subnet: "2001:db8:51::/64"
+    ipam:
+      className: example-private-ipv6
+  routes:
+    - destination: "203.0.113.0/24"
+      gateway: "198.51.100.17"
+      onLink: false
+      metric: 100
+```
+
+`PhysicalNetwork.spec.routes` is an optional list of shared static routes for
+the attached OS link. Destination and gateway must have the same address family;
+the gateway must be reachable within that family's subnet. The initial profile
+rejects `onLink: true`, duplicate/conflicting routes, and conflicts with generated
+default routes. These routes are retained and rendered for static mode. Runtime
+DHCP mode needs a qualified adapter/client path for delivering them, otherwise
+preparation fails rather than silently omitting a route. Missing IPAM scope means
+an explicitly empty scope, not an inferred location; class eligibility and subnet
+membership still require validation.
+
+The following Device fragment replaces the earlier four-member bond and VLAN
+example. Its two physical links refer to the two verified inventory ports. Each
+static IPv6 entry requests an address from its PhysicalNetwork; an optional
+`claimRef` can preserve an existing assignment instead.
+
+```yaml
+spec:
+  hostNetwork:
+    schemaVersion: v1
+    physicalLinks:
+      - name: uplink-a
+        inventoryInterface: port-a
+        mtu: 1500
+      - name: uplink-b
+        inventoryInterface: port-b
+        mtu: 1500
+    bonds:
+      - name: bond0
+        members:
+          - uplink-a
+          - uplink-b
+        stableMAC: "02:00:00:00:20:01"
+        mtu: 1500
+        mode: 802.3ad
+        lacpRate: slow
+        transmitHashPolicy: layer3+4
+    vlans:
+      - name: bond0.51
+        parent:
+          kind: Bond
+          name: bond0
+        tag: 51
+        mtu: 1500
+        macPolicy: InheritParent
+    bindings:
+      - name: primary
+        scope: ProviderHost
+        link:
+          kind: Bond
+          name: bond0
+        network:
+          physicalNetworkRef:
+            name: example-public
+          ipv4:
+            mode: Static
+          ipv6:
+            mode: Enabled
+            dhcp: false
+            slaac: false
+            routerAdvertisements: Ignore
+            linkLocal: Enabled
+            addresses:
+              - mode: Static
+      - name: private
+        scope: ProviderHost
+        link:
+          kind: VLAN
+          name: bond0.51
+        network:
+          physicalNetworkRef:
+            name: example-provider-private
+          ipv4:
+            mode: Static
+          ipv6:
+            mode: Enabled
+            dhcp: false
+            slaac: false
+            routerAdvertisements: Ignore
+            linkLocal: Enabled
+            addresses:
+              - mode: Static
+```
+
+Public DNS remains effective when the private record omits `dns`; absence adds
+no DNS settings and does not clear another link's configuration. Retain ordered
+DNS settings and reject incompatible contributions. The explicit RA/SLAAC-off
+policy above illustrates static-only operation, not a claim about every live
+YUL3 host: the existing renderer leaves those controls implicit. Verify and
+approve their effective behavior before migration; static IPv6 plus SLAAC remains
+available through the earlier example. Public native VLAN selection stays on the
+switch, not a tagged public interface in the OS.
+
+This example is for provider-owned hosts. Customer allocations still require
+allocation-scoped grants and isolation; the hosting network's name alone cannot
+authorize access. Preserve existing NetBox assignments through verified IPAM
+import and optional claim references, not fresh allocation of occupied addresses.
+YUL3's documented installation path uses virtual-media ISOs. Supporting its OS
+layout does not establish PXE support or require DHCP for its static runtime;
+using PXE additionally needs the separate boot-network qualification.
+
 #### Offer customer networks separately
 
 Provider-only bindings are not advertised to customers. To offer a customer
@@ -489,6 +627,11 @@ prove that separation and predecessor cleanup, allocation remains blocked.
 Verify four-member bonds and VLANs despite reordered NIC discovery or shared
 operational MACs. Test static IPv6 plus SLAAC, routes/DNS, IPAM binding changes,
 immutable retries, revoked grants, and consecutive-tenant isolation.
+Also render the YUL-style two-member bond with static dual-stack public addresses
+and defaults, VLAN 51 dual-stack private addresses, and the private BMC route.
+Verify no private default route, preserved public DNS, no DHCP clients in the
+static-only profile, and no private attachment for the hosting variant. Confirm
+the approved RA/SLAAC policy and test address-preserving adoption from NetBox.
 Test creation without a claim, retry-safe automatic claims, pending/exhausted
 IPAM, explicit-claim authorization failures, reference scope, subnet mismatches,
 default expansion, and preservation of adopted claims during cancellation and
