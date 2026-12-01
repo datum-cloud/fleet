@@ -2,6 +2,7 @@
 // operation in the header strip, the Power control in the header actions, and
 // the Operations tab. See "Device page: power" in
 // docs/development/staff-inventory-ui.md.
+import { Badge } from '@datum-cloud/datum-ui/badge';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Input } from '@datum-cloud/datum-ui/input';
 import { Label } from '@datum-cloud/datum-ui/label';
@@ -26,10 +27,12 @@ const HOUR = 3_600_000;
 /** A phase badge: the reason and any recovery hold are its tooltip and accessible text. */
 export function PowerOutcomeBadge({ outcome, prefix }: { outcome: PowerOutcome; prefix?: string }) {
   const note = [outcome.reason, outcome.hold].filter(Boolean).join('\n') || undefined;
-  return <span className="inventory-discovery-chip inventory-power-outcome" data-tone={outcome.tone} title={note}>
+  // Red failed or unknown, amber cancelled, blue dashed in progress, plain outline when it succeeded.
+  const tone = outcome.tone === 'progress' ? { type: 'info', theme: 'outline' } as const : outcome.tone ? { type: outcome.tone, theme: 'light' } as const : { type: 'secondary', theme: 'outline' } as const;
+  return <Badge {...tone} className="inventory-discovery-chip inventory-power-outcome" data-tone={outcome.tone} title={note}>
     {prefix && <>{prefix} · </>}{outcome.label}{outcome.hold && <span aria-hidden="true"> · held</span>}
     {note && <span className="inventory-visually-hidden">. {note}</span>}
-  </span>;
+  </Badge>;
 }
 
 /**
