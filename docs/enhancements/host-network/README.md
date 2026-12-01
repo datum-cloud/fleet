@@ -46,8 +46,6 @@ Read the [architecture](../../architecture/design.md), pinned
 [boot network design](../boot-network/README.md), and
 [installation design](../pxe-installation/README.md) for surrounding contracts.
 This proposal extends those contracts without editing their historical examples.
-The [implementation and acceptance plan](implementation.md) defines staged
-delivery and the evidence required before hardware enablement.
 
 ## Motivation
 
@@ -511,8 +509,7 @@ new public revision CRD, or production/hardware enablement.
 
 ### Acceptance tests
 
-The [acceptance matrix](implementation.md#acceptance-matrix) specifies future
-tests and retained evidence, not tests already implemented or passed.
+These are design acceptance requirements, not tests already implemented or passed.
 Before implementation is enabled, validate permanent/current MAC separation,
 member reordering, bond/VLAN graph and MTU errors, duplicate identities, all
 address modes and dynamic-option policies, direct-IPAM /32 and /128 resolution,
@@ -545,8 +542,8 @@ as an in-place rewrite of v1 records.
 
 Incorrect interface identity, policy rendering, DHCP matching, or unsupported
 firmware/LACP behavior can make a host unreachable. Tests have not been
-implemented by this proposal. The [implementation sequence](implementation.md#implementation-sequence)
-requires isolated qualification before hardware effects. An older executor must
+implemented by this proposal. Isolated qualification is required before hardware
+effects. An older executor must
 reject unsupported v2 inputs rather than attempt a downgrade. Booting a retained
 old disk requires separately admitted recovery, not automatic rollback.
 
@@ -592,7 +589,7 @@ unavailable API is not an empty desired state or permission to release an addres
 ## Implementation history
 
 - December 2026: initial Device-owned host-network design, immutable snapshot
-  contract, and implementation/acceptance plan proposed.
+  contract, and design acceptance requirements proposed.
 - Independent adversarial design review addressed reservation ownership,
   IPv6/SLAAC coexistence, execution digest coverage, reference authority, topology
   examples, and dynamic route metrics. This is not implementation qualification.
