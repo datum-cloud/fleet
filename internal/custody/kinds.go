@@ -221,6 +221,14 @@ func DeviceInstallationKind() Kind {
 			if refusal := checkNetworkBoot(ctx, admission, "DeviceInstallation", installation.Spec.BootInterface, installation.Spec.BootNetwork); refusal != nil {
 				return refusal
 			}
+			if runtime := installation.Spec.RuntimeNetwork; runtime != nil {
+				if installation.Spec.Delivery.Method != ops.DeliveryNetworkBoot || installation.Spec.BootNetwork == nil || admission.Registry.RuntimeNetworkCheck == nil {
+					return refuse(ReasonBootNetworkUnsupported, "runtime handoff requires an admitted network boot and runtime claim checker")
+				}
+				if err := admission.Registry.RuntimeNetworkCheck(ctx, admission, *runtime); err != nil {
+					return refuse(ReasonBootNetworkUnsupported, "runtime network claim could not be verified")
+				}
+			}
 			if report := installation.Spec.Delivery.ReportAddress; report != nil {
 				return checkAddressClaim(ctx, admission, "DeviceInstallation", *report)
 			}
@@ -232,6 +240,20 @@ func DeviceInstallationKind() Kind {
 		Settles: []SettleRule{{Held: "DeviceInstallation"}},
 		Reasons: append(append(append([]Reason{{Name: ReasonBootstrapUnavailable, RaisedBy: RaisedByCoordinator}, {Name: ReasonImageIncompatible, RaisedBy: RaisedByWorker}, {Name: ReasonBootstrapUnsupported, RaisedBy: RaisedByBoth}}, networkBootReasons...), workerReasons...), deliveryReasons...),
 		Evidence: StrictEvidence(evidenceLimit, func(operation ops.Operation, evidence *ops.InstallationEvidence) error {
+			if operation.(*ops.DeviceInstallation).Spec.RuntimeNetwork != nil {
+				seen := map[string]bool{}
+				for _, step := range evidence.Steps {
+					if seen[step.Name] || step.CompletedAt.IsZero() {
+						return errors.New("runtime proof steps must be unique and timestamped")
+					}
+					seen[step.Name] = true
+				}
+				for _, required := range []string{"installer", "disk", "runtime-network-transition", "runtime-authenticated"} {
+					if !seen[required] {
+						return errors.New("runtime installation lacks handoff and authenticated runtime evidence")
+					}
+				}
+			}
 			// A success must prove the installer verified exactly the admitted
 			// bootstrap data on the target disk, and nothing when there was none.
 			want := ""

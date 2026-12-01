@@ -54,7 +54,11 @@ var (
 
 // Config is what both kinds read at the site.
 type Config struct {
-	fixtureSeeds bool // Enabled only by in-package tests; never configurable by a deployment.
+	RuntimeHandoff   RuntimeHandoff
+	BootScope        string
+	BootSubnetID     uint32
+	DHCPBaseRevision string
+	fixtureSeeds     bool // Enabled only by in-package tests; never configurable by a deployment.
 
 	// ConsoleRoot holds each target's serial console capture.
 	ConsoleRoot string
@@ -150,6 +154,17 @@ func (k Installation) Check(ctx context.Context, work *site.Work) *custody.Refus
 	var spec ops.DeviceInstallationSpec
 	if err := json.Unmarshal(work.Inputs, &spec); err != nil {
 		return &custody.Refusal{Reason: ReasonInputs, Message: "the admitted inputs are not a DeviceInstallation spec"}
+	}
+	if input := spec.RuntimeNetwork; input != nil {
+		if k.RuntimeHandoff == nil || !k.Synced || len(k.DHCPInstances) != 1 || k.DHCPBaseRevision == "" || k.BootScope == "" || k.BootSubnetID == 0 || input.Scope == k.BootScope || input.SubnetID == k.BootSubnetID || input.Interface != spec.BootInterface || spec.Delivery.Method != ops.DeliveryNetworkBoot || spec.BootNetwork == nil {
+			return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "runtime handoff requires scoped DHCP and the enrolled network transition and authenticated proof adapters"}
+		}
+		if spec.Bootstrap != nil {
+			return &custody.Refusal{Reason: custody.ReasonBootstrapUnsupported, Message: "runtime proof profile does not verify customer bootstrap data"}
+		}
+		if input.Firmware != strings.ToLower(conn(work).System.BootMode) {
+			return &custody.Refusal{Reason: custody.ReasonImageIncompatible, Message: "runtime installer firmware differs from current server mode"}
+		}
 	}
 	if spec.Bootstrap != nil && !k.fixtureSeeds {
 		return &custody.Refusal{Reason: custody.ReasonBootstrapUnsupported, Message: "federated customer seeds are disabled"}
@@ -331,6 +346,15 @@ func (k Installation) Run(ctx context.Context, work *site.Work) (any, error) {
 		return nil, err
 	}
 	evidence := ops.InstallationEvidence{Steps: steps}
+	if spec.RuntimeNetwork != nil {
+		for _, name := range []string{"runtime-network-transition", "runtime-authenticated"} {
+			at, done := work.JournaledAt(name)
+			if !done {
+				return nil, errors.New("runtime success lacks journaled handoff proof")
+			}
+			evidence.Steps = append(evidence.Steps, ops.StepEvidence{Name: name, CompletedAt: metaNow(at)})
+		}
+	}
 	if payload := work.Bootstrap(); payload != nil {
 		evidence.InstallerVerifiedBootstrap = payload.Digest
 	}
@@ -354,6 +378,8 @@ type powerOn struct {
 // boot only while an admission is open and its fence is still the Device's
 // stored fence.
 type Boot struct {
+	Scope     string `json:"scope,omitempty"`
+	SubnetID  uint32 `json:"subnetID,omitempty"`
 	Operation string `json:"operation"`
 	Fence     int64  `json:"fence"`
 	Mode      string `json:"mode"`
@@ -426,6 +452,7 @@ func (c Config) boot(ctx context.Context, work *site.Work, mode string) (Boot, e
 	_, _, _, window := c.durations()
 	mac, _ := bootnet.NormalizeMAC(work.Snapshot.BootMACAddress)
 	boot = Boot{Operation: work.Key(), Fence: work.Fence, Mode: mode, MAC: mac, Address: bootAddress(work), Receipt: hex.EncodeToString(receipt), Token: hex.EncodeToString(token), Created: c.now().UTC(), Expires: c.now().Add(window).UTC()}
+	boot.Scope, boot.SubnetID = c.BootScope, c.BootSubnetID
 	if payload := work.Bootstrap(); payload != nil && mode == "install" {
 		if boot.Seed, err = site.SeedArchive(payload, "fleet-"+Key(work.Key())); err != nil {
 			return boot, err
@@ -449,6 +476,14 @@ func (c Config) saveBoot(work *site.Work, boot Boot) error {
 }
 
 func (c Config) run(ctx context.Context, work *site.Work, phases []phase) ([]ops.StepEvidence, error) {
+	if input := runtimeInput(work); input != nil {
+		if c.RuntimeHandoff == nil {
+			return nil, errors.New("runtime enrollment adapter missing")
+		}
+		if err := work.Step(ctx, site.Step{Name: "runtime-enrollment-prepare", Payload: *input, Idempotent: true, Send: func(ctx context.Context) error { return c.RuntimeHandoff.Prepare(ctx, work) }}); err != nil {
+			return nil, err
+		}
+	}
 	mode := phases[0].mode
 	boot, err := c.boot(ctx, work, mode)
 	if err != nil {
@@ -469,6 +504,11 @@ func (c Config) run(ctx context.Context, work *site.Work, phases []phase) ([]ops
 		if at, done := work.JournaledAt(ph.name + "-verified"); done {
 			evidence = append(evidence, ops.StepEvidence{Name: ph.name, CompletedAt: metaNow(at)})
 			continue
+		}
+		if ph.name == "disk" && runtimeInput(work) != nil {
+			if err := c.prepareRuntime(ctx, work, boot); err != nil {
+				return nil, err
+			}
 		}
 		// The boot admission is checked only before this phase's boot is
 		// requested; a resumed worker whose boot already began observes it.
@@ -589,6 +629,9 @@ func (c Config) started(ctx context.Context, work *site.Work, boot Boot, ph phas
 // complete waits for exactly one receipt for this operation and the server
 // off again. The BMC may be unreadable for a bounded time.
 func (c Config) complete(ctx context.Context, work *site.Work, boot Boot, ph phase) error {
+	if input := runtimeInput(work); input != nil {
+		return c.completeRuntime(ctx, work, *input, ph.name)
+	}
 	poll, offGrace, outage, _ := c.durations()
 	var offSince, failingSince time.Time
 	var absence burnin.Absence

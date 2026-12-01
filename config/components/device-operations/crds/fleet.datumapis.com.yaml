@@ -646,6 +646,54 @@ spec:
                 required:
                 - addressClaim
                 - address
+              runtimeNetwork:
+                type: object
+                required: [scope, subnetID, interface, claim, address, configDigest, installationIncarnation, disk, firmware]
+                properties:
+                  installationIncarnation:
+                    type: string
+                    minLength: 1
+                    maxLength: 253
+                  disk:
+                    type: string
+                    pattern: '^/dev/disk/by-id/[^/]+$'
+                  firmware:
+                    type: string
+                    enum: [bios, uefi]
+                  scope:
+                    type: string
+                    minLength: 1
+                    maxLength: 63
+                  subnetID:
+                    type: integer
+                    format: int64
+                    minimum: 1
+                    maximum: 4294967295
+                  interface:
+                    type: string
+                    minLength: 1
+                    maxLength: 63
+                  claim:
+                    type: object
+                    required: [namespace, name, uid]
+                    properties:
+                      namespace:
+                        type: string
+                        minLength: 1
+                      name:
+                        type: string
+                        minLength: 1
+                      uid:
+                        type: string
+                        minLength: 1
+                  address:
+                    type: string
+                    x-kubernetes-validations:
+                    - rule: isIP(self) && ip(self).family() == 4
+                      message: runtime address must be IPv4
+                  configDigest:
+                    type: string
+                    pattern: '^sha256:[a-f0-9]{64}$'
               # Optional in the schema so installations stored before it
               # existed stay valid; admission refuses an installation that
               # records no known method.

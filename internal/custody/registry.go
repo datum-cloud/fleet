@@ -309,10 +309,11 @@ var reasonPattern = regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,62}$`)
 // Registry holds the operation kinds, the admission rules, and the checks
 // for each kind of boot address claim.
 type Registry struct {
-	kinds      map[string]*Kind
-	order      []string
-	rules      []Rule
-	bootClaims map[schema.GroupKind]BootAddressCheck
+	RuntimeNetworkCheck func(context.Context, *Admission, ops.RuntimeNetworkInput) error
+	kinds               map[string]*Kind
+	order               []string
+	rules               []Rule
+	bootClaims          map[schema.GroupKind]BootAddressCheck
 }
 
 func NewRegistry() *Registry {

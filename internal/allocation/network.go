@@ -10,6 +10,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/network"
 	"go.datum.net/fleet/internal/network/nso"
@@ -134,6 +135,9 @@ func (a *Allocator) recordNetwork(ctx context.Context, allocation *fleetv1.Machi
 // releaseNetwork deletes every recorded interface claim and reports whether
 // all are gone. The network owner keeps a claim until it detached the port.
 func (a *Allocator) releaseNetwork(ctx context.Context, allocation *fleetv1.MachineAllocation) (bool, error) {
+	if allocation.Annotations[ops.RetainNetworkClaimsAnnotation] == "true" {
+		return false, nil
+	}
 	if allocation.Status.Network == nil || len(allocation.Status.Network.Interfaces) == 0 {
 		return true, nil
 	}

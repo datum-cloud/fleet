@@ -27,7 +27,11 @@ const chainScript = "#!ipxe\nchain %s/pxe/${net0/mac:hexhyp}/boot.ipxe\n"
 
 // BootServer serves network boots from the site store's admissions.
 type BootServer struct {
-	fixtureSeeds bool // Enabled only by in-package tests; never configurable by a deployment.
+	BootScope           string
+	BootSubnetID        uint32
+	DHCPBaseRevision    string
+	RuntimeReservations func() ([]bootnet.Reservation, error)
+	fixtureSeeds        bool // Enabled only by in-package tests; never configurable by a deployment.
 
 	Store *site.Store
 	// Origin is the boot server's URL as firmware reaches it.

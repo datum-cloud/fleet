@@ -346,13 +346,34 @@ type DeviceInstallationSpec struct {
 	// BootNetwork is the provisioning address for the network boot. It is
 	// required at a site whose DHCP is synchronized and refused elsewhere.
 	// A virtual media installation never carries one.
-	BootNetwork *BootNetworkInput `json:"bootNetwork,omitempty"`
+	BootNetwork    *BootNetworkInput    `json:"bootNetwork,omitempty"`
+	RuntimeNetwork *RuntimeNetworkInput `json:"runtimeNetwork,omitempty"`
 	// Delivery is how the image reaches the server. The requester selects
 	// it when it creates the operation, and it never changes. Admission
 	// requires it; the schema leaves it optional so installations stored
 	// before it existed stay valid.
 	Delivery DeliveryInput `json:"delivery"`
 }
+
+type RuntimeNetworkInput struct {
+	InstallationIncarnation string                `json:"installationIncarnation"`
+	Disk                    string                `json:"disk"`
+	Firmware                string                `json:"firmware"`
+	Scope                   string                `json:"scope"`
+	SubnetID                uint32                `json:"subnetID"`
+	Interface               string                `json:"interface"`
+	Claim                   RuntimeClaimReference `json:"claim"`
+	Address                 string                `json:"address"`
+	ConfigDigest            string                `json:"configDigest"`
+}
+
+type RuntimeClaimReference struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	UID       string `json:"uid"`
+}
+
+const RetainNetworkClaimsAnnotation = "fleet.datumapis.com/retain-network-claims"
 
 // DeliveryMethod is how an operation's boot image reaches the server.
 type DeliveryMethod string

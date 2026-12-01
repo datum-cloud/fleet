@@ -36,6 +36,9 @@ The [PXE installation enhancement](docs/enhancements/pxe-installation/README.md)
 proposes managed images and bounded delegation to customer PXE. The
 [boot network enhancement](docs/enhancements/boot-network/README.md) proposes
 DHCP reservations that exist only while a machine's network boot is admitted.
+The opt-in [runtime handoff contract](docs/development/runtime-handoff.md) adds
+allocation-owned runtime DHCP and a fenced powered-off checkpoint; physical
+integration and hardware qualification remain required.
 
 ## Learn more
 

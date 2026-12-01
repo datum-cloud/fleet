@@ -334,6 +334,15 @@ func (l *runLock) release() { l.file.Close() }
 // times it compares with journal times on it.
 func (s *Store) Now() time.Time { return s.now() }
 
+func (s *Store) WithFence(device string, fence int64, effect func() error) error {
+	return s.locked(device, func(state *deviceState) (bool, error) {
+		if state.Fence != fence || effect == nil {
+			return false, ErrStaleFence
+		}
+		return false, effect()
+	})
+}
+
 // PutRecord stores a kind's per-operation record for a Device, such as its
 // boot admission, beside the journal. A record below the stored fence is
 // refused.

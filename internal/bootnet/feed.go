@@ -22,9 +22,13 @@ import (
 // Reservation is one boot NIC's provisioning address: one host address,
 // without a prefix length.
 type Reservation struct {
-	MAC     string    `json:"mac"`
-	Address string    `json:"address"`
-	Expires time.Time `json:"expires"`
+	Scope    string    `json:"scope,omitempty"`
+	SubnetID uint32    `json:"subnetID,omitempty"`
+	Purpose  string    `json:"purpose,omitempty"`
+	OwnerUID string    `json:"ownerUID,omitempty"`
+	MAC      string    `json:"mac"`
+	Address  string    `json:"address"`
+	Expires  time.Time `json:"expires"`
 }
 
 // Feed is the complete desired reservation set. Revision is derived from the
@@ -35,6 +39,8 @@ type Reservation struct {
 // built here, or a report retained before feeds carried it, has the zero
 // time.
 type Feed struct {
+	Version      int           `json:"version,omitempty"`
+	BaseRevision string        `json:"baseRevision,omitempty"`
 	Revision     string        `json:"revision"`
 	Reservations []Reservation `json:"reservations"`
 	Issued       time.Time     `json:"issued"`
@@ -75,6 +81,9 @@ func HostAddress(v string) (string, error) {
 }
 
 func canonical(r Reservation) (Reservation, error) {
+	if r.Scope != "" || r.SubnetID != 0 || r.Purpose != "" || r.OwnerUID != "" {
+		return Reservation{}, errors.New("scoped reservations require protocol v2")
+	}
 	mac, ok := NormalizeMAC(r.MAC)
 	if !ok || r.Expires.IsZero() {
 		return Reservation{}, errors.New("invalid reservation")
@@ -118,6 +127,9 @@ func NewFeed(rs []Reservation) (Feed, error) {
 // matches, with Issued in UTC to the second. Issued is outside the revision.
 func (f Feed) Verify() error {
 	want, err := NewFeed(f.Reservations)
+	if f.Version == 2 {
+		want, err = NewScopedFeed(f.Reservations, f.BaseRevision)
+	}
 	if err != nil {
 		return err
 	}
@@ -153,6 +165,65 @@ func (f Feed) Has(mac, address string) bool {
 func (f Feed) Serves(mac, address string) bool {
 	for _, r := range f.Reservations {
 		if r.MAC == mac || r.Address == address {
+			return true
+		}
+	}
+	return false
+}
+
+func NewScopedFeed(reservations []Reservation, baseRevision string) (Feed, error) {
+	if decoded, err := hex.DecodeString(baseRevision); err != nil || len(decoded) != sha256.Size || hex.EncodeToString(decoded) != baseRevision {
+		return Feed{}, errors.New("scoped feed requires a canonical base configuration digest")
+	}
+	out := make([]Reservation, 0, len(reservations))
+	for _, reservation := range reservations {
+		mac, ok := NormalizeMAC(reservation.MAC)
+		address, err := netip.ParseAddr(reservation.Address)
+		if !ok || err != nil || !address.Is4() || address.IsUnspecified() || !ValidInstance(reservation.Scope) || reservation.SubnetID == 0 || reservation.OwnerUID == "" {
+			return Feed{}, errors.New("invalid scoped IPv4 reservation")
+		}
+		if reservation.Purpose != "boot" && reservation.Purpose != "runtime" || reservation.Purpose == "boot" && reservation.Expires.IsZero() || reservation.Purpose == "runtime" && !reservation.Expires.IsZero() {
+			return Feed{}, errors.New("boot reservations need expiry; runtime reservations persist with their owner")
+		}
+		reservation.MAC, reservation.Address = mac, address.String()
+		reservation.Expires = reservation.Expires.UTC().Truncate(time.Second)
+		out = append(out, reservation)
+	}
+	sort.Slice(out, func(left, right int) bool {
+		if out[left].Scope != out[right].Scope {
+			return out[left].Scope < out[right].Scope
+		}
+		return out[left].MAC < out[right].MAC
+	})
+	macs, addresses := map[string]bool{}, map[string]bool{}
+	scopes, subnets := map[string]uint32{}, map[uint32]string{}
+	for _, reservation := range out {
+		macKey, addressKey := reservation.Scope+"/"+reservation.MAC, reservation.Scope+"/"+reservation.Address
+		if macs[macKey] || addresses[addressKey] || scopes[reservation.Scope] != 0 && scopes[reservation.Scope] != reservation.SubnetID || subnets[reservation.SubnetID] != "" && subnets[reservation.SubnetID] != reservation.Scope {
+			return Feed{}, errors.New("duplicate reservation or inconsistent scope mapping")
+		}
+		macs[macKey], addresses[addressKey] = true, true
+		scopes[reservation.Scope], subnets[reservation.SubnetID] = reservation.SubnetID, reservation.Scope
+	}
+	feed := Feed{Version: 2, BaseRevision: baseRevision, Reservations: out}
+	encoded, _ := json.Marshal(feed)
+	digest := sha256.Sum256(encoded)
+	feed.Revision = hex.EncodeToString(digest[:])
+	return feed, nil
+}
+
+func (f Feed) HasScoped(scope, purpose, owner, mac, address string) bool {
+	for _, reservation := range f.Reservations {
+		if reservation.Scope == scope && reservation.Purpose == purpose && reservation.OwnerUID == owner && reservation.MAC == mac && reservation.Address == address {
+			return true
+		}
+	}
+	return false
+}
+
+func (f Feed) ServesScope(scope, mac, address string) bool {
+	for _, reservation := range f.Reservations {
+		if reservation.Scope == scope && (reservation.MAC == mac || reservation.Address == address) {
 			return true
 		}
 	}

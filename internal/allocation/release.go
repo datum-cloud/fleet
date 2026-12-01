@@ -149,6 +149,9 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 // deletes every claim: the Device left the allocation, so no operation of it
 // is held or can still be created.
 func (a *Allocator) releaseBootAddresses(ctx context.Context, allocation *fleetv1.MachineAllocation, all bool) (bool, error) {
+	if allocation.Annotations[ops.RetainNetworkClaimsAnnotation] == "true" {
+		return false, nil
+	}
 	none := true
 	var verified []fleetv1.BootClaimRecord
 	type requester struct {

@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Fleet runtime OS proof v1",
+  "oneOf": [
+    {"$ref": "#/$defs/config"},
+    {"$ref": "#/$defs/receipt"},
+    {"$ref": "#/$defs/proof"},
+    {"$ref": "#/$defs/error"}
+  ],
+  "$defs": {
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "incarnation": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"},
+    "mac": {"type": "string", "pattern": "^([0-9a-f]{2}:){5}[0-9a-f]{2}$"},
+    "key": {"type": "string", "pattern": "^ssh-ed25519 [A-Za-z0-9+/]{68}$"},
+    "disk": {"type": "string", "pattern": "^/dev/disk/by-id/[A-Za-z0-9_.:+-]+$"},
+    "uuid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "config": {
+      "type": "object", "additionalProperties": false,
+      "required": ["installationIncarnation", "imageDigest", "nicMAC", "verifierPublicKey", "disk", "firmware"],
+      "properties": {
+        "installationIncarnation": {"$ref": "#/$defs/incarnation"},
+        "imageDigest": {"$ref": "#/$defs/digest"},
+        "nicMAC": {"$ref": "#/$defs/mac"},
+        "verifierPublicKey": {"$ref": "#/$defs/key"},
+        "disk": {"$ref": "#/$defs/disk"},
+        "firmware": {"enum": ["bios", "uefi"]}
+      }
+    },
+    "receipt": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema", "installationIncarnation", "imageDigest", "configDigest", "hostPublicKey", "rootUUID", "disk", "nicMAC", "firmware", "readback", "nextPowerAction"],
+      "properties": {
+        "schema": {"const": "fleet-installer-receipt/v1"},
+        "installationIncarnation": {"$ref": "#/$defs/incarnation"},
+        "imageDigest": {"$ref": "#/$defs/digest"},
+        "configDigest": {"$ref": "#/$defs/digest"},
+        "hostPublicKey": {"$ref": "#/$defs/key"},
+        "rootUUID": {"$ref": "#/$defs/uuid"},
+        "disk": {"$ref": "#/$defs/disk"},
+        "nicMAC": {"$ref": "#/$defs/mac"},
+        "firmware": {"enum": ["bios", "uefi"]},
+        "readback": {"const": "verified"},
+        "nextPowerAction": {"const": "Off"}
+      }
+    },
+    "proof": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema", "nonce", "installationIncarnation", "imageDigest", "configDigest", "bootID", "root", "installedDisk", "nic", "dhcp", "routes", "localConnectionAddress"],
+      "properties": {
+        "schema": {"const": "fleet-runtime-proof/v1"},
+        "nonce": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "installationIncarnation": {"$ref": "#/$defs/incarnation"},
+        "imageDigest": {"$ref": "#/$defs/digest"},
+        "configDigest": {"$ref": "#/$defs/digest"},
+        "bootID": {"$ref": "#/$defs/uuid"},
+        "installedDisk": {"$ref": "#/$defs/disk"},
+        "root": {
+          "type": "object", "additionalProperties": false,
+          "required": ["source", "uuid", "fstype", "options"],
+          "properties": {"source": {"type": "string"}, "uuid": {"$ref": "#/$defs/uuid"}, "fstype": {"const": "ext4"}, "options": {"type": "string"}}
+        },
+        "nic": {
+          "type": "object", "additionalProperties": false,
+          "required": ["name", "mac", "ifindex"],
+          "properties": {"name": {"type": "string", "maxLength": 15}, "mac": {"$ref": "#/$defs/mac"}, "ifindex": {"type": "integer", "minimum": 1}}
+        },
+        "dhcp": {
+          "type": "object", "additionalProperties": false,
+          "required": ["address", "prefixLength", "serverAddress", "lifetimeSeconds"],
+          "properties": {"address": {"type": "string", "format": "ipv4"}, "prefixLength": {"type": "integer", "minimum": 1, "maximum": 32}, "serverAddress": {"type": ["string", "null"]}, "lifetimeSeconds": {"type": ["string", "null"]}}
+        },
+        "routes": {"type": "array", "items": {"type": "object"}},
+        "localConnectionAddress": {"type": "string", "format": "ipv4"}
+      }
+    },
+    "error": {
+      "type": "object", "additionalProperties": false,
+      "required": ["error"], "properties": {"error": {"const": "proof-unavailable"}}
+    }
+  }
+}
