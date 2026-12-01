@@ -50,6 +50,11 @@ provides a real `repository@sha256:<64 hex digits>` pin. A successful render is
 **not** deployment validation or physical qualification. Do not substitute a
 fabricated digest, the lab image, or a mutable tag to make the template runnable.
 
+Delivery methods likewise remain the unresolved `${FLEET_SITE_DELIVERY_METHODS}`
+environment substitution, matching the repository-wide inactive-boot contract.
+A future reviewed dormant composition must supply `[]`; this root declares no
+offers itself. Do not enable a method or scale replicas to satisfy rendering.
+
 The root renders exactly 12 resources:
 
 | Kind | Namespace | Name |
@@ -61,7 +66,7 @@ The root renders exactly 12 resources:
 | ServiceAccount | fleet-site | `fleet-site-observer` |
 | Role | fleet-coordination | `fleet-site-observer` |
 | RoleBinding | fleet-coordination | `fleet-site-observer` |
-| ConfigMap | fleet-site | `fleet-site-delivery` (empty offers) |
+| ConfigMap | fleet-site | `fleet-site-delivery` (environment-owned placeholder) |
 | NetworkPolicy | fleet-site | `fleet-site-default-deny` |
 | Service | fleet-site | `fleet-site-boot` (ClusterIP only) |
 | Deployment | fleet-site | `fleet-site-boot` (stopped) |

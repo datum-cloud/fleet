@@ -90,8 +90,8 @@ func TestPhysicalRenderIsDormantSubset(t *testing.T) {
 		}
 	}
 	delivery := decode[corev1.ConfigMap](t, objects, "ConfigMap/fleet-site/fleet-site-delivery")
-	if delivery.Data["methods"] != "[]" {
-		t.Fatal("dormant site must advertise no delivery method")
+	if len(delivery.Data) != 1 || len(delivery.BinaryData) != 0 || delivery.Data["methods"] != "${FLEET_SITE_DELIVERY_METHODS}" {
+		t.Fatal("delivery methods must remain exclusively environment-owned")
 	}
 	service := decode[corev1.Service](t, objects, "Service/fleet-site/fleet-site-boot")
 	if service.Spec.Type != corev1.ServiceTypeClusterIP || len(service.Spec.ExternalIPs) != 0 || service.Spec.LoadBalancerIP != "" || service.Spec.Ports[0].NodePort != 0 {
