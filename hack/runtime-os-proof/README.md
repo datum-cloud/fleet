@@ -14,8 +14,14 @@ From the repository root:
 
 ```sh
 sh hack/runtime-os-proof/build.sh /absolute/output-directory
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s hack/runtime-os-proof -p 'test_*.py' -v
+PYTHONDONTWRITEBYTECODE=1 python3 hack/runtime-os-proof/run-tests.py
 ```
+
+The CI `runtime-os-proof-python` job installs `jsonschema` and runs this discovery
+entrypoint for both this directory and `hack/runtime-install-delivery`. Empty
+discovery, failures, import errors and skipped tests fail the job independently
+for each directory. These are host-side unit/contract tests, including mocked system observations;
+passing them is not evidence of a real image build, installation or guest boot.
 
 Build requires Docker Buildx, amd64 execution or emulation, network access to
 Docker Hub and signed Debian package repositories, and several GiB of free
@@ -164,15 +170,40 @@ The root-only forced proof command is an intentionally narrow staging account,
 not a general login. Removing it after qualification is a separate lifecycle
 decision. Public artifacts contain no environment-specific operational details.
 
-Fifteen local unit tests pass, covering configuration rejection, deterministic
+Local unit tests pass, covering configuration rejection, deterministic
 digests, forced SSH restrictions, bounded nonce/lease input, readback metadata,
 selected-NIC observations, wrong connection/disk, missing/stale/future leases,
 expired/static address lifetime rejection,
-and simulated boot-ID changes with stable installation identity. JSON Schema
+simulated boot-ID changes with stable installation identity, and fail-closed
+test discovery. JSON Schema
 validation additionally runs when `jsonschema` is installed (it was available
-for local validation); this is not a guest runtime dependency. Actual image
-build was attempted but blocked by a full local Docker filesystem (zero free
-space); apt signature verification failed, and was not bypassed. No installed
-guest boot, renewal, reboot, firmware or authenticated enrollment integration
-has been validated. Clear capacity through the environment owner, rebuild and
-run the complete external acceptance sequence before admitting this profile.
+for local validation); this is not a guest runtime dependency. The same CI job
+also runs installer-delivery tests with installer effects mocked.
+
+A real `linux/amd64` image build succeeded on 2026-12-01 using an existing
+disposable-lab Docker context with sufficient capacity, without pruning shared
+storage or weakening apt signature verification. The 216 MiB `rootfs.tar.gz`
+checksum was verified as
+`sha256:bba84467d261e3f61f79a341a0d0ca1cbd93666872251620c0df700b479bd5dd`.
+It includes kernel/initramfs `6.1.0-57-amd64` (Debian package `6.1.192-3`),
+systemd `252.39-1~deb12u2`, and OpenSSH `1:9.2p1-2+deb12u10`.
+
+The same archive was then installed by the unmodified `install.py` into a
+disposable 4 GiB QEMU disk, with one nonbonded, untagged virtio NIC. The synthetic
+installer environment added `fdisk`, used systemd PID 1, and supplied a local
+receipt adapter instead of authenticated enrollment. Observed results were:
+
+- GRUB UEFI installation, filesystem readback verification, and actual guest
+  poweroff after the receipt adapter returned successfully.
+- UEFI disk boot with the installer disk detached, fresh DHCP acquisition, and
+  a successful nonce-bound SSH proof using the receipt-pinned host public key.
+- An independent QEMU reset followed by a second valid proof with a different
+  boot ID and unchanged root UUID, image/config digests and installation identity.
+- Receipt and both proofs validated against `contracts.schema.json`; the VM
+  stopped and the temporary preparation container was removed afterward.
+
+This is a real installed guest test, but not a physical hardware qualification
+or a trusted-bootstrap/authenticated-enrollment integration test. Timer-based
+DHCP renewal was **not tested**: QEMU's lab DHCP leases lasted 86,400 seconds;
+acquisition after reboot is not renewal evidence. Secure Boot was not tested.
+Run the complete external acceptance sequence before admitting this profile.

@@ -44,7 +44,23 @@ boot, stale fence or unavailable authority denies enrollment. The receipt is
 durably stored before acknowledgement. Here `runtimeproof.Expected.OperationUID`
 is the opaque fenced **site operation key**, not a Kubernetes metadata UID.
 
+Optionally configure both `installerRootFS` (a clean absolute artifact path) and
+`installerOrigin` (the bare HTTPS origin of this service) to mount authenticated
+`GET /runtime-install/<key>/config` and `/rootfs` delivery. The config is derived
+from the admitted identity and verifier public key, and must match the admitted
+configuration digest. The artifact must match the admitted image digest. No
+delivery route is mounted when these fields are absent. The installer still
+needs a trusted boot environment and a privately provisioned bootstrap file
+containing the origin, operation key, token, and CA file reference. Plaintext PXE
+URLs, kernel arguments, and fixture seeds do not provide that bootstrap channel.
+
 ## Explicit blockers
+
+The deployed network API must accept and explicitly handle `Physical` interfaces.
+An API exposing only `Netns`, `Hypervisor`, and `HypervisorDeclared` cannot run
+this composition. Fake-client tests do not validate deployed CRD admission;
+check the deployed schema before creating claims. Never substitute a workload
+attachment mode to bypass that requirement.
 
 The executable does **not** supply a physical `RuntimeNetworkOwner`. The adapter's
 `Prepare` refuses before installer effects without one; no readback or transition
@@ -53,9 +69,9 @@ observation with exact operation/fence/claim/scope/subnet/MAC/address and backen
 revision evidence. The configured adapter then uses the enrolled SSH host key,
 explicit verifier signer and nonce-bound OS proof at the admitted runtime address.
 
-The installer still needs authenticated delivery of its fixed enrollment config,
-correct installed OS image and verifier authorized key. This code does not enable
-fixture seed delivery or place credentials into public artifacts. Retained boot
+The installer still needs a trusted boot environment and private bootstrap
+delivery before using the authenticated config/artifact endpoints. This code
+does not enable fixture seed delivery or place credentials into public artifacts. Retained boot
 claims also intentionally prevent the existing allocator readiness path from
 publishing NetworkReady; verified runtime transition consumption by that path is
 not implemented here. No staging run, claim release, HA, automatic reuse, or hard

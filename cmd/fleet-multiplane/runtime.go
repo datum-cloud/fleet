@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -34,6 +35,8 @@ type runtimePolicy struct {
 	NetworkKubeconfig  string           `json:"networkKubeconfig"`
 	ReceiptDirectory   string           `json:"receiptDirectory"`
 	VerifierKeyFile    string           `json:"verifierKeyFile"`
+	InstallerRootFS    string           `json:"installerRootFS,omitempty"`
+	InstallerOrigin    string           `json:"installerOrigin,omitempty"`
 	BootScope          string           `json:"bootScope"`
 	BootSubnetID       uint32           `json:"bootSubnetID"`
 	BaseRevision       string           `json:"baseRevision"`
@@ -95,6 +98,12 @@ func (policy runtimePolicy) validate() error {
 	for _, path := range []string{policy.ProviderKubeconfig, policy.NetworkKubeconfig, policy.ReceiptDirectory, policy.VerifierKeyFile} {
 		if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 			return invalid
+		}
+	}
+	if policy.InstallerRootFS != "" || policy.InstallerOrigin != "" {
+		origin, err := url.Parse(policy.InstallerOrigin)
+		if !filepath.IsAbs(policy.InstallerRootFS) || filepath.Clean(policy.InstallerRootFS) != policy.InstallerRootFS || err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.ForceQuery || origin.Fragment != "" {
+			return errors.New("installer delivery requires a clean absolute rootfs path and explicit HTTPS origin")
 		}
 	}
 	if _, err := bootnet.NewScopedFeed(nil, policy.BaseRevision); err != nil {
@@ -306,8 +315,34 @@ func serveRuntimeEnrollment(listen, cert, key string) error {
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Addr: listen, Handler: redfishwork.RuntimeEnrollmentHandler(store, receipts, policy.current(provider, network)), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 5 * time.Second}
+	handler, err := runtimeEnrollmentRoutes(*policy, store, receipts, policy.current(provider, network))
+	if err != nil {
+		return err
+	}
+	writeTimeout := 15 * time.Second
+	if policy.InstallerRootFS != "" {
+		writeTimeout = 5 * time.Minute
+	}
+	server := &http.Server{Addr: listen, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: writeTimeout, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 16384}
 	return server.ListenAndServeTLS(cert, key)
+}
+
+func runtimeEnrollmentRoutes(policy runtimePolicy, store *site.Store, receipts runtimeproof.Store, current func(context.Context, site.Assignment) error) (http.Handler, error) {
+	mux := http.NewServeMux()
+	mux.Handle("/runtime-enroll/", redfishwork.RuntimeEnrollmentHandler(store, receipts, current))
+	if policy.InstallerRootFS != "" {
+		key, err := runtimeproof.PrivateFile(policy.VerifierKeyFile, 16384)
+		if err != nil {
+			return nil, err
+		}
+		signer, err := ssh.ParsePrivateKey(key)
+		if err != nil {
+			return nil, err
+		}
+		delivery := redfishwork.RuntimeInstallerDelivery{Store: store, Current: current, VerifierPublicKey: signer.PublicKey(), RootFS: policy.InstallerRootFS, Origin: policy.InstallerOrigin}
+		mux.Handle("/runtime-install/", delivery.Handler())
+	}
+	return mux, nil
 }
 
 func configureRuntimeCoordinator(options *multiplane.CoordinatorOptions) error {

@@ -140,49 +140,11 @@ func (adapter RuntimeAdapter) VerifyRuntime(ctx context.Context, work *site.Work
 
 func RuntimeEnrollmentHandler(store *site.Store, receipts runtimeproof.Store, current func(context.Context, site.Assignment) error) http.Handler {
 	handler := runtimeproof.Handler{Store: receipts, Authorize: func(request *http.Request) (runtimeproof.Expected, error) {
-		denied := errors.New("runtime enrollment unauthorized")
-		if store == nil || current == nil || request.URL.RawQuery != "" || len(request.Header.Values("Authorization")) != 1 || !strings.HasPrefix(request.Header.Get("Authorization"), "Bearer ") {
-			return runtimeproof.Expected{}, denied
-		}
 		parts := strings.Split(request.URL.Path, "/")
 		if len(parts) != 3 || parts[1] != "runtime-enroll" || parts[2] == "" {
-			return runtimeproof.Expected{}, denied
+			return runtimeproof.Expected{}, errors.New("runtime enrollment unauthorized")
 		}
-		token := strings.TrimPrefix(request.Header.Get("Authorization"), "Bearer ")
-		boot, open := (BootServer{Store: store}).open(parts[2], token)
-		if !open || boot.Phase != "installer" || boot.Mode != "install" {
-			return runtimeproof.Expected{}, denied
-		}
-		records, err := store.Records("runtime-admissions")
-		if err != nil {
-			return runtimeproof.Expected{}, err
-		}
-		for _, record := range records {
-			if record.Name != boot.Operation {
-				continue
-			}
-			var assignment site.Assignment
-			if json.Unmarshal(record.Data, &assignment) != nil || assignment.Device != record.Device || assignment.Key() != boot.Operation || assignment.Fence != boot.Fence || !store.Now().Before(assignment.Deadline) {
-				return runtimeproof.Expected{}, denied
-			}
-			fence, _, err := store.Peek(record.Device)
-			if err != nil || fence != assignment.Fence {
-				return runtimeproof.Expected{}, denied
-			}
-			expected, err := RuntimeExpected(assignment)
-			if err != nil || expected.NICMAC != boot.MAC {
-				return runtimeproof.Expected{}, denied
-			}
-			if err := current(request.Context(), assignment); err != nil {
-				return runtimeproof.Expected{}, denied
-			}
-			latest, stillOpen := (BootServer{Store: store}).open(parts[2], token)
-			if !stillOpen || latest.Operation != boot.Operation || latest.Fence != boot.Fence || latest.Phase != "installer" || latest.Mode != "install" || !store.Now().Before(assignment.Deadline) {
-				return runtimeproof.Expected{}, denied
-			}
-			return expected, nil
-		}
-		return runtimeproof.Expected{}, denied
+		return authorizeRuntimeBoot(request, store, current, parts[2])
 	}}
 	handler.CommitGuard = func(request *http.Request, expected runtimeproof.Expected, commit func() (runtimeproof.Accepted, error)) (runtimeproof.Accepted, error) {
 		records, err := store.Records("runtime-admissions")
@@ -211,4 +173,46 @@ func RuntimeEnrollmentHandler(store *site.Store, receipts runtimeproof.Store, cu
 		return runtimeproof.Accepted{}, errors.New("runtime admission unavailable at commit")
 	}
 	return handler
+}
+
+func authorizeRuntimeBoot(request *http.Request, store *site.Store, current func(context.Context, site.Assignment) error, key string) (runtimeproof.Expected, error) {
+	denied := errors.New("runtime boot unauthorized")
+	if request.TLS == nil || store == nil || current == nil || request.URL.RawQuery != "" || len(request.Header.Values("Authorization")) != 1 || !strings.HasPrefix(request.Header.Get("Authorization"), "Bearer ") {
+		return runtimeproof.Expected{}, denied
+	}
+	token := strings.TrimPrefix(request.Header.Get("Authorization"), "Bearer ")
+	boot, open := (BootServer{Store: store}).open(key, token)
+	if !open || boot.Phase != "installer" || boot.Mode != "install" {
+		return runtimeproof.Expected{}, denied
+	}
+	records, err := store.Records("runtime-admissions")
+	if err != nil {
+		return runtimeproof.Expected{}, err
+	}
+	for _, record := range records {
+		if record.Name != boot.Operation {
+			continue
+		}
+		var assignment site.Assignment
+		if json.Unmarshal(record.Data, &assignment) != nil || assignment.Device != record.Device || assignment.Key() != boot.Operation || assignment.Fence != boot.Fence || !store.Now().Before(assignment.Deadline) {
+			return runtimeproof.Expected{}, denied
+		}
+		fence, _, err := store.Peek(record.Device)
+		if err != nil || fence != assignment.Fence {
+			return runtimeproof.Expected{}, denied
+		}
+		expected, err := RuntimeExpected(assignment)
+		if err != nil || expected.NICMAC != boot.MAC {
+			return runtimeproof.Expected{}, denied
+		}
+		if err := current(request.Context(), assignment); err != nil {
+			return runtimeproof.Expected{}, denied
+		}
+		latest, stillOpen := (BootServer{Store: store}).open(key, token)
+		if !stillOpen || latest.Operation != boot.Operation || latest.Fence != boot.Fence || latest.Phase != "installer" || latest.Mode != "install" || !store.Now().Before(assignment.Deadline) {
+			return runtimeproof.Expected{}, denied
+		}
+		return expected, nil
+	}
+	return runtimeproof.Expected{}, denied
 }
