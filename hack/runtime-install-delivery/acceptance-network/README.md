@@ -40,7 +40,7 @@ library, not an installation controller or standalone CLI.
 
 The v2 contract and guest observer remain authoritative; see
 [runtimeproofv2](../../../internal/runtimeproofv2/README.md) and the
-[host-network acceptance requirements](../../../docs/enhancements/host-network/implementation.md#acceptance-matrix).
+[retained integration and physical-effect prerequisites](../../../docs/development/runtime-handoff-v2.md#transport-and-physical-effect-stage).
 Passing tests with an injected verifier only exercises aggregation, not real
 connectivity. SSH success proves checker-to-host reachability, not guest-originated
 traffic through each intended gateway or functional DNS resolution.
