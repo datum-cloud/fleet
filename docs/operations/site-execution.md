@@ -54,6 +54,19 @@ site: site-example
 ```
 
 A registered Device in this provider namespace is managed without a second enrollment.
+Optional paired `commissioningDeviceName` and `commissioningDeviceUID` narrow the whole physical route to one
+Device incarnation and replaces power dispatch with two operations only:
+staff Resolve-to-None and commissioning under a qualified plan. The recovery
+still requires live allocation checks and the member's stopped fence. An
+unproven commissioning outcome stays held: this route cannot retry a burn-in,
+wipe, or clear a commissioning hold. Disable the route before changing its UID.
+Admission and dispatch of commissioning require the member's current reflected
+fence observation to include `commissioningBoot` with `target: Pxe`,
+`enabled: Once`, `systemUUID`, `bmcPublicKeySHA256` and an independent
+`observedAt` timestamp. These must come from a verified read of the actual
+firmware's supported one-time override, not desired configuration, inferred
+UEFI support, or the fence heartbeat's timestamp. The manager compares the
+identities to the Device; absent or expired evidence does not permit burn-in.
 `site` names the inventory Site whose `spec.facilityRefs` map placement to this
 member. Reported placement, when present, must resolve to the same facility
 as the claim; rack placement resolves through the current Rack. Missing objects, disagreeing rack/facility,

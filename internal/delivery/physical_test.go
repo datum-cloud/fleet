@@ -31,6 +31,28 @@ type physicalProbe struct {
 	results     []site.Stored
 }
 
+func TestCommissioningRouteOptIn(t *testing.T) {
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{UID: "asset"}}
+	meta := metav1.ObjectMeta{Labels: map[string]string{ops.LabelDeviceUID: "asset"}}
+	for _, test := range []struct {
+		op      ops.Operation
+		allowed bool
+	}{
+		{&ops.DeviceRecovery{ObjectMeta: meta, Spec: ops.DeviceRecoverySpec{Decision: ops.DecisionResolve, Resolve: &ops.ResolveInput{Holder: ops.HolderNone}}}, true},
+		{&ops.DeviceCommissioning{ObjectMeta: meta}, true},
+		{&ops.DeviceCommissioning{}, false},
+		{&ops.DeviceRecovery{ObjectMeta: meta, Spec: ops.DeviceRecoverySpec{Decision: ops.DecisionResolve, Resolve: &ops.ResolveInput{Holder: ops.HolderAllocation}}}, false},
+		{&ops.DeviceWipe{ObjectMeta: meta}, false},
+	} {
+		for _, pin := range []string{"", "replacement", "asset"} {
+			sites := &Sites{CommissioningDeviceUID: pin}
+			if sites.physicalOperation(device, test.op) != (pin == "asset" && test.allowed) {
+				t.Fatalf("pin %q operation %#v", pin, test.op)
+			}
+		}
+	}
+}
+
 func (*physicalProbe) DeliveryMethods(context.Context, string) ([]custody.OfferedMethod, bool, error) {
 	return nil, true, nil
 }
@@ -178,7 +200,7 @@ func exercisePhysical(t *testing.T, scenario string) {
 	if loop.Courier.Sites.Current(ctx, device, ops.DeviceSnapshot{}) {
 		t.Fatal("legacy admission acquired physical route")
 	}
-	if assignment.Operation.Name != fresh.Name || assignment.Fence <= 12 || assignment.Snapshot.Extra[custody.PhysicalRouteKey] == "" || assignment.Snapshot.Extra[custody.PhysicalOperationUIDKey] != string(fresh.UID) {
+	if assignment.Operation.Name != fresh.Name || assignment.Fence <= 12 || assignment.Snapshot.Extra[custody.PhysicalRouteKey] == "" || assignment.Snapshot.Extra[custody.PhysicalOperationUIDKey] != string(fresh.UID) || assignment.Snapshot.Extra[custody.PhysicalDeviceUIDKey] != string(device.UID) {
 		t.Fatal("not a fresh routed admission", assignment)
 	}
 	if scenario == "delivery-missing" {
@@ -209,7 +231,7 @@ func exercisePhysical(t *testing.T, scenario string) {
 				t.Fatalf("result credited=%t want %t", state.Spec.ActiveOperation == nil, want)
 			}
 		}
-		for _, key := range []string{custody.PhysicalCustodyUIDKey, custody.PhysicalOperationUIDKey, custody.PhysicalRouteKey} {
+		for _, key := range []string{custody.PhysicalCustodyUIDKey, custody.PhysicalOperationUIDKey, custody.PhysicalDeviceUIDKey, custody.PhysicalRouteKey} {
 			old := assignment
 			old.Snapshot.Extra = maps.Clone(assignment.Snapshot.Extra)
 			old.Snapshot.Extra[key] = "predecessor"

@@ -56,11 +56,14 @@ func (k Commissioning) Check(_ context.Context, work *site.Work) *custody.Refusa
 	if k.BurnInDigest == "" || spec.Plan.Content.BurnIn.Image.Digest != k.BurnInDigest {
 		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "the site does not serve the plan's burn-in image"}
 	}
-	if conn(work).Target.Console == "" {
+	if conn(work).Target.Console == "" && k.BurnInReceipt == nil {
 		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "the site's enrollment names no console for receipts"}
 	}
 	if !contains(conn(work).System.BootTargets, "Pxe") || !conn(work).System.OffersOnce() {
 		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "the system does not offer a one-time network boot"}
+	}
+	if k.BurnInReceipt != nil && !conn(work).System.ExplicitPXEOnce() {
+		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "pinned System did not explicitly advertise Pxe and Once"}
 	}
 	for _, need := range []string{"On", "ForceOff"} {
 		if !contains(conn(work).System.ResetTypes, need) {
@@ -197,11 +200,16 @@ func (k Commissioning) burnIn(ctx context.Context, work *site.Work, duration tim
 			return nil, "", err
 		}
 	}
+	if k.BurnInReceipt != nil {
+		if _, err := k.BurnInReceipt(ctx, work, boot); err != nil {
+			return nil, "", err
+		}
+	}
 	steps, err := k.run(ctx, work, []phase{burnInPhase})
 	if err != nil {
 		return nil, "", err
 	}
-	result, err := k.burnInResult(work, boot)
+	result, err := k.burnInResult(ctx, work, boot)
 	if err != nil {
 		return nil, "", err
 	}
@@ -210,8 +218,15 @@ func (k Commissioning) burnIn(ctx context.Context, work *site.Work, duration tim
 
 // burnInResult reads the result of the operation's one burn-in receipt.
 // More than one receipt, of either result, proves nothing.
-func (c Config) burnInResult(work *site.Work, boot Boot) (ops.BurnInResult, error) {
-	if n, err := c.receipts(work, boot, burnInPhase); err != nil {
+func (c Config) burnInResult(ctx context.Context, work *site.Work, boot Boot) (ops.BurnInResult, error) {
+	if c.BurnInReceipt != nil {
+		result, err := c.BurnInReceipt(ctx, work, boot)
+		if err == nil && result == "" {
+			err = errors.New("missing final burn-in receipt")
+		}
+		return result, err
+	}
+	if n, err := c.receipts(ctx, work, boot, burnInPhase); err != nil {
 		return "", err
 	} else if n != 1 {
 		return "", fmt.Errorf("found %d burn-in receipts for this operation, want one", n)

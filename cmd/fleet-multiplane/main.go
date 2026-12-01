@@ -25,6 +25,8 @@ import (
 	"go.datum.net/fleet/internal/site"
 )
 
+var memberProfile string
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "multi-plane command failed:", err)
@@ -68,6 +70,10 @@ func run() error {
 	clientCA := fs.String("client-ca", "", "CA that signs the site workers' client certificates (media-service)")
 	if err := fs.Parse(os.Args[2:]); err != nil {
 		return err
+	}
+	device := os.Getenv("FLEET_COMMISSIONING_DEVICE")
+	if memberProfile != "" && (memberProfile != "commissioning" || (os.Args[1] != "site-worker" && os.Args[1] != "site-observer") || !redfishMode() || *kubeconfig != "" || device == "" || *cell == "" || *cell != os.Getenv("FLEET_COMMISSIONING_CELL")) {
+		return errors.New("unsupported member command or enrollment")
 	}
 	switch os.Args[1] {
 	case "coordinator":
@@ -161,12 +167,28 @@ func run() error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	store, err := openStore()
+	var store *site.Store
+	binding := site.MemberBinding{Device: device, Cell: *cell, Project: os.Getenv("FLEET_SITE_PROJECT"), UID: os.Getenv("FLEET_COMMISSIONING_DEVICE_UID")}
+	if memberProfile == "commissioning" {
+		store, err = site.OpenRetainedStore(os.Getenv("FLEET_SITE_STATE"), binding)
+	} else {
+		store, err = openStore()
+	}
 	if err != nil {
 		return err
 	}
 	cellView := &coordination.Cell{API: api, Namespace: coordinationNamespace, Name: *cell}
+	if memberProfile == "commissioning" {
+		cellView.Member = &binding
+		cellView.MemberHandoff = *handoff
+	}
 	if os.Args[1] == "site-observer" {
+		if memberProfile == "commissioning" {
+			cellView.ReadBoot, err = memberBootReader(cfg, binding)
+			if err != nil {
+				return err
+			}
+		}
 		// The observer never runs work: it reports what the store holds and
 		// the enrollment's delivery declaration, read again on every pass.
 		cellView.Delivery = func() ([]custody.OfferedMethod, error) {

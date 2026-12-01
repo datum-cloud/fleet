@@ -97,8 +97,9 @@ func (c *RedfishConnection) EjectMedia(ctx context.Context, media redfish.Media)
 // requires the operator-approved pin to equal the key discovery recorded at
 // admission, and reads the BMC only over a connection pinned to that key.
 type RedfishAccess struct {
-	Credentials Credentials
-	Targets     Targets
+	CommissioningDevice string
+	Credentials         Credentials
+	Targets             Targets
 	// MediaIdentity, when set, reads the site worker's media service client
 	// certificate.
 	MediaIdentity MediaClients
@@ -108,7 +109,9 @@ type RedfishAccess struct {
 
 func (a RedfishAccess) Prepare(ctx context.Context, assignment Assignment) (any, *custody.Refusal) {
 	target, ok := a.Targets.Target(assignment.Device)
-	if assignment.Snapshot.Extra[custody.PhysicalRouteKey] != "" {
+	if a.CommissioningDevice != "" {
+		ok = ok && assignment.Device == a.CommissioningDevice && assignment.Operation.Kind == "DeviceCommissioning" && assignment.Snapshot.Extra[custody.PhysicalRouteKey] != ""
+	} else if assignment.Snapshot.Extra[custody.PhysicalRouteKey] != "" {
 		snapshot := assignment.Snapshot
 		target = redfish.Target{Device: assignment.Device, Endpoint: snapshot.BMCEndpoint, SystemUUID: snapshot.SystemUUID, SystemID: snapshot.Extra[custody.SnapshotSystemID]}
 		ok = assignment.Operation.Kind == "DevicePowerOperation" && target.Endpoint != "" && target.SystemUUID != "" && target.SystemID != ""

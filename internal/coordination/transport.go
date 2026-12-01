@@ -71,13 +71,17 @@ type Spec struct {
 
 // FenceReport is the cell's stored fences for the Device.
 type FenceReport struct {
-	Seen    int64 `json:"seen"`
-	Stopped int64 `json:"stopped"`
+	RecoveryDigest string `json:"recoveryDigest,omitempty"`
+	Seen           int64  `json:"seen"`
+	Stopped        int64  `json:"stopped"`
 }
 
 // Observation is what the cell's observer reports for one handoff.
 type Observation struct {
-	Cell string `json:"cell"`
+	CommissioningBoot *CommissioningBoot `json:"commissioningBoot,omitempty"`
+	ProviderProject   string             `json:"providerProject,omitempty"`
+	DeviceUID         string             `json:"deviceUID,omitempty"`
+	Cell              string             `json:"cell"`
 	// AssignmentDigest is the digest of the assignment observed, empty for a
 	// report.
 	AssignmentDigest string              `json:"assignmentDigest,omitempty"`
@@ -87,6 +91,14 @@ type Observation struct {
 	// Delivery is the site enrollment's delivery declaration, on a report
 	// handoff. Nil means the site could not read a valid one.
 	Delivery *DeliveryDeclaration `json:"delivery,omitempty"`
+}
+
+type CommissioningBoot struct {
+	Target     string    `json:"target"`
+	Enabled    string    `json:"enabled"`
+	SystemUUID string    `json:"systemUUID"`
+	Pin        string    `json:"bmcPublicKeySHA256"`
+	ObservedAt time.Time `json:"observedAt"`
 }
 
 // DeliveryDeclaration is the delivery methods the site's enrollment
@@ -355,7 +367,14 @@ func (h *Hub) PhysicalFence(ctx context.Context, device string, uid types.UID) (
 	if project != h.ProviderProject || lifetime != string(uid) || !hasSeen || !hasStopped || stopped < 0 || seen < stopped {
 		return custody.SiteFence{}, false, nil
 	}
-	return custody.SiteFence{Seen: seen, Stopped: stopped}, true, nil
+	fence := custody.SiteFence{Seen: seen, Stopped: stopped, RecoveryDigest: observed.Fence.RecoveryDigest}
+	boot, _, _ := unstructured.NestedStringMap(member, "observation", "commissioningBoot")
+	at, parseErr := time.Parse(time.RFC3339Nano, boot["observedAt"])
+	if parseErr == nil && !at.After(observed.ObservedAt) && h.now().Sub(at) <= h.MaxAge && boot["target"] == "Pxe" && boot["enabled"] == "Once" {
+		fence.CommissioningUUID = boot["systemUUID"]
+		fence.CommissioningKey = boot["bmcPublicKeySHA256"]
+	}
+	return fence, true, nil
 }
 
 // DeliveryMethods reads the site's delivery declaration from the Device's
