@@ -21,11 +21,13 @@ stage: alpha
 
 Providers describe a host's bonds and VLANs on its Device. Fleet uses that
 configuration when installing an OS, while IPAM remains responsible for addresses.
-Providers specify IPAM selection and host settings; Fleet requests the address
-rather than requiring an IPAM claim to exist before the Device can be created.
+Providers define shared subnet, gateway, DNS, and IPAM settings in a
+`PhysicalNetwork`. Devices reference it; Fleet requests addresses rather than
+requiring IPAM claims to exist before Devices can be created.
 
 This is a proposed API, not implemented behavior. Saving configuration does not
-change a running host. NSO integration is not required for the initial version.
+change a running host. PhysicalNetwork is separate from NSO's Network and VPC
+APIs; it describes existing physical infrastructure, not a virtual network.
 
 ## Motivation
 
@@ -61,6 +63,60 @@ a customer simply because the same server is allocated again.
 
 All YAML below is illustrative proposed syntax. Names, addresses, and MACs are
 synthetic. Examples are resource fragments, not complete deployable manifests.
+
+#### Describe an existing physical network
+
+The provider defines shared settings once. A physical network can use public or
+private addresses; that does not determine who may attach to it.
+
+```yaml
+apiVersion: fleet.datumapis.com/v1alpha1
+kind: PhysicalNetwork
+metadata:
+  name: example-public
+  namespace: default
+spec:
+  siteRef:
+    name: example-site
+  ipv4:
+    subnet: "192.0.2.0/24"
+    gateway: "192.0.2.1"
+    ipam:
+      className: example-host-ipv4
+      scope:
+        location:
+          apiGroup: networking.datumapis.com
+          kind: Location
+          name: example-location
+  dns:
+    servers:
+      - "192.0.2.53"
+    searchDomains: []
+  dhcp:
+    serviceRef:
+      name: example-site-kea
+    subnetID: 50
+```
+
+PhysicalNetwork is provider-owned and namespaced, initially representing one
+existing L2 segment at one Site, with at most one subnet per address family.
+`siteRef` limits where it may be used. The provider verifies that each Device's
+cabling, bond, and VLAN actually reach that segment; a reference is not proof of
+connectivity or permission. Public addressing does not grant tenant access.
+
+`dhcp.serviceRef` names a trusted DHCP adapter configuration in the provider's
+execution environment, not an NSO object, arbitrary URL, or new DHCP service
+resource. `subnetID` identifies the existing managed subnet in that service.
+Credentials remain in protected configuration. The adapter must verify matching
+subnet/gateway settings and its reservation-write scope before use; mismatches
+block preparation rather than rewriting a shared DHCP subnet. A static-only
+network may omit `dhcp`; DHCP installations cannot.
+
+Creating this resource does not allocate address space, create a router, advertise
+public routes, program VLANs, or start DHCP. The network owner must already
+authorize its subnet, gateway, IPAM pool, and service association. IPv4 and IPv6
+are supported independently of NSO's virtual-network restrictions. VPC attachment
+and translation to NSO resources are outside this proposal.
 
 #### Describe the host
 
@@ -141,8 +197,8 @@ mismatch. There is no additional boot selector on Device.
 
 #### Set addressing policy
 
-A provider binding specifies where to request an address and how the host uses
-it. The normal case does not require an existing IPAM claim:
+A provider binding references the shared settings and chooses how the installed
+OS receives its address. The normal case needs no existing IPAM claim:
 
 ```yaml
 name: primary
@@ -151,30 +207,17 @@ link:
   kind: Bond
   name: bond0
 network:
+  physicalNetworkRef:
+    name: example-public
   ipv4:
     mode: DHCP
-    ipam:
-      className: example-host-ipv4
-      scope:
-        location:
-          apiGroup: networking.datumapis.com
-          kind: Location
-          name: example-location
-    subnet: "192.0.2.0/24"
-    gateway: "192.0.2.1"
-  dns:
-    servers:
-      - "192.0.2.53"
-    searchDomains: []
 ```
 
-`ipam` selects an authorized address class and scope, not a VPC or network
-attachment. Fleet requests a single IPv4 address (/32) without specifying the
-address itself. `subnet`, `gateway`, and `dns` describe the host's settings;
-they do not create a subnet, configure a switch, or establish network authority.
-The provider must approve them for the existing attachment, and the allocated
-address must fall within that subnet. No Network resource or NSO adapter is
-required. VPC attachment references are deferred to future integration.
+`physicalNetworkRef` refers only to Fleet's PhysicalNetwork in the same provider
+project and namespace. Fleet uses its IPAM class/scope to request a single IPv4
+address (/32), without specifying the address itself. The resulting address must
+belong to the approved subnet. Devices cannot override the shared subnet,
+gateway, IPAM selection, or DHCP service association.
 
 In DHCP mode Fleet publishes these settings through the scoped DHCP service.
 In Static mode it writes them into the installed OS. Omitted DHCP controls default
@@ -196,16 +239,14 @@ installed OS's bond identity.
 #### Keep an existing address
 
 An optional `claimRef` selects an existing IPClaim instead of asking Fleet to
-create one. It replaces `ipam`; specifying both is invalid. This fragment replaces
-the earlier `ipv4` section when preserving an existing host address:
+create one from PhysicalNetwork's IPAM settings. This fragment replaces the
+earlier `ipv4` section; the physical network reference stays unchanged:
 
 ```yaml
 ipv4:
   mode: DHCP
   claimRef:
     name: example-host-v4
-  subnet: "192.0.2.0/24"
-  gateway: "192.0.2.1"
 ```
 
 The referenced claim need not be Bound when the Device is created. Preparation
@@ -239,9 +280,31 @@ scope, not exposed through shared Device status.
 
 #### Add IPv6 and advanced settings when needed
 
-Advanced settings preserve existing IPv6 behavior or routing requirements. This
-fragment adds static IPv6 alongside SLAAC to the earlier `network` section and
-replaces its DNS settings:
+First add IPv6 address policy to the same PhysicalNetwork. Its gateway and DNS
+remain shared settings, not repeated on every Device:
+
+```yaml
+# PhysicalNetwork fragment
+spec:
+  ipv6:
+    subnet: "2001:db8:100::/64"
+    gateway: "2001:db8:100::1"
+    ipam:
+      className: example-host-ipv6
+      scope:
+        location:
+          apiGroup: networking.datumapis.com
+          kind: Location
+          name: example-location
+  dns:
+    servers:
+      - "2001:db8::53"
+    searchDomains: []
+```
+
+Then add static IPv6 alongside SLAAC on the Device. The fragment extends its
+earlier `network` section. These controls select how the host uses the network;
+they do not configure the router's advertisements:
 
 ```yaml
 network:
@@ -255,7 +318,6 @@ network:
       - mode: Static
         claimRef:
           name: example-host-v6
-        subnet: "2001:db8:100::/64"
   dhcp:
     useRoutes: true
     useDNS: false
@@ -264,15 +326,6 @@ network:
     useRoutes: true
     useDNS: false
     routeMetric: 1024
-  routes:
-    - destination: "::/0"
-      gateway: "2001:db8:100::1"
-      onLink: false
-      metric: 100
-  dns:
-    servers:
-      - "2001:db8::53"
-    searchDomains: []
 ```
 
 Fleet reads the actual IPAM allocation; it does not treat a requested address as
@@ -280,21 +333,25 @@ proof of ownership. The DHCP address is served as a reservation, not written as 
 static guest address. Static assignments use the resolved address and approved
 subnet prefix. An IPAM /32 allocation does not imply a /32 host subnet.
 
-Each IPAM-backed assignment requires exactly one of `ipam` or `claimRef`.
-Static IPv6 entries can use `ipam` with an IPv6 class/scope to request a single
-address (/128), using the same preparation and ownership rules as DHCPv4.
+Static IPv6 entries without `claimRef` request a single address (/128) from the
+PhysicalNetwork's IPv6 IPAM settings, using the same preparation and ownership
+rules as DHCPv4. An explicit claim must satisfy the referenced network's address
+class, scope, subnet, and ownership requirements; it is not an escape hatch.
 RA route learning, RA DNS, and SLAAC remain separate settings. Enabling IPv6
 requires explicit choices for the IPv6 settings shown above; accepting RAs also
 requires explicit `ra` controls. Metrics are never left to incidental OS defaults.
 A metric has no effect when its `useRoutes` is false. Unsupported renderer
 behavior is rejected.
 
-The private binding uses the same structure with its own IPAM selection and host
-settings and IPv4 `mode: Static`. Bond members have no addresses of their own.
-DHCPv6 support is deferred initially. Omit `gateway` for a link that should not
-provide a default route. Fleet rejects conflicting default routes, including
-conflicts between gateway settings and explicit routes. Advanced settings cannot
-bypass network-owner restrictions.
+The private binding references a separate PhysicalNetwork with its approved
+private subnet and can use IPv4 `mode: Static`. Bond members have no addresses.
+DHCPv6 support is deferred initially. A PhysicalNetwork without `gateway`
+supplies no default route. Configured gateways produce default routes with
+metric 200 for DHCPv4 or 100 for static addressing. RA metrics follow the explicit
+Device policy. Fleet rejects conflicting routes and unsupported combinations;
+lower metrics prefer equivalent routes within the same address family.
+DNS comes from PhysicalNetwork: via DHCP when accepted, otherwise rendered into
+the OS. Advanced controls cannot bypass network-owner restrictions.
 
 #### Offer customer networks separately
 
@@ -348,13 +405,21 @@ status:
 The authoritative custody record ties the snapshot to the operation's existing
 `inputDigest`, identity, and fence. Status reports that decision; editing status
 cannot authorize work. Retries use the saved bytes rather than rebuilding
-configuration from changing Device or IPAM records.
+configuration from changing Device, PhysicalNetwork, or IPAM records. The saved
+input includes the PhysicalNetwork UID, revision, resolved settings, and trusted
+DHCP adapter identity. Replacing a same-named object cannot substitute new inputs.
 
 The allocation likewise pins an artifact name and digest at creation. Exact
 Device UIDs, source revisions, and reservation evidence stay in protected records,
 not authored spec. Changes to Device intent do not rewrite existing allocations.
 
 ### Ownership and safe reuse
+
+PhysicalNetwork edits apply only to newly prepared installations, not running
+hosts or retained retries. They do not automatically rewrite active DHCP
+reservations. Deletion is blocked while assignments or admitted operations still
+depend on the network; retirement requires verified withdrawal and cleanup.
+Revocation still blocks new effects even when an old snapshot is retained.
 
 Device-owned addresses survive reinstall and allocation release. Customer
 addresses belong to their allocation or other explicitly approved network owner.
@@ -382,9 +447,9 @@ prove that separation and predecessor cleanup, allocation remains blocked.
 - Reject missing ports, duplicate members, cycles, conflicting addresses, and
   unsupported bond/VLAN settings. Do not identify bond members by their shared
   current MAC.
-- Resolve complete DHCP, RA, DNS, and route policy from approved host settings
+- Resolve complete DHCP, RA, DNS, and route policy from PhysicalNetwork, host settings,
   and versioned API defaults before snapshotting. Retain source revisions and
-  resolved values; retries never recompute settings from changed Device intent.
+  resolved values; retries never recompute settings from changed resource intent.
 - Preserve legacy single-NIC behavior. Topology-aware installs use a versioned v2
   configuration and proof contract; old executors must reject it.
 - Bind the image, physical boot identity, runtime topology, management/proof public
@@ -404,8 +469,10 @@ operational MACs. Test static IPv6 plus SLAAC, routes/DNS, IPAM binding changes,
 immutable retries, revoked grants, and consecutive-tenant isolation.
 Test creation without a claim, retry-safe automatic claims, pending/exhausted
 IPAM, explicit-claim authorization failures, reference scope, subnet mismatches,
-conflicting address sources, default expansion, and preservation of adopted
-claims during cancellation and release.
+default expansion, and preservation of adopted claims during cancellation and
+release. Test wrong-Site references, unauthorized attachment, PhysicalNetwork
+replacement/deletion, DHCP subnet mismatches, and preservation of neighboring
+reservations. Referencing a public subnet must not grant tenant access.
 
 Physical acceptance additionally requires firmware PXE, installed-disk boot,
 actual DHCP renewal, reboot with stable identity, and protection of neighboring
@@ -443,9 +510,9 @@ implementation validation; this proposal makes no production-readiness claim.
 - December 2026: proposed Device-owned topology and immutable installation inputs.
 - Review clarified Device address retention, IPv6 coexistence, digest coverage,
   admission-time storage, boot selection, and per-tenant usage grants.
-- Follow-up proposes explicit IPAM selection and host settings, automatic address
-  claims during preparation, and optional existing-claim references. VPC
-  integration remains deferred.
+- Follow-up proposes provider-owned PhysicalNetwork settings separate from NSO,
+  automatic address claims during preparation, and optional existing-claim
+  references. VPC integration remains deferred.
 
 The design builds on the [OS configuration proposal](../../proposals/fleet-management/os-configuration.md)
 and [boot network design](../boot-network/README.md).
@@ -454,7 +521,7 @@ work, not functionality introduced by this document.
 
 ## Drawbacks
 
-Providers must maintain approved host settings, and Fleet must manage claim
+Providers must maintain approved PhysicalNetwork records, and Fleet must manage claim
 requests and retain resolved installation evidence. Some firmware and network
 layouts will remain unsupported until qualified.
 
@@ -464,6 +531,9 @@ Putting topology on MachineCapacity ties host configuration to capacity
 publication. Putting it in customer requests exposes provider details. Opaque
 bootstrap scripts avoid new fields but prevent reliable validation. Separate
 Bond/VLAN CRDs can wait until reuse justifies them.
+Repeating subnet/gateway/DNS on Devices creates drift. Reusing NSO Network would
+couple physical provisioning to virtual-network semantics and missing physical
+attachment support; PhysicalNetwork deliberately has no implicit NSO mapping.
 
 ## Infrastructure needed
 
