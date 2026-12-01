@@ -37,16 +37,19 @@ def stamp(value):
 def preflight(path):
     c = read(path)
     require(c["schema"] == 1, "unsupported manifest schema")
+    excluded = c["excludedSites"]
+    require(isinstance(excluded, list) and excluded, "reviewed site exclusions required")
+    require(all(isinstance(site, str) and re.fullmatch(r"[a-zA-Z0-9_.:-]+", site) for site in excluded), "invalid site exclusion")
     for key in ("context", "namespace", "site", "emulator", "runtime", "netns", "interface", "ipamClass"):
         require(isinstance(c[key], str) and re.fullmatch(r"[a-zA-Z0-9_.:-]+", c[key]), "missing or invalid runtime identity")
-        require("dfw3" not in c[key].lower(), "DFW3 is excluded")
+        require(not any(site.lower() in c[key].lower() for site in excluded), "excluded site identity")
     require(isinstance(c["ipamScope"], dict) and c["ipamScope"], "complete IPAM scope required")
     for role, reference in c["ipamScope"].items():
         require(re.fullmatch(r"[a-zA-Z0-9_.:-]+", role), "invalid scope role")
         require(isinstance(reference, dict) and set(reference) == {"apiGroup", "kind", "name"}, "complete scope reference required")
         for field, value in reference.items():
             require(isinstance(value, str) and (value == "" and field == "apiGroup" or re.fullmatch(r"[a-zA-Z0-9_.:-]+", value)), "invalid scope reference")
-            require("dfw3" not in value.lower(), "DFW3 is excluded")
+            require(not any(site.lower() in value.lower() for site in excluded), "excluded site identity")
     require(c["netns"].startswith("fleet-proof-"), "client requires a dedicated fleet-proof namespace")
     require(c["interface"] != "lo", "client interface cannot be loopback")
     require(c["runtime"] == "linux-netns-relay", "a prepared isolated Linux relay runtime is required")

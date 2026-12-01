@@ -26,6 +26,7 @@ class ProofTest(unittest.TestCase):
         self.c["images"] = {k: k + "@sha256:" + "b" * 64 for k in ("worker", "emulator", "kea", "synchronizer", "client")}
         (self.root / "reviewed").write_text("synthetic fixture")
         self.c["artifacts"] = {k: {"path": "reviewed", "sha256": hashlib.sha256(b"synthetic fixture").hexdigest()} for k in ("topology", "emulatorConfig", "keaConfig", "enrollment")}
+        self.c["excludedSites"] = ["excluded-example"]
         self.c["ipamScope"] = {"site": {"apiGroup": "fleet.datumapis.com", "kind": "Site", "name": "reviewed-scope"}}
         self.write("manifest.json", self.c)
         meta = {"name": "op", "namespace": "proof", "uid": "operation-uid", "creationTimestamp": "2026-11-30T00:00:01Z"}
@@ -64,7 +65,7 @@ class ProofTest(unittest.TestCase):
             proof.preflight(self.root / "manifest.json")
 
     def test_preflight_refusals(self):
-        for field, value in (("site", "dfw3"), ("netns", "host"), ("runtime", "ordinary-pod"), ("isolated", False), ("syntheticEmulator", False), ("seconds", 121), ("mac", "00:00:00:00:00:01"), ("reviewedCommit", "main"), ("directRenewalRouteReviewed", False)):
+        for field, value in (("site", "EXCLUDED-EXAMPLE"), ("excludedSites", []), ("excludedSites", [""]), ("excludedSites", "example"), ("netns", "host"), ("runtime", "ordinary-pod"), ("isolated", False), ("syntheticEmulator", False), ("seconds", 121), ("mac", "00:00:00:00:00:01"), ("reviewedCommit", "main"), ("directRenewalRouteReviewed", False)):
             with self.subTest(field=field):
                 changed = dict(self.c, **{field: value})
                 self.write("manifest.json", changed)

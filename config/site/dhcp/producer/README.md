@@ -21,4 +21,4 @@ The source, producer, and consumer remain inactive until these inputs and real w
 
 The proof must correlate a real operation with its bound IPAM claim, open worker admission, authenticated feed revision, Kea application, and DHCP packet exchange. Test unknown-client denial, acquisition, renewal, and a fresh attempt after withdrawal. Removing a reservation does not revoke an existing lease. Deadline-induced withdrawal does not establish completed installation, settled custody, or permission to delete the claim: uncertain worker effects retain custody and address ownership until recovery is resolved.
 
-An isolated GKE pass does not validate the DFW3 MX204 relay, WAN route, or physical client path. Nothing in this preparation changes those systems.
+An isolated cluster pass does not validate any real site's relay, WAN route, or physical client path. Nothing in this preparation changes those systems.

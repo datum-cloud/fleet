@@ -24,7 +24,8 @@ image values. Example addresses in tests are synthetic documentation addresses.
 | Fields | Required values |
 | --- | --- |
 | `schema` | `1` |
-| `context`, `namespace`, `site`, `emulator` | Explicit isolated runtime identities; DFW3 is refused |
+| `context`, `namespace`, `site`, `emulator` | Explicit isolated runtime identities; configured site exclusions are refused |
+| `excludedSites` | Required nonempty array of real-site identifiers supplied privately by the operator; case-insensitive substring exclusions for runtime identities and scope reference values |
 | `runtime` | `linux-netns-relay` |
 | `netns`, `interface`, `mac` | Dedicated `fleet-proof-...` namespace, non-loopback interface, canonical locally administered unicast client MAC |
 | `ipamClass` | Reviewed existing provisioning class; no pool is created |
@@ -41,7 +42,7 @@ Artifact paths resolve relative to the manifest. Do not commit private inputs.
 Preflight checks artifact bytes and pin syntax, **not reviewer approval, deployed
 image identity, API permissions, network isolation or route reachability**. Those
 remain execution prerequisites for the responsible operator. The topology review
-must exclude physical BMCs, real hosts, public DHCP, DFW3 routers and switch ports,
+must exclude physical BMCs, real hosts, public DHCP, real-site routers and switch ports,
 and prove both the relay return path and direct server-identifier route. Ordinary
 Pod broadcast is not a valid path to the prepared Kea UDP listener.
 
