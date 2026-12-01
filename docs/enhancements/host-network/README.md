@@ -39,7 +39,7 @@ without asking operators to maintain custom installation scripts.
 
 - Preserve the host's approved network layout during installation.
 - Keep provider networks separate from customer networks.
-- Assign the primary IPv4 address through IPAM-backed DHCP.
+- Allocate the primary IPv4 address through IPAM, independently of how the OS receives it.
 - Show operators which configuration was installed and whether it was verified.
 
 ### Non-goals
@@ -109,8 +109,10 @@ execution environment, not an NSO object, arbitrary URL, or new DHCP service
 resource. `subnetID` identifies the existing managed subnet in that service.
 Credentials remain in protected configuration. The adapter must verify matching
 subnet/gateway settings and its reservation-write scope before use; mismatches
-block preparation rather than rewriting a shared DHCP subnet. A static-only
-network may omit `dhcp`; DHCP installations cannot.
+block preparation rather than rewriting a shared DHCP subnet. A network needs
+`dhcp` when used for PXE boot or installed-OS DHCP. It may omit it when used only
+for static runtime addressing; a separate PXE network still needs its own DHCP
+association. Static runtime mode does not remove the boot DHCP requirement.
 
 Creating this resource does not allocate address space, create a router, advertise
 public routes, program VLANs, or start DHCP. The network owner must already
@@ -210,7 +212,7 @@ network:
   physicalNetworkRef:
     name: example-public
   ipv4:
-    mode: DHCP
+    mode: Static
 ```
 
 `physicalNetworkRef` refers only to Fleet's PhysicalNetwork in the same provider
@@ -219,10 +221,24 @@ address (/32), without specifying the address itself. The resulting address must
 belong to the approved subnet. Devices cannot override the shared subnet,
 gateway, IPAM selection, or DHCP service association.
 
-In DHCP mode Fleet publishes these settings through the scoped DHCP service.
-In Static mode it writes them into the installed OS. Omitted DHCP controls default
-to accepting routes and DNS with route metric 200; omitted IPv6 is disabled.
-The renderer saves these defaults explicitly in the installation snapshot.
+The initial site profile uses DHCP/PXE to start the installer and `Static` for
+the installed OS, consistent with YUL3's automated static host configuration.
+Fleet renders the IPAM address, subnet, gateway, and DNS onto the intended
+bond/VLAN. This is automated static configuration, not a manually chosen address.
+The mode remains explicit; PXE never implies a runtime addressing mode.
+
+Installed-OS DHCP remains an option:
+
+```yaml
+# Replace the binding's ipv4 section to use DHCP in the installed OS.
+ipv4:
+  mode: DHCP
+```
+
+In that mode Fleet publishes settings through the scoped DHCP service. Omitted
+runtime DHCP controls default to accepting routes and DNS with route metric 200;
+they do not apply to static mode or firmware PXE. Omitted IPv6 is disabled.
+The renderer saves effective settings explicitly in the installation snapshot.
 
 When explicitly preparing an installation, Fleet creates or reuses a durable
 IPAM claim for this Device and binding. It waits for a Bound claim and matching
@@ -235,6 +251,10 @@ address. Exhausted capacity or unapproved settings block preparation.
 stable. IPAM selects and holds the address; DHCP delivers it through a reservation.
 Firmware PXE still uses the separately selected physical boot interface, not the
 installed OS's bond identity.
+Boot and runtime networks may be the same approved physical segment or separate
+ones. Preparation resolves each independently; it must not infer firmware
+reachability from a runtime bond/VLAN reference. The boot operation retains its
+own interface, address-use grant, DHCP reservation, and boot options.
 
 #### Keep an existing address
 
@@ -244,7 +264,7 @@ earlier `ipv4` section; the physical network reference stays unchanged:
 
 ```yaml
 ipv4:
-  mode: DHCP
+  mode: Static
   claimRef:
     name: example-host-v4
 ```
@@ -318,10 +338,6 @@ network:
       - mode: Static
         claimRef:
           name: example-host-v6
-  dhcp:
-    useRoutes: true
-    useDNS: false
-    routeMetric: 200
   ra:
     useRoutes: true
     useDNS: false
@@ -335,7 +351,7 @@ subnet prefix. An IPAM /32 allocation does not imply a /32 host subnet.
 
 Static IPv6 entries without `claimRef` request a single address (/128) from the
 PhysicalNetwork's IPv6 IPAM settings, using the same preparation and ownership
-rules as DHCPv4. An explicit claim must satisfy the referenced network's address
+rules as IPv4. An explicit claim must satisfy the referenced network's address
 class, scope, subnet, and ownership requirements; it is not an escape hatch.
 RA route learning, RA DNS, and SLAAC remain separate settings. Enabling IPv6
 requires explicit choices for the IPv6 settings shown above; accepting RAs also
@@ -424,6 +440,12 @@ Revocation still blocks new effects even when an old snapshot is retained.
 Device-owned addresses survive reinstall and allocation release. Customer
 addresses belong to their allocation or other explicitly approved network owner.
 Temporary provisioning claims end only after boot access and address use stop.
+Withdrawing a boot DHCP reservation does not release an address still used by
+the installed OS. If both phases use the same address, they share one durable
+IPAM allocation with separate phase-use grants, never competing claims. Reuse
+requires verified installer shutdown and withdrawal before runtime activation.
+If they use different addresses, only the temporary boot allocation is eligible
+for release after its cleanup. Static runtime addresses stay held without leases.
 Automatically requested provider-host claims have Device lifetime and retained
 address holds. Changing IPAM selection or host settings does not release the old
 assignment; retirement requires explicit cleanup after address use stops. Existing claims
@@ -474,9 +496,13 @@ release. Test wrong-Site references, unauthorized attachment, PhysicalNetwork
 replacement/deletion, DHCP subnet mismatches, and preservation of neighboring
 reservations. Referencing a public subnet must not grant tenant access.
 
-Physical acceptance additionally requires firmware PXE, installed-disk boot,
-actual DHCP renewal, reboot with stable identity, and protection of neighboring
-DHCP reservations. A successful VM test is not physical qualification.
+Acceptance must cover DHCP/PXE followed by static runtime addressing, plus the
+optional runtime DHCP path. Static-mode tests check rendered bond/VLAN settings,
+exact addresses, routes, DNS, and connectivity after disk boot and reboot, without
+depending on a runtime DHCP lease. Runtime-DHCP tests additionally require actual
+lease renewal. Both paths require stable identity, verified boot-reservation
+withdrawal, retained runtime IPAM ownership, and protection of neighboring DHCP
+reservations. A successful VM test is not physical qualification.
 
 ## Production readiness review questionnaire
 
@@ -513,6 +539,8 @@ implementation validation; this proposal makes no production-readiness claim.
 - Follow-up proposes provider-owned PhysicalNetwork settings separate from NSO,
   automatic address claims during preparation, and optional existing-claim
   references. VPC integration remains deferred.
+- Site-build comparison separates DHCP/PXE boot from static runtime addressing;
+  installed-OS DHCP remains optional.
 
 The design builds on the [OS configuration proposal](../../proposals/fleet-management/os-configuration.md)
 and [boot network design](../boot-network/README.md).
