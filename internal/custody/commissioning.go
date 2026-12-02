@@ -14,7 +14,6 @@ import (
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -77,51 +76,8 @@ func Pins(reference ops.ApprovedPlanReference, plan *ops.DeviceCommissioningPlan
 	return reference.PlanReference == current && reference.Approval == ApprovalName(plan), nil
 }
 
-// Qualified reports whether the plan is qualified: an approval with the
-// plan's approval name names its content, and a different person created it.
-func Qualified(ctx context.Context, reader client.Reader, plan *ops.DeviceCommissioningPlan) (bool, string, error) {
-	approval := &ops.DeviceCommissioningPlanApproval{}
-	if err := reader.Get(ctx, client.ObjectKey{Namespace: plan.Namespace, Name: ApprovalName(plan)}, approval); apierrors.IsNotFound(err) {
-		return false, "the plan has no approval", nil
-	} else if err != nil {
-		return false, "", err
-	}
-	return qualifies(plan, approval)
-}
-
-func qualifies(plan *ops.DeviceCommissioningPlan, approval *ops.DeviceCommissioningPlanApproval) (bool, string, error) {
-	current, err := PlanReferenceOf(plan)
-	if err != nil {
-		return false, "", err
-	}
-	reference := approval.Spec.PlanRef
-	switch {
-	case !approval.DeletionTimestamp.IsZero() || !plan.DeletionTimestamp.IsZero():
-		return false, "the plan or its approval is being deleted", nil
-	case approval.Name != ApprovalName(plan) || reference.Name != plan.Name:
-		return false, "the approval is for another plan", nil
-	case reference != current:
-		return false, "the approval is for different plan content", nil
-	case !distinct(plan.Spec.Creator, approval.Spec.Creator):
-		return false, "the plan's author approved it", nil
-	}
-	return true, "", nil
-}
-
-// distinct reports whether two creators are different people. Principals
-// are identified by username, as Kubernetes RBAC identifies them, so both
-// usernames must be set and differ ignoring case. A client certificate
-// carries no UID, so a UID counts only when both creators have one, and then
-// the UIDs must differ too.
-func distinct(author, approver ops.Creator) bool {
-	if author.Username == "" || approver.Username == "" || strings.EqualFold(author.Username, approver.Username) {
-		return false
-	}
-	return author.UID == "" || approver.UID == "" || author.UID != approver.UID
-}
-
-// CurrentPlan returns the Device's current plan: the one qualified plan whose
-// selector matches the Device and that no other qualified plan matching the
+// CurrentPlan returns the Device's current plan: the one stored plan whose
+// selector matches the Device and that no other stored plan matching the
 // Device supersedes. With no such plan, or more than one, it returns nil and
 // the reason. An error means the plans could not be read.
 func CurrentPlan(ctx context.Context, reader client.Reader, device *inventory.Device) (*ops.DeviceCommissioningPlan, string, error) {
@@ -129,37 +85,12 @@ func CurrentPlan(ctx context.Context, reader client.Reader, device *inventory.De
 	if err := reader.List(ctx, &plans, client.InNamespace(device.Namespace)); err != nil {
 		return nil, "", err
 	}
-	var approvals ops.DeviceCommissioningPlanApprovalList
-	if err := reader.List(ctx, &approvals, client.InNamespace(device.Namespace)); err != nil {
-		return nil, "", err
-	}
-	return currentPlan(plans.Items, approvals.Items, device)
-}
-
-func currentPlan(plans []ops.DeviceCommissioningPlan, approvals []ops.DeviceCommissioningPlanApproval, device *inventory.Device) (*ops.DeviceCommissioningPlan, string, error) {
-	approvalFor := map[string]*ops.DeviceCommissioningPlanApproval{}
-	for index := range approvals {
-		approvalFor[approvals[index].Name] = &approvals[index]
-	}
-	var qualified []*ops.DeviceCommissioningPlan
-	for index := range plans {
-		plan := &plans[index]
-		approval := approvalFor[ApprovalName(plan)]
-		if approval == nil {
+	var selecting []*ops.DeviceCommissioningPlan
+	for index := range plans.Items {
+		plan := &plans.Items[index]
+		if !plan.DeletionTimestamp.IsZero() || plan.UID == "" || plan.Generation < 1 || plan.Spec.Creator.Username == "" {
 			continue
 		}
-		ok, _, err := qualifies(plan, approval)
-		if err != nil {
-			return nil, "", err
-		}
-		if ok {
-			qualified = append(qualified, plan)
-		}
-	}
-	// A supersession applies only to the Devices the superseding plan
-	// selects, so only plans that match the Device count.
-	var selecting []*ops.DeviceCommissioningPlan
-	for _, plan := range qualified {
 		selector, err := metav1.LabelSelectorAsSelector(&plan.Spec.DeviceSelector)
 		if err != nil || selector.Empty() {
 			continue
@@ -273,16 +204,9 @@ func checkCommissioning(ctx context.Context, admission *Admission) *Refusal {
 	if input.Approval != ApprovalName(plan) {
 		return refuse(ReasonPlanNotQualified, "the operation names an approval of another plan %s", input.Name)
 	}
-	ok, why, err := Qualified(ctx, admission.Reader, plan)
-	if err != nil {
-		return refuse(ReasonPlanNotQualified, "the plan's approval could not be read")
-	}
-	if !ok {
-		return refuse(ReasonPlanNotQualified, "%s", why)
-	}
 	pinned, err := Pins(input.ApprovedPlanReference, plan)
 	if err != nil || !pinned || !reflect.DeepEqual(plan.Spec.Content, input.Content) {
-		return refuse(ReasonPlanMismatch, "the operation's plan is not the approved plan")
+		return refuse(ReasonPlanMismatch, "the operation does not pin the stored plan")
 	}
 	current, reason, err := CurrentPlan(ctx, admission.Reader, admission.Device)
 	switch {

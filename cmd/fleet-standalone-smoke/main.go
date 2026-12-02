@@ -39,11 +39,10 @@ const (
 
 func main() {
 	options := standalone.DefaultOptions()
-	var phase, coordinatorToken, releaseToken, siteURL, siteToken, siteName, devices, projectorToken, authorToken, approverToken, operatorToken string
+	var phase, coordinatorToken, releaseToken, siteURL, siteToken, siteName, devices, projectorToken, authorToken, operatorToken string
 	flag.StringVar(&phase, "phase", "", "required: commission, allocate, install, reinstall, release, or coordinate")
 	flag.StringVar(&projectorToken, "projector-token-file", "", "the capacity projector's ServiceAccount token (coordinate)")
 	flag.StringVar(&authorToken, "plan-author-token-file", "", "the plan author's ServiceAccount token (commission)")
-	flag.StringVar(&approverToken, "plan-approver-token-file", "", "the plan approver's ServiceAccount token (commission)")
 	flag.StringVar(&operatorToken, "operator-token-file", "", "the commissioning operator's ServiceAccount token (commission)")
 	flag.StringVar(&coordinatorToken, "coordinator-token-file", "", "the custody coordinator's ServiceAccount token (phases)")
 	flag.StringVar(&releaseToken, "release-token-file", "", "the release controller's ServiceAccount token (phases)")
@@ -91,7 +90,7 @@ func main() {
 	}
 	runner := standalone.Runner{Client: provider, Allocator: allocator, Options: options}
 	if phase == standalone.PhaseCommission {
-		runner.Staff, err = staff(ctx, config, authorToken, approverToken, operatorToken)
+		runner.Staff, err = staff(ctx, config, authorToken, operatorToken)
 		must(err)
 	}
 	must(runner.Run(ctx, phase))
@@ -149,16 +148,16 @@ func coordinate(ctx context.Context, config *rest.Config, registry *custody.Regi
 
 // staff returns the commissioning phase's three people, each with their own
 // token.
-func staff(ctx context.Context, config *rest.Config, author, approver, operator string) (*standalone.Staff, error) {
-	if author == "" || approver == "" || operator == "" {
-		return nil, errors.New("commission needs the plan author, approver and operator token files")
+func staff(ctx context.Context, config *rest.Config, author, operator string) (*standalone.Staff, error) {
+	if author == "" || operator == "" {
+		return nil, errors.New("commission needs the plan author and operator token files")
 	}
 	out := &standalone.Staff{}
 	for _, person := range []struct {
 		token   string
 		client  *client.Client
 		creator *ops.Creator
-	}{{author, &out.Author, &out.AuthorCreator}, {approver, &out.Approver, &out.ApproverCreator}, {operator, &out.Operator, &out.OperatorCreator}} {
+	}{{author, &out.Author, &out.AuthorCreator}, {operator, &out.Operator, &out.OperatorCreator}} {
 		personConfig := withToken(config, person.token)
 		api, err := newClient(personConfig)
 		if err != nil {

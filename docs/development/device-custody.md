@@ -1027,27 +1027,8 @@ which a test pins, because the coordinator lists every registered kind.
   (`custody.PlanDigest`). A commissioning names the plan the same way plus
   the approval's name, which pins the plan incarnation. The creator webhook
   governs all three, so each creator is the caller.
-- **Qualified.** An approval qualifies its plan when it has the plan's
-  approval name, names the plan's current generation and digest, and its
-  creator is someone else: both creators have a username and the usernames
-  differ ignoring case. A client certificate carries no UID, so UIDs are
-  compared only when both creators have one, and then they must differ. A plan re-created under the same name has
-  another approval name, so it inherits no approval, and no commissioning
-  under the old plan is admitted under it.
-- **Two people in IAM.** The username comparison is only the last check. The
-  rule it backs is an IAM rule: the plan author and plan approver roles are
-  never bound to the same principal, nor to groups that share a member, and
-  no role grants both. Fleet does not own IAM bindings, so it cannot refuse
-  such a binding when it is made; the role descriptions state the rule for
-  whoever binds them. A test pins what Fleet packages: no role, counting the
-  roles it inherits, both writes and approves plans, and no packaged
-  PolicyBinding grants one subject both.
-- **Residual window.** Admission reads the plan and its approval before the
-  custody update, which re-checks only the Device. A plan revoked in between
-  can still be admitted once. The capacity projector reads the Device's
-  current plan, and so its qualification, again on every pass, so that run
-  cannot make a server `Prepared` under a revoked plan (see [Capacity
-  status](#capacity-status)).
+- **Qualification.** A stored, non-deleting plan is eligible without a second person or approval object. An authorized operator must still create an exact, Device-bound request. The legacy approval-name field pins the plan lifetime, not a reviewer. Delete or supersede the plan to retire it. Review queued operations and formerly unapproved plans before rollout.
+- **Retirement is not cancellation.** The coordinator checks the plan before the separate custody update. A request already past that check may still be admitted once after plan deletion or supersession; retiring the plan does not stop admitted hardware work. Before restart, resolve pending requests separately from draining admitted operations. See the [upgrade checklist](../../config/README.md#commissioning-the-synthetic-devices).
 - **Current plan.** The qualified plans whose selector matches the Device's
   labels, minus those another of them supersedes. One left is the current
   plan. None left with none matching is `NoCurrentPlan`. More than one, or
@@ -1055,7 +1036,7 @@ which a test pins, because the coordinator lists every registered kind.
   `PlanAmbiguous`. A supersession reaches only Devices the superseding plan
   selects, and revoking it restores the old plan. `supersedes` names plans,
   so a plan re-created under a superseded name stays superseded. That fails
-  closed: the plan inherits no approval, only the supersession.
+  closed: the supersession still covers the name.
 - **Admission.** Two staff rows: from `None`, and from `Service` only to settle
   a commissioning hold. The kind refuses a Device that is not `Active`, one
   without a `primary` interface MAC (`BootInterfaceUnknown`), a plan that is
@@ -1156,7 +1137,7 @@ inputs, and nothing else writes them.
   against the hardware that evaluation returns, and pins that hardware on the
   allocation. Custody still decides. It reads each candidate's Device and
   custody first and evaluates only identified, visibly free capacity. One
-  pass lists the provider project's Devices, plans, approvals and
+  pass lists the provider project's Devices, plans and
   commissionings once, not once per capacity, and so does each projector
   pass. A capacity whose reads or evaluation fail is skipped; the error is
   returned only when nothing is offered.
@@ -1200,12 +1181,12 @@ inputs, and nothing else writes them.
   step named `simulated-burnin` and records the plan's duration, so its
   evidence is synthetic and says so. The enrollment gains `hardware` and
   `firmware` fields for it.
-- **Standalone.** A `commission` phase runs before `allocate`, as three
-  ServiceAccounts: a plan author, an approver and an operator. The fixture
+- **Standalone.** A `commission` phase runs before `allocate`, as two
+  ServiceAccounts: a plan author and an operator. The fixture
   Device carries a `fleet.datumapis.com/hardware-model` label that the plan
   selects. The smoke checks that the provider cannot write capacity status
   and that the author cannot approve.
-- **Multi-plane.** The provider project gets the projector, the three staff
+- **Multi-plane.** The provider project gets the projector, the two staff
   identities and a capacity operator, and the Metal provider reads
   commissioning evidence. The seed no longer writes capacity conditions. A
   `commission` phase runs before `allocate` in both runs: the plan author
@@ -1246,9 +1227,7 @@ inputs, and nothing else writes them.
 
 These need a decision before the increment that depends on them.
 
-- **Who approves commissioning plans.** No team holds the plan approver role
-  in any deployed environment yet, so no plan qualifies there. The roles keep
-  the author and the approver apart by username.
+- **Who approves commissioning plans.** No independent review is required. Plan writes and operation creation remain separate permissions.
 - **O10: the sealed store for bootstrap payloads.** Chosen and implemented as
   `SealedPayload`; see [OS images and bootstrap data](machine-images.md).
 - **Machine status writes by consumers in Milo.** Milo's authorizer, with

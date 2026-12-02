@@ -6,8 +6,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// NewApproval returns the approval that qualifies the plan as read, for the
-// approver to create.
+// NewApproval constructs a legacy record. It does not qualify or revoke a plan.
 func NewApproval(plan *ops.DeviceCommissioningPlan, approver ops.Creator) (*ops.DeviceCommissioningPlanApproval, error) {
 	reference, err := PlanReferenceOf(plan)
 	if err != nil {

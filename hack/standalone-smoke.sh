@@ -192,7 +192,7 @@ for project in fleet-project-a fleet-project-b; do
       fi
     done
   done
-  for secret in fleet-simulator-runtime fleet-custody-coordinator-token fleet-release-controller-token fleet-capacity-projector-token fleet-plan-author-token fleet-plan-approver-token fleet-commissioning-operator-token; do
+  for secret in fleet-simulator-runtime fleet-custody-coordinator-token fleet-release-controller-token fleet-capacity-projector-token fleet-plan-author-token fleet-commissioning-operator-token; do
     if [ "$(kubectl --context "$context" auth can-i get "secret/$secret" --as="$subject" -n fleet-system)" != "no" ]; then
       echo "$subject unexpectedly has access to $secret" >&2
       exit 1

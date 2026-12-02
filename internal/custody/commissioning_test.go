@@ -131,6 +131,22 @@ func TestCommissioning(t *testing.T) {
 		return e, device
 	}
 
+	t.Run("commissioning requires a pinned operator request but not an approval", func(t *testing.T) {
+		e, device := next(t, "operator-only")
+		plan := e.plan("operator-only-plan", "operator-only", planAuthor)
+		before := e.custody(device.Name).Spec.Fence
+		e.settle(device.Name)
+		if after := e.custody(device.Name).Spec; after.Fence != before || after.Holder.Type != ops.HolderNone {
+			t.Fatal("creating the plan changed device custody")
+		}
+		changed := e.commission(device, plan, planContent(time.Minute))
+		e.settle(device.Name)
+		e.requirePhase(changed, ops.PhaseFailed, ReasonPlanMismatch)
+		operation := e.commission(device, plan, plan.Spec.Content)
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhaseAdmitted, "")
+	})
+
 	t.Run("the CRDs refuse malformed plans and approvals", func(t *testing.T) {
 		e := root.sub(t)
 		valid := func(name string) *ops.DeviceCommissioningPlan {
@@ -170,55 +186,10 @@ func TestCommissioning(t *testing.T) {
 		}
 	})
 
-	t.Run("a plan its author approved is not qualified", func(t *testing.T) {
-		e, device := next(t, "self-approved")
-		plan := e.plan("self-approved-v1", "self-approved", planAuthor)
-		e.approve(plan, planAuthor)
-		operation := e.commission(device, plan, plan.Spec.Content)
-		before := e.custody(device.Name).Spec.Fence
-		e.settle(device.Name)
-		e.requirePhase(operation, ops.PhaseFailed, ReasonPlanNotQualified)
-		if custody := e.custody(device.Name); custody.Spec.Fence != before || custody.Spec.Holder.Type != ops.HolderNone {
-			t.Fatalf("a refusal changed custody: %+v", custody.Spec)
-		}
-	})
-
-	t.Run("an approver with the author's UID or another case of the username is the author", func(t *testing.T) {
-		for _, approver := range []ops.Creator{{Username: "other-name@example.com", UID: planAuthor + "-uid"}, {Username: strings.ToUpper(planAuthor), UID: "different-uid"}} {
-			e, device := next(t, "same-person")
-			plan := e.plan(fmt.Sprintf("same-person-%d", n), "same-person", planAuthor)
-			e.create(&ops.DeviceCommissioningPlanApproval{ObjectMeta: metav1.ObjectMeta{Name: ApprovalName(plan), Namespace: "default"}, Spec: ops.DeviceCommissioningPlanApprovalSpec{
-				Creator: approver, PlanRef: e.reference(plan)}})
-			operation := e.commission(device, plan, plan.Spec.Content)
-			e.settle(device.Name)
-			e.requirePhase(operation, ops.PhaseFailed, ReasonPlanNotQualified)
-			// Remove the plan so the next iteration's Device has one current plan.
-			if err := e.admin.Delete(e.ctx, plan); err != nil {
-				t.Fatal(err)
-			}
-		}
-	})
-
-	t.Run("an unapproved plan and a plan approved under another digest are not qualified", func(t *testing.T) {
-		e, device := next(t, "unapproved")
-		plan := e.plan("unapproved-v1", "unapproved", planAuthor)
-		e.requirePhase(func() ops.Operation {
-			o := e.commission(device, plan, plan.Spec.Content)
-			e.settle(device.Name)
-			return o
-		}(), ops.PhaseFailed, ReasonPlanNotQualified)
-		approval := &ops.DeviceCommissioningPlanApproval{ObjectMeta: metav1.ObjectMeta{Name: ApprovalName(plan), Namespace: "default"}, Spec: ops.DeviceCommissioningPlanApprovalSpec{
-			Creator: ops.Creator{Username: planApprover, UID: "x"}, PlanRef: ops.PlanReference{Name: plan.Name, Generation: plan.Generation, Digest: burnInDigest}}}
-		e.create(approval)
-		operation := e.commission(device, plan, plan.Spec.Content)
-		e.settle(device.Name)
-		e.requirePhase(operation, ops.PhaseFailed, ReasonPlanNotQualified)
-	})
-
-	t.Run("a plan recreated under the same name inherits no approval", func(t *testing.T) {
+	t.Run("a recreated plan cannot admit a request for its predecessor", func(t *testing.T) {
 		e, device := next(t, "recreated")
 		plan := e.plan("recreated-v1", "recreated", planAuthor)
-		e.approve(plan, planApprover)
+
 		old := ops.ApprovedPlanReference{PlanReference: e.reference(plan), Approval: ApprovalName(plan)}
 		if err := e.admin.Delete(e.ctx, plan); err != nil {
 			t.Fatal(err)
@@ -229,23 +200,6 @@ func TestCommissioning(t *testing.T) {
 		}
 		if ApprovalName(again) == old.Approval {
 			t.Fatal("the recreated plan has the old plan's approval name")
-		}
-		// The old approval still exists, and qualifies neither the recreated
-		// plan nor a commissioning that names it.
-		if ok, _, err := Qualified(e.ctx, e.admin, again); err != nil || ok {
-			t.Fatalf("the recreated plan is qualified by the old approval: %v %v", ok, err)
-		}
-		for _, reference := range []ops.ApprovedPlanReference{old, {PlanReference: old.PlanReference, Approval: ApprovalName(again)}} {
-			operation := e.commissionUnder(device, reference, again.Spec.Content)
-			e.settle(device.Name)
-			e.requirePhase(operation, ops.PhaseFailed, ReasonPlanNotQualified)
-		}
-		// Once the recreated plan is approved, a commissioning that names the
-		// old incarnation's approval is still refused, and only one naming the
-		// new approval pins the recreated plan.
-		e.approve(again, planApprover)
-		if ok, why, err := Qualified(e.ctx, e.admin, again); err != nil || !ok {
-			t.Fatalf("the re-approved plan is not qualified: %s %v", why, err)
 		}
 		if pinned, err := Pins(old, again); err != nil || pinned {
 			t.Fatalf("the old approval pins the recreated plan: %v %v", pinned, err)
@@ -265,7 +219,7 @@ func TestCommissioning(t *testing.T) {
 	t.Run("copied content that differs from the plan is refused", func(t *testing.T) {
 		e, device := next(t, "mismatch")
 		plan := e.plan("mismatch-v1", "mismatch", planAuthor)
-		e.approve(plan, planApprover)
+
 		altered := planContent(time.Minute)
 		operation := e.commission(device, plan, altered)
 		e.settle(device.Name)
@@ -275,7 +229,7 @@ func TestCommissioning(t *testing.T) {
 	t.Run("a site that offers no network boot refuses commissioning", func(t *testing.T) {
 		e, device := next(t, "no-network-boot")
 		plan := e.plan("no-network-boot-v1", "no-network-boot", planAuthor)
-		e.approve(plan, planApprover)
+
 		defer func() {
 			e.sites.mu.Lock()
 			e.sites.methods = nil
@@ -300,7 +254,7 @@ func TestCommissioning(t *testing.T) {
 	t.Run("a commissioning waits while a serving site has not reported its methods", func(t *testing.T) {
 		e, device := next(t, "undeclared")
 		plan := e.plan("undeclared-v1", "undeclared", planAuthor)
-		e.approve(plan, planApprover)
+
 		e.sites.mu.Lock()
 		e.sites.unknown = true
 		e.sites.mu.Unlock()
@@ -321,7 +275,7 @@ func TestCommissioning(t *testing.T) {
 	t.Run("an inactive Device is refused", func(t *testing.T) {
 		e, device := next(t, "inactive")
 		plan := e.plan("inactive-v1", "inactive", planAuthor)
-		e.approve(plan, planApprover)
+
 		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(device), device); err != nil {
 			t.Fatal(err)
 		}
@@ -342,12 +296,12 @@ func TestCommissioning(t *testing.T) {
 		bystander := other.verified("commission-bystander", uid(800), fmt.Sprintf("%064x", 800))
 		other.model(bystander, "super-other")
 		old := e.plan("super-v1", "super", planAuthor)
-		e.approve(old, planApprover)
+
 		// v1 also selects the bystander's model through a broad selector.
-		broad := e.plan("broad-v1", "super-other", planAuthor)
-		e.approve(broad, planApprover)
+		e.plan("broad-v1", "super-other", planAuthor)
+
 		replacement := e.plan("super-v2", "super", planAuthor, "super-v1", "broad-v1")
-		e.approve(replacement, planApprover)
+
 		operation := e.commission(device, old, old.Spec.Content)
 		e.settle(device.Name)
 		e.requirePhase(operation, ops.PhaseFailed, ReasonPlanNotCurrent)
@@ -357,7 +311,7 @@ func TestCommissioning(t *testing.T) {
 			t.Fatalf("bystander's current plan = %v, %s, %v (labels %v)", current, reason, err, bystander.Labels)
 		}
 		// Revoking super-v2 makes super-v1 current again.
-		if err := e.admin.Delete(e.ctx, &ops.DeviceCommissioningPlanApproval{ObjectMeta: metav1.ObjectMeta{Name: ApprovalName(replacement), Namespace: "default"}}); err != nil {
+		if err := e.admin.Delete(e.ctx, replacement); err != nil {
 			t.Fatal(err)
 		}
 		current, _, err = CurrentPlan(e.ctx, e.admin, device)
@@ -369,15 +323,15 @@ func TestCommissioning(t *testing.T) {
 	t.Run("two plans that apply leave no current plan", func(t *testing.T) {
 		e, device := next(t, "ambiguous")
 		for _, name := range []string{"ambiguous-a", "ambiguous-b"} {
-			e.approve(e.plan(name, "ambiguous", planAuthor), planApprover)
+			e.plan(name, "ambiguous", planAuthor)
 		}
 		current, reason, err := CurrentPlan(e.ctx, e.admin, device)
 		if current != nil || reason != ReasonPlanAmbiguous || err != nil {
 			t.Fatalf("current = %v, reason %s", current, reason)
 		}
 		// Mutual supersession is ambiguous too, not a cycle that picks one.
-		e.approve(e.plan("cycle-a", "cycle", planAuthor, "cycle-b"), planApprover)
-		e.approve(e.plan("cycle-b", "cycle", planAuthor, "cycle-a"), planApprover)
+		e.plan("cycle-a", "cycle", planAuthor, "cycle-b")
+		e.plan("cycle-b", "cycle", planAuthor, "cycle-a")
 		e.model(device, "cycle")
 		if current, reason, err := CurrentPlan(e.ctx, e.admin, device); current != nil || reason != ReasonPlanAmbiguous || err != nil {
 			t.Fatalf("a supersession cycle gave %v, %s", current, reason)
@@ -389,7 +343,7 @@ func TestCommissioning(t *testing.T) {
 			model := "verdict-" + strings.ToLower(string(result))
 			e, device := next(t, model)
 			plan := e.plan(model+"-v1", model, planAuthor)
-			e.approve(plan, planApprover)
+
 			operation := e.commission(device, plan, plan.Spec.Content)
 			e.settle(device.Name)
 			status := e.requirePhase(operation, ops.PhaseAdmitted, "")
@@ -445,7 +399,7 @@ func TestCommissioning(t *testing.T) {
 			model := "proof-" + strings.ReplaceAll(name, " ", "-")
 			e, device := next(t, model)
 			plan := e.plan(model+"-v1", model, planAuthor)
-			e.approve(plan, planApprover)
+
 			operation := e.commission(device, plan, plan.Spec.Content)
 			e.settle(device.Name)
 			var evidence ops.CommissioningEvidence
@@ -467,7 +421,7 @@ func TestCommissioning(t *testing.T) {
 	t.Run("a later commissioning settles a commissioning hold", func(t *testing.T) {
 		e, device := next(t, "hold")
 		plan := e.plan("hold-v1", "hold", planAuthor)
-		e.approve(plan, planApprover)
+
 		first := e.commission(device, plan, plan.Spec.Content)
 		e.settle(device.Name)
 		e.clock.Advance(CommissioningOverhead + 10*time.Minute + DefaultSkewMargin + time.Second)
@@ -496,7 +450,7 @@ func TestCommissioning(t *testing.T) {
 	t.Run("a Failed verdict does not settle a commissioning hold", func(t *testing.T) {
 		e, device := next(t, "failhold")
 		plan := e.plan("failhold-v1", "failhold", planAuthor)
-		e.approve(plan, planApprover)
+
 		first := e.commission(device, plan, plan.Spec.Content)
 		e.settle(device.Name)
 		e.clock.Advance(CommissioningOverhead + 10*time.Minute + DefaultSkewMargin + time.Second)
@@ -541,7 +495,7 @@ func TestCommissioning(t *testing.T) {
 	t.Run("retention keeps each Device's latest succeeded commissioning", func(t *testing.T) {
 		e, device := next(t, "retain")
 		plan := e.plan("retain-v1", "retain", planAuthor)
-		e.approve(plan, planApprover)
+
 		var runs []*ops.DeviceCommissioning
 		for range 2 {
 			operation := e.commission(device, plan, plan.Spec.Content)
@@ -595,27 +549,4 @@ func (e *env) custodyKey(device *inventory.Device) string {
 		e.t.Fatal(err)
 	}
 	return device.Status.Discovery.TLS.PublicKeySHA256
-}
-
-// An author and approver are told apart by username, as Kubernetes RBAC
-// identifies principals. A UID counts only when both creators carry one.
-func TestPlanApproverIsAnotherPrincipal(t *testing.T) {
-	for _, tc := range []struct {
-		name             string
-		author, approver ops.Creator
-		want             bool
-	}{
-		{"different usernames and UIDs", ops.Creator{Username: "author@example.com", UID: "a"}, ops.Creator{Username: "approver@example.com", UID: "b"}, true},
-		{"different usernames without UIDs", ops.Creator{Username: "author"}, ops.Creator{Username: "approver"}, true},
-		{"different usernames, one UID", ops.Creator{Username: "author", UID: "a"}, ops.Creator{Username: "approver"}, true},
-		{"the same username without UIDs", ops.Creator{Username: "author"}, ops.Creator{Username: "author"}, false},
-		{"the same username in another case", ops.Creator{Username: "author"}, ops.Creator{Username: "AUTHOR", UID: "b"}, false},
-		{"the same UID under another username", ops.Creator{Username: "author", UID: "a"}, ops.Creator{Username: "approver", UID: "a"}, false},
-		{"an approver without a username", ops.Creator{Username: "author"}, ops.Creator{UID: "b"}, false},
-		{"an author without a username", ops.Creator{UID: "a"}, ops.Creator{Username: "approver"}, false},
-	} {
-		if got := distinct(tc.author, tc.approver); got != tc.want {
-			t.Errorf("%s: distinct = %v, want %v", tc.name, got, tc.want)
-		}
-	}
 }

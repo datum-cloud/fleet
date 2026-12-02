@@ -26,8 +26,8 @@ import (
 	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/manager"
-	"go.datum.net/fleet/internal/tenancy"
 	"go.datum.net/fleet/internal/sealed"
+	"go.datum.net/fleet/internal/tenancy"
 )
 
 const (
@@ -87,13 +87,13 @@ type Runner struct {
 	Now     func() time.Time
 }
 
-// Staff are the plan author, the approver and the commissioning operator,
+// Staff are the plan author and the commissioning operator,
 // each with their own identity, so the two-person rule holds.
 type Staff struct {
-	Author, Approver, Operator client.Client
-	// AuthorCreator, ApproverCreator and OperatorCreator are each client's
+	Author, Operator client.Client
+	// AuthorCreator and OperatorCreator are each client's
 	// authenticated identity.
-	AuthorCreator, ApproverCreator, OperatorCreator ops.Creator
+	AuthorCreator, OperatorCreator ops.Creator
 }
 
 func (r Runner) Run(ctx context.Context, phase string) error {
@@ -524,12 +524,12 @@ func (o Options) Plan(author ops.Creator) *ops.DeviceCommissioningPlan {
 	}}
 }
 
-// commission qualifies the synthetic plan with two people, commissions the
+// commission writes the synthetic plan, commissions the
 // fixture Device under it, and waits until the projector offers the
 // capacity. It repeats safely.
 func (r Runner) commission(ctx context.Context) error {
 	if r.Staff == nil {
-		return errors.New("commission needs the plan author, approver and operator")
+		return errors.New("commission needs the plan author and operator")
 	}
 	_, _, capacity, err := r.inputs(ctx)
 	if err != nil {
@@ -542,13 +542,6 @@ func (r Runner) commission(ctx context.Context) error {
 		}
 	} else if err != nil {
 		return fmt.Errorf("write the plan: %w", err)
-	}
-	approval, err := custody.NewApproval(plan, r.Staff.ApproverCreator)
-	if err != nil {
-		return err
-	}
-	if err := r.Staff.Approver.Create(ctx, approval); err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("approve the plan: %w", err)
 	}
 	device := &inventory.Device{}
 	if err := r.Staff.Operator.Get(ctx, client.ObjectKey{Namespace: r.Options.ProviderNamespace, Name: capacity.Spec.DeviceRef.Name}, device); err != nil {
