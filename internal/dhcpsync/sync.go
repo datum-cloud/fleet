@@ -25,13 +25,14 @@ import (
 
 // Syncer is one synchronizer for one Kea instance.
 type Syncer struct {
-	Version  int
-	Feed     string // the site's https DHCP feed origin
-	Token    string
-	Instance string
-	Socket   string // Kea's unix control socket
-	Base     string // Kea configuration without Fleet reservations
-	HTTP     *http.Client
+	Version    int
+	Feed       string // the site's https DHCP feed origin
+	Token      string
+	Instance   string
+	Socket     string // Kea's unix control socket
+	ControlURL string
+	Base       string // Kea configuration without Fleet reservations
+	HTTP       *http.Client
 	// Refresh is the least time between two reports of one unchanged
 	// revision. It defaults to DefaultRefresh.
 	Refresh time.Duration
@@ -56,6 +57,14 @@ const DefaultRefresh = 30 * time.Second
 // and a refused report is sent again on a later cycle; nothing is reported
 // that Kea did not accept.
 func (s *Syncer) Cycle(ctx context.Context) error {
+	if s.ControlURL != "" {
+		if s.Socket != "" {
+			return errors.New("select only one Kea control transport")
+		}
+		if err := validateControlURL(s.ControlURL); err != nil {
+			return err
+		}
+	}
 	if s.Version != 0 && s.Version != 1 && s.Version != 2 {
 		return errors.New("unsupported DHCP feed version")
 	}
@@ -63,7 +72,7 @@ func (s *Syncer) Cycle(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	status, err := s.command("status-get", nil)
+	status, err := s.command(ctx, "status-get", nil)
 	if err != nil {
 		return err
 	}
@@ -82,7 +91,7 @@ func (s *Syncer) Cycle(ctx context.Context) error {
 	digest := sha256.Sum256(encoded)
 	effective := feed.Revision + ":" + hex.EncodeToString(digest[:])
 	if effective != s.applied || pid != s.pid {
-		if _, err := s.command("config-set", cfg); err != nil {
+		if _, err := s.command(ctx, "config-set", cfg); err != nil {
 			return err
 		}
 		s.applied, s.pid = effective, pid
@@ -267,7 +276,13 @@ func bootOptions(config map[string]any) bool {
 }
 
 // command sends one Kea control command and requires result 0.
-func (s *Syncer) command(name string, arguments map[string]any) (map[string]any, error) {
+func (s *Syncer) command(ctx context.Context, name string, arguments map[string]any) (map[string]any, error) {
+	if s.ControlURL != "" {
+		if s.Socket != "" {
+			return nil, errors.New("select only one Kea control transport")
+		}
+		return httpCommand(ctx, s.ControlURL, name, arguments)
+	}
 	c, err := net.DialTimeout("unix", s.Socket, 5*time.Second)
 	if err != nil {
 		return nil, err
