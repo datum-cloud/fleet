@@ -9,11 +9,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // ErrPinMismatch means the BMC presented a TLS public key other than the
@@ -67,6 +72,20 @@ func PinnedTLSConfig(pin string) (*tls.Config, error) {
 // PinnedTLSConfig instead of the system trust store. Every request opens a new
 // connection, so every request re-checks the pin before it is written.
 func NewPinnedClient(endpoint, user, password, pin string, timeout time.Duration) (*Client, error) {
+	return NewPinnedClientVia(endpoint, user, password, pin, timeout, "")
+}
+
+func ValidateTCPGateway(address string) error {
+	host, port, err := net.SplitHostPort(address)
+	number, portErr := strconv.ParseUint(port, 10, 16)
+	ip, ipErr := netip.ParseAddr(host)
+	if err != nil || portErr != nil || number == 0 || strconv.FormatUint(number, 10) != port || net.JoinHostPort(host, port) != address || (ipErr != nil && len(validation.IsDNS1123Subdomain(host)) != 0) || ip.Zone() != "" {
+		return errors.New("redfish: invalid TCP gateway address")
+	}
+	return nil
+}
+
+func NewPinnedClientVia(endpoint, user, password, pin string, timeout time.Duration, gateway string) (*Client, error) {
 	canonical, err := ParseEndpoint(endpoint)
 	if err != nil {
 		return nil, err
@@ -78,7 +97,12 @@ func NewPinnedClient(endpoint, user, password, pin string, timeout time.Duration
 	if err != nil {
 		return nil, err
 	}
-	return newClient(canonical, user, password, timeout, config)
+	if gateway != "" {
+		if err := ValidateTCPGateway(gateway); err != nil {
+			return nil, err
+		}
+	}
+	return newClient(canonical, user, password, timeout, config, gateway)
 }
 
 // Certificate is what a BMC's TLS handshake revealed about its leaf

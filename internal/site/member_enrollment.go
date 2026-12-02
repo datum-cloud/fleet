@@ -25,6 +25,7 @@ type MemberEnrollment struct {
 	CredentialUID       string         `json:"credentialUID"`
 	Pin                 string         `json:"approvedPin"`
 	JournalSHA256       string         `json:"reviewedJournalSHA256"`
+	TCPGateway          string         `json:"tcpGateway,omitempty"`
 }
 
 func (entry MemberEnrollment) AcceptsSnapshot(a Assignment) bool {
@@ -34,6 +35,11 @@ func (entry MemberEnrollment) AcceptsSnapshot(a Assignment) bool {
 }
 
 func (entry MemberEnrollment) validate() error {
+	if entry.TCPGateway != "" {
+		if err := redfish.ValidateTCPGateway(entry.TCPGateway); err != nil {
+			return err
+		}
+	}
 	binding := entry.Binding
 	ns, name, _ := strings.Cut(binding.Device, "/")
 	endpoint, err := redfish.ParseEndpoint(entry.Target.Endpoint)

@@ -15,6 +15,16 @@ Example decision (synthetic; no credential material):
 {"binding":{"providerProject":"provider-example","cell":"cell-a","device":"assets/server-a","deviceUID":"device-uid-a"},"target":{"device":"assets/server-a","endpoint":"https://192.0.2.1:443","systemID":"System.1","systemUUID":"00000000-0000-4000-8000-000000000001"},"credentialNamespace":"site-credentials","credentialUID":"secret-uid-a","approvedPin":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reviewedJournalSHA256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
 ```
 
+For a member reached through an existing TCP forwarder, the owner may add
+`"tcpGateway":"gateway.example:8443"` to the private decision. Only the TCP
+destination changes: the commissioning worker and boot observer still use the
+enrolled HTTPS origin, approved public key, System ID and UUID. The gateway
+must forward TLS unchanged. There is no direct retry if the gateway fails.
+Omitting the field keeps direct dialing and existing retained decision digests.
+Changing it changes the decision digest; editing the ledger alone cannot authorize
+the new route. Do not put the gateway in a Device, assignment or GitOps manifest.
+Fleet neither provisions the forwarder nor gives it a credential.
+
 The digest covers the exact existing `state.json` bytes. The owner independently
 verifies project, cell, Device incarnation, hardware, pin, Secret UID, previous
 custody and exclusive access. Provision the owner-only ledger directory and its
