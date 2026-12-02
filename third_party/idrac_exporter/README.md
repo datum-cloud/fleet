@@ -298,7 +298,10 @@ message through the process logger. Reasons are bounded constants:
 supply log text. No target, URL, assignment, raw error, BMC response, credential,
 certificate, or pin is logged. These reasons add no metric, label, marker, or
 endpoint; qualified 503 responses remain `qualified source unavailable`.
-Caller denial retains its generic 403 response and occurs before BMC access.
+Both caller-denial checks log `caller_denied`. Denial at handler entry returns
+the generic 403 response before any BMC read. If the caller certificate expires
+during collection, the final check discards the collected samples and returns
+the generic 503 response instead.
 
 A failed final System read is distinct from a successfully decoded but mismatched
 UUID. A new BMC 401/403 takes precedence over read/deadline classification and
