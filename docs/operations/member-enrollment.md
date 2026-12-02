@@ -70,7 +70,8 @@ site-local Kubernetes journal; `FLEET_SITE_STATE` now holds auxiliary records
 and evidence, not its fence or restart authority. Before admission the observer can select by the
 fence report's own name. Only the handoff name varies by invocation. Workers
 use target-free site DHCP settings in `FLEET_REDFISH_ENROLLMENT`. A hardware
-reader gets the derived Device Secret by name, checks annotations, Secret UID
+reader gets only the retained Secret name (the derived Device name for legacy
+decisions without `credentialName`), checks annotations, Secret UID
 and approved pin, and uses the enrolled endpoint and Redfish System. Recovery
 to None needs no BMC credential. Confirmation does not dispatch work.
 Selection is not a continuing grant: each member observer pass and worker
@@ -81,9 +82,13 @@ from that read; a subsequent pass must observe again.
 
 Run the offline regression suites with `go test -race ./internal/site/... ./internal/coordination ./cmd/fleet-multiplane ./cmd/fleet-member-enroll`.
 
-**Not deployed or qualified:** initial journal genesis for newly acquired or
-missing hardware, occupied-journal migration, automatic owner approval, a
-physical dispatcher/launcher and exact-name RBAC, boot artifacts and receipt
+The [explicit first-use path](commissioning-journal.md#bootstrap-a-genuinely-never-enrolled-device)
+is offline-tested for genuinely never-enrolled hardware. It does not recover missing history.
+
+**Not deployed or qualified:** physical first-use rollout,
+occupied-journal migration, automatic owner approval, a
+deployed physical launcher and access enforcement (see the opt-in
+[launch decision path](member-dispatch.md)), boot artifacts and receipt
 services. Separate trusted site mounts, backup and access policy are rollout
 prerequisites. Do not synthesize a zero fence to enable enrollment. Offline
 tests run two synthetic Devices through the same worker path without a cluster

@@ -16,20 +16,20 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// CredentialSecretName is the only name a Device's BMC credential Secret
-// may have at a site. It derives from the "<namespace>/<name>" Device, so the
-// worker of an operation can be granted get on exactly its Device's Secret
-// and nothing else.
+// CredentialSecretName is the legacy derived name used by existing enrollments.
 func CredentialSecretName(device string) string {
 	sum := sha256.Sum256([]byte(device))
 	return "bmc-" + hex.EncodeToString(sum[:])[:20]
 }
 
-// SecretCredentials reads one Device's BMC credential Secret in the site
-// cluster, by its derived name and with a direct get: a worker may read only
-// its own Device's credential and may list none. The Secret must still meet
-// the contract BMC discovery uses, naming this Device in this project, and
-// the approved pin comes from it.
+func (entry MemberEnrollment) BoundCredentialName() string {
+	if entry.CredentialName != "" {
+		return entry.CredentialName
+	}
+	return CredentialSecretName(entry.Binding.Device)
+}
+
+// SecretCredentials reads only the bound Secret, never a list or fallback candidate.
 type SecretCredentials struct {
 	Approved  *MemberEnrollment
 	Reader    client.Reader
@@ -43,13 +43,17 @@ func (s SecretCredentials) Lookup(ctx context.Context, device string) (bmcdiscov
 		return bmcdiscovery.Credential{}, false, errors.New("credential outside approved enrollment")
 	}
 	secret := &corev1.Secret{}
-	if err := s.Reader.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: CredentialSecretName(device)}, secret); apierrors.IsNotFound(err) {
+	name := CredentialSecretName(device)
+	if s.Approved != nil {
+		name = s.Approved.BoundCredentialName()
+	}
+	if err := s.Reader.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: name}, secret); apierrors.IsNotFound(err) {
 		return bmcdiscovery.Credential{}, false, nil
 	} else if err != nil {
 		return bmcdiscovery.Credential{}, false, err
 	}
 	cred, found, err := bmcdiscovery.CredentialFor([]corev1.Secret{*secret}, s.Project, device)
-	if a := s.Approved; a != nil && (string(secret.UID) != a.CredentialUID || cred.Pin != a.Pin || secret.DeletionTimestamp != nil) {
+	if a := s.Approved; a != nil && (err != nil || !found || secret.Name != name || secret.Namespace != s.Namespace || string(secret.UID) != a.CredentialUID || cred.Pin != a.Pin || secret.DeletionTimestamp != nil) {
 		return bmcdiscovery.Credential{}, false, errors.New("credential identity changed")
 	}
 	return cred, found, err

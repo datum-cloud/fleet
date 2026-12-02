@@ -14,6 +14,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic/fake"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -123,6 +124,15 @@ func TestRuntimeOwnerEnrollmentTwoMemberDevices(t *testing.T) {
 			}
 		}
 		must(os.WriteFile(ledgerFile, confirmed, 0600))
+		resource := api.Resource(coordination.Resource).Namespace(coordinationNamespace)
+		object, err := resource.Get(ctx, handoff, metav1.GetOptions{})
+		must(err)
+		object.SetUID(types.UID("first-" + name))
+		_, err = resource.Update(ctx, object, metav1.UpdateOptions{})
+		must(err)
+		if _, err := cell.CurrentLaunch(ctx, ledger, binding.Project, handoff); err != coordination.ErrNotDelivered {
+			t.Fatalf("filesystem-only enrollment authorized launch: %v", err)
+		}
 		must(runSiteWorker(ctx, nil, &cell, handoff, store))
 		seen, stopped, err := store.Peek(device)
 		must(err)

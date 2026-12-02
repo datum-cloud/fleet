@@ -26,6 +26,7 @@ var ErrNotDelivered = errors.New("coordination: the handoff is not an assignment
 // read only its own handoff; the observer is the only writer of handoff
 // status, and reports only what the site store holds.
 type Cell struct {
+	LaunchAccount     string
 	KubernetesJournal bool
 	Enrollment        *site.MemberEnrollment
 	memberLedger      string
@@ -157,6 +158,27 @@ func (c *Cell) WorkWithRunner(ctx context.Context, name string, store *site.Stor
 	if err != nil {
 		return err
 	}
+	var recheck func(context.Context) error
+	if c.LaunchAccount != "" {
+		if c.Enrollment == nil {
+			return ErrNotDelivered
+		}
+		launch, err := c.launch(object, *c.Enrollment)
+		if err != nil || launch.Account != c.LaunchAccount {
+			return ErrNotDelivered
+		}
+		recheck = func(ctx context.Context) error {
+			current, err := c.api().Get(ctx, name, metav1.GetOptions{})
+			if err != nil {
+				return err
+			}
+			currentLaunch, err := c.launch(current, *c.Enrollment)
+			if err != nil || currentLaunch.Account != c.LaunchAccount {
+				return ErrNotDelivered
+			}
+			return ctx.Err()
+		}
+	}
 	if !c.fixtureSeeds && assignment.Sealed() != nil {
 		return ErrBootstrapUnsupported
 	}
@@ -168,7 +190,7 @@ func (c *Cell) WorkWithRunner(ctx context.Context, name string, store *site.Stor
 			return ErrNotDelivered
 		}
 		if assignment.Operation.Kind == "DeviceRecovery" {
-			return (&site.Runner{Store: store, Site: c.Name, Now: c.Now}).Fence(ctx, assignment)
+			return (&site.Runner{Store: store, Site: c.Name, Now: c.Now, AuthorizeAdmission: recheck}).Fence(ctx, assignment)
 		}
 	}
 	if configure == nil {
@@ -180,6 +202,9 @@ func (c *Cell) WorkWithRunner(ctx context.Context, name string, store *site.Stor
 	}
 	if runner == nil || runner.Store == nil || runner.Store != store {
 		return ErrNotDelivered
+	}
+	if recheck != nil {
+		runner.AuthorizeAdmission = recheck
 	}
 	if c.Member != nil {
 		if err := c.revalidateMember(store); err != nil {
