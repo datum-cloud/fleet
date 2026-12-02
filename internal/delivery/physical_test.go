@@ -45,7 +45,8 @@ func TestCommissioningRouteOptIn(t *testing.T) {
 		{&ops.DeviceWipe{ObjectMeta: meta}, false},
 	} {
 		for _, pin := range []string{"", "replacement", "asset"} {
-			sites := &Sites{CommissioningDeviceUID: pin}
+			device.UID = types.UID(pin)
+			sites := &Sites{Commissioning: true}
 			if sites.physicalOperation(device, test.op) != (pin == "asset" && test.allowed) {
 				t.Fatalf("pin %q operation %#v", pin, test.op)
 			}
@@ -117,8 +118,10 @@ func exercisePhysical(t *testing.T, scenario string) {
 	loop := start()
 	if scenario == "boot-evidence-refresh" {
 		sites := loop.Courier.Sites
-		sites.CommissioningDeviceUID = string(device.UID)
+		sites.Commissioning = true
 		request := &ops.DeviceCommissioning{ObjectMeta: metav1.ObjectMeta{UID: "new-request", Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}}}
+		request.Namespace = device.Namespace
+		request.Spec.DeviceRef.Name = device.Name
 		remote.confirmed = true
 		var originalToken string
 		for index, want := range []bool{true, false, true} {
@@ -225,11 +228,11 @@ func exercisePhysical(t *testing.T, scenario string) {
 	if !sites.Current(ctx, device, legacy) {
 		t.Fatal("matching legacy physical route rejected")
 	}
-	sites.CommissioningDeviceUID = string(device.UID)
+	sites.Commissioning = true
 	if sites.Current(ctx, device, legacy) {
 		t.Fatal("commissioning accepted missing device identity")
 	}
-	sites.CommissioningDeviceUID = ""
+	sites.Commissioning = false
 	legacy.Extra[custody.PhysicalDeviceUIDKey] = ""
 	if sites.Current(ctx, device, legacy) {
 		t.Fatal("explicitly empty device identity accepted")

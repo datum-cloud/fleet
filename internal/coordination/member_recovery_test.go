@@ -82,7 +82,7 @@ func memberResolveRoundTrip(t *testing.T, outcome string) {
 	state := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Namespace: asset.Namespace, Name: asset.Name, UID: "custody-id", Labels: map[string]string{ops.LabelDeviceUID: binding.UID}}, Spec: ops.DeviceCustodySpec{DeviceRef: ops.DeviceReference{Name: asset.Name}, State: ops.CustodyUnverified, Holder: ops.Holder{Type: ops.HolderNone}, Conflicts: []string{"unverified import"}, Fence: 7}}
 	must(api.Create(ctx, state))
 	start := func() *delivery.Loop {
-		sites := &delivery.Sites{PhysicalCell: cellName, CommissioningDeviceUID: binding.UID, Sites: map[string]delivery.Site{cellName: fixture.hub}, Reader: api, Registry: registry, Resolve: func(context.Context, *inventory.Device) string { return "synthetic-placement" }}
+		sites := &delivery.Sites{PhysicalCell: cellName, Commissioning: true, Sites: map[string]delivery.Site{cellName: fixture.hub}, Reader: api, Registry: registry, Resolve: func(context.Context, *inventory.Device) string { return "synthetic-placement" }}
 		coordinator := &custody.Coordinator{Client: api, Registry: registry, Sites: sites, Config: custody.Config{Namespace: asset.Namespace}}
 		return &delivery.Loop{Client: api, Namespace: asset.Namespace, Coordinator: coordinator, Courier: &delivery.Courier{Client: api, Registry: registry, Coordinator: coordinator, Sites: sites, Namespace: asset.Namespace}}
 	}

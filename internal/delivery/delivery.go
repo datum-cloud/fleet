@@ -49,14 +49,14 @@ type Site interface {
 type Sites struct {
 	Sites map[string]Site
 	// Devices maps a Device name to the names of the sites serving it.
-	Devices                map[string][]string
-	PhysicalCell           string
-	CommissioningDeviceUID string
-	Reader                 client.Reader
-	Registry               *custody.Registry
-	Resolve                func(context.Context, *inventory.Device) string
-	mu                     sync.Mutex
-	routes                 map[string]observedRoute
+	Devices       map[string][]string
+	PhysicalCell  string
+	Commissioning bool
+	Reader        client.Reader
+	Registry      *custody.Registry
+	Resolve       func(context.Context, *inventory.Device) string
+	mu            sync.Mutex
+	routes        map[string]observedRoute
 }
 
 // DeliveryMethods reads the site's own declaration, from its enrollment, as
@@ -571,17 +571,17 @@ func bootSupported(operation ops.Operation, device *inventory.Device, report cus
 }
 
 func (s *Sites) physicalOperation(device *inventory.Device, operation ops.Operation) bool {
-	commissioning := s.CommissioningDeviceUID != "" && string(device.UID) == s.CommissioningDeviceUID && operation.GetLabels()[ops.LabelDeviceUID] == s.CommissioningDeviceUID
+	commissioning := s.Commissioning && device.UID != "" && operation.GetNamespace() == device.Namespace && operation.Envelope().DeviceRef.Name == device.Name && operation.GetLabels()[ops.LabelDeviceUID] == string(device.UID)
 	switch request := operation.(type) {
 	case *ops.DeviceCommissioning:
 		return commissioning
 	case *ops.DevicePowerOperation:
-		return s.CommissioningDeviceUID == ""
+		return !s.Commissioning
 	case *ops.DeviceRecovery:
 		if commissioning && request.Spec.ResolvesToNone() {
 			return true
 		}
-		return s.CommissioningDeviceUID == "" && request.Spec.Decision == ops.DecisionSettle && request.Spec.Hold != nil && request.Spec.Hold.Kind == "DevicePowerOperation"
+		return !s.Commissioning && request.Spec.Decision == ops.DecisionSettle && request.Spec.Hold != nil && request.Spec.Hold.Kind == "DevicePowerOperation"
 	}
 	return false
 }
@@ -626,7 +626,7 @@ func (s *Sites) Current(ctx context.Context, d *inventory.Device, snapshot ops.D
 		return token == ""
 	}
 	uid, pinned := snapshot.Extra[custody.PhysicalDeviceUIDKey]
-	if d.UID == "" || (pinned && uid != string(d.UID)) || (!pinned && s.CommissioningDeviceUID != "") {
+	if d.UID == "" || (pinned && uid != string(d.UID)) || (!pinned && s.Commissioning) {
 		return false
 	}
 	return token != "" && token == s.observe(ctx, d).token

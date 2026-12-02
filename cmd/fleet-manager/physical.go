@@ -21,16 +21,15 @@ import (
 )
 
 type physicalSite struct {
-	ProviderProject         string `json:"providerProject"`
-	DeviceNamespace         string `json:"deviceNamespace"`
-	Cell                    string `json:"cell"`
-	HubKubeconfig           string `json:"hubKubeconfig"`
-	CoordinatorCertDir      string `json:"coordinatorCertDir"`
-	ReleaseCertDir          string `json:"releaseCertDir"`
-	ProjectorCertDir        string `json:"projectorCertDir"`
-	Site                    string `json:"site"`
-	CommissioningDeviceUID  string `json:"commissioningDeviceUID,omitempty"`
-	CommissioningDeviceName string `json:"commissioningDeviceName,omitempty"`
+	ProviderProject    string `json:"providerProject"`
+	DeviceNamespace    string `json:"deviceNamespace"`
+	Cell               string `json:"cell"`
+	HubKubeconfig      string `json:"hubKubeconfig"`
+	CoordinatorCertDir string `json:"coordinatorCertDir"`
+	ReleaseCertDir     string `json:"releaseCertDir"`
+	ProjectorCertDir   string `json:"projectorCertDir"`
+	Site               string `json:"site"`
+	Commissioning      bool   `json:"commissioning,omitempty"`
 }
 
 func readPhysicalSite(path string) (*physicalSite, error) {
@@ -51,23 +50,17 @@ func readPhysicalSite(path string) (*physicalSite, error) {
 			return nil, errors.New("physical site credential mounts must be absolute paths")
 		}
 	}
-	if (config.CommissioningDeviceUID == "") != (config.CommissioningDeviceName == "") || (config.CommissioningDeviceName != "" && len(validation.IsDNS1123Subdomain(config.CommissioningDeviceName)) != 0) {
-		return nil, errors.New("commissioning route requires paired Device name and UID")
-	}
 	return &config, nil
 }
 
 func (config *physicalSite) attach(sites *delivery.Sites, api dynamic.Interface, reader client.Reader) error {
-	if config.CommissioningDeviceName != "" && len(sites.Devices[config.CommissioningDeviceName]) != 0 {
-		return errors.New("physical commissioning Device conflicts with synthetic enrollment")
+	if config.Commissioning && len(sites.Devices) != 0 {
+		return errors.New("commissioning site cannot share synthetic enrollment")
 	}
 	sites.Sites[config.Cell] = &coordination.Hub{API: api, Namespace: "fleet-coordination", Cell: config.Cell, ProviderProject: config.ProviderProject, MaxAge: time.Minute}
 	sites.PhysicalCell = config.Cell
-	sites.CommissioningDeviceUID = config.CommissioningDeviceUID
+	sites.Commissioning = config.Commissioning
 	sites.Resolve = func(ctx context.Context, device *inventory.Device) string {
-		if config.CommissioningDeviceUID != "" && (string(device.UID) != config.CommissioningDeviceUID || device.Name != config.CommissioningDeviceName) {
-			return ""
-		}
 		return config.placement(ctx, reader, device)
 	}
 	return nil
