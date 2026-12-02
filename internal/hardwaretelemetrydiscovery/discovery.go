@@ -18,6 +18,7 @@ type Device struct {
 
 type Credential struct {
 	Username, Password, SPKISHA256 string
+	Route                          string `json:",omitempty"`
 }
 
 type Ledger struct {
@@ -62,10 +63,16 @@ func Discover(ctx context.Context, device Device, credential Credential, ledger 
 }
 
 func discover(ctx context.Context, device Device, credential Credential, ledger Ledger) (qualification.Assignment, Ledger, error) {
+	endpoint := credential.CollectionEndpoint(device)
+	if credential.Route != "" {
+		if _, valid := CollectionOrigin(endpoint); !valid {
+			return qualification.Assignment{}, ledger, ErrDiscovery
+		}
+	}
 	assignment := qualification.Assignment{
 		Target: device.Target, ProjectAuthority: device.ProjectAuthority, Project: device.Project,
 		ProjectUID: device.ProjectUID, Namespace: device.Namespace, Device: device.Name,
-		DeviceUID: device.UID, PhysicalID: device.SystemUUID, SystemUUID: device.SystemUUID, Endpoint: device.Endpoint,
+		DeviceUID: device.UID, PhysicalID: device.SystemUUID, SystemUUID: device.SystemUUID, Endpoint: endpoint,
 		SystemPath: "/redfish/v1/Systems/check", ChassisPath: "/redfish/v1/Chassis/check", ThermalPath: "/redfish/v1/Chassis/check/Thermal",
 		Sensors: []qualification.SensorMapping{{Family: qualification.FanFamily, ID: "check", Name: "check", Units: "rpm"}},
 	}
@@ -78,7 +85,7 @@ func discover(ctx context.Context, device Device, credential Credential, ledger 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	reader, err := newReader(ctx, device.Endpoint, credential)
+	reader, err := newReader(ctx, endpoint, credential)
 	if err != nil {
 		return qualification.Assignment{}, ledger, err
 	}
