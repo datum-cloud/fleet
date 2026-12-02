@@ -7,18 +7,19 @@ import (
 )
 
 type Observation struct {
-	OperationKey              string
-	DiskSerial                string
-	RootfsSHA256              string
-	BootstrapAccepted         bool
-	InstallerReportedReadback bool
-	EnrollmentRecorded        bool
-	GuestPoweroff             bool
-	GuestReset                bool
-	ProcessExit               bool
-	ProofNonce                string
-	RuntimeProofVerified      bool
-	InstalledDiskBootVerified bool
+	OperationKey                string
+	DiskSerial                  string
+	RootfsSHA256                string
+	BootstrapAccepted           bool
+	InstallerReportedCompletion bool
+	EnrollmentRecorded          bool
+	GuestPoweroff               bool
+	GuestReset                  bool
+	ProcessExit                 bool
+	ProofNonce                  string
+	RuntimeProofVerified        bool
+	InstalledDiskBootVerified   bool
+	ManagementAccessVerified    bool
 }
 
 type Process interface {
@@ -31,16 +32,18 @@ type Backend interface {
 }
 
 type Evidence struct {
-	BootstrapAccepted         bool   `json:"bootstrapAccepted"`
-	InstallerReportedReadback bool   `json:"installerReportedReadback"`
-	EnrollmentRecorded        bool   `json:"enrollmentRecorded"`
-	InstallerPoweroff         bool   `json:"installerPoweroff"`
-	DiskBootStarted           bool   `json:"diskBootStarted"`
-	DiskBootVerified          bool   `json:"diskBootVerified"`
-	RuntimeProofVerified      bool   `json:"runtimeProofVerified"`
-	NetworkQualified          bool   `json:"networkQualified"`
-	CleanupComplete           bool   `json:"cleanupComplete"`
-	Outcome                   string `json:"outcome"`
+	Schema                      string `json:"schema"`
+	BootstrapAccepted           bool   `json:"bootstrapAccepted"`
+	InstallerReportedCompletion bool   `json:"installerReportedCompletion"`
+	EnrollmentRecorded          bool   `json:"enrollmentRecorded"`
+	InstallerPoweroff           bool   `json:"installerPoweroff"`
+	DiskBootStarted             bool   `json:"diskBootStarted"`
+	DiskBootVerified            bool   `json:"diskBootVerified"`
+	RuntimeProofVerified        bool   `json:"runtimeProofVerified"`
+	ManagementAccessVerified    bool   `json:"managementAccessVerified"`
+	NetworkQualified            bool   `json:"networkQualified"`
+	CleanupComplete             bool   `json:"cleanupComplete"`
+	Outcome                     string `json:"outcome"`
 }
 
 func observePhase(ctx context.Context, backend Backend, plan Plan, phase Phase) (Observation, bool, error, error) {
@@ -77,7 +80,7 @@ func adapterError(err error, message string) error {
 }
 
 func Run(ctx context.Context, config Config, backend Backend) (Evidence, error) {
-	evidence := Evidence{Outcome: "unknown"}
+	evidence := Evidence{Schema: "fleet-acceptance-evidence/v3", Outcome: "unknown"}
 	plan, err := BuildPlan(config)
 	if err != nil {
 		return evidence, err
@@ -99,11 +102,11 @@ func Run(ctx context.Context, config Config, backend Backend) (Evidence, error) 
 		return evidence, errors.New("installation receipt identity mismatch")
 	}
 	evidence.BootstrapAccepted = install.BootstrapAccepted
-	evidence.InstallerReportedReadback = install.InstallerReportedReadback
+	evidence.InstallerReportedCompletion = install.InstallerReportedCompletion
 	evidence.EnrollmentRecorded = install.EnrollmentRecorded
 	evidence.InstallerPoweroff = install.GuestPoweroff && !install.GuestReset
-	if !evidence.BootstrapAccepted || !evidence.InstallerReportedReadback || !evidence.EnrollmentRecorded || !evidence.InstallerPoweroff {
-		return evidence, errors.New("installer-reported readback, recorded enrollment, and guest poweroff required before disk boot")
+	if !evidence.BootstrapAccepted || !evidence.InstallerReportedCompletion || !evidence.EnrollmentRecorded || !evidence.InstallerPoweroff {
+		return evidence, errors.New("installer-reported flushed/unmounted completion, recorded enrollment, and guest poweroff required before disk boot")
 	}
 	if err := ctx.Err(); err != nil {
 		return evidence, err
@@ -118,9 +121,13 @@ func Run(ctx context.Context, config Config, backend Backend) (Evidence, error) 
 		return evidence, errors.New("runtime proof identity or nonce mismatch")
 	}
 	evidence.RuntimeProofVerified = runtime.RuntimeProofVerified
+	evidence.ManagementAccessVerified = runtime.ManagementAccessVerified
 	evidence.DiskBootVerified = runtime.RuntimeProofVerified && runtime.InstalledDiskBootVerified
 	if !evidence.DiskBootVerified {
 		return evidence, errors.New("verified runtime proof from installed disk required")
+	}
+	if !evidence.ManagementAccessVerified {
+		return evidence, errors.New("separate pinned management-key challenge required")
 	}
 	evidence.Outcome = "disk-boot-and-runtime-proof-verified; network-unqualified"
 	return evidence, nil

@@ -147,7 +147,7 @@ func TestRuntimeV2ContractRejectsUnpinnedOrMixedInputs(t *testing.T) {
 			case "unknown config":
 				spec.RuntimeV2.Config = `{"unknown":true,` + spec.RuntimeV2.Config[1:]
 			case "duplicate config":
-				spec.RuntimeV2.Config = `{"schema":"fleet-runtime-config/v2",` + spec.RuntimeV2.Config[1:]
+				spec.RuntimeV2.Config = `{"schema":"fleet-runtime-config/v3",` + spec.RuntimeV2.Config[1:]
 			case "source changed":
 				spec.RuntimeV2.NetworkInput = strings.ReplaceAll(spec.RuntimeV2.NetworkInput, "protected-grant", "other-grant")
 			case "config digest":

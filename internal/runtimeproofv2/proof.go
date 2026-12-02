@@ -2,9 +2,10 @@ package runtimeproofv2
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
-	"go.datum.net/fleet/internal/hostnetwork"
 	"net/netip"
+	"regexp"
 	"strings"
 )
 
@@ -21,10 +22,14 @@ type Proof struct {
 		FSType  string `json:"fstype"`
 		Options string `json:"options"`
 	} `json:"root"`
-	InstalledDisk          string               `json:"installedDisk"`
-	Network                hostnetwork.Resolved `json:"network"`
-	RenderedFiles          map[string]string    `json:"renderedFiles"`
-	LocalConnectionAddress string               `json:"localConnectionAddress"`
+	InstalledDisk          string `json:"installedDisk"`
+	EvidenceProfile        string `json:"evidenceProfile"`
+	OSID                   string `json:"osID"`
+	OSVersionID            string `json:"osVersionID"`
+	Architecture           string `json:"architecture"`
+	Firmware               string `json:"firmware"`
+	NetworkQualified       bool   `json:"networkQualified"`
+	LocalConnectionAddress string `json:"localConnectionAddress"`
 }
 
 func ValidateProof(accepted Accepted, c Config, address, nonce string, raw []byte) (Proof, error) {
@@ -52,11 +57,11 @@ func ValidateProof(accepted Accepted, c Config, address, nonce string, raw []byt
 	if err := decode(raw, &p); err != nil {
 		return p, err
 	}
-	want, _ := Canonical(c.Network)
-	got, _ := Canonical(p.Network)
-	wf, _ := Canonical(c.RenderedFiles)
-	gf, _ := Canonical(p.RenderedFiles)
-	if p.Schema != "fleet-runtime-proof/v2" || p.Nonce != nonce || p.InstallationIncarnation != c.InstallationIncarnation || p.ImageDigest != c.ImageDigest || p.ConfigDigest != accepted.Expected.ConfigDigest || !uuidPattern.MatchString(p.BootID) || p.Root.UUID != r.RootUUID || p.Root.FSType != "ext4" || !strings.HasPrefix(p.Root.Source, "/dev/") || strings.Contains(p.Root.Source, "..") || !strings.Contains(","+p.Root.Options+",", ",rw,") || p.InstalledDisk != r.Disk || p.LocalConnectionAddress != address || !bytes.Equal(want, got) || !bytes.Equal(wf, gf) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || string(bytes.TrimSpace(fields["networkQualified"])) != "false" {
+		return p, errors.New("networkQualified must be explicitly false")
+	}
+	if p.Schema != ProofSchema || p.EvidenceProfile != c.EvidenceProfile || p.OSID != "debian" || p.OSVersionID != "12" || p.Architecture != "x86_64" || p.Firmware != "uefi" || p.NetworkQualified || p.Nonce != nonce || p.InstallationIncarnation != c.InstallationIncarnation || p.ImageDigest != c.ImageDigest || p.ConfigDigest != accepted.Expected.ConfigDigest || !uuidPattern.MatchString(p.BootID) || p.Root.UUID != r.RootUUID || p.Root.FSType != "ext4" || !regexp.MustCompile(`^/dev/[A-Za-z0-9_.+-]+$`).MatchString(p.Root.Source) || strings.Contains(p.Root.Source, "..") || !strings.Contains(","+p.Root.Options+",", ",rw,") || strings.Contains(","+p.Root.Options+",", ",ro,") || p.InstalledDisk != r.Disk || p.LocalConnectionAddress != address {
 		return p, errors.New("static runtime evidence mismatch")
 	}
 	return p, nil

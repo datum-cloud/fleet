@@ -22,14 +22,16 @@ func TestProtectedBootExcludesLegacyDeliveryAcrossRestart(t *testing.T) {
 	for _, scenario := range []struct {
 		name             string
 		purpose          BootPurpose
-		runtimeAdmission bool
+		runtimeAdmission string
 		legacy           bool
 	}{
-		{"protected", BootPurposeRuntimeInstaller, true, false},
-		{"protected without runtime record", BootPurposeRuntimeInstaller, false, false},
-		{"old runtime record", "", true, false},
-		{"unknown purpose", "future-transport", false, false},
-		{"legacy", "", false, true},
+		{"protected", BootPurposeRuntimeInstaller, "runtime-admissions", false},
+		{"protected without runtime record", BootPurposeRuntimeInstaller, "", false},
+		{"old runtime record", "", "runtime-admissions", false},
+		{"historical v2 runtime record", "", "runtime-admissions-v2", false},
+		{"v3 runtime record", "", "runtime-admissions-v3", false},
+		{"unknown purpose", "future-transport", "", false},
+		{"legacy", "", "", true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			delivery, assignment, boot, _ := installerDeliveryFixture(t)
@@ -48,8 +50,8 @@ func TestProtectedBootExcludesLegacyDeliveryAcrossRestart(t *testing.T) {
 			if err := store.PutRecord(assignment.Device, assignment.Fence, bootRecords, boot.Operation, boot); err != nil {
 				t.Fatal(err)
 			}
-			if scenario.runtimeAdmission {
-				if err := store.PutRecord(assignment.Device, assignment.Fence, "runtime-admissions", boot.Operation, assignment); err != nil {
+			if scenario.runtimeAdmission != "" {
+				if err := store.PutRecord(assignment.Device, assignment.Fence, scenario.runtimeAdmission, boot.Operation, assignment); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -99,7 +101,7 @@ func TestProtectedBootExcludesLegacyDeliveryAcrossRestart(t *testing.T) {
 					response := httptest.NewRecorder()
 					delivery.Handler().ServeHTTP(response, request)
 					want := http.StatusForbidden
-					if scenario.purpose == BootPurposeRuntimeInstaller && scenario.runtimeAdmission {
+					if scenario.purpose == BootPurposeRuntimeInstaller && scenario.runtimeAdmission == "runtime-admissions" {
 						want = http.StatusOK
 					}
 					if response.Code != want {

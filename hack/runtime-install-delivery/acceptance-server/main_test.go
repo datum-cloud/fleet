@@ -58,12 +58,12 @@ func receiptBytes(t *testing.T, server *authority) []byte {
 	t.Helper()
 	expected := server.state.Document.Expected
 	receipt := v2.Receipt{
-		Schema: "fleet-installer-receipt/v2", InstallationIncarnation: expected.InstallationIncarnation,
+		Schema: "fleet-installer-receipt/v3", InstallationIncarnation: expected.InstallationIncarnation,
 		ImageDigest: expected.ImageDigest, ConfigDigest: expected.ConfigDigest,
 		HostPublicKey: server.state.Document.Config.ManagementPublicKeys[0],
 		RootUUID:      "11111111-2222-4333-8444-555555555555", Disk: expected.Disk,
 		BootPermanentMAC: expected.BootPermanentMAC, Firmware: expected.Firmware,
-		Readback: "verified", NextPowerAction: "Off",
+		Installation: "flushed-unmounted", NextPowerAction: "Off",
 	}
 	raw, err := json.Marshal(receipt)
 	if err != nil {
@@ -77,9 +77,9 @@ func receiptBytes(t *testing.T, server *authority) []byte {
 
 func endpoint(server *authority, kind string) string {
 	if kind == "enroll" {
-		return "/runtime-enroll-v2/" + server.state.Bootstrap.OperationKey
+		return "/runtime-enroll-v3/" + server.state.Bootstrap.OperationKey
 	}
-	return "/runtime-install-v2/" + server.state.Bootstrap.OperationKey + "/" + kind
+	return "/runtime-install-v3/" + server.state.Bootstrap.OperationKey + "/" + kind
 }
 
 func requestFor(server *authority, method, path string, body io.Reader) *http.Request {
@@ -186,7 +186,7 @@ func TestMalformedAndOversizedReceipts(t *testing.T) {
 	cases := map[string][]byte{
 		"empty": nil, "malformed": []byte("{"), "oversized": bytes.Repeat([]byte(" "), v2.MaxBytes+1),
 		"unknown":        append([]byte(`{"unknown":true,`), raw[1:]...),
-		"duplicate":      append([]byte(`{"schema":"fleet-installer-receipt/v2",`), raw[1:]...),
+		"duplicate":      append([]byte(`{"schema":"fleet-installer-receipt/v3",`), raw[1:]...),
 		"trailing":       append(append([]byte(nil), raw...), []byte(" {}")...),
 		"wrong identity": bytes.Replace(raw, []byte(server.state.Document.Expected.ImageDigest), []byte("sha256:"+strings.Repeat("0", 64)), 1),
 		"wrong case":     bytes.Replace(raw, []byte(`"schema"`), []byte(`"Schema"`), 1),
@@ -213,7 +213,7 @@ func TestDurableReceiptRestartAndConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	expected := server.state.Document.Expected
-	if ack != (v2.Ack{Schema: "fleet-enrollment-ack/v2", OperationUID: expected.OperationUID, InstallationIncarnation: expected.InstallationIncarnation, ReceiptSHA256: v2.Hash(raw), Durable: true}) {
+	if ack != (v2.Ack{Schema: "fleet-enrollment-ack/v3", OperationUID: expected.OperationUID, InstallationIncarnation: expected.InstallationIncarnation, ReceiptSHA256: v2.Hash(raw), Durable: true}) {
 		t.Fatal("incorrect durable acknowledgement")
 	}
 	restarted, err := loadAuthority(options.directory)

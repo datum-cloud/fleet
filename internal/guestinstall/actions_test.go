@@ -20,40 +20,32 @@ func TestDebianActionCommands(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, firmware := range []string{"bios", "uefi"} {
-				t.Run(firmware, func(t *testing.T) {
-					var commands []actionCommand
-					actions := debianActions{exec: func(_ context.Context, input []byte, name string, args ...string) ([]byte, error) {
-						commands = append(commands, actionCommand{string(input), name, args})
-						return nil, nil
-					}}
-					if err := actions.PrepareDisk(context.Background(), layout); err != nil {
-						t.Fatal(err)
-					}
-					if err := actions.ExtractRootFS(context.Background(), "/run/verified.tar.gz", "/run/target"); err != nil {
-						t.Fatal(err)
-					}
-					if err := actions.InstallBootloader(context.Background(), "/run/target", disk, firmware); err != nil {
-						t.Fatal(err)
-					}
-					bootArgs := []string{"/run/target", "grub-install", "--target=i386-pc", disk}
-					if firmware == "uefi" {
-						bootArgs = []string{"/run/target", "grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", "--removable", "--no-nvram"}
-					}
-					expected := []actionCommand{
-						{"label: gpt\nsize=1M,type=21686148-6449-6E6F-744E-656564454649\nsize=512M,type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B\ntype=0FC63DAF-8483-4772-8E79-3D69D8477DE4\n", "sfdisk", []string{"--wipe", "always", disk}},
-						{"", "udevadm", []string{"settle"}},
-						{"", "mkfs.vfat", []string{"-F", "32", layout.ESP}},
-						{"", "mkfs.ext4", []string{"-F", layout.Root}},
-						{"", "tar", []string{"--numeric-owner", "-xzpf", "/run/verified.tar.gz", "-C", "/run/target"}},
-						{"", "chroot", []string{"/run/target", "update-initramfs", "-u", "-k", "all"}},
-						{"", "chroot", bootArgs},
-						{"", "chroot", []string{"/run/target", "update-grub"}},
-					}
-					if !reflect.DeepEqual(commands, expected) {
-						t.Fatalf("unexpected action commands: %#v", commands)
-					}
-				})
+			var commands []actionCommand
+			actions := debianActions{exec: func(_ context.Context, input []byte, name string, args ...string) ([]byte, error) {
+				commands = append(commands, actionCommand{string(input), name, args})
+				return nil, nil
+			}}
+			if err := actions.PrepareDisk(context.Background(), layout); err != nil {
+				t.Fatal(err)
+			}
+			if err := actions.ExtractRootFS(context.Background(), "/run/verified.tar.gz", "/run/target"); err != nil {
+				t.Fatal(err)
+			}
+			if err := actions.InstallBootloader(context.Background(), "/run/target", disk, "uefi"); err != nil {
+				t.Fatal(err)
+			}
+			expected := []actionCommand{
+				{"label: gpt\nsize=1M,type=21686148-6449-6E6F-744E-656564454649\nsize=512M,type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B\ntype=0FC63DAF-8483-4772-8E79-3D69D8477DE4\n", "sfdisk", []string{"--wipe", "always", disk}},
+				{"", "udevadm", []string{"settle"}},
+				{"", "mkfs.vfat", []string{"-F", "32", layout.ESP}},
+				{"", "mkfs.ext4", []string{"-F", layout.Root}},
+				{"", "tar", []string{"--numeric-owner", "-xzpf", "/run/verified.tar.gz", "-C", "/run/target"}},
+				{"", "chroot", []string{"/run/target", "update-initramfs", "-u", "-k", "all"}},
+				{"", "chroot", []string{"/run/target", "grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", "--removable", "--no-nvram"}},
+				{"", "chroot", []string{"/run/target", "update-grub"}},
+			}
+			if !reflect.DeepEqual(commands, expected) {
+				t.Fatalf("unexpected action commands: %#v", commands)
 			}
 		})
 	}
@@ -125,8 +117,10 @@ func TestDebianActionsRejectChangedDiskLayout(t *testing.T) {
 			t.Fatalf("accepted layout %+v", layout)
 		}
 	}
-	if err := actions.InstallBootloader(context.Background(), "/run/target", "/dev/sda", "unknown"); err == nil {
-		t.Fatal("accepted unsupported firmware")
+	for _, firmware := range []string{"bios", "unknown", "", "UEFI"} {
+		if err := actions.InstallBootloader(context.Background(), "/run/target", "/dev/sda", firmware); err == nil {
+			t.Fatalf("accepted unsupported firmware %q", firmware)
+		}
 	}
 }
 

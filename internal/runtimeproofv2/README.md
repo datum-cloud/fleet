@@ -1,99 +1,86 @@
-# Static runtime contract v2
+# Experimental boot identity contract v3
 
-This sibling package implements configuration identity, guarded enrollment storage,
-and SSH verification for a bounded static-only installation profile. It does not
-register production delivery endpoints, populate site custody, authorize network
-use, or enable `RuntimeAdapter.Prepare`. V1 types, bytes, digests and consumers
-remain unchanged. Old consumers reject v2 documents and receipts.
+The historical `runtimeproofv2` package name remains, but accepted config,
+receipt, acknowledgement, proof, and SSH challenge contracts are exclusively v3.
+Old v2 documents and mixed v2/v3 evidence are rejected without fallback.
+This is bounded experimental boot identity evidence, **not operation success,
+production readiness, network qualification, or hardware attestation**.
 
-The configuration schema is `fleet-runtime-config/v2`. It contains:
+## Configuration and installation authority
 
-- `installationIncarnation`, `imageDigest`, whole-disk `disk`, and `firmware`;
-- `bootPermanentMAC`, which must identify a compiled physical port;
-- `network`, the compiler's `hostnetwork.Resolved`, and `networkDigest`, the
-  retained compiler document digest (including source/claim/grant identities);
-- `rendererVersion` (`fleet-networkd/debian12-static-v1`) and `renderedFiles`, an
-  exact filename-to-SHA256 map for native networkd files;
-- sorted, unique `managementPublicKeys`, plus a distinct `proofPublicKey`.
+`ConfigSchema` is `fleet-runtime-config/v3`. `Config.EvidenceProfile` is required
+and must equal `debian12-amd64-uefi-boot/v1` (`EvidenceProfile`). The fixed profile
+requires OS ID `debian`, version ID `12`, architecture `x86_64`, and UEFI boot.
+The profile identifier is included in the canonical config SHA256; changing it
+changes the admitted configuration identity. Only `firmware: uefi` is accepted.
+`CompileConfig` requires the explicit profile; it does not silently select one.
 
-Only bare Ed25519 public keys are accepted. No private key belongs in this
-contract. `CompileConfig` calls the host-network compiler and retains its digest.
-It derives native file hashes through the Go `networkd` renderer rather than
-trusting caller-supplied hashes. Canonical validation independently renders and
-checks every hash. The Go installer regenerates those files before installation.
-A builder result is not an authorization decision.
+The configuration still retains the exact approved compiled `network`, provenance
+`networkDigest`, pinned `rendererVersion`, and exact `renderedFiles` digests.
+The compiler and native renderer validation are unchanged. These inputs remain
+installation intent and authority, **not observations of installed network state**.
+It also retains incarnation, image digest, whole-disk by-id path, boot permanent
+MAC, sorted distinct bare Ed25519 management keys and a separate proof key.
+Canonical JSON retains array ordering; its SHA256 binds all configuration fields.
+The JSON fixture may have a trailing newline; canonicalize before retaining it.
 
-Canonical configuration encoding is RFC 8785 for this bounded domain: ASCII
-object field names, integer numeric values, UTF-8 strings, and arrays. Object keys
-are sorted, compiler ordering of unordered network entries is retained, ordered
-DNS preferences are preserved, and management keys are sorted. There is **no
-trailing newline**. Go tests compare these bytes to the retained historical
-cross-language fixture without invoking Python.
-The config digest binds the entire configuration and native file hashes without
-including itself. V1's JSON-plus-newline digest is never reinterpreted.
+`Expected` remains a comparable value: operation UID, positive fence, incarnation,
+image/config digests, whole disk, boot permanent MAC, and firmware. The canonical
+config digest transitively pins its evidence profile and network intent.
 
-`Expected` remains a comparable immutable scalar value containing operation UID,
-positive decimal fence, incarnation, image/config digests, disk, boot permanent
-MAC and firmware. It does not embed slices/maps. `fleet-runtime-install/v2`
-documents contain `expected`, `config`, and the separate
-`/runtime-enroll-v2/<operation-key>` enrollment URL. The Go installer requests
-`/runtime-install-v2/<operation-key>/{config,rootfs}`, with protected TLS, a bearer
-capability, exact origin checks, no redirects, and a second config fetch before
-installer invocation. **Those delivery endpoints are not registered yet.**
-The redfishwork v2 functions are pure document builders, not HTTP authorities.
+`ReceiptSchema` is `fleet-installer-receipt/v3`. `Receipt.Installation` replaces
+`Readback` and must be `flushed-unmounted` (`InstallationFlushedUnmounted`). This
+is an installer assertion that flushing and unmounting completed, **not a disk
+boot, full-tree integrity measurement, or independent verification**. Host key,
+root UUID, immutable installation identity, and `nextPowerAction: Off` remain.
+`AckSchema` is `fleet-enrollment-ack/v3`; acknowledgements still bind operation,
+incarnation, raw receipt SHA256, and durable acceptance.
 
-Receipts and acknowledgements use `fleet-installer-receipt/v2` and
-`fleet-enrollment-ack/v2`. The receipt binds disk readback and the generated SSH
-host key to the immutable expected identity. `FileStore` exposes guarded
-acceptance only. Its exclusive lock spans retry/conflict decisions and the
-caller-supplied commit guard; durable rename and directory sync occur inside
-that guard. `Handler` refuses requests without TLS or a mandatory commit guard.
-`BearerAuthorizer` requires the operation-specific v2 path, bearer token, and a
-live `Current` callback; authorization repeats at commit. Future production
-wiring must supply retained assignment lookup, a **purpose-bound** capability,
-and a custody lock/fence guard spanning the durable commit. A constant fixture
-callback is not production authority, and no fixture server or production
-registration is provided here.
+`FileStore` retains guarded acceptance, exclusive locking, conflict rejection,
+durable rename, and directory synchronization. `Handler` requires TLS and a commit
+guard. `BearerAuthorizer` accepts only `/runtime-enroll-v3/<operation-key>`
+(`EnrollmentPathPrefix`), the exact bearer token, and current authority checks,
+including revalidation at commit. Integration owners must provide real retained
+authority and custody/fence guards; synthetic callbacks are not production authority.
 
-`fleet-runtime-proof/v2` is one bounded JSON line with nonce, incarnation,
-image/config digests, boot ID, root filesystem/disk identity, local connection
-address, normalized observed `network`, and read-back `renderedFiles` hashes.
-There are no DHCP fields. The Go `guestproof` collector checks permanent NIC identity,
-exact bond members and policy, VLAN parent/tag/MAC, MTUs, exact global addresses,
-static routes, ordered per-link DNS, disabled RA/autoconfiguration, and absent
-DHCP leases. Kernel-generated connected/local/link-local routes are handled
-separately; learned or unexpected routes fail. Declarative inventory/binding
-labels in the normalized witness come from the config; their concrete link
-properties are checked against kernel and resolver observations first.
+## Boot identity evidence
 
-The Go verifier compares the complete normalized witness and file map to the
-admitted config, verifies the receipt, pins the enrolled host key, and requires
-the configured proof key. It never accepts a DHCP lease as static proof. Root
-management keys have ordinary key-based shell access. Only the distinct proof
-key has `restrict,command="/usr/local/libexec/fleet-runtime-proof"`; password and
-keyboard-interactive authentication are disabled. Management access is therefore
-explicitly privileged and can alter the host; this is authenticated software
-observation, not hardware attestation against a malicious root administrator.
+`ProofSchema` is `fleet-runtime-proof/v3`. `ChallengeCommand` is
+`fleet-runtime-proof-v3`, followed by exactly one space and a fresh 64-character
+lowercase hexadecimal nonce. The proof is one bounded newline-terminated JSON
+object containing:
 
-## Verification and limits
+- nonce, boot ID, installation incarnation, image/config digests;
+- root source, UUID, ext4 filesystem type and read/write mount options;
+- installed whole-disk identity and exact server-local SSH target address;
+- evidence profile, `osID`, `osVersionID`, `architecture`, and `firmware`;
+- explicit `networkQualified: false` (missing, null, or true is rejected).
+
+`Network` and `RenderedFiles` no longer exist in `Proof`. Supplying either is an
+unknown-field error. No routing, DNS, DHCP lease, link, rendered-file, or full-tree
+integrity observation is performed. Matching the SSH target to an admitted
+address does not qualify the network. `guestproof` observes root ancestry and
+whole-disk type, OS labels, architecture, and UEFI presence. These are authenticated
+software observations, not trusted measurements against a malicious root user.
+`ImageDigest` remains installer-retained metadata; it does **not** measure the
+running OS or prove the image's authenticity.
+
+The verifier validates enrollment and exact canonical config, pins the enrolled
+host key, and uses only the configured proof signer. Proof-key authentication
+is **not proof of management access**. A separate management-signer test remains
+pending and must not be inferred from boot evidence. No production gate is relaxed;
+physical qualification, durable operation completion, and independent management
+access remain outside this success result.
+
+## Focused checks
 
 ```sh
-go test -race ./internal/runtimeproofv2 ./internal/runtimeproof ./internal/hostnetwork ./internal/site/redfishwork
-go test -race ./internal/closedjson ./internal/networkd ./internal/guestbootstrap ./internal/guestinstall ./internal/guestproof ./hack/runtime-install-delivery
+go test ./internal/runtimeproofv2 ./internal/guestproof
+go test -race ./internal/runtimeproofv2 ./internal/guestproof
+go vet ./internal/runtimeproofv2 ./internal/guestproof
 ```
 
-These cover canonical bytes, digest mutations, old-consumer rejection, key
-separation, exact network drift, temporary target-root writes and symlink/conflict
-rejection, durable concurrent retries, commit rejection, protected requests,
-pre-effect revalidation, exact durable acknowledgements, and pinned SSH exchange
-with a synthetic localhost server. They are not disk-boot or reboot acceptance.
-The additive Go image recipes have been built and exercised in a negative
-diskless PXE smoke; see the [validation record](../../hack/runtime-install-delivery/GO-VALIDATION.md).
-That is not authenticated static installation or disk-boot qualification.
-
-Remaining integration: retained v2 assignment/custody types and capabilities,
-production delivery registration and current grant/source checks, transport
-routing to this contract, boot reservation withdrawal and runtime IPAM hold
-verification, controlled VM disk-boot/reboot tests, and physical qualification.
-Static plus SLAAC and DHCPv6 remain rejected by the bounded compiler/renderer.
-No production guard has been relaxed.
+Tests cover strict decoding, old/mixed evidence rejection, profile pinning,
+nonce/identity/root checks, mandatory false qualification, bounded observations,
+concurrent durable enrollment, authority rejection, and pinned synthetic SSH.
+They do not run images, VMs, infrastructure, or physical disks.

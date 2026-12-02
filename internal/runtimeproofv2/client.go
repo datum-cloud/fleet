@@ -93,7 +93,7 @@ func verify(ctx context.Context, accepted Accepted, config Config, address strin
 	var output, diagnostics boundedOutput
 	session.Stdout = &output
 	session.Stderr = &diagnostics
-	if err := session.Run("fleet-runtime-proof-v2 " + nonce); err != nil {
+	if err := session.Run(ChallengeCommand + " " + nonce); err != nil {
 		return proof, errors.New("runtime proof command failed")
 	}
 	if output.overflow || diagnostics.overflow || diagnostics.Len() != 0 {

@@ -256,36 +256,3 @@ func Configure(root string, c v2.Config, uuid string) error {
 	}
 	return os.Symlink("/run/systemd/resolve/stub-resolv.conf", resolver)
 }
-
-type manifestEntry struct {
-	Mode     os.FileMode
-	UID, GID uint32
-	Content  string
-}
-
-func manifest(root string) (map[string]manifestEntry, error) {
-	m := map[string]manifestEntry{}
-	e := filepath.Walk(root, func(p string, i os.FileInfo, e error) error {
-		if e != nil {
-			return e
-		}
-		s, ok := i.Sys().(*syscall.Stat_t)
-		if !ok {
-			return errors.New("missing ownership metadata")
-		}
-		v := manifestEntry{Mode: i.Mode(), UID: s.Uid, GID: s.Gid}
-		switch {
-		case i.Mode().IsRegular():
-			v.Content, e = digestFile(p)
-		case i.Mode()&os.ModeSymlink != 0:
-			v.Content, e = os.Readlink(p)
-		}
-		if e != nil {
-			return e
-		}
-		relative, e := filepath.Rel(root, p)
-		m[relative] = v
-		return e
-	})
-	return m, e
-}

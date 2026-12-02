@@ -67,7 +67,7 @@ func verifyForwardedProof(ctx context.Context, accepted v2.Accepted, config v2.C
 	defer session.Close()
 	var output, diagnostics proofBuffer
 	session.Stdout, session.Stderr = &output, &diagnostics
-	if session.Run("fleet-runtime-proof-v2 "+nonce) != nil || diagnostics.Len() != 0 {
+	if session.Run(v2.ChallengeCommand+" "+nonce) != nil || diagnostics.Len() != 0 {
 		return empty, errors.New("proof command failed")
 	}
 	return v2.ValidateProof(accepted, config, "10.0.2.15", nonce, output.Bytes())

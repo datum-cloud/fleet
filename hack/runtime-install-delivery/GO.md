@@ -1,4 +1,4 @@
-# Go v2 installer integration (unqualified)
+# Go v3 installer integration (unqualified)
 
 The new integration path uses [Containerfile.go-v2](Containerfile.go-v2) and
 [build-iso-go.sh](build-iso-go.sh), paired with the
@@ -126,7 +126,7 @@ rejects missing private bootstrap. See the [validation record](GO-VALIDATION.md)
 for hashes, exact scope, and the separately failed user-mode emulation checks.
 Outstanding: actual private optical size/read-only behavior and udev permissions,
 secure confidential medium delivery,
-Go preflight against the assembled rootfs, full filesystem readback, authenticated
-enrollment, UEFI/BIOS/Secure Boot support, and runtime network/proof acceptance.
-The recipe gates on UEFI; BIOS support in the guest installer is not a BIOS ISO
-qualification. Earlier Python proof results do not qualify this Go integration.
+Go preflight against the assembled rootfs, checked flush/unmount, authenticated
+enrollment, UEFI/Secure Boot qualification, and runtime network/proof acceptance.
+The recipe and guest installer accept UEFI only; BIOS installation is unsupported.
+Earlier Python proof results do not qualify this Go integration.

@@ -35,6 +35,7 @@ import (
 )
 
 type retained struct {
+	Schema    string                  `json:"schema"`
 	Document  guestinstall.Document   `json:"document"`
 	Bootstrap guestbootstrap.Document `json:"bootstrap"`
 	RootFS    string                  `json:"rootfs"`
@@ -215,7 +216,7 @@ func initialize(options initOptions) error {
 	if err = bootstrap.Validate(); err != nil {
 		return err
 	}
-	document := guestinstall.Document{Schema: "fleet-runtime-install/v2", Expected: expected, Config: config, EnrollmentURL: options.origin + "/runtime-enroll-v2/" + key}
+	document := guestinstall.Document{Schema: "fleet-runtime-install/v3", Expected: expected, Config: config, EnrollmentURL: options.origin + "/runtime-enroll-v3/" + key}
 	if _, err = document.Validate(bootstrap); err != nil {
 		return err
 	}
@@ -257,7 +258,7 @@ func initialize(options initOptions) error {
 	if err != nil {
 		return err
 	}
-	state := retained{Document: document, Bootstrap: medium, RootFS: options.rootfs, Expires: certificate.NotAfter}
+	state := retained{Schema: "fleet-acceptance-authority/v3", Document: document, Bootstrap: medium, RootFS: options.rootfs, Expires: certificate.NotAfter}
 	stateRaw, err := json.Marshal(state)
 	if err != nil || len(stateRaw) > v2.MaxBytes {
 		return errors.New("retained authority exceeds bound")
@@ -301,6 +302,9 @@ func loadAuthority(directory string) (*authority, error) {
 	var state retained
 	if err := readJSON(filepath.Join(directory, "authority.json"), &state); err != nil {
 		return nil, err
+	}
+	if state.Schema != "fleet-acceptance-authority/v3" {
+		return nil, errors.New("unsupported acceptance authority schema; initialize fresh v3 state")
 	}
 	bootstrap := guestinstall.Bootstrap{Origin: state.Bootstrap.Origin, OperationKey: state.Bootstrap.OperationKey, Token: state.Bootstrap.Token, CAFile: filepath.Join(directory, "ca.pem")}
 	if _, err := guestbootstrap.Encode(state.Bootstrap); err != nil {
@@ -407,9 +411,9 @@ func (server *authority) ServeHTTP(writer http.ResponseWriter, request *http.Req
 	writer.Header().Set("Cache-Control", "no-store")
 	writer.Header().Set("X-Content-Type-Options", "nosniff")
 	key := server.state.Bootstrap.OperationKey
-	configPath := "/runtime-install-v2/" + key + "/config"
-	rootfsPath := "/runtime-install-v2/" + key + "/rootfs"
-	enrollPath := "/runtime-enroll-v2/" + key
+	configPath := "/runtime-install-v3/" + key + "/config"
+	rootfsPath := "/runtime-install-v3/" + key + "/rootfs"
+	enrollPath := "/runtime-enroll-v3/" + key
 	if request.URL.RawPath != "" || request.URL.RawQuery != "" || request.URL.ForceQuery || request.URL.Fragment != "" || (request.URL.Path != configPath && request.URL.Path != rootfsPath && request.URL.Path != enrollPath) {
 		http.Error(writer, "unknown exact endpoint", http.StatusNotFound)
 		return

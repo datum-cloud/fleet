@@ -36,6 +36,7 @@ func fixture(t *testing.T) (Config, Expected, []byte) {
 		t.Fatal(e)
 	}
 	var c Config
+	raw = bytes.TrimSpace(raw)
 	if e = decode(raw, &c); e != nil {
 		t.Fatal(e)
 	}
@@ -44,7 +45,7 @@ func fixture(t *testing.T) (Config, Expected, []byte) {
 		t.Fatalf("Python/Go canonical mismatch: %v", e)
 	}
 	expected := Expected{OperationUID: "synthetic-operation", Fence: "7", InstallationIncarnation: c.InstallationIncarnation, ImageDigest: c.ImageDigest, ConfigDigest: Hash(raw), Disk: c.Disk, BootPermanentMAC: c.BootPermanentMAC, Firmware: c.Firmware}
-	r := Receipt{Schema: "fleet-installer-receipt/v2", InstallationIncarnation: c.InstallationIncarnation, ImageDigest: c.ImageDigest, ConfigDigest: expected.ConfigDigest, Disk: c.Disk, BootPermanentMAC: c.BootPermanentMAC, Firmware: c.Firmware, RootUUID: "12345678-1234-1234-1234-123456789abc", HostPublicKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer(t, 3).PublicKey()))), Readback: "verified", NextPowerAction: "Off"}
+	r := Receipt{Schema: ReceiptSchema, InstallationIncarnation: c.InstallationIncarnation, ImageDigest: c.ImageDigest, ConfigDigest: expected.ConfigDigest, Disk: c.Disk, BootPermanentMAC: c.BootPermanentMAC, Firmware: c.Firmware, RootUUID: "12345678-1234-1234-1234-123456789abc", HostPublicKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer(t, 3).PublicKey()))), Installation: "flushed-unmounted", NextPowerAction: "Off"}
 	receipt, _ := json.Marshal(r)
 	return c, expected, receipt
 }
@@ -72,7 +73,7 @@ func TestCanonicalVersionAndBinding(t *testing.T) {
 	}
 	old := v1.Expected{OperationUID: e.OperationUID, Fence: e.Fence, InstallationIncarnation: e.InstallationIncarnation, ImageDigest: e.ImageDigest, ConfigDigest: e.ConfigDigest, Disk: e.Disk, NICMAC: e.BootPermanentMAC, Firmware: e.Firmware}
 	if _, err := v1.ParseReceipt(old, raw); err == nil {
-		t.Fatal("v1 accepted v2 receipt")
+		t.Fatal("v1 accepted v3 receipt")
 	}
 	for _, mutate := range []func(*Config){func(c *Config) { c.Disk += "x" }, func(c *Config) { c.ImageDigest = Hash([]byte("other")) }, func(c *Config) { c.Network.Bindings[0].Addresses[0] = "192.0.2.88/24" }, func(c *Config) { c.RenderedFiles["20-fleet-bond0.network"] = Hash([]byte("other")) }, func(c *Config) { c.NetworkDigest = Hash([]byte("new claim")) }, func(c *Config) { c.ProofPublicKey = c.ManagementPublicKeys[0] }, func(c *Config) { c.InstallationIncarnation += "x" }} {
 		c, _, _ := fixture(t)
@@ -81,7 +82,7 @@ func TestCanonicalVersionAndBinding(t *testing.T) {
 			t.Fatal("mutation escaped digest")
 		}
 	}
-	malformed := bytes.Replace(raw, []byte(`"schema":"fleet-installer-receipt/v2"`), []byte(`"schema":"fleet-installer-receipt/v2","schema":"fleet-installer-receipt/v2"`), 1)
+	malformed := bytes.Replace(raw, []byte(`"schema":`), []byte(`"schema":"fleet-installer-receipt/v3","schema":`), 1)
 	if _, err := ParseReceipt(e, malformed); err == nil {
 		t.Fatal("duplicate field accepted")
 	}
@@ -127,7 +128,7 @@ func TestDurableConcurrentCommitFence(t *testing.T) {
 func TestTLSBearerCurrentAndMandatoryCommitGuard(t *testing.T) {
 	_, e, raw := fixture(t)
 	s := store(t)
-	path := "/runtime-enroll-v2/" + strings.TrimPrefix(Hash([]byte(e.OperationUID)), "sha256:")[:16]
+	path := EnrollmentPathPrefix + strings.TrimPrefix(Hash([]byte(e.OperationUID)), "sha256:")[:16]
 	currentCalls := 0
 	auth := BearerAuthorizer{EndpointPath: path, Token: strings.Repeat("a", 64), Expected: e, Current: func(context.Context, Expected) error { currentCalls++; return nil }}
 	h := Handler{Store: s, Authorize: auth.Authorize}
@@ -143,7 +144,7 @@ func TestTLSBearerCurrentAndMandatoryCommitGuard(t *testing.T) {
 		t.Fatal("missing commit fence accepted")
 	}
 	h.CommitGuard = func(r *http.Request, e Expected, commit func() (Accepted, error)) (Accepted, error) { return commit() }
-	for _, mutate := range []func(*http.Request){func(r *http.Request) { r.TLS = nil }, func(r *http.Request) { r.Header.Set("Authorization", "Bearer wrong") }, func(r *http.Request) { r.URL.Path = strings.ReplaceAll(r.URL.Path, "-v2", "") }, func(r *http.Request) { r.URL.RawQuery = "token=x" }} {
+	for _, mutate := range []func(*http.Request){func(r *http.Request) { r.TLS = nil }, func(r *http.Request) { r.Header.Set("Authorization", "Bearer wrong") }, func(r *http.Request) { r.URL.Path = strings.ReplaceAll(r.URL.Path, "-v3", "-v2") }, func(r *http.Request) { r.URL.RawQuery = "token=x" }} {
 		r := req()
 		mutate(r)
 		w := httptest.NewRecorder()
@@ -158,7 +159,7 @@ func TestTLSBearerCurrentAndMandatoryCommitGuard(t *testing.T) {
 		t.Fatalf("guarded authorization %d calls=%d", response.Code, currentCalls)
 	}
 	var ack Ack
-	if json.Unmarshal(response.Body.Bytes(), &ack) != nil || ack.Schema != "fleet-enrollment-ack/v2" || !ack.Durable {
+	if json.Unmarshal(response.Body.Bytes(), &ack) != nil || ack.Schema != AckSchema || !ack.Durable {
 		t.Fatal("wrong acknowledgement")
 	}
 	// A revocation that arrives inside the serial commit guard cannot persist.
@@ -179,7 +180,7 @@ func TestTLSBearerCurrentAndMandatoryCommitGuard(t *testing.T) {
 
 func proofBytes(t *testing.T, c Config, a Accepted, nonce, address string) []byte {
 	t.Helper()
-	p := Proof{Schema: "fleet-runtime-proof/v2", Nonce: nonce, InstallationIncarnation: c.InstallationIncarnation, ImageDigest: c.ImageDigest, ConfigDigest: a.Expected.ConfigDigest, BootID: "23456789-1234-1234-1234-123456789abc", InstalledDisk: c.Disk, Network: c.Network, RenderedFiles: c.RenderedFiles, LocalConnectionAddress: address}
+	p := Proof{Schema: "fleet-runtime-proof/v3", Nonce: nonce, InstallationIncarnation: c.InstallationIncarnation, ImageDigest: c.ImageDigest, ConfigDigest: a.Expected.ConfigDigest, BootID: "23456789-1234-1234-1234-123456789abc", InstalledDisk: c.Disk, EvidenceProfile: EvidenceProfile, OSID: "debian", OSVersionID: "12", Architecture: "x86_64", Firmware: "uefi", LocalConnectionAddress: address}
 	p.Root.Source = "/dev/synthetic3"
 	p.Root.UUID = a.Receipt.RootUUID
 	p.Root.FSType = "ext4"
@@ -187,7 +188,7 @@ func proofBytes(t *testing.T, c Config, a Accepted, nonce, address string) []byt
 	raw, _ := json.Marshal(p)
 	return append(raw, '\n')
 }
-func TestProofExactNetworkAndNoDHCP(t *testing.T) {
+func TestProofBootIdentityAndNoNetworkClaim(t *testing.T) {
 	c, e, raw := fixture(t)
 	a := accept(t, store(t), e, raw)
 	nonce := strings.Repeat("c", 64)
@@ -267,7 +268,7 @@ func TestPinnedSSHAndProofKeySeparation(t *testing.T) {
 					}
 					var payload struct{ Command string }
 					_ = ssh.Unmarshal(request.Payload, &payload)
-					nonce := strings.TrimPrefix(payload.Command, "fleet-runtime-proof-v2 ")
+					nonce := strings.TrimPrefix(payload.Command, "fleet-runtime-proof-v3 ")
 					_ = request.Reply(true, nil)
 					_, _ = io.Copy(channel, bytes.NewReader(proofBytes(t, c, a, nonce, address)))
 					_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))

@@ -426,7 +426,7 @@ const bootRecords = "boot"
 type BootPurpose string
 
 const BootPurposeRuntimeInstaller BootPurpose = "protected-runtime-installer"
-const BootPurposeRuntimeInstallerV2 BootPurpose = "protected-runtime-installer-v2"
+const BootPurposeRuntimeInstallerV2 BootPurpose = "protected-runtime-installer-v3"
 
 var ErrRuntimeInstallerTransportUnavailable = errors.New("trusted runtime installer transport is not implemented")
 
@@ -434,13 +434,14 @@ func legacyBoot(store *site.Store, device string, boot Boot) bool {
 	if boot.Purpose != "" {
 		return false
 	}
-	var admission site.Assignment
-	found, err := store.GetRecord(device, "runtime-admissions", boot.Operation, &admission)
-	if err != nil || found {
-		return false
+	for _, namespace := range []string{"runtime-admissions", "runtime-admissions-v2", runtimeAdmissionsV2} {
+		var admission site.Assignment
+		found, err := store.GetRecord(device, namespace, boot.Operation, &admission)
+		if err != nil || found {
+			return false
+		}
 	}
-	found, err = store.GetRecord(device, runtimeAdmissionsV2, boot.Operation, &admission)
-	return err == nil && !found
+	return true
 }
 
 var _ site.Scrubber = Installation{}

@@ -189,15 +189,15 @@ func (backend *fakeBackend) Start(ctx context.Context, plan Plan, phase Phase) (
 }
 
 func successBackend(config Config) *fakeBackend {
-	install := Observation{OperationKey: config.OperationKey, DiskSerial: config.DiskSerial, RootfsSHA256: config.Artifacts["rootfs"].SHA256, BootstrapAccepted: true, InstallerReportedReadback: true, EnrollmentRecorded: true, GuestPoweroff: true}
-	runtime := Observation{OperationKey: config.OperationKey, DiskSerial: config.DiskSerial, RootfsSHA256: config.Artifacts["rootfs"].SHA256, ProofNonce: config.ProofNonce, RuntimeProofVerified: true, InstalledDiskBootVerified: true}
+	install := Observation{OperationKey: config.OperationKey, DiskSerial: config.DiskSerial, RootfsSHA256: config.Artifacts["rootfs"].SHA256, BootstrapAccepted: true, InstallerReportedCompletion: true, EnrollmentRecorded: true, GuestPoweroff: true}
+	runtime := Observation{OperationKey: config.OperationKey, DiskSerial: config.DiskSerial, RootfsSHA256: config.Artifacts["rootfs"].SHA256, ProofNonce: config.ProofNonce, RuntimeProofVerified: true, InstalledDiskBootVerified: true, ManagementAccessVerified: true}
 	return &fakeBackend{processes: []*fakeProcess{{observation: install}, {observation: runtime}}}
 }
 
 func TestLifecycleEvidenceBoundaries(t *testing.T) {
 	cases := map[string]func(*fakeBackend){
 		"bootstrap missing":  func(backend *fakeBackend) { backend.processes[0].observation.BootstrapAccepted = false },
-		"readback missing":   func(backend *fakeBackend) { backend.processes[0].observation.InstallerReportedReadback = false },
+		"completion missing": func(backend *fakeBackend) { backend.processes[0].observation.InstallerReportedCompletion = false },
 		"enrollment missing": func(backend *fakeBackend) { backend.processes[0].observation.EnrollmentRecorded = false },
 		"exit not shutdown": func(backend *fakeBackend) {
 			backend.processes[0].observation.GuestPoweroff = false
@@ -254,11 +254,21 @@ func TestLifecycleSuccessIsNotNetworkQualification(t *testing.T) {
 	config := fixture(t)
 	backend := successBackend(config)
 	evidence, err := Run(context.Background(), config, backend)
-	if err != nil || !evidence.DiskBootVerified || !evidence.RuntimeProofVerified || !evidence.CleanupComplete || evidence.NetworkQualified || backend.starts != 2 {
+	if err != nil || !evidence.DiskBootVerified || !evidence.RuntimeProofVerified || !evidence.ManagementAccessVerified || evidence.Schema != "fleet-acceptance-evidence/v3" || !evidence.CleanupComplete || evidence.NetworkQualified || backend.starts != 2 {
 		t.Fatalf("unexpected evidence: %+v, %v", evidence, err)
 	}
 	if _, err := os.Stat(config.OutputDirectory); !os.IsNotExist(err) {
 		t.Fatal("fake lifecycle allocated disk")
+	}
+}
+
+func TestProofAloneDoesNotVerifyManagement(t *testing.T) {
+	config := fixture(t)
+	backend := successBackend(config)
+	backend.processes[1].observation.ManagementAccessVerified = false
+	evidence, err := Run(context.Background(), config, backend)
+	if err == nil || !evidence.RuntimeProofVerified || evidence.ManagementAccessVerified || evidence.NetworkQualified || evidence.Outcome != "unknown" {
+		t.Fatalf("proof conflated with management: %+v %v", evidence, err)
 	}
 }
 

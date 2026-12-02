@@ -1,4 +1,4 @@
-# Go v2 target rootfs (unqualified)
+# Go v3 target rootfs (unqualified)
 
 Use [build-go.sh](build-go.sh) and [Containerfile.go-v2](Containerfile.go-v2) for the
 new Go integration. Existing Python profiles remain
@@ -57,7 +57,7 @@ native archive preflight passed; see the [validation record](../runtime-install-
 for the artifact identity and the separate failed emulated checks. Future
 package-created symlinks, tar extensions, rootfs layout and package changes may
 still trigger preflight failures. Do not remove a preflight constraint
-to make the recipe pass without review. Installed readback, generated initramfs,
+to make the recipe pass without review. Checked flush/unmount, generated initramfs,
 GRUB boot, actual systemd network behavior and nonce-bound SSH proof remain to be
 validated through the controlled guest acceptance flow. Go compile/unit/static
 checks and previous Python acceptance results do not qualify this image.

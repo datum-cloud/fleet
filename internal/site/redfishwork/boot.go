@@ -93,7 +93,7 @@ func (b BootServer) openPurpose(key, token string, purpose BootPurpose) (Boot, b
 // without URLs, headers, receipts or capabilities.
 func (b BootServer) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.URL.Path == "/pxe-v2" || strings.HasPrefix(request.URL.Path, "/pxe-v2/") {
+		if request.URL.Path == "/pxe-v3" || strings.HasPrefix(request.URL.Path, "/pxe-v3/") {
 			if b.RuntimeV2 == nil {
 				http.Error(w, "runtime v2 boot unavailable", http.StatusForbidden)
 				return

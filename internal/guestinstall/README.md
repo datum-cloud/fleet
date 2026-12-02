@@ -1,10 +1,20 @@
-# Go v2 guest installer (unqualified)
+# Go v3 guest installer (unqualified)
 
-`cmd/fleet-install` ports the static v2 delivery and disk installation workflow
-into one Go binary. The v2 delivery/enrollment endpoints remain **unregistered**
+`cmd/fleet-install` ports the versioned v3 delivery and disk installation workflow
+into one Go binary. The v3 delivery/enrollment endpoints remain **unregistered**
 in the production manager. This package supplies no production authority and
 has not been hardware-qualified. V1 and production RuntimeAdapter guards are
 unchanged.
+
+The implemented installation path is Debian amd64 UEFI only. `Installer.Install`
+rejects BIOS and all other firmware values before artifact access, commands,
+backend calls, or target creation. The v3 configuration also rejects BIOS.
+The fixed GPT layout is unchanged: a 1 MiB reserved
+BIOS-boot-type partition, a 512 MiB FAT32 ESP at partition 2, and an ext4 root at
+partition 3. The reserved partition does not enable BIOS installation. GRUB uses
+`x86_64-efi` with the removable path and no NVRAM writes. This describes the
+bounded backend, not OS authenticity or an approved image catalog; neither labels
+nor a matching artifact digest alone grants image-use authority.
 
 ## Installation backend boundary
 
@@ -30,7 +40,7 @@ go test ./internal/guestinstall ./cmd/fleet-install
 
 Guest-only invocation is `fleet-install --bootstrap /run/fleet/bootstrap.json
 --erase-disk`. Bootstrap JSON has exactly `origin`, `operationKey`, `token`, and
-`caFile`, using the existing v2 contract. Bootstrap and CA paths must be absolute,
+`caFile`, using the experimental v3 contract. Bootstrap and CA paths must be absolute,
 root-owned regular files beneath real root-owned directories with no group/other
 write permission; bootstrap must also be private. Document and CA reads are
 bounded. The client verifies TLS with the supplied CA, disables proxies and
@@ -48,12 +58,13 @@ host keys and network policy are rejected. Only the controlled gzip tar image is
 supported. Runtime network configuration is never repaired by deleting vendor
 policy. Management keys retain normal root login; the separate proof key has
 OpenSSH `restrict` and the forced command `/usr/local/libexec/fleet-runtime-proof`
-with no arguments. The installed identity is `fleet-runtime-identity/v2`.
+with no arguments. The installed identity is `fleet-runtime-identity/v3`.
 
-After bootloader installation, the guest flushes, unmounts, drops caches and
-remounts both root and ESP read-only. Content, ownership, modes and symlink
-manifests must match before receipt submission. Only an exact durable enrollment
-acknowledgment permits unmount, sync and poweroff. Any uncertainty is an error,
+After bootloader installation, the guest requires sync, successful unmount and
+disk flush before recording `installation: flushed-unmounted`. Full-tree manifests,
+cache dropping and read-only remount verification are removed; this is not a
+filesystem-integrity or readback claim. Only an exact durable v3 enrollment
+acknowledgment permits final sync and poweroff. Any uncertainty is an error,
 never a success or readiness claim. A failed run requires operation recovery;
 there is no automatic retry of disk effects.
 
@@ -74,8 +85,8 @@ Static wiring tests are not image or guest qualification evidence.
 Installer Linux tools: `ethtool`, `lsblk`, `blockdev`, `sfdisk`, `udevadm`,
 `mkfs.vfat`, `mkfs.ext4`, `blkid`, `mount`, `umount`, `tar`, `chroot`, `sync`, and
 `systemctl`. Target tools: `ssh-keygen`, `update-initramfs`, `grub-install`, and
-`update-grub`, plus OpenSSH, systemd-networkd/resolved and the appropriate BIOS/
-UEFI bootloader packages. The installer needs access to `/proc/sys/vm/drop_caches`.
+`update-grub`, plus OpenSSH, systemd-networkd/resolved and the amd64 UEFI
+bootloader packages. The installer does not drop the kernel's global caches.
 The target image must have no `.network` or `.netdev` files in networkd search
 paths and no pre-generated SSH host keys. These constraints need validation when
 new image recipes are assembled; successful Go tests do not qualify an image.

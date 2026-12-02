@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -61,7 +60,6 @@ type Installer struct {
 	ResolveDisk func(string) (string, error)
 	Revalidate  func(context.Context) error
 	Enroll      func(context.Context, []byte) error
-	DropCaches  func() error
 }
 type block struct {
 	Path        string    `json:"path"`
@@ -84,8 +82,11 @@ func inactive(b block) bool {
 	return true
 }
 func (i Installer) preflight(ctx context.Context, d Document, artifact string) (string, error) {
-	if i.Exec == nil || i.Actions == nil || i.ResolveDisk == nil || i.Revalidate == nil || i.Enroll == nil || i.DropCaches == nil {
+	if i.Exec == nil || i.Actions == nil || i.ResolveDisk == nil || i.Revalidate == nil || i.Enroll == nil {
 		return "", errors.New("installer dependencies required")
+	}
+	if d.Config.Firmware != "uefi" {
+		return "", errors.New("unsupported installation firmware: UEFI required")
 	}
 	if e := d.Config.Validate(d.Expected); e != nil {
 		return "", e
@@ -282,10 +283,6 @@ func (i Installer) Install(ctx context.Context, d Document, artifact, root strin
 	if len(hostFields) < 2 {
 		return errors.New("missing generated host key")
 	}
-	written, e := manifest(root)
-	if e != nil {
-		return e
-	}
 	if _, e = run("sync"); e != nil {
 		return e
 	}
@@ -297,23 +294,7 @@ func (i Installer) Install(ctx context.Context, d Document, artifact, root strin
 	if _, e = run("blockdev", "--flushbufs", disk); e != nil {
 		return e
 	}
-	if e = i.DropCaches(); e != nil {
-		return e
-	}
-	if e = mount("-o", "ro", partition, root); e != nil {
-		return e
-	}
-	if e = mount("-o", "ro", esp, filepath.Join(root, "boot/efi")); e != nil {
-		return e
-	}
-	readback, e := manifest(root)
-	if e != nil {
-		return e
-	}
-	if !reflect.DeepEqual(written, readback) {
-		return errors.New("disk readback mismatch")
-	}
-	receipt := v2.Receipt{Schema: "fleet-installer-receipt/v2", InstallationIncarnation: d.Expected.InstallationIncarnation, ImageDigest: d.Expected.ImageDigest, ConfigDigest: d.Expected.ConfigDigest, HostPublicKey: strings.Join(hostFields[:2], " "), RootUUID: uuid, Disk: d.Expected.Disk, BootPermanentMAC: d.Expected.BootPermanentMAC, Firmware: d.Expected.Firmware, Readback: "verified", NextPowerAction: "Off"}
+	receipt := v2.Receipt{Schema: v2.ReceiptSchema, InstallationIncarnation: d.Expected.InstallationIncarnation, ImageDigest: d.Expected.ImageDigest, ConfigDigest: d.Expected.ConfigDigest, HostPublicKey: strings.Join(hostFields[:2], " "), RootUUID: uuid, Disk: d.Expected.Disk, BootPermanentMAC: d.Expected.BootPermanentMAC, Firmware: d.Expected.Firmware, Installation: v2.InstallationFlushedUnmounted, NextPowerAction: "Off"}
 	raw, e := v2.Canonical(receipt)
 	if e != nil {
 		return e

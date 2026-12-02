@@ -1,7 +1,7 @@
-# Synthetic local v2 acceptance authority
+# Synthetic local experimental v3 acceptance authority
 
 This Go-only helper serves the existing [guest installer](../../../internal/guestinstall/README.md)
-and [v2 enrollment](../../../internal/runtimeproofv2/README.md) contracts over
+and [v3 enrollment](../../../internal/runtimeproofv2/README.md) contracts over
 authenticated TLS. It is a disposable local acceptance fixture, **not** a Fleet
 production endpoint, custody authority, allocation, or hardware qualification.
 It makes no infrastructure, VM, disk, network, or provider changes.
@@ -9,7 +9,8 @@ It makes no infrastructure, VM, disk, network, or provider changes.
 An enrollment acknowledgement proves that a syntactically valid, identity-bound
 guest receipt was durably retained. The server does **not** independently observe
 disk readback, poweroff, disk boot, runtime network configuration, or SSH proof.
-Even a receipt whose `readback` field says `verified` remains a guest assertion.
+The receipt's `installation: flushed-unmounted` is a guest completion assertion,
+not an independent or exhaustive disk readback.
 `ready.json` means the local TLS listener was prepared, not installation readiness.
 
 ## Commands
@@ -40,7 +41,7 @@ the guest uses, without a path, query, userinfo, or fragment. Its hostname/IP
 becomes the generated certificate's SAN. Forward TLS unchanged; never expose the
 bearer in an unauthenticated proxy or public boot URL.
 
-`--config` is an existing `fleet-runtime-config/v2` JSON document, not a delivery
+`--config` is an existing `fleet-runtime-config/v3` JSON document, not a delivery
 document. It must validate through `Config.Canonical()`, including native renderer
 hashes and public keys. `imageDigest` must equal SHA-256 of the exact rootfs file.
 The helper derives `configDigest` from canonical config bytes and binds all
@@ -65,7 +66,7 @@ The guest also verifies downloaded bytes before installation.
 | --- | --- |
 | `authority.json` | Immutable expected/config identity, bootstrap secret, artifact path and fixed expiry. |
 | `current.json` | Current expected identity; its absence revokes the authority. |
-| `document.json` | Exact `fleet-runtime-install/v2` document, with separate enrollment URL. |
+| `document.json` | Exact `fleet-runtime-install/v3` document, with separate enrollment URL. |
 | `ca.pem`, `tls-key.pem` | Dedicated self-signed Ed25519 TLS certificate and private key. |
 | `medium-source.json` | Secret-bearing `guestbootstrap.Document` input with `origin`, `operationKey`, `token`, `caPEM`. |
 | `medium.bin` | Encoded private bootstrap frame consumed by the existing guest bootstrap loader. |
@@ -87,12 +88,20 @@ its mere existence is not a liveness check. A second server for the same state
 is refused. State directories and authority/key/lock files must be private and
 owned by the invoking user; nonregular files and final symlinks are refused.
 
+## Experimental v3 compatibility
+
+Authority files require `fleet-acceptance-authority/v3`. Unversioned, old-v2,
+or mixed-version state is rejected, not upgraded. Initialize fresh authority
+and rebuild artifacts before any separately authorized execution. Enrollment
+asserts `installation: flushed-unmounted`; it is not exhaustive disk readback.
+The `runtimeproofv2` Go package path is retained but its wire contract is v3.
+
 ## HTTP and lifecycle semantics
 
-- `GET /runtime-install-v2/<key>/config`: validated delivery document.
-- `GET /runtime-install-v2/<key>/rootfs`: exact digest-bound artifact bytes.
-- `POST /runtime-enroll-v2/<key>`: exact `fleet-installer-receipt/v2` body;
-  returns `fleet-enrollment-ack/v2` only after durable acceptance.
+- `GET /runtime-install-v3/<key>/config`: validated delivery document.
+- `GET /runtime-install-v3/<key>/rootfs`: exact digest-bound artifact bytes.
+- `POST /runtime-enroll-v3/<key>`: exact `fleet-installer-receipt/v3` body;
+  returns `fleet-enrollment-ack/v3` only after durable acceptance.
 
 `<key>` is the first 16 hex digits of SHA-256 of the operation UID. All three
 routes require TLS and exactly one `Authorization: Bearer <token>` header.

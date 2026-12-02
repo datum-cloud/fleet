@@ -38,4 +38,12 @@ func TestRuntimeV2InstallationRejectsLegacySuccessEvidence(t *testing.T) {
 	if _, err := DeviceInstallationKind().Evidence(operation, raw); err == nil {
 		t.Fatal("v2 accepted console-only success")
 	}
+	evidence.Steps = append(evidence.Steps, ops.StepEvidence{Name: "runtime-network-transition", CompletedAt: metav1.Now()}, ops.StepEvidence{Name: "runtime-authenticated", CompletedAt: metav1.Now()})
+	raw, err = json.Marshal(evidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DeviceInstallationKind().Evidence(operation, raw); err == nil {
+		t.Fatal("experimental boot evidence satisfied legacy installation success")
+	}
 }

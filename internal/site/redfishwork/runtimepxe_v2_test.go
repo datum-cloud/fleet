@@ -76,7 +76,7 @@ func runtimePXERequestV2(server RuntimePXEServerV2, path string) *http.Request {
 }
 
 func runtimePXEScriptPathV2(fixture runtimeFixtureV2) string {
-	return "/pxe-v2/" + strings.ReplaceAll(fixture.boot.MAC, ":", "-") + "/boot.ipxe"
+	return "/pxe-v3/" + strings.ReplaceAll(fixture.boot.MAC, ":", "-") + "/boot.ipxe"
 }
 
 func TestRuntimeV2PXEPublicBytesAndPurposeIsolation(t *testing.T) {
@@ -98,7 +98,7 @@ func TestRuntimeV2PXEPublicBytesAndPurposeIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range runtimePXENamesV2 {
-		path := "/pxe-v2/artifacts/" + manifest.digest + "/" + manifest.hashes[name] + "/" + name
+		path := "/pxe-v3/artifacts/" + manifest.digest + "/" + manifest.hashes[name] + "/" + name
 		if !strings.Contains(script, server.Origin+path) {
 			t.Fatalf("missing digest-pinned %s", name)
 		}
@@ -126,8 +126,8 @@ func TestRuntimeV2PXEPublicBytesAndPurposeIsolation(t *testing.T) {
 		t.Fatal("legacy chain bytes changed")
 	}
 	response = httptest.NewRecorder()
-	bootServer.Handler().ServeHTTP(response, runtimePXERequestV2(server, "/pxe-v2/boot.ipxe"))
-	if response.Body.String() != "#!ipxe\nchain https://public-boot.invalid/pxe-v2/${net0/mac:hexhyp}/boot.ipxe\n" {
+	bootServer.Handler().ServeHTTP(response, runtimePXERequestV2(server, "/pxe-v3/boot.ipxe"))
+	if response.Body.String() != "#!ipxe\nchain https://public-boot.invalid/pxe-v3/${net0/mac:hexhyp}/boot.ipxe\n" {
 		t.Fatal("wrong v2 chain bytes")
 	}
 	response = httptest.NewRecorder()
@@ -285,7 +285,7 @@ func TestRuntimeV2PXEStrictPublicRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := "/pxe-v2/artifacts/" + manifest.digest + "/" + manifest.hashes["vmlinuz"] + "/vmlinuz"
+	path := "/pxe-v3/artifacts/" + manifest.digest + "/" + manifest.hashes["vmlinuz"] + "/vmlinuz"
 	for _, mutate := range []func(*http.Request){
 		func(request *http.Request) { request.Method = http.MethodPost },
 		func(request *http.Request) { request.TLS = nil },

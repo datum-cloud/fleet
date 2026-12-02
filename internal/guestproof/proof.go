@@ -6,17 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 
-	"go.datum.net/fleet/internal/networkd"
 	"go.datum.net/fleet/internal/runtimeproofv2"
 )
 
 const CommandPath = "/usr/local/libexec/fleet-runtime-proof"
-const IdentitySchema = "fleet-runtime-identity/v2"
+const IdentitySchema = "fleet-runtime-identity/v3"
 
 // Identity is retained by the installer; it is not admission authority.
 type Identity struct {
@@ -28,11 +26,11 @@ type Identity struct {
 	ConfigDigest            string `json:"configDigest"`
 }
 
-var challengePattern = regexp.MustCompile(`^fleet-runtime-proof-v2 ([0-9a-f]{64})$`)
+var challengePattern = regexp.MustCompile(`^` + regexp.QuoteMeta(runtimeproofv2.ChallengeCommand) + ` ([0-9a-f]{64})$`)
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 var devicePattern = regexp.MustCompile(`^/dev/[A-Za-z0-9_.+-]+$`)
 
-// Observe emits one newline-terminated v2 proof only after all observations
+// Observe emits one newline-terminated v3 proof only after all observations
 // agree. The caller must provide a bounded context. SSH supplies both strings.
 func Observe(ctx context.Context, o Observer, original, connection string) ([]byte, error) {
 	match := challengePattern.FindStringSubmatch(original)
@@ -73,18 +71,6 @@ func Observe(ctx context.Context, o Observer, original, connection string) ([]by
 	if !bytes.Equal(raw, canonical) {
 		return nil, errors.New("noncanonical retained config")
 	}
-	rendered, e := networkd.Render(c.Network)
-	if e != nil {
-		return nil, e
-	}
-	if len(rendered) != len(c.RenderedFiles) {
-		return nil, errors.New("native rendered files mismatch")
-	}
-	for name, content := range rendered {
-		if runtimeproofv2.Hash(content) != c.RenderedFiles[name] {
-			return nil, errors.New("native rendered file hash mismatch")
-		}
-	}
 	local := false
 	for _, b := range c.Network.Bindings {
 		for _, s := range b.Addresses {
@@ -117,12 +103,17 @@ func Observe(ctx context.Context, o Observer, original, connection string) ([]by
 	if id.Schema != IdentitySchema || !uuidPattern.MatchString(id.RootUUID) || id.Disk != c.Disk || id.InstallationIncarnation != c.InstallationIncarnation || id.ImageDigest != c.ImageDigest || id.ConfigDigest != runtimeproofv2.Hash(raw) {
 		return nil, errors.New("retained identity mismatch")
 	}
-	if e = observeNetwork(ctx, o, c.Network); e != nil {
-		return nil, e
-	}
-	files, e := observeFiles(o, c.RenderedFiles)
+	osID, osVersionID, e := observeOS(o)
 	if e != nil {
 		return nil, e
+	}
+	architecture, e := command(ctx, o, "/usr/bin/uname", "-m")
+	if e != nil || string(architecture) != "x86_64" {
+		return nil, errors.New("architecture mismatch")
+	}
+	uefi, e := o.Exists("/sys/firmware/efi")
+	if e != nil || !uefi {
+		return nil, errors.New("UEFI boot required")
 	}
 	var mounts struct {
 		Filesystems []struct {
@@ -161,6 +152,10 @@ func Observe(ctx context.Context, o Observer, original, connection string) ([]by
 	if actual != want || !devicePattern.MatchString(actual) {
 		return nil, errors.New("root disk mismatch")
 	}
+	diskType, e := command(ctx, o, "/usr/bin/lsblk", "-ndo", "TYPE", actual)
+	if e != nil || string(diskType) != "disk" {
+		return nil, errors.New("root parent is not a whole disk")
+	}
 	boot, e := read(o, "/proc/sys/kernel/random/boot_id")
 	if e != nil {
 		return nil, e
@@ -169,7 +164,7 @@ func Observe(ctx context.Context, o Observer, original, connection string) ([]by
 	if !uuidPattern.MatchString(bootID) {
 		return nil, errors.New("invalid boot ID")
 	}
-	p := runtimeproofv2.Proof{Schema: "fleet-runtime-proof/v2", Nonce: match[1], InstallationIncarnation: c.InstallationIncarnation, ImageDigest: c.ImageDigest, ConfigDigest: id.ConfigDigest, BootID: bootID, InstalledDisk: id.Disk, Network: c.Network, RenderedFiles: files, LocalConnectionAddress: fields[2]}
+	p := runtimeproofv2.Proof{Schema: runtimeproofv2.ProofSchema, Nonce: match[1], InstallationIncarnation: c.InstallationIncarnation, ImageDigest: c.ImageDigest, ConfigDigest: id.ConfigDigest, BootID: bootID, InstalledDisk: id.Disk, EvidenceProfile: c.EvidenceProfile, OSID: osID, OSVersionID: osVersionID, Architecture: string(architecture), Firmware: "uefi", NetworkQualified: false, LocalConnectionAddress: fields[2]}
 	p.Root.Source = root.Source
 	p.Root.UUID = root.UUID
 	p.Root.FSType = root.FSType
@@ -193,46 +188,4 @@ func contains(xs []string, s string) bool {
 		}
 	}
 	return false
-}
-func observeFiles(o Observer, want map[string]string) (map[string]string, error) {
-	found := map[string]bool{}
-	for _, dir := range []string{"/etc/systemd/network", "/run/systemd/network", "/usr/lib/systemd/network", "/usr/local/lib/systemd/network"} {
-		names, e := o.ReadDir(dir)
-		if e != nil {
-			return nil, e
-		}
-		if len(names) > 4096 {
-			return nil, errors.New("network directory exceeds bound")
-		}
-		for _, name := range names {
-			if filepath.Base(name) != name {
-				return nil, errors.New("invalid directory entry")
-			}
-			if strings.HasSuffix(name, ".network.d") || strings.HasSuffix(name, ".netdev.d") {
-				return nil, errors.New("unexpected network drop-in")
-			}
-			if filepath.Ext(name) != ".network" && filepath.Ext(name) != ".netdev" {
-				continue
-			}
-			if dir != "/etc/systemd/network" || want[name] == "" || found[name] {
-				return nil, errors.New("competing network configuration")
-			}
-			found[name] = true
-		}
-	}
-	if len(found) != len(want) {
-		return nil, errors.New("missing network configuration")
-	}
-	got := map[string]string{}
-	for name, digest := range want {
-		b, e := read(o, "/etc/systemd/network/"+name)
-		if e != nil {
-			return nil, e
-		}
-		got[name] = runtimeproofv2.Hash(b)
-		if got[name] != digest {
-			return nil, errors.New("rendered file hash mismatch")
-		}
-	}
-	return got, nil
 }

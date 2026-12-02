@@ -68,8 +68,47 @@ func fixture(t *testing.T) (Document, Bootstrap) {
 	}
 	expected := v2.Expected{OperationUID: "synthetic-operation", Fence: "7", InstallationIncarnation: c.InstallationIncarnation, ImageDigest: c.ImageDigest, ConfigDigest: v2.Hash(raw), Disk: c.Disk, BootPermanentMAC: c.BootPermanentMAC, Firmware: c.Firmware}
 	b := Bootstrap{Origin: "https://localhost", OperationKey: strings.TrimPrefix(v2.Hash([]byte(expected.OperationUID)), "sha256:")[:16], Token: strings.Repeat("a", 64), CAFile: "/run/ca.pem"}
-	return Document{Schema: "fleet-runtime-install/v2", Expected: expected, Config: c, EnrollmentURL: b.Origin + "/runtime-enroll-v2/" + b.OperationKey}, b
+	return Document{Schema: "fleet-runtime-install/v3", Expected: expected, Config: c, EnrollmentURL: b.Origin + "/runtime-enroll-v3/" + b.OperationKey}, b
 }
+func TestInstallerRejectsUnsupportedFirmwareBeforeEffects(t *testing.T) {
+	for _, firmware := range []string{"bios", "unknown", "", "UEFI"} {
+		t.Run(firmware, func(t *testing.T) {
+			doc, _ := fixture(t)
+			doc.Config.Firmware = firmware
+			doc.Expected.Firmware = firmware
+			unexpected := func() {
+				t.Fatal("unsupported firmware reached installer effects")
+			}
+			installer := Installer{
+				Exec: func(context.Context, []byte, string, ...string) ([]byte, error) {
+					unexpected()
+					return nil, nil
+				},
+				ResolveDisk: func(string) (string, error) {
+					unexpected()
+					return "", nil
+				},
+				Revalidate: func(context.Context) error { unexpected(); return nil },
+				Enroll:     func(context.Context, []byte) error { unexpected(); return nil },
+			}
+			actions := &observedActions{InstallationActions: debianActions{exec: installer.Exec}}
+			installer.Actions = actions
+			base := temporary(t)
+			err := installer.Install(context.Background(), doc, filepath.Join(base, "absent.tar.gz"), filepath.Join(base, "target"))
+			if err == nil || err.Error() != "unsupported installation firmware: UEFI required" {
+				t.Fatalf("expected early firmware refusal, got %v", err)
+			}
+			if len(actions.calls) != 0 {
+				t.Fatalf("unsupported firmware reached backend: %v", actions.calls)
+			}
+			entries, err := os.ReadDir(base)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("unsupported firmware created target or receipt: entries=%v err=%v", entries, err)
+			}
+		})
+	}
+}
+
 func TestStrictDocuments(t *testing.T) {
 	for _, raw := range []string{`{"origin":"a","origin":"b"}`, `{"unknown":1}`, `{} {}`, `{"origin":null,"token":false}`, strings.Repeat(" ", v2.MaxBytes+1)} {
 		var b Bootstrap
@@ -134,7 +173,7 @@ func TestConfigureSeparatesKeysAndRefusesConflicts(t *testing.T) {
 	if e = json.Unmarshal(raw, &identity); e != nil {
 		t.Fatal(e)
 	}
-	if identity["schema"] != "fleet-runtime-identity/v2" || identity["configDigest"] != d.Expected.ConfigDigest {
+	if identity["schema"] != "fleet-runtime-identity/v3" || identity["configDigest"] != d.Expected.ConfigDigest {
 		t.Fatal("identity differs")
 	}
 	if e = Configure(root, d.Config, "12345678-1234-1234-1234-123456789abc"); e == nil {
@@ -175,7 +214,7 @@ func TestDeliveryTLSOriginRedirectAndAck(t *testing.T) {
 		case "large":
 			_, _ = w.Write(bytes.Repeat([]byte{' '}, v2.MaxBytes+1))
 		case "ack", "badack":
-			ack := v2.Ack{Schema: "fleet-enrollment-ack/v2", OperationUID: doc.Expected.OperationUID, InstallationIncarnation: doc.Expected.InstallationIncarnation, ReceiptSHA256: v2.Hash(receipt), Durable: mode == "ack"}
+			ack := v2.Ack{Schema: "fleet-enrollment-ack/v3", OperationUID: doc.Expected.OperationUID, InstallationIncarnation: doc.Expected.InstallationIncarnation, ReceiptSHA256: v2.Hash(receipt), Durable: mode == "ack"}
 			_ = json.NewEncoder(w).Encode(ack)
 		default:
 			_ = json.NewEncoder(w).Encode(doc)
@@ -183,7 +222,7 @@ func TestDeliveryTLSOriginRedirectAndAck(t *testing.T) {
 	}))
 	defer server.Close()
 	b.Origin = server.URL
-	doc.EnrollmentURL = b.Origin + "/runtime-enroll-v2/" + b.OperationKey
+	doc.EnrollmentURL = b.Origin + "/runtime-enroll-v3/" + b.OperationKey
 	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
 	client, e := NewDelivery(b, ca)
 	if e != nil {
@@ -202,7 +241,7 @@ func TestDeliveryTLSOriginRedirectAndAck(t *testing.T) {
 			t.Fatalf("accepted %s", m)
 		}
 	}
-	r := v2.Receipt{Schema: "fleet-installer-receipt/v2", InstallationIncarnation: doc.Expected.InstallationIncarnation, ImageDigest: doc.Expected.ImageDigest, ConfigDigest: doc.Expected.ConfigDigest, HostPublicKey: doc.Config.ProofPublicKey, RootUUID: "12345678-1234-1234-1234-123456789abc", Disk: doc.Expected.Disk, BootPermanentMAC: doc.Expected.BootPermanentMAC, Firmware: doc.Expected.Firmware, Readback: "verified", NextPowerAction: "Off"}
+	r := v2.Receipt{Schema: "fleet-installer-receipt/v3", InstallationIncarnation: doc.Expected.InstallationIncarnation, ImageDigest: doc.Expected.ImageDigest, ConfigDigest: doc.Expected.ConfigDigest, HostPublicKey: doc.Config.ProofPublicKey, RootUUID: "12345678-1234-1234-1234-123456789abc", Disk: doc.Expected.Disk, BootPermanentMAC: doc.Expected.BootPermanentMAC, Firmware: doc.Expected.Firmware, Installation: v2.InstallationFlushedUnmounted, NextPowerAction: "Off"}
 	receipt, _ = json.Marshal(r)
 	mode = "badack"
 	if client.Enroll(context.Background(), doc, receipt) == nil {
@@ -214,7 +253,7 @@ func TestDeliveryTLSOriginRedirectAndAck(t *testing.T) {
 	}
 }
 func TestInstallerEffectBoundaries(t *testing.T) {
-	for _, failure := range []string{"digest", "artifact-digest", "unsafe-archive", "NIC", "mounted", "late-mounted", "late-active", "late-size", "late-resolver-error", "late-lsblk-error", "late-lsblk-json", "late-size-error", "late-size-invalid", "mapping", "stale", "missing-actions", "prepare-action", "cancel-action", "extract-action", "bootloader-action", "readback", "enrollment", "mount-uncertain", "unmount-busy", "none"} {
+	for _, failure := range []string{"digest", "artifact-digest", "unsafe-archive", "NIC", "mounted", "late-mounted", "late-active", "late-size", "late-resolver-error", "late-lsblk-error", "late-lsblk-json", "late-size-error", "late-size-invalid", "mapping", "stale", "missing-actions", "prepare-action", "cancel-action", "extract-action", "bootloader-action", "flush", "completion-sync", "completion-unmount", "enrollment", "mount-uncertain", "unmount-busy", "none"} {
 		t.Run(failure, func(t *testing.T) {
 			doc, _ := fixture(t)
 			artifact := archive(t)
@@ -269,11 +308,6 @@ func TestInstallerEffectBoundaries(t *testing.T) {
 					return errors.New("stale")
 				}
 				return nil
-			}, DropCaches: func() error {
-				if failure == "readback" {
-					return os.WriteFile(filepath.Join(root, "etc/hostname"), []byte("corrupt"), 0644)
-				}
-				return nil
 			}, Enroll: func(_ context.Context, raw []byte) error {
 				if _, e := v2.ParseReceipt(doc.Expected, raw); e != nil {
 					return e
@@ -296,7 +330,14 @@ func TestInstallerEffectBoundaries(t *testing.T) {
 							return nil, errors.New("mount completion unknown")
 						}
 					}
+				case "sync":
+					if failure == "completion-sync" {
+						return nil, errors.New("sync failed")
+					}
 				case "umount":
+					if failure == "completion-unmount" {
+						return nil, errors.New("unmount failed")
+					}
 					if mountFailure {
 						return nil, errors.New("device busy")
 					}
@@ -329,6 +370,9 @@ func TestInstallerEffectBoundaries(t *testing.T) {
 					}
 					return []byte(`{"blockdevices":[{"path":"/dev/fake","type":"disk","mountpoints":` + mounts + `}]}`), nil
 				case "blockdev":
+					if failure == "flush" && args[0] == "--flushbufs" {
+						return nil, errors.New("disk flush failed")
+					}
 					if args[0] == "--getsize64" {
 						if diskChecks > 1 {
 							switch failure {
@@ -430,10 +474,10 @@ func TestInstallerEffectBoundaries(t *testing.T) {
 			if failure == "none" && (!off || !enrolled) {
 				t.Fatal("success missing acknowledgment or off")
 			}
-			if failure != "none" && failure != "readback" && failure != "enrollment" && !mountFailure && !actionFailure && destructive {
+			if failure != "none" && failure != "flush" && failure != "completion-sync" && failure != "completion-unmount" && failure != "enrollment" && !mountFailure && !actionFailure && destructive {
 				t.Fatal("preflight failure reached disk writes")
 			}
-			if failure != "none" && failure != "readback" && failure != "enrollment" && !mountFailure && !actionFailure {
+			if failure != "none" && failure != "flush" && failure != "completion-sync" && failure != "completion-unmount" && failure != "enrollment" && !mountFailure && !actionFailure {
 				if len(actions.calls) != 0 {
 					t.Fatalf("preflight failure reached installation action: %v", actions.calls)
 				}
@@ -448,8 +492,8 @@ func TestInstallerEffectBoundaries(t *testing.T) {
 					}
 				}
 			}
-			if failure == "readback" && enrolled {
-				t.Fatal("corrupt readback enrolled")
+			if (failure == "flush" || failure == "completion-sync" || failure == "completion-unmount") && enrolled {
+				t.Fatal("failed flush/sync/unmount enrolled")
 			}
 		})
 	}

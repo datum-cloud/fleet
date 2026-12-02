@@ -18,6 +18,10 @@ func TestStaticV2DocumentAndV1Isolation(t *testing.T) {
 	if err = json.Unmarshal(raw, &c); err != nil {
 		t.Fatal(err)
 	}
+	raw, err = c.Canonical()
+	if err != nil {
+		t.Fatal(err)
+	}
 	e := runtimeproofv2.Expected{OperationUID: "synthetic-operation", Fence: "7", InstallationIncarnation: c.InstallationIncarnation, ImageDigest: c.ImageDigest, ConfigDigest: runtimeproofv2.Hash(raw), Disk: c.Disk, BootPermanentMAC: c.BootPermanentMAC, Firmware: c.Firmware}
 	config, err := RuntimeInstallerConfigV2(e, c)
 	if err != nil || !bytes.Equal(raw, config) {
@@ -28,7 +32,7 @@ func TestStaticV2DocumentAndV1Isolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	var doc RuntimeInstallerDocumentV2
-	if json.Unmarshal(raw, &doc) != nil || doc.Schema != "fleet-runtime-install/v2" || !strings.HasPrefix(doc.EnrollmentURL, "https://synthetic.invalid/runtime-enroll-v2/") {
+	if json.Unmarshal(raw, &doc) != nil || doc.Schema != "fleet-runtime-install/v3" || !strings.HasPrefix(doc.EnrollmentURL, "https://synthetic.invalid/runtime-enroll-v3/") {
 		t.Fatal("wrong versioned document")
 	}
 	for _, origin := range []string{"http://synthetic.invalid", "https://user@synthetic.invalid", "https://synthetic.invalid/path", "https://synthetic.invalid?token=x", "https://synthetic.invalid?", "https://:443", "https://synthetic.invalid:0", "https://synthetic.invalid#fragment"} {

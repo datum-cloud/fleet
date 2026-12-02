@@ -250,7 +250,10 @@ func DeviceInstallationKind() Kind {
 		Settles: []SettleRule{{Held: "DeviceInstallation"}},
 		Reasons: append(append(append([]Reason{{Name: ReasonBootstrapUnavailable, RaisedBy: RaisedByCoordinator}, {Name: ReasonImageIncompatible, RaisedBy: RaisedByWorker}, {Name: ReasonBootstrapUnsupported, RaisedBy: RaisedByBoth}}, networkBootReasons...), workerReasons...), deliveryReasons...),
 		Evidence: StrictEvidence(evidenceLimit, func(operation ops.Operation, evidence *ops.InstallationEvidence) error {
-			if operation.(*ops.DeviceInstallation).Spec.RuntimeNetwork != nil || operation.(*ops.DeviceInstallation).Spec.RuntimeV2 != nil {
+			if operation.(*ops.DeviceInstallation).Spec.RuntimeV2 != nil {
+				return errors.New("experimental boot evidence cannot satisfy installation success without an operator acceptance policy")
+			}
+			if operation.(*ops.DeviceInstallation).Spec.RuntimeNetwork != nil {
 				seen := map[string]bool{}
 				for _, step := range evidence.Steps {
 					if seen[step.Name] || step.CompletedAt.IsZero() {

@@ -32,5 +32,5 @@ func RuntimeInstallerDocumentBytesV2(expected runtimeproofv2.Expected, config ru
 		return nil, err
 	}
 	key := strings.TrimPrefix(runtimeproofv2.Hash([]byte(expected.OperationUID)), "sha256:")[:16]
-	return json.Marshal(RuntimeInstallerDocumentV2{Schema: "fleet-runtime-install/v2", Expected: expected, Config: raw, EnrollmentURL: origin + "/runtime-enroll-v2/" + key})
+	return json.Marshal(RuntimeInstallerDocumentV2{Schema: "fleet-runtime-install/v3", Expected: expected, Config: raw, EnrollmentURL: origin + "/runtime-enroll-v3/" + key})
 }

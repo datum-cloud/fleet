@@ -23,11 +23,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const runtimeAdmissionsV2 = "runtime-admissions-v2"
+const runtimeAdmissionsV2 = "runtime-admissions-v3"
 const maxRuntimeRootFSV2 int64 = 8 << 30
 
 func runtimeOperationUIDV2(assignment site.Assignment) string {
-	return "runtime-v2." + strings.TrimPrefix(v2.Hash([]byte(assignment.Device+"\x00"+assignment.Key())), "sha256:")
+	return "runtime-v3." + strings.TrimPrefix(v2.Hash([]byte(assignment.Device+"\x00"+assignment.Key())), "sha256:")
 }
 
 func RuntimeExpectedV2(assignment site.Assignment) (v2.Expected, v2.Config, error) {
@@ -105,7 +105,7 @@ func (delivery RuntimeInstallerDeliveryV2) Handler() http.Handler {
 		writer.Header().Set("X-Content-Type-Options", "nosniff")
 		deny := func() { http.Error(writer, "runtime v2 installer denied", http.StatusForbidden) }
 		parts := strings.Split(request.URL.Path, "/")
-		if request.Method != http.MethodGet || len(parts) != 4 || parts[1] != "runtime-install-v2" || (parts[3] != "config" && parts[3] != "rootfs") {
+		if request.Method != http.MethodGet || len(parts) != 4 || parts[1] != "runtime-install-v3" || (parts[3] != "config" && parts[3] != "rootfs") {
 			deny()
 			return
 		}
@@ -174,7 +174,7 @@ func RuntimeEnrollmentHandlerV2(store *site.Store, receipts v2.Store, current fu
 	delivery := RuntimeInstallerDeliveryV2{Store: store, Current: current}
 	handler := v2.Handler{Store: receipts, Authorize: func(request *http.Request) (v2.Expected, error) {
 		parts := strings.Split(request.URL.Path, "/")
-		if len(parts) != 3 || parts[1] != "runtime-enroll-v2" {
+		if len(parts) != 3 || parts[1] != "runtime-enroll-v3" {
 			return v2.Expected{}, errors.New("runtime v2 enrollment unauthorized")
 		}
 		_, expected, _, err := delivery.authorize(request, parts[2])

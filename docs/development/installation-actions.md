@@ -20,7 +20,7 @@ investigation, not a dependency or an activation decision.
 | Exact disk resolution, inactivity/size observations, late revalidation | Fleet guest agent |
 | Fixed GPT/filesystem creation, archive extraction, bootloader installation | Selected installation backend |
 | Mount lifecycle, network/proof-key configuration, host-key generation | Fleet guest agent |
-| Readback, durable enrollment, shutdown, separate installed-disk proof | Fleet guest agent and independent verifier |
+| Flush/unmount, durable enrollment, shutdown, separate installed-disk proof | Fleet guest agent and independent verifier |
 
 `guestinstall.InstallationActions` has three stages: `PrepareDisk`, `ExtractRootFS`,
 and `InstallBootloader`. Fleet passes an exact resolved disk layout, a downloaded
@@ -37,7 +37,7 @@ and never select another backend or automatically retry destructive work.
 Nonrecursive work-directory cleanup remains unchanged.
 
 Backend success does not authorize enrollment or prove disk boot. Fleet still
-configures and verifies target state, performs readback, requires durable
+configures target state, checks sync/unmount/disk flush, requires durable
 enrollment acknowledgment, and separately checks a fresh authenticated proof
 after disk-only boot. Existing qualification limits remain unchanged.
 
@@ -54,8 +54,9 @@ The backend invokes distribution tools rather than implementing their algorithms
 util-linux `sfdisk`, systemd `udevadm`, dosfstools `mkfs.vfat`, e2fsprogs `mkfs.ext4`,
 GNU tar with `--numeric-owner -xzpf`, initramfs-tools and GRUB. The refactor preserves
 their arguments and order for supported inputs. Mismatched disk/partition paths
-and unsupported firmware are refused. The rootfs archive and proof contracts do
-not change.
+and unsupported firmware are refused. The rootfs archive guards remain unchanged.
+The experimental v3 proof contract explicitly no longer promises full-tree
+readback or runtime network correctness.
 
 The installer recipe packages these tools; exported `packages.tsv` records their
 versions. A digest-pinned base is not reproducible package installation: apt

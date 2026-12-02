@@ -158,11 +158,14 @@ func (d Document) Validate(b Bootstrap) ([]byte, error) {
 	if e := b.Validate(); e != nil {
 		return nil, e
 	}
-	if d.Schema != "fleet-runtime-install/v2" || strings.TrimPrefix(v2.Hash([]byte(d.Expected.OperationUID)), "sha256:")[:16] != b.OperationKey || d.EnrollmentURL != b.Origin+"/runtime-enroll-v2/"+b.OperationKey {
+	if d.Schema != "fleet-runtime-install/v3" || strings.TrimPrefix(v2.Hash([]byte(d.Expected.OperationUID)), "sha256:")[:16] != b.OperationKey || d.EnrollmentURL != b.Origin+"/runtime-enroll-v3/"+b.OperationKey {
 		return nil, errors.New("delivery identity mismatch")
 	}
 	if e := d.Config.Validate(d.Expected); e != nil {
 		return nil, e
+	}
+	if d.Config.Firmware != "uefi" {
+		return nil, errors.New("unsupported installation firmware: UEFI required")
 	}
 	files, e := networkd.Render(d.Config.Network)
 	if e != nil {
@@ -224,7 +227,7 @@ func (d *Delivery) request(ctx context.Context, path string, body []byte) (io.Re
 }
 func (d *Delivery) Config(ctx context.Context) (Document, error) {
 	var doc Document
-	r, e := d.request(ctx, d.Bootstrap.Origin+"/runtime-install-v2/"+d.Bootstrap.OperationKey+"/config", nil)
+	r, e := d.request(ctx, d.Bootstrap.Origin+"/runtime-install-v3/"+d.Bootstrap.OperationKey+"/config", nil)
 	if e != nil {
 		return doc, e
 	}
@@ -240,7 +243,7 @@ func (d *Delivery) Config(ctx context.Context) (Document, error) {
 	return doc, e
 }
 func (d *Delivery) Download(ctx context.Context, path, digest string) error {
-	r, e := d.request(ctx, d.Bootstrap.Origin+"/runtime-install-v2/"+d.Bootstrap.OperationKey+"/rootfs", nil)
+	r, e := d.request(ctx, d.Bootstrap.Origin+"/runtime-install-v3/"+d.Bootstrap.OperationKey+"/rootfs", nil)
 	if e != nil {
 		return e
 	}
@@ -280,7 +283,7 @@ func (d *Delivery) Enroll(ctx context.Context, doc Document, raw []byte) error {
 	if e = Decode(b, &ack); e != nil {
 		return e
 	}
-	want := v2.Ack{Schema: "fleet-enrollment-ack/v2", OperationUID: doc.Expected.OperationUID, InstallationIncarnation: doc.Expected.InstallationIncarnation, ReceiptSHA256: v2.Hash(raw), Durable: true}
+	want := v2.Ack{Schema: "fleet-enrollment-ack/v3", OperationUID: doc.Expected.OperationUID, InstallationIncarnation: doc.Expected.InstallationIncarnation, ReceiptSHA256: v2.Hash(raw), Durable: true}
 	if ack != want {
 		return errors.New("receipt not durably acknowledged")
 	}
@@ -327,7 +330,7 @@ func Run(ctx context.Context, bootstrapPath string, erase bool) error {
 	if e = delivery.Download(ctx, artifact, doc.Expected.ImageDigest); e != nil {
 		return e
 	}
-	installer := Installer{Exec: Command, SysNet: "/sys/class/net", ResolveDisk: BlockDevice, DropCaches: func() error { return os.WriteFile("/proc/sys/vm/drop_caches", []byte("3\n"), 0200) }}
+	installer := Installer{Exec: Command, SysNet: "/sys/class/net", ResolveDisk: BlockDevice}
 	installer.Actions = debianActions{exec: Command}
 	installer.Revalidate = func(ctx context.Context) error {
 		latest, e := delivery.Config(ctx)

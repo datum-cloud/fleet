@@ -1,12 +1,48 @@
-# Go runtime installation: retained v2 integration checkpoint
+# Go runtime installation: experimental v3 boot-evidence checkpoint
+
+The Go package/type names and `spec.runtimeV2` field are historical names. Their
+experimental wire contract now accepts **v3 only**, with the immutable
+`debian12-amd64-uefi-boot/v1` evidence profile. Old config, receipt, acknowledgment,
+proof and challenge versions are rejected, not upgraded. Retained admissions,
+operation identity prefixes, boot purposes and delivery paths use new namespaces;
+old v2 records must never be interpreted as v3 evidence.
+
+## Reduced MVP evidence
+
+The installer verifies the complete downloaded artifact and archive before disk
+effects, applies the admitted configuration, and requires command success, sync,
+successful unmount and disk flush before reporting `installation: flushed-unmounted`.
+It no longer traverses the entire installed tree twice or claims filesystem
+readback verification. The receipt remains an installer assertion.
+
+The fresh pinned-host-key proof observes the installation/configuration identity,
+root UUID, writable ext4 root and whole-disk ancestry, boot ID, Debian 12 identity,
+x86_64 architecture and UEFI presence. Image/config digests are retained identity
+metadata, not measured OS integrity or Secure Boot attestation. The executor must
+independently establish firmware disk boot without installer media; the SSH proof
+alone cannot establish this. Proof-key access is not management-key access.
+
+Runtime route, DNS, address and rendered-file equality observations are removed.
+`networkQualified` is explicitly false. The configuration compiler and renderer
+remain because they own approved installation inputs, not runtime qualification.
+Detailed network acceptance and uncertain-outcome recovery remain operator work.
+
+**No operation success or readiness follows from this reduced proof.** Custody
+rejects success evidence for `runtimeV2`, even with legacy completed-step names,
+until an attributable operator-acceptance policy and typed completion gate exist.
+No such policy is implemented here. Existing `OutcomeUnknown` and `RecoveryHold`
+semantics retain uncertain work; there is no new `NeedsOperatorRecovery` enum,
+automatic replay, lease-expiry takeover or repair-and-accept settlement shortcut.
+Mid-flight authority checks remain mandatory. All old image/VM evidence predates
+this contract and requires rebuild and independent requalification.
 
 This describes an implemented, locally tested integration increment, **not an
 enabled physical installation path or hardware acceptance report**. The Fleet API,
 custody admission, retained site assignment, protected delivery/enrollment handlers,
-and receipt/runtime verifier share the v2 contract. An explicit public PXE handler
+and receipt/runtime verifier share the v3 contract. An explicit public PXE handler
 seam also serves the Go live payload, separately from private delivery. Production route registration,
 source approval resolution, and a qualified private bootstrap transport are still
-required. The executor refuses v2 effects rather than falling through to v1.
+required. The executor refuses experimental effects rather than falling through to v1.
 
 ## Implemented boundary
 
@@ -25,9 +61,10 @@ required. The executor refuses v2 effects rather than falling through to v1.
 - `internal/custody/kinds.go` validates the retained Device identity and calls the
   mandatory `Registry.RuntimeV2Check` before admission. `CoordinatorOptions`
   exposes this hook; the absence of an actual source checker refuses admission.
-  V2 also requires runtime evidence; console-only success is insufficient.
+  Reduced boot evidence cannot satisfy installation success; operator acceptance
+  policy and its completion gate remain unimplemented.
 - `RuntimeAdapterV2.Retain` validates exact inputs and current authority, then
-  stores an immutable assignment in `runtime-admissions-v2`. `Store.RetainRecord`
+  stores an immutable assignment in `runtime-admissions-v3`. `Store.RetainRecord`
   serializes writes with the Device lock, requires the current equal fence and
   authority even on retries, and fsyncs durable state. Conflicting retries fail.
   The guest operation identity hashes both Device identity and assignment key;
@@ -36,7 +73,7 @@ required. The executor refuses v2 effects rather than falling through to v1.
 - `RuntimeInstallerDeliveryV2` serves HTTPS-only, bearer-authenticated config and
   rootfs GETs. Authorization requires a retained assignment plus an unexpired,
   open, matching-fence Boot record with the distinct
-  `protected-runtime-installer-v2` purpose. Paths, method and query are restricted.
+  `protected-runtime-installer-v3` purpose. Paths, method and query are restricted.
   Rootfs bytes are opened without following the final symlink, bounded, and
   checked against the pinned digest before delivery. Authority is rechecked
   before output; a long download does not become a continuing authorization
@@ -49,29 +86,29 @@ required. The executor refuses v2 effects rather than falling through to v1.
   admission. `VerifyRuntime` verifies the authenticated SSH proof using the pinned
   receipt/config/address and rechecks authority after verification. Neither alone
   establishes physical disk-boot selection or boot-capability withdrawal.
-- `BootServer.RuntimeV2` optionally delegates only `/pxe-v2` requests to
+- `BootServer.RuntimeV2` optionally delegates only `/pxe-v3` requests to
   `RuntimePXEServerV2`. The legacy script bytes and legacy artifact routes remain
   unchanged. The new public script uses Go live `vmlinuz`, `initrd` and
   `filesystem.squashfs`, not the legacy `kernel`/`installer.gz`/`rdinit` flow.
 
 The handlers and adapter are library integration points, not registered routes in
-`cmd/fleet-multiplane`. No production code mints a v2 Boot capability here.
+`cmd/fleet-multiplane`. No production code mints a v3 Boot capability here.
 Synthetic Boot records and source approvals appear only in tests. The existing
 acceptance-server is a guest protocol reference, never Fleet's authority.
 
 ## Public PXE bundle and selection
 
-The public handler accepts HTTPS GETs only. `/pxe-v2/boot.ipxe` is a credential-free
-chain to `/pxe-v2/${net0/mac:hexhyp}/boot.ipxe`; the MAC routes a request but is not
+The public handler accepts HTTPS GETs only. `/pxe-v3/boot.ipxe` is a credential-free
+chain to `/pxe-v3/${net0/mac:hexhyp}/boot.ipxe`; the MAC routes a request but is not
 authentication. Per-MAC selection requires one unambiguous open same-device Boot
-record with the v2 purpose, installer phase/mode, equal local fence, unexpired
+record with the v3 purpose, installer phase/mode, equal local fence, unexpired
 deadline, immutable retained inputs and the mandatory current-authority checker.
 The admitted image must equal the configured public bundle identity. The handler
 checks all three artifact hashes and repeats current selection before output.
 An active legacy boot or ambiguous active record for the MAC refuses selection.
 
 Artifact URLs are
-`/pxe-v2/artifacts/<manifest-sha256>/<artifact-sha256>/<fixed-name>`. They contain
+`/pxe-v3/artifacts/<manifest-sha256>/<artifact-sha256>/<fixed-name>`. They contain
 no capability and may be read without an active operation; closing an operation
 revokes boot selection/private enrollment, not public content. Every artifact
 response checks the pinned manifest and requested file hash. Files are bounded,

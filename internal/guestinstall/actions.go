@@ -64,7 +64,7 @@ func (actions debianActions) ExtractRootFS(ctx context.Context, artifact, root s
 }
 
 func (actions debianActions) InstallBootloader(ctx context.Context, root, disk, firmware string) error {
-	if firmware != "uefi" && firmware != "bios" {
+	if firmware != "uefi" {
 		return errors.New("unsupported installation firmware")
 	}
 	if _, err := diskLayout(disk); err != nil {
@@ -73,13 +73,7 @@ func (actions debianActions) InstallBootloader(ctx context.Context, root, disk, 
 	if err := actions.run(ctx, nil, "chroot", root, "update-initramfs", "-u", "-k", "all"); err != nil {
 		return err
 	}
-	args := []string{root, "grub-install"}
-	if firmware == "uefi" {
-		args = append(args, "--target=x86_64-efi", "--efi-directory=/boot/efi", "--removable", "--no-nvram")
-	} else {
-		args = append(args, "--target=i386-pc", disk)
-	}
-	if err := actions.run(ctx, nil, "chroot", args...); err != nil {
+	if err := actions.run(ctx, nil, "chroot", root, "grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", "--removable", "--no-nvram"); err != nil {
 		return err
 	}
 	return actions.run(ctx, nil, "chroot", root, "update-grub")

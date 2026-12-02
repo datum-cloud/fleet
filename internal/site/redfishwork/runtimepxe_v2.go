@@ -216,7 +216,7 @@ func (server RuntimePXEServerV2) Handler() http.Handler {
 			return
 		}
 		parts := strings.Split(request.URL.Path, "/")
-		if len(parts) == 6 && parts[1] == "pxe-v2" && parts[2] == "artifacts" {
+		if len(parts) == 6 && parts[1] == "pxe-v3" && parts[2] == "artifacts" {
 			if parts[3] != manifest.digest || manifest.hashes[parts[5]] == "" || parts[4] != manifest.hashes[parts[5]] {
 				deny()
 				return
@@ -236,16 +236,16 @@ func (server RuntimePXEServerV2) Handler() http.Handler {
 			_, _ = io.CopyN(writer, file, size)
 			return
 		}
-		if request.URL.Path == "/pxe-v2/boot.ipxe" {
+		if request.URL.Path == "/pxe-v3/boot.ipxe" {
 			if server.Store == nil || server.Current == nil {
 				deny()
 				return
 			}
 			writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			fmt.Fprintf(writer, "#!ipxe\nchain %s/pxe-v2/${net0/mac:hexhyp}/boot.ipxe\n", server.Origin)
+			fmt.Fprintf(writer, "#!ipxe\nchain %s/pxe-v3/${net0/mac:hexhyp}/boot.ipxe\n", server.Origin)
 			return
 		}
-		if len(parts) != 4 || parts[1] != "pxe-v2" || parts[3] != "boot.ipxe" {
+		if len(parts) != 4 || parts[1] != "pxe-v3" || parts[3] != "boot.ipxe" {
 			deny()
 			return
 		}
@@ -275,7 +275,7 @@ func (server RuntimePXEServerV2) Handler() http.Handler {
 			return
 		}
 		artifactURL := func(name string) string {
-			return server.Origin + "/pxe-v2/artifacts/" + manifest.digest + "/" + manifest.hashes[name] + "/" + name
+			return server.Origin + "/pxe-v3/artifacts/" + manifest.digest + "/" + manifest.hashes[name] + "/" + name
 		}
 		writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		fmt.Fprintf(writer, "#!ipxe\nkernel %s boot=live components noeject nopersistence console=ttyS0,115200n8 live-config.noautologin ip=dhcp fetch=%s\ninitrd %s\nboot\n", artifactURL("vmlinuz"), artifactURL("filesystem.squashfs"), artifactURL("initrd"))

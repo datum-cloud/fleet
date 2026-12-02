@@ -1,4 +1,4 @@
-// Package runtimeproofv2 is the separate static-network installation contract.
+// Package runtimeproofv2 implements the experimental v3 boot identity contract.
 // It is not connected to production custody or RuntimeAdapter.Prepare.
 package runtimeproofv2
 
@@ -24,6 +24,7 @@ var noncePattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 type Config struct {
+	EvidenceProfile         string               `json:"evidenceProfile"`
 	Schema                  string               `json:"schema"`
 	InstallationIncarnation string               `json:"installationIncarnation"`
 	ImageDigest             string               `json:"imageDigest"`
@@ -70,7 +71,7 @@ func Canonical(value any) ([]byte, error) {
 }
 
 func (c Config) Canonical() ([]byte, error) {
-	if c.Schema != "fleet-runtime-config/v2" || c.RendererVersion != RendererVersion || !digestPattern.MatchString(c.NetworkDigest) || !digestPattern.MatchString(c.ImageDigest) || !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`).MatchString(c.InstallationIncarnation) || !regexp.MustCompile(`^/dev/disk/by-id/[A-Za-z0-9_.:+-]+$`).MatchString(c.Disk) || partitionPattern.MatchString(c.Disk) || (c.Firmware != "bios" && c.Firmware != "uefi") || !publicKey(c.ProofPublicKey) || len(c.ManagementPublicKeys) == 0 || len(c.ManagementPublicKeys) > 32 || !sort.StringsAreSorted(c.ManagementPublicKeys) {
+	if c.Schema != ConfigSchema || c.EvidenceProfile != EvidenceProfile || c.RendererVersion != RendererVersion || !digestPattern.MatchString(c.NetworkDigest) || !digestPattern.MatchString(c.ImageDigest) || !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`).MatchString(c.InstallationIncarnation) || !regexp.MustCompile(`^/dev/disk/by-id/[A-Za-z0-9_.:+-]+$`).MatchString(c.Disk) || partitionPattern.MatchString(c.Disk) || c.Firmware != "uefi" || !publicKey(c.ProofPublicKey) || len(c.ManagementPublicKeys) == 0 || len(c.ManagementPublicKeys) > 32 || !sort.StringsAreSorted(c.ManagementPublicKeys) {
 		return nil, errors.New("invalid static installer configuration")
 	}
 	seen := map[string]bool{c.ProofPublicKey: true}
@@ -132,7 +133,7 @@ func CompileConfig(input hostnetwork.Input, c Config) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	c.Schema = "fleet-runtime-config/v2"
+	c.Schema = ConfigSchema
 	c.Network = retained.Configuration
 	c.NetworkDigest = digest
 	c.RendererVersion = RendererVersion

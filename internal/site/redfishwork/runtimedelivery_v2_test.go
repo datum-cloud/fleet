@@ -113,7 +113,7 @@ func installerFixtureV2(t *testing.T) runtimeFixtureV2 {
 	if err := os.WriteFile(path, rootfs, 0600); err != nil {
 		t.Fatal(err)
 	}
-	receipt, err := json.Marshal(v2.Receipt{Schema: "fleet-installer-receipt/v2", InstallationIncarnation: config.InstallationIncarnation, ImageDigest: config.ImageDigest, ConfigDigest: spec.RuntimeV2.ConfigDigest, HostPublicKey: config.ManagementPublicKeys[0], RootUUID: "12345678-1234-1234-1234-123456789abc", Disk: config.Disk, BootPermanentMAC: config.BootPermanentMAC, Firmware: config.Firmware, Readback: "verified", NextPowerAction: "Off"})
+	receipt, err := json.Marshal(v2.Receipt{Schema: "fleet-installer-receipt/v3", InstallationIncarnation: config.InstallationIncarnation, ImageDigest: config.ImageDigest, ConfigDigest: spec.RuntimeV2.ConfigDigest, HostPublicKey: config.ManagementPublicKeys[0], RootUUID: "12345678-1234-1234-1234-123456789abc", Disk: config.Disk, BootPermanentMAC: config.BootPermanentMAC, Firmware: config.Firmware, Installation: v2.InstallationFlushedUnmounted, NextPowerAction: "Off"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,10 +128,10 @@ func (fixture runtimeFixtureV2) request(method, path string, body []byte) *http.
 
 func TestRuntimeV2DeliveryRequiresCurrentRetainedPurpose(t *testing.T) {
 	for _, resource := range []string{"config", "rootfs"} {
-		for _, scenario := range []string{"accepted", "no TLS", "wrong token", "duplicate bearer", "empty query", "query", "v1 purpose", "legacy purpose", "closed", "expired boot", "expired assignment", "wrong mode", "wrong phase", "new fence", "no current", "revoked", "revoked after hash", "image drift", "missing admission", "assignment digest drift", "MAC mismatch"} {
+		for _, scenario := range []string{"accepted", "no TLS", "wrong token", "duplicate bearer", "empty query", "query", "v1 purpose", "v2 purpose", "legacy purpose", "closed", "expired boot", "expired assignment", "wrong mode", "wrong phase", "new fence", "no current", "revoked", "revoked after hash", "image drift", "missing admission", "assignment digest drift", "MAC mismatch"} {
 			t.Run(resource+"/"+scenario, func(t *testing.T) {
 				fixture := installerFixtureV2(t)
-				request := fixture.request(http.MethodGet, "/runtime-install-v2/"+Key(runtimeOperationUIDV2(fixture.assignment))+"/"+resource, nil)
+				request := fixture.request(http.MethodGet, "/runtime-install-v3/"+Key(runtimeOperationUIDV2(fixture.assignment))+"/"+resource, nil)
 				switch scenario {
 				case "no TLS":
 					request.TLS = nil
@@ -145,6 +145,8 @@ func TestRuntimeV2DeliveryRequiresCurrentRetainedPurpose(t *testing.T) {
 					request.URL.RawQuery = "token=x"
 				case "v1 purpose":
 					fixture.boot.Purpose = BootPurposeRuntimeInstaller
+				case "v2 purpose":
+					fixture.boot.Purpose = "protected-runtime-installer-v2"
 				case "legacy purpose":
 					fixture.boot.Purpose = ""
 				case "closed":
@@ -225,7 +227,7 @@ func TestRuntimeV2DeliveryRequiresCurrentRetainedPurpose(t *testing.T) {
 
 func TestRuntimeV2EnrollmentDurableRetryAndFence(t *testing.T) {
 	fixture := installerFixtureV2(t)
-	path := "/runtime-enroll-v2/" + Key(runtimeOperationUIDV2(fixture.assignment))
+	path := "/runtime-enroll-v3/" + Key(runtimeOperationUIDV2(fixture.assignment))
 	for attempt := 0; attempt < 2; attempt++ {
 		response := httptest.NewRecorder()
 		RuntimeEnrollmentHandlerV2(fixture.delivery.Store, fixture.adapter.Receipts, fixture.delivery.Current).ServeHTTP(response, fixture.request(http.MethodPost, path, fixture.receipt))
@@ -286,7 +288,7 @@ func TestRuntimeV2EnrollmentRechecksAuthorityBeforeCommit(t *testing.T) {
 				return nil
 			}
 			response := httptest.NewRecorder()
-			RuntimeEnrollmentHandlerV2(fixture.delivery.Store, fixture.adapter.Receipts, current).ServeHTTP(response, fixture.request(http.MethodPost, "/runtime-enroll-v2/"+Key(runtimeOperationUIDV2(fixture.assignment)), fixture.receipt))
+			RuntimeEnrollmentHandlerV2(fixture.delivery.Store, fixture.adapter.Receipts, current).ServeHTTP(response, fixture.request(http.MethodPost, "/runtime-enroll-v3/"+Key(runtimeOperationUIDV2(fixture.assignment)), fixture.receipt))
 			if response.Code == http.StatusOK {
 				t.Fatal("revoked commit acknowledged")
 			}
@@ -335,7 +337,7 @@ func TestRuntimeV2EnrollmentRevokedWhileFenceLocked(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		RuntimeEnrollmentHandlerV2(fixture.delivery.Store, fixture.adapter.Receipts, current).ServeHTTP(response, fixture.request(http.MethodPost, "/runtime-enroll-v2/"+Key(runtimeOperationUIDV2(fixture.assignment)), fixture.receipt))
+		RuntimeEnrollmentHandlerV2(fixture.delivery.Store, fixture.adapter.Receipts, current).ServeHTTP(response, fixture.request(http.MethodPost, "/runtime-enroll-v3/"+Key(runtimeOperationUIDV2(fixture.assignment)), fixture.receipt))
 	}()
 	select {
 	case <-beforeCommit:
@@ -404,7 +406,7 @@ func TestRuntimeV2OperationIdentityIsDeviceScoped(t *testing.T) {
 		t.Fatal("cross-project receipt identity collision")
 	}
 	response := httptest.NewRecorder()
-	fixture.delivery.Handler().ServeHTTP(response, fixture.request(http.MethodGet, "/runtime-install-v2/"+Key(runtimeOperationUIDV2(other))+"/config", nil))
+	fixture.delivery.Handler().ServeHTTP(response, fixture.request(http.MethodGet, "/runtime-install-v3/"+Key(runtimeOperationUIDV2(other))+"/config", nil))
 	if response.Code != http.StatusForbidden {
 		t.Fatal("cross-device capability accepted")
 	}

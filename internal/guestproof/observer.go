@@ -1,4 +1,4 @@
-// Package guestproof produces bounded, untrusted observations for the static v2
+// Package guestproof produces bounded, untrusted observations for the experimental v3
 // verifier. It never grants installation authority or modifies host state.
 package guestproof
 
@@ -24,7 +24,6 @@ const MaxBytes = runtimeproofv2.MaxBytes
 // must return errors for unavailable observations, including permission errors.
 type Observer interface {
 	ReadFile(string) ([]byte, error)
-	ReadDir(string) ([]string, error)
 	Exists(string) (bool, error)
 	Resolve(string) (string, error)
 	Command(context.Context, string, ...string) ([]byte, error)
@@ -43,28 +42,6 @@ func (System) ReadFile(path string) ([]byte, error) {
 		return nil, errors.New("file exceeds bound")
 	}
 	return b, e
-}
-func (System) ReadDir(path string) ([]string, error) {
-	f, e := os.Open(path)
-	if errors.Is(e, os.ErrNotExist) {
-		return nil, nil
-	}
-	if e != nil {
-		return nil, e
-	}
-	defer f.Close()
-	entries, e := f.ReadDir(4097)
-	if e != nil && e != io.EOF {
-		return nil, e
-	}
-	if len(entries) > 4096 {
-		return nil, errors.New("directory exceeds bound")
-	}
-	names := make([]string, len(entries))
-	for i, v := range entries {
-		names[i] = v.Name()
-	}
-	return names, nil
 }
 func (System) Exists(path string) (bool, error) {
 	_, e := os.Stat(path)

@@ -51,7 +51,7 @@ type Receipt struct {
 	Disk                    string `json:"disk"`
 	BootPermanentMAC        string `json:"bootPermanentMAC"`
 	Firmware                string `json:"firmware"`
-	Readback                string `json:"readback"`
+	Installation            string `json:"installation"`
 	NextPowerAction         string `json:"nextPowerAction"`
 }
 
@@ -98,7 +98,7 @@ func Hash(raw []byte) string {
 
 func (expected Expected) Validate() error {
 	mac, err := net.ParseMAC(expected.BootPermanentMAC)
-	if expected.OperationUID == "" || len(expected.OperationUID) > 256 || !regexp.MustCompile(`^[1-9][0-9]*$`).MatchString(expected.Fence) || expected.InstallationIncarnation == "" || !digestPattern.MatchString(expected.ImageDigest) || !digestPattern.MatchString(expected.ConfigDigest) || err != nil || len(mac) != 6 || mac[0]&1 != 0 || expected.BootPermanentMAC == "00:00:00:00:00:00" || mac.String() != expected.BootPermanentMAC || !strings.HasPrefix(expected.Disk, "/dev/disk/by-id/") || filepath.Clean(expected.Disk) != expected.Disk || filepath.Dir(expected.Disk) != "/dev/disk/by-id" || partitionPattern.MatchString(expected.Disk) || (expected.Firmware != "bios" && expected.Firmware != "uefi") {
+	if expected.OperationUID == "" || len(expected.OperationUID) > 256 || !regexp.MustCompile(`^[1-9][0-9]*$`).MatchString(expected.Fence) || expected.InstallationIncarnation == "" || !digestPattern.MatchString(expected.ImageDigest) || !digestPattern.MatchString(expected.ConfigDigest) || err != nil || len(mac) != 6 || mac[0]&1 != 0 || expected.BootPermanentMAC == "00:00:00:00:00:00" || mac.String() != expected.BootPermanentMAC || !strings.HasPrefix(expected.Disk, "/dev/disk/by-id/") || filepath.Clean(expected.Disk) != expected.Disk || filepath.Dir(expected.Disk) != "/dev/disk/by-id" || partitionPattern.MatchString(expected.Disk) || expected.Firmware != "uefi" {
 		return errors.New("invalid admitted identity")
 	}
 	return nil
@@ -115,7 +115,7 @@ func ParseReceipt(expected Expected, raw []byte) (Receipt, error) {
 	if err := decode(raw, &receipt); err != nil {
 		return receipt, err
 	}
-	if receipt.Schema != "fleet-installer-receipt/v2" || receipt.InstallationIncarnation != expected.InstallationIncarnation || receipt.ImageDigest != expected.ImageDigest || receipt.ConfigDigest != expected.ConfigDigest || receipt.Disk != expected.Disk || receipt.BootPermanentMAC != expected.BootPermanentMAC || receipt.Firmware != expected.Firmware || !uuidPattern.MatchString(receipt.RootUUID) || receipt.Readback != "verified" || receipt.NextPowerAction != "Off" {
+	if receipt.Schema != ReceiptSchema || receipt.InstallationIncarnation != expected.InstallationIncarnation || receipt.ImageDigest != expected.ImageDigest || receipt.ConfigDigest != expected.ConfigDigest || receipt.Disk != expected.Disk || receipt.BootPermanentMAC != expected.BootPermanentMAC || receipt.Firmware != expected.Firmware || !uuidPattern.MatchString(receipt.RootUUID) || receipt.Installation != InstallationFlushedUnmounted || receipt.NextPowerAction != "Off" {
 		return receipt, errors.New("receipt does not match admitted installation")
 	}
 	key, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(receipt.HostPublicKey))
@@ -291,7 +291,7 @@ type BearerAuthorizer struct {
 
 func (authorizer BearerAuthorizer) Authorize(request *http.Request) (Expected, error) {
 	denied := errors.New("enrollment unauthorized")
-	if request.TLS == nil || !noncePattern.MatchString(authorizer.Token) || authorizer.Current == nil || authorizer.EndpointPath != "/runtime-enroll-v2/"+strings.TrimPrefix(Hash([]byte(authorizer.Expected.OperationUID)), "sha256:")[:16] || request.URL.Path != authorizer.EndpointPath || request.URL.RawQuery != "" || len(request.Header.Values("Authorization")) != 1 {
+	if request.TLS == nil || !noncePattern.MatchString(authorizer.Token) || authorizer.Current == nil || authorizer.EndpointPath != EnrollmentPathPrefix+strings.TrimPrefix(Hash([]byte(authorizer.Expected.OperationUID)), "sha256:")[:16] || request.URL.Path != authorizer.EndpointPath || request.URL.RawQuery != "" || len(request.Header.Values("Authorization")) != 1 {
 		return Expected{}, denied
 	}
 	want := sha256.Sum256([]byte("Bearer " + authorizer.Token))
@@ -359,7 +359,7 @@ func (handler Handler) ServeHTTP(writer http.ResponseWriter, request *http.Reque
 		return
 	}
 	writer.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(writer).Encode(Ack{Schema: "fleet-enrollment-ack/v2", OperationUID: expected.OperationUID, InstallationIncarnation: expected.InstallationIncarnation, ReceiptSHA256: accepted.ReceiptSHA256, Durable: true})
+	_ = json.NewEncoder(writer).Encode(Ack{Schema: AckSchema, OperationUID: expected.OperationUID, InstallationIncarnation: expected.InstallationIncarnation, ReceiptSHA256: accepted.ReceiptSHA256, Durable: true})
 }
 
 func PrivateFile(path string, limit int64) ([]byte, error) {

@@ -120,7 +120,7 @@ func syntheticConfig(rootfs, serial string) (v2.Config, *syntheticSigner, error)
 	if err != nil {
 		return config, nil, err
 	}
-	config = v2.Config{Schema: "fleet-runtime-config/v2", InstallationIncarnation: "synthetic-" + serial, ImageDigest: "sha256:" + rootfs, Disk: "/dev/disk/by-id/virtio-" + serial, Firmware: "uefi", BootPermanentMAC: "52:54:00:12:34:56", NetworkDigest: v2.Hash(networkRaw), Network: resolved, RendererVersion: v2.RendererVersion, RenderedFiles: files, ManagementPublicKeys: []string{strings.TrimSpace(string(ssh.MarshalAuthorizedKey(management.PublicKey())))}, ProofPublicKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(proof.PublicKey())))}
+	config = v2.Config{Schema: v2.ConfigSchema, EvidenceProfile: v2.EvidenceProfile, InstallationIncarnation: "synthetic-" + serial, ImageDigest: "sha256:" + rootfs, Disk: "/dev/disk/by-id/virtio-" + serial, Firmware: "uefi", BootPermanentMAC: "52:54:00:12:34:56", NetworkDigest: v2.Hash(networkRaw), Network: resolved, RendererVersion: v2.RendererVersion, RenderedFiles: files, ManagementPublicKeys: []string{strings.TrimSpace(string(ssh.MarshalAuthorizedKey(management.PublicKey())))}, ProofPublicKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(proof.PublicKey())))}
 	_, err = config.Canonical()
 	return config, &syntheticSigner{Signer: proof, management: management}, err
 }
@@ -180,7 +180,7 @@ func completeInitialization(ctx context.Context, process *ownedCommand, receiptP
 }
 
 func Execute(ctx context.Context, options ExecuteOptions) (evidence Evidence, resultErr error) {
-	evidence.Outcome = "unknown"
+	evidence = Evidence{Schema: "fleet-acceptance-evidence/v3", Outcome: "unknown"}
 	if !safePath(options.Directory) || options.Timeout < time.Second || options.Timeout > time.Hour || len(options.Artifacts) != 7 {
 		return evidence, errors.New("fresh safe directory, seven pinned public artifacts and bounded timeout required")
 	}
@@ -224,9 +224,10 @@ func Execute(ctx context.Context, options ExecuteOptions) (evidence Evidence, re
 	}
 	defer func() {
 		err := writeEvidence(filepath.Join(options.Directory, "result.json"), struct {
+			Schema   string   `json:"schema"`
 			Evidence Evidence `json:"evidence"`
 			Failure  string   `json:"failure,omitempty"`
-		}{evidence, failureText(resultErr)})
+		}{"fleet-acceptance-result/v3", evidence, failureText(resultErr)})
 		resultErr = errors.Join(resultErr, err)
 	}()
 	if err := writeEvidence(filepath.Join(options.Directory, "capacity.json"), capacityRecord); err != nil {
@@ -292,7 +293,7 @@ func Execute(ctx context.Context, options ExecuteOptions) (evidence Evidence, re
 		return evidence, err
 	}
 	var document guestinstall.Document
-	if guestinstall.Decode(raw, &document) != nil || config.Validate(document.Expected) != nil || document.Expected.OperationUID != operation || document.Expected.Fence != "1" || document.EnrollmentURL != origin+"/runtime-enroll-v2/"+strings.TrimPrefix(v2.Hash([]byte(operation)), "sha256:")[:16] {
+	if guestinstall.Decode(raw, &document) != nil || document.Schema != "fleet-runtime-install/v3" || config.Validate(document.Expected) != nil || document.Expected.OperationUID != operation || document.Expected.Fence != "1" || document.EnrollmentURL != origin+"/runtime-enroll-v3/"+strings.TrimPrefix(v2.Hash([]byte(operation)), "sha256:")[:16] {
 		return evidence, errors.New("synthetic authority identity mismatch")
 	}
 	key := strings.TrimPrefix(v2.Hash([]byte(operation)), "sha256:")[:16]
@@ -378,7 +379,7 @@ func (backend *qemuBackend) Start(ctx context.Context, plan Plan, phase Phase) (
 			http.ServeFile(writer, request, plan.Config.Artifacts["liveFilesystem"].Path)
 		})}
 		go backend.http.Serve(listener)
-		grub := fmt.Sprintf("set timeout=0\nset default=0\nmenuentry 'Disposable Go v2 installer' {\nlinux (tftp,10.0.2.2)/vmlinuz boot=live components noeject nopersistence console=ttyS0,115200n8 live-config.noautologin ip=dhcp fetch=http://10.0.2.100:%d/filesystem.squashfs\ninitrd (tftp,10.0.2.2)/initrd\n}\n", backend.publicPort)
+		grub := fmt.Sprintf("set timeout=0\nset default=0\nmenuentry 'Disposable Go v3 installer' {\nlinux (tftp,10.0.2.2)/vmlinuz boot=live components noeject nopersistence console=ttyS0,115200n8 live-config.noautologin ip=dhcp fetch=http://10.0.2.100:%d/filesystem.squashfs\ninitrd (tftp,10.0.2.2)/initrd\n}\n", backend.publicPort)
 		if err := os.WriteFile(filepath.Join(public, "grub.cfg"), []byte(grub), 0600); err != nil {
 			return nil, err
 		}
@@ -475,7 +476,7 @@ func (process *qemuProcess) Observe(ctx context.Context) (observation Observatio
 				}
 				process.backend.accepted = accepted
 				observation.BootstrapAccepted = true
-				observation.InstallerReportedReadback = accepted.Receipt.Readback == "verified"
+				observation.InstallerReportedCompletion = accepted.Receipt.Installation == v2.InstallationFlushedUnmounted
 				observation.EnrollmentRecorded = true
 				if observation.GuestPoweroff {
 					return observation, nil
@@ -509,6 +510,10 @@ func (process *qemuProcess) Observe(ctx context.Context) (observation Observatio
 				observation.ProofNonce = proof.Nonce
 				observation.RuntimeProofVerified = true
 				observation.InstalledDiskBootVerified = true
+				if err := verifyManagementAccess(ctx, process.backend.accepted, process.backend.config, process.backend.signer.management, fmt.Sprintf("127.0.0.1:%d", process.backend.sshPort)); err != nil {
+					return observation, errors.New("separate management access challenge failed")
+				}
+				observation.ManagementAccessVerified = true
 				return observation, nil
 			}
 		}

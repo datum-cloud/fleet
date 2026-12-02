@@ -139,8 +139,8 @@ func BuildPlan(config Config) (Plan, error) {
 		DiskPath:      filepath.Join(config.OutputDirectory, "disk.raw"),
 		VariablesPath: filepath.Join(config.OutputDirectory, "uefi-vars.fd"),
 		Phases: []Phase{
-			{Name: "install", BootSource: "uefi-pxe", PrivateOpticalAttached: true, PXEEnabled: true, RequiredEvidence: []string{"authenticated-bootstrap", "installer-reported-durable-readback", "durably-recorded-enrollment", "guest-poweroff"}},
-			{Name: "disk-boot", BootSource: "uefi-disk-only", RequiredEvidence: []string{"fresh-nonce-bound-runtime-proof", "installed-disk-identity"}},
+			{Name: "install", BootSource: "uefi-pxe", PrivateOpticalAttached: true, PXEEnabled: true, RequiredEvidence: []string{"authenticated-bootstrap", "installer-reported-flushed-unmounted-completion", "durably-recorded-enrollment", "guest-poweroff"}},
+			{Name: "disk-boot", BootSource: "uefi-disk-only", RequiredEvidence: []string{"fresh-nonce-bound-runtime-proof", "installed-disk-identity", "separate-pinned-management-key-challenge"}},
 		},
 		MissingAdapters: []string{"owned QEMU process and QMP event transport", "isolated PXE/public HTTP and private TLS reachability", "acceptance-server receipt and runtime proof verification", "disk capacity preflight and exclusive artifact staging"},
 		Qualification:   "plan only; no bootstrap, installation, disk boot, or network qualification",

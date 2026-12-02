@@ -7,8 +7,9 @@ Planner `executionAvailable` remains false: a manifest alone is not execution
 authority. Network qualification is always false, even after a successful
 synthetic installation and authenticated disk-boot proof.
 
-See [recorded local execution evidence](VALIDATION.md) for exact artifact hashes,
-successful boundaries, retained failures and qualification limitations.
+See [historical local execution evidence](VALIDATION.md) for old artifact hashes,
+boundaries and retained failures. Those records do not qualify the breaking v3
+contract; this migration has mock validation only, with no new VM execution.
 
 ## Opt-in disposable execution
 
@@ -58,16 +59,22 @@ The executor:
   the serving process starts, with its own `authority-init-cleanup.json` receipt.
 - Loads the durable receipt with `FileStore.Load` and compares its complete
   expected identity with the initialized authority before recording enrollment.
-  Readback remains an installer assertion. Bootstrap acceptance is inferred from
+  Flushed/unmounted completion remains an installer assertion, not exhaustive
+  disk readback. Bootstrap acceptance is inferred from
   this newly authenticated enrollment, not from a console message or ready file.
 - Only after verified receipt and guest-originated shutdown, starts a separate
   disk-only process with no private optical medium, TFTP, guest forwards or NIC
   boot ROM. The same disposable disk/UEFI variables are retained.
 - Pins the enrolled SSH host key and dedicated proof signer through a
   loopback-only forward to `10.0.2.15:22`. `ValidateProof` checks the exact config,
-  installed disk, enrolled root UUID, observed runtime network, and fresh
-  lifecycle nonce. An authenticated failed proof is terminal; the challenge is
+  installed disk, enrolled root UUID, Debian 12/x86_64/UEFI evidence profile,
+  connection-local address, and fresh lifecycle nonce. Network configuration
+  and rendered-file contents are not observed by this reduced proof. An authenticated failed proof is terminal; the challenge is
   not reused after executing a failed proof command.
+- After proof success, a separate eight-second SSH connection uses only an
+  admitted management key, pins the same enrolled host key, and runs a fresh
+  nonce command with `SSH_CONNECTION` address checking. Only its success sets
+  `managementAccessVerified`; proof success alone cannot satisfy this boundary.
 - On authenticated proof rejection, the distinct synthetic management signer
   can collect bounded read-only network, mount and service diagnostics through
   the same enrolled host-key pin. This is diagnostic access, never proof-key
@@ -75,9 +82,8 @@ The executor:
 
 The runtime configuration is intentionally one physical NIC with static
 `10.0.2.15/24`, no routes/DNS, and IPv6 enabled with no assigned IPv6 addresses,
-link-local addressing, SLAAC or RA. This explicitly permits the kernel's local
-IPv6 multicast route; it does not establish IPv6 connectivity. It is not the acceptance-network
-package's dual-stack bond/VLAN topology. Forwarded SSH proves only this isolated
+link-local addressing, SLAAC or RA. The reduced proof does not inspect routes or
+establish IPv6 connectivity. Forwarded SSH proves only this isolated
 guest path, never site reachability, LACP, DHCP ownership or physical installation.
 
 Outputs include `capacity.json`, pinned `manifest.json`, retained `config.json`,
@@ -134,12 +140,13 @@ contents or arbitrary backend error text.
 `BuildPlan(Config)` performs read-only validation and describes two phases:
 
 1. UEFI/PXE installation with the private optical medium. Require authenticated
-   bootstrap, installer-reported durable readback, durably recorded enrollment,
+   bootstrap, installer-reported flushed/unmounted completion, durably recorded enrollment,
    and a guest-originated shutdown without reset.
 2. A separate UEFI **disk-only** boot, with PXE disabled and the optical medium
    removed. Require independently verified installed-disk identity and an
    authenticated runtime proof bound to the expected operation, rootfs digest,
-   disk serial, and fresh challenge nonce.
+   disk serial, and fresh challenge nonce, plus independent pinned management-key
+   authentication and nonce response.
 
 `Run(ctx, Config, Backend)` validates before effects and calls `Backend.Start`
 once per admitted phase. A backend returns a `Process` with `Observe(ctx)` and
@@ -200,32 +207,26 @@ runtime boot success. The planner does not invoke this server or consume its
 receipt. The opt-in executor does so separately, comparing the complete retained
 expected identity, parsed original receipt bytes and receipt digest.
 
-## Runtime verification integration seam
+## Operator acceptance boundary
 
-The sibling [acceptance-network library](../acceptance-network/README.md) provides
-`DecodeConfig(raw)`, `Targets(config)` and
-`CheckLive(ctx, accepted, config, proofSigner) (Report, error)`. A future VM
-backend can use this after disk-only boot with a trusted
-`runtimeproofv2.Accepted` enrollment, the retained admitted configuration, a
-dedicated proof signer and a bounded context. Config decoding is not admission;
-targets must come from the retained configuration, not ambient discovery.
+The unused generalized acceptance-network Go library is removed. The retained
+[operator checklist](../acceptance-network/README.md) describes work still needed
+for network acceptance; it is not an authenticated acceptance API or permission
+to clear holds. The single-NIC executor proves only its admitted management
+reachability and boot identity. NetworkQualified stays false. Production custody
+cannot accept this result as installation success.
 
-`CheckLive` verifies every configured static numeric IPv4/IPv6 target using the
-enrolled host key and a fresh challenge per target, requiring one boot across
-the observations. Retain the complete report and error; partial success,
-cancellation or replay must remain unknown. Its internally generated per-target
-nonces are not this planner's caller-supplied `proofNonce`. Wiring must explicitly
-bind the verified report and challenges to this lifecycle attempt rather than
-copying a success boolean or fabricating a matching nonce.
+## Experimental v3 artifacts
 
-This seam is documented, **not called by this package**. It does not establish
-installed-disk boot, guest shutdown or cleanup, and cannot by itself satisfy all
-`Observation` fields. Its report keeps LACP and topology unverified. The pure
-`CheckLACPSnapshot` helper is neither authenticated evidence collection nor
-qualification; independent host/switch evidence and traffic checks remain
-required. `NetworkQualified` therefore stays false. The single-NIC executor uses
-the shared receipt/proof contract but does not call the dual-stack bond/VLAN
-checker or manufacture a successful network report.
+`result.json` uses `fleet-acceptance-result/v3`; its evidence uses
+`fleet-acceptance-evidence/v3`. The completion field is
+`installerReportedCompletion`, not disk readback. Old results are historical
+records, never input to v3 success; this executor does not resume old state.
+Historical `VALIDATION.md` records are unchanged and do not qualify this new
+contract. Prior image/binary hashes must not be reused as v3 evidence. This
+migration is validated with mocks only: no new VM, image build, or live
+infrastructure qualification has been performed. Success remains boot and
+management reachability evidence, not network/operator acceptance or readiness.
 
 ## Remaining qualification gaps
 

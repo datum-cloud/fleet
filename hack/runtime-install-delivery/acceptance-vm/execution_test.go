@@ -275,11 +275,11 @@ func TestForwardedProofPinsHostAndNonce(t *testing.T) {
 			}
 			canonical, _ := config.Canonical()
 			expected := v2.Expected{OperationUID: "synthetic-test", Fence: "1", InstallationIncarnation: config.InstallationIncarnation, ImageDigest: config.ImageDigest, ConfigDigest: v2.Hash(canonical), Disk: config.Disk, BootPermanentMAC: config.BootPermanentMAC, Firmware: config.Firmware}
-			receipt := v2.Receipt{Schema: "fleet-installer-receipt/v2", InstallationIncarnation: config.InstallationIncarnation, ImageDigest: config.ImageDigest, ConfigDigest: expected.ConfigDigest, HostPublicKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(host.PublicKey()))), RootUUID: "12345678-1234-1234-1234-123456789abc", Disk: config.Disk, BootPermanentMAC: config.BootPermanentMAC, Firmware: config.Firmware, Readback: "verified", NextPowerAction: "Off"}
+			receipt := v2.Receipt{Schema: "fleet-installer-receipt/v3", InstallationIncarnation: config.InstallationIncarnation, ImageDigest: config.ImageDigest, ConfigDigest: expected.ConfigDigest, HostPublicKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(host.PublicKey()))), RootUUID: "12345678-1234-1234-1234-123456789abc", Disk: config.Disk, BootPermanentMAC: config.BootPermanentMAC, Firmware: config.Firmware, Installation: "flushed-unmounted", NextPowerAction: "Off"}
 			raw, _ := json.Marshal(receipt)
 			accepted := v2.Accepted{Expected: expected, Receipt: receipt, RawReceipt: raw, ReceiptSHA256: v2.Hash(raw)}
 			nonce := strings.Repeat("a", 64)
-			proof := v2.Proof{Schema: "fleet-runtime-proof/v2", Nonce: nonce, InstallationIncarnation: config.InstallationIncarnation, ImageDigest: config.ImageDigest, ConfigDigest: expected.ConfigDigest, BootID: "12345678-1234-1234-1234-123456789def", InstalledDisk: config.Disk, Network: config.Network, RenderedFiles: config.RenderedFiles, LocalConnectionAddress: "10.0.2.15"}
+			proof := v2.Proof{Schema: "fleet-runtime-proof/v3", Nonce: nonce, InstallationIncarnation: config.InstallationIncarnation, ImageDigest: config.ImageDigest, ConfigDigest: expected.ConfigDigest, BootID: "12345678-1234-1234-1234-123456789def", InstalledDisk: config.Disk, EvidenceProfile: config.EvidenceProfile, OSID: "debian", OSVersionID: "12", Architecture: "x86_64", Firmware: "uefi", NetworkQualified: false, LocalConnectionAddress: "10.0.2.15"}
 			proof.Root.Source = "/dev/vda3"
 			proof.Root.UUID = receipt.RootUUID
 			proof.Root.FSType = "ext4"
@@ -333,7 +333,7 @@ func TestForwardedProofPinsHostAndNonce(t *testing.T) {
 						continue
 					}
 					var payload struct{ Command string }
-					if ssh.Unmarshal(request.Payload, &payload) != nil || payload.Command != "fleet-runtime-proof-v2 "+nonce {
+					if ssh.Unmarshal(request.Payload, &payload) != nil || payload.Command != "fleet-runtime-proof-v3 "+nonce {
 						request.Reply(false, nil)
 						return
 					}
