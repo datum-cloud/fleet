@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -27,6 +28,7 @@ type Ledger struct {
 }
 
 var ErrDiscovery = errors.New("hardware sensor discovery unavailable")
+var ErrAuthenticationDenied = fmt.Errorf("%w: authentication denied", ErrDiscovery)
 
 type reference struct {
 	ID string `json:"@odata.id"`
@@ -57,6 +59,9 @@ type thermal struct {
 func Discover(ctx context.Context, device Device, credential Credential, ledger Ledger) (qualification.Assignment, Ledger, error) {
 	assignment, next, err := discover(ctx, device, credential, ledger)
 	if err != nil {
+		if errors.Is(err, ErrAuthenticationDenied) {
+			return qualification.Assignment{}, ledger, ErrAuthenticationDenied
+		}
 		return qualification.Assignment{}, ledger, ErrDiscovery
 	}
 	return assignment, next, nil
@@ -96,12 +101,18 @@ func discover(ctx context.Context, device Device, credential Credential, ledger 
 		return qualification.Assignment{}, ledger, err
 	}
 	systems, err := reader.members(rootURL, root.Systems.ID)
-	if err != nil || len(systems) != 1 {
+	if err != nil {
+		return qualification.Assignment{}, ledger, err
+	}
+	if len(systems) != 1 {
 		return qualification.Assignment{}, ledger, ErrDiscovery
 	}
 	var selected system
 	systemURL, err := reader.get(reader.base, systems[0], &selected)
-	if err != nil || !uuidMatches(selected.UUID, device.SystemUUID) || len(selected.Links.Chassis) != 1 {
+	if err != nil {
+		return qualification.Assignment{}, ledger, err
+	}
+	if !uuidMatches(selected.UUID, device.SystemUUID) || len(selected.Links.Chassis) != 1 {
 		return qualification.Assignment{}, ledger, ErrDiscovery
 	}
 	chassisURL, err := reader.resolve(systemURL, selected.Links.Chassis[0].ID)
@@ -123,7 +134,10 @@ func discover(ctx context.Context, device Device, credential Credential, ledger 
 		Thermal reference
 		Links   struct{ ComputerSystems []reference }
 	}
-	if _, err = reader.get(reader.base, chassisURL.String(), &enclosure); err != nil || len(enclosure.Links.ComputerSystems) != 1 {
+	if _, err = reader.get(reader.base, chassisURL.String(), &enclosure); err != nil {
+		return qualification.Assignment{}, ledger, err
+	}
+	if len(enclosure.Links.ComputerSystems) != 1 {
 		return qualification.Assignment{}, ledger, ErrDiscovery
 	}
 	reciprocal, err := reader.resolve(chassisURL, enclosure.Links.ComputerSystems[0].ID)
@@ -132,7 +146,10 @@ func discover(ctx context.Context, device Device, credential Credential, ledger 
 	}
 	var sensors thermal
 	thermalURL, err := reader.get(chassisURL, enclosure.Thermal.ID, &sensors)
-	if err != nil || sensors.FansNext != "" || sensors.TemperaturesNext != "" || len(sensors.Fans)+len(sensors.Temperatures) > 1024 ||
+	if err != nil {
+		return qualification.Assignment{}, ledger, err
+	}
+	if sensors.FansNext != "" || sensors.TemperaturesNext != "" || len(sensors.Fans)+len(sensors.Temperatures) > 1024 ||
 		(sensors.FansCount != nil && *sensors.FansCount != len(sensors.Fans)) || (sensors.TemperaturesCount != nil && *sensors.TemperaturesCount != len(sensors.Temperatures)) {
 		return qualification.Assignment{}, ledger, ErrDiscovery
 	}
@@ -180,7 +197,10 @@ func discover(ctx context.Context, device Device, credential Credential, ledger 
 		return qualification.Assignment{}, ledger, ErrDiscovery
 	}
 	var after system
-	if _, err := reader.get(reader.base, systemURL.String(), &after); err != nil || !uuidMatches(after.UUID, device.SystemUUID) || ctx.Err() != nil {
+	if _, err := reader.get(reader.base, systemURL.String(), &after); err != nil {
+		return qualification.Assignment{}, ledger, err
+	}
+	if !uuidMatches(after.UUID, device.SystemUUID) || ctx.Err() != nil {
 		return qualification.Assignment{}, ledger, ErrDiscovery
 	}
 	return assignment, next, nil

@@ -11,6 +11,20 @@ no redirects or proxies, 2 MiB per response, 128 requests, and a 45-second deadl
 URLs, or credential-bearing transport errors. A pin is the trust anchor; Web PKI
 chain and hostname verification are intentionally replaced, not silently relaxed.
 
+HTTP 401 and 403 responses at any request stage stop the current call immediately
+without retries and return the fixed, sanitized `ErrAuthenticationDenied` error.
+`errors.Is(err, ErrAuthenticationDenied)` identifies either response, while
+`errors.Is(err, ErrDiscovery)` remains true for every discovery failure, including
+denials. Other failures retain the generic `ErrDiscovery` error. Neither error
+contains response bodies, headers, URLs, credentials, or raw transport errors.
+Failures return an empty Assignment and the unchanged input Ledger, including
+denials during pagination or the final System identity check.
+
+This is error classification only: it does **not** persist authentication blocks,
+prevent later reconcile retries, remove active targets, or provide runtime
+containment. A subsequent `Discover` call can contact the same BMC with the same
+credential; any durable blocking and recovery policy belongs to the caller.
+
 ## Supported shape
 
 The implementation follows the pinned exporter at
