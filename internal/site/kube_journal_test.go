@@ -1,0 +1,384 @@
+package site
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/redfish"
+	apiextensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/dynamic"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/yaml"
+)
+
+type journalAPI struct {
+	dynamic.ResourceInterface
+	object       *unstructured.Unstructured
+	beforeUpdate func()
+	onGet        func(context.Context)
+	failUpdate   func(*unstructured.Unstructured) bool
+}
+
+type prepareJournalTest func(context.Context, Assignment) (any, *custody.Refusal)
+
+func (prepare prepareJournalTest) Prepare(ctx context.Context, assignment Assignment) (any, *custody.Refusal) {
+	return prepare(ctx, assignment)
+}
+
+func TestJournalStatusSubresource(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("set KUBEBUILDER_ASSETS for the local API server test")
+	}
+	data, err := os.ReadFile("../../config/site/commissioning-journal/crd.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var crd apiextensions.CustomResourceDefinition
+	if err = yaml.Unmarshal(data, &crd); err != nil {
+		t.Fatal(err)
+	}
+	environment := envtest.Environment{CRDs: []*apiextensions.CustomResourceDefinition{&crd}}
+	cfg, err := environment.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := environment.Stop(); err != nil {
+			t.Error(err)
+		}
+	})
+	client, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := client.Resource(JournalResource).Namespace("default")
+	ctx := t.Context()
+	entry, err := initializeJournal(ctx, api, MemberEnrollment{Binding: MemberBinding{Device: "assets/device-a", UID: "device-uid", Cell: "cell-a", Project: "project-a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := entry.RetainedBinding()
+	store := newStore(t)
+	store.binding = &binding
+	store.remote = &kubeJournal{ctx, api, entry.JournalUID}
+	if _, _, err := store.Peek(binding.Device); err != nil {
+		t.Fatal(err)
+	}
+	name := journalName(binding.UID)
+	original, err := api.Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := original.DeepCopy()
+	changed.SetAnnotations(map[string]string{"test": "conflict"})
+	if _, err := api.Update(ctx, changed, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.UpdateStatus(ctx, original, metav1.UpdateOptions{}); !apierrors.IsConflict(err) {
+		t.Fatalf("stale status update: %v", err)
+	}
+	current, err := api.Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := current.Object["status"].(map[string]any)
+	status["fence"] = int64(1)
+	status["identity"] = map[string]any{"kind": "DeviceCommissioning", "name": "burn", "operationUID": "op-1", "custodyUID": "custody", "assignmentDigest": strings.Repeat("a", 64), "inputDigest": "sha256:" + strings.Repeat("b", 64)}
+	status["journal"] = []any{map[string]any{"operation": "burn", "fence": int64(1), "step": "reset", "state": "Intended", "at": "2026-01-01T00:00:00Z", "payload": map[string]any{"requestedAt": "2026-01-01T00:00:00Z"}}}
+	current, err = api.UpdateStatus(ctx, current, metav1.UpdateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"status", "journal", "step", "payload", "operation", "identity", "advance"} {
+		t.Run(field, func(t *testing.T) {
+			attempt := current.DeepCopy()
+			status := attempt.Object["status"].(map[string]any)
+			step := status["journal"].([]any)[0].(map[string]any)
+			switch field {
+			case "status":
+				delete(attempt.Object, "status")
+			case "journal":
+				status["journal"] = []any{}
+			case "advance":
+				status["fence"] = int64(2)
+				status["journal"] = []any{}
+			case "step", "operation":
+				step[field] = "replacement"
+			case "payload":
+				delete(step, field)
+			case "identity":
+				status[field].(map[string]any)["operationUID"] = "replacement"
+			}
+			if _, err := api.UpdateStatus(ctx, attempt, metav1.UpdateOptions{}); !apierrors.IsInvalid(err) {
+				t.Fatalf("rollback: %v", err)
+			}
+		})
+	}
+	step := current.Object["status"].(map[string]any)["journal"].([]any)[0].(map[string]any)
+	step["state"] = "Done"
+	current, err = api.UpdateStatus(ctx, current, metav1.UpdateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.Object["status"].(map[string]any)["journal"].([]any)[0].(map[string]any)["state"] = "Intended"
+	if _, err = api.UpdateStatus(ctx, current, metav1.UpdateOptions{}); !apierrors.IsInvalid(err) {
+		t.Fatal("reopened completed step", err)
+	}
+}
+
+func (api *journalAPI) Get(ctx context.Context, name string, _ metav1.GetOptions, _ ...string) (*unstructured.Unstructured, error) {
+	if api.onGet != nil {
+		api.onGet(ctx)
+	}
+	if api.object == nil || api.object.GetName() != name {
+		return nil, apierrors.NewNotFound(JournalResource.GroupResource(), name)
+	}
+	return api.object.DeepCopy(), nil
+}
+func (api *journalAPI) Create(_ context.Context, obj *unstructured.Unstructured, _ metav1.CreateOptions, _ ...string) (*unstructured.Unstructured, error) {
+	if api.object != nil {
+		return nil, apierrors.NewAlreadyExists(JournalResource.GroupResource(), obj.GetName())
+	}
+	api.object = obj.DeepCopy()
+	api.object.SetUID("original")
+	api.object.SetResourceVersion("1")
+	return api.object.DeepCopy(), nil
+}
+func (api *journalAPI) UpdateStatus(_ context.Context, obj *unstructured.Unstructured, _ metav1.UpdateOptions) (*unstructured.Unstructured, error) {
+	if api.failUpdate != nil && api.failUpdate(obj) {
+		return nil, errors.New("unconfirmed write")
+	}
+	if hook := api.beforeUpdate; hook != nil {
+		api.beforeUpdate = nil
+		hook()
+	}
+	if api.object.GetUID() != obj.GetUID() || api.object.GetResourceVersion() != obj.GetResourceVersion() {
+		return nil, apierrors.NewConflict(JournalResource.GroupResource(), obj.GetName(), errors.New("stale"))
+	}
+	revision, _ := strconv.Atoi(obj.GetResourceVersion())
+	api.object = obj.DeepCopy()
+	api.object.SetResourceVersion(strconv.Itoa(revision + 1))
+	return api.object.DeepCopy(), nil
+}
+
+func TestJournalCrashHoldsAcrossWorkers(t *testing.T) {
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := t.Context()
+	fixture := newFixture(t, testUUID)
+	binding := MemberBinding{Device: testDevice, UID: "device-uid", Project: "provider", Cell: fixture.runner.Site}
+	source := fixture.runner.Store
+	dir := source.deviceDir(testDevice)
+	must(os.MkdirAll(dir, 0700))
+	must(writeAtomic(dir, "state.json", deviceState{Device: testDevice, Binding: &binding}))
+	data, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	must(err)
+	ledger := t.TempDir()
+	must(os.Chmod(ledger, 0700))
+	must(writeAtomic(ledger, "confirmed.json", []MemberEnrollment{}))
+	entry := MemberEnrollment{Binding: binding, Target: redfish.Target{Device: testDevice, Endpoint: fixture.bmc.server.URL, SystemUUID: testUUID, SystemID: "A"}, Pin: fixture.bmc.pin(), CredentialNamespace: "credentials", CredentialUID: "secret-uid", JournalSHA256: journalDigest(data)}
+	api := &journalAPI{}
+	must(ConfirmJournalMember(ctx, api, ledger, source.root, entry))
+	if err := ConfirmJournalMember(ctx, api, ledger, source.root, entry); err == nil {
+		t.Fatal("reinitialized enrolled journal")
+	}
+	open := func() (*Store, error) {
+		root := newStore(t).root
+		_, store, err := SelectJournalMember(ctx, api, ledger, root, binding.Project, binding.Cell, testDevice)
+		return store, err
+	}
+	first, err := open()
+	must(err)
+	assignment := fixture.assignment(1, "burnin")
+	assignment.Operation.Kind = "DeviceCommissioning"
+	assignment.Snapshot.Extra = map[string]string{custody.PhysicalRouteKey: "route", custody.PhysicalOperationUIDKey: "op", custody.PhysicalCustodyUIDKey: "custody", custody.PhysicalDeviceUIDKey: binding.UID}
+	pristine := api.object.DeepCopy()
+	for _, fault := range []string{"delayed proof GET", "lost proof acknowledgement", "finished proof with active claim", "failed result outbox", "failed claim completion", "missing finished outbox"} {
+		t.Run(fault, func(t *testing.T) {
+			api.object = pristine.DeepCopy()
+			defer func() { api.onGet = nil; api.failUpdate = nil; api.object = pristine.DeepCopy() }()
+			store, err := open()
+			must(err)
+			runner := Runner{Site: binding.Cell, Store: store, Results: NewResults(store)}
+			if strings.Contains(fault, "proof") {
+				recovery := assignment
+				recovery.Operation.Kind = "DeviceRecovery"
+				spec := ops.DeviceRecoverySpec{Decision: ops.DecisionResolve, Resolve: &ops.ResolveInput{Holder: ops.HolderNone}}
+				spec.DeviceRef.Name = deviceName(testDevice)
+				spec.Creator.Username, spec.Creator.UID = "staff", "uid"
+				spec.Authority.ServiceRequest = &ops.ServiceRequest{Reason: "inspect"}
+				recovery.Inputs, err = json.Marshal(spec)
+				must(err)
+				recovery.InputDigest, err = custody.SpecDigest(spec)
+				must(err)
+				recovery.Deadline = time.Now().Add(200 * time.Millisecond)
+				recovery.AdmittedAt = recovery.Deadline.Add(-time.Minute)
+				if fault == "finished proof with active claim" {
+					must(runner.Fence(ctx, recovery))
+					must(unstructured.SetNestedField(api.object.Object, "contradictory-claim", "status", "claim"))
+					revision := api.object.GetResourceVersion()
+					if err := runner.Fence(ctx, recovery); err == nil {
+						t.Fatal("worker accepted finished recovery with active claim")
+					}
+					if report, err := store.PeekFence(testDevice); err == nil || report.RecoveryDigest != "" || report.Stopped != 0 {
+						t.Fatalf("observer accepted contradictory recovery: %+v, %v", report, err)
+					}
+					if api.object.GetResourceVersion() != revision {
+						t.Fatal("contradictory recovery was rewritten")
+					}
+					return
+				}
+				proofWrites := 0
+				api.onGet = func(ctx context.Context) {
+					claim, _, _ := unstructured.NestedString(api.object.Object, "status", "claim")
+					if claim != "" && fault == "delayed proof GET" {
+						deadline, ok := ctx.Deadline()
+						if !ok || deadline.After(recovery.Deadline) {
+							t.Fatal("GET not bounded by assignment")
+						}
+						<-ctx.Done()
+					}
+				}
+				api.failUpdate = func(obj *unstructured.Unstructured) bool {
+					if _, found, _ := unstructured.NestedString(obj.Object, "status", "recoveryDigest"); found {
+						proofWrites++
+						if fault == "lost proof acknowledgement" {
+							api.object = obj.DeepCopy()
+							return true
+						}
+					}
+					return false
+				}
+				if err := runner.Fence(ctx, recovery); err == nil {
+					t.Fatal("uncertain recovery succeeded")
+				}
+				api.onGet = nil
+				report, err := store.PeekFence(testDevice)
+				must(err)
+				if report.Stopped >= recovery.Fence || report.RecoveryDigest != "" || (fault == "delayed proof GET" && proofWrites != 0) || (fault == "lost proof acknowledgement" && proofWrites != 1) {
+					t.Fatalf("report %+v, proof writes %d", report, proofWrites)
+				}
+				return
+			}
+			switch fault {
+			case "failed result outbox":
+				runner.Kinds = map[string]Kind{"DeviceCommissioning": fixture.kind}
+				runner.Access = prepareJournalTest(func(context.Context, Assignment) (any, *custody.Refusal) {
+					dir := store.deviceDir(testDevice)
+					must(os.MkdirAll(dir, 0700))
+					must(os.WriteFile(filepath.Join(dir, "results"), nil, 0600))
+					return nil, &custody.Refusal{Reason: ReasonBMCUnavailable}
+				})
+			case "failed claim completion":
+				api.failUpdate = func(obj *unstructured.Unstructured) bool {
+					done, _, _ := unstructured.NestedBool(obj.Object, "status", "finished")
+					return done
+				}
+			}
+			_, err = runner.Run(ctx, assignment)
+			if fault == "missing finished outbox" {
+				must(err)
+				must(os.RemoveAll(runner.Results.dir(testDevice)))
+			} else if err == nil {
+				t.Fatal("unconfirmed result reported")
+			}
+			if fault == "failed result outbox" {
+				must(os.Remove(runner.Results.dir(testDevice)))
+			}
+			api.failUpdate = nil
+			finished, _, _ := unstructured.NestedBool(api.object.Object, "status", "finished")
+			claim, _, _ := unstructured.NestedString(api.object.Object, "status", "claim")
+			if finished != (fault == "missing finished outbox") || finished != (claim == "") {
+				t.Fatalf("claim %q, finished %t", claim, finished)
+			}
+			if _, err := runner.Run(ctx, assignment); !errors.Is(err, errJournalHeld) {
+				t.Fatalf("replacement: %v", err)
+			}
+		})
+	}
+	must(first.RetainCommissioning(assignment))
+	competitor, err := open()
+	must(err)
+	var winner *runLock
+	api.beforeUpdate = func() { winner, err = competitor.claimAssignment(ctx, assignment); must(err) }
+	if _, err := first.claimAssignment(ctx, assignment); !apierrors.IsConflict(err) {
+		t.Fatalf("lost concurrent claim: %v", err)
+	}
+	sends := 0
+	work := Work{Assignment: assignment, store: competitor, claim: winner.claim}
+	lost := errors.New("reboot response lost")
+	err = work.Step(ctx, Step{Name: "reboot", Send: func(context.Context) error {
+		entries, err := competitor.Journal(testDevice)
+		must(err)
+		if len(entries) != 1 || entries[0].State != StepIntended || entries[0].Operation != assignment.Key() {
+			t.Fatal("intent absent before reboot")
+		}
+		sends++
+		return lost
+	}})
+	if !errors.Is(err, lost) {
+		t.Fatal(err)
+	}
+	restarted, err := open()
+	must(err)
+	access := &countedMemberAccess{Access: fixture.runner.Access}
+	runner := Runner{Store: restarted, Results: NewResults(restarted), Access: access, Site: binding.Cell}
+	if _, err := runner.Run(ctx, assignment); !errors.Is(err, errJournalHeld) || access.calls != 0 || sends != 1 {
+		t.Fatalf("replacement ran: %v, accesses %d, sends %d", err, access.calls, sends)
+	}
+	newer := assignment
+	newer.Fence++
+	if err := restarted.RetainCommissioning(newer); !errors.Is(err, errJournalHeld) {
+		t.Fatal(err)
+	}
+	changed := assignment
+	changed.Snapshot.Extra = map[string]string{}
+	for key, value := range assignment.Snapshot.Extra {
+		changed.Snapshot.Extra[key] = value
+	}
+	changed.Snapshot.Extra[custody.PhysicalOperationUIDKey] = "replacement"
+	if err := restarted.RetainCommissioning(changed); !errors.Is(err, ErrStaleFence) {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(restarted.deviceDir(testDevice), "state.json")); !os.IsNotExist(err) {
+		t.Fatal("unexpected filesystem journal", err)
+	}
+	retained := api.object.DeepCopy()
+	for _, fault := range []string{"missing", "replaced", "blank status", "missing steps"} {
+		t.Run(fault, func(t *testing.T) {
+			api.object = retained.DeepCopy()
+			switch fault {
+			case "missing":
+				api.object = nil
+			case "replaced":
+				api.object.SetUID("replacement")
+			case "blank status":
+				delete(api.object.Object, "status")
+			case "missing steps":
+				unstructured.RemoveNestedField(api.object.Object, "status", "journal")
+			}
+			if _, err := open(); err == nil {
+				t.Fatal("accepted damaged history")
+			}
+			if _, err := runner.Run(ctx, assignment); err == nil || access.calls != 0 {
+				t.Fatal("existing worker accepted damaged history")
+			}
+		})
+	}
+}

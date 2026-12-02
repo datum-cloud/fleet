@@ -170,6 +170,7 @@ func run() error {
 	var store *site.Store
 	cellView := &coordination.Cell{API: api, Namespace: coordinationNamespace, Name: *cell}
 	if memberProfile == "commissioning" {
+		cellView.KubernetesJournal = true
 		store, err = cellView.SelectMember(ctx, *handoff, ledger, os.Getenv("FLEET_SITE_STATE"), os.Getenv("FLEET_SITE_PROJECT"), os.Args[1] == "site-observer")
 	} else {
 		store, err = openStore()

@@ -88,6 +88,7 @@ const (
 
 // Work is what a kind sees while it runs.
 type Work struct {
+	claim string
 	Assignment
 	// Connection is what the site's Access prepared, such as a
 	// *RedfishConnection. A kind asserts the type it supports.
@@ -172,11 +173,11 @@ func (w *Work) Step(ctx context.Context, step Step) error {
 		payload = data
 	}
 	name := step.Name
-	prior, recorded, err := w.store.IntendWithPayload(w.Device, w.Fence, w.Key(), name, payload)
+	prior, recorded, err := w.store.intend(w.Device, w.Fence, w.Key(), name, payload, w.claim)
 	switch {
 	case errors.Is(err, ErrStaleFence):
 		return errSuperseded
-	case errors.Is(err, ErrStepReplayed) && step.Idempotent:
+	case errors.Is(err, ErrStepReplayed) && step.Idempotent && w.store.remote == nil:
 		w.sent = true
 		if err := step.Send(ctx); err != nil {
 			return err
@@ -204,7 +205,16 @@ func (w *Work) Step(ctx context.Context, step Step) error {
 		if beforeSend != nil {
 			beforeSend()
 		}
-		if fence, _, err := w.store.Current(w.Device); err != nil {
+		if w.store.remote != nil {
+			if err := w.store.locked(w.Device, func(state *deviceState) (bool, error) {
+				if state.Fence != w.Fence || state.Claim != w.claim || w.claim == "" {
+					return false, errSuperseded
+				}
+				return false, nil
+			}); err != nil {
+				return err
+			}
+		} else if fence, _, err := w.store.Current(w.Device); err != nil {
 			return err
 		} else if fence > w.Fence {
 			return errSuperseded
@@ -213,7 +223,7 @@ func (w *Work) Step(ctx context.Context, step Step) error {
 			return err
 		}
 	}
-	if err := w.store.Done(w.Device, w.Fence, w.Key(), name); errors.Is(err, ErrStaleFence) {
+	if err := w.store.done(w.Device, w.Fence, w.Key(), name, w.claim); errors.Is(err, ErrStaleFence) {
 		return errSuperseded
 	} else if err != nil {
 		return err
@@ -277,6 +287,9 @@ func (r *Runner) Fence(ctx context.Context, assignment Assignment) error {
 		return err
 	}
 	if r.Store.binding != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, assignment.Deadline)
+		defer cancel()
 		if assignment.Operation.Kind != "DeviceRecovery" {
 			return errors.New("site: only recovery may request a member fence")
 		}
@@ -286,7 +299,7 @@ func (r *Runner) Fence(ctx context.Context, assignment Assignment) error {
 		if !r.now().Before(assignment.Deadline) {
 			return context.DeadlineExceeded
 		}
-		if err := r.Store.retainCommissioning(assignment, func() error {
+		if err := r.Store.retainCommissioning(ctx, assignment, func() error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -299,10 +312,19 @@ func (r *Runner) Fence(ctx context.Context, assignment Assignment) error {
 		}
 	}
 	lock, err := r.acquire(ctx, assignment)
+	if errors.Is(err, errRecoveryAlreadyFinished) {
+		if !r.now().Before(assignment.Deadline) {
+			return context.DeadlineExceeded
+		}
+		return ctx.Err()
+	}
 	if err != nil {
 		return err
 	}
-	lock.release()
+	defer lock.release()
+	if lock.finishClaim != nil {
+		return lock.finishClaim(ctx)
+	}
 	return nil
 }
 
@@ -317,8 +339,10 @@ func (r *Runner) acquire(ctx context.Context, assignment Assignment) (*runLock, 
 			return nil, err
 		}
 	}
-	if err := r.Store.Raise(assignment.Device, assignment.Fence); err != nil {
-		return nil, err
+	if r.Store.remote == nil {
+		if err := r.Store.Raise(assignment.Device, assignment.Fence); err != nil {
+			return nil, err
+		}
 	}
 	// Nothing below the new fence may run, so no payload below it is read
 	// again: a recovery or a newer operation removes them.
@@ -335,7 +359,13 @@ func (r *Runner) acquire(ctx context.Context, assignment Assignment) (*runLock, 
 	ctx, cancel := context.WithDeadline(ctx, assignment.Deadline)
 	defer cancel()
 	for {
-		lock, err := r.Store.tryRunLock(assignment.Device)
+		var lock *runLock
+		var err error
+		if r.Store.remote != nil {
+			lock, err = r.Store.claimAssignment(ctx, assignment)
+		} else {
+			lock, err = r.Store.tryRunLock(assignment.Device)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -344,7 +374,11 @@ func (r *Runner) acquire(ctx context.Context, assignment Assignment) (*runLock, 
 				lock.release()
 				return nil, ctx.Err()
 			}
-			if err := r.Store.confirmStopped(assignment.Device, assignment.Fence, recoveryDigest); err != nil {
+			proofCtx := ctx
+			if recoveryDigest == "" && r.Store.remote == nil {
+				proofCtx = context.Background()
+			}
+			if err := r.Store.confirmStopped(proofCtx, assignment.Device, assignment.Fence, recoveryDigest); err != nil {
 				lock.release()
 				return nil, err
 			}
@@ -405,6 +439,7 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		}
 		result.AssignmentDigest = digest
 	}
+	var lock *runLock
 	finish := func(phase ops.Phase, reason, message string, evidence []byte) (custody.SiteResult, error) {
 		if phase == ops.PhaseFailed {
 			if checker, ok := r.Kinds[assignment.Operation.Kind].(interface{ Unresolved(*Work) (bool, error) }); ok {
@@ -418,7 +453,11 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 			}
 		}
 		result.Phase, result.Reason, result.Message, result.Evidence = phase, reason, message, evidence
-		return r.Results.Put(assignment.Device, result)
+		stored, err := r.Results.Put(assignment.Device, result)
+		if err == nil && lock != nil && lock.finishClaim != nil && stored.Phase != ops.PhaseOutcomeUnknown {
+			err = lock.finishClaim(ctx)
+		}
+		return stored, err
 	}
 	// Whether anything may have been sent comes from the journal, not from
 	// this process: an earlier worker for the same operation may have sent
@@ -480,7 +519,7 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		<-watching
 	}()
 
-	work := &Work{Assignment: assignment, store: r.Store}
+	work := &Work{Assignment: assignment, store: r.Store, claim: lock.claim}
 	if checker, ok := r.Kinds[assignment.Operation.Kind].(interface{ Unresolved(*Work) (bool, error) }); ok {
 		unresolved, readErr := checker.Unresolved(work)
 		if readErr != nil {
@@ -518,6 +557,9 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	// no result: its replacement resumes from the journal.
 	if err != nil && parent.Err() != nil {
 		return custody.SiteResult{}, context.Cause(parent)
+	}
+	if errors.Is(err, errJournalWrite) {
+		return custody.SiteResult{}, err
 	}
 	if err != nil {
 		var unsent *Unsent

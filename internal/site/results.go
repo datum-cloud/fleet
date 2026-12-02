@@ -91,6 +91,17 @@ func (r *Results) Get(device string, operation ops.OperationReference, fence int
 	if err := json.Unmarshal(data, &stored); err != nil {
 		return custody.SiteResult{}, false, errors.New("site: a stored result is unreadable")
 	}
+	if r.store.remote != nil {
+		err := r.store.locked(device, func(state *deviceState) (bool, error) {
+			if stored.Device != device || stored.Result.Operation != operation || stored.Result.Fence != fence || state.Fence < fence || (state.Fence == fence && (state.Identity == nil || state.Identity.Digest != stored.Result.AssignmentDigest || (!state.Finished && stored.Result.Phase != ops.PhaseOutcomeUnknown))) {
+				return false, errJournalHeld
+			}
+			return false, nil
+		})
+		if err != nil {
+			return custody.SiteResult{}, false, err
+		}
+	}
 	return stored.Result, true, nil
 }
 
