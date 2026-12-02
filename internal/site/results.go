@@ -34,6 +34,17 @@ func (r *Results) dir(device string) string {
 // cannot be lost, and Deliver never deletes a result it did not offer. Put
 // returns the result that is stored.
 func (r *Results) Put(device string, result custody.SiteResult) (custody.SiteResult, error) {
+	if r.store.remote != nil {
+		err := r.store.locked(device, func(state *deviceState) (bool, error) {
+			if state.Claim == "" || state.Claim != r.store.claim || state.Fence != result.Fence || state.Identity == nil || state.Identity.Digest != result.AssignmentDigest {
+				return false, errJournalHeld
+			}
+			return false, nil
+		})
+		if err != nil {
+			return result, err
+		}
+	}
 	dir := r.dir(device)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return result, err
@@ -91,6 +102,21 @@ func (r *Results) Get(device string, operation ops.OperationReference, fence int
 	if err := json.Unmarshal(data, &stored); err != nil {
 		return custody.SiteResult{}, false, errors.New("site: a stored result is unreadable")
 	}
+	if r.store.remote != nil {
+		err := r.store.locked(device, func(state *deviceState) (bool, error) {
+			if stored.Device != device || stored.Result.Operation != operation || stored.Result.Fence != fence || state.Fence < fence || (state.Fence == fence && (state.Identity == nil || state.Identity.Digest != stored.Result.AssignmentDigest || !state.Finished)) {
+				return false, errJournalHeld
+			}
+			encoded, err := json.Marshal(stored.Result)
+			if err != nil || state.Completions[stored.Result.AssignmentDigest] != journalDigest(encoded) {
+				return false, errJournalHeld
+			}
+			return false, nil
+		})
+		if err != nil {
+			return custody.SiteResult{}, false, err
+		}
+	}
 	return stored.Result, true, nil
 }
 
@@ -116,6 +142,16 @@ func (r *Results) Pending() ([]Stored, error) {
 		var stored Stored
 		if err := json.Unmarshal(data, &stored); err != nil {
 			return nil, errors.New("site: a stored result is unreadable")
+		}
+		if r.store.remote != nil {
+			result, ok, err := r.Get(stored.Device, stored.Result.Operation, stored.Result.Fence)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+			stored.Result = result
 		}
 		out = append(out, stored)
 	}

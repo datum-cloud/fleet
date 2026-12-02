@@ -26,11 +26,12 @@ var ErrNotDelivered = errors.New("coordination: the handoff is not an assignment
 // read only its own handoff; the observer is the only writer of handoff
 // status, and reports only what the site store holds.
 type Cell struct {
-	Enrollment    *site.MemberEnrollment
-	memberLedger  string
-	MemberHandoff string
-	ReadBoot      func(context.Context) (*CommissioningBoot, error)
-	fixtureSeeds  bool // Enabled only by in-package tests; never configurable by a deployment.
+	KubernetesJournal bool
+	Enrollment        *site.MemberEnrollment
+	memberLedger      string
+	MemberHandoff     string
+	ReadBoot          func(context.Context) (*CommissioningBoot, error)
+	fixtureSeeds      bool // Enabled only by in-package tests; never configurable by a deployment.
 
 	API       dynamic.Interface
 	Namespace string
@@ -91,7 +92,13 @@ func (c *Cell) SelectMember(ctx context.Context, name, ledger, root, project str
 	if err != nil || spec.Cell != c.Name || obj.GetLabels()[CellLabel] != c.Name || obj.GetDeletionTimestamp() != nil {
 		return nil, ErrNotDelivered
 	}
-	entry, store, err := site.SelectMember(ledger, root, project, c.Name, spec.Device)
+	var entry site.MemberEnrollment
+	var store *site.Store
+	if c.KubernetesJournal {
+		entry, store, err = site.SelectJournalMember(ctx, c.API.Resource(site.JournalResource).Namespace(c.Namespace), ledger, root, project, c.Name, spec.Device)
+	} else {
+		entry, store, err = site.SelectMember(ledger, root, project, c.Name, spec.Device)
+	}
 	if err != nil {
 		return nil, err
 	}

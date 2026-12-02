@@ -24,16 +24,13 @@ Only that observation can establish that a receipt is absent. A delayed feed,
 ambiguous result or unavailable source cannot establish absence or readiness.
 The profile includes a reader, not a receipt producer or a hardware qualification.
 
-**Member-side gap.** The commissioning member still opens one explicitly bound
-retained journal and reads a single enrolled HTTPS Redfish target. There is no
-runtime producer here that supplies a site worker with the authorized join of
-provider project, cell, Device namespace/name and UID to enrolled endpoint,
-Redfish System ID/UUID and pinned credential identity, and the matching retained
-journal. The credential reader derives the Secret name from the Device rather
-than accepting a caller's selector. A producer must preserve that restriction,
-withdraw stale bindings, and distinguish new authority from a missing journal.
-A discovery observation, assignment or heartbeat alone cannot establish this
-join. Do not synthesize it from a handoff or provision per-Device manifests.
+The site owner publishes the approved join of provider project, cell, Device
+namespace/name and UID, enrolled HTTPS target, pinned credential and journal
+object UID. The physical worker and observer require that join; the credential
+reader derives the Secret name from the Device, not a caller's selector.
+Commissioning admission and steps use a [site-local Kubernetes status journal](../operations/commissioning-journal.md),
+not the replaceable handoff. Neither discovery, a handoff nor a heartbeat can
+authorize journal initialization. There is no automatic physical dispatcher.
 The two-Device manager test exercises route eligibility, not member dispatch,
 receipt production, hardware execution or readiness.
 

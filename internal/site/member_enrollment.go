@@ -2,6 +2,7 @@ package site
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,9 +17,11 @@ import (
 	"go.datum.net/fleet/internal/redfish"
 	"golang.org/x/sys/unix"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/dynamic"
 )
 
 type MemberEnrollment struct {
+	JournalUID          string         `json:"journalUID,omitempty"`
 	Binding             MemberBinding  `json:"binding"`
 	Target              redfish.Target `json:"target"`
 	CredentialNamespace string         `json:"credentialNamespace"`
@@ -102,6 +105,10 @@ func readLedger(directory string) ([]MemberEnrollment, error) {
 }
 
 func SelectMember(directory, root, project, cell, device string) (MemberEnrollment, *Store, error) {
+	return selectMember(directory, root, project, cell, device, nil)
+}
+
+func selectMember(directory, root, project, cell, device string, open func(MemberEnrollment) (*Store, error)) (MemberEnrollment, *Store, error) {
 	if err := separateMemberTrees(directory, root); err != nil {
 		return MemberEnrollment{}, nil, err
 	}
@@ -111,6 +118,13 @@ func SelectMember(directory, root, project, cell, device string) (MemberEnrollme
 	}
 	for _, entry := range entries {
 		if entry.Binding.Project == project && entry.Binding.Cell == cell && entry.Binding.Device == device {
+			if open != nil {
+				store, err := open(entry)
+				return entry, store, err
+			}
+			if entry.JournalUID != "" {
+				return entry, nil, errors.New("Kubernetes journal required")
+			}
 			store, err := OpenRetainedStore(root, entry.RetainedBinding())
 			if err == nil {
 				store.memberLedger = directory
@@ -126,6 +140,19 @@ func (s *Store) RevalidateMember(directory string, expected MemberEnrollment) er
 		return errors.New("member store does not match enrollment")
 	}
 	binding := expected.Binding
+	if s.remote != nil {
+		entries, err := readLedger(directory)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if entry == expected {
+				_, _, err = s.Peek(binding.Device)
+				return err
+			}
+		}
+		return errors.New("member enrollment changed")
+	}
 	current, _, err := SelectMember(directory, s.root, binding.Project, binding.Cell, binding.Device)
 	if err != nil {
 		return err
@@ -168,6 +195,20 @@ func separateMemberTrees(directory, root string) error {
 
 // ConfirmMember is an offline owner transition, never invoked by the worker.
 func ConfirmMember(directory, root string, entry MemberEnrollment) error {
+	return confirmMember(context.Background(), nil, directory, root, entry)
+}
+
+func ConfirmJournalMember(ctx context.Context, api dynamic.ResourceInterface, directory, root string, entry MemberEnrollment) error {
+	if api == nil {
+		return errors.New("journal API required")
+	}
+	return confirmMember(ctx, api, directory, root, entry)
+}
+
+func confirmMember(ctx context.Context, api dynamic.ResourceInterface, directory, root string, entry MemberEnrollment) error {
+	if entry.JournalUID != "" {
+		return errors.New("journal UID must come from owner creation")
+	}
 	if err := entry.validate(); err != nil {
 		return err
 	}
@@ -200,6 +241,9 @@ func ConfirmMember(directory, root string, entry MemberEnrollment) error {
 	}
 	for _, old := range entries {
 		if old == entry {
+			if api != nil {
+				return errors.New("legacy enrollment requires an explicit migration")
+			}
 			_, err := OpenRetainedStore(root, entry.RetainedBinding())
 			return err
 		}
@@ -243,6 +287,17 @@ func ConfirmMember(directory, root string, entry MemberEnrollment) error {
 			return false, errors.New("journal changed or has operation history; explicit migration required")
 		}
 		state.Binding = &binding
+		if api != nil {
+			if state.Fence != 0 || state.Identity != nil || state.Claim != "" || state.Finished {
+				return false, errors.New("only reviewed virgin history can initialize a journal")
+			}
+			initialized, err := initializeJournal(ctx, api, entry)
+			if err != nil {
+				return false, err
+			}
+			entry = initialized
+			return false, nil
+		}
 		return true, nil
 	})
 	if err != nil {

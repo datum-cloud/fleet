@@ -2,8 +2,9 @@
 
 The [physical route](site-execution.md) delivers custody work, not enrollment.
 Neither inventory registration, discovery, nor a handoff authorizes first contact.
-At this revision no controller decides initial site ownership. The explicit
-runtime producer is `fleet-member-enroll`, run by the site owner, not the worker:
+No controller decides initial site ownership. For the current physical member see
+[site-local commissioning journal rollout](commissioning-journal.md). The
+filesystem-only enrollment below is the legacy path, not a fallback for this member:
 
 ```sh
 fleet-member-enroll -ledger /owner/enrollments -journal /retained/site < decision.json
@@ -65,7 +66,8 @@ journal. An exact committed retry verifies its binding without rewriting it.
 The commissioning binary takes `site-worker --cell CELL --handoff NAME` or
 `site-observer --cell CELL --handoff NAME`. Both select from `FLEET_MEMBER_LEDGER`
 under `FLEET_SITE_PROJECT` and `FLEET_COMMISSIONING_CELL`, then open the bound
-store at `FLEET_SITE_STATE`. Before admission the observer can select by the
+site-local Kubernetes journal; `FLEET_SITE_STATE` now holds auxiliary records
+and evidence, not its fence or restart authority. Before admission the observer can select by the
 fence report's own name. Only the handoff name varies by invocation. Workers
 use target-free site DHCP settings in `FLEET_REDFISH_ENROLLMENT`. A hardware
 reader gets the derived Device Secret by name, checks annotations, Secret UID

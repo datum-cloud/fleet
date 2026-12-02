@@ -1,0 +1,131 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: devicecommissioningjournals.coordination.fleet.datumapis.com
+spec:
+  group: coordination.fleet.datumapis.com
+  scope: Namespaced
+  names:
+    plural: devicecommissioningjournals
+    singular: devicecommissioningjournal
+    kind: DeviceCommissioningJournal
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources: {status: {}}
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            - rule: '!has(oldSelf.status) || has(self.status)'
+              message: initialized journal status cannot be removed
+          properties:
+            spec:
+              type: object
+              required: [deviceUID]
+              properties:
+                deviceUID: {type: string, minLength: 1}
+              x-kubernetes-validations:
+                - rule: self == oldSelf
+                  message: Device identity is immutable
+            status:
+              type: object
+              required: [device, memberBinding, fence, stopped, claim, finished, journal, completions]
+              x-kubernetes-validations:
+                - rule: self.fence >= oldSelf.fence && self.stopped >= oldSelf.stopped && self.stopped <= self.fence
+                  message: fences must not roll back
+                - rule: 'oldSelf.completions.all(k, k in self.completions && self.completions[k] == oldSelf.completions[k])'
+                  message: completion receipts cannot be removed or replaced
+                - rule: 'self.completions.all(k, k in oldSelf.completions || (self.fence == oldSelf.fence && oldSelf.claim != "" && self.finished && self.identity.kind == "DeviceCommissioning" && k == self.identity.assignmentDigest))'
+                  message: only the finishing commissioning claim may add its exact receipt
+                - rule: 'self.fence != 0 || size(self.completions) == 0'
+                  message: a virgin journal has no completion receipts
+                - rule: '!self.finished || self.identity.kind != "DeviceCommissioning" || self.identity.assignmentDigest in self.completions'
+                  message: commissioning must finish with its receipt
+                - rule: self.device == oldSelf.device && self.memberBinding == oldSelf.memberBinding
+                  message: the enrollment binding is immutable
+                - rule: (self.fence == 0) == !has(self.identity)
+                  message: a positive fence requires assignment identity
+                - rule: self.fence != oldSelf.fence || !has(oldSelf.identity) || self.identity == oldSelf.identity
+                  message: same-fence redelivery must retain exact identity
+                - rule: "!self.finished || self.claim == ''"
+                  message: a finished journal must have no active claim
+                - rule: self.fence != oldSelf.fence || !oldSelf.finished || self.finished
+                  message: a finished claim cannot be reopened
+                - rule: self.fence != oldSelf.fence || oldSelf.claim == '' || self.claim == oldSelf.claim || (self.claim == '' && self.finished)
+                  message: a claim can only finish at its fence
+                - rule: '!has(self.outcomeUnknown) || (self.outcomeUnknown && self.finished && self.identity.kind == "DeviceCommissioning")'
+                  message: unknown is a finished commissioning outcome
+                - rule: 'self.fence != oldSelf.fence || !has(oldSelf.outcomeUnknown) || has(self.outcomeUnknown)'
+                  message: an unknown outcome cannot be cleared at its fence
+                - rule: 'self.fence == oldSelf.fence || !oldSelf.finished || oldSelf.identity.kind != "DeviceCommissioning" || (has(oldSelf.completions) && oldSelf.identity.assignmentDigest in oldSelf.completions) || has(self.quiescenceReview)'
+                  message: commissioning finished without a receipt requires reviewed recovery
+                - rule: 'self.fence == oldSelf.fence || has(self.quiescenceReview) || (oldSelf.claim == "" && !has(oldSelf.outcomeUnknown) && ((!has(oldSelf.quiescenceReview) && oldSelf.journal.all(e, e.state == "Done")) || (oldSelf.finished && has(oldSelf.recoveryDigest) && oldSelf.stopped == oldSelf.fence && oldSelf.recoveryDigest == oldSelf.identity.assignmentDigest)))'
+                  message: unresolved execution requires reviewed recovery
+                - rule: '!has(self.quiescenceReview) || (self.identity.kind == "DeviceRecovery" && (self.fence == oldSelf.fence || (self.claim == "" && !self.finished && !has(self.recoveryDigest) && self.stopped == oldSelf.stopped && self.identity.custodyUID == oldSelf.identity.custodyUID)) && self.journal == oldSelf.journal)'
+                  message: reviewed recovery retains prior steps unchanged
+                - rule: 'self.fence != oldSelf.fence || (has(self.quiescenceReview) == has(oldSelf.quiescenceReview) && (!has(self.quiescenceReview) || self.quiescenceReview == oldSelf.quiescenceReview))'
+                  message: recovery review is fixed at its fence
+                - rule: has(self.quiescenceReview) || self.journal.all(entry, entry.fence == self.fence)
+                  message: ordinary steps belong to the current fence
+                - rule: self.fence != oldSelf.fence || (oldSelf.journal + self.journal).size() == self.journal.size()
+                  message: same-fence steps cannot be removed or renamed
+                - rule: '!has(oldSelf.recoveryDigest) || self.fence != oldSelf.fence || (has(self.recoveryDigest) && self.recoveryDigest == oldSelf.recoveryDigest)'
+                  message: same-fence recovery proof cannot be removed
+              properties:
+                device: {type: string}
+                memberBinding:
+                  type: object
+                  required: [device, deviceUID, providerProject, cell, enrollmentID]
+                  properties:
+                    device: {type: string}
+                    deviceUID: {type: string}
+                    providerProject: {type: string}
+                    cell: {type: string}
+                    enrollmentID: {type: string}
+                fence: {type: integer, format: int64, minimum: 0}
+                stopped: {type: integer, format: int64, minimum: 0}
+                claim: {type: string}
+                finished: {type: boolean}
+                completions:
+                  type: object
+                  default: {}
+                  maxProperties: 1024
+                  additionalProperties: {type: string, minLength: 64, maxLength: 64, pattern: '^[a-f0-9]{64}$'}
+                outcomeUnknown: {type: boolean}
+                quiescenceReview: {type: string, pattern: '^[a-f0-9]{64}$'}
+                recoveryDigest: {type: string}
+                identity:
+                  type: object
+                  required: [kind, name, operationUID, custodyUID, assignmentDigest, inputDigest]
+                  properties:
+                    kind: {type: string, enum: [DeviceCommissioning, DeviceRecovery]}
+                    name: {type: string}
+                    operationUID: {type: string}
+                    custodyUID: {type: string}
+                    assignmentDigest: {type: string, pattern: '^[a-f0-9]{64}$'}
+                    inputDigest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
+                journal:
+                  type: array
+                  maxItems: 128
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [step]
+                  items:
+                    type: object
+                    required: [operation, fence, step, state, at]
+                    x-kubernetes-validations:
+                      - rule: self.fence != oldSelf.fence || (self.operation == oldSelf.operation && self.at == oldSelf.at && has(self.payload) == has(oldSelf.payload) && (!has(self.payload) || self.payload == oldSelf.payload) && (oldSelf.state != 'Done' || self.state == 'Done'))
+                        message: step identity and intent are immutable and completion is monotonic
+                    properties:
+                      operation: {type: string, maxLength: 256}
+                      fence: {type: integer, format: int64}
+                      step: {type: string, maxLength: 256}
+                      state: {type: string, enum: [Intended, Done]}
+                      at: {type: string, format: date-time}
+                      payload:
+                        type: object
+                        required: [requestedAt]
+                        properties:
+                          requestedAt: {type: string, format: date-time}

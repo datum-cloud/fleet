@@ -13,6 +13,7 @@
 package site
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -66,10 +67,18 @@ const maxPayload = 1024
 
 // deviceState is the durable state of one Device at this site.
 type deviceState struct {
-	RecoveryDigest string         `json:"recoveryDigest,omitempty"`
-	Admission      *Assignment    `json:"commissioningAdmission,omitempty"`
-	Binding        *MemberBinding `json:"memberBinding,omitempty"`
-	Device         string         `json:"device"`
+	Completions    map[string]string `json:"completions,omitempty"`
+	observedStatus map[string]any
+	revision       string
+	Unknown        bool             `json:"outcomeUnknown,omitempty"`
+	Review         string           `json:"quiescenceReview,omitempty"`
+	Claim          string           `json:"claim,omitempty"`
+	Finished       bool             `json:"finished,omitempty"`
+	Identity       *journalIdentity `json:"identity,omitempty"`
+	RecoveryDigest string           `json:"recoveryDigest,omitempty"`
+	Admission      *Assignment      `json:"commissioningAdmission,omitempty"`
+	Binding        *MemberBinding   `json:"memberBinding,omitempty"`
+	Device         string           `json:"device"`
 	// Fence is the highest fence the site has seen for the Device.
 	Fence int64 `json:"fence"`
 	// Stopped is the highest fence for which every older worker is known to
@@ -98,10 +107,10 @@ func (binding MemberBinding) Accepts(assignment Assignment) bool {
 }
 
 func (s *Store) RetainCommissioning(assignment Assignment) error {
-	return s.retainCommissioning(assignment, nil)
+	return s.retainCommissioning(context.Background(), assignment, nil)
 }
 
-func (s *Store) retainCommissioning(assignment Assignment, authorize func() error) error {
+func (s *Store) retainCommissioning(ctx context.Context, assignment Assignment, authorize func() error) error {
 	if err := assignment.Validate(); err != nil {
 		return err
 	}
@@ -113,12 +122,16 @@ func (s *Store) retainCommissioning(assignment Assignment, authorize func() erro
 		return errors.New("site: altered commissioning inputs")
 	}
 	var publication *os.File
+	var exclusion *os.File
 	defer func() {
+		if exclusion != nil {
+			exclusion.Close()
+		}
 		if publication != nil {
 			publication.Close()
 		}
 	}()
-	return s.locked(assignment.Device, func(state *deviceState) (bool, error) {
+	return s.lockedContext(ctx, assignment.Device, func(state *deviceState) (bool, error) {
 		if s.binding.EnrollmentID != "" {
 			if s.memberLedger == "" {
 				return false, errors.New("site: missing member ledger")
@@ -149,6 +162,41 @@ func (s *Store) retainCommissioning(assignment Assignment, authorize func() erro
 		if assignment.Fence < state.Fence {
 			return false, ErrStaleFence
 		}
+		if s.remote != nil {
+			identity, err := identify(assignment)
+			if err != nil {
+				return false, err
+			}
+			if state.Fence == assignment.Fence {
+				if state.Identity != nil && *state.Identity == identity {
+					return false, nil
+				}
+				return false, ErrStaleFence
+			}
+			if identity.Kind == "DeviceCommissioning" && len(state.Completions) >= 1024 {
+				return false, errors.New("site: commissioning completion history is full")
+			}
+			pending := slices.ContainsFunc(state.Journal, func(e Entry) bool { return e.State == StepIntended })
+			recovered := state.Identity != nil && state.Identity.Kind == "DeviceRecovery" && state.Finished && state.RecoveryDigest == state.Identity.Digest && state.Stopped == state.Fence
+			missingReceipt := state.Finished && state.Identity != nil && state.Identity.Kind == "DeviceCommissioning" && state.Completions[state.Identity.Digest] == ""
+			if state.Claim != "" || state.Unknown || missingReceipt || (!recovered && (pending || state.Review != "")) {
+				if identity.Kind != "DeviceRecovery" || authorize == nil || state.Identity == nil || identity.CustodyUID != state.Identity.CustodyUID {
+					return false, errJournalHeld
+				}
+				exclusion, err = s.executorGate(true)
+				if err != nil {
+					return false, err
+				}
+				state.Review, err = s.checkQuiescence(state, identity.Digest)
+				if err != nil {
+					return false, err
+				}
+			} else {
+				state.Journal, state.Review = nil, ""
+			}
+			state.Fence, state.Identity, state.Claim, state.Finished, state.Unknown, state.RecoveryDigest = assignment.Fence, &identity, "", false, false, ""
+			return true, nil
+		}
 		if assignment.Fence == state.Fence {
 			if state.Admission != nil {
 				before, err := state.Admission.Digest()
@@ -170,6 +218,8 @@ func (s *Store) retainCommissioning(assignment Assignment, authorize func() erro
 // fences after a restart. Each Device has its own directory, lock and state
 // file, so work on one Device never waits for another.
 type Store struct {
+	claim        string
+	remote       *kubeJournal
 	memberLedger string
 	stateFlock   func(int, int) error
 	binding      *MemberBinding
@@ -229,6 +279,13 @@ func (s *Store) deviceDir(device string) string {
 // locked runs change on the Device's state under its exclusive lock and
 // saves the result atomically when change returns save=true.
 func (s *Store) locked(device string, change func(*deviceState) (bool, error)) error {
+	return s.lockedContext(context.Background(), device, change)
+}
+
+func (s *Store) lockedContext(ctx context.Context, device string, change func(*deviceState) (bool, error)) error {
+	if s.remote != nil {
+		return s.remote.change(ctx, s, device, change)
+	}
 	if device == "" {
 		return errors.New("site: a Device is required")
 	}
@@ -261,6 +318,9 @@ func (s *Store) locked(device string, change func(*deviceState) (bool, error)) e
 	}
 	save, err := change(state)
 	if err != nil || !save {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return writeAtomic(dir, "state.json", state)
@@ -320,6 +380,9 @@ func (s *Store) Raise(device string, fence int64) error {
 		if fence == state.Fence {
 			return false, nil
 		}
+		if s.remote != nil {
+			return false, ErrStaleFence
+		}
 		state.Fence = fence
 		return true, nil
 	})
@@ -344,6 +407,17 @@ func (s *Store) Peek(device string) (fence, stopped int64, err error) {
 }
 
 func (s *Store) PeekFence(device string) (custody.SiteFence, error) {
+	if s.remote != nil {
+		var report custody.SiteFence
+		err := s.locked(device, func(state *deviceState) (bool, error) {
+			report = custody.SiteFence{Seen: state.Fence, Stopped: state.Stopped}
+			if state.Finished {
+				report.RecoveryDigest = state.RecoveryDigest
+			}
+			return false, nil
+		})
+		return report, err
+	}
 	data, err := os.ReadFile(filepath.Join(s.deviceDir(device), "state.json"))
 	if os.IsNotExist(err) && s.binding == nil {
 		return custody.SiteFence{}, nil
@@ -371,15 +445,22 @@ func (s *Store) PeekFence(device string) (custody.SiteFence, error) {
 // ConfirmStopped records that no worker below fence still runs for the
 // Device. It is refused if fence is no longer the stored fence.
 func (s *Store) ConfirmStopped(device string, fence int64) error {
-	return s.confirmStopped(device, fence, "")
+	return s.confirmStopped(context.Background(), device, fence, "")
 }
 
-func (s *Store) confirmStopped(device string, fence int64, recoveryDigest string) error {
-	return s.locked(device, func(state *deviceState) (bool, error) {
+func (s *Store) confirmStopped(ctx context.Context, device string, fence int64, recoveryDigest string) error {
+	return s.lockedContext(ctx, device, func(state *deviceState) (bool, error) {
+		if s.remote != nil && (s.claim == "" || state.Claim != s.claim) {
+			return false, errJournalHeld
+		}
 		if fence != state.Fence {
 			return false, ErrStaleFence
 		}
-		if recoveryDigest != "" {
+		if recoveryDigest != "" && s.remote != nil {
+			if state.Identity == nil || state.Identity.Kind != "DeviceRecovery" || state.Identity.Digest != recoveryDigest {
+				return false, ErrStaleFence
+			}
+		} else if recoveryDigest != "" {
 			if state.Admission == nil {
 				return false, ErrStaleFence
 			}
@@ -391,7 +472,9 @@ func (s *Store) confirmStopped(device string, fence int64, recoveryDigest string
 		if state.Stopped >= fence && (recoveryDigest == "" || state.RecoveryDigest == recoveryDigest) {
 			return false, nil
 		}
-		state.Stopped = fence
+		if s.remote == nil || recoveryDigest == "" {
+			state.Stopped = fence
+		}
 		state.RecoveryDigest = recoveryDigest
 		return true, nil
 	})
@@ -409,12 +492,19 @@ func (s *Store) Intend(device string, fence int64, operation, step string) (Step
 // IntendWithPayload is Intend with a payload. For a step journaled before, it
 // returns the payload recorded then.
 func (s *Store) IntendWithPayload(device string, fence int64, operation, step string, payload json.RawMessage) (StepState, json.RawMessage, error) {
+	return s.intend(device, fence, operation, step, payload, "")
+}
+
+func (s *Store) intend(device string, fence int64, operation, step string, payload json.RawMessage, claim string) (StepState, json.RawMessage, error) {
 	if len(payload) > maxPayload {
 		return "", nil, fmt.Errorf("site: a step payload is at most %d bytes", maxPayload)
 	}
 	var prior StepState
 	var recorded json.RawMessage
 	err := s.locked(device, func(state *deviceState) (bool, error) {
+		if s.remote != nil && (claim == "" || state.Claim != claim || state.Identity == nil || operation != custody.OperationKey(ops.OperationReference{Kind: state.Identity.Kind, Name: state.Identity.Name}, fence)) {
+			return false, errJournalHeld
+		}
 		if fence < state.Fence {
 			return false, ErrStaleFence
 		}
@@ -440,7 +530,14 @@ func (s *Store) IntendWithPayload(device string, fence int64, operation, step st
 // Done marks a journaled step done. It refuses a fence below the stored
 // fence, so an older worker cannot record progress after a newer admission.
 func (s *Store) Done(device string, fence int64, operation, step string) error {
+	return s.done(device, fence, operation, step, "")
+}
+
+func (s *Store) done(device string, fence int64, operation, step, claim string) error {
 	return s.locked(device, func(state *deviceState) (bool, error) {
+		if s.remote != nil && (state.Claim != claim || claim == "" || fence != state.Fence) {
+			return false, errJournalHeld
+		}
 		if fence < state.Fence {
 			return false, ErrStaleFence
 		}
@@ -452,7 +549,9 @@ func (s *Store) Done(device string, fence int64, operation, step string) error {
 			return false, nil
 		}
 		state.Journal[index].State = StepDone
-		state.Journal[index].At = s.now().UTC()
+		if s.remote == nil {
+			state.Journal[index].At = s.now().UTC()
+		}
 		return true, nil
 	})
 }
@@ -470,7 +569,11 @@ func (s *Store) Journal(device string) ([]Entry, error) {
 // runLock is held by the one worker running for a Device. A worker that
 // raises the fence waits for it, so an older worker has stopped before the
 // newer one starts. A worker that dies releases it with its process.
-type runLock struct{ file *os.File }
+type runLock struct {
+	claim       string
+	file        *os.File
+	finishClaim func(context.Context, *custody.SiteResult) error
+}
 
 func (s *Store) tryRunLock(device string) (*runLock, error) {
 	dir := s.deviceDir(device)
@@ -491,7 +594,11 @@ func (s *Store) tryRunLock(device string) (*runLock, error) {
 	return &runLock{file: file}, nil
 }
 
-func (l *runLock) release() { l.file.Close() }
+func (l *runLock) release() {
+	if l.file != nil {
+		l.file.Close()
+	}
+}
 
 // Now is the store's clock, which stamps the journal. A kind records
 // times it compares with journal times on it.
@@ -505,6 +612,9 @@ func (s *Store) PutRecord(device string, fence int64, collection, name string, v
 		return errors.New("site: invalid record name")
 	}
 	return s.locked(device, func(state *deviceState) (bool, error) {
+		if s.remote != nil && (s.claim == "" || state.Claim != s.claim || fence != state.Fence) {
+			return false, errJournalHeld
+		}
 		if fence < state.Fence {
 			return false, ErrStaleFence
 		}
@@ -534,7 +644,10 @@ func (s *Store) DeleteRecord(device, collection, name string) error {
 	if !validRecordName(collection) || !validRecordName(name) {
 		return errors.New("site: invalid record name")
 	}
-	return s.locked(device, func(*deviceState) (bool, error) {
+	return s.locked(device, func(state *deviceState) (bool, error) {
+		if s.remote != nil && (s.claim == "" || state.Claim != s.claim) {
+			return false, errJournalHeld
+		}
 		err := os.Remove(filepath.Join(s.deviceDir(device), collection, name+".json"))
 		if os.IsNotExist(err) {
 			return false, nil
@@ -602,14 +715,21 @@ func (s *Store) Records(collection string) ([]Record, error) {
 		return nil, err
 	}
 	var out []Record
+	if s.remote != nil {
+		dirs = []string{s.deviceDir(s.binding.Device)}
+	}
 	for _, dir := range dirs {
-		data, err := os.ReadFile(filepath.Join(dir, "state.json"))
-		if err != nil {
-			continue
-		}
 		var state deviceState
-		if json.Unmarshal(data, &state) != nil {
-			continue
+		if s.remote != nil {
+			state.Device = s.binding.Device
+		} else {
+			data, err := os.ReadFile(filepath.Join(dir, "state.json"))
+			if err != nil {
+				continue
+			}
+			if json.Unmarshal(data, &state) != nil {
+				continue
+			}
 		}
 		paths, err := filepath.Glob(filepath.Join(dir, collection, "*.json"))
 		if err != nil {
@@ -634,7 +754,10 @@ func (s *Store) RewriteRecord(device, collection, name string, value any) error 
 	if !validRecordName(collection) || !validRecordName(name) {
 		return errors.New("site: invalid record name")
 	}
-	return s.locked(device, func(*deviceState) (bool, error) {
+	return s.locked(device, func(state *deviceState) (bool, error) {
+		if s.remote != nil && (s.claim == "" || state.Claim != s.claim) {
+			return false, errJournalHeld
+		}
 		dir := filepath.Join(s.deviceDir(device), collection)
 		if _, err := os.Stat(filepath.Join(dir, name+".json")); os.IsNotExist(err) {
 			return false, nil
