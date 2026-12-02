@@ -88,6 +88,9 @@ func (read *reader) get(from *url.URL, link string, result any) (*url.URL, error
 		return nil, ErrDiscovery
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+		return nil, ErrAuthenticationDenied
+	}
 	if response.StatusCode != http.StatusOK {
 		return nil, ErrDiscovery
 	}
@@ -113,7 +116,10 @@ func (read *reader) members(from *url.URL, link string) ([]string, error) {
 			return nil, ErrDiscovery
 		}
 		pages[endpoint.String()] = true
-		if _, err = read.get(from, link, &page); err != nil || page.Members == nil {
+		if _, err = read.get(from, link, &page); err != nil {
+			return nil, err
+		}
+		if page.Members == nil {
 			return nil, ErrDiscovery
 		}
 		if page.Count != nil {
