@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"time"
@@ -97,19 +98,19 @@ func qualifiedHandler(settings settings, collectors map[string]*collector.FleetC
 		}
 		target, found := targets[query.Get("target")]
 		if !found || query.Get("revision") != target.assignment.Revision() {
-			http.Error(writer, "qualified source unavailable", http.StatusServiceUnavailable)
+			qualifiedUnavailable(writer, collector.QualifiedSelectionMismatch)
 			return
 		}
 		ctx, cancel := context.WithTimeout(request.Context(), timeout)
 		defer cancel()
 		metrics, err := target.collector.CollectQualified(ctx, target.assignment, guard, target.maxAge)
 		if err != nil {
-			http.Error(writer, "qualified source unavailable", http.StatusServiceUnavailable)
+			qualifiedUnavailable(writer, err)
 			return
 		}
 		registry := prometheus.NewRegistry()
 		if registry.Register(bufferedMetrics(metrics)) != nil {
-			http.Error(writer, "qualified source unavailable", http.StatusServiceUnavailable)
+			qualifiedUnavailable(writer, nil)
 			return
 		}
 		families, err := registry.Gather()
@@ -131,8 +132,20 @@ func qualifiedHandler(settings settings, collectors map[string]*collector.FleetC
 				}
 			}
 		}
-		if err != nil || ctx.Err() != nil || guard.Check() != nil || request.TLS == nil || !qualifiedClient(*request.TLS, listener.ClientURISAN) {
-			http.Error(writer, "qualified source unavailable", http.StatusServiceUnavailable)
+		if err != nil {
+			qualifiedUnavailable(writer, nil)
+			return
+		}
+		if ctx.Err() != nil {
+			qualifiedUnavailable(writer, collector.QualifiedDeadline)
+			return
+		}
+		if guard.Check() != nil {
+			qualifiedUnavailable(writer, collector.QualifiedGuardChanged)
+			return
+		}
+		if request.TLS == nil || !qualifiedClient(*request.TLS, listener.ClientURISAN) {
+			qualifiedUnavailable(writer, collector.QualifiedCallerDenied)
 			return
 		}
 		writer.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
@@ -151,11 +164,12 @@ func qualifiedHandler(settings settings, collectors map[string]*collector.FleetC
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil || !qualifiedClient(*r.TLS, listener.ClientURISAN) {
+			log.Printf("qualified request failed: reason=%s", collector.QualifiedFailureReason(collector.QualifiedCallerDenied))
 			http.Error(w, "qualified caller denied", http.StatusForbidden)
 			return
 		}
 		if guard.Check() != nil {
-			http.Error(w, "qualified source unavailable", http.StatusServiceUnavailable)
+			qualifiedUnavailable(w, collector.QualifiedGuardChanged)
 			return
 		}
 		mux.ServeHTTP(w, r)
@@ -169,4 +183,9 @@ func (metrics bufferedMetrics) Collect(output chan<- prometheus.Metric) {
 	for _, metric := range metrics {
 		output <- metric
 	}
+}
+
+func qualifiedUnavailable(w http.ResponseWriter, err error) {
+	log.Printf("qualified request failed: reason=%s", collector.QualifiedFailureReason(err))
+	http.Error(w, "qualified source unavailable", http.StatusServiceUnavailable)
 }

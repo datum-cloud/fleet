@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"os"
@@ -295,3 +296,89 @@ func TestFleetQualifiedNonfiniteAndMissing(t *testing.T) {
 	}
 }
 func floatPointer(value float64) *float64 { return &value }
+
+func TestFleetQualifiedDiagnosticReasons(t *testing.T) {
+	for _, scenario := range []struct {
+		name   string
+		reason QualifiedFailure
+	}{
+		{"busy", QualifiedBusy}, {"prior", QualifiedPriorAuthBlock}, {"guard", QualifiedGuardChanged},
+		{"selection", QualifiedSelectionMismatch}, {"observation", QualifiedObservationFailed},
+		{"identity", QualifiedPhysicalIdentity}, {"association", QualifiedAssociations},
+		{"sensor", QualifiedSensorTuple}, {"final read", QualifiedFinalReadFailed},
+		{"final uuid", QualifiedPhysicalIdentity}, {"deadline", QualifiedDeadline},
+		{"auth401", QualifiedCurrentAuthBlock}, {"auth403", QualifiedCurrentAuthBlock},
+		{"final auth", QualifiedCurrentAuthBlock},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			f := newQualifiedFixture(t)
+			calls, systems := 0, 0
+			original := f.collector.client.Transport
+			f.collector.client.Transport = fleetRoundTripper(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.URL.Path == f.assignment.SystemPath {
+					systems++
+				}
+				if scenario.name == "observation" || (scenario.name == "final read" && systems == 2) {
+					return nil, fmt.Errorf("synthetic-secret URL https://private.invalid assignment certificate pin")
+				}
+				if scenario.name == "auth401" || scenario.name == "auth403" || (scenario.name == "final auth" && systems == 2) {
+					status := 401
+					if scenario.name == "auth403" {
+						status = 403
+					}
+					return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("synthetic-secret")), Header: make(http.Header)}, nil
+				}
+				if scenario.name == "final uuid" && systems == 2 {
+					f.responses[f.assignment.SystemPath] = `{"UUID":"00000000-0000-4000-8000-000000000002"}`
+				}
+				return original.RoundTrip(r)
+			})
+			ctx := context.Background()
+			switch scenario.name {
+			case "busy":
+				f.collector.gate <- struct{}{}
+				defer func() { <-f.collector.gate }()
+			case "prior":
+				f.collector.authBlocked = true
+			case "guard":
+				f.guard.Invalidate()
+			case "selection":
+				f.assignment.SystemPath = "/redfish/v1/Systems/Other"
+			case "identity":
+				f.responses[f.assignment.SystemPath] = `{"UUID":"synthetic-secret"}`
+			case "association":
+				f.assignment.ThermalPath = "/redfish/v1/Chassis/Other/Thermal"
+			case "sensor":
+				f.assignment.Sensors[0].Name = "synthetic-secret"
+			case "deadline":
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			metrics, err := f.collect(ctx)
+			if err != scenario.reason || len(metrics) != 0 || err.Error() != "hardware collection unavailable" {
+				t.Fatalf("reason=%s want=%s metrics=%d", QualifiedFailureReason(err), QualifiedFailureReason(scenario.reason), len(metrics))
+			}
+			if scenario.name == "busy" || scenario.name == "prior" || scenario.name == "guard" || scenario.name == "selection" {
+				if calls != 0 {
+					t.Fatal("preflight failure read BMC")
+				}
+			}
+			if scenario.reason == QualifiedCurrentAuthBlock {
+				previous := calls
+				if _, err = f.collect(context.Background()); err != QualifiedPriorAuthBlock || calls != previous {
+					t.Fatal("auth block retried")
+				}
+			}
+		})
+	}
+}
+
+func TestFleetQualifiedUnknownDiagnostic(t *testing.T) {
+	for _, err := range []error{nil, fmt.Errorf("synthetic-secret"), QualifiedFailure(255)} {
+		if QualifiedFailureReason(err) != "unknown" {
+			t.Fatal("unbounded reason")
+		}
+	}
+}

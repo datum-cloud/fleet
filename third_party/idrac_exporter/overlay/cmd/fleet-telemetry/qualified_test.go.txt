@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -268,5 +270,50 @@ func TestQualifiedRejectsLegacyLeaseAndAPIConfiguration(t *testing.T) {
 				t.Fatal("invalid startup contacted hardware")
 			}
 		})
+	}
+}
+
+func TestQualifiedDiagnosticLoggingAndGenericHTTP(t *testing.T) {
+	var logs bytes.Buffer
+	oldWriter, oldFlags, oldPrefix := log.Writer(), log.Flags(), log.Prefix()
+	log.SetOutput(&logs)
+	log.SetFlags(0)
+	log.SetPrefix("")
+	defer func() { log.SetOutput(oldWriter); log.SetFlags(oldFlags); log.SetPrefix(oldPrefix) }()
+	for _, err := range []error{fmt.Errorf("synthetic-secret target URL assignment BMC certificate pin"), collector.QualifiedFailure(255), collector.QualifiedFinalReadFailed, collector.QualifiedPhysicalIdentity} {
+		logs.Reset()
+		response := httptest.NewRecorder()
+		qualifiedUnavailable(response, err)
+		if response.Code != 503 || response.Body.String() != "qualified source unavailable\n" {
+			t.Fatal("diagnostic exposed over HTTP")
+		}
+		if logs.String() != "qualified request failed: reason="+collector.QualifiedFailureReason(err)+"\n" {
+			t.Fatal("unexpected log fields")
+		}
+	}
+	f := newQualifiedHTTPFixture(t)
+	for _, scenario := range []string{"selection", "caller", "guard"} {
+		logs.Reset()
+		response := httptest.NewRecorder()
+		reason, code := "selection_mismatch", 503
+		switch scenario {
+		case "selection":
+			f.handler.ServeHTTP(response, httptest.NewRequest("GET", "/scrape/qualified?target=synthetic-secret&revision=synthetic-secret", nil))
+		case "caller":
+			reason, code = "caller_denied", 403
+			f.secure.ServeHTTP(response, httptest.NewRequest("GET", f.path(), nil))
+		case "guard":
+			reason = "immutable_guard_changed"
+			if err := os.WriteFile(f.assignmentFile, []byte("synthetic-secret"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			f.handler.ServeHTTP(response, httptest.NewRequest("GET", f.path(), nil))
+		}
+		if response.Code != code || f.bmcCalls.Load() != 0 || logs.String() != "qualified request failed: reason="+reason+"\n" {
+			t.Fatal("unsafe preflight diagnostic", response.Code)
+		}
+		if code == 503 && response.Body.String() != "qualified source unavailable\n" {
+			t.Fatal("non-generic failure")
+		}
 	}
 }

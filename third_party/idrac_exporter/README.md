@@ -286,3 +286,41 @@ Already accepted samples queued downstream retain their original labels and
 timestamps. The exporter does not reauthorize queued data or fence history.
 Control-plane registration/removal, live hardware qualification, transport
 acceptance, and customer query isolation remain separate rollout work.
+
+### Internal failure diagnostics
+
+Qualified request failures log one fixed `qualified request failed: reason=...`
+message through the process logger. Reasons are bounded constants:
+`selection_mismatch`, `busy`, `prior_auth_block`, `current_auth_block`,
+`immutable_guard_changed`, `observation_failed`, `physical_identity_mismatch`,
+`association_mismatch`, `sensor_tuple_mismatch`, `final_identity_read_failed`,
+`deadline_or_cancellation`, `caller_denied`, or `unknown`. Unknown errors never
+supply log text. No target, URL, assignment, raw error, BMC response, credential,
+certificate, or pin is logged. These reasons add no metric, label, marker, or
+endpoint; qualified 503 responses remain `qualified source unavailable`.
+Caller denial retains its generic 403 response and occurs before BMC access.
+
+A failed final System read is distinct from a successfully decoded but mismatched
+UUID. A new BMC 401/403 takes precedence over read/deadline classification and
+permanently blocks later collection in this process; subsequent attempts report
+`prior_auth_block` without BMC reads. There are no new retries. Diagnostics report
+the first rejecting check, not all concurrent failures. `observation_failed`
+intentionally groups transport, decoding, and existing bounded-reader failures.
+Messages have bounded content, but are emitted per rejected request and are not
+rate limited. A successful `/healthz` probe does not establish that a later
+qualified scrape will pass selection, source, or final checks.
+
+Validated locally on 2026-12-01 with Go 1.27.4 using:
+
+```sh
+sh hack/build-hardware-telemetry.sh /tmp/fleet-hardware-telemetry-diagnostics /tmp/fleet-telemetry-idrac-v3.1.0
+```
+
+The pinned export, formatting/dependency checks, all three synthetic package
+suites with the race detector, and binary build passed. Added tests cover reason
+classification, unknown-error redaction, generic 503 bodies, caller denial without
+BMC reads, final read versus UUID failures, and permanent 401/403 blocking.
+Fleet-side `go test -race ./internal/hardwarequalification ./internal/devicehardwaremetrics ./internal/devicehardwarepublisher` also passed (cached).
+No live BMC calls or staging rollout were performed. These diagnostics require
+adversarial and human review before staging rollout; synthetic validation does
+not diagnose the current live failure or establish deployment acceptance.
