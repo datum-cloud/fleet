@@ -81,7 +81,7 @@ type DeviceSpec struct {
 	ModelShape          *ModelShape          `json:"modelShape,omitempty"`
 	AssetTag            string               `json:"assetTag,omitempty"`
 	ProviderHostRef     *ExternalReference   `json:"providerHostRef,omitempty"`
-	Components          []Component          `json:"components,omitempty"`
+	Components          []InstalledComponent `json:"components,omitempty"`
 	InternalMappings    []InternalMapping    `json:"internalMappings,omitempty"`
 	ServiceAssociations []ServiceAssociation `json:"serviceAssociations,omitempty"`
 	TopologyAuthority   string               `json:"topologyAuthority,omitempty"`
@@ -197,7 +197,7 @@ type DeviceList struct {
 
 func addKnown(s *runtime.Scheme) error {
 	s.AddKnownTypes(GroupVersion, &Manufacturer{}, &ManufacturerList{}, &DeviceType{}, &DeviceTypeList{})
-	s.AddKnownTypes(GroupVersion, &Site{}, &SiteList{}, &DeviceClaim{}, &DeviceClaimList{}, &Device{}, &DeviceList{}, &Facility{}, &FacilityList{}, &Rack{}, &RackList{}, &Cable{}, &CableList{}, &PowerFeed{}, &PowerFeedList{})
+	s.AddKnownTypes(GroupVersion, &Site{}, &SiteList{}, &DeviceClaim{}, &DeviceClaimList{}, &Device{}, &DeviceList{}, &Facility{}, &FacilityList{}, &Rack{}, &RackList{}, &Cable{}, &CableList{}, &PowerPanel{}, &PowerPanelList{}, &PowerFeed{}, &PowerFeedList{})
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil
 }

@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -26,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
+	strictyaml "sigs.k8s.io/yaml"
 )
 
 var (
@@ -39,13 +41,17 @@ func loadCRDs(t *testing.T) map[string]*extensionsv1.CustomResourceDefinition {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096)
+	reader := yaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(data)))
 	out := map[string]*extensionsv1.CustomResourceDefinition{}
 	for {
 		var crd extensionsv1.CustomResourceDefinition
-		if err := decoder.Decode(&crd); err == io.EOF {
+		document, err := reader.Read()
+		if err == io.EOF {
 			return out
 		} else if err != nil {
+			t.Fatal(err)
+		}
+		if err := strictyaml.UnmarshalStrict(document, &crd); err != nil {
 			t.Fatal(err)
 		}
 		if crd.Name != "" {
@@ -57,8 +63,8 @@ func loadCRDs(t *testing.T) map[string]*extensionsv1.CustomResourceDefinition {
 
 func TestInventoryCRDContract(t *testing.T) {
 	crds := loadCRDs(t)
-	if len(crds) != 9 || crds["Manufacturer"] == nil || crds["DeviceType"] == nil || crds["Site"] == nil || crds["DeviceClaim"] == nil || crds["Device"] == nil {
-		t.Fatalf("got %d CRDs, want six physical kinds, Site and two catalog kinds", len(crds))
+	if len(crds) != 10 || crds["PowerPanel"] == nil || crds["Manufacturer"] == nil || crds["DeviceType"] == nil || crds["Site"] == nil || crds["DeviceClaim"] == nil || crds["Device"] == nil {
+		t.Fatalf("got %d CRDs, want seven physical kinds, Site and two catalog kinds", len(crds))
 	}
 	for kind, crd := range crds {
 		if crd.Spec.Group != GroupVersion.Group || crd.Name != crd.Spec.Names.Plural+"."+GroupVersion.Group || crd.Spec.Scope != extensionsv1.NamespaceScoped {
@@ -349,7 +355,7 @@ func TestRetiredFieldsArePruned(t *testing.T) {
 	if errs := admit(t, "Device", legacy, nil); len(errs) > 0 {
 		t.Fatalf("pruned legacy device rejected: %v", errs)
 	}
-	for _, kind := range []string{"DeviceClaim", "Facility", "Site", "Rack", "Cable", "PowerFeed", "Manufacturer", "DeviceType"} {
+	for _, kind := range []string{"DeviceClaim", "Facility", "Site", "Rack", "Cable", "PowerPanel", "PowerFeed", "Manufacturer", "DeviceType"} {
 		var schema apiextensions.JSONSchemaProps
 		if err := extensionsv1.Convert_v1_JSONSchemaProps_To_apiextensions_JSONSchemaProps(loadCRDs(t)[kind].Spec.Versions[0].Schema.OpenAPIV3Schema, &schema, nil); err != nil {
 			t.Fatal(err)
