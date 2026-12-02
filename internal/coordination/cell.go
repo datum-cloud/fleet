@@ -26,6 +26,8 @@ var ErrNotDelivered = errors.New("coordination: the handoff is not an assignment
 // read only its own handoff; the observer is the only writer of handoff
 // status, and reports only what the site store holds.
 type Cell struct {
+	Enrollment    *site.MemberEnrollment
+	memberLedger  string
 	MemberHandoff string
 	ReadBoot      func(context.Context) (*CommissioningBoot, error)
 	fixtureSeeds  bool // Enabled only by in-package tests; never configurable by a deployment.
@@ -73,7 +75,57 @@ func (c *Cell) assignment(object *unstructured.Unstructured) (site.Assignment, S
 	if c.Member != nil && (c.Member.Cell != c.Name || !c.Member.Accepts(assignment)) {
 		return site.Assignment{}, spec, ErrNotDelivered
 	}
+	if e := c.Enrollment; e != nil && (c.Member == nil || *c.Member != e.RetainedBinding() || !e.AcceptsSnapshot(assignment)) {
+		return site.Assignment{}, spec, ErrNotDelivered
+	}
 	return assignment, spec, nil
+}
+
+// SelectMember treats a delivered name as a lookup hint, never as enrollment.
+func (c *Cell) SelectMember(ctx context.Context, name, ledger, root, project string, observer bool) (*site.Store, error) {
+	obj, err := c.api().Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	spec, err := decode(obj, nil)
+	if err != nil || spec.Cell != c.Name || obj.GetLabels()[CellLabel] != c.Name || obj.GetDeletionTimestamp() != nil {
+		return nil, ErrNotDelivered
+	}
+	entry, store, err := site.SelectMember(ledger, root, project, c.Name, spec.Device)
+	if err != nil {
+		return nil, err
+	}
+	selected := *c
+	binding := entry.RetainedBinding()
+	selected.Member = &binding
+	selected.Enrollment = &entry
+	selected.memberLedger = ledger
+	selected.MemberHandoff = name
+	switch obj.GetLabels()[RoleLabel] {
+	case RoleAssignment:
+		if _, _, err := selected.assignment(obj); err != nil {
+			return nil, err
+		}
+	case RoleReport:
+		if !observer || name != ReportName(spec.Device) || spec.AssignmentJSON != "" {
+			return nil, ErrNotDelivered
+		}
+		selected.MemberHandoff = ""
+	default:
+		return nil, ErrNotDelivered
+	}
+	*c = selected
+	return store, nil
+}
+
+func (c *Cell) revalidateMember(store *site.Store) error {
+	if c.Enrollment == nil {
+		return nil
+	}
+	if c.Member == nil || *c.Member != c.Enrollment.RetainedBinding() {
+		return ErrNotDelivered
+	}
+	return store.RevalidateMember(c.memberLedger, *c.Enrollment)
 }
 
 // Work runs the named handoff's assignment through the site runner. A
@@ -102,6 +154,9 @@ func (c *Cell) WorkWithRunner(ctx context.Context, name string, store *site.Stor
 		return ErrBootstrapUnsupported
 	}
 	if c.Member != nil {
+		if err := c.revalidateMember(store); err != nil {
+			return err
+		}
 		if store == nil || !store.BoundTo(*c.Member) {
 			return ErrNotDelivered
 		}
@@ -120,7 +175,7 @@ func (c *Cell) WorkWithRunner(ctx context.Context, name string, store *site.Stor
 		return ErrNotDelivered
 	}
 	if c.Member != nil {
-		if err := store.RetainCommissioning(assignment); err != nil {
+		if err := c.revalidateMember(store); err != nil {
 			return err
 		}
 	}
@@ -221,6 +276,9 @@ func (c *Cell) Publish(ctx context.Context, object *unstructured.Unstructured, s
 }
 
 func (c *Cell) publish(ctx context.Context, object *unstructured.Unstructured, store *site.Store, results *site.Results, declared *DeliveryDeclaration) error {
+	if err := c.revalidateMember(store); err != nil {
+		return err
+	}
 	observation := Observation{Cell: c.Name}
 	var device string
 	switch object.GetLabels()[RoleLabel] {
@@ -255,12 +313,6 @@ func (c *Cell) publish(ctx context.Context, object *unstructured.Unstructured, s
 				return ErrNotDelivered
 			}
 			observation.ProviderProject, observation.DeviceUID, observation.Delivery = c.Member.Project, c.Member.UID, nil
-			if c.ReadBoot != nil {
-				boot, err := c.ReadBoot(ctx)
-				if err == nil {
-					observation.CommissioningBoot = boot
-				}
-			}
 		}
 	default:
 		return ErrNotDelivered
@@ -275,6 +327,22 @@ func (c *Cell) publish(ctx context.Context, object *unstructured.Unstructured, s
 			return ErrNotDelivered
 		}
 		observation.Fence.RecoveryDigest = report.RecoveryDigest
+		if c.ReadBoot != nil {
+			boot, err := c.ReadBoot(ctx)
+			if validationErr := c.revalidateMember(store); validationErr != nil {
+				return validationErr
+			}
+			latest, readErr := store.PeekFence(device)
+			if readErr != nil {
+				return readErr
+			}
+			if latest != report {
+				return errors.New("coordination: fence changed during boot observation")
+			}
+			if err == nil {
+				observation.CommissioningBoot = boot
+			}
+		}
 	}
 	observation.ObservedAt = c.now()
 	data, err := json.Marshal(CellStatus{Observation: &observation})

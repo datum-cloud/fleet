@@ -98,6 +98,10 @@ func (binding MemberBinding) Accepts(assignment Assignment) bool {
 }
 
 func (s *Store) RetainCommissioning(assignment Assignment) error {
+	return s.retainCommissioning(assignment, nil)
+}
+
+func (s *Store) retainCommissioning(assignment Assignment, authorize func() error) error {
 	if err := assignment.Validate(); err != nil {
 		return err
 	}
@@ -108,7 +112,40 @@ func (s *Store) RetainCommissioning(assignment Assignment) error {
 	if assignment.InputDigest != "sha256:"+hex.EncodeToString(sum[:]) {
 		return errors.New("site: altered commissioning inputs")
 	}
+	var publication *os.File
+	defer func() {
+		if publication != nil {
+			publication.Close()
+		}
+	}()
 	return s.locked(assignment.Device, func(state *deviceState) (bool, error) {
+		if s.binding.EnrollmentID != "" {
+			if s.memberLedger == "" {
+				return false, errors.New("site: missing member ledger")
+			}
+			var err error
+			publication, err = os.Open(filepath.Join(s.memberLedger, "owner.lock"))
+			if err != nil {
+				return false, err
+			}
+			if err := unix.Flock(int(publication.Fd()), unix.LOCK_SH); err != nil {
+				return false, err
+			}
+			entries, err := readLedger(s.memberLedger)
+			if err != nil {
+				return false, err
+			}
+			if !slices.ContainsFunc(entries, func(entry MemberEnrollment) bool {
+				return s.BoundTo(entry.RetainedBinding()) && entry.AcceptsSnapshot(assignment)
+			}) {
+				return false, errors.New("site: current owner decision does not authorize admission")
+			}
+		}
+		if authorize != nil {
+			if err := authorize(); err != nil {
+				return false, err
+			}
+		}
 		if assignment.Fence < state.Fence {
 			return false, ErrStaleFence
 		}
@@ -133,16 +170,19 @@ func (s *Store) RetainCommissioning(assignment Assignment) error {
 // fences after a restart. Each Device has its own directory, lock and state
 // file, so work on one Device never waits for another.
 type Store struct {
-	binding *MemberBinding
-	root    string
-	now     func() time.Time
+	memberLedger string
+	stateFlock   func(int, int) error
+	binding      *MemberBinding
+	root         string
+	now          func() time.Time
 }
 
 type MemberBinding struct {
-	Device  string `json:"device"`
-	UID     string `json:"deviceUID"`
-	Cell    string `json:"cell"`
-	Project string `json:"providerProject"`
+	EnrollmentID string `json:"enrollmentID,omitempty"`
+	Device       string `json:"device"`
+	UID          string `json:"deviceUID"`
+	Cell         string `json:"cell"`
+	Project      string `json:"providerProject"`
 }
 
 func (s *Store) BoundTo(binding MemberBinding) bool {
@@ -176,7 +216,7 @@ func OpenStore(root string, now func() time.Time) (*Store, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Store{root: root, now: now}, nil
+	return &Store{root: root, now: now, stateFlock: unix.Flock}, nil
 }
 
 // deviceDir is the Device's directory. Device names a Device as
@@ -204,7 +244,7 @@ func (s *Store) locked(device string, change func(*deviceState) (bool, error)) e
 		return err
 	}
 	defer lock.Close()
-	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
+	if err := s.stateFlock(int(lock.Fd()), unix.LOCK_EX); err != nil {
 		return err
 	}
 	state := &deviceState{}

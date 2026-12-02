@@ -1,0 +1,78 @@
+# Commissioning member enrollment
+
+The [physical route](site-execution.md) delivers custody work, not enrollment.
+Neither inventory registration, discovery, nor a handoff authorizes first contact.
+At this revision no controller decides initial site ownership. The explicit
+runtime producer is `fleet-member-enroll`, run by the site owner, not the worker:
+
+```sh
+fleet-member-enroll -ledger /owner/enrollments -journal /retained/site < decision.json
+```
+
+Example decision (synthetic; no credential material):
+
+```json
+{"binding":{"providerProject":"provider-example","cell":"cell-a","device":"assets/server-a","deviceUID":"device-uid-a"},"target":{"device":"assets/server-a","endpoint":"https://192.0.2.1:443","systemID":"System.1","systemUUID":"00000000-0000-4000-8000-000000000001"},"credentialNamespace":"site-credentials","credentialUID":"secret-uid-a","approvedPin":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reviewedJournalSHA256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+```
+
+The digest covers the exact existing `state.json` bytes. The owner independently
+verifies project, cell, Device incarnation, hardware, pin, Secret UID, previous
+custody and exclusive access. Provision the owner-only ledger directory and its
+`confirmed.json` (`[]`) **once**, on durable storage outside the journal mount.
+Write access to this directory is owner authority. The member receives it
+read-only; never grant workers an alternate writable path, or mount another
+site's volumes. Retain the ledger and journal together; prohibit rollbacks.
+Both selection and confirmation reject equal or nested storage roots, including
+symlink aliases, before writing anything. Keep mount topology and directory
+ancestors under trusted control; path checks do not enforce mount policy.
+
+All owner edits (including removal and replacement) must serialize on
+`transition.lock` before reading the ledger and take `owner.lock` exclusively
+across atomic ledger publication. Both are stable lock files: do not unlink,
+replace, or use a file mount for either lock or the ledger JSON. Confirmation
+takes the transition lock, device run lock and journal state lock in that order;
+it releases the state lock before taking the publication lock. No writer may
+wait for a device lock while holding the publication lock.
+
+Commissioning and Resolve admission take the device state lock first, then
+open the existing publication lock read-only and take a shared lock. They
+read the current decision under both locks, match its digest to the retained
+binding and check the assignment snapshot. The publication lock stays held
+through the journal commit, including on an identical admission retry. Thus
+an owner edit can finish while admission is waiting for the state lock, but
+cannot change the decision between the locked check and commit. This orders
+admission against publication; removal does not cancel already admitted work.
+Fence-only recovery checks cancellation and the assignment deadline under both
+locks. A recovery that expires while waiting does not change the journal.
+
+Confirmation requires a matching existing
+binding and settled fences, rejects unknown or active operation history and
+colliding identities, then stamps the decision digest without resetting fences.
+Only after that does it atomically publish the ledger. A crash between writes
+leaves the device unavailable: reconcile from owner evidence. Do not erase the
+journal. An exact committed retry verifies its binding without rewriting it.
+
+The commissioning binary takes `site-worker --cell CELL --handoff NAME` or
+`site-observer --cell CELL --handoff NAME`. Both select from `FLEET_MEMBER_LEDGER`
+under `FLEET_SITE_PROJECT` and `FLEET_COMMISSIONING_CELL`, then open the bound
+store at `FLEET_SITE_STATE`. Before admission the observer can select by the
+fence report's own name. Only the handoff name varies by invocation. Workers
+use target-free site DHCP settings in `FLEET_REDFISH_ENROLLMENT`. A hardware
+reader gets the derived Device Secret by name, checks annotations, Secret UID
+and approved pin, and uses the enrolled endpoint and Redfish System. Recovery
+to None needs no BMC credential. Confirmation does not dispatch work.
+Selection is not a continuing grant: each member observer pass and worker
+admission, including fence-only recovery, checks the exact decision against
+the current ledger and bound journal. If the decision, seen or stopped fence,
+or recovery proof changes during boot observation, no report is published
+from that read; a subsequent pass must observe again.
+
+Run the offline regression suites with `go test -race ./internal/site/... ./internal/coordination ./cmd/fleet-multiplane ./cmd/fleet-member-enroll`.
+
+**Not deployed or qualified:** initial journal genesis for newly acquired or
+missing hardware, occupied-journal migration, automatic owner approval, a
+physical dispatcher/launcher and exact-name RBAC, boot artifacts and receipt
+services. Separate trusted site mounts, backup and access policy are rollout
+prerequisites. Do not synthesize a zero fence to enable enrollment. Offline
+tests run two synthetic Devices through the same worker path without a cluster
+or hardware; they do not prove a working physical Deployment.

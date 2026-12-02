@@ -71,8 +71,8 @@ func run() error {
 	if err := fs.Parse(os.Args[2:]); err != nil {
 		return err
 	}
-	device := os.Getenv("FLEET_COMMISSIONING_DEVICE")
-	if memberProfile != "" && (memberProfile != "commissioning" || (os.Args[1] != "site-worker" && os.Args[1] != "site-observer") || !redfishMode() || *kubeconfig != "" || device == "" || *cell == "" || *cell != os.Getenv("FLEET_COMMISSIONING_CELL")) {
+	ledger := os.Getenv("FLEET_MEMBER_LEDGER")
+	if memberProfile != "" && (memberProfile != "commissioning" || (os.Args[1] != "site-worker" && os.Args[1] != "site-observer") || !redfishMode() || *kubeconfig != "" || ledger == "" || *handoff == "" || *cell == "" || *cell != os.Getenv("FLEET_COMMISSIONING_CELL")) {
 		return errors.New("unsupported member command or enrollment")
 	}
 	switch os.Args[1] {
@@ -168,23 +168,18 @@ func run() error {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	var store *site.Store
-	binding := site.MemberBinding{Device: device, Cell: *cell, Project: os.Getenv("FLEET_SITE_PROJECT"), UID: os.Getenv("FLEET_COMMISSIONING_DEVICE_UID")}
+	cellView := &coordination.Cell{API: api, Namespace: coordinationNamespace, Name: *cell}
 	if memberProfile == "commissioning" {
-		store, err = site.OpenRetainedStore(os.Getenv("FLEET_SITE_STATE"), binding)
+		store, err = cellView.SelectMember(ctx, *handoff, ledger, os.Getenv("FLEET_SITE_STATE"), os.Getenv("FLEET_SITE_PROJECT"), os.Args[1] == "site-observer")
 	} else {
 		store, err = openStore()
 	}
 	if err != nil {
 		return err
 	}
-	cellView := &coordination.Cell{API: api, Namespace: coordinationNamespace, Name: *cell}
-	if memberProfile == "commissioning" {
-		cellView.Member = &binding
-		cellView.MemberHandoff = *handoff
-	}
 	if os.Args[1] == "site-observer" {
 		if memberProfile == "commissioning" {
-			cellView.ReadBoot, err = memberBootReader(cfg, binding)
+			cellView.ReadBoot, err = memberBootReader(cfg, cellView.Enrollment)
 			if err != nil {
 				return err
 			}
@@ -216,7 +211,7 @@ func run() error {
 
 func runSiteWorker(ctx context.Context, config *rest.Config, cell *coordination.Cell, handoff string, store *site.Store) error {
 	return cell.WorkWithRunner(ctx, handoff, store, func() (*site.Runner, error) {
-		runner, err := siteRunner(ctx, config, cell.Name, store)
+		runner, err := siteRunner(ctx, config, cell.Name, store, cell.Enrollment)
 		if err != nil {
 			return nil, err
 		}
