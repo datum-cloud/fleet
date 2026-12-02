@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	"go.datum.net/fleet/internal/bmcdiscovery"
@@ -30,6 +31,7 @@ func CredentialSecretName(device string) string {
 // the contract BMC discovery uses, naming this Device in this project, and
 // the approved pin comes from it.
 type SecretCredentials struct {
+	Approved  *MemberEnrollment
 	Reader    client.Reader
 	Namespace string
 	// Project is the provider project the Devices belong to.
@@ -37,13 +39,20 @@ type SecretCredentials struct {
 }
 
 func (s SecretCredentials) Lookup(ctx context.Context, device string) (bmcdiscovery.Credential, bool, error) {
+	if a := s.Approved; a != nil && (a.Binding.Device != device || a.Binding.Project != s.Project || a.CredentialNamespace != s.Namespace) {
+		return bmcdiscovery.Credential{}, false, errors.New("credential outside approved enrollment")
+	}
 	secret := &corev1.Secret{}
 	if err := s.Reader.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: CredentialSecretName(device)}, secret); apierrors.IsNotFound(err) {
 		return bmcdiscovery.Credential{}, false, nil
 	} else if err != nil {
 		return bmcdiscovery.Credential{}, false, err
 	}
-	return bmcdiscovery.CredentialFor([]corev1.Secret{*secret}, s.Project, device)
+	cred, found, err := bmcdiscovery.CredentialFor([]corev1.Secret{*secret}, s.Project, device)
+	if a := s.Approved; a != nil && (string(secret.UID) != a.CredentialUID || cred.Pin != a.Pin || secret.DeletionTimestamp != nil) {
+		return bmcdiscovery.Credential{}, false, errors.New("credential identity changed")
+	}
+	return cred, found, err
 }
 
 // StaticTargets is a site's explicit enrollment, keyed by

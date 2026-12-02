@@ -286,7 +286,15 @@ func (r *Runner) Fence(ctx context.Context, assignment Assignment) error {
 		if !r.now().Before(assignment.Deadline) {
 			return context.DeadlineExceeded
 		}
-		if err := r.Store.RetainCommissioning(assignment); err != nil {
+		if err := r.Store.retainCommissioning(assignment, func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !r.now().Before(assignment.Deadline) {
+				return context.DeadlineExceeded
+			}
+			return nil
+		}); err != nil {
 			return err
 		}
 	}
@@ -379,6 +387,11 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	}
 	if err := assignment.Validate(); err != nil {
 		return custody.SiteResult{}, err
+	}
+	if r.Store.binding != nil {
+		if err := r.Store.RetainCommissioning(assignment); err != nil {
+			return custody.SiteResult{}, err
+		}
 	}
 	// A redelivered assignment that already has a result returns it.
 	if stored, found, err := r.Results.Get(assignment.Device, assignment.Operation, assignment.Fence); err != nil || found {

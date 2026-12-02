@@ -116,6 +116,9 @@ a route. Never write a fence, status or worker Job to stand in for this step.
 Federated bootstrap payloads remain disabled. This path has not been qualified
 on physical hardware.
 
+See [commissioning member enrollment](member-enrollment.md) for the owner
+confirmation command, runtime selection and deployment prerequisites.
+
 ```text
                  cell Flux (one source revision, scoped identity per layer)
    ┌──────────────────┬───────────────────────┬──────────────────────────┐
