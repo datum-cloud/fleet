@@ -102,7 +102,7 @@ func TestPhysicalKindsSchemeAndAdmission(t *testing.T) {
 	records := []runtime.Object{
 		&Facility{ObjectMeta: metadata, Spec: FacilitySpec{PhysicalMetadata: common}},
 		&Rack{ObjectMeta: metadata, Spec: RackSpec{PhysicalMetadata: common, FacilityRef: LocalReference{Name: "example"}, HeightUnits: 42}},
-		&PowerFeed{ObjectMeta: metadata, Spec: PowerFeedSpec{PhysicalMetadata: common, FacilityRef: LocalReference{Name: "example"}, Terminations: []Component{{ID: "output", Name: "output", Type: "PowerOutlet"}}}},
+		&PowerFeed{ObjectMeta: metadata, Spec: PowerFeedSpec{PhysicalMetadata: common, FacilityRef: LocalReference{Name: "example"}, Terminations: []PowerFeedTermination{{ID: "output", Name: "output", Type: "PowerOutlet"}}}},
 		&Cable{ObjectMeta: metadata, Spec: CableSpec{PhysicalMetadata: common, Medium: "Power", Lanes: []CableLane{{ID: "one", A: CableEndpoint{PowerFeedRef: &LocalReference{Name: "example"}, ComponentID: "output", Position: 1}, B: CableEndpoint{DeviceRef: &LocalReference{Name: "server"}, ComponentID: "inlet", Position: 1}}}}},
 	}
 	for _, record := range records {
@@ -132,7 +132,7 @@ func TestComponentSafety(t *testing.T) {
 	device := syntheticDevice()
 	device.Spec.Interfaces = nil
 	device.Spec.TopologyAuthority = "Cable"
-	device.Spec.Components = []Component{{ID: "front", Name: "front", Type: "FrontPort"}, {ID: "rear", Name: "rear", Type: "RearPort", Positions: 2}}
+	device.Spec.Components = []InstalledComponent{{Component: Component{ID: "front", Name: "front", Type: "FrontPort"}}, {Component: Component{ID: "rear", Name: "rear", Type: "RearPort", Positions: 2}}}
 	device.Spec.InternalMappings = []InternalMapping{{From: ComponentPosition{ComponentID: "front", Position: 1}, To: ComponentPosition{ComponentID: "rear", Position: 2}}}
 	if errs := admit(t, "Device", object(t, device), nil); len(errs) != 0 {
 		t.Fatal(errs)
