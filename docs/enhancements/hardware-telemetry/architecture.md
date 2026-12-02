@@ -275,6 +275,41 @@ leader election, with `reconcileIntervalSeconds` controlling refresh. Authorized
 inventory scope is independent of Metal engagement; discovering Devices within
 configured Projects/namespaces does not discover all Projects.
 
+The implemented dedicated credential Secret supports an optional
+`data.collectionEndpoint` key (base64-encoded, as with the other Secret data).
+Its existing `endpoint` key must still exactly equal `Device.spec.bmc.endpoint`,
+and the protected credential selection must match Project name/UID and Device
+namespace/name/UID. The optional key approves a collection route; it does not
+change inventory identity or permit deriving routes from Device labels. Only the
+protected credential owner supplies it. Omission uses the inventory endpoint;
+a present empty or malformed value rejects the credential, without fallback.
+
+`collectionEndpoint` must be an HTTPS origin with a valid DNS host or IP literal
+and optional port 1–65535, without userinfo, path (including `/`), query, fragment,
+escaping, or IPv6 zone. Discovery contacts this route using the existing SPKI
+pin check before HTTP authentication, expected inventory system UUID, and bounded
+GET-only protocol. The exporter Assignment carries the collection endpoint;
+retained Device state keeps the original inventory endpoint. The renderer is
+unchanged. Duplicate inventory endpoints or UUIDs remain rejected, and duplicate
+effective collection origins across Devices are rejected before BMC contact,
+including explicit routes colliding with default routes. Origin comparison
+normalizes DNS case/trailing dots, IP spelling, and the default HTTPS port; it
+does not resolve DNS aliases or prove distinct physical destinations.
+
+Both inventory identity/endpoint and the approved route participate in input
+invalidation. Route rotation, removal, or invalidation during incomplete inventory
+withdraws the old desired target without discovering or activating a replacement.
+Removing the optional key permits the inventory endpoint again only after a
+complete inventory read and successful discovery. Durable ConfigMaps contain no
+credentials. This is desired-configuration withdrawal, not proof that an exporter
+has stopped using previously delivered configuration.
+
+Synthetic controller, TLS discovery, and integration tests cover these bindings.
+Management-to-edge reachability, gateway route provisioning, protected Secret
+delivery, and application/restarts of desired outputs remain external deployment
+responsibilities. The route binding establishes no live readiness or downstream
+Project delivery claim.
+
 This bounded telemetry refresh is separate from event-driven machine lifecycle
 reconciliation; it does not introduce polling into allocation or installation.
 Unknown credential or TLS reads suspend generated desired targets without

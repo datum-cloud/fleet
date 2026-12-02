@@ -139,6 +139,12 @@ func (controller *Controller) credentials(ctx context.Context, devices map[strin
 				return string(body)
 			}
 			value := hardwaretelemetrydiscovery.Credential{Username: decode("username"), Password: decode("password"), SPKISHA256: decode("tlsPublicKeySHA256")}
+			if _, present := data["collectionEndpoint"]; present {
+				value.Route = decode("collectionEndpoint")
+				if _, valid := hardwaretelemetrydiscovery.CollectionOrigin(value.Route); !valid {
+					continue
+				}
+			}
 			if decode("endpoint") != device.Endpoint || value.Username == "" || value.Password == "" || value.SPKISHA256 == "" {
 				continue
 			}
@@ -163,6 +169,24 @@ func conflicting(devices map[string]hardwaretelemetrydiscovery.Device) map[strin
 			} else {
 				seen[value] = key
 			}
+		}
+	}
+	return invalid
+}
+
+func conflictingRoutes(devices map[string]hardwaretelemetrydiscovery.Device, credentials map[string]selectedCredential) map[string]bool {
+	invalid := conflicting(devices)
+	seen := map[string]string{}
+	for key, device := range devices {
+		endpoint := credentials[key].value.CollectionEndpoint(device)
+		origin, valid := hardwaretelemetrydiscovery.CollectionOrigin(endpoint)
+		if !valid {
+			origin = endpoint
+		}
+		if prior, found := seen[origin]; found && prior != key {
+			invalid[key], invalid[prior] = true, true
+		} else {
+			seen[origin] = key
 		}
 	}
 	return invalid

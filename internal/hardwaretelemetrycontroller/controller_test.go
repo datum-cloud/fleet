@@ -84,7 +84,7 @@ func newFixture(t *testing.T) *fixture {
 	return fixture
 }
 
-func (fixture *fixture) discover(_ context.Context, device hardwaretelemetrydiscovery.Device, _ hardwaretelemetrydiscovery.Credential, ledger hardwaretelemetrydiscovery.Ledger) (hardwarequalification.Assignment, hardwaretelemetrydiscovery.Ledger, error) {
+func (fixture *fixture) discover(_ context.Context, device hardwaretelemetrydiscovery.Device, credential hardwaretelemetrydiscovery.Credential, ledger hardwaretelemetrydiscovery.Ledger) (hardwarequalification.Assignment, hardwaretelemetrydiscovery.Ledger, error) {
 	fixture.discoveries++
 	if fixture.discoveryError {
 		return hardwarequalification.Assignment{}, ledger, errors.New("sensitive upstream failure")
@@ -93,7 +93,7 @@ func (fixture *fixture) discover(_ context.Context, device hardwaretelemetrydisc
 		ledger.Next = map[string]uint32{hardwarequalification.TemperatureFamily: 1}
 		ledger.Entries = map[string]uint32{"sensor-one": 0}
 	}
-	assignment := hardwarequalification.Assignment{Target: device.Target, ProjectAuthority: device.ProjectAuthority, Project: device.Project, ProjectUID: device.ProjectUID, Namespace: device.Namespace, Device: device.Name, DeviceUID: device.UID, PhysicalID: device.SystemUUID, SystemUUID: device.SystemUUID, Endpoint: device.Endpoint, SystemPath: "/redfish/v1/Systems/Self", ChassisPath: "/redfish/v1/Chassis/Self", ThermalPath: "/redfish/v1/Chassis/Self/Thermal", Sensors: []hardwarequalification.SensorMapping{{Family: hardwarequalification.TemperatureFamily, Component: 0, ID: "sensor-one", Name: "CPU", Context: "CPU", Units: "celsius"}}}
+	assignment := hardwarequalification.Assignment{Target: device.Target, ProjectAuthority: device.ProjectAuthority, Project: device.Project, ProjectUID: device.ProjectUID, Namespace: device.Namespace, Device: device.Name, DeviceUID: device.UID, PhysicalID: device.SystemUUID, SystemUUID: device.SystemUUID, Endpoint: credential.CollectionEndpoint(device), SystemPath: "/redfish/v1/Systems/Self", ChassisPath: "/redfish/v1/Chassis/Self", ThermalPath: "/redfish/v1/Chassis/Self/Thermal", Sensors: []hardwarequalification.SensorMapping{{Family: hardwarequalification.TemperatureFamily, Component: 0, ID: "sensor-one", Name: "CPU", Context: "CPU", Units: "celsius"}}}
 	return assignment, ledger, nil
 }
 
