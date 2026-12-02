@@ -16,7 +16,7 @@ contains no BMC credential or installation payload. Workers never write public
 operation status. The observer still reports evidence through handoff status;
 the coordinator validates it and owns the public outcome.
 
-## Enable only for reviewed, never-used history
+## Enable from reviewed, never-used filesystem history
 
 1. Freeze new work. Verify no previous worker can reach this hardware, no
    admission, pending action or occupied allocation exists, and the owner has
@@ -39,6 +39,79 @@ the coordinator validates it and owns the public outcome.
    `unassigned` with the derived journal name and bind only the worker/observer
    service account for that Device. No list, create, patch-spec or delete grant
    is needed by either. Never reuse the initializer's identity for a worker.
+
+## Bootstrap a genuinely never-enrolled Device
+
+Use this separate owner command only when independent records establish that
+the hardware has **never** been enrolled, allocated or admitted for work. A
+missing file or a zero fence is not evidence of first use. If a disk, ledger,
+journal, cluster or its history was lost, restored or replaced, stop here.
+
+1. Freeze provider admissions, allocation, delivery, all former site writers
+   and other access to this hardware through publication. Verify idle hardware,
+   no queued effects, and exclusive custody independently. Check prior names,
+   sites, audit history and storage, not just the currently visible objects.
+   Use the existing durable owner ledger and authoritative site state root;
+   never point to fresh storage as a way to pass the checks.
+2. Use the same [private owner decision](member-enrollment.md), binding project,
+   cell, namespace/name, Device UID, BMC target, approved pin, credential UID
+   and any gateway. Omit `reviewedJournalSHA256` and `journalUID`. Add this
+   `firstUse` object (synthetic values; replace all references from your review):
+
+   ```json
+   {"exclusiveIdleFirstUse":true,"evidence":"owner-audit:example-01","deviceResourceVersion":"137","custodyUID":"example-custody-uid","custodyResourceVersion":"142"}
+   ```
+
+   Retain the complete decision in independent owner records. Verify the Fleet
+   kubeconfig targets that provider project and the site kubeconfig that cell.
+   Grant the Fleet reader GET on the Device and DeviceCustody, and LIST in the
+   Device namespace on MachineAllocations and all registered operation kinds.
+   Use the site initializer grants in step 2 of the reviewed-history path.
+3. Run once:
+
+   ```sh
+   fleet-member-enroll -bootstrap-site-journal /private/site-owner.kubeconfig \
+     -fleet-kubeconfig /private/provider-reader.kubeconfig \
+     -ledger /owner/enrollments -journal /retained/site < first-use.json
+   ```
+
+   To select an existing Secret instead of using a derived name, add
+   `-discover-credentials-in site-credentials` to this command. In this mode
+   omit `credentialNamespace`, `credentialName`, and `credentialUID` from the
+   decision; keep `approvedPin` from an independent owner review. Only the
+   owner initializer lists Secret metadata in that namespace. Exactly one
+   non-deleting Secret must have `fleet.datumapis.com/bmc-credential=true`
+   and `fleet.datumapis.com/device-project`, `fleet.datumapis.com/device-namespace`,
+   and `fleet.datumapis.com/device-name` annotations matching the decision.
+   The initializer gets that Secret by exact name and checks its UID,
+   annotations, credential format, and TLS pin before and after journal
+   initialization. It retains namespace/name/UID and approved pin, never the
+   password. Identical passwords do not associate two devices. Include Secret
+   writers in the freeze: discovery is not an atomic reservation.
+
+   Kubernetes Secret list permission can expose Secret contents even though
+   this client requests metadata. Keep this authority with the site owner,
+   never a worker. A commissioning worker needs only GET on the retained name;
+   replacement with a new UID is refused, not rediscovered. Recovery gets no
+   Secret authority. No grants are created by enrollment.
+
+   This requires a matching active Device (including endpoint and system UUID),
+   a pristine **Unverified / None** custody at fence zero and no matching
+   operations or allocations, even terminal ones. The site Device directory
+   must not exist. Under the owner transition lock the tool records the exact
+   pending decision, creates rather than adopts the Kubernetes journal, pins
+   its UID and initializes its zero-fence status. It rechecks Fleet before
+   publishing the ledger. These reads are not a cross-cluster transaction and
+   do not replace the freeze. No filesystem journal is made and no hardware
+   operation, custody verification or dispatch occurs. Grant workers only the
+   exact-name permissions described above after verifying publication.
+4. A replay is refused. On an error, keep work frozen. Preserve
+   `first-use-pending.json`, the journal (including UID/status), owner decision
+   and ledger, and reconcile against independent evidence. The pending record
+   blocks **all new enrollments in this ledger**, not existing workers. It can
+   coexist with a published decision after an interruption. Do not remove it,
+   delete the journal, repair status or switch modes to retry. There is no
+   automatic recovery or adoption for an interrupted bootstrap.
 
 ## Recovery and remaining files
 

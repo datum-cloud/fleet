@@ -242,9 +242,10 @@ var (
 
 // Runner runs assignments at one site.
 type Runner struct {
-	Site    string
-	Store   *Store
-	Results *Results
+	AuthorizeAdmission func(context.Context) error
+	Site               string
+	Store              *Store
+	Results            *Results
 	// Access checks that it is safe to reach the Device's server and opens
 	// the connection kinds use. Redfish sites use RedfishAccess; the local
 	// VM and simulator executors add their own in Increment C.
@@ -305,6 +306,9 @@ func (r *Runner) Fence(ctx context.Context, assignment Assignment) error {
 			}
 			if !r.now().Before(assignment.Deadline) {
 				return context.DeadlineExceeded
+			}
+			if r.AuthorizeAdmission != nil {
+				return r.AuthorizeAdmission(ctx)
 			}
 			return nil
 		}); err != nil {
@@ -425,7 +429,11 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		return custody.SiteResult{}, err
 	}
 	if r.Store.binding != nil {
-		if err := r.Store.RetainCommissioning(assignment); err != nil {
+		var authorize func() error
+		if r.AuthorizeAdmission != nil {
+			authorize = func() error { return r.AuthorizeAdmission(ctx) }
+		}
+		if err := r.Store.retainCommissioning(ctx, assignment, authorize); err != nil {
 			return custody.SiteResult{}, err
 		}
 	}

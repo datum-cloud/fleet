@@ -292,6 +292,30 @@ func testJournalSelection(t *testing.T, outcome string) {
 	handoff = coordination.AssignmentName(recovery)
 	cell, store, err = selectMember(worker, handoff, false)
 	must(err)
+	launch, err := cell.CurrentLaunch(ctx, ledger, "project-a", handoff)
+	must(err)
+	if launch.CredentialName != "" || launch.CredentialNamespace != "" {
+		t.Fatal("recovery requested credential")
+	}
+	cell.LaunchAccount = launch.Account
+	must(hubAPI.Resource(coordination.Resource).Namespace(ns).Delete(ctx, handoff, metav1.DeleteOptions{}))
+	must(hub.Deliver(ctx, recovery, nil))
+	priorRevision, err := journalAPI.Get(ctx, names[0], metav1.GetOptions{})
+	must(err)
+	if err := runSiteWorker(ctx, nil, cell, handoff, store); err == nil {
+		t.Fatal("old launch accepted replacement handoff")
+	}
+	unchanged, err := journalAPI.Get(ctx, names[0], metav1.GetOptions{})
+	must(err)
+	if unchanged.GetResourceVersion() != priorRevision.GetResourceVersion() {
+		t.Fatal("obsolete launch changed journal")
+	}
+	replacement, err := cell.CurrentLaunch(ctx, ledger, "project-a", handoff)
+	must(err)
+	if replacement.UID == launch.UID || replacement.Account == launch.Account || replacement.CredentialName != "" || replacement.CredentialNamespace != "" {
+		t.Fatal("invalid replacement launch")
+	}
+	cell.LaunchAccount = replacement.Account
 	if unknown || interrupted || orphan {
 		prior, err := journalAPI.Get(ctx, names[0], metav1.GetOptions{})
 		must(err)

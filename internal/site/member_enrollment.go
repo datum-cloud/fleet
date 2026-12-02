@@ -18,6 +18,8 @@ import (
 	"golang.org/x/sys/unix"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	strictjson "sigs.k8s.io/json"
 )
 
 type MemberEnrollment struct {
@@ -25,9 +27,11 @@ type MemberEnrollment struct {
 	Binding             MemberBinding  `json:"binding"`
 	Target              redfish.Target `json:"target"`
 	CredentialNamespace string         `json:"credentialNamespace"`
+	CredentialName      string         `json:"credentialName,omitempty"`
 	CredentialUID       string         `json:"credentialUID"`
 	Pin                 string         `json:"approvedPin"`
-	JournalSHA256       string         `json:"reviewedJournalSHA256"`
+	JournalSHA256       string         `json:"reviewedJournalSHA256,omitempty"`
+	FirstUse            FirstUse       `json:"firstUse,omitzero"`
 	TCPGateway          string         `json:"tcpGateway,omitempty"`
 }
 
@@ -38,6 +42,10 @@ func (entry MemberEnrollment) AcceptsSnapshot(a Assignment) bool {
 }
 
 func (entry MemberEnrollment) validate() error {
+	return entry.validateDecision(false)
+}
+
+func (entry MemberEnrollment) validateDecision(discover bool) error {
 	if entry.TCPGateway != "" {
 		if err := redfish.ValidateTCPGateway(entry.TCPGateway); err != nil {
 			return err
@@ -52,7 +60,17 @@ func (entry MemberEnrollment) validate() error {
 	invalidScope := binding.EnrollmentID != "" || len(validation.IsDNS1123Label(ns)) != 0 || len(validation.IsDNS1123Subdomain(name)) != 0 || binding.Cell == "" || binding.Project == "" || binding.UID == ""
 	invalidBMC := entry.Target.Device != binding.Device || err != nil || endpoint != entry.Target.Endpoint || !strings.HasPrefix(endpoint, "https://") || len(validation.IsDNS1123Subdomain(strings.ToLower(entry.Target.SystemID))) != 0 || uuidErr != nil || system == uuid.Nil || system.String() != entry.Target.SystemUUID || entry.Target.Console != "" || entry.Target.DiskBytes != 0
 	invalidCredential := pinErr != nil || pin != entry.Pin || len(validation.IsDNS1123Label(entry.CredentialNamespace)) != 0 || entry.CredentialUID == ""
-	if invalidScope || invalidBMC || invalidCredential || digestErr != nil || len(digest) != sha256.Size {
+	if entry.CredentialName != "" && len(validation.IsDNS1123Subdomain(entry.CredentialName)) != 0 {
+		invalidCredential = true
+	}
+	if discover {
+		invalidCredential = pinErr != nil || pin != entry.Pin || !entry.FirstUse.valid() || entry.CredentialName != "" || entry.CredentialNamespace != "" || entry.CredentialUID != ""
+	}
+	validHistory := digestErr == nil && len(digest) == sha256.Size
+	if entry.FirstUse != (FirstUse{}) {
+		validHistory = entry.JournalSHA256 == "" && entry.FirstUse.valid()
+	}
+	if invalidScope || invalidBMC || invalidCredential || !validHistory {
 		return errors.New("invalid owner enrollment decision")
 	}
 	return nil
@@ -68,13 +86,23 @@ func (entry MemberEnrollment) RetainedBinding() MemberBinding {
 func journalDigest(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
 
 func ParseMemberDecision(input io.Reader) (MemberEnrollment, error) {
+	return parseMemberDecision(input, false)
+}
+
+func ParseDiscoveryDecision(input io.Reader) (MemberEnrollment, error) {
+	return parseMemberDecision(input, true)
+}
+
+func parseMemberDecision(input io.Reader, discover bool) (MemberEnrollment, error) {
 	var entry MemberEnrollment
-	decoder := json.NewDecoder(input)
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&entry) != nil || decoder.Decode(new(any)) != io.EOF {
+	data, err := io.ReadAll(io.LimitReader(input, 65537))
+	if err != nil || len(data) > 65536 {
+		return entry, errors.New("invalid enrollment input")
+	}
+	if violations, err := strictjson.UnmarshalStrict(data, &entry); err != nil || len(violations) != 0 {
 		return entry, errors.New("invalid enrollment JSON")
 	}
-	return entry, entry.validate()
+	return entry, entry.validateDecision(discover)
 }
 
 // The owner provisions an empty [] ledger once. Missing ledgers are not initialized.
@@ -91,6 +119,9 @@ func readLedger(directory string) ([]MemberEnrollment, error) {
 	}
 	seen := map[string]bool{}
 	for _, entry := range entries {
+		if entry.FirstUse != (FirstUse{}) && entry.JournalUID == "" {
+			return nil, errors.New("first-use enrollment missing pinned journal UID")
+		}
 		if err := entry.validate(); err != nil {
 			return nil, err
 		}
@@ -133,6 +164,42 @@ func selectMember(directory, root, project, cell, device string, open func(Membe
 		}
 	}
 	return MemberEnrollment{}, nil, errors.New("member not confirmed for project and cell")
+}
+
+// WithPublishedMember orders a read-only issuer decision against owner publication.
+// It never opens, creates, or updates the worker's journal.
+var ErrNoPublishedMember = errors.New("no current owner decision")
+
+func WithPublishedMember(directory, project, cell, device string, decide func(MemberEnrollment) error) error {
+	return WithPublishedMembers(directory, project, cell, func(entries map[string]MemberEnrollment) error {
+		entry, found := entries[device]
+		if !found {
+			return ErrNoPublishedMember
+		}
+		return decide(entry)
+	})
+}
+
+func WithPublishedMembers(directory, project, cell string, decide func(map[string]MemberEnrollment) error) error {
+	lock, err := os.Open(filepath.Join(directory, "owner.lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_SH); err != nil {
+		return err
+	}
+	entries, err := readLedger(directory)
+	if err != nil {
+		return err
+	}
+	selected := make(map[string]MemberEnrollment)
+	for _, entry := range entries {
+		if entry.Binding.Project == project && entry.Binding.Cell == cell {
+			selected[entry.Binding.Device] = entry
+		}
+	}
+	return decide(selected)
 }
 
 func (s *Store) RevalidateMember(directory string, expected MemberEnrollment) error {
@@ -195,17 +262,34 @@ func separateMemberTrees(directory, root string) error {
 
 // ConfirmMember is an offline owner transition, never invoked by the worker.
 func ConfirmMember(directory, root string, entry MemberEnrollment) error {
-	return confirmMember(context.Background(), nil, directory, root, entry)
+	return confirmMember(context.Background(), nil, nil, directory, root, entry)
 }
 
 func ConfirmJournalMember(ctx context.Context, api dynamic.ResourceInterface, directory, root string, entry MemberEnrollment) error {
 	if api == nil {
 		return errors.New("journal API required")
 	}
-	return confirmMember(ctx, api, directory, root, entry)
+	return confirmMember(ctx, api, nil, directory, root, entry)
 }
 
-func confirmMember(ctx context.Context, api dynamic.ResourceInterface, directory, root string, entry MemberEnrollment) error {
+func BootstrapJournalMember(ctx context.Context, api dynamic.ResourceInterface, fleet client.Reader, directory, root string, entry MemberEnrollment) error {
+	if api == nil || fleet == nil || !entry.FirstUse.valid() {
+		return errors.New("first-use attestation and both APIs required")
+	}
+	return confirmMember(ctx, api, fleet, directory, root, entry)
+}
+
+func confirmMember(ctx context.Context, api dynamic.ResourceInterface, fleet client.Reader, directory, root string, entry MemberEnrollment) error {
+	if entry.CredentialName != "" {
+		return errors.New("named credential requires verified discovery")
+	}
+	return confirmResolvedMember(ctx, api, fleet, nil, directory, root, entry)
+}
+
+func confirmResolvedMember(ctx context.Context, api dynamic.ResourceInterface, fleet, credentials client.Reader, directory, root string, entry MemberEnrollment) error {
+	if fleet == nil && entry.FirstUse != (FirstUse{}) {
+		return errors.New("first-use decision requires explicit bootstrap")
+	}
 	if entry.JournalUID != "" {
 		return errors.New("journal UID must come from owner creation")
 	}
@@ -235,6 +319,10 @@ func confirmMember(ctx context.Context, api dynamic.ResourceInterface, directory
 		return err
 	}
 	defer publication.Close()
+	pending := filepath.Join(directory, "first-use-pending.json")
+	if _, err := os.Lstat(pending); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("cannot exclude an interrupted first-use transition; owner review required")
+	}
 	entries, err := readLedger(directory)
 	if err != nil {
 		return err
@@ -250,6 +338,22 @@ func confirmMember(ctx context.Context, api dynamic.ResourceInterface, directory
 		if old.Binding.Device == entry.Binding.Device || old.Binding.UID == entry.Binding.UID || old.Target.SystemUUID == entry.Target.SystemUUID || old.Target.Endpoint == entry.Target.Endpoint && old.Target.SystemID == entry.Target.SystemID || old.CredentialUID == entry.CredentialUID {
 			return errors.New("enrollment conflicts with retained decision")
 		}
+	}
+	publish := func(entry MemberEnrollment) error {
+		if err := unix.Flock(int(publication.Fd()), unix.LOCK_EX); err != nil {
+			return err
+		}
+		return writeAtomic(directory, "confirmed.json", append(entries, entry))
+	}
+	if fleet != nil {
+		entry, err = bootstrapJournal(ctx, api, fleet, credentials, directory, root, entry)
+		if err != nil {
+			return err
+		}
+		if err := publish(entry); err != nil {
+			return err
+		}
+		return os.Remove(pending)
 	}
 	binding := entry.RetainedBinding()
 	store, err := OpenRetainedStore(root, entry.Binding)
@@ -303,8 +407,5 @@ func confirmMember(ctx context.Context, api dynamic.ResourceInterface, directory
 	if err != nil {
 		return err
 	}
-	if err := unix.Flock(int(publication.Fd()), unix.LOCK_EX); err != nil {
-		return err
-	}
-	return writeAtomic(directory, "confirmed.json", append(entries, entry))
+	return publish(entry)
 }

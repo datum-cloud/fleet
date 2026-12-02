@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"go.datum.net/fleet/internal/redfish"
 )
@@ -45,10 +46,14 @@ var (
 // deviceKey is the Device a credential Secret names, or "" when the Secret
 // does not name one in project.
 func deviceKey(secret *corev1.Secret, project string) string {
-	if secret.Labels[CredentialLabel] != "true" || secret.Annotations[ProjectAnnotation] != project {
+	return CredentialDevice(secret, project)
+}
+
+func CredentialDevice(secret metav1.Object, project string) string {
+	if secret.GetLabels()[CredentialLabel] != "true" || secret.GetAnnotations()[ProjectAnnotation] != project {
 		return ""
 	}
-	ns, name := secret.Annotations[NamespaceAnnotation], secret.Annotations[NameAnnotation]
+	ns, name := secret.GetAnnotations()[NamespaceAnnotation], secret.GetAnnotations()[NameAnnotation]
 	if ns == "" || name == "" {
 		return ""
 	}

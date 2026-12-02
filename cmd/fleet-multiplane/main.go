@@ -41,6 +41,7 @@ func run() error {
 	fs := flag.NewFlagSet(os.Args[1], flag.ContinueOnError)
 	once := fs.Bool("once", false, "one attempt, for fault injection")
 	handoff := fs.String("handoff", "", "exact delivered handoff name (site-worker)")
+	launch := fs.String("launch-account", "", "owner-issued launch identity (commissioning site-worker)")
 	origin := fs.String("origin", "", "boot listener origin to probe, http://IPv4:port (boot-denials; required)")
 	interval := fs.Duration("interval", 10*time.Second, "observation refresh interval (site-observer)")
 	deliveryFile := fs.String("delivery-methods", "", "the site enrollment's delivery declaration, a JSON list of offers (site-observer, dhcp-feed)")
@@ -72,6 +73,9 @@ func run() error {
 		return err
 	}
 	ledger := os.Getenv("FLEET_MEMBER_LEDGER")
+	if *launch != "" && (memberProfile != "commissioning" || os.Args[1] != "site-worker") {
+		return errors.New("launch identity requires a member worker")
+	}
 	if memberProfile != "" && (memberProfile != "commissioning" || (os.Args[1] != "site-worker" && os.Args[1] != "site-observer") || !redfishMode() || *kubeconfig != "" || ledger == "" || *handoff == "" || *cell == "" || *cell != os.Getenv("FLEET_COMMISSIONING_CELL")) {
 		return errors.New("unsupported member command or enrollment")
 	}
@@ -168,7 +172,7 @@ func run() error {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	var store *site.Store
-	cellView := &coordination.Cell{API: api, Namespace: coordinationNamespace, Name: *cell}
+	cellView := &coordination.Cell{API: api, Namespace: coordinationNamespace, Name: *cell, LaunchAccount: *launch}
 	if memberProfile == "commissioning" {
 		cellView.KubernetesJournal = true
 		store, err = cellView.SelectMember(ctx, *handoff, ledger, os.Getenv("FLEET_SITE_STATE"), os.Getenv("FLEET_SITE_PROJECT"), os.Args[1] == "site-observer")
