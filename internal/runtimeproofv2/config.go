@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"go.datum.net/fleet/internal/diskpreparation"
 	"go.datum.net/fleet/internal/hostnetwork"
 	"go.datum.net/fleet/internal/networkd"
 	"golang.org/x/crypto/ssh"
@@ -24,19 +25,20 @@ var noncePattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 type Config struct {
-	EvidenceProfile         string               `json:"evidenceProfile"`
-	Schema                  string               `json:"schema"`
-	InstallationIncarnation string               `json:"installationIncarnation"`
-	ImageDigest             string               `json:"imageDigest"`
-	Disk                    string               `json:"disk"`
-	Firmware                string               `json:"firmware"`
-	BootPermanentMAC        string               `json:"bootPermanentMAC"`
-	NetworkDigest           string               `json:"networkDigest"`
-	Network                 hostnetwork.Resolved `json:"network"`
-	RendererVersion         string               `json:"rendererVersion"`
-	RenderedFiles           map[string]string    `json:"renderedFiles"`
-	ManagementPublicKeys    []string             `json:"managementPublicKeys"`
-	ProofPublicKey          string               `json:"proofPublicKey"`
+	DiskPreparation         *diskpreparation.Plan `json:"diskPreparation,omitempty"`
+	EvidenceProfile         string                `json:"evidenceProfile"`
+	Schema                  string                `json:"schema"`
+	InstallationIncarnation string                `json:"installationIncarnation"`
+	ImageDigest             string                `json:"imageDigest"`
+	Disk                    string                `json:"disk"`
+	Firmware                string                `json:"firmware"`
+	BootPermanentMAC        string                `json:"bootPermanentMAC"`
+	NetworkDigest           string                `json:"networkDigest"`
+	Network                 hostnetwork.Resolved  `json:"network"`
+	RendererVersion         string                `json:"rendererVersion"`
+	RenderedFiles           map[string]string     `json:"renderedFiles"`
+	ManagementPublicKeys    []string              `json:"managementPublicKeys"`
+	ProofPublicKey          string                `json:"proofPublicKey"`
 }
 
 func publicKey(s string) bool {
@@ -71,6 +73,9 @@ func Canonical(value any) ([]byte, error) {
 }
 
 func (c Config) Canonical() ([]byte, error) {
+	if err := c.DiskPreparation.Validate(c.Disk); err != nil {
+		return nil, err
+	}
 	if c.Schema != ConfigSchema || c.EvidenceProfile != EvidenceProfile || c.RendererVersion != RendererVersion || !digestPattern.MatchString(c.NetworkDigest) || !digestPattern.MatchString(c.ImageDigest) || !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`).MatchString(c.InstallationIncarnation) || !regexp.MustCompile(`^/dev/disk/by-id/[A-Za-z0-9_.:+-]+$`).MatchString(c.Disk) || partitionPattern.MatchString(c.Disk) || c.Firmware != "uefi" || !publicKey(c.ProofPublicKey) || len(c.ManagementPublicKeys) == 0 || len(c.ManagementPublicKeys) > 32 || !sort.StringsAreSorted(c.ManagementPublicKeys) {
 		return nil, errors.New("invalid static installer configuration")
 	}
@@ -114,6 +119,9 @@ func (c Config) Validate(expected Expected) error {
 	raw, err := c.Canonical()
 	if err != nil {
 		return err
+	}
+	if PreparationEvidenceDigest(c.DiskPreparation.Completions()) != expected.PreparationEvidenceDigest {
+		return errors.New("preparation evidence expectation differs from config")
 	}
 	if Hash(raw) != expected.ConfigDigest || c.InstallationIncarnation != expected.InstallationIncarnation || c.ImageDigest != expected.ImageDigest || c.Disk != expected.Disk || c.Firmware != expected.Firmware || c.BootPermanentMAC != expected.BootPermanentMAC {
 		return errors.New("static config differs from admitted identity")

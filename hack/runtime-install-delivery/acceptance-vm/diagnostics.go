@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -25,7 +26,7 @@ func collectDiagnostics(ctx context.Context, accepted v2.Accepted, config v2.Con
 		return errors.New("distinct synthetic management signer required")
 	}
 	receipt, err := v2.ParseReceipt(accepted.Expected, accepted.RawReceipt)
-	if err != nil || receipt != accepted.Receipt || v2.Hash(accepted.RawReceipt) != accepted.ReceiptSHA256 {
+	if err != nil || !reflect.DeepEqual(receipt, accepted.Receipt) || v2.Hash(accepted.RawReceipt) != accepted.ReceiptSHA256 {
 		return errors.New("diagnostic receipt invalid")
 	}
 	host, _, err := net.SplitHostPort(endpoint)

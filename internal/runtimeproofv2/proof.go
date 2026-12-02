@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"reflect"
 	"regexp"
 	"strings"
 )
@@ -35,7 +36,7 @@ type Proof struct {
 func ValidateProof(accepted Accepted, c Config, address, nonce string, raw []byte) (Proof, error) {
 	var p Proof
 	r, err := ParseReceipt(accepted.Expected, accepted.RawReceipt)
-	if err != nil || r != accepted.Receipt || Hash(accepted.RawReceipt) != accepted.ReceiptSHA256 || c.Validate(accepted.Expected) != nil {
+	if err != nil || !reflect.DeepEqual(r, accepted.Receipt) || Hash(accepted.RawReceipt) != accepted.ReceiptSHA256 || c.Validate(accepted.Expected) != nil {
 		return p, errors.New("invalid enrolled static identity")
 	}
 	a, err := netip.ParseAddr(address)

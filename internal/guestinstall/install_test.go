@@ -88,8 +88,8 @@ func TestInstallerRejectsUnsupportedFirmwareBeforeEffects(t *testing.T) {
 					unexpected()
 					return "", nil
 				},
-				Revalidate: func(context.Context) error { unexpected(); return nil },
-				Enroll:     func(context.Context, []byte) error { unexpected(); return nil },
+				AuthorizeExecution: func(context.Context) error { unexpected(); return nil },
+				Enroll:             func(context.Context, []byte) error { unexpected(); return nil },
 			}
 			actions := &observedActions{InstallationActions: debianActions{exec: installer.Exec}}
 			installer.Actions = actions
@@ -253,8 +253,12 @@ func TestDeliveryTLSOriginRedirectAndAck(t *testing.T) {
 	}
 }
 func TestInstallerEffectBoundaries(t *testing.T) {
-	for _, failure := range []string{"digest", "artifact-digest", "unsafe-archive", "NIC", "mounted", "late-mounted", "late-active", "late-size", "late-resolver-error", "late-lsblk-error", "late-lsblk-json", "late-size-error", "late-size-invalid", "mapping", "stale", "missing-actions", "prepare-action", "cancel-action", "extract-action", "bootloader-action", "flush", "completion-sync", "completion-unmount", "enrollment", "mount-uncertain", "unmount-busy", "none"} {
+	for _, failure := range []string{"digest", "artifact-digest", "unsafe-archive", "NIC", "mounted", "late-mounted", "late-active", "late-size", "late-resolver-error", "late-lsblk-error", "late-lsblk-json", "late-size-error", "late-size-invalid", "mapping", "stale", "missing-actions", "prepare-action", "cancel-action", "extract-action", "bootloader-action", "flush", "completion-sync", "completion-unmount", "enrollment", "mount-uncertain", "unmount-busy", "none", "prepared"} {
 		t.Run(failure, func(t *testing.T) {
+			withPreparation := failure == "prepared"
+			if withPreparation {
+				failure = "none"
+			}
 			doc, _ := fixture(t)
 			artifact := archive(t)
 			if failure == "unsafe-archive" {
@@ -263,6 +267,18 @@ func TestInstallerEffectBoundaries(t *testing.T) {
 			digest, _ := digestFile(artifact)
 			doc.Config.ImageDigest = digest
 			doc.Expected.ImageDigest = digest
+			var devices *mockPreparation
+			if withPreparation {
+				_, plan, backend := preparationFixture()
+				devices = backend
+				observation := devices.observations[plan.Targets[0].ByID]
+				observation.Path = "/dev/fake"
+				devices.observations[plan.Targets[0].ByID] = observation
+				doc.Config.DiskPreparation = plan
+				doc.Config.Disk = plan.Targets[0].ByID
+				doc.Expected.Disk = doc.Config.Disk
+				doc.Expected.PreparationEvidenceDigest = v2.PreparationEvidenceDigest(plan.Completions())
+			}
 			canonical, e := doc.Config.Canonical()
 			if e != nil {
 				t.Fatal(e)
@@ -291,6 +307,7 @@ func TestInstallerEffectBoundaries(t *testing.T) {
 			}
 			var commands []string
 			enrolled := false
+			authorizations := 0
 			resolves := 0
 			diskChecks := 0
 			injectedErr := errors.New("injected disk observation failure")
@@ -303,7 +320,11 @@ func TestInstallerEffectBoundaries(t *testing.T) {
 					return "/dev/changed", nil
 				}
 				return "/dev/fake", nil
-			}, Revalidate: func(context.Context) error {
+			}, AuthorizeExecution: func(context.Context) error {
+				authorizations++
+				if authorizations > 1 {
+					t.Fatal("execution authorization repeated")
+				}
 				if failure == "stale" {
 					return errors.New("stale")
 				}
@@ -408,7 +429,15 @@ func TestInstallerEffectBoundaries(t *testing.T) {
 			if failure != "missing-actions" {
 				installer.Actions = actions
 			}
+			if withPreparation {
+				installer.Preparation = devices
+				installer.ResolveDisk = func(path string) (string, error) { return devices.observations[path].Path, nil }
+				installer.Actions = debianActions{exec: installer.Exec}
+			}
 			e = installer.Install(context.Background(), doc, artifact, root)
+			if failure == "none" && authorizations != 1 {
+				t.Fatalf("authorization count: %d", authorizations)
+			}
 			if failure == "artifact-digest" || failure == "unsafe-archive" {
 				if err := doc.Config.Validate(doc.Expected); err != nil {
 					t.Fatalf("fixture rejected before artifact validation: %v", err)

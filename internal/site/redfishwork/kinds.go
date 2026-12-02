@@ -434,7 +434,7 @@ func legacyBoot(store *site.Store, device string, boot Boot) bool {
 	if boot.Purpose != "" {
 		return false
 	}
-	for _, namespace := range []string{"runtime-admissions", "runtime-admissions-v2", runtimeAdmissionsV2} {
+	for _, namespace := range []string{"runtime-admissions", "runtime-admissions-v2", runtimeAdmissionsLegacyV3, runtimeAdmissionsV2} {
 		var admission site.Assignment
 		found, err := store.GetRecord(device, namespace, boot.Operation, &admission)
 		if err != nil || found {

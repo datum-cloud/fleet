@@ -332,7 +332,7 @@ func Run(ctx context.Context, bootstrapPath string, erase bool) error {
 	}
 	installer := Installer{Exec: Command, SysNet: "/sys/class/net", ResolveDisk: BlockDevice}
 	installer.Actions = debianActions{exec: Command}
-	installer.Revalidate = func(ctx context.Context) error {
+	installer.AuthorizeExecution = func(ctx context.Context) error {
 		latest, e := delivery.Config(ctx)
 		if e != nil {
 			return e

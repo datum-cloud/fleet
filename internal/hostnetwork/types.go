@@ -1,7 +1,7 @@
 // Package hostnetwork implements a pure, static host-network compiler. It does
 // not allocate addresses, authorize use, persist inputs, or perform effects.
-// Callers must obtain evidence from trusted readers and recheck current grants
-// and source identities before effects. A compiled document is not authority.
+// Callers must obtain evidence from trusted readers and check current grants
+// and source identities at admission. A compiled document is not authority.
 package hostnetwork
 
 const SchemaVersion = "fleet.hostnetwork/v1"

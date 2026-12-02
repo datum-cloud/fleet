@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"reflect"
 	"strings"
 	"time"
 
@@ -29,7 +30,7 @@ func verifyForwardedProof(ctx context.Context, accepted v2.Accepted, config v2.C
 		return empty, errors.New("proof signer or config mismatch")
 	}
 	receipt, err := v2.ParseReceipt(accepted.Expected, accepted.RawReceipt)
-	if err != nil || receipt != accepted.Receipt || v2.Hash(accepted.RawReceipt) != accepted.ReceiptSHA256 {
+	if err != nil || !reflect.DeepEqual(receipt, accepted.Receipt) || v2.Hash(accepted.RawReceipt) != accepted.ReceiptSHA256 {
 		return empty, errors.New("untrusted receipt")
 	}
 	if len(nonce) != 64 || strings.Trim(nonce, "0123456789abcdef") != "" {

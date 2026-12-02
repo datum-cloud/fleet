@@ -3,6 +3,9 @@ package redfishwork
 import (
 	"bytes"
 	"encoding/json"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/diskpreparation"
+	"go.datum.net/fleet/internal/runtimeinstallv2"
 	"go.datum.net/fleet/internal/runtimeproofv2"
 	"os"
 	"strings"
@@ -43,5 +46,45 @@ func TestStaticV2DocumentAndV1Isolation(t *testing.T) {
 	e.ConfigDigest = runtimeproofv2.Hash([]byte("old config\n"))
 	if _, err := RuntimeInstallerConfigV2(e, c); err == nil {
 		t.Fatal("old digest reinterpreted")
+	}
+}
+
+func TestRetainedPreparationPlanMustExactlyMatchConfig(t *testing.T) {
+	for _, mode := range []string{"valid", "missing retained", "different retained", "wrong logical", "two destinations", "empty"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := installerFixtureV2(t)
+			var spec ops.DeviceInstallationSpec
+			if err := json.Unmarshal(fixture.assignment.Inputs, &spec); err != nil {
+				t.Fatal(err)
+			}
+			var config runtimeproofv2.Config
+			if err := json.Unmarshal([]byte(spec.RuntimeV2.Config), &config); err != nil {
+				t.Fatal(err)
+			}
+			config.DiskPreparation = &diskpreparation.Plan{Targets: []diskpreparation.Target{{LogicalTarget: spec.TargetDisks[0], Role: "Install", ByID: config.Disk, Serial: "a", Model: "Kingston", CapacityBytes: 4 << 30, Method: diskpreparation.Method}, {LogicalTarget: "unused", Role: "EraseOnly", ByID: "/dev/disk/by-id/kingston-b", Serial: "b", Model: "Kingston", CapacityBytes: 4 << 30, Method: diskpreparation.Method}}}
+			b, err := config.Canonical()
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec.RuntimeV2.Config = string(b)
+			spec.RuntimeV2.ConfigDigest = runtimeproofv2.Hash(b)
+			spec.RuntimeV2.DiskPreparation = &diskpreparation.Plan{Targets: append([]diskpreparation.Target(nil), config.DiskPreparation.Targets...)}
+			switch mode {
+			case "missing retained":
+				spec.RuntimeV2.DiskPreparation = nil
+			case "different retained":
+				spec.RuntimeV2.DiskPreparation.Targets[1].Serial = "other"
+			case "wrong logical":
+				spec.TargetDisks = []string{"different"}
+			case "two destinations":
+				spec.TargetDisks = append(spec.TargetDisks, "unused")
+			case "empty":
+				spec.RuntimeV2.DiskPreparation.Targets = nil
+			}
+			_, _, _, err = runtimeinstallv2.Validate(spec, runtimeOperationUIDV2(fixture.assignment), fixture.assignment.Fence)
+			if (err == nil) != (mode == "valid") {
+				t.Fatalf("unexpected validation: %v", err)
+			}
+		})
 	}
 }

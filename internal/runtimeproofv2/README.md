@@ -84,3 +84,10 @@ Tests cover strict decoding, old/mixed evidence rejection, profile pinning,
 nonce/identity/root checks, mandatory false qualification, bounded observations,
 concurrent durable enrollment, authority rejection, and pinned synthetic SSH.
 They do not run images, VMs, infrastructure, or physical disks.
+
+Optional installation disk preparation is bound into the config by
+`diskPreparation`. `Expected.preparationEvidenceDigest` is derived from the exact
+ordered completion set implied by that validated plan; `Config.Validate` rejects
+an inconsistent expectation. Receipts with a plan must contain precisely those
+per-target full-range overwrite/readback/flush assertions. A no-plan expectation
+rejects preparation evidence. See the [installer boundary and limitations](../guestinstall/README.md#bounded-installation-disk-preparation).

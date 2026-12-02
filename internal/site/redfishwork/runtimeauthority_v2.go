@@ -26,7 +26,7 @@ type RuntimeAuthorityV2 struct {
 
 func (authority RuntimeAuthorityV2) Current(ctx context.Context, assignment site.Assignment) error {
 	invalid := errors.New("runtime v2 assignment is not current authorized custody")
-	if authority.Provider == nil || authority.Authority == "" || authority.Project == "" || authority.CheckSources == nil {
+	if authority.Provider == nil || authority.Authority == "" || authority.Project == "" {
 		return invalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -85,12 +85,6 @@ func (authority RuntimeAuthorityV2) Current(ctx context.Context, assignment site
 			return invalid
 		}
 		return nil
-	}
-	if err := checkCustody(); err != nil {
-		return err
-	}
-	if err := authority.CheckSources(ctx, &custody.Admission{Operation: &operation, Device: &device, Reader: authority.Provider}, *spec.RuntimeV2); err != nil {
-		return err
 	}
 	return checkCustody()
 }

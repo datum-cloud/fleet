@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"go.datum.net/fleet/internal/api"
+	"go.datum.net/fleet/internal/diskpreparation"
 )
 
 var GroupVersion = schema.GroupVersion{Group: "fleet.datumapis.com", Version: "v1alpha1"}
@@ -357,10 +358,11 @@ type DeviceInstallationSpec struct {
 }
 
 type RuntimeInstallationV2Input struct {
-	ConfigDigest string `json:"configDigest"`
-	Config       string `json:"config"`
-	NetworkInput string `json:"networkInput"`
-	ProofAddress string `json:"proofAddress"`
+	DiskPreparation *diskpreparation.Plan `json:"diskPreparation,omitempty"`
+	ConfigDigest    string                `json:"configDigest"`
+	Config          string                `json:"config"`
+	NetworkInput    string                `json:"networkInput"`
+	ProofAddress    string                `json:"proofAddress"`
 }
 
 type RuntimeNetworkInput struct {

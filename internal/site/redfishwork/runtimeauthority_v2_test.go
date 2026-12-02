@@ -13,43 +13,14 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-func TestRuntimeV2CurrentUsesProviderCustodyAndSourceAuthority(t *testing.T) {
-	for _, scenario := range []string{"current", "no provider", "no source authority", "wrong authority", "wrong project", "replaced device", "wrong incarnation", "changed generation", "changed MAC", "unverified custody", "changed fence", "changed snapshot", "terminal operation", "terminal custody", "changed inputs", "source revoked", "revoked during source check", "recreated operation", "recreated operation without status", "missing operation UID", "changed status fence", "changed status digest", "changed status snapshot", "changed status admission time", "changed status deadline", "missing status snapshot", "missing status deadline"} {
+func TestRuntimeV2CurrentUsesProviderCustodyWithFixedSourceApproval(t *testing.T) {
+	for _, scenario := range []string{"current", "no provider", "no source authority", "wrong authority", "wrong project", "replaced device", "wrong incarnation", "changed generation", "changed MAC", "unverified custody", "changed fence", "changed snapshot", "terminal operation", "cancelled operation", "terminal custody", "changed inputs", "source revoked", "cancelled", "expired", "recreated operation", "recreated operation without status", "missing operation UID", "changed status fence", "changed status digest", "changed status snapshot", "changed status admission time", "changed status deadline", "missing status snapshot", "missing status deadline"} {
 		t.Run(scenario, func(t *testing.T) {
 			fixture := installerFixtureV2(t)
-			var spec ops.DeviceInstallationSpec
-			if err := json.Unmarshal(fixture.assignment.Inputs, &spec); err != nil {
-				t.Fatal(err)
-			}
-			spec.DeviceRef.Name = "device"
-			var err error
-			fixture.assignment.Inputs, err = json.Marshal(spec)
-			if err != nil {
-				t.Fatal(err)
-			}
-			fixture.assignment.InputDigest, err = custody.SpecDigest(spec)
-			if err != nil {
-				t.Fatal(err)
-			}
-			expected, _, err := RuntimeExpectedV2(fixture.assignment)
-			if err != nil {
-				t.Fatal(err)
-			}
-			device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Namespace: "provider", Name: "device", UID: "device-uid"}, Spec: inventory.DeviceSpec{Lifecycle: inventory.DeviceActive, Interfaces: []inventory.Interface{{Name: "port0", MACAddress: expected.BootPermanentMAC}}}}
-			operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Namespace: "provider", Name: fixture.assignment.Operation.Name, Labels: map[string]string{ops.LabelDeviceUID: "device-uid", ops.LabelInstallationUID: expected.InstallationIncarnation}}, Spec: spec, Status: ops.OperationStatus{Admission: &ops.OperationAdmission{Fence: fixture.assignment.Fence}, Phase: ops.PhaseAdmitted}}
-			operation.UID = "operation-uid"
-			operation.CreationTimestamp = metav1.NewTime(fixture.assignment.AdmittedAt.Add(-time.Minute))
-			operation.Status.Fence = fixture.assignment.Fence
-			operation.Status.InputDigest = fixture.assignment.InputDigest
-			snapshot := fixture.assignment.Snapshot
-			operation.Status.Snapshot = &snapshot
-			admittedAt, deadline := metav1.NewTime(fixture.assignment.AdmittedAt), metav1.NewTime(fixture.assignment.Deadline)
-			operation.Status.AdmittedAt, operation.Status.Deadline = &admittedAt, &deadline
-			held := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Namespace: "provider", Name: "device", Labels: map[string]string{ops.LabelDeviceUID: "device-uid"}}, Spec: ops.DeviceCustodySpec{State: ops.CustodyVerified, Fence: fixture.assignment.Fence, ActiveOperation: &ops.ActiveOperation{OperationReference: fixture.assignment.Operation, Fence: fixture.assignment.Fence, Phase: ops.PhaseAdmitted, AdmittedAt: metav1.NewTime(fixture.assignment.AdmittedAt), Deadline: metav1.NewTime(fixture.assignment.Deadline), InputDigest: fixture.assignment.InputDigest, Snapshot: fixture.assignment.Snapshot}}}
+			device, operation, held := runtimeProviderObjectsV2(t, &fixture)
 			switch scenario {
 			case "recreated operation":
 				operation.UID = "replacement-uid"
@@ -87,6 +58,8 @@ func TestRuntimeV2CurrentUsesProviderCustodyAndSourceAuthority(t *testing.T) {
 				held.Spec.Fence++
 			case "changed snapshot":
 				held.Spec.ActiveOperation.Snapshot.SystemUUID = "other-system"
+			case "cancelled operation":
+				operation.Status.Phase = ops.PhaseCancelled
 			case "terminal operation":
 				operation.Status.Phase = ops.PhaseSucceeded
 			case "terminal custody":
@@ -116,17 +89,15 @@ func TestRuntimeV2CurrentUsesProviderCustodyAndSourceAuthority(t *testing.T) {
 				authority.CheckSources = func(context.Context, *custody.Admission, ops.RuntimeInstallationV2Input) error {
 					return errors.New("revoked")
 				}
-			case "revoked during source check":
-				authority.CheckSources = func(ctx context.Context, _ *custody.Admission, _ ops.RuntimeInstallationV2Input) error {
-					var changed ops.DeviceCustody
-					if err := api.Get(ctx, client.ObjectKeyFromObject(held), &changed); err != nil {
-						return err
-					}
-					changed.Spec.Fence++
-					return api.Update(ctx, &changed)
-				}
+			case "expired":
+				authority.Now = func() time.Time { return fixture.assignment.Deadline }
 			}
-			if err := authority.Current(context.Background(), fixture.assignment); (err == nil) != (scenario == "current") {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if scenario == "cancelled" {
+				cancel()
+			}
+			if err := authority.Current(ctx, fixture.assignment); (err == nil) != (scenario == "current" || scenario == "source revoked" || scenario == "no source authority") {
 				t.Fatalf("current authority result: %v", err)
 			}
 		})
@@ -199,4 +170,38 @@ func TestRuntimeV2AdmissionRequiresSourceChecker(t *testing.T) {
 	if refusal := custody.DeviceInstallationKind().Check(context.Background(), admission); refusal == nil || !called {
 		t.Fatalf("source rejection ignored: %v", refusal)
 	}
+}
+
+func runtimeProviderObjectsV2(t *testing.T, fixture *runtimeFixtureV2) (*inventory.Device, *ops.DeviceInstallation, *ops.DeviceCustody) {
+	t.Helper()
+	var spec ops.DeviceInstallationSpec
+	if err := json.Unmarshal(fixture.assignment.Inputs, &spec); err != nil {
+		t.Fatal(err)
+	}
+	spec.DeviceRef.Name = "device"
+	var err error
+	fixture.assignment.Inputs, err = json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.assignment.InputDigest, err = custody.SpecDigest(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, _, err := RuntimeExpectedV2(fixture.assignment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Namespace: "provider", Name: "device", UID: "device-uid"}, Spec: inventory.DeviceSpec{Lifecycle: inventory.DeviceActive, Interfaces: []inventory.Interface{{Name: "port0", MACAddress: expected.BootPermanentMAC}}}}
+	operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Namespace: "provider", Name: fixture.assignment.Operation.Name, Labels: map[string]string{ops.LabelDeviceUID: "device-uid", ops.LabelInstallationUID: expected.InstallationIncarnation}}, Spec: spec, Status: ops.OperationStatus{Admission: &ops.OperationAdmission{Fence: fixture.assignment.Fence}, Phase: ops.PhaseAdmitted}}
+	operation.UID = "operation-uid"
+	operation.CreationTimestamp = metav1.NewTime(fixture.assignment.AdmittedAt.Add(-time.Minute))
+	operation.Status.Fence = fixture.assignment.Fence
+	operation.Status.InputDigest = fixture.assignment.InputDigest
+	snapshot := fixture.assignment.Snapshot
+	operation.Status.Snapshot = &snapshot
+	admittedAt, deadline := metav1.NewTime(fixture.assignment.AdmittedAt), metav1.NewTime(fixture.assignment.Deadline)
+	operation.Status.AdmittedAt, operation.Status.Deadline = &admittedAt, &deadline
+	held := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Namespace: "provider", Name: "device", Labels: map[string]string{ops.LabelDeviceUID: "device-uid"}}, Spec: ops.DeviceCustodySpec{State: ops.CustodyVerified, Fence: fixture.assignment.Fence, ActiveOperation: &ops.ActiveOperation{OperationReference: fixture.assignment.Operation, Fence: fixture.assignment.Fence, Phase: ops.PhaseAdmitted, AdmittedAt: metav1.NewTime(fixture.assignment.AdmittedAt), Deadline: metav1.NewTime(fixture.assignment.Deadline), InputDigest: fixture.assignment.InputDigest, Snapshot: fixture.assignment.Snapshot}}}
+	return device, operation, held
 }

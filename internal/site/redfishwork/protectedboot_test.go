@@ -30,6 +30,7 @@ func TestProtectedBootExcludesLegacyDeliveryAcrossRestart(t *testing.T) {
 		{"old runtime record", "", "runtime-admissions", false},
 		{"historical v2 runtime record", "", "runtime-admissions-v2", false},
 		{"v3 runtime record", "", "runtime-admissions-v3", false},
+		{"fixed authorization runtime record", "", runtimeAdmissionsV2, false},
 		{"unknown purpose", "future-transport", "", false},
 		{"legacy", "", "", true},
 	} {

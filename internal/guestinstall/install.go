@@ -54,12 +54,13 @@ func BlockDevice(path string) (string, error) {
 }
 
 type Installer struct {
-	Exec        Executor
-	Actions     InstallationActions
-	SysNet      string
-	ResolveDisk func(string) (string, error)
-	Revalidate  func(context.Context) error
-	Enroll      func(context.Context, []byte) error
+	Preparation        PreparationDevices
+	Exec               Executor
+	Actions            InstallationActions
+	SysNet             string
+	ResolveDisk        func(string) (string, error)
+	AuthorizeExecution func(context.Context) error
+	Enroll             func(context.Context, []byte) error
 }
 type block struct {
 	Path        string    `json:"path"`
@@ -82,7 +83,7 @@ func inactive(b block) bool {
 	return true
 }
 func (i Installer) preflight(ctx context.Context, d Document, artifact string) (string, error) {
-	if i.Exec == nil || i.Actions == nil || i.ResolveDisk == nil || i.Revalidate == nil || i.Enroll == nil {
+	if i.Exec == nil || i.Actions == nil || i.ResolveDisk == nil || i.AuthorizeExecution == nil || i.Enroll == nil {
 		return "", errors.New("installer dependencies required")
 	}
 	if d.Config.Firmware != "uefi" {
@@ -138,7 +139,7 @@ func (i Installer) preflight(ctx context.Context, d Document, artifact string) (
 }
 
 func (i Installer) validateInactiveDisk(ctx context.Context, disk string) error {
-	out, e := i.Exec(ctx, nil, "lsblk", "-J", "-o", "PATH,TYPE,MOUNTPOINTS", disk)
+	out, e := i.Exec(ctx, nil, "lsblk", "--tree", "-J", "-o", "PATH,TYPE,MOUNTPOINTS", disk)
 	if e != nil {
 		return e
 	}
@@ -169,6 +170,15 @@ func (i Installer) Install(ctx context.Context, d Document, artifact, root strin
 	if e != nil {
 		return e
 	}
+	if d.Config.DiskPreparation != nil {
+		if _, ok := i.Actions.(GuardedPreparationActions); !ok {
+			return errors.New("guarded disk preparation actions required")
+		}
+	}
+	observations, e := i.preflightPreparation(ctx, d.Config.DiskPreparation)
+	if e != nil {
+		return e
+	}
 	layout, e := diskLayout(disk)
 	if e != nil {
 		return e
@@ -183,7 +193,7 @@ func (i Installer) Install(ctx context.Context, d Document, artifact, root strin
 	if e != nil || resolved != root {
 		return errors.New("unsafe target root")
 	}
-	if e = i.Revalidate(ctx); e != nil {
+	if e = i.AuthorizeExecution(ctx); e != nil {
 		return e
 	}
 	run := func(name string, args ...string) (string, error) {
@@ -198,7 +208,21 @@ func (i Installer) Install(ctx context.Context, d Document, artifact, root strin
 	if e = i.validateInactiveDisk(ctx, disk); e != nil {
 		return e
 	}
-	if e = i.Actions.PrepareDisk(ctx, layout); e != nil {
+	completion, e := i.prepareDisks(ctx, d.Config.DiskPreparation, observations)
+	if e != nil {
+		return e
+	}
+	if d.Config.DiskPreparation != nil {
+		if e = i.recheckPreparation(ctx, d.Config.DiskPreparation.Targets[0], observations[0]); e != nil {
+			return e
+		}
+	}
+	if d.Config.DiskPreparation != nil {
+		e = i.Actions.(GuardedPreparationActions).PrepareDiskGuarded(ctx, layout, func() error { return i.recheckPreparation(ctx, d.Config.DiskPreparation.Targets[0], observations[0]) })
+	} else {
+		e = i.Actions.PrepareDisk(ctx, layout)
+	}
+	if e != nil {
 		return e
 	}
 	esp, partition := layout.ESP, layout.Root
@@ -294,7 +318,7 @@ func (i Installer) Install(ctx context.Context, d Document, artifact, root strin
 	if _, e = run("blockdev", "--flushbufs", disk); e != nil {
 		return e
 	}
-	receipt := v2.Receipt{Schema: v2.ReceiptSchema, InstallationIncarnation: d.Expected.InstallationIncarnation, ImageDigest: d.Expected.ImageDigest, ConfigDigest: d.Expected.ConfigDigest, HostPublicKey: strings.Join(hostFields[:2], " "), RootUUID: uuid, Disk: d.Expected.Disk, BootPermanentMAC: d.Expected.BootPermanentMAC, Firmware: d.Expected.Firmware, Installation: v2.InstallationFlushedUnmounted, NextPowerAction: "Off"}
+	receipt := v2.Receipt{DiskPreparation: completion, Schema: v2.ReceiptSchema, InstallationIncarnation: d.Expected.InstallationIncarnation, ImageDigest: d.Expected.ImageDigest, ConfigDigest: d.Expected.ConfigDigest, HostPublicKey: strings.Join(hostFields[:2], " "), RootUUID: uuid, Disk: d.Expected.Disk, BootPermanentMAC: d.Expected.BootPermanentMAC, Firmware: d.Expected.Firmware, Installation: v2.InstallationFlushedUnmounted, NextPowerAction: "Off"}
 	raw, e := v2.Canonical(receipt)
 	if e != nil {
 		return e

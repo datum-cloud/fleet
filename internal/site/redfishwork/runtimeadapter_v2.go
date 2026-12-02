@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	v2 "go.datum.net/fleet/internal/runtimeproofv2"
@@ -40,6 +41,11 @@ func (adapter RuntimeAdapterV2) Retain(ctx context.Context, assignment site.Assi
 		return errors.New("runtime v2 retention authority unavailable")
 	}
 	return adapter.Store.RetainRecord(assignment.Device, assignment.Fence, runtimeAdmissionsV2, assignment.Key(), assignment, func() error {
+		var legacy site.Assignment
+		found, err := adapter.Store.GetRecord(assignment.Device, runtimeAdmissionsLegacyV3, assignment.Key(), &legacy)
+		if err != nil || found {
+			return errors.New("runtime v2 legacy admission requires explicit recovery")
+		}
 		return adapter.current(ctx, assignment)
 	})
 }
@@ -67,7 +73,7 @@ func (adapter RuntimeAdapterV2) accepted(ctx context.Context, assignment site.As
 		return v2.Accepted{}, config, err
 	}
 	receipt, err := v2.ParseReceipt(expected, accepted.RawReceipt)
-	if err != nil || accepted.Expected != expected || receipt != accepted.Receipt || v2.Hash(accepted.RawReceipt) != accepted.ReceiptSHA256 {
+	if err != nil || accepted.Expected != expected || !reflect.DeepEqual(receipt, accepted.Receipt) || v2.Hash(accepted.RawReceipt) != accepted.ReceiptSHA256 {
 		return v2.Accepted{}, config, errors.New("runtime v2 receipt does not match retained admission")
 	}
 	return accepted, config, adapter.current(ctx, assignment)

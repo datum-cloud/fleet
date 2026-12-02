@@ -329,7 +329,7 @@ func TestRuntimeV2EnrollmentRevokedWhileFenceLocked(t *testing.T) {
 			return nil
 		}
 		if revoked.Load() {
-			return errors.New("source revoked while fence locked")
+			return errors.New("operation cancelled while fence locked")
 		}
 		return nil
 	}

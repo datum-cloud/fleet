@@ -650,6 +650,63 @@ spec:
                 type: object
                 required: [configDigest, config, networkInput, proofAddress]
                 properties:
+                  diskPreparation:
+                    type: object
+                    required: [targets]
+                    properties:
+                      targets:
+                        type: array
+                        minItems: 1
+                        maxItems: 2
+                        x-kubernetes-list-type: atomic
+                        items:
+                          type: object
+                          required: [logicalTarget, role, byID, model, capacityBytes, method]
+                          properties:
+                            logicalTarget:
+                              type: string
+                              pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+                            role:
+                              type: string
+                              enum: [Install, EraseOnly]
+                            byID:
+                              type: string
+                              pattern: '^/dev/disk/by-id/[A-Za-z0-9_.:+-]+$'
+                            serial:
+                              type: string
+                              minLength: 1
+                              maxLength: 128
+                            wwn:
+                              type: string
+                              minLength: 1
+                              maxLength: 128
+                            model:
+                              type: string
+                              minLength: 1
+                              maxLength: 128
+                            capacityBytes:
+                              type: integer
+                              format: int64
+                              minimum: 4294967296
+                            method:
+                              type: string
+                              enum: [zero-full-addressable-range-and-full-readback/v1]
+                          x-kubernetes-validations:
+                          - rule: has(self.serial) || has(self.wwn)
+                            message: serial or WWN required
+                          - rule: self.capacityBytes % 512 == 0
+                            message: capacity must be a multiple of 512
+                          - rule: '!self.byID.matches("-part[0-9]+$")'
+                            message: whole disk required
+                    x-kubernetes-validations:
+                    - rule: 'self.targets[0].role == "Install" && (size(self.targets) == 1 || self.targets[1].role == "EraseOnly")'
+                      message: one Install followed by at most one EraseOnly required
+                    - rule: 'size(self.targets) == 1 || (self.targets[0].logicalTarget != self.targets[1].logicalTarget && self.targets[0].byID != self.targets[1].byID)'
+                      message: target names and paths must be distinct
+                    - rule: 'size(self.targets) == 1 || !has(self.targets[0].serial) || !has(self.targets[1].serial) || self.targets[0].serial != self.targets[1].serial'
+                      message: serial identities must be distinct
+                    - rule: 'size(self.targets) == 1 || !has(self.targets[0].wwn) || !has(self.targets[1].wwn) || self.targets[0].wwn != self.targets[1].wwn'
+                      message: WWN identities must be distinct
                   configDigest:
                     type: string
                     pattern: '^sha256:[a-f0-9]{64}$'

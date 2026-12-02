@@ -14,9 +14,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
+
+	"go.datum.net/fleet/internal/diskpreparation"
 
 	"go.datum.net/fleet/internal/closedjson"
 
@@ -31,28 +34,30 @@ var digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 var partitionPattern = regexp.MustCompile(`-part[0-9]+$`)
 
 type Expected struct {
-	OperationUID            string `json:"operationUID"`
-	Fence                   string `json:"fence"`
-	InstallationIncarnation string `json:"installationIncarnation"`
-	ImageDigest             string `json:"imageDigest"`
-	ConfigDigest            string `json:"configDigest"`
-	Disk                    string `json:"disk"`
-	BootPermanentMAC        string `json:"bootPermanentMAC"`
-	Firmware                string `json:"firmware"`
+	PreparationEvidenceDigest string `json:"preparationEvidenceDigest,omitempty"`
+	OperationUID              string `json:"operationUID"`
+	Fence                     string `json:"fence"`
+	InstallationIncarnation   string `json:"installationIncarnation"`
+	ImageDigest               string `json:"imageDigest"`
+	ConfigDigest              string `json:"configDigest"`
+	Disk                      string `json:"disk"`
+	BootPermanentMAC          string `json:"bootPermanentMAC"`
+	Firmware                  string `json:"firmware"`
 }
 
 type Receipt struct {
-	Schema                  string `json:"schema"`
-	InstallationIncarnation string `json:"installationIncarnation"`
-	ImageDigest             string `json:"imageDigest"`
-	ConfigDigest            string `json:"configDigest"`
-	HostPublicKey           string `json:"hostPublicKey"`
-	RootUUID                string `json:"rootUUID"`
-	Disk                    string `json:"disk"`
-	BootPermanentMAC        string `json:"bootPermanentMAC"`
-	Firmware                string `json:"firmware"`
-	Installation            string `json:"installation"`
-	NextPowerAction         string `json:"nextPowerAction"`
+	DiskPreparation         []diskpreparation.Completion `json:"diskPreparation,omitempty"`
+	Schema                  string                       `json:"schema"`
+	InstallationIncarnation string                       `json:"installationIncarnation"`
+	ImageDigest             string                       `json:"imageDigest"`
+	ConfigDigest            string                       `json:"configDigest"`
+	HostPublicKey           string                       `json:"hostPublicKey"`
+	RootUUID                string                       `json:"rootUUID"`
+	Disk                    string                       `json:"disk"`
+	BootPermanentMAC        string                       `json:"bootPermanentMAC"`
+	Firmware                string                       `json:"firmware"`
+	Installation            string                       `json:"installation"`
+	NextPowerAction         string                       `json:"nextPowerAction"`
 }
 
 type Accepted struct {
@@ -96,7 +101,17 @@ func Hash(raw []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+func PreparationEvidenceDigest(e []diskpreparation.Completion) string {
+	if len(e) == 0 {
+		return ""
+	}
+	raw, _ := Canonical(e)
+	return Hash(raw)
+}
 func (expected Expected) Validate() error {
+	if expected.PreparationEvidenceDigest != "" && !digestPattern.MatchString(expected.PreparationEvidenceDigest) {
+		return errors.New("invalid preparation evidence digest")
+	}
 	mac, err := net.ParseMAC(expected.BootPermanentMAC)
 	if expected.OperationUID == "" || len(expected.OperationUID) > 256 || !regexp.MustCompile(`^[1-9][0-9]*$`).MatchString(expected.Fence) || expected.InstallationIncarnation == "" || !digestPattern.MatchString(expected.ImageDigest) || !digestPattern.MatchString(expected.ConfigDigest) || err != nil || len(mac) != 6 || mac[0]&1 != 0 || expected.BootPermanentMAC == "00:00:00:00:00:00" || mac.String() != expected.BootPermanentMAC || !strings.HasPrefix(expected.Disk, "/dev/disk/by-id/") || filepath.Clean(expected.Disk) != expected.Disk || filepath.Dir(expected.Disk) != "/dev/disk/by-id" || partitionPattern.MatchString(expected.Disk) || expected.Firmware != "uefi" {
 		return errors.New("invalid admitted identity")
@@ -114,6 +129,12 @@ func ParseReceipt(expected Expected, raw []byte) (Receipt, error) {
 	}
 	if err := decode(raw, &receipt); err != nil {
 		return receipt, err
+	}
+	if len(receipt.DiskPreparation) == 0 {
+		receipt.DiskPreparation = nil
+	}
+	if PreparationEvidenceDigest(receipt.DiskPreparation) != expected.PreparationEvidenceDigest {
+		return receipt, errors.New("missing or unexpected disk preparation evidence")
 	}
 	if receipt.Schema != ReceiptSchema || receipt.InstallationIncarnation != expected.InstallationIncarnation || receipt.ImageDigest != expected.ImageDigest || receipt.ConfigDigest != expected.ConfigDigest || receipt.Disk != expected.Disk || receipt.BootPermanentMAC != expected.BootPermanentMAC || receipt.Firmware != expected.Firmware || !uuidPattern.MatchString(receipt.RootUUID) || receipt.Installation != InstallationFlushedUnmounted || receipt.NextPowerAction != "Off" {
 		return receipt, errors.New("receipt does not match admitted installation")
@@ -177,7 +198,7 @@ func (store *FileStore) Load(ctx context.Context, operation string) (Accepted, e
 		return accepted, err
 	}
 	receipt, err := ParseReceipt(accepted.Expected, accepted.RawReceipt)
-	if err != nil || receipt != accepted.Receipt || accepted.Expected.OperationUID != operation || Hash(accepted.RawReceipt) != accepted.ReceiptSHA256 {
+	if err != nil || !reflect.DeepEqual(receipt, accepted.Receipt) || accepted.Expected.OperationUID != operation || Hash(accepted.RawReceipt) != accepted.ReceiptSHA256 {
 		return Accepted{}, errors.New("retained enrollment is corrupt")
 	}
 	return accepted, nil

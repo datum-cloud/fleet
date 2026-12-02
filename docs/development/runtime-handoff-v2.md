@@ -33,7 +33,10 @@ until an attributable operator-acceptance policy and typed completion gate exist
 No such policy is implemented here. Existing `OutcomeUnknown` and `RecoveryHold`
 semantics retain uncertain work; there is no new `NeedsOperatorRecovery` enum,
 automatic replay, lease-expiry takeover or repair-and-accept settlement shortcut.
-Mid-flight authority checks remain mandatory. All old image/VM evidence predates
+Guest execution authorization is fixed after its one pre-effect check; local
+cancellation, operation deadlines and disk safety guards remain required. Source
+approval withdrawal blocks future admissions, not an already admitted execution.
+Server/admission integration still needs the audit described below. All old image/VM evidence predates
 this contract and requires rebuild and independent requalification.
 
 This describes an implemented, locally tested integration increment, **not an
@@ -43,6 +46,34 @@ and receipt/runtime verifier share the v3 contract. An explicit public PXE handl
 seam also serves the Go live payload, separately from private delivery. Production route registration,
 source approval resolution, and a qualified private bootstrap transport are still
 required. The executor refuses experimental effects rather than falling through to v1.
+
+## Guest authorization and remaining integration audit
+
+The guest validates exact retained configuration, artifact, machine NICs and the
+explicit disk allowlist before effects, then calls `Installer.AuthorizeExecution`
+once. The delivery callback requires exact admitted-document equality. Preparation
+uses retained disk handles and local cancellation checks per chunk. Identity and
+activity observations occur at disk/stage boundaries and before formatting; they
+do not call remote authorization. No periodic lease or revocation window is added.
+Source approval withdrawal is intended to block future admissions only. Explicit
+cancellation and existing operation deadlines are separate execution controls.
+
+Server retention uses `runtime-admissions-v3-fixed-authorization`. Operations
+already present in legacy `runtime-admissions-v3` are refused for re-retention;
+legacy downgrade denial remains. There is no automatic migration or public API
+change. `RuntimeAuthorityV2.Current` preserves operation/custody checks but no
+longer requires or invokes `CheckSources`; that field remains for compatibility.
+The source checker at admission, `Registry.RuntimeV2Check`, remains mandatory.
+
+Enablement still requires authenticated deadline propagation and proven exclusion
+of a prior guest before replacement execution. Guest `Expected` currently lacks
+the admitted deadline; one initial validation plus a local context does not
+propagate remote cancellation or the server's deadline. Server refusal cannot
+prove a disconnected guest stopped writing. Custody fences, single-writer
+ownership and uncertain-operation recovery remain required; no automatic replay
+or lease-expiry takeover follows. The unwired Linux disk backend remains gated
+on immutable handle/hotplug and exclusive-writer qualification. Local mock tests
+make no hardware claims.
 
 ## Implemented boundary
 
@@ -64,9 +95,11 @@ required. The executor refuses experimental effects rather than falling through 
   Reduced boot evidence cannot satisfy installation success; operator acceptance
   policy and its completion gate remain unimplemented.
 - `RuntimeAdapterV2.Retain` validates exact inputs and current authority, then
-  stores an immutable assignment in `runtime-admissions-v3`. `Store.RetainRecord`
+  stores an immutable assignment in `runtime-admissions-v3-fixed-authorization`.
+  Existing operations in legacy `runtime-admissions-v3` cannot be re-retained;
+  legacy downgrade denial remains, without automatic migration. `Store.RetainRecord`
   serializes writes with the Device lock, requires the current equal fence and
-  authority even on retries, and fsyncs durable state. Conflicting retries fail.
+  operation/custody authority even on retries, and fsyncs durable state. Conflicting retries fail.
   The guest operation identity hashes both Device identity and assignment key;
   delivery/enrollment paths cannot collide merely because two Devices reuse an
   operation name and fence.
@@ -75,13 +108,14 @@ required. The executor refuses experimental effects rather than falling through 
   open, matching-fence Boot record with the distinct
   `protected-runtime-installer-v3` purpose. Paths, method and query are restricted.
   Rootfs bytes are opened without following the final symlink, bounded, and
-  checked against the pinned digest before delivery. Authority is rechecked
-  before output; a long download does not become a continuing authorization
-  lease for later effects.
+  checked against the pinned digest before delivery. Operation/custody authority
+  is rechecked before output. These server checks do not revoke admitted source
+  rights or establish that an already running guest has stopped.
 - `RuntimeEnrollmentHandlerV2` uses the same operation-scoped capability, repeats
   authorization under the Device fence lock immediately before durable receipt
-  commit, and supports exact retry after reopening the receipt store. Revocation,
-  expiry, closed boot capability, changed fence and conflicting receipts refuse.
+  commit, and supports exact retry after reopening the receipt store. Operation
+  cancellation, expiry, closed boot capability, changed fence and conflicting
+  receipts refuse; source approval withdrawal is not execution revocation.
 - `RuntimeAdapterV2.Installed` checks receipt integrity against the exact retained
   admission. `VerifyRuntime` verifies the authenticated SSH proof using the pinned
   receipt/config/address and rechecks authority after verification. Neither alone
@@ -178,14 +212,15 @@ stale informer cache. The implementation checks:
    MAC; the operation's Device UID label must agree.
 3. Current DeviceCustody verified state, Device UID label, active operation,
    fence, exact input digest/snapshot, admitted time, running phase and deadline.
-4. The mandatory `CheckSources` resolver, followed by another custody check.
+4. A final custody check after the operation and Device observations.
 
-This implements current operation/custody checks, not source ownership approval.
-The same source resolver must be used at admission and on each later protected
-effect. Missing source authority is a refusal, not permission to trust compiled
-JSON. API reads cannot atomically revoke already transmitted bytes or an in-flight
-BMC command: the effect executor still needs fencing, bounded capabilities and
-durable reconciliation of uncertain outcomes.
+These are current operation/custody checks, not repeated source approval checks.
+`CheckSources` remains a compatibility field and is neither required nor invoked.
+Admission must still use the mandatory source resolver before retaining execution
+rights. Missing admission source authority is a refusal, not permission to trust
+compiled JSON. API reads cannot stop already transmitted installer code or an
+in-flight BMC command: the effect executor still needs proven guest exclusion,
+deadline propagation and durable reconciliation of uncertain outcomes.
 
 ## Source authority still required
 
@@ -204,7 +239,7 @@ new APIs, before any production checker is registered:
 | Provider host approval | Device namespace/name/UID, approved topology and disk mapping revision/content digest, installation incarnation and permitted operation, expiry/revocation revision | Provider approval writer and durable API are not defined yet; inventory observations alone are insufficient |
 | Physical network provenance | Typed network reference, UID, immutable configuration revision/digest; prefix, gateway, DNS, attachment and address-family policy must agree with compiled input | Network owner's source API must be identified; no PhysicalNetwork API exists in the current Fleet API tree |
 | Address claim/allocation | API group/version/kind, namespace/name/UID for both objects, current binding UID, owner identity, current ready/bound state, address/family/class/scope/network identity, deletion and revocation state | Direct IPAM APIs exist; a static-runtime approval/ownership resolver is not implemented |
-| Retention/approval relationship | Typed approval reference/UID/revision linking Device, installation, operation and claim/allocation; durable hold before first effect; revocation blocks subsequent effects without prematurely releasing addresses | Claim and provider approval owners need an agreed durable release protocol; `GrantRef` is not that protocol |
+| Retention/approval relationship | Typed approval reference/UID/revision linking Device, installation, operation and claim/allocation; durable hold before first effect; source withdrawal blocks future admissions without invalidating retained execution or prematurely releasing addresses | Claim and provider approval owners need an agreed durable release protocol; `GrantRef` is not that protocol |
 
 `hostnetwork.Identity` currently carries authority/project/namespace/name/UID and
 revision, but not API group/version/kind. A next version or separately typed
@@ -240,8 +275,8 @@ No ad hoc public source CRD is added in this checkpoint. The next stage should
 first select the provider/network approval owners and their API schemas, then
 implement the typed retained source envelope and resolver with fake-client tests
 for revision changes, UID recreation, revocation, retention loss and custody
-changes during source reads. Only then can production admission and Current use
-the concrete resolver instead of refusing an absent hook.
+changes during source reads. Production admission must use that concrete
+resolver; Current continues checking retained operation/custody authority.
 
 ## Transport and physical-effect stage
 
@@ -267,7 +302,7 @@ Preflight must also bind the approved disk serial/WWN/size/by-id identity to the
 actual Redfish physical boot target. Generic `Hdd` boot override alone is not
 proof that firmware will boot the disk the guest installed. Installer UEFI
 `--removable --no-nvram` fallback does not establish that mapping. Before boot,
-media insertion, power changes and disk selection, recheck source/custody/fence
+media insertion, power changes and disk selection, check retained operation/custody/fence
 authority and journal intended effects; reconcile uncertain outcomes on restart.
 Keep runtime claims held until boot withdrawal, installed-disk-only boot and
 authenticated runtime proof have been durably established.
@@ -290,6 +325,39 @@ must not automatically promote observations into approval.
 A boot pool's familiar name likewise does not prove the physical subnet
 or real IPAM ownership; placeholder staging pools must not be treated as evidence.
 
+## SRV3 disk intent: not yet executable
+
+The operator selected a single boot disk, not a mirror, and requested erasure of
+both Kingston OS drives. The integration plan assigns these observed identities:
+
+| Observed drive | Intended role |
+| --- | --- |
+| Kingston SEDC2000BM8960G `50026B7687AED227` | Erase and install the boot OS. |
+| Kingston SEDC2000BM8960G `50026B7687AED210` | Erase and leave unused; no filesystem, mount, or mirror membership. |
+| Four Samsung MZQL23T8HCLS-00A07 drives | Untouched; outside the destructive target set. |
+
+Each Kingston was observed as 960197124096 bytes. These observations and this
+document are not executable authority, a guest by-id mapping, or proof of firmware
+boot selection. Revalidate exact Device and disk identities and retain the
+authorized destructive target set through Fleet before effects. Do not infer
+permission for another disk from matching model, size, discovery order, or an
+existing partition UUID.
+
+The experimental installation contract still accepts exactly one `TargetDisks`
+installation destination. An optional, digest-bound `diskPreparation` plan now
+retains that destination and at most one explicit `EraseOnly` target, with exact
+logical and physical identities and per-target completion evidence. Its mock-tested
+engine overwrites and reads back each target's full addressable range before
+installing on the boot target. The command-line installer has no qualified native
+preparation backend and therefore refuses such plans before destructive effects;
+this two-drive plan is not yet executable. See the
+[implementation boundary](../../internal/guestinstall/README.md#bounded-installation-disk-preparation).
+It must not be bypassed with an untracked extra wipe or a second OS installation.
+Uncertain erasure must retain the operation's recovery obligations and prevent
+success. Partition-table or filesystem-signature removal is not secure erasure
+and must not be reported as sanitization. No erasure or installation is recorded
+by this planning decision.
+
 ## Local verification
 
 Run from the repository root with the shared acceptance cache:
@@ -302,11 +370,11 @@ GOCACHE=/private/tmp/fleet-acceptance-go-cache go vet ./internal/runtimeinstallv
 
 The tests cover the real Go guest document decoder, exact retained configuration,
 authenticated delivery denial cases, current provider custody, durable enrollment
-retry and local concurrent retention. The enrollment contention regression holds
-the Device fence lock across the first two authorization checks, revokes source
-authority, then releases the lock. The third check refuses the request without
-persisting a receipt; the focused enrollment tests passed ten race-enabled runs.
-This verifies local callback/lock ordering, not atomic remote API revocation.
+retry and local concurrent retention. Guest regressions cover one pre-effect
+authorization, initial refusal with zero disk writes, cancellation midstream,
+constant stage inspection counts, disk substitution/alias/activity refusal and
+failure refusal before enrollment or poweroff. Callback/lock ordering tests do
+not establish remote guest exclusion or deadline enforcement.
 They do not prove a deployed listener,
 production source approval, physical transport, firmware disk selection or a
 complete Fleet-driven hardware installation. The integration fixture uses

@@ -7,6 +7,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"net"
 	"net/netip"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -54,7 +55,7 @@ func verify(ctx context.Context, accepted Accepted, config Config, address strin
 		return proof, errors.New("SSH target is not an admitted static address")
 	}
 	receipt, err := ParseReceipt(accepted.Expected, accepted.RawReceipt)
-	if err != nil || receipt != accepted.Receipt || Hash(accepted.RawReceipt) != accepted.ReceiptSHA256 {
+	if err != nil || !reflect.DeepEqual(receipt, accepted.Receipt) || Hash(accepted.RawReceipt) != accepted.ReceiptSHA256 {
 		return proof, errors.New("invalid enrolled identity")
 	}
 	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(receipt.HostPublicKey))

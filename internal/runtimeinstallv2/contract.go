@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"reflect"
 	"strconv"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -27,7 +28,13 @@ func Validate(spec ops.DeviceInstallationSpec, operation string, fence int64) (v
 	if closedjson.Decode([]byte(input.Config), &config) != nil || closedjson.Decode([]byte(input.NetworkInput), &network) != nil || spec.BootInterface == "" || network.BootInterface != spec.BootInterface || network.AllocationBootInterface != spec.BootInterface {
 		return v2.Expected{}, config, network, invalid
 	}
-	expected := v2.Expected{OperationUID: operation, Fence: strconv.FormatInt(fence, 10), InstallationIncarnation: config.InstallationIncarnation, ImageDigest: config.ImageDigest, ConfigDigest: input.ConfigDigest, Disk: config.Disk, BootPermanentMAC: config.BootPermanentMAC, Firmware: config.Firmware}
+	if config.DiskPreparation.Validate(config.Disk) != nil || !reflect.DeepEqual(input.DiskPreparation, config.DiskPreparation) {
+		return v2.Expected{}, config, network, invalid
+	}
+	if input.DiskPreparation != nil && input.DiskPreparation.Targets[0].LogicalTarget != spec.TargetDisks[0] {
+		return v2.Expected{}, config, network, invalid
+	}
+	expected := v2.Expected{PreparationEvidenceDigest: v2.PreparationEvidenceDigest(config.DiskPreparation.Completions()), OperationUID: operation, Fence: strconv.FormatInt(fence, 10), InstallationIncarnation: config.InstallationIncarnation, ImageDigest: config.ImageDigest, ConfigDigest: input.ConfigDigest, Disk: config.Disk, BootPermanentMAC: config.BootPermanentMAC, Firmware: config.Firmware}
 	if err := config.Validate(expected); err != nil {
 		return v2.Expected{}, config, network, err
 	}

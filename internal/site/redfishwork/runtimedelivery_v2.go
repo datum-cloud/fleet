@@ -23,7 +23,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const runtimeAdmissionsV2 = "runtime-admissions-v3"
+const runtimeAdmissionsLegacyV3 = "runtime-admissions-v3"
+const runtimeAdmissionsV2 = "runtime-admissions-v3-fixed-authorization"
 const maxRuntimeRootFSV2 int64 = 8 << 30
 
 func runtimeOperationUIDV2(assignment site.Assignment) string {
