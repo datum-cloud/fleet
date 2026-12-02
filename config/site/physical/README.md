@@ -32,7 +32,14 @@ check. A DFW3 name does not establish the physical provisioning subnet, gateway,
 DHCP owner, relay path or boot-server reachability. Do not reuse that pool for
 SRV3 without network-owner approval and observed physical delivery evidence.
 
-Neither inspection changed provider objects, infrastructure or hardware.
+Neither initial inspection changed provider objects, infrastructure or hardware.
+Subsequently, the operator explicitly authorized updating SRV3's Device spec.
+Generation 5 contains the four retained host NIC observations under their Redfish
+names, owned by `fleet-operator-srv3-interfaces`. A server-side dry-run rejected a
+conflicting non-forcing NetBox write. This does not select the firmware PXE port,
+establish the physical ETH-port mapping, approve a runtime network profile, or
+qualify the boot subnet described above. No hardware effects accompanied that
+inventory update.
 
 ### Render checks
 

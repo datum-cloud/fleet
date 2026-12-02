@@ -278,10 +278,16 @@ bootstrap access and disk selection still need qualification. This code does not
 enable media, choose a disk, access hardware or deploy anything. The existing
 `FLEET_REDFISH_CONSOLE` configuration requirement is unchanged: removing it before
 a real private v2 transport exists would not make the physical path usable.
-The read-only provider observation also found no approved `spec.interfaces` on
-the active SRV3 Device. Current authority intentionally refuses without that
-approved boot-interface/MAC match; discovered NICs cannot be auto-copied into an
-approval. A boot pool's familiar name likewise does not prove the physical subnet
+The initial read-only provider observation found no approved `spec.interfaces`
+on the active SRV3 Device. A subsequent explicit operator-authorized update
+populated the four retained host NIC observations at Device generation 5, using
+their Redfish interface names under the separate
+`fleet-operator-srv3-interfaces` field manager. A server-side dry-run confirmed
+that a conflicting non-forcing NetBox apply is rejected. This approves inventory
+entries, not a firmware boot-port selection, ETH-port mapping or network profile.
+Current authority still requires an approved boot-interface/MAC match; discovery
+must not automatically promote observations into approval.
+A boot pool's familiar name likewise does not prove the physical subnet
 or real IPAM ownership; placeholder staging pools must not be treated as evidence.
 
 ## Local verification
