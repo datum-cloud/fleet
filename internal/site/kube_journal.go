@@ -4,15 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
+	"golang.org/x/sys/unix"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	kubejson "k8s.io/apimachinery/pkg/util/json"
 	"k8s.io/client-go/dynamic"
+	strictjson "sigs.k8s.io/json"
 )
 
 var JournalResource = schema.GroupVersionResource{Group: "coordination.fleet.datumapis.com", Version: "v1alpha1", Resource: "devicecommissioningjournals"}
@@ -55,6 +62,9 @@ func journalStatus(state deviceState) (map[string]any, error) {
 		return nil, err
 	}
 	status["claim"], status["finished"] = state.Claim, state.Finished
+	if len(state.Completions) == 0 {
+		status["completions"] = map[string]any{}
+	}
 	if len(state.Journal) == 0 {
 		status["journal"] = []any{}
 	}
@@ -132,6 +142,8 @@ func (journal *kubeJournal) change(parent context.Context, store *Store, device 
 	if state.RecoveryDigest != "" && (state.Identity == nil || state.Identity.Kind != "DeviceRecovery" || state.Identity.Digest != state.RecoveryDigest || (state.Finished && state.Stopped != state.Fence) || (!state.Finished && state.Claim == "")) {
 		return errors.New("site: inconsistent recovery proof")
 	}
+	state.revision = obj.GetResourceVersion()
+	state.observedStatus = status
 	save, err := change(&state)
 	if err != nil || !save {
 		return err
@@ -154,9 +166,49 @@ func (journal *kubeJournal) change(parent context.Context, store *Store, device 
 	return nil
 }
 
+func (store *Store) executorGate(exclusive bool) (*os.File, error) {
+	file, err := os.Open(store.memberLedger)
+	if err != nil {
+		return nil, err
+	}
+	mode := unix.LOCK_SH
+	if exclusive {
+		mode = unix.LOCK_EX
+	}
+	if err := unix.Flock(int(file.Fd()), mode|unix.LOCK_NB); err != nil {
+		file.Close()
+		return nil, errors.Join(errJournalHeld, err)
+	}
+	return file, nil
+}
+
+func (store *Store) checkQuiescence(state *deviceState, digest string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(store.memberLedger, "quiescence", digest+".json"))
+	if err != nil {
+		return "", errors.Join(errJournalHeld, err)
+	}
+	var review struct {
+		JournalUID                  string         `json:"journalUID"`
+		ResourceVersion             string         `json:"resourceVersion"`
+		RecoveryDigest              string         `json:"recoveryDigest"`
+		Evidence                    string         `json:"evidence"`
+		ExecutorAndEffectsQuiescent bool           `json:"executorAndEffectsQuiescent"`
+		Status                      map[string]any `json:"status"`
+	}
+	violations, err := strictjson.UnmarshalStrict(data, &review)
+	if err != nil || len(violations) != 0 || review.JournalUID != store.remote.uid || review.ResourceVersion != state.revision || review.RecoveryDigest != digest || !review.ExecutorAndEffectsQuiescent || strings.TrimSpace(review.Evidence) == "" || !reflect.DeepEqual(review.Status, state.observedStatus) {
+		return "", errJournalHeld
+	}
+	return journalDigest(data), nil
+}
+
 func (store *Store) claimAssignment(ctx context.Context, assignment Assignment) (*runLock, error) {
 	claim := uuid.NewString()
 	identity, err := identify(assignment)
+	if err != nil {
+		return nil, err
+	}
+	gate, err := store.executorGate(false)
 	if err != nil {
 		return nil, err
 	}
@@ -174,18 +226,32 @@ func (store *Store) claimAssignment(ctx context.Context, assignment Assignment) 
 		return true, nil
 	})
 	if err != nil {
+		gate.Close()
 		return nil, err
 	}
-	return &runLock{claim: claim, finishClaim: func(ctx context.Context) error {
+	return &runLock{file: gate, claim: claim, finishClaim: func(ctx context.Context, result *custody.SiteResult) error {
 		return store.lockedContext(ctx, assignment.Device, func(state *deviceState) (bool, error) {
-			if state.Claim != claim {
+			if state.Claim != claim || state.Fence != assignment.Fence || state.Identity == nil || *state.Identity != identity {
 				return false, errJournalHeld
 			}
 			if identity.Kind == "DeviceRecovery" {
-				if state.RecoveryDigest != identity.Digest {
+				if state.RecoveryDigest != identity.Digest || result != nil {
 					return false, errJournalHeld
 				}
 				state.Stopped = state.Fence
+			} else {
+				if result == nil || result.Operation != assignment.Operation || result.Fence != state.Fence || result.AssignmentDigest != identity.Digest {
+					return false, errJournalHeld
+				}
+				data, err := json.Marshal(result)
+				if err != nil {
+					return false, err
+				}
+				if state.Completions == nil {
+					state.Completions = make(map[string]string)
+				}
+				state.Completions[identity.Digest] = journalDigest(data)
+				state.Unknown = result.Phase == ops.PhaseOutcomeUnknown
 			}
 			state.Claim = ""
 			state.Finished = true

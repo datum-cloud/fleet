@@ -67,6 +67,11 @@ const maxPayload = 1024
 
 // deviceState is the durable state of one Device at this site.
 type deviceState struct {
+	Completions    map[string]string `json:"completions,omitempty"`
+	observedStatus map[string]any
+	revision       string
+	Unknown        bool             `json:"outcomeUnknown,omitempty"`
+	Review         string           `json:"quiescenceReview,omitempty"`
 	Claim          string           `json:"claim,omitempty"`
 	Finished       bool             `json:"finished,omitempty"`
 	Identity       *journalIdentity `json:"identity,omitempty"`
@@ -117,7 +122,11 @@ func (s *Store) retainCommissioning(ctx context.Context, assignment Assignment, 
 		return errors.New("site: altered commissioning inputs")
 	}
 	var publication *os.File
+	var exclusion *os.File
 	defer func() {
+		if exclusion != nil {
+			exclusion.Close()
+		}
 		if publication != nil {
 			publication.Close()
 		}
@@ -164,10 +173,28 @@ func (s *Store) retainCommissioning(ctx context.Context, assignment Assignment, 
 				}
 				return false, ErrStaleFence
 			}
-			if state.Claim != "" || slices.ContainsFunc(state.Journal, func(e Entry) bool { return e.State == StepIntended }) {
-				return false, errJournalHeld
+			if identity.Kind == "DeviceCommissioning" && len(state.Completions) >= 1024 {
+				return false, errors.New("site: commissioning completion history is full")
 			}
-			state.Fence, state.Identity, state.Journal, state.Finished, state.RecoveryDigest = assignment.Fence, &identity, nil, false, ""
+			pending := slices.ContainsFunc(state.Journal, func(e Entry) bool { return e.State == StepIntended })
+			recovered := state.Identity != nil && state.Identity.Kind == "DeviceRecovery" && state.Finished && state.RecoveryDigest == state.Identity.Digest && state.Stopped == state.Fence
+			missingReceipt := state.Finished && state.Identity != nil && state.Identity.Kind == "DeviceCommissioning" && state.Completions[state.Identity.Digest] == ""
+			if state.Claim != "" || state.Unknown || missingReceipt || (!recovered && (pending || state.Review != "")) {
+				if identity.Kind != "DeviceRecovery" || authorize == nil || state.Identity == nil || identity.CustodyUID != state.Identity.CustodyUID {
+					return false, errJournalHeld
+				}
+				exclusion, err = s.executorGate(true)
+				if err != nil {
+					return false, err
+				}
+				state.Review, err = s.checkQuiescence(state, identity.Digest)
+				if err != nil {
+					return false, err
+				}
+			} else {
+				state.Journal, state.Review = nil, ""
+			}
+			state.Fence, state.Identity, state.Claim, state.Finished, state.Unknown, state.RecoveryDigest = assignment.Fence, &identity, "", false, false, ""
 			return true, nil
 		}
 		if assignment.Fence == state.Fence {
@@ -191,6 +218,7 @@ func (s *Store) retainCommissioning(ctx context.Context, assignment Assignment, 
 // fences after a restart. Each Device has its own directory, lock and state
 // file, so work on one Device never waits for another.
 type Store struct {
+	claim        string
 	remote       *kubeJournal
 	memberLedger string
 	stateFlock   func(int, int) error
@@ -422,6 +450,9 @@ func (s *Store) ConfirmStopped(device string, fence int64) error {
 
 func (s *Store) confirmStopped(ctx context.Context, device string, fence int64, recoveryDigest string) error {
 	return s.lockedContext(ctx, device, func(state *deviceState) (bool, error) {
+		if s.remote != nil && (s.claim == "" || state.Claim != s.claim) {
+			return false, errJournalHeld
+		}
 		if fence != state.Fence {
 			return false, ErrStaleFence
 		}
@@ -541,7 +572,7 @@ func (s *Store) Journal(device string) ([]Entry, error) {
 type runLock struct {
 	claim       string
 	file        *os.File
-	finishClaim func(context.Context) error
+	finishClaim func(context.Context, *custody.SiteResult) error
 }
 
 func (s *Store) tryRunLock(device string) (*runLock, error) {
@@ -581,6 +612,9 @@ func (s *Store) PutRecord(device string, fence int64, collection, name string, v
 		return errors.New("site: invalid record name")
 	}
 	return s.locked(device, func(state *deviceState) (bool, error) {
+		if s.remote != nil && (s.claim == "" || state.Claim != s.claim || fence != state.Fence) {
+			return false, errJournalHeld
+		}
 		if fence < state.Fence {
 			return false, ErrStaleFence
 		}
@@ -610,7 +644,10 @@ func (s *Store) DeleteRecord(device, collection, name string) error {
 	if !validRecordName(collection) || !validRecordName(name) {
 		return errors.New("site: invalid record name")
 	}
-	return s.locked(device, func(*deviceState) (bool, error) {
+	return s.locked(device, func(state *deviceState) (bool, error) {
+		if s.remote != nil && (s.claim == "" || state.Claim != s.claim) {
+			return false, errJournalHeld
+		}
 		err := os.Remove(filepath.Join(s.deviceDir(device), collection, name+".json"))
 		if os.IsNotExist(err) {
 			return false, nil
@@ -717,7 +754,10 @@ func (s *Store) RewriteRecord(device, collection, name string, value any) error 
 	if !validRecordName(collection) || !validRecordName(name) {
 		return errors.New("site: invalid record name")
 	}
-	return s.locked(device, func(*deviceState) (bool, error) {
+	return s.locked(device, func(state *deviceState) (bool, error) {
+		if s.remote != nil && (s.claim == "" || state.Claim != s.claim) {
+			return false, errJournalHeld
+		}
 		dir := filepath.Join(s.deviceDir(device), collection)
 		if _, err := os.Stat(filepath.Join(dir, name+".json")); os.IsNotExist(err) {
 			return false, nil

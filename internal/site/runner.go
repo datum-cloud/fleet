@@ -323,7 +323,7 @@ func (r *Runner) Fence(ctx context.Context, assignment Assignment) error {
 	}
 	defer lock.release()
 	if lock.finishClaim != nil {
-		return lock.finishClaim(ctx)
+		return lock.finishClaim(ctx, nil)
 	}
 	return nil
 }
@@ -378,7 +378,9 @@ func (r *Runner) acquire(ctx context.Context, assignment Assignment) (*runLock, 
 			if recoveryDigest == "" && r.Store.remote == nil {
 				proofCtx = context.Background()
 			}
-			if err := r.Store.confirmStopped(proofCtx, assignment.Device, assignment.Fence, recoveryDigest); err != nil {
+			claimed := *r.Store
+			claimed.claim = lock.claim
+			if err := claimed.confirmStopped(proofCtx, assignment.Device, assignment.Fence, recoveryDigest); err != nil {
 				lock.release()
 				return nil, err
 			}
@@ -453,9 +455,15 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 			}
 		}
 		result.Phase, result.Reason, result.Message, result.Evidence = phase, reason, message, evidence
-		stored, err := r.Results.Put(assignment.Device, result)
-		if err == nil && lock != nil && lock.finishClaim != nil && stored.Phase != ops.PhaseOutcomeUnknown {
-			err = lock.finishClaim(ctx)
+		outbox := r.Results
+		if lock != nil && lock.finishClaim != nil {
+			claimed := *r.Results.store
+			claimed.claim = lock.claim
+			outbox = NewResults(&claimed)
+		}
+		stored, err := outbox.Put(assignment.Device, result)
+		if err == nil && lock != nil && lock.finishClaim != nil {
+			err = lock.finishClaim(context.WithoutCancel(ctx), &stored)
 		}
 		return stored, err
 	}
@@ -520,6 +528,11 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	}()
 
 	work := &Work{Assignment: assignment, store: r.Store, claim: lock.claim}
+	if r.Store.remote != nil {
+		claimed := *r.Store
+		claimed.claim = lock.claim
+		work.store = &claimed
+	}
 	if checker, ok := r.Kinds[assignment.Operation.Kind].(interface{ Unresolved(*Work) (bool, error) }); ok {
 		unresolved, readErr := checker.Unresolved(work)
 		if readErr != nil {

@@ -322,12 +322,37 @@ func TestJournalCrashHoldsAcrossWorkers(t *testing.T) {
 	}
 	sends := 0
 	work := Work{Assignment: assignment, store: competitor, claim: winner.claim}
+	recovery := assignment
+	recovery.Fence++
+	recovery.Operation = ops.OperationReference{Kind: "DeviceRecovery", Name: "recover"}
+	spec := ops.DeviceRecoverySpec{Decision: ops.DecisionResolve, Resolve: &ops.ResolveInput{Holder: ops.HolderNone}}
+	spec.DeviceRef.Name = deviceName(testDevice)
+	spec.Creator.Username, spec.Creator.UID = "staff", "staff-uid"
+	spec.Authority.ServiceRequest = &ops.ServiceRequest{Reason: "verified quiescence"}
+	recovery.Inputs, err = json.Marshal(spec)
+	must(err)
+	recovery.InputDigest, err = custody.SpecDigest(spec)
+	must(err)
+	digest, err := recovery.Digest()
+	must(err)
+	must(os.Mkdir(filepath.Join(ledger, "quiescence"), 0700))
+	review := func() {
+		must(writeAtomic(filepath.Join(ledger, "quiescence"), digest+".json", map[string]any{"journalUID": api.object.GetUID(), "resourceVersion": api.object.GetResourceVersion(), "recoveryDigest": digest, "evidence": "synthetic verified drain", "executorAndEffectsQuiescent": true, "status": api.object.Object["status"]}))
+	}
+	fencer := Runner{Store: first}
 	lost := errors.New("reboot response lost")
 	err = work.Step(ctx, Step{Name: "reboot", Send: func(context.Context) error {
 		entries, err := competitor.Journal(testDevice)
 		must(err)
 		if len(entries) != 1 || entries[0].State != StepIntended || entries[0].Operation != assignment.Key() {
 			t.Fatal("intent absent before reboot")
+		}
+		review()
+		if err := fencer.Fence(ctx, recovery); !errors.Is(err, errJournalHeld) {
+			t.Fatalf("paused executor not excluded: %v", err)
+		}
+		if report, err := first.PeekFence(testDevice); err != nil || report.Seen != assignment.Fence || report.RecoveryDigest != "" {
+			t.Fatalf("false stop: %+v, %v", report, err)
 		}
 		sends++
 		return lost
@@ -360,6 +385,83 @@ func TestJournalCrashHoldsAcrossWorkers(t *testing.T) {
 		t.Fatal("unexpected filesystem journal", err)
 	}
 	retained := api.object.DeepCopy()
+	winner.release()
+	t.Run("legacy finished commissioning without receipt", func(t *testing.T) {
+		api.object = retained.DeepCopy()
+		must(competitor.done(testDevice, assignment.Fence, assignment.Key(), "reboot", winner.claim))
+		status := api.object.Object["status"].(map[string]any)
+		status["finished"], status["claim"] = true, ""
+		delete(status, "completions")
+		delete(status, "outcomeUnknown")
+		before := api.object.GetResourceVersion()
+		if err := restarted.RetainCommissioning(newer); !errors.Is(err, errJournalHeld) {
+			t.Fatal("legacy state admitted commissioning", err)
+		}
+		if err := fencer.Fence(ctx, recovery); !errors.Is(err, errJournalHeld) {
+			t.Fatal("legacy state admitted unreviewed recovery", err)
+		}
+		review()
+		path := filepath.Join(ledger, "quiescence", digest+".json")
+		valid, err := os.ReadFile(path)
+		must(err)
+		for field, duplicate := range map[string]string{`"executorAndEffectsQuiescent":`: `"executorAndEffectsQuiescent":false,`, `"finished":`: `"finished":false,`} {
+			if !strings.Contains(string(valid), field) {
+				t.Fatal("missing fixture field", field)
+			}
+			must(os.WriteFile(path, []byte(strings.Replace(string(valid), field, duplicate+field, 1)), 0600))
+			if err := fencer.Fence(ctx, recovery); !errors.Is(err, errJournalHeld) {
+				t.Fatal("ambiguous review accepted", field, err)
+			}
+		}
+		if api.object.GetResourceVersion() != before {
+			t.Fatal("held legacy state was modified")
+		}
+		review()
+		must(fencer.Fence(ctx, recovery))
+	})
+	for _, done := range []bool{false, true} {
+		api.object = retained.DeepCopy()
+		if done {
+			must(competitor.done(testDevice, assignment.Fence, assignment.Key(), "reboot", winner.claim))
+		}
+		review()
+		changedRecovery := recovery
+		changedRecovery.Operation.Name = "different"
+		if err := fencer.Fence(ctx, changedRecovery); !errors.Is(err, errJournalHeld) {
+			t.Fatal("accepted different recovery", err)
+		}
+		stale := api.object.DeepCopy()
+		api.beforeUpdate = func() { _, err := api.UpdateStatus(ctx, stale, metav1.UpdateOptions{}); must(err) }
+		if err := fencer.Fence(ctx, recovery); !apierrors.IsConflict(err) {
+			t.Fatalf("takeover didn't lose CAS: %v", err)
+		}
+		if err := fencer.Fence(ctx, recovery); !errors.Is(err, errJournalHeld) {
+			t.Fatal("stale owner review accepted", err)
+		}
+		review()
+		must(fencer.Fence(ctx, recovery))
+		if _, err := api.UpdateStatus(ctx, stale, metav1.UpdateOptions{}); !apierrors.IsConflict(err) {
+			t.Fatal("stale writer", err)
+		}
+		old := *competitor
+		old.claim = winner.claim
+		_, resultErr := NewResults(&old).Put(testDevice, custody.SiteResult{Device: deviceName(testDevice), Operation: assignment.Operation, Fence: assignment.Fence})
+		for _, err := range []error{
+			old.PutRecord(testDevice, assignment.Fence, "preflight", "old", true),
+			old.PutRecord(testDevice, recovery.Fence, "preflight", "old", true),
+			old.RewriteRecord(testDevice, "preflight", "old", true), old.DeleteRecord(testDevice, "preflight", "old"), resultErr,
+			winner.finishClaim(ctx, nil), old.done(testDevice, assignment.Fence, assignment.Key(), "reboot", winner.claim), old.ConfirmStopped(testDevice, recovery.Fence),
+		} {
+			if !errors.Is(err, errJournalHeld) {
+				t.Fatal("late write", err)
+			}
+		}
+		entries, err := first.Journal(testDevice)
+		must(err)
+		if len(entries) != 1 || entries[0].Fence != assignment.Fence || (entries[0].State == StepDone) != done || sends != 1 {
+			t.Fatal("changed or replayed prior step", entries, sends)
+		}
+	}
 	for _, fault := range []string{"missing", "replaced", "blank status", "missing steps"} {
 		t.Run(fault, func(t *testing.T) {
 			api.object = retained.DeepCopy()

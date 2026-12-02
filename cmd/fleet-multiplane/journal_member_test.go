@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,17 +30,47 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-type syntheticCommission struct{ sends int }
+type syntheticCommission struct {
+	sends     int
+	unknown   bool
+	interrupt context.CancelFunc
+}
+
+type journalRoundTrip func(*http.Request) (*http.Response, error)
+
+func (trip journalRoundTrip) RoundTrip(req *http.Request) (*http.Response, error) { return trip(req) }
 
 func (*syntheticCommission) Prepare(context.Context, site.Assignment) (any, *custody.Refusal) {
 	return nil, nil
 }
 func (*syntheticCommission) Check(context.Context, *site.Work) *custody.Refusal { return nil }
 func (kind *syntheticCommission) Run(ctx context.Context, work *site.Work) (any, error) {
-	return "synthetic", work.Step(ctx, site.Step{Name: "synthetic", Send: func(context.Context) error { kind.sends++; return nil }})
+	if err := work.Store().PutRecord(work.Device, work.Fence, "preflight", work.Key(), "synthetic"); err != nil {
+		return nil, err
+	}
+	err := work.Step(ctx, site.Step{Name: "synthetic", Send: func(context.Context) error {
+		kind.sends++
+		if kind.unknown {
+			return fmt.Errorf("unconfirmed synthetic effect")
+		}
+		return nil
+	}})
+	if err == nil && kind.interrupt != nil {
+		kind.interrupt()
+		return nil, ctx.Err()
+	}
+	return "synthetic", err
 }
 
 func TestJournalMemberSelectionRBAC(t *testing.T) {
+	for _, outcome := range []string{"success", "unknown", "interrupted", "outbox-only"} {
+		t.Run(outcome, func(t *testing.T) { testJournalSelection(t, outcome) })
+	}
+}
+
+func testJournalSelection(t *testing.T, outcome string) {
+	unknown, interrupted := outcome == "unknown", outcome == "interrupted"
+	orphan := outcome == "outbox-only"
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("requires local envtest binaries")
 	}
@@ -59,10 +92,40 @@ func TestJournalMemberSelectionRBAC(t *testing.T) {
 	ns := coordinationNamespace
 	_, err = admin.CoreV1().Namespaces().Create(ctx, &core.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{})
 	must(err)
+	blockRecoveryClaim := false
 	identity := func(user string, rules []rbac.PolicyRule) dynamic.Interface {
 		u, err := env.AddUser(envtest.User{Name: user}, nil)
 		must(err)
-		api, err := dynamic.NewForConfig(u.Config())
+		config := u.Config()
+		if user == "worker" {
+			config.Wrap(func(next http.RoundTripper) http.RoundTripper {
+				return journalRoundTrip(func(req *http.Request) (*http.Response, error) {
+					if req.Method == "PUT" && strings.HasSuffix(req.URL.Path, "/status") {
+						data, err := io.ReadAll(req.Body)
+						req.Body.Close()
+						if err != nil {
+							return nil, err
+						}
+						req.Body = io.NopCloser(bytes.NewReader(data))
+						var update struct {
+							Status struct {
+								Finished bool
+								Fence    int64
+								Claim    string
+							}
+						}
+						if err := json.Unmarshal(data, &update); err != nil {
+							return nil, err
+						}
+						if (orphan && update.Status.Fence == 1 && update.Status.Finished) || (blockRecoveryClaim && update.Status.Fence == 2 && update.Status.Claim != "") {
+							return nil, fmt.Errorf("synthetic interruption before status commit")
+						}
+					}
+					return next.RoundTrip(req)
+				})
+			})
+		}
+		api, err := dynamic.NewForConfig(config)
 		must(err)
 		roles := admin.RbacV1()
 		_, err = roles.Roles(ns).Create(ctx, &rbac.Role{ObjectMeta: metav1.ObjectMeta{Name: user}, Rules: rules}, metav1.CreateOptions{})
@@ -125,12 +188,31 @@ func TestJournalMemberSelectionRBAC(t *testing.T) {
 	}
 	assignment := assignments[0]
 	handoff := coordination.AssignmentName(assignment)
-	kind := &syntheticCommission{}
+	kind := &syntheticCommission{unknown: unknown}
 	cell, store, err := selectMember(worker, handoff, false)
 	must(err)
 	runner := &site.Runner{Store: store, Results: site.NewResults(store), Site: hub.Cell, Access: kind, Kinds: map[string]site.Kind{"DeviceCommissioning": kind}}
-	must(cell.Work(ctx, handoff, runner))
-	must(cell.Work(ctx, handoff, runner))
+	if orphan {
+		if err := cell.Work(ctx, handoff, runner); err == nil {
+			t.Fatal("unconfirmed finish succeeded")
+		}
+		if err := cell.Work(ctx, handoff, runner); err == nil {
+			t.Fatal("orphan outbox replay succeeded")
+		}
+	} else if interrupted {
+		workerCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		kind.interrupt = cancel
+		if err := cell.Work(workerCtx, handoff, runner); err != context.Canceled {
+			t.Fatal("worker not interrupted", err)
+		}
+		if err := cell.Work(ctx, handoff, runner); err == nil {
+			t.Fatal("held claim reopened")
+		}
+	} else {
+		must(cell.Work(ctx, handoff, runner))
+		must(cell.Work(ctx, handoff, runner))
+	}
 	if kind.sends != 1 {
 		t.Fatalf("sent %d times", kind.sends)
 	}
@@ -166,10 +248,34 @@ func TestJournalMemberSelectionRBAC(t *testing.T) {
 		must(err)
 		return published
 	}
-	result := publish(observed, store, handoff)
-	phase, _, _ := unstructured.NestedString(result.Object, "status", "observation", "result", "phase")
-	if phase != string(ops.PhaseSucceeded) {
-		t.Fatalf("result not delivered: %v", result.Object["status"])
+	commissionName := handoff
+	held := func() {
+		cell, store, err := selectMember(observer, commissionName, true)
+		must(err)
+		api := observer.Resource(coordination.Resource).Namespace(ns)
+		obj, err := api.Get(ctx, commissionName, metav1.GetOptions{})
+		must(err)
+		if err := cell.Publish(ctx, obj, store, site.NewResults(store)); err == nil {
+			t.Fatal("observer accepted result without matching receipt")
+		}
+		obj, err = api.Get(ctx, commissionName, metav1.GetOptions{})
+		must(err)
+		if _, present, err := unstructured.NestedMap(obj.Object, "status", "observation", "result"); err != nil || present {
+			t.Fatalf("unexpected observer result: %v %v", obj, err)
+		}
+	}
+	if orphan {
+		held()
+	} else if !unknown {
+		result := publish(observed, store, handoff)
+		phase, _, _ := unstructured.NestedString(result.Object, "status", "observation", "result", "phase")
+		expected := ops.PhaseSucceeded
+		if interrupted {
+			expected = ""
+		}
+		if phase != string(expected) {
+			t.Fatalf("result not delivered: %v", result.Object["status"])
+		}
 	}
 	recovery := assignment
 	recovery.Operation = ops.OperationReference{Kind: "DeviceRecovery", Name: "recover-server-1"}
@@ -186,9 +292,52 @@ func TestJournalMemberSelectionRBAC(t *testing.T) {
 	handoff = coordination.AssignmentName(recovery)
 	cell, store, err = selectMember(worker, handoff, false)
 	must(err)
+	if unknown || interrupted || orphan {
+		prior, err := journalAPI.Get(ctx, names[0], metav1.GetOptions{})
+		must(err)
+		status := prior.Object["status"].(map[string]any)
+		stepState := status["journal"].([]any)[0].(map[string]any)["state"]
+		if (interrupted || orphan) && (status["finished"] != false || status["claim"] == "" || stepState != "Done") {
+			t.Fatalf("not held after completed step: %v", status)
+		}
+		if unknown && (status["finished"] != true || status["claim"] != "" || status["outcomeUnknown"] != true || stepState != "Intended") {
+			t.Fatalf("unknown not retained: %v", status)
+		}
+		if err := runSiteWorker(ctx, nil, cell, handoff, store); err == nil {
+			t.Fatal("unreviewed recovery succeeded")
+		}
+		if report, err := store.PeekFence(recovery.Device); err != nil || report.Stopped >= recovery.Fence || report.RecoveryDigest != "" {
+			t.Fatalf("premature proof %+v %v", report, err)
+		}
+		digest, err := recovery.Digest()
+		must(err)
+		review := map[string]any{"journalUID": prior.GetUID(), "resourceVersion": prior.GetResourceVersion(), "recoveryDigest": digest, "executorAndEffectsQuiescent": true, "evidence": "synthetic-independent-review", "status": status}
+		data, err := json.Marshal(review)
+		must(err)
+		must(os.Mkdir(filepath.Join(ledger, "quiescence"), 0700))
+		must(os.WriteFile(filepath.Join(ledger, "quiescence", digest+".json"), data, 0600))
+	}
+	if orphan || unknown {
+		blockRecoveryClaim = true
+		if err := runSiteWorker(ctx, nil, cell, handoff, store); err == nil {
+			t.Fatal("expected interrupted recovery")
+		}
+		blockRecoveryClaim = false
+		mid, err := journalAPI.Get(ctx, names[0], metav1.GetOptions{})
+		must(err)
+		if fence, _, _ := unstructured.NestedInt64(mid.Object, "status", "fence"); fence != recovery.Fence {
+			t.Fatal("recovery fence not installed")
+		}
+		if orphan {
+			held()
+		}
+	}
 	must(runSiteWorker(ctx, nil, cell, handoff, store))
 	before, err := journalAPI.Get(ctx, names[0], metav1.GetOptions{})
 	must(err)
+	if unknown && before.Object["status"].(map[string]any)["journal"].([]any)[0].(map[string]any)["state"] != "Intended" {
+		t.Fatal("recovery changed pending intent")
+	}
 	cell, store, err = selectMember(worker, handoff, false)
 	must(err)
 	must(runSiteWorker(ctx, nil, cell, handoff, store))
@@ -208,5 +357,57 @@ func TestJournalMemberSelectionRBAC(t *testing.T) {
 	must(err)
 	if proof != digest {
 		t.Fatalf("missing recovery proof: %v", obj.Object["status"])
+	}
+	if orphan || unknown {
+		paths, err := filepath.Glob(filepath.Join(evidence, "devices", "*", "results", "*.json"))
+		must(err)
+		if len(paths) != 1 {
+			t.Fatalf("expected one durable outbox result: %v", paths)
+		}
+		commissionDigest, err := assignment.Digest()
+		must(err)
+		for _, mutation := range []string{"replace", "remove"} {
+			if mutation == "remove" && orphan {
+				continue
+			}
+			attempt := after.DeepCopy()
+			receipts := attempt.Object["status"].(map[string]any)["completions"].(map[string]any)
+			if mutation == "remove" {
+				delete(receipts, commissionDigest)
+			} else {
+				receipts[commissionDigest] = strings.Repeat("c", 64)
+			}
+			if _, err := worker.Resource(journal).Namespace(ns).UpdateStatus(ctx, attempt, metav1.UpdateOptions{}); !apierrors.IsInvalid(err) {
+				t.Fatalf("historical receipt %s: %v", mutation, err)
+			}
+		}
+		if orphan {
+			held()
+		} else {
+			original, err := os.ReadFile(paths[0])
+			must(err)
+			var record site.Stored
+			must(json.Unmarshal(original, &record))
+			record.Result.Message += "altered"
+			changed, err := json.Marshal(record)
+			must(err)
+			must(os.WriteFile(paths[0], changed, 0600))
+			held()
+			must(os.WriteFile(paths[0], []byte("{"), 0600))
+			held()
+			must(os.WriteFile(paths[0], original, 0600))
+			observed, store, err := selectMember(observer, commissionName, true)
+			must(err)
+			obj := publish(observed, store, commissionName)
+			if phase, _, _ := unstructured.NestedString(obj.Object, "status", "observation", "result", "phase"); phase != string(ops.PhaseOutcomeUnknown) {
+				t.Fatal("delayed unknown lost", obj.Object["status"])
+			}
+		}
+		old, store, err := selectMember(worker, commissionName, false)
+		must(err)
+		runner.Store, runner.Results = store, site.NewResults(store)
+		if err := old.Work(ctx, commissionName, runner); err == nil || kind.sends != 1 {
+			t.Fatalf("stale commission repeated: sends=%d err=%v", kind.sends, err)
+		}
 	}
 }
