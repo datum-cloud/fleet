@@ -50,18 +50,15 @@ func LocalPlan(author ops.Creator, burnIn ops.ImageInput, firmware []ops.Firmwar
 	}}
 }
 
-// Commission commissions the Device as three people: the plan author writes
-// the local plan, another person approves its exact content, and an operator
-// commissions the Device under it. It then waits until the capacity
-// projector offers the capacity. It repeats safely: the plan and approval
-// are found again by name, and the Device's commissioning by its Device.
+// Commission writes the plan, requests commissioning as the operator, and
+// waits for the capacity projector. Retries reuse the stored plan and operation.
 func (r *Runner) Commission(ctx context.Context) error {
 	if err := r.verified(ctx); err != nil {
 		return err
 	}
 	staff := map[string]client.Client{}
 	creators := map[string]ops.Creator{}
-	for _, who := range []string{"plan-author", "plan-approver", "operator"} {
+	for _, who := range []string{"plan-author", "operator"} {
 		path := filepath.Join(r.Config.State, "provider", who+"-project.json")
 		api, err := API(path)
 		if err != nil {
@@ -83,13 +80,6 @@ func (r *Runner) Commission(ctx context.Context) error {
 		}
 	} else if err != nil {
 		return fmt.Errorf("write the plan: %w", err)
-	}
-	approval, err := custody.NewApproval(plan, creators["plan-approver"])
-	if err != nil {
-		return err
-	}
-	if err := staff["plan-approver"].Create(ctx, approval); err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("approve the plan: %w", err)
 	}
 	operator := staff["operator"]
 	device := &inventory.Device{}
@@ -134,7 +124,7 @@ func (r *Runner) Commission(ctx context.Context) error {
 		}
 		return fmt.Errorf("%w: the projector does not offer the capacity yet (%s)", errPending, reason)
 	}
-	record := map[string]any{"plan": plan.Name, "approval": approval.Name, "firmwareBaseline": plan.Spec.Content.Firmware, "firmware": evidence.Firmware, "author": creators["plan-author"].Username, "approver": creators["plan-approver"].Username,
+	record := map[string]any{"plan": plan.Name, "firmwareBaseline": plan.Spec.Content.Firmware, "firmware": evidence.Firmware, "author": creators["plan-author"].Username,
 		"operator": creators["operator"].Username, "operation": operation.Name, "fence": operation.Status.Fence, "result": evidence.Result,
 		"burnIn": evidence.BurnIn, "steps": evidence.Steps, "hardware": capacity.Status.Hardware, "capacityAvailable": available.Reason}
 	data, err := json.MarshalIndent(record, "", "  ")
@@ -144,8 +134,8 @@ func (r *Runner) Commission(ctx context.Context) error {
 	if err := os.WriteFile(filepath.Join(r.Config.State, "commissioning.json"), data, 0o600); err != nil {
 		return err
 	}
-	fmt.Printf("commission: verified: %s wrote the plan, %s approved it, %s commissioned the Device; burn-in %s at fence %d; the projector offers the capacity\n",
-		creators["plan-author"].Username, creators["plan-approver"].Username, creators["operator"].Username, evidence.BurnIn.Result, operation.Status.Fence)
+	fmt.Printf("commission: verified: %s wrote the plan, %s commissioned the Device; burn-in %s at fence %d; the projector offers the capacity\n",
+		creators["plan-author"].Username, creators["operator"].Username, evidence.BurnIn.Result, operation.Status.Fence)
 	return nil
 }
 

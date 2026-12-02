@@ -311,7 +311,7 @@ func (p *Projector) Pass() func(context.Context, *metal.MachineCapacity) (bool, 
 }
 
 // Snapshot returns a projector for one pass over many capacities. It reads
-// each list, the provider project's Devices, plans, approvals and
+// each list, the provider project's Devices, plans and
 // commissionings, once and reuses it for the rest of the pass, so a pass
 // costs a few lists rather than a few per capacity. Gets still read through.
 // Use it for one pass only: it never sees a change made after its first

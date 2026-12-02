@@ -340,37 +340,6 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: fleet-plan-auth
 subjects:
   - {kind: ServiceAccount, name: fleet-plan-author, namespace: fleet-system}
 ---
-# Approves another person's commissioning plan.
-apiVersion: v1
-kind: ServiceAccount
-metadata: {name: fleet-plan-approver, namespace: fleet-system}
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: fleet-plan-approver-token
-  namespace: fleet-system
-  annotations: {kubernetes.io/service-account.name: fleet-plan-approver}
-type: kubernetes.io/service-account-token
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata: {name: fleet-plan-approver, namespace: fleet-provider}
-rules:
-  - apiGroups: [fleet.datumapis.com]
-    resources: [devicecommissioningplans]
-    verbs: [get]
-  - apiGroups: [fleet.datumapis.com]
-    resources: [devicecommissioningplanapprovals]
-    verbs: [get, create]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata: {name: fleet-plan-approver, namespace: fleet-provider}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: fleet-plan-approver}
-subjects:
-  - {kind: ServiceAccount, name: fleet-plan-approver, namespace: fleet-system}
----
 # Commissions a Device under its current plan.
 apiVersion: v1
 kind: ServiceAccount

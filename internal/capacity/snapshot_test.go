@@ -60,7 +60,7 @@ func TestAPassListsEachKindOnce(t *testing.T) {
 			t.Fatalf("the pass listed %s %d times; want once: %v", kind, count, lists)
 		}
 	}
-	if len(lists) < 4 {
-		t.Fatalf("the pass listed %v; want Devices, plans, approvals and commissionings", lists)
+	if len(lists) != 3 || lists[fmt.Sprintf("%T", &ops.DeviceCommissioningPlanApprovalList{})] != 0 {
+		t.Fatalf("the pass listed %v; want Devices, plans and commissionings", lists)
 	}
 }

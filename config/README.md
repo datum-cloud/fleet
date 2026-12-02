@@ -176,20 +176,31 @@ following before the new manager runs:
 
 #### Commissioning the synthetic Devices
 
-The new manager no longer marks synthetic capacity `Prepared`, `Healthy` and
-`Available` by itself. The capacity projector derives them from evidence, so
-after rollout every existing capacity reads `Prepared=False` with reason
-`NotCommissioned`, and an allocation fails with insufficient capacity. That is
-correct: nothing has proven the servers yet. Commission each synthetic Device
-before testing an allocation. The examples use the synthetic names this
-repository ships; substitute your own Devices, namespace and people.
+All environments select plans without an independent approval. Creating a plan
+alone requests no work. An authorized operator submits a separate commissioning
+request that pins the stored plan incarnation, generation, digest and content.
+The legacy `approval` field is an incarnation pin, not a credential. Deleting
+an approval no longer revokes a plan: delete or supersede the plan instead.
 
-1. **Choose three identities.** A plan author, a plan approver and a
-   commissioning operator. The author and the approver must be two different
-   people: custody refuses an approval whose creator has the author's
-   username. Never bind the author and approver roles to the same principal,
-   or to groups that share a member. The operator may be either person or a
-   third. Bind each role on the provider project:
+Before upgrading an existing provider:
+
+1. Disable allocation on affected capacities and stop new commissioning submissions.
+   Keep the old coordinator and routes running until admitted work drains. Reconcile
+   unknown outcomes; do not replay them. Separately resolve pending requests before
+   restarting: the new coordinator may admit an old request without a new submission.
+2. Review all matching plans, including formerly unapproved plans. A still-current
+   passing result can make capacity allocatable again without a new run if a deleted
+   approval was the only thing withholding it. A newly eligible competing plan can
+   instead make selection ambiguous and withdraw capacity.
+3. After upgrading, keep allocation disabled until the provider verifies each Device's
+   selected plan, evidence and preparation and health conditions. Re-enable only
+   capacities intended for allocation and verify their resulting availability.
+
+On a fresh installation without commissioning evidence, capacity is not prepared.
+Commission each synthetic Device before testing allocation. Substitute your own
+Devices, namespace and people in the examples below.
+
+1. **Bind the plan-author and commissioning-operator roles** on the provider project. The same person may hold both.
 
    ```yaml
    apiVersion: iam.miloapis.com/v1alpha1
@@ -213,8 +224,7 @@ repository ships; substitute your own Devices, namespace and people.
          uid: 00000000-0000-4000-8000-0000000000f1
    ```
 
-   Create the same binding for `plan-approver@example.com` with
-   `fleet.datumapis.com-device-commissioning-plan-approver`, and for
+   Create the corresponding binding for
    `operator@example.com` with
    `fleet.datumapis.com-device-commissioning-operator`.
 
@@ -255,35 +265,6 @@ repository ships; substitute your own Devices, namespace and people.
      evidenceLifetime: 720h
    ```
 
-3. **A different person approves it.** The approval's name, and the
-   generation and digest it names, must match the plan exactly as the API
-   server stores it, so compute them from the stored plan rather than by
-   hand. The approver runs, from a checkout:
-
-   ```sh
-   kubectl get devicecommissioningplan synthetic-plan-v1 -n default -o json > plan.json
-   go run ./hack/commissioning-request approval --plan plan.json \
-     --username plan-approver@example.com | kubectl create -f -
-   ```
-
-   The printed approval looks like this; the name's suffix and the digest
-   are derived from the plan:
-
-   ```yaml
-   apiVersion: fleet.datumapis.com/v1alpha1
-   kind: DeviceCommissioningPlanApproval
-   metadata:
-     name: synthetic-plan-v1-<16 hex characters>
-     namespace: default
-   spec:
-     creator:
-       username: plan-approver@example.com
-     planRef:
-       name: synthetic-plan-v1
-       generation: 1
-       digest: sha256:<digest of the plan spec>
-   ```
-
 4. **Add hardware and firmware to the site enrollment.** The synthetic site
    inspects what its enrollment says each Device has. Give every Device in
    the `fleet-synthetic-site-enrollment` ConfigMap a `hardware` field and a
@@ -320,6 +301,7 @@ repository ships; substitute your own Devices, namespace and people.
    apply: the name is generated.
 
    ```sh
+   kubectl get devicecommissioningplan synthetic-plan-v1 -n default -o json > plan.json
    kubectl get device server-example-001 -n default -o json > device.json
    go run ./hack/commissioning-request commission --plan plan.json --device device.json \
      --username operator@example.com --reason "synthetic intake" | kubectl create -f -

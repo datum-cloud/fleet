@@ -6,10 +6,7 @@ import (
 )
 
 // DeviceCommissioningPlan says what commissioning must prove for the Devices
-// its selector matches. Its spec is immutable; a new plan replaces it. A plan
-// is qualified only while a DeviceCommissioningPlanApproval with its approval
-// name, generation and digest exists and was created by someone other than
-// the plan's creator.
+// its selector matches. Its spec is immutable; a new plan replaces it. No independent approval is required.
 type DeviceCommissioningPlan struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

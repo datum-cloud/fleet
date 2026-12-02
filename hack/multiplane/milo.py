@@ -95,7 +95,7 @@ for role in roles:
   # IPAM delegates TokenReview and SubjectAccessReview to the provider API
   # as system:masters, as the platform's IPAM client identity does.
   # Only a run with IPAM, synchronized DHCP or virtual media, gets its token.
-  who=('bootstrap','management','customer')+(('coordinator','release','discovery','staff','projector','plan-author','plan-approver','operator','capacity-operator')+(('ipam',) if with_ipam else ()) if role=='provider' else ())
+  who=('bootstrap','management','customer')+(('coordinator','release','discovery','staff','projector','plan-author','operator','capacity-operator')+(('ipam',) if with_ipam else ()) if role=='provider' else ())
   tokens={r:secrets.token_hex(32) for r in who}
   (d/'tokens.csv').write_text('\n'.join(f'{v},{k},{k},'+('system:masters' if k in ('bootstrap','ipam') else 'fleet-local') for k,v in tokens.items())+'\n')
   run('openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(d/'tls.key'),'-out',str(d/'tls.crt'),'-days','2','-subj','/CN=fleet-local','-addext',f'subjectAltName=DNS:milo-apiserver.{ns}.svc,IP:127.0.0.1',stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -207,7 +207,6 @@ for role in roles:
    # Three people commission a server: one writes the plan, another approves
    # it, and an operator commissions the Device.
    'plan-author':[{'apiGroups':['fleet.datumapis.com'],'resources':['devicecommissioningplans'],'verbs':['get','create']}],
-   'plan-approver':[{'apiGroups':['fleet.datumapis.com'],'resources':['devicecommissioningplans','devicecommissioningplanapprovals'],'verbs':['get','create']}],
    'operator':[{'apiGroups':['fleet.datumapis.com'],'resources':['devices','devicecommissioningplans'],'verbs':['get']},{'apiGroups':['fleet.datumapis.com'],'resources':['devicecommissionings'],'verbs':['get','list','create']}],
    # A capacity operator, not the commissioning operator, enables capacity.
    'capacity-operator':[{'apiGroups':['fleet.datumapis.com'],'resources':['devices'],'verbs':['get']},{'apiGroups':['metal.datumapis.com'],'resources':['machinecapacities'],'verbs':['get','list','update']}],
