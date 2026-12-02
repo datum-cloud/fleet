@@ -6,15 +6,18 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	"go.datum.net/fleet/internal/coordination"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic/fake"
@@ -146,23 +149,98 @@ func TestPhysicalPlacement(t *testing.T) {
 }
 
 func TestCommissioningNeverFallsBackToSynthetic(t *testing.T) {
-	config := &physicalSite{CommissioningDeviceName: "server", CommissioningDeviceUID: "original"}
+	config := &physicalSite{Commissioning: true}
 	sites := &delivery.Sites{Devices: map[string][]string{"server": {syntheticSite}}}
 	if config.attach(sites, nil, nil) == nil {
 		t.Fatal("synthetic collision accepted")
 	}
-	sites = &delivery.Sites{Sites: map[string]delivery.Site{}}
-	if err := config.attach(sites, nil, nil); err != nil {
+}
+
+func TestCommissioningSiteRoutesTwoDevices(t *testing.T) {
+	ctx := context.Background()
+	route, err := readPhysicalSite(routeFile(t, exampleRoute+"commissioning: true\n"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server", UID: "replacement"}}
-	if sites.Resolve(context.Background(), device) != "" || len(sites.Serving(device)) != 0 {
-		t.Fatal("recreated device obtained a route")
+	meta := func(name string) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Name: name, Namespace: route.DeviceNamespace, UID: types.UID(name + "-uid")}
+	}
+	facility := &inventory.Facility{ObjectMeta: meta("facility")}
+	facilityRef := inventory.LocalReference{Name: facility.Name}
+	claim := &inventory.DeviceClaim{ObjectMeta: meta("claim"), Spec: inventory.DeviceClaimSpec{Placement: inventory.Placement{FacilityRef: &facilityRef}}}
+	location := &inventory.Site{ObjectMeta: meta(route.Site), Spec: inventory.SiteSpec{FacilityRefs: []inventory.LocalReference{facilityRef}}}
+	scheme := runtime.NewScheme()
+	if err := inventory.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	otherFacility := &inventory.Facility{ObjectMeta: meta("elsewhere")}
+	otherRef := inventory.LocalReference{Name: otherFacility.Name}
+	otherClaim := &inventory.DeviceClaim{ObjectMeta: meta("other-claim"), Spec: inventory.DeviceClaimSpec{Placement: inventory.Placement{FacilityRef: &otherRef}}}
+	otherSite := &inventory.Site{ObjectMeta: meta("other-site"), Spec: inventory.SiteSpec{FacilityRefs: []inventory.LocalReference{otherRef}}}
+	if err := ops.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	reader := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(facility, claim, location, otherFacility, otherSite, otherClaim).Build()
+	api := fake.NewSimpleDynamicClient(runtime.NewScheme())
+	registry, err := custody.DefaultRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sites := &delivery.Sites{Sites: map[string]delivery.Site{}, Registry: registry, Reader: reader}
+	if err := route.attach(sites, api, reader); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"alpha", "beta"} {
+		device := &inventory.Device{ObjectMeta: meta(name)}
+		device.Spec.ClaimRef.Name = claim.Name
+		device.Spec.Identity.SystemUUID = "system-" + name
+		device.Status.Discovery = &inventory.DeviceDiscovery{TLS: &inventory.ObservedTLS{PublicKeySHA256: "pin-" + name}}
+		request := &ops.DeviceCommissioning{ObjectMeta: meta("request-" + name)}
+		request.Spec.DeviceRef.Name = name
+		request.Labels = map[string]string{ops.LabelDeviceUID: string(device.UID)}
+		check := func(want bool) {
+			t.Helper()
+			if _, ok := sites.AdmissionRoute(ctx, device, request); ok != want {
+				t.Fatalf("%s: route eligibility %v, want %v", name, ok, want)
+			}
+		}
+		check(false)
+		target := device.Namespace + "/" + name
+		report := &unstructured.Unstructured{}
+		report.SetAPIVersion(coordination.Resource.GroupVersion().String())
+		report.SetKind(coordination.Kind)
+		report.SetName(coordination.ReportName(target))
+		report.SetNamespace("fleet-coordination")
+		report.SetLabels(map[string]string{coordination.CellLabel: route.Cell, coordination.RoleLabel: coordination.RoleReport})
+		report.Object["spec"] = map[string]any{"cell": route.Cell, "device": target}
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		boot := map[string]any{"target": "Pxe", "enabled": "Once", "systemUUID": device.Spec.Identity.SystemUUID, "bmcPublicKeySHA256": device.Status.Discovery.TLS.PublicKeySHA256, "observedAt": now}
+		obs := map[string]any{"cell": route.Cell, "providerProject": route.ProviderProject, "deviceUID": string(device.UID), "observedAt": now, "fence": map[string]any{"seen": int64(4), "stopped": int64(4)}, "commissioningBoot": boot}
+		report.Object["status"] = map[string]any{"reflected": []any{map[string]any{"clusterName": route.Cell, "observation": obs}}}
+		if _, err := api.Resource(coordination.Resource).Namespace(report.GetNamespace()).Create(ctx, report, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		check(true)
+		request.Spec.DeviceRef.Name = "other"
+		check(false)
+		request.Spec.DeviceRef.Name = name
+		request.Labels[ops.LabelDeviceUID] = "other"
+		check(false)
+		request.Labels[ops.LabelDeviceUID] = string(device.UID)
+		device.Status.Discovery.TLS.PublicKeySHA256 = "mismatched"
+		check(false)
+		device.Status.Discovery.TLS.PublicKeySHA256 = "pin-" + name
+		device.Spec.ClaimRef.Name = otherClaim.Name
+		check(false)
+		device.Spec.ClaimRef.Name = claim.Name
+		device.UID = "replacement"
+		request.Labels[ops.LabelDeviceUID] = string(device.UID)
+		check(false)
 	}
 }
 
 func TestPhysicalConfigRejectsAmbiguousRoutes(t *testing.T) {
-	for _, bad := range []string{exampleRoute + "cel: elsewhere\n", exampleRoute + "cell: other\n", strings.Replace(exampleRoute, "cell-example", syntheticSite, 1), exampleRoute + "devices: {}\n", strings.Replace(exampleRoute, "/credentials/hub/config", "''", 1)} {
+	for _, bad := range []string{exampleRoute + "cel: elsewhere\n", exampleRoute + "cell: other\n", strings.Replace(exampleRoute, "cell-example", syntheticSite, 1), exampleRoute + "devices: {}\n", exampleRoute + "commissioningDeviceUID: old\n", exampleRoute + "commissioningDeviceName: old\n", strings.Replace(exampleRoute, "/credentials/hub/config", "''", 1)} {
 		if _, err := readPhysicalSite(routeFile(t, bad)); err == nil {
 			t.Fatal("accepted invalid config")
 		}
