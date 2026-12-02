@@ -36,6 +36,10 @@ Outputs: `fleet-installer-go-amd64.iso`, `vmlinuz`, `initrd`,
 `filesystem.squashfs`, `packages.tsv`, and `SHA256SUMS`. The three public live
 boot files are exported directly from the same image tree as the ISO, without
 the legacy Python extraction helper. They contain no private bootstrap medium.
+Use the [offline public PXE bundle preparer](prepare-pxe/README.md) to verify all
+five exported files against a separately pinned full manifest and derive the
+three-file public bundle with its own digest. Preparation does not approve or
+publish the bundle, configure a server, or authorize installation.
 Checksums bind the exported bytes but do not authenticate PXE transport. The ISO is
 credential-free and reusable, with locked root and no login console enabled by
 the recipe. It is an experimental Debian Bookworm live UEFI installer using
@@ -43,8 +47,10 @@ systemd, udev, live-boot, initramfs-tools, a Debian kernel, networkd/resolved,
 iproute2, ethtool, util-linux/fdisk, e2fsprogs, dosfstools, GNU tar and GRUB.
 Squashfs-tools, xorriso and mtools assemble the ISO. The target rootfs supplies
 OpenSSH/ssh-keygen, update-initramfs, grub-install and update-grub for chroot use.
-The installer requires writable `/proc/sys/vm/drop_caches` and enough RAM-backed
-`/run` for the admitted archive (up to 8 GiB), extraction and working state.
+The installer requires enough RAM-backed `/run` for the admitted archive (up to
+8 GiB), extraction and working state. The v3 installer does not drop caches or
+claim full-tree readback; its completion assertion requires successful flush and
+unmount.
 
 The service invokes `/usr/local/libexec/fleet-bootstrap load` once, then directly
 executes `/usr/local/libexec/fleet-install --bootstrap

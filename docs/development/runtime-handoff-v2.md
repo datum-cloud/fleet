@@ -136,7 +136,7 @@ order, with lowercase 64-digit hashes, two ASCII spaces, and a final LF:
 <squashfs-sha256>  filesystem.squashfs
 ```
 
-Preparation is a distinct publication step, not a request-time transformation:
+Preparation precedes publication and is not a request-time transformation:
 
 1. Verify the full export manifest against its approved build digest, then verify
    every one of its five files. Retain the full manifest/build provenance.
@@ -150,9 +150,16 @@ Preparation is a distinct publication step, not a request-time transformation:
    rewrite an already admitted operation. The installed OS rootfs remains pinned
    independently by `runtimeV2.config.imageDigest`.
 
-No derivation/publication tool, image approval or production configuration is
-created by this handler. Malformed, extra, duplicate, reordered, traversal and
-noncanonical manifest entries refuse even if an operator pins their digest.
+The [offline Go preparer](../../hack/runtime-install-delivery/prepare-pxe/README.md)
+implements the verification and derivation in steps 1–2. It verifies all five
+source files, copies only the three public artifacts into a new directory,
+reports both manifest digests, and installs the completed manifest last. It
+requires operator-controlled stable directories and immutable inputs; failed
+partial outputs remain for inspection, and crash-durable publication is not
+claimed. Image approval, publication and production configuration in step 3
+remain external prerequisites. Neither the preparer nor this handler supplies
+them. Malformed, extra, duplicate, reordered, traversal and noncanonical manifest
+entries refuse even if an operator pins their digest.
 
 ## Existing current-operation authority
 
