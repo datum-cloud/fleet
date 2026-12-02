@@ -50,7 +50,7 @@ func memberBootReader(config *rest.Config, entry *site.MemberEnrollment) (func(c
 		if err != nil {
 			return nil, err
 		}
-		bmc, err := redfish.NewPinnedClient(target.Endpoint, cred.Username, cred.Password, pin, 5*time.Second)
+		bmc, err := redfish.NewPinnedClientVia(target.Endpoint, cred.Username, cred.Password, pin, 5*time.Second, entry.TCPGateway)
 		if err != nil {
 			return nil, err
 		}
@@ -303,6 +303,9 @@ func siteRunner(_ context.Context, config *rest.Config, cell string, store *site
 	access := site.RedfishAccess{Credentials: site.SecretCredentials{Approved: entry, Reader: reader, Namespace: namespace, Project: project}, Targets: targets}
 	if memberProfile == "commissioning" {
 		access.CommissioningDevice = entry.Binding.Device
+		access.Dial = func(endpoint, username, password, pin string) (*redfish.Client, error) {
+			return redfish.NewPinnedClientVia(endpoint, username, password, pin, 30*time.Second, entry.TCPGateway)
+		}
 	}
 	// The site worker's media service identity is its own Secret, read under
 	// a grant of its own, never part of a Device's BMC credential.

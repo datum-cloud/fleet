@@ -29,7 +29,7 @@ func (access *countedMemberAccess) Prepare(ctx context.Context, assignment Assig
 
 func TestMemberAdmissionWaitsForStateBeforeReadingAuthority(t *testing.T) {
 	for _, kind := range []string{"DeviceCommissioning", "DeviceRecovery"} {
-		edits := []string{"remove", "replace", "unchanged"}
+		edits := []string{"remove", "replace", "reroute", "unchanged"}
 		if kind == "DeviceRecovery" {
 			edits = append(edits, "expired", "canceled")
 		}
@@ -138,6 +138,9 @@ func TestMemberAdmissionWaitsForStateBeforeReadingAuthority(t *testing.T) {
 					must(writeAtomic(ledger, "confirmed.json", []MemberEnrollment{}))
 				} else if edit == "replace" {
 					entry.CredentialUID = "replacement"
+					must(writeAtomic(ledger, "confirmed.json", []MemberEnrollment{entry}))
+				} else if edit == "reroute" {
+					entry.TCPGateway = "new-gateway.example:8443"
 					must(writeAtomic(ledger, "confirmed.json", []MemberEnrollment{entry}))
 				}
 				must(state.Close())

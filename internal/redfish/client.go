@@ -78,12 +78,12 @@ func NewClient(endpoint, user, password string, timeout time.Duration) (*Client,
 	if err != nil {
 		return nil, err
 	}
-	return newClient(endpoint, user, password, timeout, nil)
+	return newClient(endpoint, user, password, timeout, nil, "")
 }
 
 // newClient builds the guarded client for a canonical endpoint. A nil
 // tlsConfig keeps the system trust store.
-func newClient(endpoint, user, password string, timeout time.Duration, tlsConfig *tls.Config) (*Client, error) {
+func newClient(endpoint, user, password string, timeout time.Duration, tlsConfig *tls.Config, gateway string) (*Client, error) {
 	u, _ := url.Parse(endpoint)
 	if user == "" || password == "" || strings.ContainsAny(user, ":\r\n") || strings.ContainsAny(password, "\r\n") {
 		return nil, errors.New("redfish credential must be a nonempty single-line username and password")
@@ -93,6 +93,19 @@ func newClient(endpoint, user, password string, timeout time.Duration, tlsConfig
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
+	if gateway != "" {
+		dialer := &net.Dialer{Timeout: timeout}
+		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if network != "tcp" || addr != u.Host {
+				return nil, errors.New("redfish: unexpected TCP destination")
+			}
+			conn, err := dialer.DialContext(ctx, network, gateway)
+			if err != nil {
+				return nil, errors.New("redfish: approved TCP gateway unavailable")
+			}
+			return conn, nil
+		}
+	}
 	if tlsConfig != nil {
 		transport.TLSClientConfig = tlsConfig
 	}
