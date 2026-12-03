@@ -127,6 +127,20 @@ func journalEntry(work *site.Work, step string) (site.Entry, bool, error) {
 	return site.Entry{}, false, nil
 }
 
+// unproven names the stage a diagnostic stopped in and, when the
+// diagnostic named it, why. The operation's status carries that message.
+func unproven(stage string, err error) error {
+	if err == nil {
+		return nil
+	}
+	message := stage
+	var cause *site.Cause
+	if errors.As(err, &cause) {
+		message += ": " + cause.Message
+	}
+	return &site.Cause{Message: message, Err: err}
+}
+
 func refuse(reason, message string) error {
 	return &custody.Refusal{Reason: reason, Message: message}
 }
@@ -216,7 +230,7 @@ func (k Commissioning) runHTTPSBoot(ctx context.Context, work *site.Work, spec o
 		// The payload is journaled with the intent, before anything is
 		// sent, so an intent alone still holds the whole record.
 		if json.Unmarshal(entry.Payload, &record) != nil || record.Instance == "" || len(record.MACs) == 0 {
-			return nil, errors.New("the diagnostic record is unreadable; restore cannot be exact")
+			return nil, &site.Cause{Message: "the diagnostic record is unreadable; restore cannot be exact"}
 		}
 		if entry.State != site.StepDone {
 			if err := work.Step(ctx, recordStep(record)); err != nil {
@@ -260,11 +274,11 @@ func (k Commissioning) runHTTPSBoot(ctx context.Context, work *site.Work, spec o
 	restored, settled, restoreErr := k.restoreHTTPSBoot(restoreCtx, work, record)
 	switch {
 	case restoreErr != nil:
-		return nil, fmt.Errorf("the boot settings restore is unverified: %w", restoreErr)
+		return nil, unproven("the boot settings restore is unverified", restoreErr)
 	case effectErr != nil:
 		return nil, effectErr
 	case correlation.Lost:
-		return nil, errors.New("the boot service lost its delivery records; the delivery is unknown")
+		return nil, &site.Cause{Message: "the boot service lost its delivery records; the delivery is unknown"}
 	}
 	startedAt, _ := work.JournaledAt("diag-power-on")
 	completedAt := k.now()
@@ -290,7 +304,7 @@ func (k Commissioning) runHTTPSBoot(ctx context.Context, work *site.Work, spec o
 	for _, name := range custody.HTTPSBootDiagnosticSteps {
 		at, ok := work.JournaledAt(name)
 		if !ok {
-			return nil, errors.New("the diagnostic journal is incomplete")
+			return nil, &site.Cause{Message: "the diagnostic journal is incomplete"}
 		}
 		evidence.Steps = append(evidence.Steps, ops.StepEvidence{Name: name, CompletedAt: metaNow(at)})
 	}
@@ -338,7 +352,7 @@ func (k Commissioning) httpsBootEffects(ctx context.Context, work *site.Work, re
 		}})
 	if err != nil {
 		if _, intended, _ := journalEntry(work, "diag-power-on"); intended {
-			return httpsboot.Correlation{}, false, err
+			return httpsboot.Correlation{}, false, unproven("the HTTP boot arm could not be shown applied", err)
 		}
 		var status redfish.Status
 		switch {
@@ -353,7 +367,7 @@ func (k Commissioning) httpsBootEffects(ctx context.Context, work *site.Work, re
 				return httpsboot.Correlation{}, false, &armUnsent{"the BMC rejected the HTTP boot override; nothing was applied"}
 			}
 		}
-		return httpsboot.Correlation{}, false, err
+		return httpsboot.Correlation{}, false, unproven("the HTTP boot arm was sent and its outcome is unknown", err)
 	}
 	if err := work.Step(ctx, site.Step{Name: "diag-shutdown", Payload: record.Power,
 		Send: func(ctx context.Context) error { return k.gracefulShutdown(ctx, work) },
@@ -361,7 +375,7 @@ func (k Commissioning) httpsBootEffects(ctx context.Context, work *site.Work, re
 			power, err := connection.Observe(ctx)
 			return err == nil && power.State == "Off", err
 		}}); err != nil {
-		return httpsboot.Correlation{}, false, err
+		return httpsboot.Correlation{}, false, unproven("the graceful shutdown was sent and Off was not observed", err)
 	}
 	sentAt := k.now().UTC()
 	if entry, intended, err := journalEntry(work, "diag-power-on"); err != nil {
@@ -391,7 +405,7 @@ func (k Commissioning) httpsBootEffects(ctx context.Context, work *site.Work, re
 			settings, err := connection.BMC.BootSettings(ctx, connection.System)
 			return power.State != "Off" || (err == nil && settings.OverrideEnabled != "Once"), nil
 		}}); err != nil {
-		return httpsboot.Correlation{}, false, err
+		return httpsboot.Correlation{}, false, unproven("the power on was sent and was not observed", err)
 	}
 	return k.awaitDelivery(ctx, work, record, sentAt)
 }
@@ -429,7 +443,7 @@ func (k Commissioning) awaitDelivery(ctx context.Context, work *site.Work, recor
 		}
 	}
 	if !read {
-		return correlation, false, errors.New("the boot service evidence was never readable after power on")
+		return correlation, false, &site.Cause{Message: "the boot service evidence was never readable after power on"}
 	}
 	// After a restore was sent, a read cannot show what firmware did.
 	if _, restoring, err := journalEntry(work, "diag-restore"); err != nil || restoring {
@@ -440,7 +454,7 @@ func (k Commissioning) awaitDelivery(ctx context.Context, work *site.Work, recor
 	for {
 		settings, err := connection.BMC.BootSettings(ctx, connection.System)
 		if err != nil {
-			return correlation, false, fmt.Errorf("the boot settings could not be read after the boot: %w", err)
+			return correlation, false, &site.Cause{Message: "the boot settings could not be read after the boot", Err: err}
 		}
 		if settings.OverrideEnabled != "Once" {
 			return correlation, true, nil
@@ -492,13 +506,13 @@ func (k Commissioning) restoreHTTPSBoot(ctx context.Context, work *site.Work, re
 	var status redfish.Status
 	switch {
 	case errors.As(err, &status) && status.Code == http.StatusBadRequest:
-		return redfish.BootSettings{}, settledBoot{}, errors.New("the BMC rejected the restore; the override may still be armed")
+		return redfish.BootSettings{}, settledBoot{}, &site.Cause{Message: "the BMC rejected the restore; the override may still be armed", Err: err}
 	case errors.Is(err, redfish.ErrBootChanged), errors.Is(err, redfish.ErrPrecondition):
-		return redfish.BootSettings{}, settledBoot{}, errors.New("someone else changed the boot settings after the arm; they were left in place and not restored")
+		return redfish.BootSettings{}, settledBoot{}, &site.Cause{Message: "someone else changed the boot settings after the arm; they were left in place and not restored", Err: err}
 	case errors.Is(err, redfish.ErrUnguarded):
-		return redfish.BootSettings{}, settledBoot{}, errors.New("the BMC stopped reporting an ETag; the restore was not sent")
+		return redfish.BootSettings{}, settledBoot{}, &site.Cause{Message: "the BMC stopped reporting an ETag; the restore was not sent", Err: err}
 	case err != nil:
-		return redfish.BootSettings{}, settledBoot{}, err
+		return redfish.BootSettings{}, settledBoot{}, &site.Cause{Message: "the restore was sent and its outcome is unknown", Err: err}
 	}
 	poll, _, _, _ := k.durations()
 	end := k.now().Add(k.HTTPSBoot.settle())
@@ -507,11 +521,11 @@ func (k Commissioning) restoreHTTPSBoot(ctx context.Context, work *site.Work, re
 	for {
 		settings, err = connection.BMC.BootSettings(ctx, connection.System)
 		if err != nil {
-			return redfish.BootSettings{}, settled, err
+			return redfish.BootSettings{}, settled, &site.Cause{Message: "the boot settings could not be read while the restore settled", Err: err}
 		}
 		settled.reads++
 		if !redfish.Cleared(settings) || settings.BootNext != record.BootNext || !slices.Equal(settings.BootOrder, record.BootOrder) {
-			return settings, settled, errors.New("the boot settings after the restore differ from the record")
+			return settings, settled, &site.Cause{Message: "the boot settings after the restore differ from the record; BootOrder, BootNext or the override changed"}
 		}
 		if settled.reads >= 2 && !k.now().Before(end) {
 			break
@@ -522,7 +536,7 @@ func (k Commissioning) restoreHTTPSBoot(ctx context.Context, work *site.Work, re
 	}
 	settled.power = settings.PowerState
 	if settled.secureBoot, err = connection.BMC.SecureBoot(ctx, connection.System); err != nil {
-		return settings, settled, fmt.Errorf("the Secure Boot state could not be read after the restore: %w", err)
+		return settings, settled, &site.Cause{Message: "the Secure Boot state could not be read after the restore", Err: err}
 	}
 	return settings, settled, nil
 }

@@ -486,6 +486,13 @@ func TestHTTPSBootDiagnosticFailuresRestoreOnceAndNeverResend(t *testing.T) {
 			r := newDiagRun(t)
 			r.worker.Now = fastClock()
 			wantPatches, wantResets, wantPhase := 2, []string{"GracefulShutdown", "On"}, ops.PhaseOutcomeUnknown
+			wantMessage := map[string]string{
+				"arm-rejected":       "the BMC rejected the HTTP boot override; nothing was applied",
+				"restore-rejected":   "the boot settings restore is unverified: the BMC rejected the restore; the override may still be armed",
+				"evidence-lost":      "the boot service lost its delivery records; the delivery is unknown",
+				"boot-order-changed": "the boot settings restore is unverified: the boot settings after the restore differ from the record; BootOrder, BootNext or the override changed",
+				"no-off":             "the graceful shutdown was sent and Off was not observed",
+			}[scenario]
 			switch scenario {
 			case "arm-rejected":
 				r.bmc.rejectArm = true
@@ -515,7 +522,10 @@ func TestHTTPSBootDiagnosticFailuresRestoreOnceAndNeverResend(t *testing.T) {
 			if result.Phase != wantPhase || patches != wantPatches || !slices.Equal(resets, wantResets) {
 				t.Fatalf("%+v after %d patches, resets %v", result, patches, resets)
 			}
-			if again, _ := r.run(t); again.Phase != result.Phase {
+			if result.Message != wantMessage {
+				t.Fatalf("status message %q, want %q", result.Message, wantMessage)
+			}
+			if again, _ := r.run(t); again.Phase != result.Phase || again.Message != result.Message {
 				t.Fatal("rerun changed the result")
 			}
 			if p, rs := r.bmc.counts(); p != patches || len(rs) != len(resets) {

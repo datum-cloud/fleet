@@ -1,14 +1,18 @@
 package redfishwork
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
 )
 
 // foreign is another actor's pending boot: a one-time PXE override.
@@ -95,6 +99,9 @@ func TestHTTPSBootRestoreLeavesForeignSettings(t *testing.T) {
 			if result.Phase != ops.PhaseOutcomeUnknown || evidence.BurnIn != nil || patches != wantPatches || !slices.Equal(resets, []string{"GracefulShutdown", "On"}) || !r.bmc.foreignPending() {
 				t.Fatalf("%s %s after %d patches, resets %v", result.Phase, result.Message, patches, resets)
 			}
+			if want := "the boot settings restore is unverified: someone else changed the boot settings after the arm; they were left in place and not restored"; result.Message != want {
+				t.Fatalf("status message %q, want %q", result.Message, want)
+			}
 			if again, _ := r.run(t); again.Phase != result.Phase {
 				t.Fatal("rerun changed the result")
 			}
@@ -148,7 +155,7 @@ func TestHTTPSBootSettleCatchesLateWriteBack(t *testing.T) {
 		}
 	}
 	result, evidence := r.run(t)
-	if result.Phase != ops.PhaseOutcomeUnknown || evidence.BurnIn != nil {
+	if result.Phase != ops.PhaseOutcomeUnknown || evidence.BurnIn != nil || !strings.HasPrefix(result.Message, "the boot settings restore is unverified: the boot settings after the restore differ") {
 		t.Fatalf("%+v %+v", result, evidence)
 	}
 	if patches, resets := r.bmc.counts(); patches != 2 || len(resets) != 2 {
@@ -168,5 +175,63 @@ func TestHTTPSBootEvidenceRecordsSettle(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(evidence.Mismatches, " "), "diagnostic only") {
 		t.Fatalf("%v", evidence.Mismatches)
+	}
+}
+
+// failFirstPatch answers the first Boot PATCH for the given override state
+// 500, after applying it or not, as a BMC whose response was lost would.
+func failFirstPatch(r *diagRun, enabled string, apply bool) {
+	inner := r.bmc.lab.server.Config.Handler
+	failed := false
+	r.bmc.lab.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPatch && !failed {
+			body, _ := io.ReadAll(req.Body)
+			req.Body = io.NopCloser(bytes.NewReader(body))
+			if strings.Contains(string(body), `"BootSourceOverrideEnabled":"`+enabled+`"`) {
+				failed = true
+				if apply {
+					inner.ServeHTTP(httptest.NewRecorder(), req)
+				} else {
+					r.bmc.mu.Lock()
+					r.bmc.patches = append(r.bmc.patches, nil)
+					r.bmc.mu.Unlock()
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+		}
+		inner.ServeHTTP(w, req)
+	})
+}
+
+// An unknown outcome names the step it stopped in and why, and never quotes
+// the BMC's response or address.
+func TestHTTPSBootUnknownOutcomeNamesItsCause(t *testing.T) {
+	for _, scenario := range []struct {
+		name, enabled string
+		apply         bool
+		phase         ops.Phase
+		message       string
+		resets        int
+	}{
+		{"arm-lost-not-applied", "Once", false, ops.PhaseOutcomeUnknown, "the HTTP boot arm was sent and its outcome is unknown", 0},
+		{"arm-lost-applied", "Once", true, ops.PhaseOutcomeUnknown, "the HTTP boot arm was sent and its outcome is unknown", 0},
+		{"restore-lost", "Disabled", false, ops.PhaseOutcomeUnknown, "the boot settings restore is unverified: the restore was sent and its outcome is unknown", 2},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			r := newDiagRun(t)
+			r.worker.Now = fastClock()
+			r.bmc.firmware = r.deliver(mac, true)
+			failFirstPatch(r, scenario.enabled, scenario.apply)
+			result, _ := r.run(t)
+			_, resets := r.bmc.counts()
+			if result.Phase != scenario.phase || result.Reason != custody.ReasonStepUnknown || result.Message != scenario.message || len(resets) != scenario.resets {
+				t.Fatalf("%s %s %q, resets %v", result.Phase, result.Reason, result.Message, resets)
+			}
+			host := strings.TrimPrefix(r.bmc.lab.server.URL, "https://")
+			if strings.Contains(result.Message, host) || strings.Contains(result.Message, "500") {
+				t.Fatalf("the status quotes the BMC: %q", result.Message)
+			}
+		})
 	}
 }
