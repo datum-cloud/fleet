@@ -357,7 +357,7 @@ component's identity. The harness is the designated writer for the synthetic
 capacity conditions and the public fixture status, because the capacity projector
 is not wired. It does not patch custody or operation status, strip finalizers, or
 use public status as authority. The simulator runs under an explicit non-root
-UID/GID with a writable `fsGroup` PVC and group-readable runtime-only bearer
+UID/GID, no volume, and a group-readable runtime-only bearer
 Secret; its admin listener is off. Docker bases are digest pinned, and the smoke
 script derives a source-specific local image tag and verifies the running
 workloads use it with pulls disabled. That identity commits to HEAD, its tree,
@@ -497,10 +497,10 @@ ClusterIP Service using the same immutable Fleet release image. The manager
 reaches it through Service DNS with an environment-owned site token; the provider
 has no Kubernetes API credential or RBAC grants. A NetworkPolicy restricts access
 to same-namespace manager pods, and the admin listener stays disabled.
-The site store resides on a retained PVC and survives manager and provider pod
-replacement. A `Recreate` rollout avoids overlapping store writers. Custody and
-the site store retain exact operation inputs, and recovery is idempotent. Site
-store persistence is covered by local tests. This remains synthetic API
+The site store is the provider's memory and the overlay claims no volume. A
+provider pod that restarts forgets its fences, its simulated servers and any
+run in progress; a `DeviceRecovery` restores service to a Device. A `Recreate`
+rollout avoids two provider pods at once. This remains synthetic API
 validation, not production provider qualification. The overlay needs imported
 records and two new credentials; see the [deployment and migration
 contract](../../config/README.md#moving-from-the-secret-backed-staging).
@@ -665,9 +665,9 @@ server in fenced records of the site store, so an older fence is refused, a
 newer assignment stops an older worker, and a result is fenced and typed like a
 real site's. With `--discover`, the process also writes fixture discovery for its
 enrolled Devices, as BMC discovery would. Fixture access checks the enrollment
-against the snapshot, with no BMC. The site store is an owner-only directory, and
-every write replaces a file atomically and syncs it, so the simulator refuses
-older fences after a restart.
+against the snapshot, with no BMC. The site store is the process's memory. A
+simulator that restarts forgets its fences, its simulated servers and any run
+in progress, and a `DeviceRecovery` restores service to a Device.
 
 The runtime listener defaults to loopback, and the admin listener of the earlier
 simulator is gone. Request bodies, identifiers, headers, and server timeouts are
@@ -741,12 +741,11 @@ cat >"$state_dir/enrollment.json" <<'JSON'
 JSON
 go run ./cmd/fleet-simulator \
   --runtime-token-file="$runtime_token_file" \
-  --enrollment-file="$state_dir/enrollment.json" \
-  --state-dir="$state_dir/site"
+  --enrollment-file="$state_dir/enrollment.json"
 ```
 
 Add `--discover` to write fixture discovery with the in-cluster credential. Remove
-the synthetic token and state files when the local run is complete.
+the synthetic token and enrollment files when the local run is complete.
 
 ## Explicit gaps
 
@@ -822,5 +821,5 @@ acceptance inventory.
 - The capacity projector is unwired (O1); see
   [Device custody](device-custody.md#points-for-a-person). Bootstrap data
   delivery is described in [OS images and bootstrap data](machine-images.md).
-- The site store is intended for a single site process per Device. Replication,
-  migration, backup, and upgrade/downgrade compatibility are not implemented.
+- The site store is one site process's memory and is lost when it restarts.
+  Replication and backup are not implemented.

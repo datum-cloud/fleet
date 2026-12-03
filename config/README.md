@@ -123,13 +123,12 @@ only from manager pods in the same namespace and denies egress. The runtime uses
 cluster-local HTTP; this is a synthetic staging boundary, not a production
 transport-security design. The admin listener is disabled.
 
-The site keeps its store on a retained 1 Gi ReadWriteOnce PVC using the cluster's
-default StorageClass. The store holds each Device's fence and its simulated
-server. It runs one replica with a `Recreate` strategy: the store is not safe for
-multiple writers. Do not scale it above one or force-delete a running provider
-pod. Manager rollouts do not restart the provider or discard its state. Provider
-rollouts briefly interrupt site calls; custody and the site store retain exact
-inputs and outcomes. The site reads its token from the projected Secret
+The site keeps its store in memory and claims no volume. The store holds each
+Device's fence and its simulated server. A provider pod that restarts forgets
+them and any run in progress; a `DeviceRecovery` restores service to a Device.
+It runs one replica with a `Recreate` strategy, because two provider pods would
+hold two stores. Do not scale it above one. Manager rollouts do not restart the
+provider. The site reads its token from the projected Secret
 directory, allowing rotation without a restart; projection skew may temporarily
 reject requests. This overlay must never be promoted to production.
 
@@ -170,9 +169,10 @@ following before the new manager runs:
 7. Delete the publisher's copy of the MachineClass in the consumer project. Its
    source names the old `project` field and is immutable, so the publisher
    recreates it with `publisherRef`.
-8. After rollout, verify both Deployments, Service routing and PVC binding.
-   Do not delete the PVC as a recovery shortcut. Do not test an allocation
-   yet: no capacity is allocatable until its Device is commissioned.
+8. After rollout, verify both Deployments and Service routing. An earlier
+   bundle created the `fleet-synthetic-provider-state` claim with pruning
+   disabled; nothing mounts it now, so delete it by hand. Do not test an
+   allocation yet: no capacity is allocatable until its Device is commissioned.
 
 #### Commissioning the synthetic Devices
 

@@ -54,7 +54,6 @@ spec:
           args:
             - --listen-address=0.0.0.0:8091
             - --runtime-token-file=/var/run/fleet/site/token
-            - --state-dir=/var/lib/fleet/site
             - --config=/etc/fleet/site/site.json
             - --bmc-credential-dir=/var/run/fleet/bmc
             - --ssh-key-file=/var/run/fleet/ssh/id
@@ -75,8 +74,6 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
           volumeMounts:
-            - name: state
-              mountPath: /var/lib/fleet
             - name: runtime-token
               mountPath: /var/run/fleet/site
               readOnly: true
@@ -90,9 +87,6 @@ spec:
               mountPath: /var/run/fleet/ssh
               readOnly: true
       volumes:
-        - name: state
-          # The site keeps its working state for the life of the pod only.
-          emptyDir: {}
         - name: enrollment
           configMap:
             name: fleet-hardware-site-enrollment

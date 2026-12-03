@@ -26,8 +26,9 @@ require_count 1 'name: fleet-smoke-reinstall'
 require_count 1 '--phase=reinstall'
 require_count 1 '--phase=commission'
 require_count 1 'fsGroupChangePolicy: OnRootMismatch'
-require_count 1 'mountPath: /var/lib/fleet'
-require_count 1 'volumeClaimTemplates:'
+require_count 0 'mountPath: /var/lib/fleet'
+require_count 0 'volumeClaimTemplates:'
+require_count 0 'state-dir'
 
 if grep -Eq ':latest|admin-listen-address|standalone:latest' "$rendered"; then
   echo "rendered standalone workload contains a forbidden mutable/admin setting" >&2

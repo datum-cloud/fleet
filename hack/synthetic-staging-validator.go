@@ -47,23 +47,19 @@ func main() {
 	}
 	var manager, provider apps.Deployment
 	var service core.Service
-	var pvc core.PersistentVolumeClaim
 	var account core.ServiceAccount
 	var policy networking.NetworkPolicy
 	read("Deployment/fleet-manager", &manager)
 	read("Deployment/fleet-synthetic-provider", &provider)
 	read("Service/fleet-synthetic-provider", &service)
-	read("PersistentVolumeClaim/fleet-synthetic-provider-state", &pvc)
 	read("ServiceAccount/fleet-synthetic-provider", &account)
 	read("NetworkPolicy/fleet-synthetic-provider", &policy)
 	require(len(manager.Spec.Template.Spec.Containers) == 1, "manager must not contain a simulator sidecar")
 	require(len(provider.Spec.Template.Spec.Containers) == 1, "provider must contain one simulator")
-	require(provider.Spec.Replicas != nil && *provider.Spec.Replicas == 1 && provider.Spec.Strategy.Type == apps.RecreateDeploymentStrategyType, "provider requires one replica and Recreate to protect single-writer state")
+	require(provider.Spec.Replicas != nil && *provider.Spec.Replicas == 1 && provider.Spec.Strategy.Type == apps.RecreateDeploymentStrategyType, "provider requires one replica and Recreate: the site store is one process's memory")
 	require(provider.Spec.Template.Spec.AutomountServiceAccountToken != nil && !*provider.Spec.Template.Spec.AutomountServiceAccountToken, "provider must not mount a Kubernetes API credential")
 	require(account.AutomountServiceAccountToken != nil && !*account.AutomountServiceAccountToken, "provider account must disable token automount")
 	require(provider.Spec.Template.Spec.ServiceAccountName == account.Name, "provider must use its own account")
-	require(pvc.Annotations["kustomize.toolkit.fluxcd.io/prune"] == "disabled", "provider state must survive Flux pruning")
-	require(len(pvc.Spec.AccessModes) == 1 && pvc.Spec.AccessModes[0] == core.ReadWriteOnce, "state requires ReadWriteOnce storage")
 	m, p := manager.Spec.Template.Spec.Containers[0], provider.Spec.Template.Spec.Containers[0]
 	require(m.Image == p.Image, "manager and provider must use the published release image")
 	require(len(p.Command) == 1 && p.Command[0] == "/fleet-simulator", "provider must run the simulator")
@@ -77,7 +73,7 @@ func main() {
 	}
 	require(has(m.Args, "--synthetic-provider-url=http://"+service.Name+"."+service.Namespace+".svc:8090"), "manager must use provider Service DNS")
 	require(has(m.Args, "--synthetic-provider-token-file=/var/run/fleet/provider/token") && has(p.Args, "--runtime-token-file=/var/run/fleet/provider/token"), "both processes need the dedicated runtime credential")
-	require(has(p.Args, "--listen-address=0.0.0.0:8090") && has(p.Args, "--state-dir=/var/lib/fleet/site"), "provider runtime and persistent store paths must match mounts")
+	require(has(p.Args, "--listen-address=0.0.0.0:8090"), "provider must listen on the runtime port")
 	require(!has(p.Args, "--discover"), "the provider site has no Kubernetes API credential, so it must not run discovery")
 	require(has(m.Args, "--synthetic-site-enrollment-file=/etc/fleet/enrollment/enrollment.json") && has(p.Args, "--enrollment-file=/etc/fleet/enrollment/enrollment.json"), "the manager and the site must read the same enrollment")
 	require(has(m.Args, "--synthetic-coordinator-client-cert-dir=/var/run/fleet/coordinator") && has(m.Args, "--synthetic-release-client-cert-dir=/var/run/fleet/release"), "the coordinator and release controller need their own Milo client certificates")
@@ -134,18 +130,21 @@ func main() {
 		}
 		require(mounted, "the enrollment mount must resolve to the shared ConfigMap")
 	}
-	persistent := false
-	for _, mount := range p.VolumeMounts {
-		if mount.MountPath != "/var/lib/fleet" {
-			continue
+	// The site store is the site process's memory: no site in this bundle
+	// claims or mounts a volume for it.
+	var hardware apps.Deployment
+	read("Deployment/fleet-hardware-site", &hardware)
+	for key := range objects {
+		require(!strings.HasPrefix(key, "PersistentVolumeClaim/"), "the bundle must not claim a volume: "+key)
+	}
+	for _, site := range []core.PodSpec{provider.Spec.Template.Spec, hardware.Spec.Template.Spec} {
+		for _, volume := range site.Volumes {
+			require(volume.Secret != nil || volume.ConfigMap != nil, "a site mounts only its Secrets and ConfigMaps: "+volume.Name)
 		}
-		for _, volume := range provider.Spec.Template.Spec.Volumes {
-			if volume.Name == mount.Name && volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ClaimName == pvc.Name {
-				persistent = true
-			}
+		for _, arg := range site.Containers[0].Args {
+			require(!strings.HasPrefix(arg, "--state-dir"), "a site takes no state directory")
 		}
 	}
-	require(persistent, "provider state must be backed by its retained PVC")
 	require(service.Spec.Type == "" || service.Spec.Type == core.ServiceTypeClusterIP, "provider service must remain internal")
 	require(len(service.Spec.Ports) == 1 && service.Spec.Ports[0].Port == 8090 && service.Spec.Ports[0].TargetPort.StrVal == "runtime", "Service must expose only the runtime port")
 	require(len(p.Ports) == 1 && p.Ports[0].Name == "runtime" && p.Ports[0].ContainerPort == 8090, "Service target port must resolve")

@@ -36,11 +36,12 @@ first, so one `MachineAllocation` exists and custody names it. Project B waits
 with `InsufficientCapacity`. Power comes only from the manager's power
 projector, which reads custody and fixture discovery. Project A installs a
 digest-pinned synthetic Debian image through a `DeviceInstallation`. The script
-restarts the simulator and reruns the install phase to recover the same retained
-operation. A separate `debian-12-reinstall` Installation then names `debian-12`
-as its expected predecessor and replaces it on the same allocation. Another
-simulator restart and retry recover that exact successor operation. Kubernetes
-completion records alone cannot pass the restart check.
+restarts the simulator and reruns the install phase, which finds the same
+operation and creates no second one. A separate `debian-12-reinstall`
+Installation then names `debian-12` as its expected predecessor and replaces it
+on the same allocation. Another simulator restart and retry find that exact
+successor operation. The restarted simulator holds no fence and no simulated
+server; each later operation is admitted above the fence custody holds.
 
 Project B remains pending throughout. The scenario then releases project A. The
 release wipes the Device once through a `DeviceWipe`, under a fence above both
@@ -133,11 +134,11 @@ kubectl -n fleet-provider get machineallocations,deviceinstallations,devicewipes
 
 ## Security and lifecycle limits
 
-The simulator site has a dedicated runtime token, a persistent volume for its
-site store, no admin listener, an explicit non-root UID/GID, a read-only root
-filesystem, and no Kubernetes API credentials beyond its fixture discovery. Its
-pod `fsGroup` makes only the state volume and group-readable token usable by that
-identity. Both Dockerfile bases are pinned by digest. The script checks that the
+The simulator site has a dedicated runtime token, no volume, no admin
+listener, an explicit non-root UID/GID, a read-only root filesystem, and no
+Kubernetes API credentials beyond its fixture discovery. Its site store is its
+memory, so a restart forgets its fences and simulated server. Its pod `fsGroup`
+makes the group-readable token usable by that identity. Both Dockerfile bases are pinned by digest. The script checks that the
 project stand-ins cannot read or write custody, operations or allocations and
 cannot read the three token Secrets. It also checks that the Metal provider cannot
 update custody or create wipes, that the release controller cannot create

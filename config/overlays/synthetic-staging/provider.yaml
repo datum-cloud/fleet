@@ -18,19 +18,6 @@ metadata:
   namespace: fleet-system
 automountServiceAccountToken: false
 ---
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: fleet-synthetic-provider-state
-  namespace: fleet-system
-  annotations:
-    kustomize.toolkit.fluxcd.io/prune: disabled
-spec:
-  accessModes: [ReadWriteOnce]
-  resources:
-    requests:
-      storage: 1Gi
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -38,7 +25,7 @@ metadata:
   namespace: fleet-system
 spec:
   replicas: 1
-  # The site store has one writer; never overlap provider pods.
+  # The site store lives in the provider's memory; never overlap provider pods.
   strategy:
     type: Recreate
   selector:
@@ -69,7 +56,6 @@ spec:
           args:
             - --listen-address=0.0.0.0:8090
             - --runtime-token-file=/var/run/fleet/provider/token
-            - --state-dir=/var/lib/fleet/site
             - --enrollment-file=/etc/fleet/enrollment/enrollment.json
           ports:
             - name: runtime
@@ -88,8 +74,6 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
           volumeMounts:
-            - name: state
-              mountPath: /var/lib/fleet
             - name: runtime-token
               mountPath: /var/run/fleet/provider
               readOnly: true
@@ -101,9 +85,6 @@ spec:
           configMap:
             name: fleet-synthetic-site-enrollment
             defaultMode: 0440
-        - name: state
-          persistentVolumeClaim:
-            claimName: fleet-synthetic-provider-state
         - name: runtime-token
           secret:
             secretName: fleet-synthetic-provider-auth

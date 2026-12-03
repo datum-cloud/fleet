@@ -63,14 +63,24 @@ Redfish, now runs on it.
 
 ### Where a site stores fences and its journal
 
-Each site keeps one directory per Device on its retained volume, under an
-owner-only root. A Device's directory holds one state file and its lock. The
-state file records the highest fence the site has seen, the highest fence for
-which older workers are confirmed stopped, and the journal. The directory
-also holds per-operation records, such as boot admissions, and the site's
-copy of results. Every write replaces the file atomically and syncs it, so the
-site still refuses older fences after a restart. Each Device has its own lock,
-so work on one Device never waits for another.
+A site reached over the site API, the simulator or the hardware site, keeps
+its store in its own memory and claims no volume. For each Device the store
+holds the highest fence the site has seen, the highest fence for which older
+workers are confirmed stopped, and the journal. It also holds per-operation
+records, such as boot admissions, and the site's copy of results.
+
+A site that restarts forgets all of it: every fence, every journal and any run
+in progress. It then reports no fence for its Devices. If the coordinator
+delivers the running assignment again before its deadline, the site runs it
+from its first step, with no journal of the steps it already sent. Otherwise
+the operation ends unknown at its deadline. A `DeviceRecovery` restores
+service to the Device. The coordinator's fence is in custody and never falls,
+so the next admission is above every fence the site used before.
+
+The physical cell is the exception. Its worker Jobs, observer and boot server
+are separate processes, so they share one directory per Device on the cell's
+retained volume, written atomically under a file lock per Device. Removing
+that volume needs a redesign of the cell and is not done.
 
 ### What the framework owns
 
@@ -721,8 +731,9 @@ Each value is configurable.
   sites and the operations have used. A Device no site serves stays
   `Unverified`. Sites are configured explicitly and never inferred from
   placement.
-- The site's fence store must be durable, beside the journal on its retained
-  volume, so a site refuses older fences after a restart (Increment B).
+- A site keeps its fence store in memory, except the physical cell, which
+  shares a directory between its processes. A site that restarts reports no
+  fence, so custody is not confirmed again until a `DeviceRecovery`.
 
 ### Where an allocation's private facts live (O8)
 
