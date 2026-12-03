@@ -150,7 +150,7 @@ func TestPerDeviceConcurrency(t *testing.T) {
 	binding := testBinding
 	binding.BMCOrigin = server.URL
 	store, _ := testStore(t, Allowed, binding)
-	second := Binding{ScopeID: "22222222-2222-2222-2222-222222222222", PhysicalUUID: "22222222-2222-2222-2222-222222222222", BMCOrigin: other.URL, SPKISHA256: binding.SPKISHA256}
+	second := Binding{ScopeID: "22222222-2222-2222-2222-222222222222", PhysicalUUID: "22222222-2222-2222-2222-222222222222", BMCOrigin: other.URL, SPKISHA256: strings.Repeat("b", 64)}
 	store.state.Records[second.ScopeID] = record{Binding: second, State: Allowed, Revision: 1}
 	if err := store.save(); err != nil {
 		t.Fatal(err)
@@ -191,7 +191,7 @@ func TestCancellationWhileWaitingForAdmissionPreservesAllowed(t *testing.T) {
 	binding := testBinding
 	binding.BMCOrigin = server.URL
 	store, directory := testStore(t, Allowed, binding)
-	second := Binding{ScopeID: "22222222-2222-2222-2222-222222222222", PhysicalUUID: "22222222-2222-2222-2222-222222222222", BMCOrigin: other.URL, SPKISHA256: binding.SPKISHA256}
+	second := Binding{ScopeID: "22222222-2222-2222-2222-222222222222", PhysicalUUID: "22222222-2222-2222-2222-222222222222", BMCOrigin: other.URL, SPKISHA256: strings.Repeat("b", 64)}
 	store.state.Records[second.ScopeID] = record{Binding: second, State: Allowed, Revision: 1}
 	if err := store.save(); err != nil {
 		t.Fatal(err)
@@ -330,8 +330,33 @@ func TestEnrollmentRequiresUniqueOriginAndPin(t *testing.T) {
 	}
 	second := testBinding
 	second.ScopeID, second.PhysicalUUID = "22222222-2222-2222-2222-222222222222", "22222222-2222-2222-2222-222222222222"
+	second.SPKISHA256 = strings.Repeat("b", 64)
 	if err := Initialize(directory, "test", []Enrollment{{Binding: testBinding, State: Denied}, {Binding: second, State: Allowed}}); err == nil {
 		t.Fatal("same origin enrolled under another UUID")
+	}
+	second.BMCOrigin, second.SPKISHA256 = "https://alias.invalid", testBinding.SPKISHA256
+	if err := Initialize(directory, "test", []Enrollment{{Binding: testBinding, State: Denied}, {Binding: second, State: Allowed}}); err == nil {
+		t.Fatal("denied BMC pin enrolled under an allowed alias UUID")
+	}
+	second.SPKISHA256 = strings.Repeat("b", 64)
+	if err := Initialize(directory, "test", []Enrollment{{Binding: testBinding, State: Denied}, {Binding: second, State: Allowed}}); err != nil {
+		t.Fatal("independent BMC enrollment rejected", err)
+	}
+}
+
+func TestDuplicatePinsInSnapshotFailClosed(t *testing.T) {
+	store, directory := testStore(t, Denied, testBinding)
+	alias := testBinding
+	alias.ScopeID, alias.PhysicalUUID = "22222222-2222-2222-2222-222222222222", "22222222-2222-2222-2222-222222222222"
+	alias.BMCOrigin = "https://alias.invalid"
+	store.state.Records[alias.ScopeID] = record{Binding: alias, State: Allowed, Revision: 1}
+	if err := store.save(); err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+	if reopened, err := Open(directory, "test"); err == nil {
+		reopened.Close()
+		t.Fatal("snapshot admitted duplicate pin under allowed alias UUID")
 	}
 }
 

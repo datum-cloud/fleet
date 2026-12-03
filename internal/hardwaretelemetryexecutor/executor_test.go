@@ -156,10 +156,21 @@ func TestAllowedUUIDCannotReachAnotherBMC(t *testing.T) {
 		writer.Write([]byte(`{"ok":true}`))
 	}))
 	defer allowed.Close()
-	denied := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	denied := httptest.NewUnstartedServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		deniedCalls.Add(1)
 		writer.WriteHeader(http.StatusForbidden)
 	}))
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
+	der, err := x509.CreateCertificate(rand.Reader, certificate, certificate, public, private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: private}}, MinVersion: tls.VersionTLS12}
+	denied.StartTLS()
 	defer denied.Close()
 	digest := sha256.Sum256(allowed.Certificate().RawSubjectPublicKeyInfo)
 	pin := hex.EncodeToString(digest[:])

@@ -115,12 +115,14 @@ func Initialize(directory, storeID string, enrollments []Enrollment) error {
 	store.state = snapshot{Version: 2, StoreID: storeID, Records: map[string]record{}}
 	physical := map[string]bool{}
 	origins := map[string]bool{}
+	pins := map[string]bool{}
 	for _, enrollment := range enrollments {
-		if !enrollment.Binding.Valid() || physical[enrollment.PhysicalUUID] || origins[enrollment.BMCOrigin] || store.state.Records[enrollment.ScopeID].Revision != 0 || (enrollment.State != Allowed && enrollment.State != Denied && enrollment.State != Unknown) {
+		if !enrollment.Binding.Valid() || physical[enrollment.PhysicalUUID] || origins[enrollment.BMCOrigin] || pins[enrollment.SPKISHA256] || store.state.Records[enrollment.ScopeID].Revision != 0 || (enrollment.State != Allowed && enrollment.State != Denied && enrollment.State != Unknown) {
 			return ErrUnavailable
 		}
 		physical[enrollment.PhysicalUUID] = true
 		origins[enrollment.BMCOrigin] = true
+		pins[enrollment.SPKISHA256] = true
 		store.state.Records[enrollment.ScopeID] = record{Binding: enrollment.Binding, State: enrollment.State, Revision: 1}
 	}
 	return store.save()
@@ -142,12 +144,14 @@ func Open(directory, expectedStoreID string) (*Store, error) {
 	}
 	physical := map[string]bool{}
 	origins := map[string]bool{}
+	pins := map[string]bool{}
 	for scope, entry := range store.state.Records {
-		if !entry.Binding.Valid() || scope != entry.ScopeID || physical[entry.PhysicalUUID] || origins[entry.BMCOrigin] || entry.Revision == 0 || (entry.InputDigest != "" && !digest.MatchString(entry.InputDigest)) || (entry.State != Allowed && entry.State != Denied && entry.State != Unknown && entry.State != InFlight) || (entry.State == InFlight && entry.InputDigest == "") {
+		if !entry.Binding.Valid() || scope != entry.ScopeID || physical[entry.PhysicalUUID] || origins[entry.BMCOrigin] || pins[entry.SPKISHA256] || entry.Revision == 0 || (entry.InputDigest != "" && !digest.MatchString(entry.InputDigest)) || (entry.State != Allowed && entry.State != Denied && entry.State != Unknown && entry.State != InFlight) || (entry.State == InFlight && entry.InputDigest == "") {
 			return fail()
 		}
 		physical[entry.PhysicalUUID] = true
 		origins[entry.BMCOrigin] = true
+		pins[entry.SPKISHA256] = true
 	}
 	store.last = body
 	return store, nil

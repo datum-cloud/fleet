@@ -26,8 +26,11 @@ Enrollment binds each UUID to one exact HTTPS BMC origin and lowercase SHA-256
 SPKI pin. Discovery input and raw/qualified target configuration must match both;
 the admission gate also checks the actual request origin and Host before changing
 state. A mismatch makes no outbound request and leaves the record unchanged.
-Two UUIDs cannot enroll the same origin. Operators must still verify that distinct
-gateway routes or DNS aliases do not point to the same physical BMC.
+Two UUIDs cannot enroll the same origin or SPKI pin, even through different
+gateway routes or DNS aliases. Startup also rejects snapshots with duplicate
+pins. Devices sharing a TLS key cannot be enrolled independently; operators must
+resolve that identity ambiguity rather than bypass the check. Operators must
+still verify the physical BMC behind each route before enrollment.
 
 Before sending a BMC request, the exporter synchronously persists its binding,
 input digest, revision and `InFlight` state. It records completion after reading
@@ -154,6 +157,10 @@ old source generation or admission snapshot. Local storage failure does not
 authorize failover to a fresh store or pruning protected enrollment/state.
 
 ## Validation and deferred work
+
+[Issue #314](https://github.com/datum-cloud/fleet/issues/314) tracks bounded
+exporter request lifetime and controller blocked-status/backoff. These follow-ups
+must preserve durable Denied/Unknown blocking; they do not authorize resets.
 
 ```sh
 go test -race ./internal/hardwaretelemetryadmission ./internal/hardwaretelemetryexecutor ./internal/hardwaretelemetrydiscovery ./internal/hardwaretelemetrycontroller ./internal/hardwaretelemetryrender ./internal/hardwaretelemetryintegration ./internal/manager
