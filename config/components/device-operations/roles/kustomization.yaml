@@ -3,7 +3,6 @@ kind: Kustomization
 resources:
   - coordinator.yaml
   - viewer.yaml
-  - recovery-operator.yaml
   - installation-requester.yaml
   - wipe-requester.yaml
   - cleaning-policy-admin.yaml

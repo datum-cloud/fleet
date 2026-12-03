@@ -97,7 +97,7 @@ func power(ctx context.Context, provider client.Reader, namespace string, machin
 	} else if err != nil {
 		return nil, err
 	}
-	if state.Spec.RecoveryHold != nil || state.Spec.State != ops.CustodyVerified || state.Labels[ops.LabelDeviceUID] != current.Labels[fleetv1.LabelDeviceUID] {
+	if state.Labels[ops.LabelDeviceUID] != current.Labels[fleetv1.LabelDeviceUID] {
 		return unknown, nil
 	}
 	device := &inventory.Device{}

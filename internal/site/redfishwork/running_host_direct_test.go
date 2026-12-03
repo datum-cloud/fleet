@@ -29,7 +29,7 @@ const forwardedPort = 42424
 // reaches directly: it is bound by its system UUID, and its workload reports
 // to a loopback port the host's sshd forwards over the worker's connection.
 func TestRunningHostDirectSite(t *testing.T) {
-	for _, scenario := range []string{"pass", "wrong-system", "physical-route", "forged"} {
+	for _, scenario := range []string{"pass", "wrong-system", "forged"} {
 		t.Run(scenario, func(t *testing.T) {
 			lab := newLab(t)
 			lab.power, lab.graceful = "On", true
@@ -65,9 +65,6 @@ func TestRunningHostDirectSite(t *testing.T) {
 			assignment := assignment(lab, "DeviceCommissioning", "synthetic", 1, spec)
 			assignment.Snapshot.BootMACAddress = ""
 			assignment.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: lab.serial}
-			if scenario == "physical-route" {
-				assignment.Snapshot.Extra[custody.PhysicalRouteKey] = "route"
-			}
 			digest, _ := assignment.Digest()
 			var executions atomic.Int64
 			go serveForwardingHost(t, peer, signer, func(conn *ssh.ServerConn, channel ssh.Channel, payload []byte) {
@@ -135,7 +132,7 @@ func TestRunningHostDirectSite(t *testing.T) {
 					t.Fatalf("wrong evidence: %+v", evidence)
 				}
 			case "forged":
-				if result.Phase != ops.PhaseOutcomeUnknown || len(result.Evidence) != 0 {
+				if result.Phase != ops.PhaseFailed || len(result.Evidence) != 0 {
 					t.Fatalf("unproven result: %+v", result)
 				}
 			default:
@@ -219,7 +216,6 @@ func (channelConn) SetWriteDeadline(time.Time) error { return nil }
 func TestRunningHostCellMemberNeedsItsOrigin(t *testing.T) {
 	work := &site.Work{}
 	work.Device = "default/server-example-001"
-	work.Snapshot.Extra = map[string]string{custody.PhysicalDeviceUIDKey: "uid"}
 	host := &RunningHost{Device: work.Device, UID: "uid"}
 	if host.admits(work) {
 		t.Fatal("a cell member without a callback origin was admitted")

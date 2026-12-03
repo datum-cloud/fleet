@@ -35,75 +35,8 @@ const (
 	keyDigest = "1111111111111111111111111111111111111111111111111111111111111111"
 )
 
-func TestPhysicalFenceRequiresCurrentMemberEvidence(t *testing.T) {
-	now := time.Now().UTC()
-	for _, tc := range []struct {
-		name     string
-		change   func(map[string]any)
-		accepted bool
-	}{
-		{"bound", func(map[string]any) {}, true},
-		{"name only", func(obs map[string]any) { delete(obs, "deviceUID") }, false},
-		{"previous lifetime", func(obs map[string]any) { obs["deviceUID"] = "previous" }, false},
-		{"foreign provider", func(obs map[string]any) { obs["providerProject"] = "other" }, false},
-		{"wrong member", func(obs map[string]any) { obs["cell"] = "other" }, false},
-		{"stale", func(obs map[string]any) { obs["observedAt"] = now.Add(-2 * time.Minute).Format(time.RFC3339Nano) }, false},
-		{"future", func(obs map[string]any) { obs["observedAt"] = now.Add(time.Second).Format(time.RFC3339Nano) }, false},
-		{"missing stopped", func(obs map[string]any) { delete(obs["fence"].(map[string]any), "stopped") }, false},
-		{"invalid counters", func(obs map[string]any) { obs["fence"].(map[string]any)["seen"] = int64(0) }, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			api := client()
-			hub := Hub{API: api, Namespace: namespace, Cell: cellName, ProviderProject: "provider", MaxAge: time.Minute, Now: func() time.Time { return now }}
-			ctx := context.Background()
-			if _, ok, err := hub.PhysicalFence(ctx, device, "current"); ok || err != nil {
-				t.Fatal("missing report accepted", err)
-			}
-			if actions := api.(*fake.FakeDynamicClient).Actions(); len(actions) != 1 || actions[0].GetVerb() != "get" {
-				t.Fatal("physical registration wrote a report")
-			}
-			object := newObject(namespace, ReportName(device), RoleReport, Spec{Cell: cellName, Device: device})
-			obs := map[string]any{"cell": cellName, "providerProject": "provider", "deviceUID": "current", "observedAt": now.Format(time.RFC3339Nano), "fence": map[string]any{"seen": int64(6), "stopped": int64(5)}}
-			obs["runningHost"] = map[string]any{"uid": "site-authority", "binding": map[string]any{"journalUID": "journal"}}
-			tc.change(obs)
-			object.Object["status"] = map[string]any{"reflected": []any{map[string]any{"clusterName": cellName, "observation": obs}}}
-			if _, err := hub.api().Create(ctx, object, metav1.CreateOptions{}); err != nil {
-				t.Fatal(err)
-			}
-			fence, ok, err := hub.PhysicalFence(ctx, device, "current")
-			if err != nil || ok != tc.accepted || (!ok && fence.RunningHost != nil) || ok && (fence.RunningHost == nil || fence.RunningHost.UID != "site-authority" || fence.RunningHost.Binding.JournalUID != "journal" || fence.Seen != 6 || fence.Stopped != 5) {
-				t.Fatal(fence, ok, err)
-			}
-		})
-	}
-}
-
 func client() dynamic.Interface {
 	return fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[k8sschema.GroupVersionResource]string{Resource: Kind + "List", PayloadResource: PayloadKind + "List"})
-}
-
-func TestBootEvidenceRequiresFreshOneTimePXE(t *testing.T) {
-	now := time.Now().UTC()
-	for _, tc := range []struct {
-		target, enable string
-		age            time.Duration
-		want           bool
-	}{
-		{"Pxe", "Once", time.Second, true}, {"UefiHttp", "Once", 0, false}, {"Pxe", "Continuous", 0, false}, {"Pxe", "Once", time.Minute + 1, false}, {"Pxe", "Once", -time.Second, false},
-	} {
-		hub := Hub{API: client(), Namespace: namespace, Cell: cellName, ProviderProject: "provider", MaxAge: time.Minute, Now: func() time.Time { return now }}
-		object := newObject(namespace, ReportName(device), RoleReport, Spec{Cell: cellName, Device: device})
-		boot := map[string]any{"observedAt": now.Add(-tc.age).Format(time.RFC3339Nano), "target": tc.target, "enabled": tc.enable, "systemUUID": "system", "bmcPublicKeySHA256": keyDigest}
-		obs := map[string]any{"cell": cellName, "providerProject": "provider", "deviceUID": "asset", "observedAt": now.Format(time.RFC3339Nano), "fence": map[string]any{"seen": int64(0), "stopped": int64(0)}, "commissioningBoot": boot}
-		object.Object["status"] = map[string]any{"reflected": []any{map[string]any{"clusterName": cellName, "observation": obs}}}
-		if _, err := hub.api().Create(context.Background(), object, metav1.CreateOptions{}); err != nil {
-			t.Fatal(err)
-		}
-		fence, ok, err := hub.PhysicalFence(context.Background(), device, "asset")
-		if err != nil || !ok || (fence.CommissioningUUID == "system" && fence.CommissioningKey == keyDigest) != tc.want {
-			t.Fatal(tc, fence, err)
-		}
-	}
 }
 
 func TestMemberBootObservationPreservesSourceTimeAndClearsOnFailure(t *testing.T) {
@@ -146,10 +79,6 @@ func TestMemberBootObservationPreservesSourceTimeAndClearsOnFailure(t *testing.T
 			t.Fatal(boot)
 		}
 		fixture.fed.sync()
-		fence, valid, err := fixture.hub.PhysicalFence(fixture.ctx, device, "incarnation")
-		if err != nil || !valid || (fence.CommissioningUUID == fixture.snapshot.SystemUUID && fence.CommissioningKey == keyDigest) != successful {
-			t.Fatalf("successful=%v valid=%v fence=%+v err=%v", successful, valid, fence, err)
-		}
 	}
 }
 
@@ -325,7 +254,7 @@ func TestAssignmentRoundTrip(t *testing.T) {
 	if err != nil || len(held) != 1 || held[0].Result.Phase != ops.PhaseSucceeded || held[0].Result.Fence != 3 || held[0].Device != device {
 		t.Fatalf("results = %+v, %v", held, err)
 	}
-	if report, _, _ := f.hub.Fence(f.ctx, device); report.Seen != 3 || report.Stopped != 3 {
+	if report, _, _ := f.hub.Fence(f.ctx, device); report.Seen != 3 {
 		t.Fatalf("fence after the wipe = %+v", report)
 	}
 	if err := f.hub.Forget(f.ctx, held[0]); err != nil {
@@ -341,36 +270,6 @@ func TestAssignmentRoundTrip(t *testing.T) {
 	}
 }
 
-func TestPhysicalReflectionKeepsWorkerAssignmentDigest(t *testing.T) {
-	for _, sameRoute := range []bool{false, true} {
-		fixture := newFixture(t)
-		assignment := fixture.wipe(3, "reused")
-		assignment.Snapshot.Extra = map[string]string{custody.PhysicalRouteKey: "original"}
-		digest, err := assignment.Digest()
-		if err != nil {
-			t.Fatal(err)
-		}
-		result, err := fixture.runner.Run(fixture.ctx, assignment)
-		if err != nil || result.AssignmentDigest != digest {
-			t.Fatalf("worker result: %+v, %v", result, err)
-		}
-		if !sameRoute {
-			assignment.Snapshot.Extra[custody.PhysicalRouteKey] = "replacement"
-		}
-		if err := fixture.hub.Deliver(fixture.ctx, assignment, nil); err != nil {
-			t.Fatal(err)
-		}
-		fixture.fed.sync()
-		fixture.observe()
-		held, err := fixture.hub.Results(fixture.ctx)
-		if err != nil || (sameRoute && (len(held) != 1 || held[0].Result.AssignmentDigest != digest)) || (!sameRoute && len(held) != 0) {
-			t.Fatalf("same route %v: %+v, %v", sameRoute, held, err)
-		}
-	}
-}
-
-// TestReflectionIsRejectedUnlessItIsThisCellsObservation covers each way a
-// reflected status can be stale, foreign or for other inputs.
 func TestReflectionIsRejectedUnlessItIsThisCellsObservation(t *testing.T) {
 	cases := map[string]func(*HubStatus, *Spec){
 		"another cluster":  func(s *HubStatus, _ *Spec) { s.Reflected[0].ClusterName = "cell-example-b" },
@@ -606,11 +505,10 @@ func TestACellRefusesAHandoffNamingAnotherPayload(t *testing.T) {
 func TestCommissioningMemberScope(t *testing.T) {
 	fixture := newFixture(t)
 	fixture.cell.Member = &site.MemberBinding{Device: device, UID: "incarnation", Cell: cellName, Project: "provider"}
-	for _, scenario := range []string{"enrolled", "wrong-device", "recovery", "power", "wipe", "install", "old-lifetime", "unrouted"} {
+	for _, scenario := range []string{"enrolled", "wrong-device", "recovery", "power", "wipe", "install"} {
 		t.Run(scenario, func(t *testing.T) {
 			assignment := fixture.wipe(3, "example")
 			assignment.Operation.Kind = "DeviceCommissioning"
-			assignment.Snapshot.Extra = map[string]string{custody.PhysicalRouteKey: "route", custody.PhysicalOperationUIDKey: "op", custody.PhysicalCustodyUIDKey: "custody", "physicalDeviceUID": "incarnation"}
 			switch scenario {
 			case "wrong-device":
 				assignment.Device = "other/device"
@@ -622,10 +520,6 @@ func TestCommissioningMemberScope(t *testing.T) {
 				assignment.Operation.Kind = "DeviceWipe"
 			case "install":
 				assignment.Operation.Kind = "DeviceInstallation"
-			case "old-lifetime":
-				assignment.Snapshot.Extra["physicalDeviceUID"] = "old"
-			case "unrouted":
-				delete(assignment.Snapshot.Extra, custody.PhysicalRouteKey)
 			}
 			data, err := json.Marshal(assignment)
 			if err != nil {

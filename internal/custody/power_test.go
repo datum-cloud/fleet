@@ -15,6 +15,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -87,34 +88,6 @@ func (e *env) requireCustodyUnchanged(name string, before ops.DeviceCustodySpec)
 	if after := e.custody(name).Spec; !reflect.DeepEqual(after, before) {
 		e.t.Fatalf("custody changed:\n before %+v\n after  %+v", before, after)
 	}
-}
-
-// powerHold runs an admitted power operation to OutcomeUnknown and returns
-// the hold.
-func (e *env) powerHold(device *inventory.Device, operation *ops.DevicePowerOperation) ops.RecoveryHold {
-	e.t.Helper()
-	e.settle(device.Name)
-	e.requirePhase(operation, ops.PhaseAdmitted, "")
-	if err := e.result(device.Name, ops.PhaseOutcomeUnknown, ""); err != nil {
-		e.t.Fatal(err)
-	}
-	e.settle(device.Name)
-	hold := e.custody(device.Name).Spec.RecoveryHold
-	if hold == nil || hold.Kind != powerKind || hold.Name != operation.Name {
-		e.t.Fatalf("hold = %+v", hold)
-	}
-	return *hold
-}
-
-// applyRecovery admits a recovery and lets the site confirm its fence.
-func (e *env) applyRecovery(device *inventory.Device, recovery *ops.DeviceRecovery) ops.OperationStatus {
-	e.t.Helper()
-	e.settle(device.Name)
-	if active := e.custody(device.Name).Spec.ActiveOperation; active != nil {
-		e.sites.report(device.Name, active.Fence)
-		e.settle(device.Name)
-	}
-	return e.status(recovery)
 }
 
 func powerEvidence(at time.Time, before, after string, reset ops.ResetEvidence) string {
@@ -228,14 +201,14 @@ func TestPowerOperations(t *testing.T) {
 					t.Fatalf("active = %+v", active)
 				}
 				// The worker finds the action not offered at the BMC and sends
-				// nothing: the operation ends Failed, with no hold.
+				// nothing: the operation ends Failed.
 				if err := e.coord.AcceptResult(e.ctx, SiteResult{Site: testSite, Device: device.Name, Operation: active.OperationReference, Fence: active.Fence,
 					Phase: ops.PhaseFailed, Reason: ReasonResetTypeNotOffered}); err != nil {
 					t.Fatal(err)
 				}
 				e.settle(device.Name)
 				e.requirePhase(operation, ops.PhaseFailed, ReasonResetTypeNotOffered)
-				if custody := e.custody(device.Name); custody.Spec.RecoveryHold != nil || custody.Spec.Holder.Type != ops.HolderNone {
+				if custody := e.custody(device.Name); custody.Spec.ActiveOperation != nil || custody.Spec.Holder.Type != ops.HolderNone {
 					t.Fatalf("custody = %+v", custody.Spec)
 				}
 			})
@@ -554,136 +527,6 @@ func TestPowerOperations(t *testing.T) {
 		e.requirePhase(newer, ops.PhaseFailed, ReasonHolderMismatch)
 	})
 
-	t.Run("under a provider power hold, newer operations wait and never replace the retry that settles it", func(t *testing.T) {
-		e := e.sub(t)
-		device, key := fresh(e)
-		allocation := "alloc-hold-" + device.Name
-		if err := e.coord.Claim(e.ctx, device.Name, device.UID, allocation); err != nil {
-			t.Fatal(err)
-		}
-		held := e.providerPower(device, allocation, 1, ops.PowerOn, "")
-		hold := e.powerHold(device, held)
-		waiting := e.providerPower(device, allocation, 2, ops.PowerForceOff, "")
-		e.settle(device.Name)
-		e.requirePhase(waiting, ops.PhasePending, ReasonRecoveryHold)
-		// A Retry lets the provider create one settling operation.
-		e.discoverPower(device, key, e.clock.Now(), "On", allActions, nil)
-		retry := e.recovery(device, ops.DeviceRecoverySpec{Decision: ops.DecisionRetry, Hold: heldRef(hold)})
-		if status := e.applyRecovery(device, retry); status.Phase != ops.PhaseSucceeded {
-			t.Fatalf("retry = %+v", status)
-		}
-		e.clock.Advance(time.Second)
-		newest := e.providerPower(device, allocation, 3, ops.PowerForceOff, "")
-		settling := e.providerPower(device, allocation, 1, ops.PowerOn, RetryName(hold, 1))
-		e.settle(device.Name)
-		e.requirePhase(waiting, ops.PhaseCancelled, ReasonSuperseded)
-		e.requirePhase(newest, ops.PhasePending, ReasonRecoveryHold)
-		e.requirePhase(settling, ops.PhaseAdmitted, "")
-		if active := e.custody(device.Name).Spec.ActiveOperation; active.Settles == nil || *active.Settles != heldReference(hold) {
-			t.Fatalf("active = %+v", active)
-		}
-		if err := e.result(device.Name, ops.PhaseSucceeded, powerEvidence(e.clock.Now(), "Off", "On", "")); err != nil {
-			t.Fatal(err)
-		}
-		e.settle(device.Name)
-		custody := e.custody(device.Name)
-		if custody.Spec.RecoveryHold != nil || custody.Spec.Holder.Type != ops.HolderAllocation {
-			t.Fatalf("after the retry succeeded: %+v", custody.Spec)
-		}
-		e.requirePhase(newest, ops.PhaseAdmitted, "")
-	})
-
-	t.Run("a staff power operation settles a staff power hold after Retry", func(t *testing.T) {
-		e := e.sub(t)
-		device, key := fresh(e)
-		hold := e.powerHold(device, e.staffPower(device, ops.PowerCycle, device.Spec.Identity.SystemUUID))
-		if holder := e.custody(device.Name).Spec.Holder.Type; holder != ops.HolderService {
-			t.Fatalf("holder = %s", holder)
-		}
-		// From holder Service, a staff power operation that does not settle
-		// the hold is refused.
-		before := e.custody(device.Name).Spec
-		blocked := e.staffPower(device, ops.PowerOn, device.Spec.Identity.SystemUUID)
-		e.settle(device.Name)
-		e.requirePhase(blocked, ops.PhaseFailed, ReasonHolderMismatch)
-		e.requireCustodyUnchanged(device.Name, before)
-		// The staff operation named for the Retry repeats the held action.
-		// Created before the Retry is applied, it waits, even past the staff
-		// expiry, and is admitted once the Retry is.
-		retried := e.namedStaffPower(device, RetryName(hold, 1), ops.PowerCycle)
-		e.settle(device.Name)
-		e.requirePhase(retried, ops.PhasePending, ReasonRecoveryHold)
-		past := retried.CreationTimestamp.Add(DefaultStaffExpiry).Sub(e.clock.Now()) + time.Second
-		e.clock.Advance(past)
-		e.settle(device.Name)
-		e.requirePhase(retried, ops.PhasePending, ReasonRecoveryHold)
-		// Back to the present, so the staff Retry created next is current.
-		e.clock.Advance(-past)
-		e.discoverPower(device, key, e.clock.Now(), "On", allActions, nil)
-		retry := e.recovery(device, ops.DeviceRecoverySpec{Decision: ops.DecisionRetry, Hold: heldRef(hold)})
-		if status := e.applyRecovery(device, retry); status.Phase != ops.PhaseSucceeded {
-			t.Fatalf("retry = %+v", status)
-		}
-		e.settle(device.Name)
-		e.requirePhase(retried, ops.PhaseAdmitted, "")
-		if active := e.custody(device.Name).Spec.ActiveOperation; active.Settles == nil || *active.Settles != heldReference(hold) {
-			t.Fatalf("active = %+v", active)
-		}
-		if err := e.result(device.Name, ops.PhaseSucceeded, powerEvidence(e.clock.Now(), "On", "On", ops.ResetObservedOff)); err != nil {
-			t.Fatal(err)
-		}
-		e.settle(device.Name)
-		custody := e.custody(device.Name)
-		if custody.Spec.RecoveryHold != nil || custody.Spec.Holder.Type != ops.HolderNone {
-			t.Fatalf("after the retry succeeded: %+v", custody.Spec)
-		}
-	})
-
-	t.Run("Settle accepts only discovery read after the operation ended, at the current endpoint, in a settled state", func(t *testing.T) {
-		for _, settle := range []struct {
-			name      string
-			readAt    time.Duration // after the hold began
-			state     string
-			cited     string
-			discovery func(*inventory.DeviceDiscovery)
-			reason    string
-		}{
-			{name: "fresh evidence", readAt: time.Minute, state: "Off", cited: "Off"},
-			{name: "stale evidence", readAt: -time.Minute, state: "Off", cited: "Off", reason: ReasonPowerEvidenceNotCurrent},
-			{name: "evidence from the wrong endpoint", readAt: time.Minute, state: "Off", cited: "Off", reason: ReasonPowerEvidenceWrongEndpoint,
-				discovery: func(d *inventory.DeviceDiscovery) { d.Inventory.Endpoint = "https://[2001:db8::99]" }},
-			{name: "an unsettled state", readAt: time.Minute, state: "PoweringOn", cited: "PoweringOn", reason: ReasonPowerStateNotSettled},
-			{name: "a cited state discovery did not read", readAt: time.Minute, state: "Off", cited: "On", reason: ReasonPowerEvidenceMismatch},
-		} {
-			t.Run(settle.name, func(t *testing.T) {
-				e := e.sub(t)
-				device, key := fresh(e)
-				hold := e.powerHold(device, e.staffPower(device, ops.PowerForceOff, device.Spec.Identity.SystemUUID))
-				e.clock.Advance(2 * time.Minute)
-				readAt := hold.Since.Time.Add(settle.readAt)
-				// Identity stays current, so only the settle hook decides.
-				e.discoverPower(device, key, readAt, settle.state, allActions, settle.discovery)
-				recovery := e.recovery(device, ops.DeviceRecoverySpec{Decision: ops.DecisionSettle, Hold: heldRef(hold), Evidence: ops.RecoveryEvidence{
-					ObservedAt: metav1.NewTime(readAt), Summary: "discovery read the power state", Data: map[string]string{SettlePowerState: settle.cited},
-				}})
-				fence := e.custody(device.Name).Spec.Fence
-				status := e.applyRecovery(device, recovery)
-				custody := e.custody(device.Name)
-				if settle.reason == "" {
-					if status.Phase != ops.PhaseSucceeded || custody.Spec.RecoveryHold != nil || custody.Spec.Holder.Type != ops.HolderNone {
-						t.Fatalf("settle = %+v, custody %+v", status, custody.Spec)
-					}
-					return
-				}
-				e.requirePhase(recovery, ops.PhaseFailed, settle.reason)
-				if custody.Spec.RecoveryHold == nil || heldReference(*custody.Spec.RecoveryHold) != heldReference(hold) {
-					t.Fatalf("hold cleared: %+v", custody.Spec)
-				}
-				e.requireUntouched(device.Name, fence)
-			})
-		}
-	})
-
 	t.Run("a success with no evidence, or evidence that does not fit the operation, proves nothing", func(t *testing.T) {
 		for name, evidence := range map[string]string{
 			"no evidence":                "",
@@ -699,9 +542,9 @@ func TestPowerOperations(t *testing.T) {
 					t.Fatal(err)
 				}
 				e.settle(device.Name)
-				e.requirePhase(operation, ops.PhaseOutcomeUnknown, ReasonInvalidEvidence)
-				if hold := e.custody(device.Name).Spec.RecoveryHold; hold == nil || hold.Name != operation.Name {
-					t.Fatalf("hold = %+v", hold)
+				e.requirePhase(operation, ops.PhaseFailed, ReasonInvalidEvidence)
+				if custody := e.custody(device.Name); custody.Spec.ActiveOperation != nil || custody.Spec.Holder.Type != ops.HolderNone {
+					t.Fatalf("custody = %+v", custody.Spec)
 				}
 			})
 		}
@@ -726,15 +569,15 @@ func TestPowerOperations(t *testing.T) {
 			{"a power off read Off after the command", ops.PowerForceOff, powerEvidence(at, "On", "Off", ""), ops.PhaseSucceeded},
 			{"a restart proven by the reset time", ops.PowerForceRestart, powerEvidence(at, "On", "On", ops.ResetLastResetTime), ops.PhaseSucceeded},
 			{"a power cycle proven by an Off read", ops.PowerCycle, powerEvidence(at, "On", "On", ops.ResetObservedOff), ops.PhaseSucceeded},
-			{"the empty object", ops.PowerOn, `{}`, ops.PhaseOutcomeUnknown},
-			{"no read after the command", ops.PowerOn, `{"power":{"before":{"state":"Off","observedAt":"2026-01-02T03:04:05Z"}}}`, ops.PhaseOutcomeUnknown},
-			{"a power on read Off after the command", ops.PowerOn, powerEvidence(at, "Off", "Off", ""), ops.PhaseOutcomeUnknown},
-			{"a power off read On after the command", ops.PowerForceOff, powerEvidence(at, "On", "On", ""), ops.PhaseOutcomeUnknown},
-			{"a power off of a server that was on, with no command", ops.PowerForceOff, unsent("On", "Off"), ops.PhaseOutcomeUnknown},
-			{"a restart with no reset proof", ops.PowerForceRestart, powerEvidence(at, "On", "On", ""), ops.PhaseOutcomeUnknown},
-			{"a power cycle with no reset proof", ops.PowerCycle, powerEvidence(at, "On", "On", ""), ops.PhaseOutcomeUnknown},
-			{"a restart with no command", ops.PowerForceRestart, unsent("On", "On"), ops.PhaseOutcomeUnknown},
-			{"a restart left off", ops.PowerForceRestart, powerEvidence(at, "On", "Off", ops.ResetObservedOff), ops.PhaseOutcomeUnknown},
+			{"the empty object", ops.PowerOn, `{}`, ops.PhaseFailed},
+			{"no read after the command", ops.PowerOn, `{"power":{"before":{"state":"Off","observedAt":"2026-01-02T03:04:05Z"}}}`, ops.PhaseFailed},
+			{"a power on read Off after the command", ops.PowerOn, powerEvidence(at, "Off", "Off", ""), ops.PhaseFailed},
+			{"a power off read On after the command", ops.PowerForceOff, powerEvidence(at, "On", "On", ""), ops.PhaseFailed},
+			{"a power off of a server that was on, with no command", ops.PowerForceOff, unsent("On", "Off"), ops.PhaseFailed},
+			{"a restart with no reset proof", ops.PowerForceRestart, powerEvidence(at, "On", "On", ""), ops.PhaseFailed},
+			{"a power cycle with no reset proof", ops.PowerCycle, powerEvidence(at, "On", "On", ""), ops.PhaseFailed},
+			{"a restart with no command", ops.PowerForceRestart, unsent("On", "On"), ops.PhaseFailed},
+			{"a restart left off", ops.PowerForceRestart, powerEvidence(at, "On", "Off", ops.ResetObservedOff), ops.PhaseFailed},
 		} {
 			t.Run(check.name, func(t *testing.T) {
 				e := e.sub(t)
@@ -748,42 +591,19 @@ func TestPowerOperations(t *testing.T) {
 				custody := e.custody(device.Name)
 				if check.want == ops.PhaseSucceeded {
 					e.requirePhase(operation, ops.PhaseSucceeded, "")
-					if custody.Spec.RecoveryHold != nil || custody.Spec.Holder.Type != ops.HolderNone {
+					if custody.Spec.ActiveOperation != nil || custody.Spec.Holder.Type != ops.HolderNone {
 						t.Fatalf("custody = %+v", custody.Spec)
 					}
 					return
 				}
-				status := e.requirePhase(operation, ops.PhaseOutcomeUnknown, ReasonInvalidEvidence)
+				status := e.requirePhase(operation, ops.PhaseFailed, ReasonInvalidEvidence)
 				if !strings.Contains(status.Message, "does not prove the success") {
 					t.Fatalf("message = %s", status.Message)
 				}
-				if hold := custody.Spec.RecoveryHold; hold == nil || hold.Name != operation.Name || custody.Spec.LastResult.Evidence == nil {
+				if custody.Spec.ActiveOperation != nil || custody.Spec.Holder.Type != ops.HolderNone {
 					t.Fatalf("custody = %+v", custody.Spec)
 				}
 			})
-		}
-	})
-
-	t.Run("a retry whose success proves nothing keeps the hold", func(t *testing.T) {
-		e := e.sub(t)
-		device, key := fresh(e)
-		hold := e.powerHold(device, e.staffPower(device, ops.PowerForceRestart, device.Spec.Identity.SystemUUID))
-		e.discoverPower(device, key, e.clock.Now(), "On", allActions, nil)
-		retry := e.recovery(device, ops.DeviceRecoverySpec{Decision: ops.DecisionRetry, Hold: heldRef(hold)})
-		if status := e.applyRecovery(device, retry); status.Phase != ops.PhaseSucceeded {
-			t.Fatalf("retry = %+v", status)
-		}
-		retried := e.namedStaffPower(device, RetryName(hold, 1), ops.PowerForceRestart)
-		e.settle(device.Name)
-		e.requirePhase(retried, ops.PhaseAdmitted, "")
-		if err := e.result(device.Name, ops.PhaseSucceeded, powerEvidence(e.clock.Now(), "On", "On", "")); err != nil {
-			t.Fatal(err)
-		}
-		e.settle(device.Name)
-		e.requirePhase(retried, ops.PhaseOutcomeUnknown, ReasonInvalidEvidence)
-		custody := e.custody(device.Name)
-		if next := custody.Spec.RecoveryHold; next == nil || next.Name != retried.Name || next.RetryName != hold.Name || custody.Spec.Holder.Type != ops.HolderService {
-			t.Fatalf("custody = %+v", custody.Spec)
 		}
 	})
 
@@ -798,7 +618,7 @@ func TestPowerOperations(t *testing.T) {
 		}
 		e.settle(device.Name)
 		e.requirePhase(operation, ops.PhaseFailed, ReasonSystemUUIDMismatch)
-		if custody := e.custody(device.Name); custody.Spec.RecoveryHold != nil || custody.Spec.Holder.Type != ops.HolderNone {
+		if custody := e.custody(device.Name); custody.Spec.ActiveOperation != nil || custody.Spec.Holder.Type != ops.HolderNone {
 			t.Fatalf("custody = %+v", custody.Spec)
 		}
 	})
@@ -843,7 +663,7 @@ func TestPowerCRDRules(t *testing.T) {
 	t.Run("evidence outside the schema is pruned from status", func(t *testing.T) {
 		operation := e.staffPower(device, ops.PowerOn, device.Spec.Identity.SystemUUID)
 		operation.Status.Phase = ops.PhasePending
-		operation.Status.Evidence = rawExtension([]byte(`{"resetEvidence":"ObservedOff","raw":"bmc body"}`))
+		operation.Status.Evidence = &runtime.RawExtension{Raw: []byte(`{"resetEvidence":"ObservedOff","raw":"bmc body"}`)}
 		if err := e.admin.Status().Update(e.ctx, operation); err != nil {
 			t.Fatal(err)
 		}
@@ -1010,19 +830,8 @@ func TestPowerRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	kind := registry.Kind(powerKind)
-	if kind == nil || !kind.Effectful || !kind.Supersedes || !kind.Retryable || !kind.EvidenceRequired || kind.Naming != GeneratedName || kind.RecoverySettle == nil || kind.Deadline != PowerDeadline {
+	if kind == nil || !kind.Supersedes || !kind.EvidenceRequired || kind.Naming != GeneratedName || kind.Deadline != PowerDeadline {
 		t.Fatalf("kind = %+v", kind)
-	}
-	// A power success settles only a power hold, after a Retry.
-	if !reflect.DeepEqual(kind.Settles, []SettleRule{{Held: powerKind, RequiresRetry: true}}) {
-		t.Fatalf("settles = %+v", kind.Settles)
-	}
-	for _, other := range registry.Kinds() {
-		for _, rule := range other.Settles {
-			if rule.Held == powerKind && other.GVK.Kind != powerKind {
-				t.Fatalf("%s settles a power hold", other.GVK.Kind)
-			}
-		}
 	}
 	var rows []Rule
 	for _, rule := range registry.Rules() {
@@ -1039,10 +848,10 @@ func TestPowerRegistration(t *testing.T) {
 		}
 		return out
 	}
-	if len(rows) != 3 || !reflect.DeepEqual(withoutName(rows), withoutName(PowerRules())) {
+	if len(rows) != 2 || !reflect.DeepEqual(withoutName(rows), withoutName(PowerRules())) {
 		t.Fatalf("rows = %+v", rows)
 	}
-	for _, reason := range []string{ReasonSystemUUIDNotRecorded, ReasonSystemUUIDMismatch, ReasonDiscoveryNotCurrent, ReasonResetTypeNotOffered, ReasonPowerEvidenceNotCurrent, ReasonPowerEvidenceWrongEndpoint, ReasonPowerStateNotSettled, ReasonPowerEvidenceMismatch} {
+	for _, reason := range []string{ReasonSystemUUIDNotRecorded, ReasonSystemUUIDMismatch, ReasonDiscoveryNotCurrent, ReasonResetTypeNotOffered, ReasonPowerStateNotSettled} {
 		if !registry.Declared(powerKind, reason, RaisedByCoordinator) {
 			t.Fatalf("%s is not declared", reason)
 		}

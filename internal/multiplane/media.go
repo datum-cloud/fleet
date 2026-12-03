@@ -210,23 +210,22 @@ func (r *Runner) mediaInstallation(ctx context.Context, name string) (*request, 
 // while the lab BMC corrupts the report token on the config medium it
 // holds. While the report window is open, it also posts, as a stray client
 // would, a report with no token and one with another token. No report is
-// taken, so the installation ends OutcomeUnknown at its report deadline,
-// never Succeeded or Failed, with a hold that records virtual media.
+// taken, so the installation ends Failed at its report deadline, never
+// Succeeded.
 func (r *Runner) MediaInstallHeld(ctx context.Context) error {
 	return r.mediaHeld(ctx, "debian-media-1", true)
 }
 
 // MediaInstallDownload installs consumer A's second virtual media
-// Installation, which settles the first hold, while the lab BMC adds a
-// download the operation never pinned to the config medium. The report
-// names it, so the installation ends OutcomeUnknown with a new hold.
+// Installation while the lab BMC adds a download the operation never pinned
+// to the config medium. The report names it, so the installation ends
+// Failed.
 func (r *Runner) MediaInstallDownload(ctx context.Context) error {
 	return r.mediaHeld(ctx, "debian-media-2", false)
 }
 
-// MediaInstallLost installs consumer A's third virtual media Installation,
-// which settles the second hold, while the lab BMC withholds an eject
-// response. It ends OutcomeUnknown with a new hold.
+// MediaInstallLost installs consumer A's third virtual media Installation
+// while the lab BMC withholds an eject response. It ends Failed.
 func (r *Runner) MediaInstallLost(ctx context.Context) error {
 	return r.mediaHeld(ctx, "debian-media-3", false)
 }
@@ -242,26 +241,18 @@ func (r *Runner) mediaHeld(ctx context.Context, name string, probe bool) error {
 		}
 	}
 	switch phase := operation.Status.Phase; {
-	case phase == ops.PhaseOutcomeUnknown:
+	case phase == ops.PhaseFailed:
 	case phase.Ended():
 		return fmt.Errorf("%w: the installation ended %s: %s", errTerminal, phase, operation.Status.Reason)
 	default:
 		return fmt.Errorf("%w: the installation is %q", errPending, phase)
-	}
-	state := &ops.DeviceCustody{}
-	if err := r.Provider.API.Get(ctx, client.ObjectKey{Namespace: DeviceNamespace, Name: Device}, state); err != nil {
-		return err
-	}
-	method, held := custody.HeldMethod(state, "DeviceInstallation")
-	if !held || state.Spec.RecoveryHold.Name != operation.Name || method != ops.DeliveryVirtualMedia {
-		return fmt.Errorf("%w: the hold does not record the virtual media installation: %+v", errTerminal, state.Spec.RecoveryHold)
 	}
 	if probe {
 		if _, err := os.Stat(filepath.Join(r.Config.State, "media-stray-reports.json")); err != nil {
 			return fmt.Errorf("%w: the stray reports were never posted while the report window was open", errTerminal)
 		}
 	}
-	fmt.Printf("%s ended OutcomeUnknown (%s); the recovery hold at fence %d records %s\n", operation.Name, operation.Status.Reason, state.Spec.RecoveryHold.Fence, method)
+	fmt.Printf("%s ended Failed (%s)\n", operation.Name, operation.Status.Reason)
 	return nil
 }
 
@@ -341,13 +332,6 @@ func (r *Runner) MediaInstall(ctx context.Context) error {
 		return fmt.Errorf("%w: the installation ended %s: %s", errTerminal, phase, operation.Status.Reason)
 	case phase != ops.PhaseSucceeded:
 		return fmt.Errorf("%w: the installation is %s", errPending, phase)
-	}
-	state := &ops.DeviceCustody{}
-	if err := r.Provider.API.Get(ctx, client.ObjectKey{Namespace: DeviceNamespace, Name: Device}, state); err != nil {
-		return err
-	}
-	if state.Spec.RecoveryHold != nil {
-		return fmt.Errorf("%w: the hold survived the settling installation: %+v", errTerminal, state.Spec.RecoveryHold)
 	}
 	install.Status.Phase = "Ready"
 	install.Status.Conditions = []metav1.Condition{condition("Ready", metav1.ConditionTrue, install.Generation, "LocalVirtualMediaVerified")}

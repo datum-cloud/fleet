@@ -42,9 +42,9 @@ func verifyFirstUse(ctx context.Context, fleet client.Reader, entry MemberEnroll
 	if err := fleet.Get(ctx, key, &held); err != nil {
 		return err
 	}
-	pristine := ops.DeviceCustodySpec{DeviceRef: ops.DeviceReference{Name: name}, State: ops.CustodyUnverified, Holder: ops.Holder{Type: ops.HolderNone}}
+	pristine := ops.DeviceCustodySpec{DeviceRef: ops.DeviceReference{Name: name}, Holder: ops.Holder{Type: ops.HolderNone}}
 	if string(held.UID) != entry.FirstUse.CustodyUID || held.ResourceVersion != entry.FirstUse.CustodyRevision || held.Labels[ops.LabelDeviceUID] != entry.Binding.UID || held.DeletionTimestamp != nil || !reflect.DeepEqual(held.Spec, pristine) {
-		return errors.New("custody does not match the reviewed pristine Unverified/None revision")
+		return errors.New("custody does not match the reviewed pristine None revision")
 	}
 	var allocations metal.MachineAllocationList
 	if err := fleet.List(ctx, &allocations, client.InNamespace(namespace)); err != nil {

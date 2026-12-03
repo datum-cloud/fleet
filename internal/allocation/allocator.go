@@ -204,11 +204,8 @@ var ErrDeliveryUnknown = errors.New("allocation: a serving site has not reported
 // installation records.
 func (a *Allocator) selectDelivery(ctx context.Context, allocation *fleetv1.MachineAllocation) (ops.DeliveryInput, error) {
 	key := client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}
-	device, state := &inventory.Device{}, &ops.DeviceCustody{}
+	device := &inventory.Device{}
 	if err := a.Provider.Get(ctx, key, device); err != nil {
-		return ops.DeliveryInput{}, err
-	}
-	if err := a.Provider.Get(ctx, key, state); err != nil {
 		return ops.DeliveryInput{}, err
 	}
 	offered, known, err := custody.Offered(ctx, a.Sites, device)
@@ -218,7 +215,7 @@ func (a *Allocator) selectDelivery(ctx context.Context, allocation *fleetv1.Mach
 	if !known {
 		return ops.DeliveryInput{}, ErrDeliveryUnknown
 	}
-	input, ok := custody.SelectMethod(offered, custody.QualifiedMethods(device), state)
+	input, ok := custody.SelectMethod(offered, custody.QualifiedMethods(device))
 	if !ok {
 		return ops.DeliveryInput{}, ErrNoDeliveryMethod
 	}
@@ -482,12 +479,12 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 	return nil, nil, fleetv1.Hardware{}, ErrInsufficientCapacity
 }
 
-// Free reports whether custody shows the Device free: Verified, for this
-// Device incarnation, holder None, no hold and no active operation.
+// Free reports whether custody shows the Device free: for this Device
+// incarnation, holder None and no active operation.
 func Free(state *ops.DeviceCustody, device *inventory.Device) bool {
 	spec := state.Spec
-	return state.DeletionTimestamp.IsZero() && state.Labels[ops.LabelDeviceUID] == string(device.UID) && spec.State == ops.CustodyVerified && spec.Holder.Type == ops.HolderNone &&
-		spec.RecoveryHold == nil && spec.ActiveOperation == nil && inventory.LifecycleOf(device) == inventory.DeviceActive
+	return state.DeletionTimestamp.IsZero() && state.Labels[ops.LabelDeviceUID] == string(device.UID) && spec.Holder.Type == ops.HolderNone &&
+		spec.ActiveOperation == nil && inventory.LifecycleOf(device) == inventory.DeviceActive
 }
 
 func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity *fleetv1.MachineCapacity, device *inventory.Device, hardware fleetv1.Hardware, claim string) (*fleetv1.MachineAllocation, error) {

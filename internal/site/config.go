@@ -95,11 +95,11 @@ func (r Report) Fence(_ context.Context, site string, device *inventory.Device) 
 	if site != r.Site {
 		return custody.SiteFence{}, false, nil
 	}
-	fence, stopped, err := r.Store.Current(device.Namespace + "/" + device.Name)
+	fence, _, err := r.Store.Current(device.Namespace + "/" + device.Name)
 	if err != nil {
 		return custody.SiteFence{}, false, err
 	}
-	return custody.SiteFence{Seen: fence, Stopped: stopped}, true, nil
+	return custody.SiteFence{Seen: fence}, true, nil
 }
 
 // WorkerIdentitySecret is the only Secret, in the site worker identity
@@ -130,4 +130,13 @@ func (s SecretWorkerIdentity) MediaClient(ctx context.Context, _ string) (*tls.C
 		return nil, err
 	}
 	return &identity, nil
+}
+
+// Fences is what a site store holds for one Device: the highest fence it
+// has seen, the highest for which older workers are known to have stopped,
+// and the digest of a retained recovery assignment.
+type Fences struct {
+	Seen           int64
+	Stopped        int64
+	RecoveryDigest string
 }

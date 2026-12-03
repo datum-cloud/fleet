@@ -203,26 +203,6 @@ func newFixture(t *testing.T, uuid string) *fixture {
 
 func (f *fixture) access() *RedfishAccess { return f.runner.Access.(*RedfishAccess) }
 
-func TestRegisteredPowerTargetNeedsNoStaticTarget(t *testing.T) {
-	fixture := newFixture(t, testUUID)
-	fixture.access().Targets = StaticTargets{}
-	assignment := fixture.assignment(1, "physical")
-	assignment.Operation.Kind = "DevicePowerOperation"
-	assignment.Snapshot.Extra = map[string]string{custody.PhysicalRouteKey: "route", custody.SnapshotSystemID: "A"}
-	if _, refusal := fixture.access().Prepare(context.Background(), assignment); refusal != nil {
-		t.Fatal(refusal)
-	}
-	assignment.Snapshot.Extra[custody.SnapshotSystemID] = "other"
-	if _, refusal := fixture.access().Prepare(context.Background(), assignment); refusal == nil || refusal.Reason != custody.ReasonDeviceIdentityMismatch {
-		t.Fatal("wrong Redfish system accepted", refusal)
-	}
-	delete(assignment.Snapshot.Extra, custody.PhysicalRouteKey)
-	if _, refusal := fixture.access().Prepare(context.Background(), assignment); refusal == nil || refusal.Reason != ReasonNotEnrolled {
-		t.Fatal("fixture used physical routing", refusal)
-	}
-}
-
-// testKey is the site key of the fixture's installation at fence.
 func testKey(fence int64, uid string) string {
 	return custody.OperationKey(ops.OperationReference{Kind: "DeviceInstallation", Name: "alloc-example-install-" + uid}, fence)
 }
@@ -385,7 +365,7 @@ func TestANewerFenceStopsTheOlderWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := <-older
-	if result.Phase != ops.PhaseOutcomeUnknown || result.Reason != ReasonSuperseded || result.Fence != 1 {
+	if result.Phase != ops.PhaseFailed || result.Reason != ReasonSuperseded || result.Fence != 1 {
 		t.Fatalf("older result = %+v", result)
 	}
 	if fence, stopped, _ := f.runner.Store.Current(testDevice); fence != 2 || stopped != 2 {
@@ -410,7 +390,7 @@ func TestAWorkerStopsAtItsDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Phase != ops.PhaseOutcomeUnknown || result.Reason != ReasonDeadline {
+	if result.Phase != ops.PhaseFailed || result.Reason != ReasonDeadline {
 		t.Fatalf("result = %+v", result)
 	}
 	if time.Now().After(assignment.Deadline.Add(time.Second)) {
@@ -451,7 +431,7 @@ func TestAReplayedStepIsObservedNotSentAgain(t *testing.T) {
 	}
 	g.kind.observe = func(context.Context, json.RawMessage) (bool, error) { return false, nil }
 	result, _ = g.runner.Run(context.Background(), g.assignment(1, "op-replay"))
-	if result.Phase != ops.PhaseOutcomeUnknown || result.Reason != ReasonStep || g.kind.sends.Load() != 0 {
+	if result.Phase != ops.PhaseFailed || result.Reason != ReasonStep || g.kind.sends.Load() != 0 {
 		t.Fatalf("result %+v, sent %d", result, g.kind.sends.Load())
 	}
 }
@@ -526,7 +506,7 @@ func TestAResumedWorkerThatCannotReachTheBMCReportsUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Phase != ops.PhaseOutcomeUnknown || result.Reason != ReasonCredentialMissing {
+	if result.Phase != ops.PhaseFailed || result.Reason != ReasonCredentialMissing {
 		t.Fatalf("result = %+v", result)
 	}
 	// A worker started after its deadline sends nothing.
@@ -720,7 +700,7 @@ func TestACopyWaitingForTheLockReturnsTheStoredResult(t *testing.T) {
 	<-waiting
 	close(f.kind.block)
 	stored := <-first
-	if stored.Phase != ops.PhaseOutcomeUnknown {
+	if stored.Phase != ops.PhaseFailed {
 		t.Fatalf("first worker = %+v", stored)
 	}
 	if result := <-copied; result.Phase != stored.Phase || result.Reason != stored.Reason || result.Message != stored.Message {
@@ -771,7 +751,7 @@ func TestAStoredResultSurvivesARedelivery(t *testing.T) {
 		t.Fatalf("redelivered = %+v %v, sends %d", again, err, f.kind.sends.Load())
 	}
 	// Put keeps the first result even when called again directly.
-	stored, err := f.runner.Results.Put(testDevice, custody.SiteResult{Operation: first.Operation, Fence: 1, Phase: ops.PhaseOutcomeUnknown})
+	stored, err := f.runner.Results.Put(testDevice, custody.SiteResult{Operation: first.Operation, Fence: 1, Phase: ops.PhaseFailed})
 	if err != nil || stored.Phase != ops.PhaseSucceeded {
 		t.Fatalf("stored = %+v %v", stored, err)
 	}
@@ -832,7 +812,7 @@ func TestALostLockWithJournaledStepsIsUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Phase != ops.PhaseOutcomeUnknown || result.Reason != ReasonWorkerRunning {
+	if result.Phase != ops.PhaseFailed || result.Reason != ReasonWorkerRunning {
 		t.Fatalf("result = %+v", result)
 	}
 }
@@ -847,7 +827,7 @@ func TestAFenceRaisedBetweenJournalAndSendStopsTheStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Phase != ops.PhaseOutcomeUnknown || result.Reason != ReasonSuperseded || f.kind.sends.Load() != 0 {
+	if result.Phase != ops.PhaseFailed || result.Reason != ReasonSuperseded || f.kind.sends.Load() != 0 {
 		t.Fatalf("result = %+v, sends %d", result, f.kind.sends.Load())
 	}
 }

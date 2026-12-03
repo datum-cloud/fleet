@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"testing"
 	"time"
 
@@ -190,10 +189,7 @@ func (e *env) server(n int) *inventory.Device {
 		e.t.Fatal(err)
 	}
 	e.discover(name)
-	e.until("custody is Verified", func() bool {
-		state := e.custody(name)
-		return state != nil && state.Spec.State == ops.CustodyVerified
-	})
+	e.until("custody exists", func() bool { return e.custody(name) != nil })
 	return device
 }
 
@@ -378,41 +374,6 @@ func (e *env) ended(operation ops.Operation) ops.Phase {
 		return operation.OperationStatus().Phase.Ended()
 	})
 	return operation.OperationStatus().Phase
-}
-
-// recover creates a staff DeviceRecovery for the Device's current hold.
-func (p *powered) recover(decision ops.RecoveryDecision, evidence ops.RecoveryEvidence) *ops.DeviceRecovery {
-	p.e.t.Helper()
-	hold := p.e.custody(p.device).Spec.RecoveryHold
-	if hold == nil {
-		p.e.t.Fatal("no hold to recover")
-	}
-	if evidence.Summary == "" {
-		evidence = ops.RecoveryEvidence{ObservedAt: metav1.NewTime(time.Now().UTC()), Summary: "staff decided"}
-	}
-	recovery := &ops.DeviceRecovery{ObjectMeta: metav1.ObjectMeta{GenerateName: p.device + "-recovery-", Namespace: namespace, Labels: map[string]string{ops.LabelDeviceUID: p.deviceUID}}, Spec: ops.DeviceRecoverySpec{
-		OperationEnvelope: ops.OperationEnvelope{Creator: ops.Creator{Username: staffUser, UID: uid(900)}, DeviceRef: ops.DeviceReference{Name: p.device},
-			Authority: ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "settle the customer's power"}}},
-		Decision: decision, Hold: &ops.HeldOperationReference{Kind: hold.Kind, Name: hold.Name, Fence: hold.Fence}, Evidence: evidence,
-	}}
-	p.e.create(recovery)
-	return recovery
-}
-
-// holdPower runs a power change the server ignores, which ends unknown and
-// holds the Device.
-func (p *powered) holdPower(state string) *ops.DevicePowerOperation {
-	p.e.t.Helper()
-	p.setServer(func(s *simwork.Server) { s.Unresponsive = true })
-	p.want(state)
-	held := p.power()
-	if held == nil {
-		p.e.t.Fatal("no power operation was created")
-	}
-	if phase := p.e.ended(held); phase != ops.PhaseOutcomeUnknown {
-		p.e.t.Fatalf("held operation ended %s, want OutcomeUnknown", phase)
-	}
-	return held
 }
 
 func TestCustomerPower(t *testing.T) {
@@ -654,92 +615,6 @@ func TestCustomerPower(t *testing.T) {
 		// With the intent met and nothing pending, nothing more is due.
 		if again := p.power(); again != nil && !again.Status.Phase.Ended() {
 			t.Fatalf("another operation is due: %s", again.Name)
-		}
-	})
-
-	t.Run("a power hold reports Unknown, moves into release, and settles with fresh discovery", func(t *testing.T) {
-		p := e.allocatePowered(14)
-		held := p.holdPower("On")
-		hold := e.custody(p.device).Spec.RecoveryHold
-		if hold == nil || hold.Name != held.Name || e.custody(p.device).Spec.Holder.Type != ops.HolderAllocation {
-			t.Fatalf("custody = %+v", e.custody(p.device).Spec)
-		}
-		if observed := p.project(); observed != "Unknown" {
-			t.Fatalf("observed power while held = %q", observed)
-		}
-		// The customer's power is unknown, so nothing more is created.
-		p.want("Off")
-		if operation := p.power(); operation != nil {
-			t.Fatalf("an operation was created during the hold: %s", operation.Name)
-		}
-		// Release starts, the hold moves with it, and the wipe waits.
-		for range 5 {
-			released, err := e.allocator.Release(e.ctx, p.allocation, p.owner)
-			if err != nil && !errors.Is(err, allocation.ErrReleased) {
-				t.Logf("release: %v", err)
-			}
-			if released {
-				t.Fatal("the allocation released while its Device was held")
-			}
-			if err := e.loop.Pass(e.ctx); err != nil {
-				t.Logf("pass: %v", err)
-			}
-		}
-		state := e.custody(p.device)
-		if state.Spec.Holder.Type != ops.HolderRelease || state.Spec.RecoveryHold == nil || state.Spec.RecoveryHold.Name != held.Name {
-			t.Fatalf("custody during release = %+v", state.Spec)
-		}
-		// Staff settle the hold with discovery read after it began.
-		time.Sleep(1100 * time.Millisecond)
-		e.discover(p.device)
-		// Staff cite the discovery read: its time and the state it read.
-		read := &inventory.Device{}
-		if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: p.device}, read); err != nil {
-			t.Fatal(err)
-		}
-		settle := p.recover(ops.DecisionSettle, ops.RecoveryEvidence{ObservedAt: read.Status.Discovery.Inventory.ObservedAt, Summary: "discovery reads the server off",
-			Data: map[string]string{custody.SettlePowerState: "Off"}})
-		if phase := e.ended(settle); phase != ops.PhaseSucceeded {
-			t.Fatalf("settle ended %s %s: %s", phase, settle.Status.Reason, settle.Status.Message)
-		}
-		p.setServer(func(s *simwork.Server) { s.Unresponsive = false })
-		e.release(p.allocation, p.owner)
-	})
-
-	t.Run("after a Retry the provider repeats the held action, and only that action", func(t *testing.T) {
-		p := e.allocatePowered(15)
-		held := p.holdPower("On")
-		// Until staff apply a Retry, nothing is created, even though
-		// powerState still asks for the held action.
-		if operation := p.power(); operation != nil {
-			t.Fatalf("a retry was created before staff applied a Retry: %s", operation.Name)
-		}
-		time.Sleep(1100 * time.Millisecond)
-		e.discover(p.device)
-		retry := p.recover(ops.DecisionRetry, ops.RecoveryEvidence{})
-		if phase := e.ended(retry); phase != ops.PhaseSucceeded {
-			t.Fatalf("retry ended %s %s: %s", phase, retry.Status.Reason, retry.Status.Message)
-		}
-		// A changed powerState no longer maps to the held action: no retry.
-		p.want("Off")
-		if operation := p.power(); operation != nil {
-			t.Fatalf("a retry was created for another action: %s", operation.Name)
-		}
-		p.want("On")
-		p.setServer(func(s *simwork.Server) { s.Unresponsive = false })
-		repeated := p.power()
-		hold := e.custody(p.device).Spec.RecoveryHold
-		if repeated == nil || repeated.Name != custody.RetryName(*hold, hold.Retries) || !reflect.DeepEqual(repeated.Spec, held.Spec) {
-			t.Fatalf("retry operation = %+v", repeated)
-		}
-		if phase := e.ended(repeated); phase != ops.PhaseSucceeded {
-			t.Fatalf("retried power ended %s: %s", phase, repeated.Status.Message)
-		}
-		if state := e.custody(p.device); state.Spec.RecoveryHold != nil {
-			t.Fatalf("hold after the retry succeeded = %+v", state.Spec.RecoveryHold)
-		}
-		if observed := p.project(); observed != "On" {
-			t.Fatalf("observed power after the retry = %q", observed)
 		}
 	})
 

@@ -208,7 +208,7 @@ func TestAPublishedReservationNeverEndsFailed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Phase != ops.PhaseOutcomeUnknown || l.onCount() != 0 {
+	if result.Phase != ops.PhaseFailed || l.onCount() != 0 {
 		t.Fatalf("result = %+v, %d power-ons", result, l.onCount())
 	}
 }

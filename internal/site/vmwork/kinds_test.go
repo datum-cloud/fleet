@@ -414,7 +414,7 @@ func TestAWorkerStoppedAtItsDeadlineClosesItsAdmission(t *testing.T) {
 	assignment := r.assignment("DeviceInstallation", "00000000-0000-4000-8000-000000000207", 2, installSpec())
 	assignment.Deadline = time.Now().Add(time.Second)
 	result, err := r.runner.Run(context.Background(), assignment)
-	if err != nil || result.Phase != ops.PhaseOutcomeUnknown || result.Reason != site.ReasonDeadline {
+	if err != nil || result.Phase != ops.PhaseFailed || result.Reason != site.ReasonDeadline {
 		t.Fatalf("install past its deadline = %+v, %v", result, err)
 	}
 	var boot Boot
@@ -701,7 +701,7 @@ func TestAnInstallationResumesOnlyUnderItsBoundAccelerator(t *testing.T) {
 	r.runner.Kinds["DeviceInstallation"] = Installation{kvm}
 	// The boot already began under TCG, so the outcome is unknown, never
 	// a second boot under KVM.
-	if result, err := r.runner.Run(context.Background(), assignment); err != nil || result.Phase != ops.PhaseOutcomeUnknown {
+	if result, err := r.runner.Run(context.Background(), assignment); err != nil || result.Phase != ops.PhaseFailed {
 		t.Fatalf("install resumed under another accelerator = %+v, %v", result, err)
 	}
 	if r.vm.creates != 1 {

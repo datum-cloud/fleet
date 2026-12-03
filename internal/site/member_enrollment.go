@@ -37,12 +37,6 @@ type MemberEnrollment struct {
 }
 
 func (entry MemberEnrollment) AcceptsSnapshot(a Assignment) bool {
-	if _, obsolete := a.Snapshot.Extra[custody.LegacyRunningHostApprovalUIDKey]; obsolete {
-		return false
-	}
-	if _, bound := a.Snapshot.Extra[custody.RunningHostAuthorityUIDKey]; bound {
-		return false
-	}
 	snapshot := a.Snapshot
 	optional := a.Operation.Kind == "DeviceRecovery"
 	return (optional && snapshot.BMCEndpoint == "" || snapshot.BMCEndpoint == entry.Target.Endpoint) && (optional && snapshot.SystemUUID == "" || strings.EqualFold(snapshot.SystemUUID, entry.Target.SystemUUID)) && (optional && snapshot.BMCPublicKeySHA256 == "" || snapshot.BMCPublicKeySHA256 == entry.Pin) && (snapshot.Extra[custody.SnapshotSystemID] == "" || snapshot.Extra[custody.SnapshotSystemID] == entry.Target.SystemID)

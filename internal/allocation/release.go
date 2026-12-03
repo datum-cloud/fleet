@@ -41,12 +41,12 @@ var ErrWipeFailed = errors.New("every wipe step of the release failed")
 // ErrCleaningBlocked means a drive cannot be cleaned now: discovery does not
 // report a pinned drive, or reports one no method covers. For the
 // allocator's CleaningGrace no wipe is created, so a brief gap in discovery
-// spends no wipe step; after it the wipe is created, and admission holds it
-// for staff to settle with DisposeDrive.
+// spends no wipe step; after it the wipe is created and admission fails it,
+// so the Cleaning gate stays open.
 var ErrCleaningBlocked = errors.New("a drive cannot be cleaned")
 
 // DefaultCleaningGrace is how long release waits for a drive it cannot clean
-// to reappear before it holds the server for staff.
+// to reappear before it creates a wipe that will fail.
 const DefaultCleaningGrace = 10 * time.Minute
 
 // Release advances the release of an allocation by one step and reports
@@ -68,10 +68,10 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 		switch {
 		case allocation.Status.Phase != fleetv1.AllocationActive && allocation.Status.Phase != fleetv1.AllocationReleasing:
 			// The allocation never held the Device: nothing ran under it.
-		case state.Spec.State == ops.CustodyVerified && allocation.Status.Phase == fleetv1.AllocationReleasing:
+		case allocation.Status.Phase == fleetv1.AllocationReleasing:
 			// Custody returned the Device after every gate closed.
 		default:
-			// Unverified custody waits for an operator to resolve it.
+			// An Active allocation that custody does not record waits.
 			return false, nil
 		}
 		if err := a.releaseQuota(ctx, allocation, machine); err != nil {
@@ -204,14 +204,6 @@ func (a *Allocator) releaseBootAddresses(ctx context.Context, allocation *fleetv
 						none = false
 						continue
 					}
-					held, err := a.held(ctx, allocation, name)
-					if err != nil {
-						return false, err
-					}
-					if held {
-						none = false
-						continue
-					}
 				}
 			}
 			claimKind := pair.claimer.ClaimKind()
@@ -263,17 +255,6 @@ func (a *Allocator) releaseBootAddresses(ctx context.Context, allocation *fleetv
 	return none, nil
 }
 
-// held reports whether custody's recovery hold names the operation, as the
-// held operation or as the original of a held retry.
-func (a *Allocator) held(ctx context.Context, allocation *fleetv1.MachineAllocation, operation string) (bool, error) {
-	state := &ops.DeviceCustody{}
-	if err := a.Releaser.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, state); err != nil {
-		return false, err
-	}
-	hold := state.Spec.RecoveryHold
-	return hold != nil && (hold.Name == operation || hold.RetryName == operation), nil
-}
-
 func (a *Allocator) releaseQuota(ctx context.Context, _ *fleetv1.MachineAllocation, machine Machine) error {
 	if a.Quota == nil {
 		return nil
@@ -316,10 +297,9 @@ func (a *Allocator) installing(ctx context.Context, state *ops.DeviceCustody, al
 	return false, nil
 }
 
-// clean drives the release's wipes and reports whether one succeeded. A
-// wipe that ended Failed sent nothing, so a new step follows, up to
-// maxWipeSteps. A wipe whose outcome is unknown is held: the next one is
-// created only after staff authorize a Retry, under the name custody gives.
+// clean drives the release's wipes and reports whether one succeeded. After
+// a wipe that ended Failed a new step follows, up to maxWipeSteps. Until a
+// wipe succeeds the cleaning gate stays open, so the server is not reused.
 func (a *Allocator) clean(ctx context.Context, state *ops.DeviceCustody, allocation *fleetv1.MachineAllocation) (bool, error) {
 	current := allocation.Status.Wipe
 	if current == nil {
@@ -345,38 +325,12 @@ func (a *Allocator) clean(ctx context.Context, state *ops.DeviceCustody, allocat
 		}
 		step := current.Step + 1
 		return a.startWipe(ctx, allocation, fleetv1.WipeReference{Name: custody.WipeName(allocation.Name, step), Step: step})
-	case ops.PhaseOutcomeUnknown:
-		hold := state.Spec.RecoveryHold
-		drives := wipe.Status.Reason == custody.ReasonDriveMissing || wipe.Status.Reason == custody.ReasonDriveUncovered
-		// A drive hold is settled by DisposeDrive, never by a Retry, even
-		// when it carries the lineage of a retried wipe.
-		if !drives && hold != nil && hold.Kind == "DeviceWipe" && hold.Name == current.Name && hold.RetryName != "" {
-			return a.startWipe(ctx, allocation, fleetv1.WipeReference{Name: hold.RetryName, Step: current.Step + 1})
-		}
-		// A wipe held for a drive it could not clean, whose hold staff
-		// settled with DisposeDrive: plan the next step without that drive.
-		held := hold != nil && hold.Kind == "DeviceWipe" && hold.Name == current.Name
-		if !held && drives {
-			if current.Step >= maxPlanSteps {
-				return false, fmt.Errorf("%w: %s", ErrWipeFailed, wipe.Status.Reason)
-			}
-			// Restart the grace: another drive that cannot be cleaned now
-			// gets its own wait before it holds the server again.
-			if apiMeta.RemoveStatusCondition(&allocation.Status.Conditions, ConditionCleaning) {
-				if err := a.Provider.Status().Update(ctx, allocation); err != nil {
-					return false, err
-				}
-			}
-			step := current.Step + 1
-			return a.startWipe(ctx, allocation, fleetv1.WipeReference{Name: custody.WipeName(allocation.Name, step), Step: step})
-		}
 	}
 	return false, nil
 }
 
 // startWipe creates the next wipe and reports whether cleaning is done
-// without one: every pinned drive was disposed of, so no drive is left whose
-// data a wipe could reach.
+// without one: the plan covers no drive.
 func (a *Allocator) startWipe(ctx context.Context, allocation *fleetv1.MachineAllocation, reference fleetv1.WipeReference) (bool, error) {
 	err := a.wipe(ctx, allocation, reference)
 	if errors.Is(err, errNothingToClean) {
@@ -385,8 +339,8 @@ func (a *Allocator) startWipe(ctx context.Context, allocation *fleetv1.MachineAl
 	return false, err
 }
 
-// errNothingToClean means every drive the plan would cover was disposed of.
-var errNothingToClean = errors.New("every pinned drive was disposed of")
+// errNothingToClean means the plan covers no drive.
+var errNothingToClean = errors.New("the plan covers no drive")
 
 // failedSteps counts the release's wipes up to step that ended Failed or
 // Cancelled for a reason other than PlanMismatch.
@@ -421,12 +375,8 @@ func (a *Allocator) wipe(ctx context.Context, allocation *fleetv1.MachineAllocat
 	if string(device.UID) != allocation.Labels[fleetv1.LabelDeviceUID] {
 		return fmt.Errorf("%w: the Device is another incarnation", ErrCustodyLost)
 	}
-	state := &ops.DeviceCustody{}
-	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, state); err != nil {
-		return err
-	}
 	pin := allocation.Spec.CleaningPolicy
-	plan, err := cleaning.Plan(pin.Spec, allocation.Spec.Drives, cleaning.StorageOf(device), custody.DisposedDriveNames(state))
+	plan, err := cleaning.Plan(pin.Spec, allocation.Spec.Drives, cleaning.StorageOf(device), nil)
 	if err != nil {
 		return fmt.Errorf("plan the wipe: %w", err)
 	}
@@ -447,7 +397,7 @@ func (a *Allocator) wipe(ctx context.Context, allocation *fleetv1.MachineAllocat
 			return fmt.Errorf("%w: %s", ErrCleaningBlocked, blocked.Message)
 		}
 		// The drive has stayed uncleanable past the grace: create the wipe,
-		// and admission holds the server for staff.
+		// and admission fails it.
 	} else if apiMeta.RemoveStatusCondition(&allocation.Status.Conditions, ConditionCleaning) {
 		if err := a.Provider.Status().Update(ctx, allocation); err != nil {
 			return err

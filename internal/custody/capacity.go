@@ -61,7 +61,6 @@ type DiscoveryInput struct {
 // write.
 type CapacityInputs struct {
 	Generation int64
-	Now        time.Time
 	// DeviceUID is the UID of the capacity's Device; empty when it is
 	// missing.
 	DeviceUID string
@@ -146,8 +145,6 @@ func ProjectCapacity(in CapacityInputs) CapacityProjection {
 	switch {
 	case prepared.Status != metav1.ConditionTrue:
 		healthy = no(ConditionHealthy, "NotPrepared", "the server is not prepared")
-	case in.Now.After(latest.FinishedAt.Add(plan.Plan.Spec.EvidenceLifetime.Duration)):
-		healthy = no(ConditionHealthy, "EvidenceExpired", "the commissioning is older than the plan's evidence lifetime")
 	case !in.Discovery.Current:
 		healthy = no(ConditionHealthy, "DiscoveryNotCurrent", "discovery evidence is missing or old")
 	case !strings.EqualFold(strings.TrimSpace(in.DeviceSerial), strings.TrimSpace(latest.Evidence.SerialNumber)) || !strings.EqualFold(in.DeviceSystemUUID, latest.Evidence.SystemUUID) || in.Discovery.KeyDigest != latest.Evidence.BMCPublicKeySHA256:
@@ -162,10 +159,6 @@ func ProjectCapacity(in CapacityInputs) CapacityProjection {
 		available = no(ConditionAvailable, "NotHealthy", "the server is not healthy")
 	case custody == nil:
 		available = no(ConditionAvailable, "CustodyMissing", "the Device has no custody")
-	case custody.State != ops.CustodyVerified:
-		available = no(ConditionAvailable, "CustodyUnverified", "custody is Unverified")
-	case custody.RecoveryHold != nil:
-		available = no(ConditionAvailable, "RecoveryHold", "an operation outcome is unknown")
 	case custody.Holder.Type != ops.HolderNone || custody.ActiveOperation != nil:
 		available = no(ConditionAvailable, "Held", "the holder is "+string(custody.Holder.Type))
 	case !in.AllocationPolicyEnabled:
@@ -183,4 +176,41 @@ func ProjectCapacity(in CapacityInputs) CapacityProjection {
 	}
 	out.Conditions = []metav1.Condition{prepared, healthy, available}
 	return out
+}
+
+// DeviceIncarnation is one Device incarnation: its name and the UID the
+// operation's ops.LabelDeviceUID label records.
+type DeviceIncarnation struct {
+	Name string
+	UID  string
+}
+
+// LatestSucceeded returns, for each Device incarnation, the succeeded
+// operation that finished last. Ties break on the higher fence, then the
+// name, so every reader picks the same one.
+func LatestSucceeded(operations []ops.Operation) map[DeviceIncarnation]ops.Operation {
+	out := map[DeviceIncarnation]ops.Operation{}
+	for _, operation := range operations {
+		status := operation.OperationStatus()
+		if status.Phase != ops.PhaseSucceeded || status.FinishedAt == nil {
+			continue
+		}
+		device := DeviceIncarnation{Name: operation.Envelope().DeviceRef.Name, UID: operation.GetLabels()[ops.LabelDeviceUID]}
+		current, ok := out[device]
+		if !ok || later(operation, current) {
+			out[device] = operation
+		}
+	}
+	return out
+}
+
+func later(a, b ops.Operation) bool {
+	at, bt := a.OperationStatus().FinishedAt.Time, b.OperationStatus().FinishedAt.Time
+	switch {
+	case !at.Equal(bt):
+		return at.After(bt)
+	case a.OperationStatus().Fence != b.OperationStatus().Fence:
+		return a.OperationStatus().Fence > b.OperationStatus().Fence
+	}
+	return a.GetName() > b.GetName()
 }

@@ -113,12 +113,11 @@ try:
     plan = {'apiVersion': 'fleet.datumapis.com/v1alpha1', 'kind': 'DeviceCommissioningPlan',
             'metadata': {'name': 'rules-plan', 'namespace': namespace},
             'spec': {'creator': envelope['creator'], 'deviceSelector': {'matchLabels': {'example.com/model': 'example'}},
-                     'content': content, 'evidenceLifetime': '24h'}}
+                     'content': content}}
     apply(plan)
     refused('the spec is immutable after create', '-n', namespace, 'patch', 'devicecommissioningplan', 'rules-plan',
-            '--type=merge', '-p', json.dumps({'spec': {'evidenceLifetime': '48h'}}))
+            '--type=merge', '-p', json.dumps({'spec': {'supersedes': ['rules-plan-other']}}))
     refused('a plan must select Devices', 'create', '-f', '-', stdin=json.dumps(copy(plan, 'rules-plan-unselective', deviceSelector={})))
-    refused('evidence stays current from 1 hour to 365 days', 'create', '-f', '-', stdin=json.dumps(copy(plan, 'rules-plan-lifetime', evidenceLifetime='30m')))
     refused('burn-in runs from 1 minute to 24 hours', 'create', '-f', '-',
             stdin=json.dumps(copy(plan, 'rules-plan-burn-in', content=dict(content, burnIn=dict(content['burnIn'], duration='25h')))))
     refused("a plan's name leaves room for its approval's suffix", 'create', '-f', '-', stdin=json.dumps(copy(plan, 'p' * 237)))

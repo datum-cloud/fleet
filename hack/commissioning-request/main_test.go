@@ -27,8 +27,7 @@ func TestItPrintsWhatCustodyComputes(t *testing.T) {
 				Inspection: ops.CommissioningInspection{CPU: ops.InspectionCPU{Architecture: "amd64", Cores: 2}, Memory: ops.InspectionValue{Capacity: "2Gi"},
 					Disks: ops.InspectionDisks{Count: 1, MinCapacity: "2Gi"}, Interfaces: ops.InspectionCount{Count: 1}},
 				BurnIn: ops.CommissioningBurnIn{Image: ops.ImageInput{Name: "burn-in", Digest: "sha256:" + string(bytes.Repeat([]byte("b"), 64))}, Duration: metav1.Duration{Duration: time.Minute}},
-			},
-			EvidenceLifetime: metav1.Duration{Duration: 24 * time.Hour}}}
+			}}}
 	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-example-001", Namespace: "default", UID: "00000000-0000-4000-8000-000000000d01"}}
 	write := func(name string, value any) string {
 		data, err := json.Marshal(value)

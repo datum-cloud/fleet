@@ -422,23 +422,13 @@ func (r *Runner) Run(ctx context.Context, assignment Assignment) (custody.SiteRe
 }
 
 func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteResult, error) {
-	if _, obsolete := assignment.Snapshot.Extra[custody.LegacyRunningHostApprovalUIDKey]; obsolete {
-		return custody.SiteResult{}, errors.New("obsolete provider approval handoff")
-	}
-	_, bound := assignment.Snapshot.Extra[custody.RunningHostAuthorityUIDKey]
-	if bound || r.Store.approvalIdentity != nil {
-		identity, err := identify(assignment)
-		if err != nil || !bound || r.Store.approvalAuthorize == nil || r.Store.approvalIdentity == nil || identity != *r.Store.approvalIdentity || r.Store.inspectionOnly || r.Results == nil || r.Results.store != r.Store || r.Site != r.Store.binding.Cell {
-			return custody.SiteResult{}, errJournalHeld
-		}
-	}
 	if r.Store.binding != nil && assignment.Operation.Kind != "DeviceCommissioning" {
 		return custody.SiteResult{}, errors.New("site: only commissioning may run on a commissioning member")
 	}
 	if err := assignment.Validate(); err != nil {
 		return custody.SiteResult{}, err
 	}
-	if r.Store.binding != nil && !bound {
+	if r.Store.binding != nil {
 		var authorize func() error
 		if r.AuthorizeAdmission != nil {
 			authorize = func() error { return r.AuthorizeAdmission(ctx) }
@@ -452,13 +442,6 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		return stored, err
 	}
 	result := custody.SiteResult{Site: r.Site, Device: deviceName(assignment.Device), Operation: assignment.Operation, Fence: assignment.Fence}
-	if assignment.Snapshot.Extra[custody.PhysicalRouteKey] != "" {
-		digest, err := assignment.Digest()
-		if err != nil {
-			return custody.SiteResult{}, err
-		}
-		result.AssignmentDigest = digest
-	}
 	var lock *runLock
 	finish := func(phase ops.Phase, reason, message string, evidence []byte) (custody.SiteResult, error) {
 		if phase == ops.PhaseFailed {
@@ -468,7 +451,7 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 					return custody.SiteResult{}, err
 				}
 				if unresolved {
-					phase, reason, message, evidence = ops.PhaseOutcomeUnknown, ReasonStep, "an earlier observation was inconclusive", nil
+					phase, reason, message, evidence = ops.PhaseFailed, ReasonStep, "an earlier observation was inconclusive", nil
 				}
 			}
 		}
@@ -514,7 +497,7 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 			return custody.SiteResult{}, jerr
 		}
 		if journaled {
-			return finish(ops.PhaseOutcomeUnknown, ReasonWorkerRunning, err.Error(), nil)
+			return finish(ops.PhaseFailed, ReasonWorkerRunning, err.Error(), nil)
 		}
 		return finish(ops.PhaseFailed, ReasonWorkerRunning, err.Error(), nil)
 	case err != nil:
@@ -557,7 +540,7 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 			return custody.SiteResult{}, readErr
 		}
 		if unresolved {
-			return finish(ops.PhaseOutcomeUnknown, ReasonStep, "an earlier observation was inconclusive", nil)
+			return finish(ops.PhaseFailed, ReasonStep, "an earlier observation was inconclusive", nil)
 		}
 	}
 	if work.sent, err = sent(); err != nil {
@@ -565,7 +548,7 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	}
 	end := func(reason, message string) (custody.SiteResult, error) {
 		if work.sent {
-			return finish(ops.PhaseOutcomeUnknown, reason, message, nil)
+			return finish(ops.PhaseFailed, reason, message, nil)
 		}
 		return finish(ops.PhaseFailed, reason, message, nil)
 	}
@@ -606,7 +589,7 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	}
 	data, err := json.Marshal(evidence)
 	if err != nil {
-		return finish(ops.PhaseOutcomeUnknown, ReasonStep, "the evidence could not be encoded", nil)
+		return finish(ops.PhaseFailed, ReasonStep, "the evidence could not be encoded", nil)
 	}
 	return finish(ops.PhaseSucceeded, "", "", data)
 }

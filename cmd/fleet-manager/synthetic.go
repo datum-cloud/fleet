@@ -65,7 +65,7 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	sites := &delivery.Sites{Registry: registry, Reader: coordinatorClient, Sites: map[string]delivery.Site{}, Devices: map[string][]string{}}
+	sites := &delivery.Sites{Sites: map[string]delivery.Site{}, Devices: map[string][]string{}}
 	var enrollment fixture.Enrollment
 	if flags.syntheticStaging {
 		enrollment, err = readEnrollment(flags.syntheticEnrollmentFile)
@@ -91,14 +91,6 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 			return nil, nil, nil, fmt.Errorf("site API configuration: %w", err)
 		}
 		if err := attachAPISites(sites, configured); err != nil {
-			return nil, nil, nil, err
-		}
-	}
-	if physical != nil {
-		if _, taken := sites.Sites[physical.Cell]; taken {
-			return nil, nil, nil, errors.New("the physical cell shares its name with a site API site")
-		}
-		if err := physical.connect(sites, coordinatorClient); err != nil {
 			return nil, nil, nil, err
 		}
 	}

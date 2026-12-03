@@ -119,7 +119,7 @@ spec:
                 recoveryDigest: {type: string}
                 identity:
                   type: object
-                  required: [kind, name, operationUID, custodyUID, assignmentDigest, inputDigest]
+                  required: [kind, name, assignmentDigest, inputDigest]
                   properties:
                     kind: {type: string, enum: [DeviceCommissioning, DeviceRecovery]}
                     name: {type: string}

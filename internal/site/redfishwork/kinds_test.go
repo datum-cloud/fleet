@@ -541,7 +541,7 @@ func TestAWorkerStoppedAtItsDeadlineClosesItsAdmission(t *testing.T) {
 	a := assignment(l, "DeviceInstallation", "00000000-0000-4000-8000-000000000301", 2, installSpec())
 	a.Deadline = time.Now().Add(2 * time.Second)
 	result, err := r.Run(context.Background(), a)
-	if err != nil || result.Phase != ops.PhaseOutcomeUnknown || result.Reason != site.ReasonDeadline {
+	if err != nil || result.Phase != ops.PhaseFailed || result.Reason != site.ReasonDeadline {
 		t.Fatalf("install past its deadline = %+v, %v", result, err)
 	}
 	var boot Boot
@@ -620,7 +620,7 @@ func TestAServerThatNeverPowersOffEndsTheStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The bound ends the step, long before the one-minute deadline.
-	if result.Phase != ops.PhaseOutcomeUnknown || result.Reason != site.ReasonStep || l.onCount() != 0 || time.Since(started) > 10*time.Second {
+	if result.Phase != ops.PhaseFailed || result.Reason != site.ReasonStep || l.onCount() != 0 || time.Since(started) > 10*time.Second {
 		t.Fatalf("result = %+v, %d power-ons after %s", result, l.onCount(), time.Since(started))
 	}
 }

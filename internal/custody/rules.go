@@ -32,35 +32,14 @@ const (
 	AuthorityService    AuthorityType = "ServiceRequest"
 )
 
-// HoldBehavior is how a row treats a recovery hold.
-type HoldBehavior string
-
-const (
-	// HoldSettles admits the operation under a hold only if its kind settles
-	// the held kind. This is the default.
-	HoldSettles HoldBehavior = ""
-	// HoldRequired admits the operation only while a hold exists.
-	HoldRequired HoldBehavior = "Required"
-	// HoldIgnored admits the operation whether or not a hold exists.
-	HoldIgnored HoldBehavior = "Ignored"
-	// HoldSettlesRequired admits the operation only under a hold it
-	// settles, such as a staff power operation from holder Service under a
-	// power hold.
-	HoldSettlesRequired HoldBehavior = "SettlesRequired"
-)
-
 // Rule is one row of the operations table in #174.
 type Rule struct {
 	Kind    string
-	Variant string
 	Creator CreatorClass
 	// Authority is the authority type the operation must set.
 	Authority AuthorityType
 	// Holders are the holders the row admits from. Empty admits any holder.
 	Holders []ops.HolderType
-	// Custody is the custody state the row admits from. Empty is Verified.
-	Custody ops.CustodyState
-	Hold    HoldBehavior
 	// Queue rows wait in Pending while another operation runs. Staff rows
 	// never queue: admission refuses what cannot run now. Only an operation
 	// on a queue row may replace an older pending one of its kind.
@@ -71,13 +50,6 @@ type Rule struct {
 	Naming Naming
 	// Name is the row's deterministic name rule.
 	Name func(ops.Operation) string
-}
-
-func (r Rule) custodyState() ops.CustodyState {
-	if r.Custody == "" {
-		return ops.CustodyVerified
-	}
-	return r.Custody
 }
 
 func (r Rule) admitsHolder(holder ops.HolderType) bool {
@@ -138,20 +110,16 @@ func authorityType(authority ops.Authority) (AuthorityType, bool) {
 	return "", false
 }
 
-// matchRows returns the rows for the operation's kind, variant, creator class
-// and authority type.
+// matchRows returns the rows for the operation's kind, creator class and
+// authority type.
 func (r *Registry) matchRows(kind *Kind, operation ops.Operation, class CreatorClass) []Rule {
 	authority, ok := authorityType(operation.Envelope().Authority)
 	if !ok {
 		return nil
 	}
-	variant := ""
-	if kind.Variant != nil {
-		variant = kind.Variant(operation)
-	}
 	var out []Rule
 	for _, rule := range r.rules {
-		if rule.Kind == kind.GVK.Kind && (rule.Variant == "" || rule.Variant == variant) && rule.Creator == class && rule.Authority == authority {
+		if rule.Kind == kind.GVK.Kind && rule.Creator == class && rule.Authority == authority {
 			out = append(out, rule)
 		}
 	}

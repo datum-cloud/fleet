@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
 	"golang.org/x/sys/unix"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,17 +27,15 @@ var errRecoveryAlreadyFinished = errors.New("site: exact recovery already finish
 var errJournalWrite = errors.New("site: commissioning journal write unconfirmed")
 
 type journalIdentity struct {
-	Kind         string `json:"kind"`
-	Name         string `json:"name"`
-	OperationUID string `json:"operationUID"`
-	CustodyUID   string `json:"custodyUID"`
-	Digest       string `json:"assignmentDigest"`
-	InputDigest  string `json:"inputDigest"`
+	Kind        string `json:"kind"`
+	Name        string `json:"name"`
+	Digest      string `json:"assignmentDigest"`
+	InputDigest string `json:"inputDigest"`
 }
 
 func identify(a Assignment) (journalIdentity, error) {
 	digest, err := a.Digest()
-	return journalIdentity{a.Operation.Kind, a.Operation.Name, a.Snapshot.Extra[custody.PhysicalOperationUIDKey], a.Snapshot.Extra[custody.PhysicalCustodyUIDKey], digest, a.InputDigest}, err
+	return journalIdentity{a.Operation.Kind, a.Operation.Name, digest, a.InputDigest}, err
 }
 
 type kubeJournal struct {
@@ -68,9 +65,8 @@ func checkBoundClaim(ctx context.Context, api dynamic.ResourceInterface, binding
 		return err
 	}
 	journal := kubeJournal{ctx, api, journalUID}
-	return journal.change(ctx, &Store{binding: &binding, successor: assignmentSuccessor(assignment)}, assignment.Device, func(state *deviceState) (bool, error) {
-		approvalClaim := assignment.Snapshot.Extra[custody.RunningHostAuthorityUIDKey] != "" && strings.HasPrefix(state.Claim, approvalClaimPrefix)
-		if state.Identity == nil || *state.Identity != identity || state.Claim == "" || state.Finished || state.Unknown || state.Fence != assignment.Fence || (!approvalClaim && state.Stopped >= assignment.Fence) {
+	return journal.change(ctx, &Store{binding: &binding}, assignment.Device, func(state *deviceState) (bool, error) {
+		if state.Identity == nil || *state.Identity != identity || state.Claim == "" || state.Finished || state.Unknown || state.Fence != assignment.Fence || state.Stopped >= assignment.Fence {
 			return false, errJournalHeld
 		}
 		if !requireSSHIntent {
@@ -90,50 +86,6 @@ func checkBoundClaim(ctx context.Context, api dynamic.ResourceInterface, binding
 func journalName(deviceUID string) string {
 	digest := journalDigest([]byte(deviceUID))
 	return "device-" + digest[:32] + "." + digest[32:]
-}
-
-// ReadPinnedFence reads the exact API journal without opening a site store or enrolling a device.
-func ReadPinnedFence(ctx context.Context, api dynamic.ResourceInterface, binding MemberBinding, uid string) (custody.SiteFence, error) {
-	var fence custody.SiteFence
-	if uid == "" || binding.UID == "" || binding.EnrollmentID == "" || binding.Project == "" || binding.Cell == "" || binding.Device == "" {
-		return fence, errJournalHeld
-	}
-	journal := kubeJournal{ctx, api, uid}
-	err := journal.change(ctx, &Store{binding: &binding, inspectionOnly: true}, binding.Device, func(state *deviceState) (bool, error) {
-		if state.Unknown {
-			return false, errJournalHeld
-		}
-		fence.Seen, fence.Stopped = state.Fence, state.Stopped
-		if state.Finished {
-			fence.RecoveryDigest = state.RecoveryDigest
-		}
-		return false, nil
-	})
-	return fence, err
-}
-
-func CheckApprovalLaunchJournal(ctx context.Context, api dynamic.ResourceInterface, binding MemberBinding, uid string, assignment Assignment) error {
-	if uid == "" || binding.EnrollmentID == "" || !binding.Accepts(assignment) {
-		return errJournalHeld
-	}
-	identity, err := identify(assignment)
-	if err != nil {
-		return err
-	}
-	journal := kubeJournal{ctx, api, uid}
-	return journal.change(ctx, &Store{binding: &binding, successor: assignmentSuccessor(assignment)}, assignment.Device, func(state *deviceState) (bool, error) {
-		if state.Unknown || state.Fence > assignment.Fence {
-			return false, errJournalHeld
-		}
-		if state.Fence == assignment.Fence {
-			if state.Identity == nil || *state.Identity != identity || state.Finished {
-				return false, errJournalHeld
-			}
-		} else if !approvalAvailable(state, assignment) {
-			return false, errJournalHeld
-		}
-		return false, nil
-	})
 }
 
 func journalStatus(state deviceState) (map[string]any, error) {
@@ -192,75 +144,7 @@ func SelectJournalMember(ctx context.Context, api dynamic.ResourceInterface, led
 	})
 }
 
-func InspectApprovalJournal(ctx context.Context, api dynamic.ResourceInterface, evidenceRoot, project, cell string, assignment Assignment) (*Store, error) {
-	return approvalJournal(ctx, api, evidenceRoot, project, cell, assignment, nil, false)
-}
-
-func ObserveApprovalJournal(ctx context.Context, api dynamic.ResourceInterface, evidenceRoot, project, cell string, assignment Assignment) (*Store, error) {
-	return approvalJournal(ctx, api, evidenceRoot, project, cell, assignment, nil, true)
-}
-
-func OpenApprovalJournal(ctx context.Context, api dynamic.ResourceInterface, evidenceRoot, project, cell string, assignment Assignment, authorize func(context.Context) error) (*Store, error) {
-	if authorize == nil {
-		return nil, errJournalHeld
-	}
-	return approvalJournal(ctx, api, evidenceRoot, project, cell, assignment, authorize, false)
-}
-
 const approvalClaimPrefix = "approval:"
-
-func virginApprovalJournal(state *deviceState) bool {
-	return state.Fence == 0 && state.Stopped == 0 && state.Identity == nil && state.Claim == "" && !state.Finished && !state.Unknown && state.Review == "" && state.RecoveryDigest == "" && len(state.Journal) == 0 && len(state.Completions) == 0
-}
-
-func assignmentSuccessor(assignment Assignment) *custody.CutoverSuccessor {
-	line, ok := custody.SuccessorFrom(assignment.Snapshot.Extra, assignment.Fence, assignment.InputDigest)
-	if !ok {
-		return nil
-	}
-	return &line
-}
-func approvalAvailable(state *deviceState, assignment Assignment) bool {
-	if state.cutoverBaseline {
-		return state.Fence == assignment.Fence-1 && state.CutoverLineage == assignment.Snapshot.Extra[custody.CutoverSuccessorKey]
-	}
-	return state.CutoverLineage == "" && assignment.Snapshot.Extra[custody.CutoverSuccessorKey] == "" && virginApprovalJournal(state)
-}
-
-func approvalJournal(ctx context.Context, api dynamic.ResourceInterface, evidenceRoot, project, cell string, assignment Assignment, authorize func(context.Context) error, observe bool) (*Store, error) {
-	extra := assignment.Snapshot.Extra
-	var spec ops.DeviceCommissioningSpec
-	if api == nil || assignment.Validate() != nil || assignment.Operation.Kind != "DeviceCommissioning" || json.Unmarshal(assignment.Inputs, &spec) != nil || spec.DeviceRef.Name != deviceName(assignment.Device) || spec.Plan.Content.BurnIn.Method != ops.RunningHostSSH || assignment.InputDigest != "sha256:"+journalDigest(assignment.Inputs) {
-		return nil, errJournalHeld
-	}
-	binding := MemberBinding{Project: project, Cell: cell, Device: assignment.Device, UID: extra[custody.PhysicalDeviceUIDKey], EnrollmentID: extra[custody.RunningHostJournalBindingKey]}
-	if project == "" || cell == "" || extra[custody.RunningHostCellKey] != cell || extra[custody.RunningHostAuthorityUIDKey] == "" || extra[custody.RunningHostJournalUIDKey] == "" || binding.EnrollmentID == "" || !binding.Accepts(assignment) {
-		return nil, errJournalHeld
-	}
-	store, err := OpenStore(evidenceRoot, nil)
-	if err != nil {
-		return nil, err
-	}
-	store.binding = &binding
-	store.remote = &kubeJournal{ctx, api, extra[custody.RunningHostJournalUIDKey]}
-	identity, err := identify(assignment)
-	if err != nil {
-		return nil, err
-	}
-	store.approvalIdentity, store.approvalAuthorize = &identity, authorize
-	store.successor = assignmentSuccessor(assignment)
-	store.inspectionOnly = authorize == nil
-	err = store.remote.change(ctx, store, assignment.Device, func(state *deviceState) (bool, error) {
-		if !approvalAvailable(state, assignment) && !(observe && state.Fence == assignment.Fence && state.Identity != nil && *state.Identity == identity) {
-			return false, errJournalHeld
-		}
-		return false, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return store, nil
-}
 
 func (journal *kubeJournal) change(parent context.Context, store *Store, device string, change func(*deviceState) (bool, error)) error {
 	if device != store.binding.Device {
@@ -278,43 +162,7 @@ func (journal *kubeJournal) change(parent context.Context, store *Store, device 
 	if uid != store.binding.UID || string(obj.GetUID()) != journal.uid || obj.GetResourceVersion() == "" || obj.GetDeletionTimestamp() != nil {
 		return errors.New("site: journal incarnation changed")
 	}
-	reservation, reserved, err := unstructured.NestedMap(obj.Object, "spec", "simulatorCutover")
-	if err != nil {
-		return errJournalHeld
-	}
 	status, ok := obj.Object["status"].(map[string]any)
-	if reserved && !ok {
-		line := store.successor
-		if obj.Object["status"] != nil || line == nil || line.JournalUID != journal.uid || reservation["custodyUID"] != line.CustodyUID || reservation["custodyResourceVersion"] != line.Revision || reservation["transferSHA256"] != line.Transfer || reservation["coordinatorFence"] != line.Fence {
-			return errJournalHeld
-		}
-		baseline := deviceState{Binding: store.binding, Device: device, Fence: line.Fence + 1, Stopped: line.Fence + 1, CutoverLineage: line.Pin(), cutoverBaseline: true}
-		save, err := change(&baseline)
-		if err != nil || !save {
-			return err
-		}
-		if store.inspectionOnly || store.approvalIdentity == nil || baseline.Identity == nil || *baseline.Identity != *store.approvalIdentity || baseline.Identity.CustodyUID != line.CustodyUID || baseline.Fence != line.Fence+2 || !strings.HasPrefix(baseline.Claim, approvalClaimPrefix) {
-			return errJournalHeld
-		}
-		initial, err := journalStatus(baseline)
-		if err != nil {
-			return err
-		}
-		obj.Object["status"] = initial
-		_, err = journal.api.UpdateStatus(ctx, obj, metav1.UpdateOptions{})
-		if err != nil || ctx.Err() != nil {
-			return errors.Join(errJournalWrite, err, ctx.Err())
-		}
-		return nil
-	}
-	if reserved {
-		lineage, _ := status["cutoverLineage"].(string)
-		if lineage == "" || !(store.successor != nil && store.successor.Pin() == lineage || store.inspectionOnly && store.approvalIdentity == nil) {
-			return errJournalHeld
-		}
-	} else if store.successor != nil {
-		return errJournalHeld
-	}
 	if !ok || status["journal"] == nil || status["claim"] == nil || status["finished"] == nil {
 		return errors.New("site: missing journal history")
 	}
@@ -401,29 +249,11 @@ func (store *Store) claimAssignment(ctx context.Context, assignment Assignment) 
 	if err != nil {
 		return nil, err
 	}
-	var gate *os.File
-	if store.approvalIdentity != nil {
-		if store.inspectionOnly || store.approvalAuthorize == nil || identity != *store.approvalIdentity {
-			return nil, errJournalHeld
-		}
-		claim = approvalClaimPrefix + claim
-	} else {
-		gate, err = store.executorGate(false)
-		if err != nil {
-			return nil, err
-		}
+	gate, err := store.executorGate(false)
+	if err != nil {
+		return nil, err
 	}
 	err = store.lockedContext(ctx, assignment.Device, func(state *deviceState) (bool, error) {
-		if store.approvalIdentity != nil {
-			if !approvalAvailable(state, assignment) || store.now().Before(assignment.AdmittedAt) || !store.now().Before(assignment.Deadline) {
-				return false, errJournalHeld
-			}
-			if err := store.approvalAuthorize(ctx); err != nil {
-				return false, err
-			}
-			state.Identity, state.Fence, state.Claim = &identity, assignment.Fence, claim
-			return true, nil
-		}
 		if state.Identity == nil || *state.Identity != identity || state.Fence != assignment.Fence {
 			return false, ErrStaleFence
 		}
@@ -453,7 +283,7 @@ func (store *Store) claimAssignment(ctx context.Context, assignment Assignment) 
 				}
 				state.Stopped = state.Fence
 			} else {
-				if result == nil || result.Operation != assignment.Operation || result.Fence != state.Fence || result.AssignmentDigest != identity.Digest {
+				if result == nil || result.Operation != assignment.Operation || result.Fence != state.Fence {
 					return false, errJournalHeld
 				}
 				data, err := json.Marshal(result)
@@ -464,7 +294,6 @@ func (store *Store) claimAssignment(ctx context.Context, assignment Assignment) 
 					state.Completions = make(map[string]string)
 				}
 				state.Completions[identity.Digest] = journalDigest(data)
-				state.Unknown = result.Phase == ops.PhaseOutcomeUnknown
 			}
 			state.Claim = ""
 			state.Finished = true

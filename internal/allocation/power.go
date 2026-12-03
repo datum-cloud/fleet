@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -66,10 +65,6 @@ func (a *Allocator) Power(ctx context.Context, allocation *fleetv1.MachineAlloca
 	if err != nil {
 		return nil, err
 	}
-	state := &ops.DeviceCustody{}
-	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, state); err != nil {
-		return nil, err
-	}
 	operation := &ops.DevicePowerOperation{
 		ObjectMeta: metav1.ObjectMeta{Name: custody.PowerName(allocation.Name, machine.Generation), Namespace: a.Namespace, Labels: operationLabels(allocation)},
 		Spec: ops.DevicePowerOperationSpec{
@@ -77,23 +72,6 @@ func (a *Allocator) Power(ctx context.Context, allocation *fleetv1.MachineAlloca
 			Action:            action,
 			MachineGeneration: machine.Generation,
 		},
-	}
-	if hold := state.Spec.RecoveryHold; hold != nil && hold.Kind == "DevicePowerOperation" {
-		held := &ops.DevicePowerOperation{}
-		if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: hold.Name}, held); apierrors.IsNotFound(err) {
-			return nil, nil
-		} else if err != nil {
-			return nil, err
-		}
-		reference := held.Spec.Authority.AllocationRef
-		if reference == nil || reference.Name != allocation.Name || hold.RetryAuthorizedBy == nil || held.Spec.Action != action {
-			return nil, nil
-		}
-		// The retry repeats the held operation's inputs under the
-		// foundation's retry name.
-		operation.Name = custody.RetryName(*hold, hold.Retries)
-		operation.Spec = held.Spec
-		return operation, a.createOnce(ctx, a.Provider, operation, &ops.DevicePowerOperation{})
 	}
 	observed := machine.Status.Power
 	if observed == nil || (observed.State != "On" && observed.State != "Off") {

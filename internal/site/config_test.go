@@ -107,14 +107,8 @@ func TestReportGivesTheCoordinatorSeenAndStoppedFences(t *testing.T) {
 		t.Fatal(err)
 	}
 	fence, reported, err := report.Fence(context.Background(), "site-example-a", served)
-	if err != nil || !reported || fence.Seen != 4 || fence.Stopped != 0 {
+	if err != nil || !reported || fence.Seen != 4 {
 		t.Fatalf("fence = %+v %v %v", fence, reported, err)
-	}
-	if err := store.ConfirmStopped("default/server-example-001", 4); err != nil {
-		t.Fatal(err)
-	}
-	if fence, _, _ := report.Fence(context.Background(), "site-example-a", served); fence.Stopped != 4 {
-		t.Fatalf("fence = %+v", fence)
 	}
 }
 

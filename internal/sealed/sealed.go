@@ -172,7 +172,7 @@ func Decode(data []byte) (Payload, error) {
 // Ended reports whether an operation phase is one whose payload is no
 // longer needed: no path delivers an ended operation again.
 func Ended(phase ops.Phase) bool {
-	return slices.Contains([]ops.Phase{ops.PhaseSucceeded, ops.PhaseFailed, ops.PhaseCancelled, ops.PhaseOutcomeUnknown}, phase)
+	return slices.Contains([]ops.Phase{ops.PhaseSucceeded, ops.PhaseFailed, ops.PhaseCancelled}, phase)
 }
 
 // Sweep deletes every payload in the namespace that nothing can need

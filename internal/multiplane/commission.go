@@ -46,7 +46,6 @@ func LocalPlan(author ops.Creator, burnIn ops.ImageInput, firmware []ops.Firmwar
 			Firmware: firmware,
 			BurnIn:   ops.CommissioningBurnIn{Image: burnIn, Duration: metav1.Duration{Duration: time.Minute}},
 		},
-		EvidenceLifetime: metav1.Duration{Duration: 24 * time.Hour},
 	}}
 }
 

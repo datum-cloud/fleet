@@ -148,27 +148,12 @@ func testKinds() []Kind {
 		Digest: func(operation ops.Operation) (string, error) {
 			return SpecDigest(operation.(*DeviceTestStaffOperation).Spec)
 		},
-		Naming:    GeneratedName,
-		Deadline:  testDeadline,
-		Effectful: true,
-		Check:     check,
-		Settles:   []SettleRule{{Held: testStaffKind}},
-		Reasons:   []Reason{{Name: reasonTestRefuse, RaisedBy: RaisedByCoordinator}, {Name: "EvidenceNotCurrent", RaisedBy: RaisedByCoordinator}, {Name: reasonTestUUID, RaisedBy: RaisedByCoordinator}},
-		Evidence:  evidence,
-		// Seam 4: a hold of this kind settles with recovery evidence observed
-		// after the operation ended, as power's discovery read will.
+		Naming:        GeneratedName,
+		Deadline:      testDeadline,
+		Check:         check,
+		Reasons:       []Reason{{Name: reasonTestRefuse, RaisedBy: RaisedByCoordinator}, {Name: reasonTestUUID, RaisedBy: RaisedByCoordinator}},
+		Evidence:      evidence,
 		SnapshotExtra: extra,
-		RecoverySettle: func(_ context.Context, settle *RecoverySettleContext) *Refusal {
-			// The hook sees when the held operation ended, its deadline and
-			// its admission snapshot, and the Device as read now.
-			if settle.Hold.Deadline == nil || settle.Hold.Snapshot == nil || settle.Device == nil {
-				return refuse("EvidenceNotCurrent", "the hold does not carry its deadline and snapshot")
-			}
-			if !settle.Recovery.Spec.Evidence.ObservedAt.After(settle.Hold.Since.Time) || settle.Recovery.Spec.Evidence.Data["state"] == "" {
-				return refuse("EvidenceNotCurrent", "the evidence must be a state observed after the operation ended")
-			}
-			return nil
-		},
 	}
 	provider := Kind{
 		GVK:     ops.GroupVersion.WithKind(testProviderKind),
@@ -185,10 +170,8 @@ func testKinds() []Kind {
 			return allocationName(operation) + "-test-" + operation.(*DeviceTestProviderOperation).Spec.Input
 		},
 		Deadline:   testDeadline,
-		Effectful:  true,
 		Supersedes: true,
 		Check:      check,
-		Settles:    []SettleRule{{Held: testProviderKind}},
 		Reasons:    []Reason{{Name: reasonTestRefuse, RaisedBy: RaisedByCoordinator}},
 		Evidence:   evidence,
 	}

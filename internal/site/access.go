@@ -110,11 +110,7 @@ type RedfishAccess struct {
 func (a RedfishAccess) Prepare(ctx context.Context, assignment Assignment) (any, *custody.Refusal) {
 	target, ok := a.Targets.Target(assignment.Device)
 	if a.CommissioningDevice != "" {
-		ok = ok && assignment.Device == a.CommissioningDevice && assignment.Operation.Kind == "DeviceCommissioning" && assignment.Snapshot.Extra[custody.PhysicalRouteKey] != ""
-	} else if assignment.Snapshot.Extra[custody.PhysicalRouteKey] != "" {
-		snapshot := assignment.Snapshot
-		target = redfish.Target{Device: assignment.Device, Endpoint: snapshot.BMCEndpoint, SystemUUID: snapshot.SystemUUID, SystemID: snapshot.Extra[custody.SnapshotSystemID]}
-		ok = assignment.Operation.Kind == "DevicePowerOperation" && target.Endpoint != "" && target.SystemUUID != "" && target.SystemID != ""
+		ok = ok && assignment.Device == a.CommissioningDevice && assignment.Operation.Kind == "DeviceCommissioning"
 	}
 	if !ok {
 		return nil, &custody.Refusal{Reason: ReasonNotEnrolled, Message: "this site does not serve the Device"}

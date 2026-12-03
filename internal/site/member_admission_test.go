@@ -28,11 +28,8 @@ func (access *countedMemberAccess) Prepare(ctx context.Context, assignment Assig
 }
 
 func TestMemberAdmissionWaitsForStateBeforeReadingAuthority(t *testing.T) {
-	for _, kind := range []string{"DeviceCommissioning", "DeviceRecovery"} {
+	for _, kind := range []string{"DeviceCommissioning"} {
 		edits := []string{"remove", "replace", "reroute", "unchanged"}
-		if kind == "DeviceRecovery" {
-			edits = append(edits, "expired", "canceled")
-		}
 		for _, edit := range edits {
 			t.Run(kind+"/"+edit, func(t *testing.T) {
 				must := func(err error) {
@@ -62,17 +59,7 @@ func TestMemberAdmissionWaitsForStateBeforeReadingAuthority(t *testing.T) {
 				runner.Kinds[kind] = fixture.kind
 				assignment := fixture.assignment(5, "admission")
 				assignment.Operation.Kind = kind
-				assignment.Snapshot.Extra = map[string]string{custody.PhysicalRouteKey: "route", custody.PhysicalOperationUIDKey: "op", custody.PhysicalCustodyUIDKey: "custody", custody.PhysicalDeviceUIDKey: binding.UID, custody.SnapshotSystemID: "A"}
-				if kind == "DeviceRecovery" {
-					spec := ops.DeviceRecoverySpec{Decision: ops.DecisionResolve, Resolve: &ops.ResolveInput{Holder: ops.HolderNone}}
-					spec.DeviceRef.Name = deviceName(testDevice)
-					spec.Creator.Username, spec.Creator.UID = "staff", "staff-uid"
-					spec.Authority.ServiceRequest = &ops.ServiceRequest{Reason: "inspection"}
-					assignment.Inputs, err = json.Marshal(spec)
-					must(err)
-					assignment.InputDigest, err = custody.SpecDigest(spec)
-					must(err)
-				}
+				assignment.Snapshot.Extra = map[string]string{custody.SnapshotSystemID: "A"}
 				before := journal()
 				state, err := os.OpenFile(filepath.Join(dir, "state.lock"), os.O_RDWR, 0)
 				must(err)
@@ -97,7 +84,7 @@ func TestMemberAdmissionWaitsForStateBeforeReadingAuthority(t *testing.T) {
 					return err
 				}
 				done := make(chan error, 1)
-				ctx, cancel := context.WithCancel(t.Context())
+				_, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				var expired atomic.Bool
 				if edit == "expired" {
@@ -109,10 +96,6 @@ func TestMemberAdmissionWaitsForStateBeforeReadingAuthority(t *testing.T) {
 					}
 				}
 				go func() {
-					if kind == "DeviceRecovery" {
-						done <- runner.Fence(ctx, assignment)
-						return
-					}
 					result, err := runner.Run(t.Context(), assignment)
 					if err == nil && result.Phase != ops.PhaseSucceeded {
 						err = errors.New(result.Message)

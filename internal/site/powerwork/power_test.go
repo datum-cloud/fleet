@@ -383,7 +383,7 @@ func TestAResetThatNeverTookEffectIsUnknown(t *testing.T) {
 			}
 			// Something may have reached the server, and nothing proves what
 			// it did, so the outcome is unknown and only one reset was sent.
-			if result.Phase != ops.PhaseOutcomeUnknown || b.count() != 1 {
+			if result.Phase != ops.PhaseFailed || b.count() != 1 {
 				t.Fatalf("result = %+v, %d resets", result, b.count())
 			}
 		})
@@ -397,7 +397,7 @@ func TestASwapAfterTheResetIsUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Phase != ops.PhaseOutcomeUnknown || result.Reason != ReasonSystemUUIDMismatch || b.count() != 1 {
+	if result.Phase != ops.PhaseFailed || result.Reason != ReasonSystemUUIDMismatch || b.count() != 1 {
 		t.Fatalf("result = %+v, %d resets", result, b.count())
 	}
 }
@@ -454,7 +454,7 @@ func TestAResumedWorkerNeverSendsASecondReset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Phase != ops.PhaseOutcomeUnknown || b.count() != 1 {
+	if result.Phase != ops.PhaseFailed || b.count() != 1 {
 		t.Fatalf("resumed result = %+v, %d resets", result, b.count())
 	}
 }

@@ -90,22 +90,7 @@ type deviceState struct {
 }
 
 func (binding MemberBinding) Accepts(assignment Assignment) bool {
-	extra := assignment.Snapshot.Extra
-	if binding.Device != assignment.Device || binding.UID == "" || extra[custody.PhysicalDeviceUIDKey] != binding.UID || extra[custody.PhysicalRouteKey] == "" || extra[custody.PhysicalOperationUIDKey] == "" || extra[custody.PhysicalCustodyUIDKey] == "" || assignment.Sealed() != nil {
-		return false
-	}
-	switch assignment.Operation.Kind {
-	case "DeviceCommissioning":
-		return true
-	case "DeviceRecovery":
-		var spec ops.DeviceRecoverySpec
-		if json.Unmarshal(assignment.Inputs, &spec) != nil || !spec.ResolvesToNone() || deviceName(assignment.Device) != spec.DeviceRef.Name || spec.Authority.AllocationRef != nil || spec.Authority.ServiceRequest == nil || spec.Authority.ServiceRequest.Reason == "" || spec.Creator.UID == "" || spec.Creator.Username == "" {
-			return false
-		}
-		digest, err := custody.SpecDigest(spec)
-		return err == nil && digest == assignment.InputDigest
-	}
-	return false
+	return binding.Device == assignment.Device && binding.UID != "" && assignment.Sealed() == nil && assignment.Operation.Kind == "DeviceCommissioning"
 }
 
 func (s *Store) RetainCommissioning(assignment Assignment) error {
@@ -185,7 +170,7 @@ func (s *Store) retainCommissioning(ctx context.Context, assignment Assignment, 
 			recovered := state.Identity != nil && state.Identity.Kind == "DeviceRecovery" && state.Finished && state.RecoveryDigest == state.Identity.Digest && state.Stopped == state.Fence
 			missingReceipt := state.Finished && state.Identity != nil && state.Identity.Kind == "DeviceCommissioning" && state.Completions[state.Identity.Digest] == ""
 			if state.Claim != "" || state.Unknown || missingReceipt || (!recovered && (pending || state.Review != "")) {
-				if identity.Kind != "DeviceRecovery" || authorize == nil || state.Identity == nil || identity.CustodyUID != state.Identity.CustodyUID {
+				if identity.Kind != "DeviceRecovery" || authorize == nil || state.Identity == nil {
 					return false, errJournalHeld
 				}
 				exclusion, err = s.executorGate(true)
@@ -224,7 +209,6 @@ func (s *Store) retainCommissioning(ctx context.Context, assignment Assignment, 
 // file, so work on one Device never waits for another.
 type Store struct {
 	approvalIdentity  *journalIdentity
-	successor         *custody.CutoverSuccessor
 	approvalAuthorize func(context.Context) error
 	inspectionOnly    bool
 	claim             string
@@ -415,11 +399,11 @@ func (s *Store) Peek(device string) (fence, stopped int64, err error) {
 	return report.Seen, report.Stopped, err
 }
 
-func (s *Store) PeekFence(device string) (custody.SiteFence, error) {
+func (s *Store) PeekFence(device string) (Fences, error) {
 	if s.remote != nil {
-		var report custody.SiteFence
+		var report Fences
 		err := s.locked(device, func(state *deviceState) (bool, error) {
-			report = custody.SiteFence{Seen: state.Fence, Stopped: state.Stopped}
+			report = Fences{Seen: state.Fence, Stopped: state.Stopped}
 			if state.Finished {
 				report.RecoveryDigest = state.RecoveryDigest
 			}
@@ -429,20 +413,20 @@ func (s *Store) PeekFence(device string) (custody.SiteFence, error) {
 	}
 	data, err := os.ReadFile(filepath.Join(s.deviceDir(device), "state.json"))
 	if os.IsNotExist(err) && s.binding == nil {
-		return custody.SiteFence{}, nil
+		return Fences{}, nil
 	}
 	if err != nil {
-		return custody.SiteFence{}, err
+		return Fences{}, err
 	}
 	var state deviceState
 	if err := json.Unmarshal(data, &state); err != nil || state.Device != device || !s.validBinding(&state, data) {
-		return custody.SiteFence{}, errors.New("site: the Device's state is unreadable")
+		return Fences{}, errors.New("site: the Device's state is unreadable")
 	}
-	report := custody.SiteFence{Seen: state.Fence, Stopped: state.Stopped}
+	report := Fences{Seen: state.Fence, Stopped: state.Stopped}
 	if admission := state.Admission; state.RecoveryDigest != "" && s.binding != nil && admission != nil && admission.Operation.Kind == "DeviceRecovery" && admission.Fence == state.Stopped && state.Fence == state.Stopped && s.binding.Accepts(*admission) {
 		digest, err := admission.Digest()
 		if err != nil {
-			return custody.SiteFence{}, err
+			return Fences{}, err
 		}
 		if digest == state.RecoveryDigest {
 			report.RecoveryDigest = digest

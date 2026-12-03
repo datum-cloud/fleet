@@ -90,34 +90,6 @@ func TestRowsAndReplacement(t *testing.T) {
 		e.requirePhase(operation, ops.PhaseFailed, reasonTestUUID)
 	})
 
-	t.Run("a staff retry created before its Retry waits for it", func(t *testing.T) {
-		e := e.sub(t)
-		// The staff kind settles its own hold only after a Retry, from
-		// Service under that hold, as staff power does.
-		staff := e.coord.Registry.Kind(testStaffKind)
-		staff.Settles, staff.Retryable = []SettleRule{{Held: testStaffKind, RequiresRetry: true}}, true
-		if err := e.coord.Registry.AddRule(Rule{Kind: testStaffKind, Creator: CreatorStaff, Authority: AuthorityService, Holders: []ops.HolderType{ops.HolderService}, Hold: HoldSettlesRequired}); err != nil {
-			t.Fatal(err)
-		}
-		device := fresh()
-		hold := e.holdOn(device)
-		retried := &DeviceTestStaffOperation{ObjectMeta: metav1.ObjectMeta{Name: RetryName(hold, 1), Namespace: "default"}, Spec: testSpec{OperationEnvelope: envelope(device, staffUser, service("retry")), Input: "ok"}}
-		e.create(retried)
-		e.settle(device.Name)
-		e.requirePhase(retried, ops.PhasePending, ReasonRecoveryHold)
-		retry := e.recovery(device, ops.DeviceRecoverySpec{Decision: ops.DecisionRetry, Hold: heldRef(hold)})
-		e.settle(device.Name)
-		// It does not expire while it waits for the Retry to be applied.
-		e.clock.Advance(DefaultStaffExpiry + time.Minute)
-		e.discover(device, fmt.Sprintf("%064x", n), e.clock.Now())
-		e.settle(device.Name)
-		e.requirePhase(retried, ops.PhasePending, ReasonRecoveryHold)
-		e.sites.report(device.Name, e.custody(device.Name).Spec.Fence)
-		e.settle(device.Name)
-		e.requirePhase(retry, ops.PhaseSucceeded, "")
-		e.requirePhase(retried, ops.PhaseAdmitted, "")
-	})
-
 	t.Run("evidence is checked against its operation and can be required", func(t *testing.T) {
 		e := e.sub(t)
 		e.coord.Registry.Kind(testStaffKind).EvidenceRequired = true
@@ -128,8 +100,8 @@ func TestRowsAndReplacement(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.settle(bare.Name)
-		if hold := e.custody(bare.Name).Spec.RecoveryHold; hold == nil || hold.Reason != ReasonInvalidEvidence {
-			t.Fatalf("a success without required evidence was accepted: %+v", hold)
+		if last := e.custody(bare.Name).Spec.LastResult; last == nil || last.Phase != ops.PhaseFailed || last.Reason != ReasonInvalidEvidence {
+			t.Fatalf("a success without required evidence was accepted: %+v", last)
 		}
 		restart := fresh()
 		e.staffOp(restart, "restart")
@@ -138,8 +110,8 @@ func TestRowsAndReplacement(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.settle(restart.Name)
-		if hold := e.custody(restart.Name).Spec.RecoveryHold; hold == nil || hold.Reason != ReasonInvalidEvidence {
-			t.Fatalf("a restart without proof of the reset was accepted: %+v", hold)
+		if last := e.custody(restart.Name).Spec.LastResult; last == nil || last.Phase != ops.PhaseFailed || last.Reason != ReasonInvalidEvidence {
+			t.Fatalf("a restart without proof of the reset was accepted: %+v", last)
 		}
 		proven := fresh()
 		operation := e.staffOp(proven, "restart")
@@ -161,8 +133,8 @@ func TestRowsAndReplacement(t *testing.T) {
 		if !errors.Is(err, ErrStaleFence) {
 			t.Fatalf("result for an unregistered kind: %v", err)
 		}
-		if rejected := e.custody(device.Name).Spec.RejectedResults; rejected == nil || rejected.Count != 1 {
-			t.Fatalf("rejected = %+v", rejected)
+		if after := e.custody(device.Name).Spec.ActiveOperation; after == nil || after.Fence != active.Fence || after.Name != active.Name {
+			t.Fatalf("active operation changed: %+v", after)
 		}
 	})
 }

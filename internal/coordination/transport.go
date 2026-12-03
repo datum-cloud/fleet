@@ -71,7 +71,6 @@ type Spec struct {
 
 // FenceReport is the cell's stored fences for the Device.
 type FenceReport struct {
-	ReceiptUID     string `json:"receiptUID,omitempty"`
 	RecoveryDigest string `json:"recoveryDigest,omitempty"`
 	Seen           int64  `json:"seen"`
 	Stopped        int64  `json:"stopped"`
@@ -79,12 +78,10 @@ type FenceReport struct {
 
 // Observation is what the cell's observer reports for one handoff.
 type Observation struct {
-	Cutover           *custody.SimulatorCutover     `json:"simulatorCutover,omitempty"`
-	RunningHost       *custody.RunningHostAuthority `json:"runningHost,omitempty"`
-	CommissioningBoot *CommissioningBoot            `json:"commissioningBoot,omitempty"`
-	ProviderProject   string                        `json:"providerProject,omitempty"`
-	DeviceUID         string                        `json:"deviceUID,omitempty"`
-	Cell              string                        `json:"cell"`
+	CommissioningBoot *CommissioningBoot `json:"commissioningBoot,omitempty"`
+	ProviderProject   string             `json:"providerProject,omitempty"`
+	DeviceUID         string             `json:"deviceUID,omitempty"`
+	Cell              string             `json:"cell"`
 	// AssignmentDigest is the digest of the assignment observed, empty for a
 	// report.
 	AssignmentDigest string              `json:"assignmentDigest,omitempty"`
@@ -340,48 +337,10 @@ func (h *Hub) Fence(ctx context.Context, device string) (custody.SiteFence, bool
 		return custody.SiteFence{}, false, err
 	}
 	spec, observation, err := h.reflected(object)
-	if err != nil || spec.Device != device || observation.Cutover != nil || observation.AssignmentDigest != "" || h.now().Sub(observation.ObservedAt) > h.MaxAge {
+	if err != nil || spec.Device != device || observation.AssignmentDigest != "" || h.now().Sub(observation.ObservedAt) > h.MaxAge {
 		return custody.SiteFence{}, false, nil
 	}
-	return custody.SiteFence{Seen: observation.Fence.Seen, Stopped: observation.Fence.Stopped}, true, nil
-}
-
-func (h *Hub) PhysicalFence(ctx context.Context, device string, uid types.UID) (custody.SiteFence, bool, error) {
-	if h.ProviderProject == "" || uid == "" || h.MaxAge <= 0 {
-		return custody.SiteFence{}, false, nil
-	}
-	report, err := h.api().Get(ctx, ReportName(device), metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return custody.SiteFence{}, false, nil
-	}
-	if err != nil {
-		return custody.SiteFence{}, false, err
-	}
-	spec, observed, err := h.reflected(report)
-	if err != nil || spec != (Spec{Cell: h.Cell, Device: device}) || report.GetDeletionTimestamp() != nil || report.GetLabels()[RoleLabel] != RoleReport || report.GetLabels()[CellLabel] != h.Cell || observed.AssignmentDigest != "" || observed.Result != nil || observed.Delivery != nil || h.now().Sub(observed.ObservedAt) > h.MaxAge {
-		return custody.SiteFence{}, false, nil
-	}
-	reflected, _, _ := unstructured.NestedSlice(report.Object, "status", "reflected")
-	member, _ := reflected[0].(map[string]any)
-	project, _, _ := unstructured.NestedString(member, "observation", "providerProject")
-	lifetime, _, _ := unstructured.NestedString(member, "observation", "deviceUID")
-	seen, hasSeen, _ := unstructured.NestedInt64(member, "observation", "fence", "seen")
-	stopped, hasStopped, _ := unstructured.NestedInt64(member, "observation", "fence", "stopped")
-	if project != h.ProviderProject || lifetime != string(uid) || !hasSeen || !hasStopped || stopped < 0 || seen < stopped {
-		return custody.SiteFence{}, false, nil
-	}
-	if observed.Cutover != nil && (!observed.Cutover.Valid() || observed.RunningHost != nil && (observed.RunningHost.Successor == nil || observed.RunningHost.Successor.SimulatorCutover != *observed.Cutover)) {
-		return custody.SiteFence{}, false, nil
-	}
-	fence := custody.SiteFence{Cutover: observed.Cutover, RunningHost: observed.RunningHost, Seen: seen, Stopped: stopped, RecoveryDigest: observed.Fence.RecoveryDigest}
-	fence.ReceiptUID = observed.Fence.ReceiptUID
-	boot, _, _ := unstructured.NestedStringMap(member, "observation", "commissioningBoot")
-	at, parseErr := time.Parse(time.RFC3339Nano, boot["observedAt"])
-	if parseErr == nil && !at.After(observed.ObservedAt) && h.now().Sub(at) <= h.MaxAge && boot["target"] == "Pxe" && boot["enabled"] == "Once" {
-		fence.CommissioningUUID = boot["systemUUID"]
-		fence.CommissioningKey = boot["bmcPublicKeySHA256"]
-	}
-	return fence, true, nil
+	return custody.SiteFence{Seen: observation.Fence.Seen}, true, nil
 }
 
 // DeliveryMethods reads the site's delivery declaration from the Device's
@@ -421,9 +380,6 @@ func (h *Hub) Results(ctx context.Context) ([]site.Stored, error) {
 			continue
 		}
 		result := *observation.Result
-		if assignment.Snapshot.Extra[custody.PhysicalRouteKey] != "" && result.AssignmentDigest != observation.AssignmentDigest {
-			continue
-		}
 		if result.Operation != assignment.Operation || result.Fence != assignment.Fence || spec.Device != namespaceOf(spec.Device)+"/"+result.Device {
 			continue
 		}

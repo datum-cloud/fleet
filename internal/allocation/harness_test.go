@@ -164,7 +164,6 @@ func startEnvWith(t *testing.T, crds ...*apiextensionsv1.CustomResourceDefinitio
 				Disks: ops.InspectionDisks{Count: 1, MinCapacity: "2Gi"}, Interfaces: ops.InspectionCount{Count: 1}},
 			BurnIn: ops.CommissioningBurnIn{Image: ops.ImageInput{Name: "burn-in", Digest: fixtureDigest}, Duration: metav1.Duration{Duration: time.Minute}},
 		},
-		EvidenceLifetime: metav1.Duration{Duration: 24 * time.Hour},
 	}}
 	e.create(e.plan)
 	approval, err := custody.NewApproval(e.plan, ops.Creator{Username: "plan-approver@example.com", UID: uid(804)})
@@ -210,10 +209,7 @@ func (e *env) server(n int) *inventory.Device {
 	if err := fixture.Discover(e.ctx, e.admin, fixture.Enrollment{namespace + "/" + name: e.enrollment[namespace+"/"+name]}, time.Now()); err != nil {
 		e.t.Fatal(err)
 	}
-	e.until("custody is Verified", func() bool {
-		state := e.custody(name)
-		return state != nil && state.Spec.State == ops.CustodyVerified
-	})
+	e.until("custody exists", func() bool { return e.custody(name) != nil })
 	e.commission(device, capacity)
 	return e.device(name)
 }

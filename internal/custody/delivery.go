@@ -173,8 +173,7 @@ var deliveryReasons = []Reason{{Name: ReasonDeliveryNotOffered, RaisedBy: Raised
 	{Name: ReasonMediaWindowRefused, RaisedBy: RaisedByWorker}}
 
 // ExtraDeliveryMethod is the snapshot field that records the method an
-// admitted operation prepares. A recovery hold keeps the held operation's
-// snapshot, so the hold records the method it must be settled with.
+// admitted operation prepares.
 const ExtraDeliveryMethod = "deliveryMethod"
 
 // QualifiedMethodsAnnotation lists, comma separated, the delivery methods
@@ -201,30 +200,15 @@ func QualifiedMethods(device *inventory.Device) []ops.DeliveryMethod {
 	return out
 }
 
-// HeldMethod returns the delivery method a recovery hold of the kind
-// records, and false if custody holds no such hold with a recorded method.
-func HeldMethod(custody *ops.DeviceCustody, kind string) (ops.DeliveryMethod, bool) {
-	hold := custody.Spec.RecoveryHold
-	if hold == nil || hold.Kind != kind || hold.Snapshot == nil || hold.Snapshot.Extra[ExtraDeliveryMethod] == "" {
-		return "", false
-	}
-	return ops.DeliveryMethod(hold.Snapshot.Extra[ExtraDeliveryMethod]), true
-}
-
-// SelectMethod is the requester's choice for a new operation: the method a
-// held installation was prepared with, or else the first method in the
-// site's order that the server is qualified for. Admission checks the
-// recorded choice again.
-func SelectMethod(offered []OfferedMethod, qualified []ops.DeliveryMethod, custody *ops.DeviceCustody) (ops.DeliveryInput, bool) {
-	held, settling := HeldMethod(custody, "DeviceInstallation")
+// SelectMethod is the requester's choice for a new operation: the first
+// method in the site's order that the server is qualified for. Admission
+// checks the recorded choice again.
+func SelectMethod(offered []OfferedMethod, qualified []ops.DeliveryMethod) (ops.DeliveryInput, bool) {
 	for _, offer := range offered {
-		if (settling && offer.Method == held) || (!settling && slices.Contains(qualified, offer.Method)) {
+		if slices.Contains(qualified, offer.Method) {
 			return offer.Input(), true
 		}
 	}
-	// A held method the site no longer offers is still the only one that
-	// can prove its release, but its media service is no longer declared:
-	// the hold waits until the site offers the method again.
 	return ops.DeliveryInput{}, false
 }
 
@@ -261,11 +245,8 @@ func Offered(ctx context.Context, sites Sites, device *inventory.Device) ([]Offe
 	return out, true, nil
 }
 
-// checkDelivery is the installation's delivery check. An installation that
-// settles a held installation must use the held method, and skips the site
-// and qualification checks, which the held operation passed. Any other
-// installation must use a method every serving site offers and the server
-// is qualified for.
+// checkDelivery is the installation's delivery check. An installation must
+// use a method every serving site offers and the server is qualified for.
 func checkDelivery(admission *Admission, spec *ops.DeviceInstallationSpec) *Refusal {
 	method := spec.Delivery.Method
 	switch method {
@@ -295,13 +276,6 @@ func checkDelivery(admission *Admission, spec *ops.DeviceInstallationSpec) *Refu
 	if method == ops.DeliveryVirtualMedia && admission.Device.Annotations[MediaTLSAnnotation] == "Unverified" {
 		return refuse(ReasonMediaTLSUnverified, "the server's BMC does not verify the media service's certificate, and the unverified fallback is not implemented")
 	}
-	held, settling := HeldMethod(admission.Custody, "DeviceInstallation")
-	if settling && held != method {
-		return refuse(ReasonDeliveryMismatch, "the held installation was prepared with %s, so only %s can prove its release", held, held)
-	}
-	// A settling installation still takes its inputs from the site's offer;
-	// only the qualification check, which the held operation passed, is
-	// skipped.
 	if !admission.OfferedKnown {
 		// Undecided, not refused: the site's declaration is not current.
 		refusal := refuse(ReasonDeliveryNotOffered, "waiting: a site serving the Device has not reported its delivery methods")
@@ -315,20 +289,15 @@ func checkDelivery(admission *Admission, spec *ops.DeviceInstallationSpec) *Refu
 	if want := admission.Offered[index].Input(); !equalInput(want, spec.Delivery) {
 		return refuse(ReasonDeliveryInputs, "the site's inputs for %s are not the recorded ones", method)
 	}
-	if !settling && !slices.Contains(QualifiedMethods(admission.Device), method) {
+	if !slices.Contains(QualifiedMethods(admission.Device), method) {
 		return refuse(ReasonDeliveryUnqualified, "the server is not qualified for %s", method)
 	}
 	return nil
 }
 
-// checkWipeDelivery refuses a wipe that would settle an installation hold
-// prepared with a method other than network boot, the only method a wipe
-// uses: it could not prove that method's release. It also refuses a wipe
-// where the sites serving the Device do not offer network boot.
+// checkWipeDelivery refuses a wipe where the sites serving the Device do
+// not offer network boot, the only method a wipe uses.
 func checkWipeDelivery(admission *Admission) *Refusal {
-	if held, ok := HeldMethod(admission.Custody, "DeviceInstallation"); ok && held != ops.DeliveryNetworkBoot {
-		return refuse(ReasonDeliveryMismatch, "the held installation was prepared with %s, which a wipe cannot release", held)
-	}
 	return requireNetworkBoot(admission, "a wipe")
 }
 
@@ -386,38 +355,4 @@ func equalInput(a, b ops.DeliveryInput) bool {
 	}
 	return a.Method == b.Method && a.Addresses == b.Addresses && a.MediaService == b.MediaService &&
 		duration(a.FetchWindow) == duration(b.FetchWindow) && duration(a.ReportWindow) == duration(b.ReportWindow)
-}
-
-// ReasonHoldMethodNotOffered says a hold waits until a site serving the
-// Device offers the held installation's delivery method again: only that
-// method can prove its release.
-const ReasonHoldMethodNotOffered = "HeldMethodNotOffered"
-
-// holdWaiting records on the recovery hold, for staff, whether it waits for
-// a site to offer the held method again, and clears it once one does.
-func (c *Coordinator) holdWaiting(ctx context.Context, custody *ops.DeviceCustody, device *inventory.Device) (Outcome, error) {
-	hold := custody.Spec.RecoveryHold
-	if hold == nil || custody.Spec.ActiveOperation != nil {
-		return Outcome{}, nil
-	}
-	var want *ops.HoldWaiting
-	if method, held := HeldMethod(custody, "DeviceInstallation"); held {
-		offers, known, err := Offered(ctx, c.Sites, device)
-		if err != nil || !known {
-			// Without a current declaration nothing changes.
-			return Outcome{}, err
-		}
-		if !slices.ContainsFunc(offers, func(offer OfferedMethod) bool { return offer.Method == method }) {
-			want = &ops.HoldWaiting{Reason: ReasonHoldMethodNotOffered, Message: fmt.Sprintf("waits for a site serving the Device to offer %s again", method)}
-		}
-	}
-	if equalWaiting(hold.Waiting, want) {
-		return Outcome{}, nil
-	}
-	hold.Waiting = want
-	return c.writeCustody(ctx, custody)
-}
-
-func equalWaiting(a, b *ops.HoldWaiting) bool {
-	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }

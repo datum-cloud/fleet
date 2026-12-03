@@ -36,7 +36,7 @@ func (r *Results) dir(device string) string {
 func (r *Results) Put(device string, result custody.SiteResult) (custody.SiteResult, error) {
 	if r.store.remote != nil {
 		err := r.store.locked(device, func(state *deviceState) (bool, error) {
-			if state.Claim == "" || state.Claim != r.store.claim || state.Fence != result.Fence || state.Identity == nil || state.Identity.Digest != result.AssignmentDigest {
+			if state.Claim == "" || state.Claim != r.store.claim || state.Fence != result.Fence || state.Identity == nil {
 				return false, errJournalHeld
 			}
 			return false, nil
@@ -104,11 +104,11 @@ func (r *Results) Get(device string, operation ops.OperationReference, fence int
 	}
 	if r.store.remote != nil {
 		err := r.store.locked(device, func(state *deviceState) (bool, error) {
-			if stored.Device != device || stored.Result.Operation != operation || stored.Result.Fence != fence || state.Fence < fence || (state.Fence == fence && (state.Identity == nil || state.Identity.Digest != stored.Result.AssignmentDigest || !state.Finished)) {
+			if stored.Device != device || stored.Result.Operation != operation || stored.Result.Fence != fence || state.Fence < fence || (state.Fence == fence && (state.Identity == nil || !state.Finished)) {
 				return false, errJournalHeld
 			}
 			encoded, err := json.Marshal(stored.Result)
-			if err != nil || state.Completions[stored.Result.AssignmentDigest] != journalDigest(encoded) {
+			if err != nil || state.Identity == nil || state.Completions[state.Identity.Digest] != journalDigest(encoded) {
 				return false, errJournalHeld
 			}
 			return false, nil

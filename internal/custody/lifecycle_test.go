@@ -13,40 +13,19 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func TestImportedDeviceGetsUnverifiedCustodyAndSendsNothing(t *testing.T) {
+func TestANewDeviceGetsFreeCustody(t *testing.T) {
 	e := startEnv(t)
 	device := e.device("server-example-001", uid(1), testKeyA)
 	e.settle(device.Name)
 	custody := e.custody(device.Name)
-	if custody.Spec.State != ops.CustodyUnverified || custody.Spec.Holder.Type != ops.HolderNone || custody.Spec.ActiveOperation != nil || custody.Labels[ops.LabelDeviceUID] != string(device.UID) {
+	if custody.Spec.Holder.Type != ops.HolderNone || custody.Spec.Fence != 0 || custody.Spec.ActiveOperation != nil || custody.Labels[ops.LabelDeviceUID] != string(device.UID) {
 		t.Fatalf("new custody = %+v", custody.Spec)
 	}
 	if len(custody.Finalizers) != 1 || custody.Finalizers[0] != ops.CustodyFinalizer {
 		t.Fatalf("finalizers = %v", custody.Finalizers)
 	}
-	if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-example"); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("Unverified custody was claimed: %v", err)
-	}
-	projection := ProjectCapacity(CapacityInputs{Custody: &custody.Spec, AllocationPolicyEnabled: true, Discovery: DiscoveryInput{Current: true}, DeviceActive: true, Cleaning: CleaningResolved})
-	if projection.Available() {
-		t.Fatal("imported Device became Available")
-	}
-	// No configured site: nothing can fence the Device yet.
-	e.sites.mu.Lock()
-	e.sites.serving[device.Name] = nil
-	e.sites.mu.Unlock()
-	e.sites.report(device.Name, 7)
-	e.settle(device.Name)
-	if state := e.custody(device.Name).Spec.State; state != ops.CustodyUnverified {
-		t.Fatalf("custody verified with no serving site: %s", state)
-	}
-	e.sites.mu.Lock()
-	delete(e.sites.serving, device.Name)
-	e.sites.mu.Unlock()
-	e.settle(device.Name)
-	custody = e.custody(device.Name)
-	if custody.Spec.State != ops.CustodyVerified || custody.Spec.Fence != 8 {
-		t.Fatalf("verified custody = %+v", custody.Spec)
+	if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-example"); err != nil {
+		t.Fatalf("new custody was not claimable: %v", err)
 	}
 }
 
@@ -111,23 +90,6 @@ func TestLifecycle(t *testing.T) {
 		status := e.requirePhase(operation, ops.PhaseSucceeded, "")
 		if custody.Spec.Holder.Type != ops.HolderNone || custody.Spec.LastResult == nil || evidenceOf(t, custody.Spec.LastResult.Evidence.Raw) != (testEvidence{Before: "Off", After: "On"}) || status.Evidence == nil || evidenceOf(t, status.Evidence.Raw) != (testEvidence{Before: "Off", After: "On"}) {
 			t.Fatalf("after success: custody %+v status %+v", custody.Spec, status)
-		}
-
-		held := fresh()
-		e.staffOp(held, "ok")
-		e.settle(held.Name)
-		if err := e.result(held.Name, ops.PhaseOutcomeUnknown, ""); err != nil {
-			t.Fatal(err)
-		}
-		e.settle(held.Name)
-		hold := e.custody(held.Name).Spec.RecoveryHold
-		retire := e.recovery(held, ops.DeviceRecoverySpec{Decision: ops.DecisionRetire, Hold: &ops.HeldOperationReference{Kind: hold.Kind, Name: hold.Name, Fence: hold.Fence}})
-		e.settle(held.Name)
-		e.sites.report(held.Name, e.custody(held.Name).Spec.Fence)
-		e.settle(held.Name)
-		e.requirePhase(retire, ops.PhaseSucceeded, "")
-		if custody := e.custody(held.Name); custody.Spec.Holder.Type != ops.HolderRetired || custody.Spec.RecoveryHold != nil {
-			t.Fatalf("after Retire: %+v", custody.Spec)
 		}
 	})
 
@@ -244,7 +206,7 @@ func TestLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("a result with a stale fence is rejected and recorded", func(t *testing.T) {
+	t.Run("a result with a stale fence is rejected and changes nothing", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh()
 		e.staffOp(device, "ok")
@@ -262,7 +224,7 @@ func TestLifecycle(t *testing.T) {
 			t.Fatalf("result for another operation: %v", err)
 		}
 		after := e.custody(device.Name)
-		if after.Spec.ActiveOperation == nil || after.Spec.Holder.Type != custody.Spec.Holder.Type || after.Spec.RejectedResults == nil || after.Spec.RejectedResults.Count != 2 || after.Spec.RejectedResults.Last.Fence != active.Fence || after.Spec.RejectedResults.Last.Site != testSite {
+		if after.ResourceVersion != custody.ResourceVersion {
 			t.Fatalf("after stale results: %+v", after.Spec)
 		}
 	})
@@ -272,6 +234,7 @@ func TestLifecycle(t *testing.T) {
 		device := fresh()
 		operation := e.staffOp(device, "ok")
 		e.settle(device.Name)
+		fence := e.custody(device.Name).Spec.Fence
 		for _, phase := range []ops.Phase{ops.PhaseDispatched, ops.PhaseVerifying, ops.PhaseDispatched} {
 			if err := e.result(device.Name, phase, ""); err != nil {
 				t.Fatal(err)
@@ -283,14 +246,15 @@ func TestLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.settle(device.Name)
-		// Evidence outside the kind's schema proves nothing.
-		e.requirePhase(operation, ops.PhaseOutcomeUnknown, "InvalidEvidence")
-		if hold := e.custody(device.Name).Spec.RecoveryHold; hold == nil || hold.Name != operation.Name {
-			t.Fatalf("hold = %+v", hold)
+		// Evidence outside the kind's schema proves nothing: the operation
+		// fails, custody is freed and the fence rises.
+		e.requirePhase(operation, ops.PhaseFailed, ReasonInvalidEvidence)
+		if custody := e.custody(device.Name); custody.Spec.ActiveOperation != nil || custody.Spec.Holder.Type != ops.HolderNone || custody.Spec.Fence != fence+1 {
+			t.Fatalf("after invalid evidence: %+v", custody.Spec)
 		}
 	})
 
-	t.Run("a passed deadline is OutcomeUnknown and a hold, never Failed or retried", func(t *testing.T) {
+	t.Run("a passed deadline fails the operation and frees custody", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh()
 		operation := e.staffOp(device, "ok")
@@ -301,17 +265,24 @@ func TestLifecycle(t *testing.T) {
 		e.requirePhase(operation, ops.PhaseAdmitted, "")
 		e.clock.Advance(time.Second)
 		e.settle(device.Name)
-		e.requirePhase(operation, ops.PhaseOutcomeUnknown, ReasonDeadlineExceeded)
+		e.requirePhase(operation, ops.PhaseFailed, ReasonDeadlineExceeded)
 		custody := e.custody(device.Name)
-		hold := custody.Spec.RecoveryHold
-		if custody.Spec.ActiveOperation != nil || hold == nil || hold.Name != operation.Name || hold.Fence != active.Fence || custody.Spec.Holder.Type != ops.HolderService || custody.Spec.Fence != active.Fence {
+		if custody.Spec.ActiveOperation != nil || custody.Spec.Holder.Type != ops.HolderNone || custody.Spec.Fence != active.Fence+1 {
 			t.Fatalf("after the deadline: %+v", custody.Spec)
 		}
-		// A late result for the held operation proves nothing.
+		// A late result for the ended operation changes nothing.
 		late := SiteResult{Site: testSite, Device: device.Name, Operation: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseSucceeded}
 		if err := e.coord.AcceptResult(e.ctx, late); !errors.Is(err, ErrStaleFence) {
 			t.Fatalf("late result: %v", err)
 		}
+		// The caller submits again and the new operation is admitted. Staff
+		// operations expire by the API server's clock, so bring the
+		// coordinator's clock back.
+		e.clock.Advance(-(testDeadline + DefaultSkewMargin))
+		e.discover(device, fmt.Sprintf("%064x", n), e.clock.Now())
+		again := e.staffOp(device, "ok")
+		e.settle(device.Name)
+		e.requirePhase(again, ops.PhaseAdmitted, "")
 	})
 }
 

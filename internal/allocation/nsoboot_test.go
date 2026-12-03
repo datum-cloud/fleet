@@ -573,30 +573,7 @@ func TestOneWriterPerPortThroughHandover(t *testing.T) {
 	if condition := networkReady(); condition.Status != metav1.ConditionFalse {
 		t.Fatalf("NetworkReady during the reinstall = %+v", condition)
 	}
-	// Held: the claim stays, and so does the port, until the hold is settled.
-	state := e.custody(device.Name)
-	state.Spec.RecoveryHold = &ops.RecoveryHold{OperationReference: ops.OperationReference{Kind: "DeviceInstallation", Name: second.Name}, Fence: second.Status.Fence, Since: metav1.Now(), Reason: "Synthetic"}
-	if err := e.admin.Update(e.ctx, state); err != nil {
-		t.Fatal(err)
-	}
-	for i := 0; i < 5; i++ {
-		if _, err := e.allocator.HandOver(e.ctx, allocation); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if condition := networkReady(); condition.Status != metav1.ConditionFalse || condition.Reason != "RecoveryHold" {
-		t.Fatalf("NetworkReady while the reinstall is held = %+v", condition)
-	}
-	if names, err := e.allocator.installClaims().Operations(e.ctx, allocation.Name); err != nil || !slices.Contains(names, second.Name) {
-		t.Fatalf("a held operation's boot attachment was released: %v, %v", names, err)
-	}
-	state = e.custody(device.Name)
-	state.Spec.RecoveryHold = nil
-	if err := e.admin.Update(e.ctx, state); err != nil {
-		t.Fatal(err)
-	}
-	handedOver("the port is handed to the customer after the hold is settled")
+	handedOver("the port is handed to the customer after the reinstall")
 
 	// Release: the customer's claims go first, as the Network gate requires,
 	// then the wipe attaches the port to the boot network.

@@ -398,15 +398,12 @@ func (r *Runner) Allocate(ctx context.Context) error {
 	return nil
 }
 
-// verified waits for custody of the Device to be Verified, which needs the
-// coordinator process and the cell's fence report.
+// verified waits for custody of the Device to exist, which needs the
+// coordinator process.
 func (r *Runner) verified(ctx context.Context) error {
 	state := &ops.DeviceCustody{}
 	if err := r.Provider.API.Get(ctx, client.ObjectKey{Namespace: DeviceNamespace, Name: Device}, state); err != nil {
 		return fmt.Errorf("%w: custody: %v", errPending, err)
-	}
-	if state.Spec.State != ops.CustodyVerified {
-		return fmt.Errorf("%w: custody is %s", errPending, state.Spec.State)
 	}
 	return nil
 }

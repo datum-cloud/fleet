@@ -89,7 +89,7 @@ func (c *Client) Fence(ctx context.Context, device string) (custody.SiteFence, b
 	if err := c.do(ctx, http.MethodGet, "/v1/fences/"+url.PathEscape(namespace)+"/"+url.PathEscape(name), nil, &report); err != nil {
 		return custody.SiteFence{}, false, err
 	}
-	return custody.SiteFence{Seen: report.Seen, Stopped: report.Stopped}, true, nil
+	return custody.SiteFence{Seen: report.Seen}, true, nil
 }
 
 // DeliveryMethods reads the site's declared delivery methods. The simulator

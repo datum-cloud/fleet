@@ -127,14 +127,14 @@ func (r Runner) allocate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := r.await(ctx, "custody of the fixture Device is Verified", func() (bool, error) {
+	if err := r.await(ctx, "custody of the fixture Device exists", func() (bool, error) {
 		state := &ops.DeviceCustody{}
 		if err := r.Client.Get(ctx, client.ObjectKey{Namespace: r.Options.ProviderNamespace, Name: capacity.Spec.DeviceRef.Name}, state); apierrors.IsNotFound(err) {
 			return false, nil
 		} else if err != nil {
 			return false, err
 		}
-		return state.Spec.State == ops.CustodyVerified, nil
+		return state.Spec.Holder.Type != "", nil
 	}); err != nil {
 		return err
 	}
@@ -520,7 +520,6 @@ func (o Options) Plan(author ops.Creator) *ops.DeviceCommissioningPlan {
 			Firmware: []ops.FirmwareBaseline{{Component: "BMC", Version: "synthetic-1.0"}},
 			BurnIn:   ops.CommissioningBurnIn{Image: ops.ImageInput{Name: "synthetic-burn-in", Digest: "sha256:" + strings.Repeat("5", 64)}, Duration: metav1.Duration{Duration: time.Minute}},
 		},
-		EvidenceLifetime: metav1.Duration{Duration: 30 * 24 * time.Hour},
 	}}
 }
 
@@ -547,14 +546,14 @@ func (r Runner) commission(ctx context.Context) error {
 	if err := r.Staff.Operator.Get(ctx, client.ObjectKey{Namespace: r.Options.ProviderNamespace, Name: capacity.Spec.DeviceRef.Name}, device); err != nil {
 		return err
 	}
-	if err := r.await(ctx, "custody of the fixture Device is Verified", func() (bool, error) {
+	if err := r.await(ctx, "custody of the fixture Device exists", func() (bool, error) {
 		state := &ops.DeviceCustody{}
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(device), state); apierrors.IsNotFound(err) {
 			return false, nil
 		} else if err != nil {
 			return false, err
 		}
-		return state.Spec.State == ops.CustodyVerified, nil
+		return state.Spec.Holder.Type != "", nil
 	}); err != nil {
 		return err
 	}

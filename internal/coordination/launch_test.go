@@ -1,10 +1,9 @@
 package coordination
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,10 +11,8 @@ import (
 	"time"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
-	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
-	"go.datum.net/fleet/internal/testsupport/credentialauthority"
 	auth "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -23,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/fake"
 	clienttesting "k8s.io/client-go/testing"
 )
@@ -41,7 +39,7 @@ func TestLaunchCredentialLifetime(t *testing.T) {
 	api := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{Resource: Kind + "List"})
 	cell := Cell{API: api, Namespace: "coordination", Name: "site-a", Now: func() time.Time { return now }}
 	entries := []site.MemberEnrollment{}
-	credentialauthority.Publish(t, api, cell.Namespace, cell.Name, "", "", nil)
+	publishAuthority(t, api, cell.Namespace, cell.Name)
 	objects := []*unstructured.Unstructured{}
 	publish := func(entries []site.MemberEnrollment) {
 		value, err := json.Marshal(entries)
@@ -57,7 +55,7 @@ func TestLaunchCredentialLifetime(t *testing.T) {
 			entry.CredentialName = fmt.Sprintf("vault-entry-%d", index)
 		}
 		entries = append(entries, entry)
-		assignment := site.Assignment{Device: device, Fence: 5, AdmittedAt: now, Deadline: now.Add(time.Hour), Inputs: json.RawMessage(`{}`), InputDigest: "sha256:" + Digest("{}"), Operation: ops.OperationReference{Kind: "DeviceCommissioning", Name: "op"}, Snapshot: ops.DeviceSnapshot{BMCEndpoint: entry.Target.Endpoint, SystemUUID: entry.Target.SystemUUID, BMCPublicKeySHA256: entry.Pin, Extra: map[string]string{custody.PhysicalRouteKey: "route", custody.PhysicalDeviceUIDKey: uid, custody.PhysicalOperationUIDKey: "op-" + uid, custody.PhysicalCustodyUIDKey: "custody-" + uid}}}
+		assignment := site.Assignment{Device: device, Fence: 5, AdmittedAt: now, Deadline: now.Add(time.Hour), Inputs: json.RawMessage(`{}`), InputDigest: "sha256:" + Digest("{}"), Operation: ops.OperationReference{Kind: "DeviceCommissioning", Name: "op"}, Snapshot: ops.DeviceSnapshot{BMCEndpoint: entry.Target.Endpoint, SystemUUID: entry.Target.SystemUUID, BMCPublicKeySHA256: entry.Pin}}
 		value, err := json.Marshal(assignment)
 		must(err)
 		obj := newObject(cell.Namespace, AssignmentName(assignment), RoleAssignment, Spec{Cell: cell.Name, Device: device, AssignmentJSON: string(value)})
@@ -100,19 +98,6 @@ func TestLaunchCredentialLifetime(t *testing.T) {
 		requests = append(requests, request)
 	}
 	first := requests[0]
-	t.Run("no legacy release in approval cell", func(t *testing.T) {
-		maps := api.Resource(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}).Namespace(cell.Namespace)
-		must(maps.Delete(ctx, "fleet-credential-authority", metav1.DeleteOptions{}))
-		if allow(first) {
-			t.Fatal("missing authority released legacy credential")
-		}
-		credentialauthority.Publish(t, api, cell.Namespace, cell.Name, "project", entries[0].Binding.Device, &ops.RunningHostBinding{BMCSecret: ops.PinnedSecretReference{Namespace: "vault", Name: "admin", UID: "bmc"}, SSHSecret: ops.PinnedSecretReference{Namespace: site.SSHNamespace, Name: "key", UID: "ssh"}})
-		if allow(first) {
-			t.Fatal("approval authority released legacy credential")
-		}
-		must(maps.Delete(ctx, "fleet-credential-authority", metav1.DeleteOptions{}))
-		credentialauthority.Publish(t, api, cell.Namespace, cell.Name, "", "", nil)
-	})
 	t.Run("SSH intent and Pod scope", func(t *testing.T) {
 		entry := entries[0]
 		entry.SSH = site.SSHEnrollment{Endpoint: "192.0.2.20:22", HostFingerprint: "SHA256:" + strings.Repeat("A", 43), Namespace: site.SSHNamespace, Name: "root-a", UID: "ssh-a", KeyFingerprint: "SHA256:" + strings.Repeat("A", 43)}
@@ -170,7 +155,7 @@ func TestLaunchCredentialLifetime(t *testing.T) {
 		binding := entry.RetainedBinding()
 		digest, err := assignment.Digest()
 		must(err)
-		journal := &unstructured.Unstructured{Object: map[string]any{"apiVersion": site.JournalResource.GroupVersion().String(), "kind": "DeviceCommissioningJournal", "spec": map[string]any{"deviceUID": binding.UID}, "status": map[string]any{"device": binding.Device, "memberBinding": map[string]any{"device": binding.Device, "cell": binding.Cell, "providerProject": binding.Project, "deviceUID": binding.UID, "enrollmentID": binding.EnrollmentID}, "fence": assignment.Fence, "stopped": int64(0), "claim": "running", "finished": false, "journal": []any{map[string]any{"operation": assignment.Key(), "fence": assignment.Fence, "step": "ssh-burnin", "state": "Intended"}}, "identity": map[string]any{"kind": assignment.Operation.Kind, "name": assignment.Operation.Name, "operationUID": assignment.Snapshot.Extra[custody.PhysicalOperationUIDKey], "custodyUID": assignment.Snapshot.Extra[custody.PhysicalCustodyUIDKey], "assignmentDigest": digest, "inputDigest": assignment.InputDigest}}}}
+		journal := &unstructured.Unstructured{Object: map[string]any{"apiVersion": site.JournalResource.GroupVersion().String(), "kind": "DeviceCommissioningJournal", "spec": map[string]any{"deviceUID": binding.UID}, "status": map[string]any{"device": binding.Device, "memberBinding": map[string]any{"device": binding.Device, "cell": binding.Cell, "providerProject": binding.Project, "deviceUID": binding.UID, "enrollmentID": binding.EnrollmentID}, "fence": assignment.Fence, "stopped": int64(0), "claim": "running", "finished": false, "journal": []any{map[string]any{"operation": assignment.Key(), "fence": assignment.Fence, "step": "ssh-burnin", "state": "Intended"}}, "identity": map[string]any{"kind": assignment.Operation.Kind, "name": assignment.Operation.Name, "assignmentDigest": digest, "inputDigest": assignment.InputDigest}}}}
 		sum := Digest(binding.UID)
 		journal.SetName("device-" + sum[:32] + "." + sum[32:])
 		journal.SetNamespace(cell.Namespace)
@@ -182,69 +167,6 @@ func TestLaunchCredentialLifetime(t *testing.T) {
 		if !allow(req) {
 			t.Fatal("valid SSH grant denied")
 		}
-		t.Run("approval-bound handoff inspects exact history without granting", func(t *testing.T) {
-			must := func(err error) {
-				t.Helper()
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			bound := assignment
-			bound.Snapshot.Extra = maps.Clone(assignment.Snapshot.Extra)
-			bound.Fence++
-			bound.Snapshot.Extra[custody.RunningHostAuthorityUIDKey] = "independent-approval-uid"
-			bound.Snapshot.Extra[custody.RunningHostCellKey] = cell.Name
-			bound.Snapshot.Extra[custody.RunningHostJournalUIDKey] = entry.JournalUID
-			bound.Snapshot.Extra[custody.RunningHostJournalBindingKey] = binding.EnrollmentID
-			hub := Hub{API: api, Namespace: cell.Namespace, Cell: cell.Name}
-			must(hub.Deliver(ctx, bound, nil))
-			name := AssignmentName(bound)
-			handoff, err := cell.api().Get(ctx, name, metav1.GetOptions{})
-			must(err)
-			handoff.SetUID("bound-handoff")
-			_, err = cell.api().Update(ctx, handoff, metav1.UpdateOptions{})
-			must(err)
-			defer func() {
-				must(cell.api().Delete(ctx, name, metav1.DeleteOptions{}))
-				_, err := journals.Update(ctx, journal, metav1.UpdateOptions{})
-				must(err)
-			}()
-			worker := cell
-			worker.KubernetesJournal = true
-			root := t.TempDir()
-			must(os.Chmod(root, 0700))
-			if _, err := worker.SelectMember(ctx, name, "", root, "project", false); err == nil {
-				t.Fatal("ignored active prior claim")
-			}
-			idle := journal.DeepCopy()
-			status := idle.Object["status"].(map[string]any)
-			status["fence"] = int64(0)
-			status["journal"] = []any{}
-			status["claim"] = ""
-			delete(status, "identity")
-			_, err = journals.Update(ctx, idle, metav1.UpdateOptions{})
-			must(err)
-			if _, err := worker.SelectMember(ctx, name, "", root, "project", false); err == nil {
-				t.Fatal("selected idle journal without an issuer-authenticated launch")
-			}
-			if _, err := cell.CurrentLaunch(ctx, ledger, "project", name); err == nil {
-				t.Fatal("legacy issuer accepted bound assignment")
-			}
-			replay := bound
-			replay.Snapshot.Extra = maps.Clone(bound.Snapshot.Extra)
-			replay.Snapshot.Extra[custody.RunningHostAuthorityUIDKey] = "replacement"
-			if err := hub.Deliver(ctx, replay, nil); !errors.Is(err, ErrConflict) {
-				t.Fatalf("changed redelivery: %v", err)
-			}
-			idle.SetUID("replacement-journal")
-			_, err = journals.Update(ctx, idle, metav1.UpdateOptions{})
-			must(err)
-			fresh := cell
-			fresh.KubernetesJournal = true
-			if _, err := fresh.SelectMember(ctx, name, "", root, "project", false); err == nil {
-				t.Fatal("selected replacement journal")
-			}
-		})
 		t.Run("journal intent alone is not owner authority", func(t *testing.T) {
 			must := func(err error) {
 				t.Helper()
@@ -447,5 +369,14 @@ func TestLaunchCredentialLifetime(t *testing.T) {
 		if action.GetResource().Resource == "secrets" {
 			t.Fatal("issuer accessed a Secret")
 		}
+	}
+}
+
+// publishAuthority creates the cell's credential authority record.
+func publishAuthority(t *testing.T, api dynamic.Interface, namespace, cell string) {
+	t.Helper()
+	obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "fleet-credential-authority", "namespace": namespace, "uid": "synthetic-authority"}, "immutable": true, "data": map[string]any{"cell": cell, "mode": "legacy-v1"}}}
+	if _, err := api.Resource(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}).Namespace(namespace).Create(context.Background(), obj, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
 	}
 }

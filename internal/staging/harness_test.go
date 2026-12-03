@@ -149,7 +149,6 @@ func startStack(t *testing.T) *stack {
 				Disks: ops.InspectionDisks{Count: 1, MinCapacity: "100Gi"}, Interfaces: ops.InspectionCount{Count: 1}},
 			BurnIn: ops.CommissioningBurnIn{Image: ops.ImageInput{Name: "burn-in", Digest: fixtureDigest}, Duration: metav1.Duration{Duration: time.Minute}},
 		},
-		EvidenceLifetime: metav1.Duration{Duration: 24 * time.Hour},
 	}}
 	s.create(s.plan)
 	approval, err := custody.NewApproval(s.plan, ops.Creator{Username: "plan-approver@example.com", UID: uid(804)})
@@ -198,10 +197,7 @@ func (s *stack) server(n int) *inventory.Device {
 	if err := fixture.Discover(s.ctx, s.admin, fixture.Enrollment{providerNamespace + "/" + name: target}, time.Now()); err != nil {
 		s.t.Fatal(err)
 	}
-	s.until("custody is Verified", func() bool {
-		state := s.custody(name)
-		return state != nil && state.Spec.State == ops.CustodyVerified
-	})
+	s.until("custody exists", func() bool { return s.custody(name) != nil })
 	// Commission the server, so the projector offers it.
 	if err := s.admin.Get(s.ctx, client.ObjectKeyFromObject(device), device); err != nil {
 		s.t.Fatal(err)

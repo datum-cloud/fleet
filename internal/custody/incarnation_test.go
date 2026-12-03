@@ -87,84 +87,13 @@ func TestARecreatedOperationNeverInheritsItsLastResult(t *testing.T) {
 	}
 }
 
-// TestARecreatedHeldOperationNeverTakesTheHold recreates an operation whose
-// outcome custody holds. The hold stays on the first, and the second is
-// neither held nor admitted as the held operation.
-func TestARecreatedHeldOperationNeverTakesTheHold(t *testing.T) {
-	e := startEnv(t)
-	device := e.verified("server-example-843", uid(843), fmt.Sprintf("%064x", 843))
-	if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-h"); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.coord.BeginRelease(e.ctx, device.Name, "alloc-h"); err != nil {
-		t.Fatal(err)
-	}
-	wipe := e.wipe(device, "alloc-h", 1)
-	e.settle(device.Name)
-	if err := e.result(device.Name, ops.PhaseOutcomeUnknown, ""); err != nil {
-		t.Fatal(err)
-	}
-	e.settle(device.Name)
-	hold := *e.custody(device.Name).Spec.RecoveryHold
-	e.recreate(wipe)
-	e.settle(device.Name)
-	if after := e.custody(device.Name).Spec.RecoveryHold; after == nil || heldReference(*after) != heldReference(hold) {
-		t.Fatalf("hold after the recreation = %+v", after)
-	}
-	if status := e.statusOf(wipe); status.Phase == ops.PhaseOutcomeUnknown || status.Admission != nil {
-		t.Fatalf("the recreated operation took the hold: %+v", status)
-	}
-}
-
-// TestARecreatedRetryIsNeverCountedAsTheRetry recreates the operation a
-// Retry admitted to settle a hold. The recreated object is not the Retry's
-// operation: it is not admitted in its place, and a result for the Retry's
-// admission never settles the hold through it.
-func TestARecreatedRetryIsNeverCountedAsTheRetry(t *testing.T) {
-	e := startEnv(t)
-	device := e.verified("server-example-844", uid(844), fmt.Sprintf("%064x", 844))
-	if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-t"); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.coord.BeginRelease(e.ctx, device.Name, "alloc-t"); err != nil {
-		t.Fatal(err)
-	}
-	e.wipe(device, "alloc-t", 1)
-	e.settle(device.Name)
-	if err := e.result(device.Name, ops.PhaseOutcomeUnknown, ""); err != nil {
-		t.Fatal(err)
-	}
-	e.settle(device.Name)
-	hold := *e.custody(device.Name).Spec.RecoveryHold
-	retry := e.recovery(device, ops.DeviceRecoverySpec{Decision: ops.DecisionRetry, Hold: heldRef(hold)})
-	e.settle(device.Name)
-	e.sites.report(device.Name, e.custody(device.Name).Spec.Fence)
-	e.settle(device.Name)
-	e.requirePhase(retry, ops.PhaseSucceeded, "")
-	retried := e.namedWipe(device, "alloc-t", RetryName(hold, 1), 1)
-	e.settle(device.Name)
-	e.requirePhase(retried, ops.PhaseAdmitted, "")
-	active := *e.custody(device.Name).Spec.ActiveOperation
-	e.recreate(retried)
-	e.settle(device.Name)
-	_ = e.coord.AcceptResult(e.ctx, SiteResult{Site: testSite, Device: device.Name, Operation: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseSucceeded})
-	e.settle(device.Name)
-	if status := e.statusOf(retried); admittedAtStatus(status, active.Fence) || status.Phase == ops.PhaseSucceeded {
-		t.Fatalf("the recreated operation was counted as the Retry's: %+v", status)
-	}
-	if after := e.custody(device.Name).Spec.RecoveryHold; after == nil || heldReference(*after) != heldReference(hold) || after.Retries != 1 {
-		t.Fatalf("hold after the recreated retry = %+v", after)
-	}
-}
-
 func admittedAtStatus(status ops.OperationStatus, fence int64) bool {
 	return status.Admission != nil && status.Admission.Fence == fence
 }
 
-// TestARecreatedDeviceLeavesCustodyUnverified recreates a Device under the
-// same name. Custody's device-uid label names the first Device, so custody
-// stays Unverified until a Resolve.
-func TestARecreatedDeviceLeavesCustodyUnverified(t *testing.T) {
+// TestCustodyFollowsARecreatedDevice recreates a Device under the same name.
+// With no operation running, custody takes the new Device's incarnation.
+func TestCustodyFollowsARecreatedDevice(t *testing.T) {
 	e := startEnv(t)
 	device := e.verified("server-example-841", uid(841), fmt.Sprintf("%064x", 841))
 	before := e.custody(device.Name)
@@ -176,39 +105,14 @@ func TestARecreatedDeviceLeavesCustodyUnverified(t *testing.T) {
 	}
 	recreated := e.device(device.Name, uid(841), fmt.Sprintf("%064x", 841))
 	e.settle(device.Name)
-	after := e.custody(device.Name)
-	if after.Spec.State != ops.CustodyUnverified || after.Labels[ops.LabelDeviceUID] == string(recreated.UID) {
-		t.Fatalf("custody for a recreated Device = %s, label %q", after.Spec.State, after.Labels[ops.LabelDeviceUID])
-	}
-}
-
-// TestARecreatedRetryNeverSupersedesARebuiltHold rebuilds custody for a
-// held wipe whose retry was deleted and recreated before it was admitted
-// again. A later retry carries the lineage only if it was admitted, so the
-// recreated one never takes the hold away from the wipe it was named for.
-func TestARecreatedRetryNeverSupersedesARebuiltHold(t *testing.T) {
-	e := startEnv(t)
-	device := e.device("server-example-845", uid(845), fmt.Sprintf("%064x", 845))
-	allocation := "alloc-n-" + device.Name
-	e.allocation(device, allocation, "Releasing")
-	original := e.wipe(device, allocation, 1)
-	original.Status = ops.OperationStatus{Admission: admitted(1), Phase: ops.PhaseOutcomeUnknown, Fence: 1, FinishedAt: ptrTime(e.clock.Now())}
-	if err := e.admin.Status().Update(e.ctx, original); err != nil {
-		t.Fatal(err)
-	}
-	// The retry, deleted and recreated: it carries no admission record.
-	e.namedWipe(device, allocation, original.Name+"-retry-1", 1)
-	e.sites.report(device.Name, 1)
-	e.settle(device.Name)
-	custody := e.custody(device.Name)
-	if hold := custody.Spec.RecoveryHold; hold == nil || hold.Name != original.Name || hold.Fence != 1 {
-		t.Fatalf("rebuilt hold = %+v", custody.Spec.RecoveryHold)
+	if after := e.custody(device.Name); after.Labels[ops.LabelDeviceUID] != string(recreated.UID) {
+		t.Fatalf("custody label for a recreated Device = %q", after.Labels[ops.LabelDeviceUID])
 	}
 }
 
 // TestCustodyForAnotherDeviceIncarnationIsNeverClaimed covers custody still
-// recorded for an earlier Device under the same name, before rebuild has
-// marked it Unverified: no allocation claims it for the new Device.
+// recorded for an earlier Device under the same name, before the coordinator
+// has relabelled it: no allocation claims it for the new Device.
 func TestCustodyForAnotherDeviceIncarnationIsNeverClaimed(t *testing.T) {
 	e := startEnv(t)
 	device := e.verified("server-example-846", uid(846), fmt.Sprintf("%064x", 846))
@@ -225,42 +129,9 @@ func TestCustodyForAnotherDeviceIncarnationIsNeverClaimed(t *testing.T) {
 	}
 }
 
-// TestRebuildIgnoresAnEarlierDeviceIncarnation rebuilds custody for a
-// Device recreated under the same name. An allocation and an admitted
-// operation recorded for the earlier Device name it only by name, and
-// rebuild takes neither as the new Device's holder or hold.
-func TestRebuildIgnoresAnEarlierDeviceIncarnation(t *testing.T) {
-	e := startEnv(t)
-	device := e.device("server-example-848", uid(848), fmt.Sprintf("%064x", 848))
-	allocation := "alloc-old-" + device.Name
-	e.allocation(device, allocation, "Releasing")
-	wipe := e.wipe(device, allocation, 1)
-	wipe.Status = ops.OperationStatus{Admission: admitted(1), Phase: ops.PhaseOutcomeUnknown, Fence: 1, FinishedAt: ptrTime(e.clock.Now())}
-	if err := e.admin.Status().Update(e.ctx, wipe); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.admin.Delete(e.ctx, device); err != nil {
-		t.Fatal(err)
-	}
-	recreated := e.device(device.Name, uid(848), fmt.Sprintf("%064x", 848))
-	if recreated.UID == device.UID {
-		t.Fatal("the Device was not recreated")
-	}
-	// Custody does not exist yet, so the first reconcile rebuilds it.
-	e.sites.report(device.Name, 0)
-	e.settle(device.Name)
-	rebuilt := e.custody(device.Name)
-	if rebuilt.Spec.RecoveryHold != nil || rebuilt.Spec.ActiveOperation != nil {
-		t.Fatalf("rebuild took the earlier Device's operation: hold %+v, active %+v", rebuilt.Spec.RecoveryHold, rebuilt.Spec.ActiveOperation)
-	}
-	if rebuilt.Spec.Holder.Type != ops.HolderNone {
-		t.Fatalf("rebuild took the earlier Device's allocation as the holder: %+v", rebuilt.Spec.Holder)
-	}
-}
-
 // TestARecreatedDeviceIsNeverClaimedUnderItsStaleLabel covers custody still
 // labelled for the earlier Device, recreated under the same name before
-// rebuild relabels custody. The allocation names that earlier incarnation,
+// the coordinator relabels custody. The allocation names that earlier incarnation,
 // so custody's label matches it, and only the live Device shows the claim is
 // stale.
 func TestARecreatedDeviceIsNeverClaimedUnderItsStaleLabel(t *testing.T) {

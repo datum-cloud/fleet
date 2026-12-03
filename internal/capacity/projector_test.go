@@ -25,7 +25,7 @@ func TestRunningHostEvidencePinsPlanIncarnationWithoutApprovalObject(t *testing.
 	}
 	labels := map[string]string{"fleet.datumapis.com/burnin-target": "device-one"}
 	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server", Namespace: "default", UID: "device-one", Labels: labels}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{Model: "example", Serial: "SERIAL-1", SystemUUID: "00000000-0000-4000-8000-000000000001"}}}
-	plan := &ops.DeviceCommissioningPlan{ObjectMeta: metav1.ObjectMeta{Name: "host-test", Namespace: device.Namespace, Generation: 1}, Spec: ops.DeviceCommissioningPlanSpec{Creator: ops.Creator{Username: "operator"}, DeviceSelector: metav1.LabelSelector{MatchLabels: labels}, EvidenceLifetime: metav1.Duration{Duration: time.Hour}}}
+	plan := &ops.DeviceCommissioningPlan{ObjectMeta: metav1.ObjectMeta{Name: "host-test", Namespace: device.Namespace, Generation: 1}, Spec: ops.DeviceCommissioningPlanSpec{Creator: ops.Creator{Username: "operator"}, DeviceSelector: metav1.LabelSelector{MatchLabels: labels}}}
 	plan.Spec.Content.BurnIn.Method = ops.RunningHostSSH
 	capacity := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "existing", Namespace: device.Namespace, Annotations: map[string]string{RegisteredDeviceUID: string(device.UID)}}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: device.Name}}}
 	inputs := func(uid types.UID) custody.CapacityInputs {
@@ -43,7 +43,7 @@ func TestRunningHostEvidencePinsPlanIncarnationWithoutApprovalObject(t *testing.
 	if custody.ProjectCapacity(original).Available() {
 		t.Fatal("a current plan alone offered capacity")
 	}
-	evidence := &custody.LatestCommissioning{DeviceUID: string(device.UID), FinishedAt: original.Now, Evidence: ops.CommissioningEvidence{Plan: original.CurrentPlan.Reference, Result: ops.CommissioningPassed}}
+	evidence := &custody.LatestCommissioning{DeviceUID: string(device.UID), FinishedAt: time.Now(), Evidence: ops.CommissioningEvidence{Plan: original.CurrentPlan.Reference, Result: ops.CommissioningPassed}}
 	for _, test := range []struct {
 		uid  types.UID
 		want string
@@ -143,7 +143,7 @@ func TestAServerWithoutAHardwareIDIsNeverOffered(t *testing.T) {
 			// Free custody for the same incarnation, so only the identity
 			// check can withhold the offer.
 			state := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: "panel", Namespace: "default", Labels: map[string]string{ops.LabelDeviceUID: "panel-uid"}},
-				Spec: ops.DeviceCustodySpec{DeviceRef: ops.DeviceReference{Name: "panel"}, State: ops.CustodyVerified, Holder: ops.Holder{Type: ops.HolderNone}}}
+				Spec: ops.DeviceCustodySpec{DeviceRef: ops.DeviceReference{Name: "panel"}, Holder: ops.Holder{Type: ops.HolderNone}}}
 			projector := &Projector{Reader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(device, state).Build(), Namespace: "default",
 				Cleaning: Fixed(map[string]string{"tenant-reuse": "sha256:policy"})}
 			in, err := projector.inputs(context.Background(), capacity)

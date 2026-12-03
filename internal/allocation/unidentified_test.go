@@ -47,7 +47,7 @@ func TestTheAllocatorNeverSelectsAServerWithoutAHardwareID(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-example-001", Namespace: namespace, UID: types.UID(uid(1))}, Spec: inventory.DeviceSpec{Identity: test.identity}}
 			state := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: device.Name, Namespace: namespace, Labels: map[string]string{ops.LabelDeviceUID: uid(1)}},
-				Spec: ops.DeviceCustodySpec{DeviceRef: ops.DeviceReference{Name: device.Name}, State: ops.CustodyVerified, Holder: ops.Holder{Type: ops.HolderNone}}}
+				Spec: ops.DeviceCustodySpec{DeviceRef: ops.DeviceReference{Name: device.Name}, Holder: ops.Holder{Type: ops.HolderNone}}}
 			capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "capacity-" + device.Name, Namespace: namespace, Labels: map[string]string{"pool": "example"}},
 				Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: device.Name}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
 			allocator := &Allocator{Provider: fake.NewClientBuilder().WithScheme(scheme).WithObjects(device, state, capacity).Build(), Namespace: namespace, Capacity: offersAll{}}
