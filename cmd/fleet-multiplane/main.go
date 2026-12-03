@@ -184,7 +184,9 @@ func run() error {
 	}
 	if os.Args[1] == "site-observer" {
 		if memberProfile == "commissioning" {
-			cellView.ReadBoot, err = memberBootReader(cfg, cellView.Enrollment)
+			if os.Getenv("FLEET_BURNIN_METHOD") != "RunningHostSSH" {
+				cellView.ReadBoot, err = memberBootReader(cfg, cellView.Enrollment)
+			}
 			if err != nil {
 				return err
 			}
@@ -216,7 +218,7 @@ func run() error {
 
 func runSiteWorker(ctx context.Context, config *rest.Config, cell *coordination.Cell, handoff string, store *site.Store) error {
 	return cell.WorkWithRunner(ctx, handoff, store, func() (*site.Runner, error) {
-		runner, err := siteRunner(ctx, config, cell.Name, store, cell.Enrollment)
+		runner, err := siteRunner(config, cell, store)
 		if err != nil {
 			return nil, err
 		}

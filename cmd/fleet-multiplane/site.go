@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"golang.org/x/crypto/ssh"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -216,9 +217,12 @@ func redfishConfig(entry *site.MemberEnrollment) (redfishwork.Config, redfish.En
 	if memberProfile != "commissioning" && !filepath.IsAbs(console) {
 		return redfishwork.Config{}, redfish.Enrollment{}, errors.New("FLEET_REDFISH_CONSOLE must be an absolute path")
 	}
-	boot, err := bootRoot()
-	if err != nil {
-		return redfishwork.Config{}, redfish.Enrollment{}, err
+	var boot string
+	if memberProfile != "commissioning" || os.Getenv("FLEET_BURNIN_METHOD") != "RunningHostSSH" {
+		boot, err = bootRoot()
+		if err != nil {
+			return redfishwork.Config{}, redfish.Enrollment{}, err
+		}
 	}
 	work := redfishwork.Config{ConsoleRoot: console, BootRoot: boot, Synced: enrollment.DHCP == redfish.DHCPSynced, DHCPInstances: enrollment.DHCPInstances, Artifacts: artifacts}
 	// The site's trust for the central media service: its certificate in
@@ -256,8 +260,9 @@ func redfishConfig(entry *site.MemberEnrollment) (redfishwork.Config, redfish.En
 
 // siteRunner is the site runner for this cell's mode. A Redfish worker reads
 // each Device's own BMC credential Secret, never a shared credential.
-func siteRunner(_ context.Context, config *rest.Config, cell string, store *site.Store, entry *site.MemberEnrollment) (*site.Runner, error) {
-	runner := &site.Runner{Site: cell, Store: store, Results: site.NewResults(store)}
+func siteRunner(config *rest.Config, cell *coordination.Cell, store *site.Store) (*site.Runner, error) {
+	entry := cell.Enrollment
+	runner := &site.Runner{Site: cell.Name, Store: store, Results: site.NewResults(store)}
 	if !redfishMode() {
 		vm, enrollment, err := vmConfig()
 		if err != nil {
@@ -276,9 +281,14 @@ func siteRunner(_ context.Context, config *rest.Config, cell string, store *site
 		if !found || len(enrollment.Targets) != 1 || !strings.HasPrefix(target.Endpoint, "https://") {
 			return nil, errors.New("physical commissioning requires one enrolled HTTPS target")
 		}
-		work.BurnInReceipt, err = redfishwork.OpenReceiptReader(os.Getenv("FLEET_RECEIPT_ORIGIN"), os.Getenv("FLEET_RECEIPT_PKI"))
-		if err != nil {
-			return nil, err
+		if method := os.Getenv("FLEET_BURNIN_METHOD"); method != "RunningHostSSH" {
+			if method != "" {
+				return nil, errors.New("unknown commissioning method")
+			}
+			work.BurnInReceipt, err = redfishwork.OpenReceiptReader(os.Getenv("FLEET_RECEIPT_ORIGIN"), os.Getenv("FLEET_RECEIPT_PKI"))
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	namespace, project := os.Getenv("FLEET_SITE_CREDENTIALS_NAMESPACE"), os.Getenv("FLEET_SITE_PROJECT")
@@ -313,6 +323,16 @@ func siteRunner(_ context.Context, config *rest.Config, cell string, store *site
 		access.MediaIdentity = site.SecretWorkerIdentity{Reader: reader, Namespace: identity}
 	}
 	runner.Access = access
+	if memberProfile == "commissioning" && os.Getenv("FLEET_BURNIN_METHOD") == "RunningHostSSH" {
+		host := &redfishwork.RunningHost{Device: entry.Binding.Device, UID: entry.Binding.UID, Endpoint: entry.SSH.Endpoint, HostKey: entry.SSH.HostFingerprint, Signer: func(ctx context.Context) (ssh.Signer, error) {
+			return entry.SSHSigner(ctx, reader, func(ctx context.Context) error { return cell.CheckWorkerSSH(ctx, *entry) })
+		}, Listen: os.Getenv("FLEET_CALLBACK_LISTEN"), CallbackOrigin: os.Getenv("FLEET_CALLBACK_ORIGIN"), CertFile: os.Getenv("FLEET_CALLBACK_CERT_FILE"), TLSKeyFile: os.Getenv("FLEET_CALLBACK_KEY_FILE"), CAFile: os.Getenv("FLEET_CALLBACK_CA_FILE")}
+		if entry.SSH == (site.SSHEnrollment{}) || entry.JournalUID == "" || cell.LaunchAccount == "" || host.Listen == "" {
+			return nil, errors.New("running-host configuration must select this member and callback listener")
+		}
+		runner.Kinds = map[string]site.Kind{"DeviceCommissioning": redfishwork.Commissioning{Config: work, RunningHost: host}}
+		return runner, nil
+	}
 	// The site serves one boot image, which also burns in.
 	image, err := siteImage()
 	if err != nil {

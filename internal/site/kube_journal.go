@@ -47,6 +47,28 @@ type kubeJournal struct {
 	uid string
 }
 
+func CheckSSHIntent(ctx context.Context, api dynamic.ResourceInterface, entry MemberEnrollment, assignment Assignment) error {
+	identity, err := identify(assignment)
+	if err != nil {
+		return err
+	}
+	binding := entry.RetainedBinding()
+	journal := kubeJournal{ctx, api, entry.JournalUID}
+	return journal.change(ctx, &Store{binding: &binding}, assignment.Device, func(state *deviceState) (bool, error) {
+		if state.Identity == nil || *state.Identity != identity || state.Claim == "" || state.Finished || state.Fence != assignment.Fence || state.Stopped >= assignment.Fence {
+			return false, errJournalHeld
+		}
+		if state.Unknown || len(state.Journal) == 0 {
+			return false, errJournalHeld
+		}
+		last := state.Journal[len(state.Journal)-1]
+		if last.Operation != assignment.Key() || last.Fence != assignment.Fence || last.Step != "ssh-burnin" || last.State != StepIntended {
+			return false, errJournalHeld
+		}
+		return false, nil
+	})
+}
+
 func journalName(deviceUID string) string {
 	digest := journalDigest([]byte(deviceUID))
 	return "device-" + digest[:32] + "." + digest[32:]

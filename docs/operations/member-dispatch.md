@@ -45,10 +45,12 @@ avoid recursion. It needs direct handoff and worker Pod GETs, no Secret or
 workload writes. Only discovery needs handoff LIST. Use Pod-bound service
 account tokens with authenticated Pod name/UID extras. The reviewer checks
 the running Pod incarnation, account, live handoff and current ledger on each
-request. It grants only a direct GET of the enrolled BMC Secret for commissioning
+request. The existing commissioning grant remains a direct GET of the enrolled BMC Secret
 (derived name only for legacy decisions without a retained name);
 recovery receives **no** credential permission and never configures a runner
 with hardware access. The worker rechecks the handoff during locked admission.
+
+For SSH, the reviewer also needs direct GET of the selected DeviceCommissioningJournal (no write or Secret access). In the dedicated `fleet-running-host-ssh` namespace it grants an exact-name GET only for a current RunningHostSSH commissioning handoff with a claimed journal and outstanding `ssh-burnin` intent. Use the trusted member image's default entrypoint, a single container with the exact worker args shown above, no init or ephemeral containers, and an explicit literal `FLEET_BURNIN_METHOD=RunningHostSSH`. Enforce the image, Pod and token policy at admission; webhook authorization cannot secure an untrusted image or prevent a kubelet mounting a Secret. Exclude all other Secret readers from this namespace. Configure API auditing at metadata level only. The worker rechecks the route around its GET, checks Secret UID and client public-key pin in memory, then verifies the server host key during SSH authentication.
 
 Kubernetes authorizes Secret GETs by **name**, not returned UID. The site must
 prevent replacement or reassignment of the named Secret while a decision is

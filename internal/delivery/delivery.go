@@ -563,7 +563,7 @@ func (s *Sites) AdmissionRoute(ctx context.Context, d *inventory.Device, operati
 }
 
 func bootSupported(operation ops.Operation, device *inventory.Device, report custody.SiteFence) bool {
-	if _, commissioning := operation.(*ops.DeviceCommissioning); !commissioning {
+	if commissioning, ok := operation.(*ops.DeviceCommissioning); !ok || commissioning.Spec.Plan.Content.BurnIn.Method == ops.RunningHostSSH {
 		return true
 	}
 	discovery := device.Status.Discovery

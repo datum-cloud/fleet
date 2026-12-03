@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/site"
 	auth "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -147,5 +149,100 @@ func (c *Cell) AllowsCredential(ctx context.Context, ledger, project, workerName
 		return false
 	}
 	launch, err := c.CurrentLaunch(ctx, ledger, project, name)
-	return err == nil && launch.Account == account && launch.CredentialNamespace == attrs.Namespace && launch.CredentialName == attrs.Name && c.now().Before(launch.Deadline)
+	if err != nil || launch.Account != account || !c.now().Before(launch.Deadline) {
+		return false
+	}
+	if launch.CredentialNamespace == attrs.Namespace && launch.CredentialName == attrs.Name {
+		return true
+	}
+	if attrs.Namespace == site.SSHNamespace {
+		return sshWorkerPod(pod, c.Name, name, account) && c.checkSSH(ctx, ledger, project, name, account, func(entry site.MemberEnrollment) bool {
+			return entry.SSH.Namespace == attrs.Namespace && entry.SSH.Name == attrs.Name
+		}) == nil
+	}
+	return false
+}
+
+func sshWorkerPod(pod *unstructured.Unstructured, cell, handoff, account string) bool {
+	containers, _, _ := unstructured.NestedSlice(pod.Object, "spec", "containers")
+	if len(containers) != 1 {
+		return false
+	}
+	container, ok := containers[0].(map[string]any)
+	if !ok {
+		return false
+	}
+	if _, override := container["command"]; override {
+		return false
+	}
+	for _, key := range []string{"initContainers", "ephemeralContainers"} {
+		others, _, err := unstructured.NestedSlice(pod.Object, "spec", key)
+		if err != nil || len(others) != 0 {
+			return false
+		}
+	}
+	args, _, _ := unstructured.NestedStringSlice(container, "args")
+	if !slices.Equal(args, []string{"site-worker", "--cell", cell, "--handoff", handoff, "--launch-account", account}) {
+		return false
+	}
+	env, _, _ := unstructured.NestedSlice(container, "env")
+	matches := 0
+	for _, item := range env {
+		field, _ := item.(map[string]any)
+		if field["name"] == "FLEET_BURNIN_METHOD" {
+			if field["value"] != ops.RunningHostSSH {
+				return false
+			}
+			matches++
+		}
+	}
+	return matches == 1
+}
+
+func (c *Cell) CheckWorkerSSH(ctx context.Context, entry site.MemberEnrollment) error {
+	return c.checkSSH(ctx, c.memberLedger, entry.Binding.Project, c.MemberHandoff, c.LaunchAccount, func(current site.MemberEnrollment) bool { return current == entry })
+}
+
+func (c *Cell) checkSSH(ctx context.Context, ledger, project, name, account string, matches func(site.MemberEnrollment) bool) error {
+	if account == "" || name == "" {
+		return ErrNotDelivered
+	}
+	obj, err := c.api().Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	hint, err := decode(obj, nil)
+	if err != nil {
+		return err
+	}
+	return site.WithPublishedMember(ledger, project, c.Name, hint.Device, func(entry site.MemberEnrollment) error {
+		if entry.SSH == (site.SSHEnrollment{}) || !matches(entry) {
+			return ErrNotDelivered
+		}
+		live, err := c.api().Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		launch, err := c.launch(live, entry)
+		if err != nil || live.GetUID() != obj.GetUID() || launch.Account != account {
+			return ErrNotDelivered
+		}
+		assignment, _, err := c.assignment(live)
+		if err != nil || !runningHostAssignment(assignment) {
+			return ErrNotDelivered
+		}
+		if err := site.CheckSSHIntent(ctx, c.API.Resource(site.JournalResource).Namespace(c.Namespace), entry, assignment); err != nil {
+			return err
+		}
+		if !c.now().Before(launch.Deadline) {
+			return ErrNotDelivered
+		}
+		return ctx.Err()
+	})
+}
+
+func runningHostAssignment(assignment site.Assignment) bool {
+	var spec ops.DeviceCommissioningSpec
+	_, device, _ := strings.Cut(assignment.Device, "/")
+	return assignment.Operation.Kind == "DeviceCommissioning" && json.Unmarshal(assignment.Inputs, &spec) == nil && spec.DeviceRef.Name == device && device != "" && spec.Plan.Content.BurnIn.Method == ops.RunningHostSSH
 }

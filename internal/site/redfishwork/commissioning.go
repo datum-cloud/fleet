@@ -27,6 +27,7 @@ var burnInPhase = phase{"burnin", "Pxe", "FLEET-BURNIN:", "burnin"}
 // evidence carries the result.
 type Commissioning struct {
 	Config
+	RunningHost *RunningHost
 	// BurnInDigest is the digest of the boot image the site serves. A plan
 	// whose burn-in image has another digest is refused before anything is
 	// sent.
@@ -52,6 +53,13 @@ func (k Commissioning) Check(_ context.Context, work *site.Work) *custody.Refusa
 	}
 	if _, ok := mib(content.Inspection.Disks.MinCapacity); !ok {
 		return &custody.Refusal{Reason: ReasonInputs, Message: "the plan's minimum disk capacity does not parse"}
+	}
+	if content.BurnIn.Method != "" || k.RunningHost != nil {
+		host := k.RunningHost
+		if content.BurnIn.Method != ops.RunningHostSSH || host == nil || host.Device != work.Device || host.UID == "" || host.UID != work.Snapshot.Extra[custody.PhysicalDeviceUIDKey] || work.Snapshot.SystemUUID == "" || content.BurnIn.Image.Digest != workloadDigest() || content.BurnIn.Duration.Duration%time.Second != 0 || !contains(conn(work).System.ResetTypes, "GracefulShutdown") {
+			return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "running-host enrollment or workload does not match this assignment"}
+		}
+		return nil
 	}
 	if k.BurnInDigest == "" || spec.Plan.Content.BurnIn.Image.Digest != k.BurnInDigest {
 		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "the site does not serve the plan's burn-in image"}
@@ -85,6 +93,9 @@ func (k Commissioning) Run(ctx context.Context, work *site.Work) (any, error) {
 		return nil, &custody.Refusal{Reason: ReasonInputs, Message: "the admitted inputs are not a DeviceCommissioning spec"}
 	}
 	plan := spec.Plan.Content
+	if plan.BurnIn.Method == ops.RunningHostSSH {
+		return k.runningBurnIn(ctx, work, spec)
+	}
 	fail := func(evidence ops.CommissioningEvidence, phase ops.CommissioningPhase, mismatches []string) (any, error) {
 		evidence.Result, evidence.FailedPhase = ops.CommissioningFailed, phase
 		evidence.Mismatches = bound(mismatches)

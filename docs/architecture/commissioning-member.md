@@ -36,6 +36,8 @@ receipt production, hardware execution or readiness.
 
 Legacy physical snapshots without a Device UID retain their route-token check outside the commissioning profile. An explicit UID must match; a missing UID never qualifies for commissioning.
 
+The PXE capability and boot receipt requirements above apply to the default network-boot plan. The distinct [running-host staging plan](../operations/running-host-commissioning.md) instead qualifies a digest-pinned CPU/memory workload on an already running OS. Its worker neither offers nor proves a boot method. Both use the same custody, identity, restart journal, result validation and capacity projector.
+
 When migrating from per-Device settings to site commissioning, stop new physical submissions and keep the old manager and route running until all admitted work drains and uncertain outcomes are reconciled. This includes UID-pinned commissioning work: a Device UID does not preserve its route token across a restart or route replacement. If an outcome remains unknown, defer the cutover; do not resubmit the operation to obtain a new token. Only after the drain, replace the old settings with the site configuration and restart the manager.
 
 Run the synthetic checks with `go test -race ./cmd/fleet-manager ./cmd/fleet-multiplane ./internal/coordination ./internal/custody ./internal/delivery ./internal/redfish ./internal/site/...`.

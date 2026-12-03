@@ -93,3 +93,11 @@ services. Separate trusted site mounts, backup and access policy are rollout
 prerequisites. Do not synthesize a zero fence to enable enrollment. Offline
 tests run two synthetic Devices through the same worker path without a cluster
 or hardware; they do not prove a working physical Deployment.
+
+## Running-host SSH
+
+Each enrolled device must have its own SSH host key. A cloned host key makes the two servers indistinguishable by their SSH pins, even if their addresses differ. Confirmation rejects the second device, and a conflicting retained ledger cannot authorize either device.
+
+For a new Kubernetes journal enrollment, add `ssh` to the private owner decision before passing it to `fleet-member-enroll`. The fields are `endpoint` (canonical host:port), `hostFingerprint` (independently verified OpenSSH SHA256 host key), `secretNamespace` (`fleet-running-host-ssh`), `secretName`, `secretUID`, and `keyFingerprint` (OpenSSH SHA256 of the dedicated client public key). Verify both keys and the exact Device and Secret incarnations out of band. No private bytes belong in this decision. In the isolated SSH namespace provision a per-device `kubernetes.io/ssh-auth` Secret with `ssh-privatekey`; never add it to a BMC Secret or a discovery, observer, PXE, or worker mount. No static reader grants or Secret list/watch are permitted there.
+
+The decision digest covers all SSH fields and is pinned by the immutable journal binding. Omitting SSH preserves old decision digests and authorizes no SSH access. The filesystem-only confirmation path cannot enable SSH. No in-place re-enrollment or key rotation for an existing journal is supplied: revoke and quiesce before changing credentials; do not reset or replace the journal to enable this mode. Deploy and verify the [online reviewer](member-dispatch.md) before issuing any worker credentials.
