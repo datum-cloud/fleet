@@ -41,7 +41,7 @@ func TestMemberAdmissionWaitsForStateBeforeReadingAuthority(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				fixture := newFixture(t, testUUID)
+				fixture := newSharedFixture(t, testUUID)
 				fixture.access().CommissioningDevice = testDevice
 				runner := fixture.runner
 				access := &countedMemberAccess{Access: runner.Access}
@@ -80,7 +80,7 @@ func TestMemberAdmissionWaitsForStateBeforeReadingAuthority(t *testing.T) {
 				must(unix.Flock(int(state.Fd()), unix.LOCK_EX))
 				waiting := make(chan struct{})
 				acquired := make(chan struct{}, 1)
-				store.stateFlock = func(fd, how int) error {
+				store.backing.(*directory).flock = func(fd, how int) error {
 					select {
 					case <-waiting:
 					default:

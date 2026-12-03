@@ -24,9 +24,8 @@ const shutdownTimeout = 10 * time.Second
 // fenced journal. It suits a small site or a development environment: one
 // process, one store, and the enrollment and credentials its operator mounts.
 func main() {
-	var address, stateDir, tokenPath, configPath, credentialDir, keyPath string
+	var address, tokenPath, configPath, credentialDir, keyPath string
 	flag.StringVar(&address, "listen-address", "127.0.0.1:8091", "site API listen address")
-	flag.StringVar(&stateDir, "state-dir", "/var/lib/fleet/site", "the site store's owner-only directory")
 	flag.StringVar(&tokenPath, "runtime-token-file", "", "required file containing the site API bearer token")
 	flag.StringVar(&configPath, "config", "", "required JSON enrollment of the servers this site commissions")
 	flag.StringVar(&credentialDir, "bmc-credential-dir", "", "required directory of BMC credential files, three per Device name")
@@ -45,16 +44,9 @@ func main() {
 	if err != nil {
 		fail("load enrollment", err)
 	}
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		fail("create the site store", err)
-	}
-	if err := os.Chmod(stateDir, 0o700); err != nil {
-		fail("restrict the site store", err)
-	}
-	store, err := site.OpenStore(stateDir, nil)
-	if err != nil {
-		fail("open the site store", err)
-	}
+	// The store lives in this process. A restart forgets every fence and
+	// any run in progress; a DeviceRecovery restores service to a Device.
+	store := site.NewStore(nil)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	results := site.NewResults(store)
@@ -92,8 +84,9 @@ func main() {
 		logger.Error("shut down the hardware site", "error", err)
 		failed = true
 	}
-	// A worker stopped by shutdown stores no result. Its journal keeps what
-	// it sent, so the next process never sends it again.
+	// A worker stopped by shutdown stores no result, and the next process
+	// starts with an empty store: the operation ends unknown at its deadline
+	// and a DeviceRecovery restores service to the Device.
 	dispatcher.Wait()
 	if failed {
 		os.Exit(1)

@@ -59,7 +59,7 @@ func TestFirstUse(t *testing.T) {
 				old.JournalUID = "other"
 				entries = append(entries, old)
 			case "old directory":
-				must(os.MkdirAll((&Store{root: root}).deviceDir(testDevice), 0700))
+				must(os.MkdirAll((&directory{root: root}).deviceDir(testDevice), 0700))
 			case "journal collision":
 				_, err := initializeJournal(t.Context(), api, entry)
 				must(err)

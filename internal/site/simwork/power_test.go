@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"os"
 	"testing"
 	"time"
 
@@ -26,14 +25,7 @@ const (
 
 func powerRunner(t *testing.T) *site.Runner {
 	t.Helper()
-	root := t.TempDir()
-	if err := os.Chmod(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	store, err := site.OpenStore(root, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := site.NewStore(nil)
 	return &site.Runner{Site: "site-example-a", Store: store, Results: site.NewResults(store), Poll: 10 * time.Millisecond,
 		Access: fixture.Access{Enrollment: fixture.Enrollment{device: {BMCEndpoint: endpoint, SystemUUID: uuid, BMCPublicKeySHA256: key, Disks: []string{"disk-0"}}}},
 		Kinds:  map[string]site.Kind{"DevicePowerOperation": Power{}}}

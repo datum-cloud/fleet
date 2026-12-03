@@ -70,7 +70,7 @@ func TestJournalStatusSubresource(t *testing.T) {
 		t.Fatal(err)
 	}
 	binding := entry.RetainedBinding()
-	store := newStore(t)
+	store := newSharedStore(t)
 	store.binding = &binding
 	store.remote = &kubeJournal{ctx, api, entry.JournalUID}
 	if _, _, err := store.Peek(binding.Device); err != nil {
@@ -207,7 +207,7 @@ func TestJournalCrashHoldsAcrossWorkers(t *testing.T) {
 		}
 	}
 	ctx := t.Context()
-	fixture := newFixture(t, testUUID)
+	fixture := newSharedFixture(t, testUUID)
 	binding := MemberBinding{Device: testDevice, UID: "device-uid", Project: "provider", Cell: fixture.runner.Site}
 	source := fixture.runner.Store
 	dir := source.deviceDir(testDevice)
@@ -231,7 +231,7 @@ func TestJournalCrashHoldsAcrossWorkers(t *testing.T) {
 		t.Fatal("reinitialized enrolled journal")
 	}
 	open := func() (*Store, error) {
-		root := newStore(t).root
+		root := newSharedStore(t).root
 		_, store, err := SelectJournalMember(ctx, api, ledger, root, binding.Project, binding.Cell, testDevice)
 		return store, err
 	}
@@ -326,12 +326,12 @@ func TestJournalCrashHoldsAcrossWorkers(t *testing.T) {
 			_, err = runner.Run(ctx, assignment)
 			if fault == "missing finished outbox" {
 				must(err)
-				must(os.RemoveAll(runner.Results.dir(testDevice)))
+				must(os.RemoveAll(filepath.Join(store.deviceDir(testDevice), "results")))
 			} else if err == nil {
 				t.Fatal("unconfirmed result reported")
 			}
 			if fault == "failed result outbox" {
-				must(os.Remove(runner.Results.dir(testDevice)))
+				must(os.Remove(filepath.Join(store.deviceDir(testDevice), "results")))
 			}
 			api.failUpdate = nil
 			finished, _, _ := unstructured.NestedBool(api.object.Object, "status", "finished")

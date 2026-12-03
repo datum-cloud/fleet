@@ -105,14 +105,7 @@ func TestRunnerBindsEachServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := filepath.Join(dir, "store")
-	if err := os.Mkdir(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	store, err := site.OpenStore(state, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := site.NewStore(nil)
 	runner := config.runner(store, site.NewResults(store), dir, filepath.Join(dir, "key"))
 	kinds, ok := runner.Kinds["DeviceCommissioning"].(hostKinds)
 	if !ok || len(runner.Kinds) != 1 || runner.Site != "example" {

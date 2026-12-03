@@ -184,6 +184,15 @@ type fixture struct {
 	kind   *fakeKind
 }
 
+// newSharedFixture is newFixture on the physical cell's directory store.
+func newSharedFixture(t *testing.T, uuid string) *fixture {
+	t.Helper()
+	f := newFixture(t, uuid)
+	f.runner.Store = newSharedStore(t)
+	f.runner.Results = NewResults(f.runner.Store)
+	return f
+}
+
 func newFixture(t *testing.T, uuid string) *fixture {
 	t.Helper()
 	store := newStore(t)

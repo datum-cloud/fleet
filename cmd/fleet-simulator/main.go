@@ -36,11 +36,10 @@ const maxTokenFileBytes = 4096
 // install and wipe effects go through the site framework's fenced journal.
 // The coordinator reaches it over the site API.
 func main() {
-	var address, stateDir, tokenPath, siteName, enrollmentPath string
+	var address, tokenPath, siteName, enrollmentPath string
 	var discover bool
 	var discoveryInterval time.Duration
 	flag.StringVar(&address, "listen-address", "127.0.0.1:8080", "site API listen address")
-	flag.StringVar(&stateDir, "state-dir", "/var/lib/fleet/site", "the site store's owner-only directory")
 	flag.StringVar(&tokenPath, "runtime-token-file", "", "required file containing the site API bearer token")
 	flag.StringVar(&siteName, "site", "simulator", "this site's name")
 	flag.StringVar(&enrollmentPath, "enrollment-file", "", "required JSON enrollment of the Devices this site serves")
@@ -60,16 +59,9 @@ func main() {
 	if err != nil {
 		fail("load enrollment", err)
 	}
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		fail("create the site store", err)
-	}
-	if err := os.Chmod(stateDir, 0o700); err != nil {
-		fail("restrict the site store", err)
-	}
-	store, err := site.OpenStore(stateDir, nil)
-	if err != nil {
-		fail("open the site store", err)
-	}
+	// The store lives in this process. A restart forgets every fence and
+	// any run in progress; a DeviceRecovery restores service to a Device.
+	store := site.NewStore(nil)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	results := site.NewResults(store)
@@ -120,8 +112,8 @@ func main() {
 		logger.Error("shut down the simulator site", "error", err)
 		failed = true
 	}
-	// Workers stopped by shutdown store no result; the next process
-	// resumes them from the journal.
+	// Workers stopped by shutdown store no result, and the next process
+	// starts with an empty store.
 	dispatcher.Wait()
 	if failed {
 		os.Exit(1)

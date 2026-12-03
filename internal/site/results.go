@@ -4,16 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
-	"sort"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
 )
 
 // Results is the site's copy of each result until the coordinator accepts or
-// rejects it. Results live beside the Device's journal.
+// rejects it. Results live in the store, beside the Device's journal.
 type Results struct{ store *Store }
 
 func NewResults(store *Store) *Results { return &Results{store: store} }
@@ -22,10 +19,6 @@ func NewResults(store *Store) *Results { return &Results{store: store} }
 type Stored struct {
 	Device string             `json:"device"`
 	Result custody.SiteResult `json:"result"`
-}
-
-func (r *Results) dir(device string) string {
-	return filepath.Join(r.store.deviceDir(device), "results")
 }
 
 // Put stores a result, named by its operation UID and fence, unless one is
@@ -45,57 +38,25 @@ func (r *Results) Put(device string, result custody.SiteResult) (custody.SiteRes
 			return result, err
 		}
 	}
-	dir := r.dir(device)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return result, err
-	}
 	data, err := json.Marshal(Stored{Device: device, Result: result})
 	if err != nil {
 		return result, err
 	}
-	file, err := os.CreateTemp(dir, "result.tmp-*")
-	if err != nil {
+	taken, err := r.store.backing.putResult(device, resultName(result), data)
+	if err != nil || !taken {
 		return result, err
 	}
-	defer os.Remove(file.Name())
-	if _, err := file.Write(data); err != nil {
-		file.Close()
-		return result, err
+	stored, found, err := r.Get(device, result.Operation, result.Fence)
+	if err != nil || !found {
+		return result, errors.New("site: a stored result is unreadable")
 	}
-	if err := file.Sync(); err != nil {
-		file.Close()
-		return result, err
-	}
-	if err := file.Close(); err != nil {
-		return result, err
-	}
-	// A hard link creates the name only if it is absent, with its whole
-	// content, so a reader never sees a partial result.
-	if err := os.Link(file.Name(), filepath.Join(dir, resultName(result))); err != nil {
-		if os.IsExist(err) {
-			stored, found, readErr := r.Get(device, result.Operation, result.Fence)
-			if readErr != nil || !found {
-				return result, errors.New("site: a stored result is unreadable")
-			}
-			return stored, nil
-		}
-		return result, err
-	}
-	parent, err := os.Open(dir)
-	if err != nil {
-		return result, err
-	}
-	defer parent.Close()
-	return result, parent.Sync()
+	return stored, nil
 }
 
 // Get returns the stored result for an operation and fence.
 func (r *Results) Get(device string, operation ops.OperationReference, fence int64) (custody.SiteResult, bool, error) {
-	data, err := os.ReadFile(filepath.Join(r.dir(device), resultName(custody.SiteResult{Operation: operation, Fence: fence})))
-	if os.IsNotExist(err) {
-		return custody.SiteResult{}, false, nil
-	}
-	if err != nil {
+	data, found, err := r.store.backing.result(device, resultName(custody.SiteResult{Operation: operation, Fence: fence}))
+	if err != nil || !found {
 		return custody.SiteResult{}, false, err
 	}
 	var stored Stored
@@ -121,24 +82,19 @@ func (r *Results) Get(device string, operation ops.OperationReference, fence int
 }
 
 func resultName(result custody.SiteResult) string {
-	return custody.OperationKey(result.Operation, result.Fence) + ".json"
+	return custody.OperationKey(result.Operation, result.Fence)
 }
 
 func jsonInt(value int64) string { data, _ := json.Marshal(value); return string(data) }
 
-// Pending returns every stored result, oldest file name first.
+// Pending returns every stored result, in a stable order.
 func (r *Results) Pending() ([]Stored, error) {
-	paths, err := filepath.Glob(filepath.Join(r.store.root, "devices", "*", "results", "*.json"))
+	all, err := r.store.backing.results()
 	if err != nil {
 		return nil, err
 	}
-	sort.Strings(paths)
 	var out []Stored
-	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
+	for _, data := range all {
 		var stored Stored
 		if err := json.Unmarshal(data, &stored); err != nil {
 			return nil, errors.New("site: a stored result is unreadable")
@@ -161,10 +117,7 @@ func (r *Results) Pending() ([]Stored, error) {
 // Forget deletes the site's copy of a result after the coordinator accepted
 // it or rejected it for a stale fence.
 func (r *Results) Forget(device string, result custody.SiteResult) error {
-	if err := os.Remove(filepath.Join(r.dir(device), resultName(result))); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
+	return r.store.backing.forgetResult(device, resultName(result))
 }
 
 // Deliver offers every stored result to accept, which reports it to the

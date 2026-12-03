@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 
@@ -46,14 +45,7 @@ func sealedAssignment(t *testing.T, uid string, fence int64) (site.Assignment, s
 // when it matches the admitted inputs, hands it to the worker, and keeps no
 // copy once the result is stored and answered.
 func TestTheSiteAPICarriesAPayloadBesideItsAssignment(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	store, err := site.OpenStore(dir, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := site.NewStore(nil)
 	kind := &seenPayload{seen: make(chan *site.Payload, 4)}
 	results := site.NewResults(store)
 	runner := &site.Runner{Site: "site-example-a", Store: store, Results: results, Access: access{}, Kinds: map[string]site.Kind{"DeviceTestKind": kind}, Payloads: site.StorePayloads{Store: store}, Poll: 10 * time.Millisecond}

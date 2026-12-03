@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -52,14 +51,7 @@ func assignment(t *testing.T) site.Assignment {
 // assignment once, reports the site's fence and stored result, and forgets
 // a result only when the coordinator answers it.
 func TestTheSiteAPI(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	store, err := site.OpenStore(dir, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := site.NewStore(nil)
 	kind := &counting{}
 	results := site.NewResults(store)
 	runner := &site.Runner{Site: "site-example-a", Store: store, Results: results, Access: access{}, Kinds: map[string]site.Kind{"DeviceTestKind": kind}, Poll: 10 * time.Millisecond}

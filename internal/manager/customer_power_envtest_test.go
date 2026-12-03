@@ -100,14 +100,7 @@ func startEnv(t *testing.T) *env {
 	e := &env{t: t, ctx: ctx, admin: admin, enrollment: fixture.Enrollment{}}
 	e.create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})
 
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	e.store, err = site.OpenStore(dir, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	e.store = site.NewStore(nil)
 	runner := &site.Runner{Site: siteName, Store: e.store, Results: site.NewResults(e.store), Access: fixture.Access{Enrollment: e.enrollment},
 		Kinds: map[string]site.Kind{"DeviceInstallation": simwork.Installation{}, "DeviceWipe": simwork.Wipe{}, "DevicePowerOperation": simwork.Power{}}, Poll: 20 * time.Millisecond}
 	dispatcher := &siteapi.Dispatcher{Runner: runner, Context: ctx}
