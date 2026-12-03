@@ -1,8 +1,15 @@
 # syntax=docker/dockerfile:1.7
 # The HTTPS boot diagnostic service: fleet-boot-https and one iPXE loader
 # built from pinned source with an embedded script and one trusted root.
-# Build with hack/boot-https/build-loader; the root comes from the build
-# context named bootroot and is never a placeholder.
+# The root is the committed public certificate build/boot-https/roots/
+# <BOOT_ROOT>.pem, or the build context named bootroot that
+# hack/boot-https/build-loader passes. It is never a placeholder and never
+# a key.
+ARG BOOT_ROOT
+FROM scratch AS bootroot
+ARG BOOT_ROOT
+COPY build/boot-https/roots/${BOOT_ROOT}.pem /root.pem
+
 FROM --platform=$BUILDPLATFORM docker.io/library/debian:bookworm-20251117-slim@sha256:b4aa902587c2e61ce789849cb54c332b0400fe27b1ee33af4669e1f7e7c3e22f AS loader-build
 ARG IPXE_COMMIT=12798ec29aa8a64d8675c4378b99f5fe28447afb
 ARG DEBIAN_SNAPSHOT=20251117T000000Z
@@ -23,6 +30,8 @@ WORKDIR /ipxe/src
 RUN sed "s/@BOOT_ADDRESS@/${BOOT_ADDRESS}/g" /work/diag.ipxe.in > /work/diag.ipxe \
  && bash /work/lint-diag-script /work/diag.ipxe "$BOOT_ADDRESS" \
  && openssl x509 -in /work/root.pem -noout \
+ && test "$(grep -c 'BEGIN CERTIFICATE' /work/root.pem)" = 1 \
+ && ! grep -q 'PRIVATE KEY' /work/root.pem \
  && make -j"$(nproc)" CROSS=x86_64-linux-gnu- bin-x86_64-efi/snponly.efi EMBED=/work/diag.ipxe TRUST=/work/root.pem \
  && mkdir -p /out \
  && cp bin-x86_64-efi/snponly.efi /out/ipxe.efi \

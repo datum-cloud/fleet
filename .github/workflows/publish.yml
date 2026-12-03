@@ -42,6 +42,36 @@ jobs:
       platforms: linux/amd64,linux/arm64
     secrets: inherit
 
+  # The HTTPS boot image bakes in one public root, the staging boot CA's
+  # certificate, so it is published only once that root is committed.
+  boot-https-root:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      present: ${{ steps.root.outputs.present }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: root
+        run: ./hack/boot-https/root-present build/boot-https/roots/staging.pem >> "$GITHUB_OUTPUT"
+
+  publish-boot-https-image:
+    needs: boot-https-root
+    if: needs.boot-https-root.outputs.present == 'true'
+    permissions:
+      id-token: write
+      contents: read
+      packages: write
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.21.0
+    with:
+      image-name: fleet-boot-https
+      dockerfile-path: build/boot-https.Dockerfile
+      platforms: linux/amd64,linux/arm64
+      extra-build-args: |
+        BOOT_ROOT=staging
+        BOOT_ADDRESS=35.236.220.152
+    secrets: inherit
+
   # The plugin images are deployed by config/components/{consumer,provider}-ui-plugin
   # in the same kustomize bundle.
   publish-consumer-ui-plugin-image:
