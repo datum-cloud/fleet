@@ -1,7 +1,7 @@
 // Synthetic Device custody and power operations for fixture builds and tests.
 // Imported lazily behind the fixture flag, so production bundles drop it.
 // a01-01 is free with a history covering each outcome, a01-02 is allocated,
-// and a01-05 is held for a power cycle whose outcome is unknown.
+// and a01-05 has a power cycle running.
 import { LABEL_DEVICE_UID, type DeviceCustody, type DevicePowerOperation, type OperationPhase, type PowerAction, type PowerEvidence } from '../../../shared/fleet-api';
 import { FIXTURE_NAMES, inventoryFixture } from './inventory-fixtures';
 
@@ -18,7 +18,7 @@ const incarnation = (name: string) => ({ [LABEL_DEVICE_UID]: fixtureDevice(name)
 /** `admitted` is the fence custody admitted the operation at; a refusal before admission has none. */
 function operation(device: string, suffix: string, created: number, action: PowerAction, reason: string, status: { phase: OperationPhase; reason?: string; message?: string; evidence?: PowerEvidence; admitted?: number }, creator = 'staff@example.com'): DevicePowerOperation {
   const name = `${device}-power-${suffix}`;
-  const ended = ['Succeeded', 'Failed', 'Cancelled', 'OutcomeUnknown'].includes(status.phase);
+  const ended = ['Succeeded', 'Failed', 'Cancelled'].includes(status.phase);
   return {
     apiVersion: 'fleet.datumapis.com/v1alpha1', kind: 'DevicePowerOperation',
     metadata: { name, namespace: 'default', uid: `synthetic-${name}`, creationTimestamp: at(created), labels: incarnation(device) },
@@ -37,7 +37,7 @@ function operation(device: string, suffix: string, created: number, action: Powe
 const observed = (state: 'On' | 'Off', offset: number) => ({ state, observedAt: at(offset) });
 
 const server = FIXTURE_NAMES.server;
-const held = FIXTURE_NAMES.singleFeedServer;
+const busy = FIXTURE_NAMES.singleFeedServer;
 
 export const fixturePowerOperations: DevicePowerOperation[] = [
   operation(server, 'r7k2q', -20 * MINUTE, 'ForceRestart', 'Hung in firmware during qualification', {
@@ -54,26 +54,26 @@ export const fixturePowerOperations: DevicePowerOperation[] = [
     phase: 'Succeeded', admitted: 3,
     evidence: { requestSentAt: at(-50 * HOUR + 5_000), power: { before: observed('Off', -50 * HOUR + 4_000), after: observed('On', -50 * HOUR + 60_000) } },
   }),
-  operation(held, 'h5j6k', -40 * MINUTE, 'PowerCycle', 'Clear a stuck PCIe device', {
-    phase: 'OutcomeUnknown', reason: 'SiteCouldNotProve', message: 'no reset evidence within 3m0s', admitted: 7,
-    evidence: { requestSentAt: at(-40 * MINUTE + 5_000), power: { before: observed('On', -40 * MINUTE + 4_000) } },
+  operation(busy, 'h5j6k', -MINUTE, 'PowerCycle', 'Clear a stuck PCIe device', {
+    phase: 'Verifying', admitted: 7,
+    evidence: { requestSentAt: at(-MINUTE + 5_000), power: { before: observed('On', -MINUTE + 4_000) } },
   }),
 ];
 
 const custody = (name: string, spec: Partial<DeviceCustody['spec']>): DeviceCustody => ({
   metadata: { name, namespace: 'default', uid: `synthetic-custody-${name}`, labels: incarnation(name) },
-  spec: { deviceRef: { name }, state: 'Verified', holder: { type: 'None' }, fence: 4, ...spec },
+  spec: { deviceRef: { name }, holder: { type: 'None' }, fence: 4, ...spec },
 });
 
-const heldOperation = fixturePowerOperations.find(item => item.metadata.name === `${held}-power-h5j6k`)!;
+const running = fixturePowerOperations.find(item => item.metadata.name === `${busy}-power-h5j6k`)!;
 
 const CUSTODY: Record<string, DeviceCustody> = {
   [server]: custody(server, {}),
   'example-srv-a01-02': custody('example-srv-a01-02', { holder: { type: 'Allocation', allocationRef: { name: 'example-allocation' } } }),
-  [held]: custody(held, {
+  [busy]: custody(busy, {
     holder: { type: 'Service' },
     fence: 7,
-    recoveryHold: { kind: 'DevicePowerOperation', name: heldOperation.metadata.name, fence: heldOperation.status!.admission!.fence, since: heldOperation.status!.finishedAt!, reason: 'SiteCouldNotProve' },
+    activeOperation: { kind: 'DevicePowerOperation', name: running.metadata.name, fence: 7, phase: 'Verifying', admittedAt: at(-MINUTE + 2_000), deadline: at(4 * MINUTE), creator: running.spec.creator },
   }),
 };
 

@@ -32,11 +32,11 @@ describe('powerRequest', () => {
 });
 
 describe('fixture custody', () => {
-  it('covers a free, an allocated and a held Device', () => {
+  it('covers a free, an allocated and a busy Device', () => {
     expect(powerBlock(named(FIXTURE_NAMES.server), { custody: fixtureCustody(FIXTURE_NAMES.server) })).toBeUndefined();
     expect(powerBlock(named(FIXTURE_NAMES.server), { custody: fixtureCustody('example-srv-a01-02') })).toBe('Allocated to a customer');
     // a01-02's own discovery reports a serial mismatch, which the coordinator refuses first.
     expect(powerBlock(named('example-srv-a01-02'), { custody: fixtureCustody('example-srv-a01-02') })).toBe('Identity not matched');
-    expect(powerBlock(named(FIXTURE_NAMES.singleFeedServer), { custody: fixtureCustody(FIXTURE_NAMES.singleFeedServer) })).toMatch(/^Held: DevicePowerOperation /);
+    expect(powerBlock(named(FIXTURE_NAMES.singleFeedServer), { custody: fixtureCustody(FIXTURE_NAMES.singleFeedServer) })).toMatch(/^DevicePowerOperation .* is running$/);
   });
 });

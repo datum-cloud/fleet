@@ -88,8 +88,6 @@ const REASON_WORDS: Record<string, string> = {
   QuotaPending: 'Checking quota',
   QuotaDenied: 'Over quota',
   AuthorizationUnavailable: "Couldn't check access",
-  OutcomeUnknown: 'Checking',
-  EvidenceStale: 'Checking',
   DependenciesPending: 'In progress',
   CleanupBlocked: 'Release delayed',
 };

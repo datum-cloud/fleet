@@ -30,9 +30,9 @@ describe('machinePhase', () => {
     expect(
       machinePhase([
         { type: 'Bound', status: 'True' },
-        { type: 'Ready', status: 'Unknown', reason: 'OutcomeUnknown' },
+        { type: 'Ready', status: 'Unknown', reason: 'DependenciesPending' },
       ])
-    ).toEqual({ phase: 'Bound', reason: 'OutcomeUnknown' });
+    ).toEqual({ phase: 'Bound', reason: 'DependenciesPending' });
   });
 
   it('reports Rejected when Accepted is False', () => {

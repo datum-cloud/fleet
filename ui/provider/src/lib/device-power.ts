@@ -43,7 +43,7 @@ export function offeredActions(device: Device): PowerAction[] {
   return POWER_ACTIONS.filter(action => offered.includes(action));
 }
 
-const running = (operation: DevicePowerOperation) => !['Succeeded', 'Failed', 'Cancelled', 'OutcomeUnknown'].includes(operation.status?.phase ?? 'Pending');
+const running = (operation: DevicePowerOperation) => !['Succeeded', 'Failed', 'Cancelled'].includes(operation.status?.phase ?? 'Pending');
 
 export interface PowerContext {
   custody?: DeviceCustody | null;
@@ -73,11 +73,9 @@ export function powerBlock(device: Device, { custody, custodyError, operations =
   if (custodyError) return custodyError.status === 403 ? 'Custody unreadable' : 'Custody could not be read';
   if (custody === undefined) return 'Checking custody…';
   if (custody === null) return 'No custody record';
-  const { state, holder, recoveryHold, activeOperation } = custody.spec;
-  if (state !== 'Verified') return 'Custody unverified';
+  const { holder, activeOperation } = custody.spec;
   if (holder.type === 'Allocation' || holder.type === 'Release') return 'Allocated to a customer';
   if (holder.type === 'Retired') return 'Retired';
-  if (recoveryHold) return `Held: ${recoveryHold.kind} ${recoveryHold.name} outcome unknown`;
   if (activeOperation) return `${activeOperation.kind} ${activeOperation.name} is running`;
   if (holder.type !== 'None') return 'Held for a staff operation';
   const pending = operations.find(running);
@@ -119,7 +117,7 @@ export function powerRequest(device: Device, action: PowerAction, reason: string
 
 const PHASE_WORDS: Record<string, string> = {
   Pending: 'Pending', Admitted: 'Admitted', Dispatched: 'Sent', Verifying: 'Verifying',
-  Succeeded: 'Succeeded', Failed: 'Refused', Cancelled: 'Cancelled', OutcomeUnknown: 'Outcome unknown',
+  Succeeded: 'Succeeded', Failed: 'Refused', Cancelled: 'Cancelled',
 };
 
 export interface PowerOutcome {
@@ -127,16 +125,13 @@ export interface PowerOutcome {
   tone: Tone | 'progress';
   /** The reason and message: the tooltip and accessible text. */
   reason?: string;
-  /** Set when the outcome is unknown and custody holds the Device for it. */
-  hold?: string;
 }
 
 /**
  * The phase as a word, with its tone. A Failed operation that never sent a
- * command reads "Refused"; one that did reads "Failed". OutcomeUnknown is red
- * and names the recovery hold when custody holds this operation.
+ * command reads "Refused"; one that did reads "Failed".
  */
-export function powerOutcome(operation: DevicePowerOperation, custody?: DeviceCustody | null): PowerOutcome {
+export function powerOutcome(operation: DevicePowerOperation): PowerOutcome {
   const status = operation.status ?? {};
   const phase = status.phase ?? 'Pending';
   const reason = [status.reason, status.message].filter(Boolean).join(' · ') || undefined;
@@ -145,14 +140,6 @@ export function powerOutcome(operation: DevicePowerOperation, custody?: DeviceCu
     case 'Succeeded': return { label: 'Succeeded', tone: undefined, reason };
     case 'Failed': return { label: sent ? 'Failed' : 'Refused', tone: 'danger', reason };
     case 'Cancelled': return { label: status.reason === 'Expired' ? 'Expired' : 'Cancelled', tone: 'warning', reason };
-    case 'OutcomeUnknown': {
-      const held = custody?.spec.recoveryHold;
-      // Custody names a hold by kind, name and the fence it was admitted at; a same-name
-      // operation created later has no admission at that fence, so it is not the held one.
-      const hold = held && held.kind === 'DevicePowerOperation' && held.name === operation.metadata.name && operation.status?.admission?.fence === held.fence
-        ? `Recovery hold since ${held.since}` : undefined;
-      return { label: 'Outcome unknown', tone: 'danger', reason, hold };
-    }
     default: return { label: PHASE_WORDS[phase] ?? phase, tone: 'progress', reason };
   }
 }

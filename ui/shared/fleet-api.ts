@@ -448,7 +448,7 @@ export interface PhysicalRecord {
 export const LABEL_DEVICE_UID = 'fleet.datumapis.com/device-uid';
 
 export type CustodyHolderType = 'None' | 'Allocation' | 'Release' | 'Service' | 'Retired';
-export type OperationPhase = 'Pending' | 'Admitted' | 'Dispatched' | 'Verifying' | 'Succeeded' | 'Failed' | 'Cancelled' | 'OutcomeUnknown';
+export type OperationPhase = 'Pending' | 'Admitted' | 'Dispatched' | 'Verifying' | 'Succeeded' | 'Failed' | 'Cancelled';
 
 export interface OperationReference { kind: string; name: string }
 export interface OperationCreator { username: string; uid?: string }
@@ -457,13 +457,10 @@ export interface DeviceCustody {
   metadata: ObjectMeta;
   spec: {
     deviceRef: { name: string };
-    state: 'Verified' | 'Unverified';
     holder: { type: CustodyHolderType; allocationRef?: LocalReference; openGates?: string[] };
     fence: number;
     activeOperation?: OperationReference & { fence: number; phase: OperationPhase; admittedAt: string; deadline: string; creator: OperationCreator };
     lastResult?: OperationReference & { fence: number; phase: OperationPhase; reason?: string; message?: string; finishedAt: string };
-    recoveryHold?: OperationReference & { fence: number; since: string; reason: string; deadline?: string; retries?: number };
-    conflicts?: string[];
   };
 }
 

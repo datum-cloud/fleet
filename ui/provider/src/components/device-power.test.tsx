@@ -165,10 +165,8 @@ describe('Power control', () => {
   it.each<[string, (device: Device) => void, Api]>([
     ['Allocated to a customer', () => undefined, { custody: custodyWith({ holder: { type: 'Allocation', allocationRef: { name: 'example-allocation' } } }) }],
     ['Allocated to a customer', () => undefined, { custody: custodyWith({ holder: { type: 'Release', allocationRef: { name: 'example-allocation' }, openGates: ['Cleaning'] } }) }],
-    ['Held: DevicePowerOperation example-held outcome unknown', () => undefined, { custody: custodyWith({ holder: { type: 'Service' }, recoveryHold: { kind: 'DevicePowerOperation', name: 'example-held', fence: 3, since: '2026-01-02T03:04:05Z', reason: 'SiteCouldNotProve' } }) }],
     ['DeviceWipe example-wipe is running', () => undefined, { custody: custodyWith({ activeOperation: { kind: 'DeviceWipe', name: 'example-wipe', fence: 5, phase: 'Dispatched', admittedAt: '', deadline: '', creator: { username: 'release', uid: 'r' } } }) }],
     ['Force restart is in progress', () => undefined, { operations: [running] }],
-    ['Custody unverified', () => undefined, { custody: custodyWith({ state: 'Unverified' }) }],
     ['Retired', () => undefined, { custody: custodyWith({ holder: { type: 'Retired' } }) }],
     ['No custody record', () => undefined, { custody: null }],
     ['No custody record', () => undefined, { custody: { ...fixtureCustody(SERVER)!, metadata: { ...fixtureCustody(SERVER)!.metadata, labels: { 'fleet.datumapis.com/device-uid': 'removed-device-uid' } } } }],
@@ -321,7 +319,6 @@ describe('Operations history', () => {
     ['failed after sending', { phase: 'Failed', reason: 'BMCRefused', evidence: { requestSentAt: '2026-01-02T03:04:06Z' } }, 'Failed', 'danger'],
     ['Cancelled Expired', { phase: 'Cancelled', reason: 'Expired', message: 'a staff operation must be admitted within 5m0s' }, 'Expired', 'warning'],
     ['Cancelled', { phase: 'Cancelled', reason: 'Withdrawn' }, 'Cancelled', 'warning'],
-    ['OutcomeUnknown', { phase: 'OutcomeUnknown', reason: 'SiteCouldNotProve' }, 'Outcome unknown', 'danger'],
   ])('shows %s with its tone and reason', async (_, status, label, tone) => {
     stub({ operations: [operation('one', status!.phase!, status)] });
     show(named(SERVER), 'history');
@@ -330,33 +327,6 @@ describe('Operations history', () => {
     expect(result.getAttribute('data-tone') ?? undefined).toBe(tone);
     const reason = [status!.reason, status!.message].filter(Boolean).join(' · ');
     if (reason) expect(result).toHaveAttribute('title', reason);
-  });
-
-  const holdOn = (name: string, fence: number) => ({ ...fixtureCustody(SERVER)!, spec: { ...fixtureCustody(SERVER)!.spec, holder: { type: 'Service' as const }, recoveryHold: { kind: 'DevicePowerOperation', name, fence, since: '2026-01-02T03:10:00Z', reason: 'SiteCouldNotProve' } } });
-
-  it('names the recovery hold on an unknown outcome custody holds, matched by kind, name and admission fence', async () => {
-    const held = operation('held', 'OutcomeUnknown', { reason: 'SiteCouldNotProve', admission: { fence: 3 } });
-    stub({ operations: [held], custody: holdOn('held', 3) });
-    show(named(SERVER), 'history');
-    await waitFor(() => expect(resultOf('held')).toHaveTextContent('Outcome unknown · held'));
-    expect(resultOf('held')).toHaveAttribute('title', 'SiteCouldNotProve\nRecovery hold since 2026-01-02T03:10:00Z');
-  });
-
-  it.each<[string, Partial<NonNullable<DevicePowerOperation['status']>>]>([
-    ['a same-name operation created later, with no admission', {}],
-    ['a same-name operation admitted at another fence', { admission: { fence: 9 } }],
-  ])('does not claim the hold for %s', async (_, admission) => {
-    stub({ operations: [operation('held', 'OutcomeUnknown', { reason: 'SiteCouldNotProve', ...admission })], custody: holdOn('held', 3) });
-    show(named(SERVER), 'history');
-    await waitFor(() => expect(resultOf('held')).toHaveTextContent(/^Outcome unknown\. SiteCouldNotProve$/));
-    expect(resultOf('held')).not.toHaveTextContent(/held/i);
-  });
-
-  it('does not claim a hold for an unknown outcome custody no longer holds', async () => {
-    stub({ operations: [operation('settled', 'OutcomeUnknown', { reason: 'SiteCouldNotProve' })] });
-    show(named(SERVER), 'history');
-    await waitFor(() => expect(resultOf('settled')).toHaveTextContent(/^Outcome unknown\. SiteCouldNotProve$/));
-    expect(resultOf('settled')).not.toHaveTextContent(/held/i);
   });
 
   it('lists action, result, power before and after, creator and reason, newest first', async () => {
@@ -406,12 +376,5 @@ describe('header power fact', () => {
     stub({ operations: [{ ...fixturePowerOperations[0], status: { phase: 'Succeeded', finishedAt: new Date(Date.now() - 2 * 3_600_000).toISOString() } }] });
     show(named(SERVER), 'fact');
     await waitFor(() => expect(screen.getByRole('definition')).toHaveTextContent(/^On$/));
-  });
-
-  it('keeps an unknown outcome while custody holds it', async () => {
-    const held = { ...fixturePowerOperations[0], status: { phase: 'OutcomeUnknown' as const, admission: { fence: 2 }, finishedAt: new Date(Date.now() - 5 * 3_600_000).toISOString() } };
-    stub({ operations: [held], custody: { ...fixtureCustody(SERVER)!, spec: { ...fixtureCustody(SERVER)!.spec, recoveryHold: { kind: 'DevicePowerOperation', name: held.metadata.name, fence: 2, since: held.status.finishedAt, reason: 'SiteCouldNotProve' } } } });
-    show(named(SERVER), 'fact');
-    await waitFor(() => expect(screen.getByRole('definition')).toHaveTextContent('On Force restart · Outcome unknown · held'));
   });
 });
