@@ -29,4 +29,17 @@ refuse no-exit "$(printf '%s\n' "$good" | grep -v '^exit 1$')"
 refuse no-shebang "$(printf '%s\n' "$good" | tail -n +2)"
 refuse empty '#!ipxe'
 refuse not-ipv4 "$good" example.com
-echo "OK: lint-diag-script accepts the shipped script and refuses 13 unsafe variants"
+refuse or-reboot "${good/--timeout 20000 || goto out/--timeout 20000 || reboot}"
+refuse or-poweroff "${good/--timeout 20000 || goto out/--timeout 20000 || poweroff}"
+refuse or-imgload "${good/imgfree ||/imgfree || imgload ran}"
+refuse or-ntp "${good/imgfree ||/imgfree || ntp pool.ntp.org}"
+refuse or-imgverify "${good/imgfree ||/imgfree || imgverify ran sig}"
+refuse sleep-or-reboot "${good/sleep 10 ||/sleep 10 || reboot}"
+refuse and-shell "$(printf '%s\n' "$good" | sed 's/^imgfree ||$/imgfree \&\& shell/')"
+refuse goto-elsewhere "${good/|| goto out/|| goto elsewhere}"
+refuse continuation "${good/imgfree ||/imgfree || \\
+shell}"
+# shellcheck disable=SC2016
+refuse echo-substitution "$(printf '%s\n' "$good" | sed 's/^echo ====/echo ${net0\/mac} ====/')"
+refuse single-pipe "${good/imgfree ||/imgfree | shell}"
+echo "OK: lint-diag-script accepts the shipped script and refuses 24 unsafe variants"
