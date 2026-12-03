@@ -96,6 +96,76 @@ func TestItPrintsWhatCustodyComputes(t *testing.T) {
 			t.Fatal("printed SSH approval")
 		}
 	})
+	t.Run("diagnostic request needs a passing preflight record", func(t *testing.T) {
+		diagPlan := plan.DeepCopyObject().(*ops.DeviceCommissioningPlan)
+		diagPlan.Spec.Content.BurnIn.Method = ops.HTTPSBootDiagnostic
+		path := write("diag.json", diagPlan)
+		now := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
+		good := func() map[string]any {
+			return map[string]any{"deviceUID": string(device.UID), "recordedBy": "person@example.com", "recordedAt": now.Add(-10 * time.Minute).Format(time.RFC3339),
+				"checks": map[string]any{"secureBoot": "Disabled", "httpBootAttribute": "Enabled", "pendingBIOSSettings": 0, "bmcClockOffsetSeconds": 3, "hostClockOffsetSeconds": -2,
+					"bootOverrideEnabled": "Disabled", "httpBootURI": "Empty", "bootOrder": []string{"Boot0000", "Boot0001"}, "bootNext": "", "hostOS": "Up"}}
+		}
+		commission := func(args ...string) error {
+			out.Reset()
+			return runAt(append([]string{"commission", "--plan", path, "--device", deviceFile, "--username", "operator", "--reason", "diagnose"}, args...), &out, now)
+		}
+		if err := commission(); err == nil {
+			t.Fatal("printed a diagnostic without a preflight record")
+		}
+		record := write("preflight.json", good())
+		if err := commission("--preflight", record); err != nil {
+			t.Fatal(err)
+		}
+		var diag ops.DeviceCommissioning
+		if err := json.Unmarshal(out.Bytes(), &diag); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reason := diag.Spec.Authority.ServiceRequest.Reason; reason != custody.WithPreflight("diagnose", data) || !custody.PreflightNamed(reason) {
+			t.Fatalf("reason %q does not name the record", reason)
+		}
+		if err := run([]string{"approval", "--plan", path, "--username", "owner"}, &out); err == nil {
+			t.Fatal("printed a diagnostic approval")
+		}
+		if err := run([]string{"commission", "--plan", planFile, "--device", deviceFile, "--username", "operator", "--reason", "intake", "--preflight", record}, &out); err == nil {
+			t.Fatal("accepted a preflight record for another method")
+		}
+		failing := map[string]func(map[string]any){
+			"other Device":   func(r map[string]any) { r["deviceUID"] = "00000000-0000-4000-8000-000000000d02" },
+			"no person":      func(r map[string]any) { r["recordedBy"] = "" },
+			"stale":          func(r map[string]any) { r["recordedAt"] = now.Add(-3 * time.Hour).Format(time.RFC3339) },
+			"future":         func(r map[string]any) { r["recordedAt"] = now.Add(time.Hour).Format(time.RFC3339) },
+			"no time":        func(r map[string]any) { delete(r, "recordedAt") },
+			"unknown field":  func(r map[string]any) { r["skipped"] = true },
+			"secure boot on": func(r map[string]any) { r["checks"].(map[string]any)["secureBoot"] = "Enabled" },
+			"attribute off":  func(r map[string]any) { r["checks"].(map[string]any)["httpBootAttribute"] = "Disabled" },
+			"pending BIOS":   func(r map[string]any) { r["checks"].(map[string]any)["pendingBIOSSettings"] = 1 },
+			"BMC clock":      func(r map[string]any) { r["checks"].(map[string]any)["bmcClockOffsetSeconds"] = 61 },
+			"host clock":     func(r map[string]any) { r["checks"].(map[string]any)["hostClockOffsetSeconds"] = -61 },
+			"override":       func(r map[string]any) { r["checks"].(map[string]any)["bootOverrideEnabled"] = "Once" },
+			"URI set":        func(r map[string]any) { r["checks"].(map[string]any)["httpBootURI"] = "https://198.51.100.1/x.efi" },
+			"no BootOrder":   func(r map[string]any) { r["checks"].(map[string]any)["bootOrder"] = []string{} },
+			"host down":      func(r map[string]any) { r["checks"].(map[string]any)["hostOS"] = "Unknown" },
+			"unknown check":  func(r map[string]any) { r["checks"].(map[string]any)["skipped"] = "yes" },
+		}
+		for _, check := range []string{"secureBoot", "httpBootAttribute", "pendingBIOSSettings", "bmcClockOffsetSeconds", "hostClockOffsetSeconds", "bootOverrideEnabled", "httpBootURI", "bootOrder", "bootNext", "hostOS"} {
+			failing["missing "+check] = func(r map[string]any) { delete(r["checks"].(map[string]any), check) }
+		}
+		for name, mutate := range failing {
+			r := good()
+			mutate(r)
+			if err := commission("--preflight", write("bad.json", r)); err == nil {
+				t.Errorf("%s: printed a diagnostic", name)
+			}
+			if out.Len() != 0 {
+				t.Errorf("%s: printed output", name)
+			}
+		}
+	})
 	// A plan written by hand, without the server's UID and generation, would
 	// name an approval that qualifies nothing.
 	bare := write("bare.json", &ops.DeviceCommissioningPlan{ObjectMeta: metav1.ObjectMeta{Name: "example-plan"}, Spec: plan.Spec})

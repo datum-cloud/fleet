@@ -34,6 +34,9 @@ const (
 	ReasonPlanNotCurrent   = "PlanNotCurrent"
 	ReasonPlanMismatch     = "PlanMismatch"
 	ReasonDeviceNotActive  = "DeviceNotActive"
+	// ReasonPreflightNotRecorded refuses a diagnostic whose reason does not
+	// name a manual preflight record.
+	ReasonPreflightNotRecorded = "PreflightNotRecorded"
 )
 
 // Reasons a Device has no current plan.
@@ -180,6 +183,7 @@ func DeviceCommissioningKind() Kind {
 			{Name: ReasonPlanNotCurrent, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonPlanMismatch, RaisedBy: RaisedByBoth},
 			{Name: ReasonDeviceNotActive, RaisedBy: RaisedByCoordinator},
+			{Name: ReasonPreflightNotRecorded, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonBootInterfaceUnknown, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonDeliveryNotOffered, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonTargetUnsupported, RaisedBy: RaisedByWorker},
@@ -208,6 +212,9 @@ func checkCommissioning(ctx context.Context, admission *Admission) *Refusal {
 	method := commissioning.Spec.Plan.Content.BurnIn.Method
 	if method != "" && !ops.RunningHostBound(method) {
 		return refuse(ReasonPlanMismatch, "unknown burn-in method")
+	}
+	if request := commissioning.Spec.Authority.ServiceRequest; method == ops.HTTPSBootDiagnostic && (request == nil || !PreflightNamed(request.Reason)) {
+		return refuse(ReasonPreflightNotRecorded, "a diagnostic's reason must end with %q and the SHA-256 of the manual preflight record", preflightPrefix)
 	}
 	if method == "" && !hasBootInterface(admission.Device) {
 		return refuse(ReasonBootInterfaceUnknown, "the Device records no interface %q with a MAC address", CommissioningBootInterface)

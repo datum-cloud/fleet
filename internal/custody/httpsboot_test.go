@@ -22,7 +22,7 @@ func TestHTTPSBootDiagnosticAdmitsOnTheBoundMember(t *testing.T) {
 	plan := &ops.DeviceCommissioningPlan{ObjectMeta: metav1.ObjectMeta{Name: "diag-plan", Namespace: "default"}, Spec: ops.DeviceCommissioningPlanSpec{Creator: ops.Creator{Username: staffUser, UID: "staff"}, DeviceSelector: metav1.LabelSelector{MatchLabels: device.Labels}, Content: planContent(time.Minute), EvidenceLifetime: metav1.Duration{Duration: time.Hour}}}
 	plan.Spec.Content.BurnIn.Method = ops.HTTPSBootDiagnostic
 	h.create(plan)
-	operation, err := NewCommissioning(device, plan, plan.Spec.Creator, "diagnose")
+	operation, err := NewCommissioning(device, plan, plan.Spec.Creator, WithPreflight("diagnose", []byte("record")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,6 +37,48 @@ func TestHTTPSBootDiagnosticAdmitsOnTheBoundMember(t *testing.T) {
 	encoded, _ := json.Marshal(binding)
 	if status.Snapshot == nil || status.Snapshot.Extra[RunningHostBindingKey] != string(encoded) {
 		t.Fatal("the diagnostic was not admitted on the pinned member binding")
+	}
+}
+
+func TestHTTPSBootDiagnosticRefusedWithoutPreflight(t *testing.T) {
+	h := startEnv(t)
+	device := h.verified("unchecked-host", uid(421), testKeyA)
+	device.Labels = map[string]string{runningHostTargetLabel: string(device.UID)}
+	device.Spec.BMC.Endpoint = "https://192.0.2.1:443"
+	if err := h.admin.Update(h.ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	h.discover(device, testKeyA, h.clock.Now())
+	plan := &ops.DeviceCommissioningPlan{ObjectMeta: metav1.ObjectMeta{Name: "unchecked-plan", Namespace: "default"}, Spec: ops.DeviceCommissioningPlanSpec{Creator: ops.Creator{Username: staffUser, UID: "staff"}, DeviceSelector: metav1.LabelSelector{MatchLabels: device.Labels}, Content: planContent(time.Minute), EvidenceLifetime: metav1.Duration{Duration: time.Hour}}}
+	plan.Spec.Content.BurnIn.Method = ops.HTTPSBootDiagnostic
+	h.create(plan)
+	operation, err := NewCommissioning(device, plan, plan.Spec.Creator, "diagnose; preflight sha256:not-a-digest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.create(operation)
+	binding := ops.RunningHostBinding{Cell: testSite, DeviceName: device.Name, DeviceUID: string(device.UID), JournalUID: uid(423), JournalBindingID: testKeyA, BMCEndpoint: device.Spec.BMC.Endpoint, SystemID: "System-1", SystemUUID: device.Spec.Identity.SystemUUID, BMCPin: testKeyA, BMCSecret: ops.PinnedSecretReference{Namespace: "bmc", Name: "host", UID: uid(424)}, Endpoint: "192.0.2.2:22", HostFingerprint: "SHA256:" + strings.Repeat("A", 43), KeyFingerprint: "SHA256:" + strings.Repeat("B", 42) + "A", SSHSecret: ops.PinnedSecretReference{Namespace: "fleet-running-host-ssh", Name: "host", UID: uid(425)}}
+	h.coord.Sites = pinnedPhysicalSites{h.sites, &RunningHostAuthority{UID: uid(426), Binding: binding}}
+	h.settle(device.Name)
+	h.requirePhase(operation, ops.PhaseFailed, ReasonPreflightNotRecorded)
+	if custody := h.custody(device.Name); custody.Spec.ActiveOperation != nil || custody.Spec.RecoveryHold != nil {
+		t.Fatalf("a refused diagnostic changed custody: %+v", custody.Spec)
+	}
+}
+
+func TestPreflightNamed(t *testing.T) {
+	for reason, want := range map[string]bool{
+		WithPreflight("diagnose", []byte("record")): true,
+		"diagnose": false,
+		"; preflight sha256:" + strings.Repeat("a", 64):                           false,
+		"diagnose; preflight sha256:" + strings.Repeat("A", 64):                   false,
+		"diagnose; preflight sha256:" + strings.Repeat("a", 63):                   false,
+		"diagnose; preflight sha256:" + strings.Repeat("a", 64) + " and more":     false,
+		"diagnose; preflight sha256:" + strings.Repeat("a", 64) + "\nsecond line": false,
+	} {
+		if PreflightNamed(reason) != want {
+			t.Errorf("PreflightNamed(%q) = %v", reason, !want)
+		}
 	}
 }
 
@@ -57,7 +99,7 @@ func TestHTTPSBootDiagnosticRefusedWhileHeld(t *testing.T) {
 	if err := h.admin.Update(h.ctx, custody); err != nil {
 		t.Fatal(err)
 	}
-	operation, err := NewCommissioning(device, plan, plan.Spec.Creator, "diagnose-held")
+	operation, err := NewCommissioning(device, plan, plan.Spec.Creator, WithPreflight("diagnose-held", []byte("record")))
 	if err != nil {
 		t.Fatal(err)
 	}
