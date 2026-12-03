@@ -132,6 +132,9 @@ func (s *Store) retainCommissioning(ctx context.Context, assignment Assignment, 
 		}
 	}()
 	return s.lockedContext(ctx, assignment.Device, func(state *deviceState) (bool, error) {
+		if strings.HasPrefix(state.Claim, approvalClaimPrefix) || s.approvalIdentity != nil {
+			return false, errJournalHeld
+		}
 		if s.binding.EnrollmentID != "" {
 			if s.memberLedger == "" {
 				return false, errors.New("site: missing member ledger")
@@ -218,13 +221,16 @@ func (s *Store) retainCommissioning(ctx context.Context, assignment Assignment, 
 // fences after a restart. Each Device has its own directory, lock and state
 // file, so work on one Device never waits for another.
 type Store struct {
-	claim        string
-	remote       *kubeJournal
-	memberLedger string
-	stateFlock   func(int, int) error
-	binding      *MemberBinding
-	root         string
-	now          func() time.Time
+	approvalIdentity  *journalIdentity
+	approvalAuthorize func(context.Context) error
+	inspectionOnly    bool
+	claim             string
+	remote            *kubeJournal
+	memberLedger      string
+	stateFlock        func(int, int) error
+	binding           *MemberBinding
+	root              string
+	now               func() time.Time
 }
 
 type MemberBinding struct {

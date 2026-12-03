@@ -2168,6 +2168,30 @@ spec:
                     type: string
                     pattern: ^sha256:[0-9a-f]{64}$
                 required: [name, generation, digest]
+              runningHostSSH:
+                type: object
+                required: [cell, deviceName, deviceUID, journalUID, journalBindingID, bmcEndpoint, systemID, systemUUID, bmcPin, bmcSecret, endpoint, hostFingerprint, keyFingerprint, sshSecret]
+                properties:
+                  cell: {type: string, minLength: 1, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
+                  deviceName: {type: string, minLength: 1, maxLength: 253}
+                  deviceUID: {type: string, minLength: 1, maxLength: 128}
+                  journalUID: {type: string, minLength: 1, maxLength: 128}
+                  journalBindingID: {type: string, pattern: '^[0-9a-f]{64}$'}
+                  bmcEndpoint: {type: string, minLength: 1, maxLength: 512}
+                  systemID: {type: string, minLength: 1, maxLength: 253}
+                  systemUUID: {type: string, minLength: 36, maxLength: 36}
+                  bmcPin: {type: string, pattern: '^[0-9a-f]{64}$'}
+                  bmcSecret: &ownerPinnedSecret
+                    type: object
+                    required: [namespace, name, uid]
+                    properties:
+                      namespace: {type: string, minLength: 1, maxLength: 63}
+                      name: {type: string, minLength: 1, maxLength: 253}
+                      uid: {type: string, minLength: 1, maxLength: 128}
+                  endpoint: {type: string, minLength: 1, maxLength: 512}
+                  hostFingerprint: {type: string, pattern: '^SHA256:[A-Za-z0-9+/]{43}$'}
+                  keyFingerprint: {type: string, pattern: '^SHA256:[A-Za-z0-9+/]{43}$'}
+                  sshSecret: *ownerPinnedSecret
             required:
             - creator
             - planRef

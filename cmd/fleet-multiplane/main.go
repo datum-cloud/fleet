@@ -76,7 +76,7 @@ func run() error {
 	if *launch != "" && (memberProfile != "commissioning" || os.Args[1] != "site-worker") {
 		return errors.New("launch identity requires a member worker")
 	}
-	if memberProfile != "" && (memberProfile != "commissioning" || (os.Args[1] != "site-worker" && os.Args[1] != "site-observer") || !redfishMode() || *kubeconfig != "" || ledger == "" || *handoff == "" || *cell == "" || *cell != os.Getenv("FLEET_COMMISSIONING_CELL")) {
+	if memberProfile != "" && (memberProfile != "commissioning" || (os.Args[1] != "site-worker" && os.Args[1] != "site-observer") || !redfishMode() || *kubeconfig != "" || *handoff == "" || *cell == "" || *cell != os.Getenv("FLEET_COMMISSIONING_CELL")) {
 		return errors.New("unsupported member command or enrollment")
 	}
 	switch os.Args[1] {
@@ -174,6 +174,9 @@ func run() error {
 	var store *site.Store
 	cellView := &coordination.Cell{API: api, Namespace: coordinationNamespace, Name: *cell, LaunchAccount: *launch}
 	if memberProfile == "commissioning" {
+		if ledger == "" && os.Getenv("FLEET_BURNIN_METHOD") != "RunningHostSSH" {
+			return errors.New("ledger-free commissioning requires RunningHostSSH")
+		}
 		cellView.KubernetesJournal = true
 		store, err = cellView.SelectMember(ctx, *handoff, ledger, os.Getenv("FLEET_SITE_STATE"), os.Getenv("FLEET_SITE_PROJECT"), os.Args[1] == "site-observer")
 	} else {

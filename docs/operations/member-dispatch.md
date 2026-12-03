@@ -52,6 +52,19 @@ with hardware access. The worker rechecks the handoff during locked admission.
 
 For SSH, the reviewer also needs direct GET of the selected DeviceCommissioningJournal (no write or Secret access). In the dedicated `fleet-running-host-ssh` namespace it grants an exact-name GET only for a current RunningHostSSH commissioning handoff with a claimed journal and outstanding `ssh-burnin` intent. Use the trusted member image's default entrypoint, a single container with the exact worker args shown above, no init or ephemeral containers, and an explicit literal `FLEET_BURNIN_METHOD=RunningHostSSH`. Enforce the image, Pod and token policy at admission; webhook authorization cannot secure an untrusted image or prevent a kubelet mounting a Secret. Exclude all other Secret readers from this namespace. Configure API auditing at metadata level only. The worker rechecks the route around its GET, checks Secret UID and client public-key pin in memory, then verifies the server host key during SSH authentication.
 
+For **approval-bound** launches, configure the authorization webhook to also
+match the worker namespace's requests for the virtual resource
+`runninghostapprovals.coordination.fleet.datumapis.com` and its `sshintent`
+subresource. No CRD or RBAC grant for that resource is needed or permitted.
+The worker creates a `SelfSubjectAccessReview` for `get`, version `v1alpha1`,
+with the coordination namespace and exact handoff name; the API server supplies
+the authenticated Pod identity. The issuer checks the live provider binding,
+handoff, account, Pod and journal; `sshintent` additionally requires the current
+claim's outstanding SSH intent. Use fail-closed webhook ordering and disable
+both allowed and denied decision caching. Do not match the review creation
+itself. The exact BMC Secret GET requires the active claim; the exact SSH Secret
+GET also requires SSH intent. Workers have no provider credentials.
+
 Kubernetes authorizes Secret GETs by **name**, not returned UID. The site must
 prevent replacement or reassignment of the named Secret while a decision is
 live. Revoke access and quiesce outstanding reads and workers before replacing
@@ -67,3 +80,11 @@ this in staging by copying the lab dispatcher.
 
 Offline checks: `go test -race ./cmd/fleet-member-dispatch ./cmd/fleet-multiplane
 ./internal/coordination ./internal/site/...` and `bash hack/validate-doc-links.sh`.
+
+`TestApprovalWorkerBurnInAndRestart` starts with an unclaimed member journal and
+checks that the issuer denies the SSH Secret before intent and after completion.
+The worker uses a loopback SSH peer and Redfish simulator. The observer reads
+the existing result outbox and the hub consumes simulated reflection: verified
+shutdown delivers success; unreadable power state delivers `OutcomeUnknown`
+without evidence. A fresh worker cannot repeat either effect. A journal receipt
+alone cannot restore a missing outbox.

@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	kubejson "k8s.io/apimachinery/pkg/util/json"
 	"k8s.io/client-go/dynamic"
+	kubeclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/site"
@@ -26,13 +27,16 @@ var ErrNotDelivered = errors.New("coordination: the handoff is not an assignment
 // read only its own handoff; the observer is the only writer of handoff
 // status, and reports only what the site store holds.
 type Cell struct {
-	LaunchAccount     string
-	KubernetesJournal bool
-	Enrollment        *site.MemberEnrollment
-	memberLedger      string
-	MemberHandoff     string
-	ReadBoot          func(context.Context) (*CommissioningBoot, error)
-	fixtureSeeds      bool // Enabled only by in-package tests; never configurable by a deployment.
+	ApprovalBMCNamespace string
+	ApprovalProviders    map[string]kubeclient.Reader
+	LaunchAccount        string
+	KubernetesJournal    bool
+	Enrollment           *site.MemberEnrollment
+	memberLedger         string
+	MemberHandoff        string
+	approval             *approvalSelection
+	ReadBoot             func(context.Context) (*CommissioningBoot, error)
+	fixtureSeeds         bool // Enabled only by in-package tests; never configurable by a deployment.
 
 	API       dynamic.Interface
 	Namespace string
@@ -77,7 +81,11 @@ func (c *Cell) assignment(object *unstructured.Unstructured) (site.Assignment, S
 	if c.Member != nil && (c.Member.Cell != c.Name || !c.Member.Accepts(assignment)) {
 		return site.Assignment{}, spec, ErrNotDelivered
 	}
-	if e := c.Enrollment; e != nil && (c.Member == nil || *c.Member != e.RetainedBinding() || !e.AcceptsSnapshot(assignment)) {
+	if c.approval != nil {
+		if c.MemberHandoff != object.GetName() || c.Namespace != object.GetNamespace() || c.approval.uid != string(object.GetUID()) || c.approval.digest != Digest(spec.AssignmentJSON) || c.Enrollment == nil || *c.Enrollment != c.approval.entry || c.Member == nil || *c.Member != c.approval.entry.Binding {
+			return site.Assignment{}, spec, ErrNotDelivered
+		}
+	} else if e := c.Enrollment; e != nil && (c.Member == nil || *c.Member != e.RetainedBinding() || !e.AcceptsSnapshot(assignment)) {
 		return site.Assignment{}, spec, ErrNotDelivered
 	}
 	return assignment, spec, nil
@@ -95,7 +103,22 @@ func (c *Cell) SelectMember(ctx context.Context, name, ledger, root, project str
 	}
 	var entry site.MemberEnrollment
 	var store *site.Store
+	if spec.AssignmentJSON != "" {
+		assignment, _, err := c.assignment(obj)
+		if err != nil {
+			return nil, err
+		}
+		if _, bound := assignment.Snapshot.Extra[custody.RunningHostApprovalUIDKey]; bound {
+			if ledger != "" || obj.GetName() != name {
+				return nil, ErrNotDelivered
+			}
+			return c.selectApproval(ctx, obj, spec, assignment, root, project, observer)
+		}
+	}
 	if c.KubernetesJournal {
+		if ledger == "" {
+			return nil, ErrNotDelivered
+		}
 		entry, store, err = site.SelectJournalMember(ctx, c.API.Resource(site.JournalResource).Namespace(c.Namespace), ledger, root, project, c.Name, spec.Device)
 	} else {
 		entry, store, err = site.SelectMember(ledger, root, project, c.Name, spec.Device)
@@ -127,6 +150,12 @@ func (c *Cell) SelectMember(ctx context.Context, name, ledger, root, project str
 }
 
 func (c *Cell) revalidateMember(store *site.Store) error {
+	if c.approval != nil {
+		if !store.BoundTo(c.approval.entry.Binding) || c.Enrollment == nil || *c.Enrollment != c.approval.entry {
+			return ErrNotDelivered
+		}
+		return nil
+	}
 	if c.Enrollment == nil {
 		return nil
 	}
@@ -147,6 +176,9 @@ func (c *Cell) Work(ctx context.Context, name string, runner *site.Runner) error
 }
 
 func (c *Cell) WorkWithRunner(ctx context.Context, name string, store *site.Store, configure func() (*site.Runner, error)) error {
+	if c.approval != nil && c.approval.observer {
+		return ErrNotDelivered
+	}
 	if c.Member != nil && c.MemberHandoff != "" && c.MemberHandoff != name {
 		return ErrNotDelivered
 	}
@@ -159,7 +191,12 @@ func (c *Cell) WorkWithRunner(ctx context.Context, name string, store *site.Stor
 		return err
 	}
 	var recheck func(context.Context) error
-	if c.LaunchAccount != "" {
+	if c.approval != nil {
+		recheck = func(ctx context.Context) error { return c.checkApproval(ctx, false) }
+		if err := recheck(ctx); err != nil {
+			return err
+		}
+	} else if c.LaunchAccount != "" {
 		if c.Enrollment == nil {
 			return ErrNotDelivered
 		}
@@ -308,6 +345,9 @@ func (c *Cell) Publish(ctx context.Context, object *unstructured.Unstructured, s
 }
 
 func (c *Cell) publish(ctx context.Context, object *unstructured.Unstructured, store *site.Store, results *site.Results, declared *DeliveryDeclaration) error {
+	if c.approval != nil && (!c.approval.observer || object.GetName() != c.MemberHandoff || object.GetLabels()[RoleLabel] != RoleAssignment) {
+		return ErrNotDelivered
+	}
 	if err := c.revalidateMember(store); err != nil {
 		return err
 	}
@@ -397,7 +437,9 @@ func (c *Cell) Observe(ctx context.Context, interval time.Duration, store *site.
 	for {
 		if c.Member != nil {
 			names := []string{ReportName(c.Member.Device)}
-			if c.MemberHandoff != "" {
+			if c.approval != nil {
+				names = []string{c.MemberHandoff}
+			} else if c.MemberHandoff != "" {
 				names = append(names, c.MemberHandoff)
 			}
 			for _, name := range names {

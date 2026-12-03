@@ -33,6 +33,25 @@ func (c *Cell) DesiredLaunches(ctx context.Context, ledger, project string) ([]M
 		return nil, err
 	}
 	desired := []MemberLaunch{}
+	if c.ApprovalProviders != nil {
+		if ledger != "" {
+			return nil, ErrNotDelivered
+		}
+		for _, object := range objects.Items {
+			launch, err := c.CurrentLaunch(ctx, "", project, object.GetName())
+			if errors.Is(err, ErrNotDelivered) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if launch.UID != string(object.GetUID()) {
+				return nil, ErrNotDelivered
+			}
+			desired = append(desired, launch)
+		}
+		return desired, nil
+	}
 	err = site.WithPublishedMembers(ledger, project, c.Name, func(entries map[string]site.MemberEnrollment) error {
 		for _, object := range objects.Items {
 			live, err := c.api().Get(ctx, object.GetName(), metav1.GetOptions{})
@@ -100,6 +119,13 @@ func (c *Cell) launch(object *unstructured.Unstructured, entry site.MemberEnroll
 // CurrentLaunch uses the first GET only as a lookup hint. The second GET and
 // binding check run under the read-only ledger publication lock.
 func (c *Cell) CurrentLaunch(ctx context.Context, ledger, project, name string) (MemberLaunch, error) {
+	if c.ApprovalProviders != nil {
+		if ledger != "" {
+			return MemberLaunch{}, ErrNotDelivered
+		}
+		launch, _, _, err := c.approvalLaunch(ctx, project, name)
+		return launch, err
+	}
 	obj, err := c.api().Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return MemberLaunch{}, err
@@ -123,16 +149,31 @@ func (c *Cell) CurrentLaunch(ctx context.Context, ledger, project, name string) 
 	return launch, err
 }
 
+const ApprovalReviewResource = "runninghostapprovals"
+
+func ApprovalReviewAttributes(namespace, handoff string, sshIntent bool) *auth.ResourceAttributes {
+	attrs := &auth.ResourceAttributes{Group: Resource.Group, Version: Resource.Version, Resource: ApprovalReviewResource, Namespace: namespace, Name: handoff, Verb: "get"}
+	if sshIntent {
+		attrs.Subresource = "sshintent"
+	}
+	return attrs
+}
+
 // AllowsCredential is a one-request grant. No reusable RBAC binding exists.
 func (c *Cell) AllowsCredential(ctx context.Context, ledger, project, workerNamespace string, request auth.SubjectAccessReviewSpec) bool {
 	attrs := request.ResourceAttributes
 	prefix := "system:serviceaccount:" + workerNamespace + ":"
 	account, ok := strings.CutPrefix(request.User, prefix)
-	if !ok || workerNamespace == "" || attrs == nil || request.NonResourceAttributes != nil || attrs.Verb != "get" || attrs.Group != "" || attrs.Resource != "secrets" || attrs.Subresource != "" || attrs.Namespace == "" || attrs.Name == "" {
+	if !ok || workerNamespace == "" || attrs == nil || request.NonResourceAttributes != nil || attrs.Verb != "get" || attrs.Namespace == "" || attrs.Name == "" {
 		return false
 	}
 	name, _, ok := strings.Cut(account, ".")
 	if !ok || !strings.HasPrefix(name, "op-") || len(name) != 43 {
+		return false
+	}
+	secret := attrs.Group == "" && (attrs.Version == "" || attrs.Version == "v1") && attrs.Resource == "secrets" && attrs.Subresource == ""
+	virtual := attrs.Group == Resource.Group && attrs.Version == Resource.Version && attrs.Resource == ApprovalReviewResource && attrs.Namespace == c.Namespace && attrs.Name == name && (attrs.Subresource == "" || attrs.Subresource == "sshintent")
+	if !secret && !(virtual && c.ApprovalProviders != nil) {
 		return false
 	}
 	podNames, podUIDs := request.Extra["authentication.kubernetes.io/pod-name"], request.Extra["authentication.kubernetes.io/pod-uid"]
@@ -147,6 +188,38 @@ func (c *Cell) AllowsCredential(ctx context.Context, ledger, project, workerName
 	phase, _, _ := unstructured.NestedString(pod.Object, "status", "phase")
 	if actual != account || phase != "Running" {
 		return false
+	}
+	if c.ApprovalProviders != nil {
+		if ledger != "" || !sshWorkerPod(pod, c.Name, name, account) {
+			return false
+		}
+		launch, assignment, binding, err := c.approvalLaunch(ctx, project, name)
+		if err != nil || launch.Account != account {
+			return false
+		}
+		member := site.MemberBinding{Project: project, Cell: c.Name, Device: assignment.Device, UID: binding.DeviceUID, EnrollmentID: binding.JournalBindingID}
+		journal := c.API.Resource(site.JournalResource).Namespace(c.Namespace)
+		check := func() bool {
+			switch {
+			case virtual && attrs.Subresource == "":
+				return true
+			case virtual && attrs.Subresource == "sshintent", secret && attrs.Namespace == binding.SSHSecret.Namespace && attrs.Name == binding.SSHSecret.Name:
+				return site.CheckBoundSSHIntent(ctx, journal, member, binding.JournalUID, assignment) == nil
+			case secret && attrs.Namespace == binding.BMCSecret.Namespace && attrs.Name == binding.BMCSecret.Name:
+				return site.CheckBoundBMCClaim(ctx, journal, member, binding.JournalUID, assignment) == nil
+			default:
+				return false
+			}
+		}
+		if !check() {
+			return false
+		}
+		live, err := c.API.Resource(schema.GroupVersionResource{Version: "v1", Resource: "pods"}).Namespace(workerNamespace).Get(ctx, podNames[0], metav1.GetOptions{})
+		if err != nil || live.GetUID() != pod.GetUID() || live.GetResourceVersion() != pod.GetResourceVersion() || live.GetDeletionTimestamp() != nil {
+			return false
+		}
+		last, _, current, err := c.approvalLaunch(ctx, project, name)
+		return err == nil && last == launch && current == binding && check() && c.now().Before(launch.Deadline) && ctx.Err() == nil
 	}
 	launch, err := c.CurrentLaunch(ctx, ledger, project, name)
 	if err != nil || launch.Account != account || !c.now().Before(launch.Deadline) {
@@ -200,6 +273,12 @@ func sshWorkerPod(pod *unstructured.Unstructured, cell, handoff, account string)
 }
 
 func (c *Cell) CheckWorkerSSH(ctx context.Context, entry site.MemberEnrollment) error {
+	if c.approval != nil {
+		if c.approval.entry != entry {
+			return ErrNotDelivered
+		}
+		return c.checkApproval(ctx, true)
+	}
 	return c.checkSSH(ctx, c.memberLedger, entry.Binding.Project, c.MemberHandoff, c.LaunchAccount, func(current site.MemberEnrollment) bool { return current == entry })
 }
 

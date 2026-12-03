@@ -350,12 +350,12 @@ func (r *Runner) acquire(ctx context.Context, assignment Assignment) (*runLock, 
 	}
 	// Nothing below the new fence may run, so no payload below it is read
 	// again: a recovery or a newer operation removes them.
-	if recoveryDigest == "" && r.Payloads != nil {
+	if recoveryDigest == "" && r.Store.approvalIdentity == nil && r.Payloads != nil {
 		if err := r.Payloads.Prune(ctx, assignment.Device); err != nil {
 			return nil, err
 		}
 	}
-	if recoveryDigest == "" {
+	if recoveryDigest == "" && r.Store.approvalIdentity == nil {
 		if err := r.scrub(assignment.Device, assignment.Fence); err != nil {
 			return nil, err
 		}
@@ -422,13 +422,20 @@ func (r *Runner) Run(ctx context.Context, assignment Assignment) (custody.SiteRe
 }
 
 func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteResult, error) {
+	_, bound := assignment.Snapshot.Extra[custody.RunningHostApprovalUIDKey]
+	if bound || r.Store.approvalIdentity != nil {
+		identity, err := identify(assignment)
+		if err != nil || !bound || r.Store.approvalAuthorize == nil || r.Store.approvalIdentity == nil || identity != *r.Store.approvalIdentity || r.Store.inspectionOnly || r.Results == nil || r.Results.store != r.Store || r.Site != r.Store.binding.Cell {
+			return custody.SiteResult{}, errJournalHeld
+		}
+	}
 	if r.Store.binding != nil && assignment.Operation.Kind != "DeviceCommissioning" {
 		return custody.SiteResult{}, errors.New("site: only commissioning may run on a commissioning member")
 	}
 	if err := assignment.Validate(); err != nil {
 		return custody.SiteResult{}, err
 	}
-	if r.Store.binding != nil {
+	if r.Store.binding != nil && !bound {
 		var authorize func() error
 		if r.AuthorizeAdmission != nil {
 			authorize = func() error { return r.AuthorizeAdmission(ctx) }

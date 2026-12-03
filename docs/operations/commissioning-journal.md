@@ -16,6 +16,60 @@ contains no BMC credential or installation payload. Workers never write public
 operation status. The observer still reports evidence through handoff status;
 the coordinator validates it and owns the public outcome.
 
+For `RunningHostSSH`, an outstanding `ssh-burnin` intent proves **which step**
+the worker claimed, not **which host or Secret** the site owner authorized.
+On this implementation, losing the owner decision stops dispatch, credential
+reviews and already-selected workers. Neither the journal's own UID nor its
+worker-writable status can replace an independently retained incarnation pin.
+The optional `DeviceCommissioningPlanApproval.spec.runningHostSSH` is an
+owner binding, not plan qualification or permission to launch. Setting it
+requires both approval creation permission and authenticated membership in
+`fleet.datumapis.com:running-host-owner:<provider-project>:<cell>`; the
+identity provider must reserve those groups for physical site owners. The
+standalone profile rejects bindings. Deploy owner admission before serving
+the schema; never trust records created while the owner gate was absent.
+The owner independently attests the Device, BMC and SSH targets, pins, exact
+Secret references, and the existing journal UID and immutable binding ID.
+No private key or password is stored in the approval. Deleting it revokes
+its binding; recreating the same name does not restore the old approval UID.
+
+The provider-side reader checks the current plan and Device and scans bound
+approvals across its supplied provider scope for conflicts. Its inputs must
+come from a retained admitted assignment and a trusted, complete scope of
+uncached provider readers, not worker parameters. These reads are not an
+atomic cross-project uniqueness or revocation barrier. For new physical
+`RunningHostSSH` admissions, the coordinator requires the matching approval
+and retains its UID, cell, journal UID and immutable binding ID in custody.
+The exact handoff carries those pins. A worker can inspect that journal
+without a ledger or provider credentials, but cannot claim it or send effects.
+This inspection is not proof that the approval remains live. The optional
+issuer mode `-exclusive-provider-kubeconfig` (mutually exclusive with
+`-ledger`) is for one provider project that exclusively owns all physical
+identities and credentials in this cell. Set `-bmc-credential-namespace` on the
+dispatcher to the dedicated site credential namespace. An approval cannot
+select a different namespace or reuse another Device's Secret name there.
+Never mix legacy enrollments or
+other provider projects into that scope. The credential template belongs
+only on the issuer, never on the worker. Provider permissions are GET Device,
+custody and commissioning, LIST plans, and GET/LIST approvals. No Secret
+read or provider writes are necessary for the issuer. The issuer reconstructs
+the active assignment before issuing a launch account and on each review.
+The only allowed request is a named SSH Secret GET for the exact authenticated
+worker Pod with outstanding `ssh-burnin` intent in the pinned journal. It
+does not authorize Redfish, itself fetch a Secret, or verify Secret bytes.
+Disable webhook decision caching and enforce the Pod and Secret lifecycle
+restrictions in [member dispatch](member-dispatch.md).
+Do not deploy this intermediate slice for an active commissioning service:
+new physical running-host assignments will not execute. Drain old workers
+and issuers first; older binaries do not understand the new pins.
+Publication and journal admission must order against revocation and conflicting
+bindings (including any legacy authority in the same physical scope). The
+worker must check the returned Secret UID and key pin before use.
+It must leave uncertain recoveries held unless prior executors and effects
+are independently confirmed quiescent. Evidence records and the result outbox
+serve a separate purpose: retain them for the observer; do not use either as
+enrollment authority or retry an effect to regenerate missing evidence.
+
 ## Enable from reviewed, never-used filesystem history
 
 1. Freeze new work. Verify no previous worker can reach this hardware, no
