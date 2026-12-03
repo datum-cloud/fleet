@@ -1,5 +1,12 @@
 # Local Milo, Karmada and PXE acceptance
 
+> Unknown outcomes, recovery holds, `DeviceRecovery` and custody rebuild are
+> removed for now. A passed deadline, invalid evidence or a lost result ends
+> the operation `Failed` and frees the Device. See [Device
+> custody](../development/device-custody.md#failed-operations). Passages
+> below that describe the removed behaviour, and the harness phases that
+> exercise it, are out of date until the harness is updated.
+
 This opt-in harness runs native Milo project routing, actual Karmada delivery and
 status reflection, and the [local VM site](local-vm.md) through the allocator and
 [Device custody](../development/device-custody.md#cutover-increment-c). On the
@@ -395,8 +402,8 @@ The phases are then:
    moving a phase backward or out of an ended phase, setting both authorities,
    lowering a custody fence, leaving `Retired`, and naming custody after
    another Device; and for the commissioning kinds, changing a plan's,
-   approval's or commissioning's spec, a plan that selects nothing, an
-   evidence lifetime or burn-in outside its bounds, a plan name with no room
+   approval's or commissioning's spec, a plan that selects nothing, a
+   burn-in outside its bounds, a plan name with no room
    for its approval's suffix, an approval not named for its plan, and moving a
    commissioning's phase backward or out of an ended phase. It then removes the objects and the CRDs. Milo ignores
    admission policies stored in a project, so this proves the rules hold
@@ -707,7 +714,7 @@ result mapping, and effect-free teardown refusal.
 workstation process with its own token. Its loop (`internal/delivery`) reconciles
 each Device's custody, builds the assignment for the active operation from custody
 and the operation spec as admitted, creates its handoff, collects the cell's
-results, and runs the retention sweep. The coordinator configuration names the
+results. The coordinator configuration names the
 cell as the site serving each Device. It is the only custody writer. The Metal
 provider creates allocations and installations, and the release controller
 creates wipes, each with its own token. An operation's creator is the identity a
@@ -730,8 +737,7 @@ from its assignment, and that the assignment is valid before anything else.
 
 - **`Cell.Work`** runs in the per-assignment worker Job (`fleet-multiplane
   site-worker`). It runs the assignment through the site runner, which fences,
-  checks and journals every step. A `DeviceRecovery` only raises the fence and
-  confirms the older worker stopped. An assignment below the Device's stored fence
+  checks and journals every step. An assignment below the Device's stored fence
   is refused with exit 65. `Work` never writes status.
 - **`Cell.Publish`/`Cell.Observe`** run in the observer Deployment
   (`fleet-multiplane site-observer`), which reads the site store read-only. Every
@@ -1283,8 +1289,7 @@ the harness does not hide them:
   `virsh create` after a boot step was journaled, a crash after disk creation but
   before the step was recorded (exclusive creation then refuses to overwrite), and
   a lost PXE network, lease or broker delivery. A worker does not start a possibly
-  executed boot again, and custody holds the Device. A person settles the hold
-  with a `DeviceRecovery`, which this run does not exercise. In the run, the only
+  executed boot again. In the run, the only
   resolution is to discard the whole disposable topology after inspection
   (`teardown.sh --discard-unknown`).
 - **Single-node site.** The runtime, boot service, observer and workers share

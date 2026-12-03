@@ -74,18 +74,15 @@ lifetime change, or coordinator restart closes that admission window. This inclu
 the claimed rack even if the Device reports just its facility or a different rack.
 Old
 assignments are not released; already-dispatched work is not cancelled and
-unproven outcomes follow normal custody deadlines and recovery.
+unproven outcomes end `Failed` at the normal custody deadline.
 
 Every physical fence read, including admission and delivery rechecks, closes
 the current window on missing, unreadable, invalid or regressing evidence.
-After a power deadline, a newly authorized `DeviceRecovery` with `Settle`
-must name the power hold and cite a settled state from fresh discovery.
-It sends only a higher fence; custody waits for the member to confirm older
-workers have stopped. Settlement records the observed state, not success of
-the original power request, and never repeats its hardware action.
+After a power deadline the operation ends `Failed` and custody raises the
+fence. The caller submits a new power operation.
 
 Physical results must carry the originating worker's digest of the full
-assignment, including the custody UID, operation UID and route token. The
+assignment, including the custody UID and operation UID. The
 member may not relabel a stored result for another handoff. Custody checks
 the digest against the active admission on each conditional write attempt;
 a reused name and fence, or an older result without the digest, cannot count.

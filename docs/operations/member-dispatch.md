@@ -85,6 +85,6 @@ Offline checks: `go test -race ./cmd/fleet-member-dispatch ./cmd/fleet-multiplan
 checks that the issuer denies the SSH Secret before intent and after completion.
 The worker uses a loopback SSH peer and Redfish simulator. The observer reads
 the existing result outbox and the hub consumes simulated reflection: verified
-shutdown delivers success; unreadable power state delivers `OutcomeUnknown`
+shutdown delivers success; unreadable power state delivers `Failed`
 without evidence. A fresh worker cannot repeat either effect. A journal receipt
 alone cannot restore a missing outbox.

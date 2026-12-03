@@ -18,12 +18,12 @@ The site serves one operation kind, `DeviceCommissioning`, with the
 [running-host burn-in](running-host-commissioning.md): full CPU load and a
 memory check on the running OS, then one Redfish `GracefulShutdown` and a
 verified `Off`. It installs nothing, wipes nothing and offers no delivery
-method. A `DeviceRecovery` raises the fence and runs nothing, as at every site.
+method.
 
 The site keeps its working state for the life of its pod and needs no
 volume. A pod that restarts forgets the fence it confirmed and any run in
-progress: that operation ends `OutcomeUnknown`, and a `DeviceRecovery` puts the
-Device back in service. Do not roll the Deployment while a commissioning runs.
+progress: that operation ends `Failed` at its deadline, which frees the
+Device, and the operator submits a new one. Do not roll the Deployment while a commissioning runs.
 
 ## How it reaches a server
 
@@ -109,9 +109,8 @@ and remove it from the hosts when the site is retired.
 ## Commission a server
 
 Follow [submit a distinct plan and request](running-host-commissioning.md#submit-a-distinct-plan-and-request).
-The Device needs the target label and a current running-host plan. If its
-custody is `Unverified`, first submit a staff `DeviceRecovery` with `Resolve`
-to holder `None`: the site confirms the fence and the coordinator applies it.
+The Device needs the target label and a current running-host plan. A Device
+with no custody gets one with holder `None`, usable at once.
 The deployment steps of that guide describe the physical cell and do not
 apply here.
 

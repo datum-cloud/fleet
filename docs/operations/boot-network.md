@@ -1,5 +1,12 @@
 # Boot network: boot addresses and DHCP reservations
 
+> Unknown outcomes, recovery holds, `DeviceRecovery` and custody rebuild are
+> removed for now. A passed deadline, invalid evidence or a lost result ends
+> the operation `Failed` and frees the Device. See [Device
+> custody](../development/device-custody.md#failed-operations). Passages
+> below that describe the removed behaviour, and the harness phases that
+> exercise it, are out of date until the harness is updated.
+
 A server that network-boots needs a provisioning address while Fleet installs
 or wipes it, and none afterwards. Fleet claims that address from IPAM for each
 installation and wipe, and carries it in the operation. The boot NIC comes from
@@ -79,12 +86,8 @@ MAC. The admission snapshot records that MAC.
 
 Each requester deletes only its own kind's claims, during release:
 
-- a claim whose operation ended and that custody's recovery hold does not
-  name, either as the held operation or as the original of a held retry; and
+- a claim whose operation ended; and
 - every remaining claim once the allocation is released.
-
-The allocator reads custody after it reads the operation, because the
-coordinator writes a hold before it copies `OutcomeUnknown` to the operation.
 
 A claim whose operation does not exist yet stays, so a requester that crashed
 between the claim and the operation still finds it.
@@ -328,9 +331,8 @@ operation's boot address while it:
 - has not been closed.
 
 The worker journals a `boot-reservation` step before it stores the admission,
-so an operation that published a reservation can end `Succeeded` or
-`OutcomeUnknown`, never `Failed`. That keeps its address claimed until
-withdrawal is proven.
+so a resumed worker observes a published reservation instead of
+publishing it again.
 
 The worker gates its effects on reports:
 

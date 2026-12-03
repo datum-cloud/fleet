@@ -1,5 +1,12 @@
 # Redfish-mode acceptance with the DMTF Redfish Interface Emulator
 
+> Unknown outcomes, recovery holds, `DeviceRecovery` and custody rebuild are
+> removed for now. A passed deadline, invalid evidence or a lost result ends
+> the operation `Failed` and frees the Device. See [Device
+> custody](../development/device-custody.md#failed-operations). Passages
+> below that describe the removed behaviour, and the harness phases that
+> exercise it, are out of date until the harness is updated.
+
 This opt-in mode of the [multi-plane acceptance](multiplane.md) replaces the
 cell worker's libvirt path with the Redfish site workers
 (`internal/site/redfishwork`). Workers reach two persistent lab VMs only through
@@ -575,10 +582,9 @@ seam; the regular Redfish suite above covers it.
    device empty, no override) and the media service (no open window, no
    transfer in progress, no reused token).
 
-Any step that was sent and cannot be proven ends `OutcomeUnknown` with a
-hold, after an attempt to undo delivery that is never proof. A window the
-media service refuses outright ends the operation `Failed` when the journal
-holds no BMC step, and `OutcomeUnknown` otherwise.
+Any step that was sent and cannot be proven ends the operation `Failed`,
+after an attempt to undo delivery that is never proof. A window the
+media service refuses outright also ends the operation `Failed`.
 
 A site may stop offering a method at any time: new operations no longer
 select it, and a running one finishes with it. A hold prepared with it waits,
@@ -925,11 +931,9 @@ MVP. They are listed as an explicit qualification checklist:
    Enrollment trust and attestation of the System identity (beyond Id and
    UUID) are open. Read-only [BMC discovery](bmc-discovery.md) reports
    observed identity into Device status but does not enroll.
-10. **Operator recovery.** An unknown operation, for example a power-on with no
-    sign that the boot began, holds the Device. A person settles it with a
-    `DeviceRecovery`. Nothing retries it automatically, and the multi-plane run
-    does not exercise recovery. Its only resolution there is to discard the
-    disposable topology after inspection.
+10. **Failed operations.** An operation that cannot be proven, for example a
+    power-on with no sign that the boot began, ends `Failed` and frees the
+    Device. Nothing retries it automatically. The caller submits a new one.
 
 The existing local-MVP limitations also apply: single node, trusted graph and
 service authors, and no image upgrade lifecycle.

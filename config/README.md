@@ -72,7 +72,7 @@ legacy management-cluster install and will be removed. See
 
 `config/components/device-operations` registers `DeviceCustody`, the Device
 operation kinds, `CleaningPolicy`, their ProtectedResources, the coordinator,
-requester, viewer, recovery operator, power operator and cleaning policy admin roles, and the
+requester, viewer, power operator and cleaning policy admin roles, and the
 creator and cleaning policy webhooks. `config/milo` includes all of it, and the
 `fleet-registration` server serves the webhooks at
 `/validate-operation-creator` and `/validate-cleaning-policy`. `config/milo-synthetic` includes the kinds,
@@ -262,7 +262,6 @@ Devices, namespace and people in the examples below.
            name: synthetic-burn-in
            digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
          duration: 1m
-     evidenceLifetime: 720h
    ```
 
 4. **Add hardware and firmware to the site enrollment.** The synthetic site

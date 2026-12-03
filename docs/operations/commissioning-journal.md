@@ -1,5 +1,12 @@
 # Physical commissioning restart journal
 
+> Unknown outcomes, recovery holds, `DeviceRecovery` and custody rebuild are
+> removed for now. A passed deadline, invalid evidence or a lost result ends
+> the operation `Failed` and frees the Device. See [Device
+> custody](../development/device-custody.md#failed-operations). Passages
+> below that describe the removed behaviour, and the harness phases that
+> exercise it, are out of date until the harness is updated.
+
 The commissioning build of `fleet-multiplane` reads one local
 `DeviceCommissioningJournal` from `fleet-coordination` for both worker and
 observer. It is neither propagated by Karmada nor owned by the handoff. The

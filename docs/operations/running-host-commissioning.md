@@ -45,7 +45,7 @@ jq --arg name "$NEW" --arg old "$OLD" --arg uid "$DEVICE_UID" --arg digest "$DIG
    "$RUN/old.json" > "$RUN/plan.json"
 ```
 
-Review the plan, including `supersedes`, inspection, evidence lifetime, duration (whole seconds, 1 minute–24 hours), and power-off authorization. Ensure only the intended Device has the target label. An inventory editor applies that label; plan author and commissioning operator each use their own authorized identity. Add creator UID/`--uid` if the credential carries one.
+Review the plan, including `supersedes`, inspection, duration (whole seconds, 1 minute–24 hours), and power-off authorization. Ensure only the intended Device has the target label. An inventory editor applies that label; plan author and commissioning operator each use their own authorized identity. Add creator UID/`--uid` if the credential carries one.
 
 ```sh
 kubectl --context "$INVENTORY" -n "$NS" label device "$DEVICE" "fleet.datumapis.com/burnin-target=$DEVICE_UID"
