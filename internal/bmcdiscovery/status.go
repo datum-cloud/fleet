@@ -54,6 +54,7 @@ const (
 	ReasonPinNotApproved        = "PinNotApproved"
 	ReasonPinMismatch           = "PinMismatch"
 	ReasonCredentialRejected    = "CredentialRejected"
+	ReasonInventoryAccessDenied = "InventoryAccessDenied"
 	ReasonCredentialAccepted    = "CredentialAccepted"
 	ReasonReadFailed            = "ReadFailed"
 	ReasonUnreachable           = "Unreachable"
@@ -145,29 +146,48 @@ func contact(ctx context.Context, bmc BMC, endpoint string, cred Credential, cre
 	case errors.Is(err, redfish.ErrPinMismatch):
 		return refuse(ReasonPinMismatch, "the BMC presented a public key other than the approved pin")
 	case errors.Is(err, redfish.ErrUnauthorized):
-		return set(reachable, cond(inventory.ConditionAuthenticated, metav1.ConditionFalse, ReasonCredentialRejected, "the BMC rejected the credential; it is retried only after the interval or a Secret change"),
-			cond(inventory.ConditionDiscovered, metav1.ConditionFalse, ReasonCredentialRejected, "the BMC rejected the credential"))
+		a.uncertain = false
+		if redfish.ReadStage(err) == "authenticated-root" {
+			msg := "the BMC refused the credentialed service-root request: " + safe(err)
+			return set(reachable, cond(inventory.ConditionAuthenticated, metav1.ConditionFalse, ReasonCredentialRejected, msg),
+				cond(inventory.ConditionDiscovered, metav1.ConditionFalse, ReasonCredentialRejected, msg))
+		}
+		msg := "the BMC denied an inventory read: " + safe(err)
+		return set(reachable, cond(inventory.ConditionAuthenticated, metav1.ConditionUnknown, ReasonInventoryAccessDenied, msg),
+			cond(inventory.ConditionDiscovered, metav1.ConditionFalse, ReasonInventoryAccessDenied, msg+"; earlier inventory is retained"))
 	case err != nil:
 		a.uncertain = true
 		return set(reachable, cond(inventory.ConditionAuthenticated, metav1.ConditionUnknown, ReasonReadFailed, "the authenticated read did not complete: "+safe(err)),
 			cond(inventory.ConditionDiscovered, metav1.ConditionUnknown, ReasonReadFailed, "the inventory read did not complete; earlier observations are retained: "+safe(err)))
 	}
 	a.inv = &inv
-	return set(reachable, cond(inventory.ConditionAuthenticated, metav1.ConditionTrue, ReasonCredentialAccepted, "the BMC accepted the credential over the pinned connection"),
+	auth := cond(inventory.ConditionAuthenticated, metav1.ConditionTrue, ReasonCredentialAccepted, "the credentialed inventory read completed over the pinned connection")
+	for _, system := range inv.Systems {
+		if errors.Is(system.ResetTypesUnread, redfish.Status{Code: http.StatusForbidden}) {
+			auth = cond(inventory.ConditionAuthenticated, metav1.ConditionUnknown, ReasonInventoryAccessDenied, "the optional reset capability read was denied: "+safe(system.ResetTypesUnread))
+			a.uncertain = false
+			break
+		}
+	}
+	return set(reachable, auth,
 		cond(inventory.ConditionDiscovered, metav1.ConditionTrue, ReasonInventoryRead, "managers, systems and their Ethernet interfaces were read"))
 }
 
 // safe keeps only redfish's own outcome classes, which never carry a URL,
 // header or response body.
 func safe(err error) string {
+	prefix := redfish.ReadStage(err)
+	if prefix != "" {
+		prefix += ": "
+	}
 	var status redfish.Status
 	switch {
 	case errors.As(err, &status):
-		return status.Error()
+		return prefix + status.Error()
 	case errors.Is(err, redfish.ErrIdentity):
 		return "the BMC returned a link outside the Redfish service"
 	default:
-		return "transport failure or unreadable response"
+		return prefix + "transport failure or unreadable response"
 	}
 }
 

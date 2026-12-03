@@ -2,6 +2,7 @@ package bmcdiscovery
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -172,22 +173,63 @@ func TestResetTypesStatus(t *testing.T) {
 	}
 }
 
-// A rejected credential on the ActionInfo still fails the whole read, as for
-// any other document, and records no inventory or ResetTypesRead.
-func TestResetTypesRejectedCredentialFailsTheRead(t *testing.T) {
-	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
-		_, reconcile := resetHarness(t, &resetBMC{actions: infoReset, info: replyStatus(code)})
-		got := reconcile()
-		if got.Status.Discovery.Inventory != nil {
-			t.Fatalf("%d: inventory recorded: %+v", code, got.Status.Discovery.Inventory)
-		}
-		if c := condition(t, got.Status, inventory.ConditionDiscovered); c.Status != metav1.ConditionFalse || c.Reason != ReasonCredentialRejected {
-			t.Fatalf("%d: Discovered = %+v", code, c)
-		}
-		for _, c := range got.Status.Conditions {
-			if c.Type == inventory.ConditionResetTypesRead {
-				t.Fatalf("%d: ResetTypesRead set without an inventory: %+v", code, c)
-			}
+func TestPinnedReadDiagnosis(t *testing.T) {
+	for _, tc := range []struct{ path, stage string }{
+		{"/redfish/v1/", "authenticated-root"}, {"/redfish/v1/Systems", "collection"}, {"/redfish/v1/Systems/1", "member"}, {"/redfish/v1/Systems/1/ResetActionInfo", "reset-action-info"},
+	} {
+		for _, code := range []int{401, 403, 503} {
+			t.Run(fmt.Sprintf("%s/%d", tc.stage, code), func(t *testing.T) {
+				bmc := &resetBMC{actions: infoReset}
+				server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == tc.path && r.Header.Get("Authorization") != "" {
+						http.Error(w, "synthetic-secret at https://example.invalid/private", code)
+						return
+					}
+					bmc.ServeHTTP(w, r)
+				}))
+				t.Cleanup(server.Close)
+				name := "example-device-01"
+				h := newHarness(t, device(name, server.URL), secret(name, redfish.PublicKeySHA256(server.Certificate())))
+				h.r.BMC = RedfishBMC{Timeout: time.Second}
+				delay := h.reconcile(t, name).RequeueAfter
+				status := h.get(t, name).Status
+				auth, discovered := condition(t, status, inventory.ConditionAuthenticated), condition(t, status, inventory.ConditionDiscovered)
+				wantAuth, wantDiscovery, reason := metav1.ConditionUnknown, metav1.ConditionFalse, ReasonInventoryAccessDenied
+				diagnosis := discovered
+				if tc.stage == "reset-action-info" && code != 401 {
+					wantDiscovery, reason = metav1.ConditionTrue, ReasonInventoryRead
+					if code == 503 {
+						wantAuth = metav1.ConditionTrue
+					}
+					diagnosis = condition(t, status, inventory.ConditionResetTypesRead)
+					if diagnosis.Status != metav1.ConditionFalse || diagnosis.Reason != ReasonActionInfoUnreadable || afterPowerState(t, h.get(t, name)) != "}" {
+						t.Fatal(diagnosis)
+					}
+				} else if code == 503 {
+					wantDiscovery, reason = metav1.ConditionUnknown, ReasonReadFailed
+				} else if tc.stage == "authenticated-root" {
+					wantAuth, reason = metav1.ConditionFalse, ReasonCredentialRejected
+				}
+				if auth.Status != wantAuth || discovered.Status != wantDiscovery || discovered.Reason != reason || !strings.Contains(diagnosis.Message, fmt.Sprintf("%s: redfish: HTTP %d", tc.stage, code)) {
+					t.Fatalf("auth=%+v discovered=%+v diagnosis=%+v", auth, discovered, diagnosis)
+				}
+				if wantDiscovery != metav1.ConditionTrue && status.Discovery.Inventory != nil {
+					t.Fatal("failed required read published inventory")
+				}
+				if code != 503 && delay != time.Hour || code == 503 && wantDiscovery == metav1.ConditionUnknown && delay >= time.Hour {
+					t.Fatalf("unexpected retry %v", delay)
+				}
+				for _, c := range status.Conditions {
+					if c.Type == inventory.ConditionResetTypesRead && wantDiscovery != metav1.ConditionTrue {
+						t.Fatal("reset types condition set without inventory")
+					}
+					for _, bad := range []string{"synthetic-secret", "example.invalid", "/redfish/", server.URL} {
+						if strings.Contains(c.Message, bad) {
+							t.Fatalf("%s leaked diagnostic input", c.Type)
+						}
+					}
+				}
+			})
 		}
 	}
 }

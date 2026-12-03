@@ -98,7 +98,7 @@ func TestInventoryKeepsTheSystemWhenActionInfoFails(t *testing.T) {
 				t.Fatalf("systems = %+v", inv.Systems)
 			}
 			unread := inv.Systems[0].ResetTypesUnread
-			if name == "missing" && unread != (Status{http.StatusNotFound}) || name == "malformed" && !errors.Is(unread, ErrMalformed) {
+			if name == "missing" && !errors.Is(unread, Status{http.StatusNotFound}) || name == "malformed" && !errors.Is(unread, ErrMalformed) {
 				t.Fatalf("unread = %v", unread)
 			}
 		})
@@ -167,7 +167,7 @@ func TestInventoryActionInfoStatus(t *testing.T) {
 	for _, tc := range []struct {
 		status int
 		fatal  bool
-	}{{http.StatusInternalServerError, false}, {http.StatusServiceUnavailable, false}, {http.StatusUnauthorized, true}, {http.StatusForbidden, true}} {
+	}{{http.StatusInternalServerError, false}, {http.StatusServiceUnavailable, false}, {http.StatusUnauthorized, true}, {http.StatusForbidden, false}} {
 		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
 			bmc := newInventoryBMC()
 			bmc.docs["/redfish/v1/Systems/1"].(map[string]any)["Actions"] = map[string]any{"#ComputerSystem.Reset": map[string]any{
@@ -192,7 +192,7 @@ func TestInventoryActionInfoStatus(t *testing.T) {
 				return
 			}
 			if err != nil || len(inv.Systems) != 1 || inv.Systems[0].ResetTypes != nil || inv.Systems[0].ResetTypesAdvertised || len(inv.Systems[0].NetworkInterfaces) != 1 ||
-				inv.Systems[0].ResetTypesUnread != (Status{tc.status}) {
+				!errors.Is(inv.Systems[0].ResetTypesUnread, Status{tc.status}) || ReadStage(inv.Systems[0].ResetTypesUnread) != "reset-action-info" {
 				t.Fatalf("inventory = %+v, err = %v", inv, err)
 			}
 		})

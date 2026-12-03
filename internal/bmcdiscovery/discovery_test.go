@@ -181,7 +181,7 @@ func TestContactOutcomes(t *testing.T) {
 	}{
 		"endpoint not https": {endpoint: "http://192.0.2.10:80", reachable: metav1.ConditionFalse, discovered: metav1.ConditionFalse, reason: ReasonEndpointInvalid},
 		"no handshake":       {probeErr: redfish.ErrNoHandshake, reachable: metav1.ConditionFalse, discovered: metav1.ConditionUnknown, reason: ReasonUnreachable, uncertain: true},
-		"rejected":           {invErr: redfish.ErrUnauthorized, reachable: metav1.ConditionTrue, discovered: metav1.ConditionFalse, reason: ReasonCredentialRejected},
+		"unstaged denial":    {invErr: redfish.ErrUnauthorized, reachable: metav1.ConditionTrue, discovered: metav1.ConditionFalse, reason: ReasonInventoryAccessDenied},
 		"key changed":        {invErr: redfish.ErrPinMismatch, reachable: metav1.ConditionTrue, discovered: metav1.ConditionFalse, reason: ReasonPinMismatch},
 		"read failed":        {invErr: errors.New("synthetic-secret leaked in error"), reachable: metav1.ConditionTrue, discovered: metav1.ConditionUnknown, reason: ReasonReadFailed, uncertain: true},
 	} {

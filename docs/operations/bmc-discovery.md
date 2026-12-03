@@ -358,8 +358,8 @@ drive manifest.
 | Type | Reasons |
 | --- | --- |
 | `Reachable` | `ServiceRootRead`; `ServiceRootUnreadable` (handshake completed, anonymous read failed); False `ConnectFailed`, `EndpointInvalid` |
-| `Authenticated` | `CredentialAccepted`; False `PinNotApproved`, `PinMismatch`, `CredentialRejected`, `CredentialConflict`, `CredentialInvalid`; Unknown `NotAttempted`, `ReadFailed` |
-| `Discovered` | `InventoryRead`; False for a definite refusal (the reason above); Unknown `Unreachable`, `ReadFailed` |
+| `Authenticated` | `CredentialAccepted`; False `PinNotApproved`, `PinMismatch`, `CredentialRejected`, `CredentialConflict`, `CredentialInvalid`; Unknown `NotAttempted`, `ReadFailed`, `InventoryAccessDenied` |
+| `Discovered` | `InventoryRead`; False for a definite refusal, including `InventoryAccessDenied` on a required read; Unknown `Unreachable`, `ReadFailed` |
 | `IdentityMatched` | `Matched`; False `SystemUUIDMismatch`, `SerialMismatch`, `ModelMismatch`; Unknown `NotObserved`, `StaleObservation`, `AmbiguousSystem` |
 | `PublicKeyUnique` | `Unique`; False `SharedPublicKey`; Unknown `NotObserved` |
 | `ResetTypesRead` | `ResetTypesRead`; False `ResetActionMalformed`, `ActionInfoNotFound`, `ActionInfoUnreadable`, `ActionInfoMalformed`, `TooManyResetTypes`. Set with each recorded inventory; see [What is read](#what-is-read) |
@@ -417,9 +417,19 @@ missing (`ActionInfoNotFound`), a server error or timeout stops the read
 (`TooManyResetTypes`), since a partial list would refuse a type the BMC
 offers. The message names each affected System. True means no read failed,
 not that a list was observed. The rest of the inventory is kept and
-`Discovered` stays True. A rejected credential (401 or 403), a pin mismatch
-or an unexpected resource path on the ActionInfo fails the whole read, as for
-any other document.
+`Discovered` stays True. An optional ActionInfo HTTP 403 is `ActionInfoUnreadable`,
+not an observed empty list. HTTP 401, a pin mismatch or an identity failure
+during the ActionInfo request still fails the whole inventory read.
+
+To diagnose a denial, check the HTTP code and stage in the condition message.
+`authenticated-root` means the pinned request carrying Basic credentials was
+refused, not that the anonymous reachability probe failed. A later 401/403 at
+`collection`, `member` or `reset-action-info` does not establish that the
+password is wrong or that a login succeeded: earlier documents may be public.
+`Authenticated` is Unknown in that case, even when only optional reset metadata
+was forbidden. Required-read denials retain earlier inventory without marking
+it current. Denials use the normal discovery interval, not transient-failure
+backoff. These labels contain no resource URL or response text.
 
 A separate condition, rather than a reason on `Discovered` or an event, keeps
 `Discovered` meaning the inventory was read, and keeps the explanation in

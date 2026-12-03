@@ -87,6 +87,30 @@ type NetworkInterface struct {
 	SpeedMbps  int64
 }
 
+type readFailure struct {
+	stage string
+	err   error
+}
+
+func (failure readFailure) Error() string { return failure.stage + ": " + failure.err.Error() }
+func (failure readFailure) Unwrap() error { return failure.err }
+
+func readAt(stage string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return readFailure{stage, err}
+}
+
+// ReadStage returns a fixed operation label, never a BMC-supplied resource path.
+func ReadStage(err error) string {
+	var failure readFailure
+	if errors.As(err, &failure) {
+		return failure.stage
+	}
+	return ""
+}
+
 // Inventory reads the service root, every Manager and every ComputerSystem
 // with their EthernetInterfaces. It issues GETs only and never follows an
 // action, so it cannot change power, boot or any setting. Documents are
@@ -94,17 +118,17 @@ type NetworkInterface struct {
 // property with an off-schema type elsewhere in a document is ignored. Any
 // failed read fails the whole observation; nothing partial is returned. The
 // optional reset types are the exception: an unreadable reset action is
-// recorded per System, and only a rejected credential, pin or identity fails
+// recorded per System, and only HTTP 401, a pin or identity failure fails
 // the read.
 func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 	api, err := c.connect(ctx)
 	if err != nil {
-		return Inventory{}, err
+		return Inventory{}, readAt("authenticated-root", err)
 	}
 	var root struct {
 		Systems, Managers link
 	}
-	if err := getJSON(api, schemas.DefaultServiceRoot, &root); err != nil {
+	if err := getJSONAt(api, schemas.DefaultServiceRoot, &root, "authenticated-root"); err != nil {
 		return Inventory{}, err
 	}
 	var inv Inventory
@@ -177,6 +201,10 @@ type link struct {
 }
 
 func getJSON(api *gofish.APIClient, path string, out any) error {
+	return getJSONAt(api, path, out, "member")
+}
+
+func getJSONAt(api *gofish.APIClient, path string, out any, stage string) error {
 	if _, err := cleanPath(path); err != nil {
 		return err
 	}
@@ -185,7 +213,7 @@ func getJSON(api *gofish.APIClient, path string, out any) error {
 		err = json.NewDecoder(resp.Body).Decode(out)
 	}
 	schemas.DeferredCleanupHTTPResponse(resp)
-	return classify(err)
+	return readAt(stage, classify(err))
 }
 
 // members returns up to limit member paths of a collection, following
@@ -225,7 +253,7 @@ func walkMembers(api *gofish.APIClient, collection string, limit, pages int) (ou
 		}
 		schemas.DeferredCleanupHTTPResponse(resp)
 		if err != nil {
-			return nil, false, classify(err)
+			return nil, false, readAt("collection", classify(err))
 		}
 		for _, m := range doc.Members {
 			p, err := cleanPath(m.ID)

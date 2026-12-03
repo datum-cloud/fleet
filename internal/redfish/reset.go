@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 
 	"github.com/stmcginnis/gofish"
@@ -70,7 +71,7 @@ func resetTypes(api *gofish.APIClient, sysPath string, raw resetAction) (target 
 // systemResetTypes reads the reset types of the System at sysPath from its
 // Actions for the inventory. A System without a reset action advertises no
 // list. unread is why the types could not be read; the inventory keeps the
-// System. Only a rejected credential, pin or identity is fatal and fails the
+// System. Only HTTP 401, a pin mismatch or an identity failure fails the
 // whole read.
 func systemResetTypes(api *gofish.APIClient, sysPath string, actions json.RawMessage) (types []string, advertised bool, unread, fatal error) {
 	if len(actions) == 0 {
@@ -84,7 +85,8 @@ func systemResetTypes(api *gofish.APIClient, sysPath string, actions json.RawMes
 		return nil, false, nil, nil
 	}
 	_, types, advertised, err := resetTypes(api, sysPath, raw)
-	if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrPinMismatch) || errors.Is(err, ErrIdentity) {
+	err = readAt("reset-action-info", err)
+	if errors.Is(err, Status{http.StatusUnauthorized}) || errors.Is(err, ErrPinMismatch) || errors.Is(err, ErrIdentity) {
 		return nil, false, nil, err
 	}
 	return types, advertised, err, nil

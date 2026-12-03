@@ -36,7 +36,7 @@ import (
 const maxBody = 1 << 20
 
 var (
-	// ErrUnauthorized means the BMC rejected the enrolled credential.
+	// ErrUnauthorized matches a BMC request denied with HTTP 401 or 403.
 	ErrUnauthorized = errors.New("redfish: credential rejected")
 	// ErrUnsupported means a required action or value is not advertised.
 	ErrUnsupported = errors.New("redfish: required capability not advertised")
@@ -201,10 +201,14 @@ func (b *bounded) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Status is a non-2xx Redfish response other than an authentication failure.
+// Status is a non-2xx Redfish response.
 type Status struct{ Code int }
 
 func (s Status) Error() string { return "redfish: HTTP " + strconv.Itoa(s.Code) }
+
+func (s Status) Is(target error) bool {
+	return target == ErrUnauthorized && (s.Code == http.StatusUnauthorized || s.Code == http.StatusForbidden)
+}
 
 // classify reduces a gofish error to Fleet's outcome classes. The result
 // never carries a URL, header or response body.
@@ -228,8 +232,6 @@ func classify(err error) error {
 		return ErrPinMismatch
 	case errors.Is(err, ErrIdentity):
 		return fmt.Errorf("%w: unexpected resource path", ErrIdentity)
-	case errors.As(err, &rf) && (rf.HTTPReturnedStatusCode == http.StatusUnauthorized || rf.HTTPReturnedStatusCode == http.StatusForbidden):
-		return ErrUnauthorized
 	case errors.As(err, &rf) && rf.HTTPReturnedStatusCode == http.StatusPreconditionFailed:
 		return ErrPrecondition
 	case errors.As(err, &rf) && rf.HTTPReturnedStatusCode != 0:
