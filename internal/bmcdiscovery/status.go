@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"sort"
 	"strings"
@@ -119,10 +120,8 @@ func contact(ctx context.Context, bmc BMC, endpoint string, cred Credential, cre
 	a.cert = &cert
 	reachable := cond(inventory.ConditionReachable, metav1.ConditionTrue, ReasonServiceRootRead, "TLS handshake completed and the anonymous service root was read")
 	if err != nil {
-		// The service root may be briefly unavailable (for example a 503
-		// while the BMC boots), so retry with backoff whatever the credential
-		// state turns out to be.
-		a.uncertain = true
+		var response redfish.Status
+		a.uncertain = !errors.As(err, &response) || (response.Code != http.StatusUnauthorized && response.Code != http.StatusForbidden)
 		reachable = cond(inventory.ConditionReachable, metav1.ConditionTrue, ReasonServiceRootUnreadable, "TLS handshake completed; the anonymous service root read failed: "+safe(err))
 	} else {
 		a.root = &root
