@@ -109,12 +109,16 @@ func newClient(endpoint, user, password string, timeout time.Duration, tlsConfig
 	if tlsConfig != nil {
 		transport.TLSClientConfig = tlsConfig
 	}
+	guarded := guard{scheme: u.Scheme, host: u.Host, next: transport}
+	if tlsConfig != nil && u.Scheme == "https" {
+		guarded.authenticateRoot = func(request *http.Request) { request.SetBasicAuth(user, password) }
+	}
 	return &Client{config: gofish.ClientConfig{
 		Endpoint: u.Scheme + "://" + u.Host, Username: user, Password: password,
 		// Basic authentication: creating a session would itself be a BMC
 		// mutation with its own lifetime and cleanup.
 		BasicAuth: true, NoModifyTransport: true,
-		HTTPClient: &http.Client{Timeout: timeout, Transport: guard{scheme: u.Scheme, host: u.Host, next: transport},
+		HTTPClient: &http.Client{Timeout: timeout, Transport: guarded,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}}, nil
 }
@@ -150,9 +154,10 @@ func cleanPath(p string) (string, error) {
 // cannot direct a request to another host or outside /redfish/v1, and a
 // mutation cannot carry a query.
 type guard struct {
-	scheme, host string
-	userAgent    string
-	next         http.RoundTripper
+	scheme, host     string
+	userAgent        string
+	authenticateRoot func(*http.Request)
+	next             http.RoundTripper
 }
 
 func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -164,6 +169,9 @@ func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("%w: unexpected resource path", ErrIdentity)
 	}
 	r = r.Clone(r.Context())
+	if g.authenticateRoot != nil && r.Method == http.MethodGet && strings.TrimSuffix(u.Path, "/") == "/redfish/v1" && r.Header.Get("Authorization") == "" {
+		g.authenticateRoot(r)
+	}
 	r.Header.Set("OData-Version", "4.0")
 	if g.userAgent != "" {
 		r.Header.Set("User-Agent", g.userAgent)
@@ -232,7 +240,7 @@ func classify(err error) error {
 	return errors.New("redfish: transport failure or unreadable response")
 }
 
-// connect reads the unauthenticated service root once and binds the
+// connect reads the service root once and binds the
 // stateless basic-auth client to each call's context.
 func (c *Client) connect(ctx context.Context) (*gofish.APIClient, error) {
 	c.mu.Lock()

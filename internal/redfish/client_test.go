@@ -68,6 +68,28 @@ func TestTCPGatewayAddress(t *testing.T) {
 	}
 }
 
+func TestPinnedClientReadsProtectedServiceRoot(t *testing.T) {
+	stub := newStub()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if strings.TrimSuffix(request.URL.Path, "/") == "/redfish/v1" {
+			user, password, ok := request.BasicAuth()
+			if !ok || user != "operator" || password != "synthetic-secret" {
+				writer.WriteHeader(http.StatusForbidden)
+				return
+			}
+		}
+		stub.ServeHTTP(writer, request)
+	}))
+	defer server.Close()
+	pinned, err := NewPinnedClient(server.URL, "operator", "synthetic-secret", PublicKeySHA256(server.Certificate()), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pinned.Identify(t.Context(), Target{SystemID: "A", SystemUUID: uuidA}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFailedGatewayNeverRetriesDirect(t *testing.T) {
 	stub := newStub()
 	direct := httptest.NewTLSServer(stub)

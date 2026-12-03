@@ -379,6 +379,24 @@ func (h *harness) get(t *testing.T, name string) *inventory.Device {
 	return &d
 }
 
+func TestProtectedRootUsesNormalInterval(t *testing.T) {
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		for _, inventoryErr := range []error{nil, redfish.ErrUnauthorized} {
+			t.Run(fmt.Sprintf("%d/%v", code, inventoryErr), func(t *testing.T) {
+				name := "example-device-01"
+				h := newHarness(t, device(name, "https://192.0.2.10:443"), secret(name, pinA))
+				h.bmc.rootErr, h.bmc.invErr = redfish.Status{Code: code}, inventoryErr
+				if delay := h.reconcile(t, name).RequeueAfter; delay != time.Hour {
+					t.Fatalf("next attempt after %v, want normal interval", delay)
+				}
+				if _, attempts := h.bmc.calls(); attempts != 1 {
+					t.Fatalf("authenticated attempts = %d", attempts)
+				}
+			})
+		}
+	}
+}
+
 func TestReconcileWritesOnlyStatus(t *testing.T) {
 	d := device("example-device-01", "https://192.0.2.10:443")
 	h := newHarness(t, d, secret("example-device-01", pinA))

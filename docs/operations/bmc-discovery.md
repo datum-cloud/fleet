@@ -1,5 +1,7 @@
 # BMC discovery
 
+The reachability probe reads the service root anonymously. A `403` there is not evidence that the device credential is invalid. The pinned inventory client authenticates its first service-root GET, after verifying the TLS public key. It does not retry a rejected credential or create a Redfish session.
+
 [Operations guide](README.md) · [Physical devices](physical-inventory.md) ·
 [Redfish client](redfish-lab.md#bmc-client-library)
 
