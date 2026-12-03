@@ -90,7 +90,7 @@ func (remote foreignResultSite) Results(context.Context) ([]site.Stored, error) 
 
 func TestForeignResultsNeverReachCustodyOrGetAcknowledged(t *testing.T) {
 	for _, held := range []site.Stored{{Device: "default/physical", Result: custody.SiteResult{Device: "physical"}}, {Device: "elsewhere/fixture", Result: custody.SiteResult{Device: "fixture"}}, {Device: "default/fixture", Result: custody.SiteResult{Device: "physical"}}} {
-		courier := Courier{Namespace: "default", Sites: &Sites{Devices: map[string][]string{"physical": {"cell"}, "fixture": {"sim"}}, Sites: map[string]Site{"sim": foreignResultSite{held: held}}}}
+		courier := Courier{Namespace: "default", Sites: &Sites{Devices: map[string]string{"physical": "cell", "fixture": "sim"}, Sites: map[string]Site{"sim": foreignResultSite{held: held}}}}
 		if err := courier.Collect(context.Background()); err == nil {
 			t.Fatal("accepted foreign result")
 		}
@@ -107,23 +107,68 @@ func TestProviderIdentityFailureStopsPassBeforeIO(t *testing.T) {
 
 func (s siteWith) CarriesPayloads() bool { return s.carries }
 
-func TestADeviceCarriesPayloadsOnlyIfEverySiteServingItDoes(t *testing.T) {
+func TestADeviceCarriesPayloadsOnlyIfItsSiteDoes(t *testing.T) {
 	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-example-001"}}
 	for name, test := range map[string]struct {
 		sites map[string]Site
 		want  bool
 	}{
-		"every site carries":      {map[string]Site{"a": siteWith{carries: true}, "b": siteWith{carries: true}}, true},
-		"one site does not":       {map[string]Site{"a": siteWith{carries: true}, "b": siteWith{carries: false}}, false},
-		"a site that cannot tell": {map[string]Site{"a": siteWith{carries: true}, "b": nil}, false},
+		"its site carries":        {map[string]Site{"a": siteWith{carries: true}, "b": siteWith{carries: false}}, true},
+		"its site does not":       {map[string]Site{"a": siteWith{carries: false}, "b": siteWith{carries: true}}, false},
+		"a site that cannot tell": {map[string]Site{"a": nil}, false},
 		"no site serves it":       {map[string]Site{}, false},
 	} {
-		sites := &Sites{Sites: test.sites, Devices: map[string][]string{device.Name: {"a", "b"}}}
+		sites := &Sites{Sites: test.sites, Devices: map[string]string{device.Name: "a"}}
 		if got := sites.CarriesPayloads(device); got != test.want {
 			t.Errorf("%s: %v", name, got)
 		}
 	}
 	var _ custody.PayloadCarriers = (*Sites)(nil)
+}
+
+// TestOneSiteServesEachDevice refuses a routing that names a site twice or
+// gives a Device to two sites, so an assignment is never delivered twice.
+func TestOneSiteServesEachDevice(t *testing.T) {
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-example-001"}}
+	sites := NewSites()
+	if got := sites.Serving(device); len(got) != 0 {
+		t.Fatalf("an unrouted Device is served by %v", got)
+	}
+	if err := sites.Attach("a", siteWith{}, "server-example-001", "server-example-002"); err != nil {
+		t.Fatal(err)
+	}
+	if got := sites.Serving(device); len(got) != 1 || got[0] != "a" {
+		t.Fatalf("serving = %v", got)
+	}
+	if err := sites.Attach("a", siteWith{}, "server-example-003"); err == nil {
+		t.Fatal("a site name was attached twice")
+	}
+	if err := sites.Attach("b", siteWith{}, "server-example-004", "server-example-001"); err == nil {
+		t.Fatal("a Device gained a second site")
+	}
+	if got := sites.Serving(device); len(got) != 1 || got[0] != "a" {
+		t.Fatalf("serving after the refusal = %v", got)
+	}
+	if err := sites.Route("server-example-005", "absent"); err == nil {
+		t.Fatal("a Device was routed to a site that is not attached")
+	}
+	// The default site serves the Devices no site names, and only those.
+	unnamed := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-example-009"}}
+	if err := sites.AttachDefault("cell", siteWith{carries: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := sites.Serving(unnamed); len(got) != 1 || got[0] != "cell" {
+		t.Fatalf("an unnamed Device is served by %v", got)
+	}
+	if got := sites.Serving(device); len(got) != 1 || got[0] != "a" {
+		t.Fatalf("a named Device is served by %v", got)
+	}
+	if !sites.CarriesPayloads(unnamed) || sites.CarriesPayloads(device) {
+		t.Fatal("payload support did not follow the serving site")
+	}
+	if err := sites.AttachDefault("other", siteWith{}); err == nil {
+		t.Fatal("a second default site attached")
+	}
 }
 
 type sweeping struct {

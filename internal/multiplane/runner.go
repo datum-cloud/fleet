@@ -156,11 +156,11 @@ func coordinator(ctx context.Context, c Config, registry *custody.Registry) (*cu
 		return nil, nil, nil, nil, err
 	}
 	hub := &coordination.Hub{API: dynamicHub, Namespace: "fleet-coordination", Cell: c.Cell, MaxAge: time.Minute}
-	sites := &delivery.Sites{Sites: map[string]delivery.Site{c.Cell: hub}, Devices: map[string][]string{}}
+	sites := &delivery.Sites{Sites: map[string]delivery.Site{c.Cell: hub}, Devices: map[string]string{}}
 	for key := range c.Enrollment {
 		namespace, name, _ := strings.Cut(key, "/")
 		if namespace == DeviceNamespace {
-			sites.Devices[name] = []string{c.Cell}
+			sites.Devices[name] = c.Cell
 		}
 	}
 	p, _, _, err := principals(ctx, c.State)

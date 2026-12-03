@@ -1,8 +1,7 @@
-// Package delivery carries admitted operations from custody to the sites
-// that serve each Device, and carries their results back. It is the
-// coordinator's side of the federation layer. Delivery is replayed from
-// custody after any crash, so a site sees each assignment at least once and
-// ignores a fence it has already passed.
+// Package delivery carries admitted operations from custody to the site
+// that serves each Device, and carries their results back. It is the
+// coordinator's side of the federation layer. Every pass delivers each
+// active operation again, and a site ignores a fence it has already passed.
 package delivery
 
 import (
@@ -41,11 +40,62 @@ type Site interface {
 	DeliveryMethods(ctx context.Context, device string) ([]custody.OfferedMethod, bool, error)
 }
 
-// Sites is the static routing of Devices to the sites that serve them.
+// Sites is the static routing of Devices to sites. It comes from
+// configuration and never changes while the coordinator runs. One site
+// serves each Device: the site that names it, or else the default site.
 type Sites struct {
 	Sites map[string]Site
-	// Devices maps a Device name to the names of the sites serving it.
-	Devices map[string][]string
+	// Devices maps a Device name to the name of the site serving it.
+	Devices map[string]string
+	// Default, when set, is the site serving every Device that Devices
+	// does not name.
+	Default string
+}
+
+// NewSites returns an empty routing.
+func NewSites() *Sites {
+	return &Sites{Sites: map[string]Site{}, Devices: map[string]string{}}
+}
+
+// Attach adds a site and the Devices it serves. It refuses a site name the
+// routing already has, and a Device another site serves.
+func (s *Sites) Attach(name string, remote Site, devices ...string) error {
+	if _, taken := s.Sites[name]; taken {
+		return fmt.Errorf("site %s is configured twice", name)
+	}
+	s.Sites[name] = remote
+	for _, device := range devices {
+		if err := s.Route(device, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// AttachDefault adds the site that serves every Device no other site is
+// configured for. It refuses a second one.
+func (s *Sites) AttachDefault(name string, remote Site) error {
+	if s.Default != "" {
+		return fmt.Errorf("sites %s and %s both serve the Devices no site names", s.Default, name)
+	}
+	if err := s.Attach(name, remote); err != nil {
+		return err
+	}
+	s.Default = name
+	return nil
+}
+
+// Route adds one Device to a site already attached. It refuses a Device
+// another site serves.
+func (s *Sites) Route(device, name string) error {
+	if _, ok := s.Sites[name]; !ok {
+		return fmt.Errorf("site %s is not configured", name)
+	}
+	if serving, taken := s.Devices[device]; taken && serving != name {
+		return fmt.Errorf("Device %s is routed to site %s and to site %s", device, serving, name)
+	}
+	s.Devices[device] = name
+	return nil
 }
 
 // DeliveryMethods reads the site's own declaration, from its enrollment, as
@@ -63,14 +113,24 @@ var (
 	_ custody.PayloadCarriers = (*Sites)(nil)
 )
 
-func (s *Sites) Serving(device *inventory.Device) []string {
-	var out []string
-	for _, name := range s.Devices[device.Name] {
-		if _, ok := s.Sites[name]; ok {
-			out = append(out, name)
-		}
+// siteOf returns the name of the one site serving the Device, or "".
+func (s *Sites) siteOf(device string) string {
+	name, ok := s.Devices[device]
+	if !ok {
+		name = s.Default
 	}
-	return out
+	if _, attached := s.Sites[name]; !attached {
+		return ""
+	}
+	return name
+}
+
+// Serving returns the site that serves the Device, or nothing.
+func (s *Sites) Serving(device *inventory.Device) []string {
+	if name := s.siteOf(device.Name); name != "" {
+		return []string{name}
+	}
+	return nil
 }
 
 // PayloadSweeper is implemented by a site that keeps delivered payloads
@@ -86,16 +146,11 @@ type PayloadSite interface {
 	CarriesPayloads() bool
 }
 
-// CarriesPayloads reports whether every site serving the Device can
-// receive bootstrap payloads. A Device no site serves carries none.
+// CarriesPayloads reports whether the site serving the Device can receive
+// bootstrap payloads. A Device no site serves carries none.
 func (s *Sites) CarriesPayloads(device *inventory.Device) bool {
-	serving := s.Serving(device)
-	for _, name := range serving {
-		if site, ok := s.Sites[name].(PayloadSite); !ok || !site.CarriesPayloads() {
-			return false
-		}
-	}
-	return len(serving) > 0
+	site, ok := s.Sites[s.siteOf(device.Name)].(PayloadSite)
+	return ok && site.CarriesPayloads()
 }
 
 func (s *Sites) Fence(ctx context.Context, name string, device *inventory.Device) (custody.SiteFence, bool, error) {
@@ -137,8 +192,8 @@ func Assignment(state *ops.DeviceCustody, operation ops.Operation) (site.Assignm
 	}, nil
 }
 
-// Courier delivers each Device's active operation to its sites and reports
-// their results to the coordinator.
+// Courier delivers each Device's active operation to its site and reports
+// the site's results to the coordinator.
 type Courier struct {
 	// Client reads custody and operations. It must read through to the API
 	// server.
@@ -154,7 +209,7 @@ type Courier struct {
 	complete  bool
 }
 
-// Deliver sends a Device's active operation to every site serving it, once
+// Deliver sends a Device's active operation to the site serving it, once
 // its admission is copied to the operation's status.
 func (c *Courier) Deliver(ctx context.Context, name string) error {
 	state := &ops.DeviceCustody{}
@@ -196,13 +251,12 @@ func (c *Courier) Deliver(ctx context.Context, name string) error {
 	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: name}, device); err != nil {
 		return err
 	}
-	var failed error
 	for _, serving := range c.Sites.Serving(device) {
 		if err := c.Sites.Sites[serving].Deliver(ctx, assignment, payload); err != nil {
-			failed = errors.Join(failed, fmt.Errorf("deliver to %s: %w", serving, err))
+			return fmt.Errorf("deliver to %s: %w", serving, err)
 		}
 	}
-	return failed
+	return nil
 }
 
 // payload reads the sealed payload the assignment's inputs name, and
@@ -246,7 +300,7 @@ func (c *Courier) SweepPayloads(ctx context.Context) error {
 }
 
 // Collect reports every site's held results to the coordinator, and tells
-// the site to forget each one the coordinator accepted or rejected as stale.
+// the site to forget each one the coordinator accepted or found stale.
 func (c *Courier) Collect(ctx context.Context) error {
 	var failed error
 	names := make([]string, 0, len(c.Sites.Sites))
@@ -262,7 +316,7 @@ func (c *Courier) Collect(ctx context.Context) error {
 			continue
 		}
 		for _, stored := range held {
-			if stored.Device != c.Namespace+"/"+stored.Result.Device || !slices.Contains(c.Sites.Devices[stored.Result.Device], name) {
+			if stored.Device != c.Namespace+"/"+stored.Result.Device || c.Sites.siteOf(stored.Result.Device) != name {
 				failed = errors.Join(failed, fmt.Errorf("result from %s is outside its Device enrollment", name))
 				continue
 			}
@@ -282,8 +336,7 @@ func (c *Courier) Collect(ctx context.Context) error {
 }
 
 // Loop is the coordinator process: it reconciles every Device's custody,
-// delivers active operations, collects results, projects capacity status and
-// sweeps retention.
+// delivers active operations, collects results and projects capacity status.
 type Loop struct {
 	VerifyProvider func(context.Context) error
 	Client         client.Reader

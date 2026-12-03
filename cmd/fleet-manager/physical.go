@@ -4,11 +4,20 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/yaml"
+
+	"go.datum.net/fleet/internal/coordination"
+	"go.datum.net/fleet/internal/delivery"
 )
 
+// physicalSite is the one cell the coordinator reaches through the hub. It
+// serves every Device in the namespace that no other site names.
 type physicalSite struct {
 	ProviderProject    string `json:"providerProject"`
 	DeviceNamespace    string `json:"deviceNamespace"`
@@ -17,8 +26,6 @@ type physicalSite struct {
 	CoordinatorCertDir string `json:"coordinatorCertDir"`
 	ReleaseCertDir     string `json:"releaseCertDir"`
 	ProjectorCertDir   string `json:"projectorCertDir"`
-	Site               string `json:"site"`
-	Commissioning      bool   `json:"commissioning,omitempty"`
 }
 
 func readPhysicalSite(path string) (*physicalSite, error) {
@@ -31,8 +38,8 @@ func readPhysicalSite(path string) (*physicalSite, error) {
 		return nil, err
 	}
 	if len(validation.IsDNS1123Label(config.DeviceNamespace)) != 0 || len(validation.IsDNS1123Subdomain(config.ProviderProject)) != 0 ||
-		len(validation.IsDNS1123Label(config.Cell)) != 0 || config.Cell == syntheticSite || len(validation.IsDNS1123Subdomain(config.Site)) != 0 {
-		return nil, errors.New("physical site needs an explicit provider project, namespace, member and inventory Site")
+		len(validation.IsDNS1123Label(config.Cell)) != 0 || config.Cell == syntheticSite {
+		return nil, errors.New("physical site needs an explicit provider project, namespace and cell")
 	}
 	for _, mount := range []string{config.HubKubeconfig, config.CoordinatorCertDir, config.ReleaseCertDir, config.ProjectorCertDir} {
 		if !filepath.IsAbs(mount) {
@@ -40,6 +47,24 @@ func readPhysicalSite(path string) (*physicalSite, error) {
 		}
 	}
 	return &config, nil
+}
+
+// attach adds the cell to the routing, reached through the hub, as the site
+// for every Device no other site names.
+func (config *physicalSite) attach(sites *delivery.Sites) error {
+	hub, err := clientcmd.BuildConfigFromFlags("", config.HubKubeconfig)
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(hub.Host, "https://") || hub.Insecure {
+		return errors.New("physical hub kubeconfig requires verified HTTPS")
+	}
+	hub.Timeout = 30 * time.Second
+	api, err := dynamic.NewForConfig(hub)
+	if err != nil {
+		return err
+	}
+	return sites.AttachDefault(config.Cell, &coordination.Hub{API: api, Namespace: "fleet-coordination", Cell: config.Cell, ProviderProject: config.ProviderProject, MaxAge: time.Minute})
 }
 
 func (config *physicalSite) checkScope(flags *managerFlags, provider string) error {

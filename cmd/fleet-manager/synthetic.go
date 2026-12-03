@@ -65,7 +65,7 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	sites := &delivery.Sites{Sites: map[string]delivery.Site{}, Devices: map[string][]string{}}
+	sites := delivery.NewSites()
 	var enrollment fixture.Enrollment
 	if flags.syntheticStaging {
 		enrollment, err = readEnrollment(flags.syntheticEnrollmentFile)
@@ -76,13 +76,16 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		sites.Sites[syntheticSite] = remote
+		var devices []string
 		for device := range enrollment {
 			deviceNamespace, name, _ := strings.Cut(device, "/")
 			if deviceNamespace != namespace {
 				return nil, nil, nil, fmt.Errorf("enrolled Device %s is outside %s", device, namespace)
 			}
-			sites.Devices[name] = []string{syntheticSite}
+			devices = append(devices, name)
+		}
+		if err := sites.Attach(syntheticSite, remote, devices...); err != nil {
+			return nil, nil, nil, err
 		}
 	}
 	if flags.siteAPIConfig != "" {
@@ -91,6 +94,11 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 			return nil, nil, nil, fmt.Errorf("site API configuration: %w", err)
 		}
 		if err := attachAPISites(sites, configured); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	if physical != nil {
+		if err := physical.attach(sites); err != nil {
 			return nil, nil, nil, err
 		}
 	}
