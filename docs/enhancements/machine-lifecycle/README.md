@@ -38,6 +38,10 @@ stage: alpha
 
 ## Summary
 
+For operator-initiated delivery into a consumer project, see the proposed
+[Machine assignment enhancement](../machine-assignment/README.md). It reuses
+the allocation and release contracts below; it does not add a second allocator.
+
 Fleet will let consumers allocate and install machines in their project.
 Five public resources define the contract: `MachineClass`, `MachineProfile`,
 `MachineCapacity`, `Machine`, and `Installation`. Fleet keeps immutable
