@@ -139,7 +139,8 @@ func Render(config Config, inputs Inputs, targets []Target) (Resources, error) {
 		if !insert(source, "targets", assignment.Target, map[string]any{
 			"endpoint": assignment.Endpoint, "username": credential.Username, "password": credential.Password,
 			"spki_sha256": credential.SPKISHA256, "read_only_qualified": true,
-			"system_path": assignment.SystemPath, "chassis_path": assignment.ChassisPath,
+			"physical_uuid": strings.ToLower(assignment.SystemUUID),
+			"system_path":   assignment.SystemPath, "chassis_path": assignment.ChassisPath,
 		}) || !insert(source, "qualified", assignment.Target, map[string]any{
 			"assignment_file": sourceDirectory + "/" + filename, "max_sample_age_seconds": config.MaxSampleAgeSeconds,
 		}) {

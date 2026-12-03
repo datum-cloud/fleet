@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mrlhansen/idrac_exporter/internal/hardwaretelemetryadmission"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -27,6 +28,7 @@ const fleetMaxMembers = 1024
 var errFleetRead = errors.New("hardware collection unavailable")
 
 type FleetTarget struct {
+	PhysicalUUID      string `json:"physical_uuid"`
 	Endpoint          string `json:"endpoint"`
 	Username          string `json:"username"`
 	Password          string `json:"password"`
@@ -38,6 +40,8 @@ type FleetTarget struct {
 }
 
 type FleetCollector struct {
+	admission   *hardwaretelemetryadmission.Store
+	inputDigest string
 	target      FleetTarget
 	base        *url.URL
 	client      *http.Client
@@ -46,6 +50,16 @@ type FleetCollector struct {
 	mu          sync.Mutex
 	authBlocked bool
 	timeout     time.Duration
+}
+
+func (collector *FleetCollector) SetAdmission(store *hardwaretelemetryadmission.Store) error {
+	if store == nil || store.Validate(hardwaretelemetryadmission.Binding{ScopeID: collector.target.PhysicalUUID, PhysicalUUID: collector.target.PhysicalUUID}) != nil {
+		return errFleetRead
+	}
+	body, _ := json.Marshal(collector.target)
+	digest := sha256.Sum256(body)
+	collector.admission, collector.inputDigest = store, hex.EncodeToString(digest[:])
+	return nil
 }
 
 func NewFleetCollector(target FleetTarget, roots *x509.CertPool, timeout time.Duration) (*FleetCollector, error) {
@@ -78,7 +92,7 @@ func NewFleetCollector(target FleetTarget, roots *x509.CertPool, timeout time.Du
 		client: &http.Client{
 			Timeout:       timeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return errFleetRead },
-			Transport:     &http.Transport{TLSClientConfig: tlsConfig, MaxConnsPerHost: 1, IdleConnTimeout: 30 * time.Second, ResponseHeaderTimeout: timeout, MaxResponseHeaderBytes: 16 << 10},
+			Transport:     &http.Transport{TLSClientConfig: tlsConfig, DisableKeepAlives: true, MaxConnsPerHost: 1, ResponseHeaderTimeout: timeout, MaxResponseHeaderBytes: 16 << 10},
 		},
 	}
 	if _, err := collector.resolve(base, target.SystemPath); err != nil {
@@ -121,7 +135,11 @@ func (read *fleetRead) get(from *url.URL, link string, result any) (*url.URL, er
 	}
 	request.SetBasicAuth(read.collector.target.Username, read.collector.target.Password)
 	request.Header.Set("Accept", "application/json")
-	response, err := read.collector.client.Do(request)
+	if read.collector.admission == nil {
+		return nil, errFleetRead
+	}
+	binding := hardwaretelemetryadmission.Binding{ScopeID: read.collector.target.PhysicalUUID, PhysicalUUID: read.collector.target.PhysicalUUID}
+	response, err := read.collector.admission.Do(binding, read.collector.inputDigest, read.collector.client, request)
 	if err != nil {
 		return nil, errFleetRead
 	}

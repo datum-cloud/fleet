@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mrlhansen/idrac_exporter/internal/collector"
+	"github.com/mrlhansen/idrac_exporter/internal/hardwaretelemetryadmission"
 )
 
 func TestConfigurationRejectedWithoutLeakingSecrets(t *testing.T) {
@@ -41,10 +42,13 @@ func TestConfigurationPermissions(t *testing.T) {
 
 func TestOnlyConfiguredTargetsAndGET(t *testing.T) {
 	settings := settings{Targets: map[string]collector.FleetTarget{"asset-a": {Endpoint: "https://example.invalid", Username: "reader", Password: "synthetic-secret", ReadOnlyQualified: true, SystemPath: "/redfish/v1/Systems/Self", ChassisPath: "/redfish/v1/Chassis/Self"}}}
-	mux, err := handler(settings, time.Second)
+	enrollSettings(t, &settings, "00000000-0000-4000-8000-000000000001")
+	all, err := buildHandlers(settings, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer all.store.Close()
+	mux := all.raw
 	for _, test := range []struct {
 		method, path string
 		status       int
@@ -59,5 +63,22 @@ func TestOnlyConfiguredTargetsAndGET(t *testing.T) {
 		if strings.Contains(response.Body.String(), "synthetic-secret") {
 			t.Fatal("credential leak")
 		}
+	}
+}
+
+func enrollSettings(t *testing.T, config *settings, physicalUUID string) {
+	t.Helper()
+	directory := t.TempDir()
+	if err := os.Chmod(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	config.Admission = admissionSettings{Directory: directory, StoreID: "test"}
+	for id, target := range config.Targets {
+		target.PhysicalUUID = physicalUUID
+		config.Targets[id] = target
+	}
+	binding := hardwaretelemetryadmission.Binding{ScopeID: physicalUUID, PhysicalUUID: physicalUUID}
+	if err := hardwaretelemetryadmission.Initialize(directory, "test", []hardwaretelemetryadmission.Enrollment{{Binding: binding, State: hardwaretelemetryadmission.Allowed}}); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -50,6 +50,14 @@ go test -race ./internal/hardwarequalification ./internal/devicehardwaremetrics 
 
 ## Runtime contract
 
+The [minimum sole-executor implementation](../../docs/enhancements/hardware-telemetry/sole-executor.md)
+requires an explicitly initialized durable admission store and `physical_uuid`
+on every target. Raw and qualified scrapes share this gate with the optional
+manager-only mTLS request executor. Missing admission configuration is a startup
+error, not legacy ungated mode. The helper and Dockerfile stage the admission
+and executor packages as well as qualification, rewriting only their internal
+module import prefix for the upstream build. No deployment is included.
+
 Entrypoint: `/fleet-hardware-telemetry`. Flags:
 
 ```sh
@@ -83,8 +91,13 @@ credentials. This synthetic shape is not an approved live target:
 
 ```json
 {
+  "admission": {
+    "directory": "/var/lib/fleet-telemetry/admission",
+    "store_id": "synthetic-site"
+  },
   "targets": {
     "asset-a": {
+      "physical_uuid": "11111111-1111-4111-8111-111111111111",
       "endpoint": "https://bmc.example.invalid:443",
       "username": "synthetic-read-only-user",
       "password": "synthetic-not-a-secret",

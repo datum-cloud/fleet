@@ -77,7 +77,7 @@ func qualifiedHandler(settings settings, collectors map[string]*collector.FleetC
 		if source.CAFile != "" && !bytes.Equal(guard.Bytes(source.CAFile), settings.loadedCA[target]) {
 			return nil, nil, unavailable
 		}
-		if assignment.Endpoint != source.Endpoint || assignment.SystemPath != source.SystemPath || assignment.ChassisPath != source.ChassisPath {
+		if assignment.SystemUUID != source.PhysicalUUID || assignment.Endpoint != source.Endpoint || assignment.SystemPath != source.SystemPath || assignment.ChassisPath != source.ChassisPath {
 			return nil, nil, unavailable
 		}
 		targets[target] = qualifiedTarget{assignment: assignment, collector: collectors[target], maxAge: time.Duration(config.MaxSampleAgeSeconds) * time.Second}
