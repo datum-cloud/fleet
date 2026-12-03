@@ -418,6 +418,11 @@ manager runs under its leader lease together with fixture discovery:
 | ConfigMap `fleet-system/fleet-synthetic-site-enrollment`, key `enrollment.json` | `--synthetic-site-enrollment-file` | The Devices the synthetic site serves, keyed `<namespace>/<name>`, each with its BMC endpoint, system UUID, boot MAC address, key digest and disks. The overlay ships a synthetic placeholder for `server-example-001`, and an environment replaces it with the Devices it imports. |
 | `--synthetic-device-namespace` | Default `default` | The namespace of the Devices, capacities and allocations in the provider project. Every enrolled Device must be in it. |
 
+The overlay also runs the [hardware site](../docs/operations/hardware-site.md),
+a site of real servers reached over the site API. The environment supplies its
+enrollment, the manager's routing and three Secrets; that guide lists them.
+The manager and the site do not start without them.
+
 The manager's own identity is the Metal provider. Fixture discovery is written by
 the manager because the synthetic site has no API credential. The cutover
 requires a person to re-import the records and create the two credentials; see
