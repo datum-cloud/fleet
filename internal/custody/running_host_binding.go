@@ -67,7 +67,7 @@ func pinRunningHost(ctx context.Context, provider client.Reader, device *invento
 
 func CheckRunningHostPlan(ctx context.Context, provider client.Reader, device *inventory.Device, cell string, binding ops.RunningHostBinding, input ops.CommissioningPlanInput) error {
 	denied := errors.New("running host does not match current device and plan")
-	if device.DeletionTimestamp != nil || inventory.LifecycleOf(device) != inventory.DeviceActive || device.Spec.BMC == nil || device.Status.Discovery == nil || device.Status.Discovery.TLS == nil || input.Content.BurnIn.Method != ops.RunningHostSSH || !ValidRunningHostBinding(binding) || binding.Cell != cell || binding.DeviceUID != string(device.UID) || binding.DeviceName != device.Name || binding.SystemUUID != device.Spec.Identity.SystemUUID || binding.BMCEndpoint != device.Spec.BMC.Endpoint || binding.BMCEndpoint != device.Status.Discovery.TLS.Endpoint || binding.BMCPin != device.Status.Discovery.TLS.PublicKeySHA256 {
+	if device.DeletionTimestamp != nil || inventory.LifecycleOf(device) != inventory.DeviceActive || device.Spec.BMC == nil || device.Status.Discovery == nil || device.Status.Discovery.TLS == nil || !ops.RunningHostBound(input.Content.BurnIn.Method) || !ValidRunningHostBinding(binding) || binding.Cell != cell || binding.DeviceUID != string(device.UID) || binding.DeviceName != device.Name || binding.SystemUUID != device.Spec.Identity.SystemUUID || binding.BMCEndpoint != device.Spec.BMC.Endpoint || binding.BMCEndpoint != device.Status.Discovery.TLS.Endpoint || binding.BMCPin != device.Status.Discovery.TLS.PublicKeySHA256 {
 		return denied
 	}
 	plan, _, err := CurrentPlan(ctx, provider, device)

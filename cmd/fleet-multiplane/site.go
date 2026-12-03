@@ -20,6 +20,7 @@ import (
 
 	"go.datum.net/fleet/internal/coordination"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
 	"go.datum.net/fleet/internal/site/fixture"
@@ -327,10 +328,14 @@ func siteRunner(config *rest.Config, cell *coordination.Cell, store *site.Store)
 		host := &redfishwork.RunningHost{Device: entry.Binding.Device, UID: entry.Binding.UID, Endpoint: entry.SSH.Endpoint, HostKey: entry.SSH.HostFingerprint, Signer: func(ctx context.Context) (ssh.Signer, error) {
 			return entry.SSHSigner(ctx, reader, func(ctx context.Context) error { return cell.CheckWorkerSSH(ctx, *entry) })
 		}, Listen: os.Getenv("FLEET_CALLBACK_LISTEN"), CallbackOrigin: os.Getenv("FLEET_CALLBACK_ORIGIN"), CertFile: os.Getenv("FLEET_CALLBACK_CERT_FILE"), TLSKeyFile: os.Getenv("FLEET_CALLBACK_KEY_FILE"), CAFile: os.Getenv("FLEET_CALLBACK_CA_FILE")}
-		if entry.SSH == (site.SSHEnrollment{}) || entry.JournalUID == "" || cell.LaunchAccount == "" || host.Listen == "" {
+		httpsBoot, err := httpsBootConfig(os.Getenv)
+		if err != nil {
+			return nil, err
+		}
+		if entry.SSH == (site.SSHEnrollment{}) || entry.JournalUID == "" || cell.LaunchAccount == "" || (host.Listen == "" && httpsBoot == nil) {
 			return nil, errors.New("running-host configuration must select this member and callback listener")
 		}
-		runner.Kinds = map[string]site.Kind{"DeviceCommissioning": redfishwork.Commissioning{Config: work, RunningHost: host}}
+		runner.Kinds = map[string]site.Kind{"DeviceCommissioning": redfishwork.Commissioning{Config: work, RunningHost: host, HTTPSBoot: httpsBoot}}
 		return runner, nil
 	}
 	// The site serves one boot image, which also burns in.
@@ -474,4 +479,43 @@ func mediaStale(device string) error {
 	}
 	fmt.Printf("PASS at stored fence %d, a worker at fence %d was refused a media window and the media-insert-boot step\n", fence, stale)
 	return nil
+}
+
+// httpsBootConfig is the member's HTTPS boot diagnostic endpoint, or nil when
+// FLEET_HTTPS_BOOT_URL is unset. Every value is public except the evidence
+// token, which stays in its file and is read per request.
+func httpsBootConfig(getenv func(string) string) (*redfishwork.HTTPSBoot, error) {
+	raw := getenv("FLEET_HTTPS_BOOT_URL")
+	if raw == "" {
+		return nil, nil
+	}
+	bootURL, err := httpsboot.ParseBootURL(raw)
+	if err != nil {
+		return nil, err
+	}
+	digest := getenv("FLEET_HTTPS_BOOT_LOADER_DIGEST")
+	if len(digest) != len("sha256:")+64 || !strings.HasPrefix(digest, "sha256:") || strings.Trim(digest[len("sha256:"):], "0123456789abcdef") != "" {
+		return nil, errors.New("FLEET_HTTPS_BOOT_LOADER_DIGEST must be sha256:<64 lowercase hex>")
+	}
+	root, err := os.ReadFile(getenv("FLEET_HTTPS_BOOT_ROOT_FILE"))
+	if err != nil {
+		return nil, errors.New("FLEET_HTTPS_BOOT_ROOT_FILE must name the loader's PEM root")
+	}
+	fingerprint, err := httpsboot.RootFingerprint(root)
+	if err != nil {
+		return nil, err
+	}
+	source, err := netip.ParseAddr(getenv("FLEET_HTTPS_BOOT_SOURCE"))
+	if err != nil || !source.Is4() {
+		return nil, errors.New("FLEET_HTTPS_BOOT_SOURCE must be the Device's IPv4 boot address")
+	}
+	trust := redfishwork.FirmwareTrust(getenv("FLEET_HTTPS_BOOT_TRUST"))
+	if trust != redfishwork.TrustEnrolled && trust != redfishwork.TrustUnenrolledControl {
+		return nil, errors.New("FLEET_HTTPS_BOOT_TRUST must be Enrolled or UnenrolledControl")
+	}
+	evidence, err := httpsboot.NewEvidenceClient(getenv("FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN"), bootURL.Addr, root, getenv("FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE"), 15*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	return &redfishwork.HTTPSBoot{BootURL: bootURL, LoaderDigest: digest, RootSHA256: fingerprint, Trust: trust, Source: source, Evidence: evidence}, nil
 }

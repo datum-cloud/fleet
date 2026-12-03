@@ -1,0 +1,482 @@
+package redfishwork
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/site"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+const (
+	diagURL    = "https://192.0.2.152/boot/v1/ipxe.efi"
+	diagRoot   = "1111111111111111111111111111111111111111111111111111111111111111"
+	diagLoader = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+)
+
+var diagSource = netip.MustParseAddr("192.0.2.21")
+
+// diagEvidence is the boot service's evidence listener.
+type diagEvidence struct {
+	mu       sync.Mutex
+	instance string
+	digest   string
+	records  []httpsboot.Delivery
+	next     uint64
+	unread   bool
+}
+
+func newDiagEvidence() *diagEvidence {
+	return &diagEvidence{instance: "instance-a", digest: diagLoader, next: 1}
+}
+
+func (e *diagEvidence) add(route, source, mac string, complete bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.records = append(e.records, httpsboot.Delivery{Seq: e.next, At: time.Now().UTC(), Route: route, Source: source, MAC: mac, Bytes: 287232, Complete: complete})
+	e.next++
+}
+
+func (e *diagEvidence) Deliveries(context.Context) (httpsboot.Snapshot, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.unread {
+		return httpsboot.Snapshot{}, errors.New("unreachable")
+	}
+	first := e.next
+	if len(e.records) > 0 {
+		first = e.records[0].Seq
+	}
+	return httpsboot.Snapshot{Instance: e.instance, LoaderSHA256: diagLoader, First: first, Next: e.next, Deliveries: append([]httpsboot.Delivery(nil), e.records...)}, nil
+}
+
+func (e *diagEvidence) LoaderDigest(context.Context) (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.digest, nil
+}
+
+// diagBMC wraps the lab: it serves System A with UEFI HTTP boot, the MSI
+// HttpBootUri quirk and Boot.Certificates, and runs the armed boot on On.
+type diagBMC struct {
+	*lab
+	mu                       sync.Mutex
+	enabled, target, mode    string
+	uri                      json.RawMessage
+	bootOrder                []string
+	bootNext                 string
+	certificate              bool
+	rootPEM                  string
+	noOff                    bool
+	rejectArm, rejectRestore bool
+	patches                  []map[string]json.RawMessage
+	resets                   []string
+	firmware                 func(d *diagBMC)
+}
+
+func newDiagBMC(t *testing.T) *diagBMC {
+	l := newLab(t)
+	l.power = "On"
+	l.graceful = true
+	d := &diagBMC{lab: l, enabled: "Disabled", target: "None", mode: "UEFI", uri: json.RawMessage(`""`), bootOrder: []string{"Boot0000", "Boot0001", "Boot0002"}, bootNext: "Boot0001", certificate: true, rootPEM: testRootPEM(t)}
+	l.server.Config.Handler = d
+	return d
+}
+
+func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	const path = "/redfish/v1/Systems/A"
+	p := strings.TrimSuffix(r.URL.Path, "/")
+	user, password, ok := r.BasicAuth()
+	if !ok || user != "operator" || password != "synthetic-secret" {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	switch {
+	case r.Method == http.MethodPatch && p == path:
+		var body struct{ Boot map[string]json.RawMessage }
+		json.NewDecoder(r.Body).Decode(&body)
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.patches = append(d.patches, body.Boot)
+		_, hasEnabled := body.Boot["BootSourceOverrideEnabled"]
+		_, hasMode := body.Boot["BootSourceOverrideMode"]
+		var enabled string
+		json.Unmarshal(body.Boot["BootSourceOverrideEnabled"], &enabled)
+		if !hasEnabled || !hasMode || string(body.Boot["HttpBootUri"]) == "null" || (d.rejectArm && enabled == "Once") || (d.rejectRestore && enabled == "Disabled") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		json.Unmarshal(body.Boot["BootSourceOverrideEnabled"], &d.enabled)
+		json.Unmarshal(body.Boot["BootSourceOverrideTarget"], &d.target)
+		json.Unmarshal(body.Boot["BootSourceOverrideMode"], &d.mode)
+		if raw, ok := body.Boot["HttpBootUri"]; ok {
+			d.uri = raw
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	case r.Method == http.MethodPost && p == path+"/Actions/ComputerSystem.Reset":
+		var body struct{ ResetType string }
+		json.NewDecoder(r.Body).Decode(&body)
+		d.mu.Lock()
+		d.resets = append(d.resets, body.ResetType)
+		d.mu.Unlock()
+		d.lab.mu.Lock()
+		switch body.ResetType {
+		case "GracefulShutdown":
+			if !d.noOff {
+				d.lab.power = "Off"
+			}
+		case "On":
+			d.lab.power = "On"
+		}
+		d.lab.mu.Unlock()
+		if body.ResetType == "On" {
+			d.mu.Lock()
+			armed := d.enabled == "Once" && d.target == "UefiHttp" && string(d.uri) == `"`+diagURL+`"`
+			if armed {
+				d.enabled = "Disabled"
+			}
+			firmware := d.firmware
+			d.mu.Unlock()
+			if armed && firmware != nil {
+				firmware(d)
+			}
+		}
+		w.WriteHeader(http.StatusAccepted)
+		return
+	case r.Method == http.MethodGet && p == path+"/Boot/Certificates":
+		var members []any
+		d.mu.Lock()
+		if d.certificate {
+			members = append(members, map[string]string{"@odata.id": path + "/Boot/Certificates/1"})
+		}
+		d.mu.Unlock()
+		json.NewEncoder(w).Encode(map[string]any{"Members": members})
+		return
+	case r.Method == http.MethodGet && p == path+"/Boot/Certificates/1":
+		json.NewEncoder(w).Encode(map[string]any{"Id": "1", "CertificateString": d.rootPEM, "CertificateType": "PEM"})
+		return
+	case r.Method == http.MethodGet && p == path:
+		recorder := httptest.NewRecorder()
+		d.lab.ServeHTTP(recorder, r)
+		var doc map[string]any
+		json.Unmarshal(recorder.Body.Bytes(), &doc)
+		d.mu.Lock()
+		doc["Manufacturer"], doc["Model"] = "MSI", "CX171-S4056"
+		doc["Boot"] = map[string]any{"BootSourceOverrideEnabled": d.enabled, "BootSourceOverrideTarget": d.target, "BootSourceOverrideMode": d.mode, "HttpBootUri": d.uri,
+			"BootNext": d.bootNext, "BootOrder": d.bootOrder, "Certificates": map[string]string{"@odata.id": path + "/Boot/Certificates"},
+			"BootSourceOverrideTarget@Redfish.AllowableValues":  []string{"None", "Pxe", "Hdd", "UefiHttp"},
+			"BootSourceOverrideEnabled@Redfish.AllowableValues": []string{"Disabled", "Once", "Continuous"}}
+		d.mu.Unlock()
+		doc["Actions"] = map[string]any{"#ComputerSystem.Reset": map[string]any{"target": path + "/Actions/ComputerSystem.Reset", "ResetType@Redfish.AllowableValues": []string{"On", "GracefulShutdown"}}}
+		json.NewEncoder(w).Encode(doc)
+		return
+	}
+	d.lab.ServeHTTP(w, r)
+}
+
+func (d *diagBMC) counts() (patches int, resets []string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.patches), append([]string(nil), d.resets...)
+}
+
+func testRootPEM(t *testing.T) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(9), Subject: pkix.Name{CommonName: "synthetic boot root"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+type diagRun struct {
+	bmc      *diagBMC
+	evidence *diagEvidence
+	runner   *site.Runner
+	worker   Commissioning
+	spec     ops.DeviceCommissioningSpec
+	work     site.Assignment
+}
+
+func newDiagRun(t *testing.T) *diagRun {
+	t.Helper()
+	bmc := newDiagBMC(t)
+	evidence := newDiagEvidence()
+	runner := commissioningRunner(t, bmc.lab)
+	worker := runner.Kinds["DeviceCommissioning"].(Commissioning)
+	worker.BurnInDigest = ""
+	worker.PowerOffBound = 2 * time.Second
+	worker.RunningHost = &RunningHost{Device: device, UID: "uid"}
+	worker.HTTPSBoot = &HTTPSBoot{BootURL: httpsboot.BootURL{URL: diagURL, Addr: netip.MustParseAddr("192.0.2.152")}, LoaderDigest: diagLoader, RootSHA256: rootFingerprint(t, bmc.rootPEM), Trust: TrustEnrolled, Source: diagSource, Evidence: evidence}
+	runner.Kinds["DeviceCommissioning"] = worker
+	spec := planSpec(t, func(plan *ops.CommissioningPlanContent) {
+		plan.BurnIn = ops.CommissioningBurnIn{Method: ops.HTTPSBootDiagnostic, Image: ops.ImageInput{Name: "fleet-https-diagnostic", Digest: diagLoader}, Duration: metav1.Duration{Duration: time.Minute}}
+	})
+	spec.Plan.Approval, spec.Plan.PlanUID = "", "plan-uid"
+	work := assignment(bmc.lab, "DeviceCommissioning", "diag", 1, spec)
+	work.Snapshot.BootMACAddress = ""
+	work.Snapshot.Extra = map[string]string{custody.PhysicalDeviceUIDKey: "uid", custody.SnapshotSerialNumber: bmc.serial}
+	return &diagRun{bmc: bmc, evidence: evidence, runner: runner, worker: worker, spec: spec, work: work}
+}
+
+func rootFingerprint(t *testing.T, root string) string {
+	t.Helper()
+	sum, err := httpsboot.RootFingerprint([]byte(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sum
+}
+
+func (r *diagRun) deliver(mac string, marker bool) func(*diagBMC) {
+	return func(*diagBMC) {
+		go func() {
+			time.Sleep(20 * time.Millisecond)
+			r.evidence.add(httpsboot.RouteLoaderHead, diagSource.String(), "", true)
+			r.evidence.add(httpsboot.RouteLoader, diagSource.String(), "", true)
+			if marker {
+				r.evidence.add(httpsboot.RouteMarker, diagSource.String(), mac, true)
+			}
+		}()
+	}
+}
+
+func (r *diagRun) run(t *testing.T) (custody.SiteResult, ops.CommissioningEvidence) {
+	t.Helper()
+	r.runner.Kinds["DeviceCommissioning"] = r.worker
+	result, err := r.runner.Run(context.Background(), r.work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var evidence ops.CommissioningEvidence
+	if result.Phase == ops.PhaseSucceeded {
+		if err := json.Unmarshal(result.Evidence, &evidence); err != nil {
+			t.Fatal(err)
+		}
+		operation := &ops.DeviceCommissioning{Spec: r.spec, Status: ops.OperationStatus{Snapshot: &r.work.Snapshot}}
+		if _, err := custody.DeviceCommissioningKind().Evidence(operation, result.Evidence); err != nil {
+			t.Fatalf("the kind rejects the diagnostic's evidence: %v\n%s", err, result.Evidence)
+		}
+	}
+	return result, evidence
+}
+
+// fastClock makes the worker's wait bound pass after a few polls.
+func fastClock() func() time.Time {
+	var mu sync.Mutex
+	now := time.Now()
+	return func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		now = now.Add(5 * time.Second)
+		return now
+	}
+}
+
+func TestHTTPSBootDiagnosticDelivered(t *testing.T) {
+	for _, original := range []string{`""`, `null`} {
+		t.Run(original, func(t *testing.T) {
+			r := newDiagRun(t)
+			r.bmc.uri = json.RawMessage(original)
+			r.bmc.firmware = r.deliver(mac, true)
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded || evidence.Result != ops.CommissioningFailed || evidence.BurnIn == nil || evidence.BurnIn.Result != ops.BurnInPassed {
+				t.Fatalf("%+v %+v", result, evidence)
+			}
+			boot := evidence.BurnIn.HTTPSBoot
+			wantOriginal := "Empty"
+			if original == "null" {
+				wantOriginal = "Null"
+			}
+			if !boot.Restored || !boot.OverrideConsumed || boot.MarkerMAC != mac || boot.OriginalURI != wantOriginal || boot.RestoredURI != "Empty" || boot.BootURI != diagURL || strings.Contains(string(result.Evidence), "token") {
+				t.Fatalf("%+v", boot)
+			}
+			patches, resets := r.bmc.counts()
+			if patches != 2 || !slices.Equal(resets, []string{"GracefulShutdown", "On"}) {
+				t.Fatalf("%d patches, resets %v", patches, resets)
+			}
+			restore := r.bmc.patches[1]
+			if string(restore["HttpBootUri"]) != `""` || string(restore["BootSourceOverrideEnabled"]) != `"Disabled"` || string(restore["BootSourceOverrideMode"]) != `"UEFI"` {
+				t.Fatalf("restore body %v", restore)
+			}
+			if !slices.Equal(r.bmc.bootOrder, []string{"Boot0000", "Boot0001", "Boot0002"}) || r.bmc.bootNext != "Boot0001" {
+				t.Fatal("boot order changed")
+			}
+			if again, _ := r.run(t); again.Phase != result.Phase {
+				t.Fatal("rerun changed the result")
+			}
+			if patches, resets := r.bmc.counts(); patches != 2 || len(resets) != 2 {
+				t.Fatal("rerun sent another effect")
+			}
+		})
+	}
+}
+
+func TestHTTPSBootDiagnosticWithoutDelivery(t *testing.T) {
+	for _, scenario := range []string{"refused-by-firmware", "loader-only", "stale-records", "foreign-mac", "foreign-source"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := newDiagRun(t)
+			r.worker.Now = fastClock()
+			switch scenario {
+			case "loader-only":
+				r.bmc.firmware = r.deliver(mac, false)
+			case "stale-records":
+				r.evidence.add(httpsboot.RouteLoader, diagSource.String(), "", true)
+				r.evidence.add(httpsboot.RouteMarker, diagSource.String(), mac, true)
+			case "foreign-mac":
+				r.bmc.firmware = r.deliver("02:00:00:00:00:99", true)
+			case "foreign-source":
+				r.bmc.firmware = func(*diagBMC) {
+					r.evidence.add(httpsboot.RouteLoader, "192.0.2.99", "", true)
+					r.evidence.add(httpsboot.RouteMarker, "192.0.2.99", mac, true)
+				}
+			}
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded || evidence.BurnIn == nil || evidence.BurnIn.Result != ops.BurnInFailed || !evidence.BurnIn.HTTPSBoot.Restored || evidence.BurnIn.HTTPSBoot.MarkerAt != nil {
+				t.Fatalf("%+v %+v", result, evidence)
+			}
+			if (scenario == "loader-only" || scenario == "foreign-mac") != (evidence.BurnIn.HTTPSBoot.LoaderDeliveredAt != nil) {
+				t.Fatalf("loader evidence %+v", evidence.BurnIn.HTTPSBoot)
+			}
+			if patches, resets := r.bmc.counts(); patches != 2 || !slices.Equal(resets, []string{"GracefulShutdown", "On"}) {
+				t.Fatalf("%d patches, resets %v", patches, resets)
+			}
+		})
+	}
+}
+
+func TestHTTPSBootDiagnosticRefusesBeforeAnyEffect(t *testing.T) {
+	for _, scenario := range []string{"pending-override", "pending-uri", "root-missing", "root-present-control", "wrong-loader", "plan-digest", "no-uefi-http", "unbound"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := newDiagRun(t)
+			switch scenario {
+			case "pending-override":
+				r.bmc.enabled, r.bmc.target = "Once", "Pxe"
+			case "pending-uri":
+				r.bmc.uri = json.RawMessage(`"https://198.51.100.1/other.efi"`)
+			case "root-missing":
+				r.bmc.certificate = false
+			case "root-present-control":
+				r.worker.HTTPSBoot.Trust = TrustUnenrolledControl
+			case "wrong-loader":
+				r.evidence.digest = "sha256:" + strings.Repeat("3", 64)
+			case "plan-digest":
+				r.worker.HTTPSBoot.LoaderDigest = "sha256:" + strings.Repeat("4", 64)
+			case "no-uefi-http":
+				r.bmc.mode = "Legacy"
+			case "unbound":
+				r.worker.RunningHost = &RunningHost{Device: device, UID: "another"}
+			}
+			result, _ := r.run(t)
+			patches, resets := r.bmc.counts()
+			if result.Phase != ops.PhaseFailed || patches != 0 || len(resets) != 0 {
+				t.Fatalf("%+v after %d patches, resets %v", result, patches, resets)
+			}
+		})
+	}
+}
+
+func TestHTTPSBootDiagnosticControlRun(t *testing.T) {
+	r := newDiagRun(t)
+	r.worker.Now = fastClock()
+	r.worker.HTTPSBoot.Trust = TrustUnenrolledControl
+	r.bmc.certificate = false
+	result, evidence := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || evidence.BurnIn.Result != ops.BurnInFailed || !evidence.BurnIn.HTTPSBoot.OverrideConsumed || evidence.BurnIn.HTTPSBoot.LoaderDeliveredAt != nil {
+		t.Fatalf("%+v %+v", result, evidence)
+	}
+}
+
+func TestHTTPSBootDiagnosticFailuresRestoreOnceAndNeverResend(t *testing.T) {
+	for _, scenario := range []string{"arm-rejected", "restore-rejected", "evidence-lost", "boot-order-changed", "no-off"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := newDiagRun(t)
+			r.worker.Now = fastClock()
+			wantPatches, wantResets, wantPhase := 2, []string{"GracefulShutdown", "On"}, ops.PhaseOutcomeUnknown
+			switch scenario {
+			case "arm-rejected":
+				r.bmc.rejectArm = true
+				wantPatches, wantResets, wantPhase = 1, nil, ops.PhaseFailed
+			case "restore-rejected":
+				r.bmc.rejectRestore = true
+				r.bmc.firmware = r.deliver(mac, true)
+			case "evidence-lost":
+				r.bmc.firmware = func(*diagBMC) {
+					r.evidence.mu.Lock()
+					r.evidence.instance = "instance-b"
+					r.evidence.mu.Unlock()
+				}
+			case "boot-order-changed":
+				r.bmc.firmware = func(d *diagBMC) {
+					d.mu.Lock()
+					d.bootOrder = []string{"Boot0003", "Boot0000", "Boot0001", "Boot0002"}
+					d.mu.Unlock()
+					r.deliver(mac, true)(d)
+				}
+			case "no-off":
+				r.bmc.noOff = true
+				wantResets = []string{"GracefulShutdown"}
+			}
+			result, _ := r.run(t)
+			patches, resets := r.bmc.counts()
+			if result.Phase != wantPhase || patches != wantPatches || !slices.Equal(resets, wantResets) {
+				t.Fatalf("%+v after %d patches, resets %v", result, patches, resets)
+			}
+			if again, _ := r.run(t); again.Phase != result.Phase {
+				t.Fatal("rerun changed the result")
+			}
+			if p, rs := r.bmc.counts(); p != patches || len(rs) != len(resets) {
+				t.Fatal("rerun sent another effect")
+			}
+		})
+	}
+}
+
+func TestHTTPSBootDiagnosticResumesWithoutSecondPowerOn(t *testing.T) {
+	r := newDiagRun(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	r.bmc.firmware = func(d *diagBMC) {
+		cancel()
+		r.deliver(mac, true)(d)
+	}
+	r.runner.Kinds["DeviceCommissioning"] = r.worker
+	if _, err := r.runner.Run(ctx, r.work); err == nil {
+		t.Fatal("a stopped worker stored a result")
+	}
+	if patches, resets := r.bmc.counts(); patches != 1 || !slices.Equal(resets, []string{"GracefulShutdown", "On"}) {
+		t.Fatalf("before resume: %d patches, resets %v", patches, resets)
+	}
+	r.bmc.firmware = nil
+	result, evidence := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || evidence.BurnIn.Result != ops.BurnInPassed || !evidence.BurnIn.HTTPSBoot.Restored {
+		t.Fatalf("%+v %+v", result, evidence)
+	}
+	if patches, resets := r.bmc.counts(); patches != 2 || !slices.Equal(resets, []string{"GracefulShutdown", "On"}) {
+		t.Fatalf("after resume: %d patches, resets %v", patches, resets)
+	}
+}

@@ -79,7 +79,22 @@ type CommissioningBurnIn struct {
 	Duration metav1.Duration `json:"duration"`
 }
 
-const RunningHostSSH = "RunningHostSSH"
+const (
+	RunningHostSSH = "RunningHostSSH"
+	// HTTPSBootDiagnostic boots the server once from the site's HTTPS boot
+	// endpoint into a loader that installs nothing, then restores its boot
+	// settings. It proves delivery, not fitness: its evidence never records
+	// a Passed commissioning, and it never becomes a Device's latest
+	// commissioning.
+	HTTPSBootDiagnostic = "HTTPSBootDiagnostic"
+)
+
+// RunningHostBound reports whether a burn-in method runs on the owner-bound
+// physical member: one approved Device, its pinned BMC, its journal and its
+// per-handoff launch.
+func RunningHostBound(method string) bool {
+	return method == RunningHostSSH || method == HTTPSBootDiagnostic
+}
 
 // DeviceCommissioningPlanApproval is an immutable record, not a plan
 // qualification. Deleting a bound record revokes that record's owner binding.
@@ -232,12 +247,41 @@ const (
 )
 
 type BurnInEvidence struct {
-	Method         string       `json:"method,omitempty"`
-	WorkloadDigest string       `json:"workloadDigest,omitempty"`
-	RedfishOff     bool         `json:"redfishOff,omitempty"`
-	Result         BurnInResult `json:"result"`
-	StartedAt      metav1.Time  `json:"startedAt"`
-	CompletedAt    metav1.Time  `json:"completedAt"`
+	Method         string             `json:"method,omitempty"`
+	WorkloadDigest string             `json:"workloadDigest,omitempty"`
+	RedfishOff     bool               `json:"redfishOff,omitempty"`
+	Result         BurnInResult       `json:"result"`
+	StartedAt      metav1.Time        `json:"startedAt"`
+	CompletedAt    metav1.Time        `json:"completedAt"`
+	HTTPSBoot      *HTTPSBootEvidence `json:"httpsBoot,omitempty"`
+}
+
+// HTTPSBootEvidence is what one HTTPSBootDiagnostic boot delivered and how
+// the boot settings were restored. It carries no URL query, header or
+// credential.
+type HTTPSBootEvidence struct {
+	// BootURI is the constant, credential-free URI the BMC was armed with.
+	BootURI string `json:"bootURI"`
+	// SourceAddress is the address the deliveries came from.
+	SourceAddress string `json:"sourceAddress"`
+	// LoaderDeliveredAt is when the loader was delivered complete, and
+	// LoaderBytes how many bytes were written.
+	LoaderDeliveredAt *metav1.Time `json:"loaderDeliveredAt,omitempty"`
+	LoaderBytes       int64        `json:"loaderBytes,omitempty"`
+	// MarkerAt and MarkerMAC record the loader's marker request: proof the
+	// loader ran and fetched over verified TLS, not that the host recovered.
+	MarkerAt  *metav1.Time `json:"markerAt,omitempty"`
+	MarkerMAC string       `json:"markerMAC,omitempty"`
+	// OriginalURI and RestoredURI are Null, Empty or Absent: the BMC's
+	// HttpBootUri before arming and after the restore.
+	OriginalURI string `json:"originalURI"`
+	RestoredURI string `json:"restoredURI"`
+	// Restored reports that override, mode, BootOrder and BootNext read back
+	// as recorded before arming.
+	Restored bool `json:"restored"`
+	// OverrideConsumed reports that firmware cleared the one-time override
+	// before the restore, so the armed boot was taken.
+	OverrideConsumed bool `json:"overrideConsumed"`
 }
 
 type DeviceCommissioningPlanList struct {

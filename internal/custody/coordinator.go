@@ -1099,7 +1099,7 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 			d.extra[PhysicalOperationUIDKey] = string(operation.GetUID())
 			d.extra[PhysicalCustodyUIDKey] = string(custody.UID)
 			d.extra[PhysicalDeviceUIDKey] = string(current.UID)
-			if request, ok := operation.(*ops.DeviceCommissioning); ok && request.Spec.Plan.Content.BurnIn.Method == ops.RunningHostSSH {
+			if request, ok := operation.(*ops.DeviceCommissioning); ok && ops.RunningHostBound(request.Spec.Plan.Content.BurnIn.Method) {
 				pins, observed, err := pinRunningHost(ctx, c.Client, current, c.Sites, request.Spec.Plan, custody, digest)
 				if err != nil {
 					changed, markErr := c.mark(ctx, operation, decision{phase: ops.PhaseFailed, reason: ReasonPlanNotQualified, message: "physical running host site binding could not be confirmed"})

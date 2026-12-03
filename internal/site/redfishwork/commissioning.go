@@ -28,6 +28,9 @@ var burnInPhase = phase{"burnin", "Pxe", "FLEET-BURNIN:", "burnin"}
 type Commissioning struct {
 	Config
 	RunningHost *RunningHost
+	// HTTPSBoot is the site's HTTPS boot endpoint, for the
+	// HTTPSBootDiagnostic method on the bound member.
+	HTTPSBoot *HTTPSBoot
 	// BurnInDigest is the digest of the boot image the site serves. A plan
 	// whose burn-in image has another digest is refused before anything is
 	// sent.
@@ -53,6 +56,9 @@ func (k Commissioning) Check(_ context.Context, work *site.Work) *custody.Refusa
 	}
 	if _, ok := mib(content.Inspection.Disks.MinCapacity); !ok {
 		return &custody.Refusal{Reason: ReasonInputs, Message: "the plan's minimum disk capacity does not parse"}
+	}
+	if content.BurnIn.Method == ops.HTTPSBootDiagnostic {
+		return k.checkHTTPSBoot(work, content)
 	}
 	if content.BurnIn.Method != "" || k.RunningHost != nil {
 		host := k.RunningHost
@@ -95,6 +101,9 @@ func (k Commissioning) Run(ctx context.Context, work *site.Work) (any, error) {
 	plan := spec.Plan.Content
 	if plan.BurnIn.Method == ops.RunningHostSSH {
 		return k.runningBurnIn(ctx, work, spec)
+	}
+	if plan.BurnIn.Method == ops.HTTPSBootDiagnostic {
+		return k.runHTTPSBoot(ctx, work, spec)
 	}
 	fail := func(evidence ops.CommissioningEvidence, phase ops.CommissioningPhase, mismatches []string) (any, error) {
 		evidence.Result, evidence.FailedPhase = ops.CommissioningFailed, phase

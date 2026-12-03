@@ -230,7 +230,7 @@ func approvalAvailable(state *deviceState, assignment Assignment) bool {
 func approvalJournal(ctx context.Context, api dynamic.ResourceInterface, evidenceRoot, project, cell string, assignment Assignment, authorize func(context.Context) error, observe bool) (*Store, error) {
 	extra := assignment.Snapshot.Extra
 	var spec ops.DeviceCommissioningSpec
-	if api == nil || assignment.Validate() != nil || assignment.Operation.Kind != "DeviceCommissioning" || json.Unmarshal(assignment.Inputs, &spec) != nil || spec.DeviceRef.Name != deviceName(assignment.Device) || spec.Plan.Content.BurnIn.Method != ops.RunningHostSSH || assignment.InputDigest != "sha256:"+journalDigest(assignment.Inputs) {
+	if api == nil || assignment.Validate() != nil || assignment.Operation.Kind != "DeviceCommissioning" || json.Unmarshal(assignment.Inputs, &spec) != nil || spec.DeviceRef.Name != deviceName(assignment.Device) || !ops.RunningHostBound(spec.Plan.Content.BurnIn.Method) || assignment.InputDigest != "sha256:"+journalDigest(assignment.Inputs) {
 		return nil, errJournalHeld
 	}
 	binding := MemberBinding{Project: project, Cell: cell, Device: assignment.Device, UID: extra[custody.PhysicalDeviceUIDKey], EnrollmentID: extra[custody.RunningHostJournalBindingKey]}

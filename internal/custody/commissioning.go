@@ -78,7 +78,7 @@ func Pins(reference ops.ApprovedPlanReference, plan *ops.DeviceCommissioningPlan
 
 func ExecutionReference(ref ops.PlanReference, plan *ops.DeviceCommissioningPlan) ops.ApprovedPlanReference {
 	result := ops.ApprovedPlanReference{PlanReference: ref}
-	if plan.Spec.Content.BurnIn.Method == ops.RunningHostSSH {
+	if ops.RunningHostBound(plan.Spec.Content.BurnIn.Method) {
 		result.PlanUID = string(plan.UID)
 	} else {
 		result.Approval = ApprovalName(plan)
@@ -101,7 +101,7 @@ func CurrentPlan(ctx context.Context, reader client.Reader, device *inventory.De
 		if !plan.DeletionTimestamp.IsZero() || plan.UID == "" || plan.Generation < 1 || plan.Spec.Creator.Username == "" {
 			continue
 		}
-		if plan.Spec.Content.BurnIn.Method == ops.RunningHostSSH && (device.UID == "" || plan.Spec.DeviceSelector.MatchLabels[runningHostTargetLabel] != string(device.UID)) {
+		if ops.RunningHostBound(plan.Spec.Content.BurnIn.Method) && (device.UID == "" || plan.Spec.DeviceSelector.MatchLabels[runningHostTargetLabel] != string(device.UID)) {
 			continue
 		}
 		selector, err := metav1.LabelSelectorAsSelector(&plan.Spec.DeviceSelector)
@@ -158,7 +158,7 @@ func DeviceCommissioningKind() Kind {
 		},
 		Effectful: true,
 		BootInterface: func(operation ops.Operation) string {
-			if operation.(*ops.DeviceCommissioning).Spec.Plan.Content.BurnIn.Method == ops.RunningHostSSH {
+			if ops.RunningHostBound(operation.(*ops.DeviceCommissioning).Spec.Plan.Content.BurnIn.Method) {
 				return ""
 			}
 			return CommissioningBootInterface
@@ -206,7 +206,7 @@ func checkCommissioning(ctx context.Context, admission *Admission) *Refusal {
 		return refuse(ReasonDeviceNotActive, "the Device is %s", inventory.LifecycleOf(admission.Device))
 	}
 	method := commissioning.Spec.Plan.Content.BurnIn.Method
-	if method != "" && method != ops.RunningHostSSH {
+	if method != "" && !ops.RunningHostBound(method) {
 		return refuse(ReasonPlanMismatch, "unknown burn-in method")
 	}
 	if method == "" && !hasBootInterface(admission.Device) {
@@ -227,7 +227,7 @@ func checkCommissioning(ctx context.Context, admission *Admission) *Refusal {
 	if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: commissioning.Namespace, Name: input.Name}, plan); err != nil {
 		return refuse(ReasonPlanNotQualified, "plan %s could not be read", input.Name)
 	}
-	if method != ops.RunningHostSSH && input.Approval != ApprovalName(plan) {
+	if !ops.RunningHostBound(method) && input.Approval != ApprovalName(plan) {
 		return refuse(ReasonPlanNotQualified, "the operation names an approval of another plan %s", input.Name)
 	}
 	pinned, err := Pins(input.ApprovedPlanReference, plan)
@@ -272,6 +272,44 @@ func commissioningPassed(evidence []byte) bool {
 	return json.Unmarshal(evidence, &value) == nil && value.Result == ops.CommissioningPassed
 }
 
+// HTTPSBootDiagnosticSteps are the journaled steps of one diagnostic boot,
+// in order.
+var HTTPSBootDiagnosticSteps = []string{"diag-record", "diag-arm", "diag-shutdown", "diag-power-on", "diag-restore"}
+
+// validateHTTPSBootDiagnostic accepts a diagnostic's evidence only as a
+// Failed commissioning: a diagnostic proves delivery, never fitness, so it
+// can neither settle a hold nor make a Device Prepared. A verdict after the
+// boot requires every step and a verified restore of the boot settings.
+func validateHTTPSBootDiagnostic(plan ops.CommissioningBurnIn, evidence *ops.CommissioningEvidence) error {
+	if evidence.Result != ops.CommissioningFailed {
+		return errors.New("an HTTPS boot diagnostic never records a passed commissioning")
+	}
+	burn := evidence.BurnIn
+	if burn == nil {
+		if evidence.FailedPhase == ops.PhaseBurnIn || len(evidence.Steps) != 0 {
+			return errors.New("an HTTPS boot diagnostic that booted records its boot evidence")
+		}
+		return nil
+	}
+	boot := burn.HTTPSBoot
+	if evidence.FailedPhase != ops.PhaseBurnIn || burn.WorkloadDigest != plan.Image.Digest || boot == nil || !boot.Restored || boot.BootURI == "" || boot.SourceAddress == "" {
+		return errors.New("an HTTPS boot diagnostic records the pinned loader, the boot and a verified restore")
+	}
+	if len(evidence.Steps) != len(HTTPSBootDiagnosticSteps) {
+		return errors.New("an HTTPS boot diagnostic records each of its steps once")
+	}
+	for index, step := range evidence.Steps {
+		if step.Name != HTTPSBootDiagnosticSteps[index] {
+			return errors.New("an HTTPS boot diagnostic records each of its steps once, in order")
+		}
+	}
+	delivered := boot.LoaderDeliveredAt != nil && boot.MarkerAt != nil && boot.MarkerMAC != "" && boot.LoaderBytes > 0
+	if (burn.Result == ops.BurnInPassed) != delivered {
+		return errors.New("a delivered HTTPS boot records the loader and the marker, and only then passes")
+	}
+	return nil
+}
+
 // validateCommissioningEvidence accepts only evidence that proves its
 // verdict. Every result records the identity the BMC reported, matching the
 // admission snapshot, so no verdict is about another server. A Passed
@@ -313,6 +351,11 @@ func validateCommissioningEvidence(operation ops.Operation, evidence *ops.Commis
 		}
 		if burn.Method == ops.RunningHostSSH && (!burn.RedfishOff || burn.WorkloadDigest != plan.Content.BurnIn.Image.Digest || len(evidence.Steps) != 2 || evidence.Steps[0].Name != "ssh-burnin" || evidence.Steps[1].Name != "redfish-off") {
 			return errors.New("missing running-host workload or final Redfish Off evidence")
+		}
+	}
+	if plan.Content.BurnIn.Method == ops.HTTPSBootDiagnostic {
+		if err := validateHTTPSBootDiagnostic(plan.Content.BurnIn, evidence); err != nil {
+			return err
 		}
 	}
 	if evidence.Result == ops.CommissioningFailed {

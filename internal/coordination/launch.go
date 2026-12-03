@@ -326,5 +326,5 @@ func (c *Cell) checkSSH(ctx context.Context, ledger, project, name, account stri
 func runningHostAssignment(assignment site.Assignment) bool {
 	var spec ops.DeviceCommissioningSpec
 	_, device, _ := strings.Cut(assignment.Device, "/")
-	return assignment.Operation.Kind == "DeviceCommissioning" && json.Unmarshal(assignment.Inputs, &spec) == nil && spec.DeviceRef.Name == device && device != "" && spec.Plan.Content.BurnIn.Method == ops.RunningHostSSH
+	return assignment.Operation.Kind == "DeviceCommissioning" && json.Unmarshal(assignment.Inputs, &spec) == nil && spec.DeviceRef.Name == device && device != "" && ops.RunningHostBound(spec.Plan.Content.BurnIn.Method)
 }

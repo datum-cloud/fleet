@@ -1804,7 +1804,7 @@ spec:
                       burnIn:
                         type: object
                         properties:
-                          method: {type: string, enum: [RunningHostSSH]}
+                          method: {type: string, enum: [RunningHostSSH, HTTPSBootDiagnostic]}
                           image:
                             type: object
                             properties:
@@ -1826,7 +1826,7 @@ spec:
                     required: [inspection, burnIn]
                 required: [name, generation, digest, content]
                 x-kubernetes-validations:
-                - rule: 'has(self.content.burnIn.method) && self.content.burnIn.method == "RunningHostSSH" ? has(self.planUID) && !has(self.approval) : has(self.approval) && !has(self.planUID)'
+                - rule: 'has(self.content.burnIn.method) && self.content.burnIn.method in ["RunningHostSSH", "HTTPSBootDiagnostic"] ? has(self.planUID) && !has(self.approval) : has(self.approval) && !has(self.planUID)'
             required:
             - creator
             - deviceRef
@@ -2074,7 +2074,7 @@ spec:
                   burnIn:
                     type: object
                     properties:
-                      method: {type: string, enum: [RunningHostSSH]}
+                      method: {type: string, enum: [RunningHostSSH, HTTPSBootDiagnostic]}
                       image:
                         type: object
                         properties:
