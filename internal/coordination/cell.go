@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	kubejson "k8s.io/apimachinery/pkg/util/json"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/metadata"
 	kubeclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"go.datum.net/fleet/internal/custody"
@@ -27,6 +28,7 @@ var ErrNotDelivered = errors.New("coordination: the handoff is not an assignment
 // read only its own handoff; the observer is the only writer of handoff
 // status, and reports only what the site store holds.
 type Cell struct {
+	CredentialMetadata   metadata.Interface
 	ApprovalBMCNamespace string
 	ApprovalProviders    map[string]kubeclient.Reader
 	LaunchAccount        string

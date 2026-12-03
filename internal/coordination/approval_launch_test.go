@@ -7,6 +7,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
 	"go.datum.net/fleet/internal/site"
+	"go.datum.net/fleet/internal/testsupport/credentialauthority"
 	auth "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -76,6 +77,19 @@ func TestApprovalIssuer(t *testing.T) {
 	journals := memberAPI.Resource(site.JournalResource).Namespace(cell.Namespace)
 	_, err = journals.Create(ctx, journal, metav1.CreateOptions{})
 	must(err)
+	if _, err := cell.CurrentLaunch(ctx, "", "provider", name); err == nil {
+		t.Fatal("absent cell authority permitted launch")
+	}
+	secretMetadata := credentialauthority.Publish(t, memberAPI, cell.Namespace, cell.Name, "provider", assignment.Device, &binding)
+	cell.CredentialMetadata = secretMetadata
+	t.Run("cell owner check isolates routed project", func(t *testing.T) {
+		if err := cell.checkCellOwner(ctx, "provider", assignment.Device, binding); err != nil {
+			t.Fatalf("owner project denied: %v", err)
+		}
+		if err := cell.checkCellOwner(ctx, "other", assignment.Device, binding); err != ErrNotDelivered {
+			t.Fatalf("other project: got %v, want ErrNotDelivered", err)
+		}
+	})
 	launches, err := cell.DesiredLaunches(ctx, "", "provider")
 	_, directErr := cell.CurrentLaunch(ctx, "", "provider", name)
 	must(directErr)
@@ -132,6 +146,52 @@ func TestApprovalIssuer(t *testing.T) {
 		t.Fatal("exact one-request SSH GET denied")
 	}
 	checkReview(signer, true)
+	t.Run("replacement under the authorized Secret name", func(t *testing.T) {
+		resource := schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+		for _, ref := range []ops.PinnedSecretReference{binding.SSHSecret, binding.BMCSecret} {
+			original, err := secretMetadata.Resource(resource).Namespace(ref.Namespace).Get(ctx, ref.Name, metav1.GetOptions{})
+			must(err)
+			replacement := original.DeepCopy()
+			replacement.UID = "replacement"
+			must(secretMetadata.Tracker().Update(resource, replacement, ref.Namespace))
+			checkReview(bmc, false)
+			if allowed() {
+				t.Fatal("released SSH credential after replacement")
+			}
+			must(secretMetadata.Tracker().Update(resource, original, ref.Namespace))
+		}
+	})
+	t.Run("otherwise valid second project cannot release either credential", func(t *testing.T) {
+		const other = "other-project"
+		second := cell
+		second.ApprovalProviders = map[string]kubeclient.Reader{other: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&device, &plan, approval, operation, &state).Build()}
+		if _, err := custody.ReadRunningHostBinding(ctx, second.ApprovalProviders, other, kubeclient.ObjectKeyFromObject(&device), binding.DeviceUID, cell.Name, string(approval.UID), operation.Spec.Plan); err != nil {
+			t.Fatal("invalid second provider fixture:", err)
+		}
+		if _, err := second.CurrentLaunch(ctx, "", other, name); err == nil {
+			t.Fatal("second project received launch")
+		}
+		account := ApprovalAccount(other, cell.Namespace, cell.Name, name, launch.UID, launch.Assignment, string(approval.UID))
+		otherPod := pod.DeepCopy()
+		otherPod.SetName("other-worker")
+		otherPod.SetUID("other-pod")
+		otherPod.SetResourceVersion("")
+		otherPod.Object["spec"].(map[string]any)["serviceAccountName"] = account
+		args := otherPod.Object["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)["args"].([]any)
+		args[len(args)-1] = account
+		_, err := memberAPI.Resource(schema.GroupVersionResource{Version: "v1", Resource: "pods"}).Namespace("workers").Create(ctx, otherPod, metav1.CreateOptions{})
+		must(err)
+		for _, ref := range []ops.PinnedSecretReference{binding.SSHSecret, binding.BMCSecret} {
+			review := request.DeepCopy()
+			review.ResourceAttributes.Namespace, review.ResourceAttributes.Name = ref.Namespace, ref.Name
+			review.User = "system:serviceaccount:workers:" + account
+			review.Extra["authentication.kubernetes.io/pod-name"] = auth.ExtraValue{"other-worker"}
+			review.Extra["authentication.kubernetes.io/pod-uid"] = auth.ExtraValue{"other-pod"}
+			if second.AllowsCredential(ctx, "", other, "workers", *review) {
+				t.Fatalf("second project granted %s/%s", ref.Namespace, ref.Name)
+			}
+		}
+	})
 	request.ResourceAttributes.Name = "wrong"
 	if allowed() {
 		t.Fatal("wrong Secret")

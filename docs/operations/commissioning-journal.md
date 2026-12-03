@@ -40,28 +40,14 @@ uncached provider readers, not worker parameters. These reads are not an
 atomic cross-project uniqueness or revocation barrier. For new physical
 `RunningHostSSH` admissions, the coordinator requires the matching approval
 and retains its UID, cell, journal UID and immutable binding ID in custody.
-The exact handoff carries those pins. A worker can inspect that journal
-without a ledger or provider credentials, but cannot claim it or send effects.
-This inspection is not proof that the approval remains live. The optional
-issuer mode `-exclusive-provider-kubeconfig` (mutually exclusive with
-`-ledger`) is for one provider project that exclusively owns all physical
-identities and credentials in this cell. Set `-bmc-credential-namespace` on the
-dispatcher to the dedicated site credential namespace. An approval cannot
-select a different namespace or reuse another Device's Secret name there.
-Never mix legacy enrollments or
-other provider projects into that scope. The credential template belongs
-only on the issuer, never on the worker. Provider permissions are GET Device,
-custody and commissioning, LIST plans, and GET/LIST approvals. No Secret
-read or provider writes are necessary for the issuer. The issuer reconstructs
-the active assignment before issuing a launch account and on each review.
-The only allowed request is a named SSH Secret GET for the exact authenticated
-worker Pod with outstanding `ssh-burnin` intent in the pinned journal. It
-does not authorize Redfish, itself fetch a Secret, or verify Secret bytes.
-Disable webhook decision caching and enforce the Pod and Secret lifecycle
-restrictions in [member dispatch](member-dispatch.md).
-Do not deploy this intermediate slice for an active commissioning service:
-new physical running-host assignments will not execute. Drain old workers
-and issuers first; older binaries do not understand the new pins.
+The exact handoff carries those pins. Inspecting it is not proof of a live
+approval. For the single-host cell pilot, follow the [credential authority
+cutover](credential-authority.md). The issuer requires the site owner's exact
+binding, the immutable project and incarnation in the existing journal, both
+live Secret UIDs and current provider approval. The named BMC Secret review
+requires a claim; the named SSH Secret review requires an outstanding SSH
+intent. Disable webhook decision caching and enforce the Pod and Secret
+lifecycle restrictions in [member dispatch](member-dispatch.md).
 Publication and journal admission must order against revocation and conflicting
 bindings (including any legacy authority in the same physical scope). The
 worker must check the returned Secret UID and key pin before use.

@@ -25,6 +25,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
 	"go.datum.net/fleet/internal/site"
+	"go.datum.net/fleet/internal/testsupport/credentialauthority"
 	"golang.org/x/crypto/ssh"
 	auth "k8s.io/api/authorization/v1"
 	core "k8s.io/api/core/v1"
@@ -265,6 +266,7 @@ func testApprovalWorker(t *testing.T, unknown bool) {
 	journals := memberAPI.Resource(site.JournalResource).Namespace(issuer.Namespace)
 	_, err = journals.Create(ctx, journal, metav1.CreateOptions{})
 	requireApprovalOK(t, err)
+	issuer.CredentialMetadata = credentialauthority.Publish(t, memberAPI, issuer.Namespace, issuer.Name, "provider", device, &binding)
 	launch, err := issuer.CurrentLaunch(ctx, "", "provider", handoff)
 	requireApprovalOK(t, err)
 	pod := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Pod", "spec": map[string]any{"serviceAccountName": launch.Account, "containers": []any{map[string]any{"args": []any{"site-worker", "--cell", issuer.Name, "--handoff", handoff, "--launch-account", launch.Account}, "env": []any{map[string]any{"name": "FLEET_BURNIN_METHOD", "value": ops.RunningHostSSH}}}}}, "status": map[string]any{"phase": "Running"}}}

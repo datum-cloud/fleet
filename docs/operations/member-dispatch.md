@@ -5,7 +5,7 @@ a site owner may launch. It is not an enrollment writer, observer, Job creator,
 or Secret reader. It needs the current [owner ledger](member-enrollment.md)
 read-only, not the device journal. No existing Deployment enables it.
 
-Run the owner reconciler in-cluster with `-cell CELL -project PROJECT -ledger
+Before serving credential reviews (including legacy), install the [cell credential authority](credential-authority.md). Run the owner reconciler in-cluster with `-cell CELL -project PROJECT -ledger
 /owner/enrollments -reconcile-interval 10s`. Each stdout JSON line is the
 complete desired set, not a list of additions. Each scan uses one owner ledger
 snapshot. A failed ledger or API read, including a named 404 after listing,

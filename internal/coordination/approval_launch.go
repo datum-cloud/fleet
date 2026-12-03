@@ -85,6 +85,9 @@ func (c *Cell) approvalLaunch(ctx context.Context, project, name string) (launch
 		return
 	}
 	member := site.MemberBinding{Project: project, Cell: c.Name, Device: assignment.Device, UID: binding.DeviceUID, EnrollmentID: binding.JournalBindingID}
+	if err = c.checkCellOwner(ctx, project, assignment.Device, binding); err != nil {
+		return
+	}
 	if err = site.CheckApprovalLaunchJournal(ctx, c.API.Resource(site.JournalResource).Namespace(c.Namespace), member, binding.JournalUID, assignment); err != nil {
 		return
 	}

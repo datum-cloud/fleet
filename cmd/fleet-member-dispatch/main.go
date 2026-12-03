@@ -22,6 +22,7 @@ import (
 	auth "k8s.io/api/authorization/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	kubeclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -38,7 +39,7 @@ func run() error {
 	cell := flag.String("cell", "", "owner-selected cell")
 	project := flag.String("project", "", "owner-selected provider project")
 	ledger := flag.String("ledger", "", "read-only owner ledger directory")
-	provider := flag.String("exclusive-provider-kubeconfig", "", "issuer-only read credential template; this provider project must be the cell's entire approval/physical identity scope")
+	provider := flag.String("exclusive-provider-kubeconfig", "", "issuer-only provider read template; the cell credential authority determines ownership")
 	handoff := flag.String("handoff", "", "reconcile this handoff once and output the current launch")
 	interval := flag.Duration("reconcile-interval", 0, "emit complete desired launch snapshots at this interval")
 	bmcNamespace := flag.String("bmc-credential-namespace", "", "exclusive BMC credential namespace for provider approval dispatch")
@@ -68,6 +69,10 @@ func run() error {
 	}
 	view := coordination.Cell{API: api, Namespace: "fleet-coordination", Name: *cell}
 	if *provider != "" {
+		view.CredentialMetadata, err = metadata.NewForConfig(cfg)
+		if err != nil {
+			return err
+		}
 		base, err := clientcmd.BuildConfigFromFlags("", *provider)
 		if err != nil {
 			return err

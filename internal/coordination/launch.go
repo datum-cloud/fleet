@@ -221,6 +221,9 @@ func (c *Cell) AllowsCredential(ctx context.Context, ledger, project, workerName
 		last, _, current, err := c.approvalLaunch(ctx, project, name)
 		return err == nil && last == launch && current == binding && check() && c.now().Before(launch.Deadline) && ctx.Err() == nil
 	}
+	if _, err := c.credentialAuthority(ctx, "legacy-v1"); err != nil {
+		return false
+	}
 	launch, err := c.CurrentLaunch(ctx, ledger, project, name)
 	if err != nil || launch.Account != account || !c.now().Before(launch.Deadline) {
 		return false

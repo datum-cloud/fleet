@@ -15,6 +15,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
+	"go.datum.net/fleet/internal/testsupport/credentialauthority"
 	auth "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -40,6 +41,7 @@ func TestLaunchCredentialLifetime(t *testing.T) {
 	api := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{Resource: Kind + "List"})
 	cell := Cell{API: api, Namespace: "coordination", Name: "site-a", Now: func() time.Time { return now }}
 	entries := []site.MemberEnrollment{}
+	credentialauthority.Publish(t, api, cell.Namespace, cell.Name, "", "", nil)
 	objects := []*unstructured.Unstructured{}
 	publish := func(entries []site.MemberEnrollment) {
 		value, err := json.Marshal(entries)
@@ -98,6 +100,19 @@ func TestLaunchCredentialLifetime(t *testing.T) {
 		requests = append(requests, request)
 	}
 	first := requests[0]
+	t.Run("no legacy release in approval cell", func(t *testing.T) {
+		maps := api.Resource(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}).Namespace(cell.Namespace)
+		must(maps.Delete(ctx, "fleet-credential-authority", metav1.DeleteOptions{}))
+		if allow(first) {
+			t.Fatal("missing authority released legacy credential")
+		}
+		credentialauthority.Publish(t, api, cell.Namespace, cell.Name, "project", entries[0].Binding.Device, &ops.RunningHostBinding{BMCSecret: ops.PinnedSecretReference{Namespace: "vault", Name: "admin", UID: "bmc"}, SSHSecret: ops.PinnedSecretReference{Namespace: site.SSHNamespace, Name: "key", UID: "ssh"}})
+		if allow(first) {
+			t.Fatal("approval authority released legacy credential")
+		}
+		must(maps.Delete(ctx, "fleet-credential-authority", metav1.DeleteOptions{}))
+		credentialauthority.Publish(t, api, cell.Namespace, cell.Name, "", "", nil)
+	})
 	t.Run("SSH intent and Pod scope", func(t *testing.T) {
 		entry := entries[0]
 		entry.SSH = site.SSHEnrollment{Endpoint: "192.0.2.20:22", HostFingerprint: "SHA256:" + strings.Repeat("A", 43), Namespace: site.SSHNamespace, Name: "root-a", UID: "ssh-a", KeyFingerprint: "SHA256:" + strings.Repeat("A", 43)}
