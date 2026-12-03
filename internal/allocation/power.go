@@ -40,12 +40,8 @@ func PowerAction(state string) (ops.PowerAction, error) {
 // Unknown, differs from nothing, so a server is not forced to a state before
 // its power is known. A generation runs at most one power operation, so power
 // that drifts after it succeeded, as after a crash, is not corrected until the
-// generation changes.
-//
-// While a power hold on this allocation exists, observed power is Unknown.
-// Power then creates nothing until staff apply a DeviceRecovery Retry, and
-// creates the retry only while powerState still maps to the held action.
-// Otherwise staff settle the hold, and the newer operation runs after it.
+// generation changes. A power operation that failed is not repeated either:
+// the Machine's owner changes powerState to ask again.
 func (a *Allocator) Power(ctx context.Context, allocation *fleetv1.MachineAllocation, owner Machine, machine *fleetv1.Machine) (*ops.DevicePowerOperation, error) {
 	if allocation.Status.Phase != fleetv1.AllocationActive {
 		return nil, ErrReleased

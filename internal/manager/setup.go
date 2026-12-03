@@ -184,8 +184,8 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 			Named("fleet-provider-machinecapacity-events").
 			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&fleetv1.MachineCapacity{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
 			// Custody, allocation and Device changes wake the consumer's
-			// Machines, so the power projector reports a recovery hold or a
-			// discovered power change without a Machine event.
+			// Machines, so the power projector reports a finished operation
+			// or a discovered power change without a Machine event.
 			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&ops.DeviceCustody{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
 			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&fleetv1.MachineAllocation{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
 			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&inventory.Device{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate()))

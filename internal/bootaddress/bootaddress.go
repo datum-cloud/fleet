@@ -9,9 +9,8 @@
 // The requester of an installation or wipe claims the address before it
 // creates the operation, under a name derived from the operation, so a retry
 // finds the same claim. It releases the claim once the operation can no
-// longer reach DHCP: after the operation ends, or, for an unknown outcome,
-// after its recovery hold is settled. Fleet reads only the claim's bound
-// address; the gateway and prefix stay in the DHCP owner's base
+// longer reach DHCP: after the operation ends. Fleet reads only the claim's
+// bound address; the gateway and prefix stay in the DHCP owner's base
 // configuration.
 //
 // It follows IPAM's claim contract: IPAM binds a claim, or refuses it, in the

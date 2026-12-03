@@ -175,11 +175,10 @@ func (e *env) ipamAllocations() []unstructured.Unstructured {
 	return list.Items
 }
 
-// TestARetainedAwayOperationsReleaseIsStillVerified removes an ended
-// operation, as custody retention does, after NSO dropped its claim and
-// while IPAM still holds the address. The allocation's record of the claim
+// TestARemovedOperationsReleaseIsStillVerified deletes an ended operation
+// after NSO dropped its claim and while IPAM still holds the address. The allocation's record of the claim
 // keeps the release open until IPAM's allocation is gone.
-func TestARetainedAwayOperationsReleaseIsStillVerified(t *testing.T) {
+func TestARemovedOperationsReleaseIsStillVerified(t *testing.T) {
 	e, _ := nsoEnv(t)
 	r := newRealizer(e.admin)
 	ctx, stop := context.WithCancel(e.ctx)
@@ -202,7 +201,7 @@ func TestARetainedAwayOperationsReleaseIsStillVerified(t *testing.T) {
 	if err := e.admin.Delete(e.ctx, operation); err != nil {
 		t.Fatal(err)
 	}
-	e.until("retention removed the installation", func() bool {
+	e.until("the installation is gone", func() bool {
 		return apierrors.IsNotFound(e.admin.Get(e.ctx, client.ObjectKeyFromObject(operation), &ops.DeviceInstallation{}))
 	})
 	if none, _ := e.allocator.releaseBootAddresses(e.ctx, allocation, false); none {

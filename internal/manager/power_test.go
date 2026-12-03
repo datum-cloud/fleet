@@ -17,8 +17,7 @@ import (
 )
 
 // TestPowerFollowsCustodyAndDiscovery reports the discovered power state of
-// the allocation's Device, Unknown while a recovery hold exists or custody
-// is unverified, and nothing once the allocation is released.
+// the allocation's Device, and nothing once the allocation is released.
 func TestPowerFollowsCustodyAndDiscovery(t *testing.T) {
 	ctx := context.Background()
 	scheme := runtime.NewScheme()

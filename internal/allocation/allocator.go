@@ -49,7 +49,7 @@ var (
 	// ErrReleased means the Machine's allocation is releasing or released.
 	ErrReleased = errors.New("the allocation is releasing or released")
 	// ErrCustodyLost means an active allocation no longer holds its Device.
-	// Fleet does not repair it: an operator resolves the custody conflict.
+	// Fleet does not repair it.
 	ErrCustodyLost = errors.New("the allocation no longer holds its Device")
 	// ErrPredecessor means an Installation does not follow the current one.
 	ErrPredecessor = errors.New("the installation does not name the current installation as its predecessor")
@@ -826,8 +826,7 @@ var ErrBootNICBusy = errors.New("allocation: the boot NIC waits until custody ca
 // operation custody can admit next: while custody holds the Device for this
 // allocation and runs no other operation. Otherwise the port could leave
 // the customer's networks, or join the boot network, while another
-// operation or holder owns the server. A held operation runs nothing, so
-// the operation that settles it may attach.
+// operation or holder owns the server.
 func (a *Allocator) mayAttach(ctx context.Context, allocation *fleetv1.MachineAllocation, kind, operation string) error {
 	state := &ops.DeviceCustody{}
 	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, state); err != nil {

@@ -492,12 +492,12 @@ func (e *env) installed(allocation *fleetv1.MachineAllocation, request Installat
 }
 
 // TestOneWriterPerPortThroughHandover runs a first install, the handover to
-// the customer, a held reinstall, its handover, and the release's wipe on a
+// the customer, a reinstall, its handover, and the release's wipe on a
 // boot NIC shared with a customer network. Fleet writes only claims. The
 // port is never on the boot network and a customer network at once, each
 // move is one step, the Machine is never NetworkReady while a boot
-// attachment holds the port, a held operation keeps its claim, and the wipe's
-// boot attachment is made only after the customer's claims are gone.
+// attachment holds the port, and the wipe's boot attachment is made only
+// after the customer's claims are gone.
 func TestOneWriterPerPortThroughHandover(t *testing.T) {
 	e, device := nsoEnv(t)
 	r := newRealizer(e.admin)

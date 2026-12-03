@@ -21,10 +21,9 @@ import (
 )
 
 // maxWipeSteps bounds the wipes one release creates after wipes that ended
-// Failed, which sent nothing. A wipe whose outcome is unknown is never
-// repeated without a DeviceRecovery Retry. A wipe refused because discovery
-// changed between planning and admission (PlanMismatch) does not count
-// toward it, but every release stops at maxPlanSteps steps in all.
+// Failed. A wipe refused because discovery changed between planning and
+// admission (PlanMismatch) does not count toward it, but every release
+// stops at maxPlanSteps steps in all.
 const (
 	maxWipeSteps = 3
 	maxPlanSteps = 16
@@ -71,8 +70,9 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 		case allocation.Status.Phase == fleetv1.AllocationReleasing:
 			// Custody returned the Device after every gate closed.
 		default:
-			// An Active allocation that custody does not record waits.
-			return false, nil
+			// Custody no longer names an Active allocation, so nothing
+			// shows its server was cleaned. The release reports it.
+			return false, ErrCustodyLost
 		}
 		if err := a.releaseQuota(ctx, allocation, machine); err != nil {
 			return false, err
@@ -118,7 +118,7 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 		return false, a.Custody.CloseGate(ctx, state.Name, allocation.Name, ops.GateOperations)
 	}
 	if slices.Contains(holder.OpenGates, ops.GateCleaning) {
-		cleaned, err := a.clean(ctx, state, allocation)
+		cleaned, err := a.clean(ctx, allocation)
 		if err != nil || !cleaned {
 			return false, err
 		}
@@ -140,14 +140,10 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 // both are verified. The operations come from the claims that remain and
 // from the allocation's record of the claims it made, so a release is
 // verified again after its claim, or its operation, is gone; a record is
-// removed only once its release is verified. A held operation keeps its claim, because a silent DHCP
-// instance may still serve its address, and so does an operation not yet
-// created. The hold names the held operation, and, after a retry that also
-// ended unknown, the original operation as its retry name; both keep their
-// claims. Custody is read after the operation, because the coordinator writes
-// a hold before it copies OutcomeUnknown to the operation. With all, it
-// deletes every claim: the Device left the allocation, so no operation of it
-// is held or can still be created.
+// removed only once its release is verified. An operation that has not
+// ended keeps its claim, and so does one not yet created. With all, it
+// deletes every claim: the Device left the allocation, so no operation of
+// it can still be created.
 func (a *Allocator) releaseBootAddresses(ctx context.Context, allocation *fleetv1.MachineAllocation, all bool) (bool, error) {
 	none := true
 	var verified []fleetv1.BootClaimRecord
@@ -300,7 +296,7 @@ func (a *Allocator) installing(ctx context.Context, state *ops.DeviceCustody, al
 // clean drives the release's wipes and reports whether one succeeded. After
 // a wipe that ended Failed a new step follows, up to maxWipeSteps. Until a
 // wipe succeeds the cleaning gate stays open, so the server is not reused.
-func (a *Allocator) clean(ctx context.Context, state *ops.DeviceCustody, allocation *fleetv1.MachineAllocation) (bool, error) {
+func (a *Allocator) clean(ctx context.Context, allocation *fleetv1.MachineAllocation) (bool, error) {
 	current := allocation.Status.Wipe
 	if current == nil {
 		return a.startWipe(ctx, allocation, fleetv1.WipeReference{Name: custody.WipeName(allocation.Name, 1), Step: 1})

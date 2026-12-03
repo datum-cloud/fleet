@@ -196,7 +196,7 @@ func (r Runner) install(ctx context.Context, installationName string) error {
 		if ref := first.claim.Status.CurrentInstallationRef; ref != nil {
 			previous = ref.Name
 		}
-		apiMeta.SetStatusCondition(&first.claim.Status.Conditions, condition("Ready", metav1.ConditionUnknown, first.claim.Generation, "InstallationUnverified", "The installation has not yet returned a verified result."))
+		apiMeta.SetStatusCondition(&first.claim.Status.Conditions, condition("Ready", metav1.ConditionUnknown, first.claim.Generation, "Installing", "The installation has not returned a result yet."))
 		if err := r.Client.Status().Update(ctx, first.claim); err != nil {
 			return err
 		}
