@@ -128,13 +128,12 @@ type PlanReference struct {
 	Digest     string `json:"digest"`
 }
 
-// ApprovedPlanReference is a plan reference and the approval that qualified
-// it. The approval's name is derived from the plan's UID, so it pins the plan
-// incarnation: a plan recreated under the same name has another approval
-// name.
+// ApprovedPlanReference identifies exact plan content and pins its incarnation.
+// SSH uses the API-assigned UID; legacy commissioning uses the UID-derived name.
 type ApprovedPlanReference struct {
 	PlanReference `json:",inline"`
-	Approval      string `json:"approval"`
+	PlanUID       string `json:"planUID,omitempty"`
+	Approval      string `json:"approval,omitempty"`
 }
 
 // DeviceCommissioning runs a qualified plan on a Device that no customer

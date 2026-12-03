@@ -76,6 +76,26 @@ func TestItPrintsWhatCustodyComputes(t *testing.T) {
 		t.Fatalf("commissioning = %+v", operation)
 	}
 
+	t.Run("SSH request carries server UID and no approval", func(t *testing.T) {
+		sshPlan := plan.DeepCopyObject().(*ops.DeviceCommissioningPlan)
+		sshPlan.Spec.Content.BurnIn.Method = ops.RunningHostSSH
+		path := write("ssh.json", sshPlan)
+		out.Reset()
+		if err := run([]string{"commission", "--plan", path, "--device", deviceFile, "--username", "operator", "--reason", "test"}, &out); err != nil {
+			t.Fatal(err)
+		}
+		var ssh ops.DeviceCommissioning
+		if err := json.Unmarshal(out.Bytes(), &ssh); err != nil {
+			t.Fatal(err)
+		}
+		ref, err := custody.PlanReferenceOf(sshPlan)
+		if err != nil || ssh.Spec.Plan.PlanReference != ref || ssh.Spec.Plan.PlanUID != string(sshPlan.UID) || bytes.Contains(out.Bytes(), []byte(`"approval"`)) {
+			t.Fatal("incorrect SSH request", out.String(), err)
+		}
+		if err := run([]string{"approval", "--plan", path, "--username", "owner"}, &out); err == nil {
+			t.Fatal("printed SSH approval")
+		}
+	})
 	// A plan written by hand, without the server's UID and generation, would
 	// name an approval that qualifies nothing.
 	bare := write("bare.json", &ops.DeviceCommissioningPlan{ObjectMeta: metav1.ObjectMeta{Name: "example-plan"}, Spec: plan.Spec})

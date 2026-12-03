@@ -69,7 +69,7 @@ func checkBoundClaim(ctx context.Context, api dynamic.ResourceInterface, binding
 	}
 	journal := kubeJournal{ctx, api, journalUID}
 	return journal.change(ctx, &Store{binding: &binding}, assignment.Device, func(state *deviceState) (bool, error) {
-		approvalClaim := assignment.Snapshot.Extra[custody.RunningHostApprovalUIDKey] != "" && strings.HasPrefix(state.Claim, approvalClaimPrefix)
+		approvalClaim := assignment.Snapshot.Extra[custody.RunningHostAuthorityUIDKey] != "" && strings.HasPrefix(state.Claim, approvalClaimPrefix)
 		if state.Identity == nil || *state.Identity != identity || state.Claim == "" || state.Finished || state.Unknown || state.Fence != assignment.Fence || (!approvalClaim && state.Stopped >= assignment.Fence) {
 			return false, errJournalHeld
 		}
@@ -90,6 +90,26 @@ func checkBoundClaim(ctx context.Context, api dynamic.ResourceInterface, binding
 func journalName(deviceUID string) string {
 	digest := journalDigest([]byte(deviceUID))
 	return "device-" + digest[:32] + "." + digest[32:]
+}
+
+// ReadPinnedFence reads the exact API journal without opening a site store or enrolling a device.
+func ReadPinnedFence(ctx context.Context, api dynamic.ResourceInterface, binding MemberBinding, uid string) (custody.SiteFence, error) {
+	var fence custody.SiteFence
+	if uid == "" || binding.UID == "" || binding.EnrollmentID == "" || binding.Project == "" || binding.Cell == "" || binding.Device == "" {
+		return fence, errJournalHeld
+	}
+	journal := kubeJournal{ctx, api, uid}
+	err := journal.change(ctx, &Store{binding: &binding, inspectionOnly: true}, binding.Device, func(state *deviceState) (bool, error) {
+		if state.Unknown {
+			return false, errJournalHeld
+		}
+		fence.Seen, fence.Stopped = state.Fence, state.Stopped
+		if state.Finished {
+			fence.RecoveryDigest = state.RecoveryDigest
+		}
+		return false, nil
+	})
+	return fence, err
 }
 
 func CheckApprovalLaunchJournal(ctx context.Context, api dynamic.ResourceInterface, binding MemberBinding, uid string, assignment Assignment) error {
@@ -200,7 +220,7 @@ func approvalJournal(ctx context.Context, api dynamic.ResourceInterface, evidenc
 		return nil, errJournalHeld
 	}
 	binding := MemberBinding{Project: project, Cell: cell, Device: assignment.Device, UID: extra[custody.PhysicalDeviceUIDKey], EnrollmentID: extra[custody.RunningHostJournalBindingKey]}
-	if project == "" || cell == "" || extra[custody.RunningHostCellKey] != cell || extra[custody.RunningHostApprovalUIDKey] == "" || extra[custody.RunningHostJournalUIDKey] == "" || binding.EnrollmentID == "" || !binding.Accepts(assignment) {
+	if project == "" || cell == "" || extra[custody.RunningHostCellKey] != cell || extra[custody.RunningHostAuthorityUIDKey] == "" || extra[custody.RunningHostJournalUIDKey] == "" || binding.EnrollmentID == "" || !binding.Accepts(assignment) {
 		return nil, errJournalHeld
 	}
 	store, err := OpenStore(evidenceRoot, nil)

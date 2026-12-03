@@ -16,34 +16,58 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-const RunningHostApprovalUIDKey = "runningHostApprovalUID"
+const LegacyRunningHostApprovalUIDKey = "runningHostApprovalUID"
+const RunningHostAuthorityUIDKey = "runningHostAuthorityUID"
 const RunningHostJournalUIDKey = "runningHostJournalUID"
 const RunningHostJournalBindingKey = "runningHostJournalBinding"
 const RunningHostCellKey = "runningHostCell"
 const RunningHostBindingKey = "runningHostBinding"
 
-func pinRunningHostApproval(ctx context.Context, provider client.Reader, device *inventory.Device, cells []string, input ops.CommissioningPlanInput) (map[string]string, error) {
-	if len(cells) != 1 || cells[0] == "" || device.Spec.BMC == nil || device.Status.Discovery == nil || device.Status.Discovery.TLS == nil || input.Content.BurnIn.Method != ops.RunningHostSSH {
-		return nil, errors.New("running host requires one confirmed cell and discovered BMC")
+type RunningHostAuthority struct {
+	UID     string                 `json:"uid"`
+	Binding ops.RunningHostBinding `json:"binding"`
+}
+
+func pinRunningHost(ctx context.Context, provider client.Reader, device *inventory.Device, sites Sites, input ops.CommissioningPlanInput) (map[string]string, int64, error) {
+	cells := sites.Serving(device)
+	if len(cells) != 1 || cells[0] == "" {
+		return nil, 0, errors.New("one physical cell required")
 	}
-	var approval ops.DeviceCommissioningPlanApproval
-	if err := provider.Get(ctx, client.ObjectKey{Namespace: device.Namespace, Name: input.Approval}, &approval); err != nil {
-		return nil, err
+	report, ok, err := sites.Fence(ctx, cells[0], device)
+	if err != nil {
+		return nil, 0, err
 	}
-	plan, _, err := CurrentPlan(ctx, provider, device)
-	if err != nil || plan == nil {
-		return nil, errors.New("running host has no current plan")
+	if !ok || report.Stopped < 0 || report.Seen < report.Stopped || report.RunningHost == nil || report.RunningHost.UID == "" {
+		return nil, 0, errors.New("cell did not attest running host authority")
 	}
-	pinned, err := Pins(input.ApprovedPlanReference, plan)
-	binding := approval.Spec.RunningHostSSH
-	if err != nil || !pinned || !reflect.DeepEqual(input.Content, plan.Spec.Content) || approval.UID == "" || approval.DeletionTimestamp != nil || approval.Spec.PlanRef != input.PlanReference || approval.Spec.Creator.Username == "" || approval.Spec.Creator.Username == plan.Spec.Creator.Username || binding == nil || !validRunningHostBinding(*binding) || binding.DeviceName != device.Name || binding.DeviceUID != string(device.UID) || binding.Cell != cells[0] || binding.SystemUUID != device.Spec.Identity.SystemUUID || binding.BMCEndpoint != device.Spec.BMC.Endpoint || binding.BMCPin != device.Status.Discovery.TLS.PublicKeySHA256 {
-		return nil, errors.New("owner approval does not bind this device, plan and cell")
+	binding := report.RunningHost.Binding
+	if err := CheckRunningHostPlan(ctx, provider, device, cells[0], binding, input); err != nil {
+		return nil, 0, err
 	}
 	encoded, err := json.Marshal(binding)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return map[string]string{RunningHostBindingKey: string(encoded), RunningHostApprovalUIDKey: string(approval.UID), RunningHostJournalUIDKey: binding.JournalUID, RunningHostJournalBindingKey: binding.JournalBindingID, RunningHostCellKey: binding.Cell}, nil
+	if len(encoded) > 8192 {
+		return nil, 0, errors.New("running host binding exceeds the retained snapshot limit")
+	}
+	return map[string]string{RunningHostAuthorityUIDKey: report.RunningHost.UID, RunningHostBindingKey: string(encoded), RunningHostJournalUIDKey: binding.JournalUID, RunningHostJournalBindingKey: binding.JournalBindingID, RunningHostCellKey: binding.Cell}, report.Seen, nil
+}
+
+func CheckRunningHostPlan(ctx context.Context, provider client.Reader, device *inventory.Device, cell string, binding ops.RunningHostBinding, input ops.CommissioningPlanInput) error {
+	denied := errors.New("running host does not match current device and plan")
+	if device.DeletionTimestamp != nil || inventory.LifecycleOf(device) != inventory.DeviceActive || device.Spec.BMC == nil || device.Status.Discovery == nil || device.Status.Discovery.TLS == nil || input.Content.BurnIn.Method != ops.RunningHostSSH || !validRunningHostBinding(binding) || binding.Cell != cell || binding.DeviceUID != string(device.UID) || binding.DeviceName != device.Name || binding.SystemUUID != device.Spec.Identity.SystemUUID || binding.BMCEndpoint != device.Spec.BMC.Endpoint || binding.BMCEndpoint != device.Status.Discovery.TLS.Endpoint || binding.BMCPin != device.Status.Discovery.TLS.PublicKeySHA256 {
+		return denied
+	}
+	plan, _, err := CurrentPlan(ctx, provider, device)
+	if err != nil || plan == nil {
+		return denied
+	}
+	pinned, err := Pins(input.ApprovedPlanReference, plan)
+	if err != nil || !pinned || !reflect.DeepEqual(input.Content, plan.Spec.Content) {
+		return denied
+	}
+	return nil
 }
 
 func validRunningHostBinding(binding ops.RunningHostBinding) bool {
@@ -73,73 +97,4 @@ func validRunningHostBinding(binding ops.RunningHostBinding) bool {
 		}
 	}
 	return len(validation.IsDNS1123Label(binding.Cell)) == 0 && len(validation.IsDNS1123Subdomain(binding.DeviceName)) == 0 && binding.DeviceUID != "" && binding.JournalUID != "" && binding.SSHSecret.Namespace == "fleet-running-host-ssh" && binding.SSHSecret.Namespace != binding.BMCSecret.Namespace && binding.SSHSecret.UID != binding.BMCSecret.UID
-}
-
-func ReadRunningHostBinding(ctx context.Context, providers map[string]client.Reader, project string, deviceKey client.ObjectKey, deviceUID, cell, approvalUID string, input ops.CommissioningPlanInput) (ops.RunningHostBinding, error) {
-	var empty ops.RunningHostBinding
-	denied := errors.New("no current owner binding for this running host assignment")
-	provider := providers[project]
-	if project == "" || provider == nil || deviceKey.Namespace == "" || deviceKey.Name == "" || deviceUID == "" || approvalUID == "" || input.Content.BurnIn.Method != ops.RunningHostSSH {
-		return empty, denied
-	}
-	var device inventory.Device
-	if err := provider.Get(ctx, deviceKey, &device); err != nil {
-		return empty, err
-	}
-	if device.DeletionTimestamp != nil || string(device.UID) != deviceUID || device.Spec.BMC == nil || inventory.LifecycleOf(&device) != inventory.DeviceActive {
-		return empty, denied
-	}
-	plan, _, err := CurrentPlan(ctx, provider, &device)
-	if err != nil || plan == nil {
-		return empty, denied
-	}
-	pinned, err := Pins(input.ApprovedPlanReference, plan)
-	if err != nil || !pinned || !reflect.DeepEqual(plan.Spec.Content, input.Content) {
-		return empty, denied
-	}
-	var approval ops.DeviceCommissioningPlanApproval
-	if err := provider.Get(ctx, client.ObjectKey{Namespace: deviceKey.Namespace, Name: input.Approval}, &approval); err != nil {
-		return empty, err
-	}
-	binding := approval.Spec.RunningHostSSH
-	if approval.DeletionTimestamp != nil || string(approval.UID) != approvalUID || approval.Spec.PlanRef != input.PlanReference || approval.Spec.Creator.Username == "" || approval.Spec.Creator.Username == plan.Spec.Creator.Username || binding == nil || !validRunningHostBinding(*binding) || binding.Cell != cell || binding.DeviceUID != deviceUID || binding.DeviceName != device.Name || binding.BMCEndpoint != device.Spec.BMC.Endpoint || binding.SystemUUID != device.Spec.Identity.SystemUUID {
-		return empty, denied
-	}
-	for scope, reader := range providers {
-		if scope == "" || reader == nil {
-			return empty, denied
-		}
-		var approvals ops.DeviceCommissioningPlanApprovalList
-		if err := reader.List(ctx, &approvals); err != nil {
-			return empty, err
-		}
-		seen := false
-		for _, other := range approvals.Items {
-			if scope == project && other.Namespace == approval.Namespace && other.Name == approval.Name {
-				if other.UID != approval.UID || other.DeletionTimestamp != nil || !reflect.DeepEqual(other.Spec, approval.Spec) {
-					return empty, denied
-				}
-				seen = true
-				continue
-			}
-			if existing := other.Spec.RunningHostSSH; existing != nil && conflictsWithHost(*existing, *binding) {
-				return empty, denied
-			}
-		}
-		if scope == project && !seen {
-			return empty, denied
-		}
-	}
-	var live ops.DeviceCommissioningPlanApproval
-	if err := provider.Get(ctx, client.ObjectKeyFromObject(&approval), &live); err != nil {
-		return empty, err
-	}
-	if live.UID != approval.UID || live.DeletionTimestamp != nil || !reflect.DeepEqual(live.Spec, approval.Spec) {
-		return empty, denied
-	}
-	return *binding, nil
-}
-
-func conflictsWithHost(other, target ops.RunningHostBinding) bool {
-	return (other.BMCSecret.Namespace == target.BMCSecret.Namespace && other.BMCSecret.Name == target.BMCSecret.Name) || other.DeviceUID == target.DeviceUID || other.JournalUID == target.JournalUID || other.SystemUUID == target.SystemUUID || (other.BMCEndpoint == target.BMCEndpoint && other.SystemID == target.SystemID) || other.Endpoint == target.Endpoint || other.HostFingerprint == target.HostFingerprint || other.KeyFingerprint == target.KeyFingerprint || other.SSHSecret.Name == target.SSHSecret.Name || other.SSHSecret.UID == target.SSHSecret.UID || other.BMCSecret.UID == target.BMCSecret.UID || other.BMCSecret.UID == target.SSHSecret.UID || other.SSHSecret.UID == target.BMCSecret.UID
 }

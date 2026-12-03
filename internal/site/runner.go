@@ -422,7 +422,10 @@ func (r *Runner) Run(ctx context.Context, assignment Assignment) (custody.SiteRe
 }
 
 func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteResult, error) {
-	_, bound := assignment.Snapshot.Extra[custody.RunningHostApprovalUIDKey]
+	if _, obsolete := assignment.Snapshot.Extra[custody.LegacyRunningHostApprovalUIDKey]; obsolete {
+		return custody.SiteResult{}, errors.New("obsolete provider approval handoff")
+	}
+	_, bound := assignment.Snapshot.Extra[custody.RunningHostAuthorityUIDKey]
 	if bound || r.Store.approvalIdentity != nil {
 		identity, err := identify(assignment)
 		if err != nil || !bound || r.Store.approvalAuthorize == nil || r.Store.approvalIdentity == nil || identity != *r.Store.approvalIdentity || r.Store.inspectionOnly || r.Results == nil || r.Results.store != r.Store || r.Site != r.Store.binding.Cell {

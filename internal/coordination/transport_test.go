@@ -64,13 +64,14 @@ func TestPhysicalFenceRequiresCurrentMemberEvidence(t *testing.T) {
 			}
 			object := newObject(namespace, ReportName(device), RoleReport, Spec{Cell: cellName, Device: device})
 			obs := map[string]any{"cell": cellName, "providerProject": "provider", "deviceUID": "current", "observedAt": now.Format(time.RFC3339Nano), "fence": map[string]any{"seen": int64(6), "stopped": int64(5)}}
+			obs["runningHost"] = map[string]any{"uid": "site-authority", "binding": map[string]any{"journalUID": "journal"}}
 			tc.change(obs)
 			object.Object["status"] = map[string]any{"reflected": []any{map[string]any{"clusterName": cellName, "observation": obs}}}
 			if _, err := hub.api().Create(ctx, object, metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
 			}
 			fence, ok, err := hub.PhysicalFence(ctx, device, "current")
-			if err != nil || ok != tc.accepted || ok && (fence.Seen != 6 || fence.Stopped != 5) {
+			if err != nil || ok != tc.accepted || (!ok && fence.RunningHost != nil) || ok && (fence.RunningHost == nil || fence.RunningHost.UID != "site-authority" || fence.RunningHost.Binding.JournalUID != "journal" || fence.Seen != 6 || fence.Stopped != 5) {
 				t.Fatal(fence, ok, err)
 			}
 		})

@@ -57,6 +57,7 @@ type PayloadCarriers interface {
 
 // SiteFence is one site's fence report for one Device.
 type SiteFence struct {
+	RunningHost *RunningHostAuthority
 	// Seen is the highest fence the site has stored. Admission and rebuild
 	// set the new fence above it.
 	Seen int64
@@ -1056,6 +1057,8 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 	spec := &custody.Spec
 	// The fence rises above every fence a site has seen, so a site report at
 	// or above it proves the site received this admission.
+	var seen int64
+	observedRunningHost := false
 	if guard, ok := c.Sites.(routeAuthority); ok {
 		token, allowed := guard.AdmissionRoute(ctx, current, operation)
 		if !allowed || (token != "" && (current.UID == "" || custody.UID == "" || operation.GetUID() == "")) {
@@ -1071,20 +1074,23 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 			d.extra[PhysicalCustodyUIDKey] = string(custody.UID)
 			d.extra[PhysicalDeviceUIDKey] = string(current.UID)
 			if request, ok := operation.(*ops.DeviceCommissioning); ok && request.Spec.Plan.Content.BurnIn.Method == ops.RunningHostSSH {
-				pins, err := pinRunningHostApproval(ctx, c.Client, current, c.Sites.Serving(current), request.Spec.Plan)
+				pins, observed, err := pinRunningHost(ctx, c.Client, current, c.Sites, request.Spec.Plan)
 				if err != nil {
-					changed, markErr := c.mark(ctx, operation, decision{phase: ops.PhaseFailed, reason: ReasonPlanNotQualified, message: "physical running host owner approval could not be confirmed"})
+					changed, markErr := c.mark(ctx, operation, decision{phase: ops.PhaseFailed, reason: ReasonPlanNotQualified, message: "physical running host site binding could not be confirmed"})
 					return Outcome{Changed: changed}, markErr
 				}
+				seen, observedRunningHost = observed, true
 				for key, value := range pins {
 					d.extra[key] = value
 				}
 			}
 		}
 	}
-	seen, err := c.siteSeen(ctx, device)
-	if err != nil {
-		return Outcome{}, err
+	if !observedRunningHost {
+		seen, err = c.siteSeen(ctx, device)
+		if err != nil {
+			return Outcome{}, err
+		}
 	}
 	spec.Fence = max(spec.Fence, seen) + 1
 	deadline := kind.Deadline

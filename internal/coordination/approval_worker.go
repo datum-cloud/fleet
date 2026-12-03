@@ -42,7 +42,7 @@ func (c *Cell) selectApproval(ctx context.Context, object *unstructured.Unstruct
 		}
 		store, err = site.ObserveApprovalJournal(ctx, api, root, project, c.Name, assignment)
 	} else {
-		if c.LaunchAccount != ApprovalAccount(project, c.Namespace, c.Name, selected.MemberHandoff, selected.approval.uid, selected.approval.digest, extra[custody.RunningHostApprovalUIDKey]) {
+		if c.LaunchAccount != ApprovalAccount(project, c.Namespace, c.Name, selected.MemberHandoff, selected.approval.uid, selected.approval.digest, extra[custody.RunningHostAuthorityUIDKey]) {
 			return nil, ErrNotDelivered
 		}
 		check := func(ctx context.Context) error { return selected.checkApproval(ctx, false) }

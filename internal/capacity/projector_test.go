@@ -3,16 +3,60 @@ package capacity
 import (
 	"context"
 	"testing"
+	"time"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
+
+func TestRunningHostEvidencePinsPlanIncarnationWithoutApprovalObject(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{inventory.AddToScheme, ops.AddToScheme, metal.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	labels := map[string]string{"fleet.datumapis.com/burnin-target": "device-one"}
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server", Namespace: "default", UID: "device-one", Labels: labels}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{Model: "example", Serial: "SERIAL-1", SystemUUID: "00000000-0000-4000-8000-000000000001"}}}
+	plan := &ops.DeviceCommissioningPlan{ObjectMeta: metav1.ObjectMeta{Name: "host-test", Namespace: device.Namespace, Generation: 1}, Spec: ops.DeviceCommissioningPlanSpec{Creator: ops.Creator{Username: "operator"}, DeviceSelector: metav1.LabelSelector{MatchLabels: labels}, EvidenceLifetime: metav1.Duration{Duration: time.Hour}}}
+	plan.Spec.Content.BurnIn.Method = ops.RunningHostSSH
+	capacity := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "existing", Namespace: device.Namespace, Annotations: map[string]string{RegisteredDeviceUID: string(device.UID)}}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: device.Name}}}
+	inputs := func(uid types.UID) custody.CapacityInputs {
+		t.Helper()
+		stored := plan.DeepCopyObject().(*ops.DeviceCommissioningPlan)
+		stored.UID = uid
+		reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(device, stored).Build()
+		in, err := (&Projector{Reader: reader}).inputs(context.Background(), capacity)
+		if err != nil || in.CurrentPlan.Plan == nil {
+			t.Fatalf("current plan: %v, %v", in.CurrentPlan, err)
+		}
+		return in
+	}
+	original := inputs("original-plan")
+	if custody.ProjectCapacity(original).Available() {
+		t.Fatal("a current plan alone offered capacity")
+	}
+	evidence := &custody.LatestCommissioning{DeviceUID: string(device.UID), FinishedAt: original.Now, Evidence: ops.CommissioningEvidence{Plan: original.CurrentPlan.Reference, Result: ops.CommissioningPassed}}
+	for _, test := range []struct {
+		uid  types.UID
+		want string
+	}{{"original-plan", "Commissioned"}, {"replacement-plan", "PlanChanged"}} {
+		in := inputs(test.uid)
+		in.Commissioning = evidence
+		projected := custody.ProjectCapacity(in)
+		prepared := apiMeta.FindStatusCondition(projected.Conditions, custody.ConditionPrepared)
+		if prepared == nil || prepared.Reason != test.want || projected.Available() {
+			t.Fatalf("%s: %+v", test.uid, projected.Conditions)
+		}
+	}
+}
 
 // TestADuplicateInAnotherNamespaceCounts records the same serial number in
 // two namespaces of one provider project.

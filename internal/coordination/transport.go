@@ -78,10 +78,11 @@ type FenceReport struct {
 
 // Observation is what the cell's observer reports for one handoff.
 type Observation struct {
-	CommissioningBoot *CommissioningBoot `json:"commissioningBoot,omitempty"`
-	ProviderProject   string             `json:"providerProject,omitempty"`
-	DeviceUID         string             `json:"deviceUID,omitempty"`
-	Cell              string             `json:"cell"`
+	RunningHost       *custody.RunningHostAuthority `json:"runningHost,omitempty"`
+	CommissioningBoot *CommissioningBoot            `json:"commissioningBoot,omitempty"`
+	ProviderProject   string                        `json:"providerProject,omitempty"`
+	DeviceUID         string                        `json:"deviceUID,omitempty"`
+	Cell              string                        `json:"cell"`
 	// AssignmentDigest is the digest of the assignment observed, empty for a
 	// report.
 	AssignmentDigest string              `json:"assignmentDigest,omitempty"`
@@ -367,7 +368,7 @@ func (h *Hub) PhysicalFence(ctx context.Context, device string, uid types.UID) (
 	if project != h.ProviderProject || lifetime != string(uid) || !hasSeen || !hasStopped || stopped < 0 || seen < stopped {
 		return custody.SiteFence{}, false, nil
 	}
-	fence := custody.SiteFence{Seen: seen, Stopped: stopped, RecoveryDigest: observed.Fence.RecoveryDigest}
+	fence := custody.SiteFence{RunningHost: observed.RunningHost, Seen: seen, Stopped: stopped, RecoveryDigest: observed.Fence.RecoveryDigest}
 	boot, _, _ := unstructured.NestedStringMap(member, "observation", "commissioningBoot")
 	at, parseErr := time.Parse(time.RFC3339Nano, boot["observedAt"])
 	if parseErr == nil && !at.After(observed.ObservedAt) && h.now().Sub(at) <= h.MaxAge && boot["target"] == "Pxe" && boot["enabled"] == "Once" {

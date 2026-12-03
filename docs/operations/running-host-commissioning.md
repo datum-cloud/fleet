@@ -20,6 +20,8 @@ The workload uses every online logical CPU (it refuses restricted affinity), ver
 
    Publish these as worker environment variables. Route the origin to **only this worker** (end-to-end TLS, certificate valid for the origin, guest trusts the supplied CA). Restrict ingress to the approved host. Never enable header/body logging. A random in-memory token and assignment-specific callback URL are delivered through SSH stdin; they are not operator inputs or evidence.
 
+For a site-bound worker, complete the [single-host authority cutover](credential-authority.md) before submitting. The observer needs named GET on the immutable authority ConfigMap and the existing owner-enrolled journal. Do not create a provider approval: the request helper pins the stored plan UID and digest, and the observer supplies the host binding independently.
+
 ## Submit a distinct plan and request
 
 Use explicit staging credentials/contexts. From the repository root, with a private temporary directory, `OLD` the current plan for this Device and `NEW` an unused plan name, generate a candidate retaining the existing hardware requirements:

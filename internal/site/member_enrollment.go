@@ -37,7 +37,10 @@ type MemberEnrollment struct {
 }
 
 func (entry MemberEnrollment) AcceptsSnapshot(a Assignment) bool {
-	if _, bound := a.Snapshot.Extra[custody.RunningHostApprovalUIDKey]; bound {
+	if _, obsolete := a.Snapshot.Extra[custody.LegacyRunningHostApprovalUIDKey]; obsolete {
+		return false
+	}
+	if _, bound := a.Snapshot.Extra[custody.RunningHostAuthorityUIDKey]; bound {
 		return false
 	}
 	snapshot := a.Snapshot

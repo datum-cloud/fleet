@@ -227,23 +227,21 @@ func testApprovalWorker(t *testing.T, unknown bool) {
 		plan.BurnIn.Image.Digest = workloadDigest()
 	}).Plan.Content
 	plan := ops.DeviceCommissioningPlan{ObjectMeta: metav1.ObjectMeta{Name: "burn", Namespace: "default", UID: "plan", Generation: 1}, Spec: ops.DeviceCommissioningPlanSpec{Creator: ops.Creator{Username: "author"}, DeviceSelector: metav1.LabelSelector{MatchLabels: asset.Labels}, Content: content}}
-	approval, err := custody.NewApproval(&plan, ops.Creator{Username: "owner"})
-	requireApprovalOK(t, err)
-	approval.UID = "approval"
-	approval.Spec.RunningHostSSH = &binding
+	asset.Status.Discovery = &inventory.DeviceDiscovery{TLS: &inventory.ObservedTLS{Endpoint: binding.BMCEndpoint, PublicKeySHA256: binding.BMCPin}}
 	operation, err := custody.NewCommissioning(&asset, &plan, ops.Creator{Username: "operator"}, "synthetic")
 	requireApprovalOK(t, err)
 	operation.Name = "commission"
 	operation.UID = "operation"
+	operation.Status.Phase = ops.PhaseAdmitted
 	operation.Status.Admission = &ops.OperationAdmission{Fence: 2}
 	digest, err := custody.SpecDigest(operation.Spec)
 	requireApprovalOK(t, err)
-	active := ops.ActiveOperation{OperationReference: ops.OperationReference{Kind: "DeviceCommissioning", Name: operation.Name}, Fence: 2, Phase: ops.PhaseAdmitted, InputDigest: digest, AdmittedAt: metav1.NewTime(now), Deadline: metav1.NewTime(now.Add(time.Hour)), Snapshot: ops.DeviceSnapshot{BMCEndpoint: binding.BMCEndpoint, BMCPublicKeySHA256: binding.BMCPin, SystemUUID: uuid, Extra: map[string]string{custody.PhysicalRouteKey: "route", custody.PhysicalCustodyUIDKey: "custody", custody.PhysicalOperationUIDKey: "operation", custody.PhysicalDeviceUIDKey: "device", custody.RunningHostApprovalUIDKey: "approval", custody.RunningHostJournalUIDKey: "journal", custody.RunningHostJournalBindingKey: binding.JournalBindingID, custody.RunningHostCellKey: issuer.Name, custody.SnapshotSystemID: binding.SystemID, custody.SnapshotSerialNumber: lab.serial}}}
+	active := ops.ActiveOperation{OperationReference: ops.OperationReference{Kind: "DeviceCommissioning", Name: operation.Name}, Fence: 2, Phase: ops.PhaseAdmitted, InputDigest: digest, AdmittedAt: metav1.NewTime(now), Deadline: metav1.NewTime(now.Add(time.Hour)), Snapshot: ops.DeviceSnapshot{BMCEndpoint: binding.BMCEndpoint, BMCPublicKeySHA256: binding.BMCPin, SystemUUID: uuid, Extra: map[string]string{custody.PhysicalRouteKey: "route", custody.PhysicalCustodyUIDKey: "custody", custody.PhysicalOperationUIDKey: "operation", custody.PhysicalDeviceUIDKey: "device", custody.RunningHostAuthorityUIDKey: "synthetic-authority", custody.RunningHostJournalUIDKey: "journal", custody.RunningHostJournalBindingKey: binding.JournalBindingID, custody.RunningHostCellKey: issuer.Name, custody.SnapshotSystemID: binding.SystemID, custody.SnapshotSerialNumber: lab.serial}}}
 	encoded, err := json.Marshal(binding)
 	requireApprovalOK(t, err)
 	active.Snapshot.Extra[custody.RunningHostBindingKey] = string(encoded)
 	state := ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: asset.Name, Namespace: asset.Namespace, UID: "custody", Labels: map[string]string{ops.LabelDeviceUID: "device"}}, Spec: ops.DeviceCustodySpec{State: ops.CustodyVerified, Holder: ops.Holder{Type: ops.HolderService}, Fence: 2, ActiveOperation: &active}}
-	for _, obj := range []client.Object{&asset, &plan, approval, operation, &state} {
+	for _, obj := range []client.Object{&asset, &plan, operation, &state} {
 		requireApprovalOK(t, provider.Create(ctx, obj))
 	}
 	assignment, err := delivery.Assignment(&state, operation)

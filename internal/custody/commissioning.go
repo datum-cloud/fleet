@@ -73,7 +73,17 @@ func Pins(reference ops.ApprovedPlanReference, plan *ops.DeviceCommissioningPlan
 	if err != nil {
 		return false, err
 	}
-	return reference.PlanReference == current && reference.Approval == ApprovalName(plan), nil
+	return plan.UID != "" && reference == ExecutionReference(current, plan), nil
+}
+
+func ExecutionReference(ref ops.PlanReference, plan *ops.DeviceCommissioningPlan) ops.ApprovedPlanReference {
+	result := ops.ApprovedPlanReference{PlanReference: ref}
+	if plan.Spec.Content.BurnIn.Method == ops.RunningHostSSH {
+		result.PlanUID = string(plan.UID)
+	} else {
+		result.Approval = ApprovalName(plan)
+	}
+	return result
 }
 
 // CurrentPlan returns the Device's current plan: the one stored plan whose
@@ -217,7 +227,7 @@ func checkCommissioning(ctx context.Context, admission *Admission) *Refusal {
 	if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: commissioning.Namespace, Name: input.Name}, plan); err != nil {
 		return refuse(ReasonPlanNotQualified, "plan %s could not be read", input.Name)
 	}
-	if input.Approval != ApprovalName(plan) {
+	if method != ops.RunningHostSSH && input.Approval != ApprovalName(plan) {
 		return refuse(ReasonPlanNotQualified, "the operation names an approval of another plan %s", input.Name)
 	}
 	pinned, err := Pins(input.ApprovedPlanReference, plan)

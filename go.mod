@@ -7,6 +7,7 @@ require (
 	github.com/prometheus/client_golang v1.24.0
 	github.com/prometheus/client_model v0.6.2
 	github.com/stmcginnis/gofish v0.27.0
+	github.com/yuin/gopher-lua v1.1.2
 	go.datum.net/network-services-operator v0.28.5-0.20260925153938-d7fdc43f8524
 	go.miloapis.com/milo v0.36.9
 	go.yaml.in/yaml/v3 v3.0.4

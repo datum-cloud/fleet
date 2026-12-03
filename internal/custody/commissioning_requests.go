@@ -33,7 +33,7 @@ func NewCommissioning(device *inventory.Device, plan *ops.DeviceCommissioningPla
 		Spec: ops.DeviceCommissioningSpec{
 			OperationEnvelope: ops.OperationEnvelope{Creator: operator, DeviceRef: ops.DeviceReference{Name: device.Name},
 				Authority: ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: reason}}},
-			Plan: ops.CommissioningPlanInput{ApprovedPlanReference: ops.ApprovedPlanReference{PlanReference: reference, Approval: ApprovalName(plan)}, Content: plan.Spec.Content},
+			Plan: ops.CommissioningPlanInput{ApprovedPlanReference: ExecutionReference(reference, plan), Content: plan.Spec.Content},
 		},
 	}, nil
 }

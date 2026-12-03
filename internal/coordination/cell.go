@@ -77,6 +77,9 @@ func (c *Cell) assignment(object *unstructured.Unstructured) (site.Assignment, S
 	if assignment.Sealed() != nil {
 		want = PayloadName(assignment)
 	}
+	if _, obsolete := assignment.Snapshot.Extra[custody.LegacyRunningHostApprovalUIDKey]; obsolete {
+		return site.Assignment{}, spec, ErrNotDelivered
+	}
 	if spec.Payload != want {
 		return site.Assignment{}, spec, ErrNotDelivered
 	}
@@ -110,7 +113,7 @@ func (c *Cell) SelectMember(ctx context.Context, name, ledger, root, project str
 		if err != nil {
 			return nil, err
 		}
-		if _, bound := assignment.Snapshot.Extra[custody.RunningHostApprovalUIDKey]; bound {
+		if _, bound := assignment.Snapshot.Extra[custody.RunningHostAuthorityUIDKey]; bound {
 			if ledger != "" || obj.GetName() != name {
 				return nil, ErrNotDelivered
 			}
@@ -419,7 +422,11 @@ func (c *Cell) publish(ctx context.Context, object *unstructured.Unstructured, s
 		}
 	}
 	observation.ObservedAt = c.now()
-	data, err := json.Marshal(CellStatus{Observation: &observation})
+	return c.writeObservation(ctx, object, &observation)
+}
+
+func (c *Cell) writeObservation(ctx context.Context, object *unstructured.Unstructured, observation *Observation) error {
+	data, err := json.Marshal(CellStatus{Observation: observation})
 	if err != nil {
 		return err
 	}

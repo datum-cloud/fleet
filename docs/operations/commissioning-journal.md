@@ -21,30 +21,20 @@ the worker claimed, not **which host or Secret** the site owner authorized.
 On this implementation, losing the owner decision stops dispatch, credential
 reviews and already-selected workers. Neither the journal's own UID nor its
 worker-writable status can replace an independently retained incarnation pin.
-The optional `DeviceCommissioningPlanApproval.spec.runningHostSSH` is an
-owner binding, not plan qualification or permission to launch. Setting it
-requires both approval creation permission and authenticated membership in
-`fleet.datumapis.com:running-host-owner:<provider-project>:<cell>`; the
-identity provider must reserve those groups for physical site owners. The
-standalone profile rejects bindings. Deploy owner admission before serving
-the schema; never trust records created while the owner gate was absent.
-The owner independently attests the Device, BMC and SSH targets, pins, exact
-Secret references, and the existing journal UID and immutable binding ID.
-No private key or password is stored in the approval. Deleting it revokes
-its binding; recreating the same name does not restore the old approval UID.
-
-The provider-side reader checks the current plan and Device and scans bound
-approvals across its supplied provider scope for conflicts. Its inputs must
-come from a retained admitted assignment and a trusted, complete scope of
-uncached provider readers, not worker parameters. These reads are not an
-atomic cross-project uniqueness or revocation barrier. For new physical
-`RunningHostSSH` admissions, the coordinator requires the matching approval
-and retains its UID, cell, journal UID and immutable binding ID in custody.
-The exact handoff carries those pins. Inspecting it is not proof of a live
-approval. For the single-host cell pilot, follow the [credential authority
-cutover](credential-authority.md). The issuer requires the site owner's exact
-binding, the immutable project and incarnation in the existing journal, both
-live Secret UIDs and current provider approval. The named BMC Secret review
+For physical `RunningHostSSH`, the provider operation names the current plan's
+API-assigned UID, generation and whole-spec digest and carries its exact content.
+A provider approval is neither required nor a source of host or credential authority.
+The physical observer reads the immutable site-owned singleton described in the
+[credential authority cutover](credential-authority.md). Its fresh fence report
+binds the routed project, Device incarnation, journal, authority UID and full
+non-secret host binding. Custody retains these pins before admitting the handoff.
+The issuer rechecks the current Device, immutable plan, active custody, singleton
+UID and entire binding, journal and live Secret UIDs before granting access. A
+same-name replacement is not the original authority. A missing or stale report
+cannot authorize a new admission. Drain old approval-bound SSH work before upgrade;
+do not translate a retained handoff or reset a journal. Legacy commissioning
+continues to use its existing plan reference and credential path.
+The named BMC Secret review
 requires a claim; the named SSH Secret review requires an outstanding SSH
 intent. Disable webhook decision caching and enforce the Pod and Secret
 lifecycle restrictions in [member dispatch](member-dispatch.md).

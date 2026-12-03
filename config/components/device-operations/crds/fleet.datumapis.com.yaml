@@ -194,7 +194,10 @@ spec:
                         maxProperties: 16
                         additionalProperties:
                           type: string
-                          maxLength: 256
+                          maxLength: 8192
+                        x-kubernetes-validations:
+                        - rule: self.all(k, k == "runningHostBinding" || size(self[k]) <= 256)
+                          message: only the retained running host binding may exceed 256 characters
                   creator:
                     type: object
                     properties:
@@ -332,7 +335,10 @@ spec:
                         maxProperties: 16
                         additionalProperties:
                           type: string
-                          maxLength: 256
+                          maxLength: 8192
+                        x-kubernetes-validations:
+                        - rule: self.all(k, k == "runningHostBinding" || size(self[k]) <= 256)
+                          message: only the retained running host binding may exceed 256 characters
                   retryAuthorizedBy:
                     type: object
                     properties:
@@ -1726,6 +1732,7 @@ spec:
                   digest:
                     type: string
                     pattern: ^sha256:[0-9a-f]{64}$
+                  planUID: {type: string, minLength: 1, maxLength: 128}
                   approval:
                     type: string
                     minLength: 18
@@ -1817,7 +1824,9 @@ spec:
                               message: burn-in runs from 1 minute to 24 hours
                         required: [image, duration]
                     required: [inspection, burnIn]
-                required: [name, generation, digest, approval, content]
+                required: [name, generation, digest, content]
+                x-kubernetes-validations:
+                - rule: 'has(self.content.burnIn.method) && self.content.burnIn.method == "RunningHostSSH" ? has(self.planUID) && !has(self.approval) : has(self.approval) && !has(self.planUID)'
             required:
             - creator
             - deviceRef
@@ -1897,7 +1906,10 @@ spec:
                     maxProperties: 16
                     additionalProperties:
                       type: string
-                      maxLength: 256
+                      maxLength: 8192
+                    x-kubernetes-validations:
+                    - rule: self.all(k, k == "runningHostBinding" || size(self[k]) <= 256)
+                      message: only the retained running host binding may exceed 256 characters
               evidence:
                 type: object
                 x-kubernetes-preserve-unknown-fields: true

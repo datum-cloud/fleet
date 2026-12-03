@@ -56,6 +56,9 @@ func run(args []string, out io.Writer) error {
 	var object any
 	switch args[0] {
 	case "approval":
+		if plan.Spec.Content.BurnIn.Method == ops.RunningHostSSH {
+			return errors.New("RunningHostSSH uses commission, not approval")
+		}
 		approval, err := custody.NewApproval(plan, creator)
 		if err != nil {
 			return err

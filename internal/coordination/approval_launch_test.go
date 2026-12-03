@@ -38,23 +38,21 @@ func TestApprovalIssuer(t *testing.T) {
 	binding := ops.RunningHostBinding{Cell: "west", DeviceName: "server", DeviceUID: "device", JournalUID: "journal", JournalBindingID: strings.Repeat("a", 64), BMCEndpoint: "https://192.0.2.1:443", BMCPin: strings.Repeat("b", 64), SystemID: "System.1", SystemUUID: "00000000-0000-4000-8000-000000000001", BMCSecret: ops.PinnedSecretReference{Namespace: "bmc", Name: "admin", UID: "bmc-secret"}, Endpoint: "192.0.2.2:22", HostFingerprint: "SHA256:" + strings.Repeat("A", 43), KeyFingerprint: "SHA256:" + strings.Repeat("B", 42) + "A", SSHSecret: ops.PinnedSecretReference{Namespace: site.SSHNamespace, Name: "key", UID: "ssh-secret"}}
 	device := inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server", Namespace: "assets", UID: "device", Labels: map[string]string{"fleet.datumapis.com/burnin-target": "device"}}, Spec: inventory.DeviceSpec{BMC: &inventory.BMC{Endpoint: binding.BMCEndpoint}, Identity: inventory.DeviceIdentity{SystemUUID: binding.SystemUUID}}}
 	plan := ops.DeviceCommissioningPlan{ObjectMeta: metav1.ObjectMeta{Name: "burn", Namespace: "assets", UID: "plan", Generation: 1}, Spec: ops.DeviceCommissioningPlanSpec{Creator: ops.Creator{Username: "author"}, DeviceSelector: metav1.LabelSelector{MatchLabels: device.Labels}, Content: ops.CommissioningPlanContent{BurnIn: ops.CommissioningBurnIn{Method: ops.RunningHostSSH}}}}
-	approval, err := custody.NewApproval(&plan, ops.Creator{Username: "owner"})
-	must(err)
-	approval.UID = "approval"
-	approval.Spec.RunningHostSSH = &binding
+	device.Status.Discovery = &inventory.DeviceDiscovery{TLS: &inventory.ObservedTLS{Endpoint: binding.BMCEndpoint, PublicKeySHA256: binding.BMCPin}}
 	operation, err := custody.NewCommissioning(&device, &plan, ops.Creator{Username: "operator"}, "synthetic")
 	must(err)
 	operation.Name = "commission"
 	operation.UID = "operation"
+	operation.Status.Phase = ops.PhaseAdmitted
 	operation.Status.Admission = &ops.OperationAdmission{Fence: 2}
 	digest, err := custody.SpecDigest(operation.Spec)
 	must(err)
-	active := ops.ActiveOperation{OperationReference: ops.OperationReference{Kind: "DeviceCommissioning", Name: operation.Name}, Fence: 2, Phase: ops.PhaseAdmitted, InputDigest: digest, AdmittedAt: metav1.NewTime(now), Deadline: metav1.NewTime(now.Add(time.Hour)), Snapshot: ops.DeviceSnapshot{BMCEndpoint: binding.BMCEndpoint, SystemUUID: binding.SystemUUID, BMCPublicKeySHA256: binding.BMCPin, Extra: map[string]string{custody.PhysicalRouteKey: "route", custody.PhysicalCustodyUIDKey: "custody", custody.PhysicalOperationUIDKey: "operation", custody.PhysicalDeviceUIDKey: "device", custody.RunningHostApprovalUIDKey: "approval", custody.RunningHostJournalUIDKey: "journal", custody.RunningHostJournalBindingKey: binding.JournalBindingID, custody.RunningHostCellKey: "west"}}}
+	active := ops.ActiveOperation{OperationReference: ops.OperationReference{Kind: "DeviceCommissioning", Name: operation.Name}, Fence: 2, Phase: ops.PhaseAdmitted, InputDigest: digest, AdmittedAt: metav1.NewTime(now), Deadline: metav1.NewTime(now.Add(time.Hour)), Snapshot: ops.DeviceSnapshot{BMCEndpoint: binding.BMCEndpoint, SystemUUID: binding.SystemUUID, BMCPublicKeySHA256: binding.BMCPin, Extra: map[string]string{custody.PhysicalRouteKey: "route", custody.PhysicalCustodyUIDKey: "custody", custody.PhysicalOperationUIDKey: "operation", custody.PhysicalDeviceUIDKey: "device", custody.RunningHostAuthorityUIDKey: "synthetic-authority", custody.RunningHostJournalUIDKey: "journal", custody.RunningHostJournalBindingKey: binding.JournalBindingID, custody.RunningHostCellKey: "west"}}}
 	bindingJSON, err := json.Marshal(binding)
 	must(err)
 	active.Snapshot.Extra[custody.RunningHostBindingKey] = string(bindingJSON)
 	state := ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: "server", Namespace: "assets", UID: "custody", Labels: map[string]string{ops.LabelDeviceUID: "device"}}, Spec: ops.DeviceCustodySpec{State: ops.CustodyVerified, Holder: ops.Holder{Type: ops.HolderService}, Fence: 2, ActiveOperation: &active}}
-	for _, item := range []kubeclient.Object{&device, &plan, approval, operation, &state} {
+	for _, item := range []kubeclient.Object{&device, &plan, operation, &state} {
 		must(provider.Create(ctx, item))
 	}
 	assignment, err := delivery.Assignment(&state, operation)
@@ -82,11 +80,12 @@ func TestApprovalIssuer(t *testing.T) {
 	}
 	secretMetadata := credentialauthority.Publish(t, memberAPI, cell.Namespace, cell.Name, "provider", assignment.Device, &binding)
 	cell.CredentialMetadata = secretMetadata
+	t.Run("pre-admission observer", func(t *testing.T) { testPinnedObserver(t, &cell, &device, &plan, binding, journal) })
 	t.Run("cell owner check isolates routed project", func(t *testing.T) {
-		if err := cell.checkCellOwner(ctx, "provider", assignment.Device, binding); err != nil {
+		if err := cell.checkCellOwner(ctx, "provider", assignment.Device, "synthetic-authority", binding); err != nil {
 			t.Fatalf("owner project denied: %v", err)
 		}
-		if err := cell.checkCellOwner(ctx, "other", assignment.Device, binding); err != ErrNotDelivered {
+		if err := cell.checkCellOwner(ctx, "other", assignment.Device, "synthetic-authority", binding); err != ErrNotDelivered {
 			t.Fatalf("other project: got %v, want ErrNotDelivered", err)
 		}
 	})
@@ -164,14 +163,14 @@ func TestApprovalIssuer(t *testing.T) {
 	t.Run("otherwise valid second project cannot release either credential", func(t *testing.T) {
 		const other = "other-project"
 		second := cell
-		second.ApprovalProviders = map[string]kubeclient.Reader{other: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&device, &plan, approval, operation, &state).Build()}
-		if _, err := custody.ReadRunningHostBinding(ctx, second.ApprovalProviders, other, kubeclient.ObjectKeyFromObject(&device), binding.DeviceUID, cell.Name, string(approval.UID), operation.Spec.Plan); err != nil {
+		second.ApprovalProviders = map[string]kubeclient.Reader{other: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&device, &plan, operation, &state).Build()}
+		if err := custody.CheckRunningHostPlan(ctx, second.ApprovalProviders[other], &device, cell.Name, binding, operation.Spec.Plan); err != nil {
 			t.Fatal("invalid second provider fixture:", err)
 		}
 		if _, err := second.CurrentLaunch(ctx, "", other, name); err == nil {
 			t.Fatal("second project received launch")
 		}
-		account := ApprovalAccount(other, cell.Namespace, cell.Name, name, launch.UID, launch.Assignment, string(approval.UID))
+		account := ApprovalAccount(other, cell.Namespace, cell.Name, name, launch.UID, launch.Assignment, "synthetic-authority")
 		otherPod := pod.DeepCopy()
 		otherPod.SetName("other-worker")
 		otherPod.SetUID("other-pod")
@@ -226,17 +225,35 @@ func TestApprovalIssuer(t *testing.T) {
 		t.Fatal("expired grant")
 	}
 	now = now.Add(-time.Hour)
-	must(provider.Delete(ctx, approval))
+	originalPlan := plan.DeepCopyObject().(*ops.DeviceCommissioningPlan)
+	must(provider.Delete(ctx, &plan))
 	checkReview(preclaim, false)
 	checkReview(signer, false)
 	checkReview(bmc, false)
-	if allowed() {
-		t.Fatal("revoked grant")
+	plan.ResourceVersion = ""
+	plan.UID = "replacement-plan"
+	must(provider.Create(ctx, &plan))
+	checkReview(preclaim, false)
+	checkReview(signer, false)
+	checkReview(bmc, false)
+	must(provider.Delete(ctx, &plan))
+	originalPlan.ResourceVersion = ""
+	must(provider.Create(ctx, originalPlan))
+	if !allowed() {
+		t.Fatal("fixture did not restore the pinned plan")
 	}
-	approval.UID = "replacement"
-	approval.ResourceVersion = ""
-	must(provider.Create(ctx, approval))
-	if allowed() {
-		t.Fatal("replacement grant")
-	}
+	authorities := memberAPI.Resource(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}).Namespace(cell.Namespace)
+	owner, err := authorities.Get(ctx, "fleet-credential-authority", metav1.GetOptions{})
+	must(err)
+	must(authorities.Delete(ctx, owner.GetName(), metav1.DeleteOptions{}))
+	checkReview(preclaim, false)
+	checkReview(signer, false)
+	checkReview(bmc, false)
+	owner.SetUID("replacement")
+	owner.SetResourceVersion("")
+	_, err = authorities.Create(ctx, owner, metav1.CreateOptions{})
+	must(err)
+	checkReview(preclaim, false)
+	checkReview(signer, false)
+	checkReview(bmc, false)
 }

@@ -4,13 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
+
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
 	"go.datum.net/fleet/internal/site"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kubeclient "sigs.k8s.io/controller-runtime/pkg/client"
-	"strings"
 )
 
 func (c *Cell) approvalLaunch(ctx context.Context, project, name string) (launch MemberLaunch, assignment site.Assignment, binding ops.RunningHostBinding, err error) {
@@ -27,7 +29,7 @@ func (c *Cell) approvalLaunch(ctx context.Context, project, name string) (launch
 		return
 	}
 	extra := assignment.Snapshot.Extra
-	if assignment.Validate() != nil || !runningHostAssignment(assignment) || extra[custody.RunningHostApprovalUIDKey] == "" || extra[custody.RunningHostCellKey] != c.Name || object.GetUID() == "" || object.GetNamespace() != c.Namespace || object.GetLabels()[AnsweredLabel] == "true" || c.now().Before(assignment.AdmittedAt) || !c.now().Before(assignment.Deadline) || assignment.InputDigest != "sha256:"+Digest(string(assignment.Inputs)) {
+	if assignment.Validate() != nil || !runningHostAssignment(assignment) || extra[custody.RunningHostAuthorityUIDKey] == "" || extra[custody.RunningHostCellKey] != c.Name || object.GetUID() == "" || object.GetNamespace() != c.Namespace || object.GetLabels()[AnsweredLabel] == "true" || c.now().Before(assignment.AdmittedAt) || !c.now().Before(assignment.Deadline) || assignment.InputDigest != "sha256:"+Digest(string(assignment.Inputs)) {
 		err = fmt.Errorf("invalid or expired approval handoff: %w", ErrNotDelivered)
 		return
 	}
@@ -49,7 +51,7 @@ func (c *Cell) approvalLaunch(ctx context.Context, project, name string) (launch
 	if err = provider.Get(ctx, kubeclient.ObjectKey{Namespace: namespace, Name: assignment.Operation.Name}, &operation); err != nil {
 		return
 	}
-	if state.DeletionTimestamp != nil || operation.DeletionTimestamp != nil || state.Spec.State != ops.CustodyVerified || state.Spec.Holder.Type != ops.HolderService || state.Spec.Fence != assignment.Fence || state.UID == "" || string(state.UID) != extra[custody.PhysicalCustodyUIDKey] || operation.UID == "" || string(operation.UID) != extra[custody.PhysicalOperationUIDKey] || extra[custody.PhysicalRouteKey] == "" || extra[custody.PhysicalDeviceUIDKey] == "" || operation.Labels[ops.LabelDeviceUID] != extra[custody.PhysicalDeviceUIDKey] || state.Labels[ops.LabelDeviceUID] != extra[custody.PhysicalDeviceUIDKey] {
+	if state.Spec.ActiveOperation == nil || state.Spec.ActiveOperation.Kind != "DeviceCommissioning" || !state.Spec.ActiveOperation.Phase.Running() || !operation.Status.Phase.Running() || operation.Spec.DeviceRef.Name != device || operation.Spec.Authority.ServiceRequest == nil || state.DeletionTimestamp != nil || operation.DeletionTimestamp != nil || state.Spec.State != ops.CustodyVerified || state.Spec.Holder.Type != ops.HolderService || state.Spec.Fence != assignment.Fence || state.UID == "" || string(state.UID) != extra[custody.PhysicalCustodyUIDKey] || operation.UID == "" || string(operation.UID) != extra[custody.PhysicalOperationUIDKey] || extra[custody.PhysicalRouteKey] == "" || extra[custody.PhysicalDeviceUIDKey] == "" || operation.Labels[ops.LabelDeviceUID] != extra[custody.PhysicalDeviceUIDKey] || state.Labels[ops.LabelDeviceUID] != extra[custody.PhysicalDeviceUIDKey] {
 		err = fmt.Errorf("inactive provider custody: %w", ErrNotDelivered)
 		return
 	}
@@ -71,7 +73,15 @@ func (c *Cell) approvalLaunch(ctx context.Context, project, name string) (launch
 		err = fmt.Errorf("provider assignment differs: %w", ErrNotDelivered)
 		return
 	}
-	binding, err = custody.ReadRunningHostBinding(ctx, c.ApprovalProviders, project, key, extra[custody.PhysicalDeviceUIDKey], c.Name, extra[custody.RunningHostApprovalUIDKey], operation.Spec.Plan)
+	var asset inventory.Device
+	if err = provider.Get(ctx, key, &asset); err != nil {
+		return
+	}
+	if string(asset.UID) != extra[custody.PhysicalDeviceUIDKey] || json.Unmarshal([]byte(extra[custody.RunningHostBindingKey]), &binding) != nil {
+		err = ErrNotDelivered
+		return
+	}
+	err = custody.CheckRunningHostPlan(ctx, provider, &asset, c.Name, binding, operation.Spec.Plan)
 	if err != nil {
 		return
 	}
@@ -85,14 +95,14 @@ func (c *Cell) approvalLaunch(ctx context.Context, project, name string) (launch
 		return
 	}
 	member := site.MemberBinding{Project: project, Cell: c.Name, Device: assignment.Device, UID: binding.DeviceUID, EnrollmentID: binding.JournalBindingID}
-	if err = c.checkCellOwner(ctx, project, assignment.Device, binding); err != nil {
+	if err = c.checkCellOwner(ctx, project, assignment.Device, extra[custody.RunningHostAuthorityUIDKey], binding); err != nil {
 		return
 	}
 	if err = site.CheckApprovalLaunchJournal(ctx, c.API.Resource(site.JournalResource).Namespace(c.Namespace), member, binding.JournalUID, assignment); err != nil {
 		return
 	}
 	launch = MemberLaunch{Handoff: name, UID: string(object.GetUID()), Assignment: Digest(spec.AssignmentJSON), Enrollment: binding.JournalBindingID, Deadline: assignment.Deadline}
-	launch.Account = ApprovalAccount(project, c.Namespace, c.Name, name, launch.UID, launch.Assignment, extra[custody.RunningHostApprovalUIDKey])
+	launch.Account = ApprovalAccount(project, c.Namespace, c.Name, name, launch.UID, launch.Assignment, extra[custody.RunningHostAuthorityUIDKey])
 	return
 }
 

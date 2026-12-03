@@ -20,16 +20,17 @@ func (c *Cell) credentialAuthority(ctx context.Context, mode string) (map[string
 	if err != nil || !immutable || obj.GetUID() == "" || obj.GetDeletionTimestamp() != nil || len(obj.GetOwnerReferences()) != 0 || data["mode"] != mode || data["cell"] != c.Name {
 		return nil, ErrNotDelivered
 	}
+	data["authorityUID"] = string(obj.GetUID())
 	return data, nil
 }
 
-func (c *Cell) checkCellOwner(ctx context.Context, project, device string, binding ops.RunningHostBinding) error {
+func (c *Cell) checkCellOwner(ctx context.Context, project, device, authorityUID string, binding ops.RunningHostBinding) error {
 	data, err := c.credentialAuthority(ctx, "single-host-v1")
 	if err != nil {
 		return err
 	}
 	var owned ops.RunningHostBinding
-	if data["project"] != project || data["device"] != device || json.Unmarshal([]byte(data["binding"]), &owned) != nil || owned != binding || c.CredentialMetadata == nil {
+	if data["authorityUID"] != authorityUID || data["project"] != project || data["device"] != device || json.Unmarshal([]byte(data["binding"]), &owned) != nil || owned != binding || c.CredentialMetadata == nil {
 		return ErrNotDelivered
 	}
 	for _, ref := range []ops.PinnedSecretReference{binding.BMCSecret, binding.SSHSecret} {

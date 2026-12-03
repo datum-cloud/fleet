@@ -192,7 +192,7 @@ func TestLaunchCredentialLifetime(t *testing.T) {
 			bound := assignment
 			bound.Snapshot.Extra = maps.Clone(assignment.Snapshot.Extra)
 			bound.Fence++
-			bound.Snapshot.Extra[custody.RunningHostApprovalUIDKey] = "independent-approval-uid"
+			bound.Snapshot.Extra[custody.RunningHostAuthorityUIDKey] = "independent-approval-uid"
 			bound.Snapshot.Extra[custody.RunningHostCellKey] = cell.Name
 			bound.Snapshot.Extra[custody.RunningHostJournalUIDKey] = entry.JournalUID
 			bound.Snapshot.Extra[custody.RunningHostJournalBindingKey] = binding.EnrollmentID
@@ -232,7 +232,7 @@ func TestLaunchCredentialLifetime(t *testing.T) {
 			}
 			replay := bound
 			replay.Snapshot.Extra = maps.Clone(bound.Snapshot.Extra)
-			replay.Snapshot.Extra[custody.RunningHostApprovalUIDKey] = "replacement"
+			replay.Snapshot.Extra[custody.RunningHostAuthorityUIDKey] = "replacement"
 			if err := hub.Deliver(ctx, replay, nil); !errors.Is(err, ErrConflict) {
 				t.Fatalf("changed redelivery: %v", err)
 			}
