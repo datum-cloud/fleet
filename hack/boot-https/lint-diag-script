@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Refuse any embedded diagnostic script that could install, chain, open a
+# shell, fetch relative to the loader, or reach anything but the boot address.
+set -euo pipefail
+script=${1:?usage: lint-diag-script SCRIPT BOOT_ADDRESS}
+address=${2:?usage: lint-diag-script SCRIPT BOOT_ADDRESS}
+allowed=' echo ifconf imgfetch imgfree sleep exit :out '
+fail() { echo "FAIL: $*" >&2; exit 1; }
+[[ $address =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || fail "boot address is not an IPv4 literal"
+[ "$(head -n1 "$script")" = '#!ipxe' ] || fail "first line is not #!ipxe"
+lines=0
+while IFS= read -r line; do
+  [ -z "$line" ] && continue
+  lines=$((lines + 1))
+  command=${line%% *}
+  case "$allowed" in
+    *" $command "*) ;;
+    *) fail "command not allowed: $line" ;;
+  esac
+done < <(tail -n +2 "$script")
+[ "$lines" -gt 0 ] || fail "no commands parsed"
+[ "$(grep -c '^imgfetch ' "$script")" = 2 ] || fail "expected exactly two imgfetch lines"
+grep -qxF "imgfetch --timeout 5000 http://$address/boot/v1/ran/plain-http && goto out ||" "$script" || fail "the plain HTTP refusal probe is missing or changed"
+grep -qxF "imgfetch --name ran --timeout 10000 https://$address/boot/v1/ran/\${netX/mac:hexhyp} ||" "$script" || fail "the HTTPS marker fetch is missing or changed"
+others=$(grep -o '[a-z]*://[^ ]*' "$script" | grep -v -e "^http://$address/boot/v1/ran/plain-http\$" -e "^https://$address/boot/v1/ran/\${netX/mac:hexhyp}\$" || true)
+[ -z "$others" ] || fail "unexpected URI: $others"
+if grep -nwE 'chain|kernel|initrd|boot|sanboot|sanhook|shell|autoboot|imgexec|imgselect|login|params|param|set|prompt' "$script" | grep -v -e '/boot/v1/' -e '^2:echo' >/dev/null; then
+  fail "a forbidden command or keyword is present"
+fi
+[ "$(tail -n1 "$script")" = 'exit 1' ] || fail "last line is not exit 1"
+echo "OK: $lines commands, one refused plain HTTP probe, one verified HTTPS marker, ends with exit 1"
