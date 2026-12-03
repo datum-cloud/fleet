@@ -59,6 +59,8 @@ spec:
         # keeps them in step.
         resources: [deviceinstallations, devicewipes, devicepoweroperations, devicerecoveries, devicecommissionings, devicecommissioningplans, devicecommissioningplanapprovals]
   validations:
+    - expression: "request.resource.resource != 'devicecommissioningplanapprovals' || !has(object.spec.runningHostSSH)"
+      message: running host owner bindings require provider-scoped owner admission
     - expression: "request.operation != 'CREATE' || (object.spec.creator.username == request.userInfo.username && (has(object.spec.creator.uid) ? object.spec.creator.uid : '') == (has(request.userInfo.uid) ? request.userInfo.uid : ''))"
       message: spec.creator must be the authenticated caller's username, and UID when it has one
     - expression: "request.operation != 'UPDATE' || object.spec.creator == oldObject.spec.creator"

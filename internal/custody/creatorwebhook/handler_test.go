@@ -16,6 +16,25 @@ import (
 
 var resources = []string{"deviceinstallations", "devicewipes", "devicerecoveries"}
 
+func TestRunningHostOwnerAdmission(t *testing.T) {
+	handler := Handler{Projects: []string{"provider-example"}, Resources: Resources}
+	actor := caller("approver", "provider-example")
+	raw := runtime.RawExtension{Raw: []byte(`{"spec":{"creator":{"username":"approver","uid":"approver-uid"},"runningHostSSH":{"cell":"west"}}}`)}
+	for _, test := range []struct {
+		group   string
+		allowed bool
+	}{
+		{"", false}, {"fleet.datumapis.com:running-host-owner:provider-example:east", false}, {"fleet.datumapis.com:running-host-owner:other:west", false}, {"fleet.datumapis.com:running-host-owner:provider-example:west", true},
+	} {
+		actor.Groups = []string{test.group}
+		req := request(admissionv1.Create, actor, raw, runtime.RawExtension{})
+		req.Resource.Resource = "devicecommissioningplanapprovals"
+		if allowed := handler.Handle(t.Context(), req).Allowed; allowed != test.allowed {
+			t.Fatalf("group %q allowed=%v", test.group, allowed)
+		}
+	}
+}
+
 func caller(name, project string) authenticationv1.UserInfo {
 	return authenticationv1.UserInfo{Username: name, UID: name + "-uid", Extra: map[string]authenticationv1.ExtraValue{
 		iam.ParentKindExtraKey: {"Project"}, iam.ParentAPIGroupExtraKey: {"resourcemanager.miloapis.com"}, iam.ParentNameExtraKey: {project},

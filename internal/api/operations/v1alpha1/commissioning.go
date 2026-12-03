@@ -81,8 +81,8 @@ type CommissioningBurnIn struct {
 
 const RunningHostSSH = "RunningHostSSH"
 
-// DeviceCommissioningPlanApproval qualifies the plan with the same name. Its
-// spec is immutable; deleting it revokes the qualification.
+// DeviceCommissioningPlanApproval is an immutable record, not a plan
+// qualification. Deleting a bound record revokes that record's owner binding.
 type DeviceCommissioningPlanApproval struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -92,8 +92,32 @@ type DeviceCommissioningPlanApproval struct {
 type DeviceCommissioningPlanApprovalSpec struct {
 	// Creator is the authenticated approver. It must differ from the plan's
 	// creator.
-	Creator Creator       `json:"creator"`
-	PlanRef PlanReference `json:"planRef"`
+	Creator        Creator             `json:"creator"`
+	PlanRef        PlanReference       `json:"planRef"`
+	RunningHostSSH *RunningHostBinding `json:"runningHostSSH,omitempty"`
+}
+
+type RunningHostBinding struct {
+	Cell             string                `json:"cell"`
+	DeviceName       string                `json:"deviceName"`
+	DeviceUID        string                `json:"deviceUID"`
+	JournalUID       string                `json:"journalUID"`
+	JournalBindingID string                `json:"journalBindingID"`
+	BMCEndpoint      string                `json:"bmcEndpoint"`
+	SystemID         string                `json:"systemID"`
+	SystemUUID       string                `json:"systemUUID"`
+	BMCPin           string                `json:"bmcPin"`
+	BMCSecret        PinnedSecretReference `json:"bmcSecret"`
+	Endpoint         string                `json:"endpoint"`
+	HostFingerprint  string                `json:"hostFingerprint"`
+	KeyFingerprint   string                `json:"keyFingerprint"`
+	SSHSecret        PinnedSecretReference `json:"sshSecret"`
+}
+
+type PinnedSecretReference struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	UID       string `json:"uid"`
 }
 
 // PlanReference names a plan and pins its content with its generation and

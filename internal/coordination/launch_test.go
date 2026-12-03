@@ -2,7 +2,9 @@ package coordination
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
+	"go.datum.net/fleet/internal/testsupport/credentialauthority"
 	auth "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,6 +41,7 @@ func TestLaunchCredentialLifetime(t *testing.T) {
 	api := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{Resource: Kind + "List"})
 	cell := Cell{API: api, Namespace: "coordination", Name: "site-a", Now: func() time.Time { return now }}
 	entries := []site.MemberEnrollment{}
+	credentialauthority.Publish(t, api, cell.Namespace, cell.Name, "", "", nil)
 	objects := []*unstructured.Unstructured{}
 	publish := func(entries []site.MemberEnrollment) {
 		value, err := json.Marshal(entries)
@@ -96,6 +100,19 @@ func TestLaunchCredentialLifetime(t *testing.T) {
 		requests = append(requests, request)
 	}
 	first := requests[0]
+	t.Run("no legacy release in approval cell", func(t *testing.T) {
+		maps := api.Resource(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}).Namespace(cell.Namespace)
+		must(maps.Delete(ctx, "fleet-credential-authority", metav1.DeleteOptions{}))
+		if allow(first) {
+			t.Fatal("missing authority released legacy credential")
+		}
+		credentialauthority.Publish(t, api, cell.Namespace, cell.Name, "project", entries[0].Binding.Device, &ops.RunningHostBinding{BMCSecret: ops.PinnedSecretReference{Namespace: "vault", Name: "admin", UID: "bmc"}, SSHSecret: ops.PinnedSecretReference{Namespace: site.SSHNamespace, Name: "key", UID: "ssh"}})
+		if allow(first) {
+			t.Fatal("approval authority released legacy credential")
+		}
+		must(maps.Delete(ctx, "fleet-credential-authority", metav1.DeleteOptions{}))
+		credentialauthority.Publish(t, api, cell.Namespace, cell.Name, "", "", nil)
+	})
 	t.Run("SSH intent and Pod scope", func(t *testing.T) {
 		entry := entries[0]
 		entry.SSH = site.SSHEnrollment{Endpoint: "192.0.2.20:22", HostFingerprint: "SHA256:" + strings.Repeat("A", 43), Namespace: site.SSHNamespace, Name: "root-a", UID: "ssh-a", KeyFingerprint: "SHA256:" + strings.Repeat("A", 43)}
@@ -165,6 +182,107 @@ func TestLaunchCredentialLifetime(t *testing.T) {
 		if !allow(req) {
 			t.Fatal("valid SSH grant denied")
 		}
+		t.Run("approval-bound handoff inspects exact history without granting", func(t *testing.T) {
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			bound := assignment
+			bound.Snapshot.Extra = maps.Clone(assignment.Snapshot.Extra)
+			bound.Fence++
+			bound.Snapshot.Extra[custody.RunningHostApprovalUIDKey] = "independent-approval-uid"
+			bound.Snapshot.Extra[custody.RunningHostCellKey] = cell.Name
+			bound.Snapshot.Extra[custody.RunningHostJournalUIDKey] = entry.JournalUID
+			bound.Snapshot.Extra[custody.RunningHostJournalBindingKey] = binding.EnrollmentID
+			hub := Hub{API: api, Namespace: cell.Namespace, Cell: cell.Name}
+			must(hub.Deliver(ctx, bound, nil))
+			name := AssignmentName(bound)
+			handoff, err := cell.api().Get(ctx, name, metav1.GetOptions{})
+			must(err)
+			handoff.SetUID("bound-handoff")
+			_, err = cell.api().Update(ctx, handoff, metav1.UpdateOptions{})
+			must(err)
+			defer func() {
+				must(cell.api().Delete(ctx, name, metav1.DeleteOptions{}))
+				_, err := journals.Update(ctx, journal, metav1.UpdateOptions{})
+				must(err)
+			}()
+			worker := cell
+			worker.KubernetesJournal = true
+			root := t.TempDir()
+			must(os.Chmod(root, 0700))
+			if _, err := worker.SelectMember(ctx, name, "", root, "project", false); err == nil {
+				t.Fatal("ignored active prior claim")
+			}
+			idle := journal.DeepCopy()
+			status := idle.Object["status"].(map[string]any)
+			status["fence"] = int64(0)
+			status["journal"] = []any{}
+			status["claim"] = ""
+			delete(status, "identity")
+			_, err = journals.Update(ctx, idle, metav1.UpdateOptions{})
+			must(err)
+			if _, err := worker.SelectMember(ctx, name, "", root, "project", false); err == nil {
+				t.Fatal("selected idle journal without an issuer-authenticated launch")
+			}
+			if _, err := cell.CurrentLaunch(ctx, ledger, "project", name); err == nil {
+				t.Fatal("legacy issuer accepted bound assignment")
+			}
+			replay := bound
+			replay.Snapshot.Extra = maps.Clone(bound.Snapshot.Extra)
+			replay.Snapshot.Extra[custody.RunningHostApprovalUIDKey] = "replacement"
+			if err := hub.Deliver(ctx, replay, nil); !errors.Is(err, ErrConflict) {
+				t.Fatalf("changed redelivery: %v", err)
+			}
+			idle.SetUID("replacement-journal")
+			_, err = journals.Update(ctx, idle, metav1.UpdateOptions{})
+			must(err)
+			fresh := cell
+			fresh.KubernetesJournal = true
+			if _, err := fresh.SelectMember(ctx, name, "", root, "project", false); err == nil {
+				t.Fatal("selected replacement journal")
+			}
+		})
+		t.Run("journal intent alone is not owner authority", func(t *testing.T) {
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			worker := cell
+			worker.KubernetesJournal = true
+			worker.LaunchAccount = launch.Account
+			evidence := t.TempDir()
+			must(os.Chmod(evidence, 0700))
+			store, err := worker.SelectMember(ctx, obj.GetName(), ledger, evidence, "project", false)
+			must(err)
+			must(worker.CheckWorkerSSH(ctx, entry))
+			must(os.Remove(filepath.Join(ledger, "confirmed.json")))
+			defer publish([]site.MemberEnrollment{entry})
+			if desired, err := cell.DesiredLaunches(ctx, ledger, "project"); err == nil || len(desired) != 0 {
+				t.Fatal("dispatcher emitted launches without owner authority")
+			}
+			if _, err := cell.CurrentLaunch(ctx, ledger, "project", obj.GetName()); err == nil || allow(req) {
+				t.Fatal("dispatcher authorized stale launch or credential")
+			}
+			fresh := cell
+			fresh.KubernetesJournal = true
+			if _, err := fresh.SelectMember(ctx, obj.GetName(), ledger, evidence, "project", false); err == nil {
+				t.Fatal("worker selected from journal status alone")
+			}
+			if err := worker.CheckWorkerSSH(ctx, entry); err == nil {
+				t.Fatal("selected worker retained SSH authority")
+			}
+			if err := worker.WorkWithRunner(ctx, obj.GetName(), store, func() (*site.Runner, error) {
+				t.Fatal("configured executor after owner authority disappeared")
+				return nil, nil
+			}); err == nil {
+				t.Fatal("accepted work after owner authority disappeared")
+			}
+		})
 		args[0] = "site-observer"
 		_, err = pods.Update(ctx, pod, metav1.UpdateOptions{})
 		must(err)

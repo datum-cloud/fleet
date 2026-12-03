@@ -1070,6 +1070,16 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 			d.extra[PhysicalOperationUIDKey] = string(operation.GetUID())
 			d.extra[PhysicalCustodyUIDKey] = string(custody.UID)
 			d.extra[PhysicalDeviceUIDKey] = string(current.UID)
+			if request, ok := operation.(*ops.DeviceCommissioning); ok && request.Spec.Plan.Content.BurnIn.Method == ops.RunningHostSSH {
+				pins, err := pinRunningHostApproval(ctx, c.Client, current, c.Sites.Serving(current), request.Spec.Plan)
+				if err != nil {
+					changed, markErr := c.mark(ctx, operation, decision{phase: ops.PhaseFailed, reason: ReasonPlanNotQualified, message: "physical running host owner approval could not be confirmed"})
+					return Outcome{Changed: changed}, markErr
+				}
+				for key, value := range pins {
+					d.extra[key] = value
+				}
+			}
 		}
 	}
 	seen, err := c.siteSeen(ctx, device)

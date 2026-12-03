@@ -48,17 +48,35 @@ type kubeJournal struct {
 }
 
 func CheckSSHIntent(ctx context.Context, api dynamic.ResourceInterface, entry MemberEnrollment, assignment Assignment) error {
+	return CheckBoundSSHIntent(ctx, api, entry.RetainedBinding(), entry.JournalUID, assignment)
+}
+
+func CheckBoundSSHIntent(ctx context.Context, api dynamic.ResourceInterface, binding MemberBinding, journalUID string, assignment Assignment) error {
+	return checkBoundClaim(ctx, api, binding, journalUID, assignment, true)
+}
+
+func CheckBoundBMCClaim(ctx context.Context, api dynamic.ResourceInterface, binding MemberBinding, journalUID string, assignment Assignment) error {
+	return checkBoundClaim(ctx, api, binding, journalUID, assignment, false)
+}
+
+func checkBoundClaim(ctx context.Context, api dynamic.ResourceInterface, binding MemberBinding, journalUID string, assignment Assignment, requireSSHIntent bool) error {
+	if journalUID == "" || binding.EnrollmentID == "" || !binding.Accepts(assignment) {
+		return errJournalHeld
+	}
 	identity, err := identify(assignment)
 	if err != nil {
 		return err
 	}
-	binding := entry.RetainedBinding()
-	journal := kubeJournal{ctx, api, entry.JournalUID}
+	journal := kubeJournal{ctx, api, journalUID}
 	return journal.change(ctx, &Store{binding: &binding}, assignment.Device, func(state *deviceState) (bool, error) {
-		if state.Identity == nil || *state.Identity != identity || state.Claim == "" || state.Finished || state.Fence != assignment.Fence || state.Stopped >= assignment.Fence {
+		approvalClaim := assignment.Snapshot.Extra[custody.RunningHostApprovalUIDKey] != "" && strings.HasPrefix(state.Claim, approvalClaimPrefix)
+		if state.Identity == nil || *state.Identity != identity || state.Claim == "" || state.Finished || state.Unknown || state.Fence != assignment.Fence || (!approvalClaim && state.Stopped >= assignment.Fence) {
 			return false, errJournalHeld
 		}
-		if state.Unknown || len(state.Journal) == 0 {
+		if !requireSSHIntent {
+			return false, nil
+		}
+		if len(state.Journal) == 0 {
 			return false, errJournalHeld
 		}
 		last := state.Journal[len(state.Journal)-1]
@@ -72,6 +90,30 @@ func CheckSSHIntent(ctx context.Context, api dynamic.ResourceInterface, entry Me
 func journalName(deviceUID string) string {
 	digest := journalDigest([]byte(deviceUID))
 	return "device-" + digest[:32] + "." + digest[32:]
+}
+
+func CheckApprovalLaunchJournal(ctx context.Context, api dynamic.ResourceInterface, binding MemberBinding, uid string, assignment Assignment) error {
+	if uid == "" || binding.EnrollmentID == "" || !binding.Accepts(assignment) {
+		return errJournalHeld
+	}
+	identity, err := identify(assignment)
+	if err != nil {
+		return err
+	}
+	journal := kubeJournal{ctx, api, uid}
+	return journal.change(ctx, &Store{binding: &binding}, assignment.Device, func(state *deviceState) (bool, error) {
+		if state.Unknown || state.Fence > assignment.Fence {
+			return false, errJournalHeld
+		}
+		if state.Fence == assignment.Fence {
+			if state.Identity == nil || *state.Identity != identity || state.Finished {
+				return false, errJournalHeld
+			}
+		} else if !virginApprovalJournal(state) {
+			return false, errJournalHeld
+		}
+		return false, nil
+	})
 }
 
 func journalStatus(state deviceState) (map[string]any, error) {
@@ -130,6 +172,61 @@ func SelectJournalMember(ctx context.Context, api dynamic.ResourceInterface, led
 	})
 }
 
+func InspectApprovalJournal(ctx context.Context, api dynamic.ResourceInterface, evidenceRoot, project, cell string, assignment Assignment) (*Store, error) {
+	return approvalJournal(ctx, api, evidenceRoot, project, cell, assignment, nil, false)
+}
+
+func ObserveApprovalJournal(ctx context.Context, api dynamic.ResourceInterface, evidenceRoot, project, cell string, assignment Assignment) (*Store, error) {
+	return approvalJournal(ctx, api, evidenceRoot, project, cell, assignment, nil, true)
+}
+
+func OpenApprovalJournal(ctx context.Context, api dynamic.ResourceInterface, evidenceRoot, project, cell string, assignment Assignment, authorize func(context.Context) error) (*Store, error) {
+	if authorize == nil {
+		return nil, errJournalHeld
+	}
+	return approvalJournal(ctx, api, evidenceRoot, project, cell, assignment, authorize, false)
+}
+
+const approvalClaimPrefix = "approval:"
+
+func virginApprovalJournal(state *deviceState) bool {
+	return state.Fence == 0 && state.Stopped == 0 && state.Identity == nil && state.Claim == "" && !state.Finished && !state.Unknown && state.Review == "" && state.RecoveryDigest == "" && len(state.Journal) == 0 && len(state.Completions) == 0
+}
+
+func approvalJournal(ctx context.Context, api dynamic.ResourceInterface, evidenceRoot, project, cell string, assignment Assignment, authorize func(context.Context) error, observe bool) (*Store, error) {
+	extra := assignment.Snapshot.Extra
+	var spec ops.DeviceCommissioningSpec
+	if api == nil || assignment.Validate() != nil || assignment.Operation.Kind != "DeviceCommissioning" || json.Unmarshal(assignment.Inputs, &spec) != nil || spec.DeviceRef.Name != deviceName(assignment.Device) || spec.Plan.Content.BurnIn.Method != ops.RunningHostSSH || assignment.InputDigest != "sha256:"+journalDigest(assignment.Inputs) {
+		return nil, errJournalHeld
+	}
+	binding := MemberBinding{Project: project, Cell: cell, Device: assignment.Device, UID: extra[custody.PhysicalDeviceUIDKey], EnrollmentID: extra[custody.RunningHostJournalBindingKey]}
+	if project == "" || cell == "" || extra[custody.RunningHostCellKey] != cell || extra[custody.RunningHostApprovalUIDKey] == "" || extra[custody.RunningHostJournalUIDKey] == "" || binding.EnrollmentID == "" || !binding.Accepts(assignment) {
+		return nil, errJournalHeld
+	}
+	store, err := OpenStore(evidenceRoot, nil)
+	if err != nil {
+		return nil, err
+	}
+	store.binding = &binding
+	store.remote = &kubeJournal{ctx, api, extra[custody.RunningHostJournalUIDKey]}
+	identity, err := identify(assignment)
+	if err != nil {
+		return nil, err
+	}
+	store.approvalIdentity, store.approvalAuthorize = &identity, authorize
+	store.inspectionOnly = authorize == nil
+	err = store.remote.change(ctx, store, assignment.Device, func(state *deviceState) (bool, error) {
+		if !virginApprovalJournal(state) && !(observe && state.Fence == assignment.Fence && state.Identity != nil && *state.Identity == identity) {
+			return false, errJournalHeld
+		}
+		return false, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return store, nil
+}
+
 func (journal *kubeJournal) change(parent context.Context, store *Store, device string, change func(*deviceState) (bool, error)) error {
 	if device != store.binding.Device {
 		return errors.New("site: unenrolled Device")
@@ -169,6 +266,9 @@ func (journal *kubeJournal) change(parent context.Context, store *Store, device 
 	save, err := change(&state)
 	if err != nil || !save {
 		return err
+	}
+	if store.inspectionOnly {
+		return errJournalHeld
 	}
 	status, err = journalStatus(state)
 	if err != nil {
@@ -230,11 +330,29 @@ func (store *Store) claimAssignment(ctx context.Context, assignment Assignment) 
 	if err != nil {
 		return nil, err
 	}
-	gate, err := store.executorGate(false)
-	if err != nil {
-		return nil, err
+	var gate *os.File
+	if store.approvalIdentity != nil {
+		if store.inspectionOnly || store.approvalAuthorize == nil || identity != *store.approvalIdentity {
+			return nil, errJournalHeld
+		}
+		claim = approvalClaimPrefix + claim
+	} else {
+		gate, err = store.executorGate(false)
+		if err != nil {
+			return nil, err
+		}
 	}
 	err = store.lockedContext(ctx, assignment.Device, func(state *deviceState) (bool, error) {
+		if store.approvalIdentity != nil {
+			if !virginApprovalJournal(state) || store.now().Before(assignment.AdmittedAt) || !store.now().Before(assignment.Deadline) {
+				return false, errJournalHeld
+			}
+			if err := store.approvalAuthorize(ctx); err != nil {
+				return false, err
+			}
+			state.Identity, state.Fence, state.Claim = &identity, assignment.Fence, claim
+			return true, nil
+		}
 		if state.Identity == nil || *state.Identity != identity || state.Fence != assignment.Fence {
 			return false, ErrStaleFence
 		}
@@ -248,7 +366,9 @@ func (store *Store) claimAssignment(ctx context.Context, assignment Assignment) 
 		return true, nil
 	})
 	if err != nil {
-		gate.Close()
+		if gate != nil {
+			gate.Close()
+		}
 		return nil, err
 	}
 	return &runLock{file: gate, claim: claim, finishClaim: func(ctx context.Context, result *custody.SiteResult) error {
