@@ -48,7 +48,7 @@ patches:
         value: --synthetic-site-enrollment-file=/etc/fleet/enrollment/enrollment.json
       - op: add
         path: /spec/template/spec/containers/0/args/-
-        value: --site-api-config=/etc/fleet/sites/sites.json
+        value: --site-api-config=/etc/fleet/routing/routing.json
       - op: add
         path: /spec/template/spec/containers/0/env
         value:
@@ -115,7 +115,7 @@ patches:
         path: /spec/template/spec/containers/0/volumeMounts/-
         value:
           name: site-api-sites
-          mountPath: /etc/fleet/sites
+          mountPath: /etc/fleet/routing
           readOnly: true
       - op: add
         path: /spec/template/spec/containers/0/volumeMounts/-

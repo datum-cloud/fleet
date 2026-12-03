@@ -123,7 +123,8 @@ func readConfig(path string) (*siteConfig, error) {
 			return nil, fmt.Errorf("%s: the BMC needs a canonical https endpoint, a System ID and a lowercase system UUID", device)
 		}
 		// A Redfish System ID is unique only within its BMC.
-		for _, key := range []string{"b" + endpoint + " " + entry.BMC.SystemID, "u" + entry.BMC.SystemUUID, "s" + entry.SSH.Endpoint} {
+		// Credential files are named for the Device name alone.
+		for _, key := range []string{"b" + endpoint + " " + entry.BMC.SystemID, "u" + entry.BMC.SystemUUID, "s" + entry.SSH.Endpoint, "n" + name} {
 			if seen[key] {
 				return nil, fmt.Errorf("%s: a server is enrolled twice", device)
 			}

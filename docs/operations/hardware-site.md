@@ -47,7 +47,7 @@ creates them in `fleet-system`. Keep their contents out of Git.
 | Object | Key | Content |
 | --- | --- | --- |
 | ConfigMap `fleet-hardware-site-enrollment` | `site.json` | The site's enrollment, below |
-| ConfigMap `fleet-site-api-sites` | `sites.json` | The manager's routing, below |
+| ConfigMap `fleet-site-api-sites` | `routing.json` | The manager's routing, below |
 | Secret `fleet-hardware-site-auth` | `token` | The site API bearer token, one line. The manager and the site both mount it. |
 | Secret `fleet-hardware-site-bmc` | `<device>.username`, `<device>.password`, `<device>.tlsPublicKeySHA256` | Each Device's BMC credential and the key an operator approved, by Device name |
 | Secret `fleet-hardware-site-ssh` | `id` | The site's SSH private key |
@@ -70,7 +70,11 @@ Enrollment, with synthetic values:
 The BMC endpoint and system UUID must equal the Device's recorded endpoint and
 identity exactly: the site compares them with each admitted snapshot. A host
 key is the fingerprint `ssh-keygen -lf` prints for the host's Ed25519 key, or
-for its ECDSA or RSA key if it has no Ed25519 key.
+for its ECDSA or RSA key if it has no Ed25519 key. This holds for every
+running-host worker, the physical cell's included: an enrollment that pinned
+another key type on a host that also has an Ed25519 key is refused until it
+pins the Ed25519 fingerprint. A Device name is enrolled once, whatever its
+namespace, because credential files are named for it alone.
 
 Routing, read by the manager's `--site-api-config`:
 

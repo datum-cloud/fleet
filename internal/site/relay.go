@@ -47,11 +47,8 @@ func (r *SSHRelay) Dial(ctx context.Context, network, address string) (net.Conn,
 		}
 		var refused *ssh.OpenChannelError
 		if errors.As(err, &refused) || ctx.Err() != nil {
-			// The relay answered, or the caller gave up: reconnecting
-			// would only add a connection.
-			if ctx.Err() != nil {
-				r.drop(client)
-			}
+			// The relay answered, or the caller gave up. The connection
+			// stays: other destinations are open on it.
 			return nil, errors.New("site: the relay could not reach the destination")
 		}
 		r.drop(client)

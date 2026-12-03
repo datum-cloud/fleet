@@ -18,6 +18,7 @@ import (
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/site"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -212,3 +213,19 @@ func (channelConn) RemoteAddr() net.Addr {
 func (channelConn) SetDeadline(time.Time) error      { return nil }
 func (channelConn) SetReadDeadline(time.Time) error  { return nil }
 func (channelConn) SetWriteDeadline(time.Time) error { return nil }
+
+// A cell member with no callback origin refuses its own Device: it must not
+// fall back to the port a direct site forwards.
+func TestRunningHostCellMemberNeedsItsOrigin(t *testing.T) {
+	work := &site.Work{}
+	work.Device = "default/server-example-001"
+	work.Snapshot.Extra = map[string]string{custody.PhysicalDeviceUIDKey: "uid"}
+	host := &RunningHost{Device: work.Device, UID: "uid"}
+	if host.admits(work) {
+		t.Fatal("a cell member without a callback origin was admitted")
+	}
+	host.CallbackOrigin = "https://callback.example.test"
+	if !host.admits(work) {
+		t.Fatal("a cell member with its origin was refused")
+	}
+}

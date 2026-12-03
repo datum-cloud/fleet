@@ -4,7 +4,7 @@
 #
 # The environment supplies, outside this bundle, what names its hardware:
 #   ConfigMap fleet-hardware-site-enrollment  site.json, the site's enrollment
-#   ConfigMap fleet-site-api-sites            sites.json, the manager's routing
+#   ConfigMap fleet-site-api-sites            routing.json, the manager's routing
 #   Secret    fleet-hardware-site-auth        token, the site API bearer token
 #   Secret    fleet-hardware-site-bmc         three keys per Device name
 #   Secret    fleet-hardware-site-ssh         id, the site's SSH private key

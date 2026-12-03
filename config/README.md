@@ -421,7 +421,8 @@ manager runs under its leader lease together with fixture discovery:
 The overlay also runs the [hardware site](../docs/operations/hardware-site.md),
 a site of real servers reached over the site API. The environment supplies its
 enrollment, the manager's routing and three Secrets; that guide lists them.
-The manager and the site do not start without them.
+Create them before the bundle rolls out: without them the new manager and site
+pods cannot start, and the rollout stalls on the previous manager.
 
 The manager's own identity is the Metal provider. Fixture discovery is written by
 the manager because the synthetic site has no API credential. The cutover

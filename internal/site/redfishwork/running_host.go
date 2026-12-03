@@ -58,7 +58,9 @@ func (host *RunningHost) admits(work *site.Work) bool {
 	}
 	extra := work.Snapshot.Extra
 	if host.UID != "" {
-		return extra[custody.PhysicalDeviceUIDKey] == host.UID
+		// A cell member serves its callback at a configured origin. Without
+		// one it refuses, rather than fall back to the forwarded port.
+		return host.CallbackOrigin != "" && extra[custody.PhysicalDeviceUIDKey] == host.UID
 	}
 	return host.SystemUUID != "" && host.CallbackOrigin == "" && extra[custody.PhysicalRouteKey] == "" && strings.EqualFold(work.Snapshot.SystemUUID, host.SystemUUID)
 }
@@ -103,6 +105,8 @@ func (host RunningHost) callback(client *ssh.Client, now time.Time) (net.Listene
 
 // loopbackIdentity is a fresh certificate for 127.0.0.1 that is its own
 // trust anchor. It lives for one execution and never leaves this process.
+// The host checks it against its own clock, so the validity is wide: the
+// key, not the dates, is what limits it to one run.
 func loopbackIdentity(now time.Time) (tls.Certificate, []byte, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -114,7 +118,7 @@ func loopbackIdentity(now time.Time) (tls.Certificate, []byte, error) {
 	}
 	template := &x509.Certificate{
 		SerialNumber: serial, Subject: pkix.Name{CommonName: "fleet commissioning callback"},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(48 * time.Hour),
+		NotBefore: now.AddDate(0, -1, 0), NotAfter: now.AddDate(0, 1, 0),
 		IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true,
 		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
