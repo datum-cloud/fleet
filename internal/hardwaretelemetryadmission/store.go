@@ -213,6 +213,10 @@ func (store *Store) Do(binding Binding, inputDigest string, client *http.Client,
 		store.mu.Unlock()
 		return nil, ErrUnavailable
 	}
+	if request.Context().Err() != nil {
+		store.mu.Unlock()
+		return nil, ErrUnavailable
+	}
 	entry.State, entry.InputDigest, entry.Revision = InFlight, sum(inputs), entry.Revision+1
 	store.state.Records[binding.ScopeID] = entry
 	if store.save() != nil {

@@ -1,12 +1,14 @@
 package hardwaretelemetryadmission
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -149,6 +151,83 @@ func TestPerDeviceConcurrency(t *testing.T) {
 	close(release)
 	if err := <-finished; err != nil || sameErr == nil || otherErr != nil {
 		t.Fatal("per-device serialization failed", err, sameErr, otherErr)
+	}
+}
+
+type observedContext struct {
+	context.Context
+	checked chan struct{}
+	once    sync.Once
+}
+
+func (observed *observedContext) Err() error {
+	err := observed.Context.Err()
+	observed.once.Do(func() { close(observed.checked) })
+	return err
+}
+
+func TestCancellationWhileWaitingForAdmissionPreservesAllowed(t *testing.T) {
+	store, directory := testStore(t, Allowed)
+	second := Binding{ScopeID: "22222222-2222-2222-2222-222222222222", PhysicalUUID: "22222222-2222-2222-2222-222222222222"}
+	store.state.Records[second.ScopeID] = record{Binding: second, State: Allowed, Revision: 1}
+	if err := store.save(); err != nil {
+		t.Fatal(err)
+	}
+	var secondRequests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/second" {
+			secondRequests.Add(1)
+		}
+		writer.Write([]byte("{}"))
+	}))
+	defer server.Close()
+	persist := store.persist
+	started, release := make(chan struct{}), make(chan struct{})
+	var firstWrite sync.Once
+	store.persist = func(body []byte) error {
+		firstWrite.Do(func() {
+			close(started)
+			<-release
+		})
+		return persist(body)
+	}
+	firstDone, secondDone := make(chan error, 1), make(chan error, 1)
+	go func() { firstDone <- perform(store, testBinding, server.Client(), server.URL) }()
+	<-started
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	observed := &observedContext{Context: ctx, checked: make(chan struct{})}
+	request, err := http.NewRequestWithContext(observed, http.MethodGet, server.URL+"/second", nil)
+	if err != nil {
+		close(release)
+		<-firstDone
+		t.Fatal(err)
+	}
+	go func() {
+		response, err := store.Do(second, strings.Repeat("a", 64), server.Client(), request)
+		if response != nil {
+			response.Body.Close()
+		}
+		secondDone <- err
+	}()
+	<-observed.checked
+	cancel()
+	close(release)
+	firstErr, secondErr := <-firstDone, <-secondDone
+	if firstErr != nil || secondErr == nil || secondRequests.Load() != 0 {
+		t.Fatal("unexpected request results", firstErr, secondErr, secondRequests.Load())
+	}
+	if entry := store.state.Records[second.ScopeID]; entry.State != Allowed || entry.Revision != 1 {
+		t.Fatalf("cancelled request changed admission: %+v", entry)
+	}
+	store.Close()
+	reopened, err := Open(directory, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if err := perform(reopened, second, server.Client(), server.URL+"/second"); err != nil || secondRequests.Load() != 1 {
+		t.Fatal("cancelled request blocked device after restart", err, secondRequests.Load())
 	}
 }
 
