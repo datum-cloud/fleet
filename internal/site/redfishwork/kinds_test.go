@@ -42,19 +42,25 @@ const (
 // one-time override runs that boot: a network boot is delivered and prints
 // its receipt; a disk boot prints the disk receipt. Then it powers off.
 type lab struct {
-	mu        sync.Mutex
-	t         *testing.T
-	power     string
-	enabled   string
-	target    string
-	ons       int
-	onHook    func()
-	ignoreOff bool
-	server    *httptest.Server
-	console   string
-	bootRoot  string
-	store     *site.Store
-	operation string
+	mu               sync.Mutex
+	t                *testing.T
+	power            string
+	enabled          string
+	target           string
+	ons              int
+	onHook           func()
+	ignoreOff        bool
+	graceful         bool
+	gracefulResponse int
+	gracefulPosts    int
+	offReads         int
+	delayOff         bool
+	offReadFailure   bool
+	server           *httptest.Server
+	console          string
+	bootRoot         string
+	store            *site.Store
+	operation        string
 	// bootstrap, given the receipt, is the extra line the installer prints
 	// after it reads the seed back from the target disk.
 	bootstrap func(receipt string) string
@@ -124,6 +130,23 @@ func (l *lab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := "/redfish/v1/Systems/A"
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.graceful && r.URL.Path == path && r.Method == http.MethodGet {
+		user, password, ok := r.BasicAuth()
+		if !ok || user != "operator" || password != "synthetic-secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if l.gracefulPosts != 0 {
+			l.offReads++
+			if l.delayOff && l.offReads >= 3 {
+				l.power = "Off"
+			}
+		}
+	}
+	if l.offReadFailure && l.gracefulPosts != 0 && r.URL.Path == path && r.Method == http.MethodGet {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
 	if r.Method != http.MethodGet {
 		l.effects++
 	}
@@ -138,6 +161,15 @@ func (l *lab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var body struct{ ResetType string }
 		json.NewDecoder(r.Body).Decode(&body)
 		switch body.ResetType {
+		case "GracefulShutdown":
+			l.gracefulPosts++
+			if !l.ignoreOff {
+				l.power = "Off"
+			}
+			if l.gracefulResponse != 0 {
+				w.WriteHeader(l.gracefulResponse)
+				return
+			}
 		case "ForceOff":
 			if !l.ignoreOff {
 				l.power = "Off"
@@ -154,6 +186,10 @@ func (l *lab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return
+	}
+	resetTypes := []string{"On", "ForceOff"}
+	if l.graceful {
+		resetTypes = []string{"GracefulShutdown"}
 	}
 	docs := map[string]any{
 		"/redfish/v1":                                     map[string]any{"@odata.id": "/redfish/v1", "Systems": map[string]string{"@odata.id": "/redfish/v1/Systems"}, "UpdateService": map[string]string{"@odata.id": "/redfish/v1/UpdateService"}},
@@ -178,7 +214,7 @@ func (l *lab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"SimpleStorage": map[string]string{"@odata.id": path + "/SimpleStorage"}, "EthernetInterfaces": map[string]string{"@odata.id": path + "/EthernetInterfaces"},
 			"Storage": l.storageLink(path),
 			"Boot":    map[string]any{"BootSourceOverrideEnabled": l.enabled, "BootSourceOverrideTarget": l.target, "BootSourceOverrideMode": "Legacy", "BootSourceOverrideTarget@Redfish.AllowableValues": []string{"Pxe", "Hdd"}, "BootSourceOverrideEnabled@Redfish.AllowableValues": []string{"Once", "Disabled"}},
-			"Actions": map[string]any{"#ComputerSystem.Reset": map[string]any{"target": path + "/Actions/ComputerSystem.Reset", "ResetType@Redfish.AllowableValues": []string{"On", "ForceOff"}}}},
+			"Actions": map[string]any{"#ComputerSystem.Reset": map[string]any{"target": path + "/Actions/ComputerSystem.Reset", "ResetType@Redfish.AllowableValues": resetTypes}}},
 	}
 	doc, ok := docs[strings.TrimSuffix(r.URL.Path, "/")]
 	if !ok {

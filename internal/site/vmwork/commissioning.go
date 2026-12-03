@@ -60,6 +60,9 @@ func (k Commissioning) Check(_ context.Context, work *site.Work) *custody.Refusa
 		return &custody.Refusal{Reason: custody.ReasonTargetUnsupported, Message: "the site enrolls no hardware, or not exactly one disk, for the Device"}
 	}
 	burnIn := spec.Plan.Content.BurnIn
+	if burnIn.Method != "" {
+		return &custody.Refusal{Reason: custody.ReasonTargetUnsupported, Message: "unsupported burn-in method"}
+	}
 	if burnIn.Image.Name+"@"+burnIn.Image.Digest != k.Image {
 		return &custody.Refusal{Reason: custody.ReasonTargetUnsupported, Message: "the site does not serve the plan's burn-in image"}
 	}

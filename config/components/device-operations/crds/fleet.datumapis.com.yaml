@@ -1797,6 +1797,7 @@ spec:
                       burnIn:
                         type: object
                         properties:
+                          method: {type: string, enum: [RunningHostSSH]}
                           image:
                             type: object
                             properties:
@@ -2061,6 +2062,7 @@ spec:
                   burnIn:
                     type: object
                     properties:
+                      method: {type: string, enum: [RunningHostSSH]}
                       image:
                         type: object
                         properties:

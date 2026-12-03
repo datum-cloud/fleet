@@ -91,6 +91,9 @@ func CurrentPlan(ctx context.Context, reader client.Reader, device *inventory.De
 		if !plan.DeletionTimestamp.IsZero() || plan.UID == "" || plan.Generation < 1 || plan.Spec.Creator.Username == "" {
 			continue
 		}
+		if plan.Spec.Content.BurnIn.Method == ops.RunningHostSSH && (device.UID == "" || plan.Spec.DeviceSelector.MatchLabels[runningHostTargetLabel] != string(device.UID)) {
+			continue
+		}
 		selector, err := metav1.LabelSelectorAsSelector(&plan.Spec.DeviceSelector)
 		if err != nil || selector.Empty() {
 			continue
@@ -143,9 +146,14 @@ func DeviceCommissioningKind() Kind {
 		DeadlineFor: func(operation ops.Operation) time.Duration {
 			return CommissioningOverhead + operation.(*ops.DeviceCommissioning).Spec.Plan.Content.BurnIn.Duration.Duration
 		},
-		Effectful:     true,
-		BootInterface: func(ops.Operation) string { return CommissioningBootInterface },
-		Check:         checkCommissioning,
+		Effectful: true,
+		BootInterface: func(operation ops.Operation) string {
+			if operation.(*ops.DeviceCommissioning).Spec.Plan.Content.BurnIn.Method == ops.RunningHostSSH {
+				return ""
+			}
+			return CommissioningBootInterface
+		},
+		Check: checkCommissioning,
 		SnapshotExtra: func(admission *Admission) map[string]string {
 			return map[string]string{SnapshotSerialNumber: admission.Device.Spec.Identity.Serial}
 		},
@@ -180,18 +188,26 @@ const SnapshotSerialNumber = "serialNumber"
 // from. Burn-in boots over the network, so the snapshot records its MAC.
 const CommissioningBootInterface = "primary"
 
+const runningHostTargetLabel = "fleet.datumapis.com/burnin-target"
+
 func checkCommissioning(ctx context.Context, admission *Admission) *Refusal {
 	commissioning := admission.Operation.(*ops.DeviceCommissioning)
 	if inventory.LifecycleOf(admission.Device) != inventory.DeviceActive {
 		return refuse(ReasonDeviceNotActive, "the Device is %s", inventory.LifecycleOf(admission.Device))
 	}
-	if !hasBootInterface(admission.Device) {
+	method := commissioning.Spec.Plan.Content.BurnIn.Method
+	if method != "" && method != ops.RunningHostSSH {
+		return refuse(ReasonPlanMismatch, "unknown burn-in method")
+	}
+	if method == "" && !hasBootInterface(admission.Device) {
 		return refuse(ReasonBootInterfaceUnknown, "the Device records no interface %q with a MAC address", CommissioningBootInterface)
 	}
 	// Burn-in boots its image over the network, and its timing starts when
 	// the boot server finished delivering it.
-	if refusal := requireNetworkBoot(admission, "a commissioning"); refusal != nil {
-		return refusal
+	if method == "" {
+		if refusal := requireNetworkBoot(admission, "a commissioning"); refusal != nil {
+			return refusal
+		}
 	}
 	if admission.Reader == nil {
 		return refuse(ReasonPlanNotQualified, "the plan could not be read")
@@ -280,6 +296,14 @@ func validateCommissioningEvidence(operation ops.Operation, evidence *ops.Commis
 	if !strings.EqualFold(evidence.SystemUUID, snapshot.SystemUUID) || evidence.BMCPublicKeySHA256 != snapshot.BMCPublicKeySHA256 ||
 		!strings.EqualFold(strings.TrimSpace(evidence.SerialNumber), strings.TrimSpace(snapshot.Extra[SnapshotSerialNumber])) {
 		return errors.New("the identity the commissioning read differs from the admission snapshot")
+	}
+	if burn := evidence.BurnIn; burn != nil {
+		if burn.Method != plan.Content.BurnIn.Method {
+			return errors.New("burn-in method differs from the admitted plan")
+		}
+		if burn.Method == ops.RunningHostSSH && (!burn.RedfishOff || burn.WorkloadDigest != plan.Content.BurnIn.Image.Digest || len(evidence.Steps) != 2 || evidence.Steps[0].Name != "ssh-burnin" || evidence.Steps[1].Name != "redfish-off") {
+			return errors.New("missing running-host workload or final Redfish Off evidence")
+		}
 	}
 	if evidence.Result == ops.CommissioningFailed {
 		if evidence.FailedPhase != ops.PhaseInspect && evidence.FailedPhase != ops.PhaseFirmware && evidence.FailedPhase != ops.PhaseBurnIn {

@@ -30,8 +30,10 @@ func commissioningSpec(work *site.Work) (ops.DeviceCommissioningSpec, *custody.R
 }
 
 func (Commissioning) Check(_ context.Context, work *site.Work) *custody.Refusal {
-	if _, refusal := commissioningSpec(work); refusal != nil {
+	if spec, refusal := commissioningSpec(work); refusal != nil {
 		return refusal
+	} else if spec.Plan.Content.BurnIn.Method != "" {
+		return &custody.Refusal{Reason: custody.ReasonTargetUnsupported, Message: "unsupported burn-in method"}
 	}
 	if connection(work) == nil || connection(work).Target.Hardware == nil {
 		return &custody.Refusal{Reason: custody.ReasonTargetUnsupported, Message: "the site enrolls no hardware for the Device"}

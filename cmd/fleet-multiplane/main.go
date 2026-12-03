@@ -184,7 +184,9 @@ func run() error {
 	}
 	if os.Args[1] == "site-observer" {
 		if memberProfile == "commissioning" {
-			cellView.ReadBoot, err = memberBootReader(cfg, cellView.Enrollment)
+			if os.Getenv("FLEET_BURNIN_METHOD") != "RunningHostSSH" {
+				cellView.ReadBoot, err = memberBootReader(cfg, cellView.Enrollment)
+			}
 			if err != nil {
 				return err
 			}

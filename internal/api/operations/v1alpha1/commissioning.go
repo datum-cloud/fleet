@@ -74,9 +74,12 @@ type FirmwareBaseline struct {
 // CommissioningBurnIn is the burn-in image, pinned by digest, and how long it
 // runs.
 type CommissioningBurnIn struct {
+	Method   string          `json:"method,omitempty"`
 	Image    ImageInput      `json:"image"`
 	Duration metav1.Duration `json:"duration"`
 }
+
+const RunningHostSSH = "RunningHostSSH"
 
 // DeviceCommissioningPlanApproval qualifies the plan with the same name. Its
 // spec is immutable; deleting it revokes the qualification.
@@ -206,9 +209,12 @@ const (
 )
 
 type BurnInEvidence struct {
-	Result      BurnInResult `json:"result"`
-	StartedAt   metav1.Time  `json:"startedAt"`
-	CompletedAt metav1.Time  `json:"completedAt"`
+	Method         string       `json:"method,omitempty"`
+	WorkloadDigest string       `json:"workloadDigest,omitempty"`
+	RedfishOff     bool         `json:"redfishOff,omitempty"`
+	Result         BurnInResult `json:"result"`
+	StartedAt      metav1.Time  `json:"startedAt"`
+	CompletedAt    metav1.Time  `json:"completedAt"`
 }
 
 type DeviceCommissioningPlanList struct {
