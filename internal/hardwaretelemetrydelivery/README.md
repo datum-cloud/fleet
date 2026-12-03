@@ -84,7 +84,9 @@ SHA256 digest of the exact filename/byte map. It includes **no payload data or
 filenames**, provider version, application result, or readiness field.
 
 Payload digests use Go `encoding/json` encoding of `map[string][]byte`: sorted
-keys and base64 values, then SHA256, encoded as lowercase hex. No configuration
+keys and base64 values, then SHA256, encoded as lowercase hex. Present zero-byte
+files encode as an empty base64 string whether their Go slice is nil or non-nil;
+an absent filename remains distinct. No configuration
 normalization occurs, so even JSON whitespace changes alter a payload digest.
 `BindingSHA256` hashes the JSON encoding of the `Manifest` struct, in its declared
 field order, with `BindingSHA256` set to the empty string. This binds the observed

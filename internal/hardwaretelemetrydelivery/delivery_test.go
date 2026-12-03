@@ -2,6 +2,8 @@ package hardwaretelemetrydelivery
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -230,5 +232,47 @@ func TestDeterminismIsolationAndVerification(t *testing.T) {
 	metadata.Source.Snapshot.ResourceVersion = "8"
 	if err := Verify(metadata, bundle.Source(), bundle.Collector()); err != ErrBinding {
 		t.Fatal("manifest tampering not detected")
+	}
+}
+
+func TestEmptyFileMaterialization(t *testing.T) {
+	for _, original := range [][]byte{nil, {}} {
+		expected, source, collector := fixture(t)
+		source.Data["empty.bin"] = original
+		bundle, err := Package(expected, source, collector)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, materialized := range [][]byte{new(bytes.Buffer).Bytes(), {}} {
+			files := bundle.Source()
+			files["empty.bin"] = materialized
+			if err := Verify(bundle.Manifest(), files, bundle.Collector()); err != nil {
+				t.Fatalf("unchanged empty file rejected (original nil=%t, materialized nil=%t): %v", original == nil, materialized == nil, err)
+			}
+		}
+		missing := bundle.Source()
+		delete(missing, "empty.bin")
+		if err := Verify(bundle.Manifest(), missing, bundle.Collector()); err != ErrBinding {
+			t.Fatal("missing empty file accepted", err)
+		}
+		changed := bundle.Source()
+		changed["empty.bin"] = []byte{0}
+		if err := Verify(bundle.Manifest(), changed, bundle.Collector()); err != ErrBinding {
+			t.Fatal("changed empty file accepted", err)
+		}
+	}
+}
+
+func TestPayloadDigestCanonicalEmptyFiles(t *testing.T) {
+	sum := sha256.Sum256([]byte(`{"empty.bin":"","nonempty.bin":"AAE="}`))
+	expected := hex.EncodeToString(sum[:])
+	for _, empty := range [][]byte{nil, {}} {
+		files := map[string][]byte{"empty.bin": empty, "nonempty.bin": {0, 1}}
+		if actual := payloadDigest(files); actual != expected {
+			t.Fatalf("canonical payload digest: got %s, want %s", actual, expected)
+		}
+		if (files["empty.bin"] == nil) != (empty == nil) {
+			t.Fatal("hashing mutated the caller's empty file")
+		}
 	}
 }

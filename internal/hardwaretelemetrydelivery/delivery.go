@@ -40,7 +40,8 @@ type Snapshot struct {
 }
 
 // PayloadManifest binds exact filenames and bytes via SHA256 of Go's canonical
-// JSON encoding of map[string][]byte (sorted keys, base64 values).
+// JSON encoding of map[string][]byte (sorted keys, base64 values, empty bytes
+// normalized to a non-nil slice).
 type PayloadManifest struct {
 	Snapshot Snapshot `json:"snapshot"`
 	SHA256   string   `json:"sha256"`
@@ -115,7 +116,7 @@ func Verify(expected Manifest, source, collector map[string][]byte) error {
 	}
 	binding := expected.BindingSHA256
 	expected.BindingSHA256 = ""
-	if digest(expected) != binding || digest(source) != expected.Source.SHA256 || digest(collector) != expected.Collector.SHA256 {
+	if digest(expected) != binding || payloadDigest(source) != expected.Source.SHA256 || payloadDigest(collector) != expected.Collector.SHA256 {
 		return ErrBinding
 	}
 	return nil
@@ -204,7 +205,18 @@ func validFiles(source, collector map[string][]byte) bool {
 }
 
 func payload(secret *corev1.Secret, files map[string][]byte) PayloadManifest {
-	return PayloadManifest{Snapshot: Snapshot{Name: secret.Name, UID: string(secret.UID), ResourceVersion: secret.ResourceVersion}, SHA256: digest(files)}
+	return PayloadManifest{Snapshot: Snapshot{Name: secret.Name, UID: string(secret.UID), ResourceVersion: secret.ResourceVersion}, SHA256: payloadDigest(files)}
+}
+
+func payloadDigest(files map[string][]byte) string {
+	normalized := make(map[string][]byte, len(files))
+	for name, body := range files {
+		if len(body) == 0 {
+			body = []byte{}
+		}
+		normalized[name] = body
+	}
+	return digest(normalized)
 }
 
 func validHex(value string, length int) bool {
