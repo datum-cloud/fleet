@@ -453,8 +453,22 @@ a withdrawal. A record left by the removed retirement command is ignored.
 with a stable instance name such as a StatefulSet pod name, which it sends on
 every feed request and report. `-ca-file` names
 the CA bundle the feed's certificate must chain to. Kea 2.6 accepts a control
-socket only under `/var/run/kea`, which is the synchronizer's default. Each
-cycle it:
+socket only under `/var/run/kea`, which is the synchronizer's default.
+For a Kea instance exposing a direct HTTP control socket in the same network
+namespace, `-kea-control-url=http://127.0.0.1:8000` selects that transport instead.
+It accepts only a literal loopback address with an explicit port, never uses a
+proxy, follows no redirects, and does not forward the feed bearer token. Explicit
+`-kea-socket` and `-kea-control-url` together are refused. The HTTP response must
+contain exactly one successful Kea result; rejection is never reported as an
+applied feed. This transport option does not change reservation ownership,
+authorize boot offers, or make existing static DHCP configurations compatible
+with the scoped composer. No deployment selects HTTP automatically.
+
+This transport addition does not implement an expiring PXE overlay. A failed
+feed fetch leaves the last applied configuration in Kea; there is no independent
+local expiry supervisor. It must not be deployed against an existing static
+reservation set as a substitute for reservation-preserving overlays, verified
+withdrawal on every replica, or protected installation authority. Each cycle it:
 
 1. fetches and verifies the feed over HTTPS;
 2. reads Kea's PID with `status-get`;

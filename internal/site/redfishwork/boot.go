@@ -27,7 +27,12 @@ const chainScript = "#!ipxe\nchain %s/pxe/${net0/mac:hexhyp}/boot.ipxe\n"
 
 // BootServer serves network boots from the site store's admissions.
 type BootServer struct {
-	fixtureSeeds bool // Enabled only by in-package tests; never configurable by a deployment.
+	RuntimeV2           *RuntimePXEServerV2
+	BootScope           string
+	BootSubnetID        uint32
+	DHCPBaseRevision    string
+	RuntimeReservations func() ([]bootnet.Reservation, error)
+	fixtureSeeds        bool // Enabled only by in-package tests; never configurable by a deployment.
 
 	Store *site.Store
 	// Origin is the boot server's URL as firmware reaches it.
@@ -61,6 +66,10 @@ func Key(operationUID string) string {
 // open returns the open admission whose key and token match, at the
 // Device's stored fence.
 func (b BootServer) open(key, token string) (Boot, bool) {
+	return b.openPurpose(key, token, "")
+}
+
+func (b BootServer) openPurpose(key, token string, purpose BootPurpose) (Boot, bool) {
 	records, err := b.Store.Records(bootRecords)
 	if err != nil {
 		return Boot{}, false
@@ -68,6 +77,9 @@ func (b BootServer) open(key, token string) (Boot, bool) {
 	for _, record := range records {
 		var boot Boot
 		if json.Unmarshal(record.Data, &boot) != nil || Key(boot.Operation) != key || len(boot.Token) != 64 || subtle.ConstantTimeCompare([]byte(token), []byte(boot.Token)) != 1 || boot.Phase == "" || boot.Closed || !b.now().Before(boot.Expires) {
+			continue
+		}
+		if boot.Purpose != purpose || (purpose == "" && !legacyBoot(b.Store, record.Device, boot)) {
 			continue
 		}
 		if fence, _, err := b.Store.Peek(record.Device); err == nil && fence == boot.Fence {
@@ -81,6 +93,14 @@ func (b BootServer) open(key, token string) (Boot, bool) {
 // without URLs, headers, receipts or capabilities.
 func (b BootServer) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/pxe-v3" || strings.HasPrefix(request.URL.Path, "/pxe-v3/") {
+			if b.RuntimeV2 == nil {
+				http.Error(w, "runtime v2 boot unavailable", http.StatusForbidden)
+				return
+			}
+			b.RuntimeV2.Handler().ServeHTTP(w, request)
+			return
+		}
 		w.Header().Set("Cache-Control", "no-store")
 		deny := func() { http.Error(w, "boot denied", http.StatusForbidden) }
 		parts := strings.Split(request.URL.Path, "/")

@@ -621,6 +621,26 @@ QEMU with `machine.install.image` set to
 `ghcr.io/siderolabs/installer@sha256:9e6c6564b870813b0f88032dabf1140fd1157f9ecf8736dfbf8d3df25cb891dd`,
 it pulled that reference, installed, and booted the installed disk.
 
+### Manager-owned media discovery
+
+The Redfish client also discovers a Manager-owned collection when the retained
+System has no direct `VirtualMedia` link. It requires exactly one `ManagedBy`
+Manager, matching Manager resource identity, and exactly one reciprocal
+`ManagerForServers` link to that System. Shared or ambiguous associations are
+refused. The collection must belong to that verified owner; member and action
+paths must remain contained. Discovery rechecks the retained System ID and UUID
+and issues only GET requests.
+
+Synthetic tests in `internal/redfish/media_test.go` cover System-owned and
+Manager-owned discovery and reject changed identity, foreign paths and ambiguous
+ownership. These tests do not qualify any physical BMC's reciprocal links,
+media-fetch authentication, outbound TLS certificate verification, insertion,
+ejection or firmware boot selection. An empty collection does not authorize
+enabling OEM remote-media services. Such changes require separately scoped
+maintenance authorization and qualification. The existing two-CD worker contract
+and HTTPS insertion behavior are unchanged; discovery alone does not provide a
+confidential bootstrap channel or make a physical installation executable.
+
 ### Suite phases
 
 | Phase | What it proves |

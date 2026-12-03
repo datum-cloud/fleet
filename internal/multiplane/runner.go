@@ -173,6 +173,8 @@ func coordinator(ctx context.Context, c Config, registry *custody.Registry) (*cu
 // CoordinatorOptions are the lab coordinator's overrides; zero keeps the
 // default. The deadline scenario uses both.
 type CoordinatorOptions struct {
+	RuntimeV2Check      func(context.Context, *custody.Admission, ops.RuntimeInstallationV2Input) error
+	RuntimeNetworkCheck func(context.Context, *custody.Admission, ops.RuntimeNetworkInput) error
 	// InstallationDeadline replaces the installation kind's deadline for
 	// operations this process admits.
 	InstallationDeadline time.Duration
@@ -190,6 +192,8 @@ func Coordinate(ctx context.Context, c Config, o CoordinatorOptions, onError fun
 	if err != nil {
 		return err
 	}
+	registry.RuntimeNetworkCheck = o.RuntimeNetworkCheck
+	registry.RuntimeV2Check = o.RuntimeV2Check
 	if o.InstallationDeadline > 0 {
 		registry.Kind("DeviceInstallation").Deadline = o.InstallationDeadline
 	}
@@ -215,11 +219,18 @@ func Coordinate(ctx context.Context, c Config, o CoordinatorOptions, onError fun
 	return loop.Run(ctx)
 }
 
-func New(ctx context.Context, c Config) (*Runner, error) {
+func New(ctx context.Context, c Config, options ...CoordinatorOptions) (*Runner, error) {
 	r := &Runner{Config: c}
 	registry, err := custody.DefaultRegistry()
 	if err != nil {
 		return nil, err
+	}
+	if len(options) > 1 {
+		return nil, errors.New("at most one coordinator options value is accepted")
+	}
+	if len(options) == 1 {
+		registry.RuntimeNetworkCheck = options[0].RuntimeNetworkCheck
+		registry.RuntimeV2Check = options[0].RuntimeV2Check
 	}
 	coord, hub, sites, _, err := coordinator(ctx, c, registry)
 	if err != nil {

@@ -36,6 +36,28 @@ The [PXE installation enhancement](docs/enhancements/pxe-installation/README.md)
 proposes managed images and bounded delegation to customer PXE. The
 [boot network enhancement](docs/enhancements/boot-network/README.md) proposes
 DHCP reservations that exist only while a machine's network boot is admitted.
+The opt-in [runtime handoff contract](docs/development/runtime-handoff.md) adds
+allocation-owned runtime DHCP and a fenced powered-off checkpoint; physical
+integration and hardware qualification remain required.
+
+The Go guest installer is limited to the existing Debian amd64 UEFI path. It
+rejects BIOS and other firmware modes before invoking commands or the installation
+backend. Its fixed GPT layout remains unchanged: a 1 MiB reserved BIOS-boot-type
+partition, a 512 MiB FAT32 ESP at partition 2, and an ext4 root at partition 3;
+the reserved partition does not enable BIOS installation. The mandatory backend
+has only disk preparation, verified-archive extraction, and UEFI bootloader
+installation stages. Full artifact digest/archive preflight, late stable-disk
+checks, authority rechecks, cancellation, mount cleanup, checked disk flush, and durable
+enrollment remain required. This is a bounded implementation, not physical
+qualification or an approved image catalog: labels do not establish OS
+authenticity, and artifact digest verification does not itself grant image-use
+authority.
+
+The experimental [v3 evidence contract](docs/development/runtime-handoff-v2.md)
+records bounded boot identity, not full-tree integrity or runtime network
+correctness. Network qualification remains false, and this reduced evidence
+cannot complete a Fleet installation or publish readiness. Operator acceptance
+policy and physical execution remain unimplemented gates.
 
 ## Learn more
 

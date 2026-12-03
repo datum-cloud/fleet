@@ -98,15 +98,43 @@ func (b BootServer) Reservations() (bootnet.Feed, error) {
 		return bootnet.Feed{}, err
 	}
 	reservations := []bootnet.Reservation{}
+	if b.RuntimeReservations != nil {
+		if b.DHCPBaseRevision == "" {
+			return bootnet.Feed{}, errors.New("runtime reservations require scoped DHCP v2")
+		}
+		runtime, err := b.RuntimeReservations()
+		if err != nil {
+			return bootnet.Feed{}, err
+		}
+		for _, reservation := range runtime {
+			if reservation.Purpose != "runtime" || reservation.Scope == b.BootScope {
+				return bootnet.Feed{}, errors.New("invalid runtime reservation source")
+			}
+		}
+		reservations = append(reservations, runtime...)
+	}
 	for _, record := range records {
 		var boot Boot
 		if json.Unmarshal(record.Data, &boot) != nil || boot.Address == "" || boot.Closed || !b.now().Before(boot.Expires) {
 			continue
 		}
+		if !legacyBoot(b.Store, record.Device, boot) {
+			continue
+		}
 		if fence, _, err := b.Store.Peek(record.Device); err != nil || fence != boot.Fence {
 			continue
 		}
-		reservations = append(reservations, bootnet.Reservation{MAC: boot.MAC, Address: boot.Address, Expires: boot.Expires})
+		reservation := bootnet.Reservation{MAC: boot.MAC, Address: boot.Address, Expires: boot.Expires}
+		if b.DHCPBaseRevision != "" {
+			if boot.Scope != b.BootScope || boot.SubnetID != b.BootSubnetID {
+				return bootnet.Feed{}, errors.New("boot scope differs from enrolled DHCP scope")
+			}
+			reservation.Scope, reservation.SubnetID, reservation.Purpose, reservation.OwnerUID = boot.Scope, boot.SubnetID, "boot", boot.Operation
+		}
+		reservations = append(reservations, reservation)
+	}
+	if b.DHCPBaseRevision != "" {
+		return bootnet.NewScopedFeed(reservations, b.DHCPBaseRevision)
 	}
 	return bootnet.NewFeed(reservations)
 }
@@ -172,13 +200,17 @@ func (b BootServer) DHCPHandler(token string) (http.Handler, error) {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		prefix := "/dhcp/v1/"
+		if b.DHCPBaseRevision != "" {
+			prefix = "/dhcp/v2/"
+		}
 		got, ok := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer ")
 		if !ok || subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		switch {
-		case request.Method == http.MethodGet && request.URL.Path == "/dhcp/v1/reservations" && request.URL.RawQuery == "":
+		case request.Method == http.MethodGet && request.URL.Path == prefix+"reservations" && request.URL.RawQuery == "":
 			if instance := request.Header.Get(bootnet.InstanceHeader); !allowed[instance] {
 				refuse(w, instance)
 				return
@@ -198,7 +230,7 @@ func (b BootServer) DHCPHandler(token string) (http.Handler, error) {
 			issuedMu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(feed)
-		case request.Method == http.MethodPost && request.URL.Path == "/dhcp/v1/applied" && request.URL.RawQuery == "":
+		case request.Method == http.MethodPost && request.URL.Path == prefix+"applied" && request.URL.RawQuery == "":
 			var applied bootnet.Applied
 			decoder := json.NewDecoder(io.LimitReader(request.Body, 64<<10))
 			decoder.DisallowUnknownFields()
@@ -307,7 +339,7 @@ func (c Config) awaitReservation(ctx context.Context, boot Boot) error {
 			return err
 		}
 		for _, r := range retained {
-			if !r.Rejected && allowed[r.Instance] && r.At.After(boot.Created) && r.Feed.Has(boot.MAC, boot.Address) {
+			if !r.Rejected && allowed[r.Instance] && r.At.After(boot.Created) && c.servesBoot(r.Feed, boot) {
 				return nil
 			}
 		}
@@ -371,7 +403,7 @@ func (c Config) awaitWithdrawal(ctx context.Context, store *site.Store, device s
 			if !allowed[r.Instance] {
 				continue
 			}
-			if r.At.After(boot.Created) && r.Feed.Has(boot.MAC, boot.Address) {
+			if r.At.After(boot.Created) && c.servesBoot(r.Feed, boot) {
 				served = true
 			}
 			latest[r.Instance] = r.Feed
@@ -379,12 +411,12 @@ func (c Config) awaitWithdrawal(ctx context.Context, store *site.Store, device s
 		withdrawn := served && !contacted && !boot.Published.IsZero() && len(allowed) > 0 && !c.now().Before(boot.Published.Add(c.quiet()))
 		for instance := range allowed {
 			feed, reported := latest[instance]
-			if !reported || !feed.Issued.After(boot.Published) {
+			if !reported || !feed.Issued.After(boot.Published) || c.DHCPBaseRevision != "" && (feed.Version != 2 || feed.BaseRevision != c.DHCPBaseRevision) {
 				withdrawn = false
 				continue
 			}
 			for _, p := range published {
-				if feed.Serves(p.MAC, p.Address) {
+				if feed.ServesScope(p.Scope, p.MAC, p.Address) {
 					withdrawn = false
 				}
 			}
@@ -403,6 +435,13 @@ func (c Config) awaitWithdrawal(ctx context.Context, store *site.Store, device s
 
 // publishedFor returns every boot admission of the Device that carried a
 // boot address, whatever its fence or state.
+func (c Config) servesBoot(feed bootnet.Feed, boot Boot) bool {
+	if boot.Scope == "" {
+		return feed.Version == 0 && feed.Has(boot.MAC, boot.Address)
+	}
+	return feed.Version == 2 && feed.BaseRevision == c.DHCPBaseRevision && feed.HasScoped(boot.Scope, "boot", boot.Operation, boot.MAC, boot.Address)
+}
+
 func publishedFor(store *site.Store, device string) ([]Boot, error) {
 	records, err := store.Records(bootRecords)
 	if err != nil {

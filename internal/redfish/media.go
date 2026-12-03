@@ -3,6 +3,7 @@ package redfish
 import (
 	"context"
 	"fmt"
+	"path"
 	"strings"
 
 	"github.com/stmcginnis/gofish/schemas"
@@ -46,9 +47,9 @@ type rawMedia struct {
 }
 
 // VirtualMedia reads every virtual media device of the retained System. The
-// collection must be the System's own, and each device and action target
-// must sit inside it, so a link the BMC returns cannot direct an insert to
-// another System. It issues GETs only.
+// collection must belong to the System or to its exclusively and reciprocally
+// associated Manager. Each device and action must remain within that owner's
+// collection. Ambiguous Manager associations fail closed. It issues GETs only.
 func (c *Client) VirtualMedia(ctx context.Context, sys System) ([]Media, error) {
 	api, err := c.connect(ctx)
 	if err != nil {
@@ -57,8 +58,9 @@ func (c *Client) VirtualMedia(ctx context.Context, sys System) ([]Media, error) 
 	var system struct {
 		ID           string
 		UUID         string
-		VirtualMedia struct {
-			ID string `json:"@odata.id"`
+		VirtualMedia link
+		Links        struct {
+			ManagedBy []link
 		}
 	}
 	if err := getJSON(api, sys.Path, &system); err != nil {
@@ -67,12 +69,38 @@ func (c *Client) VirtualMedia(ctx context.Context, sys System) ([]Media, error) 
 	if system.ID != sys.ID || !strings.EqualFold(system.UUID, sys.UUID) {
 		return nil, fmt.Errorf("%w: retained System path changed identity", ErrIdentity)
 	}
-	if system.VirtualMedia.ID == "" {
-		return nil, fmt.Errorf("%w: the System has no VirtualMedia collection", ErrUnsupported)
+	owner := sys.Path
+	collectionLink := system.VirtualMedia.ID
+	if collectionLink == "" {
+		if len(system.Links.ManagedBy) != 1 {
+			return nil, fmt.Errorf("%w: exactly one associated media Manager required", ErrUnsupported)
+		}
+		managerPath, err := cleanPath(system.Links.ManagedBy[0].ID)
+		if err != nil || path.Dir(managerPath) != "/redfish/v1/Managers" {
+			return nil, fmt.Errorf("%w: invalid associated Manager path", ErrIdentity)
+		}
+		var manager struct {
+			ID           string `json:"Id"`
+			Path         string `json:"@odata.id"`
+			VirtualMedia link
+			Links        struct {
+				ManagerForServers []link
+			}
+		}
+		if err := getJSON(api, managerPath, &manager); err != nil {
+			return nil, err
+		}
+		if manager.ID != path.Base(managerPath) || manager.Path != managerPath || len(manager.Links.ManagerForServers) != 1 || manager.Links.ManagerForServers[0].ID != sys.Path {
+			return nil, fmt.Errorf("%w: media Manager is not exclusively associated with retained System", ErrIdentity)
+		}
+		owner, collectionLink = managerPath, manager.VirtualMedia.ID
 	}
-	collection, err := cleanPath(system.VirtualMedia.ID)
-	if err != nil || !strings.HasPrefix(collection, sys.Path+"/") {
-		return nil, fmt.Errorf("%w: VirtualMedia collection not on the enrolled System", ErrIdentity)
+	if collectionLink == "" {
+		return nil, fmt.Errorf("%w: no associated VirtualMedia collection", ErrUnsupported)
+	}
+	collection, err := cleanPath(collectionLink)
+	if err != nil || collection != owner+"/VirtualMedia" {
+		return nil, fmt.Errorf("%w: VirtualMedia collection not on its verified owner", ErrIdentity)
 	}
 	var members struct {
 		Members []struct {

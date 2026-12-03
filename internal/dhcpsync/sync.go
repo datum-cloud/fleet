@@ -8,6 +8,8 @@ package dhcpsync
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,12 +25,14 @@ import (
 
 // Syncer is one synchronizer for one Kea instance.
 type Syncer struct {
-	Feed     string // the site's https DHCP feed origin
-	Token    string
-	Instance string
-	Socket   string // Kea's unix control socket
-	Base     string // Kea configuration without Fleet reservations
-	HTTP     *http.Client
+	Version    int
+	Feed       string // the site's https DHCP feed origin
+	Token      string
+	Instance   string
+	Socket     string // Kea's unix control socket
+	ControlURL string
+	Base       string // Kea configuration without Fleet reservations
+	HTTP       *http.Client
 	// Refresh is the least time between two reports of one unchanged
 	// revision. It defaults to DefaultRefresh.
 	Refresh time.Duration
@@ -53,11 +57,22 @@ const DefaultRefresh = 30 * time.Second
 // and a refused report is sent again on a later cycle; nothing is reported
 // that Kea did not accept.
 func (s *Syncer) Cycle(ctx context.Context) error {
+	if s.ControlURL != "" {
+		if s.Socket != "" {
+			return errors.New("select only one Kea control transport")
+		}
+		if err := validateControlURL(s.ControlURL); err != nil {
+			return err
+		}
+	}
+	if s.Version != 0 && s.Version != 1 && s.Version != 2 {
+		return errors.New("unsupported DHCP feed version")
+	}
 	feed, err := s.fetch(ctx)
 	if err != nil {
 		return err
 	}
-	status, err := s.command("status-get", nil)
+	status, err := s.command(ctx, "status-get", nil)
 	if err != nil {
 		return err
 	}
@@ -65,15 +80,21 @@ func (s *Syncer) Cycle(ctx context.Context) error {
 	if pid == 0 {
 		return errors.New("kea status has no pid")
 	}
-	if feed.Revision != s.applied || pid != s.pid {
-		cfg, err := s.config(feed)
-		if err != nil {
+	cfg, err := s.config(feed)
+	if err != nil {
+		return err
+	}
+	encoded, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256(encoded)
+	effective := feed.Revision + ":" + hex.EncodeToString(digest[:])
+	if effective != s.applied || pid != s.pid {
+		if _, err := s.command(ctx, "config-set", cfg); err != nil {
 			return err
 		}
-		if _, err := s.command("config-set", cfg); err != nil {
-			return err
-		}
-		s.applied, s.pid = feed.Revision, pid
+		s.applied, s.pid = effective, pid
 	}
 	now := s.now()
 	refresh := s.Refresh
@@ -86,7 +107,7 @@ func (s *Syncer) Cycle(ctx context.Context) error {
 	if err := s.report(ctx, feed); err != nil {
 		return err
 	}
-	s.reported, s.reportedIssued, s.reportedAt = feed.Revision, feed.Issued, now
+	s.reported, s.reportedIssued, s.reportedAt = effective, feed.Issued, now
 	return nil
 }
 
@@ -112,7 +133,7 @@ func (s *Syncer) request(ctx context.Context, method, path string, body []byte) 
 }
 
 func (s *Syncer) fetch(ctx context.Context) (bootnet.Feed, error) {
-	resp, err := s.request(ctx, http.MethodGet, "/dhcp/v1/reservations", nil)
+	resp, err := s.request(ctx, http.MethodGet, s.path("reservations"), nil)
 	if err != nil {
 		return bootnet.Feed{}, err
 	}
@@ -123,6 +144,9 @@ func (s *Syncer) fetch(ctx context.Context) (bootnet.Feed, error) {
 	if resp.StatusCode != http.StatusOK || d.Decode(&feed) != nil || feed.Verify() != nil {
 		return bootnet.Feed{}, fmt.Errorf("invalid reservation feed (HTTP %d)", resp.StatusCode)
 	}
+	if (s.Version == 2) != (feed.Version == 2) {
+		return bootnet.Feed{}, errors.New("DHCP protocol version mismatch")
+	}
 	return feed, nil
 }
 
@@ -131,7 +155,7 @@ func (s *Syncer) fetch(ctx context.Context) (bootnet.Feed, error) {
 // issued.
 func (s *Syncer) report(ctx context.Context, feed bootnet.Feed) error {
 	b, _ := json.Marshal(bootnet.Applied{Instance: s.Instance, Feed: feed})
-	resp, err := s.request(ctx, http.MethodPost, "/dhcp/v1/applied", b)
+	resp, err := s.request(ctx, http.MethodPost, s.path("applied"), b)
 	if err != nil {
 		return err
 	}
@@ -140,6 +164,13 @@ func (s *Syncer) report(ctx context.Context, feed bootnet.Feed) error {
 		return fmt.Errorf("applied report rejected (HTTP %d)", resp.StatusCode)
 	}
 	return nil
+}
+
+func (s *Syncer) path(resource string) string {
+	if s.Version == 2 {
+		return "/dhcp/v2/" + resource
+	}
+	return "/dhcp/v1/" + resource
 }
 
 // config adds each reservation to the one base subnet that contains its
@@ -156,9 +187,44 @@ func (s *Syncer) config(feed bootnet.Feed) (map[string]any, error) {
 		return nil, fmt.Errorf("base Kea configuration: %w", err)
 	}
 	dhcp, _ := cfg["Dhcp4"].(map[string]any)
+	if feed.Version == 2 {
+		for _, key := range []string{"hosts-database", "hosts-databases", "hooks-libraries"} {
+			if _, exists := dhcp[key]; exists {
+				return nil, errors.New("scoped composer does not allow external reservation providers")
+			}
+		}
+		if bootOptions(dhcp) {
+			return nil, errors.New("scoped base must keep boot options in the boot subnet only")
+		}
+		encoded, _ := json.Marshal(cfg)
+		digest := sha256.Sum256(encoded)
+		if hex.EncodeToString(digest[:]) != feed.BaseRevision {
+			return nil, errors.New("base Kea configuration differs from the admitted revision")
+		}
+	}
 	subnets, _ := dhcp["subnet4"].([]any)
 	if subnets == nil {
 		return nil, errors.New("base Kea configuration has no Dhcp4 subnet4 list")
+	}
+	if feed.Version == 2 {
+		if _, exists := dhcp["reservations"]; exists {
+			return nil, errors.New("scoped composer owns all reservations")
+		}
+		if _, exists := dhcp["shared-networks"]; exists {
+			return nil, errors.New("scoped composer supports only direct subnet4 entries")
+		}
+		seen := map[float64]bool{}
+		for _, entry := range subnets {
+			subnet, ok := entry.(map[string]any)
+			identifier, valid := subnet["id"].(float64)
+			if !ok || !valid || identifier < 1 || identifier > 4294967295 || identifier != float64(uint32(identifier)) || seen[identifier] {
+				return nil, errors.New("base subnet IDs must be unique positive integers")
+			}
+			seen[identifier] = true
+			if _, exists := subnet["reservations"]; exists {
+				return nil, errors.New("scoped composer owns all reservations")
+			}
+		}
 	}
 	for _, r := range feed.Reservations {
 		address := netip.MustParseAddr(r.Address)
@@ -168,6 +234,9 @@ func (s *Syncer) config(feed bootnet.Feed) (map[string]any, error) {
 		var subnet map[string]any
 		for _, v := range subnets {
 			m, _ := v.(map[string]any)
+			if feed.Version == 2 && m["id"] != float64(r.SubnetID) {
+				continue
+			}
 			text, _ := m["subnet"].(string)
 			sp, err := netip.ParsePrefix(text)
 			if err != nil || !sp.Contains(address) {
@@ -181,14 +250,39 @@ func (s *Syncer) config(feed bootnet.Feed) (map[string]any, error) {
 		if subnet == nil {
 			return nil, fmt.Errorf("no base subnet contains reservation %s", r.MAC)
 		}
+		if feed.Version == 2 && r.Purpose == "runtime" && bootOptions(subnet) {
+			return nil, errors.New("runtime subnet must not inherit boot options")
+		}
 		hosts, _ := subnet["reservations"].([]any)
 		subnet["reservations"] = append(hosts, map[string]any{"hw-address": r.MAC, "ip-address": address.String()})
 	}
 	return cfg, nil
 }
 
+func bootOptions(config map[string]any) bool {
+	for _, key := range []string{"boot-file-name", "next-server", "server-hostname"} {
+		if _, exists := config[key]; exists {
+			return true
+		}
+	}
+	options, _ := config["option-data"].([]any)
+	for _, entry := range options {
+		option, _ := entry.(map[string]any)
+		if option["code"] == float64(66) || option["code"] == float64(67) || option["name"] == "boot-file-name" || option["name"] == "tftp-server-name" {
+			return true
+		}
+	}
+	return false
+}
+
 // command sends one Kea control command and requires result 0.
-func (s *Syncer) command(name string, arguments map[string]any) (map[string]any, error) {
+func (s *Syncer) command(ctx context.Context, name string, arguments map[string]any) (map[string]any, error) {
+	if s.ControlURL != "" {
+		if s.Socket != "" {
+			return nil, errors.New("select only one Kea control transport")
+		}
+		return httpCommand(ctx, s.ControlURL, name, arguments)
+	}
 	c, err := net.DialTimeout("unix", s.Socket, 5*time.Second)
 	if err != nil {
 		return nil, err

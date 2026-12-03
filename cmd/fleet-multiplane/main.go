@@ -36,7 +36,7 @@ func main() {
 
 func run() error {
 	if len(os.Args) < 2 {
-		return fmt.Errorf("usage: fleet-multiplane coordinator|site-worker|site-observer|image|boot-service|boot-withhold|media-stale|media-service|boot-denials|dhcp-feed|redfish-probe|<management phase> [flags]")
+		return fmt.Errorf("usage: fleet-multiplane coordinator|site-worker|site-observer|image|boot-service|boot-withhold|media-stale|media-service|runtime-enrollment|boot-denials|dhcp-feed|redfish-probe|<management phase> [flags]")
 	}
 	fs := flag.NewFlagSet(os.Args[1], flag.ContinueOnError)
 	once := fs.Bool("once", false, "one attempt, for fault injection")
@@ -58,10 +58,10 @@ func run() error {
 	syncToken := fs.String("sync-token-file", "", "file holding the DHCP synchronizer bearer token (dhcp-feed)")
 	installationDeadline := fs.Duration("installation-deadline", 0, "replace the installation deadline for operations this coordinator admits (coordinator)")
 	skewMargin := fs.Duration("skew-margin", 0, "replace the margin after a deadline before the coordinator declares it exceeded (coordinator)")
-	tlsCert := fs.String("tls-cert", "", "TLS certificate the DHCP feed or media service serves (dhcp-feed, media-service)")
-	tlsKey := fs.String("tls-key", "", "TLS key of the DHCP feed or media service (dhcp-feed, media-service)")
+	tlsCert := fs.String("tls-cert", "", "TLS certificate (dhcp-feed, media-service, runtime-enrollment)")
+	tlsKey := fs.String("tls-key", "", "TLS key (dhcp-feed, media-service, runtime-enrollment)")
 	deviceName := fs.String("device", "", "exact <namespace>/<name> Device (media-stale)")
-	listen := fs.String("listen", "127.0.0.1:18443", "listen address (media-service)")
+	listen := fs.String("listen", "127.0.0.1:18443", "listen address (media-service, runtime-enrollment)")
 	mediaRoot := fs.String("state-dir", "", "the media service's own state directory (media-service)")
 	mediaArtifacts := fs.String("artifacts", "", "directory of the image's pinned artifacts (media-service)")
 	mediaClients := fs.String("clients", "", "comma-separated IPv4 prefixes the media service serves (media-service)")
@@ -88,7 +88,11 @@ func run() error {
 		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer cancel()
 		fmt.Println("coordinator: custody coordinator running")
-		return multiplane.Coordinate(ctx, config, multiplane.CoordinatorOptions{InstallationDeadline: *installationDeadline, SkewMargin: *skewMargin}, func(err error) {
+		options := multiplane.CoordinatorOptions{InstallationDeadline: *installationDeadline, SkewMargin: *skewMargin}
+		if err := configureRuntimeCoordinator(&options); err != nil {
+			return err
+		}
+		return multiplane.Coordinate(ctx, config, options, func(err error) {
 			fmt.Fprintf(os.Stderr, "%s coordinator: pass incomplete: %v\n", time.Now().UTC().Format(time.RFC3339), err)
 		})
 	case "seed", "commission", "allocate", "install", "admit-install", "admit-install-b", "release", "release-b", "reuse", "recovery-mismatch", "probe-unallocatable", "tenant-isolation", "media-not-offered", "media-offered", "media-unpinned", "media-install-held", "media-install-download", "media-install-lost", "media-install":
@@ -108,6 +112,8 @@ func run() error {
 		return armWithhold(fs.Arg(0))
 	case "media-stale":
 		return mediaStale(*deviceName)
+	case "runtime-enrollment":
+		return serveRuntimeEnrollment(*listen, *tlsCert, *tlsKey)
 	case "media-service":
 		config, err := multiplane.ReadConfig(*configPath)
 		if err != nil {
@@ -242,7 +248,11 @@ func phase(name, configPath string, once bool) error {
 	if name == "seed" {
 		return multiplane.Seed(ctx, config)
 	}
-	r, err := multiplane.New(ctx, config)
+	options := multiplane.CoordinatorOptions{}
+	if err := configureRuntimeCoordinator(&options); err != nil {
+		return err
+	}
+	r, err := multiplane.New(ctx, config, options)
 	if err != nil {
 		return err
 	}

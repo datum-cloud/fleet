@@ -1,0 +1,8 @@
+{
+  "10-fleet-bond0.51.netdev": "[NetDev]\nName=bond0.51\nKind=vlan\nMTUBytes=1500\n\n[VLAN]\nId=51\n",
+  "10-fleet-bond0.netdev": "[NetDev]\nName=bond0\nKind=bond\nMTUBytes=1500\nMACAddress=02:00:00:00:20:01\n\n[Bond]\nMode=802.3ad\nLACPTransmitRate=slow\nTransmitHashPolicy=layer3+4\nMIIMonitorSec=100ms\n",
+  "20-fleet-bond0.51.network": "[Match]\nName=bond0.51\n\n[Link]\nMTUBytes=1500\n\n[Network]\nDHCP=no\nIPv6AcceptRA=no\nLinkLocalAddressing=ipv6\nAddress=198.51.100.18/28\nAddress=2001:db8:51::10/64\n\n[Route]\nDestination=203.0.113.0/24\nGateway=198.51.100.17\nGatewayOnLink=no\nMetric=100\n",
+  "20-fleet-bond0.network": "[Match]\nName=bond0\n\n[Link]\nMTUBytes=1500\n\n[Network]\nDHCP=no\nIPv6AcceptRA=no\nLinkLocalAddressing=ipv6\nVLAN=bond0.51\nAddress=192.0.2.10/24\nAddress=2001:db8:100::10/64\nDNS=192.0.2.53\nDNS=2001:db8::53\nDomains=example.test\n\n[Route]\nDestination=0.0.0.0/0\nGateway=192.0.2.1\nGatewayOnLink=no\nMetric=100\n\n[Route]\nDestination=::/0\nGateway=2001:db8:100::1\nGatewayOnLink=no\nMetric=100\n",
+  "20-fleet-uplink0.network": "[Match]\nPermanentMACAddress=02:00:00:00:10:01\n\n[Link]\nMTUBytes=1500\n\n[Network]\nDHCP=no\nIPv6AcceptRA=no\nLinkLocalAddressing=no\nBond=bond0\n",
+  "20-fleet-uplink1.network": "[Match]\nPermanentMACAddress=02:00:00:00:10:02\n\n[Link]\nMTUBytes=1500\n\n[Network]\nDHCP=no\nIPv6AcceptRA=no\nLinkLocalAddressing=no\nBond=bond0\n"
+}

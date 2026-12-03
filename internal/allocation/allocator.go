@@ -555,6 +555,7 @@ func (a *Allocator) setPhase(ctx context.Context, allocation *fleetv1.MachineAll
 
 // Installation is one Installation an allocation's Machine requested.
 type Installation struct {
+	RuntimeNetwork *ops.RuntimeNetworkInput
 	// Bootstrap is the bootstrap data the caller read, under the
 	// Installation creator's authority, from its bootstrap Secret. It is
 	// set exactly when the Installation names one.
@@ -595,6 +596,7 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	operation := &ops.DeviceInstallation{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: a.Namespace, Labels: labels},
 		Spec: ops.DeviceInstallationSpec{
+			RuntimeNetwork:    request.RuntimeNetwork,
 			OperationEnvelope: a.envelope(allocation, a.ProviderCreator),
 			Image:             ops.ImageInput{Name: image.Name, Digest: image.Definition.Digest, FirmwareModes: slices.Clone(image.Definition.FirmwareModes)},
 			BootInterface:     allocation.Spec.BootInterface,
@@ -610,6 +612,17 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 		return sameInstallation(operation, request.Bootstrap != nil, existing)
 	} else if !apierrors.IsNotFound(err) {
 		return nil, err
+	}
+	if request.RuntimeNetwork != nil {
+		if allocation.Annotations == nil {
+			allocation.Annotations = map[string]string{}
+		}
+		if allocation.Annotations[ops.RetainNetworkClaimsAnnotation] != "true" {
+			allocation.Annotations[ops.RetainNetworkClaimsAnnotation] = "true"
+			if err := a.Provider.Update(ctx, allocation); err != nil {
+				return nil, err
+			}
+		}
 	}
 	delivery, err := a.selectDelivery(ctx, allocation)
 	if err != nil {

@@ -225,6 +225,9 @@ func redfishConfig(entry *site.MemberEnrollment) (redfishwork.Config, redfish.En
 		}
 	}
 	work := redfishwork.Config{ConsoleRoot: console, BootRoot: boot, Synced: enrollment.DHCP == redfish.DHCPSynced, DHCPInstances: enrollment.DHCPInstances, Artifacts: artifacts}
+	if err := configureRuntimeWorker(&work); err != nil {
+		return redfishwork.Config{}, redfish.Enrollment{}, err
+	}
 	// The site's trust for the central media service: its certificate in
 	// PEM, base64 encoded. A site without it cannot use virtual media.
 	if value := os.Getenv("FLEET_MEDIA_CA"); value != "" {
@@ -407,7 +410,20 @@ func boot(command, origin, extraMAC, syncToken, tlsCert, tlsKey, deliveryFile st
 		if err != nil {
 			return fmt.Errorf("DHCP synchronizer token: %w", err)
 		}
-		return redfishwork.BootServer{Store: store, BootRoot: root, DHCPInstances: enrollment.DHCPInstances}.ServeDHCP(strings.TrimSpace(string(token)), tlsCert, tlsKey)
+		server := redfishwork.BootServer{Store: store, BootRoot: root, DHCPInstances: enrollment.DHCPInstances}
+		policy, err := readRuntimePolicy()
+		if err != nil {
+			return err
+		}
+		if policy != nil {
+			if len(enrollment.DHCPInstances) != 1 {
+				return errors.New("runtime feed requires exactly one isolated DHCP instance")
+			}
+			if err := configureRuntimeFeed(&server, *policy); err != nil {
+				return err
+			}
+		}
+		return server.ServeDHCP(strings.TrimSpace(string(token)), tlsCert, tlsKey)
 	}
 	if redfishMode() {
 		server, err := redfishBootServer(store)

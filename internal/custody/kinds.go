@@ -12,6 +12,7 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/cleaning"
+	"go.datum.net/fleet/internal/runtimeinstallv2"
 	"go.datum.net/fleet/internal/sealed"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -195,6 +196,15 @@ func DeviceInstallationKind() Kind {
 		BootInterface: func(operation ops.Operation) string { return operation.(*ops.DeviceInstallation).Spec.BootInterface },
 		Check: func(ctx context.Context, admission *Admission) *Refusal {
 			installation := admission.Operation.(*ops.DeviceInstallation)
+			if input := installation.Spec.RuntimeV2; input != nil {
+				_, _, network, err := runtimeinstallv2.Validate(installation.Spec, installation.Name, 1)
+				if err != nil || network.Device.Name != admission.Device.Name || network.Device.Namespace != admission.Device.Namespace || network.Device.UID != string(admission.Device.UID) || admission.Registry.RuntimeV2Check == nil {
+					return refuse(ReasonBootNetworkUnsupported, "v2 installation requires exact retained inputs and an authenticated source authority checker")
+				}
+				if err := admission.Registry.RuntimeV2Check(ctx, admission, *input); err != nil {
+					return refuse(ReasonBootNetworkUnsupported, "v2 installation source, disk, network claims or transport could not be verified")
+				}
+			}
 			// The sealed payload must exist and match at this custody update.
 			// The sweep never deletes the payload of an operation that has
 			// not ended, so it stays until the site has it.
@@ -221,6 +231,14 @@ func DeviceInstallationKind() Kind {
 			if refusal := checkNetworkBoot(ctx, admission, "DeviceInstallation", installation.Spec.BootInterface, installation.Spec.BootNetwork); refusal != nil {
 				return refusal
 			}
+			if runtime := installation.Spec.RuntimeNetwork; runtime != nil {
+				if installation.Spec.Delivery.Method != ops.DeliveryNetworkBoot || installation.Spec.BootNetwork == nil || admission.Registry.RuntimeNetworkCheck == nil {
+					return refuse(ReasonBootNetworkUnsupported, "runtime handoff requires an admitted network boot and runtime claim checker")
+				}
+				if err := admission.Registry.RuntimeNetworkCheck(ctx, admission, *runtime); err != nil {
+					return refuse(ReasonBootNetworkUnsupported, "runtime network claim could not be verified")
+				}
+			}
 			if report := installation.Spec.Delivery.ReportAddress; report != nil {
 				return checkAddressClaim(ctx, admission, "DeviceInstallation", *report)
 			}
@@ -232,6 +250,23 @@ func DeviceInstallationKind() Kind {
 		Settles: []SettleRule{{Held: "DeviceInstallation"}},
 		Reasons: append(append(append([]Reason{{Name: ReasonBootstrapUnavailable, RaisedBy: RaisedByCoordinator}, {Name: ReasonImageIncompatible, RaisedBy: RaisedByWorker}, {Name: ReasonBootstrapUnsupported, RaisedBy: RaisedByBoth}}, networkBootReasons...), workerReasons...), deliveryReasons...),
 		Evidence: StrictEvidence(evidenceLimit, func(operation ops.Operation, evidence *ops.InstallationEvidence) error {
+			if operation.(*ops.DeviceInstallation).Spec.RuntimeV2 != nil {
+				return errors.New("experimental boot evidence cannot satisfy installation success without an operator acceptance policy")
+			}
+			if operation.(*ops.DeviceInstallation).Spec.RuntimeNetwork != nil {
+				seen := map[string]bool{}
+				for _, step := range evidence.Steps {
+					if seen[step.Name] || step.CompletedAt.IsZero() {
+						return errors.New("runtime proof steps must be unique and timestamped")
+					}
+					seen[step.Name] = true
+				}
+				for _, required := range []string{"installer", "disk", "runtime-network-transition", "runtime-authenticated"} {
+					if !seen[required] {
+						return errors.New("runtime installation lacks handoff and authenticated runtime evidence")
+					}
+				}
+			}
 			// A success must prove the installer verified exactly the admitted
 			// bootstrap data on the target disk, and nothing when there was none.
 			want := ""

@@ -1,0 +1,13 @@
+# No source tree, credentials or legacy runners enter this minimal build context.
+FROM --platform=linux/amd64 debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS installer
+RUN printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d && chmod 755 /usr/sbin/policy-rc.d && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd-sysv systemd-resolved udev linux-image-amd64 live-boot initramfs-tools iproute2 ethtool grub-efi-amd64-bin grub-pc-bin grub2-common e2fsprogs dosfstools util-linux fdisk ca-certificates squashfs-tools xorriso mtools tar && rm -rf /var/lib/apt/lists/*
+COPY fleet-bootstrap fleet-install /usr/local/libexec/
+COPY fleet-install-go.service /etc/systemd/system/fleet-install-go.service
+COPY installer.network /etc/systemd/network/10-installer.network
+COPY 99-fleet-optical-go.rules /etc/udev/rules.d/99-fleet-optical-go.rules
+RUN chmod 755 /usr/local/libexec/fleet-bootstrap /usr/local/libexec/fleet-install && systemctl enable systemd-networkd systemd-networkd-wait-online systemd-resolved fleet-install-go && systemctl mask getty@tty1.service serial-getty@ttyS0.service debug-shell.service && rm -f /etc/machine-id /var/lib/dbus/machine-id /var/lib/systemd/random-seed /usr/sbin/policy-rc.d && touch /etc/machine-id && passwd -l root
+RUN mkdir -p /iso/live /iso/boot/grub /out && cp /boot/vmlinuz-* /iso/live/vmlinuz && cp /boot/initrd.img-* /iso/live/initrd && dpkg-query -W > /out/packages.tsv && mksquashfs / /iso/live/filesystem.squashfs -comp gzip -Xcompression-level 3 -noappend -processors 2 -wildcards -e iso out 'proc/*' 'sys/*' 'dev/*' 'run/*' 'tmp/*' .dockerenv
+COPY grub.cfg /iso/boot/grub/grub.cfg
+RUN grub-mkrescue -o /out/fleet-installer-go-amd64.iso /iso && cp /iso/live/vmlinuz /iso/live/initrd /iso/live/filesystem.squashfs /out/ && cd /out && sha256sum fleet-installer-go-amd64.iso vmlinuz initrd filesystem.squashfs packages.tsv > SHA256SUMS
+FROM scratch AS artifacts
+COPY --from=installer /out/ /
