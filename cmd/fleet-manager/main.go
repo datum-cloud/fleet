@@ -36,7 +36,7 @@ const leaseName = "fleet-manager.fleet.datumapis.com"
 
 type managerFlags struct {
 	configPath, leaderElectionNamespace string
-	physicalConfig                      string
+	physicalConfig, siteAPIConfig       string
 
 	syntheticStaging                                            bool
 	syntheticProviderURL, syntheticTokenFile, syntheticLocation string
@@ -51,6 +51,7 @@ type managerFlags struct {
 func bindFlags(flags *flag.FlagSet) *managerFlags {
 	f := &managerFlags{}
 	flags.StringVar(&f.physicalConfig, "physical-site-config", "", "provider custody route to a physical Karmada member")
+	flags.StringVar(&f.siteAPIConfig, "site-api-config", "", "JSON file naming further sites reached over the site API and the Devices each serves; requires --synthetic-staging")
 	flags.StringVar(&f.configPath, "config", "", "path to the FleetManager configuration file (authority and project discovery)")
 	flags.StringVar(&f.leaderElectionNamespace, "leader-election-namespace", "", "management-cluster namespace for the leader lease")
 	flags.BoolVar(&f.syntheticStaging, "synthetic-staging", false, "enable the explicit non-production synthetic allocation integration for one consumer project")
@@ -77,8 +78,8 @@ func (f *managerFlags) validate() error {
 		return errors.Join(errFlags, errors.New("--config and --leader-election-namespace are required"))
 	}
 	if !f.syntheticStaging {
-		if f.syntheticConsumerProjectName != "" || f.syntheticProviderProjectName != "" || f.syntheticPublishedClassName != "" || f.syntheticPublishedProfileName != "" || f.syntheticTokenFile != "" || f.syntheticCoordinatorCertDir != "" || f.syntheticReleaseCertDir != "" || f.syntheticProjectorCertDir != "" || f.syntheticEnrollmentFile != "" {
-			return errors.Join(errFlags, errors.New("synthetic flags require --synthetic-staging"))
+		if f.siteAPIConfig != "" || f.syntheticConsumerProjectName != "" || f.syntheticProviderProjectName != "" || f.syntheticPublishedClassName != "" || f.syntheticPublishedProfileName != "" || f.syntheticTokenFile != "" || f.syntheticCoordinatorCertDir != "" || f.syntheticReleaseCertDir != "" || f.syntheticProjectorCertDir != "" || f.syntheticEnrollmentFile != "" {
+			return errors.Join(errFlags, errors.New("synthetic and site API flags require --synthetic-staging"))
 		}
 		return nil
 	}

@@ -56,7 +56,7 @@ func (k Commissioning) Check(_ context.Context, work *site.Work) *custody.Refusa
 	}
 	if content.BurnIn.Method != "" || k.RunningHost != nil {
 		host := k.RunningHost
-		if content.BurnIn.Method != ops.RunningHostSSH || host == nil || host.Device != work.Device || host.UID == "" || host.UID != work.Snapshot.Extra[custody.PhysicalDeviceUIDKey] || work.Snapshot.SystemUUID == "" || content.BurnIn.Image.Digest != workloadDigest() || content.BurnIn.Duration.Duration%time.Second != 0 || !contains(conn(work).System.ResetTypes, "GracefulShutdown") {
+		if content.BurnIn.Method != ops.RunningHostSSH || !host.admits(work) || work.Snapshot.SystemUUID == "" || content.BurnIn.Image.Digest != workloadDigest() || content.BurnIn.Duration.Duration%time.Second != 0 || !contains(conn(work).System.ResetTypes, "GracefulShutdown") {
 			return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "running-host enrollment or workload does not match this assignment"}
 		}
 		return nil

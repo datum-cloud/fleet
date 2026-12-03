@@ -78,12 +78,16 @@ func NewClient(endpoint, user, password string, timeout time.Duration) (*Client,
 	if err != nil {
 		return nil, err
 	}
-	return newClient(endpoint, user, password, timeout, nil, "")
+	return newClient(endpoint, user, password, timeout, nil, nil)
 }
 
 // newClient builds the guarded client for a canonical endpoint. A nil
 // tlsConfig keeps the system trust store.
-func newClient(endpoint, user, password string, timeout time.Duration, tlsConfig *tls.Config, gateway string) (*Client, error) {
+// Dial opens the TCP connection to a BMC. TLS, and so the pin, still runs
+// end to end over whatever it returns.
+type Dial func(ctx context.Context, network, address string) (net.Conn, error)
+
+func newClient(endpoint, user, password string, timeout time.Duration, tlsConfig *tls.Config, dial Dial) (*Client, error) {
 	u, _ := url.Parse(endpoint)
 	if user == "" || password == "" || strings.ContainsAny(user, ":\r\n") || strings.ContainsAny(password, "\r\n") {
 		return nil, errors.New("redfish credential must be a nonempty single-line username and password")
@@ -93,17 +97,12 @@ func newClient(endpoint, user, password string, timeout time.Duration, tlsConfig
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	if gateway != "" {
-		dialer := &net.Dialer{Timeout: timeout}
+	if dial != nil {
 		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if network != "tcp" || addr != u.Host {
 				return nil, errors.New("redfish: unexpected TCP destination")
 			}
-			conn, err := dialer.DialContext(ctx, network, gateway)
-			if err != nil {
-				return nil, errors.New("redfish: approved TCP gateway unavailable")
-			}
-			return conn, nil
+			return dial(ctx, network, addr)
 		}
 	}
 	if tlsConfig != nil {

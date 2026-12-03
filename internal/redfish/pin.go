@@ -86,6 +86,28 @@ func ValidateTCPGateway(address string) error {
 }
 
 func NewPinnedClientVia(endpoint, user, password, pin string, timeout time.Duration, gateway string) (*Client, error) {
+	var dial Dial
+	if gateway != "" {
+		if err := ValidateTCPGateway(gateway); err != nil {
+			return nil, err
+		}
+		dialer := &net.Dialer{Timeout: timeout}
+		dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			conn, err := dialer.DialContext(ctx, network, gateway)
+			if err != nil {
+				return nil, errors.New("redfish: approved TCP gateway unavailable")
+			}
+			return conn, nil
+		}
+	}
+	return NewPinnedClientDial(endpoint, user, password, pin, timeout, dial)
+}
+
+// NewPinnedClientDial is NewPinnedClient over connections dial opens, for a
+// site that reaches its BMCs through a relay. The relay carries TCP only:
+// the client still accepts nothing but the pinned key. A nil dial connects
+// directly.
+func NewPinnedClientDial(endpoint, user, password, pin string, timeout time.Duration, dial Dial) (*Client, error) {
 	canonical, err := ParseEndpoint(endpoint)
 	if err != nil {
 		return nil, err
@@ -97,12 +119,7 @@ func NewPinnedClientVia(endpoint, user, password, pin string, timeout time.Durat
 	if err != nil {
 		return nil, err
 	}
-	if gateway != "" {
-		if err := ValidateTCPGateway(gateway); err != nil {
-			return nil, err
-		}
-	}
-	return newClient(canonical, user, password, timeout, config, gateway)
+	return newClient(canonical, user, password, timeout, config, dial)
 }
 
 // Certificate is what a BMC's TLS handshake revealed about its leaf
