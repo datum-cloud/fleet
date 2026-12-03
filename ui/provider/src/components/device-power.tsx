@@ -8,7 +8,7 @@ import { Input } from '@datum-cloud/datum-ui/input';
 import { Label } from '@datum-cloud/datum-ui/label';
 import { useQueryClient } from '@tanstack/react-query';
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import type { Device, DeviceCustody, DevicePowerOperation, PowerAction } from '../../../shared/fleet-api';
+import type { Device, DevicePowerOperation, PowerAction } from '../../../shared/fleet-api';
 import { ApiError } from '../lib/api';
 import { comparedSystem, powerWord, staleReason } from '../lib/device-discovery';
 import {
@@ -24,31 +24,30 @@ import { SmallTable } from './inventory-record-layout';
 
 const HOUR = 3_600_000;
 
-/** A phase badge: the reason and any recovery hold are its tooltip and accessible text. */
+/** A phase badge: the reason is its tooltip and accessible text. */
 export function PowerOutcomeBadge({ outcome, prefix }: { outcome: PowerOutcome; prefix?: string }) {
-  const note = [outcome.reason, outcome.hold].filter(Boolean).join('\n') || undefined;
-  // Red failed or unknown, amber cancelled, blue dashed in progress, plain outline when it succeeded.
+  const note = outcome.reason;
+  // Red failed, amber cancelled, blue dashed in progress, plain outline when it succeeded.
   const tone = outcome.tone === 'progress' ? { type: 'info', theme: 'outline' } as const : outcome.tone ? { type: outcome.tone, theme: 'light' } as const : { type: 'secondary', theme: 'outline' } as const;
   return <Badge {...tone} className="inventory-discovery-chip inventory-power-outcome" data-tone={outcome.tone} title={note}>
-    {prefix && <>{prefix} · </>}{outcome.label}{outcome.hold && <span aria-hidden="true"> · held</span>}
+    {prefix && <>{prefix} · </>}{outcome.label}
     {note && <span className="inventory-visually-hidden">. {note}</span>}
   </Badge>;
 }
 
 /**
  * The header's power fact: the observed state, then the latest operation
- * while it runs, for an hour after it ends, or while custody holds it.
+ * while it runs and for an hour after it ends.
  */
 export function DevicePowerFact({ device }: { device: Device }) {
   const operations = usePowerOperations(device);
-  const custody = useCustody(device);
   const system = comparedSystem(device);
   const stale = staleReason(device.status?.discovery?.inventory, device);
   const state = powerWord(system?.powerState);
   const latest = operations.data?.[0];
-  const outcome = latest && powerOutcome(latest, custody.data);
+  const outcome = latest && powerOutcome(latest);
   const finished = latest?.status?.finishedAt ? Date.parse(latest.status.finishedAt) : NaN;
-  const recent = outcome && (outcome.tone === 'progress' || !!outcome.hold || !(Date.now() - finished > HOUR));
+  const recent = outcome && (outcome.tone === 'progress' || !(Date.now() - finished > HOUR));
   if (!state && !recent) return null;
   return <div className="inventory-power-fact"><dt>Power</dt><dd>
     {state && <span className={stale ? 'inventory-discovery-mark' : undefined} data-tone={stale ? 'warning' : undefined} title={stale ?? `Observed ${device.status?.discovery?.inventory?.observedAt ?? ''}`}>{state}{stale && <span className="inventory-visually-hidden">. Check: {stale}</span>}</span>}
@@ -178,7 +177,7 @@ function Time({ value, now }: { value?: string; now: number }) {
   return <time dateTime={value} title={value}>{formatAge((now - at) / 1000)}</time>;
 }
 
-function historyRow(operation: DevicePowerOperation, custody: DeviceCustody | null | undefined, now: number) {
+function historyRow(operation: DevicePowerOperation, now: number) {
   const evidence = operation.status?.evidence;
   const change = powerChange(evidence);
   const note = evidenceNote(evidence);
@@ -186,7 +185,7 @@ function historyRow(operation: DevicePowerOperation, custody: DeviceCustody | nu
   return [
     <Time value={operation.metadata.creationTimestamp} now={now} />,
     ACTION_WORDS[operation.spec.action as PowerAction] ?? operation.spec.action,
-    <PowerOutcomeBadge outcome={powerOutcome(operation, custody)} />,
+    <PowerOutcomeBadge outcome={powerOutcome(operation)} />,
     change ? <span className="inventory-numeric" title={note}>{change}{note && <span className="inventory-visually-hidden">. {note}</span>}</span> : null,
     <span title={operation.spec.creator.username}>{operation.spec.authority.allocationRef ? 'Metal provider' : operation.spec.creator.username}</span>,
     reason && <span className="inventory-power-reason" title={reason}>{reason}</span>,
@@ -196,13 +195,12 @@ function historyRow(operation: DevicePowerOperation, custody: DeviceCustody | nu
 /** Recent power operations for the Device, newest first. */
 export function DevicePowerHistory({ device }: { device: Device }) {
   const operations = usePowerOperations(device);
-  const custody = useCustody(device);
   if (operations.error) return <p className="inventory-muted">{operations.error.status === 403 ? 'Power operations unreadable' : 'Power operations could not be read'}</p>;
   if (!operations.data) return <p className="inventory-muted">Loading…</p>;
   if (!operations.data.length) return <p className="inventory-muted">No power operations</p>;
   const now = Date.now();
   return <SmallTable label="Power operations" head={['Time', 'Action', 'Result', 'Power', 'Creator', 'Reason']}
-    rows={operations.data.slice(0, HISTORY_LIMIT).map(operation => historyRow(operation, custody.data, now))} />;
+    rows={operations.data.slice(0, HISTORY_LIMIT).map(operation => historyRow(operation, now))} />;
 }
 
 /** The Operations tab's count: the number of operations, or "?" when unreadable. */

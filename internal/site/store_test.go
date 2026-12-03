@@ -48,8 +48,8 @@ func TestStoreRefusesOlderFences(t *testing.T) {
 		if err != nil || len(journal) != 1 || journal[0].Step != "power-off" || journal[0].State != StepIntended {
 			t.Fatalf("a refused step changed the journal: %+v %v", journal, err)
 		}
-		if fence, stopped, err := store.Current(device); err != nil || fence != 6 || stopped != 0 {
-			t.Fatalf("fences = %d, %d, %v", fence, stopped, err)
+		if fence, err := store.Current(device); err != nil || fence != 6 {
+			t.Fatalf("fence = %d, %v", fence, err)
 		}
 	})
 }
@@ -77,7 +77,7 @@ func TestStoreInMemoryKeepsWhatAWorkerWasHandedApart(t *testing.T) {
 		t.Fatal(err)
 	}
 	journal, _ = store.Journal(device)
-	if fence, _, _ := store.Current(device); fence != 1 || journal[0].State != StepIntended {
+	if fence, _ := store.Current(device); fence != 1 || journal[0].State != StepIntended {
 		t.Fatalf("fence %d, journal %+v", fence, journal)
 	}
 }
@@ -94,8 +94,8 @@ func TestANewStoreRemembersNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	restarted := newStore(t)
-	if fence, stopped, err := restarted.Current(device); err != nil || fence != 0 || stopped != 0 {
-		t.Fatalf("fences after a restart = %d, %d, %v", fence, stopped, err)
+	if fence, err := restarted.Current(device); err != nil || fence != 0 {
+		t.Fatalf("fence after a restart = %d, %v", fence, err)
 	}
 	if found, err := restarted.GetRecord(device, "boot", "op", new(map[string]string)); err != nil || found {
 		t.Fatalf("a record after a restart: %t %v", found, err)
@@ -196,17 +196,17 @@ func testTwoDevicesInParallel(t *testing.T, store *Store) {
 		}
 	}
 	// A worker holding one Device's run lock does not block the other.
-	held := store.tryRunLock(first)
+	held := store.tryRunLock(first, "test")
 	if held == nil {
 		t.Fatal("first run lock refused")
 	}
 	defer held.release()
-	other := store.tryRunLock(second)
+	other := store.tryRunLock(second, "test")
 	if other == nil {
 		t.Fatal("second Device blocked")
 	}
 	other.release()
-	if again := store.tryRunLock(first); again != nil {
+	if again := store.tryRunLock(first, "test"); again != nil {
 		t.Fatal("two workers held one Device's run lock")
 	}
 	var group sync.WaitGroup

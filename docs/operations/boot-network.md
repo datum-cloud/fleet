@@ -79,12 +79,8 @@ MAC. The admission snapshot records that MAC.
 
 Each requester deletes only its own kind's claims, during release:
 
-- a claim whose operation ended and that custody's recovery hold does not
-  name, either as the held operation or as the original of a held retry; and
+- a claim whose operation ended; and
 - every remaining claim once the allocation is released.
-
-The allocator reads custody after it reads the operation, because the
-coordinator writes a hold before it copies `OutcomeUnknown` to the operation.
 
 A claim whose operation does not exist yet stays, so a requester that crashed
 between the claim and the operation still finds it.
@@ -193,9 +189,7 @@ address. An unreadable claim leaves the operation `Pending` with
 `BootAddressUnavailable`; any other problem fails it with
 `BootAddressClaimMismatch`.
 
-Release follows the same rules as for an IPAM claim, so a held operation
-keeps its claim, and its port stays on the boot network, until the hold is
-settled. The requester deletes the claim. The release counts only once a read
+Release follows the same rules as for an IPAM claim. The requester deletes the claim. The release counts only once a read
 finds NSO's claim gone and IPAM holds no allocation for the address NSO
 claimed for it. NSO may remove its claim before IPAM removes that address, so
 the release is checked from the allocation's own record rather than from the
@@ -214,23 +208,22 @@ requester has made by then is kept, with its entry. The record holds
 at most 64 claims. When it is full, the next installation or wipe is refused
 with `ErrBootClaimsFull` and makes no claim, until earlier entries are
 verified released; no entry is ever dropped or overwritten first. The check
-therefore still runs after the claim is gone, after custody retention
-removed the operation, and for an operation that was never created. While
+therefore still runs after the claim is gone and for an operation that was
+never created. While
 an allocation is active, a hand-over step
-releases the claims of ended, unheld operations under the same rules, so NSO
+releases the claims of ended operations under the same rules, so NSO
 can hand a shared boot NIC to the customer.
 
 A requester makes a boot attachment claim only for an operation custody can
 admit next: while custody holds the Device for that allocation and runs no
-other operation. A held operation runs nothing, so the operation that
-settles it may attach. Otherwise the requester waits with `ErrBootNICBusy`
+other operation. Otherwise the requester waits with `ErrBootNICBusy`
 and claims nothing, so a queued reinstall or wipe never moves the port while
 another operation owns the server.
 
 Fleet writes only claims and never a switch port. Fleet's own guarantees are
 the order of release, which closes the `Network` gate after the customer's
 claims are gone and before it creates the wipe and its boot attachment
-claim, and keeping a held operation's claim until the hold is settled. That
+claim. That
 a port is on the boot network only while a boot attachment claim names it,
 that the customer's claims for it stay unprogrammed meanwhile, and that NSO
 moves the port to the customer's networks in one step are assumption 4
@@ -239,7 +232,7 @@ below, proven only against the test realizer.
 The allocator has a check that reports whether a boot attachment claim of
 any known source holds a boot NIC that also carries the Machine's networks,
 and the `NetworkReady=False` condition for it, with reason
-`BootNetworkAttached`, or `RecoveryHold` while its operation is held.
+`BootNetworkAttached`.
 Nothing calls it yet: the Machine's customer network attachment must call it
 and the hand-over step once it lands. The tests stand in for that
 attachment's claims.
@@ -328,9 +321,8 @@ operation's boot address while it:
 - has not been closed.
 
 The worker journals a `boot-reservation` step before it stores the admission,
-so an operation that published a reservation can end `Succeeded` or
-`OutcomeUnknown`, never `Failed`. That keeps its address claimed until
-withdrawal is proven.
+so a resumed worker observes a published reservation instead of
+publishing it again.
 
 The worker gates its effects on reports:
 
@@ -339,21 +331,20 @@ Only reports from expected instances count.
 1. **Before powering on for a network boot** it waits, with no effect, until
    some expected instance reports a feed that serves the boot NIC at the exact
    address, accepted after this operation's boot admission was created. If the
-   boot window expires first, the outcome is unknown.
+   boot window expires first, the operation ends `Failed`.
 2. **Before reporting success** it waits, for up to ten minutes, until some
    expected instance served the reservation during this operation, and every
    expected instance's latest report is of a feed issued after the admission
    was published that serves no MAC or address the site ever published for
    the Device. An admission is published when the worker reads its clock
-   after storing it, before the network boot. That covers an earlier, held operation's reservation, so a later
-   success settles the hold safely. Past ten minutes the outcome is unknown.
+   after storing it, before the network boot. Past ten minutes the operation ends `Failed`.
 
 Every feed carries the time the feed server issued it. While the admission is
 open, every feed issued after it was published carries the reservation, so a
 report of a later feed without it proves the instance dropped it, and every
 later feed lacks it too. An instance that fetched a feed with the reservation
 and stopped before reporting still has a latest report that is older than the
-admission or serves the reservation, so it keeps the outcome unknown. So does
+admission or serves the reservation, so the withdrawal is not proven. Neither is it for
 an expected instance that never reported. Issue times are the feed's clock and
 publication times the worker's, so both must read the same clock. They do:
 the feed and the workers run in the one site process.

@@ -4,7 +4,7 @@ metadata:
   name: fleet.datumapis.com-device-coordinator
   annotations:
     kubernetes.io/display-name: Fleet Device Coordinator
-    kubernetes.io/description: The only writer of Device custody and of operation status. Reads inventory and allocations to rebuild custody.
+    kubernetes.io/description: The only writer of Device custody and of operation status. Reads inventory and allocations to decide admission.
 spec:
   launchStage: Alpha
   includedPermissions:
@@ -21,31 +21,21 @@ spec:
     - fleet.datumapis.com/deviceinstallations.get
     - fleet.datumapis.com/deviceinstallations.list
     - fleet.datumapis.com/deviceinstallations.watch
-    - fleet.datumapis.com/deviceinstallations.delete
     - fleet.datumapis.com/deviceinstallations.updateStatus
     - fleet.datumapis.com/deviceinstallations/status.update
     - fleet.datumapis.com/devicewipes.get
     - fleet.datumapis.com/devicewipes.list
     - fleet.datumapis.com/devicewipes.watch
-    - fleet.datumapis.com/devicewipes.delete
     - fleet.datumapis.com/devicewipes.updateStatus
     - fleet.datumapis.com/devicewipes/status.update
     - fleet.datumapis.com/devicepoweroperations.get
     - fleet.datumapis.com/devicepoweroperations.list
     - fleet.datumapis.com/devicepoweroperations.watch
-    - fleet.datumapis.com/devicepoweroperations.delete
     - fleet.datumapis.com/devicepoweroperations.updateStatus
     - fleet.datumapis.com/devicepoweroperations/status.update
-    - fleet.datumapis.com/devicerecoveries.get
-    - fleet.datumapis.com/devicerecoveries.list
-    - fleet.datumapis.com/devicerecoveries.watch
-    - fleet.datumapis.com/devicerecoveries.delete
-    - fleet.datumapis.com/devicerecoveries.updateStatus
-    - fleet.datumapis.com/devicerecoveries/status.update
     - fleet.datumapis.com/devicecommissionings.get
     - fleet.datumapis.com/devicecommissionings.list
     - fleet.datumapis.com/devicecommissionings.watch
-    - fleet.datumapis.com/devicecommissionings.delete
     - fleet.datumapis.com/devicecommissionings.updateStatus
     - fleet.datumapis.com/devicecommissionings/status.update
     - fleet.datumapis.com/devicecommissioningplans.get

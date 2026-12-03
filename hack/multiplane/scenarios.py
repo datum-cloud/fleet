@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Evidence checks for the #174 failure scenarios in the multi-plane runs.
+"""Evidence checks for the custody scenarios in the multi-plane runs.
 
 Each command reads the provider project with its bootstrap credential and the
 cell with its admin kubeconfig, checks one outcome, and writes a sanitized
@@ -100,8 +100,8 @@ def same_admission(ref, key):
 def import_inert(s):
     """Importing Devices admitted, delivered and sent nothing: no operation,
     allocation, assignment or journal entry exists, and custody
-    has no active operation, result or hold."""
-    found = {kind: [o['metadata']['name'] for o in items(s, kind)] for kind in ('deviceinstallations', 'devicewipes', 'devicerecoveries', 'machineallocations')}
+    has no active operation or result."""
+    found = {kind: [o['metadata']['name'] for o in items(s, kind)] for kind in ('deviceinstallations', 'devicewipes', 'machineallocations')}
     if any(found.values()):
         die('records exist before any allocation: %s' % found)
     records = items(s, 'devicecustodies')
@@ -110,7 +110,7 @@ def import_inert(s):
         die('custody does not exist for exactly the imported Devices')
     for c in records:
         spec = c['spec']
-        if spec.get('activeOperation') or spec.get('lastResult') or spec.get('recoveryHold') or spec['holder']['type'] != 'None':
+        if spec.get('activeOperation') or spec.get('lastResult') or spec['holder']['type'] != 'None':
             die('imported custody is not idle: %s' % c['metadata']['name'])
     if get(s, 'cell-admin.yaml', '-n', NS, 'get', 'machineallocationhandoffs', '-l', ASSIGNMENTS)['items']:
         die('an assignment was delivered before any allocation')
@@ -119,7 +119,7 @@ def import_inert(s):
     effects = bmc_effects(s)
     if effects:
         die('the BMC received an effect before any allocation: %s' % effects)
-    write(s, 'import-inert.json', {'devices': devices, 'custody': {c['metadata']['name']: {'state': c['spec']['state'], 'fence': c['spec']['fence']} for c in records},
+    write(s, 'import-inert.json', {'devices': devices, 'custody': {c['metadata']['name']: {'holder': c['spec']['holder']['type'], 'fence': c['spec'].get('fence', 0)} for c in records},
                                    'operations': 0, 'allocations': 0, 'assignments': 0, 'journalOperations': 0,
                                    'bmcEffects': 0 if REDFISH else None})
     print('import-inert: %d imported Devices; no operation, allocation, assignment or journal entry%s'
@@ -127,10 +127,10 @@ def import_inert(s):
 
 
 def staff_access(s):
-    """The staff identity creates recoveries and reads inventory and custody.
-    It cannot read Secrets, where a bootstrap payload would be sealed, or
-    write any other operation, allocation or custody. It holds no consumer
-    project or hub credential."""
+    """The staff identity reads inventory and custody. It cannot read
+    Secrets, where a bootstrap payload would be sealed, or write an
+    installation, wipe, allocation or custody. It holds no consumer project
+    or hub credential."""
     staff = 'provider/staff-project.json'
     probe = {'apiVersion': 'fleet.datumapis.com/v1alpha1', 'metadata': {'name': 'staff-probe', 'namespace': PROVIDER_NS}, 'spec': {}}
     denied = {
@@ -151,7 +151,7 @@ def staff_access(s):
         if r.returncode == 0 or 'forbidden' not in r.stderr.lower():
             die('staff was not forbidden to %s: %s' % (name, r.stderr.strip()[:200]))
         results[name] = 'Forbidden'
-    for name, args in {'read custody': ('-n', PROVIDER_NS, 'get', 'devicecustody', DEVICE), 'list recoveries': ('-n', PROVIDER_NS, 'get', 'devicerecoveries')}.items():
+    for name, args in {'read custody': ('-n', PROVIDER_NS, 'get', 'devicecustody', DEVICE), 'list Devices': ('-n', PROVIDER_NS, 'get', 'devices')}.items():
         if kubectl(s, staff, *args, check=False).returncode:
             die('staff cannot ' + name)
         results[name] = 'Allowed'
@@ -159,7 +159,7 @@ def staff_access(s):
     if elsewhere:
         die('staff holds a credential outside the provider project: %s' % elsewhere)
     write(s, 'staff-access.json', {'checks': results, 'credentials': ['provider project'], 'bootstrapPayloads': 'refused at admission and at the site'})
-    print('staff-access: staff read custody and list recoveries; Secrets, other operations, allocations and custody writes forbidden; no consumer or hub credential')
+    print('staff-access: staff read custody and Devices; Secrets, installations, wipes, allocations and custody writes forbidden; no consumer or hub credential')
 
 
 def contention(s):
@@ -200,7 +200,7 @@ def wait_installer(s, step):
 
     def journaled():
         phase = deadline_op(s)[0].get('status', {}).get('phase')
-        if phase in ('Succeeded', 'Failed', 'Cancelled', 'OutcomeUnknown'):
+        if phase in ('Succeeded', 'Failed', 'Cancelled'):
             die('the installation ended %s before it journaled %s; its deadline left too little time' % (phase, step))
         for o in harness.journal(s) or []:
             if o['operation'] == key and any(n == step for n, _ in o['steps']):
@@ -227,7 +227,7 @@ def release_waits(s):
     wipe exists."""
     op, key = deadline_op(s)
     phase = op.get('status', {}).get('phase')
-    if phase in ('Succeeded', 'Failed', 'Cancelled', 'OutcomeUnknown'):
+    if phase in ('Succeeded', 'Failed', 'Cancelled'):
         die('the installation ended %s before the release was observed; its deadline (FLEET_MULTIPLANE_INSTALLATION_DEADLINE) left too little time' % phase)
     allocation = op['spec']['authority']['allocationRef']['name']
     spec = custody(s)['spec']
@@ -245,71 +245,77 @@ def release_waits(s):
     print('release-waits: the Machine is deleting; custody holds the Device for release with the installation active and no wipe')
 
 
-def deadline_hold(s):
-    """The installation passes its deadline: it ends OutcomeUnknown with
-    DeadlineExceeded, custody holds it, and the site has stopped working on
-    it."""
+def deadline_failed(s):
+    """The installation passes its deadline: it ends Failed with
+    DeadlineExceeded, custody no longer names it and keeps the Device for
+    the release, and the site has stopped working on it."""
     def ended():
         op, _ = deadline_op(s)
-        return op if op.get('status', {}).get('phase') == 'OutcomeUnknown' else None
-    op = wait_for(ended, 900, 'the installation to end OutcomeUnknown')
+        phase = op.get('status', {}).get('phase')
+        if phase in ('Succeeded', 'Cancelled'):
+            die('the deadline installation ended %s' % phase)
+        return op if phase == 'Failed' else None
+    op = wait_for(ended, 900, 'the installation to end Failed')
     key = admitted_key(op)
     status = op['status']
     if status.get('reason') != 'DeadlineExceeded':
-        die('the installation ended OutcomeUnknown for %s, not its deadline' % status.get('reason'))
-    hold = custody(s)['spec'].get('recoveryHold') or {}
-    if not same_admission(hold, key) or hold.get('fence') != status.get('fence'):
-        die('custody does not hold the installation: %s' % hold.get('kind'))
+        die('the installation ended Failed for %s, not its deadline' % status.get('reason'))
+    spec = custody(s)['spec']
+    if same_admission(spec.get('activeOperation') or {}, key) or spec['holder']['type'] != 'Release' or spec.get('fence', 0) <= status['fence']:
+        die('custody did not end the installation and keep the release: holder %s, fence %s, installation fence %s'
+            % (spec['holder']['type'], spec.get('fence'), status['fence']))
     # The handoff was recorded at delivery. The site process stores a result
     # only when its work on an assignment has ended, and publishes it on the
     # handoff: seeing it there is seeing the site stopped.
     handoff = json.loads((s / 'deadline-install.json').read_text())['handoff']
 
     def stopped():
-        object = get(s, 'cell-admin.yaml', '-n', NS, 'get', 'machineallocationhandoff', handoff)
+        r = kubectl(s, 'cell-admin.yaml', '-n', NS, 'get', 'machineallocationhandoff', handoff, '-o', 'json', check=False)
+        if r.returncode:
+            # The coordinator withdrew the handoff of an ended operation.
+            if 'NotFound' not in r.stderr:
+                die('the deadline handoff is unreadable: %s' % r.stderr.strip()[:200])
+            return datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        object = json.loads(r.stdout)
         result = ((object.get('status') or {}).get('observation') or {}).get('result') or {}
-        if result and (result.get('phase') != 'OutcomeUnknown' or result.get('fence') != status['fence']):
+        if result and (result.get('phase') != 'Failed' or result.get('fence') != status['fence']):
             die('the site ended the deadline installation %s at fence %s' % (result.get('phase'), result.get('fence')))
         # Once the coordinator answered the result, the site forgets it.
         answered = object['metadata'].get('labels', {}).get(ANSWERED) == 'true'
         return datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ') if result or answered else None
     finished = wait_for(stopped, 300, 'the site to stop the installation')
     boots = [b for b in harness.journal(s) or [] if b['operation'] == key]
-    record = {'phase': 'OutcomeUnknown', 'reason': 'DeadlineExceeded', 'fence': status['fence'], 'deadline': status.get('deadline'),
-              'holdFence': hold['fence'], 'siteStoppedAt': finished, 'journaledSteps': [n for o in boots for n, _ in o['steps']]}
-    (s / 'deadline-hold.json').write_text(json.dumps(record) + '\n')
-    write(s, 'deadline-hold.json', record)
-    print('deadline-hold: the installation ended OutcomeUnknown at its deadline; custody holds it at fence %d; the site stopped it' % status['fence'])
+    record = {'phase': 'Failed', 'reason': 'DeadlineExceeded', 'fence': status['fence'], 'deadline': status.get('deadline'),
+              'custodyFence': spec['fence'], 'siteStoppedAt': finished, 'journaledSteps': [n for o in boots for n, _ in o['steps']]}
+    (s / 'deadline-failed.json').write_text(json.dumps(record) + '\n')
+    write(s, 'deadline-failed.json', record)
+    print('deadline-failed: the installation ended Failed at its deadline; custody raised the fence above %d and kept the release; the site stopped it' % status['fence'])
 
 
-def deadline_settled(s):
-    """The release's wipe settled the installation hold: admitted above the
-    held fence after the site stopped, Succeeded, the hold cleared, the
-    Device free and the Machine gone."""
+def deadline_released(s):
+    """The release went on after the failed installation: its wipe was
+    admitted above the failed fence and Succeeded, the Device is free and
+    the Machine is gone."""
     op, _ = deadline_op(s)
-    held = json.loads((s / 'deadline-hold.json').read_text())
+    failed = json.loads((s / 'deadline-failed.json').read_text())
     allocation = op['spec']['authority']['allocationRef']['name']
     wipes = [w for w in wipes_for(s, allocation) if w.get('status', {}).get('phase') == 'Succeeded']
     if len(wipes) != 1:
         die('expected one succeeded wipe for the released allocation')
     wipe = wipes[0]['status']
     spec = custody(s)['spec']
-    if wipe['fence'] <= held['fence'] or spec.get('recoveryHold') or spec['holder']['type'] != 'None':
-        die('the wipe did not settle the installation hold: wipe fence %s, held fence %s, hold %s' % (wipe['fence'], held['fence'], bool(spec.get('recoveryHold'))))
-    if wipe['admittedAt'] < held['siteStoppedAt']:
-        die('the wipe was admitted before the site stopped the installation')
+    if wipe['fence'] <= failed['fence'] or spec.get('activeOperation') or spec['holder']['type'] != 'None':
+        die('the release did not finish after the failed installation: wipe fence %s, failed fence %s, holder %s' % (wipe['fence'], failed['fence'], spec['holder']['type']))
     r = kubectl(s, 'consumer-b/management-project.json', '-n', 'default', 'get', 'machine', 'allocation', check=False)
     if r.returncode == 0 or 'NotFound' not in r.stderr:
         die('the deleted Machine remains')
-    store, _ = harness.site_store(s)
-    write(s, 'deadline-settled.json', {'heldFence': held['fence'], 'wipeFence': wipe['fence'], 'wipeAdmittedAt': wipe['admittedAt'],
-                                       'siteStoppedAt': held['siteStoppedAt'], 'siteStopped': (store or {}).get('stopped'),
-                                       'holdCleared': True, 'holder': 'None', 'machineDeleted': True})
-    print('deadline-settled: the release wipe was admitted at fence %d after the site stopped, succeeded and cleared the hold; the Machine is gone' % wipe['fence'])
+    write(s, 'deadline-released.json', {'failedFence': failed['fence'], 'wipeFence': wipe['fence'], 'wipeAdmittedAt': wipe['admittedAt'],
+                                        'siteStoppedAt': failed['siteStoppedAt'], 'holder': 'None', 'machineDeleted': True})
+    print('deadline-released: the release wipe was admitted at fence %d above the failed installation and succeeded; the Device is free and the Machine is gone' % wipe['fence'])
 
 
 if __name__ == '__main__':
     command, state = sys.argv[1], pathlib.Path(sys.argv[2])
     {'import-inert': import_inert, 'staff-access': staff_access, 'contention': contention, 'release-waits': release_waits,
-     'deadline-hold': deadline_hold, 'deadline-settled': deadline_settled,
+     'deadline-failed': deadline_failed, 'deadline-released': deadline_released,
      'wait-installer': lambda s: wait_installer(s, sys.argv[3])}[command](state)

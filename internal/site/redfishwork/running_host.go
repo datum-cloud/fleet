@@ -27,7 +27,6 @@ import (
 	"time"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
-	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
 	"golang.org/x/crypto/ssh"
@@ -56,11 +55,10 @@ func (host *RunningHost) admits(work *site.Work) bool {
 	if host == nil || host.Device != work.Device {
 		return false
 	}
-	extra := work.Snapshot.Extra
 	if host.UID != "" {
 		// Such a site serves its callback at a configured origin. Without
 		// one it refuses, rather than fall back to the forwarded port.
-		return host.CallbackOrigin != "" && extra[custody.PhysicalDeviceUIDKey] == host.UID
+		return host.CallbackOrigin != ""
 	}
 	return host.SystemUUID != "" && host.CallbackOrigin == "" && strings.EqualFold(work.Snapshot.SystemUUID, host.SystemUUID)
 }

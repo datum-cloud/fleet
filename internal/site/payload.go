@@ -160,7 +160,7 @@ func (s StorePayloads) Get(_ context.Context, assignment Assignment) (*Payload, 
 
 // Prune deletes the Device's payloads below its stored fence.
 func (s StorePayloads) Prune(_ context.Context, device string) error {
-	fence, _, err := s.Store.Peek(device)
+	fence, err := s.Store.Peek(device)
 	if err != nil {
 		return err
 	}

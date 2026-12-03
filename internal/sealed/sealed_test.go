@@ -151,7 +151,7 @@ func TestSweepDeletesOnlyWhatNothingNeeds(t *testing.T) {
 	running := seal("op-running", "alloc-active")
 	operation("op-running", running, ops.PhaseDispatched)
 	ended := seal("op-ended", "alloc-active")
-	operation("op-ended", ended, ops.PhaseOutcomeUnknown)
+	operation("op-ended", ended, ops.PhaseFailed)
 	loser := seal("op-named", "alloc-active")
 	winner := seal("op-named", "alloc-active")
 	operation("op-named", winner, ops.PhaseAdmitted)

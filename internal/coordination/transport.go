@@ -68,10 +68,9 @@ type Spec struct {
 	Payload string `json:"payload,omitempty"`
 }
 
-// FenceReport is the cell's stored fences for the Device.
+// FenceReport is the highest fence the cell has seen for the Device.
 type FenceReport struct {
-	Seen    int64 `json:"seen"`
-	Stopped int64 `json:"stopped"`
+	Seen int64 `json:"seen"`
 }
 
 // Observation is what the cell's site reports for one handoff.
@@ -327,13 +326,7 @@ func (h *Hub) Fence(ctx context.Context, device string) (custody.SiteFence, bool
 	if err != nil || spec.Device != device || observation.AssignmentDigest != "" || h.now().Sub(observation.ObservedAt) > h.MaxAge {
 		return custody.SiteFence{}, false, nil
 	}
-	return custody.SiteFence{Seen: observation.Fence.Seen, Stopped: observation.Fence.Stopped}, true, nil
-}
-
-// PhysicalFence is Fence for a Device the coordinator routes to a physical
-// cell. The cell reports the same fences for every Device it is asked about.
-func (h *Hub) PhysicalFence(ctx context.Context, device string, _ types.UID) (custody.SiteFence, bool, error) {
-	return h.Fence(ctx, device)
+	return custody.SiteFence{Seen: observation.Fence.Seen}, true, nil
 }
 
 // DeliveryMethods reads the site's delivery declaration from the Device's
@@ -373,9 +366,6 @@ func (h *Hub) Results(ctx context.Context) ([]site.Stored, error) {
 			continue
 		}
 		result := *observation.Result
-		if assignment.Snapshot.Extra[custody.PhysicalRouteKey] != "" && result.AssignmentDigest != observation.AssignmentDigest {
-			continue
-		}
 		if result.Operation != assignment.Operation || result.Fence != assignment.Fence || spec.Device != namespaceOf(spec.Device)+"/"+result.Device {
 			continue
 		}

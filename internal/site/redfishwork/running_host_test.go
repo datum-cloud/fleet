@@ -23,7 +23,7 @@ import (
 )
 
 func TestRunningHostCommissioning(t *testing.T) {
-	for _, scenario := range []string{"pass", "fail", "early", "forged", "missing", "disconnect", "no-off", "delayed-off", "ambiguous-off", "ambiguous-on", "off-unreadable", "refused", "unsupported", "wrong-pin", "wrong-uid", "wrong-digest", "powered-off"} {
+	for _, scenario := range []string{"pass", "fail", "early", "forged", "missing", "disconnect", "no-off", "delayed-off", "ambiguous-off", "ambiguous-on", "off-unreadable", "refused", "unsupported", "wrong-pin", "wrong-digest", "powered-off"} {
 		t.Run(scenario, func(t *testing.T) {
 			lab := newLab(t)
 			lab.power = "On"
@@ -85,9 +85,6 @@ func TestRunningHostCommissioning(t *testing.T) {
 			if scenario == "wrong-pin" {
 				worker.RunningHost.HostKey = "wrong"
 			}
-			if scenario == "wrong-uid" {
-				worker.RunningHost.UID = "other"
-			}
 			runner.Kinds["DeviceCommissioning"] = worker
 			spec := planSpec(t, func(plan *ops.CommissioningPlanContent) {
 				plan.BurnIn.Method = ops.RunningHostSSH
@@ -98,7 +95,7 @@ func TestRunningHostCommissioning(t *testing.T) {
 			})
 			assignment := assignment(lab, "DeviceCommissioning", "synthetic", 1, spec)
 			assignment.Snapshot.BootMACAddress = ""
-			assignment.Snapshot.Extra = map[string]string{custody.PhysicalDeviceUIDKey: "uid", custody.SnapshotSerialNumber: lab.serial}
+			assignment.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: lab.serial}
 			digest, _ := assignment.Digest()
 			var executions atomic.Int64
 			go func() {
@@ -201,12 +198,12 @@ func TestRunningHostCommissioning(t *testing.T) {
 				if result.Phase != ops.PhaseSucceeded || (evidence.Result == ops.CommissioningPassed) != (scenario != "fail") || !evidence.BurnIn.RedfishOff || lab.effectCount() != 1 {
 					t.Fatalf("wrong evidence: %+v", evidence)
 				}
-			case "wrong-uid", "unsupported", "wrong-digest", "powered-off":
+			case "unsupported", "wrong-digest", "powered-off":
 				if result.Phase != ops.PhaseFailed || executions.Load() != 0 {
 					t.Fatal(result)
 				}
 			default:
-				if result.Phase != ops.PhaseOutcomeUnknown || len(result.Evidence) != 0 {
+				if result.Phase != ops.PhaseFailed || len(result.Evidence) != 0 {
 					t.Fatalf("unproven result: %+v", result)
 				}
 			}

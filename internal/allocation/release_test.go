@@ -90,6 +90,40 @@ func TestAnAllocationThatNeverHeldItsDeviceIsReleased(t *testing.T) {
 	}
 }
 
+// TestAReleaseReportsCustodyItNoLongerHolds refuses to finish the release of
+// an Active allocation custody no longer names: nothing shows the server
+// was cleaned, so the allocation and its quota stay.
+func TestAReleaseReportsCustodyItNoLongerHolds(t *testing.T) {
+	e := startEnv(t)
+	q := &quota{}
+	e.allocator.Quota = q
+	device := e.server(1)
+	allocation, err := e.allocator.Allocate(e.ctx, e.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Custody's finalizer keeps a held record, so losing it takes force.
+	state := e.custody(device.Name)
+	state.Finalizers = nil
+	if err := e.admin.Update(e.ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.admin.Delete(e.ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	e.until("the coordinator creates custody again with no holder", func() bool {
+		state := e.custody(device.Name)
+		return state != nil && state.DeletionTimestamp.IsZero() && state.Spec.Holder.Type == ops.HolderNone
+	})
+	released, err := e.allocator.Release(e.ctx, allocation, machine(1))
+	if released || !errors.Is(err, ErrCustodyLost) {
+		t.Fatalf("release = %v, %v, want ErrCustodyLost", released, err)
+	}
+	if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(allocation), allocation); err != nil || allocation.Status.Phase != fleetv1.AllocationActive || !q.holds(machine(1)) {
+		t.Fatalf("allocation = %s, quota held %v, %v", allocation.Status.Phase, q.holds(machine(1)), err)
+	}
+}
+
 // TestAFailingWipeGetsNewStepsThenStops gives a wipe that ends Failed, which
 // sent nothing, a new step up to the bound, then stops the release with the
 // Cleaning gate open and the Device still in Release.

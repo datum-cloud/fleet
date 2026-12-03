@@ -64,26 +64,9 @@ type Kind struct {
 	// commissioning plan's burn-in duration or an installation's virtual
 	// media phases.
 	DeadlineFor func(ops.Operation) time.Duration
-	// KeepsLatest means retention keeps each Device's latest succeeded
-	// operation of this kind, because it is evidence another reader needs,
-	// such as the capacity projector reading the latest commissioning.
-	KeepsLatest bool
-	// Effectful kinds can reach the server. A non-effectful kind, such as
-	// DeviceRecovery, that passes its deadline ends Failed: nothing it does
-	// can leave the server in an unknown state.
-	Effectful bool
-	// SkipsDiscovery, when it returns true, exempts the operation from
-	// admission checks 5 (current discovery) and 6 (a unique BMC key).
-	// Only a kind that cannot reach the server may set it. DeviceRecovery
-	// sets it for Retire and Resolve, which must work when a BMC is
-	// unreachable. The Device UID is always checked.
-	SkipsDiscovery func(ops.Operation) bool
 	// Supersedes means a newer pending operation of this kind for the same
 	// authority cancels an older pending one.
 	Supersedes bool
-	// Variant, when set, selects among this kind's rows, such as a recovery
-	// decision. An empty row Variant matches every operation of the kind.
-	Variant func(ops.Operation) string
 	// BootInterface names the Device interface whose MAC the snapshot
 	// captures, if the kind boots the server.
 	BootInterface func(ops.Operation) string
@@ -92,27 +75,6 @@ type Kind struct {
 	// ends the operation Failed with that reason, and nothing is sent,
 	// unless the refusal sets Wait and the operation's row queues.
 	Check func(context.Context, *Admission) *Refusal
-	// HoldOnAdmit, when it returns a reason, admits the operation and ends it
-	// OutcomeUnknown in the same custody update, so the server is held and
-	// nothing is delivered. It is for an outcome that is already unproven
-	// before anything runs, such as a drive whose data a wipe cannot reach.
-	// Its reasons must be declared as raised by the coordinator.
-	HoldOnAdmit func(context.Context, *Admission) *Refusal
-	// HeldDrives returns the drives to record with a hold HoldOnAdmit forms.
-	HeldDrives func(ops.Operation) []ops.HeldDrive
-	// Settles lists the held kinds a success of this kind settles. It may be
-	// empty: a kind whose holds only a DeviceRecovery settles, such as power,
-	// settles no hold itself.
-	Settles []SettleRule
-	// SettlesWith, when set, decides from a success's canonical evidence
-	// whether it settles the hold it was admitted to settle. A success it
-	// rejects ends Succeeded and leaves the hold in place. Nil means every
-	// success settles.
-	SettlesWith func(evidence []byte) bool
-	// Retryable means a DeviceRecovery with Retry applies to this kind's
-	// holds: it lets the held operation's requester create one settling
-	// operation.
-	Retryable bool
 	// Reasons are the kind's own refusal reasons. A refusal with a reason
 	// that is neither shared nor declared here ends the operation Failed with
 	// UndeclaredReason.
@@ -126,37 +88,14 @@ type Kind struct {
 	// Nil means the kind's results carry none.
 	Evidence func(ops.Operation, []byte) ([]byte, error)
 	// EvidenceRequired means a Succeeded result without evidence proves
-	// nothing and ends OutcomeUnknown.
+	// nothing and ends Failed with InvalidEvidence.
 	EvidenceRequired bool
 	// ProvesSuccess, when set, checks that a Succeeded result's canonical
 	// evidence proves the success, such as reset proof for a restart. An
-	// error ends the operation OutcomeUnknown with InvalidEvidence, so a
+	// error ends the operation Failed with InvalidEvidence, so a
 	// success it cannot prove never counts as one. It needs
 	// EvidenceRequired.
 	ProvesSuccess func(ops.Operation, []byte) error
-	// RecoverySettle validates DeviceRecovery Settle evidence for a hold of
-	// this kind. A kind without it cannot be settled by a DeviceRecovery.
-	RecoverySettle func(context.Context, *RecoverySettleContext) *Refusal
-	// Apply runs when an admitted operation of a non-effectful kind is
-	// confirmed by its site fence. It returns the custody to write.
-	Apply func(context.Context, *ApplyContext) (*ops.DeviceCustodySpec, *Refusal)
-	// Retires reports whether a succeeded operation of this kind retired the
-	// Device. Rebuild and retention read it.
-	Retires func(ops.Operation) bool
-	// Clears returns the hold a succeeded operation of this kind cleared, if
-	// any. Rebuild reads it to tell a settled unknown outcome from one that
-	// is still held.
-	Clears func(ops.Operation) *ops.HeldOperationReference
-}
-
-// settlesWith reports whether a success with this evidence settles the hold
-// it was admitted to settle.
-func (k *Kind) settlesWith(evidence []byte) bool {
-	return k.SettlesWith == nil || k.SettlesWith(evidence)
-}
-
-func (k *Kind) checksDiscovery(operation ops.Operation) bool {
-	return k.SkipsDiscovery == nil || !k.SkipsDiscovery(operation)
 }
 
 // ReasonSource is where a refusal reason is raised.
@@ -172,13 +111,6 @@ const (
 type Reason struct {
 	Name     string
 	RaisedBy ReasonSource
-}
-
-// SettleRule says a success of the owning kind settles a hold of Held. When
-// RequiresRetry is set, a DeviceRecovery with Retry must first authorize it.
-type SettleRule struct {
-	Held          string
-	RequiresRetry bool
 }
 
 // Admission is what a kind-specific check sees.
@@ -204,36 +136,7 @@ type Admission struct {
 	OfferedKnown bool
 }
 
-// RecoverySettleContext is what a held kind's settle hook sees. Hold carries
-// when the held operation ended (Since), its deadline and its admission
-// snapshot. A hold that rebuild created has Since set to the rebuild time,
-// and has no deadline or snapshot if the operation's status never recorded
-// them, so a hook must check both for nil. Device is read when the hook runs,
-// at admission of the recovery and again when it is applied.
-type RecoverySettleContext struct {
-	Hold     ops.RecoveryHold
-	Recovery *ops.DeviceRecovery
-	Device   *inventory.Device
-	Custody  *ops.DeviceCustody
-	Now      time.Time
-}
-
-// ApplyContext is what a non-effectful kind's Apply sees.
-type ApplyContext struct {
-	Operation ops.Operation
-	Custody   *ops.DeviceCustody
-	Device    *inventory.Device
-	Registry  *Registry
-	// Reader reads the provider project. Apply must not write.
-	Reader client.Reader
-	// ConfirmedFence is the lowest fence the serving sites report, and
-	// HighestFence the highest. Both are at least the operation's fence.
-	ConfirmedFence int64
-	HighestFence   int64
-	Now            time.Time
-}
-
-// Refusal is a named reason an operation was not admitted or applied.
+// Refusal is a named reason an operation was not admitted.
 type Refusal struct {
 	Reason  string
 	Message string
@@ -241,8 +144,7 @@ type Refusal struct {
 	// such as discovery that has not read the BMC lately. An operation on a
 	// queue row then waits in Pending with the reason, for at most Wait
 	// after it was created or the Device's last operation finished,
-	// whichever is later, and only then ends Failed. Rebuilt custody has no
-	// last operation, so the bound then counts from creation. A waiting
+	// whichever is later, and only then ends Failed. A waiting
 	// operation holds back later queued operations on the Device, as one
 	// waiting for current discovery does. Any other row's operation ends
 	// Failed at once. Zero never waits.
@@ -265,20 +167,16 @@ const (
 	// The shared admission reasons of #174, named as it names them, with
 	// the rule each refuses. NameMismatch and the outcome reasons below are
 	// this implementation's additions.
-	ReasonCustodyUnverified      = "CustodyUnverified"      // rule 1
 	ReasonCreatorNotPermitted    = "CreatorNotPermitted"    // rule 2
 	ReasonHolderMismatch         = "HolderMismatch"         // rule 2 or 3
 	ReasonOperationInProgress    = "OperationInProgress"    // rule 4
 	ReasonDeviceIdentityMismatch = "DeviceIdentityMismatch" // rule 5
 	ReasonSharedPublicKey        = "SharedPublicKey"
-	ReasonRecoveryHold           = "RecoveryHold"
 	ReasonNameMismatch           = "NameMismatch"
 	ReasonExpired                = "Expired"
 	ReasonSuperseded             = "Superseded"
 	ReasonWithdrawn              = "Withdrawn"
 	ReasonDeadlineExceeded       = "DeadlineExceeded"
-	ReasonSiteNotConfirmed       = "SiteNotConfirmed"
-	ReasonSiteUnknown            = "SiteCouldNotProve"
 	ReasonInvalidEvidence        = "InvalidEvidence"
 	ReasonUndeclared             = "UndeclaredReason"
 	ReasonSnapshotInvalid        = "SnapshotInvalid"
@@ -295,14 +193,14 @@ const (
 	ReasonBMCUnavailable    = "BMCUnavailable"
 	ReasonWorkerRunning     = "OlderWorkerRunning"
 	ReasonStale             = "Stale"
-	ReasonStepUnknown       = "StepOutcomeUnknown"
+	ReasonStepFailed        = "StepFailed"
 )
 
 // sharedReasons are the reasons every kind may raise.
 var sharedReasons = []string{ReasonUnsupportedKind, ReasonInputMismatch, ReasonCredentialMissing, ReasonPinNotApproved, ReasonPublicKeyMismatch,
-	ReasonNotEnrolled, ReasonBMCUnavailable, ReasonWorkerRunning, ReasonStale, ReasonStepUnknown, ReasonCustodyUnverified, ReasonCreatorNotPermitted, ReasonHolderMismatch, ReasonOperationInProgress, ReasonDeviceIdentityMismatch,
-	ReasonSharedPublicKey, ReasonRecoveryHold, ReasonNameMismatch, ReasonExpired, ReasonSuperseded, ReasonWithdrawn, ReasonDeadlineExceeded,
-	ReasonSiteNotConfirmed, ReasonSiteUnknown, ReasonInvalidEvidence, ReasonUndeclared, ReasonSnapshotInvalid}
+	ReasonNotEnrolled, ReasonBMCUnavailable, ReasonWorkerRunning, ReasonStale, ReasonStepFailed, ReasonCreatorNotPermitted, ReasonHolderMismatch, ReasonOperationInProgress, ReasonDeviceIdentityMismatch,
+	ReasonSharedPublicKey, ReasonNameMismatch, ReasonExpired, ReasonSuperseded, ReasonWithdrawn, ReasonDeadlineExceeded,
+	ReasonInvalidEvidence, ReasonUndeclared, ReasonSnapshotInvalid}
 
 var reasonPattern = regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,62}$`)
 
@@ -364,12 +262,6 @@ func (r *Registry) Register(kind Kind) error {
 	if kind.ProvesSuccess != nil && !kind.EvidenceRequired {
 		return fmt.Errorf("%s: proof of success needs required evidence", name)
 	}
-	if !kind.Effectful && kind.Apply == nil {
-		return fmt.Errorf("%s: a non-effectful kind needs Apply", name)
-	}
-	if kind.Effectful && kind.SkipsDiscovery != nil {
-		return fmt.Errorf("%s: a kind that can reach the server always checks discovery", name)
-	}
 	if _, ok := r.kinds[name]; ok {
 		return fmt.Errorf("%s is already registered", name)
 	}
@@ -429,24 +321,14 @@ func (r *Registry) Declared(kind, reason string, source ReasonSource) bool {
 	})
 }
 
-// declaredRefusal returns the refusal unchanged when the kind, or the held
-// kind whose settle hook it came through, declared its reason, and
-// UndeclaredReason otherwise. Every recorded reason is one a kind registered.
-func (r *Registry) declaredRefusal(kind, held string, refusal *Refusal) *Refusal {
-	if refusal == nil || r.Declared(kind, refusal.Reason, RaisedByCoordinator) || (held != "" && r.Declared(held, refusal.Reason, RaisedByCoordinator)) {
+// declaredRefusal returns the refusal unchanged when the kind declared its
+// reason, and UndeclaredReason otherwise. Every recorded reason is one a kind
+// registered.
+func (r *Registry) declaredRefusal(kind string, refusal *Refusal) *Refusal {
+	if refusal == nil || r.Declared(kind, refusal.Reason, RaisedByCoordinator) {
 		return refusal
 	}
 	return refuse(ReasonUndeclared, "%s refused with %s, which it does not declare", kind, refusal.Reason)
-}
-
-// settleHookKind is the held kind whose settle hook may refuse through this
-// operation: only a non-effectful kind admitted to decide a hold, such as a
-// DeviceRecovery, calls one. Any other kind's refusals must be its own.
-func settleHookKind(kind *Kind, row Rule, custody *ops.DeviceCustody) string {
-	if hold := custody.Spec.RecoveryHold; hold != nil && !kind.Effectful && row.Hold == HoldRequired {
-		return hold.Kind
-	}
-	return ""
 }
 
 // Kinds returns every registered kind, sorted by name.

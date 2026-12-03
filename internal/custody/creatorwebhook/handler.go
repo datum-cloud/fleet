@@ -20,16 +20,14 @@ import (
 	iam "go.miloapis.com/milo/pkg/apis/iam/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
-	strictjson "sigs.k8s.io/json"
 )
 
 // Path is where the handler is served.
 const Path = "/validate-operation-creator"
 
 // Resources are the operation plurals whose creator the webhook governs.
-var Resources = []string{"deviceinstallations", "devicewipes", "devicepoweroperations", "devicerecoveries", "devicecommissionings", "devicecommissioningplans", "devicecommissioningplanapprovals"}
+var Resources = []string{"deviceinstallations", "devicewipes", "devicepoweroperations", "devicecommissionings", "devicecommissioningplans", "devicecommissioningplanapprovals"}
 
 // Handler admits creates whose creator is the caller and updates that leave
 // the creator unchanged.
@@ -97,18 +95,6 @@ func (h *Handler) Handle(_ context.Context, request admission.Request) admission
 		// A caller without a UID must leave spec.creator.uid unset.
 		if creator == nil || creator.Username != request.UserInfo.Username || creator.UID != request.UserInfo.UID {
 			return admission.Denied("spec.creator must be the authenticated caller's username, and UID when it has one")
-		}
-		if request.Resource.Resource == "devicecommissioningplanapprovals" {
-			var approval ops.DeviceCommissioningPlanApproval
-			if violations, err := strictjson.UnmarshalStrict(request.Object.Raw, &approval); err != nil || len(violations) != 0 {
-				return admission.Denied("invalid commissioning approval")
-			}
-			if binding := approval.Spec.RunningHostSSH; binding != nil {
-				group := "fleet.datumapis.com:running-host-owner:" + name + ":" + binding.Cell
-				if len(validation.IsDNS1123Subdomain(name)) != 0 || len(validation.IsDNS1123Label(binding.Cell)) != 0 || !slices.Contains(request.UserInfo.Groups, group) {
-					return admission.Denied("a running host binding requires authenticated owner authority for the provider project and cell")
-				}
-			}
 		}
 		return admission.Allowed("the creator is the caller")
 	case admissionv1.Update:

@@ -131,10 +131,10 @@ func coordinate(ctx context.Context, config *rest.Config, registry *custody.Regi
 	if err != nil {
 		return err
 	}
-	sites := &delivery.Sites{Sites: map[string]delivery.Site{siteName: remote}, Devices: map[string][]string{}}
+	sites := &delivery.Sites{Sites: map[string]delivery.Site{siteName: remote}, Devices: map[string]string{}}
 	for _, device := range devices {
 		if device = strings.TrimSpace(device); device != "" {
-			sites.Devices[device] = []string{siteName}
+			sites.Devices[device] = siteName
 		}
 	}
 	coordinator := &custody.Coordinator{Client: api, Registry: registry, Sites: sites, Config: custody.Config{Namespace: namespace, Principals: principals()}}

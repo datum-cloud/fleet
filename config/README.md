@@ -72,7 +72,7 @@ legacy management-cluster install and will be removed. See
 
 `config/components/device-operations` registers `DeviceCustody`, the Device
 operation kinds, `CleaningPolicy`, their ProtectedResources, the coordinator,
-requester, viewer, recovery operator, power operator and cleaning policy admin roles, and the
+requester, viewer, power operator and cleaning policy admin roles, and the
 creator and cleaning policy webhooks. `config/milo` includes all of it, and the
 `fleet-registration` server serves the webhooks at
 `/validate-operation-creator` and `/validate-cleaning-policy`. `config/milo-synthetic` includes the kinds,
@@ -125,7 +125,7 @@ transport-security design. The admin listener is disabled.
 
 The site keeps its store in memory and claims no volume. The store holds each
 Device's fence and its simulated server. A provider pod that restarts forgets
-them and any run in progress; a `DeviceRecovery` restores service to a Device.
+them and any run in progress.
 It runs one replica with a `Recreate` strategy, because two provider pods would
 hold two stores. Do not scale it above one. Manager rollouts do not restart the
 provider. The site reads its token from the projected Secret
@@ -185,8 +185,7 @@ an approval no longer revokes a plan: delete or supersede the plan instead.
 Before upgrading an existing provider:
 
 1. Disable allocation on affected capacities and stop new commissioning submissions.
-   Keep the old coordinator and routes running until admitted work drains. Reconcile
-   unknown outcomes; do not replay them. Separately resolve pending requests before
+   Keep the old coordinator and routes running until admitted work drains. Separately resolve pending requests before
    restarting: the new coordinator may admit an old request without a new submission.
 2. Review all matching plans, including formerly unapproved plans. A still-current
    passing result can make capacity allocatable again without a new run if a deleted
@@ -262,7 +261,6 @@ Devices, namespace and people in the examples below.
            name: synthetic-burn-in
            digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
          duration: 1m
-     evidenceLifetime: 720h
    ```
 
 4. **Add hardware and firmware to the site enrollment.** The synthetic site

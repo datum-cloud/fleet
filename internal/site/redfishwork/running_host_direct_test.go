@@ -132,7 +132,7 @@ func TestRunningHostDirectSite(t *testing.T) {
 					t.Fatalf("wrong evidence: %+v", evidence)
 				}
 			case "forged":
-				if result.Phase != ops.PhaseOutcomeUnknown || len(result.Evidence) != 0 {
+				if result.Phase != ops.PhaseFailed || len(result.Evidence) != 0 {
 					t.Fatalf("unproven result: %+v", result)
 				}
 			default:
@@ -216,7 +216,6 @@ func (channelConn) SetWriteDeadline(time.Time) error { return nil }
 func TestRunningHostCellMemberNeedsItsOrigin(t *testing.T) {
 	work := &site.Work{}
 	work.Device = "default/server-example-001"
-	work.Snapshot.Extra = map[string]string{custody.PhysicalDeviceUIDKey: "uid"}
 	host := &RunningHost{Device: work.Device, UID: "uid"}
 	if host.admits(work) {
 		t.Fatal("a cell member without a callback origin was admitted")

@@ -71,21 +71,6 @@ func TestAdmissionPreconditions(t *testing.T) {
 		}
 	})
 
-	t.Run("1: Unverified custody refuses staff and holds provider operations pending", func(t *testing.T) {
-		e := e.sub(t)
-		device := fresh()
-		custody := e.custody(device.Name)
-		custody.Spec.State = ops.CustodyUnverified
-		if err := e.admin.Update(e.ctx, custody); err != nil {
-			t.Fatal(err)
-		}
-		e.sites.forget(device.Name)
-		staff := e.staffOp(device, "ok")
-		e.settle(device.Name)
-		e.requirePhase(staff, ops.PhaseFailed, ReasonCustodyUnverified)
-		e.requireUntouched(device.Name, custody.Spec.Fence)
-	})
-
 	t.Run("2: a creator and authority pair outside the table is refused", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh()

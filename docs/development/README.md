@@ -499,7 +499,7 @@ has no Kubernetes API credential or RBAC grants. A NetworkPolicy restricts acces
 to same-namespace manager pods, and the admin listener stays disabled.
 The site store is the provider's memory and the overlay claims no volume. A
 provider pod that restarts forgets its fences, its simulated servers and any
-run in progress; a `DeviceRecovery` restores service to a Device. A `Recreate`
+run in progress. A `Recreate`
 rollout avoids two provider pods at once. This remains synthetic API
 validation, not production provider qualification. The overlay needs imported
 records and two new credentials; see the [deployment and migration
@@ -667,7 +667,7 @@ real site's. With `--discover`, the process also writes fixture discovery for it
 enrolled Devices, as BMC discovery would. Fixture access checks the enrollment
 against the snapshot, with no BMC. The site store is the process's memory. A
 simulator that restarts forgets its fences, its simulated servers and any run
-in progress, and a `DeviceRecovery` restores service to a Device.
+in progress.
 
 The runtime listener defaults to loopback, and the admin listener of the earlier
 simulator is gone. Request bodies, identifiers, headers, and server timeouts are

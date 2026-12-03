@@ -45,7 +45,7 @@ if tool == 'docker':
 if tool == 'kubectl' and 'exec' in a and 'deploy/fleet-site' in a:
     if 'store' in a:
         steps = ['prepare-disk', 'installer-network', 'installer-start']
-        print(json.dumps({'device': 'fleet-provider/synthetic-device-central-01', 'fence': 3, 'stopped': 3,
+        print(json.dumps({'device': 'fleet-provider/synthetic-device-central-01', 'fence': 3,
               'journal': [{'operation': 'install-op-1', 'fence': 3, 'step': s, 'state': 'Done', 'at': '2026-01-01T00:00:00Z'} for s in steps],
               'records': {}, 'results': []})); sys.exit(0)
 # CI mode runs the same read-only host probes on the runner itself (sh -c).
@@ -84,7 +84,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     good_root = tmp / 'good'; (good_root / 'cmd/fleet-multiplane').mkdir(parents=True)
     markers = ['seed', 'commission', 'allocate', 'admit-install', 'install', 'release', 'release-b', 'reuse', 'coordinator', 'image', 'site', 'store', 'boot-denials',
-               'admit-install-b', 'recovery-mismatch', 'probe-unallocatable', 'tenant-isolation']
+               'admit-install-b', 'tenant-isolation']
     (good_root / 'cmd/fleet-multiplane/main.go').write_text(' '.join('"%s"' % m for m in markers) + ' multiplane.ErrLocationNotServed "redfish-probe" redfish.NewPinnedClient')
     bad_root = tmp / 'bad'; (bad_root / 'cmd/fleet-multiplane').mkdir(parents=True)
     (bad_root / 'cmd/fleet-multiplane/main.go').write_text(' '.join('"%s"' % m for m in markers))
@@ -308,16 +308,15 @@ with tempfile.TemporaryDirectory() as tmp:
     order = ['custody-crd-rules', 'import-inert', 'staff-access', 'commission-dispatch', 'commission', 'commission-settle', 'allocate', 'verify-contention', 'tenant-isolation', 'admit-install', 'await-delivery', 'partition', 'dispatch', 'complete',
              'partition-readiness', 'heal', 'install', 'install-repeat',
              'reflection-faults', 'release', 'release-status-a',
-             'reuse', 'reuse-status', 'delivery-faults', 'deadline-admit', 'machine-delete', 'deadline-hold', 'release-b', 'deadline-settled', 'release-status-b',
+             'reuse', 'reuse-status', 'delivery-faults', 'deadline-admit', 'machine-delete', 'deadline-failed', 'release-b', 'deadline-released', 'release-status-b',
              'wrong-location', 'boot-denials', 'flux-final', 'evidence']
     positions = [sequence.find(' ' + name + ' ') for name in order]
     check('acceptance phase order', all(p >= 0 for p in positions) and positions == sorted(positions), str(list(zip(order, positions))))
-    # Pull request runs split each suite; nightly and manual runs default to
-    # the all group, so release follows the Flux disruptions somewhere in CI.
+    # Every CI run takes each suite in the all group.
     workflow = (root / '.github/workflows/multiplane-acceptance.yml').read_text()
-    check('pull requests split, nightly and manual runs combine',
-          "(github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.groups == 'split')) && '[{\"mode\":\"localvm\",\"group\":\"flux\"},{\"mode\":\"localvm\",\"group\":\"release\"},{\"mode\":\"redfish\",\"group\":\"flux\"},{\"mode\":\"redfish\",\"group\":\"release\"},{\"mode\":\"media\",\"group\":\"all\"}]' || '[{\"mode\":\"localvm\",\"group\":\"all\"},{\"mode\":\"redfish\",\"group\":\"all\"},{\"mode\":\"media\",\"group\":\"all\"}]') }}" in workflow
-          and 'options: [all, split]\n        default: all' in workflow and "if: always() && matrix.group != 'flux'" in workflow
+    check('every CI run takes each suite in the all group',
+          "|| '[{\"mode\":\"localvm\",\"group\":\"all\"},{\"mode\":\"redfish\",\"group\":\"all\"},{\"mode\":\"media\",\"group\":\"all\"}]') }}" in workflow
+          and '"group":"flux"' not in workflow and '"group":"release"' not in workflow
           and '--group "$FLEET_MULTIPLANE_GROUP"' in workflow and '[ "$RESULT" = success ]' in workflow)
     # Each group gates exactly its scenarios in both suites; the rest run in every group.
     import re as _re
@@ -326,7 +325,7 @@ with tempfile.TemporaryDirectory() as tmp:
         blocks = {g: [l.split()[1] for l in b.strip().splitlines()] for g, b in _re.findall(r'^if runs (\w+); then\n(.*?)^fi$', text, _re.M | _re.S)}
         check(suite + ' flux group', 'flux' not in blocks, str(blocks.get('flux')))
         check(suite + ' release group', blocks.get('release') == ['reflection-faults', 'release', 'release-status-a', 'reuse', 'reuse-status', 'delivery-faults', 'deadline-admit',
-                                                                  'machine-delete', 'deadline-hold', 'release-b', 'deadline-settled', 'release-status-b', 'wrong-location', 'boot-denials'],
+                                                                  'machine-delete', 'deadline-failed', 'release-b', 'deadline-released', 'release-status-b', 'wrong-location', 'boot-denials'],
               str(blocks.get('release')))
     for name in order:
         if name in ('custody-crd-rules', 'commission', 'allocate', 'admit-install', 'install', 'install-repeat', 'release', 'reuse', 'release-b', 'reflection-faults', 'evidence'):

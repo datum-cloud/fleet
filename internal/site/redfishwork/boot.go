@@ -70,7 +70,7 @@ func (b BootServer) open(key, token string) (Boot, bool) {
 		if json.Unmarshal(record.Data, &boot) != nil || Key(boot.Operation) != key || len(boot.Token) != 64 || subtle.ConstantTimeCompare([]byte(token), []byte(boot.Token)) != 1 || boot.Phase == "" || boot.Closed || !b.now().Before(boot.Expires) {
 			continue
 		}
-		if fence, _, err := b.Store.Peek(record.Device); err == nil && fence == boot.Fence {
+		if fence, err := b.Store.Peek(record.Device); err == nil && fence == boot.Fence {
 			return boot, true
 		}
 	}

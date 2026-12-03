@@ -52,7 +52,7 @@ for crd in installations machineallocations machinecapacities machineclasses mac
     exit 1
   fi
 done
-for crd in devices devicecustodies deviceinstallations devicewipes devicepoweroperations devicerecoveries devicecommissionings devicecommissioningplans devicecommissioningplanapprovals cleaningpolicies sealedpayloads; do
+for crd in devices devicecustodies deviceinstallations devicewipes devicepoweroperations devicecommissionings devicecommissioningplans devicecommissioningplanapprovals cleaningpolicies sealedpayloads; do
   if kubectl --context "$context" get crd "$crd.fleet.datumapis.com" >/dev/null 2>&1; then
     echo "fixed Fleet CRD $crd already exists; use a fresh dedicated kind cluster" >&2
     exit 1
@@ -184,7 +184,7 @@ test "$(kubectl --context "$context" -n fleet-project-b get machine allocation -
 
 for project in fleet-project-a fleet-project-b; do
   subject="system:serviceaccount:$project:default"
-  for resource in devicecustodies deviceinstallations devicewipes devicepoweroperations devicerecoveries devicecommissionings devicecommissioningplans devicecommissioningplanapprovals machineallocations sealedpayloads; do
+  for resource in devicecustodies deviceinstallations devicewipes devicepoweroperations devicecommissionings devicecommissioningplans devicecommissioningplanapprovals machineallocations sealedpayloads; do
     for verb in get list watch create update patch delete; do
       if [ "$(kubectl --context "$context" auth can-i "$verb" "$resource" --as="$subject" -n fleet-provider)" != "no" ]; then
         echo "$subject unexpectedly has $verb access to $resource" >&2

@@ -336,7 +336,7 @@ func TestWriteOrderCrashRecovery(t *testing.T) {
 				e.settle(device.Name)
 				status := e.requirePhase(operation, ops.PhaseSucceeded, "")
 				custody := e.custody(device.Name)
-				if custody.Spec.Fence != before+1 || custody.Spec.Holder.Type != ops.HolderNone || custody.Spec.ActiveOperation != nil || custody.Spec.RejectedResults != nil || status.Fence != before+1 || evidenceOf(t, status.Evidence.Raw).After != "On" {
+				if custody.Spec.Fence != before+1 || custody.Spec.Holder.Type != ops.HolderNone || custody.Spec.ActiveOperation != nil || status.Fence != before+1 || evidenceOf(t, status.Evidence.Raw).After != "On" {
 					t.Fatalf("after recovery: custody %+v status %+v", custody.Spec, status)
 				}
 			})

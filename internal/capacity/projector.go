@@ -106,7 +106,7 @@ func (p *Projector) Evaluate(ctx context.Context, capacity *metal.MachineCapacit
 
 func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity) (custody.CapacityInputs, error) {
 	now := p.now()
-	in := custody.CapacityInputs{Generation: capacity.Generation, Now: now, AllocationPolicyEnabled: capacity.Spec.AllocationPolicy == "Enabled" && capacity.DeletionTimestamp.IsZero()}
+	in := custody.CapacityInputs{Generation: capacity.Generation, AllocationPolicyEnabled: capacity.Spec.AllocationPolicy == "Enabled" && capacity.DeletionTimestamp.IsZero()}
 	resolve := p.Cleaning
 	if resolve == nil {
 		resolve = Unresolved

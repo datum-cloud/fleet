@@ -557,7 +557,7 @@ func (m *MediaServer) windowStatus(w http.ResponseWriter, request *http.Request,
 }
 
 // deviceStatus covers every window the service ever opened for the Device,
-// so release also covers windows of earlier, held operations.
+// so release also covers windows of earlier operations.
 func (m *MediaServer) deviceStatus(w http.ResponseWriter, request *http.Request, device string) {
 	paths, err := filepath.Glob(filepath.Join(m.Root, "windows", "*.json"))
 	if err != nil {

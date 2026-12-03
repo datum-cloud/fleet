@@ -58,8 +58,8 @@ const (
 	PowerStatePaused      ObservedPowerState = "Paused"
 )
 
-// Settled reports whether the state is one a power result or a recovery can
-// rest on: On or Off.
+// Settled reports whether the state is one a power result can rest on: On
+// or Off.
 func (s ObservedPowerState) Settled() bool { return s == PowerStateOn || s == PowerStateOff }
 
 // ResetEvidence is how the worker proved a restart or power cycle happened.

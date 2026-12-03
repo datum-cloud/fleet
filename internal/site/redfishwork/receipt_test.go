@@ -3,12 +3,13 @@ package redfishwork
 import (
 	"context"
 	"encoding/json"
-	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
-	"go.datum.net/fleet/internal/site"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/site"
 )
 
 func TestReceiptObservations(t *testing.T) {

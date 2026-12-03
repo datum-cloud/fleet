@@ -17,9 +17,9 @@ config = state / 'provider' / 'bootstrap-project.json'
 # creates no namespace, because a project API may not run a namespace
 # controller to finish deleting one.
 namespace = 'fleet-rules'
-objects = (('devicerecovery', 'rules-recovery'), ('devicecustody', 'server-example-001'), ('devicecommissioning', 'rules-commissioning'),
+objects = (('devicecustody', 'server-example-001'), ('devicecommissioning', 'rules-commissioning'),
            ('devicecommissioningplanapproval', 'rules-plan-0123456789abcdef'), ('devicecommissioningplan', 'rules-plan'))
-names = ('devicecustodies', 'deviceinstallations', 'devicewipes', 'devicepoweroperations', 'devicerecoveries', 'devicecommissionings', 'devicecommissioningplans',
+names = ('devicecustodies', 'deviceinstallations', 'devicewipes', 'devicepoweroperations', 'devicecommissionings', 'devicecommissioningplans',
          'devicecommissioningplanapprovals')
 DIGEST = 'sha256:' + '0' * 64
 
@@ -68,32 +68,9 @@ try:
     envelope = {'creator': {'username': 'staff-example', 'uid': 'staff-example-uid'},
                 'deviceRef': {'name': 'server-example-001'},
                 'authority': {'serviceRequest': {'reason': 'synthetic rule check'}}}
-    recovery = {'apiVersion': 'fleet.datumapis.com/v1alpha1', 'kind': 'DeviceRecovery',
-                'metadata': {'name': 'rules-recovery', 'namespace': namespace},
-                'spec': dict(envelope, decision='Settle', hold={'kind': 'DeviceWipe', 'name': 'alloc-example-wipe-1', 'fence': 3},
-                             evidence={'observedAt': '2026-01-02T03:04:05Z', 'summary': 'synthetic'})}
-    apply(recovery)
-    refused('an operation spec is immutable after create', '-n', namespace, 'patch', 'devicerecovery', 'rules-recovery',
-            '--type=merge', '-p', json.dumps({'spec': {'decision': 'Retry'}}))
-    refused('an operation spec is immutable after create', '-n', namespace, 'patch', 'devicerecovery', 'rules-recovery',
-            '--type=merge', '-p', json.dumps({'spec': {'creator': {'username': 'someone-else'}}}))
-    for phase in ('Pending', 'Admitted', 'Verifying'):
-        if status('devicerecovery', 'rules-recovery', phase).returncode != 0:
-            raise SystemExit('custody-crd-rules: a forward phase change was refused')
-    refused('operation phases move forward only', '-n', namespace, 'patch', 'devicerecovery', 'rules-recovery', '--subresource=status',
-            '--type=merge', '-p', json.dumps({'status': {'phase': 'Admitted'}}))
-    if status('devicerecovery', 'rules-recovery', 'OutcomeUnknown').returncode != 0:
-        raise SystemExit('custody-crd-rules: ending OutcomeUnknown was refused')
-    refused('an ended phase is final', '-n', namespace, 'patch', 'devicerecovery', 'rules-recovery', '--subresource=status',
-            '--type=merge', '-p', json.dumps({'status': {'phase': 'Succeeded'}}))
-    both = json.loads(json.dumps(recovery))
-    both['metadata']['name'] = 'rules-both'
-    both['metadata']['namespace'] = namespace
-    both['spec']['authority'] = {'serviceRequest': {'reason': 'x'}, 'allocationRef': {'name': 'alloc-example'}}
-    refused('set exactly one of allocationRef and serviceRequest', 'create', '-f', '-', stdin=json.dumps(both))
     custody = {'apiVersion': 'fleet.datumapis.com/v1alpha1', 'kind': 'DeviceCustody',
                'metadata': {'name': 'server-example-001', 'namespace': namespace},
-               'spec': {'deviceRef': envelope['deviceRef'], 'state': 'Verified', 'holder': {'type': 'Retired'}, 'fence': 5}}
+               'spec': {'deviceRef': envelope['deviceRef'], 'holder': {'type': 'Retired'}, 'fence': 5}}
     apply(custody)
     refused('the fence never decreases', '-n', namespace, 'patch', 'devicecustody', 'server-example-001',
             '--type=merge', '-p', json.dumps({'spec': {'fence': 4}}))
@@ -113,12 +90,11 @@ try:
     plan = {'apiVersion': 'fleet.datumapis.com/v1alpha1', 'kind': 'DeviceCommissioningPlan',
             'metadata': {'name': 'rules-plan', 'namespace': namespace},
             'spec': {'creator': envelope['creator'], 'deviceSelector': {'matchLabels': {'example.com/model': 'example'}},
-                     'content': content, 'evidenceLifetime': '24h'}}
+                     'content': content}}
     apply(plan)
     refused('the spec is immutable after create', '-n', namespace, 'patch', 'devicecommissioningplan', 'rules-plan',
-            '--type=merge', '-p', json.dumps({'spec': {'evidenceLifetime': '48h'}}))
+            '--type=merge', '-p', json.dumps({'spec': {'supersedes': ['rules-plan-other']}}))
     refused('a plan must select Devices', 'create', '-f', '-', stdin=json.dumps(copy(plan, 'rules-plan-unselective', deviceSelector={})))
-    refused('evidence stays current from 1 hour to 365 days', 'create', '-f', '-', stdin=json.dumps(copy(plan, 'rules-plan-lifetime', evidenceLifetime='30m')))
     refused('burn-in runs from 1 minute to 24 hours', 'create', '-f', '-',
             stdin=json.dumps(copy(plan, 'rules-plan-burn-in', content=dict(content, burnIn=dict(content['burnIn'], duration='25h')))))
     refused("a plan's name leaves room for its approval's suffix", 'create', '-f', '-', stdin=json.dumps(copy(plan, 'p' * 237)))
@@ -134,6 +110,8 @@ try:
                      'spec': dict(envelope, plan={'name': 'rules-plan', 'generation': 1, 'digest': DIGEST,
                                                   'approval': 'rules-plan-0123456789abcdef', 'content': content})}
     apply(commissioning)
+    refused('set exactly one of allocationRef and serviceRequest', 'create', '-f', '-',
+            stdin=json.dumps(copy(commissioning, 'rules-both', authority={'serviceRequest': {'reason': 'x'}, 'allocationRef': {'name': 'alloc-example'}})))
     refused('an operation spec is immutable after create', '-n', namespace, 'patch', 'devicecommissioning', 'rules-commissioning',
             '--type=merge', '-p', json.dumps({'spec': {'authority': {'serviceRequest': {'reason': 'changed'}}}}))
     refused('burn-in runs from 1 minute to 24 hours', 'create', '-f', '-',

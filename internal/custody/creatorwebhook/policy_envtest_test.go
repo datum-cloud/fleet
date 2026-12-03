@@ -84,11 +84,10 @@ func TestStandaloneCreatorPolicyAgainstAPIServer(t *testing.T) {
 		}
 		return api
 	}
-	recovery := func(creator ops.Creator) *ops.DeviceRecovery {
-		return &ops.DeviceRecovery{ObjectMeta: metav1.ObjectMeta{GenerateName: "recovery-", Namespace: "default"}, Spec: ops.DeviceRecoverySpec{
-			OperationEnvelope: ops.OperationEnvelope{Creator: creator, DeviceRef: ops.DeviceReference{Name: "server-example-001"}, Authority: ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "settle"}}},
-			Decision:          ops.DecisionSettle, Hold: &ops.HeldOperationReference{Kind: "DeviceWipe", Name: "alloc-example-wipe-1", Fence: 3},
-			Evidence: ops.RecoveryEvidence{ObservedAt: metav1.NewTime(time.Now()), Summary: "observed"},
+	power := func(creator ops.Creator) *ops.DevicePowerOperation {
+		return &ops.DevicePowerOperation{ObjectMeta: metav1.ObjectMeta{GenerateName: "power-", Namespace: "default"}, Spec: ops.DevicePowerOperationSpec{
+			OperationEnvelope: ops.OperationEnvelope{Creator: creator, DeviceRef: ops.DeviceReference{Name: "server-example-001"}, Authority: ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "service"}}},
+			Action:            ops.PowerOn, ExpectedSystemUUID: "00000000-0000-4000-8000-000000000001",
 		}}
 	}
 	staff := actor("staff-example", "staff-example-uid")
@@ -97,7 +96,7 @@ func TestStandaloneCreatorPolicyAgainstAPIServer(t *testing.T) {
 	ctx := context.Background()
 	// The policy may take a moment to engage.
 	deadline := time.Now().Add(15 * time.Second)
-	for !apierrors.IsInvalid(staff.Create(ctx, recovery(ops.Creator{Username: "probe", UID: "probe"}), client.DryRunAll)) {
+	for !apierrors.IsInvalid(staff.Create(ctx, power(ops.Creator{Username: "probe", UID: "probe"}), client.DryRunAll)) {
 		if time.Now().After(deadline) {
 			t.Fatal("creator policy did not engage")
 		}
@@ -117,7 +116,7 @@ func TestStandaloneCreatorPolicyAgainstAPIServer(t *testing.T) {
 	}
 	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {
-			err := test.caller.Create(ctx, recovery(test.creator), client.DryRunAll)
+			err := test.caller.Create(ctx, power(test.creator), client.DryRunAll)
 			if test.allowed && err != nil {
 				t.Fatalf("refused: %v", err)
 			}

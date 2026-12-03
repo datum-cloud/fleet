@@ -203,7 +203,7 @@ func TestAssignmentRoundTrip(t *testing.T) {
 	if err != nil || len(held) != 1 || held[0].Result.Phase != ops.PhaseSucceeded || held[0].Result.Fence != 3 || held[0].Device != device {
 		t.Fatalf("results = %+v, %v", held, err)
 	}
-	if report, _, _ := f.hub.Fence(f.ctx, device); report.Seen != 3 || report.Stopped != 3 {
+	if report, _, _ := f.hub.Fence(f.ctx, device); report.Seen != 3 {
 		t.Fatalf("fence after the wipe = %+v", report)
 	}
 	if err := f.hub.Forget(f.ctx, held[0]); err != nil {
@@ -219,36 +219,6 @@ func TestAssignmentRoundTrip(t *testing.T) {
 	}
 }
 
-func TestPhysicalReflectionKeepsWorkerAssignmentDigest(t *testing.T) {
-	for _, sameRoute := range []bool{false, true} {
-		fixture := newFixture(t)
-		assignment := fixture.wipe(3, "reused")
-		assignment.Snapshot.Extra = map[string]string{custody.PhysicalRouteKey: "original"}
-		digest, err := assignment.Digest()
-		if err != nil {
-			t.Fatal(err)
-		}
-		result, err := fixture.runner.Run(fixture.ctx, assignment)
-		if err != nil || result.AssignmentDigest != digest {
-			t.Fatalf("worker result: %+v, %v", result, err)
-		}
-		if !sameRoute {
-			assignment.Snapshot.Extra[custody.PhysicalRouteKey] = "replacement"
-		}
-		if err := fixture.hub.Deliver(fixture.ctx, assignment, nil); err != nil {
-			t.Fatal(err)
-		}
-		fixture.fed.sync()
-		fixture.observe()
-		held, err := fixture.hub.Results(fixture.ctx)
-		if err != nil || (sameRoute && (len(held) != 1 || held[0].Result.AssignmentDigest != digest)) || (!sameRoute && len(held) != 0) {
-			t.Fatalf("same route %v: %+v, %v", sameRoute, held, err)
-		}
-	}
-}
-
-// TestReflectionIsRejectedUnlessItIsThisCellsObservation covers each way a
-// reflected status can be stale, foreign or for other inputs.
 func TestReflectionIsRejectedUnlessItIsThisCellsObservation(t *testing.T) {
 	cases := map[string]func(*HubStatus, *Spec){
 		"another cluster":  func(s *HubStatus, _ *Spec) { s.Reflected[0].ClusterName = "cell-example-b" },
@@ -703,7 +673,7 @@ func TestTheSiteProcessRunsAndReportsItsCellsHandoffs(t *testing.T) {
 				}
 				return
 			}
-			if len(held) != 1 || held[0].Result.Phase != ops.PhaseSucceeded || held[0].Result.Fence != 3 || fence.Seen != 3 || fence.Stopped != 3 {
+			if len(held) != 1 || held[0].Result.Phase != ops.PhaseSucceeded || held[0].Result.Fence != 3 || fence.Seen != 3 {
 				t.Fatalf("results %+v, fence %+v", held, fence)
 			}
 		})

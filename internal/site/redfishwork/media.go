@@ -407,26 +407,21 @@ func (c Config) runMedia(ctx context.Context, work *site.Work, spec ops.DeviceIn
 	if errors.Is(err, ErrMediaStale) || errors.Is(err, ErrMediaUnauthorized) {
 		// The media service refused the window outright, so it holds no
 		// window and no BMC can fetch the config medium: delete it, with
-		// its report token, now. If the journal shows no BMC step either,
-		// nothing reached the server and the operation fails; any BMC step
-		// leaves it unknown.
+		// its report token, now, and fail the operation.
 		if deleteErr := work.Store().DeleteRecord(work.Device, mediaConfigs, work.Key()); deleteErr != nil {
 			return nil, errors.Join(err, deleteErr)
 		}
-		if !bmcStepJournaled(work) {
-			return nil, &site.Unsent{Refusal: &custody.Refusal{Reason: custody.ReasonMediaWindowRefused, Message: err.Error()}}
-		}
-		return nil, err
+		return nil, &custody.Refusal{Reason: custody.ReasonMediaWindowRefused, Message: err.Error()}
 	}
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
-		// Every path into an unknown outcome tries to undo delivery: close
-		// the windows, delete the config medium and eject what is
-		// inserted. That attempt is never release proof. A worker stopped
-		// from outside leaves delivery for its replacement, and one a newer
-		// fence stopped cannot send anything.
+		// Every failure tries to undo delivery: close the windows, delete
+		// the config medium and eject what is inserted. That attempt is
+		// never release proof. A worker stopped from outside leaves
+		// delivery as it is, and one a newer fence stopped cannot send
+		// anything.
 		if err != nil && (ctx.Err() == nil || site.DeadlinePassed(ctx)) {
 			undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 			defer cancel()
@@ -550,7 +545,7 @@ func (c Config) prepareMedia(ctx context.Context, work *site.Work, media *mediaC
 		return err
 	}
 	// Power on is sent once. After a lost response any sign that the boot
-	// began counts, and no sign leaves the outcome unknown.
+	// began counts, and no sign fails the step.
 	return work.Step(ctx, site.Step{
 		Name:    "media-installer-power-on",
 		Payload: powerOn{RequestedAt: c.now().UTC()},
@@ -806,22 +801,6 @@ func minTime(a, deadline time.Time) time.Time {
 		return deadline.UTC()
 	}
 	return a.UTC()
-}
-
-// bmcStepJournaled reports whether the journal holds any step of this
-// operation other than opening its media window, the only step that goes to
-// the media service rather than the BMC.
-func bmcStepJournaled(work *site.Work) bool {
-	journal, err := work.Store().Journal(work.Device)
-	if err != nil {
-		return true
-	}
-	for _, entry := range journal {
-		if entry.Operation == work.Key() && entry.Step != "media-window" {
-			return true
-		}
-	}
-	return false
 }
 
 // reportOrigin is where the installed OS posts its report: the site's

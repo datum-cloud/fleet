@@ -19,13 +19,11 @@ import (
 )
 
 // PowerProjector is the only writer of Machine status.power. It reads the
-// custody of the Machine's allocation in the provider project: while a
-// recovery hold exists, or custody is unverified, power is Unknown, because
-// nothing proves what the server did. Otherwise it is the newer of the power
-// state the Device's last discovery observed and the state custody's last
-// succeeded power operation proved. When an operation that may have changed
-// power, other than a recovery, finished after discovery's read and proved no
-// power state, power is Unknown until discovery reads it again. A Machine
+// custody of the Machine's allocation in the provider project. Power is the
+// newer of the power state the Device's last discovery observed and the
+// state custody's last succeeded power operation proved. When an operation
+// finished after discovery's read and proved no power state, as a failed
+// one does, power is Unknown until discovery reads it again. A Machine
 // without an active allocation reports no power.
 type PowerProjector struct {
 	Client  client.Client
@@ -97,7 +95,7 @@ func power(ctx context.Context, provider client.Reader, namespace string, machin
 	} else if err != nil {
 		return nil, err
 	}
-	if state.Spec.RecoveryHold != nil || state.Spec.State != ops.CustodyVerified || state.Labels[ops.LabelDeviceUID] != current.Labels[fleetv1.LabelDeviceUID] {
+	if state.Labels[ops.LabelDeviceUID] != current.Labels[fleetv1.LabelDeviceUID] {
 		return unknown, nil
 	}
 	device := &inventory.Device{}
@@ -129,7 +127,7 @@ func power(ctx context.Context, provider client.Reader, namespace string, machin
 	// An operation that finished after discovery's read, and proved no power
 	// state, may have changed power since: discovery no longer shows it. A
 	// tie in the one-second timestamps cannot be ordered, so it counts too.
-	if last := state.Spec.LastResult; last != nil && last.Kind != "DeviceRecovery" && !last.FinishedAt.Before(&observed) {
+	if last := state.Spec.LastResult; last != nil && !last.FinishedAt.Before(&observed) {
 		return unknown, nil
 	}
 	return result, nil
@@ -153,7 +151,7 @@ func provenPower(state *ops.DeviceCustody) *ops.PowerObservation {
 func Chain(handlers ...Handler) Handler {
 	return HandlerFunc(func(ctx context.Context, request ProjectRequest) Outcome {
 		for _, handler := range handlers {
-			if outcome := handler.ReconcileEvent(ctx, request); outcome.RetryError != nil || outcome.Deadline.Mode != DeadlineUnchanged {
+			if outcome := handler.ReconcileEvent(ctx, request); outcome.RetryError != nil {
 				return outcome
 			}
 		}

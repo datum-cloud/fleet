@@ -10,25 +10,20 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-const (
-	verifyPoll   = 5 * time.Second
-	maxConflicts = 8
-)
+const maxConflicts = 8
 
 var (
 	// ErrStaleFence means the result's fence or operation does not match
-	// the active operation. The site deletes its copy; custody records the
-	// rejection for monitoring and never changes the holder for it.
+	// the active operation. The site deletes its copy; custody does not
+	// change.
 	ErrStaleFence = errors.New("result does not match the active operation's fence")
 	// ErrUnavailable means custody does not allow the holder change now.
 	ErrUnavailable = errors.New("custody does not allow this change")
@@ -39,12 +34,11 @@ var (
 // SiteResult is what a site reports for one operation. It always carries the
 // operation's fence.
 type SiteResult struct {
-	AssignmentDigest string                 `json:"assignmentDigest,omitempty"`
-	Site             string                 `json:"site"`
-	Device           string                 `json:"device"`
-	Operation        ops.OperationReference `json:"operation"`
-	Fence            int64                  `json:"fence"`
-	// Phase is Dispatched, Verifying, Succeeded, Failed or OutcomeUnknown.
+	Site      string                 `json:"site"`
+	Device    string                 `json:"device"`
+	Operation ops.OperationReference `json:"operation"`
+	Fence     int64                  `json:"fence"`
+	// Phase is Dispatched, Verifying, Succeeded or Failed.
 	Phase   ops.Phase `json:"phase"`
 	Reason  string    `json:"reason,omitempty"`
 	Message string    `json:"message,omitempty"`
@@ -100,9 +94,9 @@ func OperationKey(reference ops.OperationReference, fence int64) string {
 const maxOperationKey = 128
 
 // AcceptResult records a site result in custody. A result whose fence or
-// operation does not match the active operation is rejected and recorded as
-// a rejected fence; ErrStaleFence is returned either way, so the site
-// deletes its copy.
+// operation does not match the active operation changes nothing and returns
+// ErrStaleFence, so the site deletes its copy. A final result whose evidence
+// is missing or invalid ends the operation Failed with InvalidEvidence.
 func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error {
 	// The evidence hook validates against the operation it is for. It is
 	// read only when there is evidence to check; a result for an
@@ -127,34 +121,9 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 		if last := spec.LastResult; active == nil && last != nil && last.OperationReference == result.Operation && last.Fence == result.Fence && last.Phase == result.Phase {
 			return errNoChange
 		}
-		matches := active != nil && active.OperationReference == result.Operation && active.Fence == result.Fence && kind != nil && kind.Effectful
-		if matches && (active.Snapshot.Extra[PhysicalRouteKey] != "" || result.AssignmentDigest != "") {
-			guard, ok := c.Sites.(interface {
-				MatchesResult(context.Context, *ops.DeviceCustody, ops.Operation, SiteResult) (bool, error)
-			})
-			matches = false
-			if ok {
-				current, _, err := c.get(ctx, active.OperationReference, active.Fence)
-				if err != nil {
-					return err
-				}
-				if current != nil {
-					operation = current
-					matches, err = guard.MatchesResult(ctx, custody, current, result)
-					if err != nil {
-						return err
-					}
-				}
-			}
-		}
-		if !matches {
+		if active == nil || active.OperationReference != result.Operation || active.Fence != result.Fence || kind == nil {
 			stale = true
-			count := int64(1)
-			if spec.RejectedResults != nil {
-				count = spec.RejectedResults.Count + 1
-			}
-			spec.RejectedResults = &ops.RejectedResults{Count: count, Last: ops.RejectedResult{Kind: result.Operation.Kind, Name: result.Operation.Name, Fence: result.Fence, Site: result.Site, RejectedAt: metav1.NewTime(c.now())}}
-			return nil
+			return errNoChange
 		}
 		switch result.Phase {
 		case ops.PhaseDispatched, ops.PhaseVerifying:
@@ -163,7 +132,7 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 			}
 			active.Phase = result.Phase
 			return nil
-		case ops.PhaseSucceeded, ops.PhaseFailed, ops.PhaseOutcomeUnknown:
+		case ops.PhaseSucceeded, ops.PhaseFailed:
 		default:
 			return fmt.Errorf("a site cannot report phase %q", result.Phase)
 		}
@@ -176,46 +145,32 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 		result.Reason, result.Message = reason, message
 		var evidence []byte
 		if result.Phase == ops.PhaseSucceeded && kind.EvidenceRequired && len(result.Evidence) == 0 {
-			c.holdUnknown(custody, *active, ReasonInvalidEvidence, "the kind requires evidence, and the site sent none", nil)
+			c.failActive(custody, *active, ReasonInvalidEvidence, "the kind requires evidence, and the site sent none")
 			return nil
 		}
 		if len(result.Evidence) != 0 {
 			if kind.Evidence == nil {
-				c.holdUnknown(custody, *active, ReasonInvalidEvidence, "the kind records no evidence, and the site sent some", nil)
+				c.failActive(custody, *active, ReasonInvalidEvidence, "the kind records no evidence, and the site sent some")
 				return nil
 			}
 			if operation == nil {
-				c.holdUnknown(custody, *active, ReasonInvalidEvidence, "the operation is missing, so its evidence cannot be checked", nil)
+				c.failActive(custody, *active, ReasonInvalidEvidence, "the operation is missing, so its evidence cannot be checked")
 				return nil
 			}
 			canonical, err := kind.Evidence(operation, result.Evidence)
 			if err != nil {
-				c.holdUnknown(custody, *active, ReasonInvalidEvidence, err.Error(), nil)
+				c.failActive(custody, *active, ReasonInvalidEvidence, err.Error())
 				return nil
 			}
 			evidence = canonical
 		}
 		if result.Phase == ops.PhaseSucceeded && kind.ProvesSuccess != nil {
 			if err := kind.ProvesSuccess(operation, evidence); err != nil {
-				c.holdUnknown(custody, *active, ReasonInvalidEvidence, "the evidence does not prove the success: "+err.Error(), evidence)
+				c.failActive(custody, *active, ReasonInvalidEvidence, "the evidence does not prove the success: "+err.Error())
 				return nil
 			}
 		}
-		switch result.Phase {
-		case ops.PhaseOutcomeUnknown:
-			reason := result.Reason
-			if reason == "" {
-				reason = ReasonSiteUnknown
-			}
-			c.holdUnknown(custody, *active, reason, result.Message, evidence)
-		case ops.PhaseFailed:
-			c.finishActive(custody, *active, ops.PhaseFailed, result.Reason, result.Message, evidence)
-		case ops.PhaseSucceeded:
-			if hold := spec.RecoveryHold; hold != nil && active.Settles != nil && *active.Settles == heldReference(*hold) && kind.settlesWith(evidence) {
-				spec.RecoveryHold = nil
-			}
-			c.finishActive(custody, *active, ops.PhaseSucceeded, result.Reason, result.Message, evidence)
-		}
+		c.finishActive(custody, *active, result.Phase, result.Reason, result.Message, evidence)
 		return nil
 	})
 	if err := ignoreNoChange(err); err != nil {
@@ -263,21 +218,18 @@ func (c *Coordinator) Claim(ctx context.Context, deviceName string, deviceUID ty
 		switch {
 		case inventory.LifecycleOf(device) != inventory.DeviceActive:
 			return fmt.Errorf("%w: the Device is not Active", ErrUnavailable)
-		case spec.State != ops.CustodyVerified:
-			return fmt.Errorf("%w: custody is Unverified", ErrUnavailable)
 		case spec.Holder.Type != ops.HolderNone:
 			return fmt.Errorf("%w: the holder is %s", ErrUnavailable, spec.Holder.Type)
-		case spec.RecoveryHold != nil, spec.ActiveOperation != nil:
-			return fmt.Errorf("%w: the Device is held or busy", ErrUnavailable)
+		case spec.ActiveOperation != nil:
+			return fmt.Errorf("%w: an operation is running on the Device", ErrUnavailable)
 		}
 		spec.Holder = ops.Holder{Type: ops.HolderAllocation, AllocationRef: &ops.LocalReference{Name: allocation}}
 		return nil
 	}))
 }
 
-// BeginRelease moves an allocated Device to Release with every gate open. A
-// hold moves with it, and an active operation keeps running under the same
-// fence.
+// BeginRelease moves an allocated Device to Release with every gate open. An
+// active operation keeps running under the same fence.
 func (c *Coordinator) BeginRelease(ctx context.Context, deviceName, allocation string) error {
 	return ignoreNoChange(c.update(ctx, deviceName, func(custody *ops.DeviceCustody) error {
 		spec := &custody.Spec
@@ -298,8 +250,7 @@ func (c *Coordinator) BeginRelease(ctx context.Context, deviceName, allocation s
 
 // CloseGate removes one release gate after the release controller reports
 // its evidence. A gate the coordinator does not know stays open. The Device
-// returns to None on a later reconcile, once no gate, hold or operation
-// remains.
+// returns to None on a later reconcile, once no gate or operation remains.
 func (c *Coordinator) CloseGate(ctx context.Context, deviceName, allocation string, gate ops.ReleaseGate) error {
 	if !slices.Contains(ops.ReleaseGates, gate) {
 		return fmt.Errorf("%w: unknown release gate %q stays open", ErrUnavailable, gate)

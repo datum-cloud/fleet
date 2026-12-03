@@ -585,7 +585,7 @@ func TestEveryMediaStepIsJournaledBeforeItIsSent(t *testing.T) {
 // TestAStaleFenceCannotPrepareMedia raises the Device's site fence, and
 // custody's, while the first insert is in flight. The worker sends nothing
 // more, the media service stops serving the window at once, and the
-// outcome is unknown.
+// operation fails.
 func TestAStaleFenceCannotPrepareMedia(t *testing.T) {
 	e := newMediaEnv(t)
 	var once sync.Once
@@ -597,7 +597,7 @@ func TestAStaleFenceCannotPrepareMedia(t *testing.T) {
 			e.custody.set("op-newer", 2)
 		})
 	}
-	if result := e.run(t, "op-stale", 1); result.Phase != ops.PhaseOutcomeUnknown {
+	if result := e.run(t, "op-stale", 1); result.Phase != ops.PhaseFailed {
 		t.Fatalf("result = %+v", result)
 	}
 	if got := e.bmc.log(); strings.Join(got, ",") != "insert CD1" {
@@ -640,10 +640,10 @@ func TestTheMediaServiceOpensAWindowOnlyForCustodysOperation(t *testing.T) {
 	}
 }
 
-// TestALostEjectResponseEndsUnknown withholds the response to the first
+// TestALostEjectResponseFails withholds the response to the first
 // release eject past the client timeout. The eject took effect, but the
-// worker cannot prove it, so the outcome is unknown and never Succeeded.
-func TestALostEjectResponseEndsUnknown(t *testing.T) {
+// worker cannot prove it, so the operation fails and never succeeds.
+func TestALostEjectResponseFails(t *testing.T) {
 	e := newMediaEnv(t)
 	go func() {
 		for range 1000 {
@@ -657,7 +657,7 @@ func TestALostEjectResponseEndsUnknown(t *testing.T) {
 		}
 	}()
 	result := e.run(t, "op-lost", 1)
-	if result.Phase != ops.PhaseOutcomeUnknown || result.Reason != site.ReasonStep {
+	if result.Phase != ops.PhaseFailed || result.Reason != site.ReasonStep {
 		t.Fatalf("result = %+v", result)
 	}
 	if steps := e.journaled("op-lost"); steps["media-released"] != "" || steps["media-eject-cd1"] != site.StepIntended {
@@ -671,11 +671,11 @@ func TestALostEjectResponseEndsUnknown(t *testing.T) {
 
 // TestAnOverrideStillEnabledIsUnproven has the BMC report its boot override
 // still enabled after the boots, though with no target. Release needs the
-// override disabled, so the install ends unknown.
+// override disabled, so the install fails.
 func TestAnOverrideStillEnabledIsUnproven(t *testing.T) {
 	e := newMediaEnv(t)
 	e.bmc.enabledAfterBoot = true
-	if result := e.run(t, "op-armed", 1); result.Phase != ops.PhaseOutcomeUnknown || e.journaled("op-armed")["media-released"] != "" {
+	if result := e.run(t, "op-armed", 1); result.Phase != ops.PhaseFailed || e.journaled("op-armed")["media-released"] != "" {
 		t.Fatalf("result = %+v", result)
 	}
 }
@@ -685,7 +685,7 @@ func TestAnOverrideStillEnabledIsUnproven(t *testing.T) {
 func TestMediaStillReportedAfterEjectIsUnproven(t *testing.T) {
 	e := newMediaEnv(t)
 	e.bmc.ignoreEject = true
-	if result := e.run(t, "op-stuck", 1); result.Phase != ops.PhaseOutcomeUnknown || e.journaled("op-stuck")["media-released"] != "" {
+	if result := e.run(t, "op-stuck", 1); result.Phase != ops.PhaseFailed || e.journaled("op-stuck")["media-released"] != "" {
 		t.Fatalf("result = %+v", result)
 	}
 }
@@ -707,7 +707,7 @@ func TestAFirstBootReportThatDoesNotProveTheInstallNeverSucceeds(t *testing.T) {
 			e.fetch, e.report = 2*time.Second, 300*time.Millisecond
 			set(e.bmc)
 			result := e.run(t, "op-report", 1)
-			if result.Phase != ops.PhaseOutcomeUnknown || e.journaled("op-report")["media-released"] != "" {
+			if result.Phase != ops.PhaseFailed || e.journaled("op-report")["media-released"] != "" {
 				t.Fatalf("result = %+v, journal %v", result, e.journaled("op-report"))
 			}
 			// The failed operation still tried to undo delivery.
@@ -982,39 +982,22 @@ func TestTheWorkerAPIRequiresTheSiteWorkersIdentity(t *testing.T) {
 	}
 }
 
-// TestARefusedWindowOpenFailsOnlyWhenNothingReachedTheBMC runs a worker
-// without a client certificate, so the media service refuses its window.
-// With nothing journaled for the BMC the operation fails. With a BMC step
-// already journaled, as after a crash, it is unknown.
-func TestARefusedWindowOpenFailsOnlyWhenNothingReachedTheBMC(t *testing.T) {
-	for name, wantPhase := range map[string]ops.Phase{"nothing at the BMC": ops.PhaseFailed, "a BMC step journaled": ops.PhaseOutcomeUnknown} {
-		t.Run(name, func(t *testing.T) {
-			e := newMediaEnv(t)
-			access := e.runner.Access.(site.RedfishAccess)
-			access.MediaIdentity.(*mediaIdentity).identity = nil
-			assignment := e.assignment("op-refused", 1)
-			if wantPhase == ops.PhaseOutcomeUnknown {
-				if err := e.store.Raise(device, 1); err != nil {
-					t.Fatal(err)
-				}
-				if _, _, err := e.store.IntendWithPayload(device, 1, assignment.Key(), "media-clear-cd1", nil); err != nil {
-					t.Fatal(err)
-				}
-			}
-			result, err := e.runner.Run(context.Background(), assignment)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if result.Phase != wantPhase {
-				t.Fatalf("result = %+v, want %s", result, wantPhase)
-			}
-			if wantPhase == ops.PhaseFailed && result.Reason != custody.ReasonMediaWindowRefused {
-				t.Fatalf("reason = %s", result.Reason)
-			}
-			if len(e.bmc.log()) != 0 {
-				t.Fatalf("a refused window reached the BMC: %v", e.bmc.log())
-			}
-		})
+// TestARefusedWindowOpenFails runs a worker without a client certificate, so
+// the media service refuses its window. The operation fails and nothing
+// reaches the BMC.
+func TestARefusedWindowOpenFails(t *testing.T) {
+	e := newMediaEnv(t)
+	access := e.runner.Access.(site.RedfishAccess)
+	access.MediaIdentity.(*mediaIdentity).identity = nil
+	result, err := e.runner.Run(context.Background(), e.assignment("op-refused", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonMediaWindowRefused {
+		t.Fatalf("result = %+v, want Failed with MediaWindowRefused", result)
+	}
+	if len(e.bmc.log()) != 0 {
+		t.Fatalf("a refused window reached the BMC: %v", e.bmc.log())
 	}
 }
 
@@ -1034,7 +1017,7 @@ func TestAReportMustNameExactlyThePinnedDownloads(t *testing.T) {
 	e = newMediaEnv(t)
 	e.downloads = []ops.DownloadInput{pinned}
 	e.bmc.extraDownloads = []ReportedDownload{{Name: "extension", Digest: "sha256:" + strings.Repeat("b", 64)}}
-	if result := e.run(t, "op-unpinned", 1); result.Phase != ops.PhaseOutcomeUnknown || e.journaled("op-unpinned")["media-report-verified"] != "" {
+	if result := e.run(t, "op-unpinned", 1); result.Phase != ops.PhaseFailed || e.journaled("op-unpinned")["media-report-verified"] != "" {
 		t.Fatalf("result = %+v", result)
 	}
 }

@@ -6,13 +6,11 @@ import (
 
 	quotav1alpha1 "go.miloapis.com/milo/pkg/apis/quota/v1alpha1"
 	"k8s.io/client-go/util/workqueue"
-	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcluster "sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
-	ctrlmanager "sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
@@ -50,7 +48,6 @@ type SetupOptions struct {
 	ProviderCluster  ctrlcluster.Cluster
 	ProviderVerifier ProjectVerifier
 	ProviderConsumer multicluster.ClusterName
-	Clock            clock.WithDelayedExecution
 }
 
 // ProjectCacheOptions returns the mandatory event-only routed-project cache
@@ -101,29 +98,6 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 			return err
 		}
 	}
-	deadlineClock := options.Clock
-	if deadlineClock == nil {
-		deadlineClock = clock.RealClock{}
-	}
-	claimDeadlineEvents := make(chan event.TypedGenericEvent[ProjectRequest], 1024)
-	installationDeadlineEvents := make(chan event.TypedGenericEvent[ProjectRequest], 1024)
-	managerCtx, stopDeadlineEvents := context.WithCancel(context.Background())
-	if err := local.Add(ctrlmanager.RunnableFunc(func(ctx context.Context) error {
-		defer stopDeadlineEvents()
-		<-ctx.Done()
-		return nil
-	})); err != nil {
-		stopDeadlineEvents()
-		return err
-	}
-	claimDeadlines := NewDeadlineScheduler(deadlineClock, deadlineEmitter(managerCtx, claimDeadlineEvents))
-	installationDeadlines := NewDeadlineScheduler(deadlineClock, deadlineEmitter(managerCtx, installationDeadlineEvents))
-	if err := local.Add(claimDeadlines); err != nil {
-		return err
-	}
-	if err := local.Add(installationDeadlines); err != nil {
-		return err
-	}
 	projects.mu.Lock()
 	projects.build = func(binding ProjectBinding, reader client.Reader, verifier ProjectVerifier) (*ProjectRuntime, error) {
 		if reader == nil || verifier == nil || binding.Client == nil {
@@ -149,8 +123,8 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 			Reader:       reader,
 			Verifier:     verifier,
 			Mappers:      Mappers{Reader: reader, Project: binding.Project, ClusterName: binding.ClusterName},
-			Machine:      NewLifecycleOwner(handlers.Machine, handlers.MachineProjector, claimDeadlines),
-			Installation: NewLifecycleOwner(handlers.Installation, handlers.InstallationProjector, installationDeadlines),
+			Machine:      NewLifecycleOwner(handlers.Machine, handlers.MachineProjector),
+			Installation: NewLifecycleOwner(handlers.Installation, handlers.InstallationProjector),
 		}, nil
 	}
 	projects.mu.Unlock()
@@ -160,8 +134,7 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 
 	claim := mcbuilder.TypedControllerManagedBy[ProjectRequest](mgr).
 		Named("fleet-machine-events").
-		Watches(&fleetv1.Machine{}, projectHandler(projects, func(m Mappers) func(context.Context, client.Object) []ProjectRequest { return m.RequestFor }), watchOptions(PrimaryPredicate())...).
-		WatchesRawSource(deadlineSource(claimDeadlineEvents))
+		Watches(&fleetv1.Machine{}, projectHandler(projects, func(m Mappers) func(context.Context, client.Object) []ProjectRequest { return m.RequestFor }), watchOptions(PrimaryPredicate())...)
 	if err := claim.Complete(ClusterProjectReconciler{Projects: projects, Owner: machineOwner}); err != nil {
 		return err
 	}
@@ -184,8 +157,8 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 			Named("fleet-provider-machinecapacity-events").
 			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&fleetv1.MachineCapacity{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
 			// Custody, allocation and Device changes wake the consumer's
-			// Machines, so the power projector reports a recovery hold or a
-			// discovered power change without a Machine event.
+			// Machines, so the power projector reports a finished operation
+			// or a discovered power change without a Machine event.
 			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&ops.DeviceCustody{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
 			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&fleetv1.MachineAllocation{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
 			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&inventory.Device{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate()))
@@ -195,8 +168,7 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 	}
 	installation := mcbuilder.TypedControllerManagedBy[ProjectRequest](mgr).
 		Named("fleet-installation-events").
-		Watches(&fleetv1.Installation{}, projectHandler(projects, func(m Mappers) func(context.Context, client.Object) []ProjectRequest { return m.RequestFor }), watchOptions(PrimaryPredicate())...).
-		WatchesRawSource(deadlineSource(installationDeadlineEvents))
+		Watches(&fleetv1.Installation{}, projectHandler(projects, func(m Mappers) func(context.Context, client.Object) []ProjectRequest { return m.RequestFor }), watchOptions(PrimaryPredicate())...)
 	if err := installation.Complete(ClusterProjectReconciler{Projects: projects, Owner: installationOwner}); err != nil {
 		return err
 	}
@@ -238,24 +210,6 @@ func routeHandler(projects *Projects, kind RouteKind) mchandler.TypedEventHandle
 			return runtime.Mappers.Route(kind)(ctx, object)
 		})
 	}
-}
-
-func deadlineEmitter(ctx context.Context, events chan<- event.TypedGenericEvent[ProjectRequest]) func(ProjectRequest) {
-	return func(request ProjectRequest) {
-		select {
-		case events <- event.TypedGenericEvent[ProjectRequest]{Object: request}:
-		case <-ctx.Done():
-		}
-	}
-}
-
-func deadlineSource(events <-chan event.TypedGenericEvent[ProjectRequest]) source.TypedSource[ProjectRequest] {
-	return source.TypedChannel[ProjectRequest, ProjectRequest](events, handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, request ProjectRequest) []ProjectRequest {
-		if !request.Valid() {
-			return nil
-		}
-		return []ProjectRequest{request}
-	}))
 }
 
 func typedRouteMap(fn func(context.Context, client.Object) []RouteRequest) handler.TypedEventHandler[client.Object, RouteRequest] {

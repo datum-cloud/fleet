@@ -16,18 +16,18 @@ capability or a report token.
                     commissioning)
   arm-corrupt-token one-shot: the lab BMC's next config medium carries another
                     report token than the one the media service served
-  held-report       the first install booted from media and its OS posted a
+  failed-report       the first install booted from media and its OS posted a
                     report with the wrong token; stray reports without a
                     token or with another token were refused; nothing was
-                    taken, so it ended OutcomeUnknown
+                    taken, so it ended Failed
   arm-add-download  one-shot: the lab BMC's next config medium lists a
                     download the operation never pinned
-  held-download     the second install's report named that download, so it
-                    was never verified and the install was held
+  failed-download     the second install's report named that download, so it
+                    was never verified and the install failed
   arm-lost-eject    one-shot: the BMC applies target A's next CD1 eject and
                     withholds its response past the worker's client timeout
-  held-eject        the third install's report was taken, then the eject
-                    response was lost: OutcomeUnknown, release never journaled
+  failed-eject        the third install's report was taken, then the eject
+                    response was lost: Failed, release never journaled
   arm-stray-source  one-shot: the lab BMC's next config medium makes the
                     installed OS post its report, with the right token, from
                     another address inside the site's ranges first
@@ -35,7 +35,7 @@ capability or a report token.
                     the media service refused and recorded the right token
                     from the stray address, then took the report from the
                     Machine's address
-  release-proof     after the settling install: the BMC reads back both
+  release-proof     after the fourth install: the BMC reads back both
                     devices empty and no override, the media service reports
                     no open window, transfer or reused token for the Device,
                     and denies every window
@@ -263,10 +263,10 @@ def outcomes(s, operation):
     return [w for w in (path.read_text().split() if path.exists() else []) if w.startswith('rejected') or w in ('accepted', 'duplicate', 'repeated')]
 
 
-def held_report(s):
+def failed_report(s):
     ops = media_installs(s)
-    if len(ops) != 1 or ops[0]['status'].get('phase') != 'OutcomeUnknown':
-        die('expected one held virtual media installation, got %s' % [(o['metadata']['name'], o['status'].get('phase')) for o in ops])
+    if len(ops) != 1 or ops[0]['status'].get('phase') != 'Failed':
+        die('expected one failed virtual media installation, got %s' % [(o['metadata']['name'], o['status'].get('phase')) for o in ops])
     op = ops[0]
     operation = op_key(op)
     w = window_record(s, operation)
@@ -278,9 +278,9 @@ def held_report(s):
     steps = steps_of(s, operation)
     for step in ('media-window', 'media-insert-boot', 'media-insert-config', 'media-installer-power-on', 'media-installer-done', 'disk-power-on'):
         if steps.get(step) != 'Done':
-            die('the held installation did not journal %s done: %s' % (step, steps))
+            die('the failed installation did not journal %s done: %s' % (step, steps))
     if 'media-report-verified' in steps or 'media-released' in steps:
-        die('the held installation verified a report or recorded release: %s' % steps)
+        die('the failed installation verified a report or recorded release: %s' % steps)
     if len(media_effects(rf.audit(s), 'corrupt-config-token')) != 1:
         die('the corrupt-token fault did not fire exactly once')
     # The proof is the media service's refusals above; the console is
@@ -291,18 +291,18 @@ def held_report(s):
     credential = json.loads(rf.kubectl(s, '-n', rf.CREDENTIALS, 'get', 'secret', rf.credential_name(harness.DEVICE), '-o', 'json').stdout)
     if sorted(credential.get('data', {})) != ['password', 'tlsPublicKeySHA256', 'username']:
         die('the BMC credential Secret holds more than BMC credentials: %s' % sorted(credential.get('data', {})))
-    rf.write(s / 'media-held-report.json', {'operation': op['metadata']['name'], 'fence': op['status']['fence'], 'reason': op['status'].get('reason'),
+    rf.write(s / 'media-failed-report.json', {'operation': op['metadata']['name'], 'fence': op['status']['fence'], 'reason': op['status'].get('reason'),
                                              'mediaService': {'report': None, 'rejected': w['rejected'], 'outcomes': outcomes(s, operation)},
                                              'strayReports': stray['answers'], 'steps': steps, 'consoleDiagnostics': diagnostics})
-    print('media-held-report: %s booted from media; its OS posted a report with another token from its IPAM address (refused); stray reports from outside the site\'s report ranges were refused (%s); '
-          'the media service took no report (%d refused); OutcomeUnknown (%s) at the report deadline'
+    print('media-failed-report: %s booted from media; its OS posted a report with another token from its IPAM address (refused); stray reports from outside the site\'s report ranges were refused (%s); '
+          'the media service took no report (%d refused); Failed (%s) at the report deadline'
           % (op['metadata']['name'], stray['answers'], w['rejected'], op['status'].get('reason')))
 
 
-def held_download(s):
+def failed_download(s):
     ops = media_installs(s)
-    if [o['status'].get('phase') for o in ops] != ['OutcomeUnknown', 'OutcomeUnknown']:
-        die('expected two held virtual media installations, got %s' % [(o['metadata']['name'], o['status'].get('phase')) for o in ops])
+    if [o['status'].get('phase') for o in ops] != ['Failed', 'Failed']:
+        die('expected two failed virtual media installations, got %s' % [(o['metadata']['name'], o['status'].get('phase')) for o in ops])
     op = ops[1]
     operation = op_key(op)
     steps = steps_of(s, operation)
@@ -314,16 +314,16 @@ def held_download(s):
     named = [d['name'] for d in (w.get('report') or {}).get('downloads') or []]
     if not w.get('report') or named != ['extension'] or op['spec']['image'].get('downloads'):
         die('the report did not name the unpinned download, or the operation pinned one: %s' % w.get('report'))
-    rf.write(s / 'media-held-download.json', {'operation': op['metadata']['name'], 'fence': op['status']['fence'], 'reason': op['status'].get('reason'),
+    rf.write(s / 'media-failed-download.json', {'operation': op['metadata']['name'], 'fence': op['status']['fence'], 'reason': op['status'].get('reason'),
                                                'recordedDownloads': [], 'reportedDownloads': w['report']['downloads'], 'steps': steps})
-    print('media-held-download: %s pinned no download; its first-boot report named %s, so it was never verified: OutcomeUnknown (%s)'
+    print('media-failed-download: %s pinned no download; its first-boot report named %s, so it was never verified: Failed (%s)'
           % (op['metadata']['name'], named, op['status'].get('reason')))
 
 
-def held_eject(s):
+def failed_eject(s):
     ops = media_installs(s)
-    if [o['status'].get('phase') for o in ops] != ['OutcomeUnknown'] * 3:
-        die('expected three held virtual media installations, got %s' % [(o['metadata']['name'], o['status'].get('phase')) for o in ops])
+    if [o['status'].get('phase') for o in ops] != ['Failed'] * 3:
+        die('expected three failed virtual media installations, got %s' % [(o['metadata']['name'], o['status'].get('phase')) for o in ops])
     op = ops[2]
     operation = op_key(op)
     steps = steps_of(s, operation)
@@ -344,9 +344,9 @@ def held_eject(s):
     w, want = window_record(s, operation), site_window(s, operation)
     if not w.get('report') or w['report']['image'] != want['image'] or w['report']['bootstrap'] != want['bootstrap'] or w.get('duplicates'):
         die('the third installation\'s report was not taken with its own digests')
-    rf.write(s / 'media-held-eject.json', {'operation': op['metadata']['name'], 'fence': op['status']['fence'], 'reason': op['status'].get('reason'),
+    rf.write(s / 'media-failed-eject.json', {'operation': op['metadata']['name'], 'fence': op['status']['fence'], 'reason': op['status'].get('reason'),
                                             'steps': steps, 'fault': summarize(faulted), 'report': w['report'], 'reportOutcomes': outcomes(s, operation)})
-    print('media-held-eject: %s took its first-boot report (image %s..., bootstrap %s...), then lost the CD1 eject response: OutcomeUnknown (%s), media-released never journaled'
+    print('media-failed-eject: %s took its first-boot report (image %s..., bootstrap %s...), then lost the CD1 eject response: Failed (%s), media-released never journaled'
           % (op['metadata']['name'], w['report']['image'][:19], w['report']['bootstrap'][:19], op['status'].get('reason')))
 
 
@@ -373,12 +373,12 @@ print(json.dumps(keep))
 
 def release_proof(s):
     ops = media_installs(s)
-    if [o['status'].get('phase') for o in ops] != ['OutcomeUnknown'] * 3 + ['Succeeded']:
-        die('expected three held and then the settling virtual media installation, got %s' % [(o['metadata']['name'], o['status'].get('phase')) for o in ops])
-    settling = ops[3]
+    if [o['status'].get('phase') for o in ops] != ['Failed'] * 3 + ['Succeeded']:
+        die('expected three failed and then the succeeding virtual media installation, got %s' % [(o['metadata']['name'], o['status'].get('phase')) for o in ops])
+    last = ops[3]
     custody = json.loads(provider(s, '-n', 'fleet-provider', 'get', 'devicecustody', DEVICE_NAME, '-o', 'json').stdout)['spec']
-    if custody.get('recoveryHold') or custody.get('activeOperation'):
-        die('custody still holds a hold or an operation: %s' % {k: custody.get(k) for k in ('recoveryHold', 'activeOperation')})
+    if custody.get('activeOperation'):
+        die('custody still names an operation: %s' % custody.get('activeOperation'))
     # Source one: the BMC, through Redfish.
     base = '/redfish/v1/Systems/%s' % SYSTEM
     system = redfish_get(s, base)
@@ -406,15 +406,15 @@ def release_proof(s):
     kept = ((harness.site_store(s)[0] or {}).get('kept') or {}).get('mediacfg', 0)
     if kept:
         die('the site store still keeps %s config media' % kept)
-    steps = steps_of(s, op_key(settling))
+    steps = steps_of(s, op_key(last))
     for step in ('media-window', 'media-insert-boot', 'media-insert-config', 'media-installer-done', 'media-report-verified', 'media-close', 'media-eject-cd1', 'media-eject-cd2', 'media-released'):
         if steps.get(step) != 'Done':
-            die('the settling installation did not journal %s done: %s' % (step, steps))
-    rf.write(s / 'media-release.json', {'observedAt': now(), 'settling': settling['metadata']['name'], 'fence': settling['status']['fence'],
+            die('the succeeding installation did not journal %s done: %s' % (step, steps))
+    rf.write(s / 'media-release.json', {'observedAt': now(), 'installation': last['metadata']['name'], 'fence': last['status']['fence'],
                                          'bmc': {'system': system, 'devices': devices}, 'mediaService': {'device': status, 'liveDenials': denials},
-                                         'journal': steps, 'evidence': settling['status'].get('evidence')})
+                                         'journal': steps, 'evidence': last['status'].get('evidence')})
     print('media-release-proof: BMC reads back CD1 and CD2 empty and override Disabled; the central media service reports 4 windows, none open, no transfer in progress, no reused token, '
-          'and denies all four (HTTP 403); no config medium kept; custody holds no hold')
+          'and denies all four (HTTP 403); no config medium kept; custody names no operation')
 
 
 def stale_fence(s):
@@ -470,8 +470,8 @@ def evidence(s):
     mutations = summarize([e for e in entries if e['method'] != 'GET' and '/Systems/%s' % SYSTEM in e['path']])
     record = {'observedAt': now(), 'device': harness.DEVICE, 'operations': reports, 'qemuStarts': starts, 'bmcEffects': mutations,
               'firstBootConsole': [l for l in console if l.startswith('fleet:')],
-              'offer': json.loads((s / 'evidence' / 'media-offer.json').read_text()), 'heldReport': json.loads((s / 'media-held-report.json').read_text()),
-              'heldDownload': json.loads((s / 'media-held-download.json').read_text()), 'heldEject': json.loads((s / 'media-held-eject.json').read_text()),
+              'offer': json.loads((s / 'evidence' / 'media-offer.json').read_text()), 'failedReport': json.loads((s / 'media-failed-report.json').read_text()),
+              'failedDownload': json.loads((s / 'media-failed-download.json').read_text()), 'failedEject': json.loads((s / 'media-failed-eject.json').read_text()),
               'strayAddress': json.loads((s / 'media-stray-address.json').read_text()), 'release': json.loads((s / 'media-release.json').read_text()),
               'staleFence': json.loads((s / 'media-stale.json').read_text())}
     # Target B, served by the same BMC, was never touched.
@@ -506,6 +506,6 @@ def evidence(s):
 
 if __name__ == '__main__':
     step, state = sys.argv[1], pathlib.Path(sys.argv[2])
-    {'offer': offer, 'arm-corrupt-token': arm_corrupt_token, 'held-report': held_report, 'arm-add-download': arm_add_download, 'held-download': held_download,
-     'arm-lost-eject': arm_lost_eject, 'held-eject': held_eject, 'arm-stray-source': arm_stray_source, 'stray-address': stray_address,
+    {'offer': offer, 'arm-corrupt-token': arm_corrupt_token, 'failed-report': failed_report, 'arm-add-download': arm_add_download, 'failed-download': failed_download,
+     'arm-lost-eject': arm_lost_eject, 'failed-eject': failed_eject, 'arm-stray-source': arm_stray_source, 'stray-address': stray_address,
      'release-proof': release_proof, 'stale-fence': stale_fence, 'evidence': evidence}[step](state)

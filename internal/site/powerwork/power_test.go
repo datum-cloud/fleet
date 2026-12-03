@@ -354,7 +354,7 @@ func TestALostResponseIsObservedAndNeverResent(t *testing.T) {
 	requireEvidence(t, result, spec)
 }
 
-func TestAResetThatNeverTookEffectIsUnknown(t *testing.T) {
+func TestAResetThatNeverTookEffectFails(t *testing.T) {
 	for name, fault := range map[string]func(*bmc){
 		"a request withheld and never applied": func(b *bmc) { b.drop = true },
 		"a restart the BMC cannot prove":       func(b *bmc) { b.hideReset = true },
@@ -374,22 +374,22 @@ func TestAResetThatNeverTookEffectIsUnknown(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Something may have reached the server, and nothing proves what
-			// it did, so the outcome is unknown and only one reset was sent.
-			if result.Phase != ops.PhaseOutcomeUnknown || b.count() != 1 {
+			// it did, so the operation fails and only one reset was sent.
+			if result.Phase != ops.PhaseFailed || b.count() != 1 {
 				t.Fatalf("result = %+v, %d resets", result, b.count())
 			}
 		})
 	}
 }
 
-func TestASwapAfterTheResetIsUnknown(t *testing.T) {
+func TestASwapAfterTheResetFails(t *testing.T) {
 	b := newBMC(t, "Off")
 	b.onReset = func() { b.set(func(b *bmc) { b.uuid, b.power = otherUUID, "Off" }) }
 	result, err := runner(t, b).Run(context.Background(), assignment(b, "op-1", staff(ops.PowerOn)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Phase != ops.PhaseOutcomeUnknown || result.Reason != ReasonSystemUUIDMismatch || b.count() != 1 {
+	if result.Phase != ops.PhaseFailed || result.Reason != ReasonSystemUUIDMismatch || b.count() != 1 {
 		t.Fatalf("result = %+v, %d resets", result, b.count())
 	}
 }
@@ -430,7 +430,7 @@ func TestAResumedWorkerObservesInsteadOfResending(t *testing.T) {
 }
 
 // A resumed worker whose reset never took effect does not send again: the
-// outcome is unknown.
+// operation fails.
 func TestAResumedWorkerNeverSendsASecondReset(t *testing.T) {
 	b := newBMC(t, "On")
 	b.drop = true
@@ -446,7 +446,7 @@ func TestAResumedWorkerNeverSendsASecondReset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Phase != ops.PhaseOutcomeUnknown || b.count() != 1 {
+	if result.Phase != ops.PhaseFailed || b.count() != 1 {
 		t.Fatalf("resumed result = %+v, %d resets", result, b.count())
 	}
 }

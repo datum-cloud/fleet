@@ -16,7 +16,7 @@ import (
 // governed is every kind whose creator the webhook checks. A new operation
 // kind is added here and to Resources.
 var governed = []string{
-	"deviceinstallations", "devicewipes", "devicepoweroperations", "devicerecoveries",
+	"deviceinstallations", "devicewipes", "devicepoweroperations",
 	"devicecommissionings", "devicecommissioningplans", "devicecommissioningplanapprovals",
 }
 

@@ -411,7 +411,7 @@ func TestAWorkerStoppedAtItsDeadlineClosesItsAdmission(t *testing.T) {
 	assignment := r.assignment("DeviceInstallation", "00000000-0000-4000-8000-000000000207", 2, installSpec())
 	assignment.Deadline = time.Now().Add(time.Second)
 	result, err := r.runner.Run(context.Background(), assignment)
-	if err != nil || result.Phase != ops.PhaseOutcomeUnknown || result.Reason != site.ReasonDeadline {
+	if err != nil || result.Phase != ops.PhaseFailed || result.Reason != site.ReasonDeadline {
 		t.Fatalf("install past its deadline = %+v, %v", result, err)
 	}
 	var boot Boot
@@ -641,9 +641,10 @@ func TestEveryEndDropsTheSeed(t *testing.T) {
 		if err := r.store.PutRecord(device, 2, bootRecords, Key(uid), boot); err != nil {
 			t.Fatal(err)
 		}
-		// A recovery only raises the fence; nothing of its own ends.
-		recovery := r.assignment("DeviceRecovery", "00000000-0000-4000-8000-000000000223", 3, wipeSpec())
-		if err := r.runner.Fence(context.Background(), recovery); err != nil {
+		// A newer operation of a kind the site does not run still raises
+		// the fence.
+		newer := r.assignment("DeviceUnsupported", "00000000-0000-4000-8000-000000000223", 3, wipeSpec())
+		if _, err := r.runner.Run(context.Background(), newer); err != nil {
 			t.Fatal(err)
 		}
 		if got := seed(r, uid); len(got) != 0 {
@@ -696,9 +697,9 @@ func TestAnInstallationResumesOnlyUnderItsBoundAccelerator(t *testing.T) {
 	kvm := r.config
 	kvm.Accelerator = "kvm"
 	r.runner.Kinds["DeviceInstallation"] = Installation{kvm}
-	// The boot already began under TCG, so the outcome is unknown, never
+	// The boot already began under TCG, so the operation fails, never
 	// a second boot under KVM.
-	if result, err := r.runner.Run(context.Background(), assignment); err != nil || result.Phase != ops.PhaseOutcomeUnknown {
+	if result, err := r.runner.Run(context.Background(), assignment); err != nil || result.Phase != ops.PhaseFailed {
 		t.Fatalf("install resumed under another accelerator = %+v, %v", result, err)
 	}
 	if r.vm.creates != 1 {

@@ -534,7 +534,7 @@ func TestAWorkerStoppedAtItsDeadlineClosesItsAdmission(t *testing.T) {
 	a := assignment(l, "DeviceInstallation", "00000000-0000-4000-8000-000000000301", 2, installSpec())
 	a.Deadline = time.Now().Add(2 * time.Second)
 	result, err := r.Run(context.Background(), a)
-	if err != nil || result.Phase != ops.PhaseOutcomeUnknown || result.Reason != site.ReasonDeadline {
+	if err != nil || result.Phase != ops.PhaseFailed || result.Reason != site.ReasonDeadline {
 		t.Fatalf("install past its deadline = %+v, %v", result, err)
 	}
 	var boot Boot
@@ -613,7 +613,7 @@ func TestAServerThatNeverPowersOffEndsTheStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The bound ends the step, long before the one-minute deadline.
-	if result.Phase != ops.PhaseOutcomeUnknown || result.Reason != site.ReasonStep || l.onCount() != 0 || time.Since(started) > 10*time.Second {
+	if result.Phase != ops.PhaseFailed || result.Reason != site.ReasonStep || l.onCount() != 0 || time.Since(started) > 10*time.Second {
 		t.Fatalf("result = %+v, %d power-ons after %s", result, l.onCount(), time.Since(started))
 	}
 }
@@ -746,7 +746,7 @@ func TestAFailedRedfishInstallDropsItsSeed(t *testing.T) {
 	}
 }
 
-// TestANewerFenceDropsASupersededSeed: a recovery only raises the fence,
+// TestANewerFenceDropsASupersededSeed: a newer operation raises the fence,
 // and the site drops the seed a superseded install left in its boot
 // admission.
 func TestANewerFenceDropsASupersededSeed(t *testing.T) {
@@ -760,8 +760,9 @@ func TestANewerFenceDropsASupersededSeed(t *testing.T) {
 	if err := r.Store.PutRecord(device, 1, bootRecords, uid, boot); err != nil {
 		t.Fatal(err)
 	}
-	recovery := assignment(l, "DeviceRecovery", "op-recovery", 2, installSpec())
-	if err := r.Fence(context.Background(), recovery); err != nil {
+	// A newer operation of a kind the site does not run still raises the
+	// fence.
+	if _, err := r.Run(context.Background(), assignment(l, "DeviceUnsupported", "op-newer", 2, installSpec())); err != nil {
 		t.Fatal(err)
 	}
 	var after Boot

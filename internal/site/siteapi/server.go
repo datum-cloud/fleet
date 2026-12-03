@@ -64,14 +64,7 @@ func (d *Dispatcher) Dispatch(assignment site.Assignment) error {
 			delete(d.running, id)
 			d.mu.Unlock()
 		}()
-		var err error
-		if assignment.Operation.Kind == "DeviceRecovery" {
-			// A recovery runs nothing: the site raises the fence and
-			// confirms the older worker stopped.
-			err = d.Runner.Fence(d.Context, assignment)
-		} else {
-			_, err = d.Runner.Run(d.Context, assignment)
-		}
+		_, err := d.Runner.Run(d.Context, assignment)
 		if err != nil && !errors.Is(err, site.ErrAlreadyRunning) && d.Logger != nil {
 			d.Logger.Info("assignment stopped without a stored result", "device", assignment.Device, "operation", assignment.Operation.Name, "fence", assignment.Fence, "reason", err.Error())
 		}
@@ -90,8 +83,7 @@ type Delivery struct {
 
 // FenceReport is the site's fence report for one Device.
 type FenceReport struct {
-	Seen    int64 `json:"seen"`
-	Stopped int64 `json:"stopped"`
+	Seen int64 `json:"seen"`
 }
 
 // Handler serves the site API behind a bearer token. methods is the site's
@@ -136,12 +128,12 @@ func Handler(dispatcher *Dispatcher, store *site.Store, results *site.Results, m
 		w.WriteHeader(http.StatusAccepted)
 	})
 	mux.HandleFunc("GET /v1/fences/{namespace}/{name}", func(w http.ResponseWriter, r *http.Request) {
-		seen, stopped, err := store.Current(r.PathValue("namespace") + "/" + r.PathValue("name"))
+		seen, err := store.Current(r.PathValue("namespace") + "/" + r.PathValue("name"))
 		if err != nil {
 			http.Error(w, "the fence is unreadable", http.StatusInternalServerError)
 			return
 		}
-		write(w, FenceReport{Seen: seen, Stopped: stopped})
+		write(w, FenceReport{Seen: seen})
 	})
 	mux.HandleFunc("GET /v1/results", func(w http.ResponseWriter, r *http.Request) {
 		held, err := results.Pending()

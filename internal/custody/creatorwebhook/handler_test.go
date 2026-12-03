@@ -14,26 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
-var resources = []string{"deviceinstallations", "devicewipes", "devicerecoveries"}
-
-func TestRunningHostOwnerAdmission(t *testing.T) {
-	handler := Handler{Projects: []string{"provider-example"}, Resources: Resources}
-	actor := caller("approver", "provider-example")
-	raw := runtime.RawExtension{Raw: []byte(`{"spec":{"creator":{"username":"approver","uid":"approver-uid"},"runningHostSSH":{"cell":"west"}}}`)}
-	for _, test := range []struct {
-		group   string
-		allowed bool
-	}{
-		{"", false}, {"fleet.datumapis.com:running-host-owner:provider-example:east", false}, {"fleet.datumapis.com:running-host-owner:other:west", false}, {"fleet.datumapis.com:running-host-owner:provider-example:west", true},
-	} {
-		actor.Groups = []string{test.group}
-		req := request(admissionv1.Create, actor, raw, runtime.RawExtension{})
-		req.Resource.Resource = "devicecommissioningplanapprovals"
-		if allowed := handler.Handle(t.Context(), req).Allowed; allowed != test.allowed {
-			t.Fatalf("group %q allowed=%v", test.group, allowed)
-		}
-	}
-}
+var resources = []string{"deviceinstallations", "devicewipes", "devicepoweroperations"}
 
 func caller(name, project string) authenticationv1.UserInfo {
 	return authenticationv1.UserInfo{Username: name, UID: name + "-uid", Extra: map[string]authenticationv1.ExtraValue{
@@ -43,11 +24,11 @@ func caller(name, project string) authenticationv1.UserInfo {
 
 func object(t *testing.T, creator *ops.Creator) runtime.RawExtension {
 	t.Helper()
-	recovery := ops.DeviceRecovery{Spec: ops.DeviceRecoverySpec{Decision: ops.DecisionSettle}}
+	power := ops.DevicePowerOperation{Spec: ops.DevicePowerOperationSpec{Action: ops.PowerOn}}
 	if creator != nil {
-		recovery.Spec.Creator = *creator
+		power.Spec.Creator = *creator
 	}
-	data, err := json.Marshal(recovery)
+	data, err := json.Marshal(power)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +44,7 @@ func object(t *testing.T, creator *ops.Creator) runtime.RawExtension {
 func request(operation admissionv1.Operation, user authenticationv1.UserInfo, newObject, oldObject runtime.RawExtension) admission.Request {
 	return admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
 		Operation: operation, UserInfo: user, Object: newObject, OldObject: oldObject,
-		Resource: metav1.GroupVersionResource{Group: ops.GroupVersion.Group, Version: "v1alpha1", Resource: "devicerecoveries"},
+		Resource: metav1.GroupVersionResource{Group: ops.GroupVersion.Group, Version: "v1alpha1", Resource: "devicepoweroperations"},
 	}}
 }
 

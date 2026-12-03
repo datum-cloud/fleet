@@ -65,14 +65,14 @@ next_revision() { python3 -c 'import json,sys; print(max(r["revision"] for r in 
 # Provider-project custody digest: the spec, phase and fence of every custody
 # record, operation and allocation; the records never leave memory.
 custody_digest() { "${harness[@]}" custody-digest --state "$state"; }
-# The Device's state in the site process's store: its fences and journal.
+# The Device's state in the site process's store: its fence and journal.
 # The store lives in the site process's memory, so the site process answers.
 device=$(python3 -c 'import sys; sys.path.insert(0, "hack/multiplane"); import harness; print(harness.DEVICE)')
 journal_digest() {
  sitectl store --device "$device" | python3 -c '
 import hashlib,json,sys
 d=json.load(sys.stdin)
-print(hashlib.sha256(json.dumps({k: d[k] for k in ("fence", "stopped", "journal")}, sort_keys=True).encode()).hexdigest())'
+print(hashlib.sha256(json.dumps({k: d[k] for k in ("fence", "journal")}, sort_keys=True).encode()).hexdigest())'
 }
 # The step the install has journaled once its installer boot was requested.
 installer_step=installer-start
@@ -145,16 +145,9 @@ case "$step" in
   "$host" release-b --config "$state/acceptance.json" --once >/dev/null 2>&1 || true
   scenario release-waits "$state"
   ;;
- deadline-hold)
+ deadline-failed)
   trap 'sitectl boot-withhold clear' ERR
-  scenario deadline-hold "$state"
-  # A staff recovery naming the wrong hold is refused before anything is
-  # delivered or sent.
-  before=$(journal_digest)
-  audit_mark
-  "$host" recovery-mismatch --config "$state/acceptance.json"
-  [[ $before == "$(journal_digest)" ]] || { echo 'site store changed for a refused recovery' >&2; exit 1; }
-  audit_unchanged
+  scenario deadline-failed "$state"
   # The hook withheld the installation's boot: it counted at least one
   # denial since it was armed.
   denied=$(sitectl boot-withhold denied)
@@ -162,10 +155,10 @@ case "$step" in
   # The release's wipe boots normally.
   trap - ERR
   sitectl boot-withhold clear
-  printf 'deadline-hold: the lab boot hook denied %s boot requests\n' "$denied"
+  printf 'deadline-failed: the lab boot hook denied %s boot requests\n' "$denied"
   ;;
- deadline-settled)
-  scenario deadline-settled "$state"
+ deadline-released)
+  scenario deadline-released "$state"
   ;;
  commission-dispatch)
   # The commission phase needs the site to run work before any allocation

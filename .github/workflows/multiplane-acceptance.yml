@@ -13,11 +13,6 @@ on:
         type: choice
         options: [both, localvm, redfish, media]
         default: both
-      groups:
-        description: Scenario groups
-        type: choice
-        options: [all, split]
-        default: all
   schedule:
     - cron: '23 5 * * *'
   pull_request:
@@ -28,26 +23,16 @@ jobs:
   acceptance:
     if: github.event_name != 'pull_request' || github.event.label.name == 'multiplane-acceptance'
     name: acceptance (${{ matrix.mode }}, ${{ matrix.group }})
-    # A labeled pull request run splits each suite into two shards on
-    # separate runners, after the same setup and core install scenarios: flux
-    # runs the Flux scenarios, release the reflection, release, reuse,
-    # deadline and rebuild scenarios. The nightly run, and a manual run unless
-    # it asks for split, runs the all group: every scenario in one topology,
-    # so the release scenarios run after the Flux disruptions
-    # (docs/operations/multiplane.md#ci-mode). The acceptance job below passes
-    # only if every shard passed. A new suite is one more mode here and in the
-    # task selection below.
+    # Every run takes each suite in the all group: every scenario in one
+    # topology (docs/operations/multiplane.md#ci-mode). The acceptance job
+    # below passes only if every suite passed. A new suite is one more mode
+    # here and in the task selection below.
     strategy:
       fail-fast: false
       matrix:
-        # Each shard is one suite in one scenario group. A labeled pull request
-        # run, or a manual run that asks for split, runs the local VM and
-        # Redfish suites as their flux and release shards; the nightly run, and
-        # a manual run unless it asks for split, runs each in the all group. The
-        # virtual media suite (run.sh --redfish --virtual-media) always runs as
-        # one all shard: its scenarios are one ordered sequence of installs.
-        # Both selects every suite.
-        include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.mode == 'media' && '[{"mode":"media","group":"all"}]' || github.event_name == 'workflow_dispatch' && inputs.mode == 'localvm' && (inputs.groups == 'split' && '[{"mode":"localvm","group":"flux"},{"mode":"localvm","group":"release"}]' || '[{"mode":"localvm","group":"all"}]') || github.event_name == 'workflow_dispatch' && inputs.mode == 'redfish' && (inputs.groups == 'split' && '[{"mode":"redfish","group":"flux"},{"mode":"redfish","group":"release"}]' || '[{"mode":"redfish","group":"all"}]') || (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.groups == 'split')) && '[{"mode":"localvm","group":"flux"},{"mode":"localvm","group":"release"},{"mode":"redfish","group":"flux"},{"mode":"redfish","group":"release"},{"mode":"media","group":"all"}]' || '[{"mode":"localvm","group":"all"},{"mode":"redfish","group":"all"},{"mode":"media","group":"all"}]') }}
+        # Each entry is one suite. A manual run may select one; every other
+        # run takes all three.
+        include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.mode == 'media' && '[{"mode":"media","group":"all"}]' || github.event_name == 'workflow_dispatch' && inputs.mode == 'localvm' && '[{"mode":"localvm","group":"all"}]' || github.event_name == 'workflow_dispatch' && inputs.mode == 'redfish' && '[{"mode":"redfish","group":"all"}]' || '[{"mode":"localvm","group":"all"},{"mode":"redfish","group":"all"},{"mode":"media","group":"all"}]') }}
     # A newer labeled run for the same pull request replaces an older one;
     # nightly and manual runs never cancel each other. A cancelled run never
     # counts as passed.
@@ -142,7 +127,7 @@ jobs:
       env:
         TASK: ${{ matrix.mode == 'localvm' && 'multiplane:acceptance' || matrix.mode == 'media' && 'multiplane:media-acceptance' || 'multiplane:redfish-acceptance' }}
         # The virtual media suite's lab windows, short enough for KVM guests:
-        # each held installation waits out both.
+        # each failed installation waits out both.
         FLEET_MULTIPLANE_MEDIA_FETCH: ${{ matrix.mode == 'media' && '2m0s' || '' }}
         FLEET_MULTIPLANE_MEDIA_REPORT: ${{ matrix.mode == 'media' && '3m0s' || '' }}
       run: |
@@ -185,10 +170,8 @@ jobs:
         done
         echo "found=$found" >> "$GITHUB_OUTPUT"
         echo "redacted=${redacted:-false}" >> "$GITHUB_OUTPUT"
-    # Both shards of a split run build the same binaries, so only the release
-    # shard saves, as does an all run; a second save of a key is skipped.
     - name: Save the Go build cache
-      if: always() && matrix.group != 'flux'
+      if: always()
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
@@ -218,8 +201,8 @@ jobs:
       run: |
         echo 'evidence matched a retained secret and was redacted; see the scan step'
         exit 1
-  # The one result for a run: it fails unless every shard of every suite
-  # passed, including when a shard was skipped or cancelled.
+  # The one result for a run: it fails unless every suite passed, including
+  # when one was skipped or cancelled.
   acceptance-result:
     name: acceptance
     if: always() && (github.event_name != 'pull_request' || github.event.label.name == 'multiplane-acceptance')
@@ -232,9 +215,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-    - name: Require every shard to pass
+    - name: Require every suite to pass
       env:
         RESULT: ${{ needs.acceptance.result }}
       run: |
-        [ "$RESULT" = success ] || { echo "a multi-plane acceptance shard did not pass: $RESULT"; exit 1; }
-        echo 'every multi-plane acceptance shard passed'
+        [ "$RESULT" = success ] || { echo "a multi-plane acceptance suite did not pass: $RESULT"; exit 1; }
+        echo 'every multi-plane acceptance suite passed'

@@ -120,9 +120,7 @@ installer success. Producer and worker must share actual journal/boot evidence.
 
 The remaining end-to-end assertions are unknown-MAC denial, exact claim-address
 lease acquisition, direct T1 renewal, separately classified relayed rebind, and
-no **fresh grant** after every expected Kea instance applies withdrawal. A
-deadline can withdraw the reservation while custody outcome remains unknown:
-retain the claim and recovery hold until recovery establishes release safety.
+no **fresh grant** after every expected Kea instance applies withdrawal.
 Reservation withdrawal does not revoke an existing lease. No automatic claim
 deletion or cleanup-by-label sweep is provided. A future runner must record
 ownership by exact UID before cleaning only its own safely releasable resources.

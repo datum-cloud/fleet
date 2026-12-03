@@ -34,11 +34,10 @@ func planContent(burnIn time.Duration) ops.CommissioningPlanContent {
 func (e *env) plan(name, model, author string, supersedes ...string) *ops.DeviceCommissioningPlan {
 	e.t.Helper()
 	plan := &ops.DeviceCommissioningPlan{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Spec: ops.DeviceCommissioningPlanSpec{
-		Creator:          ops.Creator{Username: author, UID: author + "-uid"},
-		DeviceSelector:   metav1.LabelSelector{MatchLabels: map[string]string{modelLabel: model}},
-		Supersedes:       supersedes,
-		Content:          planContent(10 * time.Minute),
-		EvidenceLifetime: metav1.Duration{Duration: 24 * time.Hour},
+		Creator:        ops.Creator{Username: author, UID: author + "-uid"},
+		DeviceSelector: metav1.LabelSelector{MatchLabels: map[string]string{modelLabel: model}},
+		Supersedes:     supersedes,
+		Content:        planContent(10 * time.Minute),
 	}}
 	e.create(plan)
 	return plan
@@ -152,13 +151,12 @@ func TestCommissioning(t *testing.T) {
 		valid := func(name string) *ops.DeviceCommissioningPlan {
 			return &ops.DeviceCommissioningPlan{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Spec: ops.DeviceCommissioningPlanSpec{
 				Creator: ops.Creator{Username: planAuthor, UID: "u"}, DeviceSelector: metav1.LabelSelector{MatchLabels: map[string]string{modelLabel: "crd"}},
-				Content: planContent(time.Hour), EvidenceLifetime: metav1.Duration{Duration: time.Hour}}}
+				Content: planContent(time.Hour)}}
 		}
 		for name, mutate := range map[string]func(*ops.DeviceCommissioningPlan){
 			"empty-selector": func(p *ops.DeviceCommissioningPlan) { p.Spec.DeviceSelector = metav1.LabelSelector{} },
 			"short-burn-in":  func(p *ops.DeviceCommissioningPlan) { p.Spec.Content.BurnIn.Duration.Duration = time.Second },
 			"long-burn-in":   func(p *ops.DeviceCommissioningPlan) { p.Spec.Content.BurnIn.Duration.Duration = 25 * time.Hour },
-			"long-lifetime":  func(p *ops.DeviceCommissioningPlan) { p.Spec.EvidenceLifetime.Duration = 366 * 24 * time.Hour },
 			"bad-digest":     func(p *ops.DeviceCommissioningPlan) { p.Spec.Content.BurnIn.Image.Digest = "latest" },
 		} {
 			plan := valid("crd-" + name)
@@ -358,7 +356,7 @@ func TestCommissioning(t *testing.T) {
 			}
 			e.settle(device.Name)
 			e.requirePhase(operation, ops.PhaseSucceeded, "")
-			if custody := e.custody(device.Name); custody.Spec.Holder.Type != ops.HolderNone || custody.Spec.RecoveryHold != nil {
+			if custody := e.custody(device.Name); custody.Spec.Holder.Type != ops.HolderNone || custody.Spec.ActiveOperation != nil {
 				t.Fatalf("custody after a %s verdict: %+v", result, custody.Spec)
 			}
 		}
@@ -412,13 +410,13 @@ func TestCommissioning(t *testing.T) {
 				t.Fatal(err)
 			}
 			e.settle(device.Name)
-			if status := e.status(operation); status.Phase != ops.PhaseOutcomeUnknown || status.Reason != ReasonInvalidEvidence {
+			if status := e.status(operation); status.Phase != ops.PhaseFailed || status.Reason != ReasonInvalidEvidence {
 				t.Fatalf("%s: %s %s (%s)", name, status.Phase, status.Reason, status.Message)
 			}
 		}
 	})
 
-	t.Run("a later commissioning settles a commissioning hold", func(t *testing.T) {
+	t.Run("a commissioning that passes its deadline fails and can be submitted again", func(t *testing.T) {
 		e, device := next(t, "hold")
 		plan := e.plan("hold-v1", "hold", planAuthor)
 
@@ -427,8 +425,8 @@ func TestCommissioning(t *testing.T) {
 		e.clock.Advance(CommissioningOverhead + 10*time.Minute + DefaultSkewMargin + time.Second)
 		e.discover(device, e.custodyKey(device), e.clock.Now())
 		e.settle(device.Name)
-		e.requirePhase(first, ops.PhaseOutcomeUnknown, ReasonDeadlineExceeded)
-		if custody := e.custody(device.Name); custody.Spec.RecoveryHold == nil || custody.Spec.Holder.Type != ops.HolderService {
+		e.requirePhase(first, ops.PhaseFailed, ReasonDeadlineExceeded)
+		if custody := e.custody(device.Name); custody.Spec.ActiveOperation != nil || custody.Spec.Holder.Type != ops.HolderNone {
 			t.Fatalf("custody after the deadline: %+v", custody.Spec)
 		}
 		// Staff operations expire five minutes after they are created, by
@@ -442,90 +440,9 @@ func TestCommissioning(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.settle(device.Name)
-		if custody := e.custody(device.Name); custody.Spec.RecoveryHold != nil || custody.Spec.Holder.Type != ops.HolderNone {
-			t.Fatalf("custody after the settling commissioning: %+v", custody.Spec)
-		}
-	})
-
-	t.Run("a Failed verdict does not settle a commissioning hold", func(t *testing.T) {
-		e, device := next(t, "failhold")
-		plan := e.plan("failhold-v1", "failhold", planAuthor)
-
-		first := e.commission(device, plan, plan.Spec.Content)
-		e.settle(device.Name)
-		e.clock.Advance(CommissioningOverhead + 10*time.Minute + DefaultSkewMargin + time.Second)
-		e.discover(device, e.custodyKey(device), e.clock.Now())
-		e.settle(device.Name)
-		e.requirePhase(first, ops.PhaseOutcomeUnknown, ReasonDeadlineExceeded)
-		e.clock.Advance(-(CommissioningOverhead + 10*time.Minute + DefaultSkewMargin + time.Second))
-		e.discover(device, e.custodyKey(device), e.clock.Now())
-		requireHeld := func(when string) {
-			t.Helper()
-			custody := e.custody(device.Name)
-			if hold := custody.Spec.RecoveryHold; hold == nil || hold.Name != first.Name || custody.Spec.Holder.Type != ops.HolderService {
-				t.Fatalf("custody %s: %+v", when, custody.Spec)
-			}
-		}
-		second := e.commission(device, plan, plan.Spec.Content)
-		e.settle(device.Name)
-		e.requirePhase(second, ops.PhaseAdmitted, "")
-		if err := e.result(device.Name, ops.PhaseSucceeded, e.commissioningEvidence(second, ops.CommissioningFailed)); err != nil {
-			t.Fatal(err)
-		}
-		e.settle(device.Name)
 		e.requirePhase(second, ops.PhaseSucceeded, "")
-		requireHeld("after a Failed verdict")
-
-		// Rebuild reads the same rule from the recorded evidence: the Failed
-		// verdict's higher fence does not settle the earlier unknown run.
-		custody := e.custody(device.Name)
-		fence := custody.Spec.Fence
-		custody.Finalizers = nil
-		if err := e.admin.Update(e.ctx, custody); err != nil {
-			t.Fatal(err)
-		}
-		if err := e.admin.Delete(e.ctx, custody); err != nil {
-			t.Fatal(err)
-		}
-		e.sites.report(device.Name, fence)
-		e.settle(device.Name)
-		requireHeld("after rebuild")
-	})
-
-	t.Run("retention keeps each Device's latest succeeded commissioning", func(t *testing.T) {
-		e, device := next(t, "retain")
-		plan := e.plan("retain-v1", "retain", planAuthor)
-
-		var runs []*ops.DeviceCommissioning
-		for range 2 {
-			operation := e.commission(device, plan, plan.Spec.Content)
-			e.settle(device.Name)
-			if err := e.result(device.Name, ops.PhaseSucceeded, e.commissioningEvidence(operation, ops.CommissioningPassed)); err != nil {
-				t.Fatal(err)
-			}
-			e.settle(device.Name)
-			runs = append(runs, operation)
-			e.clock.Advance(time.Minute)
-		}
-		e.clock.Advance(DefaultRetention + time.Hour)
-		if _, err := e.coord.SweepRetention(e.ctx); err != nil {
-			t.Fatal(err)
-		}
-		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(runs[0]), runs[0]); !apierrors.IsNotFound(err) {
-			t.Fatalf("the older commissioning was kept: %v", err)
-		}
-		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(runs[1]), runs[1]); err != nil {
-			t.Fatalf("the latest commissioning was deleted: %v", err)
-		}
-		// Once the Device is gone, its latest is evidence nobody reads.
-		if err := e.admin.Delete(e.ctx, device); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := e.coord.SweepRetention(e.ctx); err != nil {
-			t.Fatal(err)
-		}
-		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(runs[1]), runs[1]); !apierrors.IsNotFound(err) {
-			t.Fatalf("a deleted Device's commissioning was kept: %v", err)
+		if custody := e.custody(device.Name); custody.Spec.Holder.Type != ops.HolderNone {
+			t.Fatalf("custody after the second commissioning: %+v", custody.Spec)
 		}
 	})
 

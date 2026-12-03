@@ -56,7 +56,7 @@ func TestARestartIsProvenOnlyByItsResetTime(t *testing.T) {
 			}
 			want := ops.PhaseSucceeded
 			if unresponsive {
-				want = ops.PhaseOutcomeUnknown
+				want = ops.PhaseFailed
 			}
 			if result.Phase != want {
 				t.Fatalf("result = %+v, want %s", result, want)

@@ -17,8 +17,7 @@ import (
 )
 
 // TestPowerFollowsCustodyAndDiscovery reports the discovered power state of
-// the allocation's Device, Unknown while a recovery hold exists or custody
-// is unverified, and nothing once the allocation is released.
+// the allocation's Device, and nothing once the allocation is released.
 func TestPowerFollowsCustodyAndDiscovery(t *testing.T) {
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
@@ -32,7 +31,7 @@ func TestPowerFollowsCustodyAndDiscovery(t *testing.T) {
 	const namespace, deviceUID = "fleet-provider", "00000000-0000-4000-8000-000000000101"
 	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-example-001", Namespace: namespace, UID: deviceUID}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: "00000000-0000-4000-8000-000000000201"}},
 		Status: inventory.DeviceStatus{Discovery: &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{Systems: []inventory.ObservedSystem{{ID: "s", UUID: "00000000-0000-4000-8000-000000000201", PowerState: "On"}}}}}}
-	held := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: device.Name, Namespace: namespace, Labels: map[string]string{ops.LabelDeviceUID: deviceUID}}, Spec: ops.DeviceCustodySpec{DeviceRef: ops.DeviceReference{Name: device.Name}, State: ops.CustodyVerified,
+	held := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: device.Name, Namespace: namespace, Labels: map[string]string{ops.LabelDeviceUID: deviceUID}}, Spec: ops.DeviceCustodySpec{DeviceRef: ops.DeviceReference{Name: device.Name},
 		Holder: ops.Holder{Type: ops.HolderAllocation, AllocationRef: &ops.LocalReference{Name: allocation.Name(machine)}}}}
 	active := &fleetv1.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Name: allocation.Name(machine), Namespace: namespace, Labels: map[string]string{
 		fleetv1.LabelMachineUID: string(machine.UID), fleetv1.LabelConsumerUID: string(machine.ConsumerUID), fleetv1.LabelDeviceUID: deviceUID}}, Spec: fleetv1.MachineAllocationSpec{
@@ -55,30 +54,6 @@ func TestPowerFollowsCustodyAndDiscovery(t *testing.T) {
 	}
 	if got := power(); got != "On" {
 		t.Fatalf("power = %q, want the discovered On", got)
-	}
-	update := func(change func(*ops.DeviceCustody)) {
-		t.Helper()
-		if err := provider.Get(ctx, client.ObjectKeyFromObject(held), held); err != nil {
-			t.Fatal(err)
-		}
-		change(held)
-		if err := provider.Update(ctx, held); err != nil {
-			t.Fatal(err)
-		}
-	}
-	update(func(c *ops.DeviceCustody) {
-		c.Spec.RecoveryHold = &ops.RecoveryHold{OperationReference: ops.OperationReference{Kind: "DeviceWipe", Name: "wipe"}, Fence: 3, Reason: "DeadlineExceeded"}
-	})
-	if got := power(); got != "Unknown" {
-		t.Fatalf("power under a recovery hold = %q", got)
-	}
-	update(func(c *ops.DeviceCustody) { c.Spec.RecoveryHold, c.Spec.State = nil, ops.CustodyUnverified })
-	if got := power(); got != "Unknown" {
-		t.Fatalf("power with unverified custody = %q", got)
-	}
-	update(func(c *ops.DeviceCustody) { c.Spec.State = ops.CustodyVerified })
-	if got := power(); got != "On" {
-		t.Fatalf("power after the hold settled = %q", got)
 	}
 	// An allocation for another Machine or consumer incarnation under the
 	// same names reports nothing for this Machine.

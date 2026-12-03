@@ -255,14 +255,6 @@ func TestBootAddressesFollowTheirOperations(t *testing.T) {
 	if _, err := claims.Claim(e.ctx, allocation.Name, allocation.Name+"-install-pending"); err != nil {
 		t.Fatal(err)
 	}
-	hold := func(held *ops.RecoveryHold) {
-		t.Helper()
-		state := e.custody(device.Name)
-		state.Spec.RecoveryHold = held
-		if err := e.admin.Update(e.ctx, state); err != nil {
-			t.Fatal(err)
-		}
-	}
 	remaining := func() []string {
 		t.Helper()
 		names, err := claims.Operations(e.ctx, allocation.Name)
@@ -271,21 +263,8 @@ func TestBootAddressesFollowTheirOperations(t *testing.T) {
 		}
 		return names
 	}
-	held := ops.RecoveryHold{OperationReference: ops.OperationReference{Kind: "DeviceInstallation", Name: operation.Name}, Fence: operation.Status.Fence, Since: metav1.Now(), Reason: "Synthetic"}
-	hold(&held)
-	if none, err := e.allocator.releaseBootAddresses(e.ctx, allocation, false); err != nil || none || len(remaining()) != 2 {
-		t.Fatalf("release under a hold: none=%v %v, remaining %v", none, err, remaining())
-	}
-	// A retry that also ended unknown holds the original as its retry name.
-	retry := held
-	retry.Name, retry.RetryName = operation.Name+"-retry-1", operation.Name
-	hold(&retry)
-	if none, err := e.allocator.releaseBootAddresses(e.ctx, allocation, false); err != nil || none || len(remaining()) != 2 {
-		t.Fatalf("release under a retry's hold: none=%v %v, remaining %v", none, err, remaining())
-	}
-	hold(nil)
 	if none, err := e.allocator.releaseBootAddresses(e.ctx, allocation, false); err != nil || none {
-		t.Fatalf("release without a hold: none=%v %v", none, err)
+		t.Fatalf("release of ended operations: none=%v %v", none, err)
 	}
 	if names := remaining(); len(names) != 1 || names[0] != allocation.Name+"-install-pending" {
 		t.Fatalf("remaining = %v, want only the uncreated operation's claim", names)

@@ -334,6 +334,7 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		if options.syncToken != "" || os.Getenv("FLEET_REDFISH_ENROLLMENT") != "" {
 			return nil, nil, errors.New("a Redfish site with an enrollment or a DHCP feed needs FLEET_BOOT_ORIGIN")
 		}
+		access.SnapshotTargets = true
 		runner.Access = access
 		runner.Kinds = map[string]site.Kind{"DevicePowerOperation": powerwork.Power{}}
 		return runner, nil, nil
@@ -433,13 +434,12 @@ func serveProbe(store *site.Store, results *site.Results, check func(origin stri
 }
 
 // labStore is what the lab reads of one Device in the site's store: its
-// fences, its journal without step payloads, its stored results, and its
+// fence, its journal without step payloads, its stored results, and its
 // boot and media window records without their tokens. It carries no
 // credential, bootstrap payload or config medium.
 type labStore struct {
 	Device  string        `json:"device"`
 	Fence   int64         `json:"fence"`
-	Stopped int64         `json:"stopped"`
 	Journal []site.Entry  `json:"journal"`
 	Results []site.Stored `json:"results"`
 	// Records are the Device's records by collection and name.
@@ -460,7 +460,7 @@ var (
 func storeView(store *site.Store, results *site.Results, device string) (labStore, error) {
 	view := labStore{Device: device, Journal: []site.Entry{}, Results: []site.Stored{}, Records: map[string]map[string]map[string]json.RawMessage{}, Kept: map[string]int{}}
 	var err error
-	if view.Fence, view.Stopped, err = store.Peek(device); err != nil {
+	if view.Fence, err = store.Peek(device); err != nil {
 		return view, err
 	}
 	journal, err := store.Journal(device)

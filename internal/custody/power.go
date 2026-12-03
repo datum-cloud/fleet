@@ -29,11 +29,7 @@ const (
 	ReasonDiscoveryNotCurrent   = "DiscoveryNotCurrent"
 	ReasonResetTypeNotOffered   = "ResetTypeNotOffered"
 	ReasonNotPoweredOn          = "NotPoweredOn"
-	// The reasons a DeviceRecovery Settle of a power hold is refused with.
-	ReasonPowerEvidenceNotCurrent    = "PowerEvidenceNotCurrent"
-	ReasonPowerEvidenceWrongEndpoint = "PowerEvidenceWrongEndpoint"
-	ReasonPowerStateNotSettled       = "PowerStateNotSettled"
-	ReasonPowerEvidenceMismatch      = "PowerEvidenceMismatch"
+	ReasonPowerStateNotSettled  = "PowerStateNotSettled"
 )
 
 // Snapshot fields power adds at admission.
@@ -42,10 +38,6 @@ const (
 	SnapshotSystemID             = "systemID"
 	SnapshotResetTypesObservedAt = "resetTypesObservedAt"
 )
-
-// SettlePowerState is the DeviceRecovery evidence field that cites the
-// settled power state discovery read.
-const SettlePowerState = "powerState"
 
 const powerEvidenceLimit = 1024
 
@@ -73,44 +65,34 @@ func DevicePowerOperationKind() Kind {
 		},
 		// Staff operations have generated names. The provider row names its
 		// operations from the Machine generation instead.
-		Naming:    GeneratedName,
-		Deadline:  PowerDeadline,
-		Effectful: true,
+		Naming:   GeneratedName,
+		Deadline: PowerDeadline,
 		// A newer pending provider operation for the same allocation
 		// replaces an older one, so only the latest power intent runs.
 		Supersedes: true,
 		Check:      checkPower,
-		// A power success settles only a power hold, and only after a
-		// DeviceRecovery with Retry. It settles no other kind's hold.
-		Settles:   []SettleRule{{Held: "DevicePowerOperation", RequiresRetry: true}},
-		Retryable: true,
 		Reasons: []Reason{
 			{Name: ReasonSystemUUIDNotRecorded, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonSystemUUIDMismatch, RaisedBy: RaisedByBoth},
 			{Name: ReasonDiscoveryNotCurrent, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonResetTypeNotOffered, RaisedBy: RaisedByBoth},
-			{Name: ReasonPowerEvidenceNotCurrent, RaisedBy: RaisedByCoordinator},
-			{Name: ReasonPowerEvidenceWrongEndpoint, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonPowerStateNotSettled, RaisedBy: RaisedByBoth},
 			{Name: ReasonNotPoweredOn, RaisedBy: RaisedByWorker},
-			{Name: ReasonPowerEvidenceMismatch, RaisedBy: RaisedByCoordinator},
 		},
 		SnapshotExtra:    powerSnapshot,
 		Evidence:         StrictEvidence(powerEvidenceLimit, validatePowerEvidence),
 		EvidenceRequired: true,
 		ProvesSuccess:    TypedProof(provePowerSuccess),
-		RecoverySettle:   settlePower,
 	}
 }
 
-// PowerRules are the two power rows of the #174 operations table. The staff
-// row "None, or Service under a power hold" is two rows.
+// PowerRules are the two power rows of the #174 operations table: the
+// provider for an allocation it holds, and staff from holder None.
 func PowerRules() []Rule {
 	return []Rule{
 		{Kind: "DevicePowerOperation", Creator: CreatorMetalProvider, Authority: AuthorityAllocation, Holders: []ops.HolderType{ops.HolderAllocation}, Queue: true,
 			Naming: DeterministicName, Name: providerPowerName},
 		{Kind: "DevicePowerOperation", Creator: CreatorStaff, Authority: AuthorityService, Holders: []ops.HolderType{ops.HolderNone}},
-		{Kind: "DevicePowerOperation", Creator: CreatorStaff, Authority: AuthorityService, Holders: []ops.HolderType{ops.HolderService}, Hold: HoldSettlesRequired},
 	}
 }
 
@@ -279,40 +261,6 @@ func provePowerSuccess(operation ops.Operation, evidence *ops.PowerEvidence) err
 		return fmt.Errorf("%s needs the command and proof of the reset", action)
 	case evidence.RequestSentAt == nil && before.State != want:
 		return fmt.Errorf("the server was %s before, so %s needs the command", before.State, action)
-	}
-	return nil
-}
-
-// settlePower accepts a DeviceRecovery Settle of a power hold only when the
-// Device's discovery, read after the held operation ended, from the Device's
-// current BMC endpoint, shows a settled power state, and the recovery cites
-// that state.
-func settlePower(_ context.Context, settle *RecoverySettleContext) *Refusal {
-	device := settle.Device
-	if device == nil || device.Spec.BMC == nil || device.Status.Discovery == nil || device.Status.Discovery.Inventory == nil {
-		return refuse(ReasonPowerEvidenceNotCurrent, "discovery has not read the BMC since the power operation ended")
-	}
-	read := device.Status.Discovery.Inventory
-	if !read.ObservedAt.After(settle.Hold.Since.Time) {
-		return refuse(ReasonPowerEvidenceNotCurrent, "discovery last read the BMC at %s, before the power operation ended at %s", read.ObservedAt.UTC().Format(time.RFC3339), settle.Hold.Since.UTC().Format(time.RFC3339))
-	}
-	if read.Endpoint != device.Spec.BMC.Endpoint {
-		return refuse(ReasonPowerEvidenceWrongEndpoint, "discovery read %s, not the Device's current BMC endpoint", read.Endpoint)
-	}
-	system := discoveredSystem(device)
-	if system == nil {
-		return refuse(ReasonPowerEvidenceNotCurrent, "discovery has not read the system with the recorded UUID")
-	}
-	state := ops.ObservedPowerState(system.PowerState)
-	if !state.Settled() {
-		return refuse(ReasonPowerStateNotSettled, "discovery reads power state %q; it must be On or Off", system.PowerState)
-	}
-	evidence := settle.Recovery.Spec.Evidence
-	if evidence.Data[SettlePowerState] != string(state) {
-		return refuse(ReasonPowerEvidenceMismatch, "the recovery cites power state %q; discovery reads %s", evidence.Data[SettlePowerState], state)
-	}
-	if !evidence.ObservedAt.After(settle.Hold.Since.Time) || read.ObservedAt.Before(&evidence.ObservedAt) {
-		return refuse(ReasonPowerEvidenceMismatch, "the recovery must cite a discovery read made after the operation ended")
 	}
 	return nil
 }

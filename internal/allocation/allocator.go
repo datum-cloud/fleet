@@ -49,7 +49,7 @@ var (
 	// ErrReleased means the Machine's allocation is releasing or released.
 	ErrReleased = errors.New("the allocation is releasing or released")
 	// ErrCustodyLost means an active allocation no longer holds its Device.
-	// Fleet does not repair it: an operator resolves the custody conflict.
+	// Fleet does not repair it.
 	ErrCustodyLost = errors.New("the allocation no longer holds its Device")
 	// ErrPredecessor means an Installation does not follow the current one.
 	ErrPredecessor = errors.New("the installation does not name the current installation as its predecessor")
@@ -204,11 +204,8 @@ var ErrDeliveryUnknown = errors.New("allocation: a serving site has not reported
 // installation records.
 func (a *Allocator) selectDelivery(ctx context.Context, allocation *fleetv1.MachineAllocation) (ops.DeliveryInput, error) {
 	key := client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}
-	device, state := &inventory.Device{}, &ops.DeviceCustody{}
+	device := &inventory.Device{}
 	if err := a.Provider.Get(ctx, key, device); err != nil {
-		return ops.DeliveryInput{}, err
-	}
-	if err := a.Provider.Get(ctx, key, state); err != nil {
 		return ops.DeliveryInput{}, err
 	}
 	offered, known, err := custody.Offered(ctx, a.Sites, device)
@@ -218,7 +215,7 @@ func (a *Allocator) selectDelivery(ctx context.Context, allocation *fleetv1.Mach
 	if !known {
 		return ops.DeliveryInput{}, ErrDeliveryUnknown
 	}
-	input, ok := custody.SelectMethod(offered, custody.QualifiedMethods(device), state)
+	input, ok := custody.SelectMethod(offered, custody.QualifiedMethods(device))
 	if !ok {
 		return ops.DeliveryInput{}, ErrNoDeliveryMethod
 	}
@@ -482,12 +479,12 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 	return nil, nil, fleetv1.Hardware{}, ErrInsufficientCapacity
 }
 
-// Free reports whether custody shows the Device free: Verified, for this
-// Device incarnation, holder None, no hold and no active operation.
+// Free reports whether custody shows the Device free: for this Device
+// incarnation, holder None and no active operation.
 func Free(state *ops.DeviceCustody, device *inventory.Device) bool {
 	spec := state.Spec
-	return state.DeletionTimestamp.IsZero() && state.Labels[ops.LabelDeviceUID] == string(device.UID) && spec.State == ops.CustodyVerified && spec.Holder.Type == ops.HolderNone &&
-		spec.RecoveryHold == nil && spec.ActiveOperation == nil && inventory.LifecycleOf(device) == inventory.DeviceActive
+	return state.DeletionTimestamp.IsZero() && state.Labels[ops.LabelDeviceUID] == string(device.UID) && spec.Holder.Type == ops.HolderNone &&
+		spec.ActiveOperation == nil && inventory.LifecycleOf(device) == inventory.DeviceActive
 }
 
 func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity *fleetv1.MachineCapacity, device *inventory.Device, hardware fleetv1.Hardware, claim string) (*fleetv1.MachineAllocation, error) {
@@ -829,8 +826,7 @@ var ErrBootNICBusy = errors.New("allocation: the boot NIC waits until custody ca
 // operation custody can admit next: while custody holds the Device for this
 // allocation and runs no other operation. Otherwise the port could leave
 // the customer's networks, or join the boot network, while another
-// operation or holder owns the server. A held operation runs nothing, so
-// the operation that settles it may attach.
+// operation or holder owns the server.
 func (a *Allocator) mayAttach(ctx context.Context, allocation *fleetv1.MachineAllocation, kind, operation string) error {
 	state := &ops.DeviceCustody{}
 	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, state); err != nil {

@@ -81,7 +81,7 @@ with tempfile.TemporaryDirectory() as tmp:
     install = dict(wipe, operation={'kind': 'DeviceInstallation', 'name': 'alloc-0123456789abcdef-install-0123456789ab'}, fence=1)
     install_key = 'deviceinstallation.alloc-0123456789abcdef-install-0123456789ab.1'
     done = [{'operation': install_key, 'fence': 1, 'step': step, 'state': 'Done', 'at': 'x'} for step in ('prepare-disk', 'installer-start', 'disk-verified')]
-    store = {'device': device, 'fence': 2, 'stopped': 2, 'journal': done, 'results': [], 'records': {}, 'kept': {}}
+    store = {'device': device, 'fence': 2, 'journal': done, 'results': [], 'records': {}, 'kept': {}}
     world = {'handoff': h, 'store': json.dumps(store),
              'machines': {'consumer-a': {'status': {'phase': 'Ready', 'conditions': [{'type': 'Bound', 'status': 'True'}, {'type': 'Ready', 'status': 'True'}]}},
                           'consumer-b': {'status': {'phase': 'Bound', 'conditions': [{'type': 'Bound', 'status': 'True'}]}}},
@@ -136,7 +136,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check('faults derive from the latest assignment', faults['source']['handoff'] == wipe_name and faults['source']['fence'] == 2)
     mismatch = faults['device-mismatch']
     check('the device-mismatch fault names another Device in its assignment', mismatch['handoff'].startswith('op-') and mismatch['handoff'] != faults['stale-fence']['handoff'], str(mismatch))
-    world['statuses'][stale['handoff']] = {'observation': {'cell': 'fleet-mp-1234abcd-cell', 'fence': {'seen': 2, 'stopped': 2}}}
+    world['statuses'][stale['handoff']] = {'observation': {'cell': 'fleet-mp-1234abcd-cell', 'fence': {'seen': 2}}}
     r = run('delivery-faults', 'verify')
     check('delivery-faults verify', r.returncode == 0, r.stderr)
     stale_result = {'device': device, 'result': {'phase': 'Failed', 'operation': wipe['operation'], 'fence': 1}}

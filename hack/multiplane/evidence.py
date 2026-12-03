@@ -82,7 +82,7 @@ if len(routing) != 2 or any(x['namespace'] != 'default' or x['watch'] != 'Added 
     fail('missing independent native project create/watch evidence')
 
 custody_rules = json.loads((ev / 'custody-crd-rules.json').read_text())
-if not custody_rules.get('objectsRemoved') or len(custody_rules.get('checks', [])) != 19 or not all(c.get('refused') for c in custody_rules['checks']):
+if not custody_rules.get('objectsRemoved') or len(custody_rules.get('checks', [])) != 14 or not all(c.get('refused') for c in custody_rules['checks']):
     fail('the provider project API did not refuse every forbidden custody write')
 
 phases = (s / 'phases.log').read_text()
@@ -91,16 +91,16 @@ markers = ('custody-crd-rules: the provider project API refused every forbidden 
            'complete: the site process completed the install', 'PXE succeeded cell-locally while hub/consumer disconnected; public Ready stayed False', 'install: verified',
            'delivery-faults: duplicate refused by the API', 'boot-denials: PASS', 'release: verified', 'release-status-a: consumer-a Machine Released', 'Installation Released, Ready False', 'reuse: verified', 'reuse-status: consumer-b Bound', 'release-b: verified', 'release-status-b: consumer-b Machine deleted',
            'import-inert: ', 'tenant-isolation: consumer B\'s project has no Device API', 'staff-access: staff read custody', 'contention-custody: custody holds the Device for the one MachineAllocation',
-           'deadline-admit: the second installation was admitted', 'release-waits: the Machine is deleting', 'deadline-hold: the installation ended OutcomeUnknown at its deadline',
-           'recovery-mismatch: refused', 'deadline-settled: the release wipe was admitted',
+           'deadline-admit: the second installation was admitted', 'release-waits: the Machine is deleting', 'deadline-failed: the installation ended Failed at its deadline',
+           'deadline-released: the release wipe was admitted',
            'wrong-location: denied before allocation', 'Flux restored the binding', 'flux-verify: 3 clusters Ready', 'cell Flux applied the dispatch revision',
            'Flux restored consumer-a', 'Flux on every cluster Ready at the current revision',
            'site-rbac: the site process reads and reports only its own handoffs', 'flux-final: platform, hub and cell Ready', 'one writer per site object') + tuple(m + ': management rejected' for m in REFLECTION_FAULTS)
 # Markers only the release group prints. Every group prints the rest.
 RELEASE_MARKERS = ('delivery-faults: duplicate refused by the API', 'boot-denials: PASS', 'release: verified', 'release-status-a: consumer-a Machine Released',
                    'Installation Released, Ready False', 'reuse: verified', 'reuse-status: consumer-b Bound', 'release-b: verified', 'release-status-b: consumer-b Machine deleted',
-                   'deadline-admit: the second installation was admitted', 'release-waits: the Machine is deleting', 'deadline-hold: the installation ended OutcomeUnknown at its deadline',
-                   'recovery-mismatch: refused', 'deadline-settled: the release wipe was admitted',
+                   'deadline-admit: the second installation was admitted', 'release-waits: the Machine is deleting', 'deadline-failed: the installation ended Failed at its deadline',
+                   'deadline-released: the release wipe was admitted',
                    'wrong-location: denied before allocation') + tuple(m + ': management rejected' for m in REFLECTION_FAULTS)
 if not set(RELEASE_MARKERS) <= set(markers):
     fail('a group marker is not an acceptance marker')
@@ -132,9 +132,9 @@ def site_operations():
     """The Device's journaled operations as the site process holds them,
     matched to the provider project's operations by site key: kind, name and
     fence. Expected order: consumer A's install, A's release wipe, consumer
-    B's install, held at its deadline, and B's release wipe, with strictly
-    increasing fences. Each operation but the held one Succeeded at its
-    fence; that one is returned apart. The store is the site process's
+    B's install, which failed at its deadline, and B's release wipe, with
+    strictly increasing fences. Each operation but the failed one Succeeded
+    at its fence; that one is returned apart. The store is the site process's
     memory: it holds what ran since the site process started."""
     store, _ = harness.site_store(s)
     if store is None:
@@ -142,17 +142,17 @@ def site_operations():
     journaled = harness.sanitized_operations(store, redfish=REDFISH)
     # Operations by site key; custody and allocations by kind and name.
     provider = {(i['kind'] + '/' + i['metadata']['name'] if i['kind'] in ('DeviceCustody', 'MachineAllocation') else harness.provider_key(i)): i for i in harness.custody(s)}
-    held_key = json.loads((s / 'deadline-install.json').read_text())['key']
-    ops, held = [], None
+    failed_key = json.loads((s / 'deadline-install.json').read_text())['key']
+    ops, failed = [], None
     if [o['fence'] for o in journaled] != sorted({o['fence'] for o in journaled}):
         fail('journaled fences are not strictly increasing: %s' % [o['fence'] for o in journaled])
     for o in journaled:
         p = provider.get(o['operation'])
-        if o['operation'] == held_key:
+        if o['operation'] == failed_key:
             st = (p or {}).get('status', {})
-            if not p or p['kind'] != 'DeviceInstallation' or o['done'] or st.get('phase') != 'OutcomeUnknown' or st.get('reason') != 'DeadlineExceeded' or st.get('fence') != o['fence']:
-                fail('the deadline installation is not held OutcomeUnknown at its fence: %s' % {k: st.get(k) for k in ('phase', 'reason', 'fence')})
-            held = dict(o, name=p['metadata']['name'], allocation=p['spec']['authority']['allocationRef']['name'], phase=st['phase'])
+            if not p or p['kind'] != 'DeviceInstallation' or o['done'] or st.get('phase') != 'Failed' or st.get('reason') != 'DeadlineExceeded' or st.get('fence') != o['fence']:
+                fail('the deadline installation did not end Failed at its fence: %s' % {k: st.get(k) for k in ('phase', 'reason', 'fence')})
+            failed = dict(o, name=p['metadata']['name'], allocation=p['spec']['authority']['allocationRef']['name'], phase=st['phase'])
             continue
         if not p or p['kind'] != o['kind'] or not o['done']:
             fail('journaled operation %s is not a finished provider %s' % (o['operation'], o['kind']))
@@ -160,9 +160,9 @@ def site_operations():
         if st.get('phase') != 'Succeeded' or st.get('fence') != o['fence']:
             fail('%s %s is %s at fence %s, journaled at fence %s' % (p['kind'], p['metadata']['name'], st.get('phase'), st.get('fence'), o['fence']))
         ops.append(dict(o, name=p['metadata']['name'], allocation=p['spec']['authority']['allocationRef']['name'], phase=st['phase']))
-    if held is None:
+    if failed is None:
         fail('the site journal holds no deadline installation')
-    return store, ops, provider, held
+    return store, ops, provider, failed
 
 
 def lab_mac(system):
@@ -170,13 +170,13 @@ def lab_mac(system):
     return next(t['mac'] for t in json.loads(pathlib.Path('hack/redfish-lab/targets.json').read_text()) if t['system'] == system).lower()
 
 
-def check_sequence(ops, held):
+def check_sequence(ops, failed):
     """Consumer A's allocation holds the first install; the other is B's,
-    whose installation was held at its deadline."""
+    whose installation failed at its deadline."""
     a = ops[0]['allocation'] if ops else None
     b = next((o['allocation'] for o in ops if o['allocation'] != a), None)
     want = [('DeviceInstallation', a), ('DeviceWipe', a), ('DeviceWipe', b)]
-    if not a or not b or held['allocation'] != b or [(o['kind'], o['allocation']) for o in ops] != want:
+    if not a or not b or failed['allocation'] != b or [(o['kind'], o['allocation']) for o in ops] != want:
         fail('expected %s, got %s' % (want, [(o['kind'], o['allocation']) for o in ops]))
     if any(o['kind'] == 'DeviceWipe' and o['name'] != o['allocation'] + '-wipe-1' for o in ops):
         fail('a release wiped the Device other than with its first wipe step')
@@ -184,26 +184,22 @@ def check_sequence(ops, held):
 
 
 def custody_evidence(store, ops, provider, a, b):
-    """Final provider custody: the Device returned Verified to no holder, both
-    allocations Released, and the site's fence equal to custody's."""
+    """Final provider custody: the Device returned to no holder, both
+    allocations Released, and custody's fence no lower than the site's."""
     custody = next((i for i in provider.values() if i['kind'] == 'DeviceCustody' and i['metadata']['name'] == harness.DEVICE.split('/')[1]), None)
     allocations = {i['metadata']['name']: i for i in provider.values() if i['kind'] == 'MachineAllocation'}
     if not custody or a not in allocations or b not in allocations:
         fail('missing the Device custody or a consumer allocation in the provider project')
     spec = custody['spec']
-    if spec.get('state') != 'Verified' or spec.get('holder', {}).get('type') != 'None' or spec.get('activeOperation') or spec.get('recoveryHold'):
-        fail('final custody is not Verified with no holder, operation or hold: %s' % {k: spec.get(k) for k in ('state', 'holder', 'activeOperation', 'recoveryHold')})
-    # The last operation's fence is the last the site stored and stopped,
-    # and custody's is no lower.
-    if spec.get('fence', 0) < ops[-1]['fence'] or store.get('fence') != ops[-1]['fence'] or store.get('stopped') != ops[-1]['fence']:
-        fail('custody fence %s, site fence %s/%s and the last operation fence %s disagree' % (spec.get('fence'), store.get('fence'), store.get('stopped'), ops[-1]['fence']))
-    recoveries = [i for i in provider.values() if i['kind'] == 'DeviceRecovery']
-    if len(recoveries) != 1 or recoveries[0].get('status', {}).get('phase') != 'Failed' or recoveries[0]['status'].get('reason') != 'HoldMismatch' or recoveries[0]['status'].get('fence'):
-        fail('expected only the mismatched recovery, refused for HoldMismatch and never admitted')
+    if spec.get('holder', {}).get('type') != 'None' or spec.get('activeOperation'):
+        fail('final custody still has a holder or an operation: %s' % {k: spec.get(k) for k in ('holder', 'activeOperation')})
+    # The last operation's fence is the last the site stored, and custody's
+    # is no lower.
+    if spec.get('fence', 0) < ops[-1]['fence'] or store.get('fence') != ops[-1]['fence']:
+        fail('custody fence %s, site fence %s and the last operation fence %s disagree' % (spec.get('fence'), store.get('fence'), ops[-1]['fence']))
     record = {'observedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'device': harness.DEVICE,
-              'custody': {'state': spec['state'], 'holder': spec['holder'], 'fence': spec['fence'], 'activeOperation': None, 'recoveryHold': None,
-                          'rejectedResults': spec.get('rejectedResults')},
-              'siteFence': {'seen': store['fence'], 'stopped': store['stopped']}, 'allocations': {}}
+              'custody': {'holder': spec['holder'], 'fence': spec['fence'], 'activeOperation': None},
+              'siteFence': {'seen': store['fence']}, 'allocations': {}}
     for consumer, name in (('consumerA', a), ('consumerB', b)):
         m = allocations[name]
         if m.get('status', {}).get('phase') != 'Released' or m['spec']['deviceRef']['name'] != harness.DEVICE.split('/')[1]:
@@ -227,8 +223,8 @@ def libvirt_provider():
     copy_out('/var/lib/fleet-local', raw)
     copy_out('/var/lib/fleet-boot', raw / 'boot-evidence', 'site')
     copy_out('/var/log/libvirt/qemu', raw / 'libvirt-qemu')
-    store, ops, provider, held = site_operations()
-    a, b = check_sequence(ops, held)
+    store, ops, provider, failed = site_operations()
+    a, b = check_sequence(ops, failed)
     installs = [o for o in ops if o['kind'] == 'DeviceInstallation']
     wipes = [o for o in ops if o['kind'] == 'DeviceWipe']
 
@@ -299,8 +295,8 @@ def redfish_provider():
     copy_out('/var/lib/fleet-boot', raw / 'boot-evidence', 'site')
     copy_out('/var/log/libvirt/qemu', raw / 'libvirt-qemu')
     copy_out('/var/lib/fleet-lab-console', raw / 'lab-console')
-    store, ops, provider, held = site_operations()
-    a_alloc, b_alloc = check_sequence(ops, held)
+    store, ops, provider, failed = site_operations()
+    a_alloc, b_alloc = check_sequence(ops, failed)
     installs = [o for o in ops if o['kind'] == 'DeviceInstallation']
     wipes = [o for o in ops if o['kind'] == 'DeviceWipe']
     enrollment = json.loads(next(l for l in pathlib.Path('config/site/redfish/services/enrollment.yaml').read_text().splitlines() if l.strip().startswith("enrollment: '{")).split("'")[1])
@@ -342,7 +338,7 @@ def redfish_provider():
     order = ['network' if network(b) else 'disk' for b in blocks]
     starts = {'targetA': order, 'targetB': (raw / 'libvirt-qemu' / 'fleet-lab-target-b.log').read_text(errors='replace').count(': starting up ')
               if (raw / 'libvirt-qemu' / 'fleet-lab-target-b.log').exists() else 0}
-    # The commissioning's burn-in, A install (network, disk), A wipe, B's held
+    # The commissioning's burn-in, A install (network, disk), A wipe, B's
     # install (its network boot was withheld by the lab boot hook), B wipe.
     if order != ['network', 'network', 'disk', 'network', 'network', 'network'] or starts['targetB']:
         fail('expected target A boots network (burn-in), network, disk, network, network, network and no target B start; got %s' % starts)
@@ -366,7 +362,7 @@ def redfish_provider():
     if len(ons) != 5 or any(not e.get('effect', '').startswith('started') for e in ons) or any('/System-1' not in e['path'] for e in effects):
         fail('expected exactly five effective On requests, all to System-1, and no other target effect')
     # Each boot was requested once: one journaled power-on step per phase.
-    powered = sum(1 for o in ops + [held] for n, st in o['steps'] if n.endswith('-power-on') and st == 'Done')
+    powered = sum(1 for o in ops + [failed] for n, st in o['steps'] if n.endswith('-power-on') and st == 'Done')
     if powered != len(ons):
         fail('journaled %d power-on steps for %d effective On requests' % (powered, len(ons)))
     if runtime('virsh', '--connect', 'qemu:///system?socket=/run/fleet-libvirt/libvirt-sock', 'list', '--name').strip():
@@ -460,7 +456,7 @@ arch = out('docker', 'info', '--format', '{{.Architecture}}').strip()
 flux_revisions = flux_evidence()
 write_env = json.loads((s / 'gitops-environment.json').read_text())
 # The #174 failure scenarios, each written by hack/multiplane/scenarios.py.
-FAILURE_SCENARIOS = ('import-inert', 'staff-access', 'contention', 'release-waits', 'deadline-hold', 'deadline-settled')
+FAILURE_SCENARIOS = ('import-inert', 'staff-access', 'contention', 'release-waits', 'deadline-failed', 'deadline-released')
 failure_scenarios = {}
 for name in FAILURE_SCENARIOS:
     if not (ev / (name + '.json')).exists():

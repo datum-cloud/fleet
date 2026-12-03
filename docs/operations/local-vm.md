@@ -39,9 +39,9 @@ enrollment is checked against the admission snapshot before anything is sent.
 | `DeviceInstallation` | Creates an exclusive blank disk for the installation. Boots the installer once and waits for exactly one console receipt. In PXE mode it also requires completed boot deliveries and a DHCP lease. Then boots from the disk alone and waits for the disk-boot receipt. |
 | `DeviceWipe` | Deletes every installation disk of the Device. It refuses while any local domain exists, because it could not prove the disks are unused. |
 
-A boot is started once. After a crash or a lost response, the worker observes
+A boot is started once. After a lost response, the worker observes
 the domain and does not start it again. If it cannot show what happened, the
-outcome is unknown and custody stays held. A reinstall creates a new blank disk
+operation ends `Failed`. A reinstall creates a new blank disk
 and a new receipt for the same allocation. A wipe deletes the disks of every
 installation of the Device, not only the latest.
 

@@ -156,11 +156,11 @@ func coordinator(ctx context.Context, c Config, registry *custody.Registry) (*cu
 		return nil, nil, nil, nil, err
 	}
 	hub := &coordination.Hub{API: dynamicHub, Namespace: "fleet-coordination", Cell: c.Cell, MaxAge: time.Minute}
-	sites := &delivery.Sites{Sites: map[string]delivery.Site{c.Cell: hub}, Devices: map[string][]string{}}
+	sites := &delivery.Sites{Sites: map[string]delivery.Site{c.Cell: hub}, Devices: map[string]string{}}
 	for key := range c.Enrollment {
 		namespace, name, _ := strings.Cut(key, "/")
 		if namespace == DeviceNamespace {
-			sites.Devices[name] = []string{c.Cell}
+			sites.Devices[name] = c.Cell
 		}
 	}
 	p, _, _, err := principals(ctx, c.State)
@@ -398,15 +398,12 @@ func (r *Runner) Allocate(ctx context.Context) error {
 	return nil
 }
 
-// verified waits for custody of the Device to be Verified, which needs the
-// coordinator process and the cell's fence report.
+// verified waits for custody of the Device to exist, which needs the
+// coordinator process.
 func (r *Runner) verified(ctx context.Context) error {
 	state := &ops.DeviceCustody{}
 	if err := r.Provider.API.Get(ctx, client.ObjectKey{Namespace: DeviceNamespace, Name: Device}, state); err != nil {
 		return fmt.Errorf("%w: custody: %v", errPending, err)
-	}
-	if state.Spec.State != ops.CustodyVerified {
-		return fmt.Errorf("%w: custody is %s", errPending, state.Spec.State)
 	}
 	return nil
 }

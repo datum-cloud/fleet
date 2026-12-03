@@ -324,9 +324,9 @@ func (k Installation) Run(ctx context.Context, work *site.Work) (any, error) {
 			}
 			return err
 		}
-		// A boot is started once. After a crash it is observed: a running
-		// domain or this phase's console counts as started, and no sign of
-		// either leaves the outcome unknown rather than booting again.
+		// A boot is started once. A step found journaled is observed: a
+		// running domain or this phase's console counts as started, and no
+		// sign of either fails the step rather than booting again.
 		if err := work.Step(ctx, site.Step{
 			Name: stage + "-start",
 			Send: func(ctx context.Context) error {
@@ -527,7 +527,7 @@ func (k Wipe) Check(_ context.Context, work *site.Work) *custody.Refusal {
 }
 
 // Run deletes every installation disk of the Device. A disk whose domain
-// still runs stays, and the wipe's outcome is unknown.
+// still runs stays, and the wipe fails.
 func (k Wipe) Run(ctx context.Context, work *site.Work) (any, error) {
 	spec, refusal := Installation(k).wipeSpec(work)
 	if refusal != nil {

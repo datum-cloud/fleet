@@ -106,10 +106,10 @@ func TestPayloadsAreStoredOnlyForTheirAssignmentAndPruned(t *testing.T) {
 	}
 }
 
-// TestARecoveryFencePrunesAPayloadWhoseWorkerNeverRan: an install's payload
-// is stored but its worker never starts; a recovery raises the fence, and
-// the site deletes the payload at once.
-func TestARecoveryFencePrunesAPayloadWhoseWorkerNeverRan(t *testing.T) {
+// TestANewerFencePrunesAPayloadWhoseWorkerNeverRan: an install's payload
+// is stored but its worker never starts; a newer operation raises the fence,
+// and the site deletes the payload at once.
+func TestANewerFencePrunesAPayloadWhoseWorkerNeverRan(t *testing.T) {
 	f := newFixture(t, testUUID)
 	payloads := StorePayloads{Store: f.runner.Store}
 	f.runner.Payloads = payloads
@@ -117,13 +117,11 @@ func TestARecoveryFencePrunesAPayloadWhoseWorkerNeverRan(t *testing.T) {
 	if err := payloads.Put(install, payload); err != nil {
 		t.Fatal(err)
 	}
-	recovery := f.assignment(2, "op-recovery")
-	recovery.Operation.Kind = "DeviceRecovery"
-	if err := f.runner.Fence(context.Background(), recovery); err != nil {
+	if _, err := f.runner.Run(context.Background(), f.assignment(2, "op-newer")); err != nil {
 		t.Fatal(err)
 	}
 	if records, err := f.runner.Store.Records(payloadRecords); err != nil || len(records) != 0 {
-		t.Fatalf("payloads after the recovery fence = %d, %v", len(records), err)
+		t.Fatalf("payloads after the newer fence = %d, %v", len(records), err)
 	}
 }
 

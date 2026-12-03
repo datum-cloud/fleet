@@ -502,9 +502,9 @@ func (c Config) run(ctx context.Context, work *site.Work, phases []phase) ([]ops
 				return nil, err
 			}
 		}
-		// Power on is sent once. After a crash or lost response it is
-		// observed: any sign that the boot began counts, and no sign leaves
-		// the outcome unknown rather than sending it again.
+		// Power on is sent once. After a lost response it is observed: any
+		// sign that the boot began counts, and no sign fails the step
+		// rather than sending it again.
 		if err := work.Step(ctx, site.Step{
 			Name:    ph.name + "-power-on",
 			Payload: powerOn{RequestedAt: c.now().UTC()},
@@ -776,7 +776,7 @@ func OpenAdmission(store *site.Store, mac string, now time.Time) (Boot, bool, er
 		if json.Unmarshal(record.Data, &boot) != nil || boot.MAC != strings.ToLower(mac) || boot.Phase == "" || boot.Closed || !now.Before(boot.Expires) {
 			continue
 		}
-		fence, _, err := store.Peek(record.Device)
+		fence, err := store.Peek(record.Device)
 		if err != nil {
 			return Boot{}, false, err
 		}

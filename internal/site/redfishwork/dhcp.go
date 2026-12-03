@@ -21,8 +21,7 @@ import (
 
 // withdrawalWindow bounds how long a worker waits, after the network boot
 // closed, for every expected DHCP instance to report the reservation
-// withdrawn. Past it the outcome stays unknown, and a resumed worker waits
-// again.
+// withdrawn. Past it the operation fails.
 const withdrawalWindow = 10 * time.Minute
 
 const dhcpLog = "dhcp-applied.log"
@@ -103,7 +102,7 @@ func (b BootServer) Reservations() (bootnet.Feed, error) {
 		if json.Unmarshal(record.Data, &boot) != nil || boot.Address == "" || boot.Closed || !b.now().Before(boot.Expires) {
 			continue
 		}
-		if fence, _, err := b.Store.Peek(record.Device); err != nil || fence != boot.Fence {
+		if fence, err := b.Store.Peek(record.Device); err != nil || fence != boot.Fence {
 			continue
 		}
 		reservations = append(reservations, bootnet.Reservation{MAC: boot.MAC, Address: boot.Address, Expires: boot.Expires})
@@ -334,10 +333,10 @@ func (c Config) awaitReservation(ctx context.Context, boot Boot) error {
 // stopped before reporting it still has a latest report that was either
 // issued before the admission was published or serves the reservation, so
 // it blocks; so does an expected instance that never reported. Blocking
-// keeps the outcome unknown past withdrawalWindow; it never passes. The
-// feed server and the worker read one site clock: both mount the site's
-// state volume. A success also proves that every earlier reservation for
-// the Device, such as a held operation's, is withdrawn. The only way past an
+// fails the operation past withdrawalWindow; it never passes. The
+// feed server and the worker read one site clock: both run in the site
+// process. A success also proves that every earlier reservation for
+// the Device is withdrawn. The only way past an
 // instance that is gone is to remove it from the expected set.
 //
 // Removing a name does not stop its replica. A removed replica whose

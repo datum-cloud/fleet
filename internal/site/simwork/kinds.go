@@ -59,7 +59,7 @@ func write(work *site.Work, server Server) error {
 // use it to set the server's power or a fault, only while no worker runs for
 // the Device: it reads the fence and writes under separate locks.
 func WriteServer(store *site.Store, device string, server Server) error {
-	fence, _, err := store.Current(device)
+	fence, err := store.Current(device)
 	if err != nil {
 		return err
 	}

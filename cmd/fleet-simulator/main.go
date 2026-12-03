@@ -60,7 +60,7 @@ func main() {
 		fail("load enrollment", err)
 	}
 	// The store lives in this process. A restart forgets every fence and
-	// any run in progress; a DeviceRecovery restores service to a Device.
+	// any run in progress.
 	store := site.NewStore(nil)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

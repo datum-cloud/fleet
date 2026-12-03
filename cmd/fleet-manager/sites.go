@@ -66,19 +66,12 @@ func readAPISites(path string) ([]apiSite, error) {
 // routing already holds is refused: one site serves each Device.
 func attachAPISites(sites *delivery.Sites, configured []apiSite) error {
 	for _, config := range configured {
-		if _, taken := sites.Sites[config.Name]; taken {
-			return fmt.Errorf("site %s is configured twice", config.Name)
-		}
 		remote, err := siteapi.NewClient(config.URL, func() (string, error) { return readToken(config.TokenFile) }, &http.Client{Timeout: 30 * time.Second})
 		if err != nil {
 			return fmt.Errorf("site %s: %w", config.Name, err)
 		}
-		sites.Sites[config.Name] = remote
-		for _, device := range config.Devices {
-			if len(sites.Devices[device]) != 0 {
-				return fmt.Errorf("Device %s is served by more than one site", device)
-			}
-			sites.Devices[device] = []string{config.Name}
+		if err := sites.Attach(config.Name, remote, config.Devices...); err != nil {
+			return err
 		}
 	}
 	return nil

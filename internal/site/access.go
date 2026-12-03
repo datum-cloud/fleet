@@ -102,15 +102,16 @@ type RedfishAccess struct {
 	// MediaIdentity, when set, reads the site worker's media service client
 	// certificate.
 	MediaIdentity MediaClients
+	// SnapshotTargets lets a site with no enrollment run a power operation
+	// on the target the admitted snapshot names.
+	SnapshotTargets bool
 	// Dial opens a client pinned to the approved key. Tests replace it.
 	Dial func(endpoint, username, password, pin string) (*redfish.Client, error)
 }
 
 func (a RedfishAccess) Prepare(ctx context.Context, assignment Assignment) (any, *custody.Refusal) {
 	target, ok := a.Targets.Target(assignment.Device)
-	// A physical cell runs a power operation on a Device it does not enroll:
-	// the target is the one the coordinator recorded in the admitted snapshot.
-	if !ok && assignment.Snapshot.Extra[custody.PhysicalRouteKey] != "" {
+	if !ok && a.SnapshotTargets {
 		snapshot := assignment.Snapshot
 		target = redfish.Target{Device: assignment.Device, Endpoint: snapshot.BMCEndpoint, SystemUUID: snapshot.SystemUUID, SystemID: snapshot.Extra[custody.SnapshotSystemID]}
 		ok = assignment.Operation.Kind == "DevicePowerOperation" && target.Endpoint != "" && target.SystemUUID != "" && target.SystemID != ""

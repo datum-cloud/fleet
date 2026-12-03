@@ -65,16 +65,6 @@ type receiptObservation struct {
 
 const records = "burnin-verdicts"
 
-func (Commissioning) Unresolved(work *site.Work) (bool, error) {
-	var record receiptObservation
-	found, err := work.Store().GetRecord(work.Device, records, work.Key(), &record)
-	if err != nil || !found {
-		return false, err
-	}
-	digest, err := work.Digest()
-	return record.Pending || record.Conflict || record.Assignment != digest, err
-}
-
 func (config Config) retainedReceipt(ctx context.Context, work *site.Work, boot Boot) (ops.BurnInResult, error) {
 	digest, err := work.Digest()
 	if err != nil {

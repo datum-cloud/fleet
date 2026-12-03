@@ -196,7 +196,7 @@ func TestTwoBurnInReceiptsProveNothing(t *testing.T) {
 	l.receipts = 2
 	r := commissioningRunner(t, l)
 	result, _ := commission(t, l, r, "op-two-receipts", planSpec(t, nil))
-	if result.Phase != ops.PhaseOutcomeUnknown {
+	if result.Phase != ops.PhaseFailed {
 		t.Fatalf("result = %+v", result)
 	}
 }
@@ -231,7 +231,7 @@ func TestBurnInReceiptNeedsAJournaledBoot(t *testing.T) {
 					if readErr != nil || !found || !retained.Conflict || retained.Verdict != verdict {
 						t.Fatalf("unexpected verdict not atomically classified: %+v, %v", retained, readErr)
 					}
-					if result.Phase != ops.PhaseOutcomeUnknown || len(result.Evidence) != 0 {
+					if result.Phase != ops.PhaseFailed || len(result.Evidence) != 0 {
 						t.Fatalf("unproven receipt: %+v", result)
 					}
 					return
@@ -245,7 +245,7 @@ func TestBurnInReceiptNeedsAJournaledBoot(t *testing.T) {
 	}
 }
 
-func TestContradictoryBurnInReceiptsStayUnknown(t *testing.T) {
+func TestContradictoryBurnInReceiptsFail(t *testing.T) {
 	lab := newLab(t)
 	runner := commissioningRunner(t, lab)
 	request := assignment(lab, "DeviceCommissioning", "op-conflict", 1, planSpec(t, nil))
@@ -271,7 +271,7 @@ func TestContradictoryBurnInReceiptsStayUnknown(t *testing.T) {
 	runner.Kinds["DeviceCommissioning"] = worker
 	before := lab.effectCount()
 	result, err := runner.Run(context.Background(), request)
-	if err != nil || reads < 3 || result.Phase != ops.PhaseOutcomeUnknown || len(result.Evidence) != 0 || before != lab.effectCount() {
+	if err != nil || reads < 3 || result.Phase != ops.PhaseFailed || len(result.Evidence) != 0 || before != lab.effectCount() {
 		t.Fatalf("reads=%d phase=%v err=%v effects=%d", reads, result.Phase, err, lab.effectCount()-before)
 	}
 }
@@ -300,7 +300,7 @@ func deadlineDuringFirstReceiptPoll(t *testing.T, lateAbsent bool) {
 	}
 	runner.Kinds["DeviceCommissioning"] = worker
 	result, err := runner.Run(context.Background(), request)
-	if err != nil || !polled || result.Phase != ops.PhaseOutcomeUnknown || len(result.Evidence) != 0 || lab.effectCount() != 0 {
+	if err != nil || !polled || result.Phase != ops.PhaseFailed || len(result.Evidence) != 0 || lab.effectCount() != 0 {
 		t.Fatalf("poll=%t phase=%s err=%v effects=%d", polled, result.Phase, err, lab.effectCount())
 	}
 }

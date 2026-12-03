@@ -295,7 +295,7 @@ func (s *stack) capacity(device string) *fleetv1.MachineCapacity {
 func TestStagingPreservesPinnedRequestAndRejectsConflictingProfile(t *testing.T) {
 	s := startStack(t)
 	s.server(1)
-	owner := manager.NewLifecycleOwner(s.handler(), manager.RequestedHardwareProjector{Client: s.admin, Project: consumerProject}, nil)
+	owner := manager.NewLifecycleOwner(s.handler(), manager.RequestedHardwareProjector{Client: s.admin, Project: consumerProject})
 	ready := s.claim("ready")
 	// This Machine was accepted against an earlier same-name profile that
 	// requested 8 cores; the current profile requests 24.

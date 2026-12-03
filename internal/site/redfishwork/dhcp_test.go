@@ -194,7 +194,7 @@ func TestABootAddressMustFitTheSiteDHCP(t *testing.T) {
 
 // TestAPublishedReservationNeverEndsFailed lets DHCP never apply the
 // reservation. The worker stops before any power-on, but the reservation
-// was published, so the outcome is unknown and the address stays claimed.
+// was published, so the operation fails and the address stays claimed.
 func TestAPublishedReservationNeverEndsFailed(t *testing.T) {
 	l := newLab(t)
 	r := runner(t, l)
@@ -208,7 +208,7 @@ func TestAPublishedReservationNeverEndsFailed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Phase != ops.PhaseOutcomeUnknown || l.onCount() != 0 {
+	if result.Phase != ops.PhaseFailed || l.onCount() != 0 {
 		t.Fatalf("result = %+v, %d power-ons", result, l.onCount())
 	}
 }
@@ -574,7 +574,7 @@ func TestTheFeedServesOnlyExpectedInstances(t *testing.T) {
 
 // TestWithdrawalNeedsEveryExpectedInstance holds success while an expected
 // instance never reported, even though the other reported the reservation
-// served and withdrawn. Past the window the outcome stays unknown.
+// served and withdrawn. Past the window the operation fails.
 func TestWithdrawalNeedsEveryExpectedInstance(t *testing.T) {
 	g := newGate(t)
 	g.apply("dhcp-a")
@@ -590,7 +590,7 @@ func TestWithdrawalNeedsEveryExpectedInstance(t *testing.T) {
 	if err := g.withdrawn(boot); err == nil {
 		t.Fatal("withdrawal proven without dhcp-b ever reporting")
 	}
-	// Past the window the gate gives up, leaving the outcome unknown.
+	// Past the window the gate gives up and the operation fails.
 	start := g.now
 	steps := 0
 	g.config.Now = func() time.Time { steps++; return start.Add(time.Duration(steps) * withdrawalWindow / 2) }
@@ -688,7 +688,7 @@ func TestOnlyAnExpectedInstanceProvesTheReservationServed(t *testing.T) {
 
 // TestWithdrawalCoversEveryReservationOfTheDevice holds a later operation's
 // success while an expected instance's latest report serves a reservation
-// the site published for the Device, such as a held operation's.
+// the site published for the Device.
 func TestWithdrawalCoversEveryReservationOfTheDevice(t *testing.T) {
 	g := newGate(t)
 	held := g.admit("op-held", 2, "192.0.2.30")

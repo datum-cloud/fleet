@@ -132,7 +132,7 @@ func startEnvWith(t *testing.T, crds ...*apiextensionsv1.CustomResourceDefinitio
 		t.Fatal(err)
 	}
 	e.site = &sweepingSite{Client: remote}
-	sites := &delivery.Sites{Sites: map[string]delivery.Site{siteName: e.site}, Devices: map[string][]string{}}
+	sites := &delivery.Sites{Sites: map[string]delivery.Site{siteName: e.site}, Devices: map[string]string{}}
 	coordinator := &custody.Coordinator{Client: admin, Registry: registry, Sites: sites, Config: custody.Config{Namespace: namespace, Principals: custody.Principals{
 		custody.CreatorMetalProvider: {{Username: providerUser}}, custody.CreatorReleaseController: {{Username: releaseUser}},
 	}}}
@@ -157,7 +157,6 @@ func startEnvWith(t *testing.T, crds ...*apiextensionsv1.CustomResourceDefinitio
 				Disks: ops.InspectionDisks{Count: 1, MinCapacity: "2Gi"}, Interfaces: ops.InspectionCount{Count: 1}},
 			BurnIn: ops.CommissioningBurnIn{Image: ops.ImageInput{Name: "burn-in", Digest: fixtureDigest}, Duration: metav1.Duration{Duration: time.Minute}},
 		},
-		EvidenceLifetime: metav1.Duration{Duration: 24 * time.Hour},
 	}}
 	e.create(e.plan)
 	approval, err := custody.NewApproval(e.plan, ops.Creator{Username: "plan-approver@example.com", UID: uid(804)})
@@ -196,17 +195,14 @@ func (e *env) server(n int) *inventory.Device {
 	key := fmt.Sprintf("%064x", n)
 	e.enrollment[namespace+"/"+name] = fixture.Target{BMCEndpoint: device.Spec.BMC.Endpoint, SystemUUID: uid(100 + n), BootMACAddress: mac, BMCPublicKeySHA256: key, Disks: e.diskNames(),
 		Hardware: &ops.InspectedHardware{BootMode: fleetv1.FirmwareUEFI, CPU: ops.InspectedCPU{Architecture: "amd64", Cores: 2}, Memory: "2Gi", Disks: []ops.InspectedDisk{{Name: "disk-0", Capacity: "2Gi"}}, Interfaces: []ops.InspectedInterface{{Name: "primary", MACAddress: mac}}}}
-	e.loop.Courier.Sites.Devices[name] = []string{siteName}
+	e.loop.Courier.Sites.Devices[name] = siteName
 	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "capacity-" + name, Namespace: namespace, Labels: map[string]string{"pool": "example"}},
 		Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: name}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
 	e.create(capacity)
 	if err := fixture.Discover(e.ctx, e.admin, fixture.Enrollment{namespace + "/" + name: e.enrollment[namespace+"/"+name]}, time.Now()); err != nil {
 		e.t.Fatal(err)
 	}
-	e.until("custody is Verified", func() bool {
-		state := e.custody(name)
-		return state != nil && state.Spec.State == ops.CustodyVerified
-	})
+	e.until("custody exists", func() bool { return e.custody(name) != nil })
 	e.commission(device, capacity)
 	return e.device(name)
 }

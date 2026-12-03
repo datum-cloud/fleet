@@ -86,18 +86,17 @@ func TestCreatorAgainstAPIServer(t *testing.T) {
 		return api
 	}
 	actor := func(name, project string) client.Client { return actorWithUID(name, name+"-uid", project) }
-	recovery := func(creator ops.Creator) *ops.DeviceRecovery {
-		return &ops.DeviceRecovery{ObjectMeta: metav1.ObjectMeta{GenerateName: "recovery-", Namespace: "default"}, Spec: ops.DeviceRecoverySpec{
-			OperationEnvelope: ops.OperationEnvelope{Creator: creator, DeviceRef: ops.DeviceReference{Name: "server-example-001"}, Authority: ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "settle"}}},
-			Decision:          ops.DecisionSettle, Hold: &ops.HeldOperationReference{Kind: "DeviceWipe", Name: "alloc-example-wipe-1", Fence: 3},
-			Evidence: ops.RecoveryEvidence{ObservedAt: metav1.NewTime(time.Now()), Summary: "observed"},
+	power := func(creator ops.Creator) *ops.DevicePowerOperation {
+		return &ops.DevicePowerOperation{ObjectMeta: metav1.ObjectMeta{GenerateName: "power-", Namespace: "default"}, Spec: ops.DevicePowerOperationSpec{
+			OperationEnvelope: ops.OperationEnvelope{Creator: creator, DeviceRef: ops.DeviceReference{Name: "server-example-001"}, Authority: ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "service"}}},
+			Action:            ops.PowerOn, ExpectedSystemUUID: "00000000-0000-4000-8000-000000000001",
 		}}
 	}
 	staff := actor("staff-example", "provider-example")
 	ctx := context.Background()
 	// The webhook may take a moment to engage.
 	deadline := time.Now().Add(15 * time.Second)
-	for !apierrors.IsForbidden(staff.Create(ctx, recovery(ops.Creator{Username: "probe", UID: "probe"}), client.DryRunAll)) {
+	for !apierrors.IsForbidden(staff.Create(ctx, power(ops.Creator{Username: "probe", UID: "probe"}), client.DryRunAll)) {
 		if time.Now().After(deadline) {
 			t.Fatal("creator webhook did not engage")
 		}
@@ -105,11 +104,11 @@ func TestCreatorAgainstAPIServer(t *testing.T) {
 	}
 
 	t.Run("the stored creator is the original caller", func(t *testing.T) {
-		created := recovery(ops.Creator{Username: "staff-example", UID: "staff-example-uid"})
+		created := power(ops.Creator{Username: "staff-example", UID: "staff-example-uid"})
 		if err := staff.Create(ctx, created); err != nil {
 			t.Fatal(err)
 		}
-		stored := &ops.DeviceRecovery{}
+		stored := &ops.DevicePowerOperation{}
 		if err := admin.Get(ctx, client.ObjectKeyFromObject(created), stored); err != nil {
 			t.Fatal(err)
 		}
@@ -129,22 +128,22 @@ func TestCreatorAgainstAPIServer(t *testing.T) {
 	})
 	t.Run("a client-supplied creator other than the caller is refused", func(t *testing.T) {
 		for _, creator := range []ops.Creator{{Username: "other-staff", UID: "other-staff-uid"}, {Username: "staff-example", UID: "forged"}} {
-			if err := staff.Create(ctx, recovery(creator)); !apierrors.IsForbidden(err) {
+			if err := staff.Create(ctx, power(creator)); !apierrors.IsForbidden(err) {
 				t.Fatalf("creator %+v: %v", creator, err)
 			}
 		}
 		// Another caller cannot claim this caller's identity either.
-		if err := actor("other-staff", "provider-example").Create(ctx, recovery(ops.Creator{Username: "staff-example", UID: "staff-example-uid"})); !apierrors.IsForbidden(err) {
+		if err := actor("other-staff", "provider-example").Create(ctx, power(ops.Creator{Username: "staff-example", UID: "staff-example-uid"})); !apierrors.IsForbidden(err) {
 			t.Fatalf("impersonated creator: %v", err)
 		}
 	})
 	t.Run("a caller without a UID is identified by username", func(t *testing.T) {
 		service := actorWithUID("service-example", "", "provider-example")
-		created := recovery(ops.Creator{Username: "service-example"})
+		created := power(ops.Creator{Username: "service-example"})
 		if err := service.Create(ctx, created); err != nil {
 			t.Fatal(err)
 		}
-		stored := &ops.DeviceRecovery{}
+		stored := &ops.DevicePowerOperation{}
 		if err := admin.Get(ctx, client.ObjectKeyFromObject(created), stored); err != nil {
 			t.Fatal(err)
 		}
@@ -152,17 +151,17 @@ func TestCreatorAgainstAPIServer(t *testing.T) {
 			t.Fatalf("creator = %+v", stored.Spec.Creator)
 		}
 		for _, creator := range []ops.Creator{{Username: "service-example", UID: "forged"}, {Username: "staff-example"}} {
-			if err := service.Create(ctx, recovery(creator)); !apierrors.IsForbidden(err) {
+			if err := service.Create(ctx, power(creator)); !apierrors.IsForbidden(err) {
 				t.Fatalf("creator %+v: %v", creator, err)
 			}
 		}
 	})
 	t.Run("a caller outside the provider projects is refused", func(t *testing.T) {
-		if err := actor("staff-example", "consumer-example").Create(ctx, recovery(ops.Creator{Username: "staff-example", UID: "staff-example-uid"})); !apierrors.IsForbidden(err) {
+		if err := actor("staff-example", "consumer-example").Create(ctx, power(ops.Creator{Username: "staff-example", UID: "staff-example-uid"})); !apierrors.IsForbidden(err) {
 			t.Fatalf("consumer project: %v", err)
 		}
 		// The API server's own identity carries no project and is refused.
-		if err := admin.Create(ctx, recovery(ops.Creator{Username: "admin", UID: "admin"})); !apierrors.IsForbidden(err) {
+		if err := admin.Create(ctx, power(ops.Creator{Username: "admin", UID: "admin"})); !apierrors.IsForbidden(err) {
 			t.Fatalf("root identity: %v", err)
 		}
 	})

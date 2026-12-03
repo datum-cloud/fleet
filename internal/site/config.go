@@ -77,11 +77,11 @@ func (r Report) Fence(_ context.Context, site string, device *inventory.Device) 
 	if site != r.Site {
 		return custody.SiteFence{}, false, nil
 	}
-	fence, stopped, err := r.Store.Current(device.Namespace + "/" + device.Name)
+	fence, err := r.Store.Current(device.Namespace + "/" + device.Name)
 	if err != nil {
 		return custody.SiteFence{}, false, err
 	}
-	return custody.SiteFence{Seen: fence, Stopped: stopped}, true, nil
+	return custody.SiteFence{Seen: fence}, true, nil
 }
 
 // WorkerIdentitySecret is the only Secret, in the site worker identity

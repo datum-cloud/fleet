@@ -58,9 +58,9 @@ if runs release; then
  step delivery-faults 900
  step deadline-admit 1200
  step machine-delete 300
- step deadline-hold 1500
+ step deadline-failed 1500
  ph release-b 2400 "$host" release-b --config "$state/acceptance.json"
- step deadline-settled 300
+ step deadline-released 300
  step release-status-b 120
  step wrong-location 300
  step boot-denials 300

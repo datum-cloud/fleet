@@ -35,13 +35,6 @@ type DeviceCustody struct {
 	Spec              DeviceCustodySpec `json:"spec"`
 }
 
-type CustodyState string
-
-const (
-	CustodyVerified   CustodyState = "Verified"
-	CustodyUnverified CustodyState = "Unverified"
-)
-
 type HolderType string
 
 const (
@@ -70,17 +63,12 @@ var ReleaseGates = []ReleaseGate{GateOperations, GateAccess, GateNetwork, GateAd
 
 type DeviceCustodySpec struct {
 	DeviceRef DeviceReference `json:"deviceRef"`
-	State     CustodyState    `json:"state"`
 	Holder    Holder          `json:"holder"`
-	// Fence rises when an operation is admitted and when custody is rebuilt.
+	// Fence only rises: when an operation is admitted, and when one ends
+	// without a result the coordinator accepted.
 	Fence           int64            `json:"fence"`
 	ActiveOperation *ActiveOperation `json:"activeOperation,omitempty"`
 	LastResult      *OperationResult `json:"lastResult,omitempty"`
-	RecoveryHold    *RecoveryHold    `json:"recoveryHold,omitempty"`
-	// Conflicts says why Unverified custody cannot be verified yet.
-	Conflicts []string `json:"conflicts,omitempty"`
-	// RejectedResults counts site results refused for a stale fence.
-	RejectedResults *RejectedResults `json:"rejectedResults,omitempty"`
 }
 
 // DeviceReference names the Device. No spec holds an object UID: the Device
@@ -104,33 +92,11 @@ type LocalReference struct {
 }
 
 // Holder is who holds the Device. AllocationRef is set only for Allocation
-// and Release, and OpenGates and DisposedDrives only for Release.
+// and Release, and OpenGates only for Release.
 type Holder struct {
 	Type          HolderType      `json:"type"`
 	AllocationRef *LocalReference `json:"allocationRef,omitempty"`
 	OpenGates     []ReleaseGate   `json:"openGates,omitempty"`
-	// DisposedDrives are pinned drives staff recorded as destroyed or
-	// removed with DisposeDrive. The release's wipes omit them. The record
-	// ends when the holder leaves Release.
-	DisposedDrives []DisposedDrive `json:"disposedDrives,omitempty"`
-}
-
-// HeldDrive is one drive a held wipe could not clean, as its plan named it.
-type HeldDrive struct {
-	Name         string     `json:"name"`
-	SerialNumber string     `json:"serialNumber"`
-	State        DriveState `json:"state"`
-}
-
-// DisposedDrive is one drive a DisposeDrive recovery settled.
-type DisposedDrive struct {
-	Name         string             `json:"name"`
-	SerialNumber string             `json:"serialNumber"`
-	Method       DiskDisposalMethod `json:"method"`
-	Reference    string             `json:"reference"`
-	// Recovery names the DeviceRecovery that recorded the disposal, for
-	// audit. It is not a join key; recoveries get generated names.
-	Recovery string `json:"recovery"`
 }
 
 // OperationReference names an operation by kind and name. Custody always
@@ -154,8 +120,6 @@ type ActiveOperation struct {
 	InputDigest        string         `json:"inputDigest"`
 	Snapshot           DeviceSnapshot `json:"snapshot"`
 	Creator            Creator        `json:"creator"`
-	// Settles names the recovery hold this operation was admitted to settle.
-	Settles *HeldOperationReference `json:"settles,omitempty"`
 }
 
 // DeviceSnapshot is what admission captured about the Device. The site
@@ -168,8 +132,7 @@ type DeviceSnapshot struct {
 	DeviceGeneration    int64  `json:"deviceGeneration"`
 	DiscoveryObservedAt string `json:"discoveryObservedAt"`
 	// Extra holds bounded fields a kind adds at admission, such as the reset
-	// types discovery offered. The worker and recovery see what admission
-	// saw.
+	// types discovery offered. The worker sees what admission saw.
 	Extra map[string]string `json:"extra,omitempty"`
 }
 
@@ -184,79 +147,22 @@ type OperationResult struct {
 	Evidence           *runtime.RawExtension `json:"evidence,omitempty"`
 }
 
-// RecoveryHold is an operation whose outcome is unknown. Only the settling
-// operations its kind allows are admitted while it exists.
-type RecoveryHold struct {
-	OperationReference `json:",inline"`
-	Fence              int64 `json:"fence"`
-	// Since is when the held operation ended with an unknown outcome.
-	Since  metav1.Time `json:"since"`
-	Reason string      `json:"reason"`
-	// Deadline is the held operation's deadline, when it was known.
-	Deadline *metav1.Time `json:"deadline,omitempty"`
-	// Snapshot is the Device snapshot the held operation was admitted with.
-	Snapshot *DeviceSnapshot `json:"snapshot,omitempty"`
-	// Drives are the drives a wipe held at admission could not clean. Only
-	// these can be settled with DisposeDrive, so a same-name wipe created
-	// later never authorizes a disposal.
-	Drives []HeldDrive `json:"drives,omitempty"`
-	// RetryAuthorizedBy names the DeviceRecovery with Retry, and the fence it
-	// was admitted at, that lets the held operation's requester create one
-	// settling operation.
-	RetryAuthorizedBy *HeldOperationReference `json:"retryAuthorizedBy,omitempty"`
-	// Retries counts the DeviceRecovery Retry decisions for the held
-	// operation. An operation created after a Retry is named RetryName (the
-	// held operation's name when empty) plus "-retry-" and this count.
-	Retries int32 `json:"retries,omitempty"`
-	// RetryName is the name retries are named from. It is set when a retried
-	// operation itself ends unknown, so its retries keep the original
-	// operation's name and count on.
-	RetryName string `json:"retryName,omitempty"`
-	// Waiting, when set, says why no operation can settle the hold yet, so
-	// staff see it: the held installation's delivery method is one no site
-	// serving the Device offers any more. The coordinator sets and clears it.
-	Waiting *HoldWaiting `json:"waiting,omitempty"`
-}
-
-// HoldWaiting is why a recovery hold cannot be settled yet.
-type HoldWaiting struct {
-	Reason  string `json:"reason"`
-	Message string `json:"message"`
-}
-
-// RejectedResults records site results the coordinator refused because their
-// fence did not match the active operation. Monitoring reads it.
-type RejectedResults struct {
-	Count int64          `json:"count"`
-	Last  RejectedResult `json:"last"`
-}
-
-type RejectedResult struct {
-	Kind       string      `json:"kind"`
-	Name       string      `json:"name"`
-	Fence      int64       `json:"fence"`
-	Site       string      `json:"site"`
-	RejectedAt metav1.Time `json:"rejectedAt"`
-}
-
 // Phase is an operation phase.
 type Phase string
 
 const (
-	PhasePending        Phase = "Pending"
-	PhaseAdmitted       Phase = "Admitted"
-	PhaseDispatched     Phase = "Dispatched"
-	PhaseVerifying      Phase = "Verifying"
-	PhaseSucceeded      Phase = "Succeeded"
-	PhaseFailed         Phase = "Failed"
-	PhaseCancelled      Phase = "Cancelled"
-	PhaseOutcomeUnknown Phase = "OutcomeUnknown"
+	PhasePending    Phase = "Pending"
+	PhaseAdmitted   Phase = "Admitted"
+	PhaseDispatched Phase = "Dispatched"
+	PhaseVerifying  Phase = "Verifying"
+	PhaseSucceeded  Phase = "Succeeded"
+	PhaseFailed     Phase = "Failed"
+	PhaseCancelled  Phase = "Cancelled"
 )
 
 // Ended reports whether an operation in this phase has finished.
-// OutcomeUnknown ends the operation; its hold lives on in custody.
 func (p Phase) Ended() bool {
-	return p == PhaseSucceeded || p == PhaseFailed || p == PhaseCancelled || p == PhaseOutcomeUnknown
+	return p == PhaseSucceeded || p == PhaseFailed || p == PhaseCancelled
 }
 
 // Running reports whether custody can name an operation in this phase as
@@ -533,103 +439,10 @@ type WipeEvidence struct {
 	PolicyDigest string         `json:"policyDigest,omitempty"`
 }
 
-// DeviceRecovery is a staff decision about a recovery hold or about
-// Unverified custody. It sends nothing to the server.
-type DeviceRecovery struct {
-	metav1.TypeMeta   `json:",inline"`
-	metav1.ObjectMeta `json:"metadata,omitempty"`
-	Spec              DeviceRecoverySpec `json:"spec"`
-	Status            OperationStatus    `json:"status,omitempty"`
-}
-
-type RecoveryDecision string
-
-const (
-	DecisionSettle  RecoveryDecision = "Settle"
-	DecisionRetry   RecoveryDecision = "Retry"
-	DecisionRetire  RecoveryDecision = "Retire"
-	DecisionResolve RecoveryDecision = "Resolve"
-	// DecisionDisposeDrive records that a drive a held wipe could not clean
-	// was destroyed or removed, and clears that hold.
-	DecisionDisposeDrive RecoveryDecision = "DisposeDrive"
-)
-
-type DeviceRecoverySpec struct {
-	OperationEnvelope `json:",inline"`
-	Decision          RecoveryDecision `json:"decision"`
-	// Hold names the held operation the decision is about. Required for
-	// Settle, Retry and Retire under a hold.
-	Hold *HeldOperationReference `json:"hold,omitempty"`
-	// Evidence is what staff observed. The held kind validates it for Settle.
-	Evidence RecoveryEvidence `json:"evidence"`
-	// DiskDisposal is required to Retire from Release.
-	DiskDisposal *DiskDisposal `json:"diskDisposal,omitempty"`
-	// Resolve names the holder of Unverified custody.
-	Resolve *ResolveInput `json:"resolve,omitempty"`
-	// Drive names the drive a DisposeDrive disposed of and how. Required for
-	// DisposeDrive only.
-	Drive *DriveDisposal `json:"drive,omitempty"`
-}
-
-// DriveDisposal is how one drive a held wipe could not clean was disposed of.
-type DriveDisposal struct {
-	Name      string             `json:"name"`
-	Method    DiskDisposalMethod `json:"method"`
-	Reference string             `json:"reference"`
-}
-
-func (spec DeviceRecoverySpec) ResolvesToNone() bool {
-	return spec.Decision == DecisionResolve && spec.Resolve != nil && spec.Resolve.Holder == HolderNone && spec.Resolve.AllocationRef == nil && spec.Hold == nil && spec.Drive == nil && spec.DiskDisposal == nil
-}
-
-// HeldOperationReference names an operation and the fence it was admitted
-// at.
-type HeldOperationReference struct {
-	Kind  string `json:"kind"`
-	Name  string `json:"name"`
-	Fence int64  `json:"fence"`
-}
-
-// RecoveryEvidence is bounded, typed staff evidence. Data holds the held
-// kind's own evidence fields; the kind validates them.
-type RecoveryEvidence struct {
-	ObservedAt metav1.Time       `json:"observedAt"`
-	Summary    string            `json:"summary"`
-	Data       map[string]string `json:"data,omitempty"`
-}
-
-type DiskDisposalMethod string
-
-const (
-	DisposalDestroyed DiskDisposalMethod = "Destroyed"
-	DisposalRemoved   DiskDisposalMethod = "Removed"
-)
-
-type DiskDisposal struct {
-	Method    DiskDisposalMethod `json:"method"`
-	Reference string             `json:"reference"`
-}
-
-type ResolveInput struct {
-	Holder        HolderType      `json:"holder"`
-	AllocationRef *LocalReference `json:"allocationRef,omitempty"`
-}
-
-// RecoveryResultEvidence is the result evidence of a DeviceRecovery: the
-// decision applied and the site fence that confirmed the held worker stopped.
-type RecoveryResultEvidence struct {
-	ReceiptUID       string           `json:"receiptUID,omitempty"`
-	AssignmentDigest string           `json:"assignmentDigest,omitempty"`
-	Decision         RecoveryDecision `json:"decision"`
-	ConfirmedFence   int64            `json:"confirmedFence"`
-}
-
 func (in *DeviceInstallation) Envelope() *OperationEnvelope      { return &in.Spec.OperationEnvelope }
 func (in *DeviceInstallation) OperationStatus() *OperationStatus { return &in.Status }
 func (in *DeviceWipe) Envelope() *OperationEnvelope              { return &in.Spec.OperationEnvelope }
 func (in *DeviceWipe) OperationStatus() *OperationStatus         { return &in.Status }
-func (in *DeviceRecovery) Envelope() *OperationEnvelope          { return &in.Spec.OperationEnvelope }
-func (in *DeviceRecovery) OperationStatus() *OperationStatus     { return &in.Status }
 
 type DeviceCustodyList struct {
 	metav1.TypeMeta `json:",inline"`
@@ -649,14 +462,8 @@ type DeviceWipeList struct {
 	Items           []DeviceWipe `json:"items"`
 }
 
-type DeviceRecoveryList struct {
-	metav1.TypeMeta `json:",inline"`
-	metav1.ListMeta `json:"metadata,omitempty"`
-	Items           []DeviceRecovery `json:"items"`
-}
-
 func addKnown(s *runtime.Scheme) error {
-	s.AddKnownTypes(GroupVersion, &DeviceCustody{}, &DeviceCustodyList{}, &DeviceInstallation{}, &DeviceInstallationList{}, &DeviceWipe{}, &DeviceWipeList{}, &DeviceRecovery{}, &DeviceRecoveryList{}, &CleaningPolicy{}, &CleaningPolicyList{}, &SealedPayload{}, &SealedPayloadList{})
+	s.AddKnownTypes(GroupVersion, &DeviceCustody{}, &DeviceCustodyList{}, &DeviceInstallation{}, &DeviceInstallationList{}, &DeviceWipe{}, &DeviceWipeList{}, &CleaningPolicy{}, &CleaningPolicyList{}, &SealedPayload{}, &SealedPayloadList{})
 	if err := addPower(s); err != nil {
 		return err
 	}
@@ -672,8 +479,6 @@ func (in *DeviceInstallation) DeepCopyObject() runtime.Object     { return deepC
 func (in *DeviceInstallationList) DeepCopyObject() runtime.Object { return deepCopy(in) }
 func (in *DeviceWipe) DeepCopyObject() runtime.Object             { return deepCopy(in) }
 func (in *DeviceWipeList) DeepCopyObject() runtime.Object         { return deepCopy(in) }
-func (in *DeviceRecovery) DeepCopyObject() runtime.Object         { return deepCopy(in) }
-func (in *DeviceRecoveryList) DeepCopyObject() runtime.Object     { return deepCopy(in) }
 func (in *SealedPayload) DeepCopyObject() runtime.Object          { return deepCopy(in) }
 func (in *SealedPayloadList) DeepCopyObject() runtime.Object      { return deepCopy(in) }
 

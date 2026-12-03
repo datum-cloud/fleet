@@ -17,9 +17,6 @@ var (
 	// also carries the Machine's networks, so the network owner keeps the
 	// port on the boot network and off the customer's networks.
 	ErrBootAttached = errors.New("the boot NIC is on the boot network for an installation or wipe")
-	// ErrBootAttachmentHeld means the claim holding the boot NIC belongs to
-	// an operation custody holds, so it stays until the hold is settled.
-	ErrBootAttachmentHeld = errors.New("the boot NIC stays on the boot network while its operation is held")
 )
 
 // attaches is a boot address source that moves boot NICs onto the boot
@@ -30,7 +27,7 @@ type attaches interface {
 	AttachesBootNIC()
 }
 
-// HandOver releases the boot claims of the allocation's ended, unheld
+// HandOver releases the boot claims of the allocation's ended
 // operations while the allocation is active, under the same rules as
 // release, so the network owner can move a shared boot NIC to the
 // customer's networks. Fleet writes only claims; the network owner moves the
@@ -46,7 +43,7 @@ func (a *Allocator) HandOver(ctx context.Context, allocation *fleetv1.MachineAll
 // BootNIC reports whether a boot attachment claim of any known source holds
 // the allocation's boot NIC while it is one of the Machine's interfaces, so a
 // claim left by a source used before a switch still counts. It returns
-// ErrBootAttached or ErrBootAttachmentHeld while one does, and nil
+// ErrBootAttached while one does, and nil
 // otherwise, including for sources that do not attach boot NICs and for a
 // dedicated boot NIC. Fleet's customer network attachment must call it.
 func (a *Allocator) BootNIC(ctx context.Context, allocation *fleetv1.MachineAllocation, interfaces []string) error {
@@ -66,13 +63,6 @@ func (a *Allocator) BootNIC(ctx context.Context, allocation *fleetv1.MachineAllo
 			return err
 		}
 		for _, operation := range operations {
-			held, err := a.held(ctx, allocation, operation)
-			if err != nil {
-				return err
-			}
-			if held {
-				return fmt.Errorf("%w: %s", ErrBootAttachmentHeld, operation)
-			}
 			holding = fmt.Errorf("%w: %s", ErrBootAttached, operation)
 		}
 	}
@@ -86,8 +76,6 @@ func BootNICCondition(machine *fleetv1.Machine, err error) *metav1.Condition {
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, ErrBootAttachmentHeld):
-		condition.Reason, condition.Message = "RecoveryHold", "An installation or wipe with an unknown outcome is held, so its boot NIC stays on the boot network until the hold is settled."
 	case errors.Is(err, ErrBootAttached):
 		condition.Reason, condition.Message = "BootNetworkAttached", "The boot NIC is on the boot network for an installation or wipe."
 	default:

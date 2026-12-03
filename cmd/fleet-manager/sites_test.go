@@ -42,13 +42,17 @@ func TestSiteAPIConfig(t *testing.T) {
 	}
 
 	routing := func() *delivery.Sites {
-		return &delivery.Sites{Sites: map[string]delivery.Site{}, Devices: map[string][]string{"central-metal-01": {syntheticSite}}}
+		sites := delivery.NewSites()
+		if err := sites.Attach(syntheticSite, nil, "central-metal-01"); err != nil {
+			t.Fatal(err)
+		}
+		return sites
 	}
 	sites := routing()
 	if err := attachAPISites(sites, configured); err != nil {
 		t.Fatal(err)
 	}
-	if len(sites.Sites) != 1 || sites.Devices["server-example-031"][0] != "example" || sites.Devices["server-example-032"][0] != "example" || sites.Devices["central-metal-01"][0] != syntheticSite {
+	if len(sites.Sites) != 2 || sites.Devices["server-example-031"] != "example" || sites.Devices["server-example-032"] != "example" || sites.Devices["central-metal-01"] != syntheticSite {
 		t.Fatalf("routing = %v", sites.Devices)
 	}
 	// One site serves each Device, and a site name is used once.

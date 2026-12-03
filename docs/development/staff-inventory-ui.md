@@ -964,8 +964,8 @@ discovery interval.
 
 - **Header.** The identity strip shows **Power** with the observed state of the
   System discovery compares (amber when read from another endpoint). The latest
-  power operation follows it as a badge while it runs, for an hour after it
-  ends, and while custody holds it for an unknown outcome.
+  power operation follows it as a badge while it runs and for an hour after it
+  ends.
 - **Power button.** It sits in the header actions. Users for whom a
   SelfSubjectAccessReview does not allow `create` on `devicepoweroperations` in
   `default` do not see it. The answer is cached and rechecked on
@@ -977,8 +977,8 @@ discovery interval.
   Device's generation; the BMC key was not read at the recorded endpoint, or
   another Device shares it; custody is missing, unreadable or
   Unverified; the holder is `Allocation` or `Release` ("Allocated to a
-  customer") or `Retired`; custody has a recovery hold ("Held") or an active
-  operation; the holder is `Service` without either; a power operation for the
+  customer") or `Retired`; custody has an active
+  operation; the holder is `Service` without one; a power operation for the
   Device has not ended; the caller's
   identity or the operations list cannot be read.
 - **Dialog.** The user chooses an action and enters a required reason (at
@@ -1007,10 +1007,7 @@ discovery interval.
   count, or an amber `?` when the list is unreadable. Results: Pending,
   Admitted, Sent and Verifying (dashed); Succeeded (plain); Refused (red, a
   `Failed` that sent no command) or Failed (red, sent); Expired (amber,
-  `Cancelled` with `Expired`) or Cancelled (amber); Outcome unknown (red),
-  with "· held" and the hold time when custody's hold names that operation's
-  kind and name and the fence it was admitted at. A same-name operation
-  created later has no admission at that fence, so it is never shown as held.
+  `Cancelled` with `Expired`) or Cancelled (amber).
   The reason and message are the tooltip.
 - **Updates.** Operations and custody are polled every 10 seconds, and every
   2 seconds while an operation runs; a failed read keeps polling. Operations
@@ -1020,11 +1017,10 @@ discovery interval.
 
 Fixture builds grant the power permission, use a synthetic caller, and keep a
 created operation in memory as `Pending`; nothing is sent. a01-01 is free with
-a history covering each result, a01-02 is allocated, and a01-05 is held for a
-power cycle whose outcome is unknown. `device-power.test.tsx` and
+a history covering each result, and a01-02 is allocated. `device-power.test.tsx` and
 `device-power.test.ts` cover the offered actions, the required reason, the
 destructive confirmation, the exact request body, the hidden and each disabled
-state, each phase and result, the hold, and the unknown create outcome.
+state, each phase and result, and the unknown create outcome.
 
 ### Names
 

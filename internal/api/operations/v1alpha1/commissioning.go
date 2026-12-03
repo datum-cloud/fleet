@@ -25,8 +25,6 @@ type DeviceCommissioningPlanSpec struct {
 	// Content is what the site runs. A DeviceCommissioning carries an exact
 	// copy of it.
 	Content CommissioningPlanContent `json:"content"`
-	// EvidenceLifetime is how long a succeeded commissioning stays current.
-	EvidenceLifetime metav1.Duration `json:"evidenceLifetime"`
 }
 
 // CommissioningPlanContent is the part of a plan the site runs.
@@ -92,32 +90,8 @@ type DeviceCommissioningPlanApproval struct {
 type DeviceCommissioningPlanApprovalSpec struct {
 	// Creator is the authenticated approver. It must differ from the plan's
 	// creator.
-	Creator        Creator             `json:"creator"`
-	PlanRef        PlanReference       `json:"planRef"`
-	RunningHostSSH *RunningHostBinding `json:"runningHostSSH,omitempty"`
-}
-
-type RunningHostBinding struct {
-	Cell             string                `json:"cell"`
-	DeviceName       string                `json:"deviceName"`
-	DeviceUID        string                `json:"deviceUID"`
-	JournalUID       string                `json:"journalUID"`
-	JournalBindingID string                `json:"journalBindingID"`
-	BMCEndpoint      string                `json:"bmcEndpoint"`
-	SystemID         string                `json:"systemID"`
-	SystemUUID       string                `json:"systemUUID"`
-	BMCPin           string                `json:"bmcPin"`
-	BMCSecret        PinnedSecretReference `json:"bmcSecret"`
-	Endpoint         string                `json:"endpoint"`
-	HostFingerprint  string                `json:"hostFingerprint"`
-	KeyFingerprint   string                `json:"keyFingerprint"`
-	SSHSecret        PinnedSecretReference `json:"sshSecret"`
-}
-
-type PinnedSecretReference struct {
-	Namespace string `json:"namespace"`
-	Name      string `json:"name"`
-	UID       string `json:"uid"`
+	Creator Creator       `json:"creator"`
+	PlanRef PlanReference `json:"planRef"`
 }
 
 // PlanReference names a plan and pins its content with its generation and

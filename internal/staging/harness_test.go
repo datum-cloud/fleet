@@ -118,7 +118,7 @@ func startStack(t *testing.T) *stack {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sites := &delivery.Sites{Sites: map[string]delivery.Site{siteName: remote}, Devices: map[string][]string{}}
+	sites := &delivery.Sites{Sites: map[string]delivery.Site{siteName: remote}, Devices: map[string]string{}}
 	coordinator := &custody.Coordinator{Client: admin, Registry: registry, Sites: sites, Config: custody.Config{Namespace: providerNamespace, Principals: custody.Principals{
 		custody.CreatorMetalProvider: {{Username: providerUser}}, custody.CreatorReleaseController: {{Username: releaseUser}},
 	}}}
@@ -142,7 +142,6 @@ func startStack(t *testing.T) *stack {
 				Disks: ops.InspectionDisks{Count: 1, MinCapacity: "100Gi"}, Interfaces: ops.InspectionCount{Count: 1}},
 			BurnIn: ops.CommissioningBurnIn{Image: ops.ImageInput{Name: "burn-in", Digest: fixtureDigest}, Duration: metav1.Duration{Duration: time.Minute}},
 		},
-		EvidenceLifetime: metav1.Duration{Duration: 24 * time.Hour},
 	}}
 	s.create(s.plan)
 	approval, err := custody.NewApproval(s.plan, ops.Creator{Username: "plan-approver@example.com", UID: uid(804)})
@@ -184,17 +183,14 @@ func (s *stack) server(n int) *inventory.Device {
 	target := fixture.Target{BMCEndpoint: device.Spec.BMC.Endpoint, SystemUUID: uid(100 + n), BootMACAddress: mac, BMCPublicKeySHA256: fmt.Sprintf("%064x", n), Disks: []string{"disk-0"},
 		Hardware: &ops.InspectedHardware{CPU: ops.InspectedCPU{Architecture: "amd64", Sockets: 2, Cores: 24}, Memory: "128Gi", Disks: []ops.InspectedDisk{{Name: "disk-0", Capacity: "960Gi"}}, Interfaces: []ops.InspectedInterface{{Name: "primary", MACAddress: mac}}}}
 	s.servers[providerNamespace+"/"+name] = target
-	s.sites.Devices[name] = []string{siteName}
+	s.sites.Devices[name] = siteName
 	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "capacity-" + name, Namespace: providerNamespace, Labels: map[string]string{"pool": "example"}},
 		Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: name}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
 	s.create(capacity)
 	if err := fixture.Discover(s.ctx, s.admin, fixture.Enrollment{providerNamespace + "/" + name: target}, time.Now()); err != nil {
 		s.t.Fatal(err)
 	}
-	s.until("custody is Verified", func() bool {
-		state := s.custody(name)
-		return state != nil && state.Spec.State == ops.CustodyVerified
-	})
+	s.until("custody exists", func() bool { return s.custody(name) != nil })
 	// Commission the server, so the projector offers it.
 	if err := s.admin.Get(s.ctx, client.ObjectKeyFromObject(device), device); err != nil {
 		s.t.Fatal(err)

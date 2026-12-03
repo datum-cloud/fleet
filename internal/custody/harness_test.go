@@ -70,8 +70,7 @@ type fakeSites struct {
 	serving map[string][]string
 	fences  map[string]int64
 	// seen, when set for a Device, is reported as the site's seen fence in
-	// place of its stopped fence, as a site whose older worker has not yet
-	// stopped would report.
+	// place of the stored one.
 	seen map[string]int64
 	// noPayloads names Devices a site serves that cannot receive bootstrap
 	// payloads, as a federated cell cannot yet.
@@ -114,8 +113,8 @@ func (s *fakeSites) Serving(device *inventory.Device) []string {
 	return []string{testSite}
 }
 
-// Fence reports the stored fence as both seen and stopped, unless a seen
-// fence was set for the Device.
+// Fence reports the stored fence as seen, unless a seen fence was set for
+// the Device.
 func (s *fakeSites) Fence(_ context.Context, site string, device *inventory.Device) (SiteFence, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -124,10 +123,10 @@ func (s *fakeSites) Fence(_ context.Context, site string, device *inventory.Devi
 	if value, set := s.seen[device.Name]; set {
 		seen = value
 	}
-	return SiteFence{Seen: seen, Stopped: fence}, ok, nil
+	return SiteFence{Seen: seen}, ok, nil
 }
 
-// reportSeen makes the site report a seen fence above its stopped fence.
+// reportSeen makes the site report a seen fence above its stored fence.
 func (s *fakeSites) reportSeen(device string, seen int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -289,15 +288,14 @@ func (e *env) custody(name string) *ops.DeviceCustody {
 	return custody
 }
 
-// verified creates a Device and brings its custody to Verified, holder None.
+// verified creates a Device and its custody, holder None.
 func (e *env) verified(name, uuid, key string) *inventory.Device {
 	e.t.Helper()
 	device := e.device(name, uuid, key)
-	e.settle(name)
 	e.sites.report(name, 0)
 	e.settle(name)
-	if custody := e.custody(name); custody.Spec.State != ops.CustodyVerified || custody.Spec.Holder.Type != ops.HolderNone {
-		e.t.Fatalf("custody did not verify: %+v", custody.Spec)
+	if custody := e.custody(name); custody.Spec.Holder.Type != ops.HolderNone {
+		e.t.Fatalf("custody is not free: %+v", custody.Spec)
 	}
 	return device
 }
@@ -417,17 +415,6 @@ func (e *env) namedWipe(device *inventory.Device, allocation, name string, step 
 		OperationEnvelope: envelope(device, releaseUser, allocated(allocation)), Step: step, Policy: ops.CleaningPolicyReference{Name: "tenant-reuse-v1", Generation: 1, Digest: policyDigest},
 		BootInterface: "primary", Assurance: ops.AssuranceClear, Drives: e.wipePlan(device, allocation),
 	}}
-	e.create(operation)
-	return operation
-}
-
-func (e *env) recovery(device *inventory.Device, spec ops.DeviceRecoverySpec) *ops.DeviceRecovery {
-	e.t.Helper()
-	spec.OperationEnvelope = envelope(device, staffUser, service("recovery"))
-	if spec.Evidence.Summary == "" {
-		spec.Evidence = ops.RecoveryEvidence{ObservedAt: metav1.NewTime(e.clock.Now()), Summary: "observed by staff"}
-	}
-	operation := &ops.DeviceRecovery{ObjectMeta: metav1.ObjectMeta{GenerateName: device.Name + "-recovery-", Namespace: "default"}, Spec: spec}
 	e.create(operation)
 	return operation
 }

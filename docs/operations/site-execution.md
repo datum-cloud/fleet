@@ -80,45 +80,27 @@ hubKubeconfig: /credentials/hub/config
 coordinatorCertDir: /credentials/coordinator
 releaseCertDir: /credentials/release
 projectorCertDir: /credentials/projector
-site: site-example
 ```
 
-A registered Device in this provider namespace is managed without a second enrollment.
-`site` names the inventory Site whose `spec.facilityRefs` map placement to this
-member. Reported placement, when present, must resolve to the same facility
-as the claim; rack placement resolves through the current Rack. Missing objects, disagreeing rack/facility,
-multiple Site memberships, and stale or absent member observations do not open
-a route. Mount the hub kubeconfig privately and the three separate
-Milo client certificate directories (`tls.crt`, `tls.key`). The manager's Milo
-project credential identifies the provider. Keep the normal discovery and
-leader-lease flags. The provider project lifetime is checked before each pass.
-This enables custody and capacity projection, not customer allocation or
-fixture discovery. With synthetic staging enabled, use the same provider,
-Device namespace and certificate paths: one coordinator serves both transports.
-Explicit synthetic fixtures never use the physical transport. Registration and
-reimport do not request work or commission capacity. On first observing a
-confirmed route, the coordinator excludes all existing operation UIDs for the
-Device. Only a subsequent authorized operation can retain that route and its
-new custody fence. An observed route loss, relevant inventory generation or
-lifetime change, or coordinator restart closes that admission window. This includes
-the claimed rack even if the Device reports just its facility or a different rack.
-Old
-assignments are not released; already-dispatched work is not cancelled and
-unproven outcomes follow normal custody deadlines and recovery.
+The file takes exactly these keys, and an unknown key stops the manager at
+startup. The `site` and `commissioning` keys of earlier versions are removed,
+so a deployed file that still carries either must drop it before the manager
+is upgraded.
 
-Every physical fence read, including admission and delivery rechecks, closes
-the current window on missing, unreadable, invalid or regressing evidence.
-After a power deadline, a newly authorized `DeviceRecovery` with `Settle`
-must name the power hold and cite a settled state from fresh discovery.
-It sends only a higher fence; custody waits for the member to confirm older
-workers have stopped. Settlement records the observed state, not success of
-the original power request, and never repeats its hardware action.
+The cell serves every Device in the provider namespace that no other site
+names. A registered Device is managed without a second enrollment. Mount the
+hub kubeconfig privately and the three separate Milo client certificate
+directories (`tls.crt`, `tls.key`). The manager's Milo project credential
+identifies the provider. Keep the normal discovery and leader-lease flags.
+The provider project lifetime is checked before each pass. This enables
+custody and capacity projection, not customer allocation or fixture
+discovery. With synthetic staging enabled, use the same provider, Device
+namespace and certificate paths: one coordinator serves both transports.
+Explicit synthetic fixtures never use the physical transport. Registration
+and reimport do not request work or commission capacity.
 
-Physical results must carry the originating worker's digest of the full
-assignment, including the custody UID, operation UID and route token. The
-member may not relabel a stored result for another handoff. Custody checks
-the digest against the active admission on each conditional write attempt;
-a reused name and fence, or an older result without the digest, cannot count.
+An operation whose result does not arrive ends `Failed` at its custody
+deadline, and custody raises the fence. The caller submits a new operation.
 
 The coordinator must be the only writer of the member's handoffs and
 payloads in `fleet-coordination`. Install the
@@ -140,9 +122,9 @@ access. This path has not been qualified on physical hardware.
   assignment raises the fence and the older worker stops at its next step. A
   handoff that is redelivered while its assignment runs starts nothing.
 - **The site reports only what it holds.** Each pass it publishes the
-  Device's fences, its delivery declaration and the stored result of the
+  Device's fence, its delivery declaration and the stored result of the
   assignment. The coordinator accepts only this cell's observation of exactly
-  the assignment the handoff carries, by digest and fence, and then labels
+  the assignment the handoff carries, at its fence, and then labels
   the handoff answered. The site forgets a result once its handoff is
   answered.
 - **A finished process is not readiness.** During the acceptance's hub
@@ -163,8 +145,8 @@ console log.
 Nothing recovers work that was in flight. There is no journal to resume
 from, no record of which steps reached the hardware, and no protection
 against a step running twice across a restart. At an assignment's deadline
-the site stores an unknown or failed result, and custody handles it as it
-does any missed deadline.
+the operation ends `Failed`, and custody handles it as it does any missed
+deadline.
 
 ## Secrets
 

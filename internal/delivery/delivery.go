@@ -1,8 +1,7 @@
-// Package delivery carries admitted operations from custody to the sites
-// that serve each Device, and carries their results back. It is the
-// coordinator's side of the federation layer. Delivery is replayed from
-// custody after any crash, so a site sees each assignment at least once and
-// ignores a fence it has already passed.
+// Package delivery carries admitted operations from custody to the site
+// that serves each Device, and carries their results back. It is the
+// coordinator's side of the federation layer. Every pass delivers each
+// active operation again, and a site ignores a fence it has already passed.
 package delivery
 
 import (
@@ -13,11 +12,7 @@ import (
 	"slices"
 	"time"
 
-	"sync"
-
-	"github.com/google/uuid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
@@ -45,26 +40,67 @@ type Site interface {
 	DeliveryMethods(ctx context.Context, device string) ([]custody.OfferedMethod, bool, error)
 }
 
-// Sites routes explicit fixtures separately from placement-resolved physical Devices.
+// Sites is the static routing of Devices to sites. It comes from
+// configuration and never changes while the coordinator runs. One site
+// serves each Device: the site that names it, or else the default site.
 type Sites struct {
 	Sites map[string]Site
-	// Devices maps a Device name to the names of the sites serving it.
-	Devices       map[string][]string
-	PhysicalCell  string
-	Commissioning bool
-	Reader        client.Reader
-	Registry      *custody.Registry
-	Resolve       func(context.Context, *inventory.Device) string
-	mu            sync.Mutex
-	routes        map[string]observedRoute
+	// Devices maps a Device name to the name of the site serving it.
+	Devices map[string]string
+	// Default, when set, is the site serving every Device that Devices
+	// does not name.
+	Default string
+}
+
+// NewSites returns an empty routing.
+func NewSites() *Sites {
+	return &Sites{Sites: map[string]Site{}, Devices: map[string]string{}}
+}
+
+// Attach adds a site and the Devices it serves. It refuses a site name the
+// routing already has, and a Device another site serves.
+func (s *Sites) Attach(name string, remote Site, devices ...string) error {
+	if _, taken := s.Sites[name]; taken {
+		return fmt.Errorf("site %s is configured twice", name)
+	}
+	s.Sites[name] = remote
+	for _, device := range devices {
+		if err := s.Route(device, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// AttachDefault adds the site that serves every Device no other site is
+// configured for. It refuses a second one.
+func (s *Sites) AttachDefault(name string, remote Site) error {
+	if s.Default != "" {
+		return fmt.Errorf("sites %s and %s both serve the Devices no site names", s.Default, name)
+	}
+	if err := s.Attach(name, remote); err != nil {
+		return err
+	}
+	s.Default = name
+	return nil
+}
+
+// Route adds one Device to a site already attached. It refuses a Device
+// another site serves.
+func (s *Sites) Route(device, name string) error {
+	if _, ok := s.Sites[name]; !ok {
+		return fmt.Errorf("site %s is not configured", name)
+	}
+	if serving, taken := s.Devices[device]; taken && serving != name {
+		return fmt.Errorf("Device %s is routed to site %s and to site %s", device, serving, name)
+	}
+	s.Devices[device] = name
+	return nil
 }
 
 // DeliveryMethods reads the site's own declaration, from its enrollment, as
 // the site reports it. The coordinator keeps no copy.
 func (s *Sites) DeliveryMethods(ctx context.Context, name string, device *inventory.Device) ([]custody.OfferedMethod, bool, error) {
-	if name == s.PhysicalCell && s.physical(device) {
-		return nil, false, nil
-	}
 	remote, ok := s.Sites[name]
 	if !ok {
 		return nil, false, nil
@@ -77,22 +113,24 @@ var (
 	_ custody.PayloadCarriers = (*Sites)(nil)
 )
 
+// siteOf returns the name of the one site serving the Device, or "".
+func (s *Sites) siteOf(device string) string {
+	name, ok := s.Devices[device]
+	if !ok {
+		name = s.Default
+	}
+	if _, attached := s.Sites[name]; !attached {
+		return ""
+	}
+	return name
+}
+
+// Serving returns the site that serves the Device, or nothing.
 func (s *Sites) Serving(device *inventory.Device) []string {
-	if s.Resolve != nil && len(s.Devices[device.Name]) == 0 {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if r := s.routes[device.Name]; r.key != "" && r.uid == string(device.UID) {
-			return []string{s.PhysicalCell}
-		}
-		return nil
+	if name := s.siteOf(device.Name); name != "" {
+		return []string{name}
 	}
-	var out []string
-	for _, name := range s.Devices[device.Name] {
-		if _, ok := s.Sites[name]; ok {
-			out = append(out, name)
-		}
-	}
-	return out
+	return nil
 }
 
 // PayloadSweeper is implemented by a site that keeps delivered payloads
@@ -108,50 +146,19 @@ type PayloadSite interface {
 	CarriesPayloads() bool
 }
 
-// CarriesPayloads reports whether every site serving the Device can
-// receive bootstrap payloads. A Device no site serves carries none.
+// CarriesPayloads reports whether the site serving the Device can receive
+// bootstrap payloads. A Device no site serves carries none.
 func (s *Sites) CarriesPayloads(device *inventory.Device) bool {
-	serving := s.Serving(device)
-	for _, name := range serving {
-		if site, ok := s.Sites[name].(PayloadSite); !ok || !site.CarriesPayloads() {
-			return false
-		}
-	}
-	return len(serving) > 0
+	site, ok := s.Sites[s.siteOf(device.Name)].(PayloadSite)
+	return ok && site.CarriesPayloads()
 }
 
 func (s *Sites) Fence(ctx context.Context, name string, device *inventory.Device) (custody.SiteFence, bool, error) {
-	if name == s.PhysicalCell && s.physical(device) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.physicalFenceLocked(ctx, device)
-	}
 	remote, ok := s.Sites[name]
 	if !ok {
 		return custody.SiteFence{}, false, nil
 	}
 	return remote.Fence(ctx, device.Namespace+"/"+device.Name)
-}
-
-func (s *Sites) physicalFenceLocked(ctx context.Context, device *inventory.Device) (custody.SiteFence, bool, error) {
-	bound, ok := s.Sites[s.PhysicalCell].(interface {
-		PhysicalFence(context.Context, string, types.UID) (custody.SiteFence, bool, error)
-	})
-	var report custody.SiteFence
-	var err error
-	if ok {
-		report, ok, err = bound.PhysicalFence(ctx, device.Namespace+"/"+device.Name, device.UID)
-	}
-	route := s.routes[device.Name]
-	if !ok || err != nil || report.Stopped < 0 || report.Seen < report.Stopped || (route.uid == string(device.UID) && (report.Seen < route.report.Seen || report.Stopped < route.report.Stopped)) {
-		delete(s.routes, device.Name)
-		return custody.SiteFence{}, false, err
-	}
-	if route.key != "" && route.uid == string(device.UID) {
-		route.report = report
-		s.routes[device.Name] = route
-	}
-	return report, true, nil
 }
 
 // Assignment builds the assignment for the active operation from custody
@@ -185,8 +192,8 @@ func Assignment(state *ops.DeviceCustody, operation ops.Operation) (site.Assignm
 	}, nil
 }
 
-// Courier delivers each Device's active operation to its sites and reports
-// their results to the coordinator.
+// Courier delivers each Device's active operation to its site and reports
+// the site's results to the coordinator.
 type Courier struct {
 	// Client reads custody and operations. It must read through to the API
 	// server.
@@ -202,7 +209,7 @@ type Courier struct {
 	complete  bool
 }
 
-// Deliver sends a Device's active operation to every site serving it, once
+// Deliver sends a Device's active operation to the site serving it, once
 // its admission is copied to the operation's status.
 func (c *Courier) Deliver(ctx context.Context, name string) error {
 	state := &ops.DeviceCustody{}
@@ -244,43 +251,12 @@ func (c *Courier) Deliver(ctx context.Context, name string) error {
 	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: name}, device); err != nil {
 		return err
 	}
-	if !c.Sites.Current(ctx, device, active.Snapshot) {
-		return errors.New("delivery: admission is not for the current route")
-	}
-	if c.Sites.physical(device) {
-		if !c.Sites.physicalOperation(device, operation) || !physicalLifetime(state, operation) {
-			return errors.New("delivery: physical operation does not match custody admission")
-		}
-		if state.Labels[ops.LabelDeviceUID] != string(device.UID) || operation.GetLabels()[ops.LabelDeviceUID] != string(device.UID) {
-			return errors.New("delivery: Device lifetime mismatch")
-		}
-		report, ok, err := c.Sites.Fence(ctx, c.Sites.PhysicalCell, device)
-		if err != nil {
-			return err
-		}
-		if !ok || report.Seen > active.Fence {
-			return errors.New("delivery: physical fence unavailable or superseded")
-		}
-		if report.Stopped == active.Fence {
-			if recovery, ok := operation.(*ops.DeviceRecovery); !ok || !recovery.Spec.ResolvesToNone() {
-				return nil
-			}
-			digest, err := assignment.Digest()
-			if err != nil {
-				return err
-			}
-			if report.RecoveryDigest == digest {
-				return nil
-			}
-		}
-	}
-	var failed error
 	for _, serving := range c.Sites.Serving(device) {
 		if err := c.Sites.Sites[serving].Deliver(ctx, assignment, payload); err != nil {
-			failed = errors.Join(failed, fmt.Errorf("deliver to %s: %w", serving, err))
+			return fmt.Errorf("deliver to %s: %w", serving, err)
 		}
 	}
-	return failed
+	return nil
 }
 
 // payload reads the sealed payload the assignment's inputs name, and
@@ -324,7 +300,7 @@ func (c *Courier) SweepPayloads(ctx context.Context) error {
 }
 
 // Collect reports every site's held results to the coordinator, and tells
-// the site to forget each one the coordinator accepted or rejected as stale.
+// the site to forget each one the coordinator accepted or found stale.
 func (c *Courier) Collect(ctx context.Context) error {
 	var failed error
 	names := make([]string, 0, len(c.Sites.Sites))
@@ -340,25 +316,9 @@ func (c *Courier) Collect(ctx context.Context) error {
 			continue
 		}
 		for _, stored := range held {
-			if stored.Device != c.Namespace+"/"+stored.Result.Device || (name != c.Sites.PhysicalCell && !slices.Contains(c.Sites.Devices[stored.Result.Device], name)) {
+			if stored.Device != c.Namespace+"/"+stored.Result.Device || c.Sites.siteOf(stored.Result.Device) != name {
 				failed = errors.Join(failed, fmt.Errorf("result from %s is outside its Device enrollment", name))
 				continue
-			}
-			if name == c.Sites.PhysicalCell {
-				device := &inventory.Device{}
-				if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: stored.Result.Device}, device); err != nil {
-					failed = errors.Join(failed, err)
-					continue
-				}
-				state := &ops.DeviceCustody{}
-				if err := c.Client.Get(ctx, client.ObjectKeyFromObject(device), state); err != nil {
-					failed = errors.Join(failed, err)
-					continue
-				}
-				if !c.Sites.physical(device) || state.Labels[ops.LabelDeviceUID] != string(device.UID) || (state.Spec.ActiveOperation != nil && !c.Sites.Current(ctx, device, state.Spec.ActiveOperation.Snapshot)) {
-					failed = errors.Join(failed, errors.New("result Device no longer matches enrollment"))
-					continue
-				}
 			}
 			// The site names itself; the coordinator records the site it
 			// asked.
@@ -376,8 +336,7 @@ func (c *Courier) Collect(ctx context.Context) error {
 }
 
 // Loop is the coordinator process: it reconciles every Device's custody,
-// delivers active operations, collects results, projects capacity status and
-// sweeps retention.
+// delivers active operations, collects results and projects capacity status.
 type Loop struct {
 	VerifyProvider func(context.Context) error
 	Client         client.Reader
@@ -393,8 +352,6 @@ type Loop struct {
 	Capacity interface {
 		ProjectAll(ctx context.Context) error
 	}
-	// lastSweep is when retention last ran.
-	lastSweep time.Time
 }
 
 // maxSteps bounds the reconciles of one Device in one pass.
@@ -414,7 +371,6 @@ func (l *Loop) Pass(ctx context.Context) error {
 	}
 	for _, device := range devices.Items {
 		names[device.Name] = true
-		l.Courier.Sites.observe(ctx, &device)
 	}
 	var custodies ops.DeviceCustodyList
 	if err := l.Client.List(ctx, &custodies, client.InNamespace(l.Namespace)); err != nil {
@@ -457,13 +413,6 @@ func (l *Loop) Pass(ctx context.Context) error {
 			failed = errors.Join(failed, fmt.Errorf("capacity: %w", err))
 		}
 	}
-	if time.Since(l.lastSweep) > time.Hour {
-		if _, err := l.Coordinator.SweepRetention(ctx); err != nil {
-			failed = errors.Join(failed, err)
-		} else {
-			l.lastSweep = time.Now()
-		}
-	}
 	return failed
 }
 
@@ -495,130 +444,3 @@ func (l *Loop) Run(ctx context.Context) error {
 		}
 	}
 }
-
-type observedRoute struct {
-	uid, key, token string
-	report          custody.SiteFence
-	preexisting     map[types.UID]bool
-}
-
-func (s *Sites) physical(d *inventory.Device) bool {
-	return s.Resolve != nil && len(s.Devices[d.Name]) == 0
-}
-func (s *Sites) observe(ctx context.Context, d *inventory.Device) observedRoute {
-	if !s.physical(d) {
-		return observedRoute{}
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := s.Resolve(ctx, d)
-	var report custody.SiteFence
-	if key != "" {
-		var reported bool
-		var err error
-		report, reported, err = s.physicalFenceLocked(ctx, d)
-		if err != nil || !reported {
-			key = ""
-		}
-	}
-	if key == "" {
-		delete(s.routes, d.Name)
-		return observedRoute{}
-	}
-	if r := s.routes[d.Name]; r.key == key && r.uid == string(d.UID) {
-		return r
-	}
-	preexisting := map[types.UID]bool{}
-	for _, kind := range s.Registry.Kinds() {
-		list := kind.NewList()
-		if err := s.Reader.List(ctx, list, client.InNamespace(d.Namespace)); err != nil {
-			delete(s.routes, d.Name)
-			return observedRoute{}
-		}
-		for _, operation := range kind.Items(list) {
-			if operation.Envelope().DeviceRef.Name == d.Name {
-				preexisting[operation.GetUID()] = true
-			}
-		}
-	}
-	r := observedRoute{uid: string(d.UID), key: key, token: uuid.NewString(), report: report, preexisting: preexisting}
-	if s.routes == nil {
-		s.routes = map[string]observedRoute{}
-	}
-	s.routes[d.Name] = r
-	return r
-}
-func (s *Sites) AdmissionRoute(ctx context.Context, d *inventory.Device, operation ops.Operation) (string, bool) {
-	if !s.physical(d) {
-		return "", true
-	}
-	if !s.physicalOperation(d, operation) {
-		return "", false
-	}
-	r := s.observe(ctx, d)
-	return r.token, r.key != "" && operation.GetUID() != "" && !r.preexisting[operation.GetUID()]
-}
-
-func (s *Sites) physicalOperation(device *inventory.Device, operation ops.Operation) bool {
-	commissioning := s.Commissioning && device.UID != "" && operation.GetNamespace() == device.Namespace && operation.Envelope().DeviceRef.Name == device.Name && operation.GetLabels()[ops.LabelDeviceUID] == string(device.UID)
-	switch request := operation.(type) {
-	case *ops.DeviceCommissioning:
-		return commissioning
-	case *ops.DevicePowerOperation:
-		return !s.Commissioning
-	case *ops.DeviceRecovery:
-		if commissioning && request.Spec.ResolvesToNone() {
-			return true
-		}
-		return !s.Commissioning && request.Spec.Decision == ops.DecisionSettle && request.Spec.Hold != nil && request.Spec.Hold.Kind == "DevicePowerOperation"
-	}
-	return false
-}
-
-func physicalLifetime(state *ops.DeviceCustody, operation ops.Operation) bool {
-	extra := state.Spec.ActiveOperation.Snapshot.Extra
-	return state.UID != "" && extra[custody.PhysicalCustodyUIDKey] == string(state.UID) && operation.GetUID() != "" && extra[custody.PhysicalOperationUIDKey] == string(operation.GetUID())
-}
-
-func (s *Sites) RecoveryDigest(device *inventory.Device, state *ops.DeviceCustody, operation ops.Operation) (string, error) {
-	if !s.physicalOperation(device, operation) || !physicalLifetime(state, operation) || state.Labels[ops.LabelDeviceUID] != string(device.UID) {
-		return "", nil
-	}
-	assignment, err := Assignment(state, operation)
-	if err != nil {
-		return "", err
-	}
-	return assignment.Digest()
-}
-
-func (s *Sites) MatchesResult(ctx context.Context, state *ops.DeviceCustody, operation ops.Operation, result custody.SiteResult) (bool, error) {
-	if result.AssignmentDigest == "" || result.Site != s.PhysicalCell || !physicalLifetime(state, operation) {
-		return false, nil
-	}
-	device := &inventory.Device{}
-	if err := s.Reader.Get(ctx, client.ObjectKeyFromObject(state), device); err != nil {
-		return false, err
-	}
-	if !s.physical(device) || state.Labels[ops.LabelDeviceUID] != string(device.UID) || operation.GetLabels()[ops.LabelDeviceUID] != string(device.UID) || !s.Current(ctx, device, state.Spec.ActiveOperation.Snapshot) {
-		return false, nil
-	}
-	assignment, err := Assignment(state, operation)
-	if err != nil {
-		return false, err
-	}
-	digest, err := assignment.Digest()
-	return digest == result.AssignmentDigest, err
-}
-func (s *Sites) Current(ctx context.Context, d *inventory.Device, snapshot ops.DeviceSnapshot) bool {
-	token := snapshot.Extra[custody.PhysicalRouteKey]
-	if !s.physical(d) {
-		return token == ""
-	}
-	uid, pinned := snapshot.Extra[custody.PhysicalDeviceUIDKey]
-	if d.UID == "" || (pinned && uid != string(d.UID)) || (!pinned && s.Commissioning) {
-		return false
-	}
-	return token != "" && token == s.observe(ctx, d).token
-}
-
-func (s *Sites) RequiresFence(device *inventory.Device) bool { return s.physical(device) }

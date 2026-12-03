@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -156,7 +155,6 @@ func DeviceCommissioningKind() Kind {
 		DeadlineFor: func(operation ops.Operation) time.Duration {
 			return CommissioningOverhead + operation.(*ops.DeviceCommissioning).Spec.Plan.Content.BurnIn.Duration.Duration
 		},
-		Effectful: true,
 		BootInterface: func(operation ops.Operation) string {
 			if operation.(*ops.DeviceCommissioning).Spec.Plan.Content.BurnIn.Method == ops.RunningHostSSH {
 				return ""
@@ -167,14 +165,6 @@ func DeviceCommissioningKind() Kind {
 		SnapshotExtra: func(admission *Admission) map[string]string {
 			return map[string]string{SnapshotSerialNumber: admission.Device.Spec.Identity.Serial}
 		},
-		// A held commissioning is settled by a later one that passes. A
-		// Failed verdict proves the server is not fit, not that an earlier
-		// run cut off mid-flash or mid-burn-in left it as the plan says, so
-		// it leaves the hold. No Retry is needed: staff create the settling
-		// operation directly.
-		Settles:     []SettleRule{{Held: "DeviceCommissioning"}},
-		SettlesWith: commissioningPassed,
-		KeepsLatest: true,
 		Reasons: []Reason{
 			{Name: ReasonPlanNotQualified, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonPlanNotCurrent, RaisedBy: RaisedByCoordinator},
@@ -246,13 +236,11 @@ func checkCommissioning(ctx context.Context, admission *Admission) *Refusal {
 	return nil
 }
 
-// CommissioningRules are the DeviceCommissioning rows of the operations
-// table: staff, from holder None, or from Service only to settle a
-// commissioning hold.
+// CommissioningRules is the DeviceCommissioning row of the operations
+// table: staff, from holder None.
 func CommissioningRules() []Rule {
 	return []Rule{
 		{Kind: "DeviceCommissioning", Creator: CreatorStaff, Authority: AuthorityService, Holders: []ops.HolderType{ops.HolderNone}},
-		{Kind: "DeviceCommissioning", Creator: CreatorStaff, Authority: AuthorityService, Holders: []ops.HolderType{ops.HolderService}, Hold: HoldSettlesRequired},
 	}
 }
 
@@ -263,13 +251,6 @@ func hasBootInterface(device *inventory.Device) bool {
 		}
 	}
 	return false
-}
-
-// commissioningPassed reports whether validated evidence records a Passed
-// result. Only such a success settles a commissioning hold.
-func commissioningPassed(evidence []byte) bool {
-	var value ops.CommissioningEvidence
-	return json.Unmarshal(evidence, &value) == nil && value.Result == ops.CommissioningPassed
 }
 
 // validateCommissioningEvidence accepts only evidence that proves its

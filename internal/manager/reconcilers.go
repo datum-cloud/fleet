@@ -3,7 +3,6 @@ package manager
 import (
 	"context"
 	"errors"
-	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -16,30 +15,6 @@ var ErrEventWiringUnavailable = errors.New("required event-driven integration is
 // an error and never schedules a time-based reconcile.
 type Outcome struct {
 	RetryError error
-	Deadline   DeadlineDirective
-}
-
-type DeadlineMode string
-
-const (
-	DeadlineUnchanged DeadlineMode = ""
-	DeadlineSchedule  DeadlineMode = "Schedule"
-	DeadlineCancel    DeadlineMode = "Cancel"
-)
-
-// DeadlineDirective is owned by the lifecycle coordinator. It requests one
-// exact evidence-expiry event; it is not a polling interval.
-type DeadlineDirective struct {
-	Mode DeadlineMode
-	At   time.Time
-}
-
-func ScheduleDeadline(at time.Time) DeadlineDirective {
-	return DeadlineDirective{Mode: DeadlineSchedule, At: at}
-}
-
-func CancelDeadline() DeadlineDirective {
-	return DeadlineDirective{Mode: DeadlineCancel}
 }
 
 type Handler interface {

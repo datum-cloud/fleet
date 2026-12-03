@@ -27,8 +27,7 @@ import (
 // Seed uses bootstrap only for provider facts and publication: the profile,
 // class and capacity, and one Device for each enrolled Device. Requests use
 // distinct customer credentials, and a watch starts before each create.
-// Creating a Device sends nothing and makes no capacity Available: custody
-// starts Unverified until the cell reports its fence.
+// Creating a Device sends nothing and makes no capacity Available.
 func Seed(ctx context.Context, c Config) error {
 	var profile fleet.MachineProfile
 	var class fleet.MachineClass

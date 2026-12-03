@@ -12,9 +12,7 @@ production overlay. Production authority and deployment equivalence remain
 
 Status: **implemented, and not yet run end to end in this composition.** The
 offline harness tests and the Go tests pass. The live run on the single site
-process, with no volume claim and no restart recovery, has not been recorded
-here. Earlier run records described an execution model with per-assignment
-worker Jobs and a retained site volume; they were removed with it.
+process, with no volume claim, has not been recorded here.
 
 Read the [writer placement contract](../architecture/README.md#control-plane-placement-and-writers),
 [pinned design sources](../architecture/design.md#source-proposals), and
@@ -206,9 +204,8 @@ it again with fresh ports, at most three times. Any other failure stops the run.
 ## CI mode
 
 The `multiplane-acceptance` workflow runs the same acceptance on a disposable
-GitHub-hosted `ubuntu-24.04` runner: two shards per mode for a labeled pull
-request, one combined run per mode nightly. Status: **verified** in both modes
-under KVM, split and combined.
+GitHub-hosted `ubuntu-24.04` runner, one run per mode with every scenario in
+one topology.
 
 To run it, apply the `multiplane-acceptance` label to a pull request whose
 branch contains the workflow. Each application starts one run of both modes,
@@ -216,8 +213,7 @@ and a newer run for the same pull request cancels the older one. Pushing to a
 labeled pull request does not start a run, so its result goes stale: remove and
 reapply the label to test the new head. The workflow
 also runs nightly on `main`, and on demand from `main` with a `mode` input
-(`both`, `localvm` or `redfish`) and a `groups` input (`all` by default, or
-`split`). It never runs on every push.
+(`both`, `localvm`, `redfish` or `media`). It never runs on every push.
 
 Explicit run parameters select the runtime. Their defaults are the Colima run
 above, unchanged:
@@ -228,14 +224,14 @@ above, unchanged:
 | `FLEET_MULTIPLANE_DOCKER_CONTEXT` | `colima-fleet-acceptance-tcg` | `default` |
 | `FLEET_MULTIPLANE_ARCH` (site binary and runtime architecture) | `arm64` | `amd64` |
 | `FLEET_MULTIPLANE_ACCEL` | `tcg` | `kvm` |
-| `FLEET_MULTIPLANE_GROUP` (scenario group) | `all` | `flux` or `release` per shard on a pull request; `all` nightly |
+| `FLEET_MULTIPLANE_GROUP` (scenario group) | `all` | `all` |
 
 Lab timers shorten the waits the scenarios provoke, in every runtime. Each
 scenario still proves the same outcome, and production defaults are unchanged:
 
 | Variable | Default | Production | Scenario |
 | --- | --- | --- | --- |
-| `FLEET_MULTIPLANE_INSTALLATION_DEADLINE` | `2m` | 40 minutes | The short-deadline installation ends `OutcomeUnknown` |
+| `FLEET_MULTIPLANE_INSTALLATION_DEADLINE` | `2m` | 40 minutes | The short-deadline installation ends `Failed` |
 | `FLEET_MULTIPLANE_SKEW_MARGIN` | `30s` in CI mode, `2m` otherwise | 2 minutes | The coordinator waits this long past a deadline before declaring it exceeded |
 
 The skew margin covers clock skew between the coordinator and a site. In CI
@@ -262,21 +258,9 @@ accelerator. Evidence then requires both
 domain definitions and every QEMU command line to show the selected accelerator,
 and `summary.json` records it.
 
-On a labeled pull request the workflow runs the local VM and Redfish acceptance suites as two shards each on
-separate runners, so the result arrives in about half the time. Both shards
-build the same topology and run the same scenarios through the repeated
-install. The `release` shard then runs
-the reflection faults, release, reuse, deadline, wrong-location and
-closed-boot scenarios; the `flux` shard has no scenario of its own left and
-stops there. Each shard checks the evidence its scenarios produce:
-the `flux` shard leaves the Device allocated, so the release, wipe and final
-custody checks run in the `release` shard. A local run defaults to `all` and
-runs every scenario in one topology, as do the nightly run and a manual run
-without `split`.
-
-A shard, or a combined run, passes only if exactly one run recorded `passed` with every phase
+A run passes only if exactly one run recorded `passed` with every phase
 passed, teardown passed, the expected scenario group and no retained
-container. The workflow's `acceptance` result passes only if every shard of
+container. The workflow's `acceptance` result passes only if
 every suite passed. After the run, including
 after a timeout or cancellation, the job scans the evidence for secrets again
 and redacts any match. It uploads only `evidence/`, and only after a clean scan.
@@ -307,7 +291,7 @@ mode-0700 `/tmp/fleet-multiplane.*` state directory (override the parent with
 | `custody-crd-rules.json` | Each forbidden custody or operation write and whether the provider project API refused it, and that the CRDs were removed |
 | `kubernetes-execution.json` | The site Deployment's containers, images and volume kinds, the site Pod's UID and restart counts, and that no volume claim exists. Evidence fails if the site container restarted during the run |
 | `install.json`, `delivery-faults.json`, `wrong-location.json` | Scenario-specific observations, no secrets |
-| `import-inert.json`, `staff-access.json`, `contention.json`, `release-waits.json`, `deadline-hold.json`, `deadline-settled.json` | The #174 failure scenarios ([coverage](../../test/acceptance/coverage.md#device-custody-and-operations)) |
+| `import-inert.json`, `staff-access.json`, `contention.json`, `release-waits.json`, `deadline-failed.json`, `deadline-released.json` | The #174 failure scenarios ([coverage](../../test/acceptance/coverage.md#device-custody-and-operations)) |
 | `source-SHA256SUMS`, `binary-SHA256SUMS`, `image-id`, `sysctl.json`, `teardown.json` | Tested inputs and teardown record |
 
 A failure snapshot holds custody and each Device operation's phase, reason
@@ -377,9 +361,9 @@ The phases are then:
    there. It sends nothing to any server.
    `import-inert` then requires that importing the Devices admitted,
    delivered and sent nothing: no operation, allocation, assignment or
-   journal entry, and custody with no operation, result or hold. In
+   journal entry, and custody with no operation or result. In
    Redfish mode the BMC audit must hold no effect. `staff-access` requires
-   the staff identity to read custody and list recoveries, and to be
+   the staff identity to read custody, and to be
    forbidden Secrets, every other operation, allocations and custody writes.
    Staff hold no consumer-project or hub credential. `commission-dispatch`
    publishes a source revision that enables dispatch, `commission` then
@@ -462,15 +446,13 @@ The phases are then:
     installer boot is requested but never served. `machine-delete` has the
     customer delete B's Machine mid-install. One release pass must leave
     custody holding the Device for release with the installation still active
-    and no wipe. `deadline-hold` requires the hook to have denied at least
-    one boot request, and the installation to end
-    `OutcomeUnknown` with `DeadlineExceeded`, custody to hold it at its fence,
-    and the site to have stopped it. A staff `DeviceRecovery` naming the
-    held operation at the wrong fence must be refused for `HoldMismatch`, with custody, the site
-    store and, in Redfish mode, the BMC audit unchanged. The hook is then
-    cleared. The release's wipe must be admitted above the held fence
-    after the site stopped the installation, succeed, and clear the hold. `release-status-b`
-    requires the deleted Machine to be gone.
+    and no wipe. `deadline-failed` requires the hook to have denied at least
+    one boot request, the installation to end `Failed` with
+    `DeadlineExceeded`, custody to raise its fence above the installation's
+    and keep the Device for release, and the site to have stopped the work.
+    The hook is then cleared. `deadline-released` requires the release's wipe
+    to be admitted above the failed fence and succeed, the Device to be free,
+    and the deleted Machine to be gone.
 12. **Wrong location.** With capacity free, the consumer A customer recreates its
     request with `locationRef: remote-elsewhere`. Allocation must fail with the
     location-not-served error. The custody records, the site store's state, and the
@@ -478,14 +460,14 @@ The phases are then:
 13. **Closed boot and evidence.** Live HTTP probes from the site Pod to the
     boot Service are denied after closure. Evidence requires all of:
     - PXE mode, one install and two wipes, each `Succeeded` at its own fence,
-      and B's installation `OutcomeUnknown` at its deadline, with the fences
+      and B's installation `Failed` at its deadline, with the fences
       strictly increasing;
     - completed broker writes and a DHCP lease for the installer NIC;
     - network-only installer XML, and disk XML with no NIC or direct kernel;
     - closed boot admission, no remaining domain or disk;
     - one site Pod for the whole run, whose site container never restarted,
       and no volume claim;
-    - custody `Verified` with no holder, and only the refused recovery;
+    - custody `Verified` with no holder;
     - zero OOM kills.
 14. **Final convergence and teardown.** `flux-final` requires all three
     clusters at the last revision with nothing suspended, and repeats the
@@ -648,9 +630,8 @@ site`). Every 10 seconds it lists this cell's handoffs. It validates that each
 names this cell, that its name is derived from its assignment, and that the
 assignment is valid. While dispatch is on it starts each unanswered
 assignment that has no stored result, through the site runner, which fences
-and checks every step. A `DeviceRecovery` only raises the fence and confirms
-the older worker stopped. An assignment below the Device's stored fence is
-refused. Each pass it also publishes the Device's seen and stopped fences
+and checks every step. An assignment below the Device's stored fence is
+refused. Each pass it also publishes the fence it has seen for the Device
 and, for an assignment, its stored result, and it forgets a result once the
 coordinator has labelled the handoff answered.
 
@@ -758,9 +739,8 @@ These limits apply, and the harness does not hide them:
   location and configured cell. The shared allocator and the production manager
   do not implement location binding.
 - **Lost effects end at the deadline.** A lost PXE network, lease or broker
-  delivery leaves the assignment waiting until its deadline, when the site
-  stores an unknown result and custody holds the Device. A person settles
-  the hold with a `DeviceRecovery`.
+  delivery leaves the assignment waiting until its deadline, when the
+  operation ends `Failed` and custody frees the Device.
 - **Single-node site.** The site is one Pod on one kind node. Multi-node or
   HA execution is not designed.
 - **Site revisions roll the Pod.** A services-layer change, such as a new

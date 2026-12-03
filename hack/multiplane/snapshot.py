@@ -105,7 +105,7 @@ def section(fn):
 
 def operations(state):
     out = {}
-    for kind in ('devicecustody', 'deviceinstallation', 'devicewipe', 'devicerecovery'):
+    for kind in ('devicecustody', 'deviceinstallation', 'devicewipe'):
         items = kubectl(state, 'provider/bootstrap-project.json', '-n', 'fleet-provider', 'get', kind)['items']
         out[kind] = []
         for o in items[:50]:
@@ -116,11 +116,9 @@ def operations(state):
             if kind == 'devicecustody':
                 spec = o.get('spec') or {}
                 active = spec.get('activeOperation') or {}
-                hold = spec.get('recoveryHold') or {}
-                rec.update(state=text(spec.get('state'), 40), holder=text((spec.get('holder') or {}).get('type'), 40), fence=number(spec.get('fence')),
+                rec.update(holder=text((spec.get('holder') or {}).get('type'), 40), fence=number(spec.get('fence')),
                            activeOperation={'kind': text(active.get('kind'), 60), 'name': text(active.get('name')), 'fence': number(active.get('fence')),
                                             'deadline': text(active.get('deadline'), 40)} if active else None,
-                           recoveryHold={'kind': text(hold.get('kind'), 60), 'name': text(hold.get('name')), 'fence': number(hold.get('fence'))} if hold else None,
                            conflicts=[text(c, 80) for c in (spec.get('conflicts') or [])[:20] if isinstance(c, str)])
             out[kind].append(rec)
     return out

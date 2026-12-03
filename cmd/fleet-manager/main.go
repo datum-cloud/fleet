@@ -50,7 +50,7 @@ type managerFlags struct {
 
 func bindFlags(flags *flag.FlagSet) *managerFlags {
 	f := &managerFlags{}
-	flags.StringVar(&f.physicalConfig, "physical-site-config", "", "provider custody route to a physical Karmada member")
+	flags.StringVar(&f.physicalConfig, "physical-site-config", "", "YAML file naming the cell reached through the hub, which serves every Device no other site names")
 	flags.StringVar(&f.siteAPIConfig, "site-api-config", "", "JSON file naming further sites reached over the site API and the Devices each serves; requires --synthetic-staging")
 	flags.StringVar(&f.configPath, "config", "", "path to the FleetManager configuration file (authority and project discovery)")
 	flags.StringVar(&f.leaderElectionNamespace, "leader-election-namespace", "", "management-cluster namespace for the leader lease")

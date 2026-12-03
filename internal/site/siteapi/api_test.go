@@ -107,7 +107,7 @@ func TestTheSiteAPI(t *testing.T) {
 	if kind.runs.Load() != 1 || len(held) != 1 || held[0].Result.Phase != ops.PhaseSucceeded || held[0].Result.Fence != 2 {
 		t.Fatalf("runs = %d, results = %+v", kind.runs.Load(), held)
 	}
-	if report, reported, err := remote.Fence(ctx, device); err != nil || !reported || report.Seen != 2 || report.Stopped != 2 {
+	if report, reported, err := remote.Fence(ctx, device); err != nil || !reported || report.Seen != 2 {
 		t.Fatalf("fence = %+v, %v, %v", report, reported, err)
 	}
 	// A redelivery after the result is stored returns it and runs nothing.

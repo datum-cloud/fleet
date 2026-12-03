@@ -13,7 +13,6 @@ import (
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/bootaddress"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const mediaService = "https://192.0.2.10:8443"
@@ -22,27 +21,19 @@ var virtualMedia = OfferedMethod{Method: ops.DeliveryVirtualMedia, Addresses: op
 
 func TestSelectMethod(t *testing.T) {
 	both := []OfferedMethod{{Method: ops.DeliveryNetworkBoot}, {Method: ops.DeliveryVirtualMedia, Addresses: ops.AddressesDataNetwork, MediaService: mediaService}}
-	free := &ops.DeviceCustody{}
-	held := func(method ops.DeliveryMethod) *ops.DeviceCustody {
-		return &ops.DeviceCustody{Spec: ops.DeviceCustodySpec{RecoveryHold: &ops.RecoveryHold{OperationReference: ops.OperationReference{Kind: "DeviceInstallation"},
-			Snapshot: &ops.DeviceSnapshot{Extra: map[string]string{ExtraDeliveryMethod: string(method)}}}}}
-	}
 	for _, tc := range []struct {
 		name      string
 		offered   []OfferedMethod
 		qualified []ops.DeliveryMethod
-		custody   *ops.DeviceCustody
 		want      ops.DeliveryInput
 		ok        bool
 	}{
-		{"the site's first qualified method", both, []ops.DeliveryMethod{ops.DeliveryNetworkBoot, ops.DeliveryVirtualMedia}, free, ops.DeliveryInput{Method: ops.DeliveryNetworkBoot}, true},
-		{"the first method the server qualified for", both, []ops.DeliveryMethod{ops.DeliveryVirtualMedia}, free, virtualMedia, true},
-		{"nothing the server qualified for", NetworkBootOnly, []ops.DeliveryMethod{ops.DeliveryVirtualMedia}, free, ops.DeliveryInput{}, false},
-		{"a settling install keeps the held method", both, []ops.DeliveryMethod{ops.DeliveryNetworkBoot}, held(ops.DeliveryVirtualMedia), virtualMedia, true},
-		{"and waits while the site does not offer it", NetworkBootOnly, []ops.DeliveryMethod{ops.DeliveryNetworkBoot}, held(ops.DeliveryVirtualMedia), ops.DeliveryInput{}, false},
+		{"the site's first qualified method", both, []ops.DeliveryMethod{ops.DeliveryNetworkBoot, ops.DeliveryVirtualMedia}, ops.DeliveryInput{Method: ops.DeliveryNetworkBoot}, true},
+		{"the first method the server qualified for", both, []ops.DeliveryMethod{ops.DeliveryVirtualMedia}, virtualMedia, true},
+		{"nothing the server qualified for", NetworkBootOnly, []ops.DeliveryMethod{ops.DeliveryVirtualMedia}, ops.DeliveryInput{}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := SelectMethod(tc.offered, tc.qualified, tc.custody)
+			got, ok := SelectMethod(tc.offered, tc.qualified)
 			if !equalInput(got, tc.want) || ok != tc.ok {
 				t.Fatalf("SelectMethod = %+v, %v; want %+v, %v", got, ok, tc.want, tc.ok)
 			}
@@ -81,6 +72,9 @@ func TestDeliveryMethodAdmission(t *testing.T) {
 		e.allocation(device, "alloc-d-"+device.Name, "Active")
 		e.sites.report(device.Name, 0)
 		e.settle(device.Name)
+		if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-d-"+device.Name); err != nil {
+			e.t.Fatal(err)
+		}
 		return device
 	}
 	install := func(e *env, device *inventory.Device, request string, delivery ops.DeliveryInput, network *ops.BootNetworkInput) *ops.DeviceInstallation {
@@ -183,84 +177,6 @@ func TestDeliveryMethodAdmission(t *testing.T) {
 		e.requireUntouched(device.Name, fence)
 	})
 
-	t.Run("a held virtual media install is settled only by virtual media", func(t *testing.T) {
-		e := e.sub(t)
-		device := held(e, "VirtualMedia")
-		install(e, device, "request-1", virtualMedia, nil)
-		e.settle(device.Name)
-		if err := e.result(device.Name, ops.PhaseOutcomeUnknown, ""); err != nil {
-			t.Fatal(err)
-		}
-		e.settle(device.Name)
-		custody := e.custody(device.Name)
-		if method, ok := HeldMethod(custody, "DeviceInstallation"); !ok || method != ops.DeliveryVirtualMedia {
-			t.Fatalf("the hold records %q, %v", method, ok)
-		}
-		fence := custody.Spec.Fence
-		// The server lost its virtual media qualification and the site's
-		// preference changed; neither matters to the settling install.
-		device.Annotations = map[string]string{QualifiedMethodsAnnotation: "NetworkBoot"}
-		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(device), device); err != nil {
-			t.Fatal(err)
-		}
-		device.Annotations = map[string]string{QualifiedMethodsAnnotation: "NetworkBoot"}
-		if err := e.admin.Update(e.ctx, device); err != nil {
-			t.Fatal(err)
-		}
-		e.discover(device, fmt.Sprintf("%064x", n), e.clock.Now())
-		other := install(e, device, "request-2", ops.DeliveryInput{Method: ops.DeliveryNetworkBoot}, nil)
-		e.settle(device.Name)
-		e.requirePhase(other, ops.PhaseFailed, ReasonDeliveryMismatch)
-		e.requireUntouched(device.Name, fence)
-		// The settling install still takes its inputs from the site's
-		// offer: another media service is refused.
-		elsewhere := virtualMedia
-		elsewhere.MediaService = "https://198.51.100.9:8443"
-		redirected := install(e, device, "request-4", elsewhere, nil)
-		e.settle(device.Name)
-		e.requirePhase(redirected, ops.PhaseFailed, ReasonDeliveryInputs)
-		e.requireUntouched(device.Name, fence)
-		settling := install(e, device, "request-3", virtualMedia, nil)
-		e.settle(device.Name)
-		if active := e.custody(device.Name).Spec.ActiveOperation; active == nil || active.Name != settling.Name {
-			t.Fatalf("the virtual media settling install was not admitted: %+v, %+v", active, e.status(settling))
-		}
-	})
-
-	t.Run("a hold whose method no site offers says what it waits for", func(t *testing.T) {
-		e := e.sub(t)
-		device := held(e, "VirtualMedia")
-		install(e, device, "request-1", virtualMedia, nil)
-		e.settle(device.Name)
-		if err := e.result(device.Name, ops.PhaseOutcomeUnknown, ""); err != nil {
-			t.Fatal(err)
-		}
-		e.settle(device.Name)
-		if waiting := e.custody(device.Name).Spec.RecoveryHold.Waiting; waiting != nil {
-			t.Fatalf("a hold whose method is offered waits: %+v", waiting)
-		}
-		e.sites.mu.Lock()
-		e.sites.methods = NetworkBootOnly
-		e.sites.mu.Unlock()
-		defer func() {
-			e.sites.mu.Lock()
-			e.sites.methods = nil
-			e.sites.mu.Unlock()
-		}()
-		e.settle(device.Name)
-		waiting := e.custody(device.Name).Spec.RecoveryHold.Waiting
-		if waiting == nil || waiting.Reason != ReasonHoldMethodNotOffered || !strings.Contains(waiting.Message, "VirtualMedia") {
-			t.Fatalf("waiting = %+v", waiting)
-		}
-		e.sites.mu.Lock()
-		e.sites.methods = nil
-		e.sites.mu.Unlock()
-		e.settle(device.Name)
-		if waiting := e.custody(device.Name).Spec.RecoveryHold.Waiting; waiting != nil {
-			t.Fatalf("the hold still waits once the site offers the method again: %+v", waiting)
-		}
-	})
-
 	t.Run("an install waits while a serving site has not reported its methods", func(t *testing.T) {
 		e := e.sub(t)
 		device := held(e, "VirtualMedia")
@@ -279,32 +195,6 @@ func TestDeliveryMethodAdmission(t *testing.T) {
 		if active := e.custody(device.Name).Spec.ActiveOperation; active == nil || active.Name != operation.Name {
 			t.Fatalf("the install was not admitted once the site reported its methods: %+v", active)
 		}
-	})
-
-	t.Run("a wipe cannot settle a held virtual media install", func(t *testing.T) {
-		e := e.sub(t)
-		device := held(e, "VirtualMedia")
-		allocation := "alloc-d-" + device.Name
-		install(e, device, "request-1", virtualMedia, nil)
-		e.settle(device.Name)
-		if err := e.result(device.Name, ops.PhaseDispatched, ""); err != nil {
-			t.Fatal(err)
-		}
-		if err := e.coord.BeginRelease(e.ctx, device.Name, allocation); err != nil {
-			t.Fatal(err)
-		}
-		e.settle(device.Name)
-		e.clock.Advance(DeliveryDeadline(virtualMedia) + DefaultSkewMargin)
-		e.settle(device.Name)
-		custody := e.custody(device.Name)
-		if custody.Spec.Holder.Type != ops.HolderRelease || custody.Spec.RecoveryHold == nil {
-			t.Fatalf("after the install deadline: %+v", custody.Spec)
-		}
-		e.discover(device, fmt.Sprintf("%064x", n), e.clock.Now())
-		wipe := e.wipe(device, allocation, 1)
-		e.settle(device.Name)
-		e.requirePhase(wipe, ops.PhaseFailed, ReasonDeliveryMismatch)
-		e.requireUntouched(device.Name, custody.Spec.Fence)
 	})
 
 	t.Run("a wipe is refused where no site offers network boot", func(t *testing.T) {

@@ -197,7 +197,7 @@ the assignment up again in the same site process observes whether the boot
 began. A restarted site has no journal and runs the assignment from its
 first step. Any sign of a boot counts: power not
 `Off`, a consumed one-time override, a boot delivery for the operation, or a
-receipt. With no sign, the outcome is unknown and nothing is sent again. The old
+receipt. With no sign, the operation ends `Failed` and nothing is sent again. The old
 executor sent `On` again, up to a small budget, when the server was still off and
 armed after a settle window; the workers do not.
 
@@ -498,14 +498,14 @@ fixture discovery for the lab Devices. Real BMC discovery is not part of this ru
 | `redfish-discovery-faults` | Uses the real emulator through `fleet-multiplane redfish-probe` and the production discovery code. Each enrolled System is discovered exactly. A wrong credential exits 10. Target A's Id with target B's UUID, or an unknown UUID, exits 12. An injected unadvertised `On` exits 11. A TLS key other than the pin exits 13 and reaches no request. Every probe carries one run-scoped User-Agent, and the checks read only audit entries with it, so discovery or a worker reading the same BMC with the same credential cannot change the result. Those entries are GETs only. |
 | `redfish-commission-mark` | The commissioning's burn-in is target A's one effective `On`, with one passed receipt and no effect on target B |
 | `complete` | The site publishes the install's `Succeeded` result |
-| `deadline-admit`, `machine-delete`, `deadline-hold` | After the wipe and reuse, consumer B's installation runs under the lab installation deadline with the lab boot hook armed. Its `On` is sent and its installer is never served. The Machine is deleted mid-install, the installation ends `OutcomeUnknown` at its deadline, and a mismatched staff recovery is refused with no BMC effect. The release wipe powers the target off and settles the hold. |
+| `deadline-admit`, `machine-delete`, `deadline-failed`, `deadline-released` | After the wipe and reuse, consumer B's installation runs under the lab installation deadline with the lab boot hook armed. Its `On` is sent and its installer is never served. The Machine is deleted mid-install, the installation ends `Failed` at its deadline, and custody raises its fence. The release wipe powers the target off and frees the Device. |
 | `boot-denials` | Closed per-MAC scripts and capabilities of all four operations, target B's MAC and unknown identities are denied over the live boot Service |
-| `redfish-isolation` | Target B: unchanged disk digest, no QEMU start, no console line, no mutating Redfish request. Target A: disk hashes as all zeroes, and no domain is running, except in the `flux` scenario group, which runs no release; there target B must not be running. Exports the BMC audit. |
+| `redfish-isolation` | Target B: unchanged disk digest, no QEMU start, no console line, no mutating Redfish request. Target A: disk hashes as all zeroes, and no domain is running, Exports the BMC audit. |
 
 The final `evidence` phase adds these independent checks in Redfish mode:
 
 - **Console.** Target A's console holds exactly one receipt line per boot, in
-  operation order: install, disk boot, wipe, wipe. B's held installation
+  operation order: install, disk boot, wipe, wipe. B's failed installation
   prints none.
 - **QEMU.** libvirt's append-only log shows exactly five starts of target A, in
   the boot order network, disk, network, network, network (read from
@@ -541,8 +541,7 @@ seam; the regular Redfish suite above covers it.
 
 ### How an install works
 
-1. The Metal provider selects the method: the held installation's method
-   when it settles a hold, or else the first method in the site's order the
+1. The Metal provider selects the first method in the site's order the
    server is qualified for. The installation records the method, the central
    media service, the address mode and the two phase windows. Admission
    checks them again under the custody update.
@@ -566,24 +565,19 @@ seam; the regular Redfish suite above covers it.
    device empty, no override) and the media service (no open window, no
    transfer in progress, no reused token).
 
-Any step that was sent and cannot be proven ends `OutcomeUnknown` with a
-hold, after an attempt to undo delivery that is never proof. A window the
-media service refuses outright ends the operation `Failed` when the journal
-holds no BMC step, and `OutcomeUnknown` otherwise.
+Any step that was sent and cannot be proven ends the operation `Failed`,
+after an attempt to undo delivery that is never proof. A window the
+media service refuses outright also ends the operation `Failed`.
 
 A site may stop offering a method at any time: new operations no longer
-select it, and a running one finishes with it. A hold prepared with it waits,
-because only that method can prove its release. Admission refuses a settling
-operation while no serving site offers the method, and the coordinator
-records `HeldMethodNotOffered` on the hold for staff until a site offers it
-again. The serial
+select it, and a running one finishes with it. The serial
 console is diagnostics only and never carries a token.
 
 The deadline is the sum of the fetch window, 15 minutes by default, and the
 report window, 30 minutes by default. A site may set shorter ones; the lab
 uses 5 and 10 minutes. `FLEET_MULTIPLANE_MEDIA_FETCH` and
 `FLEET_MULTIPLANE_MEDIA_REPORT` shorten them for a faster runtime, such as
-a CI runner's KVM guests. Each held installation waits out both windows.
+a CI runner's KVM guests. Each failed installation in the suite waits out both windows.
 
 ### What is real and what is stubbed
 
@@ -620,10 +614,10 @@ it pulled that reference, installed, and booted the installed disk.
 | `media-not-offered` | While the cell declares network boot only, a virtual media installation is refused with `DeliveryMethodNotOffered`. The fence does not change and nothing is delivered. |
 | `media-central`, `media-offer`, `media-offered` | The central media service starts with the image's pinned artifacts. A source revision adds virtual media after network boot to the site enrollment, and the coordinator reads it from the cell's report without a restart. Staff record target A as qualified for virtual media only. |
 | `media-unpinned` | An installation whose installer downloads an image by tag is refused with `InstallDownloadUnpinned`. |
-| `media-arm-corrupt-token`, `media-install-held`, `media-held-report` | The lab BMC's config medium carries another report token. The installed OS's report, from its IPAM address, is refused for its token. Reports posted straight to the service, over IPv4 and IPv6 loopback, come from outside the site's report ranges and are refused for their source. No report is taken, and the installation ends `OutcomeUnknown` at its report deadline with a hold that records virtual media. |
-| `media-arm-add-download`, `media-install-download`, `media-held-download` | The next installation settles that hold with the held method. The lab BMC adds a download the operation never pinned to its config medium; the first-boot report names it, so the report is never verified and the installation is held. |
-| `media-arm-lost-eject`, `media-install-lost`, `media-held-eject` | The next installation settles that hold with the held method. Its report is taken, then the BMC withholds an eject response past the client timeout: `OutcomeUnknown`, release never journaled. |
-| `media-arm-stray-source`, `media-install`, `media-stray-address` | A fourth installation settles the third hold, succeeds, and clears it. Its config medium makes the installed OS post its report, with the right token, from another address in the site's ranges first. The media service refuses and records that report, then takes the one from the address IPAM bound to the installation's claim. |
+| `media-arm-corrupt-token`, `media-install-unreported`, `media-failed-report` | The lab BMC's config medium carries another report token. The installed OS's report, from its IPAM address, is refused for its token. Reports posted straight to the service, over IPv4 and IPv6 loopback, come from outside the site's report ranges and are refused for their source. No report is taken, and the installation ends `Failed` at its report deadline. |
+| `media-arm-add-download`, `media-install-download`, `media-failed-download` | The lab BMC adds a download the operation never pinned to its config medium; the first-boot report names it, so the report is never verified and the installation ends `Failed`. |
+| `media-arm-lost-eject`, `media-install-lost`, `media-failed-eject` | The next installation's report is taken, then the BMC withholds an eject response past the client timeout: `Failed`, release never journaled. |
+| `media-arm-stray-source`, `media-install`, `media-stray-address` | A fourth installation succeeds. Its config medium makes the installed OS post its report, with the right token, from another address in the site's ranges first. The media service refuses and records that report, then takes the one from the address IPAM bound to the installation's claim. |
 | `media-release-proof` | The BMC reads back both devices empty and no override. The media service reports four windows, none open, no transfer in progress and no reused token, and denies each one live. No config medium is kept anywhere. |
 | `media-stale-fence` | For each of the four operations, the media service refuses a window open with no client certificate (401), with another site's worker certificate (403), and as the cell's worker once custody no longer names the operation (409). The site store refuses a media window and step below the stored fence. |
 | `media-evidence` | Each taken report carries its operation's digests; target A booted media then disk four times; the console carries no token; target B was never touched. Writes `virtual-media.json`. |
@@ -654,7 +648,6 @@ Together they cover:
   (`TestAServerThatNeverPowersOffEndsTheStep`);
 - a boot admission open only at the current fence
   (`TestOnlyTheCurrentFenceHasAnOpenBootAdmission`);
-- synchronized DHCP following the open admission (`TestSyncedDHCPFollowsTheOpenAdmission`);
 - a pin mismatch and an identity mismatch sending nothing
   (`TestPinMismatchSendsNothing`, `TestIdentityMismatchSendsNothing`), and a
   rejected credential, unsupported reset and renumbered or swapped UUIDs, each
@@ -742,11 +735,9 @@ MVP. They are listed as an explicit qualification checklist:
    Enrollment trust and attestation of the System identity (beyond Id and
    UUID) are open. Read-only [BMC discovery](bmc-discovery.md) reports
    observed identity into Device status but does not enroll.
-10. **Operator recovery.** An unknown operation, for example a power-on with no
-    sign that the boot began, holds the Device. A person settles it with a
-    `DeviceRecovery`. Nothing retries it automatically, and the multi-plane run
-    does not exercise recovery. Its only resolution there is to discard the
-    disposable topology after inspection.
+10. **Failed operations.** An operation that cannot be proven, for example a
+    power-on with no sign that the boot began, ends `Failed` and frees the
+    Device. Nothing retries it automatically. The caller submits a new one.
 
 The existing local-MVP limitations also apply: single node, trusted graph and
 service authors, and no image upgrade lifecycle.

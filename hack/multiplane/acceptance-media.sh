@@ -40,21 +40,20 @@ run media-unpinned 600
 # Dispatch is a source revision the cell's Flux reconciles, as in the
 # Redfish suite; the site process then runs each delivered operation.
 ph dispatch 900 python3 hack/multiplane/flux.py publish "$state" --revision "$(next_revision)" --site dispatch --purpose 'enable dispatch' --cluster cell --timeout 600
-# The first install's report carries another token: it is held.
+# The first install's report carries another token: it fails.
 md arm-corrupt-token 120
-run media-install-held 3000
-md held-report 300
-# The second install settles that hold, but its config medium gains a
-# download the operation never pinned: its report names it, and it is held.
+run media-install-unreported 3000
+md failed-report 300
+# The second install's config medium gains a download the operation never
+# pinned: its report names it, and it fails.
 md arm-add-download 120
 run media-install-download 3000
-md held-download 300
-# The third install settles that hold, then loses an eject response: held
-# again.
+md failed-download 300
+# The third install loses an eject response: it fails.
 md arm-lost-eject 120
 run media-install-lost 3000
-md held-eject 300
-# The fourth install settles that hold, proves release and clears it. Its OS
+md failed-eject 300
+# The fourth install succeeds and proves release. Its OS
 # first posts the right token from another address in the site's ranges,
 # which is refused; only its IPAM address may report.
 md arm-stray-source 120

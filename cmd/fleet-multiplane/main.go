@@ -82,7 +82,7 @@ func run() error {
 		return multiplane.Coordinate(ctx, config, multiplane.CoordinatorOptions{InstallationDeadline: *installationDeadline, SkewMargin: *skewMargin}, func(err error) {
 			fmt.Fprintf(os.Stderr, "%s coordinator: pass incomplete: %v\n", time.Now().UTC().Format(time.RFC3339), err)
 		})
-	case "seed", "commission", "allocate", "install", "admit-install", "admit-install-b", "release", "release-b", "reuse", "recovery-mismatch", "probe-unallocatable", "tenant-isolation", "media-not-offered", "media-offered", "media-unpinned", "media-install-held", "media-install-download", "media-install-lost", "media-install":
+	case "seed", "commission", "allocate", "install", "admit-install", "admit-install-b", "release", "release-b", "reuse", "tenant-isolation", "media-not-offered", "media-offered", "media-unpinned", "media-install-unreported", "media-install-download", "media-install-lost", "media-install":
 		return phase(os.Args[1], *configPath, *once)
 	case "redfish-probe":
 		return probe(*endpoint, *credentials, *system, *uuid, *pin, *clientID)
@@ -188,8 +188,8 @@ func phase(name, configPath string, once bool) error {
 	action := map[string]func(context.Context) error{
 		"commission": r.Commission, "allocate": r.Allocate, "admit-install": r.AdmitInstall, "install": r.Install,
 		"release": r.Release, "release-b": r.ReleaseSecond, "reuse": r.Reuse,
-		"admit-install-b": r.AdmitInstallSecond, "recovery-mismatch": r.RecoveryMismatch, "probe-unallocatable": r.ProbeUnallocatable, "tenant-isolation": r.TenantIsolation,
-		"media-not-offered": r.MediaNotOffered, "media-offered": r.MediaOffered, "media-unpinned": r.MediaUnpinned, "media-install-held": r.MediaInstallHeld, "media-install-download": r.MediaInstallDownload, "media-install-lost": r.MediaInstallLost, "media-install": r.MediaInstall,
+		"admit-install-b": r.AdmitInstallSecond, "tenant-isolation": r.TenantIsolation,
+		"media-not-offered": r.MediaNotOffered, "media-offered": r.MediaOffered, "media-unpinned": r.MediaUnpinned, "media-install-unreported": r.MediaInstallUnreported, "media-install-download": r.MediaInstallDownload, "media-install-lost": r.MediaInstallLost, "media-install": r.MediaInstall,
 	}[name]
 	last := ""
 	for {
@@ -204,7 +204,7 @@ func phase(name, configPath string, once bool) error {
 			fmt.Println("Installation admitted and delivered; its result remains Unknown")
 			return nil
 		}
-		if err == nil && (name == "commission" || name == "recovery-mismatch" || name == "probe-unallocatable" || name == "tenant-isolation" || strings.HasPrefix(name, "media-")) {
+		if err == nil && (name == "commission" || name == "tenant-isolation" || strings.HasPrefix(name, "media-")) {
 			return nil
 		}
 		if err == nil {

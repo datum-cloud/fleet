@@ -32,7 +32,7 @@ func TestProjectDepartureDrainsReconciliation(t *testing.T) {
 					<-release
 				}
 				return Outcome{}
-			}), BlockedHandler, nil)
+			}), BlockedHandler)
 			runtime := &ProjectRuntime{
 				Binding:  ProjectBinding{ClusterName: "east", Project: identity},
 				Verifier: ProjectVerifierFunc(func(context.Context, controller.ProjectIdentity) error { return nil }),

@@ -78,8 +78,7 @@ func (c *Cell) assignment(object *unstructured.Unstructured) (site.Assignment, S
 }
 
 // Work runs the named handoff's assignment through the site runner and
-// returns when it stored a result or stopped. A DeviceRecovery only raises
-// the fence and confirms the older worker stopped. Work never writes status.
+// returns when it stored a result or stopped. Work never writes status.
 func (c *Cell) Work(ctx context.Context, name string, runner *site.Runner) error {
 	if runner == nil {
 		return ErrNotDelivered
@@ -98,9 +97,6 @@ func (c *Cell) work(ctx context.Context, object *unstructured.Unstructured, runn
 	}
 	if !c.fixtureSeeds && assignment.Sealed() != nil {
 		return ErrBootstrapUnsupported
-	}
-	if assignment.Operation.Kind == "DeviceRecovery" {
-		return runner.Fence(ctx, assignment)
 	}
 	// Federation can deliver the handoff before the payload object. The
 	// worker stops to be started again, and stores no result, until it
@@ -141,11 +137,6 @@ func (c *Cell) dispatch(ctx context.Context, items []unstructured.Unstructured, 
 		}
 		if assignment, _, err := c.assignment(object); err == nil {
 			if _, found, err := runner.Results.Get(assignment.Device, assignment.Operation, assignment.Fence); err != nil || found {
-				continue
-			}
-			// A recovery stores no result: it is done once its fence is
-			// confirmed stopped.
-			if _, stopped, err := runner.Store.Peek(assignment.Device); assignment.Operation.Kind == "DeviceRecovery" && err == nil && stopped >= assignment.Fence {
 				continue
 			}
 		}
@@ -260,9 +251,6 @@ func (c *Cell) publish(ctx context.Context, object *unstructured.Unstructured, s
 		if err != nil {
 			return err
 		}
-		if found && assignment.Snapshot.Extra[custody.PhysicalRouteKey] != "" && result.AssignmentDigest != observation.AssignmentDigest {
-			found = false
-		}
 		if found && object.GetLabels()[AnsweredLabel] == "true" {
 			if err := results.Forget(assignment.Device, result); err != nil {
 				return err
@@ -279,11 +267,11 @@ func (c *Cell) publish(ctx context.Context, object *unstructured.Unstructured, s
 	default:
 		return ErrNotDelivered
 	}
-	seen, stopped, err := store.Peek(device)
+	seen, err := store.Peek(device)
 	if err != nil {
 		return err
 	}
-	observation.Fence = FenceReport{Seen: seen, Stopped: stopped}
+	observation.Fence = FenceReport{Seen: seen}
 	observation.ObservedAt = c.now()
 	return c.writeObservation(ctx, object, &observation)
 }

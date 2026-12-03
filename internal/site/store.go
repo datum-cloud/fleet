@@ -58,11 +58,9 @@ const maxPayload = 1024
 // deviceState is what the site knows about one Device.
 type deviceState struct {
 	Device string `json:"device"`
-	// Fence is the highest fence the site has seen for the Device.
-	Fence int64 `json:"fence"`
-	// Stopped is the highest fence for which every older worker is known to
-	// have stopped. The coordinator reads it as the site's fence report.
-	Stopped int64   `json:"stopped"`
+	// Fence is the highest fence the site has seen for the Device. The
+	// coordinator reads it as the site's fence report.
+	Fence   int64   `json:"fence"`
 	Journal []Entry `json:"journal,omitempty"`
 }
 
@@ -97,8 +95,8 @@ func (s *Store) lockedContext(ctx context.Context, device string, change func(*d
 }
 
 // Raise stores fence as the Device's highest fence. A fence below the stored
-// one is refused. An equal fence is accepted again: delivery is replayed from
-// custody after a crash.
+// one is refused. An equal fence is accepted again, because the coordinator
+// delivers an assignment more than once.
 func (s *Store) Raise(device string, fence int64) error {
 	if fence < 1 {
 		return errors.New("site: a fence is at least 1")
@@ -115,38 +113,22 @@ func (s *Store) Raise(device string, fence int64) error {
 	})
 }
 
-// Current returns the Device's stored fence and the fence for which older
-// workers are confirmed stopped.
-func (s *Store) Current(device string) (fence, stopped int64, err error) {
+// Current returns the highest fence the site has seen for the Device.
+func (s *Store) Current(device string) (fence int64, err error) {
 	err = s.locked(device, func(state *deviceState) (bool, error) {
-		fence, stopped = state.Fence, state.Stopped
+		fence = state.Fence
 		return false, nil
 	})
-	return fence, stopped, err
+	return fence, err
 }
 
-// Peek reads a Device's fences without waiting for a change in progress.
-func (s *Store) Peek(device string) (fence, stopped int64, err error) {
+// Peek reads a Device's fence without waiting for a change in progress.
+func (s *Store) Peek(device string) (int64, error) {
 	state := s.backing.peek(device)
 	if state == nil {
-		return 0, 0, nil
+		return 0, nil
 	}
-	return state.Fence, state.Stopped, nil
-}
-
-// ConfirmStopped records that no worker below fence still runs for the
-// Device. It is refused if fence is no longer the stored fence.
-func (s *Store) ConfirmStopped(device string, fence int64) error {
-	return s.locked(device, func(state *deviceState) (bool, error) {
-		if fence != state.Fence {
-			return false, ErrStaleFence
-		}
-		if state.Stopped >= fence {
-			return false, nil
-		}
-		state.Stopped = fence
-		return true, nil
-	})
+	return state.Fence, nil
 }
 
 // Intend journals a step before it is sent. It refuses a fence below the
@@ -224,8 +206,16 @@ func (s *Store) Journal(device string) ([]Entry, error) {
 // newer one starts.
 type runLock struct{ unlock func() }
 
-func (s *Store) tryRunLock(device string) *runLock {
-	return s.backing.tryRunLock(device)
+// tryRunLock takes the Device's run lock for the admission key names, or
+// returns nil if a worker already runs for the Device.
+func (s *Store) tryRunLock(device, key string) *runLock {
+	return s.backing.tryRunLock(device, key)
+}
+
+// running returns the admission key of the worker that runs for the Device,
+// or "" if none does.
+func (s *Store) running(device string) string {
+	return s.backing.running(device)
 }
 
 func (l *runLock) release() { l.unlock() }
@@ -334,8 +324,9 @@ type memory struct {
 }
 
 type memoryDevice struct {
-	state   *deviceState
-	running bool
+	state *deviceState
+	// running is the admission key of the worker that holds the run lock.
+	running string
 	records map[string]map[string][]byte
 	results map[string][]byte
 }
@@ -391,22 +382,31 @@ func (m *memory) peek(device string) *deviceState {
 }
 
 // tryRunLock returns nil if a worker already runs for the Device.
-func (m *memory) tryRunLock(device string) *runLock {
+func (m *memory) tryRunLock(device, key string) *runLock {
 	m.side.Lock()
 	defer m.side.Unlock()
 	found := m.device(device)
-	if found.running {
+	if found.running != "" {
 		return nil
 	}
-	found.running = true
+	found.running = key
 	var once sync.Once
 	return &runLock{unlock: func() {
 		once.Do(func() {
 			m.side.Lock()
 			defer m.side.Unlock()
-			found.running = false
+			found.running = ""
 		})
 	}}
+}
+
+func (m *memory) running(device string) string {
+	m.side.Lock()
+	defer m.side.Unlock()
+	if found := m.devices[device]; found != nil {
+		return found.running
+	}
+	return ""
 }
 
 func (m *memory) putRecord(device, collection, name string, data []byte) {

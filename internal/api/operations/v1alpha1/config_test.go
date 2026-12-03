@@ -21,7 +21,7 @@ import (
 var (
 	configRoot     = filepath.Join("..", "..", "..", "..", "config")
 	componentRoot  = filepath.Join(configRoot, "components", "device-operations")
-	operationKinds = []string{"DeviceInstallation", "DeviceWipe", "DevicePowerOperation", "DeviceRecovery", "DeviceCommissioning"}
+	operationKinds = []string{"DeviceInstallation", "DeviceWipe", "DevicePowerOperation", "DeviceCommissioning"}
 	// planKinds are staff records, not operations: an immutable spec with a
 	// creator, and no status.
 	planKinds = []string{"DeviceCommissioningPlan", "DeviceCommissioningPlanApproval"}
@@ -150,17 +150,6 @@ func TestCRDContract(t *testing.T) {
 		}
 		for field, want := range reference.Properties["status"].Properties {
 			got, ok := schema.Properties["status"].Properties[field]
-			if kind == "DeviceCommissioning" && field == "snapshot" && ok {
-				// A commissioning's snapshot may retain one longer value, the
-				// running host binding. Every other snapshot field is shared.
-				extra := got.Properties["extra"]
-				if extra.AdditionalProperties == nil || extra.AdditionalProperties.Schema == nil || len(extra.XValidations) != 1 {
-					t.Fatalf("%s status.snapshot.extra = %+v", kind, extra)
-				}
-				got, want = *got.DeepCopy(), *want.DeepCopy()
-				delete(got.Properties, "extra")
-				delete(want.Properties, "extra")
-			}
 			if field != "evidence" && (!ok || !reflect.DeepEqual(got, want)) {
 				t.Fatalf("%s status.%s differs from the shared status", kind, field)
 			}
@@ -254,14 +243,13 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 	read := []string{"get", "list", "watch"}
 	want := map[string][]string{
 		"fleet.datumapis.com-cleaning-policy-admin": p(group+"cleaningpolicies", "create", "get", "list", "watch", "delete"),
-		"fleet.datumapis.com-device-operations-viewer": slices.Concat(p(group+"cleaningpolicies", read...), p(group+"devicecustodies", read...), p(group+"deviceinstallations", read...), p(group+"devicewipes", read...), p(group+"devicepoweroperations", read...), p(group+"devicerecoveries", read...),
+		"fleet.datumapis.com-device-operations-viewer": slices.Concat(p(group+"cleaningpolicies", read...), p(group+"devicecustodies", read...), p(group+"deviceinstallations", read...), p(group+"devicewipes", read...), p(group+"devicepoweroperations", read...),
 			p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...)),
 		"fleet.datumapis.com-device-commissioning-operator":      p(group+"devicecommissionings", "create"),
 		"fleet.datumapis.com-device-commissioning-plan-author":   p(group+"devicecommissioningplans", "create", "delete"),
 		"fleet.datumapis.com-device-commissioning-plan-approver": p(group+"devicecommissioningplanapprovals", "create", "delete"),
 		"fleet.datumapis.com-device-power-operator":              p(group+"devicepoweroperations", "create"),
 		"fleet.datumapis.com-device-power-requester":             slices.Concat(p(group+"devicepoweroperations", "create", "get", "list", "watch"), p(group+"devicecustodies", read...)),
-		"fleet.datumapis.com-device-recovery-operator":           slices.Concat(p(group+"devicerecoveries", "create"), p("metal.datumapis.com/machineallocations", read...)),
 		"fleet.datumapis.com-device-installation-requester": slices.Concat(p(group+"cleaningpolicies", "get"), p(group+"sealedpayloads", "create"), p(group+"deviceinstallations", "create", "get", "list", "watch"), p(group+"devicecustodies", read...),
 			p(group+"devices", read...), p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...)),
 		"fleet.datumapis.com-capacity-projector": slices.Concat(p(group+"cleaningpolicies", "get"), p("metal.datumapis.com/machinecapacities", "get", "list", "watch", "updateStatus"), p(group+"devices", read...), p(group+"devicecustodies", read...),
@@ -269,8 +257,8 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 		"fleet.datumapis.com-device-wipe-requester": slices.Concat(p(group+"devicewipes", "create", "get", "list", "watch"), p(group+"devicecustodies", read...)),
 	}
 	coordinator := slices.Concat(p(group+"sealedpayloads", "get", "list", "watch", "delete"), p(group+"devicecustodies", "get", "list", "watch", "create", "update", "delete"), p(group+"devices", read...), p("metal.datumapis.com/machineallocations", read...), p("metal.datumapis.com/machinecapacities", read...))
-	for _, plural := range []string{"deviceinstallations", "devicewipes", "devicepoweroperations", "devicerecoveries", "devicecommissionings"} {
-		coordinator = slices.Concat(coordinator, p(group+plural, "get", "list", "watch", "delete", "updateStatus"), []string{group + plural + "/status.update"})
+	for _, plural := range []string{"deviceinstallations", "devicewipes", "devicepoweroperations", "devicecommissionings"} {
+		coordinator = slices.Concat(coordinator, p(group+plural, "get", "list", "watch", "updateStatus"), []string{group + plural + "/status.update"})
 	}
 	coordinator = slices.Concat(coordinator, p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...))
 	want["fleet.datumapis.com-device-coordinator"] = slices.Concat(coordinator, p(group+"sites", "list"), p(group+"deviceclaims", "get"), p(group+"facilities", "get"), p(group+"racks", "get"))
@@ -289,7 +277,7 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 			t.Fatalf("%s = %v, want %v", name, actual, expected)
 		}
 		inherits := len(current.Spec.Inherited) != 0
-		if name == "fleet.datumapis.com-device-recovery-operator" || name == "fleet.datumapis.com-device-power-operator" || strings.HasPrefix(name, "fleet.datumapis.com-device-commissioning-") {
+		if name == "fleet.datumapis.com-device-power-operator" || strings.HasPrefix(name, "fleet.datumapis.com-device-commissioning-") {
 			if len(current.Spec.Inherited) != 1 || current.Spec.Inherited[0].Name != "fleet.datumapis.com-device-operations-viewer" {
 				t.Fatalf("%s inherits only the viewer", name)
 			}
@@ -322,7 +310,6 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 	// release kind. Staff power does not read MachineAllocations.
 	for staff, own := range map[string]string{
 		"fleet.datumapis.com-device-operations-viewer":           "",
-		"fleet.datumapis.com-device-recovery-operator":           group + "devicerecoveries.create",
 		"fleet.datumapis.com-device-power-operator":              group + "devicepoweroperations.create",
 		"fleet.datumapis.com-device-commissioning-operator":      group + "devicecommissionings.create",
 		"fleet.datumapis.com-device-commissioning-plan-author":   group + "devicecommissioningplans.create",
@@ -387,7 +374,7 @@ func TestComponentRoots(t *testing.T) {
 }
 
 func TestPhases(t *testing.T) {
-	for _, phase := range []Phase{PhaseSucceeded, PhaseFailed, PhaseCancelled, PhaseOutcomeUnknown} {
+	for _, phase := range []Phase{PhaseSucceeded, PhaseFailed, PhaseCancelled} {
 		if !phase.Ended() || phase.Running() {
 			t.Fatalf("%s must be ended", phase)
 		}
