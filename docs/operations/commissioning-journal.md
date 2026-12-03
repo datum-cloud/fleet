@@ -173,6 +173,124 @@ fence and finishes the claim together. Both writes use the assignment deadline.
 A lost response is not a receipt: only a fresh read of the committed final
 state can establish that the write actually took effect.
 
+### Reserve a missing journal after simulator-only delivery
+
+This is a **blocking cutover step**, not a stopped-fence report or a way to
+resume commissioning. Use it only if the coordinator has positive fence
+history, the member journal is absent, and independent deployment, routing and
+credential evidence establishes that the recipient could not do physical work.
+Keep the original Device, custody, operations, assignments and outcomes. Freeze
+all delivery and issuers before taking the snapshots; an idle simulator says
+nothing about separate manual, SSH, BMC, boot or queued actions.
+
+The site owner can reserve the canonical journal name with a **create only**
+under the updated [journal CRD](../../config/site/commissioning-journal/crd.yaml).
+Use strict server field validation; an older schema must not prune the cutover
+field. Require a fresh authoritative NotFound (not a read failure), protect the
+namespace and object from deletion, and keep ordinary initializers disabled.
+The following shows the request shape with synthetic values. The name is
+`device-` followed by the two 32-character halves of the SHA-256 of the exact
+Device UID bytes, joined by a period. Copy the custody revision and positive
+fence from the frozen provider; hash the exact retained transfer document bytes.
+
+```yaml
+apiVersion: coordination.fleet.datumapis.com/v1alpha1
+kind: DeviceCommissioningJournal
+metadata:
+  namespace: fleet-coordination
+  name: device-b423a09e78386f08ac5dd9c99624bad1.9d5ba2444372f1ec184e7300eb42f845
+spec:
+  deviceUID: example-device-uid
+  simulatorCutover:
+    custodyUID: example-custody-uid
+    custodyResourceVersion: "85"
+    coordinatorFence: 3
+    transferSHA256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+```
+
+Read back the **new** server UID, resource version, exact immutable spec and
+absence of status. Retain the receipt in the existing incident record. If the
+name exists or a write is uncertain, inspect it; never replace it, infer a
+prior UID, or use first-use enrollment. The initializer cannot write reservation
+status. Its fence is provider history, not evidence that
+the site saw or stopped that fence.
+
+### Admit and confirm a custody recovery against a reservation
+
+This route admits only a new staff `DeviceRecovery` resolving **Unverified / None**
+custody to None. Custody must be idle, with the exact reserved UID, resource
+version and fence, and without a recovery hold. Do not change custody to fit
+these prerequisites. Deploy matching observer, coordinator and transport code
+before enabling this route: older readers do not recognize restricted reports.
+
+1. Keep all physical execution paths frozen. Independently verify simulator-only
+   delivery, terminal physical operations (including queued resets and persistent
+   boot overrides), and exclusive access to the verified hardware, host keys and
+   rotated credentials across every alias. Stop if any conclusion is uncertain.
+   In the [site-owned immutable authority](credential-authority.md), publish the
+   reviewed binding pinned to the new reservation's UID plus these string data
+   keys: `cutoverDecision: simulator-only-exclusive-and-drained-v1`,
+   `cutoverTransferSHA256` (matching the reservation), and independent audit
+   references `simulatorOnlyEvidence`, `terminalPhysicalEffectsEvidence`,
+   `exclusiveExecutionEvidence`. The owner attests to those facts; Fleet does
+   not inspect the underlying hardware or audit archive. This is an initial
+   create, not an update or replacement of an existing authority.
+2. Protect both named ConfigMaps against creation by nonowners, deletion,
+   replacement and namespace recreation. Give the observer named GET only.
+   There must be no provider, worker or automated publisher with those writes.
+   Observe the new route before requesting Resolve. The scoped report retains
+   the predecessor fence but reports no stopped work. It cannot verify rebuilt
+   custody, qualify commissioning, or settle another action. Submit the normal
+   authorized, generated-name Resolve-to-None request; admission uses the
+   existing conditional custody write, at the reserved fence plus one.
+3. Independently compare the live provider admission and delivered site handoff
+   (project, cell, Device, operation and custody UIDs, route, fence, deadline,
+   reservation and exact inputs). Confirm prior execution is still excluded and
+   no accepted work is outstanding. Only then create an immutable, ownerless
+   core/v1 ConfigMap `fleet-simulator-cutover-receipt` in `fleet-coordination`.
+   Its string data keys are `decision: confirm-resolve-to-none-v1`, `authorityUID`,
+   `journalUID`, `custodyUID`, `transferSHA256`, `fence` (the admitted decimal
+   fence), `assignmentDigest` (lowercase SHA-256 of the exact delivered
+   `spec.assignmentJSON` bytes, not the operation input digest) and
+   `confirmationEvidence` (independent audit reference). AlreadyExists or an
+   uncertain write requires readback, never replacement. Wrong receipts cannot
+   settle the operation. A missing receipt does not confirm a stop.
+4. The normal coordinator applies Resolve only after the current route returns
+   the exact admission digest and scope before its deadline. This changes
+   **custody**, not the predecessor outcome or physical readiness. Recovery alone
+   grants no execution. Do not delete the reservation or edit its status.
+
+### Commission once after confirmed recovery
+
+The site owner must independently review exclusive execution again after
+settlement. Verify the exact receipt UID and assignment digest recorded in
+the successful Resolve, the unchanged custody UID and current resource version,
+and the desired normal RunningHostSSH request under the current targeted plan.
+Create the immutable ownerless `fleet-simulator-cutover-execution` ConfigMap
+in the same protected namespace. Its string keys are `decision`
+(`run-next-commissioning-v1`), `receiptUID`, `authorityUID`, `journalUID`,
+`recoveryDigest`, `settledRevision` (custody resource version after settlement),
+`fence` (the next decimal fence), `inputDigest` (the exact commissioning spec
+digest, with `sha256:` prefix), and `expiresAt` (RFC3339, at most one hour
+after API creation). The observer and credential issuer need named GET on
+both decision ConfigMaps; neither should be able to publish or replace them.
+
+After the grant is reflected, submit the normal generated-name request. The
+issuer still checks the admitted assignment, current authority and credential
+incarnations. The first worker records its claim and recovery lineage together
+in a conditional status write. A finished or uncertain claim does not reopen
+the reservation. This grants one commissioning, not reusable authority for
+later operations. An expired grant, changed revision, recreated receipt or
+unresolved evidence requires review; never replace records to retry.
+
+With `KUBEBUILDER_ASSETS` pointing to local envtest binaries, run
+`go test -race -count=1 ./internal/coordination -run '^TestSimulatorCutoverRoundTrip$'`
+for recovery, normal admission, competing first claims and replay rejection.
+`go test -race -count=1 ./internal/site/redfishwork -run '^TestApprovalWorkerBurnInAndRestart$/after-settled-recovery'`
+exercises the ordinary Pod/credential checks and worker against synthetic SSH
+and Redfish peers starting from an admitted successor. Neither test qualifies
+hardware or deploys a controller.
+
 ### Recover a held or unknown execution without editing status
 
 1. Freeze commissioning. Use the normal authorized, higher-fence `DeviceRecovery`

@@ -81,6 +81,32 @@ func TestJournalStatusSubresource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("simulator cutover reserves the incarnation but cannot publish status", func(t *testing.T) {
+		reserved := binding
+		reserved.UID = "reserved-device"
+		cutover := map[string]any{"custodyUID": "original-custody", "custodyResourceVersion": "85", "coordinatorFence": int64(3), "transferSHA256": strings.Repeat("a", 64)}
+		request := &unstructured.Unstructured{Object: map[string]any{"apiVersion": JournalResource.GroupVersion().String(), "kind": "DeviceCommissioningJournal", "metadata": map[string]any{"name": journalName(reserved.UID)}, "spec": map[string]any{"deviceUID": reserved.UID, "simulatorCutover": cutover}}}
+		receipt, err := api.Create(ctx, request, metav1.CreateOptions{FieldValidation: "Strict"})
+		if err != nil || receipt.GetUID() == "" || receipt.Object["status"] != nil {
+			t.Fatalf("expected uninitialized API-assigned incarnation: %v, %v", receipt, err)
+		}
+		if _, err := initializeJournal(ctx, api, MemberEnrollment{Binding: reserved}); !apierrors.IsAlreadyExists(err) {
+			t.Fatalf("competing virgin enrollment: %v", err)
+		}
+		if _, err := ReadPinnedFence(ctx, api, reserved, string(receipt.GetUID())); !errors.Is(err, errJournalHeld) {
+			t.Fatalf("reservation allowed observation: %v", err)
+		}
+		edit := receipt.DeepCopy()
+		unstructured.RemoveNestedField(edit.Object, "spec", "simulatorCutover")
+		if _, err := api.Update(ctx, edit, metav1.UpdateOptions{}); !apierrors.IsInvalid(err) {
+			t.Fatalf("reservation could be removed: %v", err)
+		}
+		edit = receipt.DeepCopy()
+		edit.Object["status"] = original.Object["status"]
+		if _, err := api.UpdateStatus(ctx, edit, metav1.UpdateOptions{}); !apierrors.IsInvalid(err) {
+			t.Fatalf("reservation could be initialized: %v", err)
+		}
+	})
 	changed := original.DeepCopy()
 	changed.SetAnnotations(map[string]string{"test": "conflict"})
 	if _, err := api.Update(ctx, changed, metav1.UpdateOptions{}); err != nil {

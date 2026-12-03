@@ -19,6 +19,12 @@ spec:
           type: object
           required: [spec]
           x-kubernetes-validations:
+            - rule: '!has(self.status) || has(self.spec.simulatorCutover) == has(self.status.cutoverLineage)'
+              message: reserved journal status requires permanent cutover lineage
+            - rule: '!has(self.spec.simulatorCutover) || !has(self.status) || (has(self.status.identity) && self.status.identity.kind == "DeviceCommissioning" && self.status.identity.custodyUID == self.spec.simulatorCutover.custodyUID && self.status.fence - 2 == self.spec.simulatorCutover.coordinatorFence && self.status.stopped >= self.spec.simulatorCutover.coordinatorFence + 1)'
+              message: only the first commissioning after the settled recovery may claim a reservation
+            - rule: '!has(self.spec.simulatorCutover) || !has(self.status) || has(oldSelf.status) || (self.status.claim.startsWith("approval:") && !self.status.finished && size(self.status.journal) == 0 && size(self.status.completions) == 0 && !has(self.status.outcomeUnknown) && !has(self.status.recoveryDigest) && self.status.stopped == self.status.fence - 1)'
+              message: activation must start with an ordinary approval claim
             - rule: '!has(oldSelf.status) || has(self.status)'
               message: initialized journal status cannot be removed
           properties:
@@ -27,6 +33,14 @@ spec:
               required: [deviceUID]
               properties:
                 deviceUID: {type: string, minLength: 1}
+                simulatorCutover:
+                  type: object
+                  required: [custodyUID, custodyResourceVersion, coordinatorFence, transferSHA256]
+                  properties:
+                    custodyUID: {type: string, minLength: 1}
+                    custodyResourceVersion: {type: string, minLength: 1}
+                    coordinatorFence: {type: integer, format: int64, minimum: 1}
+                    transferSHA256: {type: string, pattern: '^[0-9a-f]{64}$'}
               x-kubernetes-validations:
                 - rule: self == oldSelf
                   message: Device identity is immutable
@@ -75,6 +89,12 @@ spec:
                 - rule: '!has(oldSelf.recoveryDigest) || self.fence != oldSelf.fence || (has(self.recoveryDigest) && self.recoveryDigest == oldSelf.recoveryDigest)'
                   message: same-fence recovery proof cannot be removed
               properties:
+                cutoverLineage:
+                  type: string
+                  pattern: '^[a-f0-9]{64}$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: recovery lineage is immutable
                 device: {type: string}
                 memberBinding:
                   type: object

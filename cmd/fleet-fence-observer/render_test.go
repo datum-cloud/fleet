@@ -21,6 +21,12 @@ func TestRenderedMemberPrivileges(t *testing.T) {
 			t.Fatal(rule)
 		}
 		resource := rule.Resources[0]
+		if resource == "configmaps" {
+			if len(rule.ResourceNames) != 3 || rule.ResourceNames[1] != coordination.CutoverReceiptName || rule.ResourceNames[2] != coordination.CutoverGrantName {
+				t.Fatal(rule)
+			}
+			rule.ResourceNames = rule.ResourceNames[:1]
+		}
 		pair, ok := want[resource]
 		if !ok || !reflect.DeepEqual(rule.ResourceNames, []string{pair[1]}) || !reflect.DeepEqual(rule.Verbs, []string{pair[0]}) {
 			t.Fatal(rule)

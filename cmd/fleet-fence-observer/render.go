@@ -27,6 +27,7 @@ func memberBundle(pins coordination.FencePins, image string) object {
 	}
 	rules := []rbac.PolicyRule{rule("", "configmaps", "fleet-credential-authority", "get"), rule(site.JournalResource.Group, site.JournalResource.Resource, journal, "get"), rule(coordination.Resource.Group, coordination.Resource.Resource, report, "get"), rule(coordination.Resource.Group, coordination.Resource.Resource+"/status", report, "update")}
 	args := []string{"--cell=" + pins.Cell, "--project=" + pins.Project, "--device=" + pins.Device, "--device-uid=" + pins.UID, "--authority-uid=" + pins.AuthorityUID, "--journal-uid=" + pins.JournalUID, "--journal-binding=" + pins.EnrollmentID}
+	rules[0].ResourceNames = append(rules[0].ResourceNames, coordination.CutoverReceiptName, coordination.CutoverGrantName)
 	labels := object{"app": account}
 	container := object{"name": "observer", "command": []string{"/usr/local/bin/fleet-fence-observer"}, "args": args, "image": image, "securityContext": object{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": object{"drop": []string{"ALL"}}}}
 	pod := object{"serviceAccountName": account, "securityContext": object{"runAsNonRoot": true, "seccompProfile": object{"type": "RuntimeDefault"}}, "containers": []object{container}}

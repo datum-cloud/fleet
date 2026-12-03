@@ -618,8 +618,10 @@ type ResolveInput struct {
 // RecoveryResultEvidence is the result evidence of a DeviceRecovery: the
 // decision applied and the site fence that confirmed the held worker stopped.
 type RecoveryResultEvidence struct {
-	Decision       RecoveryDecision `json:"decision"`
-	ConfirmedFence int64            `json:"confirmedFence"`
+	ReceiptUID       string           `json:"receiptUID,omitempty"`
+	AssignmentDigest string           `json:"assignmentDigest,omitempty"`
+	Decision         RecoveryDecision `json:"decision"`
+	ConfirmedFence   int64            `json:"confirmedFence"`
 }
 
 func (in *DeviceInstallation) Envelope() *OperationEnvelope      { return &in.Spec.OperationEnvelope }

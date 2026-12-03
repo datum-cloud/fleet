@@ -68,7 +68,7 @@ func checkBoundClaim(ctx context.Context, api dynamic.ResourceInterface, binding
 		return err
 	}
 	journal := kubeJournal{ctx, api, journalUID}
-	return journal.change(ctx, &Store{binding: &binding}, assignment.Device, func(state *deviceState) (bool, error) {
+	return journal.change(ctx, &Store{binding: &binding, successor: assignmentSuccessor(assignment)}, assignment.Device, func(state *deviceState) (bool, error) {
 		approvalClaim := assignment.Snapshot.Extra[custody.RunningHostAuthorityUIDKey] != "" && strings.HasPrefix(state.Claim, approvalClaimPrefix)
 		if state.Identity == nil || *state.Identity != identity || state.Claim == "" || state.Finished || state.Unknown || state.Fence != assignment.Fence || (!approvalClaim && state.Stopped >= assignment.Fence) {
 			return false, errJournalHeld
@@ -121,7 +121,7 @@ func CheckApprovalLaunchJournal(ctx context.Context, api dynamic.ResourceInterfa
 		return err
 	}
 	journal := kubeJournal{ctx, api, uid}
-	return journal.change(ctx, &Store{binding: &binding}, assignment.Device, func(state *deviceState) (bool, error) {
+	return journal.change(ctx, &Store{binding: &binding, successor: assignmentSuccessor(assignment)}, assignment.Device, func(state *deviceState) (bool, error) {
 		if state.Unknown || state.Fence > assignment.Fence {
 			return false, errJournalHeld
 		}
@@ -129,7 +129,7 @@ func CheckApprovalLaunchJournal(ctx context.Context, api dynamic.ResourceInterfa
 			if state.Identity == nil || *state.Identity != identity || state.Finished {
 				return false, errJournalHeld
 			}
-		} else if !virginApprovalJournal(state) {
+		} else if !approvalAvailable(state, assignment) {
 			return false, errJournalHeld
 		}
 		return false, nil
@@ -213,6 +213,20 @@ func virginApprovalJournal(state *deviceState) bool {
 	return state.Fence == 0 && state.Stopped == 0 && state.Identity == nil && state.Claim == "" && !state.Finished && !state.Unknown && state.Review == "" && state.RecoveryDigest == "" && len(state.Journal) == 0 && len(state.Completions) == 0
 }
 
+func assignmentSuccessor(assignment Assignment) *custody.CutoverSuccessor {
+	line, ok := custody.SuccessorFrom(assignment.Snapshot.Extra, assignment.Fence, assignment.InputDigest)
+	if !ok {
+		return nil
+	}
+	return &line
+}
+func approvalAvailable(state *deviceState, assignment Assignment) bool {
+	if state.cutoverBaseline {
+		return state.Fence == assignment.Fence-1 && state.CutoverLineage == assignment.Snapshot.Extra[custody.CutoverSuccessorKey]
+	}
+	return state.CutoverLineage == "" && assignment.Snapshot.Extra[custody.CutoverSuccessorKey] == "" && virginApprovalJournal(state)
+}
+
 func approvalJournal(ctx context.Context, api dynamic.ResourceInterface, evidenceRoot, project, cell string, assignment Assignment, authorize func(context.Context) error, observe bool) (*Store, error) {
 	extra := assignment.Snapshot.Extra
 	var spec ops.DeviceCommissioningSpec
@@ -234,9 +248,10 @@ func approvalJournal(ctx context.Context, api dynamic.ResourceInterface, evidenc
 		return nil, err
 	}
 	store.approvalIdentity, store.approvalAuthorize = &identity, authorize
+	store.successor = assignmentSuccessor(assignment)
 	store.inspectionOnly = authorize == nil
 	err = store.remote.change(ctx, store, assignment.Device, func(state *deviceState) (bool, error) {
-		if !virginApprovalJournal(state) && !(observe && state.Fence == assignment.Fence && state.Identity != nil && *state.Identity == identity) {
+		if !approvalAvailable(state, assignment) && !(observe && state.Fence == assignment.Fence && state.Identity != nil && *state.Identity == identity) {
 			return false, errJournalHeld
 		}
 		return false, nil
@@ -263,7 +278,43 @@ func (journal *kubeJournal) change(parent context.Context, store *Store, device 
 	if uid != store.binding.UID || string(obj.GetUID()) != journal.uid || obj.GetResourceVersion() == "" || obj.GetDeletionTimestamp() != nil {
 		return errors.New("site: journal incarnation changed")
 	}
+	reservation, reserved, err := unstructured.NestedMap(obj.Object, "spec", "simulatorCutover")
+	if err != nil {
+		return errJournalHeld
+	}
 	status, ok := obj.Object["status"].(map[string]any)
+	if reserved && !ok {
+		line := store.successor
+		if obj.Object["status"] != nil || line == nil || line.JournalUID != journal.uid || reservation["custodyUID"] != line.CustodyUID || reservation["custodyResourceVersion"] != line.Revision || reservation["transferSHA256"] != line.Transfer || reservation["coordinatorFence"] != line.Fence {
+			return errJournalHeld
+		}
+		baseline := deviceState{Binding: store.binding, Device: device, Fence: line.Fence + 1, Stopped: line.Fence + 1, CutoverLineage: line.Pin(), cutoverBaseline: true}
+		save, err := change(&baseline)
+		if err != nil || !save {
+			return err
+		}
+		if store.inspectionOnly || store.approvalIdentity == nil || baseline.Identity == nil || *baseline.Identity != *store.approvalIdentity || baseline.Identity.CustodyUID != line.CustodyUID || baseline.Fence != line.Fence+2 || !strings.HasPrefix(baseline.Claim, approvalClaimPrefix) {
+			return errJournalHeld
+		}
+		initial, err := journalStatus(baseline)
+		if err != nil {
+			return err
+		}
+		obj.Object["status"] = initial
+		_, err = journal.api.UpdateStatus(ctx, obj, metav1.UpdateOptions{})
+		if err != nil || ctx.Err() != nil {
+			return errors.Join(errJournalWrite, err, ctx.Err())
+		}
+		return nil
+	}
+	if reserved {
+		lineage, _ := status["cutoverLineage"].(string)
+		if lineage == "" || !(store.successor != nil && store.successor.Pin() == lineage || store.inspectionOnly && store.approvalIdentity == nil) {
+			return errJournalHeld
+		}
+	} else if store.successor != nil {
+		return errJournalHeld
+	}
 	if !ok || status["journal"] == nil || status["claim"] == nil || status["finished"] == nil {
 		return errors.New("site: missing journal history")
 	}
@@ -364,7 +415,7 @@ func (store *Store) claimAssignment(ctx context.Context, assignment Assignment) 
 	}
 	err = store.lockedContext(ctx, assignment.Device, func(state *deviceState) (bool, error) {
 		if store.approvalIdentity != nil {
-			if !virginApprovalJournal(state) || store.now().Before(assignment.AdmittedAt) || !store.now().Before(assignment.Deadline) {
+			if !approvalAvailable(state, assignment) || store.now().Before(assignment.AdmittedAt) || !store.now().Before(assignment.Deadline) {
 				return false, errJournalHeld
 			}
 			if err := store.approvalAuthorize(ctx); err != nil {

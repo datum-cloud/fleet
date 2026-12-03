@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -199,12 +200,14 @@ func (reader *issuingReader) Get(ctx context.Context, key client.ObjectKey, obj 
 }
 
 func TestApprovalWorkerBurnInAndRestart(t *testing.T) {
-	for _, outcome := range []string{"verified-off", "unreadable-off"} {
-		t.Run(outcome, func(t *testing.T) { testApprovalWorker(t, outcome == "unreadable-off") })
+	for _, outcome := range []string{"verified-off", "unreadable-off", "after-settled-recovery"} {
+		t.Run(outcome, func(t *testing.T) {
+			testApprovalWorker(t, outcome == "unreadable-off", outcome == "after-settled-recovery")
+		})
 	}
 }
 
-func testApprovalWorker(t *testing.T, unknown bool) {
+func testApprovalWorker(t *testing.T, unknown, afterRecovery bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	lab := newLab(t)
@@ -241,6 +244,14 @@ func testApprovalWorker(t *testing.T, unknown bool) {
 	requireApprovalOK(t, err)
 	active.Snapshot.Extra[custody.RunningHostBindingKey] = string(encoded)
 	state := ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: asset.Name, Namespace: asset.Namespace, UID: "custody", Labels: map[string]string{ops.LabelDeviceUID: "device"}}, Spec: ops.DeviceCustodySpec{State: ops.CustodyVerified, Holder: ops.Holder{Type: ops.HolderService}, Fence: 2, ActiveOperation: &active}}
+	line := custody.CutoverSuccessor{SimulatorCutover: custody.SimulatorCutover{JournalUID: binding.JournalUID, AuthorityUID: "synthetic-authority", CustodyUID: "custody", Revision: "1", Fence: 1, Transfer: strings.Repeat("b", 64)}, SettledRevision: "2", ReceiptUID: "receipt", GrantUID: "execution", RecoveryDigest: strings.Repeat("c", 64), InputDigest: digest}
+	if afterRecovery {
+		active.Fence, state.Spec.Fence, operation.Status.Admission.Fence = 3, 3, 3
+		line.WritePins(active.Snapshot.Extra)
+		evidence, err := json.Marshal(ops.RecoveryResultEvidence{Decision: ops.DecisionResolve, ConfirmedFence: 2, AssignmentDigest: line.RecoveryDigest, ReceiptUID: line.ReceiptUID})
+		requireApprovalOK(t, err)
+		state.Spec.LastResult = &ops.OperationResult{OperationReference: ops.OperationReference{Kind: "DeviceRecovery", Name: "resolve"}, Fence: 2, Phase: ops.PhaseSucceeded, Evidence: &runtime.RawExtension{Raw: evidence}, FinishedAt: metav1.NewTime(now)}
+	}
 	for _, obj := range []client.Object{&asset, &plan, operation, &state} {
 		requireApprovalOK(t, provider.Create(ctx, obj))
 	}
@@ -262,9 +273,26 @@ func testApprovalWorker(t *testing.T, unknown bool) {
 	journal.SetUID("journal")
 	journal.SetResourceVersion("1")
 	journals := memberAPI.Resource(site.JournalResource).Namespace(issuer.Namespace)
+	var review map[string]string
+	if afterRecovery {
+		delete(journal.Object, "status")
+		requireApprovalOK(t, unstructured.SetNestedMap(journal.Object, map[string]any{"custodyUID": line.CustodyUID, "custodyResourceVersion": line.Revision, "coordinatorFence": line.Fence, "transferSHA256": line.Transfer}, "spec", "simulatorCutover"))
+		review = map[string]string{"cutoverDecision": "simulator-only-exclusive-and-drained-v1", "cutoverTransferSHA256": line.Transfer, "simulatorOnlyEvidence": "example", "terminalPhysicalEffectsEvidence": "example", "exclusiveExecutionEvidence": "example"}
+		publish := func(name, uid string, data map[string]string) {
+			object := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "immutable": true}}
+			object.SetName(name)
+			object.SetUID(types.UID(uid))
+			object.SetCreationTimestamp(metav1.NewTime(now))
+			requireApprovalOK(t, unstructured.SetNestedStringMap(object.Object, data, "data"))
+			_, err := memberAPI.Resource(core.SchemeGroupVersion.WithResource("configmaps")).Namespace(issuer.Namespace).Create(ctx, object, metav1.CreateOptions{})
+			requireApprovalOK(t, err)
+		}
+		publish(coordination.CutoverReceiptName, line.ReceiptUID, map[string]string{"decision": "confirm-resolve-to-none-v1", "authorityUID": line.AuthorityUID, "journalUID": line.JournalUID, "custodyUID": line.CustodyUID, "transferSHA256": line.Transfer, "fence": "2", "assignmentDigest": line.RecoveryDigest, "confirmationEvidence": "example"})
+		publish(coordination.CutoverGrantName, line.GrantUID, map[string]string{"decision": "run-next-commissioning-v1", "authorityUID": line.AuthorityUID, "journalUID": line.JournalUID, "receiptUID": line.ReceiptUID, "settledRevision": line.SettledRevision, "recoveryDigest": line.RecoveryDigest, "inputDigest": line.InputDigest, "fence": "3", "expiresAt": now.Add(5 * time.Minute).Format(time.RFC3339)})
+	}
 	_, err = journals.Create(ctx, journal, metav1.CreateOptions{})
 	requireApprovalOK(t, err)
-	issuer.CredentialMetadata = credentialauthority.Publish(t, memberAPI, issuer.Namespace, issuer.Name, "provider", device, &binding)
+	issuer.CredentialMetadata = credentialauthority.PublishWithEvidence(t, memberAPI, issuer.Namespace, issuer.Name, "provider", device, &binding, review)
 	launch, err := issuer.CurrentLaunch(ctx, "", "provider", handoff)
 	requireApprovalOK(t, err)
 	pod := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Pod", "spec": map[string]any{"serviceAccountName": launch.Account, "containers": []any{map[string]any{"args": []any{"site-worker", "--cell", issuer.Name, "--handoff", handoff, "--launch-account", launch.Account}, "env": []any{map[string]any{"name": "FLEET_BURNIN_METHOD", "value": ops.RunningHostSSH}}}}}, "status": map[string]any{"phase": "Running"}}}

@@ -16,8 +16,15 @@ import (
 )
 
 func Publish(t *testing.T, api dynamic.Interface, namespace, cell, project, device string, binding *ops.RunningHostBinding) *fake.FakeMetadataClient {
+	return PublishWithEvidence(t, api, namespace, cell, project, device, binding, nil)
+}
+
+func PublishWithEvidence(t *testing.T, api dynamic.Interface, namespace, cell, project, device string, binding *ops.RunningHostBinding, evidence map[string]string) *fake.FakeMetadataClient {
 	t.Helper()
 	data := map[string]any{"cell": cell, "mode": "legacy-v1"}
+	for key, value := range evidence {
+		data[key] = value
+	}
 	meta := fake.NewSimpleMetadataClient(runtime.NewScheme())
 	if binding != nil {
 		encoded, err := json.Marshal(binding)

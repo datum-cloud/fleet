@@ -46,6 +46,12 @@ func (c *Cell) pinnedObservation(ctx context.Context, pins FencePins) (*Observat
 		return nil, ErrNotDelivered
 	}
 	at := c.now()
+	if _, cutover := data["cutoverDecision"]; cutover {
+		if !custody.ValidRunningHostBinding(binding) {
+			return nil, ErrNotDelivered
+		}
+		return c.cutoverObservation(ctx, pins, data)
+	}
 	fence, err := site.ReadPinnedFence(ctx, c.API.Resource(site.JournalResource).Namespace(c.Namespace), pins.MemberBinding, pins.JournalUID)
 	if err != nil {
 		return nil, err

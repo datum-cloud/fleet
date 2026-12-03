@@ -223,7 +223,7 @@ func (c *Coordinator) verify(ctx context.Context, custody *ops.DeviceCustody, de
 		if err != nil {
 			return Outcome{}, err
 		}
-		if !reported {
+		if !reported || report.Cutover != nil {
 			return Outcome{RequeueAfter: verifyPoll}, nil
 		}
 		highest = max(highest, report.Seen, report.Stopped)

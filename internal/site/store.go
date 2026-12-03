@@ -67,18 +67,20 @@ const maxPayload = 1024
 
 // deviceState is the durable state of one Device at this site.
 type deviceState struct {
-	Completions    map[string]string `json:"completions,omitempty"`
-	observedStatus map[string]any
-	revision       string
-	Unknown        bool             `json:"outcomeUnknown,omitempty"`
-	Review         string           `json:"quiescenceReview,omitempty"`
-	Claim          string           `json:"claim,omitempty"`
-	Finished       bool             `json:"finished,omitempty"`
-	Identity       *journalIdentity `json:"identity,omitempty"`
-	RecoveryDigest string           `json:"recoveryDigest,omitempty"`
-	Admission      *Assignment      `json:"commissioningAdmission,omitempty"`
-	Binding        *MemberBinding   `json:"memberBinding,omitempty"`
-	Device         string           `json:"device"`
+	CutoverLineage  string `json:"cutoverLineage,omitempty"`
+	cutoverBaseline bool
+	Completions     map[string]string `json:"completions,omitempty"`
+	observedStatus  map[string]any
+	revision        string
+	Unknown         bool             `json:"outcomeUnknown,omitempty"`
+	Review          string           `json:"quiescenceReview,omitempty"`
+	Claim           string           `json:"claim,omitempty"`
+	Finished        bool             `json:"finished,omitempty"`
+	Identity        *journalIdentity `json:"identity,omitempty"`
+	RecoveryDigest  string           `json:"recoveryDigest,omitempty"`
+	Admission       *Assignment      `json:"commissioningAdmission,omitempty"`
+	Binding         *MemberBinding   `json:"memberBinding,omitempty"`
+	Device          string           `json:"device"`
 	// Fence is the highest fence the site has seen for the Device.
 	Fence int64 `json:"fence"`
 	// Stopped is the highest fence for which every older worker is known to
@@ -222,6 +224,7 @@ func (s *Store) retainCommissioning(ctx context.Context, assignment Assignment, 
 // file, so work on one Device never waits for another.
 type Store struct {
 	approvalIdentity  *journalIdentity
+	successor         *custody.CutoverSuccessor
 	approvalAuthorize func(context.Context) error
 	inspectionOnly    bool
 	claim             string

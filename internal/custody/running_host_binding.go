@@ -24,11 +24,12 @@ const RunningHostCellKey = "runningHostCell"
 const RunningHostBindingKey = "runningHostBinding"
 
 type RunningHostAuthority struct {
-	UID     string                 `json:"uid"`
-	Binding ops.RunningHostBinding `json:"binding"`
+	Successor *CutoverSuccessor      `json:"successor,omitempty"`
+	UID       string                 `json:"uid"`
+	Binding   ops.RunningHostBinding `json:"binding"`
 }
 
-func pinRunningHost(ctx context.Context, provider client.Reader, device *inventory.Device, sites Sites, input ops.CommissioningPlanInput) (map[string]string, int64, error) {
+func pinRunningHost(ctx context.Context, provider client.Reader, device *inventory.Device, sites Sites, input ops.CommissioningPlanInput, state *ops.DeviceCustody, digest string) (map[string]string, int64, error) {
 	cells := sites.Serving(device)
 	if len(cells) != 1 || cells[0] == "" {
 		return nil, 0, errors.New("one physical cell required")
@@ -51,12 +52,22 @@ func pinRunningHost(ctx context.Context, provider client.Reader, device *invento
 	if len(encoded) > 8192 {
 		return nil, 0, errors.New("running host binding exceeds the retained snapshot limit")
 	}
-	return map[string]string{RunningHostAuthorityUIDKey: report.RunningHost.UID, RunningHostBindingKey: string(encoded), RunningHostJournalUIDKey: binding.JournalUID, RunningHostJournalBindingKey: binding.JournalBindingID, RunningHostCellKey: binding.Cell}, report.Seen, nil
+	pins := map[string]string{RunningHostAuthorityUIDKey: report.RunningHost.UID, RunningHostBindingKey: string(encoded), RunningHostJournalUIDKey: binding.JournalUID, RunningHostJournalBindingKey: binding.JournalBindingID, RunningHostCellKey: binding.Cell}
+	if successor := report.RunningHost.Successor; successor != nil {
+		if successor.SettledRevision != state.ResourceVersion {
+			return nil, 0, errors.New("reviewed custody revision changed")
+		}
+		if !successor.Settled(state) || state.Spec.Fence != successor.Fence+1 || report.Seen != state.Spec.Fence || report.Stopped != report.Seen || report.RecoveryDigest != successor.RecoveryDigest || successor.InputDigest != digest || successor.AuthorityUID != report.RunningHost.UID || successor.JournalUID != binding.JournalUID {
+			return nil, 0, errors.New("cutover successor does not match the settled recovery")
+		}
+		successor.WritePins(pins)
+	}
+	return pins, report.Seen, nil
 }
 
 func CheckRunningHostPlan(ctx context.Context, provider client.Reader, device *inventory.Device, cell string, binding ops.RunningHostBinding, input ops.CommissioningPlanInput) error {
 	denied := errors.New("running host does not match current device and plan")
-	if device.DeletionTimestamp != nil || inventory.LifecycleOf(device) != inventory.DeviceActive || device.Spec.BMC == nil || device.Status.Discovery == nil || device.Status.Discovery.TLS == nil || input.Content.BurnIn.Method != ops.RunningHostSSH || !validRunningHostBinding(binding) || binding.Cell != cell || binding.DeviceUID != string(device.UID) || binding.DeviceName != device.Name || binding.SystemUUID != device.Spec.Identity.SystemUUID || binding.BMCEndpoint != device.Spec.BMC.Endpoint || binding.BMCEndpoint != device.Status.Discovery.TLS.Endpoint || binding.BMCPin != device.Status.Discovery.TLS.PublicKeySHA256 {
+	if device.DeletionTimestamp != nil || inventory.LifecycleOf(device) != inventory.DeviceActive || device.Spec.BMC == nil || device.Status.Discovery == nil || device.Status.Discovery.TLS == nil || input.Content.BurnIn.Method != ops.RunningHostSSH || !ValidRunningHostBinding(binding) || binding.Cell != cell || binding.DeviceUID != string(device.UID) || binding.DeviceName != device.Name || binding.SystemUUID != device.Spec.Identity.SystemUUID || binding.BMCEndpoint != device.Spec.BMC.Endpoint || binding.BMCEndpoint != device.Status.Discovery.TLS.Endpoint || binding.BMCPin != device.Status.Discovery.TLS.PublicKeySHA256 {
 		return denied
 	}
 	plan, _, err := CurrentPlan(ctx, provider, device)
@@ -70,7 +81,7 @@ func CheckRunningHostPlan(ctx context.Context, provider client.Reader, device *i
 	return nil
 }
 
-func validRunningHostBinding(binding ops.RunningHostBinding) bool {
+func ValidRunningHostBinding(binding ops.RunningHostBinding) bool {
 	canonical, err := redfish.ParseEndpoint(binding.BMCEndpoint)
 	if err != nil || canonical != binding.BMCEndpoint || !strings.HasPrefix(canonical, "https://") || redfish.ValidateTCPGateway(binding.Endpoint) != nil {
 		return false

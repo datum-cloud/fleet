@@ -57,6 +57,8 @@ type PayloadCarriers interface {
 
 // SiteFence is one site's fence report for one Device.
 type SiteFence struct {
+	ReceiptUID  string
+	Cutover     *SimulatorCutover
 	RunningHost *RunningHostAuthority
 	// Seen is the highest fence the site has stored. Admission and rebuild
 	// set the new fence above it.
@@ -475,7 +477,8 @@ func (c *Coordinator) progressActive(ctx context.Context, custody *ops.DeviceCus
 			return Outcome{RequeueAfter: min(due.Sub(now), 5*time.Second)}, err
 		}
 	}
-	confirmed, highest, ok, err := c.siteFence(ctx, device, active.Fence, recoveryDigest)
+	var receiptUID string
+	confirmed, highest, ok, err := c.siteFence(ctx, device, &active, recoveryDigest, &receiptUID)
 	if err != nil || !ok {
 		return Outcome{RequeueAfter: min(due.Sub(now), 5*time.Second)}, err
 	}
@@ -485,7 +488,7 @@ func (c *Coordinator) progressActive(ctx context.Context, custody *ops.DeviceCus
 		return c.writeCustody(ctx, custody)
 	}
 	spec.ActiveOperation = nil
-	evidence, err := rawEvidence(ops.RecoveryResultEvidence{Decision: ops.RecoveryDecision(variantOf(kind, operation)), ConfirmedFence: confirmed})
+	evidence, err := rawEvidence(ops.RecoveryResultEvidence{Decision: ops.RecoveryDecision(variantOf(kind, operation)), ConfirmedFence: confirmed, AssignmentDigest: recoveryDigest, ReceiptUID: receiptUID})
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -508,7 +511,8 @@ func variantOf(kind *Kind, operation ops.Operation) string {
 // siteFence reports whether every site serving the Device has stored at
 // least the fence, and the lowest and highest fences they report. A Device
 // with no configured site is never confirmed.
-func (c *Coordinator) siteFence(ctx context.Context, device *inventory.Device, fence int64, recoveryDigest string) (int64, int64, bool, error) {
+func (c *Coordinator) siteFence(ctx context.Context, device *inventory.Device, active *ops.ActiveOperation, recoveryDigest string, receiptUID *string) (int64, int64, bool, error) {
+	fence := active.Fence
 	lowest, highest := int64(-1), fence
 	sites := c.Sites.Serving(device)
 	if len(sites) == 0 {
@@ -516,6 +520,20 @@ func (c *Coordinator) siteFence(ctx context.Context, device *inventory.Device, f
 	}
 	for _, site := range sites {
 		report, reported, err := c.Sites.Fence(ctx, site, device)
+		if review := report.Cutover; review != nil || active.Snapshot.Extra[CutoverJournalKey] != "" {
+			if len(sites) != 1 || report.ReceiptUID == "" {
+				return 0, 0, false, err
+			}
+			*receiptUID = report.ReceiptUID
+			if review == nil || !review.Valid() || active.Kind != "DeviceRecovery" || recoveryDigest == "" || fence != review.Fence+1 || active.Snapshot.Extra[PhysicalCustodyUIDKey] != review.CustodyUID {
+				return 0, 0, false, err
+			}
+			for key, value := range review.pins() {
+				if active.Snapshot.Extra[key] != value {
+					return 0, 0, false, err
+				}
+			}
+		}
 		stored := report.Stopped
 		if err != nil || !reported || stored < fence || (recoveryDigest != "" && (stored != fence || report.Seen != fence || report.RecoveryDigest != recoveryDigest)) {
 			return 0, 0, false, err
@@ -529,7 +547,7 @@ func (c *Coordinator) siteFence(ctx context.Context, device *inventory.Device, f
 }
 
 // siteSeen returns the highest fence any serving site reports having seen.
-func (c *Coordinator) siteSeen(ctx context.Context, device *inventory.Device) (int64, error) {
+func (c *Coordinator) siteSeen(ctx context.Context, device *inventory.Device, state *ops.DeviceCustody, operation ops.Operation, extra map[string]string) (int64, error) {
 	var highest int64
 	sites := c.Sites.Serving(device)
 	if guard, ok := c.Sites.(routeAuthority); ok && guard.RequiresFence(device) && len(sites) == 0 {
@@ -546,6 +564,14 @@ func (c *Coordinator) siteSeen(ctx context.Context, device *inventory.Device) (i
 			}
 		}
 		if reported {
+			if review := report.Cutover; review != nil {
+				if len(sites) != 1 || extra[PhysicalRouteKey] == "" || state.Labels[ops.LabelDeviceUID] != string(device.UID) || !review.admits(state, operation) || report.Seen != review.Fence || report.Stopped != 0 {
+					return 0, errors.New("site cutover does not authorize this admission")
+				}
+				for key, value := range review.pins() {
+					extra[key] = value
+				}
+			}
 			highest = max(highest, report.Seen, report.Stopped)
 		}
 	}
@@ -1074,7 +1100,7 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 			d.extra[PhysicalCustodyUIDKey] = string(custody.UID)
 			d.extra[PhysicalDeviceUIDKey] = string(current.UID)
 			if request, ok := operation.(*ops.DeviceCommissioning); ok && request.Spec.Plan.Content.BurnIn.Method == ops.RunningHostSSH {
-				pins, observed, err := pinRunningHost(ctx, c.Client, current, c.Sites, request.Spec.Plan)
+				pins, observed, err := pinRunningHost(ctx, c.Client, current, c.Sites, request.Spec.Plan, custody, digest)
 				if err != nil {
 					changed, markErr := c.mark(ctx, operation, decision{phase: ops.PhaseFailed, reason: ReasonPlanNotQualified, message: "physical running host site binding could not be confirmed"})
 					return Outcome{Changed: changed}, markErr
@@ -1087,7 +1113,7 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 		}
 	}
 	if !observedRunningHost {
-		seen, err = c.siteSeen(ctx, device)
+		seen, err = c.siteSeen(ctx, device, custody, operation, d.extra)
 		if err != nil {
 			return Outcome{}, err
 		}

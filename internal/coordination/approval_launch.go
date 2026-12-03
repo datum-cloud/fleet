@@ -98,6 +98,23 @@ func (c *Cell) approvalLaunch(ctx context.Context, project, name string) (launch
 	if err = c.checkCellOwner(ctx, project, assignment.Device, extra[custody.RunningHostAuthorityUIDKey], binding); err != nil {
 		return
 	}
+	owner, readErr := c.credentialAuthority(ctx, "single-host-v1")
+	if readErr != nil {
+		err = readErr
+		return
+	}
+	if _, cutover := owner["cutoverDecision"]; cutover || extra[custody.CutoverSuccessorKey] != "" {
+		line, ok := custody.SuccessorFrom(extra, assignment.Fence, assignment.InputDigest)
+		if !ok || !line.Settled(&state) {
+			err = ErrNotDelivered
+			return
+		}
+		observation, checkErr := c.pinnedObservation(ctx, FencePins{MemberBinding: member, AuthorityUID: line.AuthorityUID, JournalUID: line.JournalUID})
+		if checkErr != nil || observation.RunningHost == nil || observation.RunningHost.Successor == nil || *observation.RunningHost.Successor != line {
+			err = ErrNotDelivered
+			return
+		}
+	}
 	if err = site.CheckApprovalLaunchJournal(ctx, c.API.Resource(site.JournalResource).Namespace(c.Namespace), member, binding.JournalUID, assignment); err != nil {
 		return
 	}
