@@ -69,14 +69,54 @@ empty string. The evidence states both forms.
 A person runs these read-only checks before each run and repeats them after.
 Fleet has no BIOS attribute reader, and this contract replaces one.
 
+Do not create the `DeviceCommissioning` until every Before check is recorded
+and passes. The request helper and admission enforce this:
+
+- `hack/commissioning-request commission` prints a diagnostic only with
+  `--preflight <record>`, a JSON record of every Before check below. A record
+  for another Device, older than two hours, with a missing or unknown field,
+  or with any failing check prints nothing.
+- The helper ends the request's reason with `; preflight sha256:<digest>` of
+  the record's exact bytes. Admission refuses a diagnostic whose reason does
+  not end that way, with `PreflightNotRecorded`.
+- Keep the record with the run's evidence. Its digest in the admitted
+  operation is how a reviewer finds it.
+
+```json
+{
+  "deviceUID": "<Device UID>",
+  "recordedBy": "<person>",
+  "recordedAt": "2026-12-04T15:00:00Z",
+  "checks": {
+    "secureBoot": "Disabled",
+    "httpBootAttribute": "Enabled",
+    "pendingBIOSSettings": 0,
+    "bmcClockOffsetSeconds": 3,
+    "hostClockOffsetSeconds": -2,
+    "bootOverrideEnabled": "Disabled",
+    "httpBootURI": "Empty",
+    "bootOrder": [
+      "Boot0000",
+      "Boot0001"
+    ],
+    "bootNext": "",
+    "hostOS": "Up"
+  }
+}
+```
+
+`httpBootURI` is `Empty`, `Null` or `Absent`. `httpBootAttribute` is
+`NWSK006` on MSI boards. `bootOrder` and `bootNext` are what the After checks
+compare against.
+
 | Check | Before | After |
 |---|---|---|
 | Secure Boot | Off. The worker also refuses `Enabled` itself. | Unchanged |
 | BIOS attribute `NWSK006` (IPv4 HTTP boot on MSI) | `Enabled` | Unchanged |
 | Pending BIOS settings | Empty | Empty |
 | BMC clock and host clock | Within a minute of UTC. A reset clock looks exactly like a refused certificate. | |
-| Boot override, `HttpBootUri`, `BootOrder`, `BootNext` | Equal to the record | Equal to the record, URI form as stated in the evidence |
-| Host OS | | Login prompt or SSH observed by a person |
+| Boot override, `HttpBootUri`, `BootOrder`, `BootNext` | Override `Disabled`, no URI set; `BootOrder` and `BootNext` recorded | Equal to the preflight record, URI form as stated in the evidence |
+| Host OS | Up | Login prompt or SSH observed by a person |
 
 For an `UnenrolledControl` run, acceptance is no loader delivery, the override
 consumed, the settings restored, and at least one TLS handshake error from the
@@ -95,6 +135,14 @@ Fleet has no fake success and no bypass for it:
   settle hook and is not retryable.
 - Custody is written only by the coordinator. Editing `DeviceCustody` by hand
   is not a recovery path.
+
+Before anything else, read why. The operation's `status.reason` and
+`status.message` name the step the worker stopped in and, when it knows, the
+cause, for example `the boot settings restore is unverified: someone else
+changed the boot settings after the arm; they were left in place and not
+restored`, or `the HTTP boot arm was sent and its outcome is unknown`. They
+never quote the BMC's response. The step journal shows which of the five
+steps were sent.
 
 The hold clears through one of two existing paths:
 
@@ -214,9 +262,23 @@ committed at `build/boot-https/roots/staging.pem`. Until then the job is
 skipped, and nothing builds against a placeholder. `hack/boot-https/root-present`
 refuses a file holding a key or more than one certificate.
 
+The loader stage always runs as `linux/amd64` with the Debian snapshot's
+native gcc, whatever the build host or image platform, so every image and
+every builder carries the same x86-64 loader. The loader lists its toolchain
+in `TOOLCHAIN`. An arm64 host builds that stage under x86-64 emulation, which
+needs a reliable emulator: qemu-user 7.0 crashed gcc at random here, so use
+Rosetta, a newer qemu or an amd64 host.
+
+`hack/boot-https/check-image-build <root> <address> <dir>` builds the whole
+image for both platforms twice without cache and fails unless both builds
+have the same image digest and every platform carries the same loader. Until
+the staging root is committed, CI runs it against a throwaway root from
+`hack/boot-https/fixture-root`, whose key is deleted as it is made. That root
+is never a boot root and its loader is never served.
+
 The digest to pin is the loader in the published image:
 `hack/boot-https/image-loader-digest <image>@sha256:<digest>` reads it for
 each platform, checks it against the image's `SHA256SUMS` and prints it.
-Compare it with a local `build-loader` run against the same root. A
-difference means the build is not reproducible across build hosts; pin the
-published loader, because it is what the service serves.
+Compare it with a local `build-loader` run against the same root. **A
+difference is a stop.** Do not pin either digest. Pin only once the published
+loader and an independent local build agree byte for byte.
