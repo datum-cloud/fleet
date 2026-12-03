@@ -6,11 +6,10 @@ simulator. It runs beside the coordinator in the non-production
 `synthetic-staging` overlay. Use it to commission an unoccupied, already
 running server in a development environment.
 
-It is not the physical cell. It keeps no site-owner ledger, journal object or
-credential authority, and the coordinator admits its work on the explicit
-routing alone. Do not run it where those controls are required. The manager
-accepts its routing flag only together with `--synthetic-staging`, which
-production does not set.
+It is not the physical cell: the coordinator reaches it over HTTP and admits
+its work on the explicit routing alone, without the hub and site handoff. The
+manager accepts its routing flag only together with `--synthetic-staging`,
+which production does not set.
 
 ## What it does
 
@@ -20,10 +19,12 @@ memory check on the running OS, then one Redfish `GracefulShutdown` and a
 verified `Off`. It installs nothing, wipes nothing and offers no delivery
 method. A `DeviceRecovery` raises the fence and runs nothing, as at every site.
 
-The site keeps its working state for the life of its pod and needs no
-volume. A pod that restarts forgets the fence it confirmed and any run in
-progress: that operation ends `OutcomeUnknown`, and a `DeviceRecovery` puts the
-Device back in service. Do not roll the Deployment while a commissioning runs.
+The site keeps its working state in memory for the life of its pod and needs
+no volume. A pod that restarts forgets the fence it confirmed and any run in
+progress. When the coordinator hands a restarted site an assignment that was
+running, the site runs it again from its first step. Nothing records which
+steps already reached the server, so do not roll the Deployment while a
+commissioning runs.
 
 ## How it reaches a server
 
@@ -112,8 +113,6 @@ Follow [submit a distinct plan and request](running-host-commissioning.md#submit
 The Device needs the target label and a current running-host plan. If its
 custody is `Unverified`, first submit a staff `DeviceRecovery` with `Resolve`
 to holder `None`: the site confirms the fence and the coordinator applies it.
-The deployment steps of that guide describe the physical cell and do not
-apply here.
 
 Offline checks: `go test -race ./cmd/fleet-hardware-site ./cmd/fleet-manager ./internal/site/... ./internal/redfish`
 and `./hack/validate-synthetic-staging-render.sh`. They use synthetic SSH and

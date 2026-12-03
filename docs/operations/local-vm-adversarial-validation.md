@@ -11,7 +11,7 @@ single-plane executor. Their findings were fixed in that code and are not
 retained, because the code is gone. The site that replaced it keeps per-Device
 fences, a journal, and results keyed by operation and fence, so several checks
 below now map to the site framework's tests, such as
-`TestStoreRefusesOlderFencesAndSurvivesARestart` and
+`TestStoreRefusesOlderFences` and
 `TestAResumedBootIsObservedNotRepeated`. They do not replace a live run.
 
 ## Checks

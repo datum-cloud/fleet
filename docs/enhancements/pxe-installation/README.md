@@ -381,12 +381,13 @@ journal. Jobs must recover a retained provider operation before retrying. Job
 completion does not by itself prove a remote effect. A KRO instance is derived
 state and cannot replace the hub handoff, operation journal, or provider fence.
 
-The local multi-plane acceptance implements this pattern for a disposable
-libvirt cell with kro v0.9.4. Flux owns the VM runtime Deployment, the boot
-Deployment and Service, the journal-only status observer and the retained
-journal volume. kro creates only per-handoff RBAC and bounded Jobs. See
-[Kubernetes-native site execution](../../operations/site-execution.md). That is
-local evidence for the contract above, not hardware qualification.
+The local multi-plane acceptance does not implement this pattern. Its
+disposable libvirt cell runs one long-lived site process that keeps its
+fences and journal in memory and claims no volume, so it has no retained
+operation to recover after a restart. See
+[site execution](../../operations/site-execution.md). That is local evidence
+for delivery and fencing, not for the recovery contract above and not
+hardware qualification.
 
 ![Shared installation workflow and mode-specific execution](diagrams/installation-workflows.svg)
 

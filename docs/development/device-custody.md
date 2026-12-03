@@ -77,10 +77,9 @@ the operation ends unknown at its deadline. A `DeviceRecovery` restores
 service to the Device. The coordinator's fence is in custody and never falls,
 so the next admission is above every fence the site used before.
 
-The physical cell is the exception. Its worker Jobs, observer and boot server
-are separate processes, so they share one directory per Device on the cell's
-retained volume, written atomically under a file lock per Device. Removing
-that volume needs a redesign of the cell and is not done.
+This holds for every site, the physical cell included. A cell runs one
+long-lived site process that owns the store, receives the handoffs and runs
+each kind's worker in the same process. No site claims a volume.
 
 ### What the framework owns
 
@@ -373,14 +372,14 @@ operations guide describes how it runs in the [Redfish lab](../operations/redfis
 
 `internal/coordination` carries one site assignment per `MachineAllocationHandoff`
 (`spec.device` and `assignmentJSON`), or a request for a Device's fence report.
-The cell observer writes the fence report and the stored result to the handoff's
-status. The coordinator accepts only this cell's observation of exactly the
+The cell's site process writes the fence report and the stored result to the
+handoff's status. The coordinator accepts only this cell's observation of exactly the
 assignment the handoff carries. It then labels the handoff answered, and the cell
-deletes its copy of the result.
+forgets its copy of the result.
 
-Worker Jobs are created by kro as before. A worker exits 65 for a handoff that
-is not for this cell, or for an assignment below the Device's stored fence. The
-private custody namespace on the hub host is gone.
+The site process starts each delivered assignment itself. It starts nothing
+for a handoff that is not for this cell, or for an assignment below the
+Device's stored fence. The private custody namespace on the hub host is gone.
 
 ### Modes
 
@@ -439,7 +438,7 @@ Who can write Machine status, and who can change power:
 | The manager: the power projector, the staging handler and the requested-hardware projector | All fields | The only writer, once the flag names it |
 | The standalone smoke runner | Its fixture Machine | The only writer in standalone |
 | Milo consumer and claimant roles | All fields, through `update` and `patch` | Refused |
-| The Metal provider and allocator, the release controller, the custody coordinator, discovery, the inventory and operation roles, Karmada, kro and federation | None | None |
+| The Metal provider and allocator, the release controller, the custody coordinator, discovery, the inventory and operation roles, Karmada and federation | None | None |
 
 Within the manager, the staging handler, the requested-hardware projector and
 the runners carry power forward unchanged; admission cannot tell them apart
@@ -476,7 +475,7 @@ phases](../operations/multiplane.md#acceptance-phases) describe each one.
 
 | Scenario | How the run produces it |
 | --- | --- |
-| Importing sends nothing | Checked before any allocation: no operation, assignment, worker Job, journal entry or BMC effect |
+| Importing sends nothing | Checked before any allocation: no operation, assignment, journal entry or BMC effect |
 | Staff access | A staff token in the provider project reads custody and creates recoveries, and is forbidden everything else |
 | Contention | Custody names the one MachineAllocation, the winner's |
 | Tenant isolation | The losing consumer's project has no Device API, and an installation for its unheld allocation is refused before delivery |
@@ -484,7 +483,6 @@ phases](../operations/multiplane.md#acceptance-phases) describe each one.
 | Machine deleted mid-install | The customer deletes the Machine; release holds the Device and waits for the installation |
 | Recovery for the wrong hold | Staff name the held installation at the wrong fence; admission refuses it with nothing delivered or sent |
 | A wipe settles the hold | The release wipe is admitted above the held fence after the worker stopped |
-| Rebuild | Custody is deleted while the site observer is stopped, so no fence report arrives |
 | Pin mismatch | The Redfish probe connects with another key's digest and reaches no request |
 
 The scenarios found two site gaps, both fixed:
@@ -731,8 +729,7 @@ Each value is configurable.
   sites and the operations have used. A Device no site serves stays
   `Unverified`. Sites are configured explicitly and never inferred from
   placement.
-- A site keeps its fence store in memory, except the physical cell, which
-  shares a directory between its processes. A site that restarts reports no
+- Every site keeps its fence store in memory. A site that restarts reports no
   fence, so custody is not confirmed again until a `DeviceRecovery`.
 
 ### Where an allocation's private facts live (O8)
@@ -966,25 +963,19 @@ person.
 - **Quota follows the Machine.** The quota claim is named from the Machine, as
   its allocation is. A Machine deleted before its allocation existed, such as
   one still waiting for capacity, releases its claim by that name.
-- **Each worker reads only its Device's credential.** Each Device has its own
+- **The site reads each Device's own credential.** Each Device has its own
   BMC credential Secret, named from the Device (`bmc-` and 20 hex digits of
   the Device's SHA-256), bound to it by the discovery contract and its
   approved pin; there is no shared credential. No handoff field names a
-  Secret. kro derives the name from the Device the operation's own assignment
-  names, as the site does, and grants the operation's worker `get` on exactly
-  that Secret, with no list or watch. Only a handoff whose Device is its
-  assignment's gets that Role; any other gets no grant, and its worker
-  refuses it. The API refuses a handoff that names a credential, so no input
-  can get a worker another Device's Secret. The worker
-  refuses a handoff whose Device is not its assignment's, reads the Secret
-  with one get, and still requires the contract's annotations and pin.
-  Admission lets kro create a credential Role only of that shape. The
-  `delivery-faults` phase forges a handoff naming another Device's credential,
-  and one whose assignment names another Device, and checks that the first is
-  refused, the second gets no Role, and no Role grants that Secret.
-- **The observer deletes answered results.** The site observer is the only
-  handoff status writer, and it deletes the site's copy of a result once the
-  coordinator answered it. Its mount of the site store is therefore writable.
+  Secret, and the API refuses a handoff that names one. The site derives the
+  name from the Device its assignment names, reads the Secret with one get,
+  and still requires the contract's annotations and pin. The site's identity
+  can get Secrets in the credential namespace and cannot list or watch them.
+  One site process serves every Device of its cell, so it can read each of
+  their credentials.
+- **The site forgets answered results.** The site process is the only
+  handoff status writer, and it drops its copy of a result once the
+  coordinator answered it.
 - **One staging process, three identities.** Synthetic staging runs the
   coordinator, the Metal provider and the release controller in the manager
   process with three credentials. Each write carries its component's identity,
@@ -1208,15 +1199,12 @@ inputs, and nothing else writes them.
   and a one-minute burn-in of the site image. In Redfish mode it also requires
   the lab's firmware inventory; the local VM reports no firmware, so its plan
   has no baseline.
-  - The site needs a worker before any allocation exists, while the install
-    must still be delivered before any worker Job for the partition scenario.
-    So one source revision enables dispatch for the commissioning and the next
-    disables it again, and kro prunes the finished commissioning's Job. Its
-    handoff stays delivered and answered, and the install's scenarios count
-    only the other assignments. When dispatch is enabled again, or the graph
-    lifecycle recreates the workers, kro recreates the commissioning's Job:
-    it replays a verified no-op, or the site refuses it at exit 65 once the
-    install raised the Device's fence. It sends nothing either way.
+  - The site must run the commissioning before any allocation exists, while
+    the install must still be delivered before the site can start it, for
+    the partition scenario. So one source revision enables dispatch for the
+    commissioning and the next disables it again. The commissioning's
+    handoff stays delivered and answered, and the site does not start an
+    answered handoff again.
   - The local VM site runs a `DeviceCommissioning` worker. The local VM has
     no BMC, so inspection compares the hardware the site enrolls for the
     Device, which describes the guest it defines, with the plan. Burn-in is
@@ -1469,7 +1457,7 @@ around here.
 - **The two-minute start window against delivery latency.** A power worker
   that starts more than two minutes after admission refuses as `Stale`, with
   nothing sent. The multi-plane harness allows up to about eight minutes for
-  Karmada delivery, kro and the worker Pod, so a slow delivery would fail a
+  Karmada delivery and the site's next pass, so a slow delivery would fail a
   power operation safely once a run creates one.
 - **A swap before the command is reported as `DeviceIdentityMismatch`.** The
   framework verifies the System's identity before a kind runs, with the
@@ -1524,7 +1512,7 @@ Increment B's site tests run with `go test -race ./internal/site/...`:
 
 | Area | Tests |
 | --- | --- |
-| Stale fences and steps refused, also after a restart; replay observed | `TestStoreRefusesOlderFencesAndSurvivesARestart`, `TestStoreReplaysAJournaledStepAsAnObservation` |
+| Stale fences and steps refused; a new store remembers nothing; replay observed | `TestStoreRefusesOlderFences`, `TestANewStoreRemembersNothing`, `TestStoreReplaysAJournaledStepAsAnObservation` |
 | Two workers on one Device, two Devices in parallel | `TestTwoWorkersOnOneDevice`, `TestTwoDevicesInParallel`, `TestANewerFenceStopsTheOlderWorker` |
 | A TLS pin mismatch and an identity mismatch send nothing, against TLS servers | `TestPinMismatchSendsNothing`, `TestIdentityMismatchSendsNothing` |
 | Every pre-effect refusal, stale assignments, deadlines, result deletion, payload validation | `TestPreEffectRefusalsSendNothing`, `TestAStaleAssignmentIsRefusedAndStoresNothing`, `TestAWorkerStopsAtItsDeadline`, `TestResultsAreDeletedOnceTheCoordinatorAnswers`, `TestAssignmentValidation` |

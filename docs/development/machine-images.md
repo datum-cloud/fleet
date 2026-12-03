@@ -123,23 +123,15 @@ These contracts are exercised with synthetic fixtures in package tests only. Ord
   beside its handoff, before the handoff that names it. It is its own kind,
   not a Secret, because Karmada's member identity watches every kind it
   propagates across the whole cell, and the lab BMC's credentials are
-  Secrets. A worker that runs before the payload arrives sends nothing,
-  stores no result, and is retried; a payload it cannot read is an error,
+  Secrets. An assignment that runs before the payload arrives sends nothing,
+  stores no result, and is tried again on a later pass; a payload it cannot read is an error,
   and one that does not decode refuses the handoff.
 - **Deletion.** The hub deletes a payload when the coordinator answers its
   result, and after every complete coordinator pass it deletes each payload
   whose operation is no longer delivered: ended, cancelled, superseded, or
   never given a handoff. Deleting the hub's copy deletes the cell's.
-- **Site RBAC.** Each worker may get its own handoff and its own payload, by
-  name. kro, which creates every worker, holds only get on payloads, so it
-  can grant that without escalate or bind; it can already run a worker as
-  any operation's identity, so this grants it nothing new. Admission policies
-  admit only the per-operation Role and RoleBinding shapes on create and
-  update, refuse every cluster-wide RBAC write by kro, and admit only Jobs
-  that run the site worker for their own handoff and take environment from
-  literals and the site enrollment. A test against a real API server runs
-  each refused shape as kro and shows that it is admitted once the clauses it
-  names are removed.
+- **Site RBAC.** The site process may get a payload by name, and cannot
+  list or watch payloads.
 - **Guest.** The worker renders the verified payload as a NoCloud seed archive
   and attaches it to the operation's boot admission. The boot service serves
   it as a second initrd only while the admission is open. The site drops the

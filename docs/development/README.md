@@ -50,8 +50,8 @@ delivery are exercised only by isolated tests, not enabled in deployments.
 The opt-in [multi-plane acceptance harness](../operations/multiplane.md) composes
 the [local VM site](../operations/local-vm.md) with native Milo project APIs, the
 custody coordinator, and actual Karmada delivery. On the selected cell the site
-runs as [Flux-owned Deployments and kro-created per-assignment worker Jobs](../operations/site-execution.md).
-Each local cluster's [Flux](../operations/gitops.md) installs Milo, Karmada, kro and the shared site services from
+runs as [one Flux-owned site process](../operations/site-execution.md).
+Each local cluster's [Flux](../operations/gitops.md) installs Milo, Karmada and the site from
 an OCI artifact staged from the checkout. Run it
 with `task multiplane:acceptance`. Its exit codes, bounded phases and sanitized
 `evidence/` directory are documented there; `task multiplane:test-harness` runs its

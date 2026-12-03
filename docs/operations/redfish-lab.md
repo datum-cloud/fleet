@@ -1,22 +1,20 @@
 # Redfish-mode acceptance with the DMTF Redfish Interface Emulator
 
 This opt-in mode of the [multi-plane acceptance](multiplane.md) replaces the
-cell worker's libvirt path with the Redfish site workers
-(`internal/site/redfishwork`). Workers reach two persistent lab VMs only through
+site's libvirt path with the Redfish workers
+(`internal/site/redfishwork`). The site process reaches two lab VMs only through
 the DMTF Redfish Interface Emulator and a small lab-only adapter. Everything else
 is the same pipeline:
 
 - native Milo project APIs;
-- the allocator and [Device custody](../development/device-custody.md#cutover-increment-c),
+- the allocator and [Device custody](../development/device-custody.md),
   with the coordinator running on the workstation;
 - Karmada delivery and reflection;
-- kro-created per-operation Jobs;
-- Flux-owned shared services.
+- one Flux-owned [site process](site-execution.md).
 
 Status: the Redfish workers are **implemented and verified** by unit tests,
-including against TLS BMC stubs. The multi-plane Redfish run on custody is
-**implemented and verified**: it passes every phase. The execution records at the
-end of this page describe runs on the path before the cutover.
+including against TLS BMC stubs. The multi-plane Redfish run on the single
+site process is **implemented and not yet run end to end**.
 
 It is a **local MVP proof**, not hardware qualification. No physical server, BMC,
 vendor Redfish implementation, UEFI firmware or production secret store was
@@ -90,8 +88,8 @@ does not fork or patch upstream files.
 | HTTP Basic authentication against a mounted credential (the service root stays anonymous, per the Redfish specification) | Adapter |
 | `ComputerSystem.Reset` with `On`, `ForceOff` and `ForceRestart` applied to one exact persistent libvirt domain per System | Adapter (replaces upstream's in-memory handler for the two lab Systems) |
 | `PowerState` read from libvirt on every System read | Adapter |
-| `Boot` source override (`Pxe` or `Hdd`, `Once`), persisted in NVRAM state on the site volume and consumed at power-on | Adapter |
-| `LastResetTime`, set for each System when the adapter first starts, persisted on the site volume, and moved forward each time a reset starts the domain or, for a power-on that waits for media, when the reset is accepted | Adapter |
+| `Boot` source override (`Pxe` or `Hdd`, `Once`), kept in NVRAM state in the Pod's scratch volume and consumed at power-on | Adapter |
+| `LastResetTime`, set for each System when the adapter first starts, kept in the Pod's scratch volume, and moved forward each time a reset starts the domain or, for a power-on that waits for media, when the reset is accepted | Adapter |
 | `ResetType` and boot `AllowableValues` narrowed to what the adapter implements; System `UUID` and `SerialNumber` set from the lab target | Adapter |
 | A `Storage` collection with one Drive per System: the target's 2 GiB emulated NVMe drive with its fixed lab serial number. Upstream's `SimpleStorage` reports only a capacity. | Adapter |
 | A read-only `UpdateService` and `FirmwareInventory` from `firmware.json`, synthetic versions upstream does not serve, so a commissioning plan's firmware baseline can be checked | Adapter |
@@ -106,33 +104,34 @@ upstream emulator and a fake `virsh`, in the `bmc-self-test` phase.
 ## Topology on the selected cell
 
 ```text
-             cell Flux layers (Redfish overlays of config/site)
- fleet-site-runtime (privileged)     fleet-site-bmc (unprivileged, all caps dropped)
-   libvirtd + QEMU      ◀── libvirt socket ── DMTF emulator 1.2.2 + lab adapter
-   lab-target-a  lab-target-b                 ▲  Redfish over TLS (pinned key), Basic auth
-   (persistent disks, serial capture)         │  Service 10.96.0.81:8443
-        │ firmware DHCP/iPXE (static)         │
-        ▼                                     │
- fleet-site-boot (site store read-only) kro worker Job (per handoff, Redfish only)
-   per-MAC chain, artifacts            site store rw, boot evidence ro,
-                                       console capture ro, per-Device credentials
+        Pod fleet-site (Redfish overlay of config/site/services)
+ libvirt (privileged)                  bmc (unprivileged, all caps dropped)
+   libvirtd + QEMU      <-- libvirt socket -- DMTF emulator 1.2.2 + lab adapter
+   lab-target-a  lab-target-b                 ^  Redfish over TLS (pinned key), Basic auth
+   (scratch disks, serial capture)            |  Service 10.96.0.81:8443
+        | firmware DHCP/iPXE (static)         |
+        v                                     |
+ site: boot service, per-MAC chain, artifacts, and the Redfish workers
+       in-memory site store, console capture read-only, per-Device credentials
+ report-relay: forwards installed servers' first-boot reports
 ```
 
 | Component | Owner | Holds |
 | --- | --- | --- |
-| `fleet-site-runtime` Deployment | Flux `fleet-site-services` (Redfish overlay) | libvirtd and QEMU; creates the two 2 GiB target disks once on the retained volume (`lab-disks`) and the console capture directory (`lab-console`) |
-| `fleet-site-bmc` Deployment and Service (fixed ClusterIP `10.96.0.81`, port 8443) | Flux `fleet-site-services` | The emulator and adapter; the libvirt socket, NVRAM and audit (`bmc-state`), the credential Secret and the TLS Secret |
-| `fleet-site-bmc` ServiceAccount | Flux `fleet-site-base` (Redfish overlay) | No API token |
+| `libvirt` container | Flux `fleet-site-services` (Redfish overlay) | libvirtd and QEMU; creates the two 2 GiB target disks in a scratch volume (`lab-disks`) and the console capture directory (`lab-console`) |
+| `bmc` container and `fleet-site-bmc` Service (fixed ClusterIP `10.96.0.81`, port 8443) | Flux `fleet-site-services` | The emulator and adapter; the libvirt socket, NVRAM and audit (`bmc-state`), the credential Secret and the TLS Secret. No API token |
 | `fleet-site-bmc-credentials` and `fleet-site-bmc-tls` Secrets | Created by the harness in the `redfish-enroll` phase; in no source revision or Flux inventory | A synthetic username, a random 256-bit password and a TLS key and certificate generated per run |
-| One credential Secret per Device in the `fleet-site-credentials` namespace, named `bmc-` and 20 hex digits of the Device's SHA-256, labelled `fleet.datumapis.com/bmc-credential` | The harness, in `redfish-enroll` | The same username and password, and `tlsPublicKeySHA256`, the digest of the run's BMC key: each Device's approved pin. This follows the [BMC discovery](bmc-discovery.md) contract. Each operation's worker may get only the Secret of the Device its assignment names. kro derives that name, no handoff field names it, and the worker cannot list, watch or get another's. The `worker-rbac` and `delivery-faults` phases check this. |
-| Boot service and observer | Flux, as before | They read the site store; no credential |
-| `w-<handoff>` Job, ServiceAccount, Role, RoleBinding | kro, as before | The Redfish worker; **no libvirt socket**, no lab disks |
+| One credential Secret per Device in the `fleet-site-credentials` namespace, named `bmc-` and 20 hex digits of the Device's SHA-256, labelled `fleet.datumapis.com/bmc-credential` | The harness, in `redfish-enroll` | The same username and password, and `tlsPublicKeySHA256`, the digest of the run's BMC key: each Device's approved pin. This follows the [BMC discovery](bmc-discovery.md) contract. The site process gets the Secret of the Device an assignment names |
+| `site` container | Flux `fleet-site-services` | The site process: the Redfish workers and the boot service. **No libvirt socket**, no lab disks |
+
+Every volume in the Pod is an `emptyDir`, a ConfigMap, a Secret or the
+projected token. Replacing the Pod discards the target disks, the NVRAM, the
+BMC audit and the console capture along with the site store.
 
 Flux selects the overlays with the same source revision: in Redfish mode the
-staged cell environment points `fleet-site-base`, `fleet-site-graph` and
-`fleet-site-services` at `config/site/redfish/*`. Shared objects are still owned
-by exactly one Flux layer, and kro still writes only per-operation objects. The
-ownership audit covers the BMC Deployment, Service and ServiceAccount.
+staged cell environment points `fleet-site-base` and
+`fleet-site-services` at `config/site/redfish/*`. The
+ownership audit covers the BMC Service.
 
 ### Lab targets: identity before allocation
 
@@ -193,8 +192,10 @@ order:
    server's delivery evidence, and power off.
 
 **Lost responses and recovery.** HTTP success is never evidence. Power-on is the
-only step that is not sent again: after a crash or a lost response, a resumed
-worker observes whether the boot began. Any sign of a boot counts: power not
+only step that is not sent again: after a lost response, a worker that takes
+the assignment up again in the same site process observes whether the boot
+began. A restarted site has no journal and runs the assignment from its
+first step. Any sign of a boot counts: power not
 `Off`, a consumed one-time override, a boot delivery for the operation, or a
 receipt. With no sign, the outcome is unknown and nothing is sent again. The old
 executor sent `On` again, up to a small budget, when the server was still off and
@@ -205,10 +206,8 @@ armed after a settle window; the workers do not.
 `FLEET-WIPED:<receipt>:<disk bytes>`, and power `Off`. A second identical receipt
 means a duplicate execution and fails rather than succeeding. The installer
 phase also requires completed boot deliveries of the script, kernel and initrd;
-boot admission then closes. Each verified phase is journaled, so a resumed
-worker continues from the next phase. Worker exit codes and the
-Job/observer/coordinator split are unchanged:
-[exit 0 never implies readiness](site-execution.md#authority-and-failure-contract).
+boot admission then closes. A finished assignment is not readiness; see the
+[authority and failure contract](site-execution.md#authority-and-failure-contract).
 
 **Lab drives are emulated NVMe.** Each Redfish lab target has one QEMU NVMe
 drive with a fixed serial number, attached with QEMU arguments because the lab's
@@ -343,12 +342,9 @@ These are documented lab seams, not production designs:
 - **Receipts.** The worker reads the target's serial-console capture read-only,
   as a stand-in for serial-over-LAN or an installer callback. It is observation,
   not control.
-- **Admission.** The Redfish overlay's admission policy limits kro worker Jobs
-  to the site state claim, `emptyDir` and the per-Device credentials. It denies a
-  `libvirt*` subPath, `/run/fleet-libvirt` or lab-disk mount and a
-  `FLEET_LIBVIRT_URI`, and requires `FLEET_SITE_PROVIDER=redfish`. The `rbac`
-  phase proves each denial as kro's identity, and evidence re-checks every real
-  worker Job spec.
+- **Isolation.** The site container has no libvirt socket, lab-disk mount or
+  `FLEET_LIBVIRT_URI`, and runs with `FLEET_SITE_PROVIDER=redfish`. Evidence
+  checks the deployed container.
 
 ## Synchronized DHCP mode
 
@@ -365,11 +361,10 @@ exercises boot addresses, reservations and Kea end to end in the lab:
   `kea-dhcp4-server` from the site image, which is native to the arm64 lab;
   ISC's image is amd64 only. Kea is not privileged: it adds only `NET_RAW` and
   `NET_BIND_SERVICE`. It listens on `fleetpxe0` with a raw socket, has no pool,
-  and keeps its leases on the site volume. The production component differs:
+  and keeps its leases in a scratch volume. The production component differs:
   its Kea answers relayed requests on a UDP socket and adds only
   `NET_BIND_SERVICE`. The synchronizer reports as the one
-  fixed instance `lab-kea`, so a restarted runtime Pod never strands a
-  withdrawal. In production Kea runs in a central cluster behind the site's
+  fixed instance `lab-kea`. In production Kea runs in a central cluster behind the site's
   relays; the lab has no WAN link or relay, so its Kea sits on the emulated
   site's bridge instead. The feed, the reports and the gates are the same.
 - **Feed.** The `dhcp-feed` container from `config/site/dhcp/feed` runs beside
@@ -481,8 +476,7 @@ yet.
 
 `hack/multiplane/acceptance-redfish.sh` runs every scenario of the
 [libvirt-mode sequence](multiplane.md#acceptance-phases) through the same
-federation and kro path, with these differences. The phase descriptions follow the
-harness at this change, and the run on custody passes every phase.
+federation path, with these differences.
 
 **Before topology:**
 
@@ -490,7 +484,7 @@ harness at this change, and the run on custody passes every phase.
 - `bmc-image` builds the lab BMC image;
 - `bmc-self-test` runs the adapter self-test with no network.
 
-**Before Flux installs the shared services:** `redfish-enroll` creates the
+**Before Flux installs the site:** `redfish-enroll` creates the
 synthetic credential and TLS Secrets, one credential Secret per Device, and the
 fixture enrollment. The coordinator runs on the workstation
 (`hack/multiplane/coordinator.sh`), and a separate discovery identity writes
@@ -502,10 +496,8 @@ fixture discovery for the lab Devices. Real BMC discovery is not part of this ru
 | --- | --- |
 | `redfish-baseline` | Both target disks exist and neither target was ever started; records target B's disk digest |
 | `redfish-discovery-faults` | Uses the real emulator through `fleet-multiplane redfish-probe` and the production discovery code. Each enrolled System is discovered exactly. A wrong credential exits 10. Target A's Id with target B's UUID, or an unknown UUID, exits 12. An injected unadvertised `On` exits 11. A TLS key other than the pin exits 13 and reaches no request. Every probe carries one run-scoped User-Agent, and the checks read only audit entries with it, so discovery or a worker reading the same BMC with the same credential cannot change the result. Those entries are GETs only. |
-| `redfish-bmc-interrupt` | As soon as the installer is running, the BMC Pod is force-deleted and replaced. The guest keeps running; the worker tolerates a bounded BMC outage. |
-| `interrupt-pod`, `interrupt-job` | As in libvirt mode, now on the Redfish worker, still inside the installer phase |
-| `redfish-arm-lost-response`, `redfish-lost-response` | Armed before dispatch: the second effective `On` for System-1 (the first install's disk boot) is answered only after 45 seconds. The worker times out and exits 75 (Unknown). Its replacement observes the running or completed target and the consumed override. Exactly one `On` per phase was sent: `powerOnRequests` is one installer and one disk request. |
-| `resume` | The recreated Job completes the exact operation with one succeeded Pod |
+| `redfish-commission-mark` | The commissioning's burn-in is target A's one effective `On`, with one passed receipt and no effect on target B |
+| `complete` | The site publishes the install's `Succeeded` result |
 | `deadline-admit`, `machine-delete`, `deadline-hold` | After the wipe and reuse, consumer B's installation runs under the lab installation deadline with the lab boot hook armed. Its `On` is sent and its installer is never served. The Machine is deleted mid-install, the installation ends `OutcomeUnknown` at its deadline, and a mismatched staff recovery is refused with no BMC effect. The release wipe powers the target off and settles the hold. |
 | `boot-denials` | Closed per-MAC scripts and capabilities of all four operations, target B's MAC and unknown identities are denied over the live boot Service |
 | `redfish-isolation` | Target B: unchanged disk digest, no QEMU start, no console line, no mutating Redfish request. Target A: disk hashes as all zeroes, and no domain is running, except in the `flux` scenario group, which runs no release; there target B must not be running. Exports the BMC audit. |
@@ -518,15 +510,14 @@ The final `evidence` phase adds these independent checks in Redfish mode:
 - **QEMU.** libvirt's append-only log shows exactly five starts of target A, in
   the boot order network, disk, network, network, network (read from
   `bootindex`), and none of target B.
-- **BMC audit.** Exactly five effective `On` requests, all to System-1, of which
-  exactly one carried the lost-response fault.
-- **Kubernetes and admission.** Every worker Job selects the Redfish provider
-  with no hypervisor mount or URI, and the admission probes denied each
-  hypervisor path.
+- **BMC audit.** Exactly five effective `On` requests, all to System-1, and
+  one journaled power-on step for each.
+- **Kubernetes.** The site container selects the Redfish provider with no
+  hypervisor mount or URI, the site Pod never restarted, and no volume claim
+  exists.
 
 Redfish-specific evidence files are `redfish-upstream.json`,
 `redfish-enrollment.json` (no password), `redfish-discovery-faults.json`,
-`redfish-lost-response.json`, `redfish-bmc-interrupt.json`,
 `redfish-isolation.json` and `redfish-audit.jsonl`. `summary.json` records the
 `physicalHardware`, `physicalBMC`, `vendorRedfishQualified`, `bmcTLS` and
 `mediaSanitization` flags as `false`.
@@ -599,11 +590,11 @@ a CI runner's KVM guests. Each held installation waits out both windows.
 | Part | In the prototype |
 | --- | --- |
 | Delivery inputs | Real. Each installation records its method and the method's inputs before admission; the input digest pins them. |
-| Site declaration | Real. The site enrollment's `fleet-site-delivery` ConfigMap declares the site's methods in preference order. The observer publishes it on each report handoff, and the coordinator and the Metal provider read it there. A change is a source revision, with no coordinator restart. |
+| Site declaration | Real. The site enrollment's `fleet-site-delivery` ConfigMap declares the site's methods in preference order. The site process publishes it on each report handoff, and the coordinator and the Metal provider read it there. A change is a source revision, with no coordinator restart. |
 | Admission | Real for the site and qualification checks, the settling-hold rule, input consistency and digest-pinned downloads. A machine class cannot restrict methods yet. |
 | Qualification | Stubbed. Staff set the `fleet.datumapis.com/qualified-delivery-methods` annotation on the Device. A Device without it is qualified for network boot only. Commissioning will replace it. |
 | Central media service | Real windows, fences from custody, media, report endpoint, transfer records and a background sweep that drops config media no window can serve. The sweep skips and counts a window file it cannot read, and goes on. In the lab it runs on the workstation beside the coordinator, on loopback, which lab Pods reach through the runtime's host gateway. Guests reach it through the report relay. |
-| Worker authentication | Real. Each site worker presents a client certificate from the site workers' CA. The certificate is its own Secret, `fleet-site-worker-media`, one per site worker identity, in the `fleet-site-worker-identity` namespace. Each worker gets exactly that Secret through a per-operation Role, and BMC credential Secrets hold only BMC credentials. Only virtual media reads it: network boot installs and wipes neither read nor need it. The service refuses every window operation from a client with no certificate, or one that is not the worker for that Device's site. |
+| Worker authentication | Real. The site presents a client certificate from the site workers' CA. The certificate is its own Secret, `fleet-site-worker-media`, in the `fleet-site-worker-identity` namespace. The site's identity can get exactly that Secret by name, and BMC credential Secrets hold only BMC credentials. Only virtual media reads it: network boot installs and wipes neither read nor need it. The service refuses every window operation from a client with no certificate, or one that is not the site for that Device. |
 | BMC | Real Redfish VirtualMedia on the lab emulator: two CD devices, insert over verified HTTPS, eject, readback, one-time boot from CD. As a BMC does, the lab BMC accepts an insert at once and then fetches the medium, so a slow fetch never outlasts the worker's request. A power-on during a fetch answers at once and starts the target once its media are fetched. A medium the BMC cannot fetch stays inserted but is never attached, so the target boots without it and sends no report. |
 | First-boot report | Real. The installed lab OS posts it over HTTPS. The customer bootstrap field is refused for virtual media; the sealed simulator store does not change this transport or success criterion. |
 | Installer downloads | Admission refuses any download that is not pinned by digest. The config medium lists the pinned downloads, and the first-boot report names each download by the digest the installer fetched. The worker refuses a report whose downloads are not exactly the recorded ones. The lab installer fetches nothing; it reports what its config medium lists. |
@@ -708,180 +699,6 @@ render it. Its inventory in `flux.py` was taken from the v0.6.0 bundle
 rendered with the layer's patches. `flux-verify` checks the inventory, the
 pinned source and the running image on every live run.
 
-## Execution record
-
-The records below describe runs on the path before the cutover to Device custody,
-with the old executor, a site-wide journal and a shared credential over plain
-HTTP. They show what the lab and the harness proved then. They are not evidence
-for the Redfish workers. The multi-plane Redfish run on custody is implemented
-and passes every phase.
-
-### Attempts before the first pass (2026-11-16)
-
-Every attempt below was a fresh topology owned by this task. Each failure was
-inspected from its retained private state, including the stopped cell node's
-volume read with `docker cp` and no restart. Each was then discarded with
-`teardown.sh --discard-unknown`, which is **not release evidence**. No Unknown
-operation was reset or declared ready.
-
-1. **`fleet-mp-8a37c720`** failed in `milo-bootstrap`, before any allocation or
-   effect. The new `$state/provider` mode marker collided with the Milo provider
-   project's credential directory. The marker is now `$state/site-provider`, and
-   `test-redfish.py` guards it.
-2. **`fleet-mp-24371388`** failed in `interrupt-pod` after 37 phases had passed,
-   including discovery faults and lost-response recovery on the installer `On`.
-   The real PXE install (one network start, one `On`, an exact receipt) took
-   about 47 seconds, which left no window for the worker interruptions. The BMC
-   interruption now runs as soon as the installer starts, and the lost-response
-   fault targets the disk-boot `On`.
-3. **`fleet-mp-052586a6`** failed in `release` after 50 phases. The wipe
-   environment zeroed the disk, but `cmp -n 2147483648` was rejected (`not in
-   0..2147483647`). The guest therefore printed no receipt and powered off, and
-   the worker kept the cleanup Unknown and retried without inferring success.
-4. **`fleet-mp-90c15839`** failed the same way. The chunked `cmp -i` fix had been
-   tested with GNU `cmp`, but the guest's static BusyBox shell runs its own
-   applets first, and BusyBox `cmp` has no `-i`. The verifier now calls
-   `/bin/busybox cmp -n 1GiB … SKIP1 0` per chunk, tested against Debian's
-   BusyBox 1.35 for a clean disk and for a dirty byte in either GiB. Again no
-   receipt was printed and the cleanup stayed Unknown.
-5. A launch exited 2 in preflight, with 11.6 GiB free against the 12 GiB gate,
-   and created nothing. Teardown had not removed the new BMC image tags. It now
-   does, and `test-redfish.py` checks it. This task's leftover BMC tags and
-   unused build cache were removed.
-6. **`fleet-mp-836a521e`** failed in `delivery-faults` after 54 phases. The
-   booted wipe cleanup, release projection and reuse had passed. Three fault
-   Jobs started together, and one worker's `redfish.Open` lost the non-blocking
-   journal lock while recording the enrollment, exiting 1 before validating its
-   delivered authority. Its retry then failed by policy with 65. Enrollment is
-   now retained by an atomic create-by-link and an unlocked compare, and a Go
-   test opens eight workers concurrently while another holds the journal lock.
-   No effect was issued for any fault handoff.
-
-7. **`fleet-mp-f7008e93`** failed in `flux-bootstrap-hub`, before any fixture or
-   effect. The hub node's pulls of the digest-pinned Flux controller images from
-   `ghcr.io` hit `DeadlineExceeded`, a transient external network failure. The
-   stopped hub node was started only to read its Pod events.
-
-8. **`fleet-mp-17555913`** failed in `redfish-bmc-interrupt` after 33 phases. Run
-   right after dispatch, the step read the journal before the first worker had
-   created it, and treated the absent file as fatal. The wait now treats an
-   absent journal as not yet started. The install was in flight when the run
-   stopped; its custody was Unknown.
-
-9. **`fleet-mp-5c4ce7c2`** passed 62 of 63 phases, including every Redfish,
-   federation, Flux, release, reuse, reinstall and isolation phase. Target B
-   never started and its disk digest was unchanged, and target A's disk hashed
-   as all zeroes after six boots and twelve Redfish effects. It failed in the
-   final `evidence` phase: a reworded `redfish-baseline` message no longer
-   matched its evidence marker. `test-redfish.py` now checks that every
-   Redfish evidence marker is printed by a phase. This run is not counted as a
-   pass.
-
-Attempts 1 to 4 used the original `net/http` client; attempts 6 to 9 used the
-gofish client.
-
-### Fresh pass (2026-11-16)
-
-`FLEET_MULTIPLANE_INOTIFY=1024 hack/multiplane/run.sh --redfish` (the command
-behind `task multiplane:redfish-acceptance`) exited 0, with the readiness test
-gate enabled, which includes `./internal/redfish`. Run details:
-
-- state `/tmp/fleet-multiplane.NryZRD`, prefix `fleet-mp-34dd4bcc`;
-- all 65 bounded phases passed in 34 minutes (22:20 to 22:54 UTC);
-- SHA-256 of `source-SHA256SUMS` (177 entries):
-  `6409311d0af13cdffeb09333b3ef7822c25b296b20ed4c06214349c5e9ee0963`;
-- site binary `f0ddaf41…`, host binary `b43045e0…`; both use the gofish client;
-- site image `sha256:d8e874680f7ee6f047a0cf03f85b25270ec13df1f381448b8c2f7dd5e1e3c24b`;
-- lab BMC image `sha256:e4cd737b991570b8f2e6ac373ada523b18bafbd560bebca466851017fdbc0f55`;
-- both pulled by the cell by registry digest;
-- seven Flux source revisions from the dirty checkout at HEAD `d7ff793b`.
-
-After the run, `teardown.sh` was changed to also delete the run's synthetic BMC
-credential file after a pass, and `test-redfish.py` gained checks for that.
-This run's teardown had removed every container, cluster and image tag but left
-that file, which was deleted by hand. No other fingerprinted file changed.
-
-Only `evidence/` is shareable. It holds `summary.json`, `result.json`,
-`phases.jsonl`, the `redfish-*.json` files, `redfish-audit.jsonl` and the files
-listed for the multi-plane harness. The facts below come from that evidence.
-
-- **Upstream and authentication.** The pinned emulator archive was verified,
-  and the image self-test passed. Live discovery through the production client
-  found `System-1` and `System-2` exactly. A wrong credential exited 10, the
-  swapped and unknown UUIDs exited 12, and an injected unadvertised `On` exited
-  11. Those 38 requests were GETs only, one of them rejected.
-- **Install with interruptions.** The BMC Pod was force-deleted at
-  `installer-started` and replaced while the guest kept running. The worker Pod
-  was then force-deleted, and the Job controller replaced it. The Job was
-  deleted mid-installer, and kro recreated it.
-- **Lost response.** The disk-boot `On` took effect, but its response was
-  withheld for 45 seconds. The worker exited 75. Its replacement observed the
-  consumed override and powered target and did not repeat the `On`
-  (`powerOnRequests` = one installer and one disk request).
-- **Partition and federation.** As in the libvirt mode, partition kept public
-  Ready False with the Job Complete. Heal, idempotent install and lifecycle
-  recreation passed. Graph lifecycle, drift repair, controller restart,
-  fail-closed and retention passed with the BMC included in the ownership
-  audit. Nine reflection faults were rejected.
-- **Cleanup and reuse.** Consumer A's cleanup PXE-booted the wipe environment.
-  Consumer B reused the target in epoch 2, installed on it with a new receipt,
-  and was cleaned the same way. Release projection was verified for both.
-- **Delivery faults.** The duplicate, wrong-cell and stale-epoch deliveries each
-  failed once with exit 65 by `podFailurePolicy`, with the journal unchanged,
-  and kro pruned them. Wrong location was denied with free capacity.
-- **Closed boot.** 24 live HTTP denials covered the closed per-MAC scripts and
-  capabilities of all four operations, target B's MAC and unknown identities.
-- **Independent checks.**
-  - Target A's console held exactly one receipt per boot in operation order.
-  - libvirt logged six target A starts: network, disk, network, network, disk,
-    network.
-  - The BMC audit shows exactly twelve effects, all to System-1: six one-time
-    overrides and six effective `On` requests, one of them faulted.
-  - Target B had no start, no console line, no effect and an unchanged disk
-    digest. Target A's disk hashed as all zeroes.
-  - All four worker Jobs, created by kro, selected the Redfish provider with no
-    libvirt mount or URI.
-  - Admission denied the libvirt socket, lab disk, libvirt URI, libvirt-provider
-    and foreign-Secret worker shapes, and admitted the Redfish worker shape.
-- **Memory, secrets and teardown.** There were zero OOM kills. 40 evidence files
-  were clean against 27 retained secrets, including the BMC password. Teardown
-  removed every `fleet-mp-34dd4bcc` container, cluster and image tag, and
-  restored inotify to 128.
-
-This proves the composed pipeline against an emulator and lab VMs. It is not
-an independent review, and it does not qualify any physical BMC or server.
-
-### Repeat pass (2026-11-17)
-
-The same command was rerun on a fresh topology and exited 0. Run details:
-
-- state `/tmp/fleet-multiplane.MF4gq9`, prefix `fleet-mp-717e7e96`;
-- all 65 bounded phases passed in 34 minutes (23:53 to 00:27 UTC);
-- SHA-256 of `source-SHA256SUMS` (177 entries):
-  `c560df28646c1fe2f9b5315886ffe0f9a12fca20c6703c8af10be849ac850023`;
-- site binary `f0ddaf41…` and host binary `b43045e0…`, identical to the first
-  pass, so the executor and its gofish client are unchanged;
-- site image `sha256:b484df32c64072896d019e38ed31d065daeb3d9a1d775fc47a5a6681111a6dc4`;
-- lab BMC image `sha256:10b8bbb739a4288e734b3a515adb2a92c8fbd1c3170b9ebeab5fc0d74568e935`.
-
-The evidence shows the following:
-
-- **Discovery probes.** They matched the first pass: both Systems were found,
-  with ResetTypes read from the emulator's ActionInfo. The probes exited 10,
-  12, 12 and 11 for the injected faults, with no effect.
-- **Lost response.** The lost disk-boot `On` was recovered without a repeat
-  (`powerOnRequests` = one installer and one disk request).
-- **Isolation.** Target B received no effect, and target A's disk hashed as
-  all zeroes.
-- **BMC audit.** It recorded 589 GET 200, 6 PATCH 200, 6 POST 204 and one GET
-  401. There were no 412 or 5xx responses and no session creation. The
-  emulator sends no ETag, so `If-Match` was not exercised.
-- **Teardown.** This time teardown itself removed the synthetic BMC
-  credential file and left no containers.
-
-Physical hardware, physical BMC, vendor Redfish, BMC TLS and media
-sanitization all remain `false` in `summary.json`.
-
 ## Limitations and physical-hardware readiness
 
 These differences from physical hardware are known and **not** addressed by this
@@ -917,9 +734,9 @@ MVP. They are listed as an explicit qualification checklist:
    and the five-minute power-off bound. A worker never sends `On` a second time;
    it observes. Revisit installer and disk-boot power-off as the completion
    signal; a real OS reboots and keeps running.
-8. **Fencing and the site store.** Each Device has its own fence and journal on
-   one retained volume. Store durability across volume loss and HA are not
-   designed. Never reset the store of a retained target
+8. **Fencing and the site store.** Each Device has its own fence and journal in
+   the site process's memory. A restart loses them, and recovery from that
+   and HA are not designed
    ([known limitations](multiplane.md#known-limitations-of-the-local-mvp)).
 9. **Enrollment.** The Device-to-System mapping is a static source value.
    Enrollment trust and attestation of the System identity (beyond Id and

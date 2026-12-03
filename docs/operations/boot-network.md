@@ -355,11 +355,8 @@ later feed lacks it too. An instance that fetched a feed with the reservation
 and stopped before reporting still has a latest report that is older than the
 admission or serves the reservation, so it keeps the outcome unknown. So does
 an expected instance that never reported. Issue times are the feed's clock and
-publication times the worker's, so both must read the same clock. This
-assumes the feed and the workers run on one node: they mount the site's state
-volume, which is ReadWriteOnce. A site whose feed and workers run on
-different nodes needs synchronized clocks, and the proof is only as good as
-that synchronization.
+publication times the worker's, so both must read the same clock. They do:
+the feed and the workers run in the one site process.
 
 An expected instance whose applied feed does not change still reports it
 again, with the issue time of its latest fetch, once every refresh interval
@@ -478,7 +475,7 @@ places:
 
 | Component | Object | What it runs |
 | --- | --- | --- |
-| `config/site/dhcp/feed`, beside the site's boot service | `dhcp-feed` container in `fleet-site-boot` | The feed, so it reads the site store read-only and appends reports to the boot evidence on the same volume. It reads the enrollment from the `fleet-site-redfish-enrollment` ConfigMap, which the environment supplies with the same enrollment its workers get |
+| `config/site/dhcp/feed`, in the site process | flags and a port on the `site` container of `fleet-site` | The feed, served from the same in-memory store the workers admit boots in. It appends reports beside the boot evidence, in a scratch volume that lasts as long as the Pod. It reads the enrollment from the `fleet-site-redfish-enrollment` ConfigMap, which the environment supplies with the same enrollment its workers get |
 | | `fleet-site-dhcp-feed` Service | The feed on `:8081`, over TLS only. The environment exposes it to the central cluster |
 | `config/site/dhcp/component`, in a central cluster, once per site | `fleet-site-dhcp` StatefulSet | At least two Pods without host networking, with stable names, so a replaced Pod keeps its instance name and its last report. Each runs ISC's Kea DHCPv4 image, pinned by digest, answering relayed requests on a UDP socket, and the synchronizer, sharing Kea's control socket on an `emptyDir` that Kea's command makes `0750`, as Kea 2.6 requires. The Pod name is the instance name |
 | | `fleet-site-dhcp` Service | One load-balancer address on UDP 67 in front of every instance, with local traffic policy and client-IP affinity. The site's relays forward to it |
@@ -520,7 +517,7 @@ class gets the boot service's loader URL.
 
 Both Secrets are required: without them the boot Pod, and so the boot service,
 does not start. The feed loads its certificate and the synchronizer its CA
-once, so rotating either Secret takes a restart of the boot Pod or the Kea
+once, so rotating either Secret takes a restart of the site Pod or the Kea
 Pods.
 `config/site/dhcp/example` renders the component with a synthetic base
 configuration, and `hack/validate-site-dhcp-render.sh` checks that render in
