@@ -8,13 +8,9 @@ The workload uses every online logical CPU (it refuses restricted affinity), ver
 
 1. Drain outstanding commissioning work. Install both updated provider CRD schemas (`DeviceCommissioningPlan` and `DeviceCommissioning`), and deploy the matching manager and physical member built from the same revision as the workload below. Use the [commissioning member build](../../build/commissioning-member.Dockerfile), not the unrestricted lab binary. Keep the owner-approved Device UID, BMC pin, TLS target and [journal](commissioning-journal.md) intact; do not initialize or reset an existing fence. Retain the existing observer and [owner-authorized per-handoff launch procedure](member-dispatch.md); the repository does not supply a site launcher or callback ingress. Configure the trusted launcher's worker template for this exact Device; never mount its SSH key on a recovery worker.
 2. Select `FLEET_BURNIN_METHOD=RunningHostSSH` on this Device's worker and observer. Use `FLEET_REDFISH_ENROLLMENT='{"dhcp":"static","targets":[]}'` (target still comes from the owner ledger); for a dedicated observer with no installation offer, point `-delivery-methods` at a file containing `[]`. Do not add a NetworkBoot offer, receipt reader, boot image, serial port or DHCP server. Leave current independent installation offers alone if applicable.
-3. Set these on the **selected worker only**. Use a dedicated root SSH key and independently obtained OpenSSH host-key fingerprint; never learn a pin from the connection being authorized. Mount private keys from an access-controlled secret store. No agent, password or trust-on-first-use fallback is supported. Verify `/usr/bin/python3` (Python 3.8+), DMI product UUID and direct TCP reachability. SSH proxies, if needed, must transparently route TCP to the same pinned peer.
+3. Confirm the [owner's SSH enrollment](member-enrollment.md#running-host-ssh). Stop if this member's existing retained decision lacks SSH: changing its ledger entry is not a migration. Never mount the root key, on any Pod. Verify `/usr/bin/python3` (Python 3.8+), DMI product UUID and direct TCP reachability. Set only the callback configuration on the selected worker:
 
    ```sh
-   FLEET_SSH_DEVICE="$NS/$DEVICE"; FLEET_SSH_DEVICE_UID="$DEVICE_UID"
-   FLEET_SSH_ENDPOINT=192.0.2.12:22
-   FLEET_SSH_HOST_KEY="$VERIFIED_SSH_SHA256_FINGERPRINT"
-   FLEET_SSH_KEY_FILE=/run/fleet-ssh/id
    FLEET_CALLBACK_LISTEN=0.0.0.0:8443
    FLEET_CALLBACK_ORIGIN=https://commission.example.test:8443
    FLEET_CALLBACK_CERT_FILE=/run/fleet-tls/tls.crt

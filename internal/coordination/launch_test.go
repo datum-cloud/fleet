@@ -96,6 +96,109 @@ func TestLaunchCredentialLifetime(t *testing.T) {
 		requests = append(requests, request)
 	}
 	first := requests[0]
+	t.Run("SSH intent and Pod scope", func(t *testing.T) {
+		entry := entries[0]
+		entry.SSH = site.SSHEnrollment{Endpoint: "192.0.2.20:22", HostFingerprint: "SHA256:" + strings.Repeat("A", 43), Namespace: site.SSHNamespace, Name: "root-a", UID: "ssh-a", KeyFingerprint: "SHA256:" + strings.Repeat("A", 43)}
+		publish([]site.MemberEnrollment{entry})
+		defer publish(entries)
+		assignment, _, err := cell.assignment(objects[0])
+		must(err)
+		assignment.Inputs = json.RawMessage(`{"deviceRef":{"name":"server-1"},"plan":{"content":{"burnIn":{"method":"RunningHostSSH"}}}}`)
+		for _, kind := range []string{"DeviceRecovery", "DeviceInstallation", "DeviceWipe"} {
+			other := assignment
+			other.Operation.Kind = kind
+			if runningHostAssignment(other) {
+				t.Fatalf("SSH granted to %s", kind)
+			}
+		}
+		other := assignment
+		other.Inputs = json.RawMessage(`{"deviceRef":{"name":"server-1"},"plan":{"content":{"burnIn":{}}}}`)
+		if runningHostAssignment(other) {
+			t.Fatal("SSH granted for PXE assignment")
+		}
+		assignment.InputDigest = "sha256:" + Digest(string(assignment.Inputs))
+		value, err := json.Marshal(assignment)
+		must(err)
+		obj := newObject(cell.Namespace, AssignmentName(assignment), RoleAssignment, Spec{Cell: cell.Name, Device: assignment.Device, AssignmentJSON: string(value)})
+		obj.SetUID("ssh-handoff")
+		original := objects[0]
+		if original.GetName() == obj.GetName() {
+			_, err = cell.api().Update(ctx, obj, metav1.UpdateOptions{})
+			defer func() { _, err := cell.api().Update(ctx, original, metav1.UpdateOptions{}); must(err) }()
+		} else {
+			_, err = cell.api().Create(ctx, obj, metav1.CreateOptions{})
+			defer func() { must(cell.api().Delete(ctx, obj.GetName(), metav1.DeleteOptions{})) }()
+		}
+		must(err)
+		launch, err := cell.CurrentLaunch(ctx, ledger, "project", obj.GetName())
+		must(err)
+		args := []any{"site-worker", "--cell", cell.Name, "--handoff", obj.GetName(), "--launch-account", launch.Account}
+		env := map[string]any{"name": "FLEET_BURNIN_METHOD", "value": ops.RunningHostSSH}
+		container := map[string]any{"args": args, "env": []any{env}}
+		pod := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Pod", "spec": map[string]any{"serviceAccountName": launch.Account, "containers": []any{container}}, "status": map[string]any{"phase": "Running"}}}
+		pod.SetName("ssh-worker")
+		pod.SetNamespace("workers")
+		pod.SetUID("pod-ssh")
+		_, err = pods.Create(ctx, pod, metav1.CreateOptions{})
+		must(err)
+		req := *first.DeepCopy()
+		req.User = "system:serviceaccount:workers:" + launch.Account
+		req.Extra["authentication.kubernetes.io/pod-name"] = auth.ExtraValue{pod.GetName()}
+		req.Extra["authentication.kubernetes.io/pod-uid"] = auth.ExtraValue{string(pod.GetUID())}
+		req.ResourceAttributes.Namespace = entry.SSH.Namespace
+		req.ResourceAttributes.Name = entry.SSH.Name
+		if allow(req) {
+			t.Fatal("no journal")
+		}
+		binding := entry.RetainedBinding()
+		digest, err := assignment.Digest()
+		must(err)
+		journal := &unstructured.Unstructured{Object: map[string]any{"apiVersion": site.JournalResource.GroupVersion().String(), "kind": "DeviceCommissioningJournal", "spec": map[string]any{"deviceUID": binding.UID}, "status": map[string]any{"device": binding.Device, "memberBinding": map[string]any{"device": binding.Device, "cell": binding.Cell, "providerProject": binding.Project, "deviceUID": binding.UID, "enrollmentID": binding.EnrollmentID}, "fence": assignment.Fence, "stopped": int64(0), "claim": "running", "finished": false, "journal": []any{map[string]any{"operation": assignment.Key(), "fence": assignment.Fence, "step": "ssh-burnin", "state": "Intended"}}, "identity": map[string]any{"kind": assignment.Operation.Kind, "name": assignment.Operation.Name, "operationUID": assignment.Snapshot.Extra[custody.PhysicalOperationUIDKey], "custodyUID": assignment.Snapshot.Extra[custody.PhysicalCustodyUIDKey], "assignmentDigest": digest, "inputDigest": assignment.InputDigest}}}}
+		sum := Digest(binding.UID)
+		journal.SetName("device-" + sum[:32] + "." + sum[32:])
+		journal.SetNamespace(cell.Namespace)
+		journal.SetUID(types.UID(entry.JournalUID))
+		journal.SetResourceVersion("1")
+		journals := api.Resource(site.JournalResource).Namespace(cell.Namespace)
+		_, err = journals.Create(ctx, journal, metav1.CreateOptions{})
+		must(err)
+		if !allow(req) {
+			t.Fatal("valid SSH grant denied")
+		}
+		args[0] = "site-observer"
+		_, err = pods.Update(ctx, pod, metav1.UpdateOptions{})
+		must(err)
+		if allow(req) {
+			t.Fatal("observer allowed")
+		}
+		args[0] = "site-worker"
+		env["value"] = ""
+		_, err = pods.Update(ctx, pod, metav1.UpdateOptions{})
+		must(err)
+		if allow(req) {
+			t.Fatal("PXE worker allowed")
+		}
+		env["value"] = ops.RunningHostSSH
+		_, err = pods.Update(ctx, pod, metav1.UpdateOptions{})
+		must(err)
+		publish(entries)
+		if allow(req) {
+			t.Fatal("revoked route allowed")
+		}
+		entry.SSH.Endpoint = "192.0.2.21:22"
+		publish([]site.MemberEnrollment{entry})
+		if allow(req) {
+			t.Fatal("changed route allowed")
+		}
+		entry.SSH.Endpoint = "192.0.2.20:22"
+		publish([]site.MemberEnrollment{entry})
+		journal.SetUID("replacement")
+		_, err = journals.Update(ctx, journal, metav1.UpdateOptions{})
+		must(err)
+		if allow(req) {
+			t.Fatal("stale journal allowed")
+		}
+	})
 	unpinned := append([]site.MemberEnrollment(nil), entries...)
 	unpinned[0].JournalUID = ""
 	publish(unpinned)

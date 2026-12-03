@@ -194,7 +194,13 @@ func TestJournalCrashHoldsAcrossWorkers(t *testing.T) {
 	must(writeAtomic(ledger, "confirmed.json", []MemberEnrollment{}))
 	entry := MemberEnrollment{Binding: binding, Target: redfish.Target{Device: testDevice, Endpoint: fixture.bmc.server.URL, SystemUUID: testUUID, SystemID: "A"}, Pin: fixture.bmc.pin(), CredentialNamespace: "credentials", CredentialUID: "secret-uid", JournalSHA256: journalDigest(data)}
 	api := &journalAPI{}
+	entry.SSH = sshExample().SSH
 	must(ConfirmJournalMember(ctx, api, ledger, source.root, entry))
+	confirmed, err := readLedger(ledger)
+	must(err)
+	if len(confirmed) != 1 || confirmed[0].SSH != entry.SSH || confirmed[0].JournalUID == "" {
+		t.Fatal("SSH enrollment was not confirmed")
+	}
 	if err := ConfirmJournalMember(ctx, api, ledger, source.root, entry); err == nil {
 		t.Fatal("reinitialized enrolled journal")
 	}

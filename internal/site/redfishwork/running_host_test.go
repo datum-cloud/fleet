@@ -81,7 +81,7 @@ func TestRunningHostCommissioning(t *testing.T) {
 			}
 			key := write("key", "PRIVATE KEY", der)
 			certificate := write("cert", "CERTIFICATE", cert.Certificate[0])
-			worker.RunningHost = &RunningHost{Device: device, UID: "uid", Endpoint: peer.Addr().String(), HostKey: ssh.FingerprintSHA256(signer.PublicKey()), KeyFile: key, Listen: addr, CallbackOrigin: "https://" + addr, CertFile: certificate, TLSKeyFile: key, CAFile: certificate}
+			worker.RunningHost = &RunningHost{Device: device, UID: "uid", Endpoint: peer.Addr().String(), HostKey: ssh.FingerprintSHA256(signer.PublicKey()), Signer: func(context.Context) (ssh.Signer, error) { return signer, nil }, Listen: addr, CallbackOrigin: "https://" + addr, CertFile: certificate, TLSKeyFile: key, CAFile: certificate}
 			if scenario == "wrong-pin" {
 				worker.RunningHost.HostKey = "wrong"
 			}

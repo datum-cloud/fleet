@@ -33,6 +33,7 @@ type MemberEnrollment struct {
 	JournalSHA256       string         `json:"reviewedJournalSHA256,omitempty"`
 	FirstUse            FirstUse       `json:"firstUse,omitzero"`
 	TCPGateway          string         `json:"tcpGateway,omitempty"`
+	SSH                 SSHEnrollment  `json:"ssh,omitzero"`
 }
 
 func (entry MemberEnrollment) AcceptsSnapshot(a Assignment) bool {
@@ -46,6 +47,9 @@ func (entry MemberEnrollment) validate() error {
 }
 
 func (entry MemberEnrollment) validateDecision(discover bool) error {
+	if entry.SSH != (SSHEnrollment{}) && !entry.SSH.valid(entry) {
+		return errors.New("invalid SSH enrollment")
+	}
 	if entry.TCPGateway != "" {
 		if err := redfish.ValidateTCPGateway(entry.TCPGateway); err != nil {
 			return err
@@ -117,22 +121,39 @@ func readLedger(directory string) ([]MemberEnrollment, error) {
 	if decoder.Decode(&entries) != nil || entries == nil || decoder.Decode(new(any)) != io.EOF {
 		return nil, errors.New("invalid owner ledger")
 	}
+	return entries, validateLedgerEntries(entries)
+}
+
+func validateLedgerEntries(entries []MemberEnrollment) error {
 	seen := map[string]bool{}
+	hasSSH, bmcInSSHNamespace := false, false
 	for _, entry := range entries {
+		hasSSH = hasSSH || entry.SSH != (SSHEnrollment{})
+		bmcInSSHNamespace = bmcInSSHNamespace || entry.CredentialNamespace == SSHNamespace
+		if hasSSH && bmcInSSHNamespace {
+			return errors.New("SSH credentials require a separate namespace")
+		}
+		if entry.SSH != (SSHEnrollment{}) && entry.JournalUID == "" {
+			return errors.New("SSH enrollment requires pinned journal")
+		}
 		if entry.FirstUse != (FirstUse{}) && entry.JournalUID == "" {
-			return nil, errors.New("first-use enrollment missing pinned journal UID")
+			return errors.New("first-use enrollment missing pinned journal UID")
 		}
 		if err := entry.validate(); err != nil {
-			return nil, err
+			return err
 		}
-		for _, key := range []string{"device:" + entry.Binding.Device, "uid:" + entry.Binding.UID, "system:" + entry.Target.SystemUUID, "bmc:" + entry.Target.Endpoint + "/" + entry.Target.SystemID, "credential:" + entry.CredentialUID} {
+		keys := []string{"device:" + entry.Binding.Device, "uid:" + entry.Binding.UID, "system:" + entry.Target.SystemUUID, "bmc:" + entry.Target.Endpoint + "/" + entry.Target.SystemID, "credential:" + entry.CredentialUID}
+		if entry.SSH != (SSHEnrollment{}) {
+			keys = append(keys, "credential:"+entry.SSH.UID, "ssh-name:"+entry.SSH.Name, "ssh-endpoint:"+entry.SSH.Endpoint, "ssh-key:"+entry.SSH.KeyFingerprint)
+		}
+		for _, key := range keys {
 			if seen[key] {
-				return nil, errors.New("conflicting owner enrollment")
+				return errors.New("conflicting owner enrollment")
 			}
 			seen[key] = true
 		}
 	}
-	return entries, nil
+	return nil
 }
 
 func SelectMember(directory, root, project, cell, device string) (MemberEnrollment, *Store, error) {
@@ -287,6 +308,9 @@ func confirmMember(ctx context.Context, api dynamic.ResourceInterface, fleet cli
 }
 
 func confirmResolvedMember(ctx context.Context, api dynamic.ResourceInterface, fleet, credentials client.Reader, directory, root string, entry MemberEnrollment) error {
+	if entry.SSH != (SSHEnrollment{}) && api == nil {
+		return errors.New("SSH requires Kubernetes journal enrollment")
+	}
 	if fleet == nil && entry.FirstUse != (FirstUse{}) {
 		return errors.New("first-use decision requires explicit bootstrap")
 	}
@@ -328,6 +352,9 @@ func confirmResolvedMember(ctx context.Context, api dynamic.ResourceInterface, f
 		return err
 	}
 	for _, old := range entries {
+		if entry.SSH.conflicts(old) || old.SSH.conflicts(entry) || entry.SSH != (SSHEnrollment{}) && old.SSH != (SSHEnrollment{}) && (entry.SSH.Name == old.SSH.Name || entry.SSH.UID == old.SSH.UID || entry.SSH.KeyFingerprint == old.SSH.KeyFingerprint || entry.SSH.Endpoint == old.SSH.Endpoint) {
+			return errors.New("conflicting SSH enrollment")
+		}
 		if old == entry {
 			if api != nil {
 				return errors.New("legacy enrollment requires an explicit migration")

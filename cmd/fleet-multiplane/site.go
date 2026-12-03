@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"golang.org/x/crypto/ssh"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -259,8 +260,9 @@ func redfishConfig(entry *site.MemberEnrollment) (redfishwork.Config, redfish.En
 
 // siteRunner is the site runner for this cell's mode. A Redfish worker reads
 // each Device's own BMC credential Secret, never a shared credential.
-func siteRunner(_ context.Context, config *rest.Config, cell string, store *site.Store, entry *site.MemberEnrollment) (*site.Runner, error) {
-	runner := &site.Runner{Site: cell, Store: store, Results: site.NewResults(store)}
+func siteRunner(config *rest.Config, cell *coordination.Cell, store *site.Store) (*site.Runner, error) {
+	entry := cell.Enrollment
+	runner := &site.Runner{Site: cell.Name, Store: store, Results: site.NewResults(store)}
 	if !redfishMode() {
 		vm, enrollment, err := vmConfig()
 		if err != nil {
@@ -322,8 +324,10 @@ func siteRunner(_ context.Context, config *rest.Config, cell string, store *site
 	}
 	runner.Access = access
 	if memberProfile == "commissioning" && os.Getenv("FLEET_BURNIN_METHOD") == "RunningHostSSH" {
-		host := &redfishwork.RunningHost{Device: os.Getenv("FLEET_SSH_DEVICE"), UID: os.Getenv("FLEET_SSH_DEVICE_UID"), Endpoint: os.Getenv("FLEET_SSH_ENDPOINT"), HostKey: os.Getenv("FLEET_SSH_HOST_KEY"), KeyFile: os.Getenv("FLEET_SSH_KEY_FILE"), Listen: os.Getenv("FLEET_CALLBACK_LISTEN"), CallbackOrigin: os.Getenv("FLEET_CALLBACK_ORIGIN"), CertFile: os.Getenv("FLEET_CALLBACK_CERT_FILE"), TLSKeyFile: os.Getenv("FLEET_CALLBACK_KEY_FILE"), CAFile: os.Getenv("FLEET_CALLBACK_CA_FILE")}
-		if host.Device != entry.Binding.Device || host.UID != entry.Binding.UID || host.Listen == "" {
+		host := &redfishwork.RunningHost{Device: entry.Binding.Device, UID: entry.Binding.UID, Endpoint: entry.SSH.Endpoint, HostKey: entry.SSH.HostFingerprint, Signer: func(ctx context.Context) (ssh.Signer, error) {
+			return entry.SSHSigner(ctx, reader, func(ctx context.Context) error { return cell.CheckWorkerSSH(ctx, *entry) })
+		}, Listen: os.Getenv("FLEET_CALLBACK_LISTEN"), CallbackOrigin: os.Getenv("FLEET_CALLBACK_ORIGIN"), CertFile: os.Getenv("FLEET_CALLBACK_CERT_FILE"), TLSKeyFile: os.Getenv("FLEET_CALLBACK_KEY_FILE"), CAFile: os.Getenv("FLEET_CALLBACK_CA_FILE")}
+		if entry.SSH == (site.SSHEnrollment{}) || entry.JournalUID == "" || cell.LaunchAccount == "" || host.Listen == "" {
 			return nil, errors.New("running-host configuration must select this member and callback listener")
 		}
 		runner.Kinds = map[string]site.Kind{"DeviceCommissioning": redfishwork.Commissioning{Config: work, RunningHost: host}}

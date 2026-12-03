@@ -218,7 +218,7 @@ func run() error {
 
 func runSiteWorker(ctx context.Context, config *rest.Config, cell *coordination.Cell, handoff string, store *site.Store) error {
 	return cell.WorkWithRunner(ctx, handoff, store, func() (*site.Runner, error) {
-		runner, err := siteRunner(ctx, config, cell.Name, store, cell.Enrollment)
+		runner, err := siteRunner(config, cell, store)
 		if err != nil {
 			return nil, err
 		}

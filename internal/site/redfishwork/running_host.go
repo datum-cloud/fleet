@@ -32,8 +32,9 @@ var runningWorkload string
 func workloadDigest() string { return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(runningWorkload))) }
 
 type RunningHost struct {
-	Device, UID                                                                      string
-	Endpoint, HostKey, KeyFile, CallbackOrigin, Listen, CertFile, TLSKeyFile, CAFile string
+	Device, UID                                                             string
+	Endpoint, HostKey, CallbackOrigin, Listen, CertFile, TLSKeyFile, CAFile string
+	Signer                                                                  func(context.Context) (ssh.Signer, error)
 }
 
 func (worker Commissioning) runningBurnIn(ctx context.Context, work *site.Work, spec ops.DeviceCommissioningSpec) (any, error) {
@@ -146,11 +147,10 @@ func (host RunningHost) execute(ctx context.Context, work *site.Work, duration t
 	if err != nil || origin.Scheme != "https" || origin.Host == "" || origin.Path != "" || origin.User != nil || origin.RawQuery != "" || origin.Fragment != "" {
 		return evidence, errors.New("invalid callback HTTPS origin")
 	}
-	key, err := os.ReadFile(host.KeyFile)
-	if err != nil {
+	if host.Signer == nil {
 		return evidence, errors.New("SSH identity unavailable")
 	}
-	signer, err := ssh.ParsePrivateKey(key)
+	signer, err := host.Signer(ctx)
 	if err != nil {
 		return evidence, errors.New("invalid SSH identity")
 	}
