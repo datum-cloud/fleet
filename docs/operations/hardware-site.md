@@ -20,10 +20,10 @@ memory check on the running OS, then one Redfish `GracefulShutdown` and a
 verified `Off`. It installs nothing, wipes nothing and offers no delivery
 method. A `DeviceRecovery` raises the fence and runs nothing, as at every site.
 
-Each step goes through the site framework's fenced journal on the site's
-volume. A worker that stops mid-run stores no result, and the next process
-never repeats a step the journal shows as sent: the operation ends
-`OutcomeUnknown`. Do not roll the Deployment while a commissioning runs.
+The site keeps its working state for the life of its pod and needs no
+volume. A pod that restarts forgets the fence it confirmed and any run in
+progress: that operation ends `OutcomeUnknown`, and a `DeviceRecovery` puts the
+Device back in service. Do not roll the Deployment while a commissioning runs.
 
 ## How it reaches a server
 
@@ -40,7 +40,7 @@ under test.
 
 ## Inputs the environment supplies
 
-The overlay ships the Deployment, Service, volume claim and network policy.
+The overlay ships the Deployment, Service and network policy.
 The objects below name real hardware or hold secrets, so the environment
 creates them in `fleet-system`. Keep their contents out of Git.
 

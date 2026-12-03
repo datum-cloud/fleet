@@ -16,19 +16,6 @@ metadata:
   namespace: fleet-system
 automountServiceAccountToken: false
 ---
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: fleet-hardware-site-state
-  namespace: fleet-system
-  annotations:
-    kustomize.toolkit.fluxcd.io/prune: disabled
-spec:
-  accessModes: [ReadWriteOnce]
-  resources:
-    requests:
-      storage: 1Gi
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -36,7 +23,7 @@ metadata:
   namespace: fleet-system
 spec:
   replicas: 1
-  # The site store has one writer; never overlap site pods.
+  # One site process serves the enrolled servers; never overlap site pods.
   strategy:
     type: Recreate
   selector:
@@ -104,8 +91,8 @@ spec:
               readOnly: true
       volumes:
         - name: state
-          persistentVolumeClaim:
-            claimName: fleet-hardware-site-state
+          # The site keeps its working state for the life of the pod only.
+          emptyDir: {}
         - name: enrollment
           configMap:
             name: fleet-hardware-site-enrollment
