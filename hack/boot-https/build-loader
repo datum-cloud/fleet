@@ -25,6 +25,7 @@ done
 first=$(shasum -a 256 "$out/build-1/ipxe.efi" | cut -d' ' -f1)
 second=$(shasum -a 256 "$out/build-2/ipxe.efi" | cut -d' ' -f1)
 [ "$first" = "$second" ] || { echo "FAIL: builds differ: $first $second" >&2; exit 1; }
+cmp -s "$out/build-1/TOOLCHAIN" "$out/build-2/TOOLCHAIN" && grep -qx x86_64-linux-gnu "$out/build-1/TOOLCHAIN" || { echo "FAIL: the loader was not built by the native x86-64 toolchain" >&2; exit 1; }
 builder=$(sed -n 's/^FROM .*debian:[^@]*@\(sha256:[0-9a-f]*\) AS loader-build$/\1/p' "$dockerfile")
 snapshot=$(sed -n 's/^ARG DEBIAN_SNAPSHOT=\([0-9TZ]*\)$/\1/p' "$dockerfile")
 commit=$(sed -n 's/^ARG IPXE_COMMIT=\([0-9a-f]*\)$/\1/p' "$dockerfile")
@@ -38,7 +39,8 @@ ipxe_tag=v2.0.0
 ipxe_commit=$commit
 builder_image=debian:bookworm-20251117-slim@$builder
 debian_snapshot=$snapshot
-cross=x86_64-linux-gnu-
+loader_platform=linux/amd64
+toolchain=$(paste -sd, "$out/build-1/TOOLCHAIN")
 boot_address=$address
 script_sha256=$(shasum -a 256 "$out/build-1/diag.ipxe" | cut -d' ' -f1)
 root_pem_sha256=$(shasum -a 256 "$root" | cut -d' ' -f1)

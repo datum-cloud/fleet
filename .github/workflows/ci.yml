@@ -151,6 +151,18 @@ jobs:
     - run: shellcheck -S warning hack/multiplane/*.sh hack/local-vm/start-libvirt hack/local-vm/site-runtime
     - run: shellcheck -S warning hack/boot-https/*
     - run: ./hack/boot-https/test-lint-diag-script.sh
+    - run: ./hack/boot-https/test-image-build-guards.sh
+  # The HTTPS boot image is published only once the staging root is committed.
+  # Until then this builds the whole image for both platforms, twice and
+  # without cache, against a throwaway root whose key is deleted at once, and
+  # fails unless both builds produce the same image and one x86-64 loader.
+  boot-https-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@v6
+    - run: ./hack/boot-https/fixture-root "$RUNNER_TEMP/fixture-root.pem"
+    - run: ./hack/boot-https/check-image-build "$RUNNER_TEMP/fixture-root.pem" 35.236.220.152 "$RUNNER_TEMP/boot-https"
   standalone-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 35

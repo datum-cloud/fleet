@@ -1,16 +1,21 @@
 # syntax=docker/dockerfile:1.7
+# check=skip=FromPlatformFlagConstDisallowed
 # The HTTPS boot diagnostic service: fleet-boot-https and one iPXE loader
 # built from pinned source with an embedded script and one trusted root.
 # The root is the committed public certificate build/boot-https/roots/
 # <BOOT_ROOT>.pem, or the build context named bootroot that
 # hack/boot-https/build-loader passes. It is never a placeholder and never
 # a key.
+# The loader stage always runs as linux/amd64 with the snapshot's native gcc,
+# whatever the build host or target platform, so every builder compiles the
+# same source with the same compiler build and every image carries the same
+# x86-64 EFI loader.
 ARG BOOT_ROOT
 FROM scratch AS bootroot
 ARG BOOT_ROOT
 COPY build/boot-https/roots/${BOOT_ROOT}.pem /root.pem
 
-FROM --platform=$BUILDPLATFORM docker.io/library/debian:bookworm-20251117-slim@sha256:b4aa902587c2e61ce789849cb54c332b0400fe27b1ee33af4669e1f7e7c3e22f AS loader-build
+FROM --platform=linux/amd64 docker.io/library/debian:bookworm-20251117-slim@sha256:b4aa902587c2e61ce789849cb54c332b0400fe27b1ee33af4669e1f7e7c3e22f AS loader-build
 ARG IPXE_COMMIT=12798ec29aa8a64d8675c4378b99f5fe28447afb
 ARG DEBIAN_SNAPSHOT=20251117T000000Z
 ARG BOOT_ADDRESS
@@ -18,8 +23,10 @@ ENV SOURCE_DATE_EPOCH=1772812135 LC_ALL=C TZ=UTC DEBIAN_FRONTEND=noninteractive
 RUN rm -f /etc/apt/sources.list.d/debian.sources \
  && echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT} bookworm main" > /etc/apt/sources.list \
  && apt-get -o Acquire::Retries=5 -o APT::Sandbox::User=root update \
- && apt-get -o APT::Sandbox::User=root install -y --no-install-recommends ca-certificates git make perl openssl gcc libc6-dev liblzma-dev gcc-x86-64-linux-gnu binutils-x86-64-linux-gnu \
- && rm -rf /var/lib/apt/lists/*
+ && apt-get -o APT::Sandbox::User=root install -y --no-install-recommends ca-certificates git make perl openssl gcc libc6-dev liblzma-dev binutils \
+ && rm -rf /var/lib/apt/lists/* \
+ && test "$(dpkg --print-architecture)" = amd64 \
+ && { gcc -dumpmachine; dpkg-query -W -f '${Package}=${Version}\n' gcc gcc-12 binutils libc6-dev; } > /toolchain
 RUN test -n "$BOOT_ADDRESS" && git clone --quiet --branch v2.0.0 --depth 1 https://github.com/ipxe/ipxe.git /ipxe && test "$(git -C /ipxe rev-parse HEAD)" = "$IPXE_COMMIT"
 COPY build/boot-https/general.h /ipxe/src/config/local/general.h
 COPY build/boot-https/crypto.h /ipxe/src/config/local/crypto.h
@@ -32,12 +39,13 @@ RUN sed "s/@BOOT_ADDRESS@/${BOOT_ADDRESS}/g" /work/diag.ipxe.in > /work/diag.ipx
  && openssl x509 -in /work/root.pem -noout \
  && test "$(grep -c 'BEGIN CERTIFICATE' /work/root.pem)" = 1 \
  && ! grep -q 'PRIVATE KEY' /work/root.pem \
- && make -j"$(nproc)" CROSS=x86_64-linux-gnu- bin-x86_64-efi/snponly.efi EMBED=/work/diag.ipxe TRUST=/work/root.pem \
+ && make -j"$(nproc)" bin-x86_64-efi/snponly.efi EMBED=/work/diag.ipxe TRUST=/work/root.pem \
  && mkdir -p /out \
  && cp bin-x86_64-efi/snponly.efi /out/ipxe.efi \
  && cp /work/root.pem /out/root.pem \
  && cp /work/diag.ipxe /out/diag.ipxe \
- && cd /out && sha256sum ipxe.efi root.pem diag.ipxe > SHA256SUMS
+ && cp /toolchain /out/TOOLCHAIN \
+ && cd /out && sha256sum ipxe.efi root.pem diag.ipxe TOOLCHAIN > SHA256SUMS
 
 FROM scratch AS loader
 COPY --from=loader-build /out/ /
