@@ -151,7 +151,7 @@ func provenPower(state *ops.DeviceCustody) *ops.PowerObservation {
 func Chain(handlers ...Handler) Handler {
 	return HandlerFunc(func(ctx context.Context, request ProjectRequest) Outcome {
 		for _, handler := range handlers {
-			if outcome := handler.ReconcileEvent(ctx, request); outcome.RetryError != nil || outcome.Deadline.Mode != DeadlineUnchanged {
+			if outcome := handler.ReconcileEvent(ctx, request); outcome.RetryError != nil {
 				return outcome
 			}
 		}

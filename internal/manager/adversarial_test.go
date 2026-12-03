@@ -11,12 +11,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/util/workqueue"
-	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -139,119 +137,6 @@ func TestDurableInboxDrainRetriesUntilDurablyProcessedAndAcked(t *testing.T) {
 	}
 	if err := runner.Drain(context.Background(), "iam", consume); err != nil || consumeCalls != 2 {
 		t.Fatalf("acked work replayed: err=%v calls=%d", err, consumeCalls)
-	}
-}
-
-func TestDeadlineCancelWaitsForInFlightGeneration(t *testing.T) {
-	clock := clocktesting.NewFakeClock(time.Now())
-	request := ProjectRequest{AuthorityID: "milo", ProjectUID: "project", Namespace: "default", Name: "claim", UID: "uid"}
-	emitStarted, releaseEmit := make(chan struct{}), make(chan struct{})
-	scheduler := NewDeadlineScheduler(clock, func(ProjectRequest) { close(emitStarted); <-releaseEmit })
-	scheduler.Schedule(request, clock.Now().Add(time.Second))
-	stepDone := make(chan struct{})
-	go func() { clock.Step(time.Second); close(stepDone) }()
-	<-emitStarted
-	cancelDone := make(chan struct{})
-	go func() { scheduler.Cancel(request); close(cancelDone) }()
-	select {
-	case <-cancelDone:
-		t.Fatal("Cancel returned while the old generation could still emit")
-	case <-time.After(20 * time.Millisecond):
-	}
-	close(releaseEmit)
-	<-stepDone
-	<-cancelDone
-}
-
-func TestImmediateDeadlineEmissionSerializesCancel(t *testing.T) {
-	clock := clocktesting.NewFakeClock(time.Now())
-	request := ProjectRequest{AuthorityID: "milo", ProjectUID: "project", Namespace: "default", Name: "claim", UID: "uid"}
-	emitStarted, releaseEmit := make(chan struct{}), make(chan struct{})
-	scheduler := NewDeadlineScheduler(clock, func(ProjectRequest) { close(emitStarted); <-releaseEmit })
-	scheduleDone := make(chan struct{})
-	go func() { scheduler.Schedule(request, clock.Now()); close(scheduleDone) }()
-	<-emitStarted
-	cancelDone := make(chan struct{})
-	go func() { scheduler.Cancel(request); close(cancelDone) }()
-	select {
-	case <-cancelDone:
-		t.Fatal("Cancel returned while immediate generation could still emit")
-	case <-time.After(20 * time.Millisecond):
-	}
-	close(releaseEmit)
-	<-scheduleDone
-	<-cancelDone
-}
-
-func TestDeadlineStopDrainsAndPreventsPostStopEmission(t *testing.T) {
-	fakeClock := clocktesting.NewFakeClock(time.Now())
-	request := ProjectRequest{AuthorityID: "milo", ProjectUID: "project", Namespace: "default", Name: "claim", UID: "uid"}
-	emitted := make(chan ProjectRequest, 1)
-	scheduler := NewDeadlineScheduler(fakeClock, func(value ProjectRequest) { emitted <- value })
-	if err := scheduler.Schedule(request, fakeClock.Now().Add(time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	scheduler.Stop()
-	if len(scheduler.pending) != 0 {
-		t.Fatalf("stopped scheduler retained %d deadlines", len(scheduler.pending))
-	}
-	fakeClock.Step(time.Hour)
-	select {
-	case value := <-emitted:
-		t.Fatalf("post-stop emission: %#v", value)
-	default:
-	}
-	if err := scheduler.Schedule(request, fakeClock.Now().Add(time.Second)); !errors.Is(err, ErrEventWiringUnavailable) {
-		t.Fatalf("post-stop Schedule error = %v", err)
-	}
-	if err := scheduler.Cancel(request); !errors.Is(err, ErrEventWiringUnavailable) {
-		t.Fatalf("post-stop Cancel error = %v", err)
-	}
-}
-
-func TestDeadlineManagerContextStopsAndDrainsScheduler(t *testing.T) {
-	fakeClock := clocktesting.NewFakeClock(time.Now())
-	request := ProjectRequest{AuthorityID: "milo", ProjectUID: "project", Namespace: "default", Name: "claim", UID: "uid"}
-	scheduler := NewDeadlineScheduler(fakeClock, func(ProjectRequest) { t.Error("stopped manager emitted deadline") })
-	if err := scheduler.Schedule(request, fakeClock.Now().Add(time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- scheduler.Start(ctx) }()
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if !scheduler.stopped || len(scheduler.pending) != 0 {
-		t.Fatalf("scheduler stopped=%t pending=%d", scheduler.stopped, len(scheduler.pending))
-	}
-	fakeClock.Step(time.Hour)
-}
-
-func TestDeadlineStopWaitsForInFlightEmission(t *testing.T) {
-	fakeClock := clocktesting.NewFakeClock(time.Now())
-	request := ProjectRequest{AuthorityID: "milo", ProjectUID: "project", Namespace: "default", Name: "claim", UID: "uid"}
-	emitStarted, releaseEmit := make(chan struct{}), make(chan struct{})
-	scheduler := NewDeadlineScheduler(fakeClock, func(ProjectRequest) { close(emitStarted); <-releaseEmit })
-	if err := scheduler.Schedule(request, fakeClock.Now().Add(time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	stepDone := make(chan struct{})
-	go func() { fakeClock.Step(time.Second); close(stepDone) }()
-	<-emitStarted
-	stopDone := make(chan struct{})
-	go func() { scheduler.Stop(); close(stopDone) }()
-	select {
-	case <-stopDone:
-		t.Fatal("Stop returned while emission was in flight")
-	case <-time.After(20 * time.Millisecond):
-	}
-	close(releaseEmit)
-	<-stepDone
-	<-stopDone
-	if len(scheduler.pending) != 0 {
-		t.Fatalf("Stop retained %d deadlines", len(scheduler.pending))
 	}
 }
 

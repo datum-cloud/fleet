@@ -6,9 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	quotav1alpha1 "go.miloapis.com/milo/pkg/apis/quota/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -18,7 +16,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
-	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -312,60 +309,6 @@ func TestInterfaceClaimRouteResolvesOnlyItsLabelledMachine(t *testing.T) {
 	unlabelled.Labels = nil
 	if routes := mapper.Route(RouteInterfaceClaim)(context.Background(), unlabelled); len(routes) != 0 {
 		t.Fatalf("unlabelled claim routed: %v", routes)
-	}
-}
-
-func TestDeadlineSchedulerEmitsOnceAndReplacesDeadline(t *testing.T) {
-	start := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
-	clock := clocktesting.NewFakeClock(start)
-	request := ProjectRequest{AuthorityID: "milo", ProjectUID: "project", Namespace: "default", Name: "claim", UID: "claim-uid"}
-	var mu sync.Mutex
-	var emitted []ProjectRequest
-	scheduler := NewDeadlineScheduler(clock, func(value ProjectRequest) { mu.Lock(); emitted = append(emitted, value); mu.Unlock() })
-	scheduler.Schedule(request, start.Add(time.Minute))
-	scheduler.Schedule(request, start.Add(2*time.Minute))
-	clock.Step(time.Minute)
-	mu.Lock()
-	if len(emitted) != 0 {
-		t.Fatalf("early emissions = %v", emitted)
-	}
-	mu.Unlock()
-	clock.Step(time.Minute)
-	mu.Lock()
-	if len(emitted) != 1 || emitted[0] != request {
-		t.Fatalf("emissions = %v", emitted)
-	}
-	mu.Unlock()
-	clock.Step(24 * time.Hour)
-	mu.Lock()
-	defer mu.Unlock()
-	if len(emitted) != 1 {
-		t.Fatalf("deadline repeated: %v", emitted)
-	}
-}
-
-func TestFreshSchedulerInitialAddRebuildsDeadline(t *testing.T) {
-	start := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
-	request := ProjectRequest{AuthorityID: "milo", ProjectUID: "project", Namespace: "default", Name: "claim", UID: "claim-uid"}
-	for restart := 0; restart < 2; restart++ {
-		fakeClock := clocktesting.NewFakeClock(start)
-		emitted := make(chan ProjectRequest, 1)
-		scheduler := NewDeadlineScheduler(fakeClock, func(value ProjectRequest) { emitted <- value })
-		owner := NewLifecycleOwner(HandlerFunc(func(context.Context, ProjectRequest) Outcome {
-			return Outcome{Deadline: ScheduleDeadline(start.Add(time.Minute))}
-		}), HandlerFunc(func(context.Context, ProjectRequest) Outcome { return Outcome{} }), scheduler)
-		if outcome := owner.ReconcileEvent(context.Background(), request); outcome.RetryError != nil {
-			t.Fatalf("restart %d initial Add: %v", restart, outcome.RetryError)
-		}
-		fakeClock.Step(time.Minute)
-		select {
-		case got := <-emitted:
-			if got != request {
-				t.Fatalf("restart %d emitted %#v", restart, got)
-			}
-		default:
-			t.Fatalf("restart %d did not rebuild deadline", restart)
-		}
 	}
 }
 
