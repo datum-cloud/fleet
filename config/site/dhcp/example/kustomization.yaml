@@ -7,7 +7,8 @@ kind: Kustomization
 resources:
   - ../../redfish/services
   - base.yaml
-  - enrollment.yaml
 components:
   - ../feed
   - ../component
+patches:
+  - path: enrollment.yaml

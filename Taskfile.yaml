@@ -12,7 +12,7 @@ tasks:
       - ./hack/boot-network/kea-lab.sh
 
   multiplane:acceptance:
-    desc: Fresh local Milo/Karmada/kro/PXE acceptance, every service installed by per-cluster Flux from the checkout, in the task-owned Colima profile (exit 0 pass, 1 fail, 2 preflight, 3 blocked, 4 timeout).
+    desc: Fresh local Milo/Karmada/PXE acceptance, every service installed by per-cluster Flux from the checkout, in the task-owned Colima profile (exit 0 pass, 1 fail, 2 preflight, 3 blocked, 4 timeout).
     env:
       # Explicit opt-in for the documented reversible inotify adjustment inside the task VM only.
       FLEET_MULTIPLANE_INOTIFY: '1024'

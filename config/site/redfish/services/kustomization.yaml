@@ -1,71 +1,156 @@
-# Redfish-mode shared site services: the shared services plus the lab BMC
-# (DMTF Redfish Interface Emulator with the lab-only libvirt adapter). Only
-# the runtime and the BMC hold the libvirt socket; workers hold neither.
+# Redfish-mode site: the shared site Pod with its site process switched to
+# the Redfish workers, plus the lab BMC (DMTF Redfish Interface Emulator
+# with the lab-only libvirt adapter) and the report relay as containers of
+# the same Pod. Only the runtime and the BMC hold the libvirt socket; the
+# site process reaches the lab hardware only through Redfish. It reads each
+# Device's own BMC credential Secret in fleet-site-credentials; there is no
+# shared credential.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../../services
   - bmc.yaml
+  - enrollment.yaml
 patches:
-  - target: {kind: Deployment, name: fleet-site-runtime}
+  - target: {kind: Deployment, name: fleet-site}
     patch: |-
-      apiVersion: apps/v1
-      kind: Deployment
-      metadata: {name: fleet-site-runtime, namespace: fleet-site}
-      spec:
-        template:
-          spec:
-            containers:
-              - name: libvirt
-                env:
-                  - {name: FLEET_SITE_PROVIDER, value: redfish}
-                volumeMounts:
-                  - {name: state, mountPath: /var/lib/fleet-lab/disks, subPath: lab-disks}
-                  - {name: state, mountPath: /var/lib/fleet-lab-console, subPath: lab-console}
-                  # The lab BMC's fetched virtual media, attached to guests
-                  # as CD-ROMs at the path the BMC wrote them.
-                  - {name: state, mountPath: /var/lib/fleet-lab-media, subPath: lab-media, readOnly: true}
-              # Lab guests post their first-boot reports to this relay on the
-              # lab bridge, the one address they reach besides the boot
-              # Service. The path to the workstation's central media service
-              # rewrites their addresses, so the relay names each guest's own
-              # address in a PROXY header on the service's relay listener.
-              - name: report-relay
-                image: "${FLEET_SITE_IMAGE}"
-                imagePullPolicy: IfNotPresent
-                command: [fleet-multiplane, report-relay, --listen, "192.168.77.1:28443", --upstream, "${FLEET_MEDIA_HOST}:28444"]
-                securityContext:
-                  runAsUser: 65534
-                  runAsNonRoot: true
-                  allowPrivilegeEscalation: false
-                  readOnlyRootFilesystem: true
-                  capabilities: {drop: [ALL]}
-                resources:
-                  requests: {cpu: 10m, memory: 16Mi}
-                  limits: {memory: 64Mi}
-  - target: {kind: Deployment, name: fleet-site-boot}
-    patch: |-
-      apiVersion: apps/v1
-      kind: Deployment
-      metadata: {name: fleet-site-boot, namespace: fleet-site}
-      spec:
-        template:
-          spec:
-            containers:
-              - name: boot
-                env:
-                  - {name: FLEET_SITE_PROVIDER, value: redfish}
-  - target: {kind: Deployment, name: fleet-site-observer}
-    patch: |-
-      apiVersion: apps/v1
-      kind: Deployment
-      metadata: {name: fleet-site-observer, namespace: fleet-site}
-      spec:
-        template:
-          spec:
-            containers:
-              - name: observer
-                env:
-                  - {name: FLEET_SITE_PROVIDER, value: redfish}
-                  - {name: FLEET_BOOT_ORIGIN, value: "http://${FLEET_BOOT_SERVICE_IP}:8080"}
-                  - {name: FLEET_BOOT_EVIDENCE, value: /var/lib/fleet-boot}
+      - op: test
+        path: /spec/template/spec/containers/0/name
+        value: site
+      - op: replace
+        path: /spec/template/spec/containers/0/env
+        value:
+          - {name: FLEET_SITE_PROVIDER, value: redfish}
+          - {name: FLEET_BOOT_ORIGIN, value: "http://${FLEET_BOOT_SERVICE_IP}:8080"}
+          - {name: FLEET_BOOT_EVIDENCE, value: /var/lib/fleet-boot}
+          - {name: FLEET_REDFISH_CONSOLE, value: /var/lib/fleet-lab-console}
+          - {name: FLEET_SITE_CREDENTIALS_NAMESPACE, value: fleet-site-credentials}
+          - {name: FLEET_SITE_PROJECT, value: provider}
+          - name: FLEET_REDFISH_ENROLLMENT
+            valueFrom:
+              configMapKeyRef: {name: fleet-site-redfish-enrollment, key: enrollment}
+          - {name: HOME, value: /tmp}
+          # The central media service's certificate in PEM, base64 encoded,
+          # or empty where no media service runs. It is public; the site
+          # verifies the service with it.
+          - {name: FLEET_MEDIA_CA, value: "${FLEET_MEDIA_CA}"}
+          # The site's own media service identity: one named Secret.
+          - {name: FLEET_SITE_WORKER_IDENTITY_NAMESPACE, value: fleet-site-worker-identity}
+          # Where the media service sees this site's installed servers post
+          # their first-boot reports from: the lab network, named by the
+          # report relay. Each install reports from its own IPAM address
+          # inside it.
+          - {name: FLEET_MEDIA_REPORT_FROM, value: 192.168.77.0/24}
+          # How installed servers reach the media service: the relay on the
+          # lab bridge.
+          - {name: FLEET_MEDIA_REPORT_ORIGIN, value: "https://192.168.77.1:28443"}
+          # Lab-only fault hook, as in the shared services.
+          - {name: FLEET_LAB_BOOT_WITHHOLD, value: /var/lib/fleet-boot/lab-withhold}
+      # No libvirt socket and no guest disks: Redfish only.
+      - op: replace
+        path: /spec/template/spec/containers/0/volumeMounts
+        value:
+          - {name: boot-evidence, mountPath: /var/lib/fleet-boot}
+          - {name: lab-console, mountPath: /var/lib/fleet-lab-console, readOnly: true}
+          - {name: delivery, mountPath: /etc/fleet-site-delivery, readOnly: true}
+          - {name: api-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+          - {name: tmp, mountPath: /tmp}
+      - op: test
+        path: /spec/template/spec/containers/1/name
+        value: libvirt
+      - op: add
+        path: /spec/template/spec/containers/1/env/-
+        value: {name: FLEET_SITE_PROVIDER, value: redfish}
+      # The lab targets' disks and console captures, and the virtual media
+      # the lab BMC fetched, attached to guests as CD-ROMs at the path the
+      # BMC wrote them.
+      - op: add
+        path: /spec/template/spec/containers/1/volumeMounts/-
+        value: {name: lab-disks, mountPath: /var/lib/fleet-lab/disks}
+      - op: add
+        path: /spec/template/spec/containers/1/volumeMounts/-
+        value: {name: lab-console, mountPath: /var/lib/fleet-lab-console}
+      - op: add
+        path: /spec/template/spec/containers/1/volumeMounts/-
+        value: {name: lab-media, mountPath: /var/lib/fleet-lab-media, readOnly: true}
+      - op: add
+        path: /spec/template/spec/containers/-
+        value:
+          name: bmc
+          image: "${FLEET_BMC_IMAGE}"
+          imagePullPolicy: IfNotPresent
+          args: [serve]
+          env:
+            - {name: FLEET_BOOT_IP, value: "${FLEET_BOOT_SERVICE_IP}"}
+            - {name: FLEET_LIBVIRT_URI, value: "qemu:///system?socket=/run/fleet-libvirt/libvirt-sock"}
+            # Lab targets run only while the runtime publishes this accelerator.
+            - {name: FLEET_LAB_ACCEL, value: "${FLEET_LOCAL_VM_ACCEL}"}
+            - {name: HOME, value: /tmp}
+          ports:
+            - {name: redfish, containerPort: 8443}
+          readinessProbe:
+            httpGet: {path: /redfish/v1/, port: 8443, scheme: HTTPS}
+            periodSeconds: 5
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: libvirt-socket, mountPath: /run/fleet-libvirt}
+            - {name: bmc-state, mountPath: /var/lib/fleet-bmc}
+            - {name: credentials, mountPath: /etc/fleet-bmc-credentials, readOnly: true}
+            - {name: tls, mountPath: /etc/fleet-bmc-tls, readOnly: true}
+            # Virtual media the BMC fetched, verifying the media service
+            # against its CA.
+            - {name: lab-media, mountPath: /var/lib/fleet-lab-media}
+            - {name: media-ca, mountPath: /etc/fleet-bmc-media-ca, readOnly: true}
+            - {name: bmc-tmp, mountPath: /tmp}
+      # Lab guests post their first-boot reports to this relay on the lab
+      # bridge, the one address they reach besides the boot Service. The
+      # path to the workstation's central media service rewrites their
+      # addresses, so the relay names each guest's own address in a PROXY
+      # header on the service's relay listener.
+      - op: add
+        path: /spec/template/spec/containers/-
+        value:
+          name: report-relay
+          image: "${FLEET_SITE_IMAGE}"
+          imagePullPolicy: IfNotPresent
+          command: [fleet-multiplane, report-relay, --listen, "192.168.77.1:28443", --upstream, "${FLEET_MEDIA_HOST}:28444"]
+          securityContext:
+            runAsUser: 65534
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: {name: lab-disks, emptyDir: {}}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: {name: lab-console, emptyDir: {}}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: {name: lab-media, emptyDir: {}}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: {name: bmc-state, emptyDir: {}}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: {name: bmc-tmp, emptyDir: {}}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: {name: credentials, secret: {secretName: fleet-site-bmc-credentials, defaultMode: 0400}}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: {name: tls, secret: {secretName: fleet-site-bmc-tls, defaultMode: 0400}}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: {name: media-ca, secret: {secretName: fleet-site-media-ca, defaultMode: 0400}}

@@ -94,8 +94,8 @@ not be referenced by either production root.
 
 `config/multiplane` and `config/site` are the Flux source for the local
 multi-plane acceptance only: Flux definitions per local cluster, Milo test
-workloads, Karmada and kro releases, the coordination API and the kro site
-graph. The harness stages them into an OCI artifact; see
+workloads, the Karmada release, the coordination API and the site's one
+Deployment. The harness stages them into an OCI artifact; see
 [Flux-reconciled local environment](../docs/operations/gitops.md). They are not
 production roots, and neither production root may reference them.
 

@@ -1,28 +1,29 @@
 # Redfish lab with synchronized DHCP (run.sh --redfish --synced-dhcp). The lab
 # provisioning network keeps its bridge but has no DHCP of its own; Kea, fed by
 # Fleet's reservation feed, is the only DHCP server on it. Kea and its
-# synchronizer run in the runtime Pod because the bridge lives in that Pod's
-# network namespace. The feed runs beside the boot service, as at a site.
+# synchronizer run in the site Pod because the bridge lives in that Pod's
+# network namespace. The site process serves the feed, as at a site.
 # The harness creates the Secrets fleet-site-dhcp-sync and
 # fleet-site-dhcp-feed-tls before this layer reconciles; they are never in Git.
-# enrollment.yaml gives the feed the synced graph's enrollment, whose one
-# expected DHCP instance is lab-kea.
+# enrollment.yaml switches the site's enrollment to synced, with lab-kea as
+# its one expected DHCP instance.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../../services
   - kea.yaml
-  - enrollment.yaml
 components:
   - ../../../dhcp/feed
 patches:
-  - target: {kind: Deployment, name: fleet-site-bmc}
+  - path: enrollment.yaml
+  - target: {kind: Deployment, name: fleet-site}
     patch: |-
+      - op: test
+        path: /spec/template/spec/containers/2/name
+        value: bmc
       - op: add
-        path: /spec/template/spec/containers/0/env/-
+        path: /spec/template/spec/containers/2/env/-
         value: {name: FLEET_LAB_DHCP, value: synced}
-  - target: {kind: Deployment, name: fleet-site-runtime}
-    patch: |-
       - op: add
         path: /spec/template/spec/containers/-
         value:
@@ -46,7 +47,7 @@ patches:
           volumeMounts:
             - {name: dhcp-base, mountPath: /etc/kea-base, readOnly: true}
             - {name: kea-control, mountPath: /var/run/kea}
-            - {name: state, mountPath: /var/lib/kea, subPath: kea-leases}
+            - {name: kea-leases, mountPath: /var/lib/kea}
       - op: add
         path: /spec/template/spec/containers/-
         value:
@@ -54,7 +55,7 @@ patches:
           image: "${FLEET_SITE_IMAGE}"
           imagePullPolicy: IfNotPresent
           # One instance with a fixed name: a restarted Pod reports as the
-          # same instance, so its earlier reports never strand a withdrawal.
+          # same instance.
           command:
             - /usr/local/bin/fleet-dhcp-sync
             - -feed=https://fleet-site-dhcp-feed.fleet-site.svc:8081
@@ -85,7 +86,7 @@ patches:
         value: {name: kea-control, emptyDir: {}}
       - op: add
         path: /spec/template/spec/volumes/-
-        value: {name: dhcp-sync-token, secret: {secretName: fleet-site-dhcp-sync, defaultMode: 0400}}
+        value: {name: kea-leases, emptyDir: {}}
       - op: add
         path: /spec/template/spec/volumes/-
         value: {name: dhcp-feed-ca, secret: {secretName: fleet-site-dhcp-feed-tls, defaultMode: 0400, items: [{key: ca.crt, path: ca.crt}]}}

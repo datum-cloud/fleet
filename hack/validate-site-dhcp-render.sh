@@ -12,13 +12,15 @@ def one(kind, name):
     assert len(found) == 1, (kind, name)
     return found[0]
 assert not [d for d in docs if d["kind"] == "Secret"], "the render must carry no Secret"
-boot = one("Deployment", "fleet-site-boot")["spec"]["template"]["spec"]
-feed = next(c for c in boot["containers"] if c["name"] == "dhcp-feed")
-assert feed["command"][:2] == ["fleet-multiplane", "dhcp-feed"] and "-tls-cert" in feed["command"] and "-tls-key" in feed["command"], feed["command"]
-assert {"name": "state", "mountPath": "/var/lib/fleet-local", "subPath": "journal", "readOnly": True} in feed["volumeMounts"], "the feed reads the store read-only"
-assert feed["command"][feed["command"].index("-delivery-methods") + 1] == "/etc/fleet-site-delivery/methods", "the feed reads the site delivery declaration"
+boot = one("Deployment", "fleet-site")["spec"]["template"]["spec"]
+feed = next(c for c in boot["containers"] if c["name"] == "site")
+assert feed["command"][:2] == ["fleet-multiplane", "site"], feed["command"]
+flags = dict(a.split("=", 1) for a in feed["command"] if a.startswith("--") and "=" in a)
+assert flags["--sync-token-file"] == "/etc/fleet-dhcp/token" and "--tls-cert" in flags and "--tls-key" in flags, feed["command"]
+assert not [v for v in boot["volumes"] if "persistentVolumeClaim" in v], "the site claims no volume"
+assert feed["command"][feed["command"].index("--delivery-methods") + 1] == "/etc/fleet-site-delivery/methods", "the site reads its delivery declaration"
 declared = next(m for m in feed["volumeMounts"] if m["mountPath"] == "/etc/fleet-site-delivery")
-assert declared.get("readOnly") and {"name": declared["name"], "configMap": {"name": "fleet-site-delivery"}} in boot["volumes"], "the feed mounts the declaration read-only"
+assert declared.get("readOnly") and {"name": declared["name"], "configMap": {"name": "fleet-site-delivery"}} in boot["volumes"], "the site mounts the declaration read-only"
 one("ConfigMap", "fleet-site-delivery")
 ref = next(e["valueFrom"]["configMapKeyRef"] for e in feed["env"] if e["name"] == "FLEET_REDFISH_ENROLLMENT")
 enrollment = json.loads(one("ConfigMap", ref["name"])["data"][ref["key"]])
@@ -51,8 +53,8 @@ for pod in (boot, kea["template"]["spec"]):
     for container in pod["containers"]:
         missing = {m["name"] for m in container.get("volumeMounts", [])} - volumes
         assert not missing, (container["name"], missing)
-labels = one("Deployment", "fleet-site-boot")["spec"]["template"]["metadata"]["labels"]
-assert all(labels.get(k) == v for k, v in service["spec"]["selector"].items()), "the feed Service selects the boot Pod"
+labels = one("Deployment", "fleet-site")["spec"]["template"]["metadata"]["labels"]
+assert all(labels.get(k) == v for k, v in service["spec"]["selector"].items()), "the feed Service selects the site Pod"
 budget = one("PodDisruptionBudget", "fleet-site-dhcp")["spec"]["selector"]["matchLabels"]
 assert budget == kea["selector"]["matchLabels"], "the budget covers the Kea Pods"
 print("PASS site DHCP render: %d objects, feed over TLS to the expected instances, Kea pinned behind one UDP 67 load balancer, HTTP boot, no Secret, no pool" % len(docs))

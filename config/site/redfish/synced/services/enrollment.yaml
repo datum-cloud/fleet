@@ -1,5 +1,7 @@
-# The feed's copy of the synced lab enrollment. It must equal the workers'
-# enrollment in ../graph exactly; hack/multiplane/test-redfish.py checks it.
+# The synced lab enrollment, replacing the Redfish lab's static one: a
+# network boot needs a boot address and waits for the site's Kea to apply
+# and later withdraw its reservation. The lab's one Kea instance, lab-kea,
+# is the expected DHCP instance set.
 apiVersion: v1
 kind: ConfigMap
 metadata:

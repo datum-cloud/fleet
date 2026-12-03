@@ -1,6 +1,6 @@
 name: multiplane-acceptance
 # The multi-plane acceptance in CI mode (docs/operations/multiplane.md#ci-mode)
-# on a disposable GitHub-hosted runner: three kind clusters, Milo, Karmada, kro,
+# on a disposable GitHub-hosted runner: three kind clusters, Milo, Karmada,
 # Flux and a privileged libvirt/QEMU site Pod. Both modes run their guests
 # under KVM. It runs on demand,
 # nightly, and on a pull request only when the multiplane-acceptance label is

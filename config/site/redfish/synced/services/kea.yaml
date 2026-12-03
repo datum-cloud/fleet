@@ -1,7 +1,7 @@
 # The lab's base Kea configuration, in the network owner's role: the
 # provisioning subnet on the lab bridge, its gateway and the boot program. It
 # has no pools, so Kea answers only the MACs the reservation feed names. Kea
-# keeps its leases on the site volume as evidence of each answer.
+# keeps its leases in a scratch volume as evidence of each answer.
 apiVersion: v1
 kind: ConfigMap
 metadata:

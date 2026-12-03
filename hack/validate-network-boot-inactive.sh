@@ -7,7 +7,7 @@
 # for boot address claims. Every other root, including every overlay an
 # environment deploys, renders none of them. Each opt-in root must render one,
 # so the list stays exact. No root declares a site's delivery methods: the
-# fleet-site-delivery ConfigMap carries only the environment's substitution,
+# fleet-site-delivery ConfigMap carries only the environment's substitutions,
 # so a site offers nothing, network boot included, until its environment
 # declares it.
 set -euo pipefail
@@ -19,8 +19,6 @@ opt_in=(
   config/site/dhcp/feed
   config/site/dhcp/isolated
   config/site/dhcp/isolated-example
-  config/site/dhcp/producer
-  config/site/redfish/synced/graph
   config/site/redfish/synced/services
 )
 roots=$(find config \( -name kustomization.yaml -o -name kustomization.yml -o -name Kustomization \) -exec dirname {} \; | sort -u)
@@ -80,7 +78,8 @@ def found(doc):
             out.add('Kea server')
         if 'fleet-dhcp-sync' in names or 'fleet-dhcp-sync' in text:
             out.add('reservation synchronizer')
-        if names[:2] == ['fleet-multiplane', 'dhcp-feed'] or 'fleet-multiplane dhcp-feed' in text:
+        # The site process serves the feed once it is given the token.
+        if names[:2] == ['fleet-multiplane', 'site'] and any(a.startswith('--sync-token-file') for a in command):
             out.add('reservation feed')
         for port in c.get('ports') or []:
             if 67 in (port.get('containerPort'), port.get('hostPort')) and port.get('protocol', 'TCP') == 'UDP':
@@ -118,7 +117,8 @@ for root in roots:
         parts |= found(doc)
         if doc.get('kind') == 'ConfigMap' and (doc.get('metadata') or {}).get('name') == 'fleet-site-delivery':
             methods = {**(doc.get('data') or {}), **(doc.get('binaryData') or {})}
-            if methods != {'methods': '${FLEET_SITE_DELIVERY_METHODS}'}:
+            # The dispatch switch beside the methods is the environment's too.
+            if methods != {'methods': '${FLEET_SITE_DELIVERY_METHODS}', 'dispatch': '${FLEET_SITE_DISPATCH}'}:
                 failures.append('%s declares delivery methods %s; only the environment may' % (root, methods))
     if root in opt_in and not parts:
         failures.append('%s is listed as opt in but renders no synchronized DHCP' % root)

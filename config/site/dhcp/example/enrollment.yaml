@@ -1,6 +1,6 @@
-# A synthetic synced enrollment for the render check. An environment supplies
-# the same enrollment its site workers get, naming the StatefulSet's Pods as
-# the expected DHCP instances.
+# A synthetic synced enrollment for the render check, replacing the Redfish
+# lab's static one. An environment supplies its site's enrollment, naming the
+# StatefulSet's Pods as the expected DHCP instances.
 apiVersion: v1
 kind: ConfigMap
 metadata:

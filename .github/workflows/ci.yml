@@ -127,9 +127,6 @@ jobs:
     - run: ./hack/test-standalone-source-id.sh
     - run: ./hack/test-standalone-preflight.sh
     - run: ./hack/test-standalone-build-context.sh
-    - name: Build commissioning member image
-      if: github.event_name == 'pull_request'
-      run: docker build -f build/commissioning-member.Dockerfile .
   # Script self-tests, shell lint and documentation links. None of them builds
   # Go code.
   harness:
@@ -143,7 +140,6 @@ jobs:
       run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ripgrep
     - run: ./hack/test-run-standalone-smoke.sh
     - run: ./hack/validate-site-dhcp-render.sh
-    - run: bash hack/dhcp/validate-producer.sh
     - run: python3 hack/dhcp/staging-proof-test.py
     - run: ./hack/validate-network-boot-inactive.sh
     - run: ./hack/validate-doc-links.sh
