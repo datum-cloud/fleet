@@ -6,8 +6,8 @@ import { assertFixtureMode } from './scripts/fixture-mode';
 
 // The host (staff-portal) loads this remote and provides react / react-dom /
 // react-router / @tanstack/react-query and a few datum-ui subpaths as shared
-// singletons. Unlike cloud-portal, staff-portal runs react-router 7 and
-// shares only five datum-ui subpaths; the rest (data-table, page-title, …)
+// singletons. staff-portal runs react-router 8 (^8.3.1), which the local
+// harness matches, and shares only five datum-ui subpaths; the rest (data-table, page-title, …)
 // are bundled into the plugin.
 //
 // Assets are fetched server-side by staff-portal's asset proxy and served
