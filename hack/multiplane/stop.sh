@@ -8,7 +8,9 @@ prefix=$(cat "$state/prefix")
 bash hack/multiplane/coordinator.sh stop "$state" >/dev/null
 bash hack/multiplane/media-central.sh stop "$state" >/dev/null
 export DOCKER_CONTEXT=${FLEET_MULTIPLANE_DOCKER_CONTEXT:-colima-fleet-acceptance-tcg}
-# The cell node holds the site runtime, journal volume, kro and worker Jobs; the
+# The cell node holds the site Pod, whose site store is its process's
+# memory: stopping the node empties it, so a resumed run cannot show what
+# ran before the stop. The
 # platform node holds the Milo APIs and their etcd volumes; the registry holds
 # the source revisions. Earlier-layout container names are kept for old runs.
 for suffix in vm consumer-a consumer-b provider consumer-a-etcd consumer-b-etcd provider-etcd cell-control-plane platform-control-plane registry; do

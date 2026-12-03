@@ -56,8 +56,8 @@ def meta(name, **kw):
 if 'ocirepositories.source.toolkit.fluxcd.io' in a and 'fleet-gitops' in a:
     print(json.dumps({'metadata': meta('fleet-gitops', generation=1), 'status': {'observedGeneration': 1, 'conditions': [{'type': 'Ready', 'status': ready}], 'lastHandledReconcileAt': handled('fleet-gitops'), 'artifact': {'revision': rev}}})); sys.exit(0)
 if 'kustomizations.kustomize.toolkit.fluxcd.io' in a:
-    names = ['flux-system/fleet-cluster', 'flux-system/fleet-coordination', 'flux-system/fleet-federation', 'flux-system/kro',
-             'flux-system/fleet-site-base', 'flux-system/fleet-site-graph', 'flux-system/fleet-site-services', 'flux-system/fleet-site-dispatch']
+    names = ['flux-system/fleet-cluster', 'flux-system/fleet-coordination', 'flux-system/fleet-federation',
+             'flux-system/fleet-site-base', 'flux-system/fleet-site-services']
     items = [{'metadata': meta(n.split('/')[1], namespace=n.split('/')[0], generation=2), 'spec': {},
               'status': {'lastHandledReconcileAt': handled(n.split('/')[1]), 'observedGeneration': 2, 'lastAppliedRevision': rev, 'conditions': [{'type': 'Ready', 'status': ready, 'reason': 'ReconciliationSucceeded'}]}}
              for n in names]
@@ -101,7 +101,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (s / 'gitops-environment.json').write_text(json.dumps(env))
 
     def ns(**kw):
-        base = dict(state=str(s), root=str(root), revision=1, site='absent', bad_kro_chart=False, drop_site_volume=False, delivery_methods='', purpose='test', cluster=[], timeout=5)
+        base = dict(state=str(s), root=str(root), revision=1, site='absent', delivery_methods='', purpose='test', cluster=[], timeout=5)
         base.update(kw)
         return argparse.Namespace(**base)
 
@@ -116,7 +116,7 @@ with tempfile.TemporaryDirectory() as tmp:
           and not flux.at_revision('flux-system/ipam-apiserver', pushed, pushed) and not flux.at_revision('flux-system/ipam-apiserver', None, pushed))
     check('stage platform revision', flux.stage(ns(revision=1)) == 0)
     cell1 = render(1, 'cell')
-    check('r1 has no site layers', 'name: fleet-site-services' not in cell1 and 'name: fleet-site-dispatch' not in cell1 and 'name: fleet-site-base' in cell1)
+    check('r1 has no site services', 'name: fleet-site-services' not in cell1 and 'name: fleet-site-base' in cell1)
     check('sync source is the run registry', 'url: oci://fleet-mp-0000abcd-registry:5000/fleet-gitops' in cell1 and 'tag: local' in cell1)
     check('controllers pinned by digest', 'ghcr.io/fluxcd/source-controller@sha256:' in cell1)
     check('unused controllers removed', 'image-automation-controller' not in cell1 and 'source-watcher' not in cell1)
@@ -124,19 +124,18 @@ with tempfile.TemporaryDirectory() as tmp:
     check('hub environment beside the Karmada kubeconfig', 'name: fleet-environment\n  namespace: karmada-system' in hub1 and 'name: fleet-environment\n  namespace: flux-system' in hub1)
     check('stage dispatch revision', flux.stage(ns(revision=3, site='dispatch')) == 0)
     cell3 = render(3, 'cell')
-    check('dispatch revision carries the site', 'FLEET_SITE_DISPATCH: "true"' in cell3 and 'path: ./config/site/instance' in cell3 and 'FLEET_SCOPED_ASSET' not in cell3
+    check('dispatch revision carries the site', 'FLEET_SITE_DISPATCH: "true"' in cell3 and 'FLEET_SCOPED_ASSET' not in cell3
           and 'path: ./config/site/services' in cell3 and ('FLEET_BOOT_SERVICE_IP: %s\n' % flux.BOOT_SERVICE_IP) in cell3.replace('"', ''))
     # Flux replaces an undefined variable with an empty string, which would give
     # the boot Service a random ClusterIP: every substituted variable must be defined.
     import re
     env_keys = set(re.findall(r'^  (FLEET_[A-Z_]+): ', cell3, re.M))
     used = set()
-    for layer in ('config/site/services', 'config/site/instance'):
+    for layer in ('config/site/services',):
         for f in (root / layer).glob('*.yaml'):
             used |= set(re.findall(r'\$\{(FLEET_[A-Z_]+)\}', f.read_text()))
     check('substituted variables defined', used and used <= env_keys, str(sorted(used - env_keys)))
     check('site accelerator is the run parameter, TCG by default', 'FLEET_LOCAL_VM_ACCEL: tcg\n' in cell3.replace('"', ''))
-    check('graph uses no Flux variables', not re.findall(r'\$\{FLEET_', (root / 'config/site/graph/rgd.yaml').read_text()))
     check('stage off revision', flux.stage(ns(revision=2, site='off')) == 0 and 'FLEET_SITE_DISPATCH: "false"' in render(2, 'cell'))
     def declared(rev):
         found = re.search(r'^  FLEET_SITE_DELIVERY_METHODS: "?([A-Za-z0-9+/=]+)"?$', render(rev, 'cell'), re.M)
@@ -147,17 +146,8 @@ with tempfile.TemporaryDirectory() as tmp:
     flux.stage(ns(revision=8, site='dispatch'))
     check('a declaration is kept by later revisions', declared(7) == media and declared(8) == media)
     expect_exit('a declaration must be a list', lambda: flux.stage(ns(revision=10, site='off', delivery_methods='{"method":"NetworkBoot"}')), '--delivery-methods must be a JSON list of offers')
-    flux.stage(ns(revision=4, site='dispatch', bad_kro_chart=True))
-    check('bad chart revision patches only kro', flux.MISSING_DIGEST in render(4, 'cell') and flux.KRO_CHART_DIGEST not in render(4, 'cell'))
-    def kro_timeout(revision):
-        docs = [d for d in render(revision, 'cell').split('\n---\n') if 'kind: Kustomization\n' in d and re.search(r'^  name: kro$', d, re.M)]
-        return re.findall(r'^  timeout: (\S+)$', docs[0], re.M) if len(docs) == 1 else docs
-    check('bad chart revision shortens only the kro health timeout', kro_timeout(4) == [flux.FAIL_CLOSED_TIMEOUT] and kro_timeout(3) == ['3m'],
-          '%s %s' % (kro_timeout(4), kro_timeout(3)))
-    flux.stage(ns(revision=6, site='dispatch', drop_site_volume=True))
-    check('volume removal revision', '$patch: delete' in render(6, 'cell') and 'fleet-site-state' in render(6, 'cell'))
     sums = (s / 'gitops' / 'r3.SHA256SUMS').read_text()
-    check('content sums cover checkout config', 'config/site/graph/rgd.yaml' in sums and 'environment/cell/environment.yaml' in sums)
+    check('content sums cover checkout config', 'config/site/services/services.yaml' in sums and 'environment/cell/environment.yaml' in sums)
     check('no credentials or Secrets staged', 'kind: Secret' not in cell3 + hub1)
 
     # A retained credential anywhere in the source refuses the revision.
@@ -166,9 +156,9 @@ with tempfile.TemporaryDirectory() as tmp:
     (s / 'provider' / 'tokens.csv').write_text(secret + ',bootstrap,bootstrap,system:masters\n')
     leaky = tmp / 'leaky'
     shutil.copytree(root / 'config', leaky / 'config')
-    (leaky / 'config/site/instance/leak.yaml').write_text('# ' + secret + '\n')
+    (leaky / 'config/site/services/leak.yaml').write_text('# ' + secret + '\n')
     expect_exit('stage refuses a retained token', lambda: flux.stage(ns(revision=9, root=str(leaky))), 1)
-    (leaky / 'config/site/instance/leak.yaml').write_text('apiVersion: v1\nkind: Secret\nmetadata: {name: x}\n')
+    (leaky / 'config/site/services/leak.yaml').write_text('apiVersion: v1\nkind: Secret\nmetadata: {name: x}\n')
     expect_exit('stage refuses a Secret manifest', lambda: flux.stage(ns(revision=9, root=str(leaky))), 1)
     os.environ['FLUX_FAKE'] = '1'
     tampered = s / 'flux-tools' / 'install.yaml'
@@ -242,7 +232,7 @@ for bad in ({'lastAppliedRevision': 'local@sha256:r2'}, {'observedGeneration': 3
     except ValueError:
         pass
 
-# Ownership audit: one Flux layer per shared object, kro only for workers.
+# Ownership audit: one Flux layer per shared object, and nothing else in the site.
 def world(**faults):
     inv = {k: list(v) for k, v in flux.LAYER_INVENTORY.items()}
     base_inv = []
@@ -251,26 +241,20 @@ def world(**faults):
         objects[(kind, ns, name)] = {'metadata': {'name': name, 'uid': 'u-' + name, 'labels': {'kustomize.toolkit.fluxcd.io/name': layer}}}
         if layer == 'fleet-site-base':
             base_inv.append('%s_%s_x_%s' % (ns or '', name, kind))
-    worker = 'w-op-' + 'a' * 40
-    for kind, ns in flux.WORKER_KINDS:
-        objects[(kind, ns, worker)] = {'metadata': {'name': worker, 'uid': 'k-' + kind, 'labels': {'kro.run/node-id': kind, 'app.kubernetes.io/managed-by': 'kro'}}}
-    if faults.get('kro_deployment'):
-        objects[('deployments', 'fleet-site', 'fleet-site-boot')]['metadata']['labels']['kro.run/node-id'] = 'boot'
-    if faults.get('flux_job'):
-        objects[('jobs', 'fleet-site', worker)]['metadata']['labels']['kustomize.toolkit.fluxcd.io/name'] = 'fleet-site-services'
+    if faults.get('unlabelled_deployment'):
+        objects[('deployments', 'fleet-site', 'fleet-site')]['metadata']['labels'] = {}
     if faults.get('job_in_inventory'):
-        inv['flux-system/fleet-site-services'] = sorted(inv['flux-system/fleet-site-services'] + ['fleet-site_%s_batch_Job' % worker])
-    if faults.get('kro_configmap'):
-        objects[('configmaps', 'fleet-site', 'kro-extra')] = {'metadata': {'name': 'kro-extra', 'uid': 'x', 'labels': {'kro.run/node-id': 'extra'}}}
+        inv['flux-system/fleet-site-services'] = sorted(inv['flux-system/fleet-site-services'] + ['fleet-site_w-op-x_batch_Job'])
     if faults.get('pvc_in_services'):
         inv['flux-system/fleet-site-services'] = sorted(inv['flux-system/fleet-site-services'] + ['fleet-site_fleet-site-state__PersistentVolumeClaim'])
     if faults.get('missing_service'):
         del objects[('services', 'fleet-site', 'fleet-site-boot')]
     if faults.get('manual_job'):
         objects[('jobs', 'fleet-site', 'manual')] = {'metadata': {'name': 'manual', 'uid': 'm', 'labels': {}}}
-    deps = {'flux-system/fleet-site-base': ['fleet-coordination'] + (['kro'] if faults.get('base_on_kro') else []),
-            'flux-system/fleet-site-services': ['fleet-site-base'], 'flux-system/fleet-site-graph': ['kro', 'fleet-site-base'],
-            'flux-system/fleet-site-dispatch': ['fleet-site-graph', 'fleet-site-services', 'fleet-federation']}
+    if faults.get('manual_claim'):
+        objects[('persistentvolumeclaims', 'fleet-site', 'manual')] = {'metadata': {'name': 'manual', 'uid': 'c', 'labels': {}}}
+    deps = {'flux-system/fleet-site-base': ['fleet-coordination'],
+            'flux-system/fleet-site-services': ['fleet-federation'] if faults.get('services_without_base') else ['fleet-site-base', 'fleet-federation']}
     ks = {n: {'inventory': inv.get(n, base_inv if n == 'flux-system/fleet-site-base' else []), 'dependsOn': [{'name': d} for d in deps.get(n, [])]}
           for n in list(flux.LAYER_INVENTORY) + ['flux-system/fleet-site-base']}
     return objects, {'cell': {'kustomizations': ks}, 'hub': {'kustomizations': {}}, 'platform': {'kustomizations': {}}}
@@ -298,8 +282,8 @@ def audit(**faults):
 
 
 record, problems = audit()
-check('ownership audit passes a single-writer site', problems == [] and len(record['kroWrittenObjects']) == 4, str(problems))
-for fault in ('kro_deployment', 'flux_job', 'job_in_inventory', 'kro_configmap', 'pvc_in_services', 'missing_service', 'manual_job', 'base_on_kro'):
+check('ownership audit passes a single-writer site', problems == [] and len(record['sharedObjects']) == len(flux.SHARED), str(problems))
+for fault in ('unlabelled_deployment', 'job_in_inventory', 'pvc_in_services', 'missing_service', 'manual_job', 'manual_claim', 'services_without_base'):
     check('ownership audit rejects ' + fault, audit(**{fault: True})[1] != [])
 
 if failures:

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Ordered virtual media acceptance phases (run.sh --redfish --virtual-media).
-# The same allocator, Karmada, kro and Flux path as acceptance-redfish.sh; the
-# worker delivers the installer as virtual media through the lab BMC's
+# The same allocator, Karmada and Flux path as acceptance-redfish.sh; the
+# site process delivers the installer as virtual media through the lab BMC's
 # Redfish VirtualMedia and the central media service, and the installed OS
 # posts its report there at first boot. Each phase is bounded and recorded;
 # the first failure stops the run.
@@ -38,7 +38,7 @@ run media-offered 600
 # An installer download by tag, not digest, is refused at admission.
 run media-unpinned 600
 # Dispatch is a source revision the cell's Flux reconciles, as in the
-# Redfish suite; kro then creates a worker Job per delivered operation.
+# Redfish suite; the site process then runs each delivered operation.
 ph dispatch 900 python3 hack/multiplane/flux.py publish "$state" --revision "$(next_revision)" --site dispatch --purpose 'enable dispatch' --cluster cell --timeout 600
 # The first install's report carries another token: it is held.
 md arm-corrupt-token 120

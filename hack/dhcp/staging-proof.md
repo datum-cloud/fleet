@@ -112,7 +112,7 @@ reported as T1 renewal. The runner does not implement either renewal assertion.
 A complete runner still needs reviewed synthetic emulator packaging, isolated
 relay/client return routing, and real admission orchestration:
 `fleet-multiplane admit-install -config <private-config>` must use
-`Allocator.Install` and custody delivery; then `fleet-multiplane site-worker`
+`Allocator.Install` and custody delivery; then `fleet-multiplane site`
 must consume the real delivered handoff. Do not invoke a unit admission helper,
 `lab open -address`, manual reservations or fake installer completion. The
 repository's state-only `fake_virsh.py` can model BMC effects but does not prove

@@ -10,11 +10,6 @@ never the BMC credential, boot capabilities or request bodies.
   baseline            snapshot target B and the BMC audit before any operation
   discovery-faults    real emulator: read-only discovery with good/wrong
                       credentials, identity mismatch and a hidden ResetType
-  arm-lost-response   one-shot: withhold the response to target A's second
-                      effective On (the disk boot of the first install)
-  lost-response       stop the worker while that On awaits its response;
-                      the replacement observed the target instead of repeating it
-  bmc-interrupt       delete the BMC Pod mid-installer; the guest keeps running
   isolation           target B untouched, target A disk verifiably zeroed
   ipam-watch          synced DHCP only, in the background for the whole run:
                       sample IPAM's claims and allocations in the provider
@@ -36,7 +31,7 @@ import sys
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import harness  # noqa: E402  (site store layout)
+import harness  # noqa: E402  (site store view)
 
 SITE = 'fleet-site'
 TARGET_A = {'system': 'System-1', 'uuid': '7f3d0c2e-1a5b-4c6d-8e9f-0a1b2c3d4e0a', 'domain': 'fleet-lab-target-a', 'disk': '/var/lib/fleet-lab/disks/target-a.raw'}
@@ -80,11 +75,11 @@ def kget(s, *args):
 
 
 def runtime(s, *command, check=True):
-    return kubectl(s, '-n', SITE, 'exec', 'deploy/fleet-site-runtime', '-c', 'libvirt', '--', *command, check=check, timeout=180)
+    return kubectl(s, '-n', SITE, 'exec', 'deploy/fleet-site', '-c', 'libvirt', '--', *command, check=check, timeout=180)
 
 
 def bmc(s, *command, check=True):
-    return kubectl(s, '-n', SITE, 'exec', 'deploy/fleet-site-bmc', '-c', 'bmc', '--', *command, check=check)
+    return kubectl(s, '-n', SITE, 'exec', 'deploy/fleet-site', '-c', 'bmc', '--', *command, check=check)
 
 
 def write(path, value):
@@ -108,11 +103,8 @@ def mutating(entries, system=None):
 
 def journal(s, pending_ok=False):
     """The Device's journaled operations, sanitized: UID, fence, kind and steps."""
-    # pending_ok: before the first worker raises the fence there is no state yet.
-    def run(*command):
-        r = runtime(s, *command, check=False)
-        return r.returncode, r.stdout
-    store, results = harness.read_site_store(run)
+    # pending_ok: before the site raises the fence there is no state yet.
+    store, results = harness.site_store(s)
     if store is None and not pending_ok:
         die('the site store holds no state for the Device')
     return harness.sanitized_operations(store, results, redfish=True)
@@ -223,9 +215,8 @@ def enroll(s):
     kubectl(s, '-n', SITE, 'create', 'secret', 'generic', 'fleet-site-media-ca', '--from-file=ca.crt=%s' % (d / 'media-tls.crt'))
     if synced(s):
         enroll_dhcp(s, d)
-    # The site worker's own media service identity, one Secret per site
-    # worker identity, apart from every BMC credential; and another site's,
-    # which no worker here may read.
+    # The site's own media service identity, one Secret, apart from every
+    # BMC credential; and another site's, which this site may not read.
     if kubectl(s, 'get', 'namespace', IDENTITY, check=False).returncode != 0:
         kubectl(s, 'create', 'namespace', IDENTITY)
     for name, files in ((IDENTITY_SECRET, 'media-worker'), (IDENTITY_SECRET + '-another-cell', 'media-worker-other')):
@@ -233,10 +224,10 @@ def enroll(s):
     # One credential Secret per Device, by the BMC discovery contract.
     if kubectl(s, 'get', 'namespace', CREDENTIALS, check=False).returncode != 0:
         kubectl(s, 'create', 'namespace', CREDENTIALS)
-    # The enrollment this run's workers get: the synced graph's, with its
-    # expected DHCP instance, under --synced-dhcp.
-    graph = 'config/site/redfish/synced/graph/kustomization.yaml' if synced(s) else 'config/site/redfish/graph/kustomization.yaml'
-    enrollment = json.loads(next(l for l in pathlib.Path(graph).read_text().splitlines() if l.strip().startswith("value: '{")).split("'")[1])
+    # The enrollment this run's site gets: the synced one, with its expected
+    # DHCP instance, under --synced-dhcp.
+    source = 'config/site/redfish/synced/services/enrollment.yaml' if synced(s) else 'config/site/redfish/services/enrollment.yaml'
+    enrollment = json.loads(next(l for l in pathlib.Path(source).read_text().splitlines() if l.strip().startswith("enrollment: '{")).split("'")[1])
     # The boot NIC is a Device inventory fact; the lab's VM definitions
     # record it.
     lab_macs = {t['system']: t['mac'] for t in json.loads(pathlib.Path('hack/redfish-lab/targets.json').read_text())}
@@ -244,7 +235,7 @@ def enroll(s):
     for target in enrollment['targets']:
         namespace, name = target['device'].split('/')
         # The Secret's name derives from the Device (site.CredentialSecretName),
-        # so each worker can be granted get on exactly its Device's.
+        # so the site reads exactly the Secret of the Device an assignment names.
         secret = {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': credential_name(target['device']), 'namespace': CREDENTIALS, 'labels': {'fleet.datumapis.com/bmc-credential': 'true'},
                   'annotations': {'fleet.datumapis.com/device-project': 'provider', 'fleet.datumapis.com/device-namespace': namespace, 'fleet.datumapis.com/device-name': name}},
                   'stringData': {'username': (d / 'bmc-username').read_text().strip(), 'password': (d / 'bmc-password.token').read_text().strip(), 'tlsPublicKeySHA256': pin}}
@@ -261,7 +252,7 @@ def enroll(s):
         'password': 'synthetic random 256-bit value generated per run; never recorded or committed',
         'transport': 'Redfish over TLS to the fixed BMC Service %s:8443, pinned to a key generated per run (lab seam: one key for both lab targets)' % BMC_IP,
         'pin': pin,
-        'readers': ['lab BMC adapter (server side)', 'per-operation Redfish worker Pods (client side, own Device only)'],
+        'readers': ['lab BMC adapter (server side)', 'the site process (client side, the Device an assignment names)'],
         'enrollment': enrollment,
         'labTargets': json.loads(pathlib.Path('hack/redfish-lab/targets.json').read_text())})
     print('redfish-enroll: synthetic per-Device BMC credentials and the lab BMC TLS key created in the cell; not part of any source revision')
@@ -271,7 +262,7 @@ def baseline(s):
     # Read target B through the BMC once so the adapter defines it, as any
     # discovery would, then record its untouched state.
     for _ in range(60):
-        if kubectl(s, '-n', SITE, 'get', 'deployment', 'fleet-site-bmc', '-o', 'jsonpath={.status.availableReplicas}', check=False).stdout == '1':
+        if kubectl(s, '-n', SITE, 'get', 'deployment', 'fleet-site', '-o', 'jsonpath={.status.availableReplicas}', check=False).stdout == '1':
             break
         time.sleep(2)
     record = {'observedAt': now(), 'targetB': {'diskSHA256': disk_sha(s, TARGET_B['disk']), 'qemuStarts': qemu_starts(s, TARGET_B['domain']),
@@ -357,103 +348,6 @@ def discovery_faults(s):
                                                                'auditRequests': len(window), 'mutatingRequests': 0,
                                                                'rejectedRequests': sum(1 for e in window if e['principal'] == 'rejected')})
     print('redfish-discovery-faults: real emulator discovery selected each enrolled System exactly; wrong credential, swapped or unknown identity and an unadvertised ResetType were refused with GETs only; a TLS key other than the pin reached no request')
-
-
-def arm_lost_response(s):
-    # The installer phase is about a minute under TCG and carries the worker
-    # Pod, Job and BMC interruptions; the disk boot's On carries this fault.
-    out = bmc(s, 'python3', '/opt/fleet-lab/fleet_lab_adapter.py', 'fault', 'drop-response', TARGET_A['system'], 'On', '45', '1').stdout
-    (s / 'redfish-lost-response-armed').write_text(now() + '\n')
-    print('redfish-arm-lost-response: one-shot fault armed: the second effective On for System-1 (the disk boot) withholds its response for 45s (client timeout 20s): %s' % out.strip())
-
-
-def lost_response(s):
-    # The site journals disk-power-on before it sends On. While that step is
-    # only Intended and the BMC withholds the On response, the worker Pod is
-    # stopped: it stores no result, and its replacement must observe that the
-    # boot began instead of sending On again. A worker whose request timed out
-    # first stores OutcomeUnknown, which this step reports as a failure.
-    name = (s / 'install-handoff').read_text().strip()
-    deadline = time.monotonic() + 900
-    record = None
-    while time.monotonic() < deadline:
-        ops = installs(s)
-        if len(ops) == 1 and ops[0]['phase']:
-            die('the install stored result %s before its worker could be stopped mid-request' % ops[0]['phase'])
-        if len(ops) == 1 and done(ops[0], 'disk-power-on'):
-            die('the disk boot On completed before its worker could be stopped mid-request')
-        if len(ops) == 1 and ['disk-power-on', 'Intended'] in ops[0]['steps']:
-            live = [p for p in kget(s, '-n', SITE, 'get', 'pods', '-l', 'fleet.datumapis.com/handoff=' + name)['items']
-                    if p['status'].get('phase') == 'Running' and not p['metadata'].get('deletionTimestamp')]
-            if len(live) == 1:
-                kubectl(s, '-n', SITE, 'delete', 'pod', live[0]['metadata']['name'], '--wait=false')
-                record = {'stoppedAt': now(), 'stoppedPodUID': live[0]['metadata']['uid'], 'journaledAtStop': 'disk-power-on Intended',
-                          'stop': 'worker Pod deleted (SIGTERM) while its On request awaited the withheld response'}
-                break
-        time.sleep(0.5)
-    if not record:
-        die('the disk boot On was never in flight with one running worker')
-    fired = []
-    for _ in range(120):
-        fired = [e for e in audit(s) if e.get('fault') == 'drop-response-after-effect']
-        if fired:
-            break
-        time.sleep(2)
-    if len(fired) != 1:
-        die('the lost-response fault did not fire exactly once')
-    record.update(faultRecordedAt=fired[0]['at'], faultedRequest={k: fired[0].get(k) for k in ('method', 'path', 'resetType', 'effect', 'status')})
-    # The replacement worker found disk-power-on journaled but not done and
-    # observed the boot instead of sending On again.
-    for _ in range(300):
-        ops = installs(s)
-        if len(ops) == 1 and done(ops[0], 'disk-power-on'):
-            break
-        time.sleep(2)
-    ops = installs(s)
-    # The commissioning's burn-in boot came before this install.
-    ons = [e for e in mutating(commission_audit(s), TARGET_A['system']) if e.get('resetType') == 'On' and e.get('effect', '').startswith('started')]
-    journaled = power_ons(ops[0]) if len(ops) == 1 else {}
-    if len(ops) != 1 or not done(ops[0], 'disk-power-on') or len(ons) != 2 or journaled != {'installer': 'Done', 'disk': 'Done'}:
-        die('recovery after the lost response repeated or did not observe the boot: %d effective On requests, journaled power-on %s' % (len(ons), journaled))
-    record.update(observedAt=now(), operationID=ops[0]['operation'], fence=ops[0]['fence'], stageAfterRecovery=ops[0]['stage'], phase='disk boot', journaledPowerOn=journaled,
-                  onRequestsToTargetA=len(ons), runningDomains=running(s),
-                  recovery='replacement worker observed PowerState and the consumed one-time override; it did not repeat On')
-    write(s / 'evidence' / 'redfish-lost-response.json', record)
-    print('redfish-lost-response: On took effect but its response was lost; the worker was stopped with the step journaled Intended and stored no result; its replacement observed the running target and did not repeat the effect')
-
-
-def bmc_interrupt(s):
-    ops = []
-    for _ in range(600):
-        ops = installs(s, pending_ok=True)
-        if len(ops) == 1 and ops[0]['stage'] == 'installer-power-on' and TARGET_A['domain'] in running(s):
-            break
-        if len(ops) == 1 and harness.past_installer(ops[0]):
-            die('the installer finished before the BMC could be interrupted: %s' % ops[0]['stage'])
-        time.sleep(0.5)
-    else:
-        die('BMC interruption requires the install mid-installer with target A running')
-    old = kget(s, '-n', SITE, 'get', 'pods', '-l', 'app.kubernetes.io/name=fleet-site-bmc')['items']
-    kubectl(s, '-n', SITE, 'delete', 'pod', '-l', 'app.kubernetes.io/name=fleet-site-bmc', '--grace-period=0', '--force', check=False)
-    new = None
-    for _ in range(180):
-        pods = [p for p in kget(s, '-n', SITE, 'get', 'pods', '-l', 'app.kubernetes.io/name=fleet-site-bmc')['items']
-                if p['metadata']['uid'] not in {o['metadata']['uid'] for o in old} and any(c['type'] == 'Ready' and c['status'] == 'True' for c in p['status'].get('conditions', []))]
-        if pods:
-            new = pods[0]
-            break
-        time.sleep(1)
-    if not new:
-        die('BMC Pod was not replaced')
-    after = installs(s)
-    if TARGET_A['domain'] not in running(s) and not harness.past_installer(after[0]):
-        die('the guest stopped when the BMC was interrupted')
-    write(s / 'evidence' / 'redfish-bmc-interrupt.json', {'observedAt': now(), 'deletedBMCPodUIDs': [o['metadata']['uid'] for o in old], 'replacementBMCPodUID': new['metadata']['uid'],
-                                                          'operationID': ops[0]['operation'], 'fence': ops[0]['fence'], 'stageAtInterrupt': ops[0]['stage'], 'stageAfter': after[0]['stage'],
-                                                          'guestRunningAfter': TARGET_A['domain'] in running(s),
-                                                          'guestStateAfter': runtime(s, 'virsh', '--connect', LIBVIRT, 'domstate', TARGET_A['domain']).stdout.strip(),
-                                                          'note': 'the BMC adapter re-reads NVRAM and libvirt state; the worker tolerates a bounded BMC outage while observing'})
-    print('redfish-bmc-interrupt: lab BMC Pod force-deleted mid-install and replaced; the guest stayed active and the operation stayed unfinished')
 
 
 def isolation(s):
@@ -685,9 +579,11 @@ def dhcp_synced(s):
     if time.time() - at(states[-1]['to']).timestamp() > 60:
         die('the IPAM sampler stopped at %s; its last sample was %s' % (states[-1]['to'], states[-1]['sample']))
 
-    def run(*command, container='libvirt'):
-        return kubectl(s, '-n', SITE, 'exec', 'deploy/fleet-site-runtime', '-c', container, '--', *command, check=False, timeout=120)
-    device = harness.device_dir()
+    def run(*command, container='site'):
+        return kubectl(s, '-n', SITE, 'exec', 'deploy/fleet-site', '-c', container, '--', *command, check=False, timeout=120)
+    # Each admission's boot record, as the site process holds it. The view
+    # leaves out its boot token.
+    boots = ((harness.site_store(s)[0] or {}).get('records') or {}).get('boot') or {}
     # The log also keeps refused contacts, which carry no feed.
     applied = [r for r in (json.loads(l) for l in run('cat', '/var/lib/fleet-boot/dhcp-applied.log').stdout.splitlines() if l.strip()) if not r.get('rejected')]
     if not applied or {r['instance'] for r in applied} != {'lab-kea'}:
@@ -727,9 +623,9 @@ def dhcp_synced(s):
     network_boots = {o['operation'] for o in journal(s) if any(n in ('installer-power-on', 'wipe-power-on') for n, _ in o['steps'])}
     record = {'observedAt': now(), 'bootMAC': mac, 'operations': []}
     for o in ops:
-        boot = run('cat', '%s/boot/%s.json' % (device, o['key'])) if o['key'] else None
+        b = boots.get(o['key']) if o['key'] else None
         entry = {k: o[k] for k in ('kind', 'name', 'phase', 'address')}
-        if boot is None or boot.returncode:
+        if b is None:
             # Admitted but never run at the site, or refused before any
             # effect: no reservation was ever published for it.
             if o['phase'] not in ('Failed', 'Cancelled'):
@@ -737,7 +633,6 @@ def dhcp_synced(s):
             entry['published'] = False
             record['operations'].append(entry)
             continue
-        b = json.loads(boot.stdout)
         if b.get('mac') != mac or b.get('address') != o['address'] or o['snapshotMAC'] != mac:
             die('%s %s published %s at %s, want the inventory boot MAC %s at %s' % (o['kind'], o['name'], b.get('mac'), b.get('address'), mac, o['address']))
         opened = at(b['created'])
@@ -780,7 +675,7 @@ def dhcp_synced(s):
     if any(a in static for a, _ in answered) or any(not first <= tuple(int(x) for x in a.split('.')) <= last for a, _ in answered if a):
         die('Kea leased an address outside the lab IPAM range: %s' % sorted(answered))
     network = runtime(s, 'virsh', '--connect', harness.LIBVIRT_URI, 'net-dumpxml', 'fleet-lab-pxe').stdout
-    dnsmasq = run('sh', '-c', 'for p in /proc/[0-9]*/comm; do cat "$p" 2>/dev/null; done | grep -c dnsmasq; true').stdout.strip()
+    dnsmasq = run('sh', '-c', 'for p in /proc/[0-9]*/comm; do cat "$p" 2>/dev/null; done | grep -c dnsmasq; true', container='libvirt').stdout.strip()
     if '<dhcp' in network or dnsmasq not in ('', '0'):
         die('the lab network still runs its own DHCP')
     record.update(appliedReports=len(applied), keaLeases=len(rows), keaLeasesAttributed=len(granted), labNetworkDHCP=False, dnsmasqProcesses=0,
@@ -808,6 +703,5 @@ def audit_unchanged(s):
 
 if __name__ == '__main__':
     step, state = sys.argv[1], pathlib.Path(sys.argv[2])
-    {'enroll': enroll, 'baseline': baseline, 'discovery-faults': discovery_faults, 'arm-lost-response': arm_lost_response,
-     'lost-response': lost_response, 'bmc-interrupt': bmc_interrupt, 'isolation': isolation,
+    {'enroll': enroll, 'baseline': baseline, 'discovery-faults': discovery_faults, 'isolation': isolation,
      'audit-mark': audit_mark, 'audit-unchanged': audit_unchanged, 'commission-mark': commission_mark, 'ipam-watch': ipam_watch, 'dhcp-synced': dhcp_synced}[step](state)

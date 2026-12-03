@@ -59,7 +59,7 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import harness  # noqa: E402  (site store layout)
+import harness  # noqa: E402  (site store view)
 import redfish_steps as rf  # noqa: E402
 
 SYSTEM = 'System-1'
@@ -70,7 +70,6 @@ QUALIFIED = 'fleet.datumapis.com/qualified-delivery-methods'
 STRAY_SOURCE = '192.168.77.250'
 # The site's report range, as the lab's site workers declare it.
 REPORT_RANGE = '192.168.77.0/24'
-STORE_ROOT = '/var/lib/fleet-local/site'
 LOCAL = 'https://127.0.0.1:%d' % rf.MEDIA_PORT
 # The lab's virtual media phases, shorter than the 15 and 30 minute
 # defaults, as a site may set. A faster runtime, such as a CI runner's
@@ -144,13 +143,13 @@ def window_record(s, operation):
 
 def site_window(s, operation):
     """The site's digests of a window: what the report had to carry."""
-    return json.loads(rf.runtime(s, 'sh', '-c', 'cat %s/devices/*/media/%s.json' % (STORE_ROOT, operation)).stdout)
+    return ((harness.site_store(s)[0] or {}).get('records') or {}).get('media', {})[operation]
 
 
 def read_console(s):
     """Target A's serial console: diagnostics only. Firmware writes bytes
     that are not UTF-8, so it is decoded leniently."""
-    r = subprocess.run(['kubectl', '--kubeconfig', str(s / 'cell-admin.yaml'), '--request-timeout=30s', '-n', rf.SITE, 'exec', 'deploy/fleet-site-runtime', '-c', 'libvirt', '--',
+    r = subprocess.run(['kubectl', '--kubeconfig', str(s / 'cell-admin.yaml'), '--request-timeout=30s', '-n', rf.SITE, 'exec', 'deploy/fleet-site', '-c', 'libvirt', '--',
                         'cat', '/var/lib/fleet-lab-console/target-a.log'], capture_output=True, timeout=180)
     return [l.strip() for l in r.stdout.decode(errors='replace').splitlines()] if r.returncode == 0 else []
 
@@ -161,7 +160,7 @@ def why(s, operation):
     outcomes, and the recent output of the report relay and the central
     media service."""
     console = [l for l in read_console(s) if l.startswith('fleet:')][-6:]
-    relay = rf.kubectl(s, '-n', rf.SITE, 'logs', 'deploy/fleet-site-runtime', '-c', 'report-relay', '--tail', '8', check=False).stdout.strip().splitlines()
+    relay = rf.kubectl(s, '-n', rf.SITE, 'logs', 'deploy/fleet-site', '-c', 'report-relay', '--tail', '8', check=False).stdout.strip().splitlines()
     log = s / 'media-central.log'
     central = log.read_text(errors='replace').strip().splitlines()[-8:] if log.exists() else []
     return '; console %s; report outcomes %s; relay %s; media service %s' % (console, outcomes(s, operation), relay, central)
@@ -404,8 +403,8 @@ def release_proof(s):
             die('the media service served or kept a window: HTTP %s, closed %s' % (answer, w.get('closed')))
         denials.append({'operation': op['metadata']['name'], 'status': int(answer)})
     # No site store record keeps a rendered config medium.
-    kept = rf.runtime(s, 'sh', '-c', 'ls %s/devices/*/mediacfg 2>/dev/null | grep -c json || true' % STORE_ROOT).stdout.strip()
-    if kept not in ('', '0'):
+    kept = ((harness.site_store(s)[0] or {}).get('kept') or {}).get('mediacfg', 0)
+    if kept:
         die('the site store still keeps %s config media' % kept)
     steps = steps_of(s, op_key(settling))
     for step in ('media-window', 'media-insert-boot', 'media-insert-config', 'media-installer-done', 'media-report-verified', 'media-close', 'media-eject-cd1', 'media-eject-cd2', 'media-released'):
@@ -435,12 +434,9 @@ def stale_fence(s):
         if answers != {'unauthenticated': 401, 'anotherSite': 403, 'cellWorker': 409}:
             die('the media service answered %s to window opens it must refuse' % answers)
         refused.append({'operation': op['metadata']['name'], 'fence': op['status']['fence'], 'answers': answers})
-    r = rf.runtime(s, 'fleet-multiplane', 'media-stale', '--device', harness.DEVICE, check=False)
-    if r.returncode != 0 or not r.stdout.startswith('PASS'):
-        die('the site store stale fence probe failed: %s %s' % (r.stdout.strip()[-300:], r.stderr.strip()[-300:]))
-    rf.write(s / 'media-stale.json', {'mediaService': refused, 'siteStore': r.stdout.strip()})
-    print('media-stale-fence: for all %d ended operations the media service refused a window open without a client certificate (401), as another site (403), and as the cell\'s worker at the old fence (409); site store: %s'
-          % (len(refused), r.stdout.strip()))
+    rf.write(s / 'media-stale.json', {'mediaService': refused})
+    print('media-stale-fence: for all %d ended operations the media service refused a window open without a client certificate (401), as another site (403), and as the cell\'s site at the old fence (409)'
+          % len(refused))
 
 
 def evidence(s):
@@ -494,7 +490,7 @@ def evidence(s):
     # records whether the run passed.
     rf.write(s / 'evidence' / 'summary.json', {
         'schemaVersion': 3, 'acceptance': 'evidence-verified', 'suite': 'virtual-media', 'observedAt': now(), 'prefix': (s / 'prefix').read_text().strip(),
-        'qualification': {'nativeMiloProjectAPIs': True, 'actualKarmadaDeliveryAndReflection': True, 'kubernetesJobExecution': True, 'actualKroController': True,
+        'qualification': {'nativeMiloProjectAPIs': True, 'actualKarmadaDeliveryAndReflection': True, 'siteProcessExecution': True, 'persistentVolumes': False,
                           'fluxReconciledServices': True, 'redfishVirtualMedia': 'DMTF Redfish Interface Emulator 1.2.2 + lab-only adapter',
                           'centralMediaService': 'workstation process on loopback', 'firstBootReport': True,
                           'physicalHardware': False, 'physicalBMC': False, 'vendorRedfishQualified': False, 'uefi': False, 'productionAuthority': False},

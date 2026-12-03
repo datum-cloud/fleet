@@ -173,8 +173,7 @@ def main():
                     ('cellHandoffs', lambda: handoffs(state, 'cell-admin.yaml')),
                     ('hubHandoffs', lambda: handoffs(state, 'management-hub.json')),
                     ('karmada', lambda: propagation(state)),
-                    ('workerErrors', lambda: site_logs(state, 'app.kubernetes.io/name=fleet-site-worker')),
-                    ('observerErrors', lambda: site_logs(state, 'app.kubernetes.io/name=fleet-site-observer'))):
+                    ('siteErrors', lambda: site_logs(state, 'app.kubernetes.io/name=fleet-site'))):
         record[key] = section(fn)
     ev = state / 'evidence'
     ev.mkdir(mode=0o700, exist_ok=True)

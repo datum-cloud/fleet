@@ -42,24 +42,12 @@ if tool == 'docker':
         print('fleet-mp-1234abcd-vm' if scenario == 'busy' else 'unrelated'); sys.exit(0)
     if a[:1] == ['run']:
         print('x86_64'); sys.exit(0)
-if tool == 'kubectl' and 'exec' in a and 'deploy/fleet-site-runtime' in a:
-    if a[-1].endswith('/state.json'):
-        stage = os.environ.get('FAKE_STAGE', 'installer-start')
-        if stage == 'commissioned':
-            steps = ['burnin-disk', 'burnin-network', 'burnin-start', 'burnin-verified', 'burnin-network-off', 'burnin-disk-removed']
-            print(json.dumps({'device': 'fleet-provider/synthetic-device-central-01', 'fence': 1, 'stopped': 1,
-                  'journal': [{'operation': 'devicecommissioning.commission-1.1', 'fence': 1, 'step': s, 'state': 'Done', 'at': '2026-01-01T00:00:00Z'} for s in steps]})); sys.exit(0)
-        steps = {'prepared': ['prepare-disk'], 'installer-start': ['prepare-disk', 'installer-network', 'installer-start'],
-                 'disk-start': ['prepare-disk', 'installer-network', 'installer-start', 'installer-verified', 'disk-network-off', 'disk-start']}[stage]
+if tool == 'kubectl' and 'exec' in a and 'deploy/fleet-site' in a:
+    if 'store' in a:
+        steps = ['prepare-disk', 'installer-network', 'installer-start']
         print(json.dumps({'device': 'fleet-provider/synthetic-device-central-01', 'fence': 3, 'stopped': 3,
-              'journal': [{'operation': 'install-op-1', 'fence': 3, 'step': s, 'state': 'Done', 'at': '2026-01-01T00:00:00Z', 'payload': {'note': 'R' * 64}} for s in steps]})); sys.exit(0)
-    if '/vmboot/' in a[-1]:
-        if os.environ.get('FAKE_BOOT_RECORD', 'present') == 'present':
-            print(json.dumps({'operation': 'devicecommissioning.commission-1.1', 'fence': 1, 'receipt': 'r' * 64, 'token': 'T' * 64, 'closed': True, 'mode': 'burnin'}))
-        sys.exit(0)
-    if 'virsh' in a:
-        import hashlib
-        print('fleet-local-' + hashlib.sha256(b'install-op-1').hexdigest()[:16]); sys.exit(0)
+              'journal': [{'operation': 'install-op-1', 'fence': 3, 'step': s, 'state': 'Done', 'at': '2026-01-01T00:00:00Z'} for s in steps],
+              'records': {}, 'results': []})); sys.exit(0)
 # CI mode runs the same read-only host probes on the runner itself (sh -c).
 if tool in ('colima', 'sh'):
     if 'kvm' in a[-1]:
@@ -95,7 +83,7 @@ with tempfile.TemporaryDirectory() as tmp:
         d = pathlib.Path(tempfile.mkdtemp(dir=tmp)); d.chmod(0o700); return d
 
     good_root = tmp / 'good'; (good_root / 'cmd/fleet-multiplane').mkdir(parents=True)
-    markers = ['seed', 'commission', 'allocate', 'admit-install', 'install', 'release', 'release-b', 'reuse', 'coordinator', 'image', 'boot-service', 'boot-denials', 'site-worker', 'site-observer',
+    markers = ['seed', 'commission', 'allocate', 'admit-install', 'install', 'release', 'release-b', 'reuse', 'coordinator', 'image', 'site', 'store', 'boot-denials',
                'admit-install-b', 'recovery-mismatch', 'probe-unallocatable', 'tenant-isolation']
     (good_root / 'cmd/fleet-multiplane/main.go').write_text(' '.join('"%s"' % m for m in markers) + ' multiplane.ErrLocationNotServed "redfish-probe" redfish.NewPinnedClient')
     bad_root = tmp / 'bad'; (bad_root / 'cmd/fleet-multiplane').mkdir(parents=True)
@@ -204,43 +192,13 @@ with tempfile.TemporaryDirectory() as tmp:
         check(name + ' timeout', r.returncode == 4, r.stdout + r.stderr)
         check(name + ' bounded', time.monotonic() - started < 8)
 
-    # Provider observation reads the site store's journal, never step payloads.
+    # Provider observation reads the site's own view of its store.
     obs = state()
-    r = run(['wait-stage', '--state', str(obs), '--stage', 'installer-start', '--timeout', '5'])
-    check('wait-stage observes running installer', r.returncode == 0, r.stdout)
-    seen = json.loads(r.stdout) if r.returncode == 0 else {}
-    check('wait-stage names the operation and its fence', seen.get('operation', {}).get('operation') == 'install-op-1' and seen['operation'].get('fence') == 3
-          and seen['operation'].get('kind') == 'DeviceInstallation', r.stdout)
-    check('wait-stage sanitized', 'R' * 64 not in r.stdout, r.stdout)
-    r = run(['wait-stage', '--state', str(obs), '--stage', 'installer-start', '--timeout', '5'], {'FAKE_STAGE': 'disk-start'})
-    check('wait-stage rejects missed window', r.returncode == 1, r.stdout)
-    r = run(['wait-stage', '--state', str(obs), '--stage', 'installer-start', '--timeout', '2'], {'FAKE_STAGE': 'prepared'})
-    check('wait-stage bounded', r.returncode == 4, r.stdout)
     out = run(['journal', '--state', str(obs)]).stdout
-    check('journal sanitized', 'R' * 64 not in out and 'install-op-1' in out, out)
-    # The commission mark records the one finished commissioning's journal and
-    # boot record as digests; the evidence phase compares them after replay.
-    mark = state()
-    r = run(['commission-mark', '--state', str(mark)])
-    check('commission-mark refuses a store without a finished commissioning', r.returncode == 1, r.stdout)
-    r = run(['commission-mark', '--state', str(mark)], {'FAKE_STAGE': 'commissioned', 'FAKE_BOOT_RECORD': 'missing'})
-    check('commission-mark refuses a commissioning without a boot record', r.returncode == 1, r.stdout)
-    r = run(['commission-mark', '--state', str(mark)], {'FAKE_STAGE': 'commissioned'})
-    recorded = json.loads((mark / 'commission.json').read_text()) if r.returncode == 0 else {}
-    check('commission-mark records the commissioning', recorded.get('operation') == 'devicecommissioning.commission-1.1' and recorded.get('fence') == 1
-          and len(recorded.get('journalSHA256', '')) == 64 and len(recorded.get('bootRecordSHA256', '')) == 64, r.stdout + r.stderr)
-    check('commission-mark evidence holds no boot token', 'T' * 64 not in (mark / 'evidence/commission.json').read_text() if recorded else False)
-    sys.path.insert(0, str(root / 'hack/multiplane'))
-    import harness as h
-    store = {'journal': [{'operation': 'devicecommissioning.c.1', 'fence': 1, 'step': 'burnin-disk-removed', 'state': 'Done', 'at': '2026-01-01T00:00:00Z'}]}
-    before, _ = h.commission_digest(store, lambda op: {'closed': True})
-    replayed = {'journal': [dict(store['journal'][0], at='2026-01-01T00:05:00Z')]}
-    check('a replayed step changes the commission digest', h.commission_digest(replayed, lambda op: {'closed': True})[0] != before)
-    check('a touched boot record changes the commission digest', h.commission_digest(store, lambda op: {'closed': True, 'open': True})[0] != before)
-    check('an unchanged commissioning digests the same', h.commission_digest(store, lambda op: {'closed': True})[0] == before)
+    check('journal reads the site store', 'install-op-1' in out and 'installer-start' in out, out)
     calls = [json.loads(l) for l in trace.read_text().splitlines()]
     check('provider observation only through the cell API', not any(c[0] == 'docker' and 'exec' in c for c in calls)
-          and any(c[0] == 'kubectl' and 'exec' in c and 'deploy/fleet-site-runtime' in c for c in calls))
+          and any(c[0] == 'kubectl' and 'exec' in c and 'deploy/fleet-site' in c and 'store' in c for c in calls))
 
     # Secret scan: every retained credential form is detected and redacted.
     s = state(); (s / 'evidence').mkdir()
@@ -292,21 +250,6 @@ with tempfile.TemporaryDirectory() as tmp:
     s = state()
     check('verify refuses a missing result', run(['verify', '--state', str(s)]).returncode == 1)
 
-    # The installer hold: the watcher suspends a guest whose kernel printed and
-    # reports a guest that printed its receipt first as missed, never held.
-    steps_text = (root / 'hack/multiplane/steps.sh').read_text()
-    watcher = steps_text.split("<<'SH'\n", 1)[1].split('\nSH\n', 1)[0]
-    for name, console, want in (('held', 'Linux version 6.1\n', 'held '), ('missed', 'Linux version 6.1\nFLEET-INSTALLED:' + 'r' * 64 + '\n', 'missed ')):
-        h = pathlib.Path(tempfile.mkdtemp(dir=tmp))
-        (h / 'vm/dev/0123456789abcdef').mkdir(parents=True); (h / 'vm/dev/0123456789abcdef/installer.log').write_text(console)
-        (h / 'bin').mkdir()
-        (h / 'bin/virsh').write_text('#!/bin/sh\nfor a; do last=$a; done\ncase "$3" in list) echo fleet-local-0123456789abcdef ;; suspend) echo "$4" > "%s/suspended" ;; domstate) [ -e "%s/suspended" ] && echo paused || echo running ;; esac\n' % (h, h))
-        (h / 'bin/virsh').chmod(0o755)
-        script = watcher.replace('/var/lib/fleet-local/vm', str(h / 'vm')).replace('/tmp/fleet-installer-hold', str(h / 'hold'))
-        r = subprocess.run(['sh', '-c', script], text=True, capture_output=True, env=dict(os.environ, PATH=str(h / 'bin') + os.pathsep + os.environ['PATH']), timeout=30)
-        result = (h / 'hold').read_text() if (h / 'hold').exists() else ''
-        check('installer hold ' + name, r.returncode == 0 and result.startswith(want + 'fleet-local-0123456789abcdef'), repr(result) + r.stderr[-300:])
-
     # Teardown refuses without passed acceptance, before touching the runtime.
     s = state(); (s / 'prefix').write_text('fleet-mp-0000aaaa\n'); (s / 'evidence').mkdir()
     trace.write_text('')
@@ -333,21 +276,16 @@ with tempfile.TemporaryDirectory() as tmp:
                   and "['DOCKER_CONTEXT'] = 'colima" not in text and "'context','inspect','colima" not in text)
     run_text = (root / 'hack/multiplane/run.sh').read_text()
     check('site binary built for the selected architecture', 'GOARCH="$FLEET_MULTIPLANE_ARCH"' in run_text and 'GOARCH=arm64' not in run_text)
-    check('site accelerator is the run parameter', 'FLEET_LOCAL_VM_ACCEL, value: tcg' not in (root / 'config/site/services/services.yaml').read_text()
-          and '{name: FLEET_LOCAL_VM_ACCEL, value: "${schema.spec.accelerator}"}' in (root / 'config/site/graph/rgd.yaml').read_text()
-          and 'accelerator: "${FLEET_LOCAL_VM_ACCEL}"' in (root / 'config/site/instance/dispatcher.yaml').read_text())
+    services_text = (root / 'config/site/services/services.yaml').read_text()
+    check('site accelerator is the run parameter', 'FLEET_LOCAL_VM_ACCEL, value: tcg' not in services_text
+          and services_text.count('{name: FLEET_LOCAL_VM_ACCEL, value: "${FLEET_LOCAL_VM_ACCEL}"}') == 2)
     runtime_text = (root / 'hack/local-vm/site-runtime').read_text()
-    bmc_text = (root / 'config/site/redfish/services/bmc.yaml').read_text()
+    bmc_text = (root / 'config/site/redfish/services/kustomization.yaml').read_text()
     adapter_text = (root / 'hack/redfish-lab/fleet_lab_adapter.py').read_text()
     check('lab BMC runs targets only under the runtime accelerator', '{name: FLEET_LAB_ACCEL, value: "${FLEET_LOCAL_VM_ACCEL}"}' in bmc_text
           and adapter_text.count('require_accelerator()') == 3 and "('kvm' if ACCEL == 'kvm' else 'qemu')" in adapter_text)
-    redfish_suite = (root / 'hack/multiplane/acceptance-redfish.sh').read_text().splitlines()
-    check('Redfish interruptions land on a held installer', redfish_suite.index('step hold-installer 120') < redfish_suite.index('step dispatch 900')
-          < redfish_suite.index('step interrupt-job 600') < redfish_suite.index('step release-installer 120') < redfish_suite.index('rf lost-response 1200'))
     check('site runtime requires the KVM device and publishes its accelerator', 'kvm) [ -c /dev/kvm ]' in runtime_text and ' *) echo' in runtime_text
           and '"$sock/accelerator"' in runtime_text)
-    check('interrupts land on a held installer in local VM mode', 'step hold-installer' in (root / 'hack/multiplane/acceptance.sh').read_text()
-          and 'step release-installer' in (root / 'hack/multiplane/acceptance.sh').read_text() and "installerHold" in (root / 'hack/multiplane/evidence.py').read_text())
     steps = (root / 'hack/multiplane/steps.sh').read_text()
     evidence = (root / 'hack/multiplane/evidence.py').read_text()
     # The partition marker is counted from real output only: the shell's
@@ -367,11 +305,11 @@ with tempfile.TemporaryDirectory() as tmp:
     for name, text in (('steps', steps), ('evidence', evidence), ('harness', harness.read_text())):
         check('no docker process launch in site execution: ' + name, '-vm' not in text and 'cell.pid' not in text)
     sequence = (root / 'hack/multiplane/acceptance.sh').read_text()
-    order = ['custody-crd-rules', 'import-inert', 'staff-access', 'commission-dispatch', 'commission', 'commission-settle', 'allocate', 'verify-contention', 'tenant-isolation', 'admit-install', 'await-delivery', 'partition', 'hold-installer', 'dispatch', 'interrupt-pod', 'interrupt-job', 'release-installer', 'resume',
-             'worker-rbac', 'partition-readiness', 'heal', 'install', 'install-repeat', 'lifecycle', 'retention',
+    order = ['custody-crd-rules', 'import-inert', 'staff-access', 'commission-dispatch', 'commission', 'commission-settle', 'allocate', 'verify-contention', 'tenant-isolation', 'admit-install', 'await-delivery', 'partition', 'dispatch', 'complete',
+             'partition-readiness', 'heal', 'install', 'install-repeat',
              'reflection-faults', 'release', 'release-status-a',
              'reuse', 'reuse-status', 'delivery-faults', 'deadline-admit', 'machine-delete', 'deadline-hold', 'release-b', 'deadline-settled', 'release-status-b',
-             'rebuild', 'wrong-location', 'boot-denials', 'flux-final', 'evidence']
+             'wrong-location', 'boot-denials', 'flux-final', 'evidence']
     positions = [sequence.find(' ' + name + ' ') for name in order]
     check('acceptance phase order', all(p >= 0 for p in positions) and positions == sorted(positions), str(list(zip(order, positions))))
     # Pull request runs split each suite; nightly and manual runs default to
@@ -386,28 +324,24 @@ with tempfile.TemporaryDirectory() as tmp:
     for suite in ('acceptance.sh', 'acceptance-redfish.sh'):
         text = (root / 'hack/multiplane' / suite).read_text()
         blocks = {g: [l.split()[1] for l in b.strip().splitlines()] for g, b in _re.findall(r'^if runs (\w+); then\n(.*?)^fi$', text, _re.M | _re.S)}
-        check(suite + ' flux group', blocks.get('flux') == ['retention'], str(blocks.get('flux')))
+        check(suite + ' flux group', 'flux' not in blocks, str(blocks.get('flux')))
         check(suite + ' release group', blocks.get('release') == ['reflection-faults', 'release', 'release-status-a', 'reuse', 'reuse-status', 'delivery-faults', 'deadline-admit',
-                                                                  'machine-delete', 'deadline-hold', 'release-b', 'deadline-settled', 'release-status-b', 'rebuild', 'wrong-location', 'boot-denials'],
+                                                                  'machine-delete', 'deadline-hold', 'release-b', 'deadline-settled', 'release-status-b', 'wrong-location', 'boot-denials'],
               str(blocks.get('release')))
     for name in order:
-        if name in ('custody-crd-rules', 'commission', 'allocate', 'admit-install', 'install', 'install-repeat', 'release', 'reuse', 'release-b', 'reflection-faults', 'evidence',
-                    'retention'):
+        if name in ('custody-crd-rules', 'commission', 'allocate', 'admit-install', 'install', 'install-repeat', 'release', 'reuse', 'release-b', 'reflection-faults', 'evidence'):
             continue
         check('step implemented: ' + name, ' %s)' % name in steps or '|%s)' % name in steps or ' %s|' % name in steps)
 
     # The GitOps behavior scenarios that test packaging run only in the Flux
-    # qualification suite, after one completed installation; every Fleet phase,
-    # flux-retention (the journal volume) among them, stays in both modes.
+    # qualification suite, after one completed installation.
     qualification = (root / 'hack/multiplane/flux-qualification.sh').read_text()
     redfish_sequence = (root / 'hack/multiplane/acceptance-redfish.sh').read_text()
-    check('retention stays in both acceptance modes', 'flux retention ' in sequence and 'flux retention ' in redfish_sequence and 'retention' not in qualification)
-    check('acceptance evidence requires retention', "'flux-retention.json'" in evidence and "'flux-retention: removing the volume claim'" in evidence)
-    for name in ('graph-lifecycle', 'drift', 'restart', 'fail-closed'):
+    for name in ('drift', 'restart'):
         check('acceptance evidence does not require ' + name, 'flux-%s' % name not in evidence, name)
         check('scenario only in qualification: ' + name, 'flux %s ' % name in qualification and ' %s ' % name not in sequence and ' %s ' % name not in redfish_sequence)
         check('scenario evidence checked: ' + name, "'%s':" % name in (root / 'hack/multiplane/flux.py').read_text().split('SCENARIOS = ')[1].split('\n\n')[0])
-    q_order = ['commission-dispatch', 'commission', 'commission-settle', 'allocate', 'admit-install', 'await-delivery', 'dispatch', 'complete', 'install', 'graph-lifecycle', 'drift', 'restart', 'fail-closed',
+    q_order = ['commission-dispatch', 'commission', 'commission-settle', 'allocate', 'admit-install', 'await-delivery', 'dispatch', 'complete', 'install', 'drift', 'restart',
                'release', 'release-status-a', 'flux-final', 'evidence']
     q_positions = [qualification.find(' ' + name + ' ') for name in q_order]
     check('qualification phase order', all(p >= 0 for p in q_positions) and q_positions == sorted(q_positions), str(list(zip(q_order, q_positions))))
@@ -422,9 +356,9 @@ with tempfile.TemporaryDirectory() as tmp:
     (s / 'evidence').mkdir(exist_ok=True)
     flux_py = (root / 'hack/multiplane/flux.py').read_text()
     scenario_lines = [l.split("': '", 1)[1].rstrip("',}") for l in flux_py.split('SCENARIOS = ')[1].split('\n\n')[0].splitlines()]
-    q_markers = ['flux-verify: 3 clusters Ready', 'cell Flux applied the dispatch revision', 'complete: the worker Job completed the install', 'install: verified',
+    q_markers = ['flux-verify: 3 clusters Ready', 'cell Flux applied the dispatch revision', 'complete: the site process completed the install', 'install: verified',
                'release: verified', 'release-status-a: consumer-a Machine Released', 'flux-final: platform, hub and cell Ready', 'one writer per site object']
-    for name in ['flux-verify', 'flux-initial', 'flux-ownership-final', 'flux-graph-lifecycle', 'flux-drift', 'flux-restart', 'flux-fail-closed']:
+    for name in ['flux-verify', 'flux-initial', 'flux-ownership-final', 'flux-drift', 'flux-restart', 'site-rbac']:
         (s / 'evidence' / (name + '.json')).write_text('{}')
     rev = {'revision': 3, 'digest': 'sha256:' + '1' * 64, 'purpose': 'enable dispatch', 'gitHead': 'f' * 40, 'contentSumsSHA256': '2' * 64, 'files': 1, 'fluxRevision': 'r3@sha256:1'}
     (s / 'flux-revisions.json').write_text(json.dumps([rev]))
@@ -439,7 +373,7 @@ with tempfile.TemporaryDirectory() as tmp:
     r = qualify()
     summary = json.loads((s / 'evidence/summary.json').read_text()) if (s / 'evidence/summary.json').exists() else {}
     check('qualification evidence verifies', r.returncode == 0 and summary.get('suite') == 'flux-qualification' and summary.get('acceptance') == 'evidence-verified'
-          and summary.get('scenarios') == ['drift', 'fail-closed', 'graph-lifecycle', 'restart'], r.stdout + r.stderr[-400:])
+          and summary.get('scenarios') == ['drift', 'restart'], r.stdout + r.stderr[-400:])
     s = state(); (s / 'suite').write_text('flux-qualification\n')
     r = run(['result', '--state', str(s), '--exit-code', '1'])
     check('result records the suite', json.loads((s / 'evidence/result.json').read_text())['suite'] == 'flux-qualification' and 'suite=flux-qualification' in r.stdout, r.stdout)
@@ -454,53 +388,15 @@ with tempfile.TemporaryDirectory() as tmp:
           and "'delete', kind, name" in rules and "'Namespace'" not in rules and "namespace = 'fleet-rules'" in rules)
     check('custody CRD rules evidence is checked', "custody-crd-rules.json" in evidence and 'custody-crd-rules: the provider project API refused' in evidence)
 
-    # The kro graph and the worker exit-code contract must agree. kro owns only
-    # per-operation workers: the shared services and the durable site volume are
-    # Flux-owned and only referenced by the graph.
-    rgd = (root / 'config/site/graph/rgd.yaml').read_text()
+    # The site is one Deployment that Flux owns. Only its guest runtime is
+    # privileged, and nothing in it claims storage.
     services = (root / 'config/site/services/services.yaml').read_text()
-    main_go = (root / 'cmd/fleet-multiplane/main.go').read_text()
-    check('Job replacement waits for terminal Pods', 'podReplacementPolicy: Failed' in rgd)
-    check('rejected authority fails the Job', 'values: [65]' in rgd and 'exitRejected = 65' in main_go)
-    templates = re.findall(r'\n      template:\n        apiVersion: \S+\n        kind: (\w+)', rgd)
-    check('graph templates only per-operation kinds', sorted(templates) == ['Job', 'Role', 'RoleBinding', 'ServiceAccount'], str(templates))
-    check('every graph template is per handoff', rgd.count('forEach:\n        - handoff: ${handoffs}') == 4 and rgd.count('${schema.spec.dispatch}') == 4)
-    refs = re.findall(r'\n      externalRef:\n        apiVersion: \S+\n        kind: (\w+)', rgd)
-    check('graph references the shared site and the volume', sorted(refs) == ['Deployment', 'Deployment', 'Deployment', 'MachineAllocationHandoff', 'PersistentVolumeClaim', 'Service'], str(refs))
-    check('workers run the runtime image', 'image: ${hypervisor.spec.template.spec.containers[0].image}' in rgd and 'image: "${FLEET_SITE_IMAGE}"' in services)
-    check('workers get per-operation resourceNames RBAC', 'resourceNames: ["${handoff.metadata.name}"]' in rgd)
-    # kro v0.9.4 rejects these resource IDs (pkg/graph/validation.go, kroReservedKeyWords and CEL reserved symbols).
-    reserved = {'apiVersion', 'context', 'dependency', 'dependencies', 'each', 'externalRef', 'externalReference', 'externalRefs', 'externalReferences',
-                'graph', 'instance', 'item', 'items', 'kind', 'kro', 'metadata', 'namespace', 'object', 'resource', 'resourcegraphdefinition',
-                'resourceGraphDefinition', 'resources', 'root', 'runtime', 'schema', 'self', 'serviceAccountName', 'spec', 'status', 'this', 'variables',
-                'vars', 'version', 'true', 'false', 'null', 'in', 'as', 'break', 'const', 'continue', 'else', 'for', 'function', 'if', 'import', 'let',
-                'loop', 'package', 'return', 'var', 'void', 'while'}
-    ids = re.findall(r'^    - id: (\S+)$', rgd, re.M)
-    check('graph resource IDs valid for kro', len(ids) == 10 and not set(ids) & reserved and all(re.fullmatch(r'[a-z][a-zA-Z0-9]*', i) for i in ids), str(ids))
-    check('nothing in the graph is privileged', 'privileged: true' not in rgd)
+    check('the site is one Deployment', services.count('kind: Deployment\n') == 1 and 'kind: Job' not in services)
     check('only the runtime is privileged', services.count('privileged: true') == 1)
-    check('services own no volume', 'kind: PersistentVolumeClaim' not in services and 'kind: StorageClass' not in services)
+    check('services own no volume', 'PersistentVolumeClaim' not in services and 'kind: StorageClass' not in services)
     check('boot Service at a fixed ClusterIP', 'clusterIP: "${FLEET_BOOT_SERVICE_IP}"' in services)
-    base = (root / 'config/site/base/site.yaml').read_text()
-    check('site volume is retained', 'reclaimPolicy: Retain' in base)
-    kro_rbac = (root / 'config/site/base/kro.yaml').read_text()
-    cluster_role = kro_rbac.split('kind: ClusterRole\n')[1].split('\n---')[0]
-    check('kro cluster-wide grant is read-only for site kinds', cluster_role.count('verbs: [get, list, watch]') == 5
-          and cluster_role.count('create') == 1 and 'handoffdispatchers' in cluster_role.split('create')[0], cluster_role)
-    roles = {r.split('\n')[0]: r.split('\n---')[0] for r in kro_rbac.split('kind: Role\nmetadata: ')[1:]}
-    write_roles = {'{name: fleet-site-kro-workers, namespace: fleet-site}': ('jobs', 'serviceaccounts'),
-                   '{name: fleet-site-kro-worker-rbac, namespace: fleet-coordination}': ('roles, rolebindings',)}
-    check('kro writes only worker kinds in their namespaces', sorted(roles) == sorted(write_roles) and all(
-        all(k in roles[n] for k in kinds) and not any(x in roles[n] for x in ('deployments', 'services', 'persistentvolumeclaims', 'configmaps', 'secrets'))
-        for n, kinds in write_roles.items()), str(sorted(roles)))
-    check('kro writes are shape-checked by admission', kro_rbac.count('kind: ValidatingAdmissionPolicy\n') == 3 and kro_rbac.count('kind: ValidatingAdmissionPolicyBinding\n') == 3
-          and kro_rbac.count("request.userInfo.username == 'system:serviceaccount:kro-system:kro'") == 3 and 'parameterNotFoundAction: Deny' in kro_rbac)
-    check('kro may not write cluster-wide RBAC', 'name: fleet-site-kro-cluster-rbac' in kro_rbac and 'resources: [clusterroles, clusterrolebindings], operations: [CREATE, UPDATE, DELETE]' in kro_rbac)
-    kro_rules = '\n'.join(line for line in kro_rbac.splitlines() if not line.lstrip().startswith('#'))
-    check('kro holds no escalate or bind', 'escalate' not in kro_rules and not re.search(r'verbs: \[[^]]*\bbind\b', kro_rules))
-    kro = (root / 'config/multiplane/kro/kro.yaml').read_text()
-    check('unused chart ConfigMap grant removed, failing closed', 'postRenderers:' in kro and 'op: test' in kro and 'resources: [configmaps]' in kro and 'op: remove' in kro)
-    check('kro version pinned consistently', 'tag: v0.9.4@sha256:' in kro and "'version': 'v0.9.4'" in evidence and 'digest: sha256:4e8de4d3' in kro)
+    check('dispatch is a mounted file the site reads each pass', 'dispatch: "${FLEET_SITE_DISPATCH}"' in services
+          and '--dispatch-file, /etc/fleet-site-delivery/dispatch' in services)
 
     # Imperative service installation is gone: only Flux installs services.
     run_sh = (root / 'hack/multiplane/run.sh').read_text()
@@ -511,7 +407,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check('no docker-run Milo API', 'docker' not in (root / 'hack/multiplane/milo.py').read_text().replace("os.environ['DOCKER_CONTEXT']", ''))
     for f in ('flux-tools', 'topology', 'flux-source', 'flux-bootstrap-$c', 'flux-platform', 'flux-milo', 'federation-enrollment', 'flux-site', 'flux-verify'):
         check('bootstrap phase present: ' + f, 'ph %s ' % f in run_sh or 'ph "%s" ' % f in run_sh)
-    check('dispatch is a source revision', "--site dispatch" in steps and 'patch handoffdispatcher' not in steps)
+    check('dispatch is a source revision', "--site dispatch" in steps and 'kubectl patch' not in steps)
     steps_py = (root / 'hack/multiplane/media_steps.py').read_text()
     # The stale-fence probe's opens must be well-formed, so only the fence
     # decides the cell worker's answer: the body it sends has exactly the
@@ -525,7 +421,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check('the stale-fence probe sends exactly the window open fields', fields and sorted(sent) == sorted(fields), 'sent %s, open takes %s' % (sorted(sent), sorted(fields)))
     arms = re.findall(r'^\s+arm\(([^,)]*)', steps_py, re.M)
     check('every media lab fault is armed with the run state', arms and all(a == 's' for a in arms), str(arms))
-    graph = (root / 'config/site/redfish/graph/kustomization.yaml').read_text()
+    graph = (root / 'config/site/redfish/services/kustomization.yaml').read_text()
     report_from = re.search(r'FLEET_MEDIA_REPORT_FROM, value: ([0-9./]+)', graph)
     central = (root / 'hack/multiplane/media-central.sh').read_text()
     clients = re.search(r'--clients "?(\S+?)"? ', central)
@@ -539,19 +435,15 @@ with tempfile.TemporaryDirectory() as tmp:
           and '--delivery-methods, /etc/fleet-site-delivery/methods' in observer)
     check('fault injection suspends Flux first', 'suspend milo-consumer-a true' in steps and '"suspend":true' in (root / 'hack/multiplane/reflection-faults.py').read_text())
     check('RBAC revocation repaired by Flux, not the harness', "'apply'" not in (root / 'hack/multiplane/verify-rbac.py').read_text())
-    for path in ('config/site/base/site.yaml', 'config/site/graph/rgd.yaml', 'config/site/instance/dispatcher.yaml', 'config/multiplane/coordination/crd.yaml',
+    for path in ('config/multiplane/coordination/crd.yaml',
                  'config/multiplane/karmada/karmada.yaml', 'config/multiplane/karmada-members/members.yaml'):
         check('prune-protected: ' + path, 'kustomize.toolkit.fluxcd.io/prune: disabled' in (root / path).read_text())
-    check('site volume is create-once', base.count('kustomize.toolkit.fluxcd.io/ssa: IfNotPresent') == 2)
-    check('graph has no Flux substitution', 'postBuild' not in (root / 'config/multiplane/clusters/cell/cell.yaml').read_text().split('name: fleet-site-graph')[1])
     cell_layers = (root / 'config/multiplane/clusters/cell/cell.yaml').read_text()
     site_layers = (root / 'config/multiplane/clusters/cell-site/site.yaml').read_text()
     base_layer = cell_layers.split('name: fleet-site-base')[1].split('\n---')[0]
     services_layer = site_layers.split('name: fleet-site-services')[1].split('\n---')[0]
-    dispatch_layer = site_layers.split('name: fleet-site-dispatch')[1]
-    check('shared site infrastructure does not depend on kro', 'name: kro' not in base_layer and 'name: kro' not in services_layer and '{name: fleet-site-base' in services_layer)
-    check('dispatcher waits for graph and shared services', '{name: fleet-site-graph' in dispatch_layer and '{name: fleet-site-services' in dispatch_layer)
-    check('site layers use scoped identities', 'serviceAccountName: fleet-site-services-reconciler' in services_layer and 'serviceAccountName: fleet-site-dispatch-reconciler' in dispatch_layer)
+    check('the site layer waits for its base', '{name: fleet-site-base' in services_layer)
+    check('site layers use scoped identities', 'serviceAccountName: fleet-site-services-reconciler' in services_layer)
     r = subprocess.run([sys.executable, str(root / 'hack/multiplane/test-flux.py'), str(root)], text=True, capture_output=True)
     check('flux source and scenario tests', r.returncode == 0, (r.stdout + r.stderr)[-1500:])
 

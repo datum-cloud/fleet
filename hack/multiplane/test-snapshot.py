@@ -49,11 +49,11 @@ shapes = json.loads(os.environ['UNRETAINED'])
 if os.environ.get('FAKE_DOWN') and 'management-hub.json' in ' '.join(args):
     print('Unable to connect to the server: dial tcp: connection refused', file=sys.stderr); sys.exit(1)
 if 'logs' in args:
-    print('[pod/w-1/worker] 2026-11-28T04:01:00Z pass incomplete: token=%s refused' % retained)
-    print('[pod/w-1/worker] 2026-11-28T04:01:01Z routine progress line')
-    print('[pod/w-1/worker] 2026-11-28T04:01:02Z error: Authorization: Bearer %s' % jwt)
+    print('[pod/fleet-site-1/site] 2026-11-28T04:01:00Z pass incomplete: token=%s refused' % retained)
+    print('[pod/fleet-site-1/site] 2026-11-28T04:01:01Z routine progress line')
+    print('[pod/fleet-site-1/site] 2026-11-28T04:01:02Z error: Authorization: Bearer %s' % jwt)
     for shape in shapes:
-        print('[pod/w-1/worker] 2026-11-28T04:01:03Z error: %s' % shape)
+        print('[pod/fleet-site-1/site] 2026-11-28T04:01:03Z error: %s' % shape)
     sys.exit(0)
 kind = args[args.index('get') + 1]
 cond = [{'type': 'Ready', 'status': 'False', 'reason': 'Waiting', 'message': 'reflected status missing; password=%s; %s' % (retained, '; '.join(shapes)),
@@ -103,8 +103,8 @@ check('records the reported result on cell and hub', (snap.get('cellHandoffs') o
       and (snap.get('hubHandoffs') or [{}])[0].get('resultPhase') == 'Succeeded', str(snap.get('hubHandoffs')))
 check('records Karmada propagation conditions', [c['type'] for c in (snap.get('karmada') or {}).get('works', [{}])[0].get('conditions', [])] == ['Ready'],
       str(snap.get('karmada')))
-check('records error lines only', len(snap.get('workerErrors') or []) == 2 + len(UNRETAINED) and len(snap.get('coordinatorErrors') or []) == 1,
-      str(snap.get('workerErrors')))
+check('records error lines only', len(snap.get('siteErrors') or []) == 2 + len(UNRETAINED) and len(snap.get('coordinatorErrors') or []) == 1,
+      str(snap.get('siteErrors')))
 check('copies no spec field or receipt', 'assignmentJSON' not in text and 'credential' not in text and 'receipt' not in text and '"uid"' not in text)
 check('masks credential-shaped values', RETAINED not in text and JWT not in text and text.count('<masked>') >= 4, text[:400])
 leaked = [shape for shape, value in UNRETAINED.items() if value in text]

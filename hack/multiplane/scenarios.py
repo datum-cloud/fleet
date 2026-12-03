@@ -13,11 +13,12 @@ import sys
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import harness  # noqa: E402  (site store layout)
+import harness  # noqa: E402  (site store view)
 
 NS, SITE = 'fleet-coordination', 'fleet-site'
 PROVIDER_NS, DEVICE = 'fleet-provider', 'synthetic-device-central-01'
 ASSIGNMENTS = 'coordination.fleet.datumapis.com/role=assignment'
+ANSWERED = 'coordination.fleet.datumapis.com/answered'
 REDFISH = harness.PROVIDER == 'redfish'
 # The Installation UID the tenant-isolation phase's refused installation
 # labels (internal/multiplane/scenarios.go).
@@ -98,7 +99,7 @@ def same_admission(ref, key):
 
 def import_inert(s):
     """Importing Devices admitted, delivered and sent nothing: no operation,
-    allocation, assignment, worker Job or journal entry exists, and custody
+    allocation, assignment or journal entry exists, and custody
     has no active operation, result or hold."""
     found = {kind: [o['metadata']['name'] for o in items(s, kind)] for kind in ('deviceinstallations', 'devicewipes', 'devicerecoveries', 'machineallocations')}
     if any(found.values()):
@@ -113,17 +114,15 @@ def import_inert(s):
             die('imported custody is not idle: %s' % c['metadata']['name'])
     if get(s, 'cell-admin.yaml', '-n', NS, 'get', 'machineallocationhandoffs', '-l', ASSIGNMENTS)['items']:
         die('an assignment was delivered before any allocation')
-    if get(s, 'cell-admin.yaml', '-n', SITE, 'get', 'jobs')['items']:
-        die('a worker Job exists before any allocation')
     if harness.journal(s):
         die('the site journal holds an operation before any allocation')
     effects = bmc_effects(s)
     if effects:
         die('the BMC received an effect before any allocation: %s' % effects)
     write(s, 'import-inert.json', {'devices': devices, 'custody': {c['metadata']['name']: {'state': c['spec']['state'], 'fence': c['spec']['fence']} for c in records},
-                                   'operations': 0, 'allocations': 0, 'assignments': 0, 'workerJobs': 0, 'journalOperations': 0,
+                                   'operations': 0, 'allocations': 0, 'assignments': 0, 'journalOperations': 0,
                                    'bmcEffects': 0 if REDFISH else None})
-    print('import-inert: %d imported Devices; no operation, allocation, assignment, worker Job or journal entry%s'
+    print('import-inert: %d imported Devices; no operation, allocation, assignment or journal entry%s'
           % (len(devices), '; the BMC audit holds no effect' if REDFISH else ''))
 
 
@@ -248,7 +247,8 @@ def release_waits(s):
 
 def deadline_hold(s):
     """The installation passes its deadline: it ends OutcomeUnknown with
-    DeadlineExceeded, custody holds it, and its worker has stopped."""
+    DeadlineExceeded, custody holds it, and the site has stopped working on
+    it."""
     def ended():
         op, _ = deadline_op(s)
         return op if op.get('status', {}).get('phase') == 'OutcomeUnknown' else None
@@ -260,26 +260,31 @@ def deadline_hold(s):
     hold = custody(s)['spec'].get('recoveryHold') or {}
     if not same_admission(hold, key) or hold.get('fence') != status.get('fence'):
         die('custody does not hold the installation: %s' % hold.get('kind'))
-    # The handoff was recorded at delivery: its worker Pods must show the
-    # worker stopped. A missing Pod is a failure, never a pass.
+    # The handoff was recorded at delivery. The site process stores a result
+    # only when its work on an assignment has ended, and publishes it on the
+    # handoff: seeing it there is seeing the site stopped.
     handoff = json.loads((s / 'deadline-install.json').read_text())['handoff']
 
     def stopped():
-        pods = get(s, 'cell-admin.yaml', '-n', SITE, 'get', 'pods', '-l', 'fleet.datumapis.com/handoff=' + handoff)['items']
-        ends = [c['state']['terminated']['finishedAt'] for p in pods for c in p['status'].get('containerStatuses', []) if 'terminated' in c.get('state', {})]
-        return ends if pods and len(ends) == len(pods) else None
-    finished = wait_for(stopped, 300, 'the installation worker to stop')
+        object = get(s, 'cell-admin.yaml', '-n', NS, 'get', 'machineallocationhandoff', handoff)
+        result = ((object.get('status') or {}).get('observation') or {}).get('result') or {}
+        if result and (result.get('phase') != 'OutcomeUnknown' or result.get('fence') != status['fence']):
+            die('the site ended the deadline installation %s at fence %s' % (result.get('phase'), result.get('fence')))
+        # Once the coordinator answered the result, the site forgets it.
+        answered = object['metadata'].get('labels', {}).get(ANSWERED) == 'true'
+        return datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ') if result or answered else None
+    finished = wait_for(stopped, 300, 'the site to stop the installation')
     boots = [b for b in harness.journal(s) or [] if b['operation'] == key]
     record = {'phase': 'OutcomeUnknown', 'reason': 'DeadlineExceeded', 'fence': status['fence'], 'deadline': status.get('deadline'),
-              'holdFence': hold['fence'], 'workerFinishedAt': max(finished), 'journaledSteps': [n for o in boots for n, _ in o['steps']]}
+              'holdFence': hold['fence'], 'siteStoppedAt': finished, 'journaledSteps': [n for o in boots for n, _ in o['steps']]}
     (s / 'deadline-hold.json').write_text(json.dumps(record) + '\n')
     write(s, 'deadline-hold.json', record)
-    print('deadline-hold: the installation ended OutcomeUnknown at its deadline; custody holds it at fence %d; its worker stopped' % status['fence'])
+    print('deadline-hold: the installation ended OutcomeUnknown at its deadline; custody holds it at fence %d; the site stopped it' % status['fence'])
 
 
 def deadline_settled(s):
     """The release's wipe settled the installation hold: admitted above the
-    held fence after the worker stopped, Succeeded, the hold cleared, the
+    held fence after the site stopped, Succeeded, the hold cleared, the
     Device free and the Machine gone."""
     op, _ = deadline_op(s)
     held = json.loads((s / 'deadline-hold.json').read_text())
@@ -291,65 +296,20 @@ def deadline_settled(s):
     spec = custody(s)['spec']
     if wipe['fence'] <= held['fence'] or spec.get('recoveryHold') or spec['holder']['type'] != 'None':
         die('the wipe did not settle the installation hold: wipe fence %s, held fence %s, hold %s' % (wipe['fence'], held['fence'], bool(spec.get('recoveryHold'))))
-    if wipe['admittedAt'] < held['workerFinishedAt']:
-        die('the wipe was admitted before the installation worker stopped')
+    if wipe['admittedAt'] < held['siteStoppedAt']:
+        die('the wipe was admitted before the site stopped the installation')
     r = kubectl(s, 'consumer-b/management-project.json', '-n', 'default', 'get', 'machine', 'allocation', check=False)
     if r.returncode == 0 or 'NotFound' not in r.stderr:
         die('the deleted Machine remains')
     store, _ = harness.site_store(s)
     write(s, 'deadline-settled.json', {'heldFence': held['fence'], 'wipeFence': wipe['fence'], 'wipeAdmittedAt': wipe['admittedAt'],
-                                       'workerFinishedAt': held['workerFinishedAt'], 'siteStopped': (store or {}).get('stopped'),
+                                       'siteStoppedAt': held['siteStoppedAt'], 'siteStopped': (store or {}).get('stopped'),
                                        'holdCleared': True, 'holder': 'None', 'machineDeleted': True})
-    print('deadline-settled: the release wipe was admitted at fence %d after the worker stopped, succeeded and cleared the hold; the Machine is gone' % wipe['fence'])
-
-
-def rebuild_unverified(s):
-    """Custody was deleted. The coordinator rebuilds it Unverified and keeps
-    it there while no site reports its fence."""
-    def rebuilt():
-        r = kubectl(s, 'provider/bootstrap-project.json', '-n', PROVIDER_NS, 'get', 'devicecustody', DEVICE, '-o', 'json', check=False)
-        return json.loads(r.stdout) if r.returncode == 0 else None
-    c = wait_for(rebuilt, 300, 'custody to be rebuilt')
-    old = json.loads((s / 'rebuild-before.json').read_text())
-    if c['metadata']['uid'] == old['uid']:
-        die('custody was not deleted')
-    if c['spec']['state'] != 'Unverified':
-        die('rebuilt custody is %s before any site report' % c['spec']['state'])
-    store, _ = harness.site_store(s)
-    record = {'oldFence': old['fence'], 'rebuiltState': 'Unverified', 'rebuiltHolder': c['spec']['holder']['type'], 'siteFence': (store or {}).get('fence'),
-              'siteStopped': (store or {}).get('stopped')}
-    (s / 'rebuild-unverified.json').write_text(json.dumps(record) + '\n')
-    print('rebuild-unverified: custody rebuilt Unverified with holder %s while the site cannot report' % record['rebuiltHolder'])
-
-
-def rebuild_before(s):
-    c = custody(s)
-    if c['spec']['state'] != 'Verified' or c['spec']['holder']['type'] != 'None':
-        die('the rebuild starts from free, Verified custody')
-    (s / 'rebuild-before.json').write_text(json.dumps({'uid': c['metadata']['uid'], 'fence': c['spec']['fence']}) + '\n')
-
-
-def rebuild_verified(s):
-    """After the site reports again, custody is Verified with a fence above
-    every fence the site stored."""
-    before = json.loads((s / 'rebuild-unverified.json').read_text())
-    c = wait_for(lambda: (lambda c: c if c['spec']['state'] == 'Verified' else None)(custody(s)), 600, 'rebuilt custody to be Verified')
-    site_fence = max(before['siteFence'] or 0, before['siteStopped'] or 0)
-    if c['spec']['fence'] <= site_fence or c['spec']['fence'] <= before['oldFence']:
-        die('rebuilt custody fence %d is not above the site fence %d and the old fence %d' % (c['spec']['fence'], site_fence, before['oldFence']))
-    probe = get(s, 'consumer-a/management-project.json', '-n', 'default', 'get', 'machine', 'allocation')['metadata']['uid']
-    allocations = items(s, 'machineallocations')
-    # An allocation labels the Machine incarnation it is for.
-    probe_allocated = any(a['metadata'].get('labels', {}).get('fleet.datumapis.com/machine-uid') == probe for a in allocations)
-    if probe_allocated or any(a.get('status', {}).get('phase') != 'Released' for a in allocations):
-        die('an allocation was recorded during the rebuild')
-    write(s, 'rebuild.json', dict(before, verifiedFence=c['spec']['fence'], verifiedHolder=c['spec']['holder']['type'], probeAllocated=probe_allocated))
-    print('rebuild-verified: custody Verified at fence %d, above the site fence %d; nothing was allocated while Unverified' % (c['spec']['fence'], site_fence))
+    print('deadline-settled: the release wipe was admitted at fence %d after the site stopped, succeeded and cleared the hold; the Machine is gone' % wipe['fence'])
 
 
 if __name__ == '__main__':
     command, state = sys.argv[1], pathlib.Path(sys.argv[2])
     {'import-inert': import_inert, 'staff-access': staff_access, 'contention': contention, 'release-waits': release_waits,
-     'deadline-hold': deadline_hold, 'deadline-settled': deadline_settled, 'rebuild-before': rebuild_before,
-     'rebuild-unverified': rebuild_unverified, 'rebuild-verified': rebuild_verified,
+     'deadline-hold': deadline_hold, 'deadline-settled': deadline_settled,
      'wait-installer': lambda s: wait_installer(s, sys.argv[3])}[command](state)

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Ordered Redfish-mode acceptance phases (run.sh --redfish). The same
-# allocator, installation, Karmada, kro and Flux path as acceptance.sh; the
-# site worker drives lab targets only through the DMTF Redfish emulator.
+# allocator, installation, Karmada and Flux path as acceptance.sh; the
+# site process drives lab targets only through the DMTF Redfish emulator.
 # Each phase is bounded and recorded; the first failure stops the run.
 # The GitOps behavior scenarios that test packaging run in their own suite,
-# flux-qualification.sh; flux-retention stays, as it guards Fleet's journal volume.
+# flux-qualification.sh.
 set -euo pipefail
 umask 077
 state=${1:?private state directory}
@@ -12,7 +12,7 @@ export DOCKER_CONTEXT=${FLEET_MULTIPLANE_DOCKER_CONTEXT:-colima-fleet-acceptance
 host="$state/fleet-multiplane-host"
 ph() { python3 hack/multiplane/harness.py phase --state "$state" --name "$1" --timeout "$2" --echo -- "${@:3}"; }
 step() { ph "$1" "$2" bash hack/multiplane/steps.sh "$1" "$state"; }
-flux() { ph "flux-$1" "$2" python3 hack/multiplane/flux.py "$1" "$state"; }
+rf() { ph "redfish-$1" "$2" python3 hack/multiplane/redfish_steps.py "$1" "$state"; }
 # Scenario group (docs/operations/multiplane.md#ci-mode). Every group runs the
 # ungated scenarios and each gated block below that names it;
 # all runs every block.
@@ -42,25 +42,13 @@ step verify-contention 120
 step tenant-isolation 300
 ph admit-install 900 "$host" admit-install --config "$state/acceptance.json"
 step await-delivery 300
-rf arm-lost-response 120
 step partition 300
-step hold-installer 120
 step dispatch 900
-rf bmc-interrupt 600
-step interrupt-pod 1200
-step interrupt-job 600
-step release-installer 120
-rf lost-response 1200
-step resume 2400
-step worker-rbac 120
+step complete 2400
 step partition-readiness 900
 step heal 1200
 ph install 900 "$host" install --config "$state/acceptance.json"
 ph install-repeat 900 "$host" install --config "$state/acceptance.json"
-step lifecycle 900
-if runs flux; then
- flux retention 1500
-fi
 if runs release; then
  ph reflection-faults 900 python3 hack/multiplane/reflection-faults.py "$state"
  ph release 2400 "$host" release --config "$state/acceptance.json"
@@ -74,7 +62,6 @@ if runs release; then
  ph release-b 2400 "$host" release-b --config "$state/acceptance.json"
  step deadline-settled 300
  step release-status-b 120
- step rebuild 1200
  step wrong-location 300
  step boot-denials 300
 fi

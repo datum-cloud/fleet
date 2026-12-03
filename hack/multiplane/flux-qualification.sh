@@ -2,7 +2,7 @@
 # The Flux qualification suite (run.sh --suite flux-qualification): the GitOps
 # behavior scenarios that test Fleet's packaging, over an already bootstrapped topology. One installation
 # runs to completion first, so each scenario proves Flux leaves a delivered
-# handoff, its Job, the journal, the volume and custody untouched. The Device
+# handoff, its published result and custody untouched. The Device
 # is then released, so the run ends with custody released and verified. Each
 # phase is bounded and recorded; the first failure stops the run.
 set -euo pipefail
@@ -24,10 +24,8 @@ step await-delivery 300
 step dispatch 900
 step complete 2400
 ph install 900 "$host" install --config "$state/acceptance.json"
-flux graph-lifecycle 1200
 flux drift 900
 flux restart 1200
-flux fail-closed 1500
 ph release 2400 "$host" release --config "$state/acceptance.json"
 step release-status-a 120
 step flux-final 900

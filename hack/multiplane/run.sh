@@ -223,9 +223,8 @@ if sys.argv[3]=='1':c['BootAddressClass']='lab-provisioning'
 PY
 ph seed 600 "$state/fleet-multiplane-host" seed --config "$state/acceptance.json"
 ph coordinator 120 bash hack/multiplane/coordinator.sh start "$state"
-# Revision 2: the Flux-owned shared site services and the HandoffDispatcher
-# instance, dispatch disabled.
-ph flux-site 1200 "${flux[@]}" publish "$state" --revision 2 --site off --purpose 'shared site services and dispatcher, dispatch disabled' --cluster cell --cluster hub --cluster platform --timeout 900
+# Revision 2: the Flux-owned site, dispatch disabled.
+ph flux-site 1200 "${flux[@]}" publish "$state" --revision 2 --site off --purpose 'site services, dispatch disabled' --cluster cell --cluster hub --cluster platform --timeout 900
 ph site-install 900 bash hack/multiplane/site.sh check "$state"
 ph flux-verify 300 "${flux[@]}" verify "$state"
 else

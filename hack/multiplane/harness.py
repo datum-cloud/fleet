@@ -50,7 +50,7 @@ class Interrupted(Exception):
 DEBIAN = 'debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc'
 # Subcommands and errors the live harness depends on. A missing one blocks before any resource exists.
 REQUIRED_SOURCE_MARKERS = tuple('"%s"' % c for c in ('seed', 'commission', 'allocate', 'admit-install', 'install', 'release', 'release-b', 'reuse',
-                                                     'coordinator', 'image', 'boot-service', 'boot-denials', 'site-worker', 'site-observer',
+                                                     'coordinator', 'image', 'site', 'store', 'boot-denials',
                                                      'admit-install-b', 'recovery-mismatch', 'probe-unallocatable', 'tenant-isolation')) + ('multiplane.ErrLocationNotServed',)
 READINESS_PACKAGES = ('./internal/coordination', './internal/custody', './internal/site/...', './internal/multiplane', './cmd/fleet-multiplane')
 # Redfish mode (run.sh --redfish) adds its executor and probe to the readiness gate.
@@ -62,17 +62,6 @@ if PROVIDER == 'redfish':
 # Redfish mode it is enrolled as lab target A (System-1), a persistent domain.
 DEVICE = 'fleet-provider/synthetic-device-central-01'
 LAB_DOMAIN = 'fleet-lab-target-a'
-# The site store on the cell's retained volume (internal/site/store.go): one
-# directory per Device, named by the first 16 bytes of the Device's SHA-256.
-SITE_STORE = '/var/lib/fleet-local/site'
-
-
-def device_dir(device=DEVICE):
-    return SITE_STORE + '/devices/' + hashlib.sha256(device.encode()).hexdigest()[:32]
-
-
-STATE_PATH = device_dir() + '/state.json'
-RESULTS_DIR = device_dir() + '/results'
 # The journaled step that ends each kind, in either mode (internal/site/vmwork
 # and internal/site/redfishwork).
 FINAL_STEPS = {'DeviceInstallation': ('disk-verified',), 'DeviceWipe': ('wipe', 'wipe-verified')}
@@ -929,27 +918,33 @@ def terminate(p):
 LIBVIRT_URI = 'qemu:///system?socket=/run/fleet-libvirt/libvirt-sock'
 
 
-def runtime_exec(state, *command, timeout=20):
-    """Run a read-only command in the site VM runtime Pod through the cell API."""
+def site_exec(state, container, *command, timeout=20):
+    """Run a read-only command in a container of the site Pod through the cell API."""
     kubeconfig = str(pathlib.Path(state) / 'cell-admin.yaml')
     return capture(['kubectl', '--kubeconfig', kubeconfig, '--request-timeout=15s', '-n', 'fleet-site', 'exec',
-                    'deploy/fleet-site-runtime', '-c', 'libvirt', '--', *command], timeout)
+                    'deploy/fleet-site', '-c', container, '--', *command], timeout)
+
+
+def runtime_exec(state, *command, timeout=20):
+    """Run a read-only command in the site Pod's hypervisor container."""
+    return site_exec(state, 'libvirt', *command, timeout=timeout)
 
 
 def read_site_store(run):
-    """The Device's site store state and its stored results, or (None, []).
-    run(*command) runs a read-only command in the runtime Pod and returns
-    (exit code, stdout)."""
-    code, out = run('cat', STATE_PATH)
+    """The Device's state in the site process's store and its stored
+    results, or (None, []). The store lives in the site process's memory, so
+    the site process answers: run(*command) runs a read-only command in its
+    container and returns (exit code, stdout). A restarted site answers with
+    an empty store."""
+    code, out = run('fleet-multiplane', 'store', '--device', DEVICE)
     if code != 0:
         return None, []
     store = json.loads(out)
-    code, out = run('sh', '-c', 'for f in %s/*.json; do [ -f "$f" ] && cat "$f" && echo; done; true' % RESULTS_DIR)
-    return store, [json.loads(l) for l in out.splitlines() if l.strip()] if code == 0 else []
+    return store, store.pop('results', None) or []
 
 
 def site_store(state):
-    return read_site_store(lambda *command: runtime_exec(state, *command)[:2])
+    return read_site_store(lambda *command: site_exec(state, 'site', *command)[:2])
 
 
 def journal(state):
@@ -1030,52 +1025,6 @@ def commissionings(store):
     return list(ops.values())
 
 
-def commission_digest(store, boot):
-    """The one finished commissioning in a site store, with digests of its
-    journal entries (times and payloads included) and of its boot record,
-    or an error. boot(operation) returns the parsed boot record, or None. A
-    replay that sent anything would journal a step or touch the record."""
-    found = commissionings(store)
-    if len(found) != 1 or ['burnin-disk-removed', 'Done'] not in found[0]['steps']:
-        return None, 'expected one finished commissioning, got %s' % found
-    c = found[0]
-    entries = [e for e in (store or {}).get('journal') or [] if e['operation'] == c['operation']]
-    record = boot(c['operation'])
-    if not record:
-        return None, 'the commissioning has no boot record'
-    return dict(c, journalSHA256=hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest(),
-                bootRecordSHA256=hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()), None
-
-
-def boot_record_path(operation):
-    """Where the local VM site stores an operation's boot admission."""
-    return device_dir() + '/vmboot/' + key(operation) + '.json'
-
-
-def commission_mark(args):
-    """After the local VM commission phase: record the commissioning's journal
-    and boot record, so the evidence phase can prove the Job kro recreates
-    for it later changed neither."""
-    store, _ = site_store(args.state)
-
-    def boot(operation):
-        code, out, _ = runtime_exec(args.state, 'sh', '-c', "cat '%s' 2>/dev/null || true" % boot_record_path(operation))
-        return json.loads(out) if code == 0 and out.strip() else None
-    mark, error = commission_digest(store, boot)
-    if error:
-        print(json.dumps({'error': error}))
-        return EXIT_FAILED
-    write_json(pathlib.Path(args.state) / 'commission.json', mark)
-    write_json(evidence_dir(args.state) / 'commission.json', mark)
-    print('commission-mark: one finished commissioning; its journal and boot record are recorded')
-    return 0
-
-
-def past_installer(op):
-    """Whether an install verified its installer phase or began its disk phase."""
-    return any(n == 'installer-verified' or n.startswith('disk-') for n, _ in op['steps'])
-
-
 def custody(state):
     """The provider project's custody, operations and allocations."""
     config = pathlib.Path(state) / 'provider' / 'bootstrap-project.json'
@@ -1090,28 +1039,6 @@ def custody_digest(state):
     rows = sorted((i['kind'], i['metadata']['name'], i['metadata']['uid'], json.dumps(i.get('spec'), sort_keys=True),
                    i.get('status', {}).get('phase'), i.get('status', {}).get('fence')) for i in custody(state))
     return len(rows), hashlib.sha256(json.dumps(rows).encode()).hexdigest()
-
-
-def wait_stage(args):
-    """Wait until exactly one install is in args.stage with its domain running."""
-    deadline = time.monotonic() + args.timeout
-    last = None
-    while time.monotonic() < deadline:
-        installs = [o for o in journal(args.state) or [] if o['kind'] == 'DeviceInstallation']
-        running = domains(args.state) or []
-        last = {'installs': installs, 'runningDomains': len(running)}
-        if len(installs) > 1:
-            print(json.dumps({'error': 'more than one install operation', **last}))
-            return EXIT_FAILED
-        if installs and past_installer(installs[0]):
-            print(json.dumps({'error': 'installer completed before the interrupt window', **last}))
-            return EXIT_FAILED
-        if installs and installs[0]['stage'] == args.stage and installs[0]['domain'] in running:
-            print(json.dumps({'observedAt': now(), 'operation': installs[0], 'domainRunning': True}))
-            return 0
-        time.sleep(args.interval)
-    print(json.dumps({'error': 'stage not observed before deadline', **(last or {})}))
-    return EXIT_TIMEOUT
 
 
 def journal_cmd(args):
@@ -1290,16 +1217,9 @@ def main():
     s.add_argument('--timeout', type=int, required=True)
     s.add_argument('--echo', action='store_true')
     s.add_argument('command', nargs=argparse.REMAINDER)
-    s = sub.add_parser('wait-stage')
-    s.add_argument('--state', required=True)
-    s.add_argument('--stage', required=True)
-    s.add_argument('--timeout', type=int, default=900)
-    s.add_argument('--interval', type=float, default=1.0)
     s = sub.add_parser('journal')
     s.add_argument('--state', required=True)
     s = sub.add_parser('custody-digest')
-    s.add_argument('--state', required=True)
-    s = sub.add_parser('commission-mark')
     s.add_argument('--state', required=True)
     s = sub.add_parser('scan')
     s.add_argument('--state', required=True)
@@ -1316,8 +1236,7 @@ def main():
             a.command = a.command[1:]
         if not a.command or not re.match(r'^[a-z0-9-]+$', a.name):
             return EXIT_USAGE
-    return {'preflight': preflight, 'lock': lock, 'cleanup': cleanup, 'resume-plan': resume_plan, 'phase': phase, 'wait-stage': wait_stage, 'journal': journal_cmd, 'custody-digest': custody_cmd,
-            'commission-mark': commission_mark, 'scan': scan, 'result': result, 'verify': verify}[a.cmd](a)
+    return {'preflight': preflight, 'lock': lock, 'cleanup': cleanup, 'resume-plan': resume_plan, 'phase': phase, 'journal': journal_cmd, 'custody-digest': custody_cmd, 'scan': scan, 'result': result, 'verify': verify}[a.cmd](a)
 
 
 if __name__ == '__main__':

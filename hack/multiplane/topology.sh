@@ -72,8 +72,8 @@ kind_create "$prefix-cell" "$state/cell-kind.yaml.template" "$state/cell-ports.j
 docker exec "$prefix-cell-control-plane" mkdir -p "/etc/containerd/certs.d/$prefix-registry:5000"
 printf '[host."http://%s-registry:5000"]\n  capabilities = ["pull", "resolve"]\n' "$prefix" |
  docker exec -i "$prefix-cell-control-plane" tee "/etc/containerd/certs.d/$prefix-registry:5000/hosts.toml" >/dev/null
-# The cell node hosts the cell API, Flux, kro and the site, including the 3 GiB
-# VM runtime Pod that runs the TCG guest.
+# The cell node hosts the cell API, Flux and the site, including the 3 GiB
+# VM runtime container that runs the TCG guest.
 docker update --memory 4400m --memory-swap 4400m --cpus 2 "$prefix-cell-control-plane" >/dev/null
 python3 hack/multiplane/sysctl.py "$state" set
 

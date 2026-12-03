@@ -56,7 +56,7 @@ if [[ $mode == passed ]]; then
  rm -rf "$state/provider" "$state/consumer-a" "$state/consumer-b" "$state/provider-private" "$state/redfish"
  rm -f "$state"/*.yaml "$state"/*-hub.json "$state"/cell-worker*.json "$state"/federation-cell.json "$state"/*.token "$state"/*-kubeconfig.json \
   "$state"/status-fault.json "$state"/acceptance.json "$state"/fleet-multiplane "$state"/fleet-multiplane-host
- rm -rf "$state/site-bin" "$state/kro-chart" "$state/flux-tools/flux" "$state"/flux-tools/*.tar.gz
+ rm -rf "$state/site-bin" "$state/flux-tools/flux" "$state"/flux-tools/*.tar.gz
 fi
 [[ ! -f $state/sysctl.json ]] || cp "$state/sysctl.json" "$state/evidence/sysctl.json"
 python3 - "$state" "$prefix" "$mode" "$image_tag_removed" <<'PY'
