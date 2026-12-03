@@ -40,6 +40,47 @@ func TestHTTPSBootDiagnosticAdmitsOnTheBoundMember(t *testing.T) {
 	}
 }
 
+func TestHTTPSBootDiagnosticRefusedWhileHeld(t *testing.T) {
+	h := startEnv(t)
+	device := h.verified("held-host", uid(411), testKeyA)
+	device.Labels = map[string]string{runningHostTargetLabel: string(device.UID)}
+	device.Spec.BMC.Endpoint = "https://192.0.2.1:443"
+	if err := h.admin.Update(h.ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	h.discover(device, testKeyA, h.clock.Now())
+	plan := &ops.DeviceCommissioningPlan{ObjectMeta: metav1.ObjectMeta{Name: "held-plan", Namespace: "default"}, Spec: ops.DeviceCommissioningPlanSpec{Creator: ops.Creator{Username: staffUser, UID: "staff"}, DeviceSelector: metav1.LabelSelector{MatchLabels: device.Labels}, Content: planContent(time.Minute), EvidenceLifetime: metav1.Duration{Duration: time.Hour}}}
+	plan.Spec.Content.BurnIn.Method = ops.HTTPSBootDiagnostic
+	h.create(plan)
+	custody := h.custody(device.Name)
+	custody.Spec.RecoveryHold = &ops.RecoveryHold{OperationReference: ops.OperationReference{Kind: "DeviceCommissioning", Name: "earlier"}, Fence: custody.Spec.Fence, Since: metav1.NewTime(h.clock.Now()), Reason: ReasonRebuilt}
+	if err := h.admin.Update(h.ctx, custody); err != nil {
+		t.Fatal(err)
+	}
+	operation, err := NewCommissioning(device, plan, plan.Spec.Creator, "diagnose-held")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.create(operation)
+	h.settle(device.Name)
+	h.requirePhase(operation, ops.PhaseFailed, ReasonRecoveryHold)
+	if held := h.custody(device.Name); held.Spec.RecoveryHold == nil || held.Spec.ActiveOperation != nil {
+		t.Fatalf("the hold changed: %+v", held.Spec)
+	}
+}
+
+func TestDiagnosticNeverSettlesAHold(t *testing.T) {
+	kind := DeviceCommissioningKind()
+	hold := ops.RecoveryHold{OperationReference: ops.OperationReference{Kind: "DeviceCommissioning", Name: "earlier"}}
+	for method, want := range map[string]bool{"": true, ops.RunningHostSSH: true, ops.HTTPSBootDiagnostic: false} {
+		operation := &ops.DeviceCommissioning{}
+		operation.Spec.Plan.Content.BurnIn.Method = method
+		if got := (&Coordinator{}).settlesHold(&kind, hold, operation); got != want {
+			t.Errorf("%q settles a held commissioning: %v", method, got)
+		}
+	}
+}
+
 func diagnosticEvidence(plan ops.CommissioningPlanInput) ops.CommissioningEvidence {
 	at := metav1.NewTime(time.Now())
 	var steps []ops.StepEvidence

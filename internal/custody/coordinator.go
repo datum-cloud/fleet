@@ -972,8 +972,13 @@ func (c *Coordinator) wait(class CreatorClass, reason, message string) decision 
 
 // settlesHold reports whether the operation settles the hold. A settle rule
 // that requires a Retry admits only the operation named for the current
-// Retry, after that Retry is applied.
+// Retry, after that Retry is applied. A diagnostic never settles a hold, so
+// it is never admitted while one exists: it would power-cycle a Device whose
+// state is unknown and leave the hold in place.
 func (c *Coordinator) settlesHold(kind *Kind, hold ops.RecoveryHold, operation ops.Operation) bool {
+	if diagnosticOnly(operation) {
+		return false
+	}
 	for _, rule := range kind.Settles {
 		if rule.Held != hold.Kind {
 			continue
