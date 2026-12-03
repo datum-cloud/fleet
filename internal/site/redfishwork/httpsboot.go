@@ -90,7 +90,7 @@ func (k Commissioning) checkHTTPSBoot(work *site.Work, content ops.Commissioning
 	switch {
 	case boot == nil || boot.Evidence == nil || !boot.Source.Is4() || boot.LoaderDigest == "" || (boot.Trust != TrustEnrolled && boot.Trust != TrustUnenrolledControl) || len(boot.RootSHA256) != 64:
 		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "this site serves no HTTPS boot diagnostic"}
-	case host == nil || host.Device != work.Device || host.UID == "" || host.UID != work.Snapshot.Extra[custody.PhysicalDeviceUIDKey] || work.Snapshot.SystemUUID == "":
+	case !host.runsDiagnostic(work):
 		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "the diagnostic member is not bound to this Device"}
 	case content.BurnIn.Image.Digest != boot.LoaderDigest:
 		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "the site does not serve the plan's loader"}
@@ -102,6 +102,16 @@ func (k Commissioning) checkHTTPSBoot(work *site.Work, content ops.Commissioning
 		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "the system does not offer graceful shutdown and power on"}
 	}
 	return nil
+}
+
+// runsDiagnostic reports whether this host may run the diagnostic for the
+// assignment. The diagnostic needs the cell member's remote journal and
+// ledger, so it runs only on a member bound to the Device lifetime by UID. A
+// site bound by SystemUUID alone admits running-host commissioning but not
+// this. The diagnostic never calls back, so it does not need the callback
+// origin that running-host commissioning requires of a cell member.
+func (host *RunningHost) runsDiagnostic(work *site.Work) bool {
+	return host != nil && host.Device == work.Device && host.UID != "" && host.UID == work.Snapshot.Extra[custody.PhysicalDeviceUIDKey] && work.Snapshot.SystemUUID != ""
 }
 
 func journalEntry(work *site.Work, step string) (site.Entry, bool, error) {

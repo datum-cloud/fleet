@@ -415,7 +415,7 @@ func TestHTTPSBootDiagnosticWithoutDelivery(t *testing.T) {
 }
 
 func TestHTTPSBootDiagnosticRefusesBeforeAnyEffect(t *testing.T) {
-	for _, scenario := range []string{"pending-override", "pending-uri", "root-missing", "root-present-control", "wrong-loader", "plan-digest", "no-uefi-http", "unbound", "secure-boot-on", "no-etag"} {
+	for _, scenario := range []string{"pending-override", "pending-uri", "root-missing", "root-present-control", "wrong-loader", "plan-digest", "no-uefi-http", "unbound", "direct-site", "secure-boot-on", "no-etag"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newDiagRun(t)
 			switch scenario {
@@ -435,6 +435,12 @@ func TestHTTPSBootDiagnosticRefusesBeforeAnyEffect(t *testing.T) {
 				r.bmc.mode = "Legacy"
 			case "unbound":
 				r.worker.RunningHost = &RunningHost{Device: device, UID: "another"}
+			case "direct-site":
+				delete(r.work.Snapshot.Extra, custody.PhysicalDeviceUIDKey)
+				r.worker.RunningHost = &RunningHost{Device: device, SystemUUID: r.work.Snapshot.SystemUUID}
+				if !r.worker.RunningHost.admits(&site.Work{Assignment: r.work}) {
+					t.Fatal("the direct site must admit running-host commissioning for this refusal to mean anything")
+				}
 			case "secure-boot-on":
 				on := true
 				r.bmc.secureBoot = &on
@@ -447,6 +453,19 @@ func TestHTTPSBootDiagnosticRefusesBeforeAnyEffect(t *testing.T) {
 				t.Fatalf("%+v after %d patches, resets %v", result, patches, resets)
 			}
 		})
+	}
+}
+
+func TestHTTPSBootDiagnosticRunsOnACellMemberWithACallbackOrigin(t *testing.T) {
+	r := newDiagRun(t)
+	r.worker.RunningHost.CallbackOrigin = "https://198.51.100.9:8443"
+	if !r.worker.RunningHost.admits(&site.Work{Assignment: r.work}) {
+		t.Fatal("a cell member with a callback origin admits running-host commissioning")
+	}
+	r.bmc.firmware = r.deliver(mac, true)
+	result, evidence := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || evidence.BurnIn == nil || evidence.BurnIn.Result != ops.BurnInPassed {
+		t.Fatalf("%+v %+v", result, evidence)
 	}
 }
 

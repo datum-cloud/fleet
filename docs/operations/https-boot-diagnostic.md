@@ -9,6 +9,10 @@ operating system came back; a person checks that.
 
 The worker runs on the [running-host commissioning](running-host-commissioning.md)
 binding and journals five steps. It never repeats a step it may have sent.
+Only a physical cell member bound to the Device's lifetime UID runs it, because
+the steps live in that member's remote journal. A
+[hardware site](hardware-site.md) bound by system UUID alone refuses it. The
+diagnostic never calls back, so the member needs no callback origin.
 
 | Step | Redfish effect |
 |---|---|
