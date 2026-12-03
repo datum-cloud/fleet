@@ -46,6 +46,9 @@ today. Then choose a topic:
 
 The [Bare Metal CLI enhancement](docs/enhancements/metal-cli/README.md) proposes
 `datumctl metal` discovery, machine management, and safe recovery workflows.
+The [boot network enhancement](docs/enhancements/boot-network/README.md)
+proposes DHCP reservations that exist only while a machine's network boot is
+admitted.
 
 The [BMC hardware telemetry enhancement](docs/enhancements/hardware-telemetry/README.md)
 proposes operator and tenant hardware metrics collected from server BMCs. The
