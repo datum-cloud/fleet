@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -241,65 +242,163 @@ func EvidenceTLSConfig(certificates *Reloader) *tls.Config {
 }
 
 // Reloader serves the key pair in two files and picks up a rotated pair,
-// such as a cert-manager Secret volume update, without a restart. A pair
-// that does not load keeps the last good one in service.
+// such as a cert-manager Secret volume update, without a restart. Every
+// pair, the served one included, is checked again at the current time: a
+// rotated pair the check refuses is never served and is reported, and a
+// served pair that stops passing, such as one past its NotAfter, is no
+// longer served at all.
 type Reloader struct {
 	certFile, keyFile string
 	now               func() time.Time
-	check             func([][]byte) error
+	check             func([][]byte, time.Time) error
+	event             func(map[string]string)
 	mu                sync.Mutex
 	checked           time.Time
 	certPEM, keyPEM   []byte
 	current           *tls.Certificate
+	leaf              *x509.Certificate
+	rejected          string
+	problem           string
+	invalid           string
+}
+
+// Health is the reloader's state. Ready is false while a rotated or
+// unreadable pair is waiting behind the served one. Invalid is set once the
+// served pair no longer passes the check: nothing is served, and the
+// process must stop so that a restart refuses to start.
+type Health struct {
+	Ready    bool      `json:"ready"`
+	Invalid  bool      `json:"invalid"`
+	Reason   string    `json:"reason,omitempty"`
+	NotAfter time.Time `json:"notAfter"`
 }
 
 // NewReloader loads the pair once and fails if it does not load or check
-// refuses its chain. A later pair check refuses is never served.
-func NewReloader(certFile, keyFile string, now func() time.Time, check func([][]byte) error) (*Reloader, error) {
+// refuses its chain at now. event receives each rotation, refusal and
+// expiry; it may be nil.
+func NewReloader(certFile, keyFile string, now func() time.Time, check func([][]byte, time.Time) error, event func(map[string]string)) (*Reloader, error) {
 	if now == nil {
 		now = time.Now
 	}
 	if check == nil {
-		check = func([][]byte) error { return nil }
+		return nil, errors.New("httpsboot: a serving pair needs a check")
 	}
-	r := &Reloader{certFile: certFile, keyFile: keyFile, now: now, check: check}
-	if err := r.reload(); err != nil {
+	if event == nil {
+		event = func(map[string]string) {}
+	}
+	r := &Reloader{certFile: certFile, keyFile: keyFile, now: now, check: check, event: event}
+	certPEM, keyPEM, err := r.read()
+	if err != nil {
 		return nil, err
 	}
+	pair, leaf, err := r.load(certPEM, keyPEM, now())
+	if err != nil {
+		return nil, err
+	}
+	r.certPEM, r.keyPEM, r.current, r.leaf, r.checked = certPEM, keyPEM, pair, leaf, now()
 	return r, nil
 }
 
-func (r *Reloader) reload() error {
+func (r *Reloader) read() ([]byte, []byte, error) {
 	certPEM, err := os.ReadFile(r.certFile)
 	if err != nil {
-		return errors.New("httpsboot: the serving certificate is unreadable")
+		return nil, nil, errors.New("httpsboot: the serving certificate is unreadable")
 	}
 	keyPEM, err := os.ReadFile(r.keyFile)
 	if err != nil {
-		return errors.New("httpsboot: the serving key is unreadable")
+		return nil, nil, errors.New("httpsboot: the serving key is unreadable")
 	}
-	if r.current != nil && string(certPEM) == string(r.certPEM) && string(keyPEM) == string(r.keyPEM) {
-		return nil
-	}
-	pair, err := tls.X509KeyPair(certPEM, keyPEM)
-	if err != nil {
-		return errors.New("httpsboot: the serving key pair does not load")
-	}
-	if err := r.check(pair.Certificate); err != nil {
-		return err
-	}
-	r.certPEM, r.keyPEM, r.current = certPEM, keyPEM, &pair
-	return nil
+	return certPEM, keyPEM, nil
 }
 
-// Get returns the current pair, re-reading the files at most every ten
-// seconds.
+func (r *Reloader) load(certPEM, keyPEM []byte, now time.Time) (*tls.Certificate, *x509.Certificate, error) {
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return nil, nil, errors.New("httpsboot: the serving key pair does not load")
+	}
+	leaf, err := parse(pair.Certificate[0])
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := r.check(pair.Certificate, now); err != nil {
+		return nil, nil, err
+	}
+	return &pair, leaf, nil
+}
+
+func pairDigest(certPEM, keyPEM []byte) string {
+	sum := sha256.Sum256(append(append([]byte{}, certPEM...), keyPEM...))
+	return hex.EncodeToString(sum[:8])
+}
+
+// refresh re-reads the files and re-checks the served pair at now. The
+// caller holds mu.
+func (r *Reloader) refresh(now time.Time) {
+	r.checked = now
+	if r.invalid != "" {
+		return
+	}
+	r.problem = ""
+	certPEM, keyPEM, err := r.read()
+	switch {
+	case err != nil:
+		r.problem = err.Error()
+		if r.rejected != "unreadable" {
+			r.rejected = "unreadable"
+			r.event(map[string]string{"event": "certificate-rejected", "reason": err.Error(), "serving": r.leaf.NotAfter.UTC().Format(time.RFC3339)})
+		}
+	case string(certPEM) != string(r.certPEM) || string(keyPEM) != string(r.keyPEM):
+		digest := pairDigest(certPEM, keyPEM)
+		pair, leaf, err := r.load(certPEM, keyPEM, now)
+		if err != nil {
+			r.problem = "a rotated pair was refused: " + err.Error()
+			if r.rejected != digest {
+				r.rejected = digest
+				r.event(map[string]string{"event": "certificate-rejected", "reason": err.Error(), "pair": digest, "serving": r.leaf.NotAfter.UTC().Format(time.RFC3339)})
+			}
+			break
+		}
+		r.certPEM, r.keyPEM, r.current, r.leaf, r.rejected = certPEM, keyPEM, pair, leaf, ""
+		r.event(map[string]string{"event": "certificate-rotated", "pair": digest, "notAfter": leaf.NotAfter.UTC().Format(time.RFC3339)})
+	}
+	if err := r.check(r.current.Certificate, now); err != nil {
+		r.invalid = err.Error()
+		r.event(map[string]string{"event": "certificate-invalid", "reason": r.invalid, "notAfter": r.leaf.NotAfter.UTC().Format(time.RFC3339)})
+	}
+}
+
+// Refresh re-reads and re-checks now, and returns the health.
+func (r *Reloader) Refresh() Health {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.refresh(r.now())
+	return r.health()
+}
+
+func (r *Reloader) health() Health {
+	h := Health{Ready: r.invalid == "" && r.problem == "", Invalid: r.invalid != "", Reason: r.problem, NotAfter: r.leaf.NotAfter}
+	if h.Invalid {
+		h.Reason = r.invalid
+	}
+	return h
+}
+
+// Get returns the served pair, re-reading the files at most every ten
+// seconds. It refuses the handshake, rather than serve a pair outside its
+// validity or one the check no longer passes.
 func (r *Reloader) Get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if now := r.now(); now.Sub(r.checked) >= 10*time.Second {
-		r.checked = now
-		_ = r.reload()
+	now := r.now()
+	if now.Sub(r.checked) >= 10*time.Second || now.Before(r.checked) {
+		r.refresh(now)
+	}
+	if r.invalid == "" && (now.After(r.leaf.NotAfter) || now.Before(r.leaf.NotBefore)) {
+		r.invalid = "httpsboot: the served certificate is outside its validity"
+		r.event(map[string]string{"event": "certificate-invalid", "reason": r.invalid, "notAfter": r.leaf.NotAfter.UTC().Format(time.RFC3339)})
+	}
+	if r.invalid != "" {
+		return nil, errors.New(r.invalid)
 	}
 	return r.current, nil
 }

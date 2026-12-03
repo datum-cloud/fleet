@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -189,7 +190,7 @@ func serveTLS(t *testing.T, handler http.Handler, config *tls.Config) served {
 func tlsBootService(t *testing.T, server *Server, pair tls.Certificate) (served, served) {
 	t.Helper()
 	certFile, keyFile := writePair(t, t.TempDir(), pair)
-	reloader, err := NewReloader(certFile, keyFile, nil, nil)
+	reloader, err := NewReloader(certFile, keyFile, nil, func([][]byte, time.Time) error { return nil }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +281,7 @@ func TestReloaderPicksUpRotation(t *testing.T) {
 	certFile, keyFile := writePair(t, dir, first)
 	clock := time.Now()
 	other := newAuthority(t)
-	reloader, err := NewReloader(certFile, keyFile, func() time.Time { return clock }, func(chain [][]byte) error { return VerifyChain(chain, ca.pem, loopback, clock) })
+	reloader, err := NewReloader(certFile, keyFile, func() time.Time { return clock }, func(chain [][]byte, at time.Time) error { return VerifyChain(chain, ca.pem, loopback, at) }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +304,7 @@ func TestReloaderPicksUpRotation(t *testing.T) {
 	if string(got.Certificate[0]) != string(second.Certificate[0]) {
 		t.Fatal("served a rotated certificate from another root")
 	}
-	if _, err := NewReloader(certFile, keyFile, nil, func(chain [][]byte) error { return VerifyChain(chain, ca.pem, loopback, time.Now()) }); err == nil {
+	if _, err := NewReloader(certFile, keyFile, nil, func(chain [][]byte, at time.Time) error { return VerifyChain(chain, ca.pem, loopback, at) }, nil); err == nil {
 		t.Fatal("started with a certificate from another root")
 	}
 }
@@ -419,4 +420,98 @@ func TestFirmwareCipherOffer(t *testing.T) {
 		t.Fatal(err)
 	}
 	response.Body.Close()
+}
+
+type events struct{ list []map[string]string }
+
+func (e *events) add(event map[string]string) { e.list = append(e.list, event) }
+
+func (e *events) count(name string) int {
+	n := 0
+	for _, event := range e.list {
+		if event["event"] == name {
+			n++
+		}
+	}
+	return n
+}
+
+// The reviewer's B3 reproduction: a pair valid at start must not be served
+// past its NotAfter, and a rejected rotation must be reported and leave the
+// reloader not ready.
+func TestReloaderStopsServingAnExpiredPair(t *testing.T) {
+	ca := newAuthority(t)
+	dir := t.TempDir()
+	start := time.Now()
+	first := ca.leaf(t, "127.0.0.1", start.Add(-time.Hour), start.Add(time.Minute))
+	certFile, keyFile := writePair(t, dir, first)
+	clock := start
+	var seen events
+	reloader, err := NewReloader(certFile, keyFile, func() time.Time { return clock }, func(chain [][]byte, at time.Time) error { return VerifyChain(chain, ca.pem, loopback, at) }, seen.add)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := reloader.Refresh(); !h.Ready || h.Invalid {
+		t.Fatalf("%+v", h)
+	}
+	clock = start.Add(30 * time.Second)
+	other := newAuthority(t)
+	writePair(t, dir, other.leaf(t, "127.0.0.1", clock.Add(-time.Hour), clock.Add(time.Hour)))
+	if h := reloader.Refresh(); h.Ready || h.Invalid || !strings.Contains(h.Reason, "rotated pair was refused") || seen.count("certificate-rejected") != 1 {
+		t.Fatalf("a refused rotation was silent: %+v %v", h, seen.list)
+	}
+	reloader.Refresh()
+	if seen.count("certificate-rejected") != 1 {
+		t.Fatal("the same refused pair was reported twice")
+	}
+	if got, err := reloader.Get(nil); err != nil || string(got.Certificate[0]) != string(first.Certificate[0]) {
+		t.Fatal("stopped serving a pair that is still valid")
+	}
+	clock = start.Add(2 * time.Minute)
+	if got, err := reloader.Get(nil); err == nil || got != nil {
+		t.Fatal("served a pair past its NotAfter")
+	}
+	if h := reloader.Refresh(); h.Ready || !h.Invalid || seen.count("certificate-invalid") != 1 {
+		t.Fatalf("%+v %v", h, seen.list)
+	}
+	writePair(t, dir, ca.leaf(t, "127.0.0.1", clock.Add(-time.Hour), clock.Add(time.Hour)))
+	if h := reloader.Refresh(); !h.Invalid {
+		t.Fatal("an invalid reloader recovered in place; it must stop so a restart decides")
+	}
+	if _, err := NewReloader(certFile, keyFile, func() time.Time { return clock }, func(chain [][]byte, at time.Time) error { return VerifyChain(chain, ca.pem, loopback, at) }, nil); err != nil {
+		t.Fatalf("a restart refused a valid pair: %v", err)
+	}
+}
+
+// Over a real handshake: the pair is refused as soon as it expires, even
+// inside the ten-second reload interval.
+func TestBootListenerRefusesHandshakeAfterExpiry(t *testing.T) {
+	ca := newAuthority(t)
+	start := time.Now()
+	pair := ca.leaf(t, "127.0.0.1", start.Add(-time.Hour), start.Add(time.Hour))
+	certFile, keyFile := writePair(t, t.TempDir(), pair)
+	var mu sync.Mutex
+	clock := start
+	now := func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+	reloader, err := NewReloader(certFile, keyFile, now, func(chain [][]byte, at time.Time) error { return VerifyChain(chain, ca.pem, loopback, at) }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boot := serveTLS(t, newServer(t, loopback).BootHandler(), BootTLSConfig(reloader))
+	roots, _ := RootPool(ca.pem)
+	client := func() *http.Client {
+		return &http.Client{Timeout: time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}}
+	}
+	if response, err := client().Get(boot.URL + LoaderPath); err != nil {
+		t.Fatal(err)
+	} else {
+		response.Body.Close()
+	}
+	mu.Lock()
+	clock = start.Add(time.Hour + time.Second)
+	mu.Unlock()
+	insecure := &http.Client{Timeout: time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	if _, err := insecure.Get(boot.URL + LoaderPath); err == nil {
+		t.Fatal("the server completed a handshake with an expired pair")
+	}
 }

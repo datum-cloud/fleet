@@ -29,6 +29,13 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "probe" {
+		if err := probe(os.Args[2:], time.Now()); err != nil {
+			fmt.Fprintln(os.Stderr, "fleet-boot-https probe:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "fleet-boot-https:", err)
 		os.Exit(1)
@@ -36,7 +43,8 @@ func main() {
 }
 
 type config struct {
-	loader, digest, root, address, allow, cert, key, listen, evidenceListen, tokenFile string
+	loader, digest, root, address, allow, cert, key, listen, evidenceListen, tokenFile, healthFile string
+	healthEvery                                                                                    time.Duration
 }
 
 func parseFlags(args []string) (config, error) {
@@ -52,6 +60,8 @@ func parseFlags(args []string) (config, error) {
 	fs.StringVar(&c.listen, "listen", ":8443", "boot listener")
 	fs.StringVar(&c.evidenceListen, "evidence-listen", ":9443", "evidence listener")
 	fs.StringVar(&c.tokenFile, "evidence-token-file", "/run/boot-evidence/token", "evidence bearer token file")
+	fs.StringVar(&c.healthFile, "health-file", "/run/health/state", "where the serving certificate's health is written for the probe")
+	fs.DurationVar(&c.healthEvery, "health-interval", 10*time.Second, "how often the serving certificate is re-checked")
 	if err := fs.Parse(args); err != nil {
 		return c, err
 	}
@@ -105,10 +115,17 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	reloader, err := httpsboot.NewReloader(c.cert, c.key, nil, func(chain [][]byte) error {
-		return httpsboot.VerifyChain(chain, root, address, time.Now())
-	})
+	if c.healthEvery <= 0 || c.healthEvery > time.Minute {
+		return errors.New("-health-interval must be positive and at most a minute")
+	}
+	reloader, err := httpsboot.NewReloader(c.cert, c.key, nil, func(chain [][]byte, at time.Time) error {
+		return httpsboot.VerifyChain(chain, root, address, at)
+	}, func(event map[string]string) { encoder.Encode(event) })
 	if err != nil {
+		return err
+	}
+	health := reloader.Refresh()
+	if err := writeHealth(c.healthFile, health, time.Now()); err != nil {
 		return err
 	}
 	fingerprint, err := httpsboot.RootFingerprint(root)
@@ -128,12 +145,13 @@ func run(args []string, stdout io.Writer) error {
 		bootListener.Close()
 		return err
 	}
-	encoder.Encode(map[string]string{"event": "serving", "loaderSHA256": c.digest, "rootSHA256": fingerprint, "bootAddress": address.String(), "instance": server.Snapshot().Instance})
+	encoder.Encode(map[string]string{"event": "serving", "loaderSHA256": c.digest, "rootSHA256": fingerprint, "bootAddress": address.String(), "instance": server.Snapshot().Instance, "notAfter": health.NotAfter.UTC().Format(time.RFC3339)})
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	errs := make(chan error, 2)
+	errs := make(chan error, 3)
 	go func() { errs <- boot.Serve(tls.NewListener(bootListener, httpsboot.BootTLSConfig(reloader))) }()
 	go func() { errs <- ev.Serve(tls.NewListener(evidenceListener, httpsboot.EvidenceTLSConfig(reloader))) }()
+	go func() { errs <- watch(ctx, reloader, c.healthFile, c.healthEvery) }()
 	select {
 	case <-ctx.Done():
 	case err = <-errs:
@@ -146,6 +164,74 @@ func run(args []string, stdout io.Writer) error {
 		err = nil
 	}
 	return err
+}
+
+// watch re-checks the serving pair and writes its health for the probe. A
+// served pair that no longer verifies, such as one past its NotAfter, stops
+// the process: the restart then refuses to start until a valid pair is
+// mounted, which shows as a crash loop instead of a Ready pod that firmware
+// cannot verify.
+func watch(ctx context.Context, reloader *httpsboot.Reloader, file string, every time.Duration) error {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+		health := reloader.Refresh()
+		if err := writeHealth(file, health, time.Now()); err != nil {
+			return err
+		}
+		if health.Invalid {
+			return errors.New("the served certificate no longer verifies: " + health.Reason)
+		}
+	}
+}
+
+type healthRecord struct {
+	httpsboot.Health
+	At time.Time `json:"at"`
+}
+
+func writeHealth(file string, health httpsboot.Health, at time.Time) error {
+	data, err := json.Marshal(healthRecord{Health: health, At: at.UTC()})
+	if err != nil {
+		return err
+	}
+	temporary := file + ".tmp"
+	if err := os.WriteFile(temporary, data, 0o600); err != nil {
+		return errors.New("the health file is not writable")
+	}
+	return os.Rename(temporary, file)
+}
+
+// probe is the container's readiness check. It reads the health file the
+// server writes and opens no connection, so routine probes add no TLS
+// handshake to the logs and expose nothing on the network.
+func probe(args []string, now time.Time) error {
+	fs := flag.NewFlagSet("probe", flag.ContinueOnError)
+	file := fs.String("health-file", "/run/health/state", "the server's health file")
+	maxAge := fs.Duration("max-age", 30*time.Second, "how old the health may be")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(*file)
+	if err != nil {
+		return errors.New("no health recorded")
+	}
+	var record healthRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		return errors.New("the health file is unreadable")
+	}
+	switch {
+	case now.Sub(record.At) > *maxAge || record.At.After(now.Add(time.Minute)):
+		return errors.New("the health is stale")
+	case !record.Ready:
+		return errors.New("not ready: " + record.Reason)
+	}
+	return nil
 }
 
 type lockedEncoder struct {
