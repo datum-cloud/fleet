@@ -47,6 +47,17 @@ type HTTPSBoot struct {
 	// from.
 	Source   netip.Addr
 	Evidence EvidenceSource
+	// Settle is how long the restored settings must keep reading back as
+	// restored before the diagnostic reports them restored. It defaults to
+	// one minute.
+	Settle time.Duration
+}
+
+func (b *HTTPSBoot) settle() time.Duration {
+	if b.Settle > 0 {
+		return b.Settle
+	}
+	return time.Minute
 }
 
 // diagRecord is journaled before the first effect. A resumed worker restores
@@ -65,6 +76,9 @@ type diagRecord struct {
 	MACs      []string           `json:"a"`
 	Serial    string             `json:"s"`
 	UUID      string             `json:"d"`
+	// SecureBoot is redfish.SecureBootDisabled or SecureBootUnreported;
+	// the diagnostic refuses an Enabled System before recording.
+	SecureBoot string `json:"b,omitempty"`
 }
 
 type powerOnPayload struct {
@@ -158,13 +172,20 @@ func (k Commissioning) prepareHTTPSBoot(ctx context.Context, work *site.Work, ev
 	if len(macs) == 0 {
 		return diagRecord{}, refuse(ReasonUnsupportedTarget, "the server reports no NIC MAC addresses")
 	}
+	secureBoot, err := connection.BMC.SecureBoot(ctx, connection.System)
+	if err != nil {
+		return diagRecord{}, fmt.Errorf("the Secure Boot state could not be read: %w", err)
+	}
+	if secureBoot == redfish.SecureBootEnabled {
+		return diagRecord{}, refuse(ReasonUnsupportedTarget, "Secure Boot is on; firmware would refuse the unsigned diagnostic loader")
+	}
 	style := redfish.HTTPBootURIClearStyle(settings.Manufacturer, settings.Model)
 	if settings.URIState == redfish.URIEmpty {
 		style = redfish.ClearWithEmptyString
 	}
 	return diagRecord{Enabled: settings.OverrideEnabled, Target: settings.OverrideTarget, Mode: settings.OverrideMode, URIState: settings.URIState,
 		BootNext: settings.BootNext, BootOrder: settings.BootOrder, Style: style, Power: settings.PowerState, Instance: baseline.Instance, Next: baseline.Next,
-		MACs: macs, Serial: evidence.SerialNumber, UUID: evidence.SystemUUID}, nil
+		MACs: macs, Serial: evidence.SerialNumber, UUID: evidence.SystemUUID, SecureBoot: secureBoot}, nil
 }
 
 // runHTTPSBoot boots the server once from the HTTPS endpoint and restores
@@ -211,8 +232,9 @@ func (k Commissioning) runHTTPSBoot(ctx context.Context, work *site.Work, spec o
 	evidence.SerialNumber, evidence.SystemUUID = record.Serial, record.UUID
 
 	correlation, consumed, effectErr := k.httpsBootEffects(ctx, work, record)
-	if errors.Is(effectErr, errArmRejected) {
-		return nil, &site.Unsent{Refusal: &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "the BMC rejected the HTTP boot override; nothing was applied"}}
+	var unsent *armUnsent
+	if errors.As(effectErr, &unsent) {
+		return nil, &site.Unsent{Refusal: &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: unsent.message}}
 	}
 	restoreCtx := ctx
 	if ctx.Err() != nil {
@@ -222,10 +244,10 @@ func (k Commissioning) runHTTPSBoot(ctx context.Context, work *site.Work, spec o
 			return nil, context.Cause(ctx)
 		}
 		var cancel context.CancelFunc
-		restoreCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		restoreCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), time.Minute+k.HTTPSBoot.settle())
 		defer cancel()
 	}
-	restored, restoreErr := k.restoreHTTPSBoot(restoreCtx, work, record)
+	restored, settled, restoreErr := k.restoreHTTPSBoot(restoreCtx, work, record)
 	switch {
 	case restoreErr != nil:
 		return nil, fmt.Errorf("the boot settings restore is unverified: %w", restoreErr)
@@ -243,7 +265,8 @@ func (k Commissioning) runHTTPSBoot(ctx context.Context, work *site.Work, spec o
 		mismatch = "the loader was delivered but its marker never arrived within the bound"
 	}
 	report := &ops.HTTPSBootEvidence{BootURI: k.HTTPSBoot.BootURL.URL, SourceAddress: k.HTTPSBoot.Source.String(), LoaderBytes: correlation.LoaderBytes, MarkerMAC: correlation.MarkerMAC,
-		OriginalURI: string(record.URIState), RestoredURI: string(restored.URIState), Restored: true, OverrideConsumed: consumed}
+		OriginalURI: string(record.URIState), RestoredURI: string(restored.URIState), Restored: true, OverrideConsumed: consumed,
+		SettledReads: settled.reads, PowerAfter: settled.power, SecureBoot: record.SecureBoot, SecureBootAfter: settled.secureBoot}
 	if !correlation.LoaderAt.IsZero() {
 		at := metaNow(correlation.LoaderAt)
 		report.LoaderDeliveredAt = &at
@@ -265,7 +288,26 @@ func (k Commissioning) runHTTPSBoot(ctx context.Context, work *site.Work, spec o
 	return fit(evidence), nil
 }
 
-var errArmRejected = errors.New("the BMC rejected the arm request")
+// armUnsent is an arm that the journal and the BMC show never applied.
+type armUnsent struct{ message string }
+
+func (a *armUnsent) Error() string { return a.message }
+
+// ownedByDiagnostic reports settings this diagnostic armed: its URI with its
+// one-time UefiHttp override, still pending or consumed by firmware. Anything
+// else belongs to someone else and is never written.
+func ownedByDiagnostic(b redfish.BootSettings, uri string) bool {
+	if b.URIState != redfish.URIValue || b.URI != uri || b.OverrideMode != "UEFI" {
+		return false
+	}
+	switch b.OverrideEnabled {
+	case "Once":
+		return b.OverrideTarget == "UefiHttp"
+	case "Disabled":
+		return b.OverrideTarget == "UefiHttp" || b.OverrideTarget == "None" || b.OverrideTarget == ""
+	}
+	return false
+}
 
 // httpsBootEffects arms the boot, shuts the server down gracefully, powers
 // it on once and waits for the delivery. Every effect is journaled before it
@@ -278,19 +320,27 @@ func (k Commissioning) httpsBootEffects(ctx context.Context, work *site.Work, re
 	}
 	err := work.Step(ctx, site.Step{Name: "diag-arm", Payload: boot.BootURL.URL,
 		Send: func(ctx context.Context) error {
-			return connection.BMC.SetHTTPBootOnce(ctx, connection.System, boot.BootURL.URL)
+			return connection.BMC.SetHTTPBootOnce(ctx, connection.System, boot.BootURL.URL, func(b redfish.BootSettings) bool { return unchanged(b, record) })
 		},
 		Observe: func(ctx context.Context, _ json.RawMessage) (bool, error) {
 			settings, err := connection.BMC.BootSettings(ctx, connection.System)
 			return err == nil && armed(settings), err
 		}})
 	if err != nil {
+		if _, intended, _ := journalEntry(work, "diag-power-on"); intended {
+			return httpsboot.Correlation{}, false, err
+		}
 		var status redfish.Status
-		if (errors.As(err, &status) && status.Code >= 400 && status.Code < 500) || errors.Is(err, redfish.ErrPrecondition) {
-			if settings, readErr := connection.BMC.BootSettings(ctx, connection.System); readErr == nil && unchanged(settings, record) && !work.Journaled("diag-power-on") {
-				if _, intended, _ := journalEntry(work, "diag-power-on"); !intended {
-					return httpsboot.Correlation{}, false, errArmRejected
-				}
+		switch {
+		case errors.Is(err, redfish.ErrBootChanged):
+			return httpsboot.Correlation{}, false, &armUnsent{"the boot settings changed after they were recorded; nothing was sent and they were left in place"}
+		case errors.Is(err, redfish.ErrUnguarded):
+			return httpsboot.Correlation{}, false, &armUnsent{"the BMC reports no ETag, so the arm could not be made conditional; nothing was sent"}
+		case errors.Is(err, redfish.ErrPrecondition):
+			return httpsboot.Correlation{}, false, &armUnsent{"the boot settings changed between the guarded read and the arm; the BMC applied nothing and they were left in place"}
+		case errors.As(err, &status) && status.Code >= 400 && status.Code < 500:
+			if settings, readErr := connection.BMC.BootSettings(ctx, connection.System); readErr == nil && unchanged(settings, record) {
+				return httpsboot.Correlation{}, false, &armUnsent{"the BMC rejected the HTTP boot override; nothing was applied"}
 			}
 		}
 		return httpsboot.Correlation{}, false, err
@@ -375,11 +425,23 @@ func (k Commissioning) awaitDelivery(ctx context.Context, work *site.Work, recor
 	if _, restoring, err := journalEntry(work, "diag-restore"); err != nil || restoring {
 		return correlation, false, err
 	}
-	settings, err := connection.BMC.BootSettings(ctx, connection.System)
-	if err != nil {
-		return correlation, false, fmt.Errorf("the boot settings could not be read after the boot: %w", err)
+	// Firmware writes the consumed override back on its own schedule, so the
+	// restore waits for it, up to the bound, rather than racing it.
+	for {
+		settings, err := connection.BMC.BootSettings(ctx, connection.System)
+		if err != nil {
+			return correlation, false, fmt.Errorf("the boot settings could not be read after the boot: %w", err)
+		}
+		if settings.OverrideEnabled != "Once" {
+			return correlation, true, nil
+		}
+		if !k.now().Before(deadline) {
+			return correlation, false, nil
+		}
+		if err := sleep(ctx, poll); err != nil {
+			return correlation, false, err
+		}
 	}
-	return correlation, settings.OverrideEnabled != "Once", nil
 }
 
 func unchanged(settings redfish.BootSettings, record diagRecord) bool {
@@ -387,33 +449,70 @@ func unchanged(settings redfish.BootSettings, record diagRecord) bool {
 		settings.URIState == record.URIState && settings.BootNext == record.BootNext && slices.Equal(settings.BootOrder, record.BootOrder)
 }
 
-// restoreHTTPSBoot clears the override and the URI with one PATCH, unless
-// nothing was armed and the settings still equal the record, then verifies
-// BootOrder and BootNext byte for byte. A mismatch is reported, never
-// repaired with further writes.
-func (k Commissioning) restoreHTTPSBoot(ctx context.Context, work *site.Work, record diagRecord) (redfish.BootSettings, error) {
-	connection := conn(work)
+type settledBoot struct {
+	reads      int
+	power      string
+	secureBoot string
+}
+
+// restoreHTTPSBoot clears the override and the URI with one PATCH guarded
+// by the ETag of a read that still shows this diagnostic's own settings. It
+// sends nothing when no override or URI is pending, and refuses to write
+// over settings someone else changed. It then re-reads the settings until
+// they have read back as restored, with BootOrder and BootNext byte for byte
+// as recorded, for the settle window. A mismatch is reported, never repaired
+// with further writes.
+func (k Commissioning) restoreHTTPSBoot(ctx context.Context, work *site.Work, record diagRecord) (redfish.BootSettings, settledBoot, error) {
+	connection, url := conn(work), k.HTTPSBoot.BootURL.URL
 	err := work.Step(ctx, site.Step{Name: "diag-restore", Payload: string(record.Style),
 		Send: func(ctx context.Context) error {
-			return connection.BMC.ClearHTTPBoot(ctx, connection.System, record.Style)
+			settings, err := connection.BMC.BootSettings(ctx, connection.System)
+			if err != nil {
+				return err
+			}
+			if redfish.Cleared(settings) {
+				return nil
+			}
+			return connection.BMC.ClearHTTPBoot(ctx, connection.System, record.Style, func(b redfish.BootSettings) bool { return ownedByDiagnostic(b, url) })
 		},
 		Observe: func(ctx context.Context, _ json.RawMessage) (bool, error) {
 			settings, err := connection.BMC.BootSettings(ctx, connection.System)
 			return err == nil && redfish.Cleared(settings), err
 		}})
 	var status redfish.Status
-	if errors.As(err, &status) && status.Code == http.StatusBadRequest {
-		return redfish.BootSettings{}, errors.New("the BMC rejected the restore; the override may still be armed")
+	switch {
+	case errors.As(err, &status) && status.Code == http.StatusBadRequest:
+		return redfish.BootSettings{}, settledBoot{}, errors.New("the BMC rejected the restore; the override may still be armed")
+	case errors.Is(err, redfish.ErrBootChanged), errors.Is(err, redfish.ErrPrecondition):
+		return redfish.BootSettings{}, settledBoot{}, errors.New("someone else changed the boot settings after the arm; they were left in place and not restored")
+	case errors.Is(err, redfish.ErrUnguarded):
+		return redfish.BootSettings{}, settledBoot{}, errors.New("the BMC stopped reporting an ETag; the restore was not sent")
+	case err != nil:
+		return redfish.BootSettings{}, settledBoot{}, err
 	}
-	if err != nil {
-		return redfish.BootSettings{}, err
+	poll, _, _, _ := k.durations()
+	end := k.now().Add(k.HTTPSBoot.settle())
+	var settled settledBoot
+	var settings redfish.BootSettings
+	for {
+		settings, err = connection.BMC.BootSettings(ctx, connection.System)
+		if err != nil {
+			return redfish.BootSettings{}, settled, err
+		}
+		settled.reads++
+		if !redfish.Cleared(settings) || settings.BootNext != record.BootNext || !slices.Equal(settings.BootOrder, record.BootOrder) {
+			return settings, settled, errors.New("the boot settings after the restore differ from the record")
+		}
+		if settled.reads >= 2 && !k.now().Before(end) {
+			break
+		}
+		if err := sleep(ctx, poll); err != nil {
+			return settings, settled, err
+		}
 	}
-	settings, err := connection.BMC.BootSettings(ctx, connection.System)
-	if err != nil {
-		return redfish.BootSettings{}, err
+	settled.power = settings.PowerState
+	if settled.secureBoot, err = connection.BMC.SecureBoot(ctx, connection.System); err != nil {
+		return settings, settled, fmt.Errorf("the Secure Boot state could not be read after the restore: %w", err)
 	}
-	if !redfish.Cleared(settings) || settings.BootNext != record.BootNext || !slices.Equal(settings.BootOrder, record.BootOrder) {
-		return settings, errors.New("the boot settings after the restore differ from the record")
-	}
-	return settings, nil
+	return settings, settled, nil
 }

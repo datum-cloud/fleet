@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -91,13 +92,33 @@ type diagBMC struct {
 	patches                  []map[string]json.RawMessage
 	resets                   []string
 	firmware                 func(d *diagBMC)
+	etag                     int
+	noETag                   bool
+	secureBoot               *bool
+	lateConsume              bool
+	// beforePatch and afterPatch run under the lock around each accepted
+	// or refused Boot PATCH, to inject another actor's writes.
+	beforePatch, afterPatch func(d *diagBMC, enabled string)
 }
+
+// set changes the boot settings as another actor or the firmware would,
+// moving the ETag.
+func (d *diagBMC) set(enabled, target string, uri json.RawMessage) {
+	d.enabled, d.target = enabled, target
+	if uri != nil {
+		d.uri = uri
+	}
+	d.etag++
+}
+
+func (d *diagBMC) tag() string { return `"` + strconv.Itoa(d.etag) + `"` }
 
 func newDiagBMC(t *testing.T) *diagBMC {
 	l := newLab(t)
 	l.power = "On"
 	l.graceful = true
-	d := &diagBMC{lab: l, enabled: "Disabled", target: "None", mode: "UEFI", uri: json.RawMessage(`""`), bootOrder: []string{"Boot0000", "Boot0001", "Boot0002"}, bootNext: "Boot0001", certificate: true, rootPEM: testRootPEM(t)}
+	off := false
+	d := &diagBMC{lab: l, enabled: "Disabled", target: "None", mode: "UEFI", uri: json.RawMessage(`""`), bootOrder: []string{"Boot0000", "Boot0001", "Boot0002"}, bootNext: "Boot0001", certificate: true, rootPEM: testRootPEM(t), etag: 1, secureBoot: &off}
 	l.server.Config.Handler = d
 	return d
 }
@@ -121,9 +142,20 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, hasMode := body.Boot["BootSourceOverrideMode"]
 		var enabled string
 		json.Unmarshal(body.Boot["BootSourceOverrideEnabled"], &enabled)
+		if d.beforePatch != nil {
+			d.beforePatch(d, enabled)
+		}
+		if !d.noETag && r.Header.Get("If-Match") != d.tag() {
+			w.WriteHeader(http.StatusPreconditionFailed)
+			return
+		}
 		if !hasEnabled || !hasMode || string(body.Boot["HttpBootUri"]) == "null" || (d.rejectArm && enabled == "Once") || (d.rejectRestore && enabled == "Disabled") {
 			w.WriteHeader(http.StatusBadRequest)
 			return
+		}
+		d.etag++
+		if d.afterPatch != nil {
+			defer d.afterPatch(d, enabled)
 		}
 		json.Unmarshal(body.Boot["BootSourceOverrideEnabled"], &d.enabled)
 		json.Unmarshal(body.Boot["BootSourceOverrideTarget"], &d.target)
@@ -152,8 +184,8 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if body.ResetType == "On" {
 			d.mu.Lock()
 			armed := d.enabled == "Once" && d.target == "UefiHttp" && string(d.uri) == `"`+diagURL+`"`
-			if armed {
-				d.enabled = "Disabled"
+			if armed && !d.lateConsume {
+				d.set("Disabled", d.target, nil)
 			}
 			firmware := d.firmware
 			d.mu.Unlock()
@@ -172,6 +204,12 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		d.mu.Unlock()
 		json.NewEncoder(w).Encode(map[string]any{"Members": members})
 		return
+	case r.Method == http.MethodGet && p == path+"/SecureBoot":
+		d.mu.Lock()
+		doc := map[string]any{"SecureBootEnable": *d.secureBoot}
+		d.mu.Unlock()
+		json.NewEncoder(w).Encode(doc)
+		return
 	case r.Method == http.MethodGet && p == path+"/Boot/Certificates/1":
 		json.NewEncoder(w).Encode(map[string]any{"Id": "1", "CertificateString": d.rootPEM, "CertificateType": "PEM"})
 		return
@@ -186,6 +224,12 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"BootNext": d.bootNext, "BootOrder": d.bootOrder, "Certificates": map[string]string{"@odata.id": path + "/Boot/Certificates"},
 			"BootSourceOverrideTarget@Redfish.AllowableValues":  []string{"None", "Pxe", "Hdd", "UefiHttp"},
 			"BootSourceOverrideEnabled@Redfish.AllowableValues": []string{"Disabled", "Once", "Continuous"}}
+		if !d.noETag {
+			doc["@odata.etag"] = d.tag()
+		}
+		if d.secureBoot != nil {
+			doc["SecureBoot"] = map[string]string{"@odata.id": path + "/SecureBoot"}
+		}
 		d.mu.Unlock()
 		doc["Actions"] = map[string]any{"#ComputerSystem.Reset": map[string]any{"target": path + "/Actions/ComputerSystem.Reset", "ResetType@Redfish.AllowableValues": []string{"On", "GracefulShutdown"}}}
 		json.NewEncoder(w).Encode(doc)
@@ -232,7 +276,7 @@ func newDiagRun(t *testing.T) *diagRun {
 	worker.BurnInDigest = ""
 	worker.PowerOffBound = 2 * time.Second
 	worker.RunningHost = &RunningHost{Device: device, UID: "uid"}
-	worker.HTTPSBoot = &HTTPSBoot{BootURL: httpsboot.BootURL{URL: diagURL, Addr: netip.MustParseAddr("192.0.2.152")}, LoaderDigest: diagLoader, RootSHA256: rootFingerprint(t, bmc.rootPEM), Trust: TrustEnrolled, Source: diagSource, Evidence: evidence}
+	worker.HTTPSBoot = &HTTPSBoot{BootURL: httpsboot.BootURL{URL: diagURL, Addr: netip.MustParseAddr("192.0.2.152")}, LoaderDigest: diagLoader, RootSHA256: rootFingerprint(t, bmc.rootPEM), Trust: TrustEnrolled, Source: diagSource, Evidence: evidence, Settle: 30 * time.Millisecond}
 	runner.Kinds["DeviceCommissioning"] = worker
 	spec := planSpec(t, func(plan *ops.CommissioningPlanContent) {
 		plan.BurnIn = ops.CommissioningBurnIn{Method: ops.HTTPSBootDiagnostic, Image: ops.ImageInput{Name: "fleet-https-diagnostic", Digest: diagLoader}, Duration: metav1.Duration{Duration: time.Minute}}
@@ -371,7 +415,7 @@ func TestHTTPSBootDiagnosticWithoutDelivery(t *testing.T) {
 }
 
 func TestHTTPSBootDiagnosticRefusesBeforeAnyEffect(t *testing.T) {
-	for _, scenario := range []string{"pending-override", "pending-uri", "root-missing", "root-present-control", "wrong-loader", "plan-digest", "no-uefi-http", "unbound"} {
+	for _, scenario := range []string{"pending-override", "pending-uri", "root-missing", "root-present-control", "wrong-loader", "plan-digest", "no-uefi-http", "unbound", "secure-boot-on", "no-etag"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newDiagRun(t)
 			switch scenario {
@@ -391,6 +435,11 @@ func TestHTTPSBootDiagnosticRefusesBeforeAnyEffect(t *testing.T) {
 				r.bmc.mode = "Legacy"
 			case "unbound":
 				r.worker.RunningHost = &RunningHost{Device: device, UID: "another"}
+			case "secure-boot-on":
+				on := true
+				r.bmc.secureBoot = &on
+			case "no-etag":
+				r.bmc.noETag = true
 			}
 			result, _ := r.run(t)
 			patches, resets := r.bmc.counts()

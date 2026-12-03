@@ -282,6 +282,15 @@ type HTTPSBootEvidence struct {
 	// OverrideConsumed reports that firmware cleared the one-time override
 	// before the restore, so the armed boot was taken.
 	OverrideConsumed bool `json:"overrideConsumed"`
+	// SettledReads is how many reads after the restore showed the restored
+	// settings across the settle window, and PowerAfter the power state at
+	// its end. Neither shows that the operating system came back.
+	SettledReads int    `json:"settledReads,omitempty"`
+	PowerAfter   string `json:"powerAfter,omitempty"`
+	// SecureBoot and SecureBootAfter are Disabled or Unreported, read
+	// before the record and after the restore.
+	SecureBoot      string `json:"secureBoot,omitempty"`
+	SecureBootAfter string `json:"secureBootAfter,omitempty"`
 }
 
 type DeviceCommissioningPlanList struct {

@@ -44,6 +44,8 @@ type quirkyBMC struct {
 	certificatesOutside   bool
 	manufacturer, model   string
 	noURI                 bool
+	noETag                bool
+	secureBoot            map[string]any
 }
 
 func newQuirkyBMC() *quirkyBMC {
@@ -66,7 +68,7 @@ func (b *quirkyBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if b.staleBeforePatch {
 			b.etag++
 		}
-		if r.Header.Get("If-Match") != b.tag() {
+		if !b.noETag && r.Header.Get("If-Match") != b.tag() {
 			w.WriteHeader(http.StatusPreconditionFailed)
 			return
 		}
@@ -116,12 +118,19 @@ func (b *quirkyBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	docs := map[string]any{
 		"/redfish/v1":         map[string]any{"Systems": map[string]string{"@odata.id": "/redfish/v1/Systems"}},
 		"/redfish/v1/Systems": map[string]any{"Members": []any{map[string]string{"@odata.id": system}}},
-		system: map[string]any{"@odata.id": system, "@odata.etag": b.tag(), "Id": "Self", "UUID": bootUUID, "PowerState": "On", "Manufacturer": b.manufacturer, "Model": b.model, "Boot": boot,
+		system: map[string]any{"@odata.id": system, "Id": "Self", "UUID": bootUUID, "PowerState": "On", "Manufacturer": b.manufacturer, "Model": b.model, "Boot": boot,
 			"Actions": map[string]any{"#ComputerSystem.Reset": map[string]any{"target": system + "/Actions/ComputerSystem.Reset", "ResetType@Redfish.AllowableValues": []string{"On", "GracefulShutdown"}}}},
 		certs: map[string]any{"Members": members},
 	}
 	for id, value := range b.certificates {
 		docs[certs+"/"+id] = map[string]any{"Id": id, "CertificateString": value, "CertificateType": "PEM"}
+	}
+	if !b.noETag {
+		docs[system].(map[string]any)["@odata.etag"] = b.tag()
+	}
+	if b.secureBoot != nil {
+		docs[system].(map[string]any)["SecureBoot"] = map[string]string{"@odata.id": system + "/SecureBoot"}
+		docs[system+"/SecureBoot"] = b.secureBoot
 	}
 	doc, ok := docs[path]
 	if !ok {
@@ -130,6 +139,8 @@ func (b *quirkyBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	json.NewEncoder(w).Encode(doc)
 }
+
+func anyBoot(BootSettings) bool { return true }
 
 func (b *quirkyBMC) tag() string { return `W/"` + strconv.Itoa(b.etag) + `"` }
 
@@ -172,7 +183,7 @@ func TestBootSettingsDistinguishesNullEmptyAndAbsent(t *testing.T) {
 func TestSetHTTPBootOnceSendsOneCompletePatch(t *testing.T) {
 	bmc := newQuirkyBMC()
 	client, system := bootClient(t, bmc)
-	if err := client.SetHTTPBootOnce(context.Background(), system, bootURI); err != nil {
+	if err := client.SetHTTPBootOnce(context.Background(), system, bootURI, anyBoot); err != nil {
 		t.Fatal(err)
 	}
 	if bmc.patchCount() != 1 {
@@ -197,7 +208,7 @@ func TestClearHTTPBootQuirk(t *testing.T) {
 		bmc := newQuirkyBMC()
 		bmc.enabled, bmc.target, bmc.uri = "Once", "UefiHttp", json.RawMessage(`"`+bootURI+`"`)
 		client, system := bootClient(t, bmc)
-		err := client.ClearHTTPBoot(context.Background(), system, ClearWithNull)
+		err := client.ClearHTTPBoot(context.Background(), system, ClearWithNull, anyBoot)
 		var status Status
 		if !errors.As(err, &status) || status.Code != http.StatusBadRequest || bmc.patchCount() != 1 || bmc.enabled != "Once" || string(bmc.uri) != `"`+bootURI+`"` {
 			t.Fatalf("want one rejected PATCH with nothing applied: %v, %d patches", err, bmc.patchCount())
@@ -207,7 +218,7 @@ func TestClearHTTPBootQuirk(t *testing.T) {
 		bmc := newQuirkyBMC()
 		bmc.enabled, bmc.target, bmc.uri = "Once", "UefiHttp", json.RawMessage(`"`+bootURI+`"`)
 		client, system := bootClient(t, bmc)
-		if err := client.ClearHTTPBoot(context.Background(), system, ClearWithEmptyString); err != nil {
+		if err := client.ClearHTTPBoot(context.Background(), system, ClearWithEmptyString, anyBoot); err != nil {
 			t.Fatal(err)
 		}
 		body := bmc.patches[0]
@@ -219,7 +230,7 @@ func TestClearHTTPBootQuirk(t *testing.T) {
 		bmc := newQuirkyBMC()
 		bmc.rejectNull = false
 		client, system := bootClient(t, bmc)
-		if err := client.ClearHTTPBoot(context.Background(), system, ClearWithNull); err != nil || string(bmc.patches[0]["HttpBootUri"]) != "null" {
+		if err := client.ClearHTTPBoot(context.Background(), system, ClearWithNull, anyBoot); err != nil || string(bmc.patches[0]["HttpBootUri"]) != "null" {
 			t.Fatal(err, bmc.patches)
 		}
 	})
@@ -230,7 +241,7 @@ func TestBootPatchFailuresAreNotRetried(t *testing.T) {
 		bmc := newQuirkyBMC()
 		bmc.staleBeforePatch = true
 		client, system := bootClient(t, bmc)
-		if err := client.SetHTTPBootOnce(context.Background(), system, bootURI); !errors.Is(err, ErrPrecondition) || bmc.patchCount() != 1 {
+		if err := client.SetHTTPBootOnce(context.Background(), system, bootURI, anyBoot); !errors.Is(err, ErrPrecondition) || bmc.patchCount() != 1 {
 			t.Fatalf("%v after %d patches", err, bmc.patchCount())
 		}
 	})
@@ -238,7 +249,7 @@ func TestBootPatchFailuresAreNotRetried(t *testing.T) {
 		bmc := newQuirkyBMC()
 		bmc.lieAfterPatch = true
 		client, system := bootClient(t, bmc)
-		if err := client.SetHTTPBootOnce(context.Background(), system, bootURI); err == nil || bmc.patchCount() != 1 {
+		if err := client.SetHTTPBootOnce(context.Background(), system, bootURI, anyBoot); err == nil || bmc.patchCount() != 1 {
 			t.Fatalf("%v after %d patches", err, bmc.patchCount())
 		}
 	})
@@ -276,5 +287,59 @@ func TestBootCertificatesReadOnly(t *testing.T) {
 	bmc.certificatesOutside = true
 	if _, err := client.BootCertificates(context.Background(), system); !errors.Is(err, ErrIdentity) {
 		t.Fatalf("followed a collection outside the System: %v", err)
+	}
+}
+
+func TestBootPatchSendsNothingUnlessOwnedAndGuarded(t *testing.T) {
+	armed := func(b BootSettings) bool { return b.OverrideEnabled == "Disabled" && b.CarriesNoURI() }
+	t.Run("foreign override", func(t *testing.T) {
+		bmc := newQuirkyBMC()
+		bmc.enabled, bmc.target = "Once", "Pxe"
+		client, system := bootClient(t, bmc)
+		if err := client.SetHTTPBootOnce(context.Background(), system, bootURI, armed); !errors.Is(err, ErrBootChanged) || bmc.patchCount() != 0 || bmc.target != "Pxe" {
+			t.Fatalf("%v after %d patches, target %s", err, bmc.patchCount(), bmc.target)
+		}
+		if err := client.ClearHTTPBoot(context.Background(), system, ClearWithEmptyString, func(b BootSettings) bool { return b.URI == bootURI }); !errors.Is(err, ErrBootChanged) || bmc.patchCount() != 0 {
+			t.Fatalf("restore overwrote a foreign override: %v after %d patches", err, bmc.patchCount())
+		}
+	})
+	t.Run("no etag", func(t *testing.T) {
+		bmc := newQuirkyBMC()
+		bmc.noETag = true
+		client, system := bootClient(t, bmc)
+		if err := client.SetHTTPBootOnce(context.Background(), system, bootURI, armed); !errors.Is(err, ErrUnguarded) || bmc.patchCount() != 0 {
+			t.Fatalf("%v after %d patches", err, bmc.patchCount())
+		}
+	})
+	t.Run("if-match is the guarded read's etag", func(t *testing.T) {
+		bmc := newQuirkyBMC()
+		client, system := bootClient(t, bmc)
+		var seen string
+		owns := func(b BootSettings) bool { seen = b.etag; return armed(b) }
+		if err := client.SetHTTPBootOnce(context.Background(), system, bootURI, owns); err != nil || seen != `W/"1"` {
+			t.Fatalf("%v, guarded etag %q", err, seen)
+		}
+	})
+}
+
+func TestSecureBootReadOnly(t *testing.T) {
+	yes, no := true, false
+	for _, c := range []struct {
+		doc  map[string]any
+		want string
+	}{
+		{nil, SecureBootUnreported},
+		{map[string]any{"SecureBootEnable": no, "SecureBootCurrentBoot": "Disabled"}, SecureBootDisabled},
+		{map[string]any{"SecureBootEnable": yes, "SecureBootCurrentBoot": "Disabled"}, SecureBootEnabled},
+		{map[string]any{"SecureBootEnable": no, "SecureBootCurrentBoot": "Enabled"}, SecureBootEnabled},
+		{map[string]any{}, SecureBootUnreported},
+	} {
+		bmc := newQuirkyBMC()
+		bmc.secureBoot = c.doc
+		client, system := bootClient(t, bmc)
+		got, err := client.SecureBoot(context.Background(), system)
+		if err != nil || got != c.want || bmc.patchCount() != 0 {
+			t.Fatalf("%v: %q %v", c.doc, got, err)
+		}
 	}
 }

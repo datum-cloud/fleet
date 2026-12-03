@@ -45,6 +45,7 @@ type BootSettings struct {
 	AllowedTargets []string `json:"-"`
 	AllowedEnabled []string `json:"-"`
 	certificates   string
+	secureBoot     string
 	etag           string
 }
 
@@ -77,6 +78,9 @@ type bootDocument struct {
 			ID string `json:"@odata.id"`
 		} `json:"Certificates"`
 	} `json:"Boot"`
+	SecureBoot struct {
+		ID string `json:"@odata.id"`
+	} `json:"SecureBoot"`
 }
 
 func readBoot(api *gofish.APIClient, sys System) (BootSettings, error) {
@@ -127,7 +131,52 @@ func readBoot(api *gofish.APIClient, sys System) (BootSettings, error) {
 		}
 		settings.certificates = path
 	}
+	if doc.SecureBoot.ID != "" {
+		path, err := cleanPath(doc.SecureBoot.ID)
+		if err != nil || !strings.HasPrefix(path, sys.Path+"/") {
+			return BootSettings{}, fmt.Errorf("%w: SecureBoot outside the System", ErrIdentity)
+		}
+		settings.secureBoot = path
+	}
 	return settings, nil
+}
+
+// Secure Boot states as SecureBoot reports them.
+const (
+	SecureBootEnabled    = "Enabled"
+	SecureBootDisabled   = "Disabled"
+	SecureBootUnreported = "Unreported"
+)
+
+// SecureBoot reads, with GETs only, whether UEFI Secure Boot is on now or
+// will be on at the next boot. A System without a SecureBoot resource is
+// Unreported.
+func (c *Client) SecureBoot(ctx context.Context, sys System) (string, error) {
+	api, err := c.connect(ctx)
+	if err != nil {
+		return "", err
+	}
+	settings, err := readBoot(api, sys)
+	if err != nil {
+		return "", err
+	}
+	if settings.secureBoot == "" {
+		return SecureBootUnreported, nil
+	}
+	var doc struct {
+		Enable  *bool  `json:"SecureBootEnable"`
+		Current string `json:"SecureBootCurrentBoot"`
+	}
+	if err := getJSON(api, settings.secureBoot, &doc); err != nil {
+		return "", err
+	}
+	switch {
+	case doc.Enable == nil && doc.Current == "":
+		return SecureBootUnreported, nil
+	case (doc.Enable != nil && *doc.Enable) || doc.Current == SecureBootEnabled:
+		return SecureBootEnabled, nil
+	}
+	return SecureBootDisabled, nil
 }
 
 // BootSettings reads the System's boot settings and re-checks its identity.
@@ -157,21 +206,30 @@ func HTTPBootURIClearStyle(manufacturer, model string) ClearStyle {
 	return ClearWithNull
 }
 
-// SetHTTPBootOnce reads the System, then sends exactly one PATCH arming a
-// one-time UEFI HTTP boot from uri, conditional on the read's ETag when the
-// BMC provides one, and reads all four values back. Enabled and Mode are
-// always sent: some BMCs reject a Boot PATCH without them. A refused
-// precondition or a rejected request is returned, never retried.
-func (c *Client) SetHTTPBootOnce(ctx context.Context, sys System, uri string) error {
-	return c.patchBoot(ctx, sys, map[string]any{"BootSourceOverrideEnabled": "Once", "BootSourceOverrideTarget": "UefiHttp", "BootSourceOverrideMode": "UEFI", "HttpBootUri": uri},
+// ErrBootChanged means the read made just before a boot PATCH did not show
+// the settings the caller owns. Nothing was sent.
+var ErrBootChanged = errors.New("redfish: boot settings are not the ones this operation owns")
+
+// ErrUnguarded means the System reports no ETag, so a boot PATCH could not
+// be made conditional on what was read. Nothing was sent.
+var ErrUnguarded = errors.New("redfish: the System reports no ETag for a conditional boot PATCH")
+
+// SetHTTPBootOnce reads the System and, only if owns accepts that read,
+// sends exactly one PATCH arming a one-time UEFI HTTP boot from uri with
+// If-Match set to that read's ETag, then reads all four values back. Enabled
+// and Mode are always sent: some BMCs reject a Boot PATCH without them. A
+// refused precondition or a rejected request is returned, never retried.
+func (c *Client) SetHTTPBootOnce(ctx context.Context, sys System, uri string, owns func(BootSettings) bool) error {
+	return c.patchBoot(ctx, sys, map[string]any{"BootSourceOverrideEnabled": "Once", "BootSourceOverrideTarget": "UefiHttp", "BootSourceOverrideMode": "UEFI", "HttpBootUri": uri}, owns,
 		func(b BootSettings) bool {
 			return b.OverrideEnabled == "Once" && b.OverrideTarget == "UefiHttp" && b.OverrideMode == "UEFI" && b.URIState == URIValue && b.URI == uri
 		})
 }
 
-// ClearHTTPBoot sends exactly one PATCH disabling the override in UEFI mode
-// and clearing HttpBootUri in the given style, and reads it back.
-func (c *Client) ClearHTTPBoot(ctx context.Context, sys System, style ClearStyle) error {
+// ClearHTTPBoot reads the System and, only if owns accepts that read, sends
+// exactly one PATCH conditional on its ETag disabling the override in UEFI
+// mode and clearing HttpBootUri in the given style, and reads it back.
+func (c *Client) ClearHTTPBoot(ctx context.Context, sys System, style ClearStyle, owns func(BootSettings) bool) error {
 	var uri any
 	switch style {
 	case ClearWithNull:
@@ -180,7 +238,7 @@ func (c *Client) ClearHTTPBoot(ctx context.Context, sys System, style ClearStyle
 	default:
 		return errors.New("redfish: unknown HttpBootUri clear style")
 	}
-	return c.patchBoot(ctx, sys, map[string]any{"BootSourceOverrideEnabled": "Disabled", "BootSourceOverrideTarget": "None", "BootSourceOverrideMode": "UEFI", "HttpBootUri": uri},
+	return c.patchBoot(ctx, sys, map[string]any{"BootSourceOverrideEnabled": "Disabled", "BootSourceOverrideTarget": "None", "BootSourceOverrideMode": "UEFI", "HttpBootUri": uri}, owns,
 		func(b BootSettings) bool { return Cleared(b) })
 }
 
@@ -189,7 +247,7 @@ func Cleared(b BootSettings) bool {
 	return b.OverrideEnabled == "Disabled" && (b.OverrideTarget == "None" || b.OverrideTarget == "") && b.OverrideMode == "UEFI" && b.CarriesNoURI()
 }
 
-func (c *Client) patchBoot(ctx context.Context, sys System, boot map[string]any, applied func(BootSettings) bool) error {
+func (c *Client) patchBoot(ctx context.Context, sys System, boot map[string]any, owns, applied func(BootSettings) bool) error {
 	api, err := c.connect(ctx)
 	if err != nil {
 		return err
@@ -198,11 +256,13 @@ func (c *Client) patchBoot(ctx context.Context, sys System, boot map[string]any,
 	if err != nil {
 		return err
 	}
-	headers := map[string]string{}
-	if before.etag != "" {
-		headers["If-Match"] = before.etag
+	if owns == nil || !owns(before) {
+		return ErrBootChanged
 	}
-	resp, err := api.PatchWithHeaders(sys.Path, map[string]any{"Boot": boot}, headers)
+	if before.etag == "" {
+		return ErrUnguarded
+	}
+	resp, err := api.PatchWithHeaders(sys.Path, map[string]any{"Boot": boot}, map[string]string{"If-Match": before.etag})
 	schemas.DeferredCleanupHTTPResponse(resp)
 	if err != nil {
 		return classify(err)
