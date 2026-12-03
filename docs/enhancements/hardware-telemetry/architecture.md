@@ -266,6 +266,14 @@ merely to populate selectors.
 
 ### Implementation decisions
 
+The [minimum sole-executor implementation](sole-executor.md) moves all manager
+discovery BMC requests into the existing exporter over authenticated mTLS. The
+manager retains traversal, parsing, mappings and desired configuration. Raw and
+qualified collection share the exporter's durable per-device admission state;
+denial or uncertainty is not cleared by restart. This supersedes direct BMC
+execution in the manager, not the independent inventory poller. Activation and
+rollout remain disabled; production hardening is deferred.
+
 Retain the existing discovery and configuration compiler contracts. Optional
 reconciliation in the Fleet manager composes current eligible Assignments with
 operator-supplied shared configuration, preserving unrelated targets and jobs.

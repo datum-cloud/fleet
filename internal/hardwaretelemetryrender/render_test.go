@@ -133,6 +133,31 @@ func TestSharedComposition(t *testing.T) {
 	}
 }
 
+func TestExecutorStateStaysInSourceConfiguration(t *testing.T) {
+	config, assignment, credential := fixture()
+	inputs := baseline()
+	source := decode(t, inputs.SourceConfig)
+	source["admission"] = map[string]any{"directory": "/var/lib/synthetic-admission", "store_id": "site-a"}
+	source["executor_listener"] = map[string]any{"client_uri_san": "spiffe://example.invalid/manager", "key_file": "/run/executor/manager-server.key"}
+	inputs.SourceConfig = encode(t, source)
+	resources, err := Render(config, inputs, []Target{{Assignment: assignment, Credential: credential}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := decode(t, resources.Files["config.json"])
+	if !reflect.DeepEqual(source["admission"], output["admission"]) || !reflect.DeepEqual(source["executor_listener"], output["executor_listener"]) {
+		t.Fatal("executor baseline changed")
+	}
+	if output["targets"].(map[string]any)[assignment.Target].(map[string]any)["physical_uuid"] != assignment.SystemUUID {
+		t.Fatal("missing physical admission binding")
+	}
+	for _, private := range []string{"synthetic-admission", "manager-server.key", credential.Password} {
+		if bytes.Contains(resources.Files["collector.json"], []byte(private)) {
+			t.Fatal("source-only configuration reached Collector")
+		}
+	}
+}
+
 func TestDeterminismWithdrawalAndIsolation(t *testing.T) {
 	config, _, _ := fixture()
 	inputs, targets := baseline(), twoTargets()

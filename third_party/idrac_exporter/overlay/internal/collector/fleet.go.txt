@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mrlhansen/idrac_exporter/internal/hardwaretelemetryadmission"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -27,6 +28,7 @@ const fleetMaxMembers = 1024
 var errFleetRead = errors.New("hardware collection unavailable")
 
 type FleetTarget struct {
+	PhysicalUUID      string `json:"physical_uuid"`
 	Endpoint          string `json:"endpoint"`
 	Username          string `json:"username"`
 	Password          string `json:"password"`
@@ -38,6 +40,8 @@ type FleetTarget struct {
 }
 
 type FleetCollector struct {
+	admission   *hardwaretelemetryadmission.Store
+	inputDigest string
 	target      FleetTarget
 	base        *url.URL
 	client      *http.Client
@@ -48,37 +52,49 @@ type FleetCollector struct {
 	timeout     time.Duration
 }
 
+func (collector *FleetCollector) SetAdmission(store *hardwaretelemetryadmission.Store) error {
+	if store == nil || store.Validate(collector.binding()) != nil {
+		return errFleetRead
+	}
+	body, _ := json.Marshal(collector.target)
+	digest := sha256.Sum256(body)
+	collector.admission, collector.inputDigest = store, hex.EncodeToString(digest[:])
+	return nil
+}
+
+func (collector *FleetCollector) binding() hardwaretelemetryadmission.Binding {
+	return hardwaretelemetryadmission.Binding{ScopeID: collector.target.PhysicalUUID, PhysicalUUID: collector.target.PhysicalUUID, BMCOrigin: collector.base.Scheme + "://" + collector.base.Host, SPKISHA256: collector.target.SPKISHA256}
+}
+
 func NewFleetCollector(target FleetTarget, roots *x509.CertPool, timeout time.Duration) (*FleetCollector, error) {
 	base, err := url.Parse(target.Endpoint)
 	if err != nil || base.Scheme != "https" || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" || (base.Path != "" && base.Path != "/") || !target.ReadOnlyQualified || target.Username == "" || target.Password == "" || strings.Contains(target.Username, ":") || timeout <= 0 || timeout > 2*time.Minute {
 		return nil, errors.New("invalid or unqualified hardware target")
 	}
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
-	if target.SPKISHA256 != "" {
-		pin, decodeErr := hex.DecodeString(target.SPKISHA256)
-		if decodeErr != nil || len(pin) != sha256.Size {
-			return nil, errors.New("invalid hardware public key pin")
+	pin, decodeErr := hex.DecodeString(target.SPKISHA256)
+	if decodeErr != nil || len(pin) != sha256.Size {
+		return nil, errors.New("valid hardware public key pin required")
+	}
+	tlsConfig.InsecureSkipVerify = roots == nil
+	tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
+		if len(state.PeerCertificates) == 0 {
+			return errFleetRead
 		}
-		tlsConfig.InsecureSkipVerify = true
-		tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
-			if len(state.PeerCertificates) == 0 {
-				return errFleetRead
-			}
-			certificate := state.PeerCertificates[0]
-			digest := sha256.Sum256(certificate.RawSubjectPublicKeyInfo)
-			now := time.Now()
-			if subtle.ConstantTimeCompare(pin, digest[:]) != 1 || now.Before(certificate.NotBefore) || now.After(certificate.NotAfter) {
-				return errFleetRead
-			}
-			return nil
+		certificate := state.PeerCertificates[0]
+		digest := sha256.Sum256(certificate.RawSubjectPublicKeyInfo)
+		now := time.Now()
+		if subtle.ConstantTimeCompare(pin, digest[:]) != 1 || now.Before(certificate.NotBefore) || now.After(certificate.NotAfter) {
+			return errFleetRead
 		}
+		return nil
 	}
 	collector := &FleetCollector{
 		target: target, base: base, timeout: timeout, gate: make(chan struct{}, 1), metrics: NewCollector(),
 		client: &http.Client{
 			Timeout:       timeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return errFleetRead },
-			Transport:     &http.Transport{TLSClientConfig: tlsConfig, MaxConnsPerHost: 1, IdleConnTimeout: 30 * time.Second, ResponseHeaderTimeout: timeout, MaxResponseHeaderBytes: 16 << 10},
+			Transport:     &http.Transport{TLSClientConfig: tlsConfig, DisableKeepAlives: true, MaxConnsPerHost: 1, ResponseHeaderTimeout: timeout, MaxResponseHeaderBytes: 16 << 10},
 		},
 	}
 	if _, err := collector.resolve(base, target.SystemPath); err != nil {
@@ -121,7 +137,11 @@ func (read *fleetRead) get(from *url.URL, link string, result any) (*url.URL, er
 	}
 	request.SetBasicAuth(read.collector.target.Username, read.collector.target.Password)
 	request.Header.Set("Accept", "application/json")
-	response, err := read.collector.client.Do(request)
+	if read.collector.admission == nil {
+		return nil, errFleetRead
+	}
+	binding := read.collector.binding()
+	response, err := read.collector.admission.Do(binding, read.collector.inputDigest, read.collector.client, request)
 	if err != nil {
 		return nil, errFleetRead
 	}

@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -89,10 +91,12 @@ func newQualifiedHTTPFixture(t *testing.T) *qualifiedHTTPFixture {
 	fixture.assignmentFile = write("assignment.json", assignmentJSON)
 	caFile := write("hardware-ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: hardware.Certificate().Raw}))
 	fixture.caFile = caFile
-	settings := settings{Targets: map[string]collector.FleetTarget{"asset-a": {Endpoint: hardware.URL, Username: "bmc-reader", Password: "synthetic-bmc-secret", ReadOnlyQualified: true, CAFile: caFile, SystemPath: fixture.assignment.SystemPath, ChassisPath: fixture.assignment.ChassisPath}}, Qualified: map[string]qualifiedSettings{"asset-a": {AssignmentFile: fixture.assignmentFile, MaxSampleAgeSeconds: 60}}}
+	digest := sha256.Sum256(hardware.Certificate().RawSubjectPublicKeyInfo)
+	settings := settings{Targets: map[string]collector.FleetTarget{"asset-a": {Endpoint: hardware.URL, SPKISHA256: hex.EncodeToString(digest[:]), Username: "bmc-reader", Password: "synthetic-bmc-secret", ReadOnlyQualified: true, CAFile: caFile, SystemPath: fixture.assignment.SystemPath, ChassisPath: fixture.assignment.ChassisPath}}, Qualified: map[string]qualifiedSettings{"asset-a": {AssignmentFile: fixture.assignmentFile, MaxSampleAgeSeconds: 60}}}
 	listener, client, files := tlsFixture(t, write)
 	fixture.client, fixture.tlsFiles = client, files
 	settings.QualifiedListener = listener
+	enrollSettings(t, &settings, uuid)
 	settingsJSON, err := json.Marshal(settings)
 	if err != nil {
 		t.Fatal(err)
@@ -107,6 +111,7 @@ func newQualifiedHTTPFixture(t *testing.T) *qualifiedHTTPFixture {
 		t.Fatal(err)
 	}
 	fixture.raw, fixture.secure, fixture.tlsConfig = all.raw, all.qualified, all.tls
+	t.Cleanup(func() { all.store.Close() })
 	fixture.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/scrape" {
 			all.raw.ServeHTTP(w, r)

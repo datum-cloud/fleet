@@ -1,5 +1,11 @@
 # Read-only sensor discovery
 
+The Fleet manager uses `DiscoverUsing` with the authenticated exporter executor,
+not direct BMC HTTP. The manager still owns traversal, parsing and mappings;
+all actual requests share the exporter's durable gate with scrapes. A missing
+executor fails closed. `Discover` remains the direct library path for synthetic
+tests and standalone callers. See the [minimum sole-executor contract](../../docs/enhancements/hardware-telemetry/sole-executor.md).
+
 `Discover` produces a trusted hardware qualification Assignment and a new Ledger;
 it performs no ownership transition, publication, configuration write, or expiry.
 The controller supplies explicitly approved read-only credentials and an independently

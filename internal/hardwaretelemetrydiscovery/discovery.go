@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -25,6 +26,15 @@ type Credential struct {
 type Ledger struct {
 	Next    map[string]uint32
 	Entries map[string]uint32
+}
+
+type Executor func(*http.Request) (*http.Response, error)
+
+func DiscoverUsing(ctx context.Context, device Device, credential Credential, ledger Ledger, execute Executor) (qualification.Assignment, Ledger, error) {
+	if execute == nil {
+		return qualification.Assignment{}, ledger, ErrDiscovery
+	}
+	return discoverResult(ctx, device, credential, ledger, execute)
 }
 
 var ErrDiscovery = errors.New("hardware sensor discovery unavailable")
@@ -57,7 +67,11 @@ type thermal struct {
 }
 
 func Discover(ctx context.Context, device Device, credential Credential, ledger Ledger) (qualification.Assignment, Ledger, error) {
-	assignment, next, err := discover(ctx, device, credential, ledger)
+	return discoverResult(ctx, device, credential, ledger, nil)
+}
+
+func discoverResult(ctx context.Context, device Device, credential Credential, ledger Ledger, execute Executor) (qualification.Assignment, Ledger, error) {
+	assignment, next, err := discover(ctx, device, credential, ledger, execute)
 	if err != nil {
 		if errors.Is(err, ErrAuthenticationDenied) {
 			return qualification.Assignment{}, ledger, ErrAuthenticationDenied
@@ -67,7 +81,7 @@ func Discover(ctx context.Context, device Device, credential Credential, ledger 
 	return assignment, next, nil
 }
 
-func discover(ctx context.Context, device Device, credential Credential, ledger Ledger) (qualification.Assignment, Ledger, error) {
+func discover(ctx context.Context, device Device, credential Credential, ledger Ledger, execute Executor) (qualification.Assignment, Ledger, error) {
 	endpoint := credential.CollectionEndpoint(device)
 	if credential.Route != "" {
 		if _, valid := CollectionOrigin(endpoint); !valid {
@@ -95,6 +109,7 @@ func discover(ctx context.Context, device Device, credential Credential, ledger 
 		return qualification.Assignment{}, ledger, err
 	}
 	defer reader.client.CloseIdleConnections()
+	reader.execute = execute
 	var root struct{ Systems, Chassis reference }
 	rootURL, err := reader.get(reader.base, "/redfish/v1/", &root)
 	if err != nil {

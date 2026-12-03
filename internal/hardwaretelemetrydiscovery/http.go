@@ -24,6 +24,7 @@ type reader struct {
 	client     *http.Client
 	credential Credential
 	requests   int
+	execute    Executor
 }
 
 func newReader(ctx context.Context, endpoint string, credential Credential) (*reader, error) {
@@ -83,7 +84,11 @@ func (read *reader) get(from *url.URL, link string, result any) (*url.URL, error
 	}
 	request.SetBasicAuth(read.credential.Username, read.credential.Password)
 	request.Header.Set("Accept", "application/json")
-	response, err := read.client.Do(request)
+	execute := read.client.Do
+	if read.execute != nil {
+		execute = read.execute
+	}
+	response, err := execute(request)
 	if err != nil {
 		return nil, ErrDiscovery
 	}
