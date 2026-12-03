@@ -144,7 +144,7 @@ func validateLedgerEntries(entries []MemberEnrollment) error {
 		}
 		keys := []string{"device:" + entry.Binding.Device, "uid:" + entry.Binding.UID, "system:" + entry.Target.SystemUUID, "bmc:" + entry.Target.Endpoint + "/" + entry.Target.SystemID, "credential:" + entry.CredentialUID}
 		if entry.SSH != (SSHEnrollment{}) {
-			keys = append(keys, "credential:"+entry.SSH.UID, "ssh-name:"+entry.SSH.Name, "ssh-endpoint:"+entry.SSH.Endpoint, "ssh-key:"+entry.SSH.KeyFingerprint)
+			keys = append(keys, "credential:"+entry.SSH.UID, "ssh-name:"+entry.SSH.Name, "ssh-endpoint:"+entry.SSH.Endpoint, "ssh-key:"+entry.SSH.KeyFingerprint, "ssh-host:"+entry.SSH.HostFingerprint)
 		}
 		for _, key := range keys {
 			if seen[key] {
@@ -352,7 +352,7 @@ func confirmResolvedMember(ctx context.Context, api dynamic.ResourceInterface, f
 		return err
 	}
 	for _, old := range entries {
-		if entry.SSH.conflicts(old) || old.SSH.conflicts(entry) || entry.SSH != (SSHEnrollment{}) && old.SSH != (SSHEnrollment{}) && (entry.SSH.Name == old.SSH.Name || entry.SSH.UID == old.SSH.UID || entry.SSH.KeyFingerprint == old.SSH.KeyFingerprint || entry.SSH.Endpoint == old.SSH.Endpoint) {
+		if entry.SSH.conflicts(old) || old.SSH.conflicts(entry) || entry.SSH != (SSHEnrollment{}) && old.SSH != (SSHEnrollment{}) && (entry.SSH.Name == old.SSH.Name || entry.SSH.UID == old.SSH.UID || entry.SSH.KeyFingerprint == old.SSH.KeyFingerprint || entry.SSH.Endpoint == old.SSH.Endpoint || entry.SSH.HostFingerprint == old.SSH.HostFingerprint) {
 			return errors.New("conflicting SSH enrollment")
 		}
 		if old == entry {
