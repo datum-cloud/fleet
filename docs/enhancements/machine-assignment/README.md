@@ -3,82 +3,192 @@ status: proposed
 stage: alpha
 ---
 
-# Assign a provider machine to a customer project
+# Machine assignment to consumer projects
 
-An operator can dedicate a specific server to a customer and, optionally, put
-an already allocated `Machine` in the customer's project. The customer need not
-submit a request or accept a transfer. **The assignment lasts; delivery happens
-once.** Neither action transfers ownership of the physical Device. This is a
-proposed Metal API, not functionality verified in staging.
+[Documentation overview](../../README.md) · [Functionality guide](../../functionality/README.md)
 
-[API examples](api-examples.md) · [Architecture and acceptance tests](architecture.md) ·
-[Staging baseline and related work](source-review.md)
+- [Summary](#summary)
+- [Motivation](#motivation)
+- [Proposal](#proposal)
+- [Design details](#design-details)
+- [Production readiness review questionnaire](#production-readiness-review-questionnaire)
+- [Implementation history](#implementation-history)
+- [Drawbacks](#drawbacks)
+- [Alternatives](#alternatives)
+- [Infrastructure needed](#infrastructure-needed)
 
-## Motivation and scope
+## Summary
 
-Publishing a class lets Acme ask for eligible machines. Quota caps what Acme can
-allocate; it does not stop another project from taking the last server. An
-operator promising Acme a specific machine needs exclusivity even while it is
-idle. Sometimes the operator also needs to give Acme a usable project object
-before anyone at Acme has made a request.
+Fleet will let a provider operator reserve one registered `MachineCapacity` for
+one consumer project. The consumer can then request a `Machine` through the
+ordinary allocator. If the operator must also deliver the server, the operator
+can request that Fleet create and allocate a named `Machine` in the consumer
+project once. Releasing that Machine ends the allocation, not the reservation.
 
-The unit of assignment is **one registered capacity and one beneficiary project**.
-This is not a quantity guarantee, a replacement policy, a lease with automatic
-expiry, or a way to transfer an active allocation between tenants. It does not
-publish an offering, grant console access, bypass quota, or provision an OS.
+The proposed provider resource is `MachineAssignment`. It records which project
+may allocate the server. The [machine lifecycle enhancement](../machine-lifecycle/README.md)
+continues to define who owns the hardware, how a Machine binds, what authorizes
+installation, and when the server can be reused. The assignment API and delivery
+protocol described here are proposed, not verified behavior.
 
-## Product journeys
+## Motivation
 
-| Action | What the operator or customer sees |
+A provider may promise a particular server to a customer before that customer
+needs it. Publishing a `MachineClass` lets the customer request matching hardware;
+it does not exclude other projects that can allocate the same server through
+another class. Quota limits consumption but cannot keep that server idle for the
+customer. Conversely, reserving it should not consume quota or start a machine.
+
+### Goals
+
+- Enforce a reservation at allocation commit for standalone and managed consumers.
+- Let an authorized operator deliver the exact server without requiring the
+  customer to submit a request or acquire provider-project permissions.
+- Preserve the reservation across release without recreating a deleted Machine.
+
+### Non-goals
+
+Assignment does not transfer a Device, evict an existing allocation, reserve a
+quantity of interchangeable machines, or promise replacement hardware. It does
+not publish a class, authorize power or installation, or establish billing terms.
+
+## Proposal
+
+An operator in `infra-ops` assigns `rack-a-07` to project `acme`. Once the
+assignment takes effect, requests from other projects cannot bind that server.
+Acme sees no new object and uses no allocation quota. An ordinary request from
+Acme may bind this or another eligible server; the reservation restricts who can
+use `rack-a-07`, not which server every Acme request must select.
+
+If Acme instead needs `apps/database-01` delivered on that server, the operator
+specifies the destination and its local class, profile, and location. Fleet must
+allocate `rack-a-07` or report why it cannot do so. The customer uses the resulting
+Machine through the same API as a customer-created Machine. Delivery does not
+install an OS. See the [provider and consumer API examples](api-examples.md).
+
+## Design details
+
+### API design and resource ownership
+
+![Proposed provider and consumer resources: an assignment restricts capacity to a project; a separate allocation binds a Machine to the asset.](diagrams/resource-relationships.svg)
+
+The arrows identify references or retained identities. The beneficiary is the
+project, not a particular Machine; reserving the server creates none of the
+allocation or installation resources shown below the assignment.
+
+`spec.machineCapacityRef` names capacity in the provider namespace;
+`spec.projectRef` names the beneficiary. Fleet retains their exact identities
+privately. Recreating the project or registering replacement hardware under the
+same name does not transfer the assignment. The operator may specify `delivery`
+at creation or add it once. Neither the beneficiary nor the delivery destination
+can be retargeted. Consumers cannot use delivery metadata to select an asset.
+
+| Resource | Authority and lifetime |
 | --- | --- |
-| Dedicate only | The operator selects `rack-a-07` and project `acme`. Once `Assigned=True`, no other project can allocate that server, through any class. Acme sees no new Machine and consumes no allocation quota. Its ordinary eligible requests can use that stock. |
-| Deliver now | The operator also selects namespace `apps`, Machine name `database-01`, and local class, profile, and location. Fleet targets *only* `rack-a-07`. Acme sees an ordinary Machine; `Delivered=True` on the provider side means the allocation committed, not that the OS booted. |
-| Deliver later | The operator can add delivery once to an existing assignment. If an Acme request already won the server, Fleet cannot take it away to fulfill delivery. A blocked delivery is visible to the operator; no substitute server is allocated. |
-| Quota or policy blocks delivery | The operator sees the reason. A successfully assigned server remains Acme-only. Correcting a recoverable prerequisite can resume the same delivery; a name collision never adopts an unrelated Machine. |
-| Use and release | Acme chooses an Installation later through the normal API. Deleting the Machine ends this delivery; Fleet does not recreate it. After verified release the server becomes Acme-only supply again, subject to all normal eligibility checks. |
-| End dedication | The operator deletes the assignment. Fleet stops new claims and waits for outstanding custody, quota and cleanup obligations. Removing the assignment never evicts Acme or certifies the machine clean. |
+| `MachineAssignment` | Provider policy for one beneficiary. It can outlive several allocations. |
+| `MachineCapacity` | Provider supply and eligibility. Assignment does not override withdrawal, failed commissioning, or cleanup. |
+| `Machine` and protected `MachineAllocation` | Consumer request and allocator-owned custody for one allocation. Neither is evidence of authority to install. |
+| `Installation` | Separate request for work on an allocated Machine. Assignment creates no Installation. |
 
-## API and ownership decisions
+### Admission and status
 
-`MachineAssignment` is a namespaced provider resource. Its spec identifies the
-local capacity and beneficiary; optional `delivery` specifies the consumer
-Machine to create. Adding delivery is an explicit operator action, not the
-consequence of importing inventory or publishing a class. Customers need no
-new API or provider read permission. The allocator continues to own the
-private `MachineAllocation` and Device custody. An assignment is neither.
+Creating the provider object is not the point at which a reservation takes
+effect. The allocator must order assignment changes and custody commits for the
+same physical asset. If another project's claim wins first, the operator sees a
+conflict; Fleet does not evict the holder. If assignment wins first, even a
+candidate selected before the reservation cannot bind for another project.
+When delivery is requested at creation, an ordinary beneficiary request must
+not slip between assignment and selection of the exact delivery target.
 
-We considered a writable project field on `MachineCapacity` plus a separate
-handoff resource. That splits a single operator promise between two objects
-and requires ordering their writes when the customer wants delivery immediately.
-One assignment instead gives the operator a single place to see both outcomes.
-A read-only capacity summary may point operators to it, but is never evidence
-that allocation is authorized. A second allocator or a consumer-editable asset
-selector would bypass the existing admission boundary and is not proposed.
+`Assigned=True` means the allocator enforces the restriction. `Delivered=True`
+means the destination Machine created for this delivery bound the exact asset;
+it remains a historical result after release. A denied create or an exhausted
+quota may block delivery without cancelling assignment. A timeout with no
+conclusive evidence is unknown, not a denial and not a successful delivery.
 
-## Rollout and readiness
+### Cross-project authority and recovery
 
-1. Enforce exclusivity in **every** admission and commit path before accepting
-   assignments. Qualify conflicting claims, overlapping classes and stale
-   coordinators in the synthetic environment. With no assignments, ordinary
-   shared supply should behave as before.
-2. Pilot dedication only, then enable delivery for explicitly authorized
-   provider and destination identities. Verify the customer can see the Machine
-   without provider access, request a first installation, and release it. Verify
-   the quota hold closes and the cleaned server is still Acme-only.
-3. Monitor pending deliveries by reason and age, ambiguous creates or commits,
-   and assignments waiting on release. Use provider-only audit records for
-   actor and resource identities; never expose asset names or other projects
-   in public capacity summaries.
+![Proposed integration components for reservation enforcement, destination creation, quota, and the common custody commit.](diagrams/integration-components.svg)
 
-To roll back, stop admitting new assignments and deliveries while retaining
-exclusivity, recovery and release for existing ones. Do not downgrade to an
-allocator that ignores assignments while any assignment or unresolved claim
-exists. If enforcement cannot be guaranteed, withdraw the affected supply.
+These are logical responsibilities, not separate deployment requirements.
+Only delivery uses the destination create path. Both customer-created and
+delivered Machines must acquire quota and pass the same custody check; the
+arrows show component interactions, not the order of admission steps.
 
-**Before a billable pilot:** agree with the billing owner on whether idle
-dedication is billable and who may authorize delivery charges in the target
-project. Allocation quota is not a billing agreement. A replacement commitment
-or multi-machine reservation would need a separate product decision.
+Authority to reserve supply in the provider project does not authorize a create
+in the destination namespace. Fleet verifies both for delivery, then applies
+the lifecycle entitlement, class, location, and quota checks to the allocation.
+Before creating the Machine, Fleet retains the authorized destination, request
+inputs, and delivery identity. If the response is lost, recovery must identify
+the Machine created by that request, even if the customer has since deleted it.
+A matching name is not proof. Fleet must not adopt a different Machine, allocate
+substitute stock, or retry an ambiguous create as a new delivery.
 
-Related: [machine lifecycle](../machine-lifecycle/README.md), [capacity supply](../capacity-supply/README.md),
-and [capacity publication](../../proposals/fleet-management/capacity-publication.md).
+### Release and project lifecycle
+
+Deleting the Machine starts normal release. Until cleanup is verified, no new
+request can bind the asset, including one from the beneficiary. After release,
+the asset can serve that project again if it is still assigned and otherwise
+eligible. Removing an assignment does not delete the customer's Machine or
+make the asset clean. If the destination project disappears, provider-side
+allocation, delivery, and cleanup records survive until obligations settle.
+The [coordination and recovery design](architecture.md) specifies these transitions.
+
+### Acceptance tests
+
+Run two projects against one asset through overlapping classes. Exercise both
+commit orders, quota denial, a lost create response followed by destination
+deletion, and a release whose cleanup cannot be verified. Check allocation and
+quota records as well as public status: a pending Machine alone does not prove
+that Fleet kept exclusive custody. The [acceptance scenarios](architecture.md#acceptance-gates-not-results)
+describe required observations, not tests that have passed.
+
+## Production readiness review questionnaire
+
+### How do operators enable or roll back the feature?
+
+Qualify reservation enforcement on every allocator path before accepting
+assignments. Enable delivery separately, after destination authorization and
+create recovery have been demonstrated under distinct project identities. To
+roll back, stop admitting new assignments and deliveries; continue enforcing
+existing reservations and completing release. An allocator that ignores a live
+reservation cannot safely serve the affected capacity.
+
+### How can operators distinguish a blocked delivery from lost custody?
+
+Inspect provider-side assignment conditions, the destination create receipt,
+the quota hold, and the protected allocation for the exact Machine lifetime.
+Track unresolved creates and custody commits separately from known conflicts,
+and monitor how long release waits for cleanup. Consumer-facing diagnostics
+must not disclose another project's identity or the provider inventory.
+
+## Implementation history
+
+The [source review](source-review.md) records the allocator and registration
+paths inspected on December 3, 2026. That inspection did not exercise assignment
+or cross-project delivery. Before a billable pilot, the billing owner must decide
+whether idle reservation is chargeable and who may authorize delivery charges.
+
+## Drawbacks
+
+An assigned server may remain idle while another project's request waits. A
+delivery whose create outcome cannot be recovered may also keep capacity out
+of use. Releasing the reservation on a timeout would trade a visible delay for
+the risk of assigning one server to two consumers.
+
+## Alternatives
+
+A beneficiary field on `MachineCapacity` could express reservation alone. With
+one-time delivery on a second object, Fleet would still have to order the two
+writes against ordinary claims on the asset. One assignment lets the operator
+request both in one transition while observing their outcomes independently.
+A dedicated class would change discovery, but would not exclude claims through
+other classes. A second allocator would duplicate the custody decision.
+
+## Infrastructure needed
+
+Validation needs one provider, two consumer projects, overlapping offerings,
+independent allocator writers, and a durable simulated asset. Cross-project
+delivery additionally needs destination admission and a recoverable create
+receipt. Until those dependencies are qualified, assignment status or a ready
+controller is not evidence that a Machine can be delivered safely.
