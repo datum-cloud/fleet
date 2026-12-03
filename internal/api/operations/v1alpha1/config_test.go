@@ -149,7 +149,19 @@ func TestCRDContract(t *testing.T) {
 			}
 		}
 		for field, want := range reference.Properties["status"].Properties {
-			if got, ok := schema.Properties["status"].Properties[field]; field != "evidence" && (!ok || !reflect.DeepEqual(got, want)) {
+			got, ok := schema.Properties["status"].Properties[field]
+			if kind == "DeviceCommissioning" && field == "snapshot" && ok {
+				// A commissioning's snapshot may retain one longer value, the
+				// running host binding. Every other snapshot field is shared.
+				extra := got.Properties["extra"]
+				if extra.AdditionalProperties == nil || extra.AdditionalProperties.Schema == nil || len(extra.XValidations) != 1 {
+					t.Fatalf("%s status.snapshot.extra = %+v", kind, extra)
+				}
+				got, want = *got.DeepCopy(), *want.DeepCopy()
+				delete(got.Properties, "extra")
+				delete(want.Properties, "extra")
+			}
+			if field != "evidence" && (!ok || !reflect.DeepEqual(got, want)) {
 				t.Fatalf("%s status.%s differs from the shared status", kind, field)
 			}
 		}
