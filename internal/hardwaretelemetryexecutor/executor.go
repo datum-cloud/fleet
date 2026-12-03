@@ -132,8 +132,11 @@ func Handler(store *hardwaretelemetryadmission.Store, managerIdentity string) ht
 }
 
 func execute(parent *http.Request, store *hardwaretelemetryadmission.Store, selected command) (*http.Response, error) {
-	binding := hardwaretelemetryadmission.Binding{ScopeID: selected.PhysicalUUID, PhysicalUUID: selected.PhysicalUUID}
 	endpoint, err := url.Parse(selected.URL)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	binding := hardwaretelemetryadmission.Binding{ScopeID: selected.PhysicalUUID, PhysicalUUID: selected.PhysicalUUID, BMCOrigin: endpoint.Scheme + "://" + endpoint.Host, SPKISHA256: selected.Pin}
 	pin, pinErr := hex.DecodeString(selected.Pin)
 	if err != nil || pinErr != nil || len(pin) != sha256.Size || !binding.Valid() || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" || endpoint.RawPath != "" || strings.ContainsAny(selected.URL, "\\%#") || path.Clean(endpoint.Path) != strings.TrimSuffix(endpoint.Path, "/") || !strings.HasPrefix(endpoint.Path, "/redfish/v1/") || selected.Username == "" || selected.Password == "" || strings.ContainsAny(selected.Username, ":\r\n") {
 		return nil, ErrUnavailable

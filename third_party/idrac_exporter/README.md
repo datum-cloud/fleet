@@ -116,12 +116,13 @@ not a BMC role check or account-operation authority. This program does not
 create accounts, change roles, write Fleet objects or authorize custody. Existing diagnostic credentials do not satisfy this gate. Account provisioning
 requires a durable authorized operation.
 
-`endpoint` is HTTPS origin only. Use either `ca_file` (PEM trust roots), system
-roots when omitted, or `spki_sha256` (64 hexadecimal characters, SHA-256 of the
-certificate's SubjectPublicKeyInfo). Pin mode validates the exact key and
-certificate validity period before sending Basic authentication; it deliberately
-substitutes the independently recorded pin for CA/hostname validation, allowing
-existing gateway forwards. CA and pin modes cannot be combined in configuration.
+`endpoint` is HTTPS origin only. Every target requires `spki_sha256` (64 lowercase
+hexadecimal characters, SHA-256 of the certificate's SubjectPublicKeyInfo), matching
+its durable enrollment's origin and pin. Pin validation checks the exact key and
+certificate validity period before sending Basic authentication. Without a
+`ca_file`, the independently recorded pin substitutes for CA/hostname validation,
+allowing existing gateway forwards. An optional `ca_file` (PEM trust roots) adds
+CA/hostname validation; it never replaces the required pin.
 There is no unverified TLS option and no environment proxy inheritance.
 
 Configuration is immutable until restart. Stop/restart the old instance when

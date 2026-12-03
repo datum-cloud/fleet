@@ -34,7 +34,7 @@ func admitFixture(t *testing.T, source *FleetCollector) {
 	if err := os.Chmod(directory, 0700); err != nil {
 		t.Fatal(err)
 	}
-	binding := hardwaretelemetryadmission.Binding{ScopeID: source.target.PhysicalUUID, PhysicalUUID: source.target.PhysicalUUID}
+	binding := source.binding()
 	if err := hardwaretelemetryadmission.Initialize(directory, "test", []hardwaretelemetryadmission.Enrollment{{Binding: binding, State: hardwaretelemetryadmission.Allowed}}); err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,8 @@ func fleetFixture(t *testing.T) (*FleetCollector, *httptest.Server, map[string]s
 	t.Cleanup(server.Close)
 	pool := x509.NewCertPool()
 	pool.AddCert(server.Certificate())
-	collector, err := NewFleetCollector(FleetTarget{Endpoint: server.URL, Username: "reader", Password: "synthetic-secret", ReadOnlyQualified: true, SystemPath: "/redfish/v1/Systems/Self", ChassisPath: "/redfish/v1/Chassis/Self"}, pool, time.Second)
+	digest := sha256.Sum256(server.Certificate().RawSubjectPublicKeyInfo)
+	collector, err := NewFleetCollector(FleetTarget{Endpoint: server.URL, SPKISHA256: hex.EncodeToString(digest[:]), Username: "reader", Password: "synthetic-secret", ReadOnlyQualified: true, SystemPath: "/redfish/v1/Systems/Self", ChassisPath: "/redfish/v1/Chassis/Self"}, pool, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +196,11 @@ func TestFleetTrustAndPinBeforeCredentials(t *testing.T) {
 			if mode == "bad-pin" {
 				target.SPKISHA256 = strings.Repeat("0", 64)
 			}
-			secured, err := NewFleetCollector(target, nil, time.Second)
+			var roots *x509.CertPool
+			if mode == "untrusted" {
+				roots = x509.NewCertPool()
+			}
+			secured, err := NewFleetCollector(target, roots, time.Second)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -224,7 +229,8 @@ func TestFleetNoRedirectAndAuthRetry(t *testing.T) {
 			defer server.Close()
 			pool := x509.NewCertPool()
 			pool.AddCert(server.Certificate())
-			collector, err := NewFleetCollector(FleetTarget{Endpoint: server.URL, Username: "reader", Password: "synthetic", ReadOnlyQualified: true, SystemPath: "/redfish/v1/Systems/Self", ChassisPath: "/redfish/v1/Chassis/Self"}, pool, time.Second)
+			digest := sha256.Sum256(server.Certificate().RawSubjectPublicKeyInfo)
+			collector, err := NewFleetCollector(FleetTarget{Endpoint: server.URL, SPKISHA256: hex.EncodeToString(digest[:]), Username: "reader", Password: "synthetic", ReadOnlyQualified: true, SystemPath: "/redfish/v1/Systems/Self", ChassisPath: "/redfish/v1/Chassis/Self"}, pool, time.Second)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -292,6 +298,7 @@ func TestFleetUnqualifiedAndInvalidTargets(t *testing.T) {
 		func(target *FleetTarget) { target.Endpoint = "http://example.invalid" },
 		func(target *FleetTarget) { target.Endpoint = "https://user:secret@example.invalid" },
 		func(target *FleetTarget) { target.SPKISHA256 = "invalid" },
+		func(target *FleetTarget) { target.SPKISHA256 = "" },
 		func(target *FleetTarget) { target.SystemPath = "/outside" },
 	} {
 		target := collector.target
@@ -299,6 +306,28 @@ func TestFleetUnqualifiedAndInvalidTargets(t *testing.T) {
 		if _, err := NewFleetCollector(target, nil, time.Second); err == nil {
 			t.Fatal("invalid target accepted")
 		}
+	}
+}
+
+func TestFleetAdmissionRejectsChangedOriginOrPin(t *testing.T) {
+	source, _, _ := fleetFixture(t)
+	for _, mutate := range []func(*FleetTarget){
+		func(target *FleetTarget) { target.Endpoint = "https://other.invalid" },
+		func(target *FleetTarget) { target.SPKISHA256 = strings.Repeat("b", 64) },
+	} {
+		target := source.target
+		mutate(&target)
+		changed, err := NewFleetCollector(target, nil, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changed.SetAdmission(source.admission) == nil {
+			t.Fatal("changed target attached to enrolled device")
+		}
+		changed.client.CloseIdleConnections()
+	}
+	if output := fleetGather(t, source); !strings.Contains(output, "coverage_complete 1") {
+		t.Fatal("rejected binding affected enrolled target", output)
 	}
 }
 
@@ -311,7 +340,8 @@ func TestFleetDeadlineCancelsRequest(t *testing.T) {
 	defer server.Close()
 	pool := x509.NewCertPool()
 	pool.AddCert(server.Certificate())
-	collector, err := NewFleetCollector(FleetTarget{Endpoint: server.URL, Username: "reader", Password: "synthetic", ReadOnlyQualified: true, SystemPath: "/redfish/v1/Systems/Self", ChassisPath: "/redfish/v1/Chassis/Self"}, pool, 100*time.Millisecond)
+	digest := sha256.Sum256(server.Certificate().RawSubjectPublicKeyInfo)
+	collector, err := NewFleetCollector(FleetTarget{Endpoint: server.URL, SPKISHA256: hex.EncodeToString(digest[:]), Username: "reader", Password: "synthetic", ReadOnlyQualified: true, SystemPath: "/redfish/v1/Systems/Self", ChassisPath: "/redfish/v1/Chassis/Self"}, pool, 100*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}

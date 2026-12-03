@@ -20,7 +20,7 @@ func TestDiscoveryUsesDurableAdmissionForEveryRequest(t *testing.T) {
 	if err := os.Chmod(directory, 0700); err != nil {
 		t.Fatal(err)
 	}
-	binding := hardwaretelemetryadmission.Binding{ScopeID: fixture.device.SystemUUID, PhysicalUUID: fixture.device.SystemUUID}
+	binding := hardwaretelemetryadmission.Binding{ScopeID: fixture.device.SystemUUID, PhysicalUUID: fixture.device.SystemUUID, BMCOrigin: fixture.server.URL, SPKISHA256: strings.Repeat("a", 64)}
 	if err := hardwaretelemetryadmission.Initialize(directory, "test", []hardwaretelemetryadmission.Enrollment{{Binding: binding, State: hardwaretelemetryadmission.Allowed}}); err != nil {
 		t.Fatal(err)
 	}

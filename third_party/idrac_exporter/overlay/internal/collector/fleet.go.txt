@@ -53,7 +53,7 @@ type FleetCollector struct {
 }
 
 func (collector *FleetCollector) SetAdmission(store *hardwaretelemetryadmission.Store) error {
-	if store == nil || store.Validate(hardwaretelemetryadmission.Binding{ScopeID: collector.target.PhysicalUUID, PhysicalUUID: collector.target.PhysicalUUID}) != nil {
+	if store == nil || store.Validate(collector.binding()) != nil {
 		return errFleetRead
 	}
 	body, _ := json.Marshal(collector.target)
@@ -62,30 +62,32 @@ func (collector *FleetCollector) SetAdmission(store *hardwaretelemetryadmission.
 	return nil
 }
 
+func (collector *FleetCollector) binding() hardwaretelemetryadmission.Binding {
+	return hardwaretelemetryadmission.Binding{ScopeID: collector.target.PhysicalUUID, PhysicalUUID: collector.target.PhysicalUUID, BMCOrigin: collector.base.Scheme + "://" + collector.base.Host, SPKISHA256: collector.target.SPKISHA256}
+}
+
 func NewFleetCollector(target FleetTarget, roots *x509.CertPool, timeout time.Duration) (*FleetCollector, error) {
 	base, err := url.Parse(target.Endpoint)
 	if err != nil || base.Scheme != "https" || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" || (base.Path != "" && base.Path != "/") || !target.ReadOnlyQualified || target.Username == "" || target.Password == "" || strings.Contains(target.Username, ":") || timeout <= 0 || timeout > 2*time.Minute {
 		return nil, errors.New("invalid or unqualified hardware target")
 	}
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
-	if target.SPKISHA256 != "" {
-		pin, decodeErr := hex.DecodeString(target.SPKISHA256)
-		if decodeErr != nil || len(pin) != sha256.Size {
-			return nil, errors.New("invalid hardware public key pin")
+	pin, decodeErr := hex.DecodeString(target.SPKISHA256)
+	if decodeErr != nil || len(pin) != sha256.Size {
+		return nil, errors.New("valid hardware public key pin required")
+	}
+	tlsConfig.InsecureSkipVerify = roots == nil
+	tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
+		if len(state.PeerCertificates) == 0 {
+			return errFleetRead
 		}
-		tlsConfig.InsecureSkipVerify = true
-		tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
-			if len(state.PeerCertificates) == 0 {
-				return errFleetRead
-			}
-			certificate := state.PeerCertificates[0]
-			digest := sha256.Sum256(certificate.RawSubjectPublicKeyInfo)
-			now := time.Now()
-			if subtle.ConstantTimeCompare(pin, digest[:]) != 1 || now.Before(certificate.NotBefore) || now.After(certificate.NotAfter) {
-				return errFleetRead
-			}
-			return nil
+		certificate := state.PeerCertificates[0]
+		digest := sha256.Sum256(certificate.RawSubjectPublicKeyInfo)
+		now := time.Now()
+		if subtle.ConstantTimeCompare(pin, digest[:]) != 1 || now.Before(certificate.NotBefore) || now.After(certificate.NotAfter) {
+			return errFleetRead
 		}
+		return nil
 	}
 	collector := &FleetCollector{
 		target: target, base: base, timeout: timeout, gate: make(chan struct{}, 1), metrics: NewCollector(),
@@ -138,7 +140,7 @@ func (read *fleetRead) get(from *url.URL, link string, result any) (*url.URL, er
 	if read.collector.admission == nil {
 		return nil, errFleetRead
 	}
-	binding := hardwaretelemetryadmission.Binding{ScopeID: read.collector.target.PhysicalUUID, PhysicalUUID: read.collector.target.PhysicalUUID}
+	binding := read.collector.binding()
 	response, err := read.collector.admission.Do(binding, read.collector.inputDigest, read.collector.client, request)
 	if err != nil {
 		return nil, errFleetRead

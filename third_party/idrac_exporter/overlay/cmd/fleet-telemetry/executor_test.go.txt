@@ -21,7 +21,7 @@ func TestOfflineAdmissionInitializationDoesNotReset(t *testing.T) {
 	uuid := "11111111-1111-4111-8111-111111111111"
 	body, _ := json.Marshal(map[string]any{
 		"directory": directory, "store_id": "test",
-		"enrollments": []any{map[string]string{"scope_id": uuid, "physical_uuid": uuid, "state": "Denied"}},
+		"enrollments": []any{map[string]string{"scope_id": uuid, "physical_uuid": uuid, "bmc_origin": "https://unused.invalid", "spki_sha256": strings.Repeat("a", 64), "state": "Denied"}},
 	})
 	filename := filepath.Join(t.TempDir(), "enrollment.json")
 	if err := os.WriteFile(filename, body, 0600); err != nil {
@@ -39,7 +39,7 @@ func TestOfflineAdmissionInitializationDoesNotReset(t *testing.T) {
 	}
 	defer store.Close()
 	request, _ := http.NewRequest(http.MethodGet, "https://unused.invalid/redfish/v1/", nil)
-	if _, err := store.Do(hardwaretelemetryadmission.Binding{ScopeID: uuid, PhysicalUUID: uuid}, strings.Repeat("a", 64), http.DefaultClient, request); err == nil {
+	if _, err := store.Do(hardwaretelemetryadmission.Binding{ScopeID: uuid, PhysicalUUID: uuid, BMCOrigin: "https://unused.invalid", SPKISHA256: strings.Repeat("a", 64)}, strings.Repeat("a", 64), http.DefaultClient, request); err == nil {
 		t.Fatal("denied enrollment was executable")
 	}
 }

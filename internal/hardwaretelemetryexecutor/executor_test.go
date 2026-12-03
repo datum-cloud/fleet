@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,14 +26,13 @@ import (
 
 const testUUID = "11111111-1111-1111-1111-111111111111"
 
-func rpcFixture(t *testing.T) (*Client, *hardwaretelemetryadmission.Store) {
+func rpcFixture(t *testing.T, enrollments ...hardwaretelemetryadmission.Enrollment) (*Client, *hardwaretelemetryadmission.Store) {
 	t.Helper()
 	directory := t.TempDir()
 	if err := os.Chmod(directory, 0700); err != nil {
 		t.Fatal(err)
 	}
-	binding := hardwaretelemetryadmission.Binding{ScopeID: testUUID, PhysicalUUID: testUUID}
-	if err := hardwaretelemetryadmission.Initialize(directory, "test", []hardwaretelemetryadmission.Enrollment{{Binding: binding, State: hardwaretelemetryadmission.Allowed}}); err != nil {
+	if err := hardwaretelemetryadmission.Initialize(directory, "test", enrollments); err != nil {
 		t.Fatal(err)
 	}
 	store, err := hardwaretelemetryadmission.Open(directory, "test")
@@ -82,7 +82,6 @@ func rpcFixture(t *testing.T) (*Client, *hardwaretelemetryadmission.Store) {
 }
 
 func TestRemoteReadAndSharedDenial(t *testing.T) {
-	client, store := rpcFixture(t)
 	var calls atomic.Int32
 	bmc := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		calls.Add(1)
@@ -98,6 +97,8 @@ func TestRemoteReadAndSharedDenial(t *testing.T) {
 	defer bmc.Close()
 	digest := sha256.Sum256(bmc.Certificate().RawSubjectPublicKeyInfo)
 	pin := hex.EncodeToString(digest[:])
+	binding := hardwaretelemetryadmission.Binding{ScopeID: testUUID, PhysicalUUID: testUUID, BMCOrigin: bmc.URL, SPKISHA256: pin}
+	client, store := rpcFixture(t, hardwaretelemetryadmission.Enrollment{Binding: binding, State: hardwaretelemetryadmission.Allowed})
 	request, _ := http.NewRequest(http.MethodGet, bmc.URL+"/redfish/v1/", nil)
 	request.SetBasicAuth("reader", "synthetic")
 	response, err := client.Execute(testUUID, pin, request)
@@ -108,13 +109,12 @@ func TestRemoteReadAndSharedDenial(t *testing.T) {
 	if _, err := client.Execute(testUUID, pin, request); err == nil || calls.Load() != 1 {
 		t.Fatal("denial retried")
 	}
-	if _, err := store.Do(hardwaretelemetryadmission.Binding{ScopeID: testUUID, PhysicalUUID: testUUID}, pin, bmc.Client(), request); err == nil || calls.Load() != 1 {
+	if _, err := store.Do(binding, pin, bmc.Client(), request); err == nil || calls.Load() != 1 {
 		t.Fatal("scrape bypassed discovery denial")
 	}
 }
 
 func TestRemoteSuccessAndDeniedIdentity(t *testing.T) {
-	client, store := rpcFixture(t)
 	var calls atomic.Int32
 	bmc := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		calls.Add(1)
@@ -122,6 +122,8 @@ func TestRemoteSuccessAndDeniedIdentity(t *testing.T) {
 	}))
 	defer bmc.Close()
 	digest := sha256.Sum256(bmc.Certificate().RawSubjectPublicKeyInfo)
+	binding := hardwaretelemetryadmission.Binding{ScopeID: testUUID, PhysicalUUID: testUUID, BMCOrigin: bmc.URL, SPKISHA256: hex.EncodeToString(digest[:])}
+	client, store := rpcFixture(t, hardwaretelemetryadmission.Enrollment{Binding: binding, State: hardwaretelemetryadmission.Allowed})
 	request, _ := http.NewRequest(http.MethodGet, bmc.URL+"/redfish/v1/", nil)
 	request.SetBasicAuth("reader", "synthetic")
 	response, err := client.Execute(testUUID, hex.EncodeToString(digest[:]), request)
@@ -144,5 +146,54 @@ func TestRemoteSuccessAndDeniedIdentity(t *testing.T) {
 		if writer.Code != http.StatusForbidden || calls.Load() != 1 {
 			t.Fatal("unauthorized caller reached executor")
 		}
+	}
+}
+
+func TestAllowedUUIDCannotReachAnotherBMC(t *testing.T) {
+	var allowedCalls, deniedCalls atomic.Int32
+	allowed := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		allowedCalls.Add(1)
+		writer.Write([]byte(`{"ok":true}`))
+	}))
+	defer allowed.Close()
+	denied := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		deniedCalls.Add(1)
+		writer.WriteHeader(http.StatusForbidden)
+	}))
+	defer denied.Close()
+	digest := sha256.Sum256(allowed.Certificate().RawSubjectPublicKeyInfo)
+	pin := hex.EncodeToString(digest[:])
+	deniedDigest := sha256.Sum256(denied.Certificate().RawSubjectPublicKeyInfo)
+	deniedPin := hex.EncodeToString(deniedDigest[:])
+	deniedUUID := "22222222-2222-2222-2222-222222222222"
+	client, _ := rpcFixture(t,
+		hardwaretelemetryadmission.Enrollment{Binding: hardwaretelemetryadmission.Binding{ScopeID: testUUID, PhysicalUUID: testUUID, BMCOrigin: allowed.URL, SPKISHA256: pin}, State: hardwaretelemetryadmission.Allowed},
+		hardwaretelemetryadmission.Enrollment{Binding: hardwaretelemetryadmission.Binding{ScopeID: deniedUUID, PhysicalUUID: deniedUUID, BMCOrigin: denied.URL, SPKISHA256: deniedPin}, State: hardwaretelemetryadmission.Denied},
+	)
+	for _, candidate := range []struct{ uuid, endpoint, pin string }{
+		{testUUID, denied.URL, deniedPin},
+		{testUUID, allowed.URL, strings.Repeat("b", 64)},
+		{testUUID, allowed.URL, ""},
+		{deniedUUID, denied.URL, deniedPin},
+	} {
+		request, _ := http.NewRequest(http.MethodGet, candidate.endpoint+"/redfish/v1/", nil)
+		request.SetBasicAuth("reader", "synthetic")
+		if response, err := client.Execute(candidate.uuid, candidate.pin, request); err == nil {
+			response.Body.Close()
+			t.Fatal("mismatched or blocked binding accepted", candidate)
+		}
+	}
+	if allowedCalls.Load() != 0 || deniedCalls.Load() != 0 {
+		t.Fatal("rejected binding caused BMC request")
+	}
+	request, _ := http.NewRequest(http.MethodGet, allowed.URL+"/redfish/v1/", nil)
+	request.SetBasicAuth("reader", "synthetic")
+	response, err := client.Execute(testUUID, pin, request)
+	if err != nil {
+		t.Fatal("rejected binding poisoned healthy device", err)
+	}
+	response.Body.Close()
+	if allowedCalls.Load() != 1 || deniedCalls.Load() != 0 {
+		t.Fatal("unexpected BMC request count")
 	}
 }

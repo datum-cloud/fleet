@@ -22,6 +22,13 @@ HTTPS Redfish GETs are accepted, without redirects. The Collector continues to
 receive only scrape/forwarding configuration and no BMC credentials or manager
 client key.
 
+Enrollment binds each UUID to one exact HTTPS BMC origin and lowercase SHA-256
+SPKI pin. Discovery input and raw/qualified target configuration must match both;
+the admission gate also checks the actual request origin and Host before changing
+state. A mismatch makes no outbound request and leaves the record unchanged.
+Two UUIDs cannot enroll the same origin. Operators must still verify that distinct
+gateway routes or DNS aliases do not point to the same physical BMC.
+
 Before sending a BMC request, the exporter synchronously persists its binding,
 input digest, revision and `InFlight` state. It records completion after reading
 the bounded response body. HTTP 401/403 becomes `Denied`; transport or incomplete
@@ -38,7 +45,7 @@ All files below are operator-managed protected files outside Git. UUIDs and
 hostnames in these examples are synthetic. Existing exporter configurations
 must be migrated explicitly; there is no implicit enrollment on startup.
 
-The source configuration requires durable state and a `physical_uuid` on every
+The source configuration requires durable state, `spki_sha256`, and a `physical_uuid` on every
 target, including preserved raw targets. Qualified assignments must match it:
 
 ```json
@@ -88,6 +95,8 @@ enrollment file with `directory`, `store_id`, and an `enrollments` array:
   "enrollments": [{
     "scope_id": "11111111-1111-4111-8111-111111111111",
     "physical_uuid": "11111111-1111-4111-8111-111111111111",
+    "bmc_origin": "https://bmc.example.invalid:10443",
+    "spki_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "state": "Unknown"
   }]
 }
@@ -102,6 +111,47 @@ denials as `Denied`, and uncertainty as `Unknown`. No reset, recovery, or
 incremental enrollment command is implemented. Never remove state to clear a
 block. The directory must survive workload restarts and have one exporter owner;
 an in-process mutex and exclusive directory lock enforce single-host access.
+
+An origin has no path, trailing slash, user information, query, or fragment and
+uses a lowercase hostname with the exact configured port. Pins are 64 lowercase
+hex characters. Raw/qualified targets always require the enrolled pin; an optional
+CA file adds chain/hostname validation rather than replacing the pin. Do not
+fetch new pins from an untrusted BMC during enrollment.
+
+The bound store format is version 2. Version 1 snapshots without origin/pin
+bindings are rejected, not automatically upgraded or reinitialized. An existing
+store must be retained and requires a separately reviewed state-preserving
+migration; deleting it is not a migration. No live version 1 migration is
+implemented by this change.
+
+## Operator delivery, drain, and rollback
+
+These are required operating constraints, not a deployed or approved rollout.
+The deployment owner must approve durable single-writer storage and initial
+enrollment before starting the exporter. Preserve every Denied/Unknown record;
+inventory registration or credential rotation does not authorize Allowed state.
+Keep the manager's executor client key out of the Collector and exporter.
+
+The manager owns paired source/Collector desired outputs. Capture matching
+revision annotations and stable resource versions, reject mixed pairs, and
+install through the existing secret/deployment owners. Retain protected payloads
+outside Git; do not race a secret reconciler or substitute static assignments.
+
+For cutover, withdraw blocked targets and downstream scrape selection through
+their owners, pause discovery and scrapes, stop the old exporter, and verify its
+termination. Do not restart an old blocked-target source generation. Start a
+reviewed baseline with scrapes paused, enable discovery only for approved scope,
+then capture and install the manager-generated output pair. Before replacing an
+exporter, drain requests and verify no InFlight ambiguity; retain the same store.
+Resume collection only after confirming matching inputs and old-pod absence.
+
+Verify actual image digests, admission persistence, client-key custody, blocked
+target exclusion, advancing samples, and project-query authorization. Do not
+test negative authentication against a real BMC. Any denial, uncertainty, missing
+state, or ambiguous termination stops the rollout. Rollback means stop collection
+and telemetry reconciliation while retaining admission history, not restore an
+old source generation or admission snapshot. Local storage failure does not
+authorize failover to a fresh store or pruning protected enrollment/state.
 
 ## Validation and deferred work
 

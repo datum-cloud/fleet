@@ -105,9 +105,6 @@ func buildHandlers(settings settings, timeout time.Duration) (*listeners, error)
 		endpoints[target.Endpoint] = true
 		var roots *x509.CertPool
 		if target.CAFile != "" {
-			if target.SPKISHA256 != "" {
-				return nil, errors.New("choose CA trust or a public key pin")
-			}
 			data, err := os.ReadFile(target.CAFile)
 			if err != nil {
 				return nil, errors.New("cannot read hardware CA")

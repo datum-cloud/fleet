@@ -8,9 +8,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"syscall"
 )
@@ -29,6 +31,8 @@ const (
 type Binding struct {
 	ScopeID      string `json:"scope_id"`
 	PhysicalUUID string `json:"physical_uuid"`
+	BMCOrigin    string `json:"bmc_origin"`
+	SPKISHA256   string `json:"spki_sha256"`
 }
 
 type Enrollment struct {
@@ -72,7 +76,8 @@ var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-
 var digest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func (binding Binding) Valid() bool {
-	return opaqueID.MatchString(binding.ScopeID) && uuid.MatchString(binding.PhysicalUUID) && binding.PhysicalUUID != "00000000-0000-0000-0000-000000000000"
+	origin, err := url.Parse(binding.BMCOrigin)
+	return err == nil && origin.Scheme == "https" && origin.Hostname() != "" && origin.User == nil && origin.Path == "" && origin.RawQuery == "" && !origin.ForceQuery && origin.Fragment == "" && origin.Opaque == "" && binding.BMCOrigin == "https://"+origin.Host && origin.Host == strings.ToLower(origin.Host) && !strings.ContainsAny(origin.Host, "\\%") && digest.MatchString(binding.SPKISHA256) && opaqueID.MatchString(binding.ScopeID) && uuid.MatchString(binding.PhysicalUUID) && binding.PhysicalUUID != "00000000-0000-0000-0000-000000000000"
 }
 
 func locked(directory string) (*Store, error) {
@@ -107,13 +112,15 @@ func Initialize(directory, storeID string, enrollments []Enrollment) error {
 	if _, err := os.Lstat(filepath.Join(directory, "state.json")); !os.IsNotExist(err) {
 		return ErrUnavailable
 	}
-	store.state = snapshot{Version: 1, StoreID: storeID, Records: map[string]record{}}
+	store.state = snapshot{Version: 2, StoreID: storeID, Records: map[string]record{}}
 	physical := map[string]bool{}
+	origins := map[string]bool{}
 	for _, enrollment := range enrollments {
-		if !enrollment.Binding.Valid() || physical[enrollment.PhysicalUUID] || store.state.Records[enrollment.ScopeID].Revision != 0 || (enrollment.State != Allowed && enrollment.State != Denied && enrollment.State != Unknown) {
+		if !enrollment.Binding.Valid() || physical[enrollment.PhysicalUUID] || origins[enrollment.BMCOrigin] || store.state.Records[enrollment.ScopeID].Revision != 0 || (enrollment.State != Allowed && enrollment.State != Denied && enrollment.State != Unknown) {
 			return ErrUnavailable
 		}
 		physical[enrollment.PhysicalUUID] = true
+		origins[enrollment.BMCOrigin] = true
 		store.state.Records[enrollment.ScopeID] = record{Binding: enrollment.Binding, State: enrollment.State, Revision: 1}
 	}
 	return store.save()
@@ -130,15 +137,17 @@ func Open(directory, expectedStoreID string) (*Store, error) {
 		return fail()
 	}
 	var encoded envelope
-	if decode(body, &encoded) != nil || encoded.SHA256 != sum(encoded.Payload) || decode(encoded.Payload, &store.state) != nil || store.state.Version != 1 || store.state.StoreID != expectedStoreID || len(store.state.Records) == 0 {
+	if decode(body, &encoded) != nil || encoded.SHA256 != sum(encoded.Payload) || decode(encoded.Payload, &store.state) != nil || store.state.Version != 2 || store.state.StoreID != expectedStoreID || len(store.state.Records) == 0 {
 		return fail()
 	}
 	physical := map[string]bool{}
+	origins := map[string]bool{}
 	for scope, entry := range store.state.Records {
-		if !entry.Binding.Valid() || scope != entry.ScopeID || physical[entry.PhysicalUUID] || entry.Revision == 0 || (entry.InputDigest != "" && !digest.MatchString(entry.InputDigest)) || (entry.State != Allowed && entry.State != Denied && entry.State != Unknown && entry.State != InFlight) || (entry.State == InFlight && entry.InputDigest == "") {
+		if !entry.Binding.Valid() || scope != entry.ScopeID || physical[entry.PhysicalUUID] || origins[entry.BMCOrigin] || entry.Revision == 0 || (entry.InputDigest != "" && !digest.MatchString(entry.InputDigest)) || (entry.State != Allowed && entry.State != Denied && entry.State != Unknown && entry.State != InFlight) || (entry.State == InFlight && entry.InputDigest == "") {
 			return fail()
 		}
 		physical[entry.PhysicalUUID] = true
+		origins[entry.BMCOrigin] = true
 	}
 	store.last = body
 	return store, nil
@@ -194,7 +203,7 @@ func (store *Store) Validate(binding Binding) error {
 }
 
 func (store *Store) Do(binding Binding, inputDigest string, client *http.Client, request *http.Request) (*http.Response, error) {
-	if client == nil || request == nil || request.URL == nil || request.Method != http.MethodGet || request.Body != nil || request.Context().Err() != nil || !digest.MatchString(inputDigest) {
+	if client == nil || request == nil || request.URL == nil || request.Method != http.MethodGet || request.Body != nil || request.Context().Err() != nil || !digest.MatchString(inputDigest) || request.URL.Scheme+"://"+request.URL.Host != binding.BMCOrigin || request.URL.User != nil || request.URL.Opaque != "" || (request.Host != "" && request.Host != request.URL.Host) {
 		return nil, ErrUnavailable
 	}
 	inputs, err := json.Marshal(struct {

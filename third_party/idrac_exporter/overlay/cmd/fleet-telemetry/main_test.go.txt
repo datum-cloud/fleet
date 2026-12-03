@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,12 +74,21 @@ func enrollSettings(t *testing.T, config *settings, physicalUUID string) {
 		t.Fatal(err)
 	}
 	config.Admission = admissionSettings{Directory: directory, StoreID: "test"}
+	var enrollments []hardwaretelemetryadmission.Enrollment
 	for id, target := range config.Targets {
 		target.PhysicalUUID = physicalUUID
+		if target.SPKISHA256 == "" {
+			target.SPKISHA256 = strings.Repeat("a", 64)
+		}
 		config.Targets[id] = target
+		endpoint, err := url.Parse(target.Endpoint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		binding := hardwaretelemetryadmission.Binding{ScopeID: physicalUUID, PhysicalUUID: physicalUUID, BMCOrigin: endpoint.Scheme + "://" + endpoint.Host, SPKISHA256: target.SPKISHA256}
+		enrollments = append(enrollments, hardwaretelemetryadmission.Enrollment{Binding: binding, State: hardwaretelemetryadmission.Allowed})
 	}
-	binding := hardwaretelemetryadmission.Binding{ScopeID: physicalUUID, PhysicalUUID: physicalUUID}
-	if err := hardwaretelemetryadmission.Initialize(directory, "test", []hardwaretelemetryadmission.Enrollment{{Binding: binding, State: hardwaretelemetryadmission.Allowed}}); err != nil {
+	if err := hardwaretelemetryadmission.Initialize(directory, "test", enrollments); err != nil {
 		t.Fatal(err)
 	}
 }
