@@ -94,7 +94,7 @@ func NewEvidenceClient(origin string, identity netip.Addr, rootPEM []byte, token
 	if !identity.Is4() || tokenFile == "" || timeout <= 0 {
 		return nil, errors.New("httpsboot: the evidence client needs an IPv4 identity, a token file and a timeout")
 	}
-	transport := &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: identity.String(), MinVersion: tls.VersionTLS12}, ForceAttemptHTTP2: false, MaxIdleConns: 1}
+	transport := &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: identity.String(), MinVersion: tls.VersionTLS12, CipherSuites: slices.Clone(forwardSecret)}, ForceAttemptHTTP2: false, MaxIdleConns: 1}
 	return &EvidenceClient{origin: "https://" + u.Host, tokenFile: tokenFile, client: &http.Client{Timeout: timeout, Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }

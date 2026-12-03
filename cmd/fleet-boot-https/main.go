@@ -43,8 +43,8 @@ func main() {
 }
 
 type config struct {
-	loader, digest, root, address, allow, cert, key, listen, evidenceListen, tokenFile, healthFile string
-	healthEvery                                                                                    time.Duration
+	loader, digest, root, address, allow, evidenceAllow, cert, key, listen, evidenceListen, tokenFile, healthFile string
+	healthEvery                                                                                                   time.Duration
 }
 
 func parseFlags(args []string) (config, error) {
@@ -55,6 +55,7 @@ func parseFlags(args []string) (config, error) {
 	fs.StringVar(&c.root, "root", "/boot/root.pem", "the PEM root built into the loader")
 	fs.StringVar(&c.address, "boot-address", "", "the IPv4 address firmware is armed with")
 	fs.StringVar(&c.allow, "allow", "", "comma-separated IPv4 source addresses firmware connects from")
+	fs.StringVar(&c.evidenceAllow, "evidence-allow", "", "comma-separated IPv4 source addresses that may read evidence on the boot listener with the bearer token; none by default")
 	fs.StringVar(&c.cert, "tls-cert", "/run/boot-tls/tls.crt", "serving certificate")
 	fs.StringVar(&c.key, "tls-key", "/run/boot-tls/tls.key", "serving key")
 	fs.StringVar(&c.listen, "listen", ":8443", "boot listener")
@@ -94,6 +95,16 @@ func run(args []string, stdout io.Writer) error {
 		}
 		allowed = append(allowed, addr)
 	}
+	var evidenceSources []netip.Addr
+	if c.evidenceAllow != "" {
+		for _, value := range strings.Split(c.evidenceAllow, ",") {
+			addr, err := netip.ParseAddr(strings.TrimSpace(value))
+			if err != nil || !addr.Is4() {
+				return errors.New("-evidence-allow must list IPv4 addresses")
+			}
+			evidenceSources = append(evidenceSources, addr)
+		}
+	}
 	loader, err := os.ReadFile(c.loader)
 	if err != nil {
 		return errors.New("the loader is unreadable")
@@ -112,6 +123,10 @@ func run(args []string, stdout io.Writer) error {
 		return err
 	}
 	evidence, err := server.EvidenceHandler([]byte(strings.TrimSpace(string(token))))
+	if err != nil {
+		return err
+	}
+	public, err := server.PublicHandler(evidence, evidenceSources)
 	if err != nil {
 		return err
 	}
@@ -134,7 +149,7 @@ func run(args []string, stdout io.Writer) error {
 	}
 	tlsErrors := log.New(eventWriter{encoder: encoder}, "", 0)
 	noH2 := map[string]func(*http.Server, *tls.Conn, http.Handler){}
-	boot := &http.Server{Handler: server.BootHandler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8 << 10, ErrorLog: tlsErrors, TLSNextProto: noH2}
+	boot := &http.Server{Handler: public, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8 << 10, ErrorLog: tlsErrors, TLSNextProto: noH2}
 	ev := &http.Server{Handler: evidence, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8 << 10, ErrorLog: tlsErrors, TLSNextProto: noH2}
 	bootListener, err := net.Listen("tcp", c.listen)
 	if err != nil {

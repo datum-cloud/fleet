@@ -172,6 +172,14 @@ other sources 403, and keeps the last 512 delivery records in memory. A
 restart loses them, and the worker then reports the evidence lost rather than
 absent.
 
+The worker reads evidence from the evidence listener, which is meant to stay
+in-cluster. A worker outside the cluster can instead read it on the boot
+listener's public port: `-evidence-allow` names its source addresses. They
+must not overlap the boot sources, they get only the two evidence routes
+behind the bearer token, and their reads are never recorded as deliveries.
+The worker's evidence client offers ECDHE suites only, on either listener.
+With no `-evidence-allow`, evidence is not served on the public port.
+
 ### Certificate rotation and expiry
 
 The service re-reads the mounted pair every 10 seconds and logs one JSON

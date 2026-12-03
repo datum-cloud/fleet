@@ -515,3 +515,58 @@ func TestBootListenerRefusesHandshakeAfterExpiry(t *testing.T) {
 		t.Fatal("the server completed a handshake with an expired pair")
 	}
 }
+
+func TestPublicHandlerSeparatesEvidenceSources(t *testing.T) {
+	server := newServer(t, host)
+	evidence, err := server.EvidenceHandler([]byte(token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := netip.MustParseAddr("198.51.100.9")
+	if _, err := server.PublicHandler(evidence, []netip.Addr{host}); err == nil {
+		t.Fatal("a boot source was also allowed to read evidence")
+	}
+	if handler, err := server.PublicHandler(evidence, nil); err != nil || do(handler, http.MethodGet, EvidencePath, worker.String()+":1").Code != 403 {
+		t.Fatal("evidence was public without an evidence source")
+	}
+	handler, err := server.PublicHandler(evidence, []netip.Addr{worker})
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := worker.String() + ":40000"
+	read := func(path, bearer string) int {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.RemoteAddr = from
+		if bearer != "" {
+			request.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		return recorder.Code
+	}
+	if code := read(EvidencePath, token); code != 200 {
+		t.Fatalf("evidence source with the bearer: %d", code)
+	}
+	if code := read(EvidencePath, ""); code != 401 {
+		t.Fatalf("evidence source without the bearer: %d", code)
+	}
+	if code := read(LoaderPath, token); code != 403 {
+		t.Fatalf("evidence source fetched the loader: %d", code)
+	}
+	if response := do(handler, http.MethodGet, EvidencePath, host.String()+":40000"); response.Code != 404 {
+		t.Fatalf("boot source read evidence: %d", response.Code)
+	}
+	if response := do(handler, http.MethodGet, EvidencePath, "203.0.113.5:40000"); response.Code != 403 {
+		t.Fatalf("other source: %d", response.Code)
+	}
+	if response := do(handler, http.MethodGet, LoaderPath, host.String()+":40000"); response.Code != 200 {
+		t.Fatalf("boot source lost the loader: %d", response.Code)
+	}
+	routes := map[string]int{}
+	for _, d := range server.Snapshot().Deliveries {
+		routes[d.Route]++
+	}
+	if routes[RouteDenied] != 3 || routes[RouteOther] != 1 || routes[RouteLoader] != 1 || len(server.Snapshot().Deliveries) != 5 {
+		t.Fatalf("evidence reads were recorded as deliveries: %v", routes)
+	}
+}

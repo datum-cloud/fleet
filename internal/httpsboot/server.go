@@ -188,6 +188,45 @@ func (s *Server) BootHandler() http.Handler {
 	})
 }
 
+// PublicHandler is the handler for the public TLS port. Boot sources get the
+// boot routes. Evidence sources, a separate allowlist that may not overlap the
+// boot one, get only the evidence routes, behind the bearer token, and their
+// requests are never recorded as deliveries. Every other source gets 403.
+// With no evidence source it is the boot handler.
+func (s *Server) PublicHandler(evidence http.Handler, evidenceSources []netip.Addr) (http.Handler, error) {
+	boot := s.BootHandler()
+	if len(evidenceSources) == 0 {
+		return boot, nil
+	}
+	if evidence == nil {
+		return nil, errors.New("httpsboot: evidence sources need the evidence handler")
+	}
+	set := map[netip.Addr]bool{}
+	for _, addr := range evidenceSources {
+		if !addr.Is4() {
+			return nil, errors.New("httpsboot: evidence sources are IPv4 addresses")
+		}
+		if s.allowed[addr] {
+			return nil, errors.New("httpsboot: an evidence source is also a boot source")
+		}
+		set[addr] = true
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		addr, ok := source(r)
+		if !ok || !set[addr] {
+			boot.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path != EvidencePath && r.URL.Path != EvidenceLoaderPath {
+			s.record(Delivery{Route: RouteDenied, Source: addr.String()})
+			w.Header().Set("Connection", "close")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		evidence.ServeHTTP(w, r)
+	}), nil
+}
+
 // EvidenceHandler serves the records and the loader bytes to a caller with
 // the bearer token. It records nothing about its own callers.
 func (s *Server) EvidenceHandler(token []byte) (http.Handler, error) {
