@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -22,25 +21,14 @@ import (
 var labBurnIn = "sha256:" + strings.Repeat("d", 64)
 
 func commissioningRunner(t *testing.T, l *lab) *site.Runner {
-	return commissioningRunnerAt(t, l, t.TempDir())
-}
-
-func commissioningRunnerAt(t *testing.T, l *lab, root string) *site.Runner {
-	t.Helper()
 	r := runner(t, l)
 	// The store's clock moves ahead while burn-in runs, so the journal shows
 	// a burn-in as long as the plan's without the test waiting for it.
-	if err := os.Chmod(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	store, err := site.OpenStore(root, func() time.Time {
+	store := site.NewStore(func() time.Time {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		return time.Now().Add(l.skew)
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	r.Store, r.Results, l.store = store, site.NewResults(store), store
 	config := r.Kinds["DeviceWipe"].(Wipe).Config
 	r.Kinds["DeviceCommissioning"] = Commissioning{Config: config, BurnInDigest: labBurnIn}
@@ -296,8 +284,7 @@ func TestDeadlineDuringFirstReceiptPoll(t *testing.T) {
 
 func deadlineDuringFirstReceiptPoll(t *testing.T, lateAbsent bool) {
 	lab := newLab(t)
-	root := t.TempDir()
-	runner := commissioningRunnerAt(t, lab, root)
+	runner := commissioningRunner(t, lab)
 	request := assignment(lab, "DeviceCommissioning", "op-poll-deadline", 1, planSpec(t, nil))
 	request.Deadline = time.Now().Add(2 * time.Second)
 	request.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: "serial-001"}
@@ -315,73 +302,6 @@ func deadlineDuringFirstReceiptPoll(t *testing.T, lateAbsent bool) {
 	result, err := runner.Run(context.Background(), request)
 	if err != nil || !polled || result.Phase != ops.PhaseOutcomeUnknown || len(result.Evidence) != 0 || lab.effectCount() != 0 {
 		t.Fatalf("poll=%t phase=%s err=%v effects=%d", polled, result.Phase, err, lab.effectCount())
-	}
-	replacement := commissioningRunnerAt(t, lab, root)
-	var record receiptObservation
-	found, err := replacement.Store.GetRecord(request.Device, records, request.Key(), &record)
-	if err != nil || !found || !record.Pending {
-		t.Fatalf("pending marker lost: %+v, %v", record, err)
-	}
-	worker.BurnInReceipt = func(context.Context, *site.Work, Boot) (ops.BurnInResult, error) {
-		t.Fatal("polled on replay")
-		return "", nil
-	}
-	replacement.Kinds["DeviceCommissioning"] = worker
-	replayed, err := replacement.Run(context.Background(), request)
-	if err != nil || replayed.Phase != ops.PhaseOutcomeUnknown || len(replayed.Evidence) != 0 || lab.effectCount() != 0 {
-		t.Fatalf("replay phase=%s err=%v effects=%d", replayed.Phase, err, lab.effectCount())
-	}
-}
-
-func TestUnresolvedReceiptPollSurvivesReopen(t *testing.T) {
-	for _, prior := range []bool{false, true} {
-		t.Run(fmt.Sprintf("prior-verdict=%t", prior), func(t *testing.T) { interruptedPoll(t, prior) })
-	}
-}
-
-func interruptedPoll(t *testing.T, prior bool) {
-	lab := newLab(t)
-	root := t.TempDir()
-	runner := commissioningRunnerAt(t, lab, root)
-	request := assignment(lab, "DeviceCommissioning", "op-interrupted-poll", 1, planSpec(t, nil))
-	request.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: "serial-001"}
-	if prior {
-		bootCtx, cancelBoot := context.WithCancel(context.Background())
-		lab.beforeReceipt = cancelBoot
-		if _, err := runner.Run(bootCtx, request); !errors.Is(err, context.Canceled) {
-			t.Fatalf("boot interruption: %v", err)
-		}
-	}
-	before := lab.effectCount()
-	worker := runner.Kinds["DeviceCommissioning"].(Commissioning)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	worker.BurnInReceipt = func(_ context.Context, work *site.Work, boot Boot) (ops.BurnInResult, error) {
-		var record receiptObservation
-		found, err := work.Store().GetRecord(work.Device, "burnin-verdicts", work.Key(), &record)
-		if err != nil || !found || !record.Pending || record.Receipt != boot.Receipt {
-			t.Fatalf("poll not durably marked: %v", err)
-		}
-		if prior && record.Verdict == "" {
-			return ops.BurnInPassed, nil
-		}
-		cancel()
-		return "", context.Canceled
-	}
-	runner.Kinds["DeviceCommissioning"] = worker
-	if _, err := runner.Run(ctx, request); !errors.Is(err, context.Canceled) {
-		t.Fatalf("interruption: %v", err)
-	}
-	replacement := commissioningRunnerAt(t, lab, root)
-	replacement.Now = func() time.Time { return request.Deadline.Add(time.Second) }
-	worker.BurnInReceipt = func(context.Context, *site.Work, Boot) (ops.BurnInResult, error) {
-		t.Fatal("retried unresolved poll")
-		return "", nil
-	}
-	replacement.Kinds["DeviceCommissioning"] = worker
-	result, err := replacement.Run(context.Background(), request)
-	if err != nil || result.Phase != ops.PhaseOutcomeUnknown || len(result.Evidence) != 0 || lab.effectCount() != before {
-		t.Fatalf("restart: %+v, %v, effects=%d", result, err, lab.effectCount())
 	}
 }
 

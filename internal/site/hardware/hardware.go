@@ -1,4 +1,9 @@
-package main
+// Package hardware is a site of real servers: a static enrollment of each
+// server's BMC and SSH address, BMC credentials and an SSH key the operator
+// mounts as files, and the runner that commissions each enrolled running
+// host. The hardware site reaches it over the site API and a cell over its
+// handoffs.
+package hardware
 
 import (
 	"bytes"
@@ -31,9 +36,9 @@ import (
 
 const maxSecretFileBytes = 16 << 10
 
-// siteConfig is the site's enrollment: the servers it commissions and how it
+// Config is the site's enrollment: the servers it commissions and how it
 // reaches them. It holds no credential.
-type siteConfig struct {
+type Config struct {
 	// Site is this site's name, as the coordinator's routing names it.
 	Site string `json:"site"`
 	// Relay is the SSH host the site's BMC connections leave from, for a
@@ -75,7 +80,8 @@ func (h sshHost) validate() error {
 	return nil
 }
 
-func readConfig(path string) (*siteConfig, error) {
+// ReadConfig reads and checks the enrollment file.
+func ReadConfig(path string) (*Config, error) {
 	if path == "" {
 		return nil, errors.New("an enrollment file is required")
 	}
@@ -85,7 +91,7 @@ func readConfig(path string) (*siteConfig, error) {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	var config siteConfig
+	var config Config
 	if err := decoder.Decode(&config); err != nil {
 		return nil, err
 	}
@@ -134,9 +140,9 @@ func readConfig(path string) (*siteConfig, error) {
 	return &config, nil
 }
 
-// runner builds the site runner: Redfish access to each enrolled BMC and a
+// Runner builds the site runner: Redfish access to each enrolled BMC and a
 // running-host commissioning worker bound to each enrolled server.
-func (config *siteConfig) runner(store *site.Store, results *site.Results, credentialDir, keyPath string) *site.Runner {
+func (config *Config) Runner(store *site.Store, results *site.Results, credentialDir, keyPath string) *site.Runner {
 	signer := func(context.Context) (ssh.Signer, error) { return readSigner(keyPath) }
 	targets, hosts := site.StaticTargets{}, hostKinds{}
 	for device, entry := range config.Devices {
@@ -191,7 +197,7 @@ func (c fileCredentials) Lookup(_ context.Context, device string) (bmcdiscovery.
 	var values [3]string
 	sum := sha256.New()
 	for index, key := range []string{"username", "password", "tlsPublicKeySHA256"} {
-		value, err := readSecret(filepath.Join(c.Dir, name+"."+key))
+		value, err := ReadSecret(filepath.Join(c.Dir, name+"."+key))
 		if errors.Is(err, os.ErrNotExist) {
 			return bmcdiscovery.Credential{}, false, nil
 		}
@@ -208,8 +214,8 @@ func (c fileCredentials) Lookup(_ context.Context, device string) (bmcdiscovery.
 	return bmcdiscovery.Credential{Username: values[0], Password: values[1], Pin: pin, Version: hex.EncodeToString(sum.Sum(nil))}, true, nil
 }
 
-// readSecret reads one bounded, single-line secret file.
-func readSecret(path string) (string, error) {
+// ReadSecret reads one bounded, single-line secret file.
+func ReadSecret(path string) (string, error) {
 	data, err := readBounded(path)
 	if err != nil {
 		return "", err

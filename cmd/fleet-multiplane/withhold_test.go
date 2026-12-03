@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -71,7 +72,7 @@ func TestAnArmedWithholdDeniesEveryBootRequest(t *testing.T) {
 // TestOnlyTheLabSiteSourceSetsTheWithholdHook keeps the hook out of
 // production. The primary control is the binary: only this acceptance
 // binary reads the variable, and no production image runs it. The test adds
-// that only the boot service of the local multi-plane site's Flux source
+// that only the site Deployment of the local multi-plane site's Flux source
 // sets the variable, that no other configuration includes or points a Flux
 // path at that source, and that no other package names the variable.
 func TestOnlyTheLabSiteSourceSetsTheWithholdHook(t *testing.T) {
@@ -110,18 +111,19 @@ func TestOnlyTheLabSiteSourceSetsTheWithholdHook(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := filepath.Join("config", "site", "services", "services.yaml")
-	if len(setters) != 1 || setters[0] != want {
-		t.Fatalf("the hook is set in %v, want only %s", setters, want)
+	// The site Deployment sets it, and the Redfish overlay repeats it where
+	// it replaces the site container's environment.
+	want := []string{filepath.Join("config", "site", "redfish", "services", "kustomization.yaml"), filepath.Join("config", "site", "services", "services.yaml")}
+	if !slices.Equal(setters, want) {
+		t.Fatalf("the hook is set in %v, want only %v", setters, want)
 	}
-	services, err := os.ReadFile(filepath.Join(root, want))
+	services, err := os.ReadFile(filepath.Join(root, want[1]))
 	if err != nil {
 		t.Fatal(err)
 	}
-	boot := strings.Index(string(services), "kind: Deployment\nmetadata:\n  name: fleet-site-boot\n")
-	next := strings.Index(string(services)[boot+1:], "\n---")
-	if boot < 0 || next < 0 || !strings.Contains(string(services)[boot:boot+1+next], labWithholdEnv) {
-		t.Fatal("the hook is set outside the boot service's Deployment")
+	site := strings.Index(string(services), "kind: Deployment\nmetadata:\n  name: fleet-site\n")
+	if site < 0 || !strings.Contains(string(services)[site:], labWithholdEnv) || strings.Contains(string(services)[:site], labWithholdEnv) {
+		t.Fatal("the hook is set outside the site Deployment")
 	}
 	for _, dir := range []string{"internal", "cmd"} {
 		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, entry fs.DirEntry, err error) error {
@@ -153,13 +155,14 @@ func mustAbs(t *testing.T, path string) string {
 }
 
 // TestNothingElseInTheRepositorySetsTheWithholdHook scans every tracked
-// kind of file outside the docs: only this package, the lab boot service's
-// one env entry, and the lab steps that arm and clear it may name the hook.
+// kind of file outside the docs: only this package, the lab site's
+// env entry, and the lab steps that arm and clear it may name the hook.
 func TestNothingElseInTheRepositorySetsTheWithholdHook(t *testing.T) {
 	root := mustAbs(t, filepath.Join("..", ".."))
 	allowed := map[string]int{
-		filepath.Join("config", "site", "services", "services.yaml"): 1,
-		filepath.Join("hack", "multiplane", "steps.sh"):              -1,
+		filepath.Join("config", "site", "services", "services.yaml"):                 1,
+		filepath.Join("config", "site", "redfish", "services", "kustomization.yaml"): 1,
+		filepath.Join("hack", "multiplane", "steps.sh"):                              -1,
 	}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {

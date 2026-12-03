@@ -80,7 +80,7 @@ func (probe *physicalProbe) Forget(context.Context, site.Stored) error {
 }
 
 func TestRegistrationRequiresFreshPhysicalWork(t *testing.T) {
-	for _, scenario := range []string{"restart-recover", "delivery-missing", "admission-error", "result-binding", "boot-evidence-refresh"} {
+	for _, scenario := range []string{"restart-recover", "delivery-missing", "admission-error", "result-binding"} {
 		t.Run(scenario, func(t *testing.T) { exercisePhysical(t, scenario) })
 	}
 }
@@ -116,29 +116,6 @@ func exercisePhysical(t *testing.T, scenario string) {
 		return &Loop{Client: store, Namespace: "inventory", Coordinator: coordinator, Courier: &Courier{Client: store, Registry: registry, Coordinator: coordinator, Sites: sites, Namespace: "inventory"}}
 	}
 	loop := start()
-	if scenario == "boot-evidence-refresh" {
-		sites := loop.Courier.Sites
-		sites.Commissioning = true
-		request := &ops.DeviceCommissioning{ObjectMeta: metav1.ObjectMeta{UID: "new-request", Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}}}
-		request.Namespace = device.Namespace
-		request.Spec.DeviceRef.Name = device.Name
-		remote.confirmed = true
-		var originalToken string
-		for index, want := range []bool{true, false, true} {
-			remote.report.CommissioningUUID, remote.report.CommissioningKey = "", ""
-			if want {
-				remote.report.CommissioningUUID, remote.report.CommissioningKey = device.Spec.Identity.SystemUUID, device.Status.Discovery.TLS.PublicKeySHA256
-			}
-			token, allowed := sites.AdmissionRoute(ctx, device, request)
-			if index == 0 {
-				originalToken = token
-			}
-			if token == "" || token != originalToken || allowed != want {
-				t.Fatalf("observation %d: route unchanged=%t, admitted=%t, want %t", index, token == originalToken, allowed, want)
-			}
-		}
-		return
-	}
 	pass := func() {
 		t.Helper()
 		if err := loop.Pass(ctx); err != nil {

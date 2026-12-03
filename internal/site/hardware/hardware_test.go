@@ -1,4 +1,4 @@
-package main
+package hardware
 
 import (
 	"context"
@@ -28,7 +28,7 @@ func writeFile(t *testing.T, dir, name, content string) string {
 func TestReadConfig(t *testing.T) {
 	dir := t.TempDir()
 	relay := `"relay":{"endpoint":"198.51.100.40:22","hostKey":"` + hostKey + `"}`
-	config, err := readConfig(writeFile(t, dir, "valid.json", `{"site":"example",`+relay+`,"devices":{"default/server-example-031":`+enrolled+`}}`))
+	config, err := ReadConfig(writeFile(t, dir, "valid.json", `{"site":"example",`+relay+`,"devices":{"default/server-example-031":`+enrolled+`}}`))
 	if err != nil || config.Site != "example" || config.Relay == nil || len(config.Devices) != 1 {
 		t.Fatalf("valid enrollment = %+v, %v", config, err)
 	}
@@ -51,15 +51,15 @@ func TestReadConfig(t *testing.T) {
 		"relay-no-key":    `{"site":"example","relay":{"endpoint":"198.51.100.40:22"},"devices":{"default/a":` + enrolled + `}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := readConfig(writeFile(t, dir, name+".json", body)); err == nil {
+			if _, err := ReadConfig(writeFile(t, dir, name+".json", body)); err == nil {
 				t.Fatal("want the enrollment refused")
 			}
 		})
 	}
-	if _, err := readConfig(writeFile(t, dir, "two.json", `{"site":"example","devices":{"default/a":`+enrolled+`,"default/b":`+second+`}}`)); err != nil {
+	if _, err := ReadConfig(writeFile(t, dir, "two.json", `{"site":"example","devices":{"default/a":`+enrolled+`,"default/b":`+second+`}}`)); err != nil {
 		t.Fatalf("two distinct servers: %v", err)
 	}
-	if _, err := readConfig(""); err == nil {
+	if _, err := ReadConfig(""); err == nil {
 		t.Fatal("want a missing path refused")
 	}
 }
@@ -101,12 +101,12 @@ func TestFileCredentials(t *testing.T) {
 
 func TestRunnerBindsEachServer(t *testing.T) {
 	dir := t.TempDir()
-	config, err := readConfig(writeFile(t, dir, "site.json", `{"site":"example","relay":{"endpoint":"198.51.100.40:22","hostKey":"`+hostKey+`"},"devices":{"default/server-example-031":`+enrolled+`}}`))
+	config, err := ReadConfig(writeFile(t, dir, "site.json", `{"site":"example","relay":{"endpoint":"198.51.100.40:22","hostKey":"`+hostKey+`"},"devices":{"default/server-example-031":`+enrolled+`}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	store := site.NewStore(nil)
-	runner := config.runner(store, site.NewResults(store), dir, filepath.Join(dir, "key"))
+	runner := config.Runner(store, site.NewResults(store), dir, filepath.Join(dir, "key"))
 	kinds, ok := runner.Kinds["DeviceCommissioning"].(hostKinds)
 	if !ok || len(runner.Kinds) != 1 || runner.Site != "example" {
 		t.Fatalf("runner serves %v", runner.Kinds)

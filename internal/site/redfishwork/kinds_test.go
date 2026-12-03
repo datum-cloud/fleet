@@ -385,14 +385,7 @@ func (c credentials) Lookup(context.Context, string) (bmcdiscovery.Credential, b
 
 func runner(t *testing.T, l *lab) *site.Runner {
 	t.Helper()
-	root := t.TempDir()
-	if err := os.Chmod(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	store, err := site.OpenStore(root, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := site.NewStore(nil)
 	l.store = store
 	config := Config{fixtureSeeds: true, ConsoleRoot: filepath.Dir(l.console), BootRoot: l.bootRoot, Poll: 10 * time.Millisecond, OffGrace: 2 * time.Second}
 	return &site.Runner{

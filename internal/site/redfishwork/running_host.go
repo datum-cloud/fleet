@@ -40,11 +40,11 @@ func workloadDigest() string { return fmt.Sprintf("sha256:%x", sha256.Sum256([]b
 
 // RunningHost is one enrolled host a site commissions over SSH.
 //
-// A member of a physical cell names the Device lifetime in UID and serves its
-// callback at CallbackOrigin. A site the coordinator reaches directly leaves
-// both empty and names SystemUUID: it accepts the Device whose admitted
-// snapshot carries that system, and receives the callback through the SSH
-// connection it already holds, on a loopback port of the host.
+// A site names SystemUUID: it accepts the Device whose admitted snapshot
+// carries that system, and receives the callback through the SSH connection
+// it already holds, on a loopback port of the host. A site whose hosts can
+// reach it directly names the Device lifetime in UID instead and serves its
+// callback at CallbackOrigin.
 type RunningHost struct {
 	Device, UID, SystemUUID                                                 string
 	Endpoint, HostKey, CallbackOrigin, Listen, CertFile, TLSKeyFile, CAFile string
@@ -58,11 +58,11 @@ func (host *RunningHost) admits(work *site.Work) bool {
 	}
 	extra := work.Snapshot.Extra
 	if host.UID != "" {
-		// A cell member serves its callback at a configured origin. Without
+		// Such a site serves its callback at a configured origin. Without
 		// one it refuses, rather than fall back to the forwarded port.
 		return host.CallbackOrigin != "" && extra[custody.PhysicalDeviceUIDKey] == host.UID
 	}
-	return host.SystemUUID != "" && host.CallbackOrigin == "" && extra[custody.PhysicalRouteKey] == "" && strings.EqualFold(work.Snapshot.SystemUUID, host.SystemUUID)
+	return host.SystemUUID != "" && host.CallbackOrigin == "" && strings.EqualFold(work.Snapshot.SystemUUID, host.SystemUUID)
 }
 
 // callback opens the listener the workload reports to. It returns the origin

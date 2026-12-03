@@ -64,27 +64,19 @@ type Spec struct {
 	AssignmentJSON string `json:"assignmentJSON,omitempty"`
 	// Payload is the name of the MachineAllocationPayload that carries the
 	// assignment's bootstrap payload, set exactly when the admitted inputs
-	// name one. The site grants the assignment's worker get on exactly that
-	// object.
+	// name one. The site reads exactly that object.
 	Payload string `json:"payload,omitempty"`
 }
 
 // FenceReport is the cell's stored fences for the Device.
 type FenceReport struct {
-	ReceiptUID     string `json:"receiptUID,omitempty"`
-	RecoveryDigest string `json:"recoveryDigest,omitempty"`
-	Seen           int64  `json:"seen"`
-	Stopped        int64  `json:"stopped"`
+	Seen    int64 `json:"seen"`
+	Stopped int64 `json:"stopped"`
 }
 
-// Observation is what the cell's observer reports for one handoff.
+// Observation is what the cell's site reports for one handoff.
 type Observation struct {
-	Cutover           *custody.SimulatorCutover     `json:"simulatorCutover,omitempty"`
-	RunningHost       *custody.RunningHostAuthority `json:"runningHost,omitempty"`
-	CommissioningBoot *CommissioningBoot            `json:"commissioningBoot,omitempty"`
-	ProviderProject   string                        `json:"providerProject,omitempty"`
-	DeviceUID         string                        `json:"deviceUID,omitempty"`
-	Cell              string                        `json:"cell"`
+	Cell string `json:"cell"`
 	// AssignmentDigest is the digest of the assignment observed, empty for a
 	// report.
 	AssignmentDigest string              `json:"assignmentDigest,omitempty"`
@@ -94,14 +86,6 @@ type Observation struct {
 	// Delivery is the site enrollment's delivery declaration, on a report
 	// handoff. Nil means the site could not read a valid one.
 	Delivery *DeliveryDeclaration `json:"delivery,omitempty"`
-}
-
-type CommissioningBoot struct {
-	Target     string    `json:"target"`
-	Enabled    string    `json:"enabled"`
-	SystemUUID string    `json:"systemUUID"`
-	Pin        string    `json:"bmcPublicKeySHA256"`
-	ObservedAt time.Time `json:"observedAt"`
 }
 
 // DeliveryDeclaration is the delivery methods the site's enrollment
@@ -340,48 +324,16 @@ func (h *Hub) Fence(ctx context.Context, device string) (custody.SiteFence, bool
 		return custody.SiteFence{}, false, err
 	}
 	spec, observation, err := h.reflected(object)
-	if err != nil || spec.Device != device || observation.Cutover != nil || observation.AssignmentDigest != "" || h.now().Sub(observation.ObservedAt) > h.MaxAge {
+	if err != nil || spec.Device != device || observation.AssignmentDigest != "" || h.now().Sub(observation.ObservedAt) > h.MaxAge {
 		return custody.SiteFence{}, false, nil
 	}
 	return custody.SiteFence{Seen: observation.Fence.Seen, Stopped: observation.Fence.Stopped}, true, nil
 }
 
-func (h *Hub) PhysicalFence(ctx context.Context, device string, uid types.UID) (custody.SiteFence, bool, error) {
-	if h.ProviderProject == "" || uid == "" || h.MaxAge <= 0 {
-		return custody.SiteFence{}, false, nil
-	}
-	report, err := h.api().Get(ctx, ReportName(device), metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return custody.SiteFence{}, false, nil
-	}
-	if err != nil {
-		return custody.SiteFence{}, false, err
-	}
-	spec, observed, err := h.reflected(report)
-	if err != nil || spec != (Spec{Cell: h.Cell, Device: device}) || report.GetDeletionTimestamp() != nil || report.GetLabels()[RoleLabel] != RoleReport || report.GetLabels()[CellLabel] != h.Cell || observed.AssignmentDigest != "" || observed.Result != nil || observed.Delivery != nil || h.now().Sub(observed.ObservedAt) > h.MaxAge {
-		return custody.SiteFence{}, false, nil
-	}
-	reflected, _, _ := unstructured.NestedSlice(report.Object, "status", "reflected")
-	member, _ := reflected[0].(map[string]any)
-	project, _, _ := unstructured.NestedString(member, "observation", "providerProject")
-	lifetime, _, _ := unstructured.NestedString(member, "observation", "deviceUID")
-	seen, hasSeen, _ := unstructured.NestedInt64(member, "observation", "fence", "seen")
-	stopped, hasStopped, _ := unstructured.NestedInt64(member, "observation", "fence", "stopped")
-	if project != h.ProviderProject || lifetime != string(uid) || !hasSeen || !hasStopped || stopped < 0 || seen < stopped {
-		return custody.SiteFence{}, false, nil
-	}
-	if observed.Cutover != nil && (!observed.Cutover.Valid() || observed.RunningHost != nil && (observed.RunningHost.Successor == nil || observed.RunningHost.Successor.SimulatorCutover != *observed.Cutover)) {
-		return custody.SiteFence{}, false, nil
-	}
-	fence := custody.SiteFence{Cutover: observed.Cutover, RunningHost: observed.RunningHost, Seen: seen, Stopped: stopped, RecoveryDigest: observed.Fence.RecoveryDigest}
-	fence.ReceiptUID = observed.Fence.ReceiptUID
-	boot, _, _ := unstructured.NestedStringMap(member, "observation", "commissioningBoot")
-	at, parseErr := time.Parse(time.RFC3339Nano, boot["observedAt"])
-	if parseErr == nil && !at.After(observed.ObservedAt) && h.now().Sub(at) <= h.MaxAge && boot["target"] == "Pxe" && boot["enabled"] == "Once" {
-		fence.CommissioningUUID = boot["systemUUID"]
-		fence.CommissioningKey = boot["bmcPublicKeySHA256"]
-	}
-	return fence, true, nil
+// PhysicalFence is Fence for a Device the coordinator routes to a physical
+// cell. The cell reports the same fences for every Device it is asked about.
+func (h *Hub) PhysicalFence(ctx context.Context, device string, _ types.UID) (custody.SiteFence, bool, error) {
+	return h.Fence(ctx, device)
 }
 
 // DeliveryMethods reads the site's delivery declaration from the Device's

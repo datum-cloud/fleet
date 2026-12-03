@@ -226,15 +226,13 @@ type gate struct {
 
 func newGate(t *testing.T) *gate {
 	root := t.TempDir()
-	for _, dir := range []string{"store", "boot"} {
+	for _, dir := range []string{"boot"} {
 		if err := os.Mkdir(filepath.Join(root, dir), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	store, err := site.OpenStore(filepath.Join(root, "store"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := site.NewStore(nil)
+	var err error
 	g := &gate{t: t, store: store, now: time.Now().UTC().Truncate(time.Second)}
 	clock := func() time.Time { return g.now }
 	instances := []string{"dhcp-a", "dhcp-b"}

@@ -17,7 +17,6 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic/fake"
@@ -206,18 +205,17 @@ func TestCommissioningSiteRoutesTwoDevices(t *testing.T) {
 		}
 		check(false)
 		target := device.Namespace + "/" + name
-		report := &unstructured.Unstructured{}
-		report.SetAPIVersion(coordination.Resource.GroupVersion().String())
-		report.SetKind(coordination.Kind)
-		report.SetName(coordination.ReportName(target))
-		report.SetNamespace("fleet-coordination")
-		report.SetLabels(map[string]string{coordination.CellLabel: route.Cell, coordination.RoleLabel: coordination.RoleReport})
-		report.Object["spec"] = map[string]any{"cell": route.Cell, "device": target}
+		// Asking for the route created the Device's report handoff. The cell
+		// answers it with the fences it has seen.
+		reports := api.Resource(coordination.Resource).Namespace("fleet-coordination")
+		report, err := reports.Get(ctx, coordination.ReportName(target), metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
 		now := time.Now().UTC().Format(time.RFC3339Nano)
-		boot := map[string]any{"target": "Pxe", "enabled": "Once", "systemUUID": device.Spec.Identity.SystemUUID, "bmcPublicKeySHA256": device.Status.Discovery.TLS.PublicKeySHA256, "observedAt": now}
-		obs := map[string]any{"cell": route.Cell, "providerProject": route.ProviderProject, "deviceUID": string(device.UID), "observedAt": now, "fence": map[string]any{"seen": int64(4), "stopped": int64(4)}, "commissioningBoot": boot}
+		obs := map[string]any{"cell": route.Cell, "observedAt": now, "fence": map[string]any{"seen": int64(4), "stopped": int64(4)}}
 		report.Object["status"] = map[string]any{"reflected": []any{map[string]any{"clusterName": route.Cell, "observation": obs}}}
-		if _, err := api.Resource(coordination.Resource).Namespace(report.GetNamespace()).Create(ctx, report, metav1.CreateOptions{}); err != nil {
+		if _, err := reports.Update(ctx, report, metav1.UpdateOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		check(true)
@@ -227,15 +225,9 @@ func TestCommissioningSiteRoutesTwoDevices(t *testing.T) {
 		request.Labels[ops.LabelDeviceUID] = "other"
 		check(false)
 		request.Labels[ops.LabelDeviceUID] = string(device.UID)
-		device.Status.Discovery.TLS.PublicKeySHA256 = "mismatched"
-		check(false)
-		device.Status.Discovery.TLS.PublicKeySHA256 = "pin-" + name
 		device.Spec.ClaimRef.Name = otherClaim.Name
 		check(false)
 		device.Spec.ClaimRef.Name = claim.Name
-		device.UID = "replacement"
-		request.Labels[ops.LabelDeviceUID] = string(device.UID)
-		check(false)
 	}
 }
 

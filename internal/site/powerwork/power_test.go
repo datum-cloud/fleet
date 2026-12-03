@@ -15,7 +15,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -179,14 +178,7 @@ func (c credentials) Lookup(context.Context, string) (bmcdiscovery.Credential, b
 // response is a lost one.
 func runner(t *testing.T, b *bmc) *site.Runner {
 	t.Helper()
-	root := t.TempDir()
-	if err := os.Chmod(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	store, err := site.OpenStore(root, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := site.NewStore(nil)
 	return &site.Runner{
 		Site: "site-example-a", Store: store, Results: site.NewResults(store),
 		Access: site.RedfishAccess{Credentials: credentials{pin: b.pin()},

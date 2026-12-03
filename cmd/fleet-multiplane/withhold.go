@@ -17,8 +17,8 @@ const labWithholdEnv = "FLEET_LAB_BOOT_WITHHOLD"
 
 // withhold denies every boot request while the arm file exists, so an
 // admitted installation's firmware never receives its installer and the
-// worker waits for a receipt until its deadline. The listener stays up, so
-// the boot service stays Ready and kro still creates workers. It records no
+// site waits for a receipt until its deadline. The listener stays up, so
+// the site stays Ready and keeps taking handoffs. It records no
 // delivery evidence for a withheld request, but counts each denial in a file
 // beside the arm file, so the lab can prove the hook withheld a boot.
 // Without the variable it returns the handler unchanged.

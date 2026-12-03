@@ -14,18 +14,14 @@ import (
 	"syscall"
 	"time"
 
-	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
 	"go.datum.net/fleet/internal/coordination"
-	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/multiplane"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
 )
-
-var memberProfile string
 
 func main() {
 	if err := run(); err != nil {
@@ -36,15 +32,18 @@ func main() {
 
 func run() error {
 	if len(os.Args) < 2 {
-		return fmt.Errorf("usage: fleet-multiplane coordinator|site-worker|site-observer|image|boot-service|boot-withhold|media-stale|media-service|boot-denials|dhcp-feed|redfish-probe|<management phase> [flags]")
+		return fmt.Errorf("usage: fleet-multiplane coordinator|site|image|boot-withhold|media-service|boot-denials|store|redfish-probe|<management phase> [flags]")
 	}
 	fs := flag.NewFlagSet(os.Args[1], flag.ContinueOnError)
 	once := fs.Bool("once", false, "one attempt, for fault injection")
-	handoff := fs.String("handoff", "", "exact delivered handoff name (site-worker)")
-	launch := fs.String("launch-account", "", "owner-issued launch identity (commissioning site-worker)")
+	dispatchFile := fs.String("dispatch-file", "", "file read every pass: the site runs delivered assignments only while it holds true; unset always runs them (site)")
+	hardwareConfig := fs.String("config-file", "", "JSON enrollment of the servers a hardware site commissions (site)")
+	credentialDir := fs.String("bmc-credential-dir", "", "directory of BMC credential files, three per Device name (site, hardware provider)")
+	sshKey := fs.String("ssh-key-file", "", "file containing the site's SSH private key (site, hardware provider)")
+	device := fs.String("device", "", "Device namespace/name whose site store state to print (store)")
 	origin := fs.String("origin", "", "boot listener origin to probe, http://IPv4:port (boot-denials; required)")
-	interval := fs.Duration("interval", 10*time.Second, "observation refresh interval (site-observer)")
-	deliveryFile := fs.String("delivery-methods", "", "the site enrollment's delivery declaration, a JSON list of offers (site-observer, dhcp-feed)")
+	interval := fs.Duration("interval", 10*time.Second, "how often the site lists and reports its handoffs (site)")
+	deliveryFile := fs.String("delivery-methods", "", "the site enrollment's delivery declaration, a JSON list of offers (site)")
 	configPath := fs.String("config", "", "private acceptance config JSON")
 	kubeconfig := fs.String("kubeconfig", "", "cell-local kubeconfig; default in-cluster ServiceAccount")
 	cell := fs.String("cell", "", "exact Karmada member name")
@@ -55,12 +54,11 @@ func run() error {
 	uuid := fs.String("uuid", "", "enrolled Redfish System UUID (redfish-probe)")
 	pin := fs.String("pin", "", "the BMC's approved key digest; the probe connects only to that key (redfish-probe)")
 	clientID := fs.String("client-id", "", "identity the probe's requests carry as their User-Agent, so the lab BMC audit can tell them apart (redfish-probe)")
-	syncToken := fs.String("sync-token-file", "", "file holding the DHCP synchronizer bearer token (dhcp-feed)")
+	syncToken := fs.String("sync-token-file", "", "file holding the DHCP synchronizer bearer token; serves the reservation feed (site)")
 	installationDeadline := fs.Duration("installation-deadline", 0, "replace the installation deadline for operations this coordinator admits (coordinator)")
 	skewMargin := fs.Duration("skew-margin", 0, "replace the margin after a deadline before the coordinator declares it exceeded (coordinator)")
-	tlsCert := fs.String("tls-cert", "", "TLS certificate the DHCP feed or media service serves (dhcp-feed, media-service)")
-	tlsKey := fs.String("tls-key", "", "TLS key of the DHCP feed or media service (dhcp-feed, media-service)")
-	deviceName := fs.String("device", "", "exact <namespace>/<name> Device (media-stale)")
+	tlsCert := fs.String("tls-cert", "", "TLS certificate the DHCP feed or media service serves (site, media-service)")
+	tlsKey := fs.String("tls-key", "", "TLS key of the DHCP feed or media service (site, media-service)")
 	listen := fs.String("listen", "127.0.0.1:18443", "listen address (media-service)")
 	mediaRoot := fs.String("state-dir", "", "the media service's own state directory (media-service)")
 	mediaArtifacts := fs.String("artifacts", "", "directory of the image's pinned artifacts (media-service)")
@@ -71,13 +69,6 @@ func run() error {
 	clientCA := fs.String("client-ca", "", "CA that signs the site workers' client certificates (media-service)")
 	if err := fs.Parse(os.Args[2:]); err != nil {
 		return err
-	}
-	ledger := os.Getenv("FLEET_MEMBER_LEDGER")
-	if *launch != "" && (memberProfile != "commissioning" || os.Args[1] != "site-worker") {
-		return errors.New("launch identity requires a member worker")
-	}
-	if memberProfile != "" && (memberProfile != "commissioning" || (os.Args[1] != "site-worker" && os.Args[1] != "site-observer") || !redfishMode() || *kubeconfig != "" || *handoff == "" || *cell == "" || *cell != os.Getenv("FLEET_COMMISSIONING_CELL")) {
-		return errors.New("unsupported member command or enrollment")
 	}
 	switch os.Args[1] {
 	case "coordinator":
@@ -102,12 +93,12 @@ func run() error {
 		}
 		fmt.Println(image)
 		return nil
-	case "boot-service", "boot-denials", "dhcp-feed":
-		return boot(os.Args[1], *origin, *extraMAC, *syncToken, *tlsCert, *tlsKey, *deliveryFile)
+	case "boot-denials":
+		return bootDenials(*origin, *extraMAC)
+	case "store":
+		return storeState(*device)
 	case "boot-withhold":
 		return armWithhold(fs.Arg(0))
-	case "media-stale":
-		return mediaStale(*deviceName)
 	case "media-service":
 		config, err := multiplane.ReadConfig(*configPath)
 		if err != nil {
@@ -150,12 +141,12 @@ func run() error {
 		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer cancel()
 		return multiplane.ReportRelay(ctx, *listen, *upstream)
-	case "site-worker", "site-observer":
+	case "site":
 	default:
 		return fmt.Errorf("unknown command")
 	}
-	if *cell == "" || (os.Args[1] == "site-worker" && *handoff == "") {
-		return fmt.Errorf("cell and (for site-worker) handoff required")
+	if *cell == "" {
+		return fmt.Errorf("site needs -cell")
 	}
 	cfg, err := rest.InClusterConfig()
 	if *kubeconfig != "" {
@@ -165,68 +156,12 @@ func run() error {
 		return err
 	}
 	cfg.Timeout = 30 * time.Second
-	api, err := dynamic.NewForConfig(cfg)
-	if err != nil {
-		return err
-	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	var store *site.Store
-	cellView := &coordination.Cell{API: api, Namespace: coordinationNamespace, Name: *cell, LaunchAccount: *launch}
-	if memberProfile == "commissioning" {
-		if ledger == "" && os.Getenv("FLEET_BURNIN_METHOD") != "RunningHostSSH" {
-			return errors.New("ledger-free commissioning requires RunningHostSSH")
-		}
-		cellView.KubernetesJournal = true
-		store, err = cellView.SelectMember(ctx, *handoff, ledger, os.Getenv("FLEET_SITE_STATE"), os.Getenv("FLEET_SITE_PROJECT"), os.Args[1] == "site-observer")
-	} else {
-		store, err = openStore()
-	}
-	if err != nil {
-		return err
-	}
-	if os.Args[1] == "site-observer" {
-		if memberProfile == "commissioning" {
-			if os.Getenv("FLEET_BURNIN_METHOD") != "RunningHostSSH" {
-				cellView.ReadBoot, err = memberBootReader(cfg, cellView.Enrollment)
-			}
-			if err != nil {
-				return err
-			}
-		}
-		// The observer never runs work: it reports what the store holds and
-		// the enrollment's delivery declaration, read again on every pass.
-		cellView.Delivery = func() ([]custody.OfferedMethod, error) {
-			data, err := os.ReadFile(*deliveryFile)
-			if err != nil {
-				return nil, err
-			}
-			return custody.ParseOffered(data)
-		}
-		return cellView.Observe(ctx, *interval, store, site.NewResults(store), func(name string, err error) {
-			fmt.Fprintf(os.Stderr, "observer: handoff %s not published: %s\n", name, classify(err))
-		})
-	}
-	err = runSiteWorker(ctx, cfg, cellView, *handoff, store)
-	fmt.Fprintf(os.Stderr, "site-worker: handoff %s: %s\n", *handoff, classify(err))
-	switch {
-	case err == nil, errors.Is(err, site.ErrAlreadyRunning):
-		return nil
-	case errors.Is(err, site.ErrStaleFence), errors.Is(err, coordination.ErrNotDelivered):
-		os.Exit(exitRejected)
-	}
-	os.Exit(exitRetry)
-	return nil
-}
-
-func runSiteWorker(ctx context.Context, config *rest.Config, cell *coordination.Cell, handoff string, store *site.Store) error {
-	return cell.WorkWithRunner(ctx, handoff, store, func() (*site.Runner, error) {
-		runner, err := siteRunner(config, cell, store)
-		if err != nil {
-			return nil, err
-		}
-		runner.Payloads = coordination.HandoffPayloads{API: cell.API, Namespace: cell.Namespace, Cell: cell.Name}
-		return runner, nil
+	return serveSite(ctx, cfg, siteOptions{
+		cell: *cell, interval: *interval, dispatchFile: *dispatchFile, deliveryFile: *deliveryFile,
+		syncToken: *syncToken, tlsCert: *tlsCert, tlsKey: *tlsKey,
+		hardwareConfig: *hardwareConfig, credentialDir: *credentialDir, sshKey: *sshKey,
 	})
 }
 
@@ -288,9 +223,13 @@ func phase(name, configPath string, once bool) error {
 
 const coordinationNamespace = "fleet-coordination"
 
-// redfishMode selects the Redfish workers for site roles. The site's Flux
+// redfishMode selects the Redfish workers for the site. The site's Flux
 // layers set it; there is no automatic choice between them.
 func redfishMode() bool { return os.Getenv("FLEET_SITE_PROVIDER") == "redfish" }
+
+// hardwareMode selects a site of real servers enrolled in a file, with
+// mounted credentials.
+func hardwareMode() bool { return os.Getenv("FLEET_SITE_PROVIDER") == "hardware" }
 
 // probe performs read-only Redfish discovery of one enrolled System and
 // prints only an outcome class. Exit codes: 0 discovered, 10 credential
@@ -334,21 +273,9 @@ func probe(endpoint, credentials, system, uuid, pin, clientID string) error {
 	return err
 }
 
-// Worker exit codes are the Job podFailurePolicy contract: a handoff that is
-// not this cell's, or an assignment below the Device's stored fence, fails
-// the Job without retry; anything else is retried by the Job controller
-// against the same assignment. Exit 0 follows a stored result, which only
-// the coordinator turns into custody.
-const (
-	exitRejected = 65
-	exitRetry    = 75
-)
-
 // classify names an outcome without printing handoff or journal contents.
 func classify(err error) string {
 	switch {
-	case err == nil:
-		return "result stored in the site store"
 	case errors.Is(err, site.ErrAlreadyRunning):
 		return "another worker runs this assignment"
 	case errors.Is(err, site.ErrStaleFence):

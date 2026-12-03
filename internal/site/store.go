@@ -7,9 +7,6 @@
 // result that carries the fence. A kind supplies only its pre-effect checks,
 // its journaled steps, how it observes after a lost response, and its typed
 // evidence.
-//
-// Increment B is inert: nothing delivers assignments to it until the cutover
-// in Increment C.
 package site
 
 import (
@@ -18,13 +15,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"sync"
 	"time"
-
-	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
-	"go.datum.net/fleet/internal/custody"
 )
 
 var (
@@ -64,20 +57,7 @@ const maxPayload = 1024
 
 // deviceState is what the site knows about one Device.
 type deviceState struct {
-	CutoverLineage  string `json:"cutoverLineage,omitempty"`
-	cutoverBaseline bool
-	Completions     map[string]string `json:"completions,omitempty"`
-	observedStatus  map[string]any
-	revision        string
-	Unknown         bool             `json:"outcomeUnknown,omitempty"`
-	Review          string           `json:"quiescenceReview,omitempty"`
-	Claim           string           `json:"claim,omitempty"`
-	Finished        bool             `json:"finished,omitempty"`
-	Identity        *journalIdentity `json:"identity,omitempty"`
-	RecoveryDigest  string           `json:"recoveryDigest,omitempty"`
-	Admission       *Assignment      `json:"commissioningAdmission,omitempty"`
-	Binding         *MemberBinding   `json:"memberBinding,omitempty"`
-	Device          string           `json:"device"`
+	Device string `json:"device"`
 	// Fence is the highest fence the site has seen for the Device.
 	Fence int64 `json:"fence"`
 	// Stopped is the highest fence for which every older worker is known to
@@ -86,48 +66,13 @@ type deviceState struct {
 	Journal []Entry `json:"journal,omitempty"`
 }
 
-// Store is the site's per-Device fence store and journal. NewStore keeps it
-// in the process's memory: a site that restarts forgets every fence, journal,
-// record and result, and any run in progress. A DeviceRecovery restores
-// service to a Device the site forgot.
+// Store is the site's per-Device fence store and journal, kept in the
+// process's memory. A site that restarts forgets every fence, journal,
+// record and result, and any run in progress. If the coordinator delivers a
+// running assignment again, the site runs it from its first step.
 type Store struct {
-	approvalIdentity  *journalIdentity
-	successor         *custody.CutoverSuccessor
-	approvalAuthorize func(context.Context) error
-	inspectionOnly    bool
-	claim             string
-	remote            *kubeJournal
-	memberLedger      string
-	binding           *MemberBinding
-	// root is the shared directory of a store OpenStore opened. It is
-	// empty for a store in memory.
-	root    string
-	backing backing
+	backing *memory
 	now     func() time.Time
-}
-
-// backing is where a store keeps its state. Every method is safe for
-// concurrent use.
-type backing interface {
-	// change runs change on the Device's state, alone, and keeps the result
-	// only when change returns true.
-	change(ctx context.Context, device string, binding *MemberBinding, change func(*deviceState) (bool, error)) error
-	// peek returns the Device's state, or nil if it has none.
-	peek(device string, binding *MemberBinding) (*deviceState, error)
-	// tryRunLock returns nil if a worker already runs for the Device.
-	tryRunLock(device string) (*runLock, error)
-	putRecord(device, collection, name string, data []byte) error
-	// replaceRecord writes nothing if there is no such record.
-	replaceRecord(device, collection, name string, data []byte) error
-	deleteRecord(device, collection, name string) error
-	record(device, collection, name string) ([]byte, bool, error)
-	// records returns a collection's records, of one Device if only is set.
-	records(collection, only string) ([]Record, error)
-	// putResult stores data unless the name is taken, and reports that.
-	putResult(device, name string, data []byte) (taken bool, err error)
-	result(device, name string) ([]byte, bool, error)
-	results() ([][]byte, error)
-	forgetResult(device, name string) error
 }
 
 // NewStore returns an empty store kept in memory.
@@ -145,16 +90,10 @@ func (s *Store) locked(device string, change func(*deviceState) (bool, error)) e
 }
 
 func (s *Store) lockedContext(ctx context.Context, device string, change func(*deviceState) (bool, error)) error {
-	if s.remote != nil {
-		return s.remote.change(ctx, s, device, change)
-	}
 	if device == "" {
 		return errors.New("site: a Device is required")
 	}
-	if s.binding != nil && device != s.binding.Device {
-		return errors.New("site: unenrolled Device")
-	}
-	return s.backing.change(ctx, device, s.binding, change)
+	return s.backing.change(ctx, device, change)
 }
 
 // Raise stores fence as the Device's highest fence. A fence below the stored
@@ -171,9 +110,6 @@ func (s *Store) Raise(device string, fence int64) error {
 		if fence == state.Fence {
 			return false, nil
 		}
-		if s.remote != nil {
-			return false, ErrStaleFence
-		}
 		state.Fence = fence
 		return true, nil
 	})
@@ -189,75 +125,26 @@ func (s *Store) Current(device string) (fence, stopped int64, err error) {
 	return fence, stopped, err
 }
 
-// Peek reads a Device's fences.
+// Peek reads a Device's fences without waiting for a change in progress.
 func (s *Store) Peek(device string) (fence, stopped int64, err error) {
-	report, err := s.PeekFence(device)
-	return report.Seen, report.Stopped, err
-}
-
-func (s *Store) PeekFence(device string) (custody.SiteFence, error) {
-	if s.remote != nil {
-		var report custody.SiteFence
-		err := s.locked(device, func(state *deviceState) (bool, error) {
-			report = custody.SiteFence{Seen: state.Fence, Stopped: state.Stopped}
-			if state.Finished {
-				report.RecoveryDigest = state.RecoveryDigest
-			}
-			return false, nil
-		})
-		return report, err
+	state := s.backing.peek(device)
+	if state == nil {
+		return 0, 0, nil
 	}
-	state, err := s.backing.peek(device, s.binding)
-	if err != nil || state == nil {
-		return custody.SiteFence{}, err
-	}
-	report := custody.SiteFence{Seen: state.Fence, Stopped: state.Stopped}
-	if admission := state.Admission; state.RecoveryDigest != "" && s.binding != nil && admission != nil && admission.Operation.Kind == "DeviceRecovery" && admission.Fence == state.Stopped && state.Fence == state.Stopped && s.binding.Accepts(*admission) {
-		digest, err := admission.Digest()
-		if err != nil {
-			return custody.SiteFence{}, err
-		}
-		if digest == state.RecoveryDigest {
-			report.RecoveryDigest = digest
-		}
-	}
-	return report, nil
+	return state.Fence, state.Stopped, nil
 }
 
 // ConfirmStopped records that no worker below fence still runs for the
 // Device. It is refused if fence is no longer the stored fence.
 func (s *Store) ConfirmStopped(device string, fence int64) error {
-	return s.confirmStopped(context.Background(), device, fence, "")
-}
-
-func (s *Store) confirmStopped(ctx context.Context, device string, fence int64, recoveryDigest string) error {
-	return s.lockedContext(ctx, device, func(state *deviceState) (bool, error) {
-		if s.remote != nil && (s.claim == "" || state.Claim != s.claim) {
-			return false, errJournalHeld
-		}
+	return s.locked(device, func(state *deviceState) (bool, error) {
 		if fence != state.Fence {
 			return false, ErrStaleFence
 		}
-		if recoveryDigest != "" && s.remote != nil {
-			if state.Identity == nil || state.Identity.Kind != "DeviceRecovery" || state.Identity.Digest != recoveryDigest {
-				return false, ErrStaleFence
-			}
-		} else if recoveryDigest != "" {
-			if state.Admission == nil {
-				return false, ErrStaleFence
-			}
-			retained, err := state.Admission.Digest()
-			if err != nil || retained != recoveryDigest {
-				return false, ErrStaleFence
-			}
-		}
-		if state.Stopped >= fence && (recoveryDigest == "" || state.RecoveryDigest == recoveryDigest) {
+		if state.Stopped >= fence {
 			return false, nil
 		}
-		if s.remote == nil || recoveryDigest == "" {
-			state.Stopped = fence
-		}
-		state.RecoveryDigest = recoveryDigest
+		state.Stopped = fence
 		return true, nil
 	})
 }
@@ -274,19 +161,12 @@ func (s *Store) Intend(device string, fence int64, operation, step string) (Step
 // IntendWithPayload is Intend with a payload. For a step journaled before, it
 // returns the payload recorded then.
 func (s *Store) IntendWithPayload(device string, fence int64, operation, step string, payload json.RawMessage) (StepState, json.RawMessage, error) {
-	return s.intend(device, fence, operation, step, payload, "")
-}
-
-func (s *Store) intend(device string, fence int64, operation, step string, payload json.RawMessage, claim string) (StepState, json.RawMessage, error) {
 	if len(payload) > maxPayload {
 		return "", nil, fmt.Errorf("site: a step payload is at most %d bytes", maxPayload)
 	}
 	var prior StepState
 	var recorded json.RawMessage
 	err := s.locked(device, func(state *deviceState) (bool, error) {
-		if s.remote != nil && (claim == "" || state.Claim != claim || state.Identity == nil || operation != custody.OperationKey(ops.OperationReference{Kind: state.Identity.Kind, Name: state.Identity.Name}, fence)) {
-			return false, errJournalHeld
-		}
 		if fence < state.Fence {
 			return false, ErrStaleFence
 		}
@@ -312,14 +192,7 @@ func (s *Store) intend(device string, fence int64, operation, step string, paylo
 // Done marks a journaled step done. It refuses a fence below the stored
 // fence, so an older worker cannot record progress after a newer admission.
 func (s *Store) Done(device string, fence int64, operation, step string) error {
-	return s.done(device, fence, operation, step, "")
-}
-
-func (s *Store) done(device string, fence int64, operation, step, claim string) error {
 	return s.locked(device, func(state *deviceState) (bool, error) {
-		if s.remote != nil && (state.Claim != claim || claim == "" || fence != state.Fence) {
-			return false, errJournalHeld
-		}
 		if fence < state.Fence {
 			return false, ErrStaleFence
 		}
@@ -331,9 +204,7 @@ func (s *Store) done(device string, fence int64, operation, step, claim string) 
 			return false, nil
 		}
 		state.Journal[index].State = StepDone
-		if s.remote == nil {
-			state.Journal[index].At = s.now().UTC()
-		}
+		state.Journal[index].At = s.now().UTC()
 		return true, nil
 	})
 }
@@ -351,25 +222,13 @@ func (s *Store) Journal(device string) ([]Entry, error) {
 // runLock is held by the one worker running for a Device. A worker that
 // raises the fence waits for it, so an older worker has stopped before the
 // newer one starts.
-type runLock struct {
-	claim       string
-	file        *os.File
-	unlock      func()
-	finishClaim func(context.Context, *custody.SiteResult) error
-}
+type runLock struct{ unlock func() }
 
-func (s *Store) tryRunLock(device string) (*runLock, error) {
+func (s *Store) tryRunLock(device string) *runLock {
 	return s.backing.tryRunLock(device)
 }
 
-func (l *runLock) release() {
-	if l.file != nil {
-		l.file.Close()
-	}
-	if l.unlock != nil {
-		l.unlock()
-	}
-}
+func (l *runLock) release() { l.unlock() }
 
 // Now is the store's clock, which stamps the journal. A kind records
 // times it compares with journal times on it.
@@ -387,13 +246,11 @@ func (s *Store) PutRecord(device string, fence int64, collection, name string, v
 		return err
 	}
 	return s.locked(device, func(state *deviceState) (bool, error) {
-		if s.remote != nil && (s.claim == "" || state.Claim != s.claim || fence != state.Fence) {
-			return false, errJournalHeld
-		}
 		if fence < state.Fence {
 			return false, ErrStaleFence
 		}
-		return false, s.backing.putRecord(device, collection, name, data)
+		s.backing.putRecord(device, collection, name, data)
+		return false, nil
 	})
 }
 
@@ -405,10 +262,8 @@ func (s *Store) DeleteRecord(device, collection, name string) error {
 		return errors.New("site: invalid record name")
 	}
 	return s.locked(device, func(state *deviceState) (bool, error) {
-		if s.remote != nil && (s.claim == "" || state.Claim != s.claim) {
-			return false, errJournalHeld
-		}
-		return false, s.backing.deleteRecord(device, collection, name)
+		s.backing.deleteRecord(device, collection, name)
+		return false, nil
 	})
 }
 
@@ -417,9 +272,9 @@ func (s *Store) GetRecord(device, collection, name string, into any) (bool, erro
 	if !validRecordName(collection) || !validRecordName(name) {
 		return false, errors.New("site: invalid record name")
 	}
-	data, found, err := s.backing.record(device, collection, name)
-	if err != nil || !found {
-		return false, err
+	data, found := s.backing.record(device, collection, name)
+	if !found {
+		return false, nil
 	}
 	return true, json.Unmarshal(data, into)
 }
@@ -448,11 +303,7 @@ func (s *Store) Records(collection string) ([]Record, error) {
 	if !validRecordName(collection) {
 		return nil, errors.New("site: invalid record name")
 	}
-	only := ""
-	if s.remote != nil {
-		only = s.binding.Device
-	}
-	return s.backing.records(collection, only)
+	return s.backing.records(collection), nil
 }
 
 // RewriteRecord replaces a kind's existing record whatever the stored fence,
@@ -467,10 +318,8 @@ func (s *Store) RewriteRecord(device, collection, name string, value any) error 
 		return err
 	}
 	return s.locked(device, func(state *deviceState) (bool, error) {
-		if s.remote != nil && (s.claim == "" || state.Claim != s.claim) {
-			return false, errJournalHeld
-		}
-		return false, s.backing.replaceRecord(device, collection, name, data)
+		s.backing.replaceRecord(device, collection, name, data)
+		return false, nil
 	})
 }
 
@@ -505,26 +354,16 @@ func (m *memory) device(name string) *memoryDevice {
 // stored state as it was.
 func (state *deviceState) clone() *deviceState {
 	out := *state
-	out.Completions = maps.Clone(state.Completions)
 	out.Journal = slices.Clone(state.Journal)
-	if state.Identity != nil {
-		identity := *state.Identity
-		out.Identity = &identity
-	}
-	if state.Admission != nil {
-		admission := *state.Admission
-		out.Admission = &admission
-	}
 	return &out
 }
 
-func (m *memory) change(ctx context.Context, device string, _ *MemberBinding, change func(*deviceState) (bool, error)) error {
+// change runs change on the Device's state, alone, and keeps the result
+// only when change returns true.
+func (m *memory) change(ctx context.Context, device string, change func(*deviceState) (bool, error)) error {
 	m.states.Lock()
 	defer m.states.Unlock()
-	state, err := m.peek(device, nil)
-	if err != nil {
-		return err
-	}
+	state := m.peek(device)
 	if state == nil {
 		state = &deviceState{Device: device}
 	}
@@ -541,21 +380,23 @@ func (m *memory) change(ctx context.Context, device string, _ *MemberBinding, ch
 	return nil
 }
 
-func (m *memory) peek(device string, _ *MemberBinding) (*deviceState, error) {
+// peek returns the Device's state, or nil if it has none.
+func (m *memory) peek(device string) *deviceState {
 	m.side.Lock()
 	defer m.side.Unlock()
 	if found := m.devices[device]; found != nil && found.state != nil {
-		return found.state.clone(), nil
+		return found.state.clone()
 	}
-	return nil, nil
+	return nil
 }
 
-func (m *memory) tryRunLock(device string) (*runLock, error) {
+// tryRunLock returns nil if a worker already runs for the Device.
+func (m *memory) tryRunLock(device string) *runLock {
 	m.side.Lock()
 	defer m.side.Unlock()
 	found := m.device(device)
 	if found.running {
-		return nil, nil
+		return nil
 	}
 	found.running = true
 	var once sync.Once
@@ -565,10 +406,10 @@ func (m *memory) tryRunLock(device string) (*runLock, error) {
 			defer m.side.Unlock()
 			found.running = false
 		})
-	}}, nil
+	}}
 }
 
-func (m *memory) putRecord(device, collection, name string, data []byte) error {
+func (m *memory) putRecord(device, collection, name string, data []byte) {
 	m.side.Lock()
 	defer m.side.Unlock()
 	found := m.device(device)
@@ -576,73 +417,69 @@ func (m *memory) putRecord(device, collection, name string, data []byte) error {
 		found.records[collection] = make(map[string][]byte)
 	}
 	found.records[collection][name] = data
-	return nil
 }
 
-func (m *memory) replaceRecord(device, collection, name string, data []byte) error {
+// replaceRecord writes nothing if there is no such record.
+func (m *memory) replaceRecord(device, collection, name string, data []byte) {
 	m.side.Lock()
 	defer m.side.Unlock()
 	if found := m.devices[device]; found != nil && found.records[collection][name] != nil {
 		found.records[collection][name] = data
 	}
-	return nil
 }
 
-func (m *memory) deleteRecord(device, collection, name string) error {
+func (m *memory) deleteRecord(device, collection, name string) {
 	m.side.Lock()
 	defer m.side.Unlock()
 	if found := m.devices[device]; found != nil {
 		delete(found.records[collection], name)
 	}
-	return nil
 }
 
-func (m *memory) record(device, collection, name string) ([]byte, bool, error) {
+func (m *memory) record(device, collection, name string) ([]byte, bool) {
 	m.side.Lock()
 	defer m.side.Unlock()
 	if found := m.devices[device]; found != nil && found.records[collection][name] != nil {
-		return found.records[collection][name], true, nil
+		return found.records[collection][name], true
 	}
-	return nil, false, nil
+	return nil, false
 }
 
-func (m *memory) records(collection, only string) ([]Record, error) {
+func (m *memory) records(collection string) []Record {
 	m.side.Lock()
 	defer m.side.Unlock()
 	var out []Record
 	for _, device := range slices.Sorted(maps.Keys(m.devices)) {
-		if only != "" && device != only {
-			continue
-		}
 		records := m.devices[device].records[collection]
 		for _, name := range slices.Sorted(maps.Keys(records)) {
 			out = append(out, Record{Device: device, Name: name, Data: slices.Clone(records[name])})
 		}
 	}
-	return out, nil
+	return out
 }
 
-func (m *memory) putResult(device, name string, data []byte) (bool, error) {
+// putResult stores data unless the name is taken, and reports that.
+func (m *memory) putResult(device, name string, data []byte) (taken bool) {
 	m.side.Lock()
 	defer m.side.Unlock()
 	found := m.device(device)
 	if found.results[name] != nil {
-		return true, nil
+		return true
 	}
 	found.results[name] = data
-	return false, nil
+	return false
 }
 
-func (m *memory) result(device, name string) ([]byte, bool, error) {
+func (m *memory) result(device, name string) ([]byte, bool) {
 	m.side.Lock()
 	defer m.side.Unlock()
 	if found := m.devices[device]; found != nil && found.results[name] != nil {
-		return found.results[name], true, nil
+		return found.results[name], true
 	}
-	return nil, false, nil
+	return nil, false
 }
 
-func (m *memory) results() ([][]byte, error) {
+func (m *memory) results() [][]byte {
 	m.side.Lock()
 	defer m.side.Unlock()
 	var out [][]byte
@@ -652,14 +489,13 @@ func (m *memory) results() ([][]byte, error) {
 			out = append(out, results[name])
 		}
 	}
-	return out, nil
+	return out
 }
 
-func (m *memory) forgetResult(device, name string) error {
+func (m *memory) forgetResult(device, name string) {
 	m.side.Lock()
 	defer m.side.Unlock()
 	if found := m.devices[device]; found != nil {
 		delete(found.results, name)
 	}
-	return nil
 }

@@ -72,23 +72,6 @@ func TestSecretCredentialsGetOnlyTheDevicesOwnSecret(t *testing.T) {
 	if CredentialSecretName("default/server-example-001") == CredentialSecretName("other/server-example-001") {
 		t.Fatal("two Devices share a credential Secret name")
 	}
-	decision := MemberEnrollment{Binding: MemberBinding{Project: credentials.Project, Device: "default/server-example-001"}, CredentialNamespace: credentials.Namespace, CredentialUID: "uid-" + own, Pin: pin}
-	credentials.Approved = &decision
-	if _, ok, err := credentials.Lookup(ctx, decision.Binding.Device); err != nil || !ok {
-		t.Fatal("approved credential unavailable", err)
-	}
-	decision.CredentialUID = "replaced"
-	if _, ok, err := credentials.Lookup(ctx, decision.Binding.Device); err == nil || ok {
-		t.Fatal("accepted replacement credential")
-	}
-	decision.CredentialUID = "uid-" + own
-	decision.Pin = strings.Repeat("cd", 32)
-	if _, ok, err := credentials.Lookup(ctx, decision.Binding.Device); err == nil || ok {
-		t.Fatal("accepted changed pin")
-	}
-	if _, ok, err := credentials.Lookup(ctx, "other/arbitrary"); err == nil || ok {
-		t.Fatal("accepted arbitrary credential target")
-	}
 }
 
 func TestReportGivesTheCoordinatorSeenAndStoppedFences(t *testing.T) {

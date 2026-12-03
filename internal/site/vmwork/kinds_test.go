@@ -201,15 +201,12 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	root := t.TempDir()
-	for _, dir := range []string{"store", "disks", "boot", "artifacts"} {
+	for _, dir := range []string{"disks", "boot", "artifacts"} {
 		if err := os.Mkdir(filepath.Join(root, dir), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	store, err := site.OpenStore(filepath.Join(root, "store"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := site.NewStore(nil)
 	vm := &hypervisor{running: map[string]string{}}
 	config := Config{fixtureSeeds: true, Artifacts: filepath.Join(root, "artifacts"), Image: image, Disks: filepath.Join(root, "disks"), BootRoot: filepath.Join(root, "boot"), Command: vm.run}
 	enrollment := fixture.Enrollment{device: {BMCEndpoint: "https://[2001:db8::1]", SystemUUID: "00000000-0000-4000-8000-000000000001", BootMACAddress: "02:00:00:00:00:01", BMCPublicKeySHA256: key, Disks: []string{"disk-0"}}}

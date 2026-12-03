@@ -352,14 +352,7 @@ type mediaEnv struct {
 
 func newMediaEnv(t *testing.T) *mediaEnv {
 	t.Helper()
-	root := t.TempDir()
-	if err := os.Chmod(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	store, err := site.OpenStore(root, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := site.NewStore(nil)
 	dir, image := artifacts(t)
 	custodyView := &fakeCustody{}
 	central := &MediaServer{Root: t.TempDir(), Artifacts: dir, Custody: custodyView, Clients: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("127.0.0.0/8")},

@@ -50,10 +50,7 @@ func commissioningRig(t *testing.T, boot, burn time.Duration) *rig {
 	r := newRig(t)
 	// A whole second, so the boot log's whole seconds are exact.
 	c := &clock{now: time.Now().UTC().Truncate(time.Second)}
-	store, err := site.OpenStore(filepath.Join(filepath.Dir(r.config.Disks), "store"), c.read)
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := site.NewStore(c.read)
 	r.store, r.runner.Store, r.runner.Results = store, store, site.NewResults(store)
 	r.clock = c
 	r.config.PXE, r.config.Now, r.config.Poll = true, c.read, time.Millisecond

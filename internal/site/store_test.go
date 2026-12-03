@@ -3,71 +3,20 @@ package site
 import (
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
-func TestRetainedMemberNeverSeedsOrRelabelsState(t *testing.T) {
-	store := newSharedStore(t)
-	binding := MemberBinding{Device: "project/device", UID: "lifetime", Cell: "one", Project: "provider"}
-	if _, err := OpenRetainedStore(store.root, binding); err == nil {
-		t.Fatal("accepted empty volume")
-	}
-	dir := store.deviceDir(binding.Device)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeAtomic(dir, "state.json", deviceState{Device: binding.Device, Fence: 11, Stopped: 10, Binding: &binding}); err != nil {
-		t.Fatal(err)
-	}
-	member, err := OpenRetainedStore(store.root, binding)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := member.Raise(binding.Device, 9); !errors.Is(err, ErrStaleFence) {
-		t.Fatal(err)
-	}
-	previous := binding
-	previous.UID = "another"
-	if _, err := OpenRetainedStore(store.root, previous); err == nil {
-		t.Fatal("relabelled another incarnation")
-	}
-	if err := os.Remove(filepath.Join(dir, "state.json")); err != nil {
-		t.Fatal(err)
-	}
-	if err := member.Raise(binding.Device, 12); err == nil {
-		t.Fatal("recreated lost state")
-	}
-}
-
 func newStore(t *testing.T) *Store {
 	t.Helper()
 	return NewStore(nil)
 }
 
-// newSharedStore opens the physical cell's directory store.
-func newSharedStore(t *testing.T) *Store {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	store, err := OpenStore(dir, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return store
-}
-
-// eachStore runs a test on the store in memory and on the cell's directory
-// store, which must refuse and accept the same things.
+// eachStore runs a test on a fresh store.
 func eachStore(t *testing.T, test func(*testing.T, *Store)) {
-	t.Run("memory", func(t *testing.T) { test(t, newStore(t)) })
-	t.Run("directory", func(t *testing.T) { test(t, newSharedStore(t)) })
+	test(t, newStore(t))
 }
 
 func TestStoreRefusesOlderFences(t *testing.T) {
@@ -247,17 +196,17 @@ func testTwoDevicesInParallel(t *testing.T, store *Store) {
 		}
 	}
 	// A worker holding one Device's run lock does not block the other.
-	held, err := store.tryRunLock(first)
-	if err != nil || held == nil {
-		t.Fatalf("first run lock: %v", err)
+	held := store.tryRunLock(first)
+	if held == nil {
+		t.Fatal("first run lock refused")
 	}
 	defer held.release()
-	other, err := store.tryRunLock(second)
-	if err != nil || other == nil {
-		t.Fatalf("second Device blocked: %v", err)
+	other := store.tryRunLock(second)
+	if other == nil {
+		t.Fatal("second Device blocked")
 	}
 	other.release()
-	if again, err := store.tryRunLock(first); err != nil || again != nil {
+	if again := store.tryRunLock(first); again != nil {
 		t.Fatal("two workers held one Device's run lock")
 	}
 	var group sync.WaitGroup
@@ -277,15 +226,5 @@ func testTwoDevicesInParallel(t *testing.T, store *Store) {
 		if journal, _ := store.Journal(device); len(journal) != 50 {
 			t.Fatalf("%s journaled %d steps", device, len(journal))
 		}
-	}
-}
-
-func TestStoreRootMustBeOwnerOnly(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := OpenStore(dir, nil); err == nil {
-		t.Fatal("a shared store root was accepted")
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/site"
+	"go.datum.net/fleet/internal/site/hardware"
 	"go.datum.net/fleet/internal/site/siteapi"
 )
 
@@ -40,22 +41,23 @@ func main() {
 	if tokenPath == "" || credentialDir == "" || keyPath == "" {
 		fail("check flags", errors.New("the token file, BMC credential directory and SSH key file are required"))
 	}
-	config, err := readConfig(configPath)
+	config, err := hardware.ReadConfig(configPath)
 	if err != nil {
 		fail("load enrollment", err)
 	}
 	// The store lives in this process. A restart forgets every fence and
-	// any run in progress; a DeviceRecovery restores service to a Device.
+	// any run in progress. If the coordinator hands the site a running
+	// assignment again, the site runs it from its first step.
 	store := site.NewStore(nil)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	results := site.NewResults(store)
-	runner := config.runner(store, results, credentialDir, keyPath)
+	runner := config.Runner(store, results, credentialDir, keyPath)
 	dispatcher := &siteapi.Dispatcher{Runner: runner, Context: ctx, Logger: logger}
 	// The site installs nothing yet, so it declares no delivery method.
 	server := &http.Server{
 		Addr:              address,
-		Handler:           siteapi.Handler(dispatcher, store, results, []custody.OfferedMethod{}, func() (string, error) { return readSecret(tokenPath) }),
+		Handler:           siteapi.Handler(dispatcher, store, results, []custody.OfferedMethod{}, func() (string, error) { return hardware.ReadSecret(tokenPath) }),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -85,8 +87,7 @@ func main() {
 		failed = true
 	}
 	// A worker stopped by shutdown stores no result, and the next process
-	// starts with an empty store: the operation ends unknown at its deadline
-	// and a DeviceRecovery restores service to the Device.
+	// starts with an empty store.
 	dispatcher.Wait()
 	if failed {
 		os.Exit(1)

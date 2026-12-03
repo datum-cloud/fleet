@@ -261,9 +261,6 @@ func (c *Courier) Deliver(ctx context.Context, name string) error {
 		if !ok || report.Seen > active.Fence {
 			return errors.New("delivery: physical fence unavailable or superseded")
 		}
-		if !bootSupported(operation, device, report) {
-			return errors.New("delivery: physical commissioning requires current one-time PXE evidence")
-		}
 		if report.Stopped == active.Fence {
 			if recovery, ok := operation.(*ops.DeviceRecovery); !ok || !recovery.Spec.ResolvesToNone() {
 				return nil
@@ -559,15 +556,7 @@ func (s *Sites) AdmissionRoute(ctx context.Context, d *inventory.Device, operati
 		return "", false
 	}
 	r := s.observe(ctx, d)
-	return r.token, r.key != "" && operation.GetUID() != "" && !r.preexisting[operation.GetUID()] && bootSupported(operation, d, r.report)
-}
-
-func bootSupported(operation ops.Operation, device *inventory.Device, report custody.SiteFence) bool {
-	if commissioning, ok := operation.(*ops.DeviceCommissioning); !ok || commissioning.Spec.Plan.Content.BurnIn.Method == ops.RunningHostSSH {
-		return true
-	}
-	discovery := device.Status.Discovery
-	return report.CommissioningUUID != "" && report.CommissioningUUID == device.Spec.Identity.SystemUUID && report.CommissioningKey != "" && discovery != nil && discovery.TLS != nil && report.CommissioningKey == discovery.TLS.PublicKeySHA256
+	return r.token, r.key != "" && operation.GetUID() != "" && !r.preexisting[operation.GetUID()]
 }
 
 func (s *Sites) physicalOperation(device *inventory.Device, operation ops.Operation) bool {

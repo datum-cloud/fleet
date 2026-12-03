@@ -48,11 +48,10 @@ EOF
 # Docker assigns container addresses from the lower half only, so it never
 # hands out the reserved address.
 docker network create --subnet 198.51.100.0/24 --ip-range 198.51.100.0/25 --gateway 198.51.100.1 "$prefix" >/dev/null
-# The feed reads the site's synced enrollment, as the site's dhcp-feed role
-# does: it serves, and takes reports from, only the expected instance kea-a.
+# The feed reads the site's synced enrollment, as the site process does: it serves, and takes reports from, only the expected instance kea-a.
 enrollment='{"dhcp":"synced","dhcpInstances":["kea-a"],"targets":[{"device":"fleet-provider/server-example-001","endpoint":"https://192.0.2.10:8443","systemID":"System-1","systemUUID":"00000000-0000-4000-8000-000000000001","diskBytes":2147483648,"console":"lab.log"}]}'
 docker create --name "$prefix-feed" --platform linux/amd64 --user 0 --network "$prefix" --network-alias feed -e FLEET_REDFISH_ENROLLMENT="$enrollment" --entrypoint sh "$image" \
-  -c 'mkdir -p -m 0700 /state/store /state/boot && exec /lab/lab serve -store /state/store -boot /state/boot -token-file /lab/token -cert /lab/feed.crt -key /lab/feed.key' >/dev/null
+  -c 'mkdir -p -m 0700 /state/boot && exec /lab/lab serve -boot /state/boot -token-file /lab/token -cert /lab/feed.crt -key /lab/feed.key' >/dev/null
 # As in the site component: the socket directory starts 0777, like an
 # emptyDir, and Kea's command makes it 0750 before Kea starts.
 docker create --name "$prefix-kea" --platform linux/amd64 --user 0 --network "$prefix" --cap-drop ALL --cap-add NET_BIND_SERVICE --cap-add NET_RAW --tmpfs /var/run/kea:mode=0777 --entrypoint sh "$image" \
@@ -67,7 +66,7 @@ for container in feed kea; do
   docker start "$prefix-$container" >/dev/null
 done
 
-lab() { docker exec "$prefix-feed" /lab/lab "$1" -store /state/store -boot /state/boot "${@:2}"; }
+lab() { docker exec "$prefix-feed" /lab/lab "$@"; }
 reports() { docker exec "$prefix-feed" cat /state/boot/dhcp-applied.log 2>/dev/null || true; }
 # latest prints kea-a's most recent applied feed.
 latest() { reports | grep '"instance":"kea-a"' | tail -1; }

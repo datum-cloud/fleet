@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
-	"errors"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	"go.datum.net/fleet/internal/bmcdiscovery"
@@ -16,22 +15,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// CredentialSecretName is the legacy derived name used by existing enrollments.
+// CredentialSecretName is the name of a Device's BMC credential Secret at
+// the site, derived from the Device so no handoff field can name another's.
 func CredentialSecretName(device string) string {
 	sum := sha256.Sum256([]byte(device))
 	return "bmc-" + hex.EncodeToString(sum[:])[:20]
 }
 
-func (entry MemberEnrollment) BoundCredentialName() string {
-	if entry.CredentialName != "" {
-		return entry.CredentialName
-	}
-	return CredentialSecretName(entry.Binding.Device)
-}
-
-// SecretCredentials reads only the bound Secret, never a list or fallback candidate.
+// SecretCredentials reads each Device's own credential Secret by its derived
+// name, with a direct get. It never lists Secrets.
 type SecretCredentials struct {
-	Approved  *MemberEnrollment
 	Reader    client.Reader
 	Namespace string
 	// Project is the provider project the Devices belong to.
@@ -39,24 +32,13 @@ type SecretCredentials struct {
 }
 
 func (s SecretCredentials) Lookup(ctx context.Context, device string) (bmcdiscovery.Credential, bool, error) {
-	if a := s.Approved; a != nil && (a.Binding.Device != device || a.Binding.Project != s.Project || a.CredentialNamespace != s.Namespace) {
-		return bmcdiscovery.Credential{}, false, errors.New("credential outside approved enrollment")
-	}
 	secret := &corev1.Secret{}
-	name := CredentialSecretName(device)
-	if s.Approved != nil {
-		name = s.Approved.BoundCredentialName()
-	}
-	if err := s.Reader.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: name}, secret); apierrors.IsNotFound(err) {
+	if err := s.Reader.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: CredentialSecretName(device)}, secret); apierrors.IsNotFound(err) {
 		return bmcdiscovery.Credential{}, false, nil
 	} else if err != nil {
 		return bmcdiscovery.Credential{}, false, err
 	}
-	cred, found, err := bmcdiscovery.CredentialFor([]corev1.Secret{*secret}, s.Project, device)
-	if a := s.Approved; a != nil && (err != nil || !found || secret.Name != name || secret.Namespace != s.Namespace || string(secret.UID) != a.CredentialUID || cred.Pin != a.Pin || secret.DeletionTimestamp != nil) {
-		return bmcdiscovery.Credential{}, false, errors.New("credential identity changed")
-	}
-	return cred, found, err
+	return bmcdiscovery.CredentialFor([]corev1.Secret{*secret}, s.Project, device)
 }
 
 // StaticTargets is a site's explicit enrollment, keyed by
