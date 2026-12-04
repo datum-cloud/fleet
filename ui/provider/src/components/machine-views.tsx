@@ -291,4 +291,3 @@ export function ProjectView({ view, project }: { view: MachinesView; project: st
     </article>
   );
 }
-
