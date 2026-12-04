@@ -99,6 +99,18 @@ Deployment. The harness stages them into an OCI artifact; see
 [Flux-reconciled local environment](../docs/operations/gitops.md). They are not
 production roots, and neither production root may reference them.
 
+Two paths under them are roots for a cell cluster of physical servers:
+
+| Root | Destination | Contents |
+| --- | --- | --- |
+| `config/multiplane/coordination` | Cell cluster (and the hub) | The `fleet-coordination` namespace and the handoff and payload CRDs |
+| `config/site/hardware` | Cell cluster | `config/site/identity` (the `fleet-site` namespace, ServiceAccount and RBAC) and the `fleet-site` Deployment in hardware mode. It claims no volume and ships no ConfigMap or Secret |
+
+The environment supplies the site's enrollment, delivery declaration, BMC
+credentials and SSH key, and the cell name. See
+[hardware cell deployment](../docs/operations/site-execution.md#hardware-cell-deployment);
+`hack/validate-hardware-site-render.sh` checks the render.
+
 `config/overlays/synthetic-staging` is the temporary Milo-routed acceptance
 environment. It uses the real Device custody, exclusivity, release, and reuse
 implementation, but substitutes synthetic admission and provider evidence. It

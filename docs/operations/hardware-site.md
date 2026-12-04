@@ -9,7 +9,9 @@ running server in a development environment.
 It is not the physical cell: the coordinator reaches it over HTTP and admits
 its work on the explicit routing alone, without the hub and site handoff. The
 manager accepts its routing flag only together with `--synthetic-staging`,
-which production does not set.
+which production does not set. A physical cell runs the same enrollment and
+workers in its own site process; see
+[hardware cell deployment](site-execution.md#hardware-cell-deployment).
 
 ## What it does
 
@@ -30,7 +32,7 @@ Device, and the operator submits a new one. Do not roll the Deployment while a c
 | --- | --- |
 | Host | One SSH connection as `root`, accepting only the enrolled host key. The workload arrives on that connection. |
 | Result | The host's sshd forwards a loopback port back over the same connection. The workload posts its verdict there over TLS, to a certificate made for that run, with a token it received on stdin. No address of the site is reachable from the host. |
-| BMC | Redfish over a TCP relay: a second SSH host that can reach the BMC network. TLS runs end to end, and the client accepts only the approved BMC key, so the relay sees neither the credential nor the session. Without a relay the site connects directly. |
+| BMC | Redfish over a TCP relay: a second SSH host that can reach the BMC network. TLS runs end to end, and the client accepts only the approved BMC key, so the relay sees neither the credential nor the session. A Device may instead name a `bmc.gateway`, a TCP forwarder to its BMC, under the same pin; a site has a relay or gateways, never both. See [enrollment](site-execution.md#enrollment). With neither, the site connects directly. |
 
 The relay must stay up for the whole run and must not be a server this site
 commissions: the run ends by powering its server off and then reads the BMC

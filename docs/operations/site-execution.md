@@ -9,8 +9,9 @@ on the handoff's status.
 
 This is an **implemented local acceptance composition**, not a production
 deployment. The [PXE installation proposal](../enhancements/pxe-installation/README.md#location-execution)
-still defines the target contract. The site for physical servers is
-described in [hardware site](hardware-site.md).
+still defines the target contract. A cell of physical servers runs the same
+site process in hardware mode; see
+[hardware cell deployment](#hardware-cell-deployment).
 
 ## Versions
 
@@ -146,9 +147,118 @@ payloads in `fleet-coordination`. Install the
 [coordination CRDs](../../config/multiplane/coordination) on the hub and
 member, the [management role and status interpreter](../../config/multiplane/karmada-api)
 on the hub, and a [member placement policy](../../config/multiplane/karmada-members/members.yaml)
-selecting only `cell`. The lab overlays under `config/site` and their
-emulator targets are not a physical deployment. The site needs no hub
-access. This path has not been qualified on physical hardware.
+selecting only `cell`. On the member, deploy the
+[hardware cell site](#hardware-cell-deployment). The other overlays under
+`config/site` are the lab's and their emulator targets are not a physical
+deployment. The site needs no hub access. This path has not been qualified
+on physical hardware.
+
+## Hardware cell deployment
+
+`config/site/hardware` is the site of a physical cell: the namespace,
+ServiceAccount and RBAC of [`config/site/identity`](../../config/site/identity),
+and one Deployment `fleet-site` that runs `fleet-multiplane site` with
+`FLEET_SITE_PROVIDER=hardware`. It commissions each enrolled
+[running host](running-host-commissioning.md) over SSH, reads its server's
+BMC over Redfish, and runs Device power operations there. It serves no
+network boot and installs nothing.
+
+The published kustomize bundle carries it at `./site/hardware`, with the site
+image pinned to the bundle's own revision. Apply `./multiplane/coordination`
+to the cell first: the site's Role lives in the `fleet-coordination`
+namespace and its controller watches the handoff CRD.
+
+The Deployment is one replica with strategy `Recreate`. The Pod runs as uid
+and gid 65532, the user the image is built for, with a read-only root
+filesystem, no capabilities, no privilege escalation and the runtime's
+default seccomp profile. It claims no PersistentVolume and has no scratch
+volume: the site process writes no file. Probes are on port 8083 and metrics
+on port 8082, as [the site process](#the-site-process) describes.
+
+### What the environment supplies
+
+The bundle holds nothing that names hardware or holds a secret. The
+environment creates these in `fleet-site` and keeps their contents out of
+Git. The Pod does not start until all four exist.
+
+| Object | Key | Content |
+| --- | --- | --- |
+| ConfigMap `fleet-site-enrollment` | `site.json` | The site's enrollment, below |
+| ConfigMap `fleet-site-delivery` | `methods` | The delivery declaration. A hardware site offers none: `[]` |
+| | `dispatch` | `true` for the site to start delivered assignments; see [dispatch](#dispatch) |
+| Secret `fleet-site-bmc` | `<device>.username`, `<device>.password`, `<device>.tlsPublicKeySHA256` | Each Device's BMC credential and the key an operator approved, by Device name |
+| Secret `fleet-site-ssh` | `id` | The site's SSH private key |
+
+The environment also patches the `--cell` argument, which the bundle ships
+as `replace-with-karmada-member`, to the cell's Karmada member name. The
+enrollment's `site` must equal it, or the site refuses to start.
+
+The Secrets are mounted with mode `0400`. The Pod's `fsGroup` gives the
+files to gid 65532 and adds group read, so the site process reads them and
+no other user in the container can. The site reads the enrollment once, at
+start; it reads the credentials and the SSH key on every use, so rotating a
+Secret needs no restart. A changed enrollment needs one.
+
+### Enrollment
+
+Synthetic values:
+
+```json
+{
+  "site": "cell-example",
+  "devices": {
+    "inventory/server-example-031": {
+      "bmc": {
+        "endpoint": "https://192.0.2.31:443",
+        "gateway": "bmc-gateway-031.fleet-site.svc.cluster.local:8443",
+        "systemID": "Self",
+        "systemUUID": "00000000-0000-4000-8000-000000000031"
+      },
+      "ssh": {"endpoint": "198.51.100.31:22", "hostKey": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
+    }
+  }
+}
+```
+
+The fields other than `gateway` are those of the
+[hardware site's enrollment](hardware-site.md#inputs-the-environment-supplies),
+and the same rules apply to them.
+
+`bmc.gateway` is optional. It is the `host:port` of a TCP forwarder to that
+one BMC, for a cell with no route of its own to the BMC network. The site
+opens its Redfish connections to the gateway and nowhere else: if the
+gateway is down the request fails, and the site does not try the endpoint
+directly. The gateway carries bytes only. TLS runs end to end with the BMC,
+and the site accepts only the key an operator approved, so a gateway that
+forwards to the wrong server is refused before any credential is sent.
+`bmc.endpoint` stays the BMC's own recorded endpoint, which the site compares
+with each admitted snapshot. A Device with no gateway is dialed at its
+endpoint.
+
+The site refuses an enrollment in which:
+
+- a gateway is not a plain `host:port`;
+- two different BMCs share a gateway;
+- two systems of one BMC name different gateways, or only one names any;
+- any Device has a gateway and the site also has an SSH `relay`. A site
+  reaches its BMCs one way.
+
+The forwarder itself, and whatever network path it uses, belong to the
+environment. This repository ships none.
+
+### The first commissioning powers the server off
+
+A running-host commissioning ends with one Redfish `GracefulShutdown` and a
+verified `Off`. The first commissioning of a server therefore leaves it
+powered off, and its SSH endpoint stops answering. It stays off until a
+Device power operation, or a person, turns it on. Commission only a server
+that is drained and that may go down, and keep the BMC path independent of
+the server: the site reads the BMC once more after the power-off.
+
+Offline checks: `./hack/validate-hardware-site-render.sh` and
+`go test -race ./internal/site/hardware ./internal/redfish`. They render the
+manifests and use synthetic BMC peers; they do not qualify a server or a
+cluster.
 
 ## Authority and failure contract
 
@@ -191,6 +301,7 @@ deadline.
 The site container holds the only API token in the Pod. In local VM mode
 the site reads no Secret. In Redfish mode it reads each Device's BMC
 credential by name from `fleet-site-credentials`, and its own media service
-identity from `fleet-site-worker-identity`. Boot tokens and seeds stay in
+identity from `fleet-site-worker-identity`. In hardware mode it reads no
+Secret through the API: its BMC credentials and SSH key are mounted files. Boot tokens and seeds stay in
 the site store; the lab's read-only `fleet-multiplane store` view leaves
 them out.
