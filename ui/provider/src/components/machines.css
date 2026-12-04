@@ -23,3 +23,6 @@
 .fleet-machines-mark[data-status="False"] { color:var(--warning,#b45309); }
 .fleet-machines-mark[data-status="Unknown"] { color:var(--muted-foreground); }
 .fleet-machines-tip { display:flex; flex-direction:column; gap:2px; max-width:420px; }
+.fleet-machines-portal { display:inline-flex; align-items:center; justify-content:center; min-width:24px; min-height:24px; align-self:center; border-radius:4px; color:var(--muted-foreground); }
+.fleet-machines-portal:hover { color:var(--foreground); }
+.fleet-machines-portal:focus-visible { outline:2px solid var(--ring); outline-offset:2px; }

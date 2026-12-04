@@ -1,7 +1,7 @@
 import { MachineStateText, MachineTable, ProjectLink, ServerLink, UnreadableText, usePluginBase } from './machine-table';
 import { CapacityStateBadge, StatusBadge } from './status-badge';
 import { capacityState, type CapacityStateView } from '../lib/capacity-state';
-import { capacityHref, machineHref, machinesHref } from '../lib/links';
+import { capacityHref, customerProjectHref, machineHref, machinesHref } from '../lib/links';
 import { applicableAssignments, type NextStep } from '../lib/machine-state';
 import { shortAge, type MachineRow, type MachinesView, type ServerRef } from '../lib/machines';
 import { profileRestrictionLabel } from '../lib/offerings';
@@ -11,6 +11,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { useMemo, type ReactNode } from 'react';
+import { SquareArrowOutUpRight } from 'lucide-react';
 import { Link } from 'react-router';
 import './machines.css';
 
@@ -260,6 +261,11 @@ export function ProjectView({ view, project }: { view: MachinesView; project: st
         <div className="fleet-machines-title">
           <Tooltip message={project} hidden={label === project}>
             <h2 id="fleet-project-title">{label}</h2>
+          </Tooltip>
+          <Tooltip message="Customer project page">
+            <Link className="fleet-machines-portal" to={customerProjectHref(project)} aria-label={`Customer project page for ${label}`} data-testid="fleet-plugin-project-portal">
+              <SquareArrowOutUpRight size={14} aria-hidden="true" />
+            </Link>
           </Tooltip>
           {!read && view.projects.length > 0 && (
             <Tooltip message="No active Bare Metal ServiceConsumer for this project"><span className="fleet-state" data-attention="unavailable">Not a consumer</span></Tooltip>

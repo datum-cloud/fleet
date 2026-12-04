@@ -52,7 +52,9 @@ Operations in the navigation. The page has these tabs:
   conditions are the tooltip. Search covers Machine, project and
   organization; filters pick a project and a state. `?project=<name>` is a
   project's view: its offerings and assignment states, the servers reserved
-  for or held by it, and its Machines. Adding `&namespace=&machine=` opens one
+  for or held by it (each in the Capacity tab's state words), and its
+  Machines; an icon in its header opens the staff portal's own page for the
+  project (`/customers/projects/<name>`). Adding `&namespace=&machine=` opens one
   Machine: state and the next step, project, offering, profile, server,
   capacity pool, allocation, power, and its conditions with times. Capacity
   rows link their Machine and reserved project here. Consumer projects are

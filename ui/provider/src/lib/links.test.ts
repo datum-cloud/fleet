@@ -1,0 +1,19 @@
+import { describe, expect, it } from 'vitest';
+import { capacityHref, customerProjectHref, deviceHref, machineHref, machinesHref, projectHref } from './links';
+
+const BASE = '/plugins/metal-datumapis-com';
+
+describe('view addresses', () => {
+  it('keeps the plugin views under the base path', () => {
+    expect(machinesHref(BASE)).toBe(`${BASE}/machines`);
+    expect(projectHref(BASE, 'example-project-alpha')).toBe(`${BASE}/machines?project=example-project-alpha`);
+    expect(machineHref(BASE, 'example-project-alpha', 'default', 'web-01')).toBe(`${BASE}/machines?project=example-project-alpha&namespace=default&machine=web-01`);
+    expect(capacityHref(BASE, 'example-dc1-metal')).toBe(`${BASE}?pool=example-dc1-metal`);
+    expect(deviceHref(BASE, 'default', 'example-srv-a01-01')).toBe(`${BASE}/inventory?kind=Device&record=example-srv-a01-01&namespace=default`);
+  });
+
+  it("addresses the staff portal's own project page outside the plugin", () => {
+    expect(customerProjectHref('example-project-alpha')).toBe('/customers/projects/example-project-alpha');
+    expect(customerProjectHref('a/b')).toBe('/customers/projects/a%2Fb');
+  });
+});

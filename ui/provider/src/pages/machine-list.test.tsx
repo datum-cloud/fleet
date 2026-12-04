@@ -237,6 +237,9 @@ describe('Project view', () => {
       'GPU metalThis projectActivegeneral-purpose-24c-128g',
       'Standard metalAll consumer projectsActivegeneral-purpose-24c-128g',
     ]);
+    // The customer's own project page in the staff portal, outside the plugin.
+    expect(within(view).getByTestId('fleet-plugin-project-portal')).toHaveAttribute('href', '/customers/projects/example-project-alpha');
+    expect(within(view).getByTestId('fleet-plugin-project-portal')).toHaveAccessibleName('Customer project page for Example Org / Alpha');
     const servers = await within(view).findByTestId('fleet-plugin-project-servers');
     // The server it holds and the one reserved for it, each in the Capacity tab's words.
     const stateOf = (name: string) => within(within(servers).getByText(name, { exact: false }).closest('tr')!).getByLabelText(/^[A-Z]/, { selector: '.fleet-state-badge' });
