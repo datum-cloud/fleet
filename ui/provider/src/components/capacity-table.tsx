@@ -1,3 +1,4 @@
+import { Button } from '@datum-cloud/datum-ui/button';
 import { DeleteButton } from './delete-dialog';
 import { SEARCH_MIN_ROWS } from './fleet-page';
 import { inventoryHref } from './inventory-location';
@@ -50,11 +51,28 @@ function DeviceCell({ capacity }: { capacity: MachineCapacity }) {
 function matchesSearch(capacity: MachineCapacity, search: string): boolean {
   const needle = search.trim().toLowerCase();
   if (!needle) return true;
-  return [capacity.name, capacity.device, capacity.pool, capacity.allocationPolicy, STATE_LABEL[capacityState(capacity)]]
+  return [capacity.name, capacity.device, capacity.pool, capacity.reservedFor, capacity.machine, capacity.machineProject, capacity.allocationPolicy, STATE_LABEL[capacityState(capacity)]]
     .filter(Boolean)
     .join(' ')
     .toLowerCase()
     .includes(needle);
+}
+
+// The Machine an allocation binds to the server; its project is the tooltip.
+function MachineCell({ capacity }: { capacity: MachineCapacity }) {
+  if (capacity.bindingUnknown) {
+    return (
+      <Tooltip message="Allocations could not be read">
+        <span className="fleet-state" data-attention="unavailable" aria-label="Unknown: allocations could not be read">?</span>
+      </Tooltip>
+    );
+  }
+  if (!capacity.machine) return <Muted>—</Muted>;
+  return (
+    <Tooltip message={`Project ${capacity.machineProject}`}>
+      <span aria-label={`${capacity.machine} in project ${capacity.machineProject}`}>{capacity.machine}</span>
+    </Tooltip>
+  );
 }
 
 // Name and State lead so they stay in view when a phone scrolls the table.
@@ -67,6 +85,8 @@ const columns: CapacityColumn[] = [
   },
   { id: 'state', header: 'State', cell: ({ row }) => <CapacityStateCell capacity={row.original} /> },
   { id: 'device', header: 'Device', cell: ({ row }) => <DeviceCell capacity={row.original} /> },
+  { id: 'reservedFor', header: 'Reserved for', cell: ({ row }) => <Muted>{row.original.reservedFor ?? '—'}</Muted> },
+  { id: 'machine', header: 'Machine', cell: ({ row }) => <MachineCell capacity={row.original} /> },
   { id: 'pool', header: 'Pool', cell: ({ row }) => <Muted>{row.original.pool ?? '—'}</Muted> },
   {
     id: 'allocationPolicy',
@@ -80,9 +100,11 @@ const columns: CapacityColumn[] = [
 export function CapacityTable({
   capacities,
   onDelete,
+  onReserve,
 }: {
   capacities: MachineCapacity[];
   onDelete: (capacity: MachineCapacity) => void;
+  onReserve?: (capacity: MachineCapacity) => void;
 }) {
   const withActions = useMemo<CapacityColumn[]>(
     () => [
@@ -91,13 +113,18 @@ export function CapacityTable({
         id: 'actions',
         header: '',
         cell: ({ row }) => (
-          <div className="flex justify-end">
+          <div className="flex items-center justify-end gap-3">
+            {onReserve && (
+              <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" aria-label={`Reserve ${row.original.name} for a project`} onClick={() => onReserve(row.original)}>
+                Reserve
+              </Button>
+            )}
             {row.original.registrationProtected ? <Muted>Retained registration</Muted> : <DeleteButton name={row.original.name} onClick={() => onDelete(row.original)} />}
           </div>
         ),
       },
     ],
-    [onDelete]
+    [onDelete, onReserve]
   );
 
   return (

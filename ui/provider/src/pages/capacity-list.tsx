@@ -2,11 +2,14 @@ import { CreateCapacityDialog } from '../components/create-capacity-dialog';
 import { DeleteDialog } from '../components/delete-dialog';
 import { FleetPage } from '../components/fleet-page';
 import { CapacityTable } from '../components/capacity-table';
+import { ReserveCapacityDialog } from '../components/reserve-capacity-dialog';
 import { ErrorOrRestrictedState, LoadingState } from '../components/states';
-import { PROVIDER_PROJECT, useDeleteMachineCapacity, useMachineCapacities } from '../lib/api';
+import { PLUGIN_ID, PROVIDER_PROJECT, useDeleteMachineCapacity, useMachineCapacities } from '../lib/api';
+import { allocationRecords, withBinding } from '../lib/reservation';
 import type { MachineCapacity } from '../types';
 import { EmptyContent } from '@datum-cloud/datum-ui/empty-content';
-import { useCallback, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useCallback, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 
 export default function CapacityList() {
@@ -18,6 +21,10 @@ export default function CapacityList() {
   const capacities = pool || namespace ? all?.filter((c) => (!pool || c.pool === pool) && (!namespace || c.namespace === namespace)) : all;
   const isEmpty = !isLoading && !error && (capacities?.length ?? 0) === 0;
   const [deleting, setDeleting] = useState<MachineCapacity>();
+  const [reserving, setReserving] = useState<MachineCapacity>();
+  // The Machine bound to each server comes from the provider's allocations.
+  const allocations = useQuery({ queryKey: [PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT], queryFn: allocationRecords, enabled: !!capacities?.length, refetchInterval: 10_000, retry: false });
+  const rows = useMemo(() => capacities?.map((capacity) => withBinding(capacity, allocations.data)), [capacities, allocations.data]);
   const deletion = useDeleteMachineCapacity();
   const startDelete = useCallback(
     (capacity: MachineCapacity) => {
@@ -56,9 +63,11 @@ export default function CapacityList() {
         </div>
       )}
 
-      {!isLoading && !error && capacities && capacities.length > 0 && (
-        <CapacityTable capacities={capacities} onDelete={startDelete} />
+      {!isLoading && !error && rows && rows.length > 0 && (
+        <CapacityTable capacities={rows} onDelete={startDelete} onReserve={setReserving} />
       )}
+
+      <ReserveCapacityDialog capacity={reserving} onClose={() => setReserving(undefined)} />
 
       <DeleteDialog
         name={deleting?.name}
