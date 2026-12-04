@@ -88,15 +88,6 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 			return nil, nil, nil, err
 		}
 	}
-	if flags.siteAPIConfig != "" {
-		configured, err := readAPISites(flags.siteAPIConfig)
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("site API configuration: %w", err)
-		}
-		if err := attachAPISites(sites, configured); err != nil {
-			return nil, nil, nil, err
-		}
-	}
 	if physical != nil {
 		if err := physical.attach(sites); err != nil {
 			return nil, nil, nil, err
