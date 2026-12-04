@@ -88,7 +88,7 @@ export function CreateProfileDialog() {
           open={open}
           onOpenChange={setOpenAndReset}
           title="Create a machine profile"
-          description="Hardware requirements a class can offer. A profile can't be changed after it is created."
+          description="Hardware requirements an offering can include. A profile can't be changed after it is created."
           schema={profileFormSchema}
           defaultValues={{ architecture: 'amd64' }}
           onSubmit={(values) =>

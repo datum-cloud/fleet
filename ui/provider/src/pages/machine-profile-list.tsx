@@ -6,7 +6,7 @@ import { ErrorOrRestrictedState, LoadingState } from '../components/states';
 import {
   PROVIDER_PROJECT,
   useDeleteMachineProfile,
-  useMachineClasses,
+  useMachineOfferings,
   useMachineProfiles,
 } from '../lib/api';
 import type { MachineProfile } from '../types';
@@ -16,7 +16,7 @@ import { useCallback, useState } from 'react';
 export default function MachineProfileList() {
   const { data: profiles, isLoading, error, refetch } = useMachineProfiles();
   const isEmpty = !isLoading && !error && (profiles?.length ?? 0) === 0;
-  const { data: classes } = useMachineClasses();
+  const { data: offerings } = useMachineOfferings();
   const [deleting, setDeleting] = useState<MachineProfile>();
   const deletion = useDeleteMachineProfile();
   const startDelete = useCallback(
@@ -26,10 +26,10 @@ export default function MachineProfileList() {
     },
     [deletion.reset]
   );
-  // Fleet doesn't stop a profile being deleted while classes allow it.
-  const allowedBy = (classes ?? [])
-    .filter((c) => deleting && c.allowedProfiles.includes(deleting.name))
-    .map((c) => c.name);
+  // Fleet doesn't stop a profile being deleted while offerings include it.
+  const allowedBy = (offerings ?? [])
+    .filter((o) => deleting && o.allowedProfiles.includes(deleting.name))
+    .map((o) => o.label);
 
   return (
     <FleetPage live testId="fleet-plugin-profile-list" actions={<CreateProfileDialog />}>
@@ -47,7 +47,7 @@ export default function MachineProfileList() {
         <div data-testid="fleet-plugin-profile-empty">
           <EmptyContent
             title="No profiles yet"
-            subtitle="Profiles describe the hardware a machine class can offer."
+            subtitle="Profiles describe the hardware an offering can include."
             className="w-full"
           />
         </div>
@@ -62,8 +62,8 @@ export default function MachineProfileList() {
         resource="profile"
         warning={
           allowedBy.length > 0
-            ? `Allowed by ${allowedBy.join(', ')}. Those classes keep listing it, but consumers can't deploy it.`
-            : 'No class allows this profile.'
+            ? `Offered by ${allowedBy.join(', ')}. Those offerings keep listing it, but consumers can't deploy it.`
+            : 'No offering includes this profile.'
         }
         pending={deletion.isPending}
         error={deletion.error}

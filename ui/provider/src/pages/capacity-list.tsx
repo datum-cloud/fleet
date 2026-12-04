@@ -16,7 +16,7 @@ import { Link, useSearchParams } from 'react-router';
 
 export default function CapacityList() {
   const { data: all, isLoading, error, refetch } = useMachineCapacities();
-  // Classes link here with the namespace and pool their selector names.
+  // Offerings link here with the namespace and pool their selector names.
   const [params] = useSearchParams();
   const pool = params.get('pool') ?? undefined;
   const namespace = params.get('namespace') ?? undefined;
@@ -73,7 +73,7 @@ export default function CapacityList() {
         <div data-testid="fleet-plugin-capacity-empty">
           <EmptyContent
             title={pool || namespace ? 'No machine capacity in this pool' : 'No machine capacity yet'}
-            subtitle={pool || namespace ? undefined : 'Add machine capacity for a class to draw from.'}
+            subtitle={pool || namespace ? undefined : 'Add machine capacity for an offering to draw from.'}
             className="w-full"
           />
         </div>

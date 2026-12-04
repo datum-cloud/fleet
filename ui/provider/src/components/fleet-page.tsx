@@ -1,4 +1,4 @@
-import { PLUGIN_ID, PROVIDER_PROJECT, useMachineCapacities, useMachineClasses, useMachineProfiles } from '../lib/api';
+import { PLUGIN_ID, PROVIDER_PROJECT, useMachineCapacities, useMachineOfferings, useMachineProfiles } from '../lib/api';
 import { Tabs, TabsLinkTrigger, TabsList } from '@datum-cloud/datum-ui/tabs';
 import { QueryClientContext, skipToken, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { useContext, type ReactNode } from 'react';
@@ -17,10 +17,10 @@ function count(query: Pick<UseQueryResult<unknown[] | undefined>, 'data' | 'erro
   return query.data ? String(query.data.length) : undefined;
 }
 
-// Capacity, Profiles and Classes read all three lists, which React Query
+// Capacity, Profiles and Offerings read all three lists, which React Query
 // shares with the page itself.
 function useLiveCounts(): Count[] {
-  return [count(useMachineCapacities()), count(useMachineProfiles()), count(useMachineClasses())];
+  return [count(useMachineCapacities()), count(useMachineProfiles()), count(useMachineOfferings())];
 }
 
 // Inventory pages only read what is already cached, so opening Inventory
@@ -29,8 +29,8 @@ function useLiveCounts(): Count[] {
 function useCachedCounts(): Count[] {
   const capacities = useQuery<unknown[]>({ queryKey: [PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT], queryFn: skipToken });
   const profiles = useQuery<unknown[]>({ queryKey: [PLUGIN_ID, 'machineprofiles', PROVIDER_PROJECT], queryFn: skipToken });
-  const classes = useQuery<unknown[]>({ queryKey: [PLUGIN_ID, 'machineclasses', PROVIDER_PROJECT], queryFn: skipToken });
-  return [count(capacities), count(profiles), count(classes)];
+  const offerings = useQuery<unknown[]>({ queryKey: [PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT], queryFn: skipToken });
+  return [count(capacities), count(profiles), count(offerings)];
 }
 
 function LiveTabs(props: TabProps) { return <FleetTabs {...props} counts={useLiveCounts()} />; }
@@ -66,7 +66,7 @@ export function FleetPage({
   children,
 }: {
   testId: string;
-  /** Capacity, Profiles and Classes: load every list so each tab shows its count. */
+  /** Capacity, Profiles and Offerings: load every list so each tab shows its count. */
   live?: boolean;
   actions?: ReactNode;
   children: ReactNode;
@@ -79,7 +79,7 @@ export function FleetPage({
   const tabs = [
     { label: 'Capacity', href: base },
     { label: 'Profiles', href: `${base}/profiles` },
-    { label: 'Classes', href: `${base}/classes` },
+    { label: 'Offerings', href: `${base}/offerings` },
     { label: 'Inventory', href: `${base}/inventory` },
     { label: 'Catalog', href: `${base}/catalog` },
   ];

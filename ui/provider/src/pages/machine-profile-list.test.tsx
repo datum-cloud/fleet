@@ -2,8 +2,8 @@ import MachineProfileList from './machine-profile-list';
 import { toRawMachineProfile } from '../components/create-profile-dialog';
 import * as api from '../lib/api';
 import { ApiError } from '../lib/api';
-import { fixtureClasses, fixtureProfiles } from '../lib/fixtures';
-import { toMachineClass, toMachineProfile } from '../types';
+import { FIXTURE_OFFERINGS, fixtureProfiles } from '../lib/fixtures';
+import { toMachineOffering, toMachineProfile } from '../types';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
@@ -15,7 +15,7 @@ vi.mock('../lib/api', async () => {
     ...actual,
     useMachineProfiles: vi.fn(),
     useCreateMachineProfile: vi.fn(),
-    useMachineClasses: vi.fn(),
+    useMachineOfferings: vi.fn(),
     useMachineCapacities: vi.fn(),
     useDeleteMachineProfile: vi.fn(),
   };
@@ -86,8 +86,8 @@ beforeEach(() => {
   mockCreate();
   remove.mockReset();
   mockDelete(api.useDeleteMachineProfile);
-  vi.mocked(api.useMachineClasses).mockReturnValue({
-    data: fixtureClasses.list().map(toMachineClass),
+  vi.mocked(api.useMachineOfferings).mockReturnValue({
+    data: FIXTURE_OFFERINGS.map(toMachineOffering),
   } as never);
   vi.mocked(api.useMachineCapacities).mockReturnValue({ data: [], error: null } as never);
 });
@@ -103,7 +103,7 @@ describe('MachineProfileList', () => {
     expect(screen.getByRole('tab', { name: /^Profiles/ })).toHaveAttribute('data-state', 'active');
     // An empty list that was read is a real zero.
     expect(screen.getByRole('tab', { name: /^Capacity/ })).toHaveTextContent('Capacity0');
-    expect(screen.getByRole('tab', { name: /^Classes/ })).toHaveTextContent('Classes1');
+    expect(screen.getByRole('tab', { name: /^Offerings/ })).toHaveTextContent('Offerings1');
   });
 
   it('shows the restricted state on a 403', () => {
@@ -159,11 +159,11 @@ describe('MachineProfileList', () => {
     expect(within(form).getByText(/is forbidden/)).toBeInTheDocument();
   });
 
-  it('names the classes that allow a profile before deleting it', async () => {
+  it('names the offerings that include a profile before deleting it', async () => {
     mockList({ data: fixtureProfiles.list().map(toMachineProfile) });
     renderPage();
     const form = await confirmDelete('general-purpose-24c-128g');
-    expect(within(form).getByText(/Allowed by standard-metal/)).toBeInTheDocument();
+    expect(within(form).getByText(/Offered by Standard metal\./)).toBeInTheDocument();
     await waitFor(() => expect(remove).toHaveBeenCalled());
     expect(remove.mock.calls[0][0]).toBe('general-purpose-24c-128g');
   });

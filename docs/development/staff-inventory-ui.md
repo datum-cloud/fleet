@@ -1048,7 +1048,9 @@ registration picker, read the same, `collidingLabels()` and `distinctLabel()`
 add the resource name after the label ("Example server 01 · device-…") on those
 entries only, in the visible text and in the row's action names. A delete
 confirmation is typed as the label and shows the resource name once as the
-record's identifier. MachineProfiles, MachineClasses, capacity pools and Machines have no
+record's identifier. A MachineOffering is named by its `kubernetes.io/display-name`
+annotation through `displayLabel()`, which the offering form sets, with its
+resource name as the tooltip. MachineProfiles, capacity pools and Machines have no
 display name; their resource names are chosen by people and shown as they are.
 
 ### Port tiles
@@ -1472,16 +1474,16 @@ and fails if any mock-only string appears in it. The real source is a
 whose PSUs both reach Feed A through one PDU: "Single feed (recorded)").
 `rack-elevation` shows every unit.
 
-## Bare Metal tabs: Capacity, Profiles and Classes (implemented)
+## Bare Metal tabs: Capacity, Profiles and Offerings (implemented)
 
 All four Bare Metal tabs share one header in `fleet-page.tsx`: the tab row
 comes first, with the page action (Register capacity, Create profile, Create
-class) at its right end, so switching tabs never moves the row. There is no
-page title or project subtitle; Capacity, Profiles and Classes carry a
+offering) at its right end, so switching tabs never moves the row. There is no
+page title or project subtitle; Capacity, Profiles and Offerings carry a
 visually hidden "Bare Metal" heading, and Inventory pages title themselves
 below the tabs.
 
-- **Tab counts.** Capacity, Profiles and Classes each read all three lists
+- **Tab counts.** Capacity, Profiles and Offerings each read all three lists
   (shared with the page through React Query) and show their lengths on the
   tabs. A failed or denied read shows "?"; a list still loading shows no count.
   Inventory pages only read what is already cached and send no Bare Metal
@@ -1515,12 +1517,36 @@ A confirmed registration closes the dialog and leaves no message: the new row
 is the confirmation. See
 [inventory-backed capacity registration](inventory-capacity-registration.md#ui).
 
-**Classes** show the pool the class selects as `central-metal · 1/3`
-(available / in pool), linked to Capacity filtered to that pool. The count is
-amber when nothing in the pool is available, and "?" when capacity cannot be
-read. The create form picks the pool from the pools that MachineCapacities
-carry, each with its count, and derives the namespace from that choice; with
-no readable pool, a class cannot be created.
+**Offerings** columns are Name | Capacity | Profiles | Access. Capacity is the
+pool the offering selects as `central-metal · 1/3` (available / in pool),
+linked to Capacity filtered to that pool. The count is amber when nothing in
+the pool is available, and "?" when capacity cannot be read. The create and
+edit forms pick the pool from the pools that MachineCapacities carry, each with
+its count, and derive the namespace from that choice; with no readable pool, an
+offering cannot be created. An edit keeps the selector unless the pool
+changes, and then replaces it with exactly the pool label.
+
+**Assignments** sit below the offerings, one row per MachineOfferingAssignment:
+Offering | Project | Profiles | State | Status. Project is "All consumer
+projects" or the "organization / project" label, with the project name as the
+tooltip. Profiles is "All" or the selected names. Status is one badge whose
+tooltip is the condition's message:
+
+| Badge | When |
+| --- | --- |
+| Not evaluated | No status yet |
+| Updating | `observedGeneration` is behind the spec |
+| Rejected (red) | `Accepted=False` |
+| Revoked | `Revoked=True`; grey when suspended, amber otherwise |
+| Published · n/m (green) | `Published=True`, with published / eligible projects |
+| Pending · n/m (amber), Conflict · n/m (red), No projects | `Published=False` by reason |
+| Unknown | `Published` is Unknown or absent |
+
+Assign, Profiles and Suspend or Resume open dialogs; a failed write stays in
+the dialog with its error. A new assignment is named
+`<offering>.all-consumers` or `<offering>.project.<project>`, and the picker
+leaves out audiences that already hold the offering. The offering and audience
+are immutable and have no edit control. See [provider offerings](provider-offerings.md).
 
 ## Deliberate gaps and decisions
 

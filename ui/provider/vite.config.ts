@@ -44,7 +44,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
         exposes: {
           './CapacityList': './src/pages/capacity-list.tsx',
           './MachineProfileList': './src/pages/machine-profile-list.tsx',
-          './MachineClassList': './src/pages/machine-class-list.tsx',
+          './MachineOfferingList': './src/pages/machine-offering-list.tsx',
           './DeviceInventoryList': './src/pages/device-inventory-list.tsx',
           './InventoryCreatePage': './src/pages/inventory-create.tsx',
           './HardwareCatalog': './src/pages/hardware-catalog.tsx',

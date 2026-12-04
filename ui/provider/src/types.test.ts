@@ -1,12 +1,16 @@
 import {
   capacityState,
   formatConstraint,
+  selectsBeyondPool,
   toMachineCapacity,
+  toMachineOffering,
   toMachineProfile,
+  toOfferingAssignment,
   type RawMachineCapacity,
+  type RawMachineOfferingAssignment,
   type RawMachineProfile,
 } from './types';
-import { FIXTURE_CAPACITIES, fixtureProfiles } from './lib/fixtures';
+import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from './lib/fixtures';
 import { describe, expect, it } from 'vitest';
 
 function bare(spec: Partial<RawMachineCapacity['spec']> = {}): RawMachineCapacity {
@@ -129,5 +133,85 @@ describe('toMachineProfile', () => {
     const profile = toMachineProfile(stale);
     expect(profile.cpu).toBe('Invalid · amd64');
     expect(profile.memory).toBe('Invalid');
+  });
+});
+
+describe('toMachineOffering', () => {
+  it('maps the fixture offering, naming it by its display-name annotation', () => {
+    expect(toMachineOffering(FIXTURE_OFFERINGS[0])).toEqual({
+      name: 'standard-metal',
+      label: 'Standard metal',
+      displayName: 'Standard metal',
+      resourceVersion: '1',
+      allowedProfiles: ['general-purpose-24c-128g'],
+      customProfiles: false,
+      consoleModes: [],
+      powerControl: true,
+      capacityNamespace: 'fleet-provider',
+      capacityPool: 'central-metal',
+      selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'central-metal' } },
+      createdAt: '2026-11-05T12:00:00Z',
+    });
+  });
+
+  it('keeps the resource name as the label, and defaults absent policy to nothing granted', () => {
+    const offering = toMachineOffering({
+      metadata: { name: 'bare' },
+      spec: { profilePolicy: {}, capacity: { machineCapacities: { namespace: 'ns' } } },
+    });
+    expect(offering).toMatchObject({ label: 'bare', displayName: undefined, allowedProfiles: [], customProfiles: false, consoleModes: [], powerControl: false, capacityPool: undefined });
+  });
+
+  it('tells a pool-only selector from one that says more', () => {
+    const pool = { 'fleet.datumapis.com/capacity-pool': 'p' };
+    expect(selectsBeyondPool({ selector: { matchLabels: pool } })).toBe(false);
+    expect(selectsBeyondPool({ selector: undefined })).toBe(false);
+    expect(selectsBeyondPool({ selector: { matchLabels: { ...pool, rack: 'a' } } })).toBe(true);
+    expect(selectsBeyondPool({ selector: { matchExpressions: [{ key: 'gpu', operator: 'Exists' }] } })).toBe(true);
+  });
+});
+
+describe('toOfferingAssignment', () => {
+  const raw = (spec: Partial<RawMachineOfferingAssignment['spec']>, status?: RawMachineOfferingAssignment['status']): RawMachineOfferingAssignment => ({
+    metadata: { name: 'a', generation: 3 },
+    spec: { machineOfferingRef: { name: 'standard-metal' }, audience: { entitledProjects: { enabled: true } }, state: 'Active', ...spec },
+    status,
+  });
+
+  it('maps every consumer project with all profiles when profiles are omitted', () => {
+    expect(toOfferingAssignment(raw({}))).toMatchObject({
+      name: 'a',
+      offering: 'standard-metal',
+      audience: { kind: 'all' },
+      profiles: { mode: 'AllSupported' },
+      state: 'Active',
+      generation: 3,
+      observedGeneration: undefined,
+      delivery: undefined,
+      accepted: { state: 'Unknown' },
+      published: { state: 'Unknown' },
+      revoked: { state: 'Unknown' },
+    });
+  });
+
+  it('maps a named project with selected profiles', () => {
+    const assignment = toOfferingAssignment(
+      raw({ audience: { projectRef: { name: 'project-a' } }, profiles: { mode: 'Selected', allowedProfiles: [{ name: 'small' }, { name: 'large' }] }, state: 'Suspended' })
+    );
+    expect(assignment.audience).toEqual({ kind: 'project', project: 'project-a' });
+    expect(assignment.profiles).toEqual({ mode: 'Selected', profiles: ['small', 'large'] });
+    expect(assignment.state).toBe('Suspended');
+  });
+
+  it('reads AllSupported written explicitly the same as omitted', () => {
+    expect(toOfferingAssignment(raw({ profiles: { mode: 'AllSupported' } })).profiles).toEqual({ mode: 'AllSupported' });
+  });
+
+  it('keeps delivery counts and condition reasons and messages', () => {
+    const assignment = toOfferingAssignment(FIXTURE_ASSIGNMENTS[0]);
+    expect(assignment.delivery).toEqual({ eligible: 2, published: 2 });
+    expect(assignment.observedGeneration).toBe(1);
+    expect(assignment.published).toEqual({ state: 'True', reason: 'Published', message: 'Every eligible project holds the granted class and profiles.' });
+    expect(assignment.revoked).toMatchObject({ state: 'False', reason: 'Active' });
   });
 });

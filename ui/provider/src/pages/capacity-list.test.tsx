@@ -11,7 +11,7 @@ import { openSelect } from '../test/field-select';
 
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof api>('../lib/api');
-  return { ...actual, useMachineCapacities: vi.fn(), useMachineProfiles: vi.fn(), useMachineClasses: vi.fn(), useDeleteMachineCapacity: vi.fn() };
+  return { ...actual, useMachineCapacities: vi.fn(), useMachineProfiles: vi.fn(), useMachineOfferings: vi.fn(), useDeleteMachineCapacity: vi.fn() };
 });
 
 const useCapacitiesMock = vi.mocked(api.useMachineCapacities);
@@ -74,7 +74,7 @@ beforeEach(() => {
   remove.mockReset();
   mockDelete(api.useDeleteMachineCapacity);
   vi.mocked(api.useMachineProfiles).mockReturnValue({ data: [{ name: 'p' }], error: null } as never);
-  vi.mocked(api.useMachineClasses).mockReturnValue({ data: undefined, error: new ApiError(403, 'forbidden') } as never);
+  vi.mocked(api.useMachineOfferings).mockReturnValue({ data: undefined, error: new ApiError(403, 'forbidden') } as never);
 });
 
 describe('CapacityList', () => {
@@ -99,7 +99,7 @@ describe('CapacityList', () => {
     renderPage();
     expect(screen.getByRole('tab', { name: /^Capacity/ })).toHaveTextContent('Capacity3');
     expect(screen.getByRole('tab', { name: /^Profiles/ })).toHaveTextContent('Profiles1');
-    expect(screen.getByRole('tab', { name: /^Classes/ })).toHaveTextContent('Classes?');
+    expect(screen.getByRole('tab', { name: /^Offerings/ })).toHaveTextContent('Offerings?');
     expect(screen.getByRole('tab', { name: /^Inventory/ })).toHaveTextContent(/^Inventory$/);
   });
 
@@ -196,7 +196,7 @@ describe('CapacityList', () => {
     expect(within(row(table, 'unbacked')).queryByRole('link')).toBeNull();
   });
 
-  it('filters to the pool a class links to', () => {
+  it('filters to the pool an offering links to', () => {
     const base = toMachineCapacity(FIXTURE_CAPACITIES[0]);
     mockResult({ data: [...FIXTURE_CAPACITIES.map(toMachineCapacity), { ...base, name: 'other-pool', pool: 'edge-metal' }, { ...base, name: 'other-namespace', namespace: 'default' }] });
     renderPage('/plugins/metal-datumapis-com?namespace=fleet-provider&pool=central-metal');

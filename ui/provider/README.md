@@ -30,10 +30,22 @@ Operations in the navigation. The page has four tabs:
   See [reserved capacity](../../docs/development/device-custody.md#reserved-capacity-and-allocation-only-binding).
 - **Profiles** (`profiles`) lists MachineProfiles and creates new ones. A
   profile can't be changed after it is created, so there is no edit.
-- **Classes** (`classes`) lists MachineClasses and creates new ones: the
-  profiles a class allows, the namespace and capacity-pool label of the
-  MachineCapacities that serve it, and whether consumers get power control. Custom
-  profiles and console access stay off.
+- **Offerings** (`offerings`) lists the provider's MachineOfferings
+  (`provider.metal.datumapis.com`) by display name: the pool that serves each,
+  with live available / in-pool counts, its profiles and its access. Create
+  and Edit set the display name, profiles, pool and power control; custom
+  profiles and console access stay off on create and are left as they are on
+  edit. An edit is a merge patch guarded by the version read. Below them,
+  **Assignments** lists every MachineOfferingAssignment: the offering, who has
+  it (All consumer projects, or "organization / project"), its profiles (All,
+  or the selected ones), its state, and one status badge from its `Accepted`,
+  `Revoked` and `Published` conditions and delivery counts, with the reason as
+  the tooltip. **Assign** on an offering picks all consumers or a project from
+  the Reserve dialog's picker, and all or some of the offering's profiles.
+  Rows change profiles, suspend or resume (`spec.state`), or delete; the
+  offering and audience are immutable, so nothing edits them. Consumer
+  MachineClasses are the publisher's views and are not shown or written here.
+  See [provider offerings](../../docs/development/provider-offerings.md).
 - **Inventory** (`inventory`) is a hardware directory, starting with
   Devices rather than installation claims. Nine static searchable categories cover
   Devices, Operational sites, Facilities, Racks, Claims, Cables, Power feeds,
@@ -61,10 +73,13 @@ Operations in the navigation. The page has four tabs:
   direct API operations. Records are not managed through Git. See the
   [Site–Facility contract](../../docs/development/site-facility-relationship.md).
 
-The portal proxy forwards the staff member's own token, so creating capacity,
-profiles and classes needs a Bare Metal role with `machinecapacities.create`,
-`machineprofiles.create` and `machineclasses.create` in the provider project,
-such as `metal.datumapis.com-provider`. The Inventory tab needs list access to
+The portal proxy forwards the staff member's own token, so creating capacity
+and profiles needs a Bare Metal role with `machinecapacities.create` and
+`machineprofiles.create` in the provider project, and Offerings needs
+`list`, `create`, `patch` and `delete` on
+`provider.metal.datumapis.com/machineofferings` and
+`machineofferingassignments` there; `metal.datumapis.com-provider` grants all
+of them. The Inventory tab needs list access to
 the six physical kinds and observational Sites in `fleet.datumapis.com`, which
 `fleet.datumapis.com-inventory-viewer` grants; metal roles grant no inventory
 access. Capacity registration additionally requires current named Device read
@@ -102,9 +117,11 @@ fixture build replaces every API read with synthetic data:
 
 - `useMachineCapacities` returns the MachineCapacities in `src/lib/fixtures.ts`:
   one free, one allocated and one just enrolled, following Fleet's standalone
-  fixtures and the statuses its standalone runner writes. Profiles and classes
-  start with the standalone fixture's; ones you create stay in memory until
-  the page reloads.
+  fixtures and the statuses its standalone runner writes. Profiles and
+  offerings start with the standalone fixture's, with one assignment to every
+  consumer and one suspended assignment to a named project; ones you create
+  or change stay in memory until the page reloads. Fixture builds list no
+  consumer projects to assign to.
 - `useInventory` returns the preview dataset in `src/lib/inventory-fixtures.ts`:
   one facility with three 42U racks, about fifteen Devices (1U and 2U servers,
   a 48+8-port leaf mounted reversed, a half-depth rear patch panel, a PDU on a

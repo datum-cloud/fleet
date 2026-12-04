@@ -174,12 +174,15 @@ export const fixtureMachines = {
   },
 };
 
-// A consumer project's catalog: standard-metal published from datum-cloud
-// with two profiles, and a second class whose publication has not resolved.
+// A consumer project's catalog: standard-metal published from the provider
+// project with two profiles, and a second class whose publication has not
+// resolved.
+const PUBLISHER = { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'datum-cloud' };
+
 export const FIXTURE_CLASSES: RawMachineClass[] = [
   {
     metadata: { name: 'standard-metal' },
-    spec: { source: { project: 'datum-cloud', name: 'standard-metal' } },
+    spec: { source: { publisherRef: PUBLISHER, machineOfferingRef: { name: 'standard-metal' } } },
     status: {
       evaluatedRevision: 'class-revision-example',
       resolvedClass: {
@@ -194,7 +197,7 @@ export const FIXTURE_CLASSES: RawMachineClass[] = [
   },
   {
     metadata: { name: 'high-memory-metal' },
-    spec: { source: { project: 'datum-cloud', name: 'high-memory-metal' } },
+    spec: { source: { publisherRef: PUBLISHER, machineOfferingRef: { name: 'high-memory-metal' } } },
     status: { conditions: [{ type: 'SourceResolved', status: 'Unknown' }] },
   },
 ];

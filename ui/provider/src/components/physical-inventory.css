@@ -506,7 +506,7 @@
 .inventory-dense-table tr[data-attention="unavailable"] > td:first-child { box-shadow:inset 3px 0 var(--warning,#d97706); }
 .inventory-dense-table td[data-single] { color:var(--warning,#b45309); font-weight:500; }
 
-/* Capacity, Profiles and Classes: one tab row for every Bare Metal tab, one-line rows, and a state word coloured only when it needs attention. */
+/* Capacity, Profiles and Offerings: one tab row for every Bare Metal tab, one-line rows, and a state word coloured only when it needs attention. */
 .fleet-tab-row { display:flex; flex-wrap:wrap; align-items:flex-end; justify-content:space-between; gap:8px; min-height:40px; border-bottom:1px solid var(--border); }
 .fleet-tab-row > :first-child { min-width:0; max-width:100%; overflow-x:auto; }
 @media (max-width:480px) { .fleet-tab-row [role="tablist"] { gap:16px; } }

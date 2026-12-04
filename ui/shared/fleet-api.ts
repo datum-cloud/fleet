@@ -66,7 +66,7 @@ export interface Hardware {
   interfaces?: { name: string; type?: string; speed?: string }[];
 }
 
-// ---- MachineClass (cluster-scoped) ----
+// ---- MachineClass (cluster-scoped, consumer projects only) ----
 
 export interface ProfilePolicy {
   allowedProfiles?: LocalReference[];
@@ -78,21 +78,64 @@ export interface AccessPolicy {
   powerControl?: boolean;
 }
 
+/**
+ * A consumer project's published view of one provider MachineOffering. The
+ * provider's publisher writes it; the spec only names the offering, and the
+ * status carries what this project may acquire through it.
+ */
 export interface MachineClass {
   metadata: ObjectMeta;
   spec?: {
-    /** Set on a consumer project's class that publishes a provider's class. */
-    source?: { project: string; name: string };
-    profilePolicy?: ProfilePolicy;
-    access?: AccessPolicy;
-    /** Set on the provider's class: where its MachineCapacities live. */
-    capacity?: {
-      machineCapacities: { namespace: string; selector?: LabelSelector };
-    };
+    source?: { publisherRef: TypedLocalReference; machineOfferingRef: LocalReference };
   };
   status?: {
     evaluatedRevision?: string;
     resolvedClass?: { profilePolicy?: ProfilePolicy; access?: AccessPolicy };
+    /** SourceResolved. */
+    conditions?: Condition[];
+  };
+}
+
+// ---- provider.metal.datumapis.com (cluster-scoped, provider project only) ----
+//
+// Transcribed from internal/api/provider/v1alpha1/types.go and
+// config/base/crd/provider.metal.datumapis.com.yaml.
+
+export const PROVIDER_METAL_API_GROUP = 'provider.metal.datumapis.com';
+
+/** The provider's definition of a class. It has no status. */
+export interface MachineOffering {
+  apiVersion?: string;
+  kind?: string;
+  metadata: ObjectMeta;
+  spec: {
+    profilePolicy: ProfilePolicy;
+    access?: AccessPolicy;
+    /** Fleet's supply selection; never published to a consumer. */
+    capacity: { machineCapacities: { namespace: string; selector?: LabelSelector } };
+  };
+}
+
+export type AssignmentProfileMode = 'AllSupported' | 'Selected';
+export type AssignmentState = 'Active' | 'Suspended';
+
+/** Grants one offering to an audience. The offering and the audience are immutable. */
+export interface MachineOfferingAssignment {
+  apiVersion?: string;
+  kind?: string;
+  metadata: ObjectMeta & { generateName?: string };
+  spec: {
+    machineOfferingRef: LocalReference;
+    /** Omitted means AllSupported. Selected needs a nonempty list; AllSupported forbids one. */
+    profiles?: { mode: AssignmentProfileMode; allowedProfiles?: LocalReference[] };
+    /** Exactly one of the two. */
+    audience: { entitledProjects?: { enabled: true }; projectRef?: LocalReference };
+    state: AssignmentState;
+  };
+  status?: {
+    observedGeneration?: number;
+    delivery?: { eligibleProjects: number; publishedProjects: number };
+    /** Accepted, Published and Revoked. */
     conditions?: Condition[];
   };
 }

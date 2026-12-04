@@ -169,29 +169,25 @@ export interface CatalogOffering {
   profiles: CatalogProfile[];
 }
 
-// A published class (spec.source set) is only usable once Fleet resolves it
-// into status.resolvedClass. The provider project's own class needs no
-// resolution, so its spec policy stands in until status catches up.
+// Every class is the provider publisher's view of an offering, and is only
+// usable once the publisher writes status.resolvedClass.
 export function toCatalogOffering(
   raw: RawMachineClass,
   profiles: RawMachineProfile[]
 ): CatalogOffering {
   const conditions = raw.status?.conditions ?? [];
-  const source = raw.spec?.source;
   const resolved = raw.status?.resolvedClass;
-  const policy = resolved?.profilePolicy ?? (source ? undefined : raw.spec?.profilePolicy);
-  const access = resolved?.access ?? (source ? undefined : raw.spec?.access);
+  const policy = resolved?.profilePolicy;
+  const access = resolved?.access;
 
-  const failed = [source ? 'SourceResolved' : 'Accepted']
-    .map((type) => findCondition(conditions, type))
-    .find((c) => c?.status === 'False');
+  const failed = findCondition(conditions, 'SourceResolved')?.status === 'False';
   const available = !!policy && !failed;
 
   const byName = new Map(profiles.map((p) => [p.metadata.name, p]));
   return {
     className: raw.metadata.name,
     available,
-    failed: !!failed,
+    failed,
     powerControl: !!access?.powerControl,
     profiles: (policy?.allowedProfiles ?? []).map(({ name }) => {
       const profile = byName.get(name);

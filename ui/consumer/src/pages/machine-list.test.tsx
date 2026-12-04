@@ -176,7 +176,7 @@ describe('MachineList', () => {
 
   it('says why a class can not be deployed from yet', () => {
     const [cls] = FIXTURE_CLASSES;
-    const pending = { ...cls, spec: { source: { project: 'datum-cloud', name: 'central-metal' } }, status: {} };
+    const pending = { ...cls, spec: { source: { publisherRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'datum-cloud' }, machineOfferingRef: { name: 'central-metal' } } }, status: {} };
     vi.mocked(api.useCatalog).mockReturnValue({ data: toCatalog([pending], FIXTURE_PROFILES) } as never);
     mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
     renderPage();
@@ -190,7 +190,7 @@ describe('MachineList', () => {
   it('never shows a class condition message or the provider project', () => {
     const failed = {
       metadata: { name: 'broken-metal' },
-      spec: { source: { project: 'provider-project', name: 'broken-metal' } },
+      spec: { source: { publisherRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'provider-project' }, machineOfferingRef: { name: 'broken-metal' } } },
       status: { conditions: [{ type: 'SourceResolved', status: 'False' as const, reason: 'NotFound', message: 'Not published to tenant-b.' }] },
     };
     vi.mocked(api.useCatalog).mockReturnValue({ data: toCatalog([...FIXTURE_CLASSES, failed], FIXTURE_PROFILES) } as never);

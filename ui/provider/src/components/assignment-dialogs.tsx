@@ -1,0 +1,217 @@
+import type { AssignmentRow } from './assignment-table';
+import { keepOpen } from './offering-dialog';
+import type { ShownOffering } from './offering-table';
+import { PLUGIN_ID, PROVIDER_PROJECT, useCreateOfferingAssignment, usePatchOfferingAssignment } from '../lib/api';
+import {
+  ALL_CONSUMERS,
+  ALL_CONSUMERS_LABEL,
+  audienceFromValue,
+  audienceValue,
+  profilesPatch,
+  restriction,
+  statePatch,
+  toRawAssignment,
+} from '../lib/offerings';
+import { customerProjects, useProjectLabels } from '../lib/reservation';
+import type { OfferingAssignment } from '../types';
+import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
+import { Checkbox } from '@datum-cloud/datum-ui/checkbox';
+import { Form } from '@datum-cloud/datum-ui/form';
+import { ConformAdapter } from '@datum-cloud/datum-ui/form/adapters/conform';
+import { Label } from '@datum-cloud/datum-ui/label';
+import { Text } from '@datum-cloud/datum-ui/typography';
+import { useQuery } from '@tanstack/react-query';
+import { z } from 'zod';
+
+const DIALOG_CLASS = 'w-full focus:ring-0 focus:outline-none sm:max-w-lg';
+const CHOOSE_PROFILE = 'Choose at least one profile.';
+
+const profileFields = {
+  mode: z.enum(['AllSupported', 'Selected']),
+  profiles: z.array(z.string()).optional(),
+};
+const needsProfiles = (values: { mode: string; profiles?: string[] }) => values.mode !== 'Selected' || (values.profiles?.length ?? 0) > 0;
+
+export const profilesSchema = z.object(profileFields).refine(needsProfiles, { path: ['profiles'], message: CHOOSE_PROFILE });
+export const addAssignmentSchema = z
+  .object({ audience: z.string({ error: 'Choose who gets it.' }).min(1, 'Choose who gets it.'), ...profileFields })
+  .refine(needsProfiles, { path: ['profiles'], message: CHOOSE_PROFILE });
+
+function ErrorAlert({ error }: { error: Error | null | undefined }) {
+  return error ? (
+    <Alert variant="destructive">
+      <AlertDescription>{error.message}</AlertDescription>
+    </Alert>
+  ) : null;
+}
+
+// All, or a choice among the profiles the offering supports. A selected
+// profile the offering has since dropped stays listed so it can be removed.
+function ProfileFields({ supported, selected = [] }: { supported: string[]; selected?: string[] }) {
+  const names = [...new Set([...supported, ...selected])].sort();
+  return (
+    <>
+      <Form.Field name="mode" label="Profiles" required>
+        <Form.Select>
+          <Form.SelectItem value="AllSupported">All</Form.SelectItem>
+          <Form.SelectItem value="Selected">Selected</Form.SelectItem>
+        </Form.Select>
+      </Form.Field>
+      <Form.When field="mode" is="Selected">
+        <Form.Field name="profiles">
+          <div className="flex flex-col gap-2" data-testid="fleet-plugin-assignment-profiles">
+            {names.map((name) => (
+              <Label key={name} className="flex items-center gap-2">
+                <Checkbox name="profiles" value={name} defaultChecked={selected.includes(name)} />
+                <Text weight="medium">{name}</Text>
+                {!supported.includes(name) && <Text textColor="muted">Not offered</Text>}
+              </Label>
+            ))}
+          </div>
+        </Form.Field>
+      </Form.When>
+    </>
+  );
+}
+
+/**
+ * Grants one offering to every consumer project or to one project, picked
+ * from the projects that consume Metal now, as the Reserve dialog does. An
+ * audience that already holds an assignment of this offering is not offered.
+ */
+export function AddAssignmentDialog({
+  offering,
+  assignments,
+  onClose,
+}: {
+  offering: ShownOffering | undefined;
+  assignments: OfferingAssignment[];
+  onClose: () => void;
+}) {
+  const projects = useQuery({ queryKey: [PLUGIN_ID, 'metal-customers', PROVIDER_PROJECT], queryFn: customerProjects, enabled: !!offering, retry: false });
+  const label = useProjectLabels(projects.data ?? []);
+  const mutation = useCreateOfferingAssignment();
+  const taken = new Set(assignments.filter((a) => a.offering === offering?.name).map((a) => audienceValue(a.audience)));
+  const choices = [...(projects.data ?? [])].filter((name) => !taken.has(name)).sort((a, b) => label(a).localeCompare(label(b)));
+  const close = () => {
+    mutation.reset();
+    onClose();
+  };
+  return (
+    <ConformAdapter>
+      <Form.Dialog
+        key={offering?.name}
+        open={!!offering}
+        onOpenChange={(open) => !open && close()}
+        title={`Assign ${offering?.shown ?? ''}`}
+        schema={addAssignmentSchema}
+        defaultValues={{ mode: 'AllSupported' }}
+        onSubmit={async (values) => {
+          if (offering) await mutation.mutateAsync(toRawAssignment(offering.name, audienceFromValue(values.audience), restriction(values.mode, values.profiles)));
+        }}
+        onError={keepOpen}
+        loading={mutation.isPending}
+        submitText="Assign"
+        submitTextLoading="Assigning..."
+        className={DIALOG_CLASS}>
+        <div className="space-y-4 px-5" data-testid="fleet-plugin-assignment-form">
+          <ErrorAlert error={mutation.error ?? projects.error} />
+          <Form.Field name="audience" label="Project" required>
+            <Form.Select placeholder={projects.isPending ? 'Loading…' : 'Choose who gets it'}>
+              {!taken.has(ALL_CONSUMERS) && <Form.SelectItem value={ALL_CONSUMERS}>{ALL_CONSUMERS_LABEL}</Form.SelectItem>}
+              {choices.map((name) => (
+                <Form.SelectItem key={name} value={name}>
+                  {label(name)}
+                </Form.SelectItem>
+              ))}
+            </Form.Select>
+          </Form.Field>
+          {offering && <ProfileFields supported={offering.allowedProfiles} />}
+        </div>
+      </Form.Dialog>
+    </ConformAdapter>
+  );
+}
+
+/** Changes which of the offering's profiles an assignment grants. The offering and audience are fixed. */
+export function AssignmentProfilesDialog({
+  assignment,
+  supported,
+  onClose,
+}: {
+  assignment: AssignmentRow | undefined;
+  /** The offering's profiles; empty when the offering is missing. */
+  supported: string[];
+  onClose: () => void;
+}) {
+  const mutation = usePatchOfferingAssignment();
+  const selected = assignment?.profiles.mode === 'Selected' ? assignment.profiles.profiles : [];
+  const close = () => {
+    mutation.reset();
+    onClose();
+  };
+  return (
+    <ConformAdapter>
+      <Form.Dialog
+        key={`${assignment?.name}/${assignment?.generation}`}
+        open={!!assignment}
+        onOpenChange={(open) => !open && close()}
+        title={`Profiles for ${assignment?.audienceText ?? ''}`}
+        description={assignment?.offeringLabel}
+        schema={profilesSchema}
+        defaultValues={{ mode: assignment?.profiles.mode ?? 'AllSupported' }}
+        onSubmit={async (values) => {
+          if (assignment) await mutation.mutateAsync({ name: assignment.name, patch: profilesPatch(restriction(values.mode, values.profiles)) });
+        }}
+        onError={keepOpen}
+        loading={mutation.isPending}
+        submitText="Save"
+        submitTextLoading="Saving..."
+        className={DIALOG_CLASS}>
+        <div className="space-y-4 px-5" data-testid="fleet-plugin-assignment-profiles-form">
+          <ErrorAlert error={mutation.error} />
+          {assignment && <ProfileFields supported={supported} selected={selected} />}
+        </div>
+      </Form.Dialog>
+    </ConformAdapter>
+  );
+}
+
+/** Suspends an Active assignment or resumes a Suspended one. Existing machines are unaffected either way. */
+export function AssignmentStateDialog({ assignment, onClose }: { assignment: AssignmentRow | undefined; onClose: () => void }) {
+  const mutation = usePatchOfferingAssignment();
+  const next = assignment?.state === 'Suspended' ? 'Active' : 'Suspended';
+  const verb = next === 'Active' ? 'Resume' : 'Suspend';
+  const close = () => {
+    mutation.reset();
+    onClose();
+  };
+  return (
+    <ConformAdapter>
+      <Form.Dialog
+        key={assignment?.name}
+        open={!!assignment}
+        onOpenChange={(open) => !open && close()}
+        title={`${verb} ${assignment?.offeringLabel ?? ''} for ${assignment?.audienceText ?? ''}?`}
+        schema={z.object({})}
+        onSubmit={async () => {
+          if (assignment) await mutation.mutateAsync({ name: assignment.name, patch: statePatch(next) });
+        }}
+        onError={keepOpen}
+        loading={mutation.isPending}
+        submitType={next === 'Suspended' ? 'danger' : 'primary'}
+        submitText={verb}
+        submitTextLoading="Saving..."
+        className={DIALOG_CLASS}>
+        <div className="space-y-4 px-5" data-testid="fleet-plugin-assignment-state-form">
+          <ErrorAlert error={mutation.error} />
+          {next === 'Suspended' && (
+            <Text as="p" textColor="muted">
+              It grants no new machines. Existing machines keep running.
+            </Text>
+          )}
+        </div>
+      </Form.Dialog>
+    </ConformAdapter>
+  );
+}

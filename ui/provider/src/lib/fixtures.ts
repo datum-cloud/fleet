@@ -1,7 +1,7 @@
 import { ApiError } from './api';
 import type { RawDevice, RawDeviceClaim } from '../inventory';
 import type { PhysicalRecord } from '../../../shared/fleet-api';
-import type { RawMachineCapacity, RawMachineClass, RawMachineProfile } from '../types';
+import type { RawMachineCapacity, RawMachineOffering, RawMachineOfferingAssignment, RawMachineProfile } from '../types';
 
 // Synthetic MachineCapacities used while the Fleet API cannot be read
 // (VITE_FLEET_FIXTURES=true). The namespace, pool label and provider come from
@@ -114,17 +114,24 @@ export const fixtureProfiles = {
     remove(profiles, 'machineprofiles', name, (p) => p.metadata.name === name),
 };
 
-// The standalone fixture's class, accepted by Fleet. Created classes are kept
-// in memory like profiles, and have no status until Fleet evaluates them.
-const classes: RawMachineClass[] = [
+// The standalone fixture's offering, granted to every consumer and to one
+// named project with a narrower, suspended grant. Created and edited
+// offerings and assignments are kept in memory like profiles; a new
+// assignment has no status until Fleet evaluates it.
+const offerings: RawMachineOffering[] = [
   {
-    metadata: { name: 'standard-metal', creationTimestamp: '2026-11-05T12:00:00Z' },
+    metadata: {
+      name: 'standard-metal',
+      resourceVersion: '1',
+      annotations: { 'kubernetes.io/display-name': 'Standard metal' },
+      creationTimestamp: '2026-11-05T12:00:00Z',
+    },
     spec: {
       profilePolicy: {
         allowedProfiles: [{ name: 'general-purpose-24c-128g' }],
         customProfiles: { enabled: false },
       },
-      access: { consoleModes: [], powerControl: false },
+      access: { consoleModes: [], powerControl: true },
       capacity: {
         machineCapacities: {
           namespace: 'fleet-provider',
@@ -132,29 +139,94 @@ const classes: RawMachineClass[] = [
         },
       },
     },
+  },
+];
+
+const condition = (type: string, status: 'True' | 'False', reason: string, message: string) => ({ type, status, reason, message, observedGeneration: 1 });
+
+const assignments: RawMachineOfferingAssignment[] = [
+  {
+    metadata: { name: 'standard-metal.all-consumers', generation: 1, creationTimestamp: '2026-11-05T12:00:00Z' },
+    spec: { machineOfferingRef: { name: 'standard-metal' }, audience: { entitledProjects: { enabled: true } }, state: 'Active' },
     status: {
-      evaluatedRevision: 'class-revision-example',
-      conditions: [{ type: 'Accepted', status: 'True' }],
+      observedGeneration: 1,
+      delivery: { eligibleProjects: 2, publishedProjects: 2 },
+      conditions: [
+        condition('Accepted', 'True', 'Valid', 'The assignment is valid against its offering.'),
+        condition('Revoked', 'False', 'Active', 'The assignment grants acquisition to its audience.'),
+        condition('Published', 'True', 'Published', 'Every eligible project holds the granted class and profiles.'),
+      ],
+    },
+  },
+  {
+    metadata: { name: 'standard-metal.project.example-project', generation: 2, creationTimestamp: '2026-11-06T12:00:00Z' },
+    spec: {
+      machineOfferingRef: { name: 'standard-metal' },
+      profiles: { mode: 'Selected', allowedProfiles: [{ name: 'general-purpose-24c-128g' }] },
+      audience: { projectRef: { name: 'example-project' } },
+      state: 'Suspended',
+    },
+    status: {
+      observedGeneration: 2,
+      delivery: { eligibleProjects: 1, publishedProjects: 0 },
+      conditions: [
+        { ...condition('Accepted', 'True', 'Valid', 'The assignment is valid against its offering.'), observedGeneration: 2 },
+        { ...condition('Revoked', 'True', 'Suspended', 'The assignment is suspended and grants no new acquisition. Existing allocations are unaffected.'), observedGeneration: 2 },
+        { ...condition('Published', 'False', 'Revoked', 'The assignment contributes no access, so it publishes nothing.'), observedGeneration: 2 },
+      ],
     },
   },
 ];
 
-export const fixtureClasses = {
-  list: (): RawMachineClass[] => [...classes],
-  create: (machineClass: RawMachineClass): RawMachineClass => {
-    if (classes.some((c) => c.metadata.name === machineClass.metadata.name)) {
-      throw new ApiError(409, `machineclasses "${machineClass.metadata.name}" already exists`);
-    }
-    const created = {
-      ...machineClass,
-      metadata: { ...machineClass.metadata, creationTimestamp: new Date().toISOString() },
-    };
-    classes.push(created);
-    return created;
-  },
-  delete: (name: string): void =>
-    remove(classes, 'machineclasses', name, (c) => c.metadata.name === name),
-};
+// RFC 7386: null removes a key, objects merge, anything else replaces.
+function mergePatch(target: unknown, patch: unknown): unknown {
+  if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) return patch;
+  const result: Record<string, unknown> = target && typeof target === 'object' && !Array.isArray(target) ? { ...(target as Record<string, unknown>) } : {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === null) delete result[key];
+    else result[key] = mergePatch(result[key], value);
+  }
+  return result;
+}
+
+function store<T extends { metadata: { name: string; resourceVersion?: string; generation?: number; creationTimestamp?: string } }>(records: T[], resource: string) {
+  const find = (name: string) => {
+    const index = records.findIndex((r) => r.metadata.name === name);
+    if (index === -1) throw new ApiError(404, `${resource} "${name}" not found`);
+    return index;
+  };
+  return {
+    list: (): T[] => [...records],
+    create: (record: T): T => {
+      if (records.some((r) => r.metadata.name === record.metadata.name)) {
+        throw new ApiError(409, `${resource} "${record.metadata.name}" already exists`);
+      }
+      const created = { ...record, metadata: { ...record.metadata, resourceVersion: '1', generation: 1, creationTimestamp: new Date().toISOString() } };
+      records.push(created);
+      return created;
+    },
+    patch: (name: string, patch: { metadata?: { resourceVersion?: string } }): T => {
+      const index = find(name);
+      const current = records[index];
+      const expected = patch.metadata?.resourceVersion;
+      if (expected && expected !== current.metadata.resourceVersion) {
+        throw new ApiError(409, `the object has been modified; please apply your changes to the latest version and try again`);
+      }
+      const patched = mergePatch(current, patch) as T;
+      const version = String(Number(current.metadata.resourceVersion ?? '1') + 1);
+      records[index] = { ...patched, metadata: { ...patched.metadata, resourceVersion: version, generation: (current.metadata.generation ?? 1) + 1 } };
+      return records[index];
+    },
+    delete: (name: string): void => {
+      records.splice(find(name), 1);
+    },
+  };
+}
+
+export const FIXTURE_OFFERINGS = offerings.map((o) => structuredClone(o));
+export const FIXTURE_ASSIGNMENTS = assignments.map((a) => structuredClone(a));
+export const fixtureOfferings = store(offerings, 'machineofferings');
+export const fixtureAssignments = store(assignments, 'machineofferingassignments');
 
 // Synthetic inventory: two planned slots, one with a registered Device whose
 // NIC MACs are not yet mapped to ports, plus a Device whose claim is missing.

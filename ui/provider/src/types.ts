@@ -3,15 +3,20 @@
 
 import { findCondition, type Condition } from '../../shared/conditions';
 import { formatConstraint, summarizeProfile, type ProfileSummary } from '../../shared/profile-summary';
+import { displayLabel } from './lib/display-names';
 import type {
+  AssignmentState,
+  LabelSelector,
   List,
   MachineCapacity as RawMachineCapacity,
-  MachineClass as RawMachineClass,
+  MachineOffering as RawMachineOffering,
+  MachineOfferingAssignment as RawMachineOfferingAssignment,
   MachineProfile as RawMachineProfile,
 } from '../../shared/fleet-api';
 
-export type { Condition, RawMachineCapacity, RawMachineClass, RawMachineProfile };
-export type RawMachineClassList = List<RawMachineClass>;
+export type { AssignmentState, Condition, RawMachineCapacity, RawMachineOffering, RawMachineOfferingAssignment, RawMachineProfile };
+export type RawMachineOfferingList = List<RawMachineOffering>;
+export type RawMachineOfferingAssignmentList = List<RawMachineOfferingAssignment>;
 export type RawMachineCapacityList = List<RawMachineCapacity>;
 export type RawMachineProfileList = List<RawMachineProfile>;
 
@@ -124,35 +129,101 @@ export function toMachineProfile(raw: RawMachineProfile): MachineProfile {
   };
 }
 
-// ---- MachineClass ----
+// ---- MachineOffering ----
 
-export interface MachineClass {
+export const DISPLAY_NAME_ANNOTATION = 'kubernetes.io/display-name';
+
+export interface MachineOffering {
   name: string;
-  /** A class published from another project; staff rarely see these here. */
-  source?: { project: string; name: string };
+  /** How people read it: its recorded display name, or its resource name. */
+  label: string;
+  /** The display-name annotation as written, which the form edits. */
+  displayName?: string;
+  resourceVersion?: string;
   allowedProfiles: string[];
   customProfiles: boolean;
-  /** The MachineCapacities namespace and the capacity pool label value the class selects. */
+  consoleModes: string[];
+  powerControl: boolean;
+  /** The MachineCapacities namespace and the capacity pool label value the offering selects. */
   capacityNamespace?: string;
   capacityPool?: string;
-  powerControl: boolean;
-  accepted: ConditionSummary;
+  /** The selector as written, which may say more than the pool label. */
+  selector?: LabelSelector;
   createdAt?: string;
 }
 
-export function toMachineClass(raw: RawMachineClass): MachineClass {
-  const spec = raw.spec ?? {};
-  const capacities = spec.capacity?.machineCapacities;
-  const pool = capacities?.selector?.matchLabels?.[CAPACITY_POOL_LABEL];
+export function toMachineOffering(raw: RawMachineOffering): MachineOffering {
+  const capacities = raw.spec?.capacity?.machineCapacities;
   return {
     name: raw.metadata.name,
-    source: spec.source && { project: spec.source.project, name: spec.source.name },
-    allowedProfiles: (spec.profilePolicy?.allowedProfiles ?? []).map((p) => p.name),
-    customProfiles: !!spec.profilePolicy?.customProfiles?.enabled,
+    label: displayLabel({ metadata: raw.metadata }),
+    displayName: raw.metadata.annotations?.[DISPLAY_NAME_ANNOTATION]?.trim() || undefined,
+    resourceVersion: raw.metadata.resourceVersion,
+    allowedProfiles: (raw.spec?.profilePolicy?.allowedProfiles ?? []).map((p) => p.name),
+    customProfiles: !!raw.spec?.profilePolicy?.customProfiles?.enabled,
+    consoleModes: raw.spec?.access?.consoleModes ?? [],
+    powerControl: !!raw.spec?.access?.powerControl,
     capacityNamespace: capacities?.namespace,
-    capacityPool: pool,
-    powerControl: !!spec.access?.powerControl,
-    accepted: summarize(raw.status?.conditions ?? [], 'Accepted'),
+    capacityPool: capacities?.selector?.matchLabels?.[CAPACITY_POOL_LABEL],
+    selector: capacities?.selector,
     createdAt: raw.metadata.creationTimestamp,
+  };
+}
+
+/** True when the selector constrains anything besides the pool label, which the form cannot show. */
+export function selectsBeyondPool(offering: Pick<MachineOffering, 'selector'>): boolean {
+  const { matchLabels = {}, matchExpressions = [] } = offering.selector ?? {};
+  return matchExpressions.length > 0 || Object.keys(matchLabels).some((key) => key !== CAPACITY_POOL_LABEL);
+}
+
+// ---- MachineOfferingAssignment ----
+
+export type Audience = { kind: 'all' } | { kind: 'project'; project: string };
+export type ProfileRestriction = { mode: 'AllSupported' } | { mode: 'Selected'; profiles: string[] };
+
+export interface AssignmentCondition extends ConditionSummary {
+  message?: string;
+}
+
+export interface OfferingAssignment {
+  name: string;
+  offering: string;
+  audience: Audience;
+  profiles: ProfileRestriction;
+  state: AssignmentState;
+  generation?: number;
+  observedGeneration?: number;
+  delivery?: { eligible: number; published: number };
+  accepted: AssignmentCondition;
+  revoked: AssignmentCondition;
+  published: AssignmentCondition;
+  createdAt?: string;
+}
+
+function condition(conditions: Condition[], type: string): AssignmentCondition {
+  const c = findCondition(conditions, type);
+  return { state: c?.status ?? 'Unknown', reason: c?.reason, message: c?.message };
+}
+
+export function toOfferingAssignment(raw: RawMachineOfferingAssignment): OfferingAssignment {
+  const { spec, status, metadata } = raw;
+  const conditions = status?.conditions ?? [];
+  const project = spec.audience?.projectRef?.name;
+  return {
+    name: metadata.name,
+    offering: spec.machineOfferingRef.name,
+    audience: project ? { kind: 'project', project } : { kind: 'all' },
+    profiles:
+      spec.profiles?.mode === 'Selected'
+        ? { mode: 'Selected', profiles: (spec.profiles.allowedProfiles ?? []).map((p) => p.name) }
+        : { mode: 'AllSupported' },
+    state: spec.state === 'Suspended' ? 'Suspended' : 'Active',
+    generation: metadata.generation,
+    observedGeneration: status?.observedGeneration,
+    delivery: status?.delivery && { eligible: status.delivery.eligibleProjects, published: status.delivery.publishedProjects },
+    accepted: condition(conditions, 'Accepted'),
+    revoked: condition(conditions, 'Revoked'),
+    published: condition(conditions, 'Published'),
+    createdAt: metadata.creationTimestamp,
   };
 }

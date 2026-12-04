@@ -116,21 +116,20 @@ describe('toCatalogOffering', () => {
     expect(offering.profiles).toEqual([]);
   });
 
-  it("reads the project's own class from its spec", () => {
+  it('ignores anything but the resolved status', () => {
     const offering = toCatalogOffering(
       {
         metadata: { name: 'standard-metal' },
-        spec: { profilePolicy: { allowedProfiles: [{ name: profile.metadata.name }] } },
+        spec: { profilePolicy: { allowedProfiles: [{ name: profile.metadata.name }] } } as never,
       },
       [profile]
     );
-    expect(offering.available).toBe(true);
-    expect(offering.profiles[0]).toMatchObject({ published: true, cpu: '24 cores · amd64' });
+    expect(offering).toMatchObject({ available: false, failed: false, profiles: [] });
   });
 
   it('marks an allowed profile that is missing from the project', () => {
     const offering = toCatalogOffering(
-      { metadata: { name: 'c' }, spec: { profilePolicy: { allowedProfiles: [{ name: 'gone' }] } } },
+      { metadata: { name: 'c' }, status: { resolvedClass: { profilePolicy: { allowedProfiles: [{ name: 'gone' }] } } } },
       []
     );
     expect(offering.profiles[0]).toMatchObject({ name: 'gone', published: false });
@@ -140,7 +139,7 @@ describe('toCatalogOffering', () => {
     const offering = toCatalogOffering(
       {
         metadata: { name: 'c' },
-        spec: { source: { project: 'datum-cloud', name: 'c' } },
+        spec: { source: { publisherRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'example-provider' }, machineOfferingRef: { name: 'c' } } },
         status: {
           conditions: [{ type: 'SourceResolved', status: 'False', reason: 'NotFound', message: 'No such class.' }],
         },

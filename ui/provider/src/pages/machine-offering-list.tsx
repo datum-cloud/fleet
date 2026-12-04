@@ -1,0 +1,142 @@
+import { AddAssignmentDialog, AssignmentProfilesDialog, AssignmentStateDialog } from '../components/assignment-dialogs';
+import { AssignmentTable, assignmentRows, type AssignmentRow } from '../components/assignment-table';
+import { DeleteDialog } from '../components/delete-dialog';
+import { FleetPage } from '../components/fleet-page';
+import { CreateOfferingDialog, EditOfferingDialog } from '../components/offering-dialog';
+import { OfferingTable, shownOfferings, type ShownOffering } from '../components/offering-table';
+import { ErrorOrRestrictedState, LoadingState } from '../components/states';
+import {
+  PROVIDER_PROJECT,
+  useDeleteMachineOffering,
+  useDeleteOfferingAssignment,
+  useMachineCapacities,
+  useMachineOfferings,
+  useOfferingAssignments,
+} from '../lib/api';
+import { sortAssignments } from '../lib/offerings';
+import { useProjectLabels } from '../lib/reservation';
+import { EmptyContent } from '@datum-cloud/datum-ui/empty-content';
+import { Text } from '@datum-cloud/datum-ui/typography';
+import { useCallback, useMemo, useState } from 'react';
+
+export default function MachineOfferingList() {
+  const { data: offerings, isLoading, error, refetch } = useMachineOfferings();
+  const assignments = useOfferingAssignments();
+  const capacity = useMachineCapacities();
+  const capacities = capacity.error ? 'unknown' : capacity.data;
+
+  const shown = useMemo(() => shownOfferings(offerings ?? []), [offerings]);
+  const byName = useMemo(() => new Map(shown.map((o) => [o.name, o])), [shown]);
+  const projectLabel = useProjectLabels((assignments.data ?? []).map((a) => (a.audience.kind === 'project' ? a.audience.project : undefined)));
+  const rows = useMemo(() => {
+    const offeringLabel = (name: string) => byName.get(name)?.shown ?? name;
+    return assignmentRows(sortAssignments(assignments.data ?? [], offeringLabel, projectLabel), offeringLabel, projectLabel);
+  }, [assignments.data, byName, projectLabel]);
+
+  const [editing, setEditing] = useState<ShownOffering>();
+  const [assigning, setAssigning] = useState<ShownOffering>();
+  const [deletingOffering, setDeletingOffering] = useState<ShownOffering>();
+  const [changingProfiles, setChangingProfiles] = useState<AssignmentRow>();
+  const [changingState, setChangingState] = useState<AssignmentRow>();
+  const [deletingAssignment, setDeletingAssignment] = useState<AssignmentRow>();
+  const offeringDeletion = useDeleteMachineOffering();
+  const assignmentDeletion = useDeleteOfferingAssignment();
+  const startDeleteOffering = useCallback(
+    (offering: ShownOffering) => {
+      offeringDeletion.reset();
+      setDeletingOffering(offering);
+    },
+    [offeringDeletion.reset]
+  );
+  const startDeleteAssignment = useCallback(
+    (row: AssignmentRow) => {
+      assignmentDeletion.reset();
+      setDeletingAssignment(row);
+    },
+    [assignmentDeletion.reset]
+  );
+
+  const isEmpty = !isLoading && !error && shown.length === 0;
+  const loaded = !isLoading && !error && shown.length > 0;
+
+  return (
+    <FleetPage live testId="fleet-plugin-offering-list" actions={<CreateOfferingDialog capacities={capacities} />}>
+      {isLoading && <LoadingState />}
+
+      {!isLoading && error && (
+        <ErrorOrRestrictedState
+          error={error}
+          restrictedMessage={`You don't have permission to view MachineOfferings in ${PROVIDER_PROJECT}.`}
+          onRetry={() => void refetch()}
+        />
+      )}
+
+      {isEmpty && (
+        <div data-testid="fleet-plugin-offering-empty">
+          <EmptyContent
+            title="No offerings yet"
+            subtitle="An offering names the profiles consumers can deploy and the capacity that serves them."
+            className="w-full"
+          />
+        </div>
+      )}
+
+      {loaded && (
+        <OfferingTable offerings={shown} capacities={capacities} onAssign={setAssigning} onEdit={setEditing} onDelete={startDeleteOffering} />
+      )}
+
+      {loaded && (
+        <section aria-labelledby="fleet-plugin-assignments-heading" className="flex flex-col gap-3" data-testid="fleet-plugin-assignments">
+          <Text as="h2" id="fleet-plugin-assignments-heading" weight="semibold">
+            Assignments
+          </Text>
+          {assignments.isLoading && <LoadingState />}
+          {!assignments.isLoading && assignments.error && (
+            <ErrorOrRestrictedState
+              error={assignments.error}
+              restrictedMessage={`You don't have permission to view MachineOfferingAssignments in ${PROVIDER_PROJECT}.`}
+              onRetry={() => void assignments.refetch()}
+            />
+          )}
+          {!assignments.isLoading && !assignments.error && rows.length === 0 && (
+            <Text as="p" textColor="muted" data-testid="fleet-plugin-assignment-empty">
+              None
+            </Text>
+          )}
+          {rows.length > 0 && (
+            <AssignmentTable rows={rows} onProfiles={setChangingProfiles} onState={setChangingState} onDelete={startDeleteAssignment} />
+          )}
+        </section>
+      )}
+
+      <EditOfferingDialog offering={editing} capacities={capacities} onClose={() => setEditing(undefined)} />
+      <AddAssignmentDialog offering={assigning} assignments={assignments.data ?? []} onClose={() => setAssigning(undefined)} />
+      <AssignmentProfilesDialog
+        assignment={changingProfiles}
+        supported={(changingProfiles && byName.get(changingProfiles.offering)?.allowedProfiles) ?? []}
+        onClose={() => setChangingProfiles(undefined)}
+      />
+      <AssignmentStateDialog assignment={changingState} onClose={() => setChangingState(undefined)} />
+
+      <DeleteDialog
+        name={deletingOffering?.name}
+        label={deletingOffering?.shown}
+        resource="offering"
+        warning="Consumers can no longer deploy from it, and its assignments grant nothing. Existing machines keep running."
+        pending={offeringDeletion.isPending}
+        error={offeringDeletion.error}
+        onConfirm={() => deletingOffering && offeringDeletion.mutate(deletingOffering.name, { onSuccess: () => setDeletingOffering(undefined) })}
+        onOpenChange={(open) => !open && setDeletingOffering(undefined)}
+      />
+      <DeleteDialog
+        name={deletingAssignment?.name}
+        resource="assignment"
+        warning={`${deletingAssignment?.audienceText ?? ''} can no longer deploy new machines through it. Existing machines keep running.`}
+        pending={assignmentDeletion.isPending}
+        error={assignmentDeletion.error}
+        onConfirm={() => deletingAssignment && assignmentDeletion.mutate(deletingAssignment.name, { onSuccess: () => setDeletingAssignment(undefined) })}
+        onOpenChange={(open) => !open && setDeletingAssignment(undefined)}
+      />
+    </FleetPage>
+  );
+}

@@ -1,18 +1,20 @@
-import { fixtureClasses, fixtureCapacities, fixtureProfiles } from './fixtures';
+import { fixtureAssignments, fixtureCapacities, fixtureOfferings, fixtureProfiles } from './fixtures';
 import { toInventory, inventoryResources, type InventoryKind, type Inventory, type RawDeviceClaimList, type RawDeviceList } from '../inventory';
 import { useInventoryRead } from './inventory-read';
 import { INVENTORY_NAMESPACE, inInventoryNamespace } from './inventory-namespace';
-import type { List, PhysicalRecord } from '../../../shared/fleet-api';
+import { PROVIDER_METAL_API_GROUP, type List, type PhysicalRecord } from '../../../shared/fleet-api';
 import {
   toMachineCapacity,
-  toMachineClass,
+  toMachineOffering,
   toMachineProfile,
+  toOfferingAssignment,
   type MachineCapacity,
-  type MachineClass,
+  type MachineOffering,
   type MachineProfile,
+  type OfferingAssignment,
   type RawMachineCapacity,
-  type RawMachineClass,
-  type RawMachineClassList,
+  type RawMachineOffering,
+  type RawMachineOfferingAssignment,
   type RawMachineCapacityList,
   type RawMachineProfile,
   type RawMachineProfileList,
@@ -28,13 +30,14 @@ import {
 export const PLUGIN_ID = 'metal.staff-portal.datumapis.com';
 
 // The single provider project. Its MachineCapacities can live in any namespace: each
-// class names the namespace and capacity pool it draws from.
+// offering names the namespace and capacity pool it draws from.
 export const PROVIDER_PROJECT = 'datum-cloud';
 
 const USE_FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
 const REFETCH_INTERVAL_MS = 10_000;
 
 const METAL_API = '/apis/metal.datumapis.com/v1alpha1';
+const PROVIDER_API = `/apis/${PROVIDER_METAL_API_GROUP}/v1alpha1`;
 const INVENTORY_API = '/apis/fleet.datumapis.com/v1alpha1';
 
 export class ApiError extends Error {
@@ -184,65 +187,105 @@ export function useDeleteMachineProfile(): UseMutationResult<void, ApiError, str
   });
 }
 
-// MachineClasses are cluster-scoped too. A class here is the provider's
-// definition: which profiles it allows and which MachineCapacities back it.
+// MachineOfferings and their assignments are cluster-scoped in the provider
+// project's control plane, in provider.metal.datumapis.com. Consumer
+// MachineClasses are the publisher's views of offerings; staff never write them.
 
-export async function fetchMachineClasses(): Promise<MachineClass[]> {
-  if (USE_FIXTURES) return fixtureClasses.list().map(toMachineClass);
-  const body = await proxyFetch<RawMachineClassList>(
-    PROVIDER_PROJECT,
-    `${METAL_API}/machineclasses?limit=100`
-  );
-  return (body.items ?? []).map(toMachineClass);
+async function listAllProvider<T>(path: string): Promise<T[]> {
+  const items: T[] = [];
+  const seen = new Set<string>();
+  let token = '';
+  do {
+    const page = await proxyFetch<List<T>>(PROVIDER_PROJECT, `${path}?limit=100${token ? `&continue=${encodeURIComponent(token)}` : ''}`);
+    items.push(...(page.items ?? []));
+    token = page.metadata?.continue ?? '';
+    if (token && seen.has(token)) throw new ApiError(502, `Pagination repeated: ${path}`);
+    seen.add(token);
+  } while (token);
+  return items;
 }
 
-export function useMachineClasses(): UseQueryResult<MachineClass[], ApiError> {
-  return useQuery({
-    queryKey: [PLUGIN_ID, 'machineclasses', PROVIDER_PROJECT],
-    queryFn: fetchMachineClasses,
-    refetchInterval: REFETCH_INTERVAL_MS,
-    retry: false,
-  });
+const OFFERINGS_KEY = [PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT];
+const ASSIGNMENTS_KEY = [PLUGIN_ID, 'machineofferingassignments', PROVIDER_PROJECT];
+
+export async function fetchMachineOfferings(): Promise<MachineOffering[]> {
+  if (USE_FIXTURES) return fixtureOfferings.list().map(toMachineOffering);
+  return (await listAllProvider<RawMachineOffering>(`${PROVIDER_API}/machineofferings`)).map(toMachineOffering);
 }
 
-export async function createMachineClass(machineClass: RawMachineClass): Promise<RawMachineClass> {
-  if (USE_FIXTURES) return fixtureClasses.create(machineClass);
-  return proxyFetch<RawMachineClass>(PROVIDER_PROJECT, `${METAL_API}/machineclasses`, {
+export function useMachineOfferings(): UseQueryResult<MachineOffering[], ApiError> {
+  return useQuery({ queryKey: OFFERINGS_KEY, queryFn: fetchMachineOfferings, refetchInterval: REFETCH_INTERVAL_MS, retry: false });
+}
+
+export async function createMachineOffering(offering: RawMachineOffering): Promise<RawMachineOffering> {
+  if (USE_FIXTURES) return fixtureOfferings.create(offering);
+  return proxyFetch<RawMachineOffering>(PROVIDER_PROJECT, `${PROVIDER_API}/machineofferings`, {
     method: 'POST',
-    body: { apiVersion: 'metal.datumapis.com/v1alpha1', kind: 'MachineClass', ...machineClass },
+    body: { apiVersion: `${PROVIDER_METAL_API_GROUP}/v1alpha1`, kind: 'MachineOffering', ...offering },
   });
 }
 
-export function useCreateMachineClass(): UseMutationResult<
-  RawMachineClass,
-  ApiError,
-  RawMachineClass
-> {
+export async function patchMachineOffering({ name, patch }: { name: string; patch: object }): Promise<RawMachineOffering> {
+  if (USE_FIXTURES) return fixtureOfferings.patch(name, patch);
+  return proxyFetch<RawMachineOffering>(PROVIDER_PROJECT, `${PROVIDER_API}/machineofferings/${encodeURIComponent(name)}`, {
+    method: 'PATCH',
+    contentType: 'application/merge-patch+json',
+    body: patch,
+  });
+}
+
+export async function deleteMachineOffering(name: string): Promise<void> {
+  if (USE_FIXTURES) return fixtureOfferings.delete(name);
+  await proxyFetch<unknown>(PROVIDER_PROJECT, `${PROVIDER_API}/machineofferings/${encodeURIComponent(name)}`, { method: 'DELETE' });
+}
+
+export async function fetchOfferingAssignments(): Promise<OfferingAssignment[]> {
+  if (USE_FIXTURES) return fixtureAssignments.list().map(toOfferingAssignment);
+  return (await listAllProvider<RawMachineOfferingAssignment>(`${PROVIDER_API}/machineofferingassignments`)).map(toOfferingAssignment);
+}
+
+export function useOfferingAssignments(): UseQueryResult<OfferingAssignment[], ApiError> {
+  return useQuery({ queryKey: ASSIGNMENTS_KEY, queryFn: fetchOfferingAssignments, refetchInterval: REFETCH_INTERVAL_MS, retry: false });
+}
+
+export async function createOfferingAssignment(assignment: RawMachineOfferingAssignment): Promise<RawMachineOfferingAssignment> {
+  if (USE_FIXTURES) return fixtureAssignments.create(assignment);
+  return proxyFetch<RawMachineOfferingAssignment>(PROVIDER_PROJECT, `${PROVIDER_API}/machineofferingassignments`, {
+    method: 'POST',
+    body: { apiVersion: `${PROVIDER_METAL_API_GROUP}/v1alpha1`, kind: 'MachineOfferingAssignment', ...assignment },
+  });
+}
+
+export async function patchOfferingAssignment({ name, patch }: { name: string; patch: object }): Promise<RawMachineOfferingAssignment> {
+  if (USE_FIXTURES) return fixtureAssignments.patch(name, patch);
+  return proxyFetch<RawMachineOfferingAssignment>(PROVIDER_PROJECT, `${PROVIDER_API}/machineofferingassignments/${encodeURIComponent(name)}`, {
+    method: 'PATCH',
+    contentType: 'application/merge-patch+json',
+    body: patch,
+  });
+}
+
+export async function deleteOfferingAssignment(name: string): Promise<void> {
+  if (USE_FIXTURES) return fixtureAssignments.delete(name);
+  await proxyFetch<unknown>(PROVIDER_PROJECT, `${PROVIDER_API}/machineofferingassignments/${encodeURIComponent(name)}`, { method: 'DELETE' });
+}
+
+// Every offering write can change assignment status, so both lists refresh.
+function useOfferingMutation<TData, TVariables>(mutationFn: (variables: TVariables) => Promise<TData>): UseMutationResult<TData, ApiError, TVariables> {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: createMachineClass,
+    mutationFn,
     onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machineclasses', PROVIDER_PROJECT] }),
+      Promise.all([queryClient.invalidateQueries({ queryKey: OFFERINGS_KEY }), queryClient.invalidateQueries({ queryKey: ASSIGNMENTS_KEY })]),
   });
 }
 
-export async function deleteMachineClass(name: string): Promise<void> {
-  if (USE_FIXTURES) return fixtureClasses.delete(name);
-  await proxyFetch<unknown>(
-    PROVIDER_PROJECT,
-    `${METAL_API}/machineclasses/${encodeURIComponent(name)}`,
-    { method: 'DELETE' }
-  );
-}
-
-export function useDeleteMachineClass(): UseMutationResult<void, ApiError, string> {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: deleteMachineClass,
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machineclasses', PROVIDER_PROJECT] }),
-  });
-}
+export const useCreateMachineOffering = () => useOfferingMutation(createMachineOffering);
+export const usePatchMachineOffering = () => useOfferingMutation(patchMachineOffering);
+export const useDeleteMachineOffering = () => useOfferingMutation(deleteMachineOffering);
+export const useCreateOfferingAssignment = () => useOfferingMutation(createOfferingAssignment);
+export const usePatchOfferingAssignment = () => useOfferingMutation(patchOfferingAssignment);
+export const useDeleteOfferingAssignment = () => useOfferingMutation(deleteOfferingAssignment);
 
 // DeviceClaims and Devices are namespaced provider inventory. Staff need a role with
 // fleet.datumapis.com/deviceclaims.list and devices.list there, such as
