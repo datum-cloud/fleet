@@ -115,3 +115,31 @@ it('lists Devices by display name, with the record name as the tooltip, and regi
   const [, init] = fetcher.mock.calls.find(([url, init]) => String(url).includes('machinecapacities') && init?.method === 'POST')!;
   expect(JSON.parse(String(init!.body)).spec.deviceRef).toEqual({ name: 'importer-0123456789abcdef0123' });
 });
+
+it('adds the record name to Devices that share a display name, and registers the one chosen', async () => {
+  const alike = (name: string, uid: string, serial: string): Device => ({ ...device, metadata: { ...device.metadata, name, uid }, spec: { ...device.spec, displayName: 'Example server 01', identity: { ...device.spec.identity, serial, systemUUID: `${uid.slice(-1).repeat(8)}-1111-1111-1111-111111111111` } } });
+  const first = alike('example-server-a', 'device-1', 'serial-a');
+  const second = alike('example-server-b', 'device-2', 'serial-b');
+  const distinct: Device = { ...device, metadata: { ...device.metadata, name: 'example-server-c', uid: 'device-3' }, spec: { ...device.spec, displayName: 'Example server 03', identity: { ...device.spec.identity, serial: 'serial-c', systemUUID: '33333333-3333-3333-3333-333333333333' } } };
+  fetcher.mockImplementation(async (input, init) => {
+    if (String(input).includes('selfsubjectaccessreviews')) return Response.json({ data: { status: { allowed: true } } });
+    if (init?.method === 'POST') { const body = JSON.parse(String(init.body)); return Response.json({ data: { ...body, metadata: { ...body.metadata, uid: 'capacity-1' } } }); }
+    return Response.json({ data: String(input).endsWith('/devices') ? { items: [first, second, distinct] } : second });
+  });
+  const onRegistered = vi.fn();
+  render(<RouterProvider router={createMemoryRouter([{ id: 'layouts/milo.layout', path: '/', loader: () => ({ user: { metadata: { uid: 'operator-1' } } }), element: <Outlet />, children: [{ index: true, element: <CreateCapacityDialog onRegistered={onRegistered} /> }] }])} />);
+  const trigger = await screen.findByRole('button', { name: 'Register capacity' });
+  await waitFor(() => expect(trigger).toBeEnabled()); fireEvent.click(trigger);
+  await waitFor(() => expect(document.querySelector('select[aria-hidden="true"] option[value="device-2"]')).not.toBeNull());
+  expect(selectOptions(screen.getByLabelText('Device')).map(option => [option.value, option.text, option.disabled])).toEqual([
+    ['device-1', 'Example server 01 · example-server-a', false],
+    ['device-2', 'Example server 01 · example-server-b', false],
+    ['device-3', 'Example server 03', false],
+  ]);
+  chooseValue(screen.getByLabelText('Device'), 'device-2');
+  expect(screen.getByLabelText('Device')).toHaveTextContent('Example server 01 · example-server-b');
+  fireEvent.click(screen.getByRole('button', { name: 'Register Disabled capacity' }));
+  await waitFor(() => expect(onRegistered).toHaveBeenCalledTimes(1));
+  const [, init] = fetcher.mock.calls.find(([url, init]) => String(url).includes('machinecapacities') && init?.method === 'POST')!;
+  expect(JSON.parse(String(init!.body)).spec.deviceRef).toEqual({ name: 'example-server-b' });
+});

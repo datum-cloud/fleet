@@ -1028,7 +1028,9 @@ Views never show a generated resource name (`netbox-ca213d185ea9153b853f295e`,
 or any name with a run of twelve or more hex digits, or a UID) by default.
 `humanName()` in `ui/provider/src/lib/display-names.ts`, the single home for
 name condensing, uses the display name, or the resource name when it reads as a
-human name (`pdu-a.rack-01.ex1`). Without one, a Cable is named by its medium
+human name (`pdu-a.rack-01.ex1`). The generated-name test applies only to
+resource names: a recorded display name, even a twelve-digit asset number, is
+used as given, unless it only repeats the resource name as importers write it. Without one, a Cable is named by its medium
 ("Copper cable") and a peer by its kind ("Unnamed device"). When two different
 records would read the same, `viewNames()` adds a short suffix from the
 resource name ("Copper cable #295e"). A denied peer is never named or
@@ -1040,7 +1042,13 @@ The same helpers name the Bare Metal tabs. `recordedName()` reads
 then `kubernetes.io/description`, annotation for platform Projects and
 Organizations. A MachineCapacity carries no name of its own, so
 `capacityLabel()` names it by the display name of the Device it was registered
-for. MachineProfiles, MachineClasses, capacity pools and Machines have no
+for, only when the capacity records that Device's UID and the Device read has
+it. Labels can repeat: where two capacity rows, or two Devices in the
+registration picker, read the same, `collidingLabels()` and `distinctLabel()`
+add the resource name after the label ("Example server 01 · device-…") on those
+entries only, in the visible text and in the row's action names. A delete
+confirmation is typed as the label and shows the resource name once as the
+record's identifier. MachineProfiles, MachineClasses, capacity pools and Machines have no
 display name; their resource names are chosen by people and shown as they are.
 
 ### Port tiles

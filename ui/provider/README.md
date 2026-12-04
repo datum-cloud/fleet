@@ -23,7 +23,8 @@ Operations in the navigation. The page has four tabs:
   provider's MachineAllocations; a staff member who cannot list them sees `?`.
   A row is named by its Device's display name and links to the Device; projects
   read "organization / project". Resource names are the tooltips, and every
-  write and link uses them. One cached Device list and one cached read per
+  write and link uses them; rows that share a name show their resource name
+  after it. One cached Device list and one cached read per
   project and organization supply the names; a failed read keeps the resource
   name.
   See [reserved capacity](../../docs/development/device-custody.md#reserved-capacity-and-allocation-only-binding).

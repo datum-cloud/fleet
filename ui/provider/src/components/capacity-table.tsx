@@ -2,6 +2,7 @@ import { Button } from '@datum-cloud/datum-ui/button';
 import { DeleteButton } from './delete-dialog';
 import { SEARCH_MIN_ROWS } from './fleet-page';
 import { inventoryHref } from './inventory-location';
+import { collidingLabels, distinctLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { capacityState, type CapacityRow, type CapacityState, type ConditionSummary, type MachineCapacity } from '../types';
 import { DataTable, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
@@ -11,7 +12,15 @@ import type { ColumnDef } from '@tanstack/react-table';
 import { useMemo } from 'react';
 import { Link, useParams } from 'react-router';
 
-type CapacityColumn = ColumnDef<DataTableFeatures, CapacityRow, unknown>;
+// A row as the table shows it. When another row shares its label, the row's
+// resource name follows the label in the Name cell and in the row's action
+// names, so rows that read alike stay distinct without hovering.
+interface ShownRow extends CapacityRow {
+  /** The label, or "label · resource name" when the label repeats. */
+  shown: string;
+}
+
+type CapacityColumn = ColumnDef<DataTableFeatures, ShownRow, unknown>;
 
 function Muted({ children }: { children: React.ReactNode }) {
   return <Text textColor="muted">{children}</Text>;
@@ -42,13 +51,15 @@ export function CapacityStateCell({ capacity }: { capacity: MachineCapacity }) {
 // A row is named by the server it stands for (capacityLabel). The name links
 // to the Device's inventory record, which lives only in the inventory
 // namespace; elsewhere it is plain text. The capacity's resource name, and the
-// Device's when it differs, are the tooltip.
-function NameCell({ capacity }: { capacity: CapacityRow }) {
+// Device's when it differs, are the tooltip. A repeated label is followed by
+// the resource name.
+function NameCell({ capacity }: { capacity: ShownRow }) {
   const { slug } = useParams();
   const identifiers = [capacity.name, capacity.device && capacity.device !== capacity.label && `Device ${capacity.device}`].filter(Boolean).join(' · ');
+  const text = capacity.shown === capacity.label ? capacity.label : <>{capacity.label}<Muted> · {capacity.name}</Muted></>;
   const name = capacity.device && capacity.namespace === INVENTORY_NAMESPACE
-    ? <Link className="fleet-link" to={`/plugins/${slug}/inventory${inventoryHref('Device', INVENTORY_NAMESPACE, capacity.device)}`}>{capacity.label}</Link>
-    : <Text weight="medium">{capacity.label}</Text>;
+    ? <Link className="fleet-link" to={`/plugins/${slug}/inventory${inventoryHref('Device', INVENTORY_NAMESPACE, capacity.device)}`}>{text}</Link>
+    : <Text weight="medium">{text}</Text>;
   return (
     <Tooltip message={identifiers} hidden={identifiers === capacity.label}>
       <span data-testid="fleet-plugin-capacity-name">{name}</span>
@@ -57,7 +68,7 @@ function NameCell({ capacity }: { capacity: CapacityRow }) {
 }
 
 // Search matches what the row shows as well as the resource names behind it.
-function matchesSearch(capacity: CapacityRow, search: string): boolean {
+function matchesSearch(capacity: ShownRow, search: string): boolean {
   const needle = search.trim().toLowerCase();
   if (!needle) return true;
   return [
@@ -134,6 +145,10 @@ export function CapacityTable({
   onDelete: (capacity: CapacityRow) => void;
   onReserve?: (capacity: CapacityRow) => void;
 }) {
+  const rows = useMemo<ShownRow[]>(() => {
+    const colliding = collidingLabels(capacities.map((capacity) => capacity.label));
+    return capacities.map((capacity) => ({ ...capacity, shown: distinctLabel(capacity.label, capacity.name, colliding) }));
+  }, [capacities]);
   const withActions = useMemo<CapacityColumn[]>(
     () => [
       ...columns,
@@ -143,11 +158,11 @@ export function CapacityTable({
         cell: ({ row }) => (
           <div className="flex items-center justify-end gap-3">
             {onReserve && (
-              <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" aria-label={`Reserve ${row.original.label} for a project`} onClick={() => onReserve(row.original)}>
+              <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" aria-label={`Reserve ${row.original.shown} for a project`} onClick={() => onReserve(row.original)}>
                 Reserve
               </Button>
             )}
-            {row.original.registrationProtected ? <Muted>Retained registration</Muted> : <DeleteButton name={row.original.label} onClick={() => onDelete(row.original)} />}
+            {row.original.registrationProtected ? <Muted>Retained registration</Muted> : <DeleteButton name={row.original.shown} onClick={() => onDelete(row.original)} />}
           </div>
         ),
       },
@@ -157,7 +172,7 @@ export function CapacityTable({
 
   return (
     <DataTable.Client
-      data={capacities}
+      data={rows}
       columns={withActions}
       getRowId={(capacity) => `${capacity.namespace ?? ''}/${capacity.name}`}
       defaultSort={[{ id: 'name', desc: false }]}

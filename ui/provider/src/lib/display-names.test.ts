@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { capacityLabel, condensedName, displayLabel, humanName, recordedName, sharedValue, withoutContext, withoutLeadingContext } from './display-names';
+import { capacityLabel, collidingLabels, condensedName, displayLabel, distinctLabel, humanName, recordedName, sharedValue, withoutContext, withoutLeadingContext } from './display-names';
 
 describe('recorded names', () => {
   const record = (name: string, displayName?: string, annotations?: Record<string, string>) => ({ metadata: { name, annotations }, spec: { displayName } });
@@ -17,6 +17,13 @@ describe('recorded names', () => {
     expect(humanName(record('pdu-a.rack-01', undefined))).toBe('pdu-a.rack-01');
     expect(humanName({ metadata: { name: 'importer-0123456789abcdef0123', annotations: { 'kubernetes.io/display-name': 'Example PDU' } } })).toBe('Example PDU');
   });
+
+  it('keeps a recorded display name that looks generated, such as an asset number', () => {
+    expect(humanName(record('importer-0123456789abcdef0123', ' 000000123456 '))).toBe('000000123456');
+    expect(humanName(record('rack-1', 'abcdef012345'))).toBe('abcdef012345');
+    // A display name that only repeats a generated resource name is still that name.
+    expect(humanName(record('importer-0123456789abcdef0123', 'importer-0123456789abcdef0123'))).toBeUndefined();
+  });
 });
 
 describe('capacityLabel', () => {
@@ -28,10 +35,19 @@ describe('capacityLabel', () => {
     expect(capacityLabel(capacity, device('Example server 01'))).toBe('Example server 01');
   });
 
-  it('ignores another Device, a later incarnation, or a generated display name', () => {
+  it('ignores another Device or a later incarnation', () => {
     expect(capacityLabel(capacity, device('Example server 01', 'another-uid'))).toBe(capacity.name);
     expect(capacityLabel(capacity, device('Example server 01', uid, 'other-device'))).toBe(capacity.name);
-    expect(capacityLabel(capacity, device('0123456789abcdef0123'))).toBe(capacity.name);
+  });
+
+  it('ignores the Device when the capacity records no incarnation', () => {
+    const unpinned = { name: 'example-capacity-01', device: capacity.device };
+    expect(capacityLabel(unpinned, device('Example server 01'))).toBe('example-capacity-01');
+    expect(capacityLabel({ ...unpinned, name: capacity.name }, device('Example server 01'))).toBe(capacity.name);
+  });
+
+  it('keeps a recorded display name that looks generated', () => {
+    expect(capacityLabel(capacity, device('000000123456'))).toBe('000000123456');
   });
 
   it('otherwise uses a human capacity name, then a human Device name, then the capacity name', () => {
@@ -39,6 +55,20 @@ describe('capacityLabel', () => {
     expect(capacityLabel({ ...capacity, device: 'example-server-01' })).toBe('example-server-01');
     expect(capacityLabel(capacity)).toBe(capacity.name);
     expect(capacityLabel(capacity, device(undefined))).toBe(capacity.name);
+  });
+});
+
+describe('collidingLabels', () => {
+  it('finds the labels more than one entry carries', () => {
+    expect([...collidingLabels(['Example server 01', 'Example server 02', 'Example server 01'])]).toEqual(['Example server 01']);
+    expect(collidingLabels(['a', 'b']).size).toBe(0);
+  });
+
+  it('adds the resource name only to a colliding label that is not the name itself', () => {
+    const colliding = collidingLabels(['Example server 01', 'Example server 01', 'example-capacity-01', 'example-capacity-01']);
+    expect(distinctLabel('Example server 01', 'device-a', colliding)).toBe('Example server 01 · device-a');
+    expect(distinctLabel('example-capacity-01', 'example-capacity-01', colliding)).toBe('example-capacity-01');
+    expect(distinctLabel('Example server 02', 'device-b', colliding)).toBe('Example server 02');
   });
 });
 

@@ -2,12 +2,12 @@ import { Spinner } from '@datum-cloud/datum-ui/spinner';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Label } from '@datum-cloud/datum-ui/label';
 import { useQuery } from '@tanstack/react-query';
-import { useContext, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useContext, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { Device } from '../../../shared/fleet-api';
 import { capacityNameFor, ineligibleReason, registerCapacity, registrationDevices, registrationPermission, RegistrationUnknown } from '../lib/capacity-registration';
 import { InventoryOperationContext, InventoryOperationReadyContext, InventoryOperationScope, type InventoryOperation } from '../lib/inventory-operation';
 import { useInventoryRead } from '../lib/inventory-read';
-import { displayLabel } from '../lib/display-names';
+import { collidingLabels, displayLabel, distinctLabel } from '../lib/display-names';
 import { FieldSelect } from './field-select';
 import { confirmInventoryDismissal, InventoryDraftGuard, InventoryForm, InventoryFormSurface } from './inventory-form-surface';
 import { InventorySessionBoundary } from './inventory-session-boundary';
@@ -39,6 +39,8 @@ export function CapacityRegistrationForm({ onRegistered }: { onRegistered?: () =
   const permission = useQuery({ queryKey: ['capacity-registration-permission'], queryFn: readPermission, retry: false, refetchOnWindowFocus: false });
   const readDevices = useInventoryRead(registrationDevices);
   const devices = useQuery({ queryKey: ['capacity-registration-devices'], queryFn: readDevices, enabled: open && permission.data === true, retry: false, refetchOnWindowFocus: false });
+  // Devices that share a display name show their record name beside it.
+  const colliding = useMemo(() => collidingLabels(devices.data?.map(displayLabel) ?? []), [devices.data]);
   useLayoutEffect(() => { scope.startLifecycle(); return () => scope.invalidate(); }, [scope]);
   const available = ready && !!parent && permission.data === true;
   const dismiss = () => {
@@ -73,9 +75,10 @@ export function CapacityRegistrationForm({ onRegistered }: { onRegistered?: () =
           }} placeholder="Choose an existing Device" options={devices.data?.map(device => {
             const reason = ineligibleReason(device, devices.data);
             // A Device without a uid is listed as ineligible; its placeholder value never matches a selection.
-            // Devices read by their display name; the record name is the tooltip.
+            // Devices read by their display name, followed by the record name when
+            // another Device shares it; the record name is the tooltip.
             const label = displayLabel(device);
-            return { value: device.metadata.uid ?? `unidentified/${device.metadata.name}`, disabled: !!reason, label: `${label}${reason ? ` — ${reason}` : ''}`, hint: label === device.metadata.name ? undefined : device.metadata.name };
+            return { value: device.metadata.uid ?? `unidentified/${device.metadata.name}`, disabled: !!reason, label: `${distinctLabel(label, device.metadata.name, colliding)}${reason ? ` — ${reason}` : ''}`, hint: label === device.metadata.name ? undefined : device.metadata.name };
           })} /></Label>
           {devices.isPending && <p role="status" className="inventory-loading"><Spinner aria-hidden="true" />Loading Devices…</p>}
           {devices.error && <p role="alert">Devices are unavailable or access is denied. Registration is blocked.</p>}

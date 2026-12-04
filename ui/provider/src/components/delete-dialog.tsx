@@ -32,8 +32,9 @@ export function DeleteButton({ name, onClick }: { name: string; onClick: () => v
 
 // Deleting is permanent and Fleet doesn't yet guard what still references the
 // record, so the user types the name the page shows and the dialog says what
-// breaks. Errors render in the dialog because staff-portal does not share its
-// toast module.
+// breaks. When that name is a label, the resource name is shown once as well,
+// since two records can share a label. Errors render in the dialog because
+// staff-portal does not share its toast module.
 export function DeleteDialog({
   name,
   label = name,
@@ -73,6 +74,7 @@ export function DeleteDialog({
         submitTextLoading="Deleting..."
         className="w-full focus:ring-0 focus:outline-none sm:max-w-lg">
         <div className="space-y-4 px-5" data-testid="fleet-plugin-delete-form">
+          {name && label !== name && <code className="block text-sm break-all" data-testid="fleet-plugin-delete-identifier">{name}</code>}
           {error && (
             <Alert variant="destructive">
               <AlertDescription>{error.message}</AlertDescription>

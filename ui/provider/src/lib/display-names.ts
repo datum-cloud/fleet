@@ -22,33 +22,62 @@ export function displayLabel(record: Named): string {
   return recordedName(record) || record.metadata.name;
 }
 
-// Names that importers generate (`netbox-ca213d185ea9153b853f295e`), and UIDs.
-// They identify a record but mean nothing to a reader.
+// Resource names that importers generate (`netbox-ca213d185ea9153b853f295e`),
+// and UIDs. They identify a record but mean nothing to a reader. The test
+// applies to resource names only: a recorded display name is someone's choice
+// (a twelve-digit asset number) and is used as given. One that merely repeats
+// the resource name, as importers write it, is the resource name.
 const GENERATED_NAME = /[0-9a-f]{12,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}/i;
 export const isGeneratedName = (name: string) => GENERATED_NAME.test(name);
 
 /**
  * The display name, or the resource name when it reads as a human name
- * (`pdu-a.rack-01.ex1`). Never a generated name: undefined when there is none.
+ * (`pdu-a.rack-01.ex1`). Never a generated resource name: undefined when
+ * there is none.
  */
 export function humanName(record: Named): string | undefined {
-  for (const candidate of [recordedName(record), record.metadata.name]) if (candidate && !isGeneratedName(candidate)) return candidate;
-  return undefined;
+  const recorded = chosenName(record);
+  if (recorded) return recorded;
+  return isGeneratedName(record.metadata.name) ? undefined : record.metadata.name;
+}
+
+// The recorded name, unless it only repeats the resource name.
+function chosenName(record: Named): string | undefined {
+  const recorded = recordedName(record);
+  return recorded === record.metadata.name ? undefined : recorded;
 }
 
 /**
  * A MachineCapacity as people read it. Capacity records no name of its own,
  * and registered capacity is named from its Device's UID, so the server it
- * stands for names it: the Device's display name when the Device is the
- * incarnation the capacity was registered for. Otherwise the capacity's own
- * name when it reads as human, then the Device's, then the capacity's name.
+ * stands for names it: the Device's display name when the capacity records the
+ * Device incarnation it was registered for and this Device is it. Otherwise
+ * the capacity's own name when it reads as human, then the Device's, then the
+ * capacity's name.
  */
 export function capacityLabel(capacity: { name: string; device?: string; deviceUID?: string }, device?: Named & { metadata: { uid?: string } }): string {
-  const sameDevice = device && device.metadata.name === capacity.device && (!capacity.deviceUID || device.metadata.uid === capacity.deviceUID);
-  const recorded = sameDevice ? recordedName(device) : undefined;
-  if (recorded && !isGeneratedName(recorded)) return recorded;
+  const sameDevice = !!device && !!capacity.deviceUID && device.metadata.name === capacity.device && device.metadata.uid === capacity.deviceUID;
+  const recorded = sameDevice ? chosenName(device) : undefined;
+  if (recorded) return recorded;
   for (const candidate of [capacity.name, capacity.device]) if (candidate && !isGeneratedName(candidate)) return candidate;
   return capacity.name;
+}
+
+/**
+ * The labels more than one entry carries. Entries that share a label show
+ * their resource name beside it (distinctLabel) so a reader can tell them
+ * apart; the others show the label alone.
+ */
+export function collidingLabels(labels: Iterable<string>): Set<string> {
+  const seen = new Set<string>();
+  const colliding = new Set<string>();
+  for (const label of labels) (seen.has(label) ? colliding : seen).add(label);
+  return colliding;
+}
+
+/** The label, followed by the resource name when the label collides with another entry's. */
+export function distinctLabel(label: string, name: string, colliding: Set<string>): string {
+  return colliding.has(label) && label !== name ? `${label} · ${name}` : label;
 }
 
 const ABBREVIATIONS: [RegExp, string][] = [

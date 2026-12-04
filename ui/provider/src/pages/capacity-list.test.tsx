@@ -292,14 +292,16 @@ describe('CapacityList names', () => {
     status: { phase: 'Active' },
   };
 
-  function respond({ devices = 'ok', allocations = [] }: { devices?: 'ok' | 'denied'; allocations?: unknown[] } = {}) {
+  const deviceRecord = (name: string, uid: string) => ({ metadata: { name, namespace: 'default', uid }, spec: { displayName: 'Example server 01', claimRef: { name: 'plan' }, identity: { model: 'example' } } });
+
+  function respond({ devices = 'ok', allocations = [], extraDevices = [] }: { devices?: 'ok' | 'denied'; allocations?: unknown[]; extraDevices?: unknown[] } = {}) {
     fetcher.mockImplementation(async (input, init) => {
       const url = String(input);
       const data = (body: unknown) => Response.json({ data: body });
       if (init?.method === 'PATCH') return data({});
       if (url.includes('/devices?')) {
         if (devices === 'denied') return Response.json({ error: 'forbidden' }, { status: 403 });
-        return data({ items: [{ metadata: { name: DEVICE, namespace: 'default', uid: UID }, spec: { displayName: 'Example server 01', claimRef: { name: 'plan' }, identity: { model: 'example' } } }] });
+        return data({ items: [deviceRecord(DEVICE, UID), ...extraDevices] });
       }
       if (url.includes('/machineallocations?')) return data({ items: allocations });
       if (url.includes('/serviceconsumers?')) {
@@ -391,8 +393,46 @@ describe('CapacityList names', () => {
     await screen.findByRole('link', { name: 'Example server 01' });
     const form = await confirmDelete('Example server 01');
     expect(screen.getByRole('dialog')).toHaveTextContent('Delete machine capacity Example server 01?');
-    expect(form).not.toHaveTextContent(CAPACITY);
+    // The resource name appears once, as the record's identifier.
+    expect(within(form).getByTestId('fleet-plugin-delete-identifier')).toHaveTextContent(new RegExp(`^${CAPACITY}$`));
+    expect(form.textContent!.split(CAPACITY)).toHaveLength(2);
     await waitFor(() => expect(remove).toHaveBeenCalled());
     expect(remove.mock.calls[0][0]).toMatchObject({ name: CAPACITY, namespace: 'default' });
+  });
+
+  it('tells apart rows that share a label, and deletes the row that was clicked', async () => {
+    // Two Devices with the same display name back two capacities.
+    const UID2 = '0a1b2c3d-0000-4000-8000-000000000002';
+    const CAPACITY2 = `device-${UID2}`;
+    const DEVICE2 = 'importer-0123456789abcdef4567';
+    respond({ extraDevices: [deviceRecord(DEVICE2, UID2)] });
+    mockResult({ data: [registered, { ...registered, name: CAPACITY2, device: DEVICE2, deviceUID: UID2 }, { ...base, name: 'example-capacity-0' }] });
+    renderPage();
+    const table = screen.getByTestId('fleet-plugin-capacity-table');
+    const first = await within(table).findByRole('link', { name: `Example server 01 · ${CAPACITY}` });
+    const second = within(table).getByRole('link', { name: `Example server 01 · ${CAPACITY2}` });
+    expect(first).toHaveAttribute('href', `/plugins/metal-datumapis-com/inventory?kind=Device&record=${DEVICE}&namespace=default`);
+    expect(second).toHaveAttribute('href', `/plugins/metal-datumapis-com/inventory?kind=Device&record=${DEVICE2}&namespace=default`);
+    expect(screen.getByRole('button', { name: `Reserve Example server 01 · ${CAPACITY} for a project` })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: `Reserve Example server 01 · ${CAPACITY2} for a project` })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Delete Example server 01' })).toBeNull();
+    // A label no other row shares stays alone.
+    expect(screen.getByRole('button', { name: 'Delete example-capacity-0' })).toBeInTheDocument();
+
+    const form = await confirmDelete(`Example server 01 · ${CAPACITY2}`, 'Example server 01');
+    expect(screen.getByRole('dialog')).toHaveTextContent('Delete machine capacity Example server 01?');
+    expect(within(form).getByTestId('fleet-plugin-delete-identifier')).toHaveTextContent(new RegExp(`^${CAPACITY2}$`));
+    await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
+    expect(remove.mock.calls[0][0]).toMatchObject({ name: CAPACITY2, namespace: 'default', device: DEVICE2 });
+  });
+
+  it('names capacity that records no Device incarnation by its own name', async () => {
+    // The pinned row shows once the Device list has answered.
+    mockResult({ data: [registered, { ...registered, name: 'example-capacity-01', deviceUID: undefined }] });
+    renderPage();
+    const table = screen.getByTestId('fleet-plugin-capacity-table');
+    await within(table).findByRole('link', { name: 'Example server 01' });
+    expect(within(table).getByRole('link', { name: 'example-capacity-01' })).toHaveAttribute('href', `/plugins/metal-datumapis-com/inventory?kind=Device&record=${DEVICE}&namespace=default`);
+    expect(within(table).getAllByText('Example server 01')).toHaveLength(1);
   });
 });
