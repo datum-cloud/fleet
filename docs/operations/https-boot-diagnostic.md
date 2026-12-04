@@ -259,7 +259,15 @@ image for both platforms twice without cache and fails unless both builds
 have the same image digest and every platform carries the same loader. Until
 the staging root is committed, CI runs it against a throwaway root from
 `hack/boot-https/fixture-root`, whose key is deleted as it is made. That root
-is never a boot root and its loader is never served.
+is never a boot root and its loader is never served. CI builds it for the
+documentation address `203.0.113.10`.
+
+The published image takes its boot address from the repository variable
+`BOOT_HTTPS_ADDRESS`, so no environment's address is committed. Publishing
+fails, naming the variable, when the root is committed and the variable is
+not an IPv4 address. The address is embedded in the loader's script, so the
+loader digest changes with it: a local `build-loader` run must use the same
+address as the variable to reproduce the published loader.
 
 The digest to pin is the loader in the published image:
 `hack/boot-https/image-loader-digest <image>@sha256:<digest>` reads it for

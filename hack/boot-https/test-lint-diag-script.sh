@@ -2,7 +2,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 lint="$here/lint-diag-script"
-address=35.236.220.152
+address=203.0.113.10
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 sed "s/@BOOT_ADDRESS@/$address/g" "$here/../../build/boot-https/diag.ipxe.in" > "$work/good.ipxe"
@@ -21,7 +21,7 @@ refuse kernel "${good/imgfree ||/kernel https://$address/vmlinuz}"
 refuse sanboot "${good/imgfree ||/sanboot --no-describe --drive 0x80}"
 refuse shell "${good/imgfree ||/shell}"
 refuse set "${good/imgfree ||/set next-server 10.0.0.1}"
-refuse other-host "${good//$address/35.236.220.153}"
+refuse other-host "${good//$address/203.0.113.11}"
 refuse relative "${good/imgfree ||/imgfetch ran}"
 refuse third-fetch "${good/imgfree ||/imgfetch https://$address/boot/v1/ran/x}"
 refuse no-plain-probe "$(printf '%s\n' "$good" | grep -v plain-http)"

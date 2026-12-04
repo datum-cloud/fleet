@@ -310,17 +310,17 @@ func TestReloaderPicksUpRotation(t *testing.T) {
 }
 
 func TestParseBootURL(t *testing.T) {
-	for _, good := range []string{"https://35.236.220.152/boot/v1/ipxe.efi", "https://35.236.220.152:443/boot/v1/ipxe.efi"} {
+	for _, good := range []string{"https://203.0.113.10/boot/v1/ipxe.efi", "https://203.0.113.10:443/boot/v1/ipxe.efi"} {
 		parsed, err := ParseBootURL(good)
-		if err != nil || parsed.URL != "https://35.236.220.152/boot/v1/ipxe.efi" {
+		if err != nil || parsed.URL != "https://203.0.113.10/boot/v1/ipxe.efi" {
 			t.Errorf("%s: %v %v", good, parsed, err)
 		}
 	}
 	for _, bad := range []string{
-		"http://35.236.220.152/boot/v1/ipxe.efi", "https://35.236.220.152:8443/boot/v1/ipxe.efi", "https://boot.example/boot/v1/ipxe.efi",
-		"https://user:pass@35.236.220.152/boot/v1/ipxe.efi", "https://35.236.220.152/boot/v1/ipxe.efi?token=x", "https://35.236.220.152/boot/v1/ipxe.efi#x",
-		"https://35.236.220.152/boot/v1/other.efi", "https://[2001:db8::1]/boot/v1/ipxe.efi", "https://127.0.0.1/boot/v1/ipxe.efi", "https://035.236.220.152/boot/v1/ipxe.efi",
-		"https://35.236.220.152/boot/v1/ipxe.efi?",
+		"http://203.0.113.10/boot/v1/ipxe.efi", "https://203.0.113.10:8443/boot/v1/ipxe.efi", "https://boot.example/boot/v1/ipxe.efi",
+		"https://user:pass@203.0.113.10/boot/v1/ipxe.efi", "https://203.0.113.10/boot/v1/ipxe.efi?token=x", "https://203.0.113.10/boot/v1/ipxe.efi#x",
+		"https://203.0.113.10/boot/v1/other.efi", "https://[2001:db8::1]/boot/v1/ipxe.efi", "https://127.0.0.1/boot/v1/ipxe.efi", "https://203.0.113.010/boot/v1/ipxe.efi",
+		"https://203.0.113.10/boot/v1/ipxe.efi?",
 	} {
 		if _, err := ParseBootURL(bad); err == nil {
 			t.Errorf("accepted %s", bad)
