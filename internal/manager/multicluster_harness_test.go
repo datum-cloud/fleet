@@ -168,10 +168,13 @@ func (f *fleet) stop() {
 type recordingHandlers struct {
 	mu       sync.Mutex
 	requests map[multicluster.ClusterName][]ProjectRequest
+	// fanned counts the requests a provider event fanned out, apart from a
+	// project's own replay and dependency events.
+	fanned map[multicluster.ClusterName]int
 }
 
 func newRecordingHandlers() *recordingHandlers {
-	return &recordingHandlers{requests: map[multicluster.ClusterName][]ProjectRequest{}}
+	return &recordingHandlers{requests: map[multicluster.ClusterName][]ProjectRequest{}, fanned: map[multicluster.ClusterName]int{}}
 }
 
 func (r *recordingHandlers) factory(binding ProjectBinding) (Handlers, error) {
@@ -179,9 +182,12 @@ func (r *recordingHandlers) factory(binding ProjectBinding) (Handlers, error) {
 	if err != nil {
 		return handlers, err
 	}
-	handlers.Machine = HandlerFunc(func(_ context.Context, request ProjectRequest) Outcome {
+	handlers.Machine = HandlerFunc(func(ctx context.Context, request ProjectRequest) Outcome {
 		r.mu.Lock()
 		r.requests[binding.ClusterName] = append(r.requests[binding.ClusterName], request)
+		if fromProviderEvent(ctx) {
+			r.fanned[binding.ClusterName]++
+		}
 		r.mu.Unlock()
 		return Outcome{}
 	})
@@ -192,6 +198,13 @@ func (r *recordingHandlers) count(name multicluster.ClusterName) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.requests[name])
+}
+
+// providerEvents counts the requests provider events fanned out to a project.
+func (r *recordingHandlers) providerEvents(name multicluster.ClusterName) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.fanned[name]
 }
 
 func (r *recordingHandlers) all(name multicluster.ClusterName) []ProjectRequest {

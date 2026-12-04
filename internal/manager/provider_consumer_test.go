@@ -117,9 +117,12 @@ func TestProviderEventsWakeEveryEngagedConsumerButTheProvider(t *testing.T) {
 	for _, name := range []string{"consumer-a", "consumer-b", "provider"} {
 		eventually(t, name+" replays its Machine", func() bool { return recorded.count(multicluster.ClusterName(name)) > 0 })
 	}
+	// The provider project's own Machine and dependency replay legitimately
+	// reaches its runtime at any time; only wakes a provider event fanned out
+	// are counted here, and the provider project must never receive one.
 	before := map[string]int{}
-	for _, name := range []string{"consumer-a", "consumer-b", "provider"} {
-		before[name] = recorded.count(multicluster.ClusterName(name))
+	for _, name := range []string{"consumer-a", "consumer-b"} {
+		before[name] = recorded.providerEvents(multicluster.ClusterName(name))
 	}
 	gvks := map[string]schema.GroupVersionKind{"MachineCapacity": fleetv1.GroupVersion.WithKind("MachineCapacity"), "MachineOffering": providerv1.GroupVersion.WithKind("MachineOffering")}
 	for kind, object := range map[string]client.Object{"MachineCapacity": getCapacity(t, provider), "MachineOffering": getOffering(t, provider)} {
@@ -129,12 +132,12 @@ func TestProviderEventsWakeEveryEngagedConsumerButTheProvider(t *testing.T) {
 		}
 		informer.EmitAdd(object)
 		for _, name := range []string{"consumer-a", "consumer-b"} {
-			eventually(t, kind+" event wakes "+name, func() bool { return recorded.count(multicluster.ClusterName(name)) > before[name] })
-			before[name] = recorded.count(multicluster.ClusterName(name))
+			eventually(t, kind+" event wakes "+name, func() bool { return recorded.providerEvents(multicluster.ClusterName(name)) > before[name] })
+			before[name] = recorded.providerEvents(multicluster.ClusterName(name))
 		}
 	}
 	consistently(t, "the provider project is never woken by provider events", func() bool {
-		return recorded.count("provider") == before["provider"]
+		return recorded.providerEvents("provider") == 0
 	})
 	for _, name := range []string{"consumer-a", "consumer-b"} {
 		identity := root.identity(t, name)

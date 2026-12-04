@@ -121,6 +121,16 @@ func (r ProviderEventReconciler) Reconcile(ctx context.Context, request Provider
 	return reconcile.Result{}, nil
 }
 
+// providerEventKey marks the context of a wake that a provider event fanned
+// out, so tests can tell it from a project's own replay.
+type providerEventKey struct{}
+
+// fromProviderEvent reports whether ctx is a provider-event fan-out.
+func fromProviderEvent(ctx context.Context) bool {
+	marked, _ := ctx.Value(providerEventKey{}).(bool)
+	return marked
+}
+
 // ClusterProviderEventReconciler wakes the Machines of every engaged
 // consumer project on a provider event, each through its own runtime. The
 // provider project is never woken as a consumer: it is not served. A project
@@ -137,6 +147,7 @@ func (r ClusterProviderEventReconciler) Reconcile(ctx context.Context, request P
 	if r.Projects == nil {
 		return reconcile.Result{}, ErrEventWiringUnavailable
 	}
+	ctx = context.WithValue(ctx, providerEventKey{}, true)
 	var failed error
 	for _, runtime := range r.Projects.List() {
 		if runtime == nil || string(runtime.Binding.ClusterName) == r.Provider.RouteName || runtime.Binding.Project.SameLifetime(r.Provider) {
