@@ -84,6 +84,9 @@ type mediaBMC struct {
 	// many times it posts it.
 	reportToken, reportImage string
 	reports                  int
+	// reporting keeps the worker from reading the media service between
+	// the reports of one boot, so it sees all of them or none.
+	reporting *sync.RWMutex
 	// downloads is what the installer reports it downloaded; extraDownloads
 	// adds downloads the operation never pinned.
 	downloads, extraDownloads []ReportedDownload
@@ -276,6 +279,7 @@ func (b *mediaBMC) boot(target string) {
 		report, _ := json.Marshal(InstallReport{Token: token, Image: image, Bootstrap: b.installed["bootstrap"], Downloads: b.downloads})
 		url, n := b.installed["report"], b.reports
 		b.mu.Unlock()
+		b.reporting.Lock()
 		for i := range n {
 			b.call(http.MethodPost, url, string(report))
 			// A retry of the same report changes nothing; a later report
@@ -285,6 +289,7 @@ func (b *mediaBMC) boot(target string) {
 				report, _ = json.Marshal(InstallReport{Token: token, Image: image, Bootstrap: "sha256:" + strings.Repeat("0", 64)})
 			}
 		}
+		b.reporting.Unlock()
 		b.mu.Lock()
 	}
 	b.power = "Off"
@@ -361,12 +366,18 @@ func newMediaEnv(t *testing.T) *mediaEnv {
 	// presents its client certificate from the workers' CA.
 	certificate := selfSigned(t)
 	workers := newWorkerCA(t)
-	api := httptest.NewUnstartedServer(central.Handler())
+	reporting := &sync.RWMutex{}
+	api := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reporting.RLock()
+		defer reporting.RUnlock()
+		central.Handler().ServeHTTP(w, r)
+	}))
 	api.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: workers.pool}
 	api.StartTLS()
 	t.Cleanup(api.Close)
 	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Certificate[0]})
 	b := newMediaBMC(t, central)
+	b.reporting = reporting
 	// Installed servers report from the BMC network address the fake uses.
 	config := Config{ConsoleRoot: t.TempDir(), BootRoot: t.TempDir(), Poll: 10 * time.Millisecond, OffGrace: time.Second, MediaCA: ca, Artifacts: dir,
 		ReportFrom: []netip.Prefix{netip.MustParsePrefix("192.0.2.50/32")}}
