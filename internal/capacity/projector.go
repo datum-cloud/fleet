@@ -176,8 +176,8 @@ func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity)
 	return in, nil
 }
 
-// latestCommissioning returns the Device's latest succeeded commissioning
-// with its evidence.
+// latestCommissioning returns the Device's latest finished commissioning:
+// a success with its evidence, or the reason an admitted one ended Failed.
 func latestCommissioning(ctx context.Context, reader client.Reader, device *inventory.Device) (*custody.LatestCommissioning, error) {
 	var list ops.DeviceCommissioningList
 	if err := reader.List(ctx, &list, client.InNamespace(device.Namespace)); err != nil {
@@ -189,11 +189,18 @@ func latestCommissioning(ctx context.Context, reader client.Reader, device *inve
 			operations = append(operations, &list.Items[index])
 		}
 	}
-	latest, ok := custody.LatestSucceeded(operations)[custody.DeviceIncarnation{Name: device.Name, UID: string(device.UID)}]
+	latest, ok := custody.LatestFinished(operations)[custody.DeviceIncarnation{Name: device.Name, UID: string(device.UID)}]
 	if !ok {
 		return nil, nil
 	}
 	status := latest.OperationStatus()
+	if status.Phase == ops.PhaseFailed {
+		reason := status.Reason
+		if reason == "" {
+			reason = string(ops.PhaseFailed)
+		}
+		return &custody.LatestCommissioning{DeviceUID: latest.GetLabels()[ops.LabelDeviceUID], FinishedAt: status.FinishedAt.Time, Failed: reason}, nil
+	}
 	if status.Evidence == nil {
 		return nil, nil
 	}

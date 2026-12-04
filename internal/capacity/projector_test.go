@@ -2,6 +2,7 @@ package capacity
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -164,5 +166,70 @@ func TestAServerWithoutAHardwareIDIsNeverOffered(t *testing.T) {
 				t.Fatalf("the allocator was offered a Device without a hardware ID: %v %v", offered, err)
 			}
 		})
+	}
+}
+
+// TestAFailedCommissioningTakesTheServerOutOfThePool follows a passed run
+// with one that was admitted and missed its deadline. Its effects may have
+// run, so the earlier pass no longer shows the server's state: the server
+// is not Prepared until a newer commissioning passes. A request refused at
+// admission sent nothing and changes nothing.
+func TestAFailedCommissioningTakesTheServerOutOfThePool(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{inventory.AddToScheme, ops.AddToScheme, metal.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server", Namespace: "default", UID: "device-one"}}
+	start := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	run := func(name string, after time.Duration, phase ops.Phase, reason string, admitted bool) *ops.DeviceCommissioning {
+		finished := metav1.NewTime(start.Add(after))
+		operation := &ops.DeviceCommissioning{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: device.Namespace, Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}}}
+		operation.Spec.DeviceRef.Name = device.Name
+		operation.Status = ops.OperationStatus{Phase: phase, Reason: reason, FinishedAt: &finished}
+		if admitted {
+			operation.Status.Admission, operation.Status.AdmittedAt = &ops.OperationAdmission{Fence: 1}, &finished
+		}
+		if phase == ops.PhaseSucceeded {
+			raw, err := json.Marshal(ops.CommissioningEvidence{Result: ops.CommissioningPassed})
+			if err != nil {
+				t.Fatal(err)
+			}
+			operation.Status.Evidence = &runtime.RawExtension{Raw: raw}
+		}
+		return operation
+	}
+	passed := run("first", 0, ops.PhaseSucceeded, "", true)
+	late := run("second", time.Hour, ops.PhaseFailed, "DeadlineExceeded", true)
+	refused := run("third", 2*time.Hour, ops.PhaseFailed, "PlanMismatch", false)
+	again := run("fourth", 3*time.Hour, ops.PhaseSucceeded, "", true)
+	latest := func(operations ...client.Object) *custody.LatestCommissioning {
+		t.Helper()
+		reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(operations, device)...).Build()
+		found, err := latestCommissioning(context.Background(), reader, device)
+		if err != nil || found == nil {
+			t.Fatalf("latest commissioning: %+v, %v", found, err)
+		}
+		return found
+	}
+	prepared := func(found *custody.LatestCommissioning) *metav1.Condition {
+		projected := custody.ProjectCapacity(custody.CapacityInputs{DeviceUID: string(device.UID), Commissioning: found})
+		if projected.Available() {
+			t.Fatalf("offered with %+v", projected.Conditions)
+		}
+		return apiMeta.FindStatusCondition(projected.Conditions, custody.ConditionPrepared)
+	}
+	if found := latest(passed); found.Failed != "" || found.Evidence.Result != ops.CommissioningPassed {
+		t.Fatalf("a passed run reads %+v", found)
+	}
+	for name, operations := range map[string][]client.Object{"deadline": {passed, late}, "deadline then a refusal": {passed, late, refused}} {
+		found := latest(operations...)
+		if condition := prepared(found); found.Failed != "DeadlineExceeded" || condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != "CommissioningFailed" {
+			t.Fatalf("%s: %+v, %+v", name, found, condition)
+		}
+	}
+	if found := latest(passed, late, refused, again); found.Failed != "" || found.Evidence.Result != ops.CommissioningPassed || !found.FinishedAt.Equal(start.Add(3*time.Hour)) {
+		t.Fatalf("a newer passed run did not replace the failure: %+v", found)
 	}
 }

@@ -15,6 +15,8 @@ The site that runs the workload is either of these, with the same enrollment, BM
 
 Before submitting, verify `/usr/bin/python3` (Python 3.8+) and the DMI product UUID on the host, and that the site can reach the host and its BMC as [the hardware site describes](hardware-site.md#how-it-reaches-a-server). Do not add a NetworkBoot offer, boot image, serial port or DHCP server for this method.
 
+On a cell that already runs the earlier commissioning dispatcher under kro, delete the dispatcher instance and its resource graph before you remove kro. If kro goes first, nothing is left to finish their deletion and they can stay terminating.
+
 The site keeps its state in memory and needs no volume. Do not restart it while a commissioning runs: a restarted site that is handed the assignment again runs it from its first step.
 
 ## Submit a distinct plan and request
@@ -48,6 +50,6 @@ go run ./hack/commissioning-request commission --plan "$RUN/current.json" --devi
 kubectl --context "$OPERATOR_CONTEXT" create -f "$RUN/request.json" -o name
 ```
 
-Watch that exact operation and its existing `MachineCapacity`. A successful pass has `burnIn.method=RunningHostSSH`, the pinned workload digest, admitted duration or longer, `redfishOff=true`, and the `ssh-burnin` and `redfish-off` steps. A failed workload can produce a proven **Failed verdict** (operation Succeeded); it is not capacity readiness. Missing callback, early pass, worker loss or unverified Off after effects is **OutcomeUnknown**. Never resubmit it, edit status or infer Off from a lost SSH session. Use the documented recovery process; the guest may still be running. Independent discovery, custody, cleaning and allocation-policy gates still apply.
+Watch that exact operation and its existing `MachineCapacity`. A successful pass has `burnIn.method=RunningHostSSH`, the pinned workload digest, admitted duration or longer, `redfishOff=true`, and the `ssh-burnin` and `redfish-off` steps. A failed workload can produce a proven **Failed verdict** (operation Succeeded); it is not capacity readiness. A missing callback, an early pass, a lost worker or an unverified Off after effects ends the operation **Failed**. The server then leaves the pool: its capacity is not Prepared, with reason `CommissioningFailed`, until a newer commissioning passes. The workload may still be running on the host, so read the server's power state and check the host before you submit again. Do not edit status or infer Off from a lost SSH session. Independent discovery, custody, cleaning and allocation-policy gates still apply.
 
 Offline validation: run `python3 -B internal/site/redfishwork/running_host_workload_test.py` and `go test -race ./internal/site/redfishwork -run TestRunningHostCommissioning`. With `KUBEBUILDER_ASSETS` set to the local envtest binaries, run `go test -race ./internal/allocation -run TestRunningHostTargetAndProjection`. These checks do not qualify a real host or authorize deployment.

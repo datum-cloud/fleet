@@ -366,3 +366,61 @@ func TestAVirtualMediaInstallRecordsTheMachinesAddress(t *testing.T) {
 		t.Fatalf("creates = %v, want the claim before the operation", creates)
 	}
 }
+
+// unwithdrawnSite is a site whose installation published its boot
+// reservation and then could not confirm DHCP withdrew it.
+type unwithdrawnSite struct{ site.Kind }
+
+func (unwithdrawnSite) Run(context.Context, *site.Work) (any, error) {
+	return nil, errors.New("DHCP has not reported the boot reservation withdrawn")
+}
+
+// TestAnUnconfirmedWithdrawalKeepsItsBootClaims fails an installation after
+// its reservation was published. A DHCP instance may still serve the
+// address, so the release keeps the installation's claim. The wipe's
+// success proves every earlier reservation withdrawn, and only then is the
+// claim released.
+func TestAnUnconfirmedWithdrawalKeepsItsBootClaims(t *testing.T) {
+	e := startEnv(t)
+	e.runner.Kinds["DeviceInstallation"] = unwithdrawnSite{syncedSite{simwork.Installation{}}}
+	e.runner.Kinds["DeviceWipe"] = syncedSite{simwork.Wipe{}}
+	recorder := &ipam{Client: e.admin}
+	e.allocator.Provider, e.allocator.Releaser = writer{recorder, "DeviceInstallation"}, writer{recorder, "DeviceWipe"}
+	e.allocator.BootAddresses = &bootaddress.Claimer{Class: "provisioning"}
+	e.server(1)
+	allocation, err := e.allocator.Allocate(e.ctx, e.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation, err := e.allocator.Install(e.ctx, allocation, Installation{Image: image(), Installation: e.installation(1, "debian-12", "")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.until("the installation fails", func() bool {
+		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(operation), operation); err != nil {
+			t.Fatal(err)
+		}
+		return operation.Status.Phase.Ended()
+	})
+	if operation.Status.Phase != ops.PhaseFailed || !custody.Unproven(operation.Status) {
+		t.Fatalf("installation ended %s (%s), want an unproven failure", operation.Status.Phase, operation.Status.Reason)
+	}
+	claims := e.allocator.installClaims()
+	for range 2 {
+		if none, err := e.allocator.releaseBootAddresses(e.ctx, allocation, false); err != nil || none {
+			t.Fatalf("release with the withdrawal unconfirmed: none=%v %v", none, err)
+		}
+		if names, err := claims.Operations(e.ctx, allocation.Name); err != nil || len(names) != 1 || names[0] != operation.Name {
+			t.Fatalf("claims = %v, %v, want the failed installation's claim kept", names, err)
+		}
+	}
+	e.release(allocation, machine(1))
+	for _, claimer := range []bootaddress.Source{claims, e.allocator.wipeClaims()} {
+		if remaining, err := claimer.Operations(e.ctx, allocation.Name); err != nil || len(remaining) != 0 {
+			t.Fatalf("claims left after the wipe confirmed the withdrawal: %v, %v", remaining, err)
+		}
+	}
+	if allocation.Status.Phase != fleetv1.AllocationReleased {
+		t.Fatalf("phase = %s", allocation.Status.Phase)
+	}
+}

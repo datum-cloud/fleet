@@ -196,6 +196,21 @@ const (
 	ReasonStepFailed        = "StepFailed"
 )
 
+// Unproven reports an operation that ended Failed after it was admitted
+// without proof that nothing ran: a failed or unobserved step, a passed
+// deadline, or a result custody could not accept. Its effects, such as a
+// published boot reservation, may still be in place.
+func Unproven(status ops.OperationStatus) bool {
+	if status.Phase != ops.PhaseFailed || (status.Admission == nil && status.AdmittedAt == nil) {
+		return false
+	}
+	switch status.Reason {
+	case ReasonStepFailed, ReasonDeadlineExceeded, ReasonInvalidEvidence, ReasonUndeclared:
+		return true
+	}
+	return false
+}
+
 // sharedReasons are the reasons every kind may raise.
 var sharedReasons = []string{ReasonUnsupportedKind, ReasonInputMismatch, ReasonCredentialMissing, ReasonPinNotApproved, ReasonPublicKeyMismatch,
 	ReasonNotEnrolled, ReasonBMCUnavailable, ReasonWorkerRunning, ReasonStale, ReasonStepFailed, ReasonCreatorNotPermitted, ReasonHolderMismatch, ReasonOperationInProgress, ReasonDeviceIdentityMismatch,

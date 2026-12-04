@@ -200,6 +200,14 @@ func (a *Allocator) releaseBootAddresses(ctx context.Context, allocation *fleetv
 						none = false
 						continue
 					}
+					unwithdrawn, err := a.unwithdrawn(ctx, allocation, operation)
+					if err != nil {
+						return false, err
+					}
+					if unwithdrawn {
+						none = false
+						continue
+					}
 				}
 			}
 			claimKind := pair.claimer.ClaimKind()
@@ -249,6 +257,25 @@ func (a *Allocator) releaseBootAddresses(ctx context.Context, allocation *fleetv
 		}
 	}
 	return none, nil
+}
+
+// unwithdrawn reports an ended operation whose boot reservation may still
+// be served: it failed without proof that nothing ran, and no later
+// operation on the Device has succeeded since. A success proves every
+// earlier reservation for the Device withdrawn. Until then the operation
+// keeps its boot address and boot NIC claims, so no DHCP instance serves an
+// address that was handed to someone else.
+func (a *Allocator) unwithdrawn(ctx context.Context, allocation *fleetv1.MachineAllocation, operation ops.Operation) (bool, error) {
+	status := operation.OperationStatus()
+	if !custody.Unproven(*status) {
+		return false, nil
+	}
+	state := &ops.DeviceCustody{}
+	if err := a.Releaser.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, state); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	last := state.Spec.LastResult
+	return last == nil || last.Phase != ops.PhaseSucceeded || last.Fence <= status.Fence, nil
 }
 
 func (a *Allocator) releaseQuota(ctx context.Context, _ *fleetv1.MachineAllocation, machine Machine) error {

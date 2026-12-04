@@ -189,7 +189,10 @@ address. An unreadable claim leaves the operation `Pending` with
 `BootAddressUnavailable`; any other problem fails it with
 `BootAddressClaimMismatch`.
 
-Release follows the same rules as for an IPAM claim. The requester deletes the claim. The release counts only once a read
+Release follows the same rules as for an IPAM claim. An operation that failed
+after it was admitted, without proof that nothing ran, keeps its claim until a
+later operation on the Device succeeds, because a DHCP instance may still
+serve its reservation. The requester deletes the claim. The release counts only once a read
 finds NSO's claim gone and IPAM holds no allocation for the address NSO
 claimed for it. NSO may remove its claim before IPAM removes that address, so
 the release is checked from the allocation's own record rather than from the

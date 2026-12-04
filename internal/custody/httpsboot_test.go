@@ -135,7 +135,7 @@ func TestLatestCommissioningIgnoresDiagnostics(t *testing.T) {
 		return operation
 	}
 	now := time.Now()
-	latest := LatestSucceeded([]ops.Operation{finished("commission", "", now), finished("diagnose", ops.HTTPSBootDiagnostic, now.Add(time.Hour))})
+	latest := LatestFinished([]ops.Operation{finished("commission", "", now), finished("diagnose", ops.HTTPSBootDiagnostic, now.Add(time.Hour))})
 	if got := latest[DeviceIncarnation{Name: "device", UID: "uid"}]; got == nil || got.GetName() != "commission" {
 		t.Fatalf("a diagnostic replaced the latest commissioning: %v", got)
 	}

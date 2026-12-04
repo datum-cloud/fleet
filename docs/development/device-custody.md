@@ -793,6 +793,25 @@ person.
   consumer project, and its labels record both UIDs. A retried create then
   collides with the first, and equal Machine UIDs in two consumer projects
   never share an allocation.
+- **A failed commissioning takes the server out of the pool.** Capacity is
+  decided by the Device's latest finished commissioning, whatever its phase.
+  One that was admitted and then ended `Failed`, on its deadline, on invalid
+  evidence or on a site failure, may have left the server booted into
+  burn-in, so `Prepared` is `False` with reason `CommissioningFailed` until a
+  newer commissioning passes. A request refused at admission sent nothing
+  and changes nothing. A failed installation leaves the server held by its
+  allocation, and a failed wipe leaves it held by the release with the
+  cleaning gate open, so neither is offered.
+  `TestAFailedCommissioningTakesTheServerOutOfThePool` covers it.
+- **An allocation that held a server keeps it out of the pool.** The
+  allocator and the custody claim both refuse a Device that an `Active` or
+  `Releasing` allocation still names, even when custody reads free.
+  `TestAServerAnAllocationStillNamesIsNotOffered` covers it.
+- **Boot claims wait for a confirmed withdrawal.** An operation that failed
+  after it was admitted, without proof that nothing ran, keeps its boot
+  address and boot NIC claims until a later operation on the Device
+  succeeds, which proves every earlier DHCP reservation withdrawn.
+  `TestAnUnconfirmedWithdrawalKeepsItsBootClaims` covers it.
 - **Lost custody stays held.** An allocation that never held its Device is
   deleted and the allocator selects again, because it exposed nothing. When a
   Device's custody record is missing, the coordinator creates it again. If an

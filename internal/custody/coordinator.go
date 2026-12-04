@@ -260,6 +260,29 @@ func (c *Coordinator) lostHolder(ctx context.Context, device *inventory.Device) 
 	return ops.Holder{Type: ops.HolderAllocation, AllocationRef: &ops.LocalReference{Name: found.Name}}, nil
 }
 
+// Occupant returns the name of an Active or Releasing MachineAllocation that
+// names this Device incarnation, or "". Such an allocation has held the
+// server, so nothing but its own release may free it, whatever custody
+// says.
+func Occupant(ctx context.Context, reader client.Reader, device *inventory.Device) (string, error) {
+	var allocations metal.MachineAllocationList
+	if err := reader.List(ctx, &allocations, client.InNamespace(device.Namespace)); err != nil {
+		return "", err
+	}
+	occupant := ""
+	for index := range allocations.Items {
+		allocation := &allocations.Items[index]
+		phase := allocation.Status.Phase
+		if (phase != metal.AllocationActive && phase != metal.AllocationReleasing) || allocation.Spec.DeviceRef.Name != device.Name || allocation.Labels[metal.LabelDeviceUID] != string(device.UID) {
+			continue
+		}
+		if occupant == "" || allocation.Name < occupant {
+			occupant = allocation.Name
+		}
+	}
+	return occupant, nil
+}
+
 // earliest returns the sooner of two requeue delays; zero means none.
 func earliest(a, b time.Duration) time.Duration {
 	if a == 0 || (b != 0 && b < a) {
