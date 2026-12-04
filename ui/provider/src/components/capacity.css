@@ -26,3 +26,6 @@
 .fleet-register-pool .field-select { width:220px; max-width:100%; }
 .fleet-register-effect { font-size:13px; }
 .fleet-device-picker-empty { padding:6px 10px; color:var(--muted-foreground); font-size:12px; margin:0; }
+.fleet-reserve-warning { margin:0; font-size:13px; color:var(--warning, #b45309); }
+.fleet-reserve-warning svg { display:inline; margin-right:4px; vertical-align:-2px; }
+.fleet-reserve-warning .fleet-link { color:var(--foreground); }

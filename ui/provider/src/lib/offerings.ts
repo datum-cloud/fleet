@@ -6,6 +6,7 @@ import { capacityState } from './capacity-state';
 import {
   CAPACITY_POOL_LABEL,
   DISPLAY_NAME_ANNOTATION,
+  selectsBeyondPool,
   type Audience,
   type AssignmentState,
   type MachineCapacity,
@@ -253,4 +254,24 @@ export function poolCounts(capacities: MachineCapacity[], namespace: string, poo
 /** "1 of 2 free": free counts reserved servers too, since no Machine holds them. */
 export function freeLabel(counts: PoolCounts): string {
   return `${counts.available + counts.reserved} of ${counts.total} free`;
+}
+
+/**
+ * Whether a project holds an Active assignment of an offering that sells
+ * this capacity's namespace and pool, as Fleet grants acquisition. Undefined
+ * when that cannot be told: offerings or assignments unread, or an offering
+ * of the pool whose selector narrows by more than the pool label.
+ */
+export function projectHasOfferingFor(
+  capacity: Pick<MachineCapacity, 'namespace' | 'pool'>,
+  project: string,
+  offerings: MachineOffering[] | undefined,
+  assignments: OfferingAssignment[] | undefined
+): boolean | undefined {
+  if (!offerings || !assignments) return undefined;
+  if (!capacity.pool) return false;
+  const selling = offerings.filter((o) => o.capacityNamespace === capacity.namespace && o.capacityPool === capacity.pool);
+  const granted = selling.some((o) => assignments.some((a) => a.offering === o.name && a.state === 'Active' && (a.audience.kind === 'all' || a.audience.project === project)));
+  if (granted) return true;
+  return selling.some(selectsBeyondPool) ? undefined : false;
 }

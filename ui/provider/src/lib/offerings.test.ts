@@ -1,5 +1,6 @@
 import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_OFFERINGS } from './fixtures';
 import {
+  projectHasOfferingFor,
   ALL_CONSUMERS,
   accessLabel,
   assignmentName,
@@ -229,5 +230,28 @@ describe('offering writes', () => {
     expect(offeringPatch(wider, { displayName: 'Standard metal', allowedProfiles: ['x'], capacity: 'edge/edge-metal' }).spec.capacity).toEqual({
       machineCapacities: { namespace: 'edge', selector: { matchLabels: { [POOL]: 'edge-metal', rack: null }, matchExpressions: null } },
     });
+  });
+});
+
+describe('projectHasOfferingFor', () => {
+  const offerings = FIXTURE_OFFERINGS.map(toMachineOffering);
+  const assignments = FIXTURE_ASSIGNMENTS.map(toOfferingAssignment);
+  const central = { namespace: 'fleet-provider', pool: 'central-metal' };
+
+  it('is true for a project an Active assignment of an offering for the pool covers', () => {
+    expect(projectHasOfferingFor(central, 'example-project-alpha', offerings, assignments)).toBe(true);
+    expect(projectHasOfferingFor({ namespace: 'default', pool: 'example-dc1-metal' }, 'example-project-charlie', offerings, assignments)).toBe(true);
+  });
+
+  it('is false when only a suspended assignment, or none, covers the pool', () => {
+    const suspendedOnly = assignments.filter((a) => a.audience.kind === 'project');
+    expect(projectHasOfferingFor(central, 'example-project-bravo', offerings, suspendedOnly)).toBe(false);
+    expect(projectHasOfferingFor({ namespace: 'fleet-provider', pool: 'edge-metal' }, 'example-project-alpha', offerings, assignments)).toBe(false);
+    expect(projectHasOfferingFor({ namespace: 'fleet-provider' }, 'example-project-alpha', offerings, assignments)).toBe(false);
+  });
+
+  it('is unknown while offerings or assignments are unread', () => {
+    expect(projectHasOfferingFor(central, 'example-project-alpha', undefined, assignments)).toBeUndefined();
+    expect(projectHasOfferingFor(central, 'example-project-alpha', offerings, undefined)).toBeUndefined();
   });
 });

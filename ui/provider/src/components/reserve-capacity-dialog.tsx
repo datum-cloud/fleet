@@ -1,25 +1,49 @@
 import type { CapacityTableRow, ReservationMode } from './capacity-table';
 import { CapacityStateBadge } from './status-badge';
-import { PLUGIN_ID, PROVIDER_PROJECT } from '../lib/api';
+import { PLUGIN_ID, PROVIDER_PROJECT, useMachineOfferings, useOfferingAssignments } from '../lib/api';
+import { projectHasOfferingFor } from '../lib/offerings';
 import { customerProjects, useProjectLabelState, useReserveCapacity } from '../lib/reservation';
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
 import { Form } from '@datum-cloud/datum-ui/form';
 import { ConformAdapter } from '@datum-cloud/datum-ui/form/adapters/conform';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { useQuery } from '@tanstack/react-query';
+import { TriangleAlert } from 'lucide-react';
+import { Link, useParams } from 'react-router';
 import { z } from 'zod';
 
 const CHOOSE = 'Choose a project.';
 const chooseSchema = z.object({ project: z.string({ error: CHOOSE }).optional() }).refine((values) => !!values.project, { path: ['project'], message: CHOOSE });
 const releaseSchema = z.object({ project: z.string().optional() });
 
-// What the write will do, in one line, for the project chosen so far.
-function Effect({ mode, label }: { mode: ReservationMode; label: (name: string) => string }) {
+// What a reservation does, true to Fleet's allocator: it narrows who can be
+// given the server and grants nothing by itself. Shown before a project is
+// chosen; once one is, a project without an Active assignment of an offering
+// for the server's pool is flagged, with the Offerings tab one click away.
+function Effect({ mode, capacity, label }: { mode: ReservationMode; capacity: CapacityTableRow; label: (name: string) => string }) {
   const project = Form.useWatch<string>('project');
-  const text = mode === 'release'
-    ? 'Any project granted its pool can then allocate this server.'
-    : project ? `Only ${label(project)} can allocate this server.` : 'Only the chosen project can allocate this server.';
-  return <Text as="p" className="fleet-register-effect" data-testid="fleet-plugin-reserve-effect">{text}</Text>;
+  const { slug } = useParams();
+  const offerings = useMachineOfferings();
+  const assignments = useOfferingAssignments();
+  if (mode === 'release') {
+    return <Text as="p" className="fleet-register-effect" data-testid="fleet-plugin-reserve-effect">Any project with an offering for this pool can use the server again.</Text>;
+  }
+  const who = project ? `Only ${label(project)}` : 'Only this project';
+  const covered = project ? projectHasOfferingFor(capacity, project, offerings.data, assignments.data) : undefined;
+  return (
+    <>
+      <Text as="p" className="fleet-register-effect" data-testid="fleet-plugin-reserve-effect">
+        {who} can use the server. The project still needs an offering assigned for this pool, and takes the server when it creates a Machine.
+      </Text>
+      {covered === false && (
+        <p className="fleet-reserve-warning" data-testid="fleet-plugin-reserve-no-offering">
+          <TriangleAlert size={14} aria-hidden="true" />
+          No active offering for {capacity.pool ?? 'this server'} is assigned to this project.{' '}
+          <Link className="fleet-link" to={`/plugins/${slug}/offerings`}>Offerings</Link>
+        </p>
+      )}
+    </>
+  );
 }
 
 const TITLE: Record<ReservationMode, string> = { reserve: 'Reserve', change: 'Change reservation of', release: 'Release reservation of' };
@@ -85,7 +109,7 @@ export function ReserveCapacityDialog({ capacity, mode = 'reserve', onClose }: {
               </Form.Select>
             </Form.Field>
           )}
-          <Effect mode={mode} label={labels.label} />
+          {capacity && <Effect mode={mode} capacity={capacity} label={labels.label} />}
         </div>
       </Form.Dialog>
     </ConformAdapter>

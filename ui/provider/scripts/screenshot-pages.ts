@@ -54,6 +54,9 @@ export const PAGES: CapturePage[] = [
   { name: 'catalog-list', path: '/plugins/metal-datumapis-com/catalog', ready: '[data-testid="fleet-plugin-catalog"] table' },
   { name: 'capacity-list', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table' },
   { name: 'capacity-pool', path: '/plugins/metal-datumapis-com?namespace=fleet-provider&pool=central-metal', ready: '[data-testid="fleet-plugin-capacity-filter"]', viewports: ['desktop-light'] },
+  // The Reserve dialog: what a reservation does before a project is chosen, then a project no offering for the pool is assigned to.
+  { name: 'capacity-reserve', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-01"]', 'role=button[name="Reserve…"]'], viewports: ['desktop-light', 'phone', 'phone-dark'] },
+  { name: 'capacity-reserve-no-offering', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for edge1-baremetal-01"]', 'role=button[name="Reserve…"]', '[data-testid="fleet-plugin-reserve-capacity-form"] [role="combobox"]', 'role=option[name="Example Org / Alpha"]'], viewports: ['desktop-light', 'phone'] },
   // Machines across consumer projects: every state the tab derives, one project's view, a bound and a waiting Machine.
   { name: 'machine-list', path: '/plugins/metal-datumapis-com/machines', ready: '[data-testid="fleet-plugin-machine-table"] table' },
   { name: 'machine-project', path: '/plugins/metal-datumapis-com/machines?project=example-project-alpha', ready: '[data-testid="fleet-plugin-project-view"] [data-testid="fleet-plugin-machine-table"] table' },

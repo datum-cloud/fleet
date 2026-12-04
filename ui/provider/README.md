@@ -30,7 +30,11 @@ Operations in the navigation. The page has these tabs:
   reservation** where they apply, which write `spec.reservedFor` or clear it,
   and Delete. A server a Machine uses can be reserved only for that Machine's
   project; unhealthy, not ready, retired and unknown servers cannot be
-  reserved. The table shows the project
+  reserved. The dialog says what a reservation does (only that project can be
+  given the server; it still needs an offering for the pool), and flags a
+  chosen project that no Active assignment of an offering for the server's
+  pool covers, linking to Offerings; it reads offerings and assignments for
+  that. The table shows the project
   each capacity is reserved for and the Machine bound to it, read from the
   provider's MachineAllocations; a staff member who cannot list them sees `?`.
   A row is named by its Device's display name and links to the Device; projects
