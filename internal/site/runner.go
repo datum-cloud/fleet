@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -250,6 +251,10 @@ type Runner struct {
 	// its Device, before the worker waits for the run lock. The site uses
 	// it to report the new fence while the worker runs.
 	Raised func(Assignment)
+	// Logger receives one record for each Failed result the runner stores,
+	// with the error the result's message leaves out. It defaults to
+	// slog.Default().
+	Logger *slog.Logger
 	// waiting, when set, is called each time a worker waits for the run
 	// lock. Tests use it to know a copy is waiting.
 	waiting func()
@@ -263,6 +268,13 @@ func (r *Runner) now() time.Time {
 		return r.Now()
 	}
 	return time.Now()
+}
+
+func (r *Runner) logger() *slog.Logger {
+	if r.Logger != nil {
+		return r.Logger
+	}
+	return slog.Default()
 }
 
 func (r *Runner) poll() time.Duration {
@@ -341,7 +353,16 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		result.Phase, result.Reason, result.Message, result.Evidence = phase, reason, message, evidence
 		return r.Results.Put(assignment.Device, result)
 	}
-	fail := func(reason, message string) (custody.SiteResult, error) {
+	// fail stores a Failed result and logs it at the site. The stored
+	// message never quotes a BMC response or endpoint; cause, the error
+	// behind it, goes only to the site's own log.
+	fail := func(reason, message string, cause error) (custody.SiteResult, error) {
+		attrs := []any{"device", assignment.Device, "kind", assignment.Operation.Kind, "operation", assignment.Operation.Name,
+			"fence", assignment.Fence, "reason", reason, "message", message}
+		if cause != nil {
+			attrs = append(attrs, "error", cause.Error())
+		}
+		r.logger().ErrorContext(ctx, "site operation failed", attrs...)
 		return finish(ops.PhaseFailed, reason, message, nil)
 	}
 	lock, err := r.acquire(ctx, assignment)
@@ -357,7 +378,7 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		if r.Store.running(assignment.Device) == assignment.Key() {
 			return custody.SiteResult{}, ErrAlreadyRunning
 		}
-		return fail(ReasonWorkerRunning, err.Error())
+		return fail(ReasonWorkerRunning, err.Error(), err)
 	case err != nil:
 		return custody.SiteResult{}, err
 	}
@@ -395,18 +416,18 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	}
 	work.sent = slices.ContainsFunc(journal, func(entry Entry) bool { return entry.Operation == assignment.Key() })
 	if !r.now().Before(assignment.Deadline) {
-		return fail(ReasonDeadline, errDeadline.Error())
+		return fail(ReasonDeadline, errDeadline.Error(), nil)
 	}
 	// A kind that must start soon after admission refuses a late start, but
 	// a worker that resumes finishes what an earlier run began.
 	if kind, ok := r.Kinds[assignment.Operation.Kind].(StartBy); ok && !work.sent && r.now().After(assignment.AdmittedAt.Add(kind.StartBy())) {
-		return fail(ReasonStale, "the worker started too long after admission")
+		return fail(ReasonStale, "the worker started too long after admission", nil)
 	}
 	if refusal := r.prepare(ctx, work); refusal != nil {
 		if parent.Err() != nil {
 			return custody.SiteResult{}, context.Cause(parent)
 		}
-		return fail(refusal.Reason, refusal.Message)
+		return fail(refusal.Reason, refusal.Message, nil)
 	}
 	evidence, err := r.Kinds[assignment.Operation.Kind].Run(ctx, work)
 	// A worker stopped from outside, such as a Pod being shut down, stores
@@ -417,13 +438,13 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	if err != nil {
 		var refusal *custody.Refusal
 		if errors.As(err, &refusal) {
-			return fail(refusal.Reason, refusal.Message)
+			return fail(refusal.Reason, refusal.Message, err)
 		}
-		return fail(outcomeReason(ctx, err), sanitize(err))
+		return fail(outcomeReason(ctx, err), sanitize(err), err)
 	}
 	data, err := json.Marshal(evidence)
 	if err != nil {
-		return fail(ReasonStep, "the evidence could not be encoded")
+		return fail(ReasonStep, "the evidence could not be encoded", err)
 	}
 	return finish(ops.PhaseSucceeded, "", "", data)
 }

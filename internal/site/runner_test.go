@@ -1,6 +1,7 @@
 package site
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -12,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
@@ -835,5 +837,52 @@ func TestSanitizeKeepsANamedCauseAndHidesItsDetail(t *testing.T) {
 	}
 	if got := sanitize(&Cause{Message: "m", Err: errSuperseded}); got != errSuperseded.Error() {
 		t.Fatalf("a superseded worker reported %q", got)
+	}
+}
+
+// TestAFailingKindIsLoggedWithItsErrorAndStoredSanitized proves that the
+// site logs the error behind a Failed result once, while the stored message
+// stays free of it.
+func TestAFailingKindIsLoggedWithItsErrorAndStoredSanitized(t *testing.T) {
+	f := newFixture(t, testUUID)
+	detail := errors.New("PATCH https://192.0.2.10/redfish/v1/Systems/A: 500 synthetic-body")
+	f.kind.block, f.kind.fail = make(chan struct{}), detail
+	close(f.kind.block)
+	var logged bytes.Buffer
+	f.runner.Logger = slog.New(slog.NewJSONHandler(&logged, nil))
+	assignment := f.assignment(1, "op-logged")
+	result, err := f.runner.Run(context.Background(), assignment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Phase != ops.PhaseFailed || result.Reason != ReasonStep || result.Message != "the worker stopped before the operation finished" {
+		t.Fatalf("result = %+v", result)
+	}
+	lines := strings.Split(strings.TrimSpace(logged.String()), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("logged %d records: %s", len(lines), logged.String())
+	}
+	var record map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &record); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"level": "ERROR", "device": testDevice, "kind": assignment.Operation.Kind, "operation": assignment.Operation.Name,
+		"fence": float64(1), "reason": ReasonStep, "message": result.Message, "error": detail.Error(),
+	}
+	for key, value := range want {
+		if record[key] != value {
+			t.Errorf("log %s = %v, want %v", key, record[key], value)
+		}
+	}
+	if strings.Contains(logged.String(), "synthetic-secret") {
+		t.Fatal("the credential reached the log")
+	}
+	// A redelivery returns the stored result and logs nothing more.
+	if _, err := f.runner.Run(context.Background(), assignment); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(logged.String(), "\n"); got != 1 {
+		t.Fatalf("a redelivery logged again: %s", logged.String())
 	}
 }

@@ -53,6 +53,7 @@ func main() {
 	defer stop()
 	results := site.NewResults(store)
 	runner := config.Runner(store, results, credentialDir, keyPath)
+	runner.Logger = logger
 	dispatcher := &siteapi.Dispatcher{Runner: runner, Context: ctx, Logger: logger}
 	// The site installs nothing yet, so it declares no delivery method.
 	server := &http.Server{
