@@ -33,7 +33,7 @@ import (
 )
 
 // The site manager runs against a real API server as the shipped site
-// identity, so these tests also prove that config/site/base grants the
+// identity, so these tests also prove that config/site/identity grants the
 // watch, the status write, the payload read and the lease the site needs.
 
 const (
@@ -81,7 +81,7 @@ func cellAPI(t *testing.T) (*rest.Config, ctrlclient.Client) {
 			return
 		}
 		var data []byte
-		if data, apiErr = os.ReadFile(filepath.Join("..", "..", "config", "site", "base", "site.yaml")); apiErr != nil {
+		if data, apiErr = os.ReadFile(filepath.Join("..", "..", "config", "site", "identity", "site.yaml")); apiErr != nil {
 			return
 		}
 		decoder := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096)
