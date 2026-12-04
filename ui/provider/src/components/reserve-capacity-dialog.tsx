@@ -1,5 +1,5 @@
 import { PLUGIN_ID, PROVIDER_PROJECT } from '../lib/api';
-import { customerProjects, useReserveCapacity } from '../lib/reservation';
+import { customerProjects, useProjectLabels, useReserveCapacity } from '../lib/reservation';
 import type { MachineCapacity } from '../types';
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
 import { Button } from '@datum-cloud/datum-ui/button';
@@ -13,6 +13,7 @@ const schema = z.object({ project: z.string({ error: 'Choose a project.' }).min(
 /** Reserves one capacity for a project, or clears its reservation. */
 export function ReserveCapacityDialog({ capacity, onClose }: { capacity: MachineCapacity | undefined; onClose: () => void }) {
   const projects = useQuery({ queryKey: [PLUGIN_ID, 'metal-customers', PROVIDER_PROJECT], queryFn: customerProjects, enabled: !!capacity, retry: false });
+  const label = useProjectLabels(projects.data ?? []);
   const reservation = useReserveCapacity();
   const close = () => {
     reservation.reset();
@@ -44,7 +45,7 @@ export function ReserveCapacityDialog({ capacity, onClose }: { capacity: Machine
             <Form.Select placeholder={projects.isPending ? 'Loading…' : 'Choose a project'}>
               {(projects.data ?? []).map((name) => (
                 <Form.SelectItem key={name} value={name}>
-                  {name}
+                  {label(name)}
                 </Form.SelectItem>
               ))}
             </Form.Select>

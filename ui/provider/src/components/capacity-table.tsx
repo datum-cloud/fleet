@@ -3,6 +3,7 @@ import { DeleteButton } from './delete-dialog';
 import { SEARCH_MIN_ROWS } from './fleet-page';
 import { inventoryHref } from './inventory-location';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
+import { useProjectLabels } from '../lib/reservation';
 import { capacityState, type CapacityState, type ConditionSummary, type MachineCapacity } from '../types';
 import { DataTable, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
@@ -75,6 +76,17 @@ function MachineCell({ capacity }: { capacity: MachineCapacity }) {
   );
 }
 
+// The project's display name; its resource name is the tooltip.
+function ProjectCell({ project }: { project?: string }) {
+  const label = useProjectLabels([project]);
+  if (!project) return <Muted>—</Muted>;
+  return (
+    <Tooltip message={project}>
+      <span>{label(project)}</span>
+    </Tooltip>
+  );
+}
+
 // Name and State lead so they stay in view when a phone scrolls the table.
 const columns: CapacityColumn[] = [
   {
@@ -85,7 +97,7 @@ const columns: CapacityColumn[] = [
   },
   { id: 'state', header: 'State', cell: ({ row }) => <CapacityStateCell capacity={row.original} /> },
   { id: 'device', header: 'Device', cell: ({ row }) => <DeviceCell capacity={row.original} /> },
-  { id: 'reservedFor', header: 'Reserved for', cell: ({ row }) => <Muted>{row.original.reservedFor ?? '—'}</Muted> },
+  { id: 'reservedFor', header: 'Reserved for', cell: ({ row }) => <ProjectCell project={row.original.reservedFor} /> },
   { id: 'machine', header: 'Machine', cell: ({ row }) => <MachineCell capacity={row.original} /> },
   { id: 'pool', header: 'Pool', cell: ({ row }) => <Muted>{row.original.pool ?? '—'}</Muted> },
   {
