@@ -54,6 +54,12 @@ export const PAGES: CapturePage[] = [
   { name: 'catalog-list', path: '/plugins/metal-datumapis-com/catalog', ready: '[data-testid="fleet-plugin-catalog"] table' },
   { name: 'capacity-list', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table' },
   { name: 'capacity-pool', path: '/plugins/metal-datumapis-com?namespace=fleet-provider&pool=central-metal', ready: '[data-testid="fleet-plugin-capacity-filter"]', viewports: ['desktop-light'] },
+  // Machines across consumer projects: every state the tab derives, one project's view, a bound and a waiting Machine.
+  { name: 'machine-list', path: '/plugins/metal-datumapis-com/machines', ready: '[data-testid="fleet-plugin-machine-table"] table' },
+  { name: 'machine-project', path: '/plugins/metal-datumapis-com/machines?project=example-project-alpha', ready: '[data-testid="fleet-plugin-project-view"] [data-testid="fleet-plugin-machine-table"] table' },
+  { name: 'machine-detail-bound', path: '/plugins/metal-datumapis-com/machines?project=example-project-alpha&namespace=default&machine=web-01', ready: '[data-testid="fleet-plugin-machine-conditions"]' },
+  { name: 'machine-detail-waiting', path: '/plugins/metal-datumapis-com/machines?project=example-project-alpha&namespace=default&machine=batch-01', ready: '[data-testid="fleet-plugin-machine-conditions"]', viewports: ['desktop-light', 'phone'] },
+  { name: 'machine-project-unreadable', path: '/plugins/metal-datumapis-com/machines?project=example-project-delta', ready: '[data-testid="fleet-plugin-project-view"]', viewports: ['desktop-light'] },
   { name: 'profile-list', path: '/plugins/metal-datumapis-com/profiles', ready: '[data-testid="fleet-plugin-profile-table"] table' },
   { name: 'offering-list', path: '/plugins/metal-datumapis-com/offerings', ready: '[data-testid="fleet-plugin-assignment-table"] table' },
   { name: 'rack-elevation', path: record('Rack', 'example-rack-a01'), ready: '.inventory-rack-layout' },

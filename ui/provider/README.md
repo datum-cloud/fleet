@@ -4,7 +4,7 @@ A [staff-portal](https://github.com/datum-cloud/staff-portal) plugin for the
 provider project's Bare Metal resources (`metal.datumapis.com`). It is a Module Federation remote: the
 portal fetches `plugin-manifest.json` and `remoteEntry.js` server-side and
 mounts its pages under `/plugins/<slug>/`, with a **Bare Metal** item under
-Operations in the navigation. The page has four tabs:
+Operations in the navigation. The page has these tabs:
 
 - **Capacity** (the mount root, where the nav item points) lists the
   provider's MachineCapacities in every namespace. A verified host session can
@@ -28,6 +28,25 @@ Operations in the navigation. The page has four tabs:
   project and organization supply the names; a failed read keeps the resource
   name.
   See [reserved capacity](../../docs/development/device-custody.md#reserved-capacity-and-allocation-only-binding).
+- **Machines** (`machines`) lists every Machine in every consumer project,
+  bound or not: its project ("organization / project"), one state in staff
+  words, the bound server (linked to its Device), its offering, profile and
+  age. The state comes from the Machine's conditions and, for an unbound
+  Machine, from the provider side: no offering of that name, no assignment
+  granting it to the project, every applicable assignment suspended, a
+  profile the grant does not cover, or waiting with the free and total
+  capacity in the offering's pool (Available and not reserved for another
+  project). Otherwise the Machine's own condition reason shows. The raw
+  conditions are the tooltip. Search covers Machine, project and
+  organization; filters pick a project and a state. `?project=<name>` is a
+  project's view: its offerings and assignment states, the servers reserved
+  for or held by it, and its Machines. Adding `&namespace=&machine=` opens one
+  Machine: state and the next step, project, offering, profile, server,
+  capacity pool, allocation, power, and its conditions with times. Capacity
+  rows link their Machine and reserved project here. Consumer projects are
+  the ones the Reserve picker lists; each project's Machines are read through
+  the same per-project proxy path, every 30 seconds, and a project whose read
+  fails shows as Unreadable with the status in its tooltip.
 - **Profiles** (`profiles`) lists MachineProfiles and creates new ones. A
   profile can't be changed after it is created, so there is no edit.
 - **Offerings** (`offerings`) lists the provider's MachineOfferings
@@ -83,7 +102,12 @@ and profiles needs a Bare Metal role with `machinecapacities.create` and
 `provider.metal.datumapis.com/machineofferings` and
 `machineofferingassignments` there; `metal.datumapis.com-provider` grants all
 of them. The Capacity page shows the Machine bound to each server from
-`machineallocations`, which the same role reads. The Inventory tab needs list access to
+`machineallocations`, which the same role reads. The Machines tab lists
+consumer projects with `services.miloapis.com/serviceconsumers.list` in the
+provider project, names projects as the Capacity tab does, and needs
+`metal.datumapis.com/machines.list` in each consumer project, which
+`metal.datumapis.com-viewer` grants there; no Fleet role grants it across
+projects, so a project the staff member holds no role in reads Unreadable. The Inventory tab needs list access to
 the six physical kinds and observational Sites in `fleet.datumapis.com`, which
 `fleet.datumapis.com-inventory-viewer` grants; metal roles grant no inventory
 access. Capacity registration additionally requires current named Device read
@@ -125,7 +149,13 @@ fixture build replaces every API read with synthetic data:
   offerings start with the standalone fixture's, with one assignment to every
   consumer and one suspended assignment to a named project; ones you create
   or change stay in memory until the page reloads. Fixture builds list no
-  consumer projects to assign to.
+  consumer projects to assign to. A second offering, `gpu-metal`, has an
+  empty pool and is granted to one project and suspended for another.
+- The Machines tab reads `src/lib/machine-fixtures.ts`: four consumer
+  projects with a running Machine bound through one MachineAllocation, one
+  waiting for capacity, one without a grant, one asking for a profile its
+  offering lacks, one whose offering is suspended, and one project that
+  answers 403.
 - `useInventory` returns the preview dataset in `src/lib/inventory-fixtures.ts`:
   one facility with three 42U racks, about fifteen Devices (1U and 2U servers,
   a 48+8-port leaf mounted reversed, a half-depth rear patch panel, a PDU on a
@@ -181,6 +211,9 @@ staff-portal mounts, with no login and no session boundary. Stable URLs:
 
 | View                         | Path                                                                                             |
 | ---------------------------- | ------------------------------------------------------------------------------------------------ |
+| Machines                     | `/plugins/metal-datumapis-com/machines`                                                          |
+| Project view                 | `/plugins/metal-datumapis-com/machines?project=example-project-alpha`                            |
+| Machine detail               | `/plugins/metal-datumapis-com/machines?project=example-project-alpha&namespace=default&machine=web-01` |
 | Inventory list               | `/plugins/metal-datumapis-com/inventory`                                                         |
 | Rack elevation               | `/plugins/metal-datumapis-com/inventory?kind=Rack&record=example-rack-a01&namespace=default`     |
 | Server detail and connections | `/plugins/metal-datumapis-com/inventory?kind=Device&record=example-srv-a01-01&namespace=default` |

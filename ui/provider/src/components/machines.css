@@ -1,0 +1,25 @@
+/* Machines tab, a Machine and a project: one toolbar row, dense tables and label/value facts. */
+.fleet-machines-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.fleet-machines-toolbar .field-select { min-width:180px; }
+@media (max-width:480px) { .fleet-machines-toolbar > * { flex:1 1 100%; } }
+.fleet-machines-section { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; min-width:0; }
+.fleet-machines-section > h3 { margin:0; font-size:11px; font-weight:600; letter-spacing:.04em; text-transform:uppercase; color:var(--muted-foreground); }
+.fleet-machines-crumbs { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 6px; font-size:13px; color:var(--muted-foreground); }
+.fleet-machines-crumbs ol { display:contents; list-style:none; margin:0; padding:0; }
+.fleet-machines-crumbs li + li::before { content:'/'; margin-right:6px; }
+.fleet-machines-title { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px; }
+.fleet-machines-title h2 { margin:0; font-size:18px; font-weight:600; overflow-wrap:anywhere; }
+.fleet-machines-state { font-size:14px; }
+.fleet-machines-next { font-size:13px; }
+.fleet-machines-facts { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(220px,100%),1fr)); gap:10px 24px; margin:0; font-size:13px; }
+.fleet-machines-facts > div { display:grid; gap:2px; min-width:0; }
+.fleet-machines-facts dt { font-size:11px; font-weight:500; letter-spacing:.04em; text-transform:uppercase; color:var(--muted-foreground); }
+.fleet-machines-facts dd { margin:0; overflow-wrap:anywhere; }
+.fleet-machines-dense { overflow-x:auto; border:1px solid var(--border); border-radius:var(--radius); }
+.fleet-machines-dense th,.fleet-machines-dense td { white-space:nowrap; font-size:13px; }
+.fleet-machines-dense th { height:28px; padding:0 10px; font-size:12px; }
+.fleet-machines-dense td { height:30px; padding:3px 10px; vertical-align:middle; }
+.fleet-machines-mark[data-status="True"] { color:var(--foreground); }
+.fleet-machines-mark[data-status="False"] { color:var(--warning,#b45309); }
+.fleet-machines-mark[data-status="Unknown"] { color:var(--muted-foreground); }
+.fleet-machines-tip { display:flex; flex-direction:column; gap:2px; max-width:420px; }

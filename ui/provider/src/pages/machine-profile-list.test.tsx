@@ -87,7 +87,7 @@ beforeEach(() => {
   remove.mockReset();
   mockDelete(api.useDeleteMachineProfile);
   vi.mocked(api.useMachineOfferings).mockReturnValue({
-    data: FIXTURE_OFFERINGS.map(toMachineOffering),
+    data: FIXTURE_OFFERINGS.slice(0, 1).map(toMachineOffering),
   } as never);
   vi.mocked(api.useMachineCapacities).mockReturnValue({ data: [], error: null } as never);
 });

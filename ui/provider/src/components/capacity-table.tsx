@@ -4,6 +4,7 @@ import { SEARCH_MIN_ROWS } from './fleet-page';
 import { inventoryHref } from './inventory-location';
 import { collidingLabels, distinctLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
+import { machineHref, projectHref } from '../lib/links';
 import { capacityState, type CapacityRow, type CapacityState, type ConditionSummary, type MachineCapacity } from '../types';
 import { DataTable, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
@@ -85,6 +86,7 @@ function matchesSearch(capacity: ShownRow, search: string): boolean {
 // follows when the row does not already name it as the reservation; the
 // Machine's namespace/name and the project's resource name are the tooltip.
 function MachineCell({ capacity }: { capacity: CapacityRow }) {
+  const { slug } = useParams();
   if (capacity.bindingUnknown) {
     return (
       <Tooltip message="Allocations could not be read">
@@ -99,7 +101,10 @@ function MachineCell({ capacity }: { capacity: CapacityRow }) {
   return (
     <Tooltip message={identifiers}>
       <span aria-label={project ? `${capacity.machine} in ${project}` : capacity.machine}>
-        {capacity.machine}{showProject && <Muted> · {project}</Muted>}
+        {capacity.machineProject && capacity.machineNamespace
+          ? <Link className="fleet-link" to={machineHref(`/plugins/${slug}`, capacity.machineProject, capacity.machineNamespace, capacity.machine)}>{capacity.machine}</Link>
+          : capacity.machine}
+        {showProject && <Muted> · {project}</Muted>}
       </span>
     </Tooltip>
   );
@@ -107,10 +112,11 @@ function MachineCell({ capacity }: { capacity: CapacityRow }) {
 
 // The project's label (organization / project); its resource name is the tooltip.
 function ProjectCell({ project, label }: { project?: string; label?: string }) {
+  const { slug } = useParams();
   if (!project) return <Muted>—</Muted>;
   return (
     <Tooltip message={project} hidden={(label ?? project) === project}>
-      <span>{label ?? project}</span>
+      <Link className="fleet-link" to={projectHref(`/plugins/${slug}`, project)}>{label ?? project}</Link>
     </Tooltip>
   );
 }

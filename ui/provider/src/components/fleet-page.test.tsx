@@ -20,13 +20,23 @@ it('shows cached counts on Inventory without reading any Bare Metal list', () =>
   renderInventory(client);
   expect(screen.getByRole('tab', { name: /^Capacity/ })).toHaveTextContent('Capacity2');
   expect(screen.getByRole('tab', { name: /^Profiles/ })).toHaveTextContent(/^Profiles$/);
+  expect(screen.getByRole('tab', { name: /^Machines/ })).toHaveTextContent(/^Machines$/);
   expect(screen.getByRole('tab', { name: /^Inventory/ })).toHaveAttribute('data-state', 'active');
   expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
   expect(fetcher).not.toHaveBeenCalled();
 });
 
+it('shows the cached Machines count, marking unreadable projects, without reading any project', () => {
+  const client = new QueryClient();
+  client.setQueryData([PLUGIN_ID, 'consumer-machines'], [{ project: 'a', machines: [{}, {}] }, { project: 'b', error: { status: 403, message: 'forbidden' } }]);
+  renderInventory(client);
+  expect(screen.getByRole('tab', { name: /^Machines/ })).toHaveTextContent('Machines2+');
+  expect(screen.getByRole('tab', { name: /^Machines/ }).closest('a')).toHaveAttribute('href', '/plugins/metal-datumapis-com/machines');
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
 it('renders the tabs without counts outside a QueryClient', () => {
   renderInventory();
-  expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Capacity', 'Profiles', 'Offerings', 'Inventory', 'Catalog']);
+  expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Capacity', 'Machines', 'Profiles', 'Offerings', 'Inventory', 'Catalog']);
   expect(fetcher).not.toHaveBeenCalled();
 });

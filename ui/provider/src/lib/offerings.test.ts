@@ -129,7 +129,7 @@ describe('assignmentStatus', () => {
   });
 
   it('reads the fixture assignments', () => {
-    expect(FIXTURE_ASSIGNMENTS.map((raw) => assignmentStatus(toOfferingAssignment(raw)).label)).toEqual(['Published · 2/2', 'Revoked']);
+    expect(FIXTURE_ASSIGNMENTS.map((raw) => assignmentStatus(toOfferingAssignment(raw)).label)).toEqual(['Published · 2/2', 'Revoked', 'Published · 1/1', 'Revoked']);
   });
 });
 

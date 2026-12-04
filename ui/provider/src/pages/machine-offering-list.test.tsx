@@ -25,7 +25,8 @@ vi.mock('../lib/api', async () => {
 const PROVIDER_API = '/api/internal/apis/resourcemanager.miloapis.com/v1alpha1/projects/datum-cloud/control-plane/apis/provider.metal.datumapis.com/v1alpha1';
 const PROJECT = 'project-abc12';
 const OTHER = 'project-def34';
-const OFFERINGS = FIXTURE_OFFERINGS.map(toMachineOffering);
+// The standard offering alone; the Machines tab's second offering is not needed here.
+const OFFERINGS = FIXTURE_OFFERINGS.slice(0, 1).map(toMachineOffering);
 const ASSIGNMENTS = FIXTURE_ASSIGNMENTS.map(toOfferingAssignment);
 const CAPACITIES = FIXTURE_CAPACITIES.map(toMachineCapacity);
 const PROFILES = [

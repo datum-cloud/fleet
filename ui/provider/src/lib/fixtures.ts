@@ -140,6 +140,29 @@ const offerings: RawMachineOffering[] = [
       },
     },
   },
+  // A second product whose pool has no servers yet, granted to one project
+  // and suspended for another: the Machines tab's waiting and suspended cases.
+  {
+    metadata: {
+      name: 'gpu-metal',
+      resourceVersion: '1',
+      annotations: { 'kubernetes.io/display-name': 'GPU metal' },
+      creationTimestamp: '2026-11-12T12:00:00Z',
+    },
+    spec: {
+      profilePolicy: {
+        allowedProfiles: [{ name: 'general-purpose-24c-128g' }],
+        customProfiles: { enabled: false },
+      },
+      access: { consoleModes: [], powerControl: true },
+      capacity: {
+        machineCapacities: {
+          namespace: 'fleet-provider',
+          selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'gpu-metal' } },
+        },
+      },
+    },
+  },
 ];
 
 const condition = (type: string, status: 'True' | 'False', reason: string, message: string) => ({ type, status, reason, message, observedGeneration: 1 });
@@ -166,6 +189,32 @@ const assignments: RawMachineOfferingAssignment[] = [
       audience: { projectRef: { name: 'example-project' } },
       state: 'Suspended',
     },
+    status: {
+      observedGeneration: 2,
+      delivery: { eligibleProjects: 1, publishedProjects: 0 },
+      conditions: [
+        { ...condition('Accepted', 'True', 'Valid', 'The assignment is valid against its offering.'), observedGeneration: 2 },
+        { ...condition('Revoked', 'True', 'Suspended', 'The assignment is suspended and grants no new acquisition. Existing allocations are unaffected.'), observedGeneration: 2 },
+        { ...condition('Published', 'False', 'Revoked', 'The assignment contributes no access, so it publishes nothing.'), observedGeneration: 2 },
+      ],
+    },
+  },
+  {
+    metadata: { name: 'gpu-metal.project.example-project-alpha', generation: 1, creationTimestamp: '2026-11-12T12:00:00Z' },
+    spec: { machineOfferingRef: { name: 'gpu-metal' }, audience: { projectRef: { name: 'example-project-alpha' } }, state: 'Active' },
+    status: {
+      observedGeneration: 1,
+      delivery: { eligibleProjects: 1, publishedProjects: 1 },
+      conditions: [
+        condition('Accepted', 'True', 'Valid', 'The assignment is valid against its offering.'),
+        condition('Revoked', 'False', 'Active', 'The assignment grants acquisition to its audience.'),
+        condition('Published', 'True', 'Published', 'Every eligible project holds the granted class and profiles.'),
+      ],
+    },
+  },
+  {
+    metadata: { name: 'gpu-metal.project.example-project-charlie', generation: 2, creationTimestamp: '2026-11-12T12:00:00Z' },
+    spec: { machineOfferingRef: { name: 'gpu-metal' }, audience: { projectRef: { name: 'example-project-charlie' } }, state: 'Suspended' },
     status: {
       observedGeneration: 2,
       delivery: { eligibleProjects: 1, publishedProjects: 0 },

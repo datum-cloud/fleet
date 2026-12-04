@@ -1,4 +1,6 @@
 import { PLUGIN_ID, PROVIDER_PROJECT, useMachineCapacities, useMachineOfferings, useMachineProfiles } from '../lib/api';
+import { CONSUMER_MACHINES_KEY, machinesCount, useConsumerMachines, type ProjectMachines } from '../lib/machines';
+import { machinesHref } from '../lib/links';
 import { Tabs, TabsLinkTrigger, TabsList } from '@datum-cloud/datum-ui/tabs';
 import { QueryClientContext, skipToken, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { useContext, type ReactNode } from 'react';
@@ -17,10 +19,10 @@ function count(query: Pick<UseQueryResult<unknown[] | undefined>, 'data' | 'erro
   return query.data ? String(query.data.length) : undefined;
 }
 
-// Capacity, Profiles and Offerings read all three lists, which React Query
-// shares with the page itself.
+// Capacity, Machines, Profiles and Offerings read every list, which React
+// Query shares with the page itself.
 function useLiveCounts(): Count[] {
-  return [count(useMachineCapacities()), count(useMachineProfiles()), count(useMachineOfferings())];
+  return [count(useMachineCapacities()), machinesCount(useConsumerMachines()), count(useMachineProfiles()), count(useMachineOfferings())];
 }
 
 // Inventory pages only read what is already cached, so opening Inventory
@@ -30,7 +32,8 @@ function useCachedCounts(): Count[] {
   const capacities = useQuery<unknown[]>({ queryKey: [PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT], queryFn: skipToken });
   const profiles = useQuery<unknown[]>({ queryKey: [PLUGIN_ID, 'machineprofiles', PROVIDER_PROJECT], queryFn: skipToken });
   const offerings = useQuery<unknown[]>({ queryKey: [PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT], queryFn: skipToken });
-  return [count(capacities), count(profiles), count(offerings)];
+  const machines = useQuery<ProjectMachines[]>({ queryKey: CONSUMER_MACHINES_KEY, queryFn: skipToken });
+  return [count(capacities), machinesCount(machines), count(profiles), count(offerings)];
 }
 
 function LiveTabs(props: TabProps) { return <FleetTabs {...props} counts={useLiveCounts()} />; }
@@ -66,7 +69,7 @@ export function FleetPage({
   children,
 }: {
   testId: string;
-  /** Capacity, Profiles and Offerings: load every list so each tab shows its count. */
+  /** Capacity, Machines, Profiles and Offerings: load every list so each tab shows its count. */
   live?: boolean;
   actions?: ReactNode;
   children: ReactNode;
@@ -78,6 +81,7 @@ export function FleetPage({
   // keeps the Operations sidebar for every tab under it.
   const tabs = [
     { label: 'Capacity', href: base },
+    { label: 'Machines', href: machinesHref(base) },
     { label: 'Profiles', href: `${base}/profiles` },
     { label: 'Offerings', href: `${base}/offerings` },
     { label: 'Inventory', href: `${base}/inventory` },
