@@ -12,6 +12,7 @@ import (
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -200,17 +201,63 @@ func (c *Coordinator) Reconcile(ctx context.Context, name string) (Outcome, erro
 	return Outcome{RequeueAfter: requeue}, nil
 }
 
-// create makes missing custody for a Device: nobody holds it, and it is
-// usable at once. Admission raises the fence above every fence a site has
-// seen, so starting at zero reuses none.
+// create makes missing custody for a Device. A Device no allocation names
+// is held by nobody and usable at once. Custody lost under an allocation
+// that is not Released is created held for that allocation, so the server
+// is never offered again before its release wiped it: a releasing
+// allocation gets the Release holder with every gate open. Admission raises
+// the fence above every fence a site has seen, so starting at zero reuses
+// none.
 func (c *Coordinator) create(ctx context.Context, device *inventory.Device) (Outcome, error) {
+	holder, err := c.lostHolder(ctx, device)
+	if err != nil {
+		return Outcome{}, err
+	}
 	custody := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: device.Name, Namespace: device.Namespace, Finalizers: []string{ops.CustodyFinalizer}},
-		Spec: ops.DeviceCustodySpec{DeviceRef: ops.DeviceReference{Name: device.Name}, Holder: ops.Holder{Type: ops.HolderNone}}}
+		Spec: ops.DeviceCustodySpec{DeviceRef: ops.DeviceReference{Name: device.Name}, Holder: holder}}
 	setDeviceUID(custody, device)
 	if err := c.Client.Create(ctx, custody); err != nil && !apierrors.IsAlreadyExists(err) {
 		return Outcome{}, err
 	}
 	return Outcome{Changed: true}, nil
+}
+
+// lostHolder is the holder of custody created for a Device: the allocation
+// that still names this Device incarnation and is not Released, or nobody.
+// A releasing allocation comes first, then an active one, then the oldest,
+// so every reconcile picks the same one.
+func (c *Coordinator) lostHolder(ctx context.Context, device *inventory.Device) (ops.Holder, error) {
+	var allocations metal.MachineAllocationList
+	if err := c.Client.List(ctx, &allocations, client.InNamespace(device.Namespace)); err != nil {
+		return ops.Holder{}, err
+	}
+	rank := func(allocation *metal.MachineAllocation) int {
+		switch allocation.Status.Phase {
+		case metal.AllocationReleasing:
+			return 0
+		case metal.AllocationActive:
+			return 1
+		}
+		return 2
+	}
+	var found *metal.MachineAllocation
+	for index := range allocations.Items {
+		allocation := &allocations.Items[index]
+		if allocation.Status.Phase == metal.AllocationReleased || allocation.Spec.DeviceRef.Name != device.Name || allocation.Labels[metal.LabelDeviceUID] != string(device.UID) {
+			continue
+		}
+		if found == nil || rank(allocation) < rank(found) || (rank(allocation) == rank(found) &&
+			(allocation.CreationTimestamp.Before(&found.CreationTimestamp) || (allocation.CreationTimestamp.Equal(&found.CreationTimestamp) && allocation.Name < found.Name))) {
+			found = allocation
+		}
+	}
+	switch {
+	case found == nil:
+		return ops.Holder{Type: ops.HolderNone}, nil
+	case found.Status.Phase == metal.AllocationReleasing:
+		return ops.Holder{Type: ops.HolderRelease, AllocationRef: &ops.LocalReference{Name: found.Name}, OpenGates: slices.Clone(ops.ReleaseGates)}, nil
+	}
+	return ops.Holder{Type: ops.HolderAllocation, AllocationRef: &ops.LocalReference{Name: found.Name}}, nil
 }
 
 // earliest returns the sooner of two requeue delays; zero means none.

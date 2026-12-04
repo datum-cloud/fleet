@@ -5,6 +5,10 @@ stage: alpha
 
 # Machine allocation and installation
 
+> Superseded for now: Fleet does not yet track unknown operation outcomes. An
+> operation that cannot be proven ends as failed, and the caller submits a
+> new one. The unknown-outcome behavior described below is the later design.
+
 [Documentation overview](../../README.md) · [Functionality guide](../../functionality/README.md)
 
 - [Summary](#summary)

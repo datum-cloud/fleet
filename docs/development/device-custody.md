@@ -793,10 +793,15 @@ person.
   consumer project, and its labels record both UIDs. A retried create then
   collides with the first, and equal Machine UIDs in two consumer projects
   never share an allocation.
-- **Lost custody is not repaired.** An allocation that never held its Device is
-  deleted and the allocator selects again, because it exposed nothing. An `Active`
-  allocation that lost custody means the records disagree about who holds a
-  server a customer may be using. Fleet leaves it to an operator.
+- **Lost custody stays held.** An allocation that never held its Device is
+  deleted and the allocator selects again, because it exposed nothing. When a
+  Device's custody record is missing, the coordinator creates it again. If an
+  allocation that is not `Released` still names the Device, the new custody is
+  held for that allocation: as its holder when it is active, or for its
+  release with every gate open, the cleaning gate included, when it is
+  releasing. The server is not offered again until that release wiped it.
+  `TestCustodyLostUnderAnActiveAllocationStaysHeld` and
+  `TestCustodyLostUnderAReleasingAllocationKeepsTheCleaningGate` cover it.
 - **Release gates.** Access closes at once, because no mode provisions it.
   Network and Address close on the absence of every interface claim, because
   the network owner keeps a claim until it detached the port.
