@@ -51,10 +51,11 @@ export function DeleteDialog({
   label?: string;
   /** e.g. "machine capacity", used in the title. */
   resource: string;
-  warning: ReactNode;
+  warning?: ReactNode;
   pending: boolean;
   error: Error | null;
-  onConfirm: () => void;
+  /** A returned promise that rejects keeps the dialog open with its error. */
+  onConfirm: () => void | Promise<void>;
   onOpenChange: (open: boolean) => void;
 }) {
   return (
@@ -68,6 +69,8 @@ export function DeleteDialog({
         description="This can't be undone."
         schema={confirmSchema(label ?? '')}
         onSubmit={onConfirm}
+        // A rejected onConfirm is already shown through `error`.
+        onError={() => {}}
         loading={pending}
         submitType="danger"
         submitText="Delete"
@@ -80,7 +83,7 @@ export function DeleteDialog({
               <AlertDescription>{error.message}</AlertDescription>
             </Alert>
           )}
-          <div className="text-muted-foreground text-sm">{warning}</div>
+          {warning && <div className="text-muted-foreground text-sm" data-testid="fleet-plugin-delete-warning">{warning}</div>}
           <Form.Field name="confirm" label={`Type ${label ?? ''} to confirm`} required>
             <Form.Input autoComplete="off" />
           </Form.Field>

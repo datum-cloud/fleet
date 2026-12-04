@@ -58,6 +58,10 @@ export default function MachineOfferingList() {
 
   const isEmpty = !isLoading && !error && shown.length === 0;
   const loaded = !isLoading && !error && shown.length > 0;
+  // Assignments stay listed when their offering is gone, or when offerings
+  // can't be read, so they can still be seen and deleted.
+  const showAssignments = !isLoading && (loaded || !!assignments.error || rows.length > 0);
+  const deletingCount = deletingOffering ? (assignments.data ?? []).filter((a) => a.offering === deletingOffering.name).length : 0;
 
   return (
     <FleetPage live testId="fleet-plugin-offering-list" actions={<CreateOfferingDialog capacities={capacities} />}>
@@ -73,11 +77,7 @@ export default function MachineOfferingList() {
 
       {isEmpty && (
         <div data-testid="fleet-plugin-offering-empty">
-          <EmptyContent
-            title="No offerings yet"
-            subtitle="An offering names the profiles consumers can deploy and the capacity that serves them."
-            className="w-full"
-          />
+          <EmptyContent title="No offerings yet" className="w-full" />
         </div>
       )}
 
@@ -85,7 +85,7 @@ export default function MachineOfferingList() {
         <OfferingTable offerings={shown} capacities={capacities} onAssign={setAssigning} onEdit={setEditing} onDelete={startDeleteOffering} />
       )}
 
-      {loaded && (
+      {showAssignments && (
         <section aria-labelledby="fleet-plugin-assignments-heading" className="flex flex-col gap-3" data-testid="fleet-plugin-assignments">
           <Text as="h2" id="fleet-plugin-assignments-heading" weight="semibold">
             Assignments
@@ -122,19 +122,22 @@ export default function MachineOfferingList() {
         name={deletingOffering?.name}
         label={deletingOffering?.shown}
         resource="offering"
-        warning="Consumers can no longer deploy from it, and its assignments grant nothing. Existing machines keep running."
+        warning={assignments.data ? `With ${deletingCount} assignment${deletingCount === 1 ? '' : 's'}` : undefined}
         pending={offeringDeletion.isPending}
         error={offeringDeletion.error}
-        onConfirm={() => deletingOffering && offeringDeletion.mutate(deletingOffering.name, { onSuccess: () => setDeletingOffering(undefined) })}
+        onConfirm={async () => {
+          if (deletingOffering) await offeringDeletion.mutateAsync(deletingOffering.name);
+        }}
         onOpenChange={(open) => !open && setDeletingOffering(undefined)}
       />
       <DeleteDialog
         name={deletingAssignment?.name}
         resource="assignment"
-        warning={`${deletingAssignment?.audienceText ?? ''} can no longer deploy new machines through it. Existing machines keep running.`}
         pending={assignmentDeletion.isPending}
         error={assignmentDeletion.error}
-        onConfirm={() => deletingAssignment && assignmentDeletion.mutate(deletingAssignment.name, { onSuccess: () => setDeletingAssignment(undefined) })}
+        onConfirm={async () => {
+          if (deletingAssignment) await assignmentDeletion.mutateAsync(deletingAssignment.name);
+        }}
         onOpenChange={(open) => !open && setDeletingAssignment(undefined)}
       />
     </FleetPage>

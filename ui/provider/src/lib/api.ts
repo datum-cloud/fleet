@@ -234,7 +234,21 @@ export async function patchMachineOffering({ name, patch }: { name: string; patc
   });
 }
 
+/**
+ * Deletes the offering's assignments, then the offering, so recreating an
+ * offering under the same name never re-grants an old audience. The
+ * assignments are listed fresh at delete time. The first failed assignment
+ * delete stops it and the offering stays; one already gone counts as deleted.
+ */
 export async function deleteMachineOffering(name: string): Promise<void> {
+  const assignments = (await fetchOfferingAssignments()).filter((a) => a.offering === name);
+  for (const assignment of assignments) {
+    try {
+      await deleteOfferingAssignment(assignment.name);
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 404)) throw error;
+    }
+  }
   if (USE_FIXTURES) return fixtureOfferings.delete(name);
   await proxyFetch<unknown>(PROVIDER_PROJECT, `${PROVIDER_API}/machineofferings/${encodeURIComponent(name)}`, { method: 'DELETE' });
 }
@@ -270,12 +284,13 @@ export async function deleteOfferingAssignment(name: string): Promise<void> {
   await proxyFetch<unknown>(PROVIDER_PROJECT, `${PROVIDER_API}/machineofferingassignments/${encodeURIComponent(name)}`, { method: 'DELETE' });
 }
 
-// Every offering write can change assignment status, so both lists refresh.
+// Every offering write can change assignment status, so both lists refresh,
+// also after a failure: an offering delete may have removed some assignments.
 function useOfferingMutation<TData, TVariables>(mutationFn: (variables: TVariables) => Promise<TData>): UseMutationResult<TData, ApiError, TVariables> {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn,
-    onSuccess: () =>
+    onSettled: () =>
       Promise.all([queryClient.invalidateQueries({ queryKey: OFFERINGS_KEY }), queryClient.invalidateQueries({ queryKey: ASSIGNMENTS_KEY })]),
   });
 }

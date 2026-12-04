@@ -44,7 +44,7 @@ function ProfileChoices({ profiles, offering }: { profiles: MachineProfile[] | u
   if (!names.length) {
     return (
       <Text as="p" textColor="muted">
-        No profiles yet. Create one on the Profiles tab first.
+        No profiles yet.
       </Text>
     );
   }
@@ -89,7 +89,7 @@ function PoolChoices({ capacities, offering }: { capacities: OfferingCapacities;
   if (!pools.length) {
     return (
       <Text as="p" textColor="muted">
-        {capacities === 'unknown' ? 'Capacity pools are unknown: capacity could not be read.' : 'No capacity carries a pool label yet.'}
+        {capacities === 'unknown' ? 'Capacity could not be read.' : 'No capacity pools yet.'}
       </Text>
     );
   }

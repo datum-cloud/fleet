@@ -205,11 +205,6 @@ export function AssignmentStateDialog({ assignment, onClose }: { assignment: Ass
         className={DIALOG_CLASS}>
         <div className="space-y-4 px-5" data-testid="fleet-plugin-assignment-state-form">
           <ErrorAlert error={mutation.error} />
-          {next === 'Suspended' && (
-            <Text as="p" textColor="muted">
-              It grants no new machines. Existing machines keep running.
-            </Text>
-          )}
         </div>
       </Form.Dialog>
     </ConformAdapter>

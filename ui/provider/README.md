@@ -43,7 +43,10 @@ Operations in the navigation. The page has four tabs:
   the tooltip. **Assign** on an offering picks all consumers or a project from
   the Reserve dialog's picker, and all or some of the offering's profiles.
   Rows change profiles, suspend or resume (`spec.state`), or delete; the
-  offering and audience are immutable, so nothing edits them. Consumer
+  offering and audience are immutable, so nothing edits them. An assignment
+  whose offering is gone stays listed under its offering's resource name.
+  Deleting an offering deletes its assignments first, read fresh, and stops
+  without deleting the offering if one of them fails. Consumer
   MachineClasses are the publisher's views and are not shown or written here.
   See [provider offerings](../../docs/development/provider-offerings.md).
 - **Inventory** (`inventory`) is a hardware directory, starting with

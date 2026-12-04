@@ -43,11 +43,20 @@ function consumer(project: string) {
   };
 }
 
-function respond() {
+// The assignments the API lists when an offering delete reads them fresh.
+const LISTED = [
+  FIXTURE_ASSIGNMENTS[0],
+  { ...FIXTURE_ASSIGNMENTS[1], metadata: { ...FIXTURE_ASSIGNMENTS[1].metadata, name: `standard-metal.project.${PROJECT}` } },
+  { ...FIXTURE_ASSIGNMENTS[0], metadata: { name: 'other-metal.all-consumers' }, spec: { ...FIXTURE_ASSIGNMENTS[0].spec, machineOfferingRef: { name: 'other-metal' } } },
+];
+
+function respond({ failDelete }: { failDelete?: string } = {}) {
   fetcher.mockImplementation(async (input, init) => {
     const url = String(input);
     const data = (body: unknown) => Response.json({ data: body });
+    if (init?.method === 'DELETE' && failDelete && url.endsWith(`/${failDelete}`)) return Response.json({ error: 'deletion is forbidden' }, { status: 403 });
     if (init?.method && init.method !== 'GET') return data({});
+    if (url.includes('/machineofferingassignments?')) return data({ items: LISTED });
     if (url.includes('/serviceconsumers?')) return data({ items: [consumer(PROJECT), consumer(OTHER)] });
     if (url.endsWith(`/projects/${PROJECT}`)) return data({ metadata: { name: PROJECT, annotations: { 'kubernetes.io/display-name': 'Edge' } }, spec: { ownerRef: { kind: 'Organization', name: 'org-1' } } });
     if (url.endsWith('/organizations/org-1')) return data({ metadata: { name: 'org-1', annotations: { 'kubernetes.io/display-name': 'Example Org' } } });
@@ -120,7 +129,6 @@ describe('MachineOfferingList', () => {
     mockQuery(api.useMachineOfferings, { error: new ApiError(403, 'forbidden') });
     renderPage();
     expect(screen.getByTestId('fleet-plugin-restricted')).toBeInTheDocument();
-    expect(screen.queryByTestId('fleet-plugin-assignments')).toBeNull();
   });
 
   it('shows the empty state when there are no offerings', () => {
@@ -241,14 +249,65 @@ describe('MachineOfferingList', () => {
     });
   });
 
-  it('deletes an offering once its label is typed', async () => {
-    renderPage();
+  async function deleteOffering() {
     fireEvent.click(screen.getByRole('button', { name: 'Delete Standard metal' }));
     const form = await screen.findByTestId('fleet-plugin-delete-form');
-    expect(within(form).getByTestId('fleet-plugin-delete-identifier')).toHaveTextContent('standard-metal');
     fireEvent.change(form.querySelector('input[name="confirm"]') as HTMLInputElement, { target: { value: 'Standard metal' } });
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-    expect(await written()).toMatchObject({ method: 'DELETE', url: `${PROVIDER_API}/machineofferings/standard-metal` });
+    return form;
+  }
+
+  it('deletes an offering after its assignments, read fresh, once its label is typed', async () => {
+    renderPage();
+    const form = await deleteOffering();
+    expect(within(form).getByTestId('fleet-plugin-delete-identifier')).toHaveTextContent('standard-metal');
+    expect(within(form).getByTestId('fleet-plugin-delete-warning')).toHaveTextContent(/^With 2 assignments$/);
+    await waitFor(() => expect(writes()).toHaveLength(3));
+    expect(writes().map((w) => `${w.method} ${w.url.slice(PROVIDER_API.length)}`)).toEqual([
+      'DELETE /machineofferingassignments/standard-metal.all-consumers',
+      `DELETE /machineofferingassignments/standard-metal.project.${PROJECT}`,
+      'DELETE /machineofferings/standard-metal',
+    ]);
+    await waitFor(() => expect(screen.queryByTestId('fleet-plugin-delete-form')).toBeNull());
+  });
+
+  it('keeps the offering, and the dialog open with the error, when an assignment delete fails', async () => {
+    respond({ failDelete: 'standard-metal.all-consumers' });
+    renderPage();
+    const form = await deleteOffering();
+    expect(await within(form).findByText('deletion is forbidden')).toBeInTheDocument();
+    expect(writes().map((w) => w.url.slice(PROVIDER_API.length))).toEqual(['/machineofferingassignments/standard-metal.all-consumers']);
+    expect(screen.getByTestId('fleet-plugin-delete-form')).toBeInTheDocument();
+  });
+
+  it('lists and deletes an assignment whose offering is gone, even with no offerings', async () => {
+    const orphan = toOfferingAssignment({
+      metadata: { name: 'gone-metal.all-consumers', generation: 1 },
+      spec: { machineOfferingRef: { name: 'gone-metal' }, audience: { entitledProjects: { enabled: true } }, state: 'Active' },
+      status: {
+        observedGeneration: 1,
+        conditions: [{ type: 'Accepted', status: 'False', reason: 'OfferingNotFound', message: 'The provider has no MachineOffering "gone-metal".' }],
+      },
+    });
+    mockQuery(api.useMachineOfferings, { data: [] });
+    mockQuery(api.useOfferingAssignments, { data: [orphan] });
+    renderPage();
+    expect(screen.getByTestId('fleet-plugin-offering-empty')).toBeInTheDocument();
+    const row = assignmentRow('gone-metal');
+    expect(within(row).getByLabelText('Rejected: The provider has no MachineOffering "gone-metal".')).toBeInTheDocument();
+    fireEvent.click(within(row).getByRole('button', { name: 'Delete gone-metal · All consumer projects' }));
+    const form = await screen.findByTestId('fleet-plugin-delete-form');
+    expect(within(form).queryByTestId('fleet-plugin-delete-warning')).toBeNull();
+    fireEvent.change(form.querySelector('input[name="confirm"]') as HTMLInputElement, { target: { value: 'gone-metal.all-consumers' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(await written()).toMatchObject({ method: 'DELETE', url: `${PROVIDER_API}/machineofferingassignments/gone-metal.all-consumers` });
+  });
+
+  it('lists assignments when offerings cannot be read', () => {
+    mockQuery(api.useMachineOfferings, { error: new ApiError(403, 'forbidden') });
+    renderPage();
+    expect(screen.getByTestId('fleet-plugin-restricted')).toBeInTheDocument();
+    expect(assignmentRow('All consumer projects')).toHaveTextContent('standard-metal');
   });
 
   it('assigns an offering to a picked project with selected profiles', async () => {
