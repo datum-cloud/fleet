@@ -180,10 +180,7 @@ following before the new manager runs:
 5. Replace the site enrollment placeholder with the Devices the site serves.
 6. Delete the old `fleet-system-private` namespace and its Secrets by hand.
    Its manifest was never pruned, so Flux leaves it in place.
-7. Delete the publisher's copies of MachineClasses in consumer projects whose
-   source does not name a `machineOfferingRef`. The source is immutable, so
-   the publisher recreates each from the offering it is granted through.
-8. After rollout, verify both Deployments and Service routing. An earlier
+7. After rollout, verify both Deployments and Service routing. An earlier
    bundle created the `fleet-synthetic-provider-state` claim with pruning
    disabled; nothing mounts it now, so delete it by hand. Do not test an
    allocation yet: no capacity is allocatable until its Device is commissioned.

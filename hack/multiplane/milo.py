@@ -170,7 +170,7 @@ for role in roles:
  apply(config,{'apiVersion':'v1','kind':'Namespace','metadata':{'name':ns}})
  rules=[{'apiGroups':[''],'resources':['namespaces'],'verbs':['get']},{'apiGroups':['metal.datumapis.com'],'resources':['machineclasses','machineprofiles','machinecapacities','machines','installations','machineimages'],'verbs':['get','list','watch']}]
  if role=='provider':
-  for crds in ('config/components/inventory/crds/fleet.datumapis.com.yaml','config/components/device-operations/crds/fleet.datumapis.com.yaml','config/components/device-operations/crds/sealedpayloads.yaml'):
+  for crds in ('config/base/crd/provider.metal.datumapis.com.yaml','config/components/inventory/crds/fleet.datumapis.com.yaml','config/components/device-operations/crds/fleet.datumapis.com.yaml','config/components/device-operations/crds/sealedpayloads.yaml'):
    kubectl(config,'apply','-f',crds,stdout=subprocess.DEVNULL)
   kubectl(config,'wait','--for=condition=Established','crd','--all','--timeout=90s',stdout=subprocess.DEVNULL)
   # The CRD rule check writes its synthetic objects here, away from the
@@ -185,6 +185,8 @@ for role in roles:
           {'apiGroups':['fleet.datumapis.com'],'resources':['deviceinstallations'],'verbs':['get','list','watch','create']},
           {'apiGroups':['fleet.datumapis.com'],'resources':['devices','devicecustodies','devicecommissionings','devicecommissioningplans','devicecommissioningplanapprovals'],'verbs':['get','list','watch']}]
   rules.append({'apiGroups':['fleet.datumapis.com'],'resources':['cleaningpolicies'],'verbs':['get']})
+  # The provider reads the offering a class publishes before it allocates.
+  rules.append({'apiGroups':['provider.metal.datumapis.com'],'resources':['machineofferings'],'verbs':['get','list','watch']})
   # Synchronized lab DHCP claims boot addresses from IPAM, which asks this
   # API to authorize each request. Each requester claims and releases its
   # own boot addresses, and reads allocations to confirm a release; the

@@ -1191,10 +1191,7 @@ These need a decision before the increment that depends on them.
      namespace: evaluating capacity lists Devices in every namespace.
   5. Supply the site's enrollment.
   6. Delete the old `fleet-system-private` namespace and its Secrets.
-  7. Delete the publisher's copies of MachineClasses in consumer projects
-     whose source names no `machineOfferingRef`. The source is immutable, so
-     the publisher recreates each from the offering it is granted through.
-  8. After rollout, verify a fresh allocation and a verified release.
+  7. After rollout, verify a fresh allocation and a verified release.
 
   The commands are in [Moving from the Secret-backed
   staging](../../config/README.md#moving-from-the-secret-backed-staging). No
