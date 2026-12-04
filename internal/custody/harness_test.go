@@ -470,7 +470,7 @@ func (e *env) allocation(device *inventory.Device, name, phase string) *metal.Ma
 		MachineRef:         metal.AllocatedMachineReference{Namespace: "default", Name: "machine-" + name},
 		MachineCapacityRef: metal.NamespacedReference{Namespace: "default", Name: capacityName},
 		DeviceRef:          metal.AllocatedDeviceReference{Name: device.Name},
-		Accepted: metal.AcceptedContract{MachineClassRef: metal.ContentReference{Name: "class-example", Generation: 1, Digest: policyDigest}, MachineProfileRef: metal.ContentReference{Name: "profile-example", Generation: 1, Digest: policyDigest},
+		Accepted: metal.AcceptedContract{MachineClassRef: metal.ContentReference{Name: "class-example", Generation: 1, Digest: policyDigest}, MachineOfferingRef: metal.ContentReference{Name: "offering-example", Generation: 1, Digest: policyDigest}, MachineProfileRef: metal.ContentReference{Name: "profile-example", Generation: 1, Digest: policyDigest},
 			CPU: metal.CPURequirement{Architecture: "amd64", Cores: 2}, Memory: metal.MemoryRequirement{Capacity: "2Gi"}},
 		Authority: metal.AllocationAuthority{Principal: "fixture", Decision: "fixture-" + name},
 		CleaningPolicy: ops.PinnedCleaningPolicy{CleaningPolicyReference: ops.CleaningPolicyReference{Name: "tenant-reuse-v1", Generation: 1, Digest: policyDigest}, Spec: ops.CleaningPolicySpec{

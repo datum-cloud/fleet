@@ -19,6 +19,7 @@ import (
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	offerings "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleet "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/manager"
 	"go.datum.net/fleet/internal/tenancy"
@@ -30,13 +31,13 @@ import (
 // Creating a Device sends nothing and makes no capacity Available.
 func Seed(ctx context.Context, c Config) error {
 	var profile fleet.MachineProfile
-	var class fleet.MachineClass
+	var offered offerings.MachineOffering
 	var capacity fleet.MachineCapacity
 	policy := LabCleaningPolicy()
 	if err := json.Unmarshal([]byte(`{"metadata":{"name":"local-profile"},"spec":{"cpu":{"architecture":"amd64","cores":2},"memory":{"capacity":"2Gi"}}}`), &profile); err != nil {
 		return err
 	}
-	if err := json.Unmarshal([]byte(`{"metadata":{"name":"local-class"},"spec":{"profilePolicy":{"allowedProfiles":[{"name":"local-profile"}],"customProfiles":{"enabled":false}},"capacity":{"machineCapacities":{"namespace":"fleet-provider","selector":{"matchLabels":{"pool":"local"}}}}}}`), &class); err != nil {
+	if err := json.Unmarshal([]byte(`{"metadata":{"name":"local-class"},"spec":{"profilePolicy":{"allowedProfiles":[{"name":"local-profile"}],"customProfiles":{"enabled":false}},"capacity":{"machineCapacities":{"namespace":"fleet-provider","selector":{"matchLabels":{"pool":"local"}}}}}}`), &offered); err != nil {
 		return err
 	}
 	if err := json.Unmarshal([]byte(`{"metadata":{"name":"local-capacity","namespace":"fleet-provider","labels":{"pool":"local"}},"spec":{"deviceRef":{"name":"`+Device+`"},"allocationPolicy":"Enabled","cleaningPolicyRef":{"name":"local-cleaning"},"reclaimPolicy":"Retain"}}`), &capacity); err != nil {
@@ -50,14 +51,10 @@ func Seed(ctx context.Context, c Config) error {
 	if err != nil {
 		return err
 	}
-	for _, obj := range append([]client.Object{&profile, &class, policy, &capacity}, devices...) {
+	for _, obj := range append([]client.Object{&profile, &offered, policy, &capacity}, devices...) {
 		if err := ensure(ctx, provider, obj); err != nil {
 			return err
 		}
-	}
-	class.Status.EvaluatedRevision = "local-fixture-v1"
-	if err := provider.Status().Update(ctx, &class); err != nil {
-		return err
 	}
 	// The provider defines the one image the cell holds: the pinned
 	// installer manifest's digest.
@@ -81,7 +78,7 @@ func Seed(ctx context.Context, c Config) error {
 		}
 		cp := profile.DeepCopyObject().(*fleet.MachineProfile)
 		cp.ObjectMeta = metav1.ObjectMeta{Name: profile.Name}
-		cc := &fleet.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: class.Name}, Spec: fleet.MachineClassSpec{Source: &fleet.SourceReference{PublisherRef: tenancy.Project("provider"), Name: class.Name}}}
+		cc := &fleet.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: offered.Name}, Spec: fleet.MachineClassSpec{Source: fleet.ClassSource{PublisherRef: tenancy.Project("provider"), MachineOfferingRef: fleet.LocalReference{Name: offered.Name}}}}
 		if err := ensure(ctx, api, cp); err != nil {
 			return err
 		}
@@ -107,7 +104,7 @@ func Seed(ctx context.Context, c Config) error {
 			w.Stop()
 			return err
 		}
-		machine := &fleet.Machine{ObjectMeta: metav1.ObjectMeta{Name: "allocation", Namespace: Namespace}, Spec: fleet.MachineSpec{MachineClassRef: fleet.LocalReference{Name: class.Name}, MachineProfileRef: fleet.LocalReference{Name: profile.Name}, LocationRef: fleet.LocalReference{Name: Location}}}
+		machine := &fleet.Machine{ObjectMeta: metav1.ObjectMeta{Name: "allocation", Namespace: Namespace}, Spec: fleet.MachineSpec{MachineClassRef: fleet.LocalReference{Name: offered.Name}, MachineProfileRef: fleet.LocalReference{Name: profile.Name}, LocationRef: fleet.LocalReference{Name: Location}}}
 		if err := ensure(ctx, user, machine); err != nil {
 			w.Stop()
 			return err

@@ -1,0 +1,16 @@
+# Provider product definitions. Only the provider project holds them;
+# consumer roles grant nothing in provider.metal.datumapis.com.
+apiVersion: iam.miloapis.com/v1alpha1
+kind: ProtectedResource
+metadata:
+  name: provider.metal.datumapis.com-machineoffering
+spec:
+  serviceRef:
+    name: provider.metal.datumapis.com
+  kind: MachineOffering
+  plural: machineofferings
+  singular: machineoffering
+  permissions: [list, get, watch, create, update, patch, delete]
+  parentResources:
+    - apiGroup: resourcemanager.miloapis.com
+      kind: Project

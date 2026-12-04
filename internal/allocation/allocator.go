@@ -31,6 +31,7 @@ import (
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/bootaddress"
 	"go.datum.net/fleet/internal/capacity"
@@ -56,6 +57,10 @@ var (
 	// ErrUnsupported means a request Fleet cannot act on, such as an
 	// Installation whose image or bootstrap data the caller did not resolve.
 	ErrUnsupported = errors.New("unsupported request")
+	// ErrNotAccepted means the Machine has no allocation to resume and the
+	// request carries no accepted class, offering and profile to select a
+	// Device with.
+	ErrNotAccepted = errors.New("allocation: a new allocation needs an accepted class, offering and profile")
 	// ErrCleaningUncovered means the capacity names no CleaningPolicy, or
 	// one that does not exist or is not valid.
 	ErrCleaningUncovered = capacity.ErrUnresolved
@@ -137,10 +142,20 @@ type Offers interface {
 // Request is one Machine's allocation request, already admitted.
 type Request struct {
 	Machine Machine
-	// Class and Profile are the provider's source class and profile.
+	// Class is the consumer's MachineClass the Machine named, Offering the
+	// provider MachineOffering it refers to, and Profile the provider
+	// profile, or the consumer's custom profile, the Machine is accepted
+	// for. All three are pinned on a new allocation. They may be nil only
+	// to resume an allocation that already exists: its accepted contract
+	// is retained and acquisition is not checked again.
 	Class     *fleetv1.MachineClass
+	Offering  *providerv1.MachineOffering
 	Profile   *fleetv1.MachineProfile
 	Authority fleetv1.AllocationAuthority
+}
+
+func (r Request) accepted() bool {
+	return r.Class != nil && r.Offering != nil && r.Profile != nil
 }
 
 // Allocator allocates, installs and releases on custody.
@@ -258,8 +273,8 @@ func (a *Allocator) Allocate(ctx context.Context, request Request) (*fleetv1.Mac
 	if err := tenancy.Supported(request.Machine.Consumer); err != nil {
 		return nil, err
 	}
-	if !request.Machine.Valid() || request.Class == nil || request.Profile == nil || request.Class.Spec.Capacity == nil {
-		return nil, errors.New("allocation: an exact Machine, class and profile are required")
+	if !request.Machine.Valid() {
+		return nil, errors.New("allocation: an exact Machine is required")
 	}
 	// No spec holds an object UID: the allocation's name and labels carry
 	// the incarnations, so the authority names its decision by name.
@@ -268,8 +283,17 @@ func (a *Allocator) Allocate(ctx context.Context, request Request) (*fleetv1.Mac
 			return nil, fmt.Errorf("%w: the allocation authority records an object UID", ErrUnsupported)
 		}
 	}
-	if request.Class.Spec.Capacity.MachineCapacities.Namespace != a.Namespace {
-		return nil, errors.New("allocation: the class selects capacity outside the Device namespace")
+	if request.Offering != nil && request.Offering.Spec.Capacity.MachineCapacities.Namespace != a.Namespace {
+		return nil, errors.New("allocation: the offering selects capacity outside the Device namespace")
+	}
+	if !request.accepted() {
+		// Resuming needs an allocation to resume; nothing, not even quota,
+		// is reserved without an accepted contract.
+		if existing, err := a.Get(ctx, request.Machine); err != nil {
+			return nil, err
+		} else if existing == nil {
+			return nil, ErrNotAccepted
+		}
 	}
 	var claim string
 	if a.Quota != nil {
@@ -292,6 +316,11 @@ func (a *Allocator) Allocate(ctx context.Context, request Request) (*fleetv1.Mac
 			}
 			tried[allocation.Spec.MachineCapacityRef.Name] = true
 			continue
+		}
+		// Selecting a Device is a new acquisition: it needs the contract
+		// admission accepted.
+		if !request.accepted() {
+			return nil, ErrNotAccepted
 		}
 		candidate, device, hardware, err := a.candidate(ctx, request, tried)
 		if errors.Is(err, ErrInsufficientCapacity) && uncovered != nil {
@@ -429,9 +458,9 @@ func (a *Allocator) holds(ctx context.Context, allocation *fleetv1.MachineAlloca
 // capacity whose reads or evaluation fail is skipped; the error is returned
 // only when no capacity is offered.
 func (a *Allocator) candidate(ctx context.Context, request Request, tried map[string]bool) (*fleetv1.MachineCapacity, *inventory.Device, fleetv1.Hardware, error) {
-	selector, err := metav1.LabelSelectorAsSelector(&request.Class.Spec.Capacity.MachineCapacities.Selector)
+	selector, err := metav1.LabelSelectorAsSelector(&request.Offering.Spec.Capacity.MachineCapacities.Selector)
 	if err != nil {
-		return nil, nil, fleetv1.Hardware{}, fmt.Errorf("invalid MachineClass selector: %w", err)
+		return nil, nil, fleetv1.Hardware{}, fmt.Errorf("invalid MachineOffering selector: %w", err)
 	}
 	var capacities fleetv1.MachineCapacityList
 	if err := a.Provider.List(ctx, &capacities, client.InNamespace(a.Namespace), client.MatchingLabelsSelector{Selector: selector}); err != nil {
@@ -562,6 +591,10 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 	if err != nil {
 		return nil, err
 	}
+	offeringDigest, err := custody.SpecDigest(request.Offering.Spec)
+	if err != nil {
+		return nil, err
+	}
 	profileDigest, err := custody.SpecDigest(request.Profile.Spec)
 	if err != nil {
 		return nil, err
@@ -576,10 +609,11 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 			MachineCapacityRef: fleetv1.NamespacedReference{Namespace: capacity.Namespace, Name: capacity.Name},
 			DeviceRef:          fleetv1.AllocatedDeviceReference{Name: device.Name},
 			Accepted: fleetv1.AcceptedContract{
-				MachineClassRef:   fleetv1.ContentReference{Name: request.Class.Name, Generation: request.Class.Generation, Digest: classDigest},
-				MachineProfileRef: fleetv1.ContentReference{Name: request.Profile.Name, Generation: request.Profile.Generation, Digest: profileDigest},
-				CPU:               request.Profile.Spec.CPU,
-				Memory:            request.Profile.Spec.Memory,
+				MachineClassRef:    fleetv1.ContentReference{Name: request.Class.Name, Generation: request.Class.Generation, Digest: classDigest},
+				MachineOfferingRef: fleetv1.ContentReference{Name: request.Offering.Name, Generation: request.Offering.Generation, Digest: offeringDigest},
+				MachineProfileRef:  fleetv1.ContentReference{Name: request.Profile.Name, Generation: request.Profile.Generation, Digest: profileDigest},
+				CPU:                request.Profile.Spec.CPU,
+				Memory:             request.Profile.Spec.Memory,
 			},
 			Hardware:       hardware,
 			Authority:      request.Authority,

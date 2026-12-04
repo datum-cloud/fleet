@@ -20,6 +20,7 @@ import (
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/controller"
 	networkingv1 "go.datum.net/network-services-operator/api/v1alpha"
@@ -42,12 +43,11 @@ type SetupOptions struct {
 	// the requested-hardware projector.
 	HandlersFor HandlerFactory
 	// ProviderProject, ProviderCluster, and ProviderVerifier configure the
-	// synthetic cross-project staging provider. ProviderConsumer is the one
-	// engaged consumer project whose Machines provider events wake.
+	// synthetic cross-project staging provider. Provider events wake the
+	// Machines of every engaged consumer project except the provider's own.
 	ProviderProject  controller.ProjectIdentity
 	ProviderCluster  ctrlcluster.Cluster
 	ProviderVerifier ProjectVerifier
-	ProviderConsumer multicluster.ClusterName
 }
 
 // ProjectCacheOptions returns the mandatory event-only routed-project cache
@@ -89,9 +89,9 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 	}
 	local := mgr.GetLocalManager()
 	if options.ProviderCluster != nil {
-		// The synthetic consumer must never be the provider; the provider may
-		// still be engaged as an ordinary consumer.
-		if !options.ProviderProject.Valid() || options.ProviderVerifier == nil || options.ProviderConsumer == "" || string(options.ProviderConsumer) == options.ProviderProject.RouteName {
+		// The provider may be engaged as an ordinary consumer; it is never
+		// served as one.
+		if !options.ProviderProject.Valid() || options.ProviderVerifier == nil {
 			return ErrEventWiringUnavailable
 		}
 		if err := local.Add(options.ProviderCluster); err != nil {
@@ -104,13 +104,11 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 			return nil, ErrEventWiringUnavailable
 		}
 		// A project may be both the synthetic provider and a metal consumer.
-		// It engages like any other consumer: HandlersFor gives it blocked
-		// lifecycle handlers and the projector, because only the configured
-		// synthetic consumer (never the provider) gets the staging handler.
-		// Its engaged runtime only maps its own Machines, so provider
-		// MachineCapacity events
-		// on its runtime cannot reach the synthetic consumer's claims, and its
-		// blocked handlers never write MachineCapacity status.
+		// It engages like any other consumer, but HandlersFor gives it
+		// blocked lifecycle handlers and the projector: the staging handler
+		// serves every engaged consumer except the provider. Its engaged
+		// runtime only maps its own Machines, and its blocked handlers never
+		// write MachineCapacity status.
 		handlers, err := options.HandlersFor(binding)
 		if err != nil {
 			return nil, err
@@ -143,7 +141,6 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 		Watches(&fleetv1.MachineClass{}, routeHandler(projects, RouteClass), watchOptions(DependencyPredicate())...).
 		Watches(&fleetv1.MachineProfile{}, routeHandler(projects, RouteProfile), watchOptions(DependencyPredicate())...).
 		Watches(&fleetv1.Installation{}, routeHandler(projects, RouteInstallation), watchOptions(PrimaryPredicate())...).
-		Watches(&fleetv1.MachineCapacity{}, routeHandler(projects, RouteMachineCapacity), watchOptions(DependencyPredicate())...).
 		Watches(&networkingv1.Network{}, routeHandler(projects, RouteNetwork), watchOptions(DependencyPredicate())...).
 		Watches(&networkingv1.NetworkInterfaceClaim{}, routeHandler(projects, RouteInterfaceClaim), watchOptions(DependencyPredicate())...).
 		Watches(&quotav1alpha1.ResourceClaim{}, routeHandler(projects, RouteQuota), watchOptions(DependencyPredicate())...).
@@ -161,8 +158,12 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 			// or a discovered power change without a Machine event.
 			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&ops.DeviceCustody{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
 			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&fleetv1.MachineAllocation{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
-			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&inventory.Device{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate()))
-		if err := providerEvents.Complete(ClusterProviderEventReconciler{Projects: projects, Consumer: options.ProviderConsumer, Provider: options.ProviderProject, ProviderVerifier: options.ProviderVerifier}); err != nil {
+			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&inventory.Device{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
+			// An offering or assignment change can grant or withdraw a
+			// pending Machine's access.
+			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&providerv1.MachineOffering{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
+			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&providerv1.MachineOfferingAssignment{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate()))
+		if err := providerEvents.Complete(ClusterProviderEventReconciler{Projects: projects, Provider: options.ProviderProject, ProviderVerifier: options.ProviderVerifier}); err != nil {
 			return err
 		}
 	}

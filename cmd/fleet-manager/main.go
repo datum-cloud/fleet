@@ -19,6 +19,7 @@ import (
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/controller"
 	eventmanager "go.datum.net/fleet/internal/manager"
@@ -40,9 +41,7 @@ type managerFlags struct {
 
 	syntheticStaging                                            bool
 	syntheticProviderURL, syntheticTokenFile, syntheticLocation string
-	syntheticConsumerProjectName                                string
-	syntheticProviderProjectName, syntheticPublishedClassName   string
-	syntheticPublishedProfileName                               string
+	syntheticProviderProjectName                                string
 	syntheticCoordinatorCertDir, syntheticReleaseCertDir        string
 	syntheticProjectorCertDir                                   string
 	syntheticEnrollmentFile, syntheticDeviceNamespace           string
@@ -53,7 +52,7 @@ func bindFlags(flags *flag.FlagSet) *managerFlags {
 	flags.StringVar(&f.physicalConfig, "physical-site-config", "", "YAML file naming the cell reached through the hub, which serves every Device no other site names")
 	flags.StringVar(&f.configPath, "config", "", "path to the FleetManager configuration file (authority and project discovery)")
 	flags.StringVar(&f.leaderElectionNamespace, "leader-election-namespace", "", "management-cluster namespace for the leader lease")
-	flags.BoolVar(&f.syntheticStaging, "synthetic-staging", false, "enable the explicit non-production synthetic allocation integration for one consumer project")
+	flags.BoolVar(&f.syntheticStaging, "synthetic-staging", false, "enable the explicit non-production synthetic allocation integration for every engaged consumer project")
 	flags.StringVar(&f.syntheticProviderURL, "synthetic-provider-url", "http://127.0.0.1:8080", "synthetic provider runtime URL")
 	flags.StringVar(&f.syntheticTokenFile, "synthetic-provider-token-file", "", "file containing the synthetic provider site's bearer token")
 	flags.StringVar(&f.syntheticCoordinatorCertDir, "synthetic-coordinator-client-cert-dir", "", "directory holding the custody coordinator's Milo client certificate as tls.crt and tls.key")
@@ -62,10 +61,7 @@ func bindFlags(flags *flag.FlagSet) *managerFlags {
 	flags.StringVar(&f.syntheticEnrollmentFile, "synthetic-site-enrollment-file", "", "JSON enrollment of the Devices the synthetic provider site serves")
 	flags.StringVar(&f.syntheticDeviceNamespace, "synthetic-device-namespace", "default", "namespace of the Devices, capacities and allocations in the provider project")
 	flags.StringVar(&f.syntheticLocation, "synthetic-location", "us-central-1", "only location accepted by synthetic staging")
-	flags.StringVar(&f.syntheticConsumerProjectName, "synthetic-consumer-project-name", "", "the one engaged consumer project synthetic staging allocates for and publishes into")
-	flags.StringVar(&f.syntheticProviderProjectName, "synthetic-provider-project-name", "", "provider project used by synthetic cross-project staging")
-	flags.StringVar(&f.syntheticPublishedClassName, "synthetic-published-class-name", "", "provider MachineClass published into the synthetic consumer project")
-	flags.StringVar(&f.syntheticPublishedProfileName, "synthetic-published-profile-name", "", "provider MachineProfile published into the synthetic consumer project")
+	flags.StringVar(&f.syntheticProviderProjectName, "synthetic-provider-project-name", "", "provider project whose offerings and assignments synthetic staging publishes and allocates from")
 	return f
 }
 
@@ -77,19 +73,13 @@ func (f *managerFlags) validate() error {
 		return errors.Join(errFlags, errors.New("--config and --leader-election-namespace are required"))
 	}
 	if !f.syntheticStaging {
-		if f.syntheticConsumerProjectName != "" || f.syntheticProviderProjectName != "" || f.syntheticPublishedClassName != "" || f.syntheticPublishedProfileName != "" || f.syntheticTokenFile != "" || f.syntheticCoordinatorCertDir != "" || f.syntheticReleaseCertDir != "" || f.syntheticProjectorCertDir != "" || f.syntheticEnrollmentFile != "" {
+		if f.syntheticProviderProjectName != "" || f.syntheticTokenFile != "" || f.syntheticCoordinatorCertDir != "" || f.syntheticReleaseCertDir != "" || f.syntheticProjectorCertDir != "" || f.syntheticEnrollmentFile != "" {
 			return errors.Join(errFlags, errors.New("synthetic flags require --synthetic-staging"))
 		}
 		return nil
 	}
-	if f.syntheticTokenFile == "" || f.syntheticConsumerProjectName == "" || f.syntheticCoordinatorCertDir == "" || f.syntheticReleaseCertDir == "" || f.syntheticProjectorCertDir == "" || f.syntheticEnrollmentFile == "" {
-		return errors.Join(errFlags, errors.New("--synthetic-staging requires the provider site token, the coordinator, release controller and capacity projector client certificates, the site enrollment, and --synthetic-consumer-project-name"))
-	}
-	if f.syntheticProviderProjectName != "" && (f.syntheticPublishedClassName == "" || f.syntheticPublishedProfileName == "") {
-		return errors.Join(errFlags, errors.New("--synthetic-provider-project-name requires the published class and profile names"))
-	}
-	if f.syntheticProviderProjectName != "" && f.syntheticProviderProjectName == f.syntheticConsumerProjectName {
-		return errors.Join(errFlags, errors.New("the synthetic provider and consumer projects must differ"))
+	if f.syntheticTokenFile == "" || f.syntheticProviderProjectName == "" || f.syntheticCoordinatorCertDir == "" || f.syntheticReleaseCertDir == "" || f.syntheticProjectorCertDir == "" || f.syntheticEnrollmentFile == "" {
+		return errors.Join(errFlags, errors.New("--synthetic-staging requires the provider site token, the coordinator, release controller and capacity projector client certificates, the site enrollment, and --synthetic-provider-project-name"))
 	}
 	return nil
 }
@@ -107,6 +97,7 @@ func main() {
 	scheme := runtime.NewScheme()
 	must(clientgoscheme.AddToScheme(scheme))
 	must(fleetv1.AddToScheme(scheme))
+	must(providerv1.AddToScheme(scheme))
 	must(inventory.AddToScheme(scheme))
 	must(ops.AddToScheme(scheme))
 	must(networkingv1.AddToScheme(scheme))
@@ -151,9 +142,6 @@ func main() {
 	}
 	if flags.syntheticStaging || physical != nil {
 		providerName := flags.syntheticProviderProjectName
-		if providerName == "" {
-			providerName = flags.syntheticConsumerProjectName
-		}
 		if physical != nil {
 			must(physical.checkScope(flags, providerName))
 			providerName = physical.ProviderProject
@@ -172,25 +160,19 @@ func main() {
 		}
 		must(mgr.GetLocalManager().Add(manager.RunnableFunc(loop.Run)))
 		if flags.syntheticStaging {
-			consumerProject, err := eventmanager.ResolveProjectIdentity(ctx, rootMiloClient, cfg.AuthorityID, flags.syntheticConsumerProjectName)
-			must(err)
-			if flags.syntheticProviderProjectName != "" && providerProject.SameLifetime(consumerProject) {
-				must(eventmanager.ErrEventWiringUnavailable)
-			}
 			must(mgr.GetLocalManager().Add(manager.RunnableFunc(discover)))
-			template := staging.Handler{Allocator: allocator, Location: flags.syntheticLocation}
-			if flags.syntheticProviderProjectName != "" {
-				providerCluster, err := ctrlcluster.New(providerConfig, func(options *ctrlcluster.Options) {
-					options.Scheme = scheme
-					options.Cache = eventmanager.ProjectCacheOptions()
-				})
-				must(err)
-				template.Provider, template.ProviderProject = providerCluster.GetClient(), providerProject
-				setupOptions.ProviderProject, setupOptions.ProviderCluster, setupOptions.ProviderVerifier = providerProject, providerCluster, verifierFor(providerProject)
-				setupOptions.ProviderConsumer = multicluster.ClusterName(consumerProject.RouteName)
-				must(staging.SetupPublisher(mgr, projects, providerCluster, staging.PublisherOptions{ConsumerProject: consumerProject, ProviderProject: providerProject, ClassName: flags.syntheticPublishedClassName, ProfileName: flags.syntheticPublishedProfileName}))
-			}
-			setupOptions.HandlersFor = staging.ConsumerHandlers(eventmanager.DefaultHandlers, consumerProject, template)
+			// Every engaged consumer project is served and published into
+			// according to the provider's assignments; the provider project
+			// itself is never served as a consumer.
+			providerCluster, err := ctrlcluster.New(providerConfig, func(options *ctrlcluster.Options) {
+				options.Scheme = scheme
+				options.Cache = eventmanager.ProjectCacheOptions()
+			})
+			must(err)
+			template := staging.Handler{Allocator: allocator, Location: flags.syntheticLocation, Provider: providerCluster.GetClient(), ProviderProject: providerProject}
+			setupOptions.ProviderProject, setupOptions.ProviderCluster, setupOptions.ProviderVerifier = providerProject, providerCluster, verifierFor(providerProject)
+			must(staging.SetupPublisher(mgr, projects, providerCluster, staging.PublisherOptions{ProviderProject: providerProject}))
+			setupOptions.HandlersFor = staging.ConsumerHandlers(eventmanager.DefaultHandlers, template)
 		}
 	}
 	must(eventmanager.Setup(ctx, mgr, projects, setupOptions))

@@ -23,16 +23,7 @@ patches:
         value: --synthetic-provider-token-file=/var/run/fleet/provider/token
       - op: add
         path: /spec/template/spec/containers/0/args/-
-        value: --synthetic-consumer-project-name=$(FLEET_CONSUMER_PROJECT_NAME)
-      - op: add
-        path: /spec/template/spec/containers/0/args/-
         value: --synthetic-provider-project-name=$(FLEET_PROVIDER_PROJECT_NAME)
-      - op: add
-        path: /spec/template/spec/containers/0/args/-
-        value: --synthetic-published-class-name=$(FLEET_PUBLISHED_CLASS_NAME)
-      - op: add
-        path: /spec/template/spec/containers/0/args/-
-        value: --synthetic-published-profile-name=$(FLEET_PUBLISHED_PROFILE_NAME)
       - op: add
         path: /spec/template/spec/containers/0/args/-
         value: --synthetic-coordinator-client-cert-dir=/var/run/fleet/coordinator
@@ -48,35 +39,11 @@ patches:
       - op: add
         path: /spec/template/spec/containers/0/env
         value:
-        - name: FLEET_CONSUMER_PROJECT_NAME
-          valueFrom:
-            configMapKeyRef:
-              name: fleet-manager-config
-              key: consumerProjectName
-      - op: add
-        path: /spec/template/spec/containers/0/env/-
-        value:
-          name: FLEET_PROVIDER_PROJECT_NAME
+        - name: FLEET_PROVIDER_PROJECT_NAME
           valueFrom:
             configMapKeyRef:
               name: fleet-manager-config
               key: providerProjectName
-      - op: add
-        path: /spec/template/spec/containers/0/env/-
-        value:
-          name: FLEET_PUBLISHED_CLASS_NAME
-          valueFrom:
-            configMapKeyRef:
-              name: fleet-manager-config
-              key: publishedClassName
-      - op: add
-        path: /spec/template/spec/containers/0/env/-
-        value:
-          name: FLEET_PUBLISHED_PROFILE_NAME
-          valueFrom:
-            configMapKeyRef:
-              name: fleet-manager-config
-              key: publishedProfileName
       - op: add
         path: /spec/template/spec/containers/0/volumeMounts/-
         value:

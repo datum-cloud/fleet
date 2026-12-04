@@ -2,7 +2,6 @@ package manager
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -25,16 +24,15 @@ import (
 type RouteKind string
 
 const (
-	RouteClass           RouteKind = "Class"
-	RouteProfile         RouteKind = "Profile"
-	RouteInstallation    RouteKind = "Installation"
-	RouteMachine         RouteKind = "Machine"
-	RouteMachineCapacity RouteKind = "MachineCapacity"
-	RouteNetwork         RouteKind = "Network"
-	RouteInterfaceClaim  RouteKind = "NetworkInterfaceClaim"
-	RouteQuota           RouteKind = "Quota"
-	RouteLocation        RouteKind = "Location"
-	RouteAvailability    RouteKind = "ServiceAvailability"
+	RouteClass          RouteKind = "Class"
+	RouteProfile        RouteKind = "Profile"
+	RouteInstallation   RouteKind = "Installation"
+	RouteMachine        RouteKind = "Machine"
+	RouteNetwork        RouteKind = "Network"
+	RouteInterfaceClaim RouteKind = "NetworkInterfaceClaim"
+	RouteQuota          RouteKind = "Quota"
+	RouteLocation       RouteKind = "Location"
+	RouteAvailability   RouteKind = "ServiceAvailability"
 )
 
 // RouteRequest keeps the dependency event itself in the workqueue. Index/List
@@ -78,9 +76,6 @@ func (m Mappers) Route(kind RouteKind) func(context.Context, client.Object) []Ro
 		}
 		request := RouteRequest{ClusterName: m.ClusterName, AuthorityID: m.Project.AuthorityID, ProjectUID: m.Project.UID, Kind: kind, Namespace: object.GetNamespace(), Name: object.GetName(), UID: object.GetUID()}
 		switch kind {
-		case RouteMachineCapacity:
-			encoded, _ := json.Marshal(object.GetLabels())
-			request.Key = string(encoded)
 		case RouteNetwork:
 			request.Key = object.GetNamespace() + "/" + object.GetName()
 		case RouteQuota, RouteInterfaceClaim:
@@ -129,12 +124,6 @@ func (m Mappers) ResolveRoute(ctx context.Context, route RouteRequest) ([]Projec
 	case RouteMachine:
 		claim := fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: route.Namespace, Name: route.Name, UID: route.UID}}
 		return m.installationsForClaimE(ctx, &claim)
-	case RouteMachineCapacity:
-		var eventLabels map[string]string
-		if json.Unmarshal([]byte(route.Key), &eventLabels) != nil {
-			return nil, ErrEventWiringUnavailable
-		}
-		return m.claimsForMachineE(ctx, &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: route.Namespace, Name: route.Name, UID: route.UID, Labels: eventLabels}})
 	case RouteNetwork:
 		return m.claimsByFieldE(ctx, IndexClaimNetwork, route.Key)
 	case RouteQuota, RouteInterfaceClaim:
@@ -177,8 +166,6 @@ func routeObject(route RouteRequest) (client.Object, error) {
 		return &fleetv1.Installation{}, nil
 	case RouteMachine:
 		return &fleetv1.Machine{}, nil
-	case RouteMachineCapacity:
-		return &fleetv1.MachineCapacity{}, nil
 	case RouteNetwork:
 		return &networkingv1.Network{}, nil
 	case RouteInterfaceClaim:

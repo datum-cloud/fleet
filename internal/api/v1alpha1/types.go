@@ -16,36 +16,43 @@ type ConditionedStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
+// MachineClassSpec is a consumer project's view of one provider offering.
+// The provider's publisher writes it; it holds no product definition of its
+// own, only the offering it refers to.
 type MachineClassSpec struct {
-	Source        *SourceReference `json:"source,omitempty"`
-	ProfilePolicy *ProfilePolicy   `json:"profilePolicy,omitempty"`
-	Access        *AccessPolicy    `json:"access,omitempty"`
-	Capacity      *CapacityPolicy  `json:"capacity,omitempty"`
+	Source ClassSource `json:"source"`
 }
+
+// ClassSource names the offering a MachineClass publishes: the provider
+// project that publishes it, as a typed reference, and the MachineOffering
+// in that project.
+type ClassSource struct {
+	PublisherRef       TypedReference `json:"publisherRef"`
+	MachineOfferingRef LocalReference `json:"machineOfferingRef"`
+}
+
+// AccessPolicy is the management access an offering includes.
 type AccessPolicy struct {
 	ConsoleModes []string `json:"consoleModes,omitempty"`
 	PowerControl bool     `json:"powerControl,omitempty"`
 }
 
-// SourceReference names the provider class a published class copies: the
-// provider that publishes it, as a typed reference, and the class's name.
+// SourceReference names the provider object a published consumer object
+// copies: the provider that publishes it, as a typed reference, and the
+// source's name.
 type SourceReference struct {
 	PublisherRef TypedReference `json:"publisherRef"`
 	Name         string         `json:"name"`
 }
+
+// ProfilePolicy is which profiles an offering supports. On a MachineClass's
+// status it is what this consumer may acquire.
 type ProfilePolicy struct {
 	AllowedProfiles []LocalReference    `json:"allowedProfiles,omitempty"`
 	CustomProfiles  CustomProfilePolicy `json:"customProfiles,omitempty"`
 }
 type CustomProfilePolicy struct {
 	Enabled bool `json:"enabled,omitempty"`
-}
-type CapacityPolicy struct {
-	MachineCapacities MachineSelector `json:"machineCapacities"`
-}
-type MachineSelector struct {
-	Namespace string               `json:"namespace"`
-	Selector  metav1.LabelSelector `json:"selector,omitempty"`
 }
 type LocalReference struct {
 	Name string `json:"name"`
@@ -63,11 +70,16 @@ type TypedNamespacedReference struct {
 	Name      string `json:"name"`
 }
 
+// MachineClassStatus is the publisher's permitted summary for this consumer.
 type MachineClassStatus struct {
 	EvaluatedRevision string             `json:"evaluatedRevision,omitempty"`
 	ResolvedClass     *ResolvedClass     `json:"resolvedClass,omitempty"`
 	Conditions        []metav1.Condition `json:"conditions,omitempty"`
 }
+
+// ResolvedClass is what the consumer may acquire through the class: the
+// local names of the profiles its assignments grant, whether it may use
+// custom profiles, and the offering's management access.
 type ResolvedClass struct {
 	ProfilePolicy ProfilePolicy `json:"profilePolicy,omitempty"`
 	Access        AccessPolicy  `json:"access,omitempty"`
@@ -521,13 +533,16 @@ type AllocatedDeviceReference struct {
 	Name string `json:"name"`
 }
 
-// AcceptedContract is the class and profile Fleet accepted, with the exact
-// CPU and memory it allocated against.
+// AcceptedContract is what Fleet accepted: the consumer's class, the
+// provider offering it referred to, and the profile, each pinned by
+// generation and digest, with the exact CPU and memory it allocated
+// against. Later offering or assignment changes never rewrite it.
 type AcceptedContract struct {
-	MachineClassRef   ContentReference  `json:"machineClassRef"`
-	MachineProfileRef ContentReference  `json:"machineProfileRef"`
-	CPU               CPURequirement    `json:"cpu"`
-	Memory            MemoryRequirement `json:"memory"`
+	MachineClassRef    ContentReference  `json:"machineClassRef"`
+	MachineOfferingRef ContentReference  `json:"machineOfferingRef"`
+	MachineProfileRef  ContentReference  `json:"machineProfileRef"`
+	CPU                CPURequirement    `json:"cpu"`
+	Memory             MemoryRequirement `json:"memory"`
 }
 
 // ContentReference pins an object's content by its generation and a digest

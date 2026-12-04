@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	quotav1alpha1 "go.miloapis.com/milo/pkg/apis/quota/v1alpha1"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
@@ -126,97 +125,44 @@ func TestRouteRejectsRecreatedDependencyLifetime(t *testing.T) {
 	}
 }
 
-func TestMachineDeleteSnapshotRoutesOldLifetimeAfterRecreation(t *testing.T) {
+// A delete snapshot keeps the lifetime that disappeared: the deleted
+// profile still routes its Machines after a same-name profile replaced it,
+// while a non-delete event for the old lifetime routes nothing.
+func TestProfileDeleteSnapshotRoutesOldLifetimeAfterRecreation(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := fleetv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	project := testProject("milo", "project")
-	oldMachine := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: "provider", Name: "machine", UID: "old-machine", Labels: map[string]string{"pool": "old"}}}
-	newMachine := &fleetv1.MachineCapacity{ObjectMeta: *oldMachine.ObjectMeta.DeepCopy()}
-	newMachine.UID = "new-machine"
-	newMachine.Labels = map[string]string{"pool": "new"}
-	class := &fleetv1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "old", UID: "old-class"}, Spec: fleetv1.MachineClassSpec{Capacity: &fleetv1.CapacityPolicy{MachineCapacities: fleetv1.MachineSelector{Namespace: "provider", Selector: metav1.LabelSelector{MatchLabels: map[string]string{"pool": "old"}}}}}}
-	claim := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "claim", UID: "claim-uid"}, Spec: fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: "old"}}}
-	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(newMachine, class, claim).
-		WithIndex(&fleetv1.MachineClass{}, IndexClassMachineNS, func(object client.Object) []string {
-			return []string{object.(*fleetv1.MachineClass).Spec.Capacity.MachineCapacities.Namespace}
-		}).
-		WithIndex(&fleetv1.Machine{}, IndexClaimClassName, func(object client.Object) []string {
-			return []string{object.(*fleetv1.Machine).Spec.MachineClassRef.Name}
+	oldProfile := &fleetv1.MachineProfile{ObjectMeta: metav1.ObjectMeta{Name: "general", UID: "old-profile"}}
+	newProfile := &fleetv1.MachineProfile{ObjectMeta: metav1.ObjectMeta{Name: "general", UID: "new-profile"}}
+	claim := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "claim", UID: "claim-uid"}, Spec: fleetv1.MachineSpec{MachineProfileRef: fleetv1.LocalReference{Name: "general"}}}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(newProfile, claim).
+		WithIndex(&fleetv1.Machine{}, IndexClaimProfileName, func(object client.Object) []string {
+			return []string{object.(*fleetv1.Machine).Spec.MachineProfileRef.Name}
 		}).Build()
 	mapper := Mappers{Reader: kube, Project: project}
 	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[RouteRequest]())
-	typedRouteMap(mapper.Route(RouteMachineCapacity)).Delete(context.Background(), event.TypedDeleteEvent[client.Object]{Object: oldMachine}, queue)
+	typedRouteMap(mapper.Route(RouteProfile)).Delete(context.Background(), event.TypedDeleteEvent[client.Object]{Object: oldProfile}, queue)
 	route, shutdown := queue.Get()
 	if shutdown {
 		t.Fatal("delete snapshot was not queued")
 	}
 	queue.Done(route)
 	queue.ShutDown()
-	if !route.Deleted || route.UID != oldMachine.UID {
+	if !route.Deleted || route.UID != oldProfile.UID {
 		t.Fatalf("delete route lost lifetime snapshot: %#v", route)
 	}
 	requests, err := mapper.ResolveRoute(context.Background(), route)
 	if err != nil || len(requests) != 1 || requests[0].UID != "claim-uid" {
-		t.Fatalf("old machine deletion requests=%v err=%v", requests, err)
+		t.Fatalf("old profile deletion requests=%v err=%v", requests, err)
 	}
 	route.Deleted = false
 	requests, err = mapper.ResolveRoute(context.Background(), route)
 	if err != nil || len(requests) != 0 {
-		t.Fatalf("non-delete stale machine requests=%v err=%v", requests, err)
+		t.Fatalf("non-delete stale profile requests=%v err=%v", requests, err)
 	}
 }
-
-func TestMachineUpdateRoutesOldAndNewSelectorDependents(t *testing.T) {
-	scheme := runtime.NewScheme()
-	if err := fleetv1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	if err := corev1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	project := testProject("milo", "project")
-	oldMachine := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: "provider", Name: "machine", UID: "machine-uid", Labels: map[string]string{"pool": "blue"}}}
-	newMachine := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: "provider", Name: "machine", UID: "machine-uid", Labels: map[string]string{"pool": "red"}}}
-	blue := &fleetv1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "blue", UID: "blue-class"}, Spec: fleetv1.MachineClassSpec{Capacity: &fleetv1.CapacityPolicy{MachineCapacities: fleetv1.MachineSelector{Namespace: "provider", Selector: metav1.LabelSelector{MatchLabels: map[string]string{"pool": "blue"}}}}}}
-	red := &fleetv1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "red", UID: "red-class"}, Spec: fleetv1.MachineClassSpec{Capacity: &fleetv1.CapacityPolicy{MachineCapacities: fleetv1.MachineSelector{Namespace: "provider", Selector: metav1.LabelSelector{MatchLabels: map[string]string{"pool": "red"}}}}}}
-	blueClaim := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "blue", UID: "blue-claim"}, Spec: fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: "blue"}}}
-	redClaim := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "red", UID: "red-claim"}, Spec: fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: "red"}}}
-	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(newMachine, blue, red, blueClaim, redClaim).
-		WithIndex(&fleetv1.MachineClass{}, IndexClassMachineNS, func(object client.Object) []string {
-			return []string{object.(*fleetv1.MachineClass).Spec.Capacity.MachineCapacities.Namespace}
-		}).
-		WithIndex(&fleetv1.Machine{}, IndexClaimClassName, func(object client.Object) []string {
-			return []string{object.(*fleetv1.Machine).Spec.MachineClassRef.Name}
-		}).Build()
-	mapper := Mappers{Reader: kube, Project: project}
-	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[RouteRequest]())
-	typedRouteMap(mapper.Route(RouteMachineCapacity)).Update(context.Background(), event.TypedUpdateEvent[client.Object]{ObjectOld: oldMachine, ObjectNew: newMachine}, queue)
-	if queue.Len() != 2 {
-		t.Fatalf("machine update queued %d routing snapshots, want 2", queue.Len())
-	}
-	routed := map[types.UID]bool{}
-	for queue.Len() > 0 {
-		route, shutdown := queue.Get()
-		if shutdown {
-			t.Fatal("route queue shut down")
-		}
-		requests, err := mapper.ResolveRoute(context.Background(), route)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, request := range requests {
-			routed[request.UID] = true
-		}
-		queue.Done(route)
-	}
-	queue.ShutDown()
-	if !routed[blueClaim.UID] || !routed[redClaim.UID] || len(routed) != 2 {
-		t.Fatalf("machine selector update routed %v", routed)
-	}
-}
-
 func TestQuotaUpdateRoutesOldAndNewMachineLabels(t *testing.T) {
 	project := testProject("milo", "project")
 	oldQuota := &quotav1alpha1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: "quota", UID: "quota-uid", Labels: map[string]string{"fleet.datumapis.com/machine-uid": "old-machine"}}}
@@ -309,39 +255,6 @@ func TestInterfaceClaimRouteResolvesOnlyItsLabelledMachine(t *testing.T) {
 	unlabelled.Labels = nil
 	if routes := mapper.Route(RouteInterfaceClaim)(context.Background(), unlabelled); len(routes) != 0 {
 		t.Fatalf("unlabelled claim routed: %v", routes)
-	}
-}
-
-func TestMachineMapperUsesExactIndexesAndOnlyMatchingClasses(t *testing.T) {
-	scheme := runtime.NewScheme()
-	if err := fleetv1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	if err := corev1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	project := testProject("milo", "project-uid")
-	machine := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: "provider", Name: "m1", UID: "machine-uid", Labels: map[string]string{"pool": "blue"}}}
-	blue := &fleetv1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "blue", UID: "class-blue"}, Spec: fleetv1.MachineClassSpec{Capacity: &fleetv1.CapacityPolicy{MachineCapacities: fleetv1.MachineSelector{Namespace: "provider", Selector: metav1.LabelSelector{MatchLabels: map[string]string{"pool": "blue"}}}}}}
-	red := &fleetv1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "red", UID: "class-red"}, Spec: fleetv1.MachineClassSpec{Capacity: &fleetv1.CapacityPolicy{MachineCapacities: fleetv1.MachineSelector{Namespace: "provider", Selector: metav1.LabelSelector{MatchLabels: map[string]string{"pool": "red"}}}}}}
-	blueClaim := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "blue-claim", UID: "blue-uid"}, Spec: fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: "blue"}}}
-	redClaim := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "red-claim", UID: "red-uid"}, Spec: fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: "red"}}}
-	base := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(machine, blue, red, blueClaim, redClaim).
-		WithIndex(&fleetv1.MachineClass{}, IndexClassMachineNS, func(o client.Object) []string {
-			return []string{o.(*fleetv1.MachineClass).Spec.Capacity.MachineCapacities.Namespace}
-		}).
-		WithIndex(&fleetv1.Machine{}, IndexClaimClassName, func(o client.Object) []string { return []string{o.(*fleetv1.Machine).Spec.MachineClassRef.Name} }).Build()
-	reader := &indexedReader{Reader: base}
-	requests, err := (Mappers{Reader: reader, Project: project}).claimsForMachineE(context.Background(), machine)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(requests) != 1 || requests[0].Name != blueClaim.Name {
-		t.Fatalf("machine routes = %v", requests)
-	}
-	if reader.unqualified != 0 || reader.lists != 2 {
-		t.Fatalf("List calls=%d unqualified=%d", reader.lists, reader.unqualified)
 	}
 }
 

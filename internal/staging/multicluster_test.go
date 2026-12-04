@@ -2,11 +2,13 @@ package staging
 
 import (
 	"context"
+	"sort"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -21,7 +23,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
-	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/manager"
@@ -37,7 +39,7 @@ import (
 func stagingScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, fleetv1.AddToScheme, networkingv1.AddToScheme, locationsv1alpha1.AddToScheme, quotav1alpha1.AddToScheme, resourcemanagerv1alpha1.AddToScheme, servicesv1alpha1.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, fleetv1.AddToScheme, providerv1.AddToScheme, networkingv1.AddToScheme, locationsv1alpha1.AddToScheme, quotav1alpha1.AddToScheme, resourcemanagerv1alpha1.AddToScheme, servicesv1alpha1.AddToScheme} {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
 		}
@@ -64,27 +66,31 @@ func stagingProject(t *testing.T, name string, objects ...client.Object) *multic
 	})
 }
 
-// TestStagingAllocatesOnlyForThePublicationConsumer runs synthetic
+// TestStagingServesEveryEngagedConsumerButTheProvider runs synthetic
 // cross-project staging through the multi-project manager: discovery engages
-// the publication consumer and another project with identically named
-// Machines. The publisher writes only into the consumer, only the consumer's
-// Machine is allocated on custody, and the other project gets
-// requested-hardware resolution and nothing else.
-func TestStagingAllocatesOnlyForThePublicationConsumer(t *testing.T) {
+// two consumer projects and the provider project, each with an identically
+// named Machine. The publisher writes each consumer's catalog from the
+// provider's assignment, each consumer's Machine is allocated on custody
+// under its own identity, and the provider project gets requested-hardware
+// resolution and nothing else.
+func TestStagingServesEveryEngagedConsumerButTheProvider(t *testing.T) {
 	// Custody and allocations live on a real API server; the provider
-	// project's fake cluster carries the source class, profile and the
-	// capacity the handler observes.
+	// project's fake cluster carries the offering, the assignment, the
+	// source profile, and a capacity whose events the provider watch sees.
 	s := startStack(t)
-	device := s.server(1)
+	first, second := s.server(1), s.server(2)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	scheme := stagingScheme(t)
 	const authority = "staging"
 	sourceProfile := &fleetv1.MachineProfile{ObjectMeta: metav1.ObjectMeta{Name: profileName, UID: "source-profile-uid", Generation: 1}, Spec: fleetv1.MachineProfileSpec{CPU: fleetv1.CPURequirement{Architecture: "amd64", Cores: 24}, Memory: fleetv1.MemoryRequirement{Capacity: "128Gi"}}}
-	sourceClass := &fleetv1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: className, UID: "source-class-uid", Generation: 1}, Spec: fleetv1.MachineClassSpec{ProfilePolicy: &fleetv1.ProfilePolicy{AllowedProfiles: []fleetv1.LocalReference{{Name: profileName}}}, Access: &fleetv1.AccessPolicy{}, Capacity: &fleetv1.CapacityPolicy{MachineCapacities: fleetv1.MachineSelector{Namespace: providerNamespace, Selector: metav1.LabelSelector{MatchLabels: map[string]string{"pool": "example"}}}}}}
-	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: providerNamespace, Name: "capacity-" + device.Name, UID: "capacity-uid", Labels: map[string]string{"pool": "example"}}, Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: device.Name}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
-	claim := func() *fleetv1.Machine {
-		return &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "m", UID: types.UID(uid(901)), Generation: 1}, Spec: fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: className}, MachineProfileRef: fleetv1.LocalReference{Name: profileName}, LocationRef: fleetv1.LocalReference{Name: "us-central-1"}}}
+	offered := exampleOffering()
+	offered.UID, offered.Generation = "offering-uid", 1
+	assignment := entitled("everyone", className, []string{profileName})
+	assignment.UID, assignment.Generation = "assignment-uid", 1
+	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: providerNamespace, Name: "capacity-" + first.Name, UID: "capacity-uid", Labels: map[string]string{"pool": "example"}}, Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: first.Name}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
+	claim := func(n int) *fleetv1.Machine {
+		return &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "m", UID: types.UID(uid(900 + n)), Generation: 1}, Spec: fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: className}, MachineProfileRef: fleetv1.LocalReference{Name: profileName}, LocationRef: fleetv1.LocalReference{Name: locationName}}}
 	}
 	// The provider project is also an Active metal consumer with its own
 	// Machine of the same name; it must engage with requested hardware only.
@@ -94,10 +100,10 @@ func TestStagingAllocatesOnlyForThePublicationConsumer(t *testing.T) {
 			capacityStatusWrites.Add(1)
 		}
 	}
-	provider := multiclustertest.NewProject(t, "datum-cloud", multiclustertest.ProjectOptions{
+	provider := multiclustertest.NewProject(t, "provider-example", multiclustertest.ProjectOptions{
 		Scheme:             stagingScheme(t),
-		Objects:            []client.Object{&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default", UID: "provider-ns"}}, sourceClass, sourceProfile, capacity, claim()},
-		StatusSubresources: []client.Object{&fleetv1.Machine{}, &fleetv1.Installation{}, &fleetv1.MachineClass{}, &fleetv1.MachineProfile{}, &fleetv1.MachineCapacity{}},
+		Objects:            []client.Object{&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default", UID: "provider-ns"}}, offered, assignment, sourceProfile, capacity, claim(0)},
+		StatusSubresources: []client.Object{&fleetv1.Machine{}, &fleetv1.Installation{}, &fleetv1.MachineClass{}, &fleetv1.MachineProfile{}, &fleetv1.MachineCapacity{}, &providerv1.MachineOfferingAssignment{}},
 		Indexes:            indexes(t, manager.RegisterProjectIndexes),
 		Funcs: interceptor.Funcs{
 			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, o client.Object, opts ...client.SubResourceUpdateOption) error {
@@ -110,15 +116,12 @@ func TestStagingAllocatesOnlyForThePublicationConsumer(t *testing.T) {
 			},
 		},
 	})
-	consumer := stagingProject(t, "consumer", &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default", UID: "consumer-ns"}}, claim())
-	// The other project names the same class and profile; its own profile
-	// resolves, but nothing publishes the class there and staging is not
-	// installed for it.
-	other := stagingProject(t, "other", &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default", UID: "other-ns"}}, claim(), sourceProfile.DeepCopyObject().(*fleetv1.MachineProfile))
+	consumerA := stagingProject(t, "consumer-a", &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default", UID: "consumer-a-ns"}}, claim(1))
+	consumerB := stagingProject(t, "consumer-b", &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default", UID: "consumer-b-ns"}}, claim(2))
 	root := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		&resourcemanagerv1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: "datum-cloud", UID: "00000000-0000-4000-8000-000000000021"}},
-		&resourcemanagerv1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: "consumer", UID: "00000000-0000-4000-8000-000000000022"}},
-		&resourcemanagerv1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: "other", UID: "00000000-0000-4000-8000-000000000023"}},
+		&resourcemanagerv1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: "provider-example", UID: "00000000-0000-4000-8000-000000000021"}},
+		&resourcemanagerv1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: "consumer-a", UID: "00000000-0000-4000-8000-000000000022"}},
+		&resourcemanagerv1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: "consumer-b", UID: "00000000-0000-4000-8000-000000000023"}},
 	).Build()
 	identity := func(name string) controller.ProjectIdentity {
 		project, err := manager.ResolveProjectIdentity(ctx, root, authority, name)
@@ -135,7 +138,7 @@ func TestStagingAllocatesOnlyForThePublicationConsumer(t *testing.T) {
 			return nil
 		})
 	}
-	consumerProject, providerProject := identity("consumer"), identity("datum-cloud")
+	providerIdentity := identity("provider-example")
 
 	discovery := multiclustertest.NewProvider()
 	projects := manager.NewProjects(func(ctx context.Context, name multicluster.ClusterName) (controller.ProjectIdentity, error) {
@@ -149,16 +152,15 @@ func TestStagingAllocatesOnlyForThePublicationConsumer(t *testing.T) {
 		t.Fatal(err)
 	}
 	providerCluster := provider.NewCluster()
-	template := Handler{Allocator: s.allocator, Location: locationName, Provider: providerCluster.GetClient(), ProviderProject: providerProject, Now: time.Now}
-	if err := SetupPublisher(mgr, projects, providerCluster, PublisherOptions{ConsumerProject: consumerProject, ProviderProject: providerProject, ClassName: className, ProfileName: profileName}); err != nil {
+	template := Handler{Allocator: s.allocator, Location: locationName, Provider: providerCluster.GetClient(), ProviderProject: providerIdentity, Now: time.Now}
+	if err := SetupPublisher(mgr, projects, providerCluster, PublisherOptions{ProviderProject: providerIdentity}); err != nil {
 		t.Fatal(err)
 	}
 	if err := manager.Setup(ctx, mgr, projects, manager.SetupOptions{
-		HandlersFor:      ConsumerHandlers(manager.DefaultHandlers, consumerProject, template),
-		ProviderProject:  providerProject,
+		HandlersFor:      ConsumerHandlers(manager.DefaultHandlers, template),
+		ProviderProject:  providerIdentity,
 		ProviderCluster:  providerCluster,
-		ProviderVerifier: verifierFor(providerProject),
-		ProviderConsumer: "consumer",
+		ProviderVerifier: verifierFor(providerIdentity),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -168,9 +170,9 @@ func TestStagingAllocatesOnlyForThePublicationConsumer(t *testing.T) {
 		cancel()
 		<-done
 	})
-	discovery.Engage(t, ctx, other)
-	discovery.Engage(t, ctx, consumer)
+	discovery.Engage(t, ctx, consumerA)
 	discovery.Engage(t, ctx, provider)
+	discovery.Engage(t, ctx, consumerB)
 
 	get := func(p *multiclustertest.Project) *fleetv1.Machine {
 		var m fleetv1.Machine
@@ -179,51 +181,57 @@ func TestStagingAllocatesOnlyForThePublicationConsumer(t *testing.T) {
 		}
 		return &m
 	}
-	multiclustertest.Eventually(t, "the publication consumer's Machine is allocated", func() bool { return get(consumer).Status.Phase == "Ready" })
-	if hw := get(consumer).Status.RequestedHardware; hw == nil || hw.CPU.Cores != 24 {
-		t.Fatalf("consumer requested hardware = %#v", hw)
+	for _, consumer := range []*multiclustertest.Project{consumerA, consumerB} {
+		multiclustertest.Eventually(t, string(consumer.Name)+"'s Machine is allocated", func() bool { return get(consumer).Status.Phase == "Ready" })
+		if hw := get(consumer).Status.RequestedHardware; hw == nil || hw.CPU.Cores != 24 {
+			t.Fatalf("%s requested hardware = %#v", consumer.Name, hw)
+		}
 	}
-	// Custody, not a status condition, records that the server is taken.
-	if state := s.custody(capacity.Spec.DeviceRef.Name); state == nil || state.Spec.Holder.Type != ops.HolderAllocation {
-		t.Fatalf("provider capacity not allocated: custody %+v", state)
-	}
-	multiclustertest.Eventually(t, "the other project resolves requested hardware", func() bool {
-		hw := get(other).Status.RequestedHardware
-		return hw != nil && hw.CPU.Cores == 24
-	})
-	multiclustertest.Consistently(t, "the other project gets nothing but requested hardware", func() bool {
-		m := get(other)
-		var classes fleetv1.MachineClassList
-		if err := other.Client.List(ctx, &classes); err != nil {
+	multiclustertest.Eventually(t, "the assignment reports both consumers published", func() bool {
+		var current providerv1.MachineOfferingAssignment
+		if err := provider.Client.Get(ctx, client.ObjectKey{Name: assignment.Name}, &current); err != nil || current.Status.Delivery == nil {
 			return false
 		}
-		return m.Status.Phase == "" && len(m.Finalizers) == 0 && len(m.Status.Conditions) == 1 && len(classes.Items) == 0 && other.Writes() == 1
+		published := apiMeta.FindStatusCondition(current.Status.Conditions, providerv1.ConditionPublished)
+		return current.Status.Delivery.EligibleProjects == 2 && current.Status.Delivery.PublishedProjects == 2 && published != nil && published.Status == metav1.ConditionTrue
 	})
 	multiclustertest.Eventually(t, "the provider project resolves requested hardware", func() bool {
 		hw := get(provider).Status.RequestedHardware
 		return hw != nil && hw.CPU.Cores == 24
 	})
-	// Only the capacity projector writes capacity status; the handler never
-	// does.
-	multiclustertest.Consistently(t, "the provider project gets nothing but requested hardware and the handler writes no capacity status", func() bool {
+	// The provider project gets no catalog and no lifecycle; only the
+	// capacity projector writes capacity status, never the handler.
+	multiclustertest.Consistently(t, "the provider project gets nothing but requested hardware", func() bool {
 		m := get(provider)
-		return m.Status.Phase == "" && len(m.Finalizers) == 0 && len(m.Status.Conditions) == 1 &&
-			capacityStatusWrites.Load() == 0 && get(consumer).Status.Phase == "Ready"
+		var classes fleetv1.MachineClassList
+		if err := provider.Client.List(ctx, &classes); err != nil {
+			return false
+		}
+		return m.Status.Phase == "" && len(m.Finalizers) == 0 && len(m.Status.Conditions) == 1 && len(classes.Items) == 0 &&
+			capacityStatusWrites.Load() == 0 && get(consumerA).Status.Phase == "Ready" && get(consumerB).Status.Phase == "Ready"
 	})
-	// Only the consumer's Machine holds provider capacity, on custody, and
-	// the power projector reports for it alone.
+	// Each consumer's Machine holds one provider server, under its own
+	// project identity, and the power projector reports for each.
 	var allocations fleetv1.MachineAllocationList
 	if err := s.admin.List(ctx, &allocations, client.InNamespace(providerNamespace)); err != nil {
 		t.Fatal(err)
 	}
-	if len(allocations.Items) != 1 || allocations.Items[0].Labels[fleetv1.LabelConsumerUID] != string(consumerProject.UID) || allocations.Items[0].Spec.DeviceRef.Name != device.Name {
-		t.Fatalf("allocations = %#v, want one for the consumer on %s", allocations.Items, device.Name)
+	holders := map[string]string{}
+	for _, record := range allocations.Items {
+		holders[record.Labels[fleetv1.LabelConsumerUID]] = record.Spec.DeviceRef.Name
+		if record.Spec.Accepted.MachineOfferingRef.Name != className || record.Spec.Accepted.MachineOfferingRef.Generation != 1 || record.Spec.Accepted.MachineOfferingRef.Digest == "" {
+			t.Fatalf("accepted offering = %+v", record.Spec.Accepted.MachineOfferingRef)
+		}
 	}
-	if holder := s.custody(device.Name).Spec.Holder; holder.AllocationRef == nil || holder.AllocationRef.Name != allocations.Items[0].Name {
-		t.Fatalf("holder = %+v", holder)
+	devices := []string{holders[string(identity("consumer-a").UID)], holders[string(identity("consumer-b").UID)]}
+	sort.Strings(devices)
+	if len(allocations.Items) != 2 || devices[0] != first.Name || devices[1] != second.Name {
+		t.Fatalf("allocations by consumer = %v, want one server each", holders)
 	}
-	multiclustertest.Eventually(t, "the consumer's power is projected from custody", func() bool { return get(consumer).Status.Power != nil })
-	if get(other).Status.Power != nil || get(provider).Status.Power != nil {
-		t.Fatal("power was projected for a project without a custody-backed Machine")
+	for _, consumer := range []*multiclustertest.Project{consumerA, consumerB} {
+		multiclustertest.Eventually(t, string(consumer.Name)+"'s power is projected from custody", func() bool { return get(consumer).Status.Power != nil })
+	}
+	if get(provider).Status.Power != nil {
+		t.Fatal("power was projected for the provider project")
 	}
 }

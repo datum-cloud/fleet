@@ -55,14 +55,14 @@ func TestAReservedServerIsBoundAndGivenBackWithoutHardwareWork(t *testing.T) {
 		t.Fatalf("allocation = %+v, %v", record, err)
 	}
 
-	if err := s.admin.Delete(s.ctx, got); err != nil {
+	if err := s.public.Delete(s.ctx, got); err != nil {
 		t.Fatal(err)
 	}
 	s.until("the Machine is released", func() bool {
 		if out := handler.ReconcileEvent(s.ctx, projectRequest(consumerProject, claim)); out.RetryError != nil {
 			t.Logf("release: %v", out.RetryError)
 		}
-		return apierrors.IsNotFound(s.admin.Get(s.ctx, client.ObjectKeyFromObject(claim), &fleetv1.Machine{}))
+		return apierrors.IsNotFound(s.public.Get(s.ctx, client.ObjectKeyFromObject(claim), &fleetv1.Machine{}))
 	})
 	s.until("custody has no holder", func() bool { return s.custody(device.Name).Spec.Holder.Type == ops.HolderNone })
 	var wipes ops.DeviceWipeList
@@ -100,7 +100,7 @@ func TestAMachineWhoseServerRanAnOperationKeepsItAndSaysWhy(t *testing.T) {
 	if err := s.admin.Status().Update(s.ctx, power); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.admin.Delete(s.ctx, s.get(claim)); err != nil {
+	if err := s.public.Delete(s.ctx, s.get(claim)); err != nil {
 		t.Fatal(err)
 	}
 	if out := handler.ReconcileEvent(s.ctx, projectRequest(consumerProject, claim)); !errors.Is(out.RetryError, allocation.ErrEffectsUnproven) {
@@ -111,4 +111,30 @@ func TestAMachineWhoseServerRanAnOperationKeepsItAndSaysWhy(t *testing.T) {
 	if holder := s.custody(device.Name).Spec.Holder; len(got.Finalizers) == 0 || holder.Type != ops.HolderAllocation || holder.AllocationRef.Name != record.Name {
 		t.Fatalf("finalizers = %v, holder = %+v; the Machine keeps its server", got.Finalizers, holder)
 	}
+}
+
+// TestAReservationServesOnlyItsProjectAmongConsumers keeps a server reserved
+// for one of two consumer projects away from the other, while both hold the
+// same grant.
+func TestAReservationServesOnlyItsProjectAmongConsumers(t *testing.T) {
+	s := startStack(t)
+	s.allocator.AllocationOnly = func(string) bool { return true }
+	device := s.server(1)
+	s.reserve(device.Name, otherConsumer.RouteName)
+	other := s.consumer(otherConsumer)
+
+	mine := s.claim("dedicated")
+	drive(t, s.ctx, s.handler(), consumerProject, mine, 2)
+	assertCondition(t, s.get(mine), "Bound", metav1.ConditionFalse, "InsufficientCapacity")
+
+	theirs := s.claimIn(other, "dedicated", profileName)
+	drive(t, s.ctx, s.handlerFor(other, otherConsumer), otherConsumer, theirs, 2)
+	got := s.getIn(other, theirs)
+	assertCondition(t, got, "Bound", metav1.ConditionTrue, "MachineAllocationActive")
+	assertCondition(t, got, "Ready", metav1.ConditionFalse, "AllocationOnly")
+	if record, err := s.allocator.Get(s.ctx, machineIdentity(otherConsumer, theirs)); err != nil || record == nil || record.Spec.DeviceRef.Name != device.Name || !record.Spec.AllocationOnly {
+		t.Fatalf("reserved allocation = %+v, %v", record, err)
+	}
+	drive(t, s.ctx, s.handler(), consumerProject, mine, 1)
+	assertCondition(t, s.get(mine), "Bound", metav1.ConditionFalse, "InsufficientCapacity")
 }

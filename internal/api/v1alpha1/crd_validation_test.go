@@ -354,3 +354,52 @@ func TestCapacityIsReservedForASupportedTenant(t *testing.T) {
 		})
 	}
 }
+
+// TestMachineClassIsOnlyAPublishedView: a MachineClass names its publisher and
+// the provider offering it shows, and that source never changes. The
+// provider-side definition lives on the offering.
+func TestMachineClassIsOnlyAPublishedView(t *testing.T) {
+	crd := loadCRDs(t)["machineclasses.metal.datumapis.com"]
+	class := func(source map[string]any) map[string]any {
+		spec := map[string]any{}
+		if source != nil {
+			spec["source"] = source
+		}
+		return map[string]any{"apiVersion": "metal.datumapis.com/v1alpha1", "kind": "MachineClass", "metadata": map[string]any{"name": "standard"}, "spec": spec}
+	}
+	source := func(group, kind, publisher, offering string) map[string]any {
+		out := map[string]any{"publisherRef": map[string]any{"apiGroup": group, "kind": kind, "name": publisher}}
+		if offering != "" {
+			out["machineOfferingRef"] = map[string]any{"name": offering}
+		}
+		return out
+	}
+	project := func(offering string) map[string]any {
+		return class(source("resourcemanager.miloapis.com", "Project", "provider-example", offering))
+	}
+	for _, test := range []struct {
+		name        string
+		object, old map[string]any
+		allowed     bool
+	}{
+		{"a published view", project("standard"), nil, true},
+		{"a standalone view", class(source("", "Namespace", "fleet-provider", "standard")), nil, true},
+		{"no source", class(nil), nil, false},
+		{"no offering", project(""), nil, false},
+		{"a publisher of another kind", class(source("resourcemanager.miloapis.com", "Organization", "provider-example", "standard")), nil, false},
+		{"repointing the offering", project("premium"), project("standard"), false},
+		{"repointing the publisher", class(source("resourcemanager.miloapis.com", "Project", "provider-other", "standard")), project("standard"), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if errs := validateObject(t, crd, test.object, test.old); (len(errs) == 0) != test.allowed {
+				t.Fatalf("allowed = %v, errors: %v", len(errs) == 0, errs)
+			}
+		})
+	}
+	spec := schemaProperty(t, crd, "spec")
+	for name := range spec.Properties {
+		if name != "source" {
+			t.Errorf("MachineClass spec still defines %q", name)
+		}
+	}
+}

@@ -4,8 +4,6 @@ import (
 	"context"
 	"sort"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
@@ -43,34 +41,6 @@ func (m Mappers) installationsForClaimE(ctx context.Context, object client.Objec
 	result := make([]ProjectRequest, 0, len(list.Items))
 	for i := range list.Items {
 		result = append(result, m.RequestFor(ctx, &list.Items[i])...)
-	}
-	return uniqueRequests(result), nil
-}
-
-func (m Mappers) claimsForMachineE(ctx context.Context, object client.Object) ([]ProjectRequest, error) {
-	machine, ok := object.(*fleetv1.MachineCapacity)
-	if !ok || m.Reader == nil {
-		return nil, ErrEventWiringUnavailable
-	}
-	var classes fleetv1.MachineClassList
-	if err := m.Reader.List(ctx, &classes, client.MatchingFields{IndexClassMachineNS: machine.Namespace}); err != nil {
-		return nil, err
-	}
-	var result []ProjectRequest
-	for i := range classes.Items {
-		class := &classes.Items[i]
-		if class.Spec.Capacity == nil {
-			continue
-		}
-		selector, err := metav1.LabelSelectorAsSelector(&class.Spec.Capacity.MachineCapacities.Selector)
-		if err != nil || !selector.Matches(labels.Set(machine.Labels)) {
-			continue
-		}
-		claims, listErr := m.claimsByFieldE(ctx, IndexClaimClassName, class.Name)
-		if listErr != nil {
-			return nil, listErr
-		}
-		result = append(result, claims...)
 	}
 	return uniqueRequests(result), nil
 }

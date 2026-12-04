@@ -21,6 +21,7 @@ import (
 	"go.datum.net/fleet/internal/allocation"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/catalog"
 	"go.datum.net/fleet/internal/controller"
@@ -123,7 +124,7 @@ func (r Runner) Run(ctx context.Context, phase string) error {
 }
 
 func (r Runner) allocate(ctx context.Context) error {
-	class, profile, capacity, err := r.inputs(ctx)
+	class, offered, profile, capacity, err := r.inputs(ctx)
 	if err != nil {
 		return err
 	}
@@ -150,7 +151,7 @@ func (r Runner) allocate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	won, err := r.Allocator.Allocate(ctx, r.request(first, class, profile))
+	won, err := r.Allocator.Allocate(ctx, r.request(first, class, offered, profile))
 	if err != nil {
 		return fmt.Errorf("allocate first consumer: %w", err)
 	}
@@ -159,7 +160,7 @@ func (r Runner) allocate(ctx context.Context) error {
 	}
 	// Both contenders see the same Available capacity. Custody, not a
 	// status projection, decides the winner.
-	if _, err := r.Allocator.Allocate(ctx, r.request(second, class, profile)); !errors.Is(err, allocation.ErrInsufficientCapacity) {
+	if _, err := r.Allocator.Allocate(ctx, r.request(second, class, offered, profile)); !errors.Is(err, allocation.ErrInsufficientCapacity) {
 		return fmt.Errorf("second consumer must wait for capacity: %w", err)
 	}
 	if lost, err := r.Allocator.Get(ctx, second.machine); err != nil || lost != nil {
@@ -299,7 +300,7 @@ func (r Runner) release(ctx context.Context) error {
 			return err
 		}
 	}
-	class, profile, capacity, err := r.inputs(ctx)
+	class, offered, profile, capacity, err := r.inputs(ctx)
 	if err != nil {
 		return err
 	}
@@ -307,7 +308,7 @@ func (r Runner) release(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	reused, err := r.Allocator.Allocate(ctx, r.request(second, class, profile))
+	reused, err := r.Allocator.Allocate(ctx, r.request(second, class, offered, profile))
 	if err != nil {
 		return fmt.Errorf("allocate waiting consumer: %w", err)
 	}
@@ -338,23 +339,30 @@ func (r Runner) await(ctx context.Context, what string, done func() (bool, error
 
 // inputs reads the fixtures. The capacity projector, not the phase, writes
 // the capacity's status from commissioning evidence.
-func (r Runner) inputs(ctx context.Context) (*fleetv1.MachineClass, *fleetv1.MachineProfile, *fleetv1.MachineCapacity, error) {
+func (r Runner) inputs(ctx context.Context) (*fleetv1.MachineClass, *providerv1.MachineOffering, *fleetv1.MachineProfile, *fleetv1.MachineCapacity, error) {
 	var class fleetv1.MachineClass
+	var offered providerv1.MachineOffering
 	var profile fleetv1.MachineProfile
 	var capacity fleetv1.MachineCapacity
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: r.Options.ClassName}, &class); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
+	}
+	if class.Spec.Source.PublisherRef != tenancy.Namespace(r.Options.ProviderNamespace) {
+		return nil, nil, nil, nil, errors.New("the fixture class is not published by the provider namespace")
+	}
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: class.Spec.Source.MachineOfferingRef.Name}, &offered); err != nil {
+		return nil, nil, nil, nil, err
 	}
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: r.Options.ProfileName}, &profile); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: r.Options.ProviderNamespace, Name: r.Options.MachineName}, &capacity); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	if class.Spec.Capacity == nil || class.Spec.Capacity.MachineCapacities.Namespace != r.Options.ProviderNamespace {
-		return nil, nil, nil, errors.New("synthetic provider scope does not match configuration")
+	if offered.Spec.Capacity.MachineCapacities.Namespace != r.Options.ProviderNamespace || !offered.AllowsProfile(profile.Name) {
+		return nil, nil, nil, nil, errors.New("synthetic provider scope does not match configuration")
 	}
-	return &class, &profile, &capacity, nil
+	return &class, &offered, &profile, &capacity, nil
 }
 
 // catalog resolves images in the provider namespace. Its authorizer is the
@@ -407,8 +415,8 @@ func (r Runner) prepareClaim(ctx context.Context, namespaceName string) (claim, 
 	return current, nil
 }
 
-func (r Runner) request(c claim, class *fleetv1.MachineClass, profile *fleetv1.MachineProfile) allocation.Request {
-	return allocation.Request{Machine: c.machine, Class: class, Profile: profile, Authority: fleetv1.AllocationAuthority{Principal: "standalone-fixture", Decision: "standalone-claim:" + c.machine.Namespace + "/" + c.machine.Name}}
+func (r Runner) request(c claim, class *fleetv1.MachineClass, offered *providerv1.MachineOffering, profile *fleetv1.MachineProfile) allocation.Request {
+	return allocation.Request{Machine: c.machine, Class: class, Offering: offered, Profile: profile, Authority: fleetv1.AllocationAuthority{Principal: "standalone-fixture", Decision: "standalone-claim:" + c.machine.Namespace + "/" + c.machine.Name}}
 }
 
 // withRequestedHardware applies the same resolve-once contract as the
@@ -530,7 +538,7 @@ func (r Runner) commission(ctx context.Context) error {
 	if r.Staff == nil {
 		return errors.New("commission needs the plan author and operator")
 	}
-	_, _, capacity, err := r.inputs(ctx)
+	_, _, _, capacity, err := r.inputs(ctx)
 	if err != nil {
 		return err
 	}

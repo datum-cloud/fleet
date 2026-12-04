@@ -59,10 +59,9 @@ func candidates(t *testing.T, held ...string) (client.Client, Request) {
 			Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: device.Name}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
 		objects = append(objects, device, state, capacity)
 	}
-	class := &fleetv1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "class-example"}, Spec: fleetv1.MachineClassSpec{Capacity: &fleetv1.CapacityPolicy{
-		MachineCapacities: fleetv1.MachineSelector{Namespace: namespace, Selector: metav1.LabelSelector{MatchLabels: map[string]string{"pool": "example"}}}}}}
+	offering := exampleOffering(namespace)
 	profile := &fleetv1.MachineProfile{ObjectMeta: metav1.ObjectMeta{Name: "profile-example"}, Spec: fleetv1.MachineProfileSpec{CPU: fleetv1.CPURequirement{Architecture: "amd64", Cores: 2}, Memory: fleetv1.MemoryRequirement{Capacity: "2Gi"}}}
-	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build(), Request{Class: class, Profile: profile}
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build(), Request{Class: exampleClass(offering), Offering: offering, Profile: profile}
 }
 
 // One capacity whose evaluation fails does not stop the allocator from

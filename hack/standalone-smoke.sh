@@ -52,6 +52,12 @@ for crd in installations machineallocations machinecapacities machineclasses mac
     exit 1
   fi
 done
+for crd in machineofferings machineofferingassignments; do
+  if kubectl --context "$context" get crd "$crd.provider.metal.datumapis.com" >/dev/null 2>&1; then
+    echo "fixed Fleet CRD $crd already exists; use a fresh dedicated kind cluster" >&2
+    exit 1
+  fi
+done
 for crd in devices devicecustodies deviceinstallations devicewipes devicepoweroperations devicecommissionings devicecommissioningplans devicecommissioningplanapprovals cleaningpolicies sealedpayloads; do
   if kubectl --context "$context" get crd "$crd.fleet.datumapis.com" >/dev/null 2>&1; then
     echo "fixed Fleet CRD $crd already exists; use a fresh dedicated kind cluster" >&2

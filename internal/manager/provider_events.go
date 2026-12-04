@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"k8s.io/apimachinery/pkg/types"
@@ -39,13 +40,14 @@ func (r ProviderEventRequest) String() string {
 	return fmt.Sprintf("provider://%s/%s/%s/%s", r.ProjectUID, r.Namespace, r.Name, r.UID)
 }
 
+// valid accepts namespaced and cluster-scoped provider objects alike.
 func (r ProviderEventRequest) valid() bool {
-	return r.AuthorityID != "" && r.ProjectUID != "" && r.Namespace != "" && r.Name != "" && r.UID != ""
+	return r.AuthorityID != "" && r.ProjectUID != "" && r.Name != "" && r.UID != ""
 }
 
 func typedProviderEventMap(project controller.ProjectIdentity) handler.TypedEventHandler[client.Object, ProviderEventRequest] {
 	mapObject := func(object client.Object) []ProviderEventRequest {
-		if object == nil || !project.Valid() || object.GetNamespace() == "" || object.GetName() == "" || object.GetUID() == "" {
+		if object == nil || !project.Valid() || object.GetName() == "" || object.GetUID() == "" {
 			return nil
 		}
 		return []ProviderEventRequest{{AuthorityID: project.AuthorityID, ProjectUID: project.UID, Namespace: object.GetNamespace(), Name: object.GetName(), UID: object.GetUID()}}
@@ -119,13 +121,14 @@ func (r ProviderEventReconciler) Reconcile(ctx context.Context, request Provider
 	return reconcile.Result{}, nil
 }
 
-// ClusterProviderEventReconciler wakes the one configured consumer project's
-// Machines on a provider MachineCapacity event, through that project's
-// runtime. When the consumer is not engaged the event is dropped; its
-// engagement replays its Machines.
+// ClusterProviderEventReconciler wakes the Machines of every engaged
+// consumer project on a provider event, each through its own runtime. The
+// provider project is never woken as a consumer: it is not served. A project
+// that is not engaged when the event arrives replays its Machines when it
+// engages. One project's failure does not stop the others; the event is
+// retried with every error.
 type ClusterProviderEventReconciler struct {
 	Projects         *Projects
-	Consumer         multicluster.ClusterName
 	Provider         controller.ProjectIdentity
 	ProviderVerifier ProjectVerifier
 }
@@ -134,9 +137,13 @@ func (r ClusterProviderEventReconciler) Reconcile(ctx context.Context, request P
 	if r.Projects == nil {
 		return reconcile.Result{}, ErrEventWiringUnavailable
 	}
-	runtime := r.Projects.Get(r.Consumer)
-	if runtime == nil {
-		return reconcile.Result{}, nil
+	var failed error
+	for _, runtime := range r.Projects.List() {
+		if runtime == nil || string(runtime.Binding.ClusterName) == r.Provider.RouteName || runtime.Binding.Project.SameLifetime(r.Provider) {
+			continue
+		}
+		_, err := ProviderEventReconciler{ConsumerCluster: runtime.Binding.ClusterName, Consumer: runtime.Binding.Project, Provider: r.Provider, ConsumerVerifier: runtime.Verifier, ProviderVerifier: r.ProviderVerifier, Reader: runtime.Reader, Handler: runtime.Machine}.Reconcile(ctx, request)
+		failed = errors.Join(failed, err)
 	}
-	return ProviderEventReconciler{ConsumerCluster: r.Consumer, Consumer: runtime.Binding.Project, Provider: r.Provider, ConsumerVerifier: runtime.Verifier, ProviderVerifier: r.ProviderVerifier, Reader: runtime.Reader, Handler: runtime.Machine}.Reconcile(ctx, request)
+	return reconcile.Result{}, failed
 }

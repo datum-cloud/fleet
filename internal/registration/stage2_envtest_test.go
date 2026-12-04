@@ -133,7 +133,7 @@ func TestStageTwoEnablesRegisteredCapacity(t *testing.T) {
 			MachineRef:         metal.AllocatedMachineReference{Namespace: "default", Name: "machine"},
 			MachineCapacityRef: metal.NamespacedReference{Namespace: "default", Name: registered.Name},
 			DeviceRef:          metal.AllocatedDeviceReference{Name: device.Name},
-			Accepted: metal.AcceptedContract{MachineClassRef: metal.ContentReference{Name: "class", Generation: 1, Digest: stageTwoPolicyDigest}, MachineProfileRef: metal.ContentReference{Name: "profile", Generation: 1, Digest: stageTwoPolicyDigest},
+			Accepted: metal.AcceptedContract{MachineClassRef: metal.ContentReference{Name: "class", Generation: 1, Digest: stageTwoPolicyDigest}, MachineOfferingRef: metal.ContentReference{Name: "offering", Generation: 1, Digest: stageTwoPolicyDigest}, MachineProfileRef: metal.ContentReference{Name: "profile", Generation: 1, Digest: stageTwoPolicyDigest},
 				CPU: metal.CPURequirement{Architecture: "amd64", Cores: 2}, Memory: metal.MemoryRequirement{Capacity: "2Gi"}},
 			Authority:      metal.AllocationAuthority{Principal: "fixture", Decision: "fixture"},
 			CleaningPolicy: ops.PinnedCleaningPolicy{CleaningPolicyReference: ops.CleaningPolicyReference{Name: policy.Name, Generation: policy.Generation, Digest: digest}, Spec: policy.Spec}, BootInterface: "primary", TargetDisks: []string{"disk-0"},

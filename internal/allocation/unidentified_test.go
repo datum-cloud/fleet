@@ -33,8 +33,7 @@ func TestTheAllocatorNeverSelectsAServerWithoutAHardwareID(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	class := &fleetv1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "class-example"}, Spec: fleetv1.MachineClassSpec{Capacity: &fleetv1.CapacityPolicy{
-		MachineCapacities: fleetv1.MachineSelector{Namespace: namespace, Selector: metav1.LabelSelector{MatchLabels: map[string]string{"pool": "example"}}}}}}
+	offering := exampleOffering(namespace)
 	profile := &fleetv1.MachineProfile{ObjectMeta: metav1.ObjectMeta{Name: "profile-example"}, Spec: fleetv1.MachineProfileSpec{CPU: fleetv1.CPURequirement{Architecture: "amd64", Cores: 2}, Memory: fleetv1.MemoryRequirement{Capacity: "2Gi"}}}
 	for name, test := range map[string]struct {
 		identity inventory.DeviceIdentity
@@ -51,7 +50,7 @@ func TestTheAllocatorNeverSelectsAServerWithoutAHardwareID(t *testing.T) {
 			capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "capacity-" + device.Name, Namespace: namespace, Labels: map[string]string{"pool": "example"}},
 				Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: device.Name}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
 			allocator := &Allocator{Provider: fake.NewClientBuilder().WithScheme(scheme).WithObjects(device, state, capacity).Build(), Namespace: namespace, Capacity: offersAll{}}
-			selected, _, _, err := allocator.candidate(context.Background(), Request{Class: class, Profile: profile}, map[string]bool{})
+			selected, _, _, err := allocator.candidate(context.Background(), Request{Class: exampleClass(offering), Offering: offering, Profile: profile}, map[string]bool{})
 			switch {
 			case test.eligible && (err != nil || selected == nil || selected.Name != capacity.Name):
 				t.Fatalf("the identified server was not selected: %v", err)

@@ -1,5 +1,8 @@
-apiVersion: metal.datumapis.com/v1alpha1
-kind: MachineClass
+# The provider's offering. Standalone has no publisher: the class below is
+# the fixture's hand-written consumer view of it, and the smoke test does not
+# check assignments, because it does not represent Milo admission.
+apiVersion: provider.metal.datumapis.com/v1alpha1
+kind: MachineOffering
 metadata: {name: standard-metal}
 spec:
   profilePolicy:
@@ -10,6 +13,14 @@ spec:
     machineCapacities:
       namespace: fleet-provider
       selector: {matchLabels: {fleet.datumapis.com/capacity-pool: central-metal}}
+---
+apiVersion: metal.datumapis.com/v1alpha1
+kind: MachineClass
+metadata: {name: standard-metal}
+spec:
+  source:
+    publisherRef: {kind: Namespace, name: fleet-provider}
+    machineOfferingRef: {name: standard-metal}
 ---
 apiVersion: metal.datumapis.com/v1alpha1
 kind: MachineProfile

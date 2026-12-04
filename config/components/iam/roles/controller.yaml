@@ -11,6 +11,12 @@ spec:
     - name: metal.datumapis.com-provider
     - name: metal.datumapis.com-consumer
   includedPermissions:
+    # The publisher writes each consumer's MachineClass views of the
+    # offerings its assignments grant, and removes those no grant needs.
+    - metal.datumapis.com/machineclasses.create
+    - metal.datumapis.com/machineclasses.update
+    - metal.datumapis.com/machineclasses.patch
+    - metal.datumapis.com/machineclasses.delete
     - metal.datumapis.com/machineclasses.updateStatus
     - metal.datumapis.com/machineprofiles.updateStatus
     - metal.datumapis.com/machines.updateStatus
@@ -29,3 +35,5 @@ spec:
     - metal.datumapis.com/machineimagepublications.list
     - metal.datumapis.com/machineimagepublications.get
     - metal.datumapis.com/machineimagepublications.watch
+    # Only the assignment status reconciler writes assignment status.
+    - provider.metal.datumapis.com/machineofferingassignments.updateStatus

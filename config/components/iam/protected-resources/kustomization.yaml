@@ -9,3 +9,5 @@ resources:
   - installation.yaml
   - machineimage.yaml
   - machineimagepublication.yaml
+  - machineoffering.yaml
+  - machineofferingassignment.yaml

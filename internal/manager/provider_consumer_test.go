@@ -6,31 +6,32 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
+	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/multiclustertest"
 	"go.datum.net/fleet/internal/projectdiscovery"
 )
 
-// A project that is both the synthetic provider and a metal consumer engages
-// like any other consumer: requested hardware only, no lifecycle effect, no
-// MachineCapacity status write, and capacity events on its runtime resolve
-// only to its own Machines. Readiness passes with it engaged.
-func TestProviderProjectEngagesAsAnOrdinaryConsumer(t *testing.T) {
-	var capacityStatusWrites atomic.Int64
+// providerProject is a provider project that is also an Active metal
+// consumer, with its own Machine and one MachineCapacity.
+func providerProject(t *testing.T, capacityStatusWrites *atomic.Int64) *multiclustertest.Project {
+	t.Helper()
 	countCapacity := func(object client.Object) {
 		if _, ok := object.(*fleetv1.MachineCapacity); ok {
 			capacityStatusWrites.Add(1)
 		}
 	}
-	class := &fleetv1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "standard", UID: "provider-class-uid"}, Spec: fleetv1.MachineClassSpec{Capacity: &fleetv1.CapacityPolicy{MachineCapacities: fleetv1.MachineSelector{Namespace: "default", Selector: metav1.LabelSelector{MatchLabels: map[string]string{"pool": "central"}}}}}}
 	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "metal-01", UID: "capacity-uid", Labels: map[string]string{"pool": "central"}}, Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: "metal-01"}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "reuse"}, ReclaimPolicy: "Retain"}}
-	provider := multiclustertest.NewProject(t, "provider", multiclustertest.ProjectOptions{
+	offering := &providerv1.MachineOffering{ObjectMeta: metav1.ObjectMeta{Name: "standard", UID: "offering-uid"}, Spec: providerv1.MachineOfferingSpec{Capacity: providerv1.CapacityPolicy{MachineCapacities: providerv1.MachineSelector{Namespace: "default"}}}}
+	return multiclustertest.NewProject(t, "provider", multiclustertest.ProjectOptions{
 		Scheme:             fleetScheme(t),
-		Objects:            []client.Object{mcNamespace("provider-ns"), class, capacity, mcMachine("m", "shared-uid", "general"), mcProfile("general", 1, 8, "32Gi")},
+		Objects:            []client.Object{mcNamespace("provider-ns"), offering, capacity, mcMachine("m", "shared-uid", "general"), mcProfile("general", 1, 8, "32Gi")},
 		StatusSubresources: []client.Object{&fleetv1.Machine{}, &fleetv1.MachineCapacity{}},
 		Indexes:            collect(t, RegisterProjectIndexes),
 		Funcs: interceptor.Funcs{
@@ -44,6 +45,14 @@ func TestProviderProjectEngagesAsAnOrdinaryConsumer(t *testing.T) {
 			},
 		},
 	})
+}
+
+// A project that is both the synthetic provider and a metal consumer engages
+// like any other consumer: requested hardware only, no lifecycle effect, no
+// MachineCapacity status write. Readiness passes with it engaged.
+func TestProviderProjectEngagesAsAnOrdinaryConsumer(t *testing.T) {
+	var capacityStatusWrites atomic.Int64
+	provider := providerProject(t, &capacityStatusWrites)
 	consumer := newConsumer(t, "consumer", mcNamespace("consumer-ns"), mcMachine("m", "shared-uid", "general"), mcProfile("general", 1, 16, "64Gi"))
 	root := newMilo(t, map[string]types.UID{"provider": "provider-project", "consumer": "consumer-project"})
 	providerIdentity := root.identity(t, "provider")
@@ -54,7 +63,6 @@ func TestProviderProjectEngagesAsAnOrdinaryConsumer(t *testing.T) {
 		ProviderProject:  providerIdentity,
 		ProviderCluster:  providerCluster,
 		ProviderVerifier: root.verifierFor(providerIdentity),
-		ProviderConsumer: "consumer",
 	})
 	discovery.Engage(t, context.Background(), consumer)
 	if _, err := discovery.TryEngage(t, context.Background(), provider); err != nil {
@@ -66,29 +74,13 @@ func TestProviderProjectEngagesAsAnOrdinaryConsumer(t *testing.T) {
 	if err := probeCheck(projectdiscovery.ProjectsEngagedCheck(projectdiscovery.StaticDiscovery{"consumer", "provider"}, f.tracker)); err != nil {
 		t.Fatalf("readiness with the provider among the consumers: %v", err)
 	}
-
-	// Deterministic routing: a MachineCapacity event on the provider's engaged
-	// runtime resolves only to the provider's own Machines.
 	providerRuntime := f.projects.Get("provider")
 	if providerRuntime == nil || !providerRuntime.Binding.Project.SameLifetime(providerIdentity) {
 		t.Fatal("the provider project is not engaged under its own identity")
 	}
-	route := providerRuntime.Mappers.Route(RouteMachineCapacity)(context.Background(), getCapacity(t, provider))
-	if len(route) != 1 {
-		t.Fatalf("capacity route = %#v", route)
-	}
-	targets, err := providerRuntime.Mappers.ResolveRoute(context.Background(), route[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, target := range targets {
-		if target.ClusterName != "provider" || !target.SameProject(providerIdentity.AuthorityID, providerIdentity.UID) {
-			t.Fatalf("provider capacity event resolved to %#v", target)
-		}
-	}
 
-	// Capacity events reach both the provider-cluster watch and the engaged
-	// runtime's route watch; neither writes capacity status or lifecycle state.
+	// Capacity events reach the provider-cluster watch; nothing writes
+	// capacity status or lifecycle state in the provider project.
 	informer, err := providerCluster.FakeCache.InformerFor(fleetv1.GroupVersion.WithKind("MachineCapacity"))
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +93,59 @@ func TestProviderProjectEngagesAsAnOrdinaryConsumer(t *testing.T) {
 	})
 }
 
+// A provider event wakes the Machines of every engaged consumer project,
+// each through its own runtime, and never the provider project's own.
+func TestProviderEventsWakeEveryEngagedConsumerButTheProvider(t *testing.T) {
+	var capacityStatusWrites atomic.Int64
+	provider := providerProject(t, &capacityStatusWrites)
+	first := newConsumer(t, "consumer-a", mcNamespace("consumer-a-ns"), mcMachine("m", "a-uid", "general"), mcProfile("general", 1, 16, "64Gi"))
+	second := newConsumer(t, "consumer-b", mcNamespace("consumer-b-ns"), mcMachine("m", "b-uid", "general"), mcProfile("general", 1, 16, "64Gi"))
+	root := newMilo(t, map[string]types.UID{"provider": "provider-project", "consumer-a": "consumer-a-project", "consumer-b": "consumer-b-project"})
+	providerIdentity := root.identity(t, "provider")
+	recorded := newRecordingHandlers()
+	discovery := multiclustertest.NewProvider()
+	providerCluster := provider.NewCluster()
+	startFleet(t, discovery, root, SetupOptions{
+		HandlersFor:      recorded.factory,
+		ProviderProject:  providerIdentity,
+		ProviderCluster:  providerCluster,
+		ProviderVerifier: root.verifierFor(providerIdentity),
+	})
+	for _, project := range []*multiclustertest.Project{first, second, provider} {
+		discovery.Engage(t, context.Background(), project)
+	}
+	for _, name := range []string{"consumer-a", "consumer-b", "provider"} {
+		eventually(t, name+" replays its Machine", func() bool { return recorded.count(multicluster.ClusterName(name)) > 0 })
+	}
+	before := map[string]int{}
+	for _, name := range []string{"consumer-a", "consumer-b", "provider"} {
+		before[name] = recorded.count(multicluster.ClusterName(name))
+	}
+	gvks := map[string]schema.GroupVersionKind{"MachineCapacity": fleetv1.GroupVersion.WithKind("MachineCapacity"), "MachineOffering": providerv1.GroupVersion.WithKind("MachineOffering")}
+	for kind, object := range map[string]client.Object{"MachineCapacity": getCapacity(t, provider), "MachineOffering": getOffering(t, provider)} {
+		informer, err := providerCluster.FakeCache.InformerFor(gvks[kind])
+		if err != nil {
+			t.Fatal(err)
+		}
+		informer.EmitAdd(object)
+		for _, name := range []string{"consumer-a", "consumer-b"} {
+			eventually(t, kind+" event wakes "+name, func() bool { return recorded.count(multicluster.ClusterName(name)) > before[name] })
+			before[name] = recorded.count(multicluster.ClusterName(name))
+		}
+	}
+	consistently(t, "the provider project is never woken by provider events", func() bool {
+		return recorded.count("provider") == before["provider"]
+	})
+	for _, name := range []string{"consumer-a", "consumer-b"} {
+		identity := root.identity(t, name)
+		for _, request := range recorded.all(multicluster.ClusterName(name)) {
+			if request.ClusterName != multicluster.ClusterName(name) || !request.SameProject(identity.AuthorityID, identity.UID) {
+				t.Fatalf("%s handled a request for another project: %#v", name, request)
+			}
+		}
+	}
+}
+
 func getCapacity(t *testing.T, p *multiclustertest.Project) *fleetv1.MachineCapacity {
 	t.Helper()
 	var capacity fleetv1.MachineCapacity
@@ -108,4 +153,13 @@ func getCapacity(t *testing.T, p *multiclustertest.Project) *fleetv1.MachineCapa
 		t.Fatal(err)
 	}
 	return &capacity
+}
+
+func getOffering(t *testing.T, p *multiclustertest.Project) *providerv1.MachineOffering {
+	t.Helper()
+	var offering providerv1.MachineOffering
+	if err := p.Client.Get(context.Background(), client.ObjectKey{Name: "standard"}, &offering); err != nil {
+		t.Fatal(err)
+	}
+	return &offering
 }

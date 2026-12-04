@@ -1,7 +1,9 @@
 // Package staging contains the deliberately synthetic Fleet integration used
-// to exercise same-project and explicitly configured cross-project public API
-// flows before production admission and provider adapters exist. It is never
-// selected by the production overlay.
+// to exercise cross-project public API flows before production admission and
+// provider adapters exist: an assignment-driven catalog publisher, the
+// assignment status reconciler, and a handler that serves every engaged
+// consumer project except the provider's own. It is never selected by the
+// production overlay.
 package staging
 
 import (
@@ -20,17 +22,22 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"go.datum.net/fleet/internal/allocation"
+	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/manager"
+	"go.datum.net/fleet/internal/offering"
 	"go.datum.net/fleet/internal/tenancy"
 )
 
-// Handler is an event-driven synthetic provider and claim coordinator. It uses
-// the real durable allocator but substitutes an explicit synthetic admission
-// decision and provider observation. It accepts only claims in one
-// configured location whose power is unset, so unmanaged, or Off, and
-// network interfaces only when its allocator has a network owner.
+// Handler is an event-driven synthetic provider and claim coordinator for
+// one engaged consumer project. It uses the real durable allocator but
+// substitutes an explicit synthetic admission decision and provider
+// observation. It accepts only claims in one configured location whose power
+// is unset, so unmanaged, or Off, and network interfaces only when its
+// allocator has a network owner. A new allocation also needs current access:
+// an Active MachineOfferingAssignment that gives the project the Machine's
+// offering and profile.
 type Handler struct {
 	Public   client.Client
 	Provider client.Client
@@ -46,8 +53,8 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	if h.Public == nil || h.Allocator == nil || !h.Project.Valid() || h.Location == "" || !request.Valid() || !request.SameProject(h.Project.AuthorityID, h.Project.UID) {
 		return manager.Outcome{RetryError: manager.ErrEventWiringUnavailable}
 	}
-	crossProject := h.Provider != nil || h.ProviderProject.Valid()
-	if crossProject && (h.Provider == nil || !h.ProviderProject.Valid() || h.ProviderProject.SameLifetime(h.Project)) {
+	// The provider project is never served as a consumer.
+	if h.Provider == nil || !h.ProviderProject.Valid() || h.ProviderProject.SameLifetime(h.Project) || h.ProviderProject.RouteName == h.Project.RouteName {
 		return manager.Outcome{RetryError: manager.ErrEventWiringUnavailable}
 	}
 	if h.Now == nil {
@@ -73,67 +80,28 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	if err := h.Public.Get(ctx, client.ObjectKey{Name: claim.Namespace}, &namespace); err != nil {
 		return manager.Outcome{RetryError: err}
 	}
-	var class fleetv1.MachineClass
-	if err := h.Public.Get(ctx, client.ObjectKey{Name: claim.Spec.MachineClassRef.Name}, &class); err != nil {
-		return h.dependency(ctx, &claim, "MachineClassPending", err)
-	}
-	var profile fleetv1.MachineProfile
-	if err := h.Public.Get(ctx, client.ObjectKey{Name: claim.Spec.MachineProfileRef.Name}, &profile); err != nil {
-		return h.dependency(ctx, &claim, "MachineProfilePending", err)
-	}
-	sourceClass, sourceProfile := &class, &profile
-	machineClient := h.Public
-	if crossProject {
-		if class.Spec.Source == nil || !sourceResolved(&class) || !profilePublished(&profile) || !publishedFor(&class, h.ProviderProject) || !publishedFor(&profile, h.ProviderProject) {
-			return h.rejected(ctx, &claim, "UnresolvedPublication", "Synthetic cross-project allocation requires a publisher-owned class and profile with a current resolved source.")
-		}
-		// The class's publisher must be the provider incarnation that
-		// published it.
-		publisher, err := tenancy.Incarnation(ctx, tenancy.Fixed(manager.ProjectConsumer(h.ProviderProject, h.Provider)), class.Spec.Source.PublisherRef, h.ProviderProject.UID)
-		if err != nil {
-			return h.rejected(ctx, &claim, "UnresolvedPublication", "The class's publisher is not the configured provider project.")
-		}
-		sourceClass = &fleetv1.MachineClass{}
-		if err := publisher.Client.Get(ctx, client.ObjectKey{Name: class.Spec.Source.Name}, sourceClass); err != nil {
-			return h.dependency(ctx, &claim, "SourceMachineClassPending", err)
-		}
-		sourceProfile = &fleetv1.MachineProfile{}
-		sourceProfileName := profile.Annotations[publicationSourceNameAnnotation]
-		if sourceProfileName == "" {
-			return h.rejected(ctx, &claim, "UnresolvedPublication", "Published MachineProfile provenance is incomplete.")
-		}
-		if err := publisher.Client.Get(ctx, client.ObjectKey{Name: sourceProfileName}, sourceProfile); err != nil {
-			return h.dependency(ctx, &claim, "SourceMachineProfilePending", err)
-		}
-		revision, revisionErr := publicationRevision(sourceClass, h.ProviderProject)
-		resolved := &fleetv1.ResolvedClass{ProfilePolicy: dereferenceProfilePolicy(sourceClass.Spec.ProfilePolicy), Access: dereferenceAccess(sourceClass.Spec.Access)}
-		if revisionErr != nil || class.Status.EvaluatedRevision != revision || !reflect.DeepEqual(class.Status.ResolvedClass, resolved) || class.Annotations[publicationSourceUIDAnnotation] != string(sourceClass.UID) || profile.Annotations[publicationSourceUIDAnnotation] != string(sourceProfile.UID) || !reflect.DeepEqual(profile.Spec, sourceProfile.Spec) || !profileAllowed(sourceClass.Spec.ProfilePolicy, sourceProfile.Name) {
-			return h.rejected(ctx, &claim, "PublicationDrift", "Published inputs no longer match the exact provider source lifetimes.")
-		}
-		machineClient = publisher.Client
-	} else if class.Spec.Source != nil {
-		return h.rejected(ctx, &claim, "UnsupportedMachineClass", "Synthetic same-project staging requires a local capacity definition.")
-	}
-	// The pinned request is authoritative for what this Machine asked for. A
-	// recreated profile with different CPU or memory must not be allocated
-	// silently under the old snapshot.
-	if pinned := claim.Status.RequestedHardware; pinned != nil && !controller.SameRequestedHardware(pinned, sourceProfile.Spec) {
-		return h.rejected(ctx, &claim, "RequestedHardwareConflict", "The current MachineProfile no longer requests the pinned CPU and memory.")
-	}
-	if sourceClass.Spec.Capacity == nil || sourceClass.Spec.Capacity.MachineCapacities.Namespace == "" {
-		return h.rejected(ctx, &claim, "UnsupportedMachineClass", "The resolved MachineClass has no explicit provider namespace.")
-	}
-	var list fleetv1.MachineCapacityList
-	if err := machineClient.List(ctx, &list, client.InNamespace(sourceClass.Spec.Capacity.MachineCapacities.Namespace)); err != nil {
+	authority := fleetv1.AllocationAuthority{Principal: "synthetic-staging:" + h.Project.RouteName, Decision: "synthetic-staging:" + claim.Namespace + "/" + claim.Name}
+	existing, err := h.Allocator.Get(ctx, h.machine(&claim))
+	if err != nil {
 		return manager.Outcome{RetryError: err}
 	}
-	machines := make([]fleetv1.MachineCapacity, 0, len(list.Items))
-	evidence := make(map[types.UID]time.Time, len(list.Items))
-	now := h.Now().UTC()
-	for i := range list.Items {
-		machine := &list.Items[i]
-		machines = append(machines, *machine)
-		evidence[machine.UID] = now
+	allocate := allocation.Request{Machine: h.machine(&claim), Authority: authority}
+	if existing == nil {
+		// A new allocation is a new acquisition: it is checked against the
+		// catalog and the project's current grants. An existing allocation
+		// keeps its accepted contract and is never checked again, so
+		// withdrawing access blocks only new allocations.
+		accepted, outcome := h.acquire(ctx, &claim)
+		if accepted == nil {
+			return outcome
+		}
+		allocate.Class, allocate.Offering, allocate.Profile = accepted.class, accepted.offering, accepted.profile
+		// The pinned request is authoritative for what this Machine asked
+		// for. A recreated profile with different CPU or memory must not be
+		// allocated silently under the old snapshot.
+		if pinned := claim.Status.RequestedHardware; pinned != nil && !controller.SameRequestedHardware(pinned, accepted.profile.Spec) {
+			return h.rejected(ctx, &claim, "RequestedHardwareConflict", "The current MachineProfile no longer requests the pinned CPU and memory.")
+		}
 	}
 	if !contains(claim.Finalizers, allocation.MachineFinalizer) {
 		updated := claim.DeepCopyObject().(*fleetv1.Machine)
@@ -143,12 +111,7 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		}
 		return manager.Outcome{}
 	}
-	authority := fleetv1.AllocationAuthority{Principal: "synthetic-staging:" + h.Project.RouteName, Decision: "synthetic-staging:" + claim.Namespace + "/" + claim.Name}
 	// Interfaces are checked before any capacity is reserved.
-	existing, err := h.Allocator.Get(ctx, h.machine(&claim))
-	if err != nil {
-		return manager.Outcome{RetryError: err}
-	}
 	if existing == nil {
 		if err := h.Allocator.CheckNetwork(ctx, &claim, authority.Principal); err != nil {
 			network := allocation.NetworkCondition(&claim, false, err)
@@ -158,10 +121,7 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 			return h.pending(ctx, &claim, network.Reason, network.Message, nil)
 		}
 	}
-	record, err := h.Allocator.Allocate(ctx, allocation.Request{
-		Machine: h.machine(&claim), Class: sourceClass, Profile: sourceProfile,
-		Authority: authority,
-	})
+	record, err := h.Allocator.Allocate(ctx, allocate)
 	if errors.Is(err, allocation.ErrInsufficientCapacity) {
 		return h.pending(ctx, &claim, "InsufficientCapacity", "No matching synthetic machine is currently available.", nil)
 	}
@@ -169,10 +129,13 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		return h.pending(ctx, &claim, "CustodyLost", "Device custody no longer names this Machine's allocation; an operator must resolve it.", nil)
 	}
 	if err != nil {
+		// ErrNotAccepted included: an allocation that never held its Device
+		// was withdrawn, and the retry checks access again.
 		return manager.Outcome{RetryError: err}
 	}
+	now := h.Now().UTC()
 	if record.Spec.AllocationOnly {
-		return h.allocationOnly(ctx, &claim, record, profile.Name, now, crossProject)
+		return h.allocationOnly(ctx, &claim, record, now)
 	}
 	networkStatus, networkReady, networkErr := h.Allocator.Attach(ctx, record, &claim)
 	networkCondition := allocation.NetworkCondition(&claim, networkReady, networkErr)
@@ -197,11 +160,11 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	}
 	status := fleetv1.MachineStatus{
 		Phase: phase, Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: h.Location}},
-		AcceptedProfileRef: &fleetv1.LocalReference{Name: profile.Name},
+		AcceptedProfileRef: &fleetv1.LocalReference{Name: claim.Spec.MachineProfileRef.Name},
 		AllocatedHardware:  &fleetv1.AllocatedHardwareStatus{ObservedAt: &observed, Hardware: record.Spec.Hardware},
 		Network:            networkStatus,
 		Conditions: []metav1.Condition{
-			condition("Accepted", metav1.ConditionTrue, claim.Generation, admissionReason(crossProject), admissionMessage(crossProject)),
+			condition("Accepted", metav1.ConditionTrue, claim.Generation, admissionReason, admissionMessage),
 			condition("Bound", metav1.ConditionTrue, claim.Generation, "MachineAllocationActive", "Device custody names this Machine's allocation."),
 			condition(networkCondition.Type, networkCondition.Status, claim.Generation, networkCondition.Reason, networkCondition.Message),
 			ready,
@@ -222,20 +185,120 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	return manager.Outcome{RetryError: retry}
 }
 
+// acceptedRequest is what a new allocation pins: the consumer's class, the
+// provider offering it refers to, and the provider profile or the consumer's
+// custom profile.
+type acceptedRequest struct {
+	class    *fleetv1.MachineClass
+	offering *providerv1.MachineOffering
+	profile  *fleetv1.MachineProfile
+}
+
+// acquire checks a new acquisition. The class must be the publisher's view
+// of a current provider offering, and the profile either the publisher's
+// exact copy of a provider profile or the consumer's own custom profile.
+// Then a current Active assignment must give this project that offering and
+// that profile: Selected assignments grant only provider profiles they list
+// and the offering still supports; a custom profile needs an AllSupported
+// assignment of an offering that permits custom profiles. It returns nil
+// and the outcome to report when the Machine is not accepted now.
+func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*acceptedRequest, manager.Outcome) {
+	class := &fleetv1.MachineClass{}
+	if err := h.Public.Get(ctx, client.ObjectKey{Name: claim.Spec.MachineClassRef.Name}, class); err != nil {
+		return nil, h.dependency(ctx, claim, "MachineClassPending", err)
+	}
+	local := &fleetv1.MachineProfile{}
+	if err := h.Public.Get(ctx, client.ObjectKey{Name: claim.Spec.MachineProfileRef.Name}, local); err != nil {
+		return nil, h.dependency(ctx, claim, "MachineProfilePending", err)
+	}
+	if !publishedBy(class, h.ProviderProject) {
+		return nil, h.rejected(ctx, claim, "UnresolvedPublication", "Synthetic allocation requires a publisher-owned class with a current resolved source.")
+	}
+	// The class's publisher must be the provider incarnation that
+	// published it.
+	publisher, err := tenancy.Incarnation(ctx, tenancy.Fixed(manager.ProjectConsumer(h.ProviderProject, h.Provider)), class.Spec.Source.PublisherRef, h.ProviderProject.UID)
+	if err != nil {
+		return nil, h.rejected(ctx, claim, "UnresolvedPublication", "The class's publisher is not the configured provider project.")
+	}
+	offered := &providerv1.MachineOffering{}
+	if err := publisher.Client.Get(ctx, client.ObjectKey{Name: class.Spec.Source.MachineOfferingRef.Name}, offered); apierrors.IsNotFound(err) {
+		return nil, h.rejected(ctx, claim, "AccessNotGranted", "The class's offering is no longer offered.")
+	} else if err != nil {
+		return nil, manager.Outcome{RetryError: err}
+	}
+	if !ownedCopy(class, h.ProviderProject, offered) {
+		return nil, h.rejected(ctx, claim, "PublicationDrift", "The class was published from another incarnation of its offering.")
+	}
+	var assignments providerv1.MachineOfferingAssignmentList
+	if err := h.Provider.List(ctx, &assignments); err != nil {
+		return nil, manager.Outcome{RetryError: err}
+	}
+	grant := offering.For(offered, assignments.Items, h.Project.RouteName)
+
+	profile := local
+	if claimsPublication(local) {
+		if !publishedBy(local, h.ProviderProject) || !profilePublished(local) {
+			return nil, h.rejected(ctx, claim, "UnresolvedPublication", "Published MachineProfile provenance is incomplete.")
+		}
+		profile = &fleetv1.MachineProfile{}
+		if err := publisher.Client.Get(ctx, client.ObjectKey{Name: local.Annotations[publicationSourceNameAnnotation]}, profile); err != nil {
+			return nil, h.dependency(ctx, claim, "SourceMachineProfilePending", err)
+		}
+		if !ownedCopy(local, h.ProviderProject, profile) || !reflect.DeepEqual(local.Spec, profile.Spec) {
+			return nil, h.rejected(ctx, claim, "PublicationDrift", "Published inputs no longer match the exact provider source lifetimes.")
+		}
+		if !grant.Profiles[profile.Name] {
+			return nil, h.rejected(ctx, claim, "AccessNotGranted", fmt.Sprintf("No Active assignment gives this project profile %q of offering %q.", profile.Name, offered.Name))
+		}
+	} else if !grant.Custom {
+		// A copy of a published profile under a custom name is a custom
+		// profile, so it cannot bypass a Selected assignment.
+		return nil, h.rejected(ctx, claim, "AccessNotGranted", fmt.Sprintf("Custom profiles need an Active AllSupported assignment of offering %q, and an offering that permits them.", offered.Name))
+	}
+	// The local catalog must show the pair published for the current
+	// offering before it can be allocated.
+	if !publishedPair(class, offered, h.ProviderProject, local.Name, profile == local) {
+		return nil, h.pending(ctx, claim, "PublicationPending", "The class does not yet list this profile for the current offering.", nil)
+	}
+	return &acceptedRequest{class: class, offering: offered, profile: profile}, manager.Outcome{}
+}
+
+// publishedPair reports whether the class status is the publisher's summary
+// for the current offering and lists the profile, or allows custom profiles
+// for a custom one.
+func publishedPair(class *fleetv1.MachineClass, offered *providerv1.MachineOffering, provider controller.ProjectIdentity, profile string, custom bool) bool {
+	if !sourceResolved(class) || !reflect.DeepEqual(class.Status.ResolvedClass.Access, offered.Spec.Access) {
+		return false
+	}
+	revision, err := publicationRevision(provider, offered, *class.Status.ResolvedClass)
+	if err != nil || revision != class.Status.EvaluatedRevision {
+		return false
+	}
+	if custom {
+		return class.Status.ResolvedClass.ProfilePolicy.CustomProfiles.Enabled
+	}
+	for _, listed := range class.Status.ResolvedClass.ProfilePolicy.AllowedProfiles {
+		if listed.Name == profile {
+			return true
+		}
+	}
+	return false
+}
+
 // allocationOnly reports a Machine bound to a server Fleet does no work on:
 // it is Bound, and it is not Ready, because nothing powers, installs or
 // attaches it.
-func (h Handler) allocationOnly(ctx context.Context, claim *fleetv1.Machine, record *fleetv1.MachineAllocation, profile string, now time.Time, crossProject bool) manager.Outcome {
+func (h Handler) allocationOnly(ctx context.Context, claim *fleetv1.Machine, record *fleetv1.MachineAllocation, now time.Time) manager.Outcome {
 	observed := metav1.NewTime(now)
 	if claim.Status.AllocatedHardware != nil && claim.Status.AllocatedHardware.ObservedAt != nil {
 		observed = *claim.Status.AllocatedHardware.ObservedAt
 	}
 	status := fleetv1.MachineStatus{
 		Phase: "Pending", Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: h.Location}},
-		AcceptedProfileRef: &fleetv1.LocalReference{Name: profile},
+		AcceptedProfileRef: &fleetv1.LocalReference{Name: claim.Spec.MachineProfileRef.Name},
 		AllocatedHardware:  &fleetv1.AllocatedHardwareStatus{ObservedAt: &observed, Hardware: record.Spec.Hardware},
 		Conditions: []metav1.Condition{
-			condition("Accepted", metav1.ConditionTrue, claim.Generation, admissionReason(crossProject), admissionMessage(crossProject)),
+			condition("Accepted", metav1.ConditionTrue, claim.Generation, admissionReason, admissionMessage),
 			condition("Bound", metav1.ConditionTrue, claim.Generation, "MachineAllocationActive", "Device custody names this Machine's allocation."),
 			condition("Ready", metav1.ConditionFalse, claim.Generation, "AllocationOnly", "The server is bound. Fleet does not power it, install it or attach its network."),
 		},
@@ -261,9 +324,8 @@ func (h Handler) dependency(ctx context.Context, claim *fleetv1.Machine, reason 
 }
 
 func (h Handler) pending(ctx context.Context, claim *fleetv1.Machine, reason, message string, retryErr error) manager.Outcome {
-	crossProject := h.Provider != nil && h.ProviderProject.Valid() && !h.ProviderProject.SameLifetime(h.Project)
 	status := fleetv1.MachineStatus{Phase: "Pending", Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: claim.Spec.LocationRef.Name}}, Conditions: []metav1.Condition{
-		condition("Accepted", metav1.ConditionTrue, claim.Generation, admissionReason(crossProject), admissionMessage(crossProject)),
+		condition("Accepted", metav1.ConditionTrue, claim.Generation, admissionReason, admissionMessage),
 		condition("Bound", metav1.ConditionFalse, claim.Generation, reason, message),
 		condition("Ready", metav1.ConditionFalse, claim.Generation, reason, message),
 	}}
@@ -336,36 +398,15 @@ func (h Handler) release(ctx context.Context, namespace string, uid types.UID, c
 	return manager.Outcome{}
 }
 
-func publishedFor(object client.Object, provider controller.ProjectIdentity) bool {
-	annotations := object.GetAnnotations()
-	return annotations[publicationManagedByAnnotation] == publicationManager && annotations[publicationProviderUIDAnnotation] == string(provider.UID) && annotations[publicationSourceUIDAnnotation] != "" && annotations[publicationSourceNameAnnotation] != ""
-}
-
 func profilePublished(profile *fleetv1.MachineProfile) bool {
 	condition := apiMeta.FindStatusCondition(profile.Status.Conditions, "Published")
 	return condition != nil && condition.Status == metav1.ConditionTrue && condition.ObservedGeneration == profile.Generation
 }
 
-func admissionReason(crossProject bool) string {
-	if crossProject {
-		return "SyntheticCrossProjectAdmission"
-	}
-	return "SyntheticStagingAdmission"
-}
-
-func admissionMessage(crossProject bool) string {
-	if crossProject {
-		return "Accepted through the explicit synthetic cross-project publication and allocation boundary."
-	}
-	return "Accepted by the explicit synthetic staging admission boundary."
-}
-
-func dereferenceProfilePolicy(policy *fleetv1.ProfilePolicy) fleetv1.ProfilePolicy {
-	if policy == nil {
-		return fleetv1.ProfilePolicy{}
-	}
-	return *policy
-}
+const (
+	admissionReason  = "SyntheticCrossProjectAdmission"
+	admissionMessage = "Accepted through the explicit synthetic cross-project publication and allocation boundary."
+)
 
 func (h Handler) removeFinalizer(ctx context.Context, key client.ObjectKey, uid types.UID) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -447,23 +488,19 @@ func timeless(status *fleetv1.NetworkStatus) *fleetv1.NetworkStatus {
 	return out
 }
 
-// ConsumerHandlers installs the synthetic staging handler for exactly one
-// engaged project, the configured publication consumer, and base handlers for
-// every other project. template supplies the coordinator, location, and
-// optional provider; its Public client and Project are taken from the
-// consumer's binding. An engagement under the consumer's name that is not the
-// exact consumer lifetime is refused.
-func ConsumerHandlers(base manager.HandlerFactory, consumer controller.ProjectIdentity, template Handler) manager.HandlerFactory {
+// ConsumerHandlers installs the synthetic staging handler for every engaged
+// consumer project, each bound to its own client and identity, and base
+// handlers for the provider project, which is never served as a consumer.
+// template supplies the coordinator, location, and provider; its Public
+// client and Project are taken from each project's binding.
+func ConsumerHandlers(base manager.HandlerFactory, template Handler) manager.HandlerFactory {
 	return func(binding manager.ProjectBinding) (manager.Handlers, error) {
 		handlers, err := base(binding)
-		if err != nil || string(binding.ClusterName) != consumer.RouteName {
+		if err != nil || isProvider(template.ProviderProject, binding.ClusterName, binding.Project) {
 			return handlers, err
 		}
-		if template.Allocator == nil {
-			return manager.Handlers{}, fmt.Errorf("%w: synthetic staging has no allocator", manager.ErrEventWiringUnavailable)
-		}
-		if !binding.Project.SameLifetime(consumer) {
-			return manager.Handlers{}, fmt.Errorf("%w: synthetic consumer %q is engaged as a different project lifetime", manager.ErrProjectIdentityUnavailable, binding.ClusterName)
+		if template.Allocator == nil || template.Provider == nil || !template.ProviderProject.Valid() {
+			return manager.Handlers{}, fmt.Errorf("%w: synthetic staging has no allocator or provider", manager.ErrEventWiringUnavailable)
 		}
 		handler := template
 		handler.Public, handler.Project = binding.Client, binding.Project

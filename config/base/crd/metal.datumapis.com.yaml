@@ -22,19 +22,16 @@ spec:
           metadata: {type: object}
           spec:
             type: object
-            x-kubernetes-validations:
-            - rule: >-
-                (has(self.source) && !has(self.profilePolicy) && !has(self.access) && !has(self.capacity)) ||
-                (!has(self.source) && has(self.profilePolicy) && has(self.capacity))
-              message: a class must be either a source reference or a provider definition
-            - rule: >-
-                has(self.source) == has(oldSelf.source) &&
-                (!has(self.source) || self.source == oldSelf.source)
-              message: class mode and source are immutable
+            # A MachineClass is only the publisher-managed consumer view of a
+            # provider MachineOffering. Its source never changes; a different
+            # offering is a different class.
+            required: [source]
             properties:
               source:
                 type: object
-                required: [publisherRef, name]
+                required: [publisherRef, machineOfferingRef]
+                x-kubernetes-validations:
+                - {rule: 'self == oldSelf', message: a class's source is immutable}
                 properties:
                   publisherRef:
                     type: object
@@ -46,15 +43,41 @@ spec:
                       apiGroup: {type: string}
                       kind: {type: string, minLength: 1}
                       name: {type: string, minLength: 1}
-                  name: {type: string, minLength: 1}
-              profilePolicy: {type: object, x-kubernetes-preserve-unknown-fields: true}
-              access: {type: object, x-kubernetes-preserve-unknown-fields: true}
-              capacity: {type: object, x-kubernetes-preserve-unknown-fields: true}
+                  machineOfferingRef:
+                    type: object
+                    required: [name]
+                    properties:
+                      name: {type: string, minLength: 1, maxLength: 253}
           status:
             type: object
             properties:
               evaluatedRevision: {type: string}
-              resolvedClass: {type: object, x-kubernetes-preserve-unknown-fields: true}
+              resolvedClass:
+                type: object
+                properties:
+                  profilePolicy:
+                    type: object
+                    properties:
+                      allowedProfiles:
+                        type: array
+                        maxItems: 64
+                        items:
+                          type: object
+                          required: [name]
+                          properties:
+                            name: {type: string, minLength: 1}
+                      customProfiles:
+                        type: object
+                        properties:
+                          enabled: {type: boolean}
+                  access:
+                    type: object
+                    properties:
+                      consoleModes:
+                        type: array
+                        maxItems: 8
+                        items: {type: string}
+                      powerControl: {type: boolean}
               conditions:
                 type: array
                 items: {type: object, x-kubernetes-preserve-unknown-fields: true}
@@ -428,9 +451,16 @@ spec:
                   name: {type: string, minLength: 1}
               accepted:
                 type: object
-                required: [machineClassRef, machineProfileRef, cpu, memory]
+                required: [machineClassRef, machineOfferingRef, machineProfileRef, cpu, memory]
                 properties:
                   machineClassRef:
+                    type: object
+                    required: [name, generation, digest]
+                    properties:
+                      name: {type: string, minLength: 1}
+                      generation: {type: integer, format: int64, minimum: 1}
+                      digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
+                  machineOfferingRef:
                     type: object
                     required: [name, generation, digest]
                     properties:

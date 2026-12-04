@@ -46,19 +46,17 @@ func TestRemovedSingleProjectFlagsAreRejected(t *testing.T) {
 }
 
 func TestSyntheticFlagsRequireAndScopeStaging(t *testing.T) {
-	if err := parse(t, append(required, "--synthetic-consumer-project-name=consumer")...); !errors.Is(err, errFlags) {
+	if err := parse(t, append(required, "--synthetic-provider-project-name=provider-project")...); !errors.Is(err, errFlags) {
 		t.Fatalf("synthetic flag without --synthetic-staging: %v", err)
 	}
-	if err := parse(t, append(required, "--synthetic-staging", "--synthetic-provider-token-file=/t")...); !errors.Is(err, errFlags) {
-		t.Fatalf("staging without a consumer project: %v", err)
-	}
-	components := []string{"--synthetic-coordinator-client-cert-dir=/c", "--synthetic-release-client-cert-dir=/r", "--synthetic-projector-client-cert-dir=/p", "--synthetic-site-enrollment-file=/e"}
-	staging := append(append(required, "--synthetic-staging", "--synthetic-provider-token-file=/t", "--synthetic-consumer-project-name=consumer"), components...)
+	components := []string{"--synthetic-provider-project-name=provider-project", "--synthetic-coordinator-client-cert-dir=/c", "--synthetic-release-client-cert-dir=/r", "--synthetic-projector-client-cert-dir=/p", "--synthetic-site-enrollment-file=/e"}
+	staging := append(append(required, "--synthetic-staging", "--synthetic-provider-token-file=/t"), components...)
 	if err := parse(t, staging...); err != nil {
 		t.Fatal(err)
 	}
-	// Each component authenticates as itself, and the site's Devices are
-	// configuration: staging refuses to start without any of them.
+	// Each component authenticates as itself, the site's Devices are
+	// configuration, and the provider project is named: staging refuses to
+	// start without any of them.
 	for _, missing := range components {
 		var args []string
 		for _, arg := range staging {
@@ -73,13 +71,14 @@ func TestSyntheticFlagsRequireAndScopeStaging(t *testing.T) {
 			t.Fatalf("%s without --synthetic-staging: %v", missing, err)
 		}
 	}
-	if err := parse(t, append(staging, "--synthetic-provider-project-name=provider-project")...); !errors.Is(err, errFlags) {
-		t.Fatalf("provider project without publication names: %v", err)
-	}
-	if err := parse(t, append(staging, "--synthetic-provider-project-name=consumer", "--synthetic-published-class-name=c", "--synthetic-published-profile-name=p")...); !errors.Is(err, errFlags) {
-		t.Fatalf("provider equal to consumer: %v", err)
-	}
-	if err := parse(t, append(staging, "--synthetic-provider-project-name=provider-project", "--synthetic-published-class-name=c", "--synthetic-published-profile-name=p")...); err != nil {
-		t.Fatal(err)
+}
+
+// Assignments decide which consumers are served and what they see, so the
+// single-consumer and published-name flags no longer exist.
+func TestRemovedSyntheticConsumerFlagsAreRejected(t *testing.T) {
+	for _, removed := range []string{"--synthetic-consumer-project-name=consumer", "--synthetic-published-class-name=c", "--synthetic-published-profile-name=p"} {
+		if err := parse(t, append(required, removed)...); err == nil || errors.Is(err, errFlags) {
+			t.Fatalf("%s: err = %v, want an unknown flag", removed, err)
+		}
 	}
 }

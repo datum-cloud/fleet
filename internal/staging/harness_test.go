@@ -17,12 +17,15 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"go.datum.net/fleet/internal/allocation"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/custody"
@@ -49,9 +52,10 @@ const (
 func uid(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
 
 // stack is a real API server holding the provider project: the metal,
-// inventory and custody CRDs, simulator Devices behind one site's HTTP API,
-// and the custody coordinator loop. The tests' same-project consumer lives in
-// it too; cross-project consumers are separate clients.
+// provider, inventory and custody CRDs, simulator Devices behind one site's
+// HTTP API, and the custody coordinator loop. Consumer projects are separate
+// clients, each with the catalog the publisher writes from the provider's
+// assignments.
 type stack struct {
 	t         *testing.T
 	ctx       context.Context
@@ -60,8 +64,11 @@ type stack struct {
 	loop      *delivery.Loop
 	servers   fixture.Enrollment
 	sites     *delivery.Sites
-	class     *fleetv1.MachineClass
+	offering  *providerv1.MachineOffering
 	profile   *fleetv1.MachineProfile
+	// public is the default consumer project's API.
+	public    client.Client
+	machines  int
 	projector *capacity.Projector
 	plan      *ops.DeviceCommissioningPlan
 }
@@ -69,7 +76,7 @@ type stack struct {
 func stackScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	s := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, inventory.AddToScheme, fleetv1.AddToScheme, ops.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, inventory.AddToScheme, fleetv1.AddToScheme, providerv1.AddToScheme, ops.AddToScheme} {
 		if err := add(s); err != nil {
 			t.Fatal(err)
 		}
@@ -151,12 +158,84 @@ func startStack(t *testing.T) *stack {
 	s.create(approval)
 	s.servers = enrollment
 	s.sites = sites
-	s.class = &fleetv1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: className}, Spec: fleetv1.MachineClassSpec{ProfilePolicy: &fleetv1.ProfilePolicy{AllowedProfiles: []fleetv1.LocalReference{{Name: profileName}}}, Access: &fleetv1.AccessPolicy{}, Capacity: &fleetv1.CapacityPolicy{MachineCapacities: fleetv1.MachineSelector{Namespace: providerNamespace, Selector: metav1.LabelSelector{MatchLabels: map[string]string{"pool": "example"}}}}}}
-	s.create(s.class)
+	s.offering = exampleOffering()
+	s.create(s.offering)
 	s.create(examplePolicy(providerNamespace))
 	s.profile = &fleetv1.MachineProfile{ObjectMeta: metav1.ObjectMeta{Name: profileName}, Spec: fleetv1.MachineProfileSpec{CPU: fleetv1.CPURequirement{Architecture: "amd64", Cores: 24}, Memory: fleetv1.MemoryRequirement{Capacity: "128Gi"}}}
 	s.create(s.profile)
+	// Every engaged consumer is entitled to the offering's supported
+	// profiles.
+	s.create(entitled("everyone", className, nil))
+	s.public = s.consumer(consumerProject)
 	return s
+}
+
+// exampleOffering offers profileName on the capacity labelled pool=example.
+func exampleOffering() *providerv1.MachineOffering {
+	return &providerv1.MachineOffering{ObjectMeta: metav1.ObjectMeta{Name: className}, Spec: providerv1.MachineOfferingSpec{
+		ProfilePolicy: fleetv1.ProfilePolicy{AllowedProfiles: []fleetv1.LocalReference{{Name: profileName}}},
+		Capacity:      providerv1.CapacityPolicy{MachineCapacities: providerv1.MachineSelector{Namespace: providerNamespace, Selector: metav1.LabelSelector{MatchLabels: map[string]string{"pool": "example"}}}},
+	}}
+}
+
+// entitled is an Active assignment of an offering to every engaged consumer;
+// profiles nil means AllSupported.
+func entitled(name, offering string, profiles []string) *providerv1.MachineOfferingAssignment {
+	assignment := &providerv1.MachineOfferingAssignment{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: providerv1.MachineOfferingAssignmentSpec{
+		MachineOfferingRef: fleetv1.LocalReference{Name: offering},
+		Audience:           providerv1.Audience{EntitledProjects: &providerv1.EntitledProjects{Enabled: true}},
+		State:              providerv1.AssignmentActive,
+	}}
+	restrict(assignment, profiles)
+	return assignment
+}
+
+// assigned is an Active assignment of an offering to one named project.
+func assigned(name, offering, project string, profiles []string) *providerv1.MachineOfferingAssignment {
+	assignment := &providerv1.MachineOfferingAssignment{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: providerv1.MachineOfferingAssignmentSpec{
+		MachineOfferingRef: fleetv1.LocalReference{Name: offering},
+		Audience:           providerv1.Audience{ProjectRef: &providerv1.ProjectReference{Name: project}},
+		State:              providerv1.AssignmentActive,
+	}}
+	restrict(assignment, profiles)
+	return assignment
+}
+
+func restrict(assignment *providerv1.MachineOfferingAssignment, profiles []string) {
+	if profiles == nil {
+		return
+	}
+	assignment.Spec.Profiles = &providerv1.ProfileRestriction{Mode: providerv1.ProfilesSelected}
+	for _, name := range profiles {
+		assignment.Spec.Profiles.AllowedProfiles = append(assignment.Spec.Profiles.AllowedProfiles, fleetv1.LocalReference{Name: name})
+	}
+}
+
+// consumer is a consumer project's API, holding the default Namespace and
+// the catalog the publisher writes for it now.
+func (s *stack) consumer(project controller.ProjectIdentity) client.Client {
+	s.t.Helper()
+	c := fake.NewClientBuilder().WithScheme(stackScheme(s.t)).
+		WithStatusSubresource(&fleetv1.Machine{}, &fleetv1.MachineClass{}, &fleetv1.MachineProfile{}).
+		WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default", UID: types.UID("namespace-" + project.UID)}}).
+		// An API server starts every object at generation 1.
+		WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, object client.Object, opts ...client.CreateOption) error {
+			if object.GetGeneration() == 0 {
+				object.SetGeneration(1)
+			}
+			return c.Create(ctx, object, opts...)
+		}}).Build()
+	s.publish(c, project)
+	return c
+}
+
+// publish runs the publisher for one consumer project, as an assignment,
+// offering or engagement event does.
+func (s *stack) publish(c client.Client, project controller.ProjectIdentity) {
+	s.t.Helper()
+	if err := (&Publisher{Consumer: c, Provider: s.admin, ProviderProject: providerProject, Project: project}).Reconcile(s.ctx); err != nil {
+		s.t.Fatal(err)
+	}
 }
 
 func (s *stack) create(object client.Object) {
@@ -230,26 +309,58 @@ func (s *stack) custody(name string) *ops.DeviceCustody {
 	return state
 }
 
-var consumerProject = controller.ProjectIdentity{AuthorityID: "staging", RouteName: "consumer-example", UID: types.UID(uid(11))}
+var (
+	consumerProject = controller.ProjectIdentity{AuthorityID: "staging", RouteName: "consumer-example", UID: types.UID(uid(11))}
+	providerProject = controller.ProjectIdentity{AuthorityID: "staging", RouteName: "provider-example", UID: types.UID(uid(13))}
+)
 
-// handler is the staging handler for same-project claims: the consumer shares
-// the provider's API server.
+// handler is the staging handler for the default consumer project.
 func (s *stack) handler() Handler {
-	return Handler{Public: s.admin, Allocator: s.allocator, Project: consumerProject, Location: locationName, Now: time.Now}
+	return s.handlerFor(s.public, consumerProject)
 }
 
-// claim creates a powered-off Machine in the default namespace.
+// handlerFor is the staging handler for one consumer project; the provider
+// project's objects live on the stack's API server.
+func (s *stack) handlerFor(public client.Client, project controller.ProjectIdentity) Handler {
+	return Handler{Public: public, Provider: s.admin, Allocator: s.allocator, Project: project, ProviderProject: providerProject, Location: locationName, Now: time.Now}
+}
+
+// claim creates a powered-off Machine in the default consumer's default
+// namespace.
 func (s *stack) claim(name string) *fleetv1.Machine {
 	s.t.Helper()
-	claim := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name}, Spec: fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: className}, MachineProfileRef: fleetv1.LocalReference{Name: profileName}, LocationRef: fleetv1.LocalReference{Name: locationName}}}
-	s.create(claim)
+	return s.claimIn(s.public, name, profileName)
+}
+
+// claimIn creates a powered-off Machine of the offering's class.
+func (s *stack) claimIn(public client.Client, name, profile string) *fleetv1.Machine {
+	s.t.Helper()
+	claim := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name}, Spec: fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: className}, MachineProfileRef: fleetv1.LocalReference{Name: profile}, LocationRef: fleetv1.LocalReference{Name: locationName}}}
+	s.createIn(public, claim)
 	return claim
+}
+
+// createIn creates a Machine in a consumer project with a fresh UID, as an
+// API server would.
+func (s *stack) createIn(public client.Client, claim *fleetv1.Machine) {
+	s.t.Helper()
+	s.machines++
+	claim.UID = types.UID(uid(900 + s.machines))
+	claim.Generation = 1
+	if err := public.Create(s.ctx, claim); err != nil {
+		s.t.Fatal(err)
+	}
 }
 
 func (s *stack) get(claim *fleetv1.Machine) *fleetv1.Machine {
 	s.t.Helper()
+	return s.getIn(s.public, claim)
+}
+
+func (s *stack) getIn(public client.Client, claim *fleetv1.Machine) *fleetv1.Machine {
+	s.t.Helper()
 	var current fleetv1.Machine
-	if err := s.admin.Get(s.ctx, client.ObjectKeyFromObject(claim), &current); err != nil {
+	if err := public.Get(s.ctx, client.ObjectKeyFromObject(claim), &current); err != nil {
 		s.t.Fatal(err)
 	}
 	return &current

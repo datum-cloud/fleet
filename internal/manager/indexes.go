@@ -17,7 +17,6 @@ const (
 	IndexClaimInstallation = "fleet.manager/claim-installation-name"
 	IndexClaimNetwork      = "fleet.manager/claim-network"
 	IndexInstallationClaim = "fleet.manager/installation-claim-name"
-	IndexClassMachineNS    = "fleet.manager/class-machine-namespace"
 )
 
 type indexRegistration struct {
@@ -61,13 +60,6 @@ func RegisterProjectIndexes(ctx context.Context, indexer client.FieldIndexer) er
 				return nil
 			}
 			return one(installation.Namespace + "/" + installation.Spec.MachineRef.Name)
-		}},
-		{&fleetv1.MachineClass{}, IndexClassMachineNS, func(o client.Object) []string {
-			c := o.(*fleetv1.MachineClass)
-			if c.Spec.Capacity == nil {
-				return nil
-			}
-			return one(c.Spec.Capacity.MachineCapacities.Namespace)
 		}},
 	})
 }

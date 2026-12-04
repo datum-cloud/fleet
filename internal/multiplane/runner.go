@@ -28,6 +28,7 @@ import (
 	"go.datum.net/fleet/internal/allocation"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	offerings "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleet "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/bootaddress"
 	"go.datum.net/fleet/internal/capacity"
@@ -94,6 +95,7 @@ func Scheme() *runtime.Scheme {
 	s := runtime.NewScheme()
 	_ = core.AddToScheme(s)
 	_ = fleet.AddToScheme(s)
+	_ = offerings.AddToScheme(s)
 	_ = inventory.AddToScheme(s)
 	_ = ops.AddToScheme(s)
 	_ = rm.AddToScheme(s)
@@ -308,13 +310,14 @@ type request struct {
 func (r *Runner) request(ctx context.Context, index int) (*request, error) {
 	p := r.Consumers[index]
 	var m fleet.Machine
-	var class, localClass fleet.MachineClass
+	var offered offerings.MachineOffering
+	var localClass fleet.MachineClass
 	var profile, localProfile fleet.MachineProfile
 	objects := []struct {
 		api client.Client
 		key client.ObjectKey
 		obj client.Object
-	}{{p.API, client.ObjectKey{Namespace: Namespace, Name: "allocation"}, &m}, {r.Provider.API, client.ObjectKey{Name: "local-class"}, &class}, {r.Provider.API, client.ObjectKey{Name: "local-profile"}, &profile}, {p.API, client.ObjectKey{Name: "local-class"}, &localClass}, {p.API, client.ObjectKey{Name: "local-profile"}, &localProfile}}
+	}{{p.API, client.ObjectKey{Namespace: Namespace, Name: "allocation"}, &m}, {r.Provider.API, client.ObjectKey{Name: "local-class"}, &offered}, {r.Provider.API, client.ObjectKey{Name: "local-profile"}, &profile}, {p.API, client.ObjectKey{Name: "local-class"}, &localClass}, {p.API, client.ObjectKey{Name: "local-profile"}, &localProfile}}
 	for _, o := range objects {
 		if err := o.api.Get(ctx, o.key, o.obj); err != nil {
 			return nil, err
@@ -323,7 +326,7 @@ func (r *Runner) request(ctx context.Context, index int) (*request, error) {
 	if m.Spec.LocationRef.Name != Location || r.Config.Cell == "" || r.Hub != nil && r.Hub.Cell != r.Config.Cell {
 		return nil, fmt.Errorf("%w: %q", ErrLocationNotServed, m.Spec.LocationRef.Name)
 	}
-	if localClass.Spec.Source == nil || localClass.Spec.Source.Name != class.Name {
+	if localClass.Spec.Source.MachineOfferingRef.Name != offered.Name {
 		return nil, errors.New("publication source mismatch")
 	}
 	if _, err := tenancy.Incarnation(ctx, r.publishers(), localClass.Spec.Source.PublisherRef, r.Provider.Identity.UID); err != nil {
@@ -335,7 +338,7 @@ func (r *Runner) request(ctx context.Context, index int) (*request, error) {
 	}
 	return &request{project: p, machine: &m, alloc: allocation.Request{
 		Machine: allocation.MachineOf(consumer, &m),
-		Class:   &class, Profile: &profile,
+		Class:   &localClass, Offering: &offered, Profile: &profile,
 		Authority: fleet.AllocationAuthority{Principal: "local-fixture:" + p.Identity.RouteName, Decision: "local-fixture:" + m.Namespace + "/" + m.Name},
 	}}, nil
 }
