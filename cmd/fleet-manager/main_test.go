@@ -4,6 +4,8 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -70,5 +72,26 @@ func TestSyntheticFlagsRequireAndScopeStaging(t *testing.T) {
 		if err := parse(t, append(required, missing)...); !errors.Is(err, errFlags) {
 			t.Fatalf("%s without --synthetic-staging: %v", missing, err)
 		}
+	}
+}
+
+func TestReadEnrollmentAcceptsASiteThatEnrollsNoDevice(t *testing.T) {
+	dir := t.TempDir()
+	empty := filepath.Join(dir, "empty.json")
+	if err := os.WriteFile(empty, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if enrollment, err := readEnrollment(empty); err != nil || len(enrollment) != 0 {
+		t.Fatalf("empty enrollment = %v, %v", enrollment, err)
+	}
+	unknown := filepath.Join(dir, "unknown.json")
+	if err := os.WriteFile(unknown, []byte(`{"default/device-a": {"unknown": true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readEnrollment(unknown); err == nil {
+		t.Fatal("an enrollment with an unknown field was accepted")
+	}
+	if _, err := readEnrollment(filepath.Join(dir, "missing.json")); err == nil {
+		t.Fatal("a missing enrollment file was accepted")
 	}
 }

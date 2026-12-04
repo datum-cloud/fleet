@@ -445,7 +445,8 @@ Device's stored fence. The private custody namespace on the hub host is gone.
   `fleet-custody-coordinator-client-cert` and
   `fleet-release-controller-client-cert`, each with `tls.crt` and `tls.key`,
   and a `fleet-synthetic-site-enrollment` ConfigMap. The ConfigMap in the overlay
-  holds a synthetic placeholder, and an environment replaces it. An environment
+  holds a synthetic placeholder, and an environment replaces it. The enrollment
+  may be empty (`{}`), which leaves the synthetic site serving no Device. An environment
   must also make sure its records exist and create the two client-certificate
   identities; see [Points for a person](#points-for-a-person).
 - **Multi-plane.** The provider project gets the inventory and custody CRDs and one

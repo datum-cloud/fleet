@@ -159,6 +159,8 @@ func readToken(path string) (string, error) {
 	return token, nil
 }
 
+// readEnrollment reads the Devices the synthetic site serves. The site may
+// enroll none.
 func readEnrollment(path string) (fixture.Enrollment, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -169,9 +171,6 @@ func readEnrollment(path string) (fixture.Enrollment, error) {
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&enrollment); err != nil {
 		return nil, err
-	}
-	if len(enrollment) == 0 {
-		return nil, errors.New("the synthetic site enrolls no Device")
 	}
 	return enrollment, nil
 }
