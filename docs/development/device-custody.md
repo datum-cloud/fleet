@@ -305,10 +305,11 @@ simulator site. No run at a site exercises it yet.
   synthetic site does not enroll as allocation-only. Such a Device is bound
   only after a provider reserves its capacity for the project.
 
-The proof reads operation records, not custody. An operation staff created
-under their own authority while the server was bound does not block the
-release, and neither does an operation whose record was deleted. See
-[Points for a person](#points-for-a-person).
+The proof reads operation records, not custody. Custody admits staff power
+and commissioning only while a Device has no holder, so staff cannot run one
+on a bound server. An operation whose record was deleted is not seen. The
+allocator, not custody admission, refuses hardware work for an
+allocation-only allocation. See [Points for a person](#points-for-a-person).
 
 ### Quota claim
 
@@ -1141,10 +1142,12 @@ inputs, and nothing else writes them.
 These need a decision before the increment that depends on them.
 
 - **What proves an allocation-only server was never touched.** Release
-  checks the operations created under the allocation's authority. A staff
-  operation admitted while the server was bound, and an operation whose
-  record was deleted, are not seen. Recording the custody fence at the claim
-  would close both, at the cost of a new custody field.
+  checks the operations created under the allocation's authority. An
+  operation whose record was deleted is not seen, and an installation or
+  wipe created with the provider's or the release controller's identity,
+  outside the allocator, is refused only at release, after it ran. Recording
+  the custody fence at the claim, or an allocation-only check at custody
+  admission, would close these at the cost of new custody rules.
 - **Who may see which customer holds a server.** The provider UI lists
   MachineAllocations to show the Machine bound to each capacity. No staff
   role grants that list today, by the O10 decision, so the column reads

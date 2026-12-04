@@ -145,7 +145,6 @@ type Request struct {
 
 // Allocator allocates, installs and releases on custody.
 type Allocator struct {
-	AllowsDevice func(string) bool
 	// Provider is the Metal provider's client to the provider project. It
 	// must read through to the API server. It creates MachineAllocations
 	// and DeviceInstallations.
@@ -246,9 +245,6 @@ func (a *Allocator) Get(ctx context.Context, machine Machine) (*fleetv1.MachineA
 		return nil, err
 	}
 	// A same-name Machine or consumer never inherits the allocation.
-	if a.AllowsDevice != nil && !a.AllowsDevice(allocation.Spec.DeviceRef.Name) {
-		return nil, ErrConflict
-	}
 	if allocation.Spec.ConsumerRef != machine.Consumer || allocation.Spec.MachineRef != machine.reference() || allocation.Labels[fleetv1.LabelMachineUID] != string(machine.UID) || allocation.Labels[fleetv1.LabelConsumerUID] != string(machine.ConsumerUID) {
 		return nil, ErrConflict
 	}
@@ -463,9 +459,6 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 	var uncovered error
 	for index := range capacities.Items {
 		capacity := &capacities.Items[index]
-		if a.AllowsDevice != nil && !a.AllowsDevice(capacity.Spec.DeviceRef.Name) {
-			continue
-		}
 		if tried[capacity.Name] || capacity.Spec.AllocationPolicy != "Enabled" || !capacity.DeletionTimestamp.IsZero() || !selector.Matches(labels.Set(capacity.Labels)) {
 			continue
 		}

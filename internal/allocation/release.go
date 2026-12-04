@@ -383,8 +383,9 @@ func (a *Allocator) untouched(ctx context.Context, state *ops.DeviceCustody, all
 		api   client.Client
 		items client.ObjectList
 	}{{a.Provider, &installations}, {a.Provider, &powers}, {a.Releaser, &wipes}} {
+		// An unread list proves nothing: without it the release is refused.
 		if list.api == nil {
-			continue
+			return false, errors.New("the allocator cannot read every operation kind, so it cannot show the server is untouched")
 		}
 		if err := list.api.List(ctx, list.items, client.InNamespace(a.Namespace)); err != nil {
 			return false, err

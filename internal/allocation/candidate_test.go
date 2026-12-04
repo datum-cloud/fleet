@@ -23,23 +23,6 @@ type offersExcept struct {
 	evaluated []string
 }
 
-func TestCandidateExcludesDevicesOutsideAllocatorEnrollment(t *testing.T) {
-	provider, request := candidates(t)
-	allocator := &Allocator{Namespace: namespace, Provider: provider, Capacity: offersAll{}, AllowsDevice: func(name string) bool { return name == "server-b" }}
-	_, device, _, err := allocator.candidate(context.Background(), request, nil)
-	if err != nil || device.Name != "server-b" {
-		t.Fatalf("selected %v: %v", device, err)
-	}
-	record := &fleetv1.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: Name(machine(1))}, Spec: fleetv1.MachineAllocationSpec{DeviceRef: fleetv1.AllocatedDeviceReference{Name: "server-a"}, ConsumerRef: machine(1).Consumer, MachineRef: machine(1).reference()}}
-	record.Labels = map[string]string{fleetv1.LabelMachineUID: string(machine(1).UID), fleetv1.LabelConsumerUID: string(machine(1).ConsumerUID)}
-	if err := provider.Create(context.Background(), record); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := allocator.Get(context.Background(), machine(1)); !errors.Is(err, ErrConflict) {
-		t.Fatalf("resumed allocation outside enrollment: %v", err)
-	}
-}
-
 func (o *offersExcept) Offer(ctx context.Context, capacity *fleetv1.MachineCapacity) (bool, fleetv1.Hardware, error) {
 	o.evaluated = append(o.evaluated, capacity.Name)
 	if o.fail[capacity.Name] {
