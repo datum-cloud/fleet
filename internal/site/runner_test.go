@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"net/http"
@@ -821,4 +822,18 @@ type cancellingCredentials struct{ cancel context.CancelFunc }
 func (c cancellingCredentials) Lookup(context.Context, string) (bmcdiscovery.Credential, bool, error) {
 	c.cancel()
 	return bmcdiscovery.Credential{}, false, nil
+}
+
+func TestSanitizeKeepsANamedCauseAndHidesItsDetail(t *testing.T) {
+	detail := errors.New("PATCH https://192.0.2.10/redfish/v1/Systems/1: 500 {\"error\":\"body\"}")
+	err := fmt.Errorf("worker: %w", &Cause{Message: "the restore was sent and could not be proven", Err: detail})
+	if got := sanitize(err); got != "the restore was sent and could not be proven" {
+		t.Fatalf("message %q", got)
+	}
+	if got := sanitize(detail); got != "the worker stopped before the operation finished" {
+		t.Fatalf("an unnamed error reached the status: %q", got)
+	}
+	if got := sanitize(&Cause{Message: "m", Err: errSuperseded}); got != errSuperseded.Error() {
+		t.Fatalf("a superseded worker reported %q", got)
+	}
 }

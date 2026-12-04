@@ -437,11 +437,31 @@ func outcomeReason(ctx context.Context, err error) string {
 	return ReasonStep
 }
 
+// Cause is an error a kind names in fixed words that never quote a BMC
+// response or endpoint, so the operation's status can say why its outcome is
+// unknown. Err, if any, is the error it names and stays out of the status.
+type Cause struct {
+	Message string
+	Err     error
+}
+
+func (c *Cause) Error() string {
+	if c.Err == nil {
+		return c.Message
+	}
+	return c.Message + ": " + c.Err.Error()
+}
+
+func (c *Cause) Unwrap() error { return c.Err }
+
 // sanitize keeps a result's message free of BMC responses and endpoints.
 func sanitize(err error) string {
+	var cause *Cause
 	switch {
 	case errors.Is(err, errSuperseded):
 		return errSuperseded.Error()
+	case errors.As(err, &cause):
+		return cause.Message
 	case errors.Is(err, errStepUnobserved):
 		return errStepUnobserved.Error()
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, errDeadline):

@@ -1,0 +1,269 @@
+# HTTPS boot diagnostic
+
+`HTTPSBootDiagnostic` proves that one running staging Device can UEFI HTTP boot
+a Fleet loader over verified HTTPS. It installs nothing, touches no disk and
+never records a successful commissioning. It does not prove that the host's
+operating system came back; a person checks that.
+
+## What one cycle does
+
+The cell's site process runs the worker and journals five steps in its
+memory. It never repeats a step it may have sent. The site's endpoint is
+configured for one Device, named in `FLEET_HTTPS_BOOT_DEVICE`, and the
+worker refuses any other. A [hardware site](hardware-site.md) does not serve
+the diagnostic. A site that restarts mid-cycle forgets the journal: the
+operation ends `Failed` at its deadline, and a person restores the boot
+settings by hand, as described under [after a failure](#after-a-failure).
+
+| Step | Redfish effect |
+|---|---|
+| `diag-record` | None. Records the original `Boot` override, `HttpBootUri` (null, empty or absent), `BootNext`, `BootOrder`, power state, Secure Boot and the boot service's delivery baseline. |
+| `diag-arm` | One `PATCH`: `Once`, `UefiHttp`, `UEFI`, `HttpBootUri`. Sent only if a fresh read still equals the record, with `If-Match` set to that read's ETag. |
+| `diag-shutdown` | One `GracefulShutdown`, then polls for `Off`. No forced power-off. |
+| `diag-power-on` | One `On`, then polls the boot service for this boot's loader and marker, then waits for firmware to consume the override. |
+| `diag-restore` | One `PATCH`: `Disabled`, `None`, `UEFI` and the original URI form. Sent only if a fresh read still shows this diagnostic's own URI and override, with `If-Match` set to that read's ETag. Nothing is sent if nothing is pending. |
+
+The cycle passes only when the service saw the complete loader, then a marker
+for one of the Device's MACs, both from the allowed source, after the
+recorded baseline and after the power-on. The marker proves the loader ran.
+It is not cryptographically bound to the loader, so anything at the Device's
+address during the window could send it.
+
+### Other actors' boot settings
+
+The worker writes only boot settings it owns. If anyone changes the override
+or the URI after `diag-record`:
+
+- Before the arm, nothing is sent and the operation ends `Failed`.
+- Between the arm's read and its `PATCH`, the BMC refuses the `If-Match`, and
+  the operation ends `Failed` with nothing applied.
+- After the arm, the restore is not sent and the operation ends `Failed`.
+  The other actor's settings stay in place, and the evidence
+  never claims a restore.
+
+A board that reports no ETag is refused before the arm. The SRV1 BMC sends one
+and accepted `If-Match` on every `PATCH` in the HTTP test. Whether it refuses
+a stale ETag has not been observed.
+
+### Restore and settle
+
+Firmware writes the consumed override back on its own schedule. On SRV1 it
+wrote `Once` to `Disabled` about 2.5 minutes after `On`. The restore
+therefore waits until the override reads consumed, or until the plan's bound
+passes, and never races that write.
+
+After the restore, the worker re-reads the settings for one minute. Every read
+must show the override disabled with no URI, and `BootOrder` and `BootNext`
+byte for byte as recorded. Any difference ends the operation `Failed`.
+Nothing retries a mutation or repairs a difference.
+
+The evidence records the settle reads, the power state at their end, and
+Secure Boot before and after. A host that was `Off` before the cycle ends
+`On`, booted from its disk.
+
+Some boards refuse `HttpBootUri: null`. Fleet clears with an empty string on
+the MSI `CX171-S4056`, and on any board whose original URI was already an
+empty string. The evidence states both forms.
+
+## Manual preflight and acceptance
+
+A person runs these read-only checks before each run and repeats them after.
+Fleet has no BIOS attribute reader, and this contract replaces one.
+
+Do not create the `DeviceCommissioning` until every Before check is recorded
+and passes. The request helper and admission enforce this:
+
+- `hack/commissioning-request commission` prints a diagnostic only with
+  `--preflight <record>`, a JSON record of every Before check below. A record
+  for another Device, older than two hours, with a missing or unknown field,
+  or with any failing check prints nothing.
+- The helper ends the request's reason with `; preflight sha256:<digest>` of
+  the record's exact bytes. Admission refuses a diagnostic whose reason does
+  not end that way, with `PreflightNotRecorded`.
+- Keep the record with the run's evidence. Its digest in the admitted
+  operation is how a reviewer finds it.
+
+```json
+{
+  "deviceUID": "<Device UID>",
+  "recordedBy": "<person>",
+  "recordedAt": "2026-12-04T15:00:00Z",
+  "checks": {
+    "secureBoot": "Disabled",
+    "httpBootAttribute": "Enabled",
+    "pendingBIOSSettings": 0,
+    "bmcClockOffsetSeconds": 3,
+    "hostClockOffsetSeconds": -2,
+    "bootOverrideEnabled": "Disabled",
+    "httpBootURI": "Empty",
+    "bootOrder": [
+      "Boot0000",
+      "Boot0001"
+    ],
+    "bootNext": "",
+    "hostOS": "Up"
+  }
+}
+```
+
+`httpBootURI` is `Empty`, `Null` or `Absent`. `httpBootAttribute` is
+`NWSK006` on MSI boards. `bootOrder` and `bootNext` are what the After checks
+compare against.
+
+| Check | Before | After |
+|---|---|---|
+| Secure Boot | Off. The worker also refuses `Enabled` itself. | Unchanged |
+| BIOS attribute `NWSK006` (IPv4 HTTP boot on MSI) | `Enabled` | Unchanged |
+| Pending BIOS settings | Empty | Empty |
+| BMC clock and host clock | Within a minute of UTC. A reset clock looks exactly like a refused certificate. | |
+| Boot override, `HttpBootUri`, `BootOrder`, `BootNext` | Override `Disabled`, no URI set; `BootOrder` and `BootNext` recorded | Equal to the preflight record, URI form as stated in the evidence |
+| Host OS | Up | Login prompt or SSH observed by a person |
+
+For an `UnenrolledControl` run, acceptance is no loader delivery, the override
+consumed, the settings restored, and at least one TLS handshake error from the
+Device's address in the boot service log. The delivery records cannot tell
+"firmware refused the certificate" from "firmware never reached the service";
+the handshake error from that source is what shows firmware tried.
+
+## After a failure
+
+A diagnostic that cannot prove its outcome ends `Failed`, and custody frees
+the Device. Nothing holds the Device, so check the server before the next
+operation.
+
+Read why first. The operation's `status.reason` and `status.message` name
+the step the worker stopped in and, when it knows, the cause, for example
+`the boot settings restore is unverified: someone else changed the boot
+settings after the arm; they were left in place and not restored`, or `the
+HTTP boot arm was sent and its outcome is unknown`. They never quote the
+BMC's response.
+
+Then a person reads the boot settings and Secure Boot and compares them with
+the preflight record. If the override or URI is still pending, restore it by
+hand: `Disabled`, `None`, `UEFI`, with `HttpBootUri: ""` on this board and
+`If-Match` from the read.
+
+## Trust
+
+The loader is iPXE v2.0.0 built from source with one embedded script and one
+trusted root. It has no HTTP, TFTP or file download, no SAN boot and no EFI
+image loading. See [the build](../../build/boot-https.Dockerfile) and
+`hack/boot-https/build-loader`, which builds twice without cache and refuses
+different outputs. Before the embedded script runs, iPXE asks the boot
+service for `autoexec.ipxe` and `/autoexec.ipxe` over verified HTTPS. The
+service answers 404 to both, and a test pins that.
+
+`hack/boot-https/lint-diag-script` checks every command in the script,
+including each one after `||` and `&&`, against exact forms, and refuses
+anything else. `hack/boot-https/test-lint-diag-script.sh` runs in CI.
+
+Firmware must trust the same root, enrolled in the BMC's `Boot.Certificates`.
+`FLEET_HTTPS_BOOT_TRUST` states which run this is:
+
+- `UnenrolledControl`: the root must be absent. Firmware should refuse the
+  loader, so no delivery is expected.
+- `Enrolled`: the root must be present, compared by SHA-256 of its DER.
+
+Enrolling the root is a person's step and is not automated.
+
+### What each stage verifies
+
+| Stage | Chain to the root | IP SAN | Expiry |
+|---|---|---|---|
+| Boot service | At start and every 10 seconds | At start and every 10 seconds | At start, on every handshake and every 10 seconds |
+| iPXE loader | Yes, rehearsed | Yes, rehearsed | Yes, rehearsed, using the host clock |
+| OVMF firmware (rehearsal) | Yes | Yes | **No.** It accepted an expired leaf |
+| AMI firmware on SRV1 | Unknown | Unknown | Unknown |
+
+The boot service's expiry check does not make firmware reject an expired
+certificate. Anyone holding the CA key, or the key of any leaf it ever
+issued, expired or not, can serve a loader that firmware accepts, if they
+can reach the Device's network path. Secure Boot is off, so that loader runs
+any pre-OS code. The CA key lives in a cluster Secret. That is acceptable for
+staging only; production needs name constraints, an offline or KMS-held
+root and a shorter trust window.
+
+## Worker configuration
+
+| Variable | Value |
+|---|---|
+| `FLEET_HTTPS_BOOT_DEVICE` | The one Device the endpoint serves |
+| `FLEET_HTTPS_BOOT_URL` | `https://<IPv4>/boot/v1/ipxe.efi` |
+| `FLEET_HTTPS_BOOT_LOADER_DIGEST` | `sha256:<hex>`, equal to the plan's workload digest |
+| `FLEET_HTTPS_BOOT_ROOT_FILE` | The PEM root built into the loader |
+| `FLEET_HTTPS_BOOT_SOURCE` | The address firmware connects from |
+| `FLEET_HTTPS_BOOT_TRUST` | `Enrolled` or `UnenrolledControl` |
+| `FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN` | `https://<host>:<port>` of the evidence listener |
+| `FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE` | The evidence bearer token |
+
+The worker verifies the evidence listener's certificate against the loader
+root and the boot address, whatever host it dials.
+
+## Boot service
+
+`fleet-boot-https` refuses to start unless the loader matches its digest and
+the serving certificate chains to the built-in root with an IP SAN for the
+boot address and is within its validity. It serves `HEAD` and `GET` of the
+loader and the marker to allowed sources, answers everything else 404 and
+other sources 403, and keeps the last 512 delivery records in memory. A
+restart loses them, and the worker then reports the evidence lost rather than
+absent.
+
+The worker reads evidence from the evidence listener, which is meant to stay
+in-cluster. A worker outside the cluster can instead read it on the boot
+listener's public port: `-evidence-allow` names its source addresses. They
+must not overlap the boot sources, they get only the two evidence routes
+behind the bearer token, and their reads are never recorded as deliveries.
+The worker's evidence client offers ECDHE suites only, on either listener.
+With no `-evidence-allow`, evidence is not served on the public port.
+
+### Certificate rotation and expiry
+
+The service re-reads the mounted pair every 10 seconds and logs one JSON
+event per change:
+
+| Event | Meaning | Effect |
+|---|---|---|
+| `certificate-rotated` | A new pair passed the checks and is served | None |
+| `certificate-rejected` | A new pair failed the checks, or the files are unreadable. The last good pair is still served | The pod is not ready until a good pair arrives |
+| `certificate-invalid` | The served pair no longer passes, for example past its `NotAfter` | Handshakes are refused and the process exits. The restart refuses to start until a valid pair is mounted, which shows as a crash loop |
+
+The readiness probe is `fleet-boot-https probe`. It reads the health file the
+service writes every 10 seconds under `-health-file` and opens no
+connection. Routine probes therefore add no TLS handshakes to the logs, and
+handshake errors in the log come from real clients.
+
+### TLS
+
+Firmware TLS stacks built without elliptic curves offer only DHE and RSA key
+exchange. The boot listener therefore accepts RSA key exchange with AES-GCM
+after the ECDHE suites; the evidence listener accepts ECDHE only.
+
+## Image
+
+`publish.yml` builds `ghcr.io/datum-cloud/fleet-boot-https` from
+`build/boot-https.Dockerfile` once the staging root's public certificate is
+committed at `build/boot-https/roots/staging.pem`. Until then the job is
+skipped, and nothing builds against a placeholder. `hack/boot-https/root-present`
+refuses a file holding a key or more than one certificate.
+
+The loader stage always runs as `linux/amd64` with the Debian snapshot's
+native gcc, whatever the build host or image platform, so every image and
+every builder carries the same x86-64 loader. The loader lists its toolchain
+in `TOOLCHAIN`. An arm64 host builds that stage under x86-64 emulation, which
+needs a reliable emulator: qemu-user 7.0 crashed gcc at random here, so use
+Rosetta, a newer qemu or an amd64 host.
+
+`hack/boot-https/check-image-build <root> <address> <dir>` builds the whole
+image for both platforms twice without cache and fails unless both builds
+have the same image digest and every platform carries the same loader. Until
+the staging root is committed, CI runs it against a throwaway root from
+`hack/boot-https/fixture-root`, whose key is deleted as it is made. That root
+is never a boot root and its loader is never served.
+
+The digest to pin is the loader in the published image:
+`hack/boot-https/image-loader-digest <image>@sha256:<digest>` reads it for
+each platform, checks it against the image's `SHA256SUMS` and prints it.
+Compare it with a local `build-loader` run against the same root. **A
+difference is a stop.** Do not pin either digest. Pin only once the published
+loader and an independent local build agree byte for byte.

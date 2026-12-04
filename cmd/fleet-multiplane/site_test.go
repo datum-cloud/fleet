@@ -33,7 +33,7 @@ func TestAWorkerRunsOnlyAgainstARuntimeWithItsAccelerator(t *testing.T) {
 // commissioning workers. siteRunner itself reads the site image's artifacts,
 // so the multi-plane Redfish run covers that it uses them.
 func TestARedfishSiteRunsPowerOperations(t *testing.T) {
-	kinds := redfishKinds(redfishwork.Config{}, "sha256:"+strings.Repeat("0", 64))
+	kinds := redfishKinds(redfishwork.Config{}, "sha256:"+strings.Repeat("0", 64), nil)
 	if _, ok := kinds["DevicePowerOperation"].(powerwork.Power); !ok {
 		t.Fatalf("kinds = %v", kinds)
 	}

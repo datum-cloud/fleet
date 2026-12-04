@@ -186,13 +186,13 @@ type DeviceIncarnation struct {
 }
 
 // LatestSucceeded returns, for each Device incarnation, the succeeded
-// operation that finished last. Ties break on the higher fence, then the
+// operation that finished last, ignoring diagnostics. Ties break on the higher fence, then the
 // name, so every reader picks the same one.
 func LatestSucceeded(operations []ops.Operation) map[DeviceIncarnation]ops.Operation {
 	out := map[DeviceIncarnation]ops.Operation{}
 	for _, operation := range operations {
 		status := operation.OperationStatus()
-		if status.Phase != ops.PhaseSucceeded || status.FinishedAt == nil {
+		if status.Phase != ops.PhaseSucceeded || status.FinishedAt == nil || diagnosticOnly(operation) {
 			continue
 		}
 		device := DeviceIncarnation{Name: operation.Envelope().DeviceRef.Name, UID: operation.GetLabels()[ops.LabelDeviceUID]}
@@ -213,4 +213,11 @@ func later(a, b ops.Operation) bool {
 		return a.OperationStatus().Fence > b.OperationStatus().Fence
 	}
 	return a.GetName() > b.GetName()
+}
+
+// diagnosticOnly reports an operation whose evidence says nothing about the
+// Device's fitness, so it never replaces the latest commissioning.
+func diagnosticOnly(operation ops.Operation) bool {
+	commissioning, ok := operation.(*ops.DeviceCommissioning)
+	return ok && commissioning.Spec.Plan.Content.BurnIn.Method == ops.HTTPSBootDiagnostic
 }
