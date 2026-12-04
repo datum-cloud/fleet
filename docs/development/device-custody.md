@@ -189,8 +189,8 @@ A `MachineAllocation` holds the allocation's private facts (O8). It lives in the
 provider project, and only the Metal provider writes it.
 
 - **Spec (immutable).** The consumer as a typed reference, the Machine by
-  namespace and name, the capacity, the Device by name, the accepted class
-  and profile pinned by generation and spec digest, the CPU and memory, the
+  namespace and name, the capacity, the Device by name, the accepted class,
+  provider offering and profile pinned by generation and spec digest, the CPU and memory, the
   hardware snapshot, the admission authority, an optional quota claim, a copy
   of the capacity's `CleaningPolicy` with its name, generation and digest, the
   boot interface and the target disks. An allocation marked
@@ -221,10 +221,11 @@ The allocator and the API both refuse any other kind. The allocator refuses
 it before it reserves quota or looks for capacity.
 
 A published MachineClass names its source the same way:
-`source: {publisherRef: {apiGroup, kind, name}, name}`, the provider that
-publishes the class and the source class's name. The same kinds are allowed.
-A claim allocates through a published class only when its `publisherRef`
-resolves to the provider incarnation that published it.
+`source: {publisherRef: {apiGroup, kind, name}, machineOfferingRef: {name}}`,
+the provider that publishes the class and the provider's MachineOffering it
+shows. The same kinds are allowed. A claim allocates through a published class
+only when its `publisherRef` resolves to the provider incarnation that
+published it.
 
 One tenancy interface resolves a reference to the consumer's current
 incarnation, its UID, and the client of its API. The allocator, release,
@@ -1190,9 +1191,9 @@ These need a decision before the increment that depends on them.
      namespace: evaluating capacity lists Devices in every namespace.
   5. Supply the site's enrollment.
   6. Delete the old `fleet-system-private` namespace and its Secrets.
-  7. Delete the publisher's copy of the MachineClass in the consumer project.
-     Its source names the old `project` field and is immutable, so the
-     publisher recreates it with `publisherRef`.
+  7. Delete the publisher's copies of MachineClasses in consumer projects
+     whose source names no `machineOfferingRef`. The source is immutable, so
+     the publisher recreates each from the offering it is granted through.
   8. After rollout, verify a fresh allocation and a verified release.
 
   The commands are in [Moving from the Secret-backed

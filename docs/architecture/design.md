@@ -44,7 +44,7 @@ All names below describe proposed resources, not implemented schemas.
 | Subsystem | Responsibilities and principal resources |
 | --- | --- |
 | Inventory | `Facility`, `Rack`, `DeviceClaim`, `Device`, `Cable`, and `PowerFeed`: approved installation plans, actual assets, physical reservations, and verification evidence. |
-| Capacity publication | Provider `MachineClass` definitions and consumer-local references; discovery and safe summaries through service enablement and IAM. Publication does not reserve capacity or grant source-use permission. |
+| Capacity publication | Provider `MachineOffering` definitions, `MachineOfferingAssignment` access grants, and consumer-local `MachineClass` views; discovery and safe summaries through service enablement and IAM. Publication does not reserve capacity or grant source-use permission. |
 | Machine allocation | Provider `MachineCapacity`, customer `Machine`, and private `MachineAllocation`: exclusive reservation, admission of consumer operations, activation, and release across provider and consumer projects. |
 | Bare-metal provisioning | Typed provider resources and adapters: execute admitted preparation, installation, power, console, and cleanup operations against exact assets. Backend workflows remain private. |
 | OS configuration | `MachineImage`, `InterfaceClass`, `Installation`, and `OSConfigPolicy`: approved artifacts, immutable installation requests, configuration composition, and one selected executor per incarnation. |

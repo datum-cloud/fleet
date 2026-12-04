@@ -1517,6 +1517,18 @@ correctness violations.
 - 2026-11-24: Release from a selection skips an undecodable proposed asset
   record labeled for another claim. Every lifecycle decode reports through one
   decoder.
+- 2026-12-04: Added the provider offering and access APIs as alpha. A
+  MachineOffering is the provider's only class definition; a MachineClass is
+  only the published consumer view. Assignments grant an offering, or some of
+  its profiles, to every entitled consumer or to one named project, and can be
+  suspended. Synthetic staging publishes each consumer's catalog from the
+  assignments and checks current access before a new allocation; withdrawing
+  access never affects an existing allocation. This differs from the proposal
+  in three ways. The offering carries the capacity selector Fleet allocates
+  from, which the proposal keeps in private provider state; it is never
+  published. Assignments name no service. Installation and management
+  capability policy is not on the offering yet, and the access check is the
+  synthetic service's own decision, not caller-preserving admission.
 
 ## Drawbacks
 

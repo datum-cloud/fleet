@@ -115,14 +115,16 @@ credentials and SSH key, and the cell name. See
 environment. It uses the real Device custody, exclusivity, release, and reuse
 implementation, but substitutes synthetic admission and provider evidence. It
 accepts only networkless claims in `us-central-1` whose power is unset or `Off`;
-its status conditions identify that boundary. The manager still engages every
-consuming project, but the synthetic handler and publisher act only for the one
-configured consumer project (`consumerProjectName`); every other engaged project
-gets blocked lifecycle handlers and requested-hardware resolution. With the
-publication keys documented below it uses one distinct provider project,
-publishes a locked class reference and exact profile copy into the consumer, and
-records both project lifetimes on each allocation. Provider Machine events wake
-consumer claims directly; no polling resync is enabled.
+its status conditions identify that boundary. The manager engages every
+consuming project and serves each one, except the provider project, with the
+synthetic handler under that project's own identity. What a project may see and
+acquire comes from the provider project's MachineOfferingAssignments, not from
+configuration: the publisher writes one MachineClass per granted offering and a
+protected copy of each granted profile into every engaged consumer, and a new
+allocation is admitted only while an Active assignment grants the project that
+offering and profile. Each allocation records both project lifetimes and the
+accepted offering. Provider events wake the Machines of every engaged consumer
+directly; no polling resync is enabled.
 
 The simulator is a site. It runs in a separate `fleet-synthetic-provider`
 Deployment behind a ClusterIP Service. The manager runs the custody coordinator
@@ -178,9 +180,9 @@ following before the new manager runs:
 5. Replace the site enrollment placeholder with the Devices the site serves.
 6. Delete the old `fleet-system-private` namespace and its Secrets by hand.
    Its manifest was never pruned, so Flux leaves it in place.
-7. Delete the publisher's copy of the MachineClass in the consumer project. Its
-   source names the old `project` field and is immutable, so the publisher
-   recreates it with `publisherRef`.
+7. Delete the publisher's copies of MachineClasses in consumer projects whose
+   source does not name a `machineOfferingRef`. The source is immutable, so
+   the publisher recreates each from the offering it is granted through.
 8. After rollout, verify both Deployments and Service routing. An earlier
    bundle created the `fleet-synthetic-provider-state` claim with pruning
    disabled; nothing mounts it now, so delete it by hand. Do not test an
@@ -406,16 +408,21 @@ manager rejects other names, unknown fields, and milo mode without
 `consumerScopedProjection`. `discovery.mode: single` with `discovery.project:
 <name>` serves one named project instead, for standalone use and tests.
 
-The non-production `synthetic-staging` overlay additionally requires these keys
+The non-production `synthetic-staging` overlay additionally requires this key
 in the same ConfigMap:
 
 ```yaml
 data:
-  consumerProjectName: <the one consumer Milo Project staging allocates for>
-  providerProjectName: <distinct provider Milo Project name>
-  publishedClassName: <provider MachineClass definition name>
-  publishedProfileName: <allowed provider MachineProfile name>
+  providerProjectName: <provider Milo Project name>
 ```
+
+The `consumerProjectName`, `publishedClassName` and `publishedProfileName` keys
+and their `--synthetic-consumer-project-name`,
+`--synthetic-published-class-name` and `--synthetic-published-profile-name`
+flags are gone: the manager rejects the flags. Remove the keys from the
+environment's ConfigMap. Instead, create in the provider project a
+`MachineOffering` for each class to offer and `MachineOfferingAssignment`
+objects granting it; see [Offerings and access](#offerings-and-access).
 
 The overlay also takes these inputs for the custody coordinator, which the
 manager runs under its leader lease together with fixture discovery:
@@ -433,13 +440,40 @@ the manager because the synthetic site has no API credential. The cutover
 requires a person to re-import the records and create the two credentials; see
 [Moving from the Secret-backed staging](#moving-from-the-secret-backed-staging).
 
-The publisher refuses name collisions, reference chains, mutable profile-copy
-drift, a profile not allowed by the source class, or replacement source/project
-lifetimes. It writes only into the engaged consumer project, and only a
-consumer class containing `spec.source`, an exact profile copy, and sanitized
-`resolvedClass` status. These checks exercise the publication and
-shared-allocation shapes, but the resulting conditions remain explicitly
-synthetic authority rather than production IAM/catalog evidence.
+The publisher never adopts, overwrites or deletes an object it does not own,
+refuses mutable profile-copy drift, and refuses replacement source or project
+lifetimes. It writes only into engaged consumer projects, never the provider
+project, and only consumer classes containing `spec.source`, exact profile
+copies, and the permitted summary in `resolvedClass` status. These checks
+exercise the publication and shared-allocation shapes, but the resulting
+conditions remain explicitly synthetic authority rather than production
+IAM/catalog evidence.
+
+### Offerings and access
+
+The provider project defines what it sells in the
+`provider.metal.datumapis.com/v1alpha1` API group. Consumers hold no
+permission on it.
+
+- `MachineOffering` is the provider-side definition of a class: its profile
+  policy (allowed profiles, and whether consumers may bring custom profiles),
+  its management access, and the capacity selector Fleet allocates from. The
+  selector is never published.
+- `MachineOfferingAssignment` grants one offering to an audience: every engaged
+  consumer (`audience.entitledProjects.enabled: true`) or one named project
+  (`audience.projectRef.name`). `profiles.mode: AllSupported` (the default)
+  follows the offering, custom profiles included when the offering permits
+  them; `Selected` grants only the listed profiles and never custom ones.
+  `state: Suspended` stops new acquisitions; allocations already made keep
+  working and release normally. Grants are additive. The status reports
+  `Accepted`, `Revoked` and `Published`, with how many engaged projects are
+  eligible and how many hold the published catalog.
+
+Bind the provider's people to `metal.datumapis.com-provider` (full access) or
+`metal.datumapis.com-provider-viewer` (read only) in the provider project. The
+manager's identity needs `metal.datumapis.com-controller` in the provider
+project too: the publisher reads offerings, assignments and profiles there and
+writes assignment status, and it writes MachineClasses in consumer projects.
 
 No project identity is configuration. When a project engages, the manager reads
 its Project through the root Milo credential, rejects missing, deleting, or
@@ -504,9 +538,9 @@ provider project and is named from the consumer project's UID and the Machine
 UID, so equal Machine UIDs in two projects never share one.
 
 The synthetic provider project may itself be an Active `metal` consumer. It
-then engages like any other consumer, with blocked lifecycle handlers and the
-requested-hardware projector; only the configured synthetic consumer, which
-must differ from the provider, gets the synthetic handler and publication.
+then engages like any other consumer, but with blocked lifecycle handlers and
+the requested-hardware projector only: it is never served by the synthetic
+handler, never published into, and never woken by provider events.
 
 The consumer provider watches every ServiceConsumer in the producer project,
 for every service that project produces, and filters by service only inside
@@ -558,11 +592,11 @@ admission, durable Milo event adapters, and production providers exist. The
 deployment is therefore a functional requested-hardware service and a
 fail-closed lifecycle scaffold, not an allocation service.
 
-Provider inventory, MachineClasses, MachineProfiles, project-specific role
-bindings, quota grants, service entitlements, and publication selection are
-environment or provider state. They are not installed by the production roots.
-The synthetic overlay publishes only the one explicitly named staging class and
-profile; it is not a general production catalog publisher. In
+Provider inventory, MachineOfferings, MachineOfferingAssignments,
+MachineProfiles, project-specific role bindings, quota grants, and service
+entitlements are environment or provider state. They are not installed by the
+production roots. The synthetic overlay publishes what assignments grant; it is
+not a production catalog publisher. In
 particular, the proposal's `ServiceConfiguration.spec.provisioning` example is
 explicitly incomplete and source-project-specific, so this bundle does not
 invent a publication source or claim that authorization integration exists.

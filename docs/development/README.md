@@ -122,8 +122,8 @@ removed as a breaking `v1alpha1` change with no conversion or migration. Stored
 profiles with the old shape must be recreated before upgrading. The allocator
 matches capacity only when the observed cores and memory equal the request.
 
-A MachineAllocation records the accepted class and profile references, with the
-exact CPU and memory it allocated against. Fleet keeps no decoder or release
+A MachineAllocation records the accepted class, offering and profile
+references, with the exact CPU and memory it allocated against. Fleet keeps no decoder or release
 path for older record shapes, because the Secret-backed records are deleted. See
 the [MachineProfile notes](../enhancements/machine-lifecycle/README.md#machineprofile).
 
@@ -183,16 +183,18 @@ service catalog's consumer provider (`internal/projectdiscovery`). There is no
   is global to the Device and so spans consumers.
 - **Handlers.** `manager.DefaultHandlers` gives each project blocked lifecycle
   handlers and the requested-hardware projector. `--synthetic-staging` uses
-  `staging.ConsumerHandlers`, which installs the staging handler only for
-  `--synthetic-consumer-project-name`, and only when that name is engaged as
-  the exact consumer lifetime resolved at startup. The publisher writes only
-  into that project. Provider MachineCapacity events wake only that project.
+  `staging.ConsumerHandlers`, which installs the staging handler for every
+  engaged consumer project, each bound to its own client and identity, and
+  never for the provider project. What each project sees and may acquire
+  comes from the provider's assignments; see [Provider offerings and
+  consumer access](provider-offerings.md). Provider events (capacity, custody,
+  allocation, Device, offering and assignment changes) wake the Machines of
+  every engaged consumer through that consumer's own runtime.
 - **Provider as consumer.** The synthetic provider project may also be an
   Active metal consumer. It engages with `DefaultHandlers`; its runtime maps
-  only its own Machines, so
-  provider MachineCapacity events cannot reach the synthetic consumer's claims
-  through it, and its blocked handlers never write MachineCapacity status. The
-  synthetic consumer itself must still differ from the provider.
+  only its own Machines, its blocked handlers never write MachineCapacity
+  status, the publisher never writes into it, and provider events never wake
+  it.
 - **ServiceConsumer filtering.** The consumer provider enqueues every
   ServiceConsumer in the producer project under its own key, filters by
   service only inside its reconcile, and returns an error on the first failed
