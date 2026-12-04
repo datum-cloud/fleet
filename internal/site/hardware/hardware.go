@@ -44,7 +44,8 @@ type Config struct {
 	// Relay is the SSH host the site's BMC connections leave from, for a
 	// site with no route of its own to the BMC network. It must not be a
 	// server this site commissions: a commissioning ends by powering its
-	// server off and then reads the BMC once more.
+	// server off and then reads the BMC once more. A site with a relay
+	// enrolls no BMC gateway.
 	Relay *sshHost `json:"relay,omitempty"`
 	// Devices is keyed by "<namespace>/<name>" in the provider project.
 	Devices map[string]server `json:"devices"`
@@ -59,6 +60,12 @@ type bmc struct {
 	Endpoint   string `json:"endpoint"`
 	SystemID   string `json:"systemID"`
 	SystemUUID string `json:"systemUUID"`
+	// Gateway is the host:port of a TCP forwarder to this BMC, for a site
+	// with no route of its own to the BMC network. It carries bytes only:
+	// TLS runs end to end with the BMC at Endpoint, so the site still
+	// accepts nothing but the approved key. Unset, the site connects to
+	// Endpoint itself.
+	Gateway string `json:"gateway,omitempty"`
 }
 
 // sshHost is a host's SSH address and the fingerprint of the one host key
@@ -110,6 +117,9 @@ func ReadConfig(path string) (*Config, error) {
 		return nil, errors.New("the site enrolls no Device")
 	}
 	seen := map[string]bool{}
+	// A gateway forwards to one BMC, and one BMC is reached one way:
+	// fronts is each gateway's BMC endpoint, routes each endpoint's gateway.
+	fronts, routes := map[string]string{}, map[string]string{}
 	for device, entry := range config.Devices {
 		namespace, name, ok := strings.Cut(device, "/")
 		if !ok || len(validation.IsDNS1123Label(namespace)) != 0 || len(validation.IsDNS1123Subdomain(name)) != 0 {
@@ -128,6 +138,22 @@ func ReadConfig(path string) (*Config, error) {
 		if err != nil || endpoint != entry.BMC.Endpoint || !strings.HasPrefix(endpoint, "https://") || entry.BMC.SystemID == "" || uuidErr != nil || system == uuid.Nil || system.String() != entry.BMC.SystemUUID {
 			return nil, fmt.Errorf("%s: the BMC needs a canonical https endpoint, a System ID and a lowercase system UUID", device)
 		}
+		if gateway := entry.BMC.Gateway; gateway != "" {
+			if config.Relay != nil {
+				return nil, fmt.Errorf("%s: a site with a relay enrolls no BMC gateway", device)
+			}
+			if err := redfish.ValidateTCPGateway(gateway); err != nil {
+				return nil, fmt.Errorf("%s: a BMC gateway is host:port", device)
+			}
+			if other, taken := fronts[gateway]; taken && other != endpoint {
+				return nil, fmt.Errorf("%s: a BMC gateway forwards to one BMC", device)
+			}
+			fronts[gateway] = endpoint
+		}
+		if route, known := routes[endpoint]; known && route != entry.BMC.Gateway {
+			return nil, fmt.Errorf("%s: one BMC is reached through one gateway", device)
+		}
+		routes[endpoint] = entry.BMC.Gateway
 		// A Redfish System ID is unique only within its BMC.
 		// Credential files are named for the Device name alone.
 		for _, key := range []string{"b" + endpoint + " " + entry.BMC.SystemID, "u" + entry.BMC.SystemUUID, "s" + entry.SSH.Endpoint, "n" + name} {
@@ -144,14 +170,20 @@ func ReadConfig(path string) (*Config, error) {
 // running-host commissioning worker bound to each enrolled server.
 func (config *Config) Runner(store *site.Store, results *site.Results, credentialDir, keyPath string) *site.Runner {
 	signer := func(context.Context) (ssh.Signer, error) { return readSigner(keyPath) }
-	targets, hosts := site.StaticTargets{}, hostKinds{}
+	targets, hosts, gateways := site.StaticTargets{}, hostKinds{}, map[string]string{}
 	for device, entry := range config.Devices {
 		targets[device] = redfish.Target{Device: device, Endpoint: entry.BMC.Endpoint, SystemID: entry.BMC.SystemID, SystemUUID: entry.BMC.SystemUUID}
+		gateways[entry.BMC.Endpoint] = entry.BMC.Gateway
 		hosts[device] = redfishwork.Commissioning{RunningHost: &redfishwork.RunningHost{
 			Device: device, SystemUUID: entry.BMC.SystemUUID, Endpoint: entry.SSH.Endpoint, HostKey: entry.SSH.HostKey, Signer: signer,
 		}}
 	}
 	access := site.RedfishAccess{Credentials: fileCredentials{Dir: credentialDir}, Targets: targets}
+	// A BMC with a gateway is dialed there and nowhere else; one without is
+	// dialed at its own endpoint.
+	access.Dial = func(endpoint, username, password, pin string) (*redfish.Client, error) {
+		return redfish.NewPinnedClientVia(endpoint, username, password, pin, 30*time.Second, gateways[endpoint])
+	}
 	if relay := config.Relay; relay != nil {
 		via := &site.SSHRelay{Endpoint: relay.Endpoint, HostKey: relay.HostKey, User: "root", Signer: signer}
 		access.Dial = func(endpoint, username, password, pin string) (*redfish.Client, error) {
