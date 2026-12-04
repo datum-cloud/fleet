@@ -394,7 +394,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check('only the runtime is privileged', services.count('privileged: true') == 1)
     check('services own no volume', 'PersistentVolumeClaim' not in services and 'kind: StorageClass' not in services)
     check('boot Service at a fixed ClusterIP', 'clusterIP: "${FLEET_BOOT_SERVICE_IP}"' in services)
-    check('dispatch is a mounted file the site reads each pass', 'dispatch: "${FLEET_SITE_DISPATCH}"' in services
+    check('dispatch is a mounted file the site reads each pass', 'binaryData:\n  methods: ${FLEET_SITE_DELIVERY_METHODS}\n' in services and '  dispatch: ${FLEET_SITE_DISPATCH}\n' in services
           and '--dispatch-file, /etc/fleet-site-delivery/dispatch' in services)
 
     # Imperative service installation is gone: only Flux installs services.
