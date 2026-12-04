@@ -1,0 +1,126 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { capacityState, KNOWN_CAPACITY_REASONS, type CapacityConditionInput, type CapacityStateInput } from './capacity-state';
+
+const T = (reason: string): CapacityConditionInput => ({ state: 'True', reason });
+const F = (reason: string, message?: string): CapacityConditionInput => ({ state: 'False', reason, message });
+const READY = { allocationPolicy: 'Enabled', prepared: T('Commissioned'), healthy: T('EvidenceCurrent') };
+const labels = (name: string) => ({ 'example-project': 'Example Org / Example Project' })[name] ?? name;
+
+const state = (input: CapacityStateInput) => capacityState(input, { projectLabel: labels });
+
+describe('capacityState', () => {
+  it('reads a free server as available, with every condition in raw', () => {
+    expect(state({ ...READY, available: T('Available') })).toEqual({
+      key: 'available',
+      label: 'Available',
+      tone: 'positive',
+      reason: 'Ready to allocate.',
+      raw: 'Prepared True (Commissioned) · Healthy True (EvidenceCurrent) · Available True (Available)',
+    });
+  });
+
+  it('reads a reserved free server as reserved for its project, by label', () => {
+    expect(state({ ...READY, reservedFor: 'example-project', available: T('Available') })).toMatchObject({
+      key: 'reserved', label: 'Reserved', tone: 'neutral', reason: 'Only Example Org / Example Project can allocate this server.',
+    });
+    // Without a label function the project keeps its resource name.
+    expect(capacityState({ ...READY, reservedFor: 'example-project', available: T('Available') }).reason).toBe('Only example-project can allocate this server.');
+  });
+
+  it('reads a server held by a Machine as in use, never as a warning', () => {
+    const view = state({ ...READY, available: F('Held', 'the holder is Allocation'), machine: 'example-db', machineProject: 'example-project' });
+    expect(view).toMatchObject({ key: 'in-use', label: 'In use', tone: 'neutral', reason: 'Held by example-db in Example Org / Example Project.' });
+    expect(view.next).toBeUndefined();
+  });
+
+  it('keeps a held server in use when its evidence is stale, and says what to do', () => {
+    // The combination reviewers saw: Healthy False with Available Held.
+    const view = state({ allocationPolicy: 'Enabled', prepared: T('Commissioned'), healthy: F('DiscoveryNotCurrent'), available: F('Held', 'the holder is Allocation'), machine: 'example-db', machineProject: 'example-project' });
+    expect(view).toMatchObject({
+      key: 'in-use', tone: 'neutral', next: 'Retry discovery',
+      reason: 'Held by example-db in Example Org / Example Project; the last inventory read from its management controller is missing or out of date.',
+      raw: 'Prepared True (Commissioned) · Healthy False (DiscoveryNotCurrent) · Available False (Held)',
+    });
+  });
+
+  it('reads an allocation hold without a known Machine as in use', () => {
+    expect(state({ ...READY, available: F('Held', 'the holder is Allocation') })).toMatchObject({ key: 'in-use', reason: 'Allocated to a Machine.' });
+    expect(state({ ...READY, available: F('Held', 'the holder is Allocation'), bindingUnknown: true })).toMatchObject({ key: 'in-use', reason: 'Allocated to a Machine; allocations could not be read.' });
+  });
+
+  it.each([
+    ['Release', 'busy', 'Releasing'],
+    ['Service', 'busy', 'In service'],
+    ['None', 'busy', 'Busy'],
+    ['Retired', 'retired', 'Retired'],
+    ['Somethingelse', 'busy', 'Busy'],
+  ])('reads other holders by what holds the server: %s', (holder, key, label) => {
+    expect(state({ ...READY, available: F('Held', `the holder is ${holder}`) })).toMatchObject({ key, label, tone: 'neutral' });
+  });
+
+  it.each([
+    ['DeviceUnidentified', 'not-ready', 'Record its serial number and system UUID'],
+    ['DeviceReplaced', 'not-ready', 'Register the new Device'],
+    ['NotCommissioned', 'not-ready', 'Commission the server'],
+    ['CommissioningFailed', 'unhealthy', 'Check the commissioning result, then commission again'],
+    ['NoCurrentPlan', 'not-ready', 'Approve a commissioning plan for it'],
+    ['PlanAmbiguous', 'not-ready', 'Leave one plan that applies'],
+    ['PlanChanged', 'not-ready', 'Commission the server again'],
+  ])('explains Prepared False (%s) with a next step', (reason, key, next) => {
+    const view = state({ allocationPolicy: 'Disabled', prepared: F(reason), healthy: F('NotPrepared'), available: F('NotHealthy') });
+    expect(view).toMatchObject({ key, next });
+    expect(view.reason).toMatch(/^[A-Z].*\.$/);
+    expect(view.reason).not.toMatch(/Prepared|NotPrepared|NotHealthy/);
+  });
+
+  it.each([
+    ['DiscoveryNotCurrent', 'Retry discovery'],
+    ['IdentityChanged', 'Check the hardware, then commission again'],
+  ])('reads Healthy False (%s) as unhealthy in red', (reason, next) => {
+    expect(state({ ...READY, healthy: F(reason), available: F('NotHealthy') })).toMatchObject({ key: 'unhealthy', label: 'Unhealthy', tone: 'fault', next });
+  });
+
+  it.each([
+    ['CustodyMissing', 'not-ready', 'Not ready', undefined],
+    ['AllocationDisabled', 'disabled', 'Disabled', 'Enable allocation'],
+    ['DeviceNotActive', 'retired', 'Not active', undefined],
+    ['IdentityConflict', 'not-ready', 'Duplicate', 'Resolve the duplicate Device'],
+    ['CleaningPolicyUnresolved', 'not-ready', 'Not ready', 'Set a cleaning policy that exists'],
+  ])('explains Available False (%s)', (reason, key, label, next) => {
+    const view = state({ ...READY, available: F(reason) });
+    expect(view).toMatchObject({ key, label });
+    expect(view.next).toBe(next);
+  });
+
+  it('reads an unchecked cleaning policy as unknown, not free', () => {
+    expect(state({ ...READY, available: { state: 'Unknown', reason: 'CleaningPolicyUnknown' } })).toMatchObject({ key: 'unknown', tone: 'attention', reason: 'Its cleaning policy could not be checked.' });
+  });
+
+  it('never reads unreported or partly reported conditions as available', () => {
+    expect(state({ allocationPolicy: 'Disabled' })).toMatchObject({ key: 'unknown', reason: 'Fleet has not checked this server yet.', raw: 'Prepared Unknown · Healthy Unknown · Available Unknown' });
+    expect(state({ ...READY, healthy: { state: 'Unknown' }, available: T('Available') })).toMatchObject({ key: 'unknown' });
+    expect(state({ ...READY, available: { state: 'Unknown' } })).toMatchObject({ key: 'unknown' });
+  });
+
+  it('reads Available True on Disabled capacity as disabled', () => {
+    expect(state({ ...READY, allocationPolicy: 'Disabled', available: T('Available') })).toMatchObject({ key: 'disabled' });
+  });
+
+  it('names a reason it has no wording for rather than hiding it', () => {
+    expect(state({ ...READY, available: F('SomethingNew') }).reason).toBe('Fleet reports the server cannot be allocated (SomethingNew).');
+    expect(state({ ...READY, healthy: F('SomethingNew') }).reason).toBe('Fleet reports the server is unhealthy (SomethingNew).');
+    expect(state({ prepared: F('SomethingNew') }).reason).toBe('Fleet reports the server is not prepared (SomethingNew).');
+  });
+
+  it('has wording for every reason the capacity projector writes', () => {
+    // Read the Go source so a new reason fails here until it has words.
+    const source = readFileSync('../../internal/custody/capacity.go', 'utf8');
+    const written = [...source.matchAll(/\b(?:no|condition)\(Condition(Prepared|Healthy|Available),\s*(?:metav1\.Condition\w+,\s*)?(?:"(\w+)"|Reason(\w+))/g)]
+      .map(([, type, literal, constant]) => [type, literal ?? constant] as const);
+    expect(written.length).toBeGreaterThan(20);
+    for (const [type, reason] of written) {
+      expect(KNOWN_CAPACITY_REASONS[type as keyof typeof KNOWN_CAPACITY_REASONS], `${type} ${reason}`).toContain(reason);
+    }
+  });
+});

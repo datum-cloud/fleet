@@ -7,18 +7,30 @@ mounts its pages under `/plugins/<slug>/`, with a **Bare Metal** item under
 Operations in the navigation. The page has four tabs:
 
 - **Capacity** (the mount root, where the nav item points) lists the
-  provider's MachineCapacities in every namespace. A verified host session can
+  provider's MachineCapacities in every namespace. A per-pool summary sits
+  above search and project, pool and state filters, held in the URL as `q`,
+  `project`, `pool`, `state` and `namespace`. Each row shows one state
+  (Available, Reserved, In use, Busy, Disabled, Retired, Not ready, Unhealthy
+  or Unknown) derived from its `Prepared`, `Healthy` and `Available`
+  conditions; the tooltip gives the reason, the next step and the raw
+  conditions. A verified host session can
   register an existing `default` Device as `device-<Device UID>` capacity.
+  The dialog lists only servers (Devices with a BMC endpoint) that no
+  capacity names yet, registrable ones first, searchable by name, site and
+  model; the rest say what to fix. Staff pick an existing pool or name a new
+  one, written as the `fleet.datumapis.com/capacity-pool` label.
   Selection retains the exact Device UID/resourceVersion; the named reference
   is immutable. Registration is Disabled/Retain with cleaning explicitly
   unconfigured, without class assignment, allocation, preparation or positive
   readiness. The capacity name is derived from the Device UID, so a Device
-  backs at most one capacity. Devices sharing a hardware alias are marked
-  Conflicting. The server enforces permissions and checks live Devices for
+  backs at most one capacity. The server enforces permissions and checks live Devices for
   duplicates. Unknown completion blocks retries in the form and never deletes
   capacity to roll back. See the [registration contract](../../docs/development/inventory-capacity-registration.md).
-  **Reserve** on a row opens a picker of the projects that consume Metal now
-  and writes `spec.reservedFor`, or clears it. The table shows the project
+  Each row's menu offers **Reserve**, **Change reservation** or **Release
+  reservation** where they apply, which write `spec.reservedFor` or clear it,
+  and Delete. A server a Machine uses can be reserved only for that Machine's
+  project; unhealthy, not ready, retired and unknown servers cannot be
+  reserved. The table shows the project
   each capacity is reserved for and the Machine bound to it, read from the
   provider's MachineAllocations; a staff member who cannot list them sees `?`.
   A row is named by its Device's display name and links to the Device; projects
@@ -32,15 +44,16 @@ Operations in the navigation. The page has four tabs:
   profile can't be changed after it is created, so there is no edit.
 - **Offerings** (`offerings`) lists the provider's MachineOfferings
   (`provider.metal.datumapis.com`) by display name: the pool that serves each,
-  with live available / in-pool counts, its profiles and its access. Create
+  as "n of m free" (available plus reserved), its profiles and what consumers
+  may do (power, console), or nothing. Create
   and Edit set the display name, profiles, pool and power control; custom
   profiles and console access stay off on create and are left as they are on
   edit. An edit is a merge patch guarded by the version read. Below them,
   **Assignments** lists every MachineOfferingAssignment: the offering, who has
   it (All consumer projects, or "organization / project"), its profiles (All,
-  or the selected ones), its state, and one status badge from its `Accepted`,
-  `Revoked` and `Published` conditions and delivery counts, with the reason as
-  the tooltip. **Assign** on an offering picks all consumers or a project from
+  or the selected ones), and one plain status badge from its `Accepted`,
+  `Revoked` and `Published` conditions, `spec.state` and delivery counts,
+  with the reason and raw condition as the tooltip. **Assign** on an offering picks all consumers or a project from
   the Reserve dialog's picker, and all or some of the offering's profiles.
   Rows change profiles, suspend or resume (`spec.state`), or delete; the
   offering and audience are immutable, so nothing edits them. An assignment
@@ -87,7 +100,9 @@ of them. The Capacity page shows the Machine bound to each server from
 the six physical kinds and observational Sites in `fleet.datumapis.com`, which
 `fleet.datumapis.com-inventory-viewer` grants; metal roles grant no inventory
 access. Capacity registration additionally requires current named Device read
-permission. Fixture builds cannot register capacity. Errors show inside the create dialog,
+permission and list access to MachineCapacities, Sites, Racks and
+DeviceClaims in `default`; without the capacity list it is blocked, and
+without the others servers show no site. Fixture builds cannot register capacity. Errors show inside the create dialog,
 because staff-portal does not share its toast module with plugins.
 
 This started as the MVP from [#17](https://github.com/datum-cloud/fleet/issues/17).

@@ -1,47 +1,160 @@
 import { chooseValue, selectOptions } from '../test/field-select';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, Outlet, RouterProvider } from 'react-router';
-import { CreateCapacityDialog } from '../components/create-capacity-dialog';
-import type { Device } from '../../../shared/fleet-api';
+import { CreateCapacityDialog, type InitialDevice } from '../components/create-capacity-dialog';
+import type { Device, MachineCapacity, PhysicalRecord } from '../../../shared/fleet-api';
 
-const device: Device = { metadata: { name: 'server-a', namespace: 'default', uid: 'device-1', resourceVersion: '1' }, spec: { claimRef: { name: 'plan' }, identity: { model: 'test', serial: 'serial', systemUUID: '11111111-1111-1111-1111-111111111111' } } };
+const BMC = { endpoint: 'https://192.0.2.10:443' };
+const device: Device = { metadata: { name: 'server-a', namespace: 'default', uid: 'device-1', resourceVersion: '1' }, spec: { claimRef: { name: 'plan' }, bmc: BMC, identity: { model: 'test', serial: 'serial', systemUUID: '11111111-1111-1111-1111-111111111111' } } };
+const registeredCapacity = (name: string, uid: string, pool = 'general-metal'): MachineCapacity => ({ metadata: { name: `device-${uid}`, namespace: 'default', labels: { 'fleet.datumapis.com/capacity-pool': pool } }, spec: { deviceRef: { name }, allocationPolicy: 'Disabled', cleaningPolicyRef: { name: '' }, reclaimPolicy: 'Retain' } });
 const fetcher = vi.fn<typeof fetch>();
+
+interface World { devices?: Device[]; capacities?: MachineCapacity[]; sites?: PhysicalRecord[]; current?: Device; capacitiesDenied?: boolean }
+
+function serve({ devices = [device], capacities = [registeredCapacity('server-z', 'device-z')], sites = [], current, capacitiesDenied }: World = {}) {
+  fetcher.mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.includes('selfsubjectaccessreviews')) return Response.json({ data: { status: { allowed: true } } });
+    if (init?.method === 'POST') { const body = JSON.parse(String(init.body)); return Response.json({ data: { ...body, metadata: { ...body.metadata, uid: 'capacity-1' } } }); }
+    if (url.endsWith('/devices')) return Response.json({ data: { items: devices } });
+    if (url.includes('/machinecapacities?')) return capacitiesDenied ? Response.json({ error: 'forbidden' }, { status: 403 }) : Response.json({ data: { items: capacities } });
+    if (url.includes('/sites?')) return Response.json({ data: { items: sites } });
+    if (url.includes('?')) return Response.json({ data: { items: [] } });
+    const name = url.split('/').pop();
+    return Response.json({ data: current ?? devices.find(item => item.metadata.name === name) ?? device });
+  });
+}
+
 beforeEach(() => {
   fetcher.mockReset(); vi.stubGlobal('fetch', fetcher);
-  fetcher.mockImplementation(async (input, init) => {
-    if (String(input).includes('selfsubjectaccessreviews')) return Response.json({ data: { status: { allowed: true } } });
-    if (init?.method === 'POST') { const body = JSON.parse(String(init.body)); return Response.json({ data: { ...body, metadata: { ...body.metadata, uid: 'capacity-1' } } }); }
-    return Response.json({ data: String(input).endsWith('/devices') ? { items: [device] } : device });
-  });
+  serve();
 });
 
-async function openForm(onRegistered = vi.fn()) {
-  const router = createMemoryRouter([{ id: 'layouts/milo.layout', path: '/', loader: () => ({ user: { metadata: { uid: 'operator-1' } } }), element: <Outlet />, children: [{ index: true, element: <CreateCapacityDialog onRegistered={onRegistered} /> }] }]);
+function renderDialog(onRegistered = vi.fn(), initialDevice?: InitialDevice) {
+  const router = createMemoryRouter([{ id: 'layouts/milo.layout', path: '/', loader: () => ({ user: { metadata: { uid: 'operator-1' } } }), element: <Outlet />, children: [{ index: true, element: <CreateCapacityDialog onRegistered={onRegistered} initialDevice={initialDevice} /> }] }]);
   render(<RouterProvider router={router} />);
-  const trigger = await screen.findByRole('button', { name: 'Register capacity' });
-  await waitFor(() => expect(trigger).toBeEnabled()); fireEvent.click(trigger);
-  // The Select's hidden form select gains an option once the Devices load; opening the Select inside waitFor would loop on its own DOM changes.
-  await waitFor(() => expect(document.querySelector('select[aria-hidden="true"] option[value="device-1"]')).not.toBeNull());
-  expect(selectOptions(screen.getByLabelText('Device')).map(option => option.text)).toContain('server-a');
-  chooseValue(screen.getByLabelText('Device'), 'device-1');
   return router;
 }
 
-it('registers the selected incarnation through a real host session fence', async () => {
+async function openDialog(onRegistered = vi.fn(), initialDevice?: InitialDevice) {
+  renderDialog(onRegistered, initialDevice);
+  const trigger = await screen.findByRole('button', { name: 'Register capacity' });
+  await waitFor(() => expect(trigger).toBeEnabled()); fireEvent.click(trigger);
+  return within(await screen.findByTestId('fleet-plugin-register-devices'));
+}
+
+/** Each listed server as the reader sees it: its accessible name and whether it can be chosen. */
+function listed(list: ReturnType<typeof within>): [string | null, boolean][] {
+  return list.queryAllByRole('radio').map((radio: HTMLElement): [string | null, boolean] => [radio.getAttribute('aria-label'), !radio.hasAttribute('disabled')]);
+}
+
+async function openForm(onRegistered = vi.fn()) {
+  const list = await openDialog(onRegistered);
+  fireEvent.click(list.getByRole('radio', { name: 'server-a' }));
+  // The only existing pool is chosen for the reader.
+  await waitFor(() => expect(screen.getByLabelText('Pool')).toHaveTextContent('general-metal'));
+  return list;
+}
+
+it('registers the chosen server into the chosen pool through a real host session fence, saying what that does', async () => {
   const onRegistered = vi.fn();
   await openForm(onRegistered);
-  expect(screen.getByRole('dialog')).toHaveTextContent('Creates a Disabled/Retain MachineCapacity from an Active Device in default.');
-  expect(screen.getByRole('dialog')).not.toHaveTextContent('Physical inventory records only');
-  fireEvent.click(screen.getByRole('button', { name: 'Register Disabled capacity' }));
+  expect(screen.getByRole('dialog')).not.toHaveTextContent('Disabled/Retain');
+  expect(screen.getByTestId('fleet-plugin-register-effect')).toHaveTextContent('Adds server-a to general-metal, not for sale until allocation is enabled. Nothing on the server changes.');
+  fireEvent.click(screen.getByRole('button', { name: 'Register' }));
   await waitFor(() => expect(onRegistered).toHaveBeenCalledTimes(1));
-  expect(fetcher.mock.calls.filter(([url, init]) => String(url).includes('machinecapacities?') && init?.method === 'POST')).toHaveLength(1);
+  const writes = fetcher.mock.calls.filter(([url, init]) => String(url).includes('machinecapacities?') && init?.method === 'POST');
+  expect(writes).toHaveLength(1);
+  expect(JSON.parse(String(writes[0][1]!.body)).metadata.labels).toEqual({ 'fleet.datumapis.com/capacity-pool': 'general-metal' });
   expect(screen.queryByRole('checkbox')).toBeNull();
+});
+
+it('registers into a new pool typed by name', async () => {
+  const onRegistered = vi.fn();
+  await openForm(onRegistered);
+  chooseValue(screen.getByLabelText('Pool'), 'new pool');
+  const name = screen.getByLabelText('New pool name');
+  fireEvent.change(name, { target: { value: 'bad pool!' } });
+  expect(screen.getByRole('button', { name: 'Register' })).toBeDisabled();
+  fireEvent.change(name, { target: { value: 'edge-metal' } });
+  expect(screen.getByTestId('fleet-plugin-register-effect')).toHaveTextContent('Adds server-a to edge-metal');
+  fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+  await waitFor(() => expect(onRegistered).toHaveBeenCalledTimes(1));
+  const [, init] = fetcher.mock.calls.find(([url, init]) => String(url).includes('machinecapacities') && init?.method === 'POST')!;
+  expect(JSON.parse(String(init!.body)).metadata.labels).toEqual({ 'fleet.datumapis.com/capacity-pool': 'edge-metal' });
+});
+
+it('lists only servers no capacity names, registrable first, each blocked one with what to do', async () => {
+  const server = (name: string, uid: string, identity: Partial<Device['spec']['identity']> = {}, extra: Partial<Device['spec']> = {}): Device => ({
+    metadata: { name, namespace: 'default', uid, resourceVersion: '1' },
+    spec: { claimRef: { name: 'plan' }, bmc: BMC, identity: { model: 'Example 1U', serial: `serial-${uid}`, systemUUID: `${uid.slice(-1).repeat(8)}-1111-1111-1111-111111111111`, ...identity }, ...extra },
+  });
+  const pdu: Device = { metadata: { name: 'pdu-a01', namespace: 'default', uid: 'pdu-1', resourceVersion: '1' }, spec: { claimRef: { name: 'plan' }, identity: { model: 'Example PDU', serial: 'pdu-serial', systemUUID: '99999999-1111-1111-1111-111111111111' } } };
+  serve({
+    devices: [
+      server('srv-10', 'device-a'),
+      server('srv-02', 'device-b', { serial: undefined }),
+      server('srv-01', 'device-c', { systemUUID: undefined }),
+      server('srv-03', 'device-d'),
+      server('srv-04', 'device-e', {}, { lifecycle: 'Decommissioning' }),
+      server('srv-already', 'device-f'),
+      pdu,
+    ],
+    capacities: [registeredCapacity('srv-already', 'device-f')],
+  });
+  const list = await openDialog();
+  expect(listed(list)).toEqual([
+    ['srv-03', true],
+    ['srv-10', true],
+    ['srv-01: Record its system UUID', false],
+    ['srv-02: Record its serial number', false],
+    ['srv-04: Set the Device Active (it is Decommissioning)', false],
+  ]);
+  expect(list.queryByText('pdu-a01')).toBeNull();
+  expect(list.queryByText('srv-already')).toBeNull();
+});
+
+it('searches servers by name, site and model', async () => {
+  const site: PhysicalRecord = { kind: 'Site', metadata: { name: 'example-site', namespace: 'default', uid: 'site-1' }, spec: { displayName: 'Example site', code: 'EX1', facilityRefs: [{ name: 'example-facility' }] } };
+  const placed: Device = { ...device, metadata: { ...device.metadata, name: 'server-b', uid: 'device-2' }, spec: { ...device.spec, identity: { ...device.spec.identity, model: 'Other 2U', serial: 'serial-b', systemUUID: '22222222-2222-2222-2222-222222222222' }, reportedPlacement: { revision: 1, observedAt: '2026-01-01T00:00:00Z', reason: 'test', reference: 'test', facilityRef: { name: 'example-facility' } } } };
+  serve({ devices: [device, placed], sites: [site] });
+  const list = await openDialog();
+  await waitFor(() => expect(list.getByText('EX1 · Other 2U')).toBeInTheDocument());
+  const search = screen.getByRole('searchbox', { name: 'Search servers by name, site or model' });
+  for (const [term, names] of [['ex1', ['server-b']], ['other 2u', ['server-b']], ['server-a', ['server-a']], ['nothing', []]] as const) {
+    fireEvent.change(search, { target: { value: term } });
+    expect(listed(list).map(([name]) => name)).toEqual(names);
+  }
+  expect(list.getByText('No server matches.')).toBeInTheDocument();
+});
+
+it('preselects the Device a Device page passes, or searches for it when it cannot be registered yet', async () => {
+  await openDialog(vi.fn(), { namespace: 'default', name: 'server-a' });
+  await waitFor(() => expect(screen.getByRole('radio', { name: 'server-a' })).toHaveAttribute('data-state', 'checked'));
+});
+
+it('shows a blocked preselected Device with what is missing', async () => {
+  const partial: Device = { ...device, spec: { ...device.spec, identity: { model: 'test', serial: 'serial' } } };
+  serve({ devices: [partial, { ...device, metadata: { ...device.metadata, name: 'server-c', uid: 'device-3' }, spec: { ...device.spec, identity: { ...device.spec.identity, serial: 'serial-c', systemUUID: '33333333-3333-3333-3333-333333333333' } } }] });
+  const list = await openDialog(vi.fn(), { namespace: 'default', name: 'server-a' });
+  await waitFor(() => expect(screen.getByRole('searchbox', { name: /Search servers/ })).toHaveValue('server-a'));
+  expect(listed(list)).toEqual([['server-a: Record its system UUID', false]]);
+});
+
+it('blocks registration when registered capacity cannot be read', async () => {
+  serve({ capacitiesDenied: true });
+  renderDialog();
+  const trigger = await screen.findByRole('button', { name: 'Register capacity' });
+  await waitFor(() => expect(trigger).toBeEnabled()); fireEvent.click(trigger);
+  expect(await screen.findByText('Registered servers could not be read. Registration is blocked.')).toBeInTheDocument();
+  expect(screen.queryByTestId('fleet-plugin-register-devices')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Register' })).toBeDisabled();
 });
 
 it('leaves no message beside the trigger after a confirmed registration', async () => {
   await openForm();
-  fireEvent.click(screen.getByRole('button', { name: 'Register Disabled capacity' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Register' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.queryByText(/Registered device-device-1/)).toBeNull();
@@ -49,8 +162,7 @@ it('leaves no message beside the trigger after a confirmed registration', async 
 
 it('gives a denied trigger its reason as a tooltip, not page text', async () => {
   fetcher.mockImplementation(async () => Response.json({ data: { status: { allowed: false } } }));
-  const router = createMemoryRouter([{ id: 'layouts/milo.layout', path: '/', loader: () => ({ user: { metadata: { uid: 'operator-1' } } }), element: <Outlet />, children: [{ index: true, element: <CreateCapacityDialog /> }] }]);
-  render(<RouterProvider router={router} />);
+  renderDialog();
   const trigger = await screen.findByRole('button', { name: 'Register capacity' });
   await waitFor(() => expect(trigger).toHaveAccessibleDescription('Registration denied or unavailable for this session.'));
   expect(trigger).toBeDisabled();
@@ -62,8 +174,8 @@ it('visible blur/focus is a no-op for the selected baseline and draft', async ()
   await openForm();
   const before = fetcher.mock.calls.length;
   fireEvent(window, new Event('blur')); fireEvent(window, new Event('focus'));
-  expect(screen.getByText('device-device-1')).toBeInTheDocument();
-  expect(screen.getByLabelText('Device')).toHaveTextContent('server-a');
+  expect(screen.getByRole('radio', { name: 'server-a' })).toHaveAttribute('data-state', 'checked');
+  expect(screen.getByTestId('fleet-plugin-register-effect')).toHaveAttribute('title', expect.stringContaining('device-device-1'));
   expect(fetcher.mock.calls).toHaveLength(before);
 });
 
@@ -74,71 +186,53 @@ it('keeps unknown completion in the form and prevents retry and rollback', async
     if (init?.method === 'POST') throw new Error('network lost');
     return Response.json({ data: device });
   });
-  fireEvent.click(screen.getByRole('button', { name: 'Register Disabled capacity' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Register' }));
   expect(await screen.findByText(/Check whether capacity device-device-1 exists/)).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Register Disabled capacity' })).toBeDisabled();
-  expect(screen.getByLabelText('Device')).toHaveTextContent('server-a');
+  expect(screen.getByRole('button', { name: 'Register' })).toBeDisabled();
+  expect(screen.getByRole('radio', { name: 'server-a' })).toHaveAttribute('data-state', 'checked');
   expect(fetcher.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
 });
 
-it('lists ineligible Devices, including one without a uid, as disabled choices with their reason', async () => {
+it('lists a Device without a uid as a disabled choice', async () => {
   const unidentified: Device = { metadata: { name: 'server-b', namespace: 'default' }, spec: { ...device.spec, identity: { model: 'test', serial: 'serial-b', systemUUID: '22222222-2222-2222-2222-222222222222' } } };
-  fetcher.mockImplementation(async input => {
-    if (String(input).includes('selfsubjectaccessreviews')) return Response.json({ data: { status: { allowed: true } } });
-    return Response.json({ data: { items: [device, unidentified] } });
-  });
-  render(<RouterProvider router={createMemoryRouter([{ id: 'layouts/milo.layout', path: '/', loader: () => ({ user: { metadata: { uid: 'operator-1' } } }), element: <Outlet />, children: [{ index: true, element: <CreateCapacityDialog /> }] }])} />);
-  const trigger = await screen.findByRole('button', { name: 'Register capacity' });
-  await waitFor(() => expect(trigger).toBeEnabled()); fireEvent.click(trigger);
-  await waitFor(() => expect(document.querySelector('select[aria-hidden="true"] option[value="device-1"]')).not.toBeNull());
-  const options = selectOptions(screen.getByLabelText('Device'));
-  expect(options.map(option => [option.text, option.disabled])).toEqual([['server-a', false], ['server-b — Device incarnation is unavailable or deleting', true]]);
-  expect(screen.getByLabelText('Device')).toHaveTextContent('Choose an existing Device');
+  serve({ devices: [device, unidentified] });
+  const list = await openDialog();
+  expect(listed(list)).toEqual([['server-a', true], ['server-b: Reload inventory: the Device record is incomplete', false]]);
+  expect(screen.getByRole('button', { name: 'Register' })).toBeDisabled();
 });
 
-it('lists Devices by display name, with the record name as the tooltip, and registers by record name', async () => {
+it('lists servers by display name, with the record name as the tooltip, and registers by record name', async () => {
   const named: Device = { ...device, metadata: { ...device.metadata, name: 'importer-0123456789abcdef0123' }, spec: { ...device.spec, displayName: 'Example server 01' } };
-  fetcher.mockImplementation(async (input, init) => {
-    if (String(input).includes('selfsubjectaccessreviews')) return Response.json({ data: { status: { allowed: true } } });
-    if (init?.method === 'POST') { const body = JSON.parse(String(init.body)); return Response.json({ data: { ...body, metadata: { ...body.metadata, uid: 'capacity-1' } } }); }
-    return Response.json({ data: String(input).endsWith('/devices') ? { items: [named] } : named });
-  });
+  serve({ devices: [named] });
   const onRegistered = vi.fn();
-  render(<RouterProvider router={createMemoryRouter([{ id: 'layouts/milo.layout', path: '/', loader: () => ({ user: { metadata: { uid: 'operator-1' } } }), element: <Outlet />, children: [{ index: true, element: <CreateCapacityDialog onRegistered={onRegistered} /> }] }])} />);
-  const trigger = await screen.findByRole('button', { name: 'Register capacity' });
-  await waitFor(() => expect(trigger).toBeEnabled()); fireEvent.click(trigger);
-  await waitFor(() => expect(document.querySelector('select[aria-hidden="true"] option[value="device-1"]')).not.toBeNull());
-  expect(selectOptions(screen.getByLabelText('Device')).map(option => [option.text, option.title])).toEqual([['Example server 01', 'importer-0123456789abcdef0123']]);
-  chooseValue(screen.getByLabelText('Device'), 'device-1');
-  fireEvent.click(screen.getByRole('button', { name: 'Register Disabled capacity' }));
+  const list = await openDialog(onRegistered);
+  const radio = list.getByRole('radio', { name: 'Example server 01' });
+  expect(radio.closest('label')).toHaveAttribute('title', 'importer-0123456789abcdef0123');
+  fireEvent.click(radio);
+  await waitFor(() => expect(screen.getByLabelText('Pool')).toHaveTextContent('general-metal'));
+  fireEvent.click(screen.getByRole('button', { name: 'Register' }));
   await waitFor(() => expect(onRegistered).toHaveBeenCalledTimes(1));
   const [, init] = fetcher.mock.calls.find(([url, init]) => String(url).includes('machinecapacities') && init?.method === 'POST')!;
   expect(JSON.parse(String(init!.body)).spec.deviceRef).toEqual({ name: 'importer-0123456789abcdef0123' });
 });
 
-it('adds the record name to Devices that share a display name, and registers the one chosen', async () => {
+it('adds the record name to servers that share a display name, and registers the one chosen', async () => {
   const alike = (name: string, uid: string, serial: string): Device => ({ ...device, metadata: { ...device.metadata, name, uid }, spec: { ...device.spec, displayName: 'Example server 01', identity: { ...device.spec.identity, serial, systemUUID: `${uid.slice(-1).repeat(8)}-1111-1111-1111-111111111111` } } });
   const first = alike('example-server-a', 'device-1', 'serial-a');
   const second = alike('example-server-b', 'device-2', 'serial-b');
   const distinct: Device = { ...device, metadata: { ...device.metadata, name: 'example-server-c', uid: 'device-3' }, spec: { ...device.spec, displayName: 'Example server 03', identity: { ...device.spec.identity, serial: 'serial-c', systemUUID: '33333333-3333-3333-3333-333333333333' } } };
-  fetcher.mockImplementation(async (input, init) => {
-    if (String(input).includes('selfsubjectaccessreviews')) return Response.json({ data: { status: { allowed: true } } });
-    if (init?.method === 'POST') { const body = JSON.parse(String(init.body)); return Response.json({ data: { ...body, metadata: { ...body.metadata, uid: 'capacity-1' } } }); }
-    return Response.json({ data: String(input).endsWith('/devices') ? { items: [first, second, distinct] } : second });
-  });
+  serve({ devices: [first, second, distinct] });
   const onRegistered = vi.fn();
-  render(<RouterProvider router={createMemoryRouter([{ id: 'layouts/milo.layout', path: '/', loader: () => ({ user: { metadata: { uid: 'operator-1' } } }), element: <Outlet />, children: [{ index: true, element: <CreateCapacityDialog onRegistered={onRegistered} /> }] }])} />);
-  const trigger = await screen.findByRole('button', { name: 'Register capacity' });
-  await waitFor(() => expect(trigger).toBeEnabled()); fireEvent.click(trigger);
-  await waitFor(() => expect(document.querySelector('select[aria-hidden="true"] option[value="device-2"]')).not.toBeNull());
-  expect(selectOptions(screen.getByLabelText('Device')).map(option => [option.value, option.text, option.disabled])).toEqual([
-    ['device-1', 'Example server 01 · example-server-a', false],
-    ['device-2', 'Example server 01 · example-server-b', false],
-    ['device-3', 'Example server 03', false],
+  const list = await openDialog(onRegistered);
+  expect(listed(list)).toEqual([
+    ['Example server 01 · example-server-a', true],
+    ['Example server 01 · example-server-b', true],
+    ['Example server 03', true],
   ]);
-  chooseValue(screen.getByLabelText('Device'), 'device-2');
-  expect(screen.getByLabelText('Device')).toHaveTextContent('Example server 01 · example-server-b');
-  fireEvent.click(screen.getByRole('button', { name: 'Register Disabled capacity' }));
+  fireEvent.click(list.getByRole('radio', { name: 'Example server 01 · example-server-b' }));
+  await waitFor(() => expect(screen.getByLabelText('Pool')).toHaveTextContent('general-metal'));
+  expect(selectOptions(screen.getByLabelText('Pool')).map(option => option.text)).toEqual(['general-metal', 'New pool…']);
+  fireEvent.click(screen.getByRole('button', { name: 'Register' }));
   await waitFor(() => expect(onRegistered).toHaveBeenCalledTimes(1));
   const [, init] = fetcher.mock.calls.find(([url, init]) => String(url).includes('machinecapacities') && init?.method === 'POST')!;
   expect(JSON.parse(String(init!.body)).spec.deviceRef).toEqual({ name: 'example-server-b' });

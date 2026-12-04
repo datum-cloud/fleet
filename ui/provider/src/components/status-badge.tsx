@@ -1,4 +1,6 @@
+import type { CapacityStateView, CapacityTone } from '../lib/capacity-state';
 import { Badge } from '@datum-cloud/datum-ui/badge';
+import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 
 export type BadgeType = 'success' | 'warning' | 'danger' | 'muted';
 
@@ -23,5 +25,34 @@ export function StatusBadge({ type, children }: { type: BadgeType; children: Rea
     <Badge className={`inline-flex w-fit items-center ${STATUS_BADGE_CLASS} ${TONE_CLASS[type]}`}>
       {children}
     </Badge>
+  );
+}
+
+/** The badge colour of each capacity tone: in use and reserved stay grey. */
+export const CAPACITY_TONE_BADGE: Record<CapacityTone, BadgeType> = {
+  positive: 'success',
+  neutral: 'muted',
+  attention: 'warning',
+  fault: 'danger',
+};
+
+/**
+ * A server's state as a badge. The tooltip reads the reason, then the next
+ * step, then the conditions as Fleet wrote them.
+ */
+export function CapacityStateBadge({ state }: { state: CapacityStateView }) {
+  const message = (
+    <span className="fleet-state-tooltip">
+      <span>{state.reason}</span>
+      {state.next && <span>Next: {state.next}</span>}
+      <span className="fleet-state-raw">{state.raw}</span>
+    </span>
+  );
+  return (
+    <Tooltip message={message}>
+      <span className="fleet-state-badge" data-state={state.key} data-tone={state.tone} aria-label={`${state.label}: ${state.reason}${state.next ? ` Next: ${state.next}.` : ''}`}>
+        <StatusBadge type={CAPACITY_TONE_BADGE[state.tone]}>{state.label}</StatusBadge>
+      </span>
+    </Tooltip>
   );
 }

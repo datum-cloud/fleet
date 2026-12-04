@@ -1,0 +1,28 @@
+/* Capacity tab: the per-pool summary line, the filter row and the state tooltip. */
+.fleet-capacity-summary { display:flex; flex-direction:column; gap:4px; margin:0; padding:0; list-style:none; font-size:13px; }
+.fleet-capacity-summary li { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px; }
+.fleet-capacity-summary button { background:none; border:0; padding:0; color:var(--muted-foreground); cursor:pointer; font:inherit; min-height:24px; }
+.fleet-capacity-summary button:hover { color:var(--foreground); text-decoration:underline; text-underline-offset:2px; }
+.fleet-capacity-summary button:focus-visible { outline:2px solid var(--ring); outline-offset:2px; border-radius:2px; }
+.fleet-capacity-summary .fleet-capacity-summary-pool { color:var(--foreground); font-weight:600; min-width:120px; text-align:left; justify-content:flex-start; }
+.fleet-capacity-summary [data-state="available"]:not([data-zero]) { color:var(--success, #15803d); font-weight:500; }
+.fleet-capacity-summary [data-state="unhealthy"] { color:var(--destructive); font-weight:500; }
+.fleet-capacity-toolbar .fleet-capacity-search { flex:1; max-width:none; min-width:200px; }
+.fleet-capacity-toolbar .field-select { width:180px; max-width:100%; }
+.fleet-state-badge { display:inline-flex; }
+.fleet-state-tooltip { display:flex; flex-direction:column; gap:2px; max-width:320px; }
+.fleet-state-raw { font-family:var(--font-mono, ui-monospace, monospace); font-size:11px; opacity:.75; }
+.fleet-device-picker { display:flex; flex-direction:column; gap:8px; }
+.fleet-device-picker-list { max-height:280px; overflow-y:auto; border:1px solid var(--border); border-radius:6px; margin:0; padding:0; list-style:none; }
+.fleet-device-picker-list li + li { border-top:1px solid var(--border); }
+.fleet-device-picker-list label { display:grid; grid-template-columns:auto minmax(0,1fr); gap:0 8px; align-items:start; padding:6px 10px; cursor:pointer; font-size:13px; min-height:44px; }
+.fleet-device-picker-list label[data-disabled] { cursor:default; }
+.fleet-device-picker-list label[data-disabled] .fleet-device-picker-name { color:var(--muted-foreground); }
+.fleet-device-picker-list input { margin-top:3px; }
+.fleet-device-picker-meta { grid-column:2; color:var(--muted-foreground); font-size:12px; }
+.fleet-device-picker-missing { grid-column:2; color:var(--warning, #b45309); font-size:12px; }
+.fleet-device-picker-list label:has([data-state="checked"]) { background:var(--accent); }
+.fleet-register-pool { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+.fleet-register-pool .field-select { width:220px; max-width:100%; }
+.fleet-register-effect { font-size:13px; }
+.fleet-device-picker-empty { padding:6px 10px; color:var(--muted-foreground); font-size:12px; margin:0; }

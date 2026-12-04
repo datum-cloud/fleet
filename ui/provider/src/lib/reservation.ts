@@ -1,6 +1,8 @@
 import type { Device, List, ObjectMeta } from '../../../shared/fleet-api';
 import { PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, platformFetch, proxyFetch, type ApiError } from './api';
 import { displayLabel, type Named } from './display-names';
+import type { CapacityStateView } from './capacity-state';
+import { FIXTURE_ALLOCATIONS, FIXTURE_PROJECTS } from './fixtures';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import type { MachineCapacity } from '../types';
 import { useMemo } from 'react';
@@ -48,7 +50,7 @@ export function activeCustomers(consumers: ServiceConsumer[]): string[] {
 }
 
 export async function customerProjects(): Promise<string[]> {
-  return USE_FIXTURES ? [] : activeCustomers(await listAll<ServiceConsumer>(`${CATALOG_API}/serviceconsumers`));
+  return USE_FIXTURES ? [...FIXTURE_PROJECTS] : activeCustomers(await listAll<ServiceConsumer>(`${CATALOG_API}/serviceconsumers`));
 }
 
 interface ProjectRecord { metadata: ObjectMeta; spec?: { ownerRef?: { kind?: string; name?: string } } }
@@ -78,18 +80,26 @@ async function fetchProjectLabel(name: string): Promise<string> {
  * Labels for the projects, by resource name: one cached read per project (and
  * its organization), never polled. A project that cannot be read, or has not
  * answered yet, keeps its resource name. The returned function changes only
- * when a label does, so callers can memoize on it.
+ * when a label does, so callers can memoize on it. `pending` is true while any
+ * label has not answered, so a picker can wait rather than show resource
+ * names that change a moment later.
  */
-export function useProjectLabels(names: (string | undefined)[]): (name: string) => string {
+export function useProjectLabelState(names: (string | undefined)[]): { label: (name: string) => string; pending: boolean } {
   const unique = [...new Set(names.filter((name): name is string => !!name))].sort();
   const results = useQueries({
     queries: unique.map((name) => ({ queryKey: [PLUGIN_ID, 'project-label', name], queryFn: () => fetchProjectLabel(name), staleTime: 5 * 60_000, retry: false })),
   });
   const entries = JSON.stringify(unique.map((name, index) => [name, results[index]?.data ?? name]));
-  return useMemo(() => {
+  const label = useMemo(() => {
     const labels = new Map<string, string>(JSON.parse(entries));
     return (name: string) => labels.get(name) ?? name;
   }, [entries]);
+  return { label, pending: results.some((result) => result.isPending) };
+}
+
+/** useProjectLabelState's label function alone. */
+export function useProjectLabels(names: (string | undefined)[]): (name: string) => string {
+  return useProjectLabelState(names).label;
 }
 
 async function capacityDevices(): Promise<Device[]> {
@@ -127,7 +137,7 @@ export interface AllocationRecord {
 }
 
 export async function allocationRecords(): Promise<AllocationRecord[]> {
-  return USE_FIXTURES ? [] : listAll<AllocationRecord>(`${METAL_API}/machineallocations`);
+  return USE_FIXTURES ? structuredClone(FIXTURE_ALLOCATIONS) : listAll<AllocationRecord>(`${METAL_API}/machineallocations`);
 }
 
 /**
@@ -145,6 +155,37 @@ export function withBinding(capacity: MachineCapacity, records?: AllocationRecor
   if (bound.length !== 1) return bound.length ? { ...capacity, bindingUnknown: true } : capacity;
   const { consumerRef, machineRef } = bound[0].spec;
   return { ...capacity, machine: machineRef.name, machineNamespace: machineRef.namespace, machineProject: consumerRef.name };
+}
+
+/**
+ * What the row menu offers for a server's reservation. A server that is
+ * unhealthy, not ready, retired or of unknown state cannot be reserved, nor
+ * one whose Machine cannot be named. A server in use can be reserved only for
+ * the project whose Machine uses it, and a reservation cannot move to another
+ * project while a Machine uses the server. Releasing a reservation is always
+ * offered: it narrows nothing.
+ */
+export interface ReservationActions {
+  reserve: boolean;
+  change: boolean;
+  release: boolean;
+  /** The only project the server can be reserved for, when a Machine uses it. */
+  only?: string;
+  /** Why reserving or changing is not offered. */
+  blocked?: string;
+}
+
+const NOT_RESERVABLE = new Set(['unhealthy', 'not-ready', 'retired', 'unknown']);
+
+export function reservationActions(capacity: Pick<MachineCapacity, 'reservedFor' | 'machine' | 'machineProject'>, state: Pick<CapacityStateView, 'key' | 'label' | 'reason'>): ReservationActions {
+  const inUse = state.key === 'in-use';
+  const blocked = NOT_RESERVABLE.has(state.key)
+    ? `${state.label}: ${state.reason}`
+    : inUse && !capacity.machineProject ? 'In use by a Machine that could not be read.' : undefined;
+  if (capacity.reservedFor) {
+    return { reserve: false, change: !blocked && !inUse, release: true, ...(blocked ? { blocked } : inUse && { blocked: `In use by ${capacity.machine}.` }) };
+  }
+  return { reserve: !blocked, change: false, release: false, ...(inUse && capacity.machineProject && { only: capacity.machineProject }), ...(blocked && { blocked }) };
 }
 
 /** Reserves the capacity for one project, or clears the reservation. */

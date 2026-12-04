@@ -1,6 +1,6 @@
-import { beforeEach, expect, it, vi } from 'vitest';
-import type { Device } from '../../../shared/fleet-api';
-import { capacityNameFor, registerCapacity, ineligibleReason, REGISTRATION_DEVICE_UID, REGISTRATION_DEVICE_VERSION, RegistrationUnknown } from './capacity-registration';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Device, DeviceClaim, MachineCapacity, PhysicalRecord } from '../../../shared/fleet-api';
+import { capacityNameFor, deviceSite, isRegistered, isServer, registerCapacity, ineligibleReason, registrationAction, registrationChoices, registrationPools, REGISTRATION_DEVICE_UID, REGISTRATION_DEVICE_VERSION, RegistrationUnknown, searchChoices } from './capacity-registration';
 import { InventoryOperationScope } from './inventory-operation';
 
 const device: Device = { metadata: { name: 'chosen-hardware', namespace: 'default', uid: 'device-1', resourceVersion: '7' }, spec: { claimRef: { name: 'installation' }, identity: { model: 'test', serial: 'serial-1', systemUUID: '11111111-1111-1111-1111-111111111111' } } };
@@ -82,4 +82,73 @@ it('registers only Active Devices and still counts Retired ones as conflicts', a
   expect(ineligibleReason(device, [device, retiredTwin])).toContain('Conflicting');
   await expect(registerCapacity({ ...device, spec: { ...device.spec, lifecycle: 'Decommissioning' } }, 'operation', new InventoryOperationScope().begin())).rejects.toThrow('only an Active Device');
   expect(transport).not.toHaveBeenCalled();
+});
+
+it('labels the capacity with the chosen pool, checks the receipt carries it, and refuses an invalid pool', async () => {
+  const result = await registerCapacity(device, 'operation-1', new InventoryOperationScope().begin(), 'general-metal');
+  expect(result.metadata.labels).toEqual({ 'fleet.datumapis.com/capacity-pool': 'general-metal' });
+  await expect(registerCapacity(device, 'operation-2', new InventoryOperationScope().begin(), 'bad pool')).rejects.toThrow('Pool name');
+  // A receipt without the label is not the requested binding.
+  transport.mockImplementation(async (input, init) => {
+    if (String(input).includes('selfsubjectaccessreviews')) return Response.json({ data: { status: { allowed: true } } });
+    if (init?.method === 'POST') { const body = JSON.parse(String(init.body)); return Response.json({ data: { ...body, metadata: { ...body.metadata, labels: {}, uid: 'capacity-1' } } }); }
+    return Response.json({ data: device });
+  });
+  await expect(registerCapacity(device, 'operation-3', new InventoryOperationScope().begin(), 'general-metal')).rejects.toBeInstanceOf(RegistrationUnknown);
+});
+
+describe('the register picker', () => {
+  const server = (name: string, uid: string, extra: Partial<Device['spec']> = {}): Device => ({ metadata: { name, namespace: 'default', uid, resourceVersion: '1' }, spec: { claimRef: { name: `plan-${name}` }, bmc: { endpoint: 'https://192.0.2.1:443' }, identity: { model: 'Example 1U', serial: `serial-${uid}`, systemUUID: `${uid.padStart(8, '0').slice(-8)}-1111-1111-1111-111111111111` }, ...extra } });
+  const capacityFor = (name: string, uid?: string): MachineCapacity => ({ metadata: { name: uid ? `device-${uid}` : `legacy-${name}`, namespace: 'default', labels: { 'fleet.datumapis.com/capacity-pool': 'general-metal' } }, spec: { deviceRef: { name }, allocationPolicy: 'Disabled', cleaningPolicyRef: { name: '' }, reclaimPolicy: 'Retain' } });
+
+  it('treats a Device with a management controller endpoint as a server', () => {
+    expect(isServer(server('srv', '1'))).toBe(true);
+    expect(isServer({ ...server('pdu', '2'), spec: { ...server('pdu', '2').spec, bmc: undefined } })).toBe(false);
+    expect(isServer({ ...server('panel', '3'), spec: { ...server('panel', '3').spec, bmc: { endpoint: ' ' } } })).toBe(false);
+  });
+
+  it('knows a Device is registered by the capacity that names it or the name derived from its UID', () => {
+    expect(isRegistered(server('srv', '1'), [capacityFor('srv')])).toBe(true);
+    expect(isRegistered(server('srv', '1'), [capacityFor('renamed', '1')])).toBe(true);
+    expect(isRegistered(server('srv', '1'), [capacityFor('other', '2')])).toBe(false);
+  });
+
+  it('phrases what is missing as the action that fixes it', () => {
+    const base = server('srv', '11111111');
+    expect(registrationAction(base)).toBeUndefined();
+    expect(registrationAction({ ...base, spec: { ...base.spec, identity: { model: 'x', unidentified: true } } })).toBe('Record its serial number and system UUID');
+    expect(registrationAction({ ...base, spec: { ...base.spec, identity: { model: 'x', serial: 'to be filled by o.e.m.', systemUUID: '11111111-1111-1111-1111-111111111111' } } })).toBe('Replace the placeholder serial number or system UUID');
+    const twin = { ...base, metadata: { ...base.metadata, name: 'twin', uid: 'other' } };
+    expect(registrationAction(base, [base, twin])).toBe('Resolve the duplicate Device that shares its identity');
+    expect(registrationAction({ ...base, metadata: { ...base.metadata, deletionTimestamp: '2026-01-01T00:00:00Z' } })).toBe('Wait: the Device is being deleted');
+  });
+
+  it('offers unregistered servers only, registrable ones first, each group by name in natural order', () => {
+    const devices = [server('srv-10', '10'), server('srv-9', '9'), server('srv-2', '2', { lifecycle: 'Retired' }), server('srv-1', '1'), { ...server('pdu-1', '5'), spec: { ...server('pdu-1', '5').spec, bmc: undefined } }];
+    const choices = registrationChoices(devices, [capacityFor('srv-1')]);
+    expect(choices.map(choice => [choice.label, choice.action])).toEqual([
+      ['srv-9', undefined],
+      ['srv-10', undefined],
+      ['srv-2', 'Set the Device Active (it is Retired)'],
+    ]);
+    expect(searchChoices(choices, 'SRV-1').map(choice => choice.label)).toEqual(['srv-10']);
+    expect(searchChoices(choices, 'example 1u')).toHaveLength(3);
+  });
+
+  it('finds a server’s site through its placement, its installation plan, or a rack', () => {
+    const site: PhysicalRecord = { kind: 'Site', metadata: { name: 'site-a', namespace: 'default' }, spec: { displayName: 'Example site', code: 'EX1', facilityRefs: [{ name: 'facility-a' }] } };
+    const rack: PhysicalRecord = { kind: 'Rack', metadata: { name: 'rack-a', namespace: 'default' }, spec: { displayName: 'Rack A', facilityRef: { name: 'facility-a' } } };
+    const claim = (name: string, placement: DeviceClaim['spec']['placement']): DeviceClaim => ({ metadata: { name, namespace: 'default' }, spec: { expectedIdentity: { model: 'x' }, lifecycle: 'Installation', placement } });
+    const records = { sites: [site], racks: [rack], claims: [claim('plan-by-rack', { scope: 'RackUnits', rackRef: { name: 'rack-a' } }), claim('plan-elsewhere', { scope: 'Facility', facilityRef: { name: 'facility-b' } })] };
+    expect(deviceSite(server('by-rack', '1'), records)?.spec.code).toBe('EX1');
+    expect(deviceSite(server('elsewhere', '2'), records)).toBeUndefined();
+    const reported = server('reported', '3', { reportedPlacement: { revision: 1, observedAt: '2026-01-01T00:00:00Z', reason: 'x', reference: 'x', facilityRef: { name: 'facility-a' } } });
+    expect(deviceSite(reported, records)?.metadata.name).toBe('site-a');
+    expect(registrationChoices([reported], [], records)[0]).toMatchObject({ site: 'EX1', model: 'Example 1U' });
+    expect(deviceSite(reported, undefined)).toBeUndefined();
+  });
+
+  it('lists the pools registered capacity carries', () => {
+    expect(registrationPools([capacityFor('a'), { ...capacityFor('b'), metadata: { name: 'b', labels: { 'fleet.datumapis.com/capacity-pool': 'edge' } } }, { ...capacityFor('c'), metadata: { name: 'c' } }])).toEqual(['edge', 'general-metal']);
+  });
 });

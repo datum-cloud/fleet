@@ -2,7 +2,7 @@ import MachineOfferingList from './machine-offering-list';
 import * as api from '../lib/api';
 import { ApiError } from '../lib/api';
 import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from '../lib/fixtures';
-import { chooseOption, openSelect } from '../test/field-select';
+import { chooseOption, openSelect, selectOptions } from '../test/field-select';
 import { toMachineCapacity, toMachineOffering, toMachineProfile, toOfferingAssignment, type OfferingAssignment } from '../types';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -141,10 +141,11 @@ describe('MachineOfferingList', () => {
     renderPage();
     const tr = offeringRow();
     expect(within(tr).getByText('general-purpose-24c-128g')).toBeInTheDocument();
-    expect(within(tr).getByText('Power')).toBeInTheDocument();
+    expect(within(tr).getByText('Power on/off')).toBeInTheDocument();
     expect(within(tr).queryByText('standard-metal')).toBeNull();
-    const pool = within(tr).getByRole('link', { name: 'central-metal: 1 available of 3 in pool central-metal (fleet-provider)' });
-    expect(pool).toHaveTextContent('central-metal · 1/3');
+    // Free counts reserved servers too: no Machine holds them.
+    const pool = within(tr).getByRole('link', { name: 'central-metal: 1 available and 1 reserved of 8 in pool central-metal (fleet-provider)' });
+    expect(pool).toHaveTextContent('central-metal · 2 of 8 free');
     expect(pool).toHaveAttribute('href', '/plugins/metal-datumapis-com?namespace=fleet-provider&pool=central-metal');
   });
 
@@ -160,22 +161,26 @@ describe('MachineOfferingList', () => {
     const all = assignmentRow('All consumer projects');
     expect(within(all).getByText('Standard metal')).toBeInTheDocument();
     expect(within(all).getByText('All')).toBeInTheDocument();
-    expect(within(all).getByText('Active')).toBeInTheDocument();
-    expect(within(all).getByText('Published · 2/2')).toBeInTheDocument();
+    expect(within(all).getByText('Published to 2 projects')).toBeInTheDocument();
+    // Status says Suspended; there is no separate state column repeating it.
+    expect(screen.queryByRole('columnheader', { name: 'State' })).toBeNull();
 
     const project = assignmentRow(await screen.findByText('Example Org / Edge').then((el) => el.textContent!));
     expect(within(project).getByText('general-purpose-24c-128g')).toBeInTheDocument();
     expect(within(project).getByText('Suspended')).toBeInTheDocument();
-    expect(within(project).getByText('Revoked')).toBeInTheDocument();
+    expect(within(project).queryByText('Revoked')).toBeNull();
     expect(within(project).queryByText(PROJECT)).toBeNull();
     expect(within(project).getByRole('button', { name: 'Resume Standard metal · Example Org / Edge' })).toBeInTheDocument();
   });
 
   it('carries the status reason in the badge tooltip', async () => {
     renderPage();
-    const badge = within(assignmentRow('All consumer projects')).getByLabelText(/^Published · 2\/2: /);
+    const badge = within(assignmentRow('All consumer projects')).getByLabelText(/^Published to 2 projects: /);
     fireEvent.focus(badge);
-    expect(await screen.findByRole('tooltip')).toHaveTextContent('Every eligible project holds the granted class and profiles.');
+    const tooltip = await screen.findByRole('tooltip');
+    expect(tooltip).toHaveTextContent('Every eligible project holds the granted class and profiles.');
+    // The condition as Fleet wrote it comes last.
+    expect(tooltip).toHaveTextContent(/Published True \(Published\)$/);
   });
 
   it('shows the restricted state for assignments alone when they cannot be read', () => {
@@ -194,7 +199,8 @@ describe('MachineOfferingList', () => {
     fireEvent.change(form.querySelector('input[name="name"]') as HTMLInputElement, { target: { value: 'compute-metal' } });
     fireEvent.change(form.querySelector('input[name="displayName"]') as HTMLInputElement, { target: { value: 'Compute metal' } });
     fireEvent.click(within(form).getByText('compute-32c-256g'));
-    chooseOption(within(form).getByRole('combobox'), 'central-metal · 3');
+    expect(selectOptions(within(form).getByRole('combobox')).map((option) => option.text)).toEqual(['central-metal · 2 of 8 free', 'edge-metal · 1 of 2 free']);
+    chooseOption(within(form).getByRole('combobox'), 'central-metal · 2 of 8 free');
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
 
     expect(await written()).toEqual({
@@ -224,6 +230,46 @@ describe('MachineOfferingList', () => {
     expect(await within(form).findByText('Choose at least one profile.')).toBeInTheDocument();
     expect(within(form).getByText('Choose a capacity pool.')).toBeInTheDocument();
     expect(writes()).toEqual([]);
+  });
+
+  it('clears each error as its field is fixed, without submitting again', async () => {
+    mockQuery(api.useMachineOfferings, { data: [] });
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: /Create offering/ }));
+    const form = await screen.findByTestId('fleet-plugin-offering-form');
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    expect(await within(form).findByText('Name is required.')).toBeInTheDocument();
+    expect(within(form).getByText('Choose at least one profile.')).toBeInTheDocument();
+    fireEvent.input(form.querySelector('input[name="name"]') as HTMLInputElement, { target: { value: 'compute-metal' } });
+    await waitFor(() => expect(within(form).queryByText('Name is required.')).toBeNull());
+    expect(within(form).getByText('Choose at least one profile.')).toBeInTheDocument();
+    fireEvent.click(within(form).getByText('compute-32c-256g'));
+    await waitFor(() => expect(within(form).queryByText('Choose at least one profile.')).toBeNull());
+    chooseOption(within(form).getByRole('combobox'), 'central-metal · 2 of 8 free');
+    await waitFor(() => expect(within(form).queryByText('Choose a capacity pool.')).toBeNull());
+    expect(writes()).toEqual([]);
+  });
+
+  it('lists projects in the Assign dialog only once their labels answer', async () => {
+    let answer: () => void = () => {};
+    const label = new Promise<void>((resolve) => (answer = resolve));
+    const respondNow = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (input, init) => {
+      if (String(input).endsWith(`/projects/${PROJECT}`)) await label;
+      return respondNow(input, init);
+    });
+    mockQuery(api.useOfferingAssignments, { data: [ASSIGNMENTS[0]] });
+    renderPage();
+    fireEvent.click(within(offeringRow()).getByRole('button', { name: 'Assign Standard metal' }));
+    const form = await screen.findByTestId('fleet-plugin-assignment-form');
+    const [audience] = within(form).getAllByRole('combobox');
+    await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).endsWith(`/projects/${PROJECT}`))).toBe(true));
+    expect(audience).toHaveTextContent('Loading…');
+    expect(within(openSelect(audience)).queryAllByRole('option').map((o) => o.textContent)).not.toContain(PROJECT);
+    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' });
+    answer();
+    await waitFor(() => expect(audience).toHaveTextContent('Choose who gets it'));
+    expect(within(openSelect(audience)).getAllByRole('option').map((o) => o.textContent)).toEqual(['Example Org / Edge', OTHER]);
   });
 
   it('edits an offering in place at the version it read', async () => {
@@ -294,7 +340,7 @@ describe('MachineOfferingList', () => {
     renderPage();
     expect(screen.getByTestId('fleet-plugin-offering-empty')).toBeInTheDocument();
     const row = assignmentRow('gone-metal');
-    expect(within(row).getByLabelText('Rejected: The provider has no MachineOffering "gone-metal".')).toBeInTheDocument();
+    expect(within(row).getByLabelText('Not published: offering missing: The provider has no MachineOffering "gone-metal".')).toBeInTheDocument();
     fireEvent.click(within(row).getByRole('button', { name: 'Delete gone-metal · All consumer projects' }));
     const form = await screen.findByTestId('fleet-plugin-delete-form');
     expect(within(form).queryByTestId('fleet-plugin-delete-warning')).toBeNull();
