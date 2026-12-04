@@ -12,7 +12,8 @@ metadata:
 ---
 # The site process's identity. It is the only reader of this cell's handoffs
 # and payloads and the only writer of handoff status. It holds no create or
-# delete permission and no handoff spec write.
+# delete permission and no handoff spec write. It watches handoffs, so it
+# acts on a delivery when it arrives.
 apiVersion: v1
 kind: ServiceAccount
 metadata: {name: fleet-site, namespace: fleet-site}
@@ -40,3 +41,30 @@ metadata: {name: fleet-site, namespace: fleet-coordination}
 subjects:
   - {kind: ServiceAccount, name: fleet-site, namespace: fleet-site}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: fleet-site}
+---
+# The site lease: one site process at a time runs the cell's assignments.
+# The site may create a lease in its own namespace and read or update only
+# its own.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: fleet-site-leader-election, namespace: fleet-site}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [fleet-site.fleet.datumapis.com]
+    verbs: [get, update]
+  # Leader election records each lease change as an Event in the lease's
+  # namespace, and patches it when the change repeats.
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: fleet-site-leader-election, namespace: fleet-site}
+subjects:
+  - {kind: ServiceAccount, name: fleet-site, namespace: fleet-site}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: fleet-site-leader-election}

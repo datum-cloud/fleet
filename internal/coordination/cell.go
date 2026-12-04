@@ -5,15 +5,27 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"sync"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
-	kubejson "k8s.io/apimachinery/pkg/util/json"
-	"k8s.io/client-go/dynamic"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/site"
@@ -23,47 +35,196 @@ import (
 // cell under its own name, or it is being deleted. The worker sends nothing.
 var ErrNotDelivered = errors.New("coordination: the handoff is not an assignment for this cell")
 
-// Cell is one cell's view of its delivered handoffs. One site process per
-// cell owns the site store: it runs every delivered assignment in that
-// process and is the only writer of handoff status, where it reports only
-// what its store holds.
-type Cell struct {
-	fixtureSeeds bool // Enabled only by in-package tests; never configurable by a deployment.
+// ErrPayloadPending means the assignment's payload object has not reached
+// the cell yet. The worker sends nothing and is retried.
+var ErrPayloadPending = errors.New("coordination: the bootstrap payload has not reached the cell")
 
-	API       dynamic.Interface
-	Namespace string
-	Name      string
-	Now       func() time.Time
-	// Delivery reads the site enrollment's delivery declaration, once per
-	// pass. An error publishes no declaration.
-	Delivery func() ([]custody.OfferedMethod, error)
+// DefaultInterval is how often the site refreshes a fence report, and how
+// long it waits before it looks again at an assignment it could not start.
+// The coordinator ignores a fence report older than its Hub.MaxAge, so the
+// report interval must stay well below that.
+const DefaultInterval = 10 * time.Second
 
-	mu       sync.Mutex
-	running  map[string]bool
-	rejected map[types.UID]bool
-	workers  sync.WaitGroup
+// SiteLease is the site's leader lease. A cell cluster runs one cell's site,
+// so the lease in the site's namespace is that cell's.
+const SiteLease = "fleet-site.fleet.datumapis.com"
+
+// CacheOptions restricts a site's cache to its own cell's handoffs in the
+// coordination namespace, so the site holds no other cell's objects.
+func CacheOptions(namespace, cell string) cache.Options {
+	return cache.Options{ByObject: map[client.Object]cache.ByObject{
+		&MachineAllocationHandoff{}: {
+			Namespaces: map[string]cache.Config{namespace: {}},
+			Label:      labels.SelectorFromSet(labels.Set{CellLabel: cell}),
+		},
+	}}
 }
 
-func (c *Cell) now() time.Time {
-	if c.Now != nil {
-		return c.Now().UTC()
+// SiteReconciler is one cell's site. One site process per cell owns the
+// site store: it runs every delivered assignment in that process and is the
+// only writer of handoff status, where it reports only what its store holds.
+//
+// Each handoff is reconciled when it is delivered or relabelled and when its
+// worker stops. A report handoff is also reconciled every ReportInterval,
+// because the coordinator reads how old a fence report is.
+type SiteReconciler struct {
+	fixtureSeeds bool // Enabled only by in-package tests; never configurable by a deployment.
+
+	// Client reads handoffs from the cell's cache and writes their status.
+	Client    client.Client
+	Namespace string
+	Cell      string
+	Runner    *site.Runner
+	// Dispatch reports whether the site starts delivered assignments now.
+	// Nil always starts them. It is asked on every reconcile of an
+	// assignment that waits to start, so a change needs no restart.
+	Dispatch func() bool
+	// Delivery reads the site enrollment's delivery declaration. An error
+	// publishes no declaration.
+	Delivery func() ([]custody.OfferedMethod, error)
+	// ReportInterval is how often a fence report is refreshed, and
+	// RetryInterval how long an assignment that could not start waits. Both
+	// default to DefaultInterval.
+	ReportInterval time.Duration
+	RetryInterval  time.Duration
+	Now            func() time.Time
+
+	once     sync.Once
+	base     context.Context
+	stop     context.CancelFunc
+	finished chan event.GenericEvent
+
+	mu      sync.Mutex
+	stopped bool
+	running map[string]bool
+	// rejected holds each handoff refused once and never started again: one
+	// that is not this cell's, or is below the Device's stored fence.
+	rejected map[string]types.UID
+	// retryAt is when a worker that stopped without a result may start
+	// again.
+	retryAt map[string]time.Time
+	workers sync.WaitGroup
+}
+
+func (r *SiteReconciler) init() {
+	r.once.Do(func() {
+		r.base, r.stop = context.WithCancel(context.Background())
+		r.finished = make(chan event.GenericEvent, 16)
+		r.running, r.rejected, r.retryAt = map[string]bool{}, map[string]types.UID{}, map[string]time.Time{}
+	})
+}
+
+func (r *SiteReconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now().UTC()
 	}
 	return time.Now().UTC()
 }
 
-func (c *Cell) api() dynamic.ResourceInterface {
-	return c.API.Resource(Resource).Namespace(c.Namespace)
+func (r *SiteReconciler) reportInterval() time.Duration {
+	if r.ReportInterval > 0 {
+		return r.ReportInterval
+	}
+	return DefaultInterval
+}
+
+func (r *SiteReconciler) retryInterval() time.Duration {
+	if r.RetryInterval > 0 {
+		return r.RetryInterval
+	}
+	return DefaultInterval
+}
+
+// SetupWithManager registers the handoff controller: an informer on this
+// cell's handoffs, and the channel a stopped worker wakes its handoff
+// through. It also registers the shutdown that stops every worker and waits
+// for it, so the manager returns only once no worker runs.
+func (r *SiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.Client == nil || r.Runner == nil || r.Runner.Store == nil || r.Runner.Results == nil || r.Namespace == "" || r.Cell == "" {
+		return errors.New("coordination: the site reconciler needs a client, a runner, a namespace and a cell")
+	}
+	r.init()
+	if err := mgr.Add(manager.RunnableFunc(r.drain)); err != nil {
+		return err
+	}
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("site-handoff").
+		For(&MachineAllocationHandoff{}, builder.WithPredicates(handoffChanged())).
+		WatchesRawSource(source.Channel(r.finished, &handler.EnqueueRequestForObject{})).
+		// A reconcile only reads the cache and writes one status, so a
+		// minute bounds an API server that stopped answering.
+		WithOptions(controller.Options{ReconciliationTimeout: time.Minute}).
+		Complete(r)
+}
+
+// handoffChanged passes every event but an update that changes only what
+// the site itself writes. A handoff's spec is immutable, so an update
+// matters when its labels change (the coordinator answered it), when it
+// starts being deleted, or when the informer resyncs.
+func handoffChanged() predicate.Predicate {
+	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		before, after := e.ObjectOld, e.ObjectNew
+		return before.GetResourceVersion() == after.GetResourceVersion() ||
+			before.GetGeneration() != after.GetGeneration() ||
+			!maps.Equal(before.GetLabels(), after.GetLabels()) ||
+			before.GetDeletionTimestamp().IsZero() != after.GetDeletionTimestamp().IsZero()
+	}}
+}
+
+// drain runs until the manager stops, then stops every worker and waits for
+// it. No worker starts afterwards.
+func (r *SiteReconciler) drain(ctx context.Context) error {
+	<-ctx.Done()
+	r.mu.Lock()
+	r.stopped = true
+	r.mu.Unlock()
+	r.stop()
+	r.workers.Wait()
+	return nil
+}
+
+// Reconcile brings one handoff's status to what the site store holds, and
+// starts its assignment's worker if it has none.
+func (r *SiteReconciler) Reconcile(ctx context.Context, request reconcile.Request) (reconcile.Result, error) {
+	r.init()
+	handoff := &MachineAllocationHandoff{}
+	if err := r.Client.Get(ctx, request.NamespacedName, handoff); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.mu.Lock()
+			delete(r.rejected, request.Name)
+			delete(r.retryAt, request.Name)
+			r.mu.Unlock()
+			return reconcile.Result{}, nil
+		}
+		return reconcile.Result{}, err
+	}
+	var result reconcile.Result
+	var err error
+	switch handoff.Labels[RoleLabel] {
+	case RoleAssignment:
+		result, err = r.reconcileAssignment(ctx, handoff)
+	case RoleReport:
+		result, err = r.reconcileReport(ctx, handoff)
+	default:
+		err = ErrNotDelivered
+	}
+	if errors.Is(err, ErrNotDelivered) {
+		// Nothing the site does changes this handoff; it is not retried.
+		log.FromContext(ctx).Info("handoff refused", "outcome", Outcome(err))
+		return reconcile.Result{}, nil
+	}
+	return result, err
 }
 
 // assignment validates one delivered assignment handoff.
-func (c *Cell) assignment(object *unstructured.Unstructured) (site.Assignment, Spec, error) {
-	spec, err := decode(object, nil)
-	if err != nil || spec.Cell != c.Name || object.GetLabels()[CellLabel] != c.Name || object.GetLabels()[RoleLabel] != RoleAssignment || object.GetDeletionTimestamp() != nil {
-		return site.Assignment{}, spec, ErrNotDelivered
+func (r *SiteReconciler) assignment(handoff *MachineAllocationHandoff) (site.Assignment, error) {
+	spec := handoff.Spec
+	if spec.Cell != r.Cell || handoff.Labels[CellLabel] != r.Cell || handoff.Labels[RoleLabel] != RoleAssignment || !handoff.DeletionTimestamp.IsZero() {
+		return site.Assignment{}, ErrNotDelivered
 	}
 	var assignment site.Assignment
-	if err := json.Unmarshal([]byte(spec.AssignmentJSON), &assignment); err != nil || assignment.Device != spec.Device || object.GetName() != AssignmentName(assignment) {
-		return site.Assignment{}, spec, ErrNotDelivered
+	if err := json.Unmarshal([]byte(spec.AssignmentJSON), &assignment); err != nil || assignment.Device != spec.Device || handoff.Name != AssignmentName(assignment) {
+		return site.Assignment{}, ErrNotDelivered
 	}
 	// The handoff names a payload object exactly when the admitted inputs
 	// name a payload, and only under its derived name.
@@ -72,40 +233,192 @@ func (c *Cell) assignment(object *unstructured.Unstructured) (site.Assignment, S
 		want = PayloadName(assignment)
 	}
 	if spec.Payload != want {
-		return site.Assignment{}, spec, ErrNotDelivered
+		return site.Assignment{}, ErrNotDelivered
 	}
-	return assignment, spec, nil
+	return assignment, nil
 }
 
-// Work runs the named handoff's assignment through the site runner and
-// returns when it stored a result or stopped. Work never writes status.
-func (c *Cell) Work(ctx context.Context, name string, runner *site.Runner) error {
-	if runner == nil {
-		return ErrNotDelivered
-	}
-	object, err := c.api().Get(ctx, name, metav1.GetOptions{})
+func (r *SiteReconciler) reconcileAssignment(ctx context.Context, handoff *MachineAllocationHandoff) (reconcile.Result, error) {
+	assignment, err := r.assignment(handoff)
 	if err != nil {
-		return err
+		return reconcile.Result{}, err
 	}
-	return c.work(ctx, object, runner)
+	observation := Observation{Cell: r.Cell, AssignmentDigest: Digest(handoff.Spec.AssignmentJSON)}
+	result, found, err := r.Runner.Results.Get(assignment.Device, assignment.Operation, assignment.Fence)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	answered := handoff.Labels[AnsweredLabel] == "true"
+	var wait time.Duration
+	switch {
+	case found && answered:
+		// The coordinator answered the result, so the site deletes its copy.
+		if err := r.Runner.Results.Forget(assignment.Device, result); err != nil {
+			return reconcile.Result{}, err
+		}
+	case found:
+		observation.Result = &result
+	case !answered:
+		wait = r.start(ctx, handoff, assignment)
+	}
+	if _, err := r.publish(ctx, handoff, assignment.Device, observation, 0); err != nil {
+		return reconcile.Result{}, err
+	}
+	return reconcile.Result{RequeueAfter: wait}, nil
 }
 
-func (c *Cell) work(ctx context.Context, object *unstructured.Unstructured, runner *site.Runner) error {
-	assignment, _, err := c.assignment(object)
-	if err != nil {
-		return err
+func (r *SiteReconciler) reconcileReport(ctx context.Context, handoff *MachineAllocationHandoff) (reconcile.Result, error) {
+	spec := handoff.Spec
+	if spec.Cell != r.Cell || handoff.Labels[CellLabel] != r.Cell || spec.AssignmentJSON != "" || handoff.Name != ReportName(spec.Device) {
+		return reconcile.Result{}, ErrNotDelivered
 	}
-	if !c.fixtureSeeds && assignment.Sealed() != nil {
+	observation := Observation{Cell: r.Cell}
+	declared, err := r.declaration()
+	if err != nil {
+		log.FromContext(ctx).Info("the site publishes no delivery declaration", "reason", err.Error())
+	}
+	observation.Delivery = declared
+	wait, err := r.publish(ctx, handoff, spec.Device, observation, r.reportInterval())
+	return reconcile.Result{RequeueAfter: wait}, err
+}
+
+// declaration reads the delivery declaration, or nil.
+func (r *SiteReconciler) declaration() (*DeliveryDeclaration, error) {
+	if r.Delivery == nil {
+		return nil, errors.New("coordination: the cell has no delivery declaration")
+	}
+	methods, err := r.Delivery()
+	if err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(methods)
+	if err != nil {
+		return nil, err
+	}
+	return &DeliveryDeclaration{Methods: string(data)}, nil
+}
+
+// publish writes the observation with the Device's stored fence, through
+// the status subresource, when it differs from the one the handoff carries
+// or that one is older than refresh. A zero refresh never rewrites an
+// unchanged observation. It returns how long until the next refresh is due.
+func (r *SiteReconciler) publish(ctx context.Context, handoff *MachineAllocationHandoff, device string, observation Observation, refresh time.Duration) (time.Duration, error) {
+	seen, err := r.Runner.Store.Peek(device)
+	if err != nil {
+		return 0, err
+	}
+	observation.Fence = FenceReport{Seen: seen}
+	now := r.now()
+	if current := handoff.Status.Observation; current != nil && sameObservation(*current, observation) {
+		if refresh == 0 {
+			return 0, nil
+		}
+		if age := now.Sub(current.ObservedAt); age >= 0 && age < refresh {
+			return refresh - age, nil
+		}
+	}
+	observation.ObservedAt = now
+	updated := handoff.DeepCopy()
+	updated.Status.Observation = &observation
+	// A merge patch of the status alone carries no resourceVersion, so it
+	// cannot conflict with the coordinator's label change. Any error is
+	// returned and the handoff is reconciled again with backoff.
+	if err := r.Client.Status().Patch(ctx, updated, client.MergeFrom(handoff)); err != nil {
+		return 0, err
+	}
+	return refresh, nil
+}
+
+// sameObservation compares two observations apart from when they were made.
+// It compares their JSON values, because an API server may reorder the keys
+// of a result's evidence.
+func sameObservation(a, b Observation) bool {
+	a.ObservedAt, b.ObservedAt = time.Time{}, time.Time{}
+	var left, right any
+	for _, pair := range []struct {
+		from Observation
+		into *any
+	}{{a, &left}, {b, &right}} {
+		data, err := json.Marshal(pair.from)
+		if err != nil || json.Unmarshal(data, pair.into) != nil {
+			return false
+		}
+	}
+	return equality.Semantic.DeepEqual(left, right)
+}
+
+// start starts the assignment's worker unless it already runs, was refused,
+// or must wait: for dispatch to turn on, or for the retry interval after a
+// worker stopped without a result. It returns how long the handoff waits
+// before it is reconciled again, or zero when a stopped worker will wake it.
+func (r *SiteReconciler) start(ctx context.Context, handoff *MachineAllocationHandoff, assignment site.Assignment) time.Duration {
+	name, uid := handoff.Name, handoff.UID
+	dispatching := r.Dispatch == nil || r.Dispatch()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped || r.running[name] {
+		return 0
+	}
+	if refused, ok := r.rejected[name]; ok && refused == uid {
+		return 0
+	}
+	if !dispatching {
+		return r.retryInterval()
+	}
+	if wait := r.retryAt[name].Sub(r.now()); wait > 0 {
+		return wait
+	}
+	r.running[name] = true
+	r.workers.Add(1)
+	logger := log.FromContext(ctx)
+	go func() {
+		defer r.workers.Done()
+		err := r.work(r.base, assignment)
+		r.mu.Lock()
+		delete(r.running, name)
+		delete(r.retryAt, name)
+		switch {
+		case err == nil:
+		case errors.Is(err, ErrNotDelivered) || errors.Is(err, site.ErrStaleFence):
+			r.rejected[name] = uid
+		default:
+			r.retryAt[name] = r.now().Add(r.retryInterval())
+		}
+		r.mu.Unlock()
+		if err != nil && !errors.Is(err, site.ErrAlreadyRunning) && r.base.Err() == nil {
+			// The outcome names no handoff or journal contents.
+			logger.Info("worker stopped without a result", "outcome", Outcome(err))
+		}
+		// The stopped worker wakes its handoff, so the result is published
+		// now, and the Device's report, whose fence the worker raised.
+		r.wake(name)
+		r.wake(ReportName(assignment.Device))
+	}()
+	return 0
+}
+
+func (r *SiteReconciler) wake(name string) {
+	object := &MachineAllocationHandoff{ObjectMeta: metav1.ObjectMeta{Namespace: r.Namespace, Name: name}}
+	select {
+	case r.finished <- event.GenericEvent{Object: object}:
+	case <-r.base.Done():
+	}
+}
+
+// work runs one validated assignment through the site runner and returns
+// when it stored a result or stopped. It never writes status.
+func (r *SiteReconciler) work(ctx context.Context, assignment site.Assignment) error {
+	if !r.fixtureSeeds && assignment.Sealed() != nil {
 		return ErrBootstrapUnsupported
 	}
 	// Federation can deliver the handoff before the payload object. The
 	// worker stops to be started again, and stores no result, until it
 	// arrives.
 	if assignment.Sealed() != nil {
-		if runner.Payloads == nil {
+		if r.Runner.Payloads == nil {
 			return ErrNotDelivered
 		}
-		payload, err := runner.Payloads.Get(ctx, assignment)
+		payload, err := r.Runner.Payloads.Get(ctx, assignment)
 		if err != nil {
 			return err
 		}
@@ -113,70 +426,33 @@ func (c *Cell) work(ctx context.Context, object *unstructured.Unstructured, runn
 			return ErrPayloadPending
 		}
 	}
-	_, err = runner.Run(ctx, assignment)
+	_, err := r.Runner.Run(ctx, assignment)
 	return err
 }
 
-// dispatch starts a worker for every delivered assignment that has no
-// worker, no stored result and no answer yet. A handoff that is not this
-// cell's, or is below the Device's stored fence, is refused once and never
-// started again. Any other worker that stops without a result is started
-// again on a later pass.
-func (c *Cell) dispatch(ctx context.Context, items []unstructured.Unstructured, runner *site.Runner, onError func(string, error)) {
-	for index := range items {
-		object := &items[index]
-		name, uid := object.GetName(), object.GetUID()
-		if object.GetLabels()[RoleLabel] != RoleAssignment || object.GetLabels()[AnsweredLabel] == "true" {
-			continue
-		}
-		c.mu.Lock()
-		skip := c.running[name] || c.rejected[uid]
-		c.mu.Unlock()
-		if skip {
-			continue
-		}
-		if assignment, _, err := c.assignment(object); err == nil {
-			if _, found, err := runner.Results.Get(assignment.Device, assignment.Operation, assignment.Fence); err != nil || found {
-				continue
-			}
-		}
-		c.mu.Lock()
-		if c.running == nil {
-			c.running, c.rejected = map[string]bool{}, map[types.UID]bool{}
-		}
-		c.running[name] = true
-		c.mu.Unlock()
-		c.workers.Add(1)
-		// The pass goes on to publish into the listed object.
-		handoff := object.DeepCopy()
-		go func() {
-			defer c.workers.Done()
-			err := c.work(ctx, handoff, runner)
-			c.mu.Lock()
-			delete(c.running, name)
-			if errors.Is(err, ErrNotDelivered) || errors.Is(err, site.ErrStaleFence) {
-				c.rejected[uid] = true
-			}
-			c.mu.Unlock()
-			if err != nil && !errors.Is(err, site.ErrAlreadyRunning) && ctx.Err() == nil {
-				onError(name, err)
-			}
-		}()
+// Outcome names why a handoff has no result, without its contents.
+func Outcome(err error) string {
+	switch {
+	case errors.Is(err, site.ErrAlreadyRunning):
+		return "another worker runs this assignment"
+	case errors.Is(err, site.ErrStaleFence):
+		return "fenced: a newer operation was admitted for the Device"
+	case errors.Is(err, ErrNotDelivered):
+		return "invalid: not an assignment or report for this cell"
+	default:
+		return "pending: " + err.Error()
 	}
 }
 
-// ErrPayloadPending means the assignment's payload object has not reached
-// the cell yet. The worker sends nothing and is retried.
-var ErrPayloadPending = errors.New("coordination: the bootstrap payload has not reached the cell")
-
 // HandoffPayloads reads an assignment's payload from the one
 // MachineAllocationPayload federation delivered for it. The site gets
-// exactly that object, and lists, watches, changes or deletes none. The cell
-// keeps the payload only until the coordinator answers the result: the hub
-// then deletes its object, and federation deletes the cell's copy. So
-// Delete and Prune have nothing the site can do.
+// exactly that object, and lists, watches, changes or deletes none, so
+// Reader must read the API server and not a cache. The cell keeps the
+// payload only until the coordinator answers the result: the hub then
+// deletes its object, and federation deletes the cell's copy. So Delete and
+// Prune have nothing the site can do.
 type HandoffPayloads struct {
-	API       dynamic.Interface
+	Reader    client.Reader
 	Namespace string
 	Cell      string
 }
@@ -184,20 +460,20 @@ type HandoffPayloads struct {
 var _ site.Payloads = HandoffPayloads{}
 
 func (s HandoffPayloads) Get(ctx context.Context, assignment site.Assignment) (*site.Payload, error) {
-	object, err := s.API.Resource(PayloadResource).Namespace(s.Namespace).Get(ctx, PayloadName(assignment), metav1.GetOptions{})
+	object := &MachineAllocationPayload{}
+	err := s.Reader.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: PayloadName(assignment)}, object)
 	if apierrors.IsNotFound(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if cell, _, _ := unstructured.NestedString(object.Object, "spec", "cell"); cell != s.Cell || object.GetLabels()[CellLabel] != s.Cell || object.GetLabels()[RoleLabel] != RolePayload {
+	if object.Spec.Cell != s.Cell || object.Labels[CellLabel] != s.Cell || object.Labels[RoleLabel] != RolePayload {
 		return nil, ErrNotDelivered
 	}
 	// A payload that does not decode was not delivered by the hub; the
 	// worker refuses the handoff rather than retry it.
-	encoded, _, _ := unstructured.NestedString(object.Object, "spec", "payload")
-	data, err := base64.StdEncoding.DecodeString(encoded)
+	data, err := base64.StdEncoding.DecodeString(object.Spec.Payload)
 	if err != nil {
 		return nil, ErrNotDelivered
 	}
@@ -211,118 +487,3 @@ func (s HandoffPayloads) Get(ctx context.Context, assignment site.Assignment) (*
 func (HandoffPayloads) Delete(context.Context, site.Assignment) error { return nil }
 
 func (HandoffPayloads) Prune(context.Context, string) error { return nil }
-
-// declaration reads the delivery declaration for one pass, or nil.
-func (c *Cell) declaration() (*DeliveryDeclaration, error) {
-	if c.Delivery == nil {
-		return nil, errors.New("coordination: the cell has no delivery declaration")
-	}
-	methods, err := c.Delivery()
-	if err != nil {
-		return nil, err
-	}
-	data, err := json.Marshal(methods)
-	if err != nil {
-		return nil, err
-	}
-	return &DeliveryDeclaration{Methods: string(data)}, nil
-}
-
-// Publish writes the observation of one handoff: the Device's stored fences,
-// the site's delivery declaration on a report, and, for an assignment, its
-// stored result. It deletes the site's copy of a result the coordinator
-// answered.
-func (c *Cell) Publish(ctx context.Context, object *unstructured.Unstructured, store *site.Store, results *site.Results) error {
-	declared, _ := c.declaration()
-	return c.publish(ctx, object, store, results, declared)
-}
-
-func (c *Cell) publish(ctx context.Context, object *unstructured.Unstructured, store *site.Store, results *site.Results, declared *DeliveryDeclaration) error {
-	observation := Observation{Cell: c.Name}
-	var device string
-	switch object.GetLabels()[RoleLabel] {
-	case RoleAssignment:
-		assignment, spec, err := c.assignment(object)
-		if err != nil {
-			return err
-		}
-		device, observation.AssignmentDigest = assignment.Device, Digest(spec.AssignmentJSON)
-		result, found, err := results.Get(assignment.Device, assignment.Operation, assignment.Fence)
-		if err != nil {
-			return err
-		}
-		if found && object.GetLabels()[AnsweredLabel] == "true" {
-			if err := results.Forget(assignment.Device, result); err != nil {
-				return err
-			}
-		} else if found {
-			observation.Result = &result
-		}
-	case RoleReport:
-		spec, err := decode(object, nil)
-		if err != nil || spec.Cell != c.Name || object.GetLabels()[CellLabel] != c.Name || spec.AssignmentJSON != "" || object.GetName() != ReportName(spec.Device) {
-			return ErrNotDelivered
-		}
-		device, observation.Delivery = spec.Device, declared
-	default:
-		return ErrNotDelivered
-	}
-	seen, err := store.Peek(device)
-	if err != nil {
-		return err
-	}
-	observation.Fence = FenceReport{Seen: seen}
-	observation.ObservedAt = c.now()
-	return c.writeObservation(ctx, object, &observation)
-}
-
-func (c *Cell) writeObservation(ctx context.Context, object *unstructured.Unstructured, observation *Observation) error {
-	data, err := json.Marshal(CellStatus{Observation: observation})
-	if err != nil {
-		return err
-	}
-	var status map[string]any
-	if err := kubejson.Unmarshal(data, &status); err != nil {
-		return err
-	}
-	object.Object["status"] = status
-	_, err = c.api().UpdateStatus(ctx, object, metav1.UpdateOptions{})
-	return err
-}
-
-// Serve is the cell's site process. On a fixed interval it lists this cell's
-// handoffs, starts a worker for each new assignment while dispatch answers
-// true, which it is asked every pass,
-// and republishes every handoff, so the coordinator can check that fence
-// reports are fresh. It returns once the context ended and every worker
-// stopped. onError must not log handoff contents.
-func (c *Cell) Serve(ctx context.Context, interval time.Duration, runner *site.Runner, dispatch func() bool, onError func(string, error)) error {
-	defer c.workers.Wait()
-	for {
-		list, err := c.api().List(ctx, metav1.ListOptions{LabelSelector: CellLabel + "=" + c.Name})
-		if err != nil {
-			onError("", err)
-		} else {
-			if dispatch() {
-				c.dispatch(ctx, list.Items, runner, onError)
-			}
-			// One read per pass, so an invalid declaration is reported once.
-			declared, err := c.declaration()
-			if err != nil {
-				onError("delivery declaration", err)
-			}
-			for index := range list.Items {
-				if err := c.publish(ctx, &list.Items[index], runner.Store, runner.Results, declared); err != nil {
-					onError(list.Items[index].GetName(), err)
-				}
-			}
-		}
-		timer := time.NewTimer(interval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-	}
-}
