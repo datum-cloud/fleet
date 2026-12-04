@@ -193,7 +193,9 @@ provider project, and only the Metal provider writes it.
   and profile pinned by generation and spec digest, the CPU and memory, the
   hardware snapshot, the admission authority, an optional quota claim, a copy
   of the capacity's `CleaningPolicy` with its name, generation and digest, the
-  boot interface and the target disks.
+  boot interface and the target disks. An allocation marked
+  `allocationOnly` pins no boot interface and no target disks; see
+  [Reserved capacity](#reserved-capacity-and-allocation-only-binding).
 - **Labels.** `fleet.datumapis.com/machine-uid`,
   `fleet.datumapis.com/consumer-uid` and
   `fleet.datumapis.com/device-uid` record the incarnations the allocation was
@@ -262,6 +264,51 @@ update). A retry finds the same allocation by its name.
   - Quota deletes the claim and observes it gone.
 - **Done.** Custody returns the Device to `None` only when no gate or
   operation remains. Then the allocation becomes `Released`.
+
+### Reserved capacity and allocation-only binding
+
+**Implemented and verified** by tests against a real API server with the
+simulator site. No run at a site exercises it yet.
+
+- **Reservation.** `MachineCapacity.spec.reservedFor` is a typed consumer
+  reference, `{apiGroup, kind, name}`. The provider sets and clears it. The
+  allocator offers reserved capacity only to the consumer it names, and
+  offers a consumer its own reserved capacity before shared capacity. The
+  registration webhook admits a reservation change on registered capacity,
+  `Enabled` or `Disabled`.
+- **A reservation never moves a held server.** An allocation that has
+  selected capacity reads the capacity again before it claims custody, and is
+  withdrawn if the capacity is now reserved for another consumer. A
+  reservation written after the claim leaves the server with the allocation
+  that holds it, and takes effect when that allocation is released. Release
+  does not change the reservation.
+- **Allocation-only binding.** The allocator can be told which Devices have
+  no boot or install inputs. It binds such a Device only through a
+  reservation, never as shared capacity, and marks the allocation
+  `allocationOnly`. Fleet refuses to install on that allocation, to power it,
+  to attach its interfaces and to wipe it, so binding admits no operation.
+  The Machine reports `Bound` true and `Ready` false with reason
+  `AllocationOnly`.
+- **Release without a wipe.** An allocation-only allocation goes through the
+  same gated release. Its `Cleaning` gate closes with no wipe when nothing
+  ran on the server: the allocation records no boot claim, wipe or attached
+  interface, and no installation, power operation or wipe under its
+  authority was ever admitted. Custody then returns the Device to `None`,
+  the quota claim is released and the allocation is `Released`.
+- **A refused release.** If an operation was admitted under the allocation,
+  nothing can clean the server, because the allocation pins no boot
+  interface. The release is refused before anything changes: the allocation
+  stays `Active`, custody keeps naming it, the quota and the Machine's
+  finalizer stay, and the deleting Machine reports `Ready` false with reason
+  `ReleaseUnproven`. Staff resolve the server.
+- **Synthetic staging.** The manager's allocator treats every Device the
+  synthetic site does not enroll as allocation-only. Such a Device is bound
+  only after a provider reserves its capacity for the project.
+
+The proof reads operation records, not custody. An operation staff created
+under their own authority while the server was bound does not block the
+release, and neither does an operation whose record was deleted. See
+[Points for a person](#points-for-a-person).
 
 ### Quota claim
 
@@ -1093,6 +1140,16 @@ inputs, and nothing else writes them.
 
 These need a decision before the increment that depends on them.
 
+- **What proves an allocation-only server was never touched.** Release
+  checks the operations created under the allocation's authority. A staff
+  operation admitted while the server was bound, and an operation whose
+  record was deleted, are not seen. Recording the custody fence at the claim
+  would close both, at the cost of a new custody field.
+- **Who may see which customer holds a server.** The provider UI lists
+  MachineAllocations to show the Machine bound to each capacity. No staff
+  role grants that list today, by the O10 decision, so the column reads
+  unknown for staff without it.
+
 - **Who approves commissioning plans.** No independent review is required. Plan writes and operation creation remain separate permissions.
 - **O10: the sealed store for bootstrap payloads.** Chosen and implemented as
   `SealedPayload`; see [OS images and bootstrap data](machine-images.md).
@@ -1366,6 +1423,7 @@ Increment C's tests run with `task test:envtest`, and the smoke runs with
 | Six allocators race for one Device; one allocation remains and custody names it | `TestConcurrentAllocatorsOneWinner` |
 | An allocation that never held its Device is deleted and the allocator selects again | `TestAnAllocationThatLostItsDeviceIsReplaced` |
 | The quota claim is named from the Machine and granted once; release is observed, not assumed | `TestTheQuotaClaimIsNamedFromTheMachineAndGrantedOnce`, `TestReleaseIsObservedNotAssumed` |
+| A reserved server goes only to its project, before and after a release; a reservation made after selection withdraws the allocation; an allocation-only server is bound only through its reservation and refuses installation; deleting its Machine returns the server and the quota with no wipe and no admission; the release is refused once an operation was admitted | `TestReservedCapacityGoesOnlyToItsProject`, `TestAReservationMadeAfterSelectionWithdrawsTheAllocation`, `TestAnAllocationOnlyServerIsBoundOnlyThroughItsReservation`, `TestReleasingAnAllocationOnlyMachineReturnsTheServerAndQuota`, `TestAnAllocationOnlyReleaseIsRefusedOnceAnOperationWasAdmitted`, `TestAReservedServerIsBoundAndGivenBackWithoutHardwareWork`, `TestAMachineWhoseServerRanAnOperationKeepsItAndSaysWhy` |
 | Federation: an assignment's round trip, only this cell's observation accepted, a stale fence report ignored, a cell runs only its own assignments | `TestAssignmentRoundTrip`, `TestReflectionIsRejectedUnlessItIsThisCellsObservation`, `TestAStaleFenceReportIsNoReport`, `TestTheCellRunsOnlyItsOwnAssignments` |
 | The local VM site: install then wipe, a wipe that powers off a running guest first and is not proven while the guest keeps running, a resumed boot observed and not repeated, the boot server serving only an open admission at the stored fence | `TestInstallThenWipe`, `TestAWipePowersOffARunningDomain`, `TestAWipeWithADomainThatKeepsRunningIsNotProven`, `TestAResumedBootIsObservedNotRepeated`, `TestTheBootServerServesOnlyAnOpenAdmissionAtTheStoredFence` |
 | The simulator site's token, enrollment and server bounds | `TestReadToken`, `TestReadEnrollmentRequiresCompleteTargets`, `TestNewServerHasFiniteResourceBounds` |
