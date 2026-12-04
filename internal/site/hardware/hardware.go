@@ -1,8 +1,7 @@
 // Package hardware is a site of real servers: a static enrollment of each
 // server's BMC and SSH address, BMC credentials and an SSH key the operator
 // mounts as files, and the runner that commissions each enrolled running
-// host. The hardware site reaches it over the site API and a cell over its
-// handoffs.
+// host. A cell reaches it over its handoffs.
 package hardware
 
 import (
@@ -41,12 +40,6 @@ const maxSecretFileBytes = 16 << 10
 type Config struct {
 	// Site is this site's name, as the coordinator's routing names it.
 	Site string `json:"site"`
-	// Relay is the SSH host the site's BMC connections leave from, for a
-	// site with no route of its own to the BMC network. It must not be a
-	// server this site commissions: a commissioning ends by powering its
-	// server off and then reads the BMC once more. A site with a relay
-	// enrolls no BMC gateway.
-	Relay *sshHost `json:"relay,omitempty"`
 	// Devices is keyed by "<namespace>/<name>" in the provider project.
 	Devices map[string]server `json:"devices"`
 }
@@ -108,11 +101,6 @@ func ReadConfig(path string) (*Config, error) {
 	if len(validation.IsDNS1123Label(config.Site)) != 0 {
 		return nil, errors.New("the site needs a DNS label name")
 	}
-	if config.Relay != nil {
-		if err := config.Relay.validate(); err != nil {
-			return nil, fmt.Errorf("relay: %w", err)
-		}
-	}
 	if len(config.Devices) == 0 {
 		return nil, errors.New("the site enrolls no Device")
 	}
@@ -128,9 +116,6 @@ func ReadConfig(path string) (*Config, error) {
 		if err := entry.SSH.validate(); err != nil {
 			return nil, fmt.Errorf("%s: %w", device, err)
 		}
-		if config.Relay != nil && config.Relay.Endpoint == entry.SSH.Endpoint {
-			return nil, fmt.Errorf("%s: the relay must not be a server this site commissions", device)
-		}
 		// The endpoint is compared with the admitted snapshot, so it is kept
 		// in the one form discovery records.
 		endpoint, err := redfish.ParseEndpoint(entry.BMC.Endpoint)
@@ -139,9 +124,6 @@ func ReadConfig(path string) (*Config, error) {
 			return nil, fmt.Errorf("%s: the BMC needs a canonical https endpoint, a System ID and a lowercase system UUID", device)
 		}
 		if gateway := entry.BMC.Gateway; gateway != "" {
-			if config.Relay != nil {
-				return nil, fmt.Errorf("%s: a site with a relay enrolls no BMC gateway", device)
-			}
 			if err := redfish.ValidateTCPGateway(gateway); err != nil {
 				return nil, fmt.Errorf("%s: a BMC gateway is host:port", device)
 			}
@@ -184,12 +166,6 @@ func (config *Config) Runner(store *site.Store, results *site.Results, credentia
 	access.Dial = func(endpoint, username, password, pin string) (*redfish.Client, error) {
 		return redfish.NewPinnedClientVia(endpoint, username, password, pin, 30*time.Second, gateways[endpoint])
 	}
-	if relay := config.Relay; relay != nil {
-		via := &site.SSHRelay{Endpoint: relay.Endpoint, HostKey: relay.HostKey, User: "root", Signer: signer}
-		access.Dial = func(endpoint, username, password, pin string) (*redfish.Client, error) {
-			return redfish.NewPinnedClientDial(endpoint, username, password, pin, 30*time.Second, via.Dial)
-		}
-	}
 	return &site.Runner{Site: config.Site, Store: store, Results: results, Access: access, Kinds: map[string]site.Kind{"DeviceCommissioning": hosts}, Payloads: site.StorePayloads{Store: store}}
 }
 
@@ -229,7 +205,7 @@ func (c fileCredentials) Lookup(_ context.Context, device string) (bmcdiscovery.
 	var values [3]string
 	sum := sha256.New()
 	for index, key := range []string{"username", "password", "tlsPublicKeySHA256"} {
-		value, err := ReadSecret(filepath.Join(c.Dir, name+"."+key))
+		value, err := readSecret(filepath.Join(c.Dir, name+"."+key))
 		if errors.Is(err, os.ErrNotExist) {
 			return bmcdiscovery.Credential{}, false, nil
 		}
@@ -246,8 +222,8 @@ func (c fileCredentials) Lookup(_ context.Context, device string) (bmcdiscovery.
 	return bmcdiscovery.Credential{Username: values[0], Password: values[1], Pin: pin, Version: hex.EncodeToString(sum.Sum(nil))}, true, nil
 }
 
-// ReadSecret reads one bounded, single-line secret file.
-func ReadSecret(path string) (string, error) {
+// readSecret reads one bounded, single-line secret file.
+func readSecret(path string) (string, error) {
 	data, err := readBounded(path)
 	if err != nil {
 		return "", err

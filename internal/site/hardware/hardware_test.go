@@ -35,35 +35,31 @@ func writeFile(t *testing.T, dir, name, content string) string {
 
 func TestReadConfig(t *testing.T) {
 	dir := t.TempDir()
-	relay := `"relay":{"endpoint":"198.51.100.40:22","hostKey":"` + hostKey + `"}`
-	config, err := ReadConfig(writeFile(t, dir, "valid.json", `{"site":"example",`+relay+`,"devices":{"default/server-example-031":`+enrolled+`}}`))
-	if err != nil || config.Site != "example" || config.Relay == nil || len(config.Devices) != 1 {
+	config, err := ReadConfig(writeFile(t, dir, "valid.json", `{"site":"example","devices":{"default/server-example-031":`+enrolled+`}}`))
+	if err != nil || config.Site != "example" || len(config.Devices) != 1 {
 		t.Fatalf("valid enrollment = %+v, %v", config, err)
 	}
 	second := strings.NewReplacer("192.0.2.31", "192.0.2.32", "198.51.100.31", "198.51.100.32", systemUUID, "00000000-0000-4000-8000-000000000032").Replace(enrolled)
 	// Another system behind the first server's BMC.
 	sameBMC := strings.NewReplacer(`"Self"`, `"Other"`, "198.51.100.31", "198.51.100.32", systemUUID, "00000000-0000-4000-8000-000000000032").Replace(enrolled)
 	for name, body := range map[string]string{
-		"no-site":           `{"devices":{"default/a":` + enrolled + `}}`,
-		"no-devices":        `{"site":"example","devices":{}}`,
-		"no-namespace":      `{"site":"example","devices":{"a":` + enrolled + `}}`,
-		"unknown-field":     `{"site":"example","password":"x","devices":{"default/a":` + enrolled + `}}`,
-		"trailing":          `{"site":"example","devices":{"default/a":` + enrolled + `}} {}`,
-		"http-bmc":          `{"site":"example","devices":{"default/a":` + strings.Replace(enrolled, "https://", "http://", 1) + `}}`,
-		"loose-endpoint":    `{"site":"example","devices":{"default/a":` + strings.Replace(enrolled, ":443", ":443/", 1) + `}}`,
-		"no-system-id":      `{"site":"example","devices":{"default/a":` + strings.Replace(enrolled, `"Self"`, `""`, 1) + `}}`,
-		"uppercase-uuid":    `{"site":"example","devices":{"default/a":` + strings.Replace(enrolled, systemUUID, "00000000-0000-4000-8000-0000000000AB", 1) + `}}`,
-		"no-ssh-port":       `{"site":"example","devices":{"default/a":` + strings.Replace(enrolled, "198.51.100.31:22", "198.51.100.31", 1) + `}}`,
-		"md5-host-key":      `{"site":"example","devices":{"default/a":` + strings.Replace(enrolled, hostKey, "MD5:00:11", 1) + `}}`,
-		"same-server":       `{"site":"example","devices":{"default/a":` + enrolled + `,"default/b":` + enrolled + `}}`,
-		"same-ssh":          `{"site":"example","devices":{"default/a":` + enrolled + `,"default/b":` + strings.Replace(second, "198.51.100.32", "198.51.100.31", 1) + `}}`,
-		"relay-is-target":   `{"site":"example","relay":{"endpoint":"198.51.100.31:22","hostKey":"` + hostKey + `"},"devices":{"default/a":` + enrolled + `}}`,
-		"relay-no-key":      `{"site":"example","relay":{"endpoint":"198.51.100.40:22"},"devices":{"default/a":` + enrolled + `}}`,
-		"gateway-url":       `{"site":"example","devices":{"default/a":` + viaGateway(enrolled, "https://bmc-gateway-031.example:8443") + `}}`,
-		"gateway-no-port":   `{"site":"example","devices":{"default/a":` + viaGateway(enrolled, "bmc-gateway-031.example") + `}}`,
-		"gateway-and-relay": `{"site":"example",` + relay + `,"devices":{"default/a":` + viaGateway(enrolled, "bmc-gateway-031.example:8443") + `}}`,
-		"shared-gateway":    `{"site":"example","devices":{"default/a":` + viaGateway(enrolled, "bmc-gateway-031.example:8443") + `,"default/b":` + viaGateway(second, "bmc-gateway-031.example:8443") + `}}`,
-		"split-route":       `{"site":"example","devices":{"default/a":` + viaGateway(enrolled, "bmc-gateway-031.example:8443") + `,"default/b":` + sameBMC + `}}`,
+		"no-site":         `{"devices":{"default/a":` + enrolled + `}}`,
+		"no-devices":      `{"site":"example","devices":{}}`,
+		"no-namespace":    `{"site":"example","devices":{"a":` + enrolled + `}}`,
+		"unknown-field":   `{"site":"example","password":"x","devices":{"default/a":` + enrolled + `}}`,
+		"trailing":        `{"site":"example","devices":{"default/a":` + enrolled + `}} {}`,
+		"http-bmc":        `{"site":"example","devices":{"default/a":` + strings.Replace(enrolled, "https://", "http://", 1) + `}}`,
+		"loose-endpoint":  `{"site":"example","devices":{"default/a":` + strings.Replace(enrolled, ":443", ":443/", 1) + `}}`,
+		"no-system-id":    `{"site":"example","devices":{"default/a":` + strings.Replace(enrolled, `"Self"`, `""`, 1) + `}}`,
+		"uppercase-uuid":  `{"site":"example","devices":{"default/a":` + strings.Replace(enrolled, systemUUID, "00000000-0000-4000-8000-0000000000AB", 1) + `}}`,
+		"no-ssh-port":     `{"site":"example","devices":{"default/a":` + strings.Replace(enrolled, "198.51.100.31:22", "198.51.100.31", 1) + `}}`,
+		"md5-host-key":    `{"site":"example","devices":{"default/a":` + strings.Replace(enrolled, hostKey, "MD5:00:11", 1) + `}}`,
+		"same-server":     `{"site":"example","devices":{"default/a":` + enrolled + `,"default/b":` + enrolled + `}}`,
+		"same-ssh":        `{"site":"example","devices":{"default/a":` + enrolled + `,"default/b":` + strings.Replace(second, "198.51.100.32", "198.51.100.31", 1) + `}}`,
+		"gateway-url":     `{"site":"example","devices":{"default/a":` + viaGateway(enrolled, "https://bmc-gateway-031.example:8443") + `}}`,
+		"gateway-no-port": `{"site":"example","devices":{"default/a":` + viaGateway(enrolled, "bmc-gateway-031.example") + `}}`,
+		"shared-gateway":  `{"site":"example","devices":{"default/a":` + viaGateway(enrolled, "bmc-gateway-031.example:8443") + `,"default/b":` + viaGateway(second, "bmc-gateway-031.example:8443") + `}}`,
+		"split-route":     `{"site":"example","devices":{"default/a":` + viaGateway(enrolled, "bmc-gateway-031.example:8443") + `,"default/b":` + sameBMC + `}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := ReadConfig(writeFile(t, dir, name+".json", body)); err == nil {
@@ -73,6 +69,12 @@ func TestReadConfig(t *testing.T) {
 	}
 	if _, err := ReadConfig(writeFile(t, dir, "two.json", `{"site":"example","devices":{"default/a":`+enrolled+`,"default/b":`+second+`}}`)); err != nil {
 		t.Fatalf("two distinct servers: %v", err)
+	}
+	// The site reaches a BMC itself or through its gateway. An SSH relay
+	// for BMC connections is no part of the enrollment.
+	relayed := `{"site":"example","relay":{"endpoint":"198.51.100.40:22","hostKey":"` + hostKey + `"},"devices":{"default/a":` + enrolled + `}}`
+	if _, err := ReadConfig(writeFile(t, dir, "relay.json", relayed)); err == nil || !strings.Contains(err.Error(), `unknown field "relay"`) {
+		t.Fatalf("an enrollment with a relay = %v, want an unknown field", err)
 	}
 	if _, err := ReadConfig(""); err == nil {
 		t.Fatal("want a missing path refused")
@@ -247,7 +249,7 @@ func TestFileCredentials(t *testing.T) {
 
 func TestRunnerBindsEachServer(t *testing.T) {
 	dir := t.TempDir()
-	config, err := ReadConfig(writeFile(t, dir, "site.json", `{"site":"example","relay":{"endpoint":"198.51.100.40:22","hostKey":"`+hostKey+`"},"devices":{"default/server-example-031":`+enrolled+`}}`))
+	config, err := ReadConfig(writeFile(t, dir, "site.json", `{"site":"example","devices":{"default/server-example-031":`+enrolled+`}}`))
 	if err != nil {
 		t.Fatal(err)
 	}

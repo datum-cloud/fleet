@@ -100,14 +100,6 @@ func NewPinnedClientVia(endpoint, user, password, pin string, timeout time.Durat
 			return conn, nil
 		}
 	}
-	return NewPinnedClientDial(endpoint, user, password, pin, timeout, dial)
-}
-
-// NewPinnedClientDial is NewPinnedClient over connections dial opens, for a
-// site that reaches its BMCs through a relay. The relay carries TCP only:
-// the client still accepts nothing but the pinned key. A nil dial connects
-// directly.
-func NewPinnedClientDial(endpoint, user, password, pin string, timeout time.Duration, dial Dial) (*Client, error) {
 	canonical, err := ParseEndpoint(endpoint)
 	if err != nil {
 		return nil, err
