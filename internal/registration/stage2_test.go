@@ -81,6 +81,21 @@ func TestOnlyTheStageTwoFieldsChange(t *testing.T) {
 			})
 		}
 	}
+	for _, state := range []func(*metal.MachineCapacity){func(*metal.MachineCapacity) {}, enable} {
+		t.Run("a reservation", func(t *testing.T) {
+			handler, device := stageTwo(t)
+			reserved := func(c *metal.MachineCapacity) {
+				state(c)
+				c.Spec.ReservedFor = &metal.TypedReference{APIGroup: "resourcemanager.miloapis.com", Kind: "Project", Name: "consumer-example"}
+			}
+			if response := handler.Handle(context.Background(), update(t, device, state, reserved)); !response.Allowed {
+				t.Fatalf("reserving capacity was denied: %+v", response.Result)
+			}
+			if response := handler.Handle(context.Background(), update(t, device, reserved, state)); !response.Allowed {
+				t.Fatalf("clearing a reservation was denied: %+v", response.Result)
+			}
+		})
+	}
 	t.Run("an identical update of enabled capacity", func(t *testing.T) {
 		handler, device := stageTwo(t)
 		if response := handler.Handle(context.Background(), update(t, device, enable, enable)); !response.Allowed {

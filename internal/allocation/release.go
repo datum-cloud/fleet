@@ -63,6 +63,14 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 	}
 	holder := state.Spec.Holder
 	ours := holder.AllocationRef != nil && holder.AllocationRef.Name == allocation.Name && (holder.Type == ops.HolderAllocation || holder.Type == ops.HolderRelease)
+	// An allocation-only allocation pins no boot interface, so no wipe can
+	// clean its server. Its release is refused before anything changes
+	// unless nothing ran under it; the allocation then stays Active.
+	if ours && allocation.Spec.AllocationOnly && holder.Type == ops.HolderAllocation {
+		if _, err := a.untouched(ctx, state, allocation); err != nil {
+			return false, err
+		}
+	}
 	if !ours {
 		switch {
 		case allocation.Status.Phase != fleetv1.AllocationActive && allocation.Status.Phase != fleetv1.AllocationReleasing:
@@ -118,7 +126,7 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 		return false, a.Custody.CloseGate(ctx, state.Name, allocation.Name, ops.GateOperations)
 	}
 	if slices.Contains(holder.OpenGates, ops.GateCleaning) {
-		cleaned, err := a.clean(ctx, allocation)
+		cleaned, err := a.clean(ctx, state, allocation)
 		if err != nil || !cleaned {
 			return false, err
 		}
@@ -323,7 +331,12 @@ func (a *Allocator) installing(ctx context.Context, state *ops.DeviceCustody, al
 // clean drives the release's wipes and reports whether one succeeded. After
 // a wipe that ended Failed a new step follows, up to maxWipeSteps. Until a
 // wipe succeeds the cleaning gate stays open, so the server is not reused.
-func (a *Allocator) clean(ctx context.Context, allocation *fleetv1.MachineAllocation) (bool, error) {
+func (a *Allocator) clean(ctx context.Context, state *ops.DeviceCustody, allocation *fleetv1.MachineAllocation) (bool, error) {
+	if allocation.Spec.AllocationOnly {
+		// Nothing ran on the server, so there is nothing to clean and no
+		// wipe is created.
+		return a.untouched(ctx, state, allocation)
+	}
 	current := allocation.Status.Wipe
 	if current == nil {
 		return a.startWipe(ctx, allocation, fleetv1.WipeReference{Name: custody.WipeName(allocation.Name, 1), Step: 1})
@@ -350,6 +363,56 @@ func (a *Allocator) clean(ctx context.Context, allocation *fleetv1.MachineAlloca
 		return a.startWipe(ctx, allocation, fleetv1.WipeReference{Name: custody.WipeName(allocation.Name, step), Step: step})
 	}
 	return false, nil
+}
+
+// untouched reports whether nothing ran on an allocation-only allocation's
+// server, so its release may close the Cleaning gate without a wipe. It
+// returns ErrEffectsUnproven when the allocation records a boot claim, a
+// wipe or an attached interface, or when any operation under its authority
+// was admitted. It reports false, with no error, while such an operation
+// has not ended or an operation is active on the Device.
+func (a *Allocator) untouched(ctx context.Context, state *ops.DeviceCustody, allocation *fleetv1.MachineAllocation) (bool, error) {
+	status := allocation.Status
+	if len(status.BootClaims) != 0 || status.Wipe != nil || (status.Network != nil && len(status.Network.Interfaces) != 0) {
+		return false, fmt.Errorf("%w: it records boot, cleaning or network state", ErrEffectsUnproven)
+	}
+	var installations ops.DeviceInstallationList
+	var powers ops.DevicePowerOperationList
+	var wipes ops.DeviceWipeList
+	for _, list := range []struct {
+		api   client.Client
+		items client.ObjectList
+	}{{a.Provider, &installations}, {a.Provider, &powers}, {a.Releaser, &wipes}} {
+		if list.api == nil {
+			continue
+		}
+		if err := list.api.List(ctx, list.items, client.InNamespace(a.Namespace)); err != nil {
+			return false, err
+		}
+	}
+	var operations []ops.Operation
+	for index := range installations.Items {
+		operations = append(operations, &installations.Items[index])
+	}
+	for index := range powers.Items {
+		operations = append(operations, &powers.Items[index])
+	}
+	for index := range wipes.Items {
+		operations = append(operations, &wipes.Items[index])
+	}
+	settled := state.Spec.ActiveOperation == nil
+	for _, operation := range operations {
+		reference := operation.Envelope().Authority.AllocationRef
+		if reference == nil || reference.Name != allocation.Name {
+			continue
+		}
+		status := operation.OperationStatus()
+		if status.Admission != nil || status.Phase.Running() || status.Phase == ops.PhaseSucceeded {
+			return false, fmt.Errorf("%w: operation %s", ErrEffectsUnproven, operation.GetName())
+		}
+		settled = settled && status.Phase.Ended()
+	}
+	return settled, nil
 }
 
 // startWipe creates the next wipe and reports whether cleaning is done
@@ -389,6 +452,9 @@ func (a *Allocator) failedSteps(ctx context.Context, allocation string, step int
 // reports now. Until discovery reports the server's drives, no wipe is
 // created.
 func (a *Allocator) wipe(ctx context.Context, allocation *fleetv1.MachineAllocation, reference fleetv1.WipeReference) error {
+	if allocation.Spec.AllocationOnly {
+		return ErrAllocationOnly
+	}
 	device := &inventory.Device{}
 	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, device); err != nil {
 		return err

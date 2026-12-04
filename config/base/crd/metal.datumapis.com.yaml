@@ -141,6 +141,7 @@ spec:
     subresources: {status: {}}
     additionalPrinterColumns:
     - {name: Policy, type: string, jsonPath: .spec.allocationPolicy}
+    - {name: Reserved, type: string, jsonPath: .spec.reservedFor.name}
     schema:
       openAPIV3Schema:
         type: object
@@ -168,6 +169,18 @@ spec:
                 required: [name]
                 properties: {name: {type: string}}
               reclaimPolicy: {type: string, enum: [Retain]}
+              # Dedicates the server to one consumer: only that consumer's
+              # Machines are allocated it.
+              reservedFor:
+                type: object
+                required: [kind, name]
+                x-kubernetes-validations:
+                - rule: '(self.kind == "Project" && has(self.apiGroup) && self.apiGroup == "resourcemanager.miloapis.com") || (self.kind == "Namespace" && (!has(self.apiGroup) || self.apiGroup == ""))'
+                  message: a consumer is a Milo Project or a standalone Namespace
+                properties:
+                  apiGroup: {type: string}
+                  kind: {type: string, minLength: 1}
+                  name: {type: string, minLength: 1, maxLength: 253}
           status:
             type: object
             properties:
@@ -375,9 +388,13 @@ spec:
           metadata: {type: object}
           spec:
             type: object
-            required: [consumerRef, machineRef, machineCapacityRef, deviceRef, accepted, hardware, authority, cleaningPolicy, drives, bootInterface, targetDisks]
+            required: [consumerRef, machineRef, machineCapacityRef, deviceRef, accepted, hardware, authority, cleaningPolicy, drives]
             x-kubernetes-validations:
             - {rule: 'self == oldSelf', message: MachineAllocation identity and endpoints are immutable}
+            # Every allocation pins its boot and install inputs, except one
+            # marked allocation-only, which pins neither.
+            - rule: 'has(self.allocationOnly) && self.allocationOnly ? !has(self.bootInterface) && !has(self.targetDisks) : has(self.bootInterface) && has(self.targetDisks)'
+              message: an allocation pins a boot interface and target disks unless it is allocation-only, which pins neither
             properties:
               # No spec holds an object UID. The allocation's name hashes the
               # consumer and Machine UIDs, and its labels record them.
@@ -529,6 +546,7 @@ spec:
                     mediaType: {type: string, maxLength: 31}
                     capacityBytes: {type: integer, minimum: 0}
                     rule: {type: string, maxLength: 63}
+              allocationOnly: {type: boolean}
               bootInterface: {type: string, minLength: 1, maxLength: 63}
               targetDisks:
                 type: array

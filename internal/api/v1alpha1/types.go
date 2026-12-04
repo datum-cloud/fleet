@@ -197,6 +197,10 @@ type MachineCapacitySpec struct {
 	AllocationPolicy  string         `json:"allocationPolicy"`
 	CleaningPolicyRef LocalReference `json:"cleaningPolicyRef"`
 	ReclaimPolicy     string         `json:"reclaimPolicy"`
+	// ReservedFor dedicates the server to one consumer. Only that
+	// consumer's Machines are allocated it. The provider sets and clears
+	// it; it never moves a server an allocation already holds.
+	ReservedFor *TypedReference `json:"reservedFor,omitempty"`
 }
 type MachineCapacityStatus struct {
 	Hardware   Hardware           `json:"hardware,omitempty"`
@@ -480,9 +484,15 @@ type MachineAllocationSpec struct {
 	// pinned policy. Release cleans every one of them.
 	Drives []ops.ManifestDrive `json:"drives"`
 	// BootInterface and TargetDisks are what installations and wipes for
-	// this allocation use.
-	BootInterface string   `json:"bootInterface"`
-	TargetDisks   []string `json:"targetDisks"`
+	// this allocation use. Every allocation that is not AllocationOnly
+	// carries both.
+	BootInterface string   `json:"bootInterface,omitempty"`
+	TargetDisks   []string `json:"targetDisks,omitempty"`
+	// AllocationOnly marks an allocation that binds its Device without boot
+	// or install inputs. Fleet creates no installation and no wipe for it,
+	// and releases it only while custody shows no operation was admitted
+	// since its claim.
+	AllocationOnly bool `json:"allocationOnly,omitempty"`
 }
 
 // Labels that pin the object incarnations a MachineAllocation was made for.

@@ -62,6 +62,15 @@ var (
 	// ErrBootClaimsFull means the allocation's boot claim record is full:
 	// no new boot claim is made until earlier ones are verified released.
 	ErrBootClaimsFull = errors.New("the allocation's boot claims are not yet verified released, so no new boot claim is made")
+	// ErrAllocationOnly means the allocation is allocation-only: it pins no
+	// boot or install inputs, so nothing installs on it, powers it, attaches
+	// its interfaces or wipes it.
+	ErrAllocationOnly = fmt.Errorf("%w: the allocation is allocation-only", ErrUnsupported)
+	// ErrEffectsUnproven means an allocation-only allocation cannot show
+	// that nothing ran on its server: an operation was admitted under it,
+	// or it records boot, cleaning or network state. It pins no boot
+	// interface, so no wipe can clean it; the server stays held.
+	ErrEffectsUnproven = errors.New("an operation was admitted for the allocation-only allocation, and nothing can clean its server")
 )
 
 // MaxBootClaims is how many boot claims an allocation's status records at
@@ -160,6 +169,12 @@ type Allocator struct {
 	// BootInterface and TargetDisks are pinned on each allocation.
 	BootInterface string
 	TargetDisks   []string
+	// AllocationOnly names the Devices this allocator binds without boot
+	// or install inputs. Their allocations pin neither, so no installation
+	// or wipe is created for them, and their release wipes nothing. Such a
+	// Device is offered only to the consumer its capacity is reserved for.
+	// Nil means none.
+	AllocationOnly func(device string) bool
 	// BootAddresses attaches each installation's and wipe's boot NIC and
 	// claims its provisioning address when the site's DHCP is synchronized.
 	// IPAM's bootaddress.Claimer is the default source. Each requester uses
@@ -351,8 +366,9 @@ func (a *Allocator) withdraw(ctx context.Context, allocation *fleetv1.MachineAll
 }
 
 // capacityUsable reports whether the allocation's capacity still exists,
-// enabled and not deleting, and its Device is still the incarnation the
-// allocation and the capacity's registration name.
+// enabled, not deleting and not reserved for another consumer, and its
+// Device is still the incarnation the allocation and the capacity's
+// registration name.
 func (a *Allocator) capacityUsable(ctx context.Context, allocation *fleetv1.MachineAllocation) (bool, error) {
 	reference := allocation.Spec.MachineCapacityRef
 	machine := &fleetv1.MachineCapacity{}
@@ -361,7 +377,7 @@ func (a *Allocator) capacityUsable(ctx context.Context, allocation *fleetv1.Mach
 	} else if err != nil {
 		return false, err
 	}
-	if machine.Spec.AllocationPolicy != "Enabled" || !machine.DeletionTimestamp.IsZero() {
+	if machine.Spec.AllocationPolicy != "Enabled" || !machine.DeletionTimestamp.IsZero() || !reservedFor(machine, allocation.Spec.ConsumerRef, allocation.Spec.AllocationOnly) {
 		return false, nil
 	}
 	device := &inventory.Device{}
@@ -381,6 +397,21 @@ func registeredFor(machine *fleetv1.MachineCapacity, device *inventory.Device) b
 	return !ok || registered == string(device.UID)
 }
 
+// reservedFor reports whether the capacity's reservation lets the consumer
+// take it. Unreserved capacity is shared, and reserved capacity goes only to
+// the consumer it names. With dedicated, the capacity must be reserved for
+// the consumer: an allocation-only server is never shared.
+func reservedFor(machine *fleetv1.MachineCapacity, consumer fleetv1.TypedReference, dedicated bool) bool {
+	if reserved := machine.Spec.ReservedFor; reserved != nil {
+		return *reserved == consumer
+	}
+	return !dedicated
+}
+
+func (a *Allocator) allocationOnly(device string) bool {
+	return a.AllocationOnly != nil && a.AllocationOnly(device)
+}
+
 // holds reports whether custody already names the allocation, as after a
 // claim whose phase write was lost.
 func (a *Allocator) holds(ctx context.Context, allocation *fleetv1.MachineAllocation) bool {
@@ -392,9 +423,11 @@ func (a *Allocator) holds(ctx context.Context, allocation *fleetv1.MachineAlloca
 	return holder.AllocationRef != nil && holder.AllocationRef.Name == allocation.Name
 }
 
-// candidate returns the first capacity, by name, that the projection offers
-// for the profile and whose Device custody looks free, with the hardware its
-// commissioning inspected. Custody decides; this only skips Devices that are
+// candidate returns the first capacity that the projection offers for the
+// profile and whose Device custody looks free, with the hardware its
+// commissioning inspected. Capacity reserved for the Machine's consumer
+// comes first, then shared capacity, each by name; capacity reserved for
+// another consumer is never offered. Custody decides; this only skips Devices that are
 // visibly taken. The cheap per-capacity reads, the Device's identity and its
 // custody, come before the evaluation, which lists the provider project. A
 // capacity whose reads or evaluation fail is skipped; the error is returned
@@ -408,7 +441,13 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 	if err := a.Provider.List(ctx, &capacities, client.InNamespace(a.Namespace), client.MatchingLabelsSelector{Selector: selector}); err != nil {
 		return nil, nil, fleetv1.Hardware{}, err
 	}
-	sort.Slice(capacities.Items, func(i, j int) bool { return capacities.Items[i].Name < capacities.Items[j].Name })
+	sort.Slice(capacities.Items, func(i, j int) bool {
+		left, right := capacities.Items[i], capacities.Items[j]
+		if (left.Spec.ReservedFor != nil) != (right.Spec.ReservedFor != nil) {
+			return left.Spec.ReservedFor != nil
+		}
+		return left.Name < right.Name
+	})
 	if a.Capacity == nil {
 		return nil, nil, fleetv1.Hardware{}, errors.New("allocation: no capacity evaluator")
 	}
@@ -428,6 +467,9 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 			continue
 		}
 		if tried[capacity.Name] || capacity.Spec.AllocationPolicy != "Enabled" || !capacity.DeletionTimestamp.IsZero() || !selector.Matches(labels.Set(capacity.Labels)) {
+			continue
+		}
+		if !reservedFor(capacity, request.Machine.Consumer, a.allocationOnly(capacity.Spec.DeviceRef.Name)) {
 			continue
 		}
 		device := &inventory.Device{}
@@ -508,7 +550,13 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 	if err != nil {
 		return nil, fmt.Errorf("%w: capacity %s: %v", ErrCleaningUncovered, capacity.Name, err)
 	}
-	for _, disk := range a.TargetDisks {
+	// An allocation-only allocation pins no boot or install inputs.
+	bootInterface, targetDisks := a.BootInterface, slices.Clone(a.TargetDisks)
+	allocationOnly := a.allocationOnly(device.Name)
+	if allocationOnly {
+		bootInterface, targetDisks = "", nil
+	}
+	for _, disk := range targetDisks {
 		if !slices.ContainsFunc(drives, func(d ops.ManifestDrive) bool { return d.Name == disk }) {
 			return nil, fmt.Errorf("%w: capacity %s has no drive %s to install on", ErrCleaningUncovered, capacity.Name, disk)
 		}
@@ -540,8 +588,9 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 			Authority:      request.Authority,
 			CleaningPolicy: policy,
 			Drives:         drives,
-			BootInterface:  a.BootInterface,
-			TargetDisks:    slices.Clone(a.TargetDisks),
+			BootInterface:  bootInterface,
+			TargetDisks:    targetDisks,
+			AllocationOnly: allocationOnly,
 		},
 	}
 	if claim != "" {
@@ -578,6 +627,9 @@ type Installation struct {
 // create-only: a retry finds the same operation by name.
 func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllocation, request Installation) (*ops.DeviceInstallation, error) {
 	installation := request.Installation
+	if allocation.Spec.AllocationOnly {
+		return nil, ErrAllocationOnly
+	}
 	if allocation.Status.Phase != fleetv1.AllocationActive {
 		return nil, ErrReleased
 	}
