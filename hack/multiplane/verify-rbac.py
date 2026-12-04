@@ -47,7 +47,8 @@ finally:
 print('Verified forbidden site/project/hub writes and site RoleBinding revocation; Flux restored the binding')
 # The site process's whole grant, checked as its own identity through
 # impersonation: it reads its cell's handoffs, writes only their status, gets
-# a payload by name, and holds nothing else. It claims no volume.
+# a payload by name, holds its own leader lease, and holds nothing else. It
+# claims no volume.
 identity='system:serviceaccount:fleet-site:fleet-site';site='fleet-site';h='machineallocationhandoffs.coordination.fleet.datumapis.com'
 p='machineallocationpayloads.coordination.fleet.datumapis.com'
 def can(*args):
@@ -55,6 +56,10 @@ def can(*args):
  if r.stdout.strip() not in ('yes','no'):raise SystemExit('auth can-i failed: '+r.stderr[:200])
  return r.stdout.strip()=='yes'
 allowed=[('get',h,'-n',ns),('list',h,'-n',ns),('watch',h,'-n',ns),('update',h,'--subresource=status','-n',ns),('patch',h,'--subresource=status','-n',ns),('get',p,'-n',ns)]
+# The site lease: create, and get and update of its own lease only, with the
+# Events leader election records.
+lease='leases.coordination.k8s.io';own=lease+'/fleet-site.fleet.datumapis.com'
+allowed+=[('create',lease,'-n',site),('get',own,'-n',site),('update',own,'-n',site),('create','events','-n',site),('patch','events','-n',site)]
 redfish=os.environ.get('FLEET_SITE_PROVIDER')=='redfish';creds_ns='fleet-site-credentials';ident_ns='fleet-site-worker-identity'
 if redfish:
  # Redfish mode: the site gets a Device's BMC credential Secret by name and
@@ -63,7 +68,9 @@ if redfish:
 denied=[('create',h,'-n',ns),('update',h,'-n',ns),('patch',h,'-n',ns),('delete',h,'-n',ns),('list',p,'-n',ns),('watch',p,'-n',ns),('create',p,'-n',ns),('delete',p,'-n',ns),
  ('get','secrets','-n',ns),('get','secrets','-n',site),('list','secrets','-n',site),('get','configmaps','-n',site),('create','pods','-n',site),('create','jobs','-n',site),
  ('patch','deployments','-n',site),('delete','services','-n',site),('create','persistentvolumeclaims','-n',site),('create','roles','-n',ns),('create','rolebindings','-n',ns),
- ('create','clusterroles'),('create','clusterrolebindings'),('list',h,'-A'),('get','secrets','-n','kube-system')]+(
+ ('create','clusterroles'),('create','clusterrolebindings'),('list',h,'-A'),('get','secrets','-n','kube-system'),
+ ('list',lease,'-n',site),('watch',lease,'-n',site),('delete',own,'-n',site),('get',lease+'/another-lease','-n',site),('update',lease+'/another-lease','-n',site),
+ ('create',lease,'-n',ns),('get',own,'-n',ns),('list','events','-n',site),('create','events','-n',ns)]+(
  [('list','secrets','-n',creds_ns),('watch','secrets','-n',creds_ns),('create','secrets','-n',creds_ns),
   ('get','secrets/fleet-site-worker-media-another-cell','-n',ident_ns),('list','secrets','-n',ident_ns),('watch','secrets','-n',ident_ns)] if redfish else [])
 bad=[' '.join(a) for a in allowed if not can(*a)]+['denied '+' '.join(a) for a in denied if can(*a)]

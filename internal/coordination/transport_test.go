@@ -19,6 +19,9 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
@@ -34,42 +37,61 @@ const (
 	keyDigest = "1111111111111111111111111111111111111111111111111111111111111111"
 )
 
-func client() dynamic.Interface {
+func hubClient() dynamic.Interface {
 	return fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[k8sschema.GroupVersionResource]string{Resource: Kind + "List", PayloadResource: PayloadKind + "List"})
+}
+
+// cellClient is the cell's API as the site reads it: typed handoffs with a
+// status subresource, and payloads.
+func cellClient(t *testing.T) ctrlclient.Client {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	return ctrlfake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&MachineAllocationHandoff{}).Build()
 }
 
 // federation copies hub handoffs to the cell and aggregates cell status
 // back, as Karmada's propagation and status interpreter do.
 type federation struct {
 	t          *testing.T
-	hub, cell  dynamic.Interface
+	hub        dynamic.Interface
+	cell       ctrlclient.Client
 	clusterFor string
 }
 
 func (f federation) sync() {
 	f.t.Helper()
 	ctx := context.Background()
-	hub, cell := f.hub.Resource(Resource).Namespace(namespace), f.cell.Resource(Resource).Namespace(namespace)
+	hub := f.hub.Resource(Resource).Namespace(namespace)
 	list, err := hub.List(ctx, metav1.ListOptions{})
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	for index := range list.Items {
 		object := list.Items[index]
-		copied := &unstructured.Unstructured{Object: map[string]any{"apiVersion": object.GetAPIVersion(), "kind": Kind, "metadata": map[string]any{"name": object.GetName(), "namespace": namespace, "labels": toAny(object.GetLabels())}, "spec": object.Object["spec"]}}
-		existing, err := cell.Get(ctx, object.GetName(), metav1.GetOptions{})
+		spec, err := decode(&object, nil)
 		if err != nil {
-			if _, err := cell.Create(ctx, copied, metav1.CreateOptions{}); err != nil {
+			f.t.Fatal(err)
+		}
+		existing := &MachineAllocationHandoff{}
+		if err := f.cell.Get(ctx, ctrlclient.ObjectKey{Namespace: namespace, Name: object.GetName()}, existing); err != nil {
+			copied := &MachineAllocationHandoff{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: object.GetName(), Labels: object.GetLabels()}, Spec: spec}
+			if err := f.cell.Create(ctx, copied); err != nil {
 				f.t.Fatal(err)
 			}
 			continue
 		}
-		existing.SetLabels(object.GetLabels())
-		if _, err := cell.Update(ctx, existing, metav1.UpdateOptions{}); err != nil {
+		existing.Labels = object.GetLabels()
+		if err := f.cell.Update(ctx, existing); err != nil {
 			f.t.Fatal(err)
 		}
-		if observation, ok := existing.Object["status"].(map[string]any); ok && observation["observation"] != nil {
-			object.Object["status"] = map[string]any{"reflected": []any{map[string]any{"clusterName": f.clusterFor, "observation": observation["observation"]}}}
+		if existing.Status.Observation != nil {
+			data, _ := json.Marshal(HubStatus{Reflected: []Reflected{{ClusterName: f.clusterFor, Observation: *existing.Status.Observation}}})
+			var status map[string]any
+			_ = json.Unmarshal(data, &status)
+			object.Object["status"] = status
 			if _, err := hub.UpdateStatus(ctx, &object, metav1.UpdateOptions{}); err != nil {
 				f.t.Fatal(err)
 			}
@@ -83,8 +105,7 @@ func (f federation) sync() {
 func (f federation) syncPayloads() {
 	f.t.Helper()
 	ctx := context.Background()
-	hub, cell := f.hub.Resource(PayloadResource).Namespace(namespace), f.cell.Resource(PayloadResource).Namespace(namespace)
-	list, err := hub.List(ctx, metav1.ListOptions{LabelSelector: RoleLabel + "=" + RolePayload + "," + CellLabel + "=" + f.clusterFor})
+	list, err := f.hub.Resource(PayloadResource).Namespace(namespace).List(ctx, metav1.ListOptions{LabelSelector: RoleLabel + "=" + RolePayload + "," + CellLabel + "=" + f.clusterFor})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -92,38 +113,33 @@ func (f federation) syncPayloads() {
 	for index := range list.Items {
 		object := list.Items[index]
 		keep[object.GetName()] = true
-		if _, err := cell.Get(ctx, object.GetName(), metav1.GetOptions{}); err == nil {
+		key := ctrlclient.ObjectKey{Namespace: namespace, Name: object.GetName()}
+		if f.cell.Get(ctx, key, &MachineAllocationPayload{}) == nil {
 			continue
 		}
-		copied := &unstructured.Unstructured{Object: map[string]any{"apiVersion": object.GetAPIVersion(), "kind": PayloadKind, "metadata": map[string]any{"name": object.GetName(), "namespace": namespace, "labels": toAny(object.GetLabels())}, "spec": object.Object["spec"]}}
-		if _, err := cell.Create(ctx, copied, metav1.CreateOptions{}); err != nil {
+		cell, _, _ := unstructured.NestedString(object.Object, "spec", "cell")
+		payload, _, _ := unstructured.NestedString(object.Object, "spec", "payload")
+		copied := &MachineAllocationPayload{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: object.GetName(), Labels: object.GetLabels()}, Spec: PayloadSpec{Cell: cell, Payload: payload}}
+		if err := f.cell.Create(ctx, copied); err != nil {
 			f.t.Fatal(err)
 		}
 	}
-	existing, err := cell.List(ctx, metav1.ListOptions{})
-	if err != nil {
+	existing := &MachineAllocationPayloadList{}
+	if err := f.cell.List(ctx, existing, ctrlclient.InNamespace(namespace)); err != nil {
 		f.t.Fatal(err)
 	}
-	for _, object := range existing.Items {
-		if !keep[object.GetName()] {
-			_ = cell.Delete(ctx, object.GetName(), metav1.DeleteOptions{})
+	for index := range existing.Items {
+		if !keep[existing.Items[index].Name] {
+			_ = f.cell.Delete(ctx, &existing.Items[index])
 		}
 	}
-}
-
-func toAny(labels map[string]string) map[string]any {
-	out := map[string]any{}
-	for key, value := range labels {
-		out[key] = value
-	}
-	return out
 }
 
 type rig struct {
 	t        *testing.T
 	ctx      context.Context
 	hub      *Hub
-	cell     *Cell
+	cell     *SiteReconciler
 	fed      federation
 	store    *site.Store
 	results  *site.Results
@@ -132,17 +148,42 @@ type rig struct {
 }
 
 func newFixture(t *testing.T) *rig {
-	hubAPI, cellAPI := client(), client()
+	hubAPI, cellAPI := hubClient(), cellClient(t)
 	store := site.NewStore(nil)
 	snapshot := ops.DeviceSnapshot{BMCEndpoint: "https://[2001:db8::1]", SystemUUID: "00000000-0000-4000-8000-000000000001", BootMACAddress: "02:00:00:00:00:01", BMCPublicKeySHA256: keyDigest}
 	enrollment := fixture.Enrollment{device: {BMCEndpoint: snapshot.BMCEndpoint, SystemUUID: snapshot.SystemUUID, BootMACAddress: snapshot.BootMACAddress, BMCPublicKeySHA256: keyDigest, Disks: []string{"disk-0"}}}
 	results := site.NewResults(store)
+	runner := &site.Runner{Site: cellName, Store: store, Results: results, Access: fixture.Access{Enrollment: enrollment}, Kinds: map[string]site.Kind{"DeviceWipe": simwork.Wipe{}}, Poll: 10 * time.Millisecond}
 	return &rig{
-		t: t, ctx: context.Background(), store: store, results: results, snapshot: snapshot,
-		hub:    &Hub{fixtureSeeds: true, API: hubAPI, Namespace: namespace, Cell: cellName, MaxAge: time.Minute},
-		cell:   &Cell{fixtureSeeds: true, API: cellAPI, Namespace: namespace, Name: cellName},
-		fed:    federation{t: t, hub: hubAPI, cell: cellAPI, clusterFor: cellName},
-		runner: &site.Runner{Site: cellName, Store: store, Results: results, Access: fixture.Access{Enrollment: enrollment}, Kinds: map[string]site.Kind{"DeviceWipe": simwork.Wipe{}}, Poll: 10 * time.Millisecond},
+		t: t, ctx: context.Background(), store: store, results: results, snapshot: snapshot, runner: runner,
+		hub: &Hub{fixtureSeeds: true, API: hubAPI, Namespace: namespace, Cell: cellName},
+		// Dispatch is off, so reconciling a handoff only reports it; a test
+		// runs an assignment's worker itself, with work.
+		cell: &SiteReconciler{fixtureSeeds: true, Client: cellAPI, Namespace: namespace, Cell: cellName, Runner: runner, Dispatch: func() bool { return false }},
+		fed:  federation{t: t, hub: hubAPI, cell: cellAPI, clusterFor: cellName},
+	}
+}
+
+// work runs the named handoff's assignment as its worker would, and
+// returns when it stored a result or stopped.
+func (f *rig) work(name string) error {
+	handoff := &MachineAllocationHandoff{}
+	if err := f.cell.Client.Get(f.ctx, ctrlclient.ObjectKey{Namespace: namespace, Name: name}, handoff); err != nil {
+		return err
+	}
+	assignment, err := f.cell.assignment(handoff)
+	if err != nil {
+		return err
+	}
+	return f.cell.work(f.ctx, assignment)
+}
+
+// deliver creates a handoff at the cell, as federation would.
+func (f *rig) deliver(name, role string, spec Spec) {
+	f.t.Helper()
+	handoff := &MachineAllocationHandoff{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, Labels: map[string]string{CellLabel: spec.Cell, RoleLabel: role}}, Spec: spec}
+	if err := f.cell.Client.Create(f.ctx, handoff); err != nil {
+		f.t.Fatal(err)
 	}
 }
 
@@ -157,12 +198,12 @@ func (f *rig) wipe(fence int64, uid string) site.Assignment {
 
 func (f *rig) observe() {
 	f.t.Helper()
-	list, err := f.cell.api().List(f.ctx, metav1.ListOptions{})
-	if err != nil {
+	list := &MachineAllocationHandoffList{}
+	if err := f.cell.Client.List(f.ctx, list, ctrlclient.InNamespace(namespace)); err != nil {
 		f.t.Fatal(err)
 	}
 	for index := range list.Items {
-		if err := f.cell.Publish(f.ctx, &list.Items[index], f.store, f.results); err != nil {
+		if _, err := f.cell.Reconcile(f.ctx, reconcile.Request{NamespacedName: ctrlclient.ObjectKeyFromObject(&list.Items[index])}); err != nil {
 			f.t.Fatal(err)
 		}
 	}
@@ -195,7 +236,7 @@ func TestAssignmentRoundTrip(t *testing.T) {
 		t.Fatalf("changed delivery err = %v", err)
 	}
 	f.fed.sync()
-	if err := f.cell.Work(f.ctx, AssignmentName(assignment), f.runner); err != nil {
+	if err := f.work(AssignmentName(assignment)); err != nil {
 		t.Fatal(err)
 	}
 	f.observe()
@@ -225,7 +266,6 @@ func TestReflectionIsRejectedUnlessItIsThisCellsObservation(t *testing.T) {
 		"another cell":     func(s *HubStatus, _ *Spec) { s.Reflected[0].Observation.Cell = "cell-example-b" },
 		"two cells":        func(s *HubStatus, _ *Spec) { s.Reflected = append(s.Reflected, s.Reflected[0]) },
 		"none":             func(s *HubStatus, _ *Spec) { s.Reflected = nil },
-		"future":           func(s *HubStatus, _ *Spec) { s.Reflected[0].Observation.ObservedAt = time.Now().Add(time.Hour) },
 		"other inputs":     func(s *HubStatus, _ *Spec) { s.Reflected[0].Observation.AssignmentDigest = keyDigest },
 		"another fence":    func(s *HubStatus, _ *Spec) { s.Reflected[0].Observation.Result.Fence++ },
 		"another op":       func(s *HubStatus, _ *Spec) { s.Reflected[0].Observation.Result.Operation.Name = "other" },
@@ -281,41 +321,36 @@ func (f *rig) reflect(t *testing.T, assignment site.Assignment, spec Spec, statu
 	return held
 }
 
-// TestAStaleFenceReportIsNoReport keeps admission from deciding on an old
-// fence.
-func TestAStaleFenceReportIsNoReport(t *testing.T) {
-	f := newFixture(t)
-	if _, _, err := f.hub.Fence(f.ctx, device); err != nil {
-		t.Fatal(err)
-	}
-	f.fed.sync()
-	f.observe()
-	f.hub.Now = func() time.Time { return time.Now().Add(2 * time.Minute) }
-	if _, reported, err := f.hub.Fence(f.ctx, device); err != nil || reported {
-		t.Fatalf("a stale report counts: %v %v", reported, err)
-	}
-}
-
 // TestTheCellRunsOnlyItsOwnAssignments refuses a handoff for another cell
 // or under another name, before anything is sent.
 func TestTheCellRunsOnlyItsOwnAssignments(t *testing.T) {
 	f := newFixture(t)
 	assignment := f.wipe(4, "00000000-0000-4000-8000-000000000104")
 	data, _ := json.Marshal(assignment)
-	for name, object := range map[string]*unstructured.Unstructured{
-		"another cell": newObject(namespace, AssignmentName(assignment), RoleAssignment, Spec{Cell: "cell-example-b", Device: device, AssignmentJSON: string(data)}),
+	type handoff struct {
+		name, role string
+		spec       Spec
+	}
+	for name, object := range map[string]handoff{
+		"another cell": {AssignmentName(assignment), RoleAssignment, Spec{Cell: "cell-example-b", Device: device, AssignmentJSON: string(data)}},
 		// The handoff names another Device than its assignment.
-		"another device": newObject(namespace, AssignmentName(assignment), RoleAssignment, Spec{Cell: cellName, Device: "fleet-provider/server-example-002", AssignmentJSON: string(data)}),
-		"another name":   newObject(namespace, "op-"+fmt.Sprintf("%040d", 1), RoleAssignment, Spec{Cell: cellName, Device: device, AssignmentJSON: string(data)}),
-		"a report":       newObject(namespace, ReportName(device)+"x", RoleReport, Spec{Cell: cellName, Device: device, AssignmentJSON: string(data)}),
+		"another device": {AssignmentName(assignment), RoleAssignment, Spec{Cell: cellName, Device: "fleet-provider/server-example-002", AssignmentJSON: string(data)}},
+		"another name":   {"op-" + fmt.Sprintf("%040d", 1), RoleAssignment, Spec{Cell: cellName, Device: device, AssignmentJSON: string(data)}},
+		"a report":       {ReportName(device) + "x", RoleReport, Spec{Cell: cellName, Device: device, AssignmentJSON: string(data)}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
-			if _, err := f.cell.api().Create(f.ctx, object, metav1.CreateOptions{}); err != nil {
-				t.Fatal(err)
-			}
-			if err := f.cell.Work(f.ctx, object.GetName(), f.runner); err != ErrNotDelivered {
+			f.deliver(object.name, object.role, object.spec)
+			if err := f.work(object.name); err != ErrNotDelivered {
 				t.Fatalf("err = %v", err)
+			}
+			// Reconciling it starts nothing and reports nothing, even
+			// with dispatch on.
+			f.cell.Dispatch = nil
+			f.observe()
+			stored := &MachineAllocationHandoff{}
+			if err := f.cell.Client.Get(f.ctx, ctrlclient.ObjectKey{Namespace: namespace, Name: object.name}, stored); err != nil || stored.Status.Observation != nil {
+				t.Fatalf("a refused handoff was reported: %+v, %v", stored.Status.Observation, err)
 			}
 			if journal, _ := f.store.Journal(device); len(journal) != 0 {
 				t.Fatalf("journal = %+v", journal)
@@ -373,7 +408,7 @@ func TestFederationRefusesSeedsBeforeAnyWrite(t *testing.T) {
 // it; and answering the result deletes the hub's copy and so the cell's.
 func TestFederationCarriesAPayloadBesideItsHandoff(t *testing.T) {
 	f := newFixture(t)
-	payloads := HandoffPayloads{API: f.cell.API, Namespace: namespace, Cell: cellName}
+	payloads := HandoffPayloads{Reader: f.cell.Client, Namespace: namespace, Cell: cellName}
 	f.runner.Payloads = payloads
 	assignment, payload := f.sealedWipe(3, "00000000-0000-4000-8000-000000000121")
 	if err := f.hub.Deliver(f.ctx, assignment, nil); !errors.Is(err, ErrConflict) {
@@ -400,14 +435,14 @@ func TestFederationCarriesAPayloadBesideItsHandoff(t *testing.T) {
 	// The handoff arrives first: the worker sends nothing and stores
 	// nothing.
 	f.fed.sync()
-	if err := f.cell.Work(f.ctx, AssignmentName(assignment), f.runner); !errors.Is(err, ErrPayloadPending) {
+	if err := f.work(AssignmentName(assignment)); !errors.Is(err, ErrPayloadPending) {
 		t.Fatalf("err = %v", err)
 	}
 	if _, found, _ := f.results.Get(device, assignment.Operation, assignment.Fence); found {
 		t.Fatal("a result was stored without the payload")
 	}
 	f.fed.syncPayloads()
-	if err := f.cell.Work(f.ctx, AssignmentName(assignment), f.runner); err != nil {
+	if err := f.work(AssignmentName(assignment)); err != nil {
 		t.Fatal(err)
 	}
 	f.observe()
@@ -441,10 +476,8 @@ func TestACellRefusesAHandoffNamingAnotherPayload(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
-			if _, err := f.cell.api().Create(f.ctx, newObject(namespace, AssignmentName(assignment), RoleAssignment, spec), metav1.CreateOptions{}); err != nil {
-				t.Fatal(err)
-			}
-			if err := f.cell.Work(f.ctx, AssignmentName(assignment), f.runner); !errors.Is(err, ErrNotDelivered) {
+			f.deliver(AssignmentName(assignment), RoleAssignment, spec)
+			if err := f.work(AssignmentName(assignment)); !errors.Is(err, ErrNotDelivered) {
 				t.Fatalf("err = %v", err)
 			}
 		})
@@ -467,7 +500,7 @@ func TestTheHubSweepsPayloadsNoOperationNeeds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	other := &Hub{fixtureSeeds: true, API: f.hub.API, Namespace: namespace, Cell: "cell-example-b", MaxAge: time.Minute}
+	other := &Hub{fixtureSeeds: true, API: f.hub.API, Namespace: namespace, Cell: "cell-example-b"}
 	foreign, foreignPayload := f.sealedWipe(5, "00000000-0000-4000-8000-000000000143")
 	if err := other.Deliver(f.ctx, foreign, &foreignPayload); err != nil {
 		t.Fatal(err)
@@ -499,27 +532,29 @@ func TestOnlyAMissingPayloadIsPending(t *testing.T) {
 		want   error
 	}{
 		"a payload that does not decode": {func(f *rig) {
-			object, _ := f.cell.API.Resource(PayloadResource).Namespace(namespace).Get(f.ctx, PayloadName(assignment), metav1.GetOptions{})
-			_ = unstructured.SetNestedField(object.Object, "not base64!", "spec", "payload")
-			_, _ = f.cell.API.Resource(PayloadResource).Namespace(namespace).Update(f.ctx, object, metav1.UpdateOptions{})
+			object := &MachineAllocationPayload{}
+			_ = f.cell.Client.Get(f.ctx, ctrlclient.ObjectKey{Namespace: namespace, Name: PayloadName(assignment)}, object)
+			object.Spec.Payload = "not base64!"
+			_ = f.cell.Client.Update(f.ctx, object)
 		}, ErrNotDelivered},
 		"a payload for another cell": {func(f *rig) {
-			object, _ := f.cell.API.Resource(PayloadResource).Namespace(namespace).Get(f.ctx, PayloadName(assignment), metav1.GetOptions{})
-			_ = unstructured.SetNestedField(object.Object, "cell-example-b", "spec", "cell")
-			_, _ = f.cell.API.Resource(PayloadResource).Namespace(namespace).Update(f.ctx, object, metav1.UpdateOptions{})
+			object := &MachineAllocationPayload{}
+			_ = f.cell.Client.Get(f.ctx, ctrlclient.ObjectKey{Namespace: namespace, Name: PayloadName(assignment)}, object)
+			object.Spec.Cell = "cell-example-b"
+			_ = f.cell.Client.Update(f.ctx, object)
 		}, ErrNotDelivered},
 	}
 	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
-			f.runner.Payloads = HandoffPayloads{API: f.cell.API, Namespace: namespace, Cell: cellName}
+			f.runner.Payloads = HandoffPayloads{Reader: f.cell.Client, Namespace: namespace, Cell: cellName}
 			if err := f.hub.Deliver(f.ctx, assignment, &payload); err != nil {
 				t.Fatal(err)
 			}
 			f.fed.sync()
 			f.fed.syncPayloads()
 			test.mutate(f)
-			if err := f.cell.Work(f.ctx, AssignmentName(assignment), f.runner); !errors.Is(err, test.want) {
+			if err := f.work(AssignmentName(assignment)); !errors.Is(err, test.want) {
 				t.Fatalf("err = %v, want %v", err, test.want)
 			}
 		})
@@ -531,7 +566,7 @@ func TestOnlyAMissingPayloadIsPending(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.fed.sync()
-		if err := f.cell.Work(f.ctx, AssignmentName(assignment), f.runner); err == nil || errors.Is(err, ErrPayloadPending) {
+		if err := f.work(AssignmentName(assignment)); err == nil || errors.Is(err, ErrPayloadPending) {
 			t.Fatalf("err = %v, want the read error", err)
 		}
 	})
@@ -577,7 +612,7 @@ func TestASweepDeletesOnlyThePayloadItListed(t *testing.T) {
 
 // TestTheHubReadsTheSiteDeliveryDeclaration reads the declaration the
 // site's observer publishes on the report handoff, follows its changes, and
-// counts a missing, unreadable or stale one as no declaration.
+// counts a missing or unreadable one as no declaration.
 func TestTheHubReadsTheSiteDeliveryDeclaration(t *testing.T) {
 	f := newFixture(t)
 	if _, _, err := f.hub.DeliveryMethods(f.ctx, device); err != nil {
@@ -613,68 +648,39 @@ func TestTheHubReadsTheSiteDeliveryDeclaration(t *testing.T) {
 	if _, known, _ := f.hub.DeliveryMethods(f.ctx, device); known {
 		t.Fatal("an unreadable declaration keeps the last one")
 	}
+	// A report has no age limit: the site writes it only when it changes.
 	unreadable = nil
 	f.observe()
-	f.hub.Now = func() time.Time { return time.Now().Add(2 * time.Minute) }
-	if _, known, _ := f.hub.DeliveryMethods(f.ctx, device); known {
-		t.Fatal("a stale declaration counts")
+	if _, known, _ := f.hub.DeliveryMethods(f.ctx, device); !known {
+		t.Fatal("a readable declaration is no declaration")
 	}
 }
 
-// TestTheSiteProcessRunsAndReportsItsCellsHandoffs runs the cell's one site
-// process: it starts a worker for a delivered assignment, reports the fence
-// and the result from its own store, and starts nothing while dispatch is
-// off.
-func TestTheSiteProcessRunsAndReportsItsCellsHandoffs(t *testing.T) {
-	for _, dispatch := range []bool{false, true} {
-		t.Run(fmt.Sprintf("dispatch=%t", dispatch), func(t *testing.T) {
+// TestAReportIsValidWhateverTheClocksSay: the cell writes a report or a
+// result once, so the hub accepts it however old it is and when the cell's
+// clock is ahead of its own.
+func TestAReportIsValidWhateverTheClocksSay(t *testing.T) {
+	for name, offset := range map[string]time.Duration{"a cell clock ahead": 6 * time.Hour, "an old report": -30 * 24 * time.Hour} {
+		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
-			f.cell.Delivery = func() ([]custody.OfferedMethod, error) { return []custody.OfferedMethod{}, nil }
-			assignment := f.wipe(3, "served")
-			if err := f.hub.Deliver(f.ctx, assignment, nil); err != nil {
-				t.Fatal(err)
-			}
+			f.cell.Now = func() time.Time { return time.Now().Add(offset) }
 			if _, _, err := f.hub.Fence(f.ctx, device); err != nil {
 				t.Fatal(err)
 			}
-			f.fed.sync()
-			ctx, cancel := context.WithCancel(f.ctx)
-			stopped := make(chan error, 1)
-			go func() {
-				stopped <- f.cell.Serve(ctx, 10*time.Millisecond, f.runner, func() bool { return dispatch }, func(name string, err error) {
-					if ctx.Err() == nil {
-						t.Errorf("%s: %v", name, err)
-					}
-				})
-			}()
-			var held []site.Stored
-			var fence custody.SiteFence
-			var reported bool
-			for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-				f.fed.sync()
-				var err error
-				if held, err = f.hub.Results(f.ctx); err != nil {
-					t.Fatal(err)
-				}
-				if fence, reported, err = f.hub.Fence(f.ctx, device); err != nil {
-					t.Fatal(err)
-				}
-				if reported && (!dispatch || len(held) == 1) {
-					break
-				}
-			}
-			cancel()
-			if err := <-stopped; !errors.Is(err, context.Canceled) {
+			assignment := f.wipe(3, "00000000-0000-4000-8000-000000000171")
+			if err := f.hub.Deliver(f.ctx, assignment, nil); err != nil {
 				t.Fatal(err)
 			}
-			if !dispatch {
-				if !reported || fence.Seen != 0 || len(held) != 0 {
-					t.Fatalf("a site with dispatch off ran work: fence %+v, results %+v", fence, held)
-				}
-				return
+			f.fed.sync()
+			if err := f.work(AssignmentName(assignment)); err != nil {
+				t.Fatal(err)
 			}
-			if len(held) != 1 || held[0].Result.Phase != ops.PhaseSucceeded || held[0].Result.Fence != 3 || fence.Seen != 3 {
-				t.Fatalf("results %+v, fence %+v", held, fence)
+			f.observe()
+			if report, reported, err := f.hub.Fence(f.ctx, device); err != nil || !reported || report.Seen != 3 {
+				t.Fatalf("report = %+v, %v, %v", report, reported, err)
+			}
+			if held, err := f.hub.Results(f.ctx); err != nil || len(held) != 1 || held[0].Result.Fence != 3 {
+				t.Fatalf("results = %+v, %v", held, err)
 			}
 		})
 	}

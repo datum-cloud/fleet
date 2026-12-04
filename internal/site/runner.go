@@ -246,6 +246,10 @@ type Runner struct {
 	// lock. It defaults to one second.
 	Poll time.Duration
 	Now  func() time.Time
+	// Raised, when set, is called once an assignment's fence is stored for
+	// its Device, before the worker waits for the run lock. The site uses
+	// it to report the new fence while the worker runs.
+	Raised func(Assignment)
 	// waiting, when set, is called each time a worker waits for the run
 	// lock. Tests use it to know a copy is waiting.
 	waiting func()
@@ -273,6 +277,9 @@ func (r *Runner) poll() time.Duration {
 func (r *Runner) acquire(ctx context.Context, assignment Assignment) (*runLock, error) {
 	if err := r.Store.Raise(assignment.Device, assignment.Fence); err != nil {
 		return nil, err
+	}
+	if r.Raised != nil {
+		r.Raised(assignment)
 	}
 	// Nothing below the new fence may run, so no payload below it is read
 	// again: a newer operation removes them.

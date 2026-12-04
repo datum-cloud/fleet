@@ -11,7 +11,7 @@ Drain outstanding commissioning work. Install both provider CRD schemas (`Device
 The site that runs the workload is either of these, with the same enrollment, BMC credential files and SSH key:
 
 - The [hardware site](hardware-site.md) beside the coordinator, in a development environment.
-- A cell's site process in hardware mode: `fleet-multiplane site` with `FLEET_SITE_PROVIDER=hardware`, `--config-file`, `--bmc-credential-dir` and `--ssh-key-file`. It receives the assignment as a handoff.
+- A cell's site process in hardware mode: `fleet-multiplane site` with `FLEET_SITE_PROVIDER=hardware`, `--config-file`, `--bmc-credential-dir` and `--ssh-key-file`. It receives the assignment as a handoff. Its ServiceAccount needs the grants in [`config/site/base/site.yaml`](../../config/site/base/site.yaml): watch on its cell's handoffs, the handoff status write, and the leader Lease in its own namespace. See [the site process](site-execution.md#the-site-process).
 
 Before submitting, verify `/usr/bin/python3` (Python 3.8+) and the DMI product UUID on the host, and that the site can reach the host and its BMC as [the hardware site describes](hardware-site.md#how-it-reaches-a-server). Do not add a NetworkBoot offer, boot image, serial port or DHCP server for this method.
 

@@ -17,9 +17,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"go.datum.net/fleet/internal/coordination"
 	"go.datum.net/fleet/internal/custody"
@@ -212,9 +214,15 @@ func redfishConfig() (redfishwork.Config, redfish.Enrollment, error) {
 // siteOptions are the site process's flags.
 type siteOptions struct {
 	cell         string
-	interval     time.Duration
 	dispatchFile string
 	deliveryFile string
+	// metricsAddress and probeAddress are where the manager serves its
+	// metrics and its health and readiness probes.
+	metricsAddress, probeAddress string
+	// leaderElection holds the site lease in leaderElectionNamespace, so
+	// only one site process runs the cell's assignments.
+	leaderElection          bool
+	leaderElectionNamespace string
 	// syncToken, with tlsCert and tlsKey, serves the DHCP reservation feed.
 	syncToken, tlsCert, tlsKey string
 	// hardwareConfig, credentialDir and sshKey configure a hardware site.
@@ -226,13 +234,28 @@ type siteOptions struct {
 // reaches it.
 const probeAddress = "127.0.0.1:8090"
 
-// serveSite is the cell's one site process. It owns the site store, which
-// lives in its memory: it runs every delivered assignment, reports fences
-// and results on the handoffs, and serves network boots and the DHCP
-// reservation feed from the same store. A restart forgets the store; an
-// assignment the coordinator still delivers then runs from its first step.
+// serveSite is the cell's one site process, a controller manager. It owns
+// the site store, which lives in its memory: its handoff controller runs
+// every delivered assignment and reports fences and results on the
+// handoffs, and it serves network boots and the DHCP reservation feed from
+// the same store. A restart forgets the store; an assignment the
+// coordinator still delivers then runs from its first step. It returns once
+// the context ended and every worker stopped.
 func serveSite(ctx context.Context, config *rest.Config, options siteOptions) error {
-	api, err := dynamic.NewForConfig(config)
+	scheme := runtime.NewScheme()
+	if err := coordination.AddToScheme(scheme); err != nil {
+		return err
+	}
+	mgr, err := ctrl.NewManager(config, ctrl.Options{
+		Scheme:                        scheme,
+		Cache:                         coordination.CacheOptions(coordinationNamespace, options.cell),
+		Metrics:                       metricsserver.Options{BindAddress: options.metricsAddress},
+		HealthProbeBindAddress:        options.probeAddress,
+		LeaderElection:                options.leaderElection,
+		LeaderElectionID:              coordination.SiteLease,
+		LeaderElectionNamespace:       options.leaderElectionNamespace,
+		LeaderElectionReleaseOnCancel: true,
+	})
 	if err != nil {
 		return err
 	}
@@ -241,39 +264,74 @@ func serveSite(ctx context.Context, config *rest.Config, options siteOptions) er
 	if err != nil {
 		return err
 	}
-	runner.Payloads = coordination.HandoffPayloads{API: api, Namespace: coordinationNamespace, Cell: options.cell}
-	cell := &coordination.Cell{API: api, Namespace: coordinationNamespace, Name: options.cell, Delivery: func() ([]custody.OfferedMethod, error) {
-		data, err := os.ReadFile(options.deliveryFile)
+	// The site may get a payload by name and may not list or watch
+	// payloads, so it reads them from the API server, never a cache.
+	runner.Payloads = coordination.HandoffPayloads{Reader: mgr.GetAPIReader(), Namespace: coordinationNamespace, Cell: options.cell}
+	reconciler := &coordination.SiteReconciler{
+		Client: mgr.GetClient(), Namespace: coordinationNamespace, Cell: options.cell, Runner: runner,
+		Dispatch: options.dispatching, ConfigFiles: []string{options.dispatchFile, options.deliveryFile},
+		Delivery: func() ([]custody.OfferedMethod, error) {
+			data, err := os.ReadFile(options.deliveryFile)
+			if err != nil {
+				return nil, err
+			}
+			return custody.ParseOffered(data)
+		},
+	}
+	if err := reconciler.SetupWithManager(mgr); err != nil {
+		return err
+	}
+	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
+		return err
+	}
+	// Ready once the site holds its cell's handoffs.
+	if err := mgr.AddReadyzCheck("handoffs", func(request *http.Request) error {
+		informer, err := mgr.GetCache().GetInformer(request.Context(), &coordination.MachineAllocationHandoff{})
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return custody.ParseOffered(data)
-	}}
-	ctx, stop := context.WithCancelCause(ctx)
-	defer stop(nil)
-	for _, serve := range servers {
-		go func() { stop(fmt.Errorf("a site listener stopped: %w", serve())) }()
-	}
-	fmt.Printf("site: cell %s running\n", options.cell)
-	err = cell.Serve(ctx, options.interval, runner, options.dispatching, func(name string, err error) {
-		fmt.Fprintf(os.Stderr, "site: handoff %s: %s\n", name, classify(err))
-	})
-	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
-		return cause
-	}
-	if errors.Is(err, context.Canceled) {
+		if !informer.HasSynced() {
+			return errors.New("the handoff cache has not synced")
+		}
 		return nil
+	}); err != nil {
+		return err
 	}
-	return err
+	// The site's listeners serve from the store whether or not this
+	// process holds the lease, and a listener that stops ends the manager.
+	for _, serve := range servers {
+		if err := mgr.Add(listener(serve)); err != nil {
+			return err
+		}
+	}
+	ctrl.Log.Info("site running", "cell", options.cell)
+	return mgr.Start(ctx)
 }
 
-// siteRunner is the site runner for this cell's provider, and the listeners
-// that serve from its store. A Redfish site reads each Device's own BMC
-// credential Secret, never a shared credential.
-// dispatching reports whether the site runs delivered assignments this
-// pass. A site with no dispatch file always does. A site with one runs them
-// only while the file holds true, so the lab can deliver an assignment
-// before anything runs it, without restarting the site.
+// listener runs one of the site's listeners as a manager runnable. It needs
+// no leader election. A listener that returns fails the manager, so the
+// site never runs without its boot service.
+type listener func() error
+
+func (l listener) Start(ctx context.Context) error {
+	stopped := make(chan error, 1)
+	go func() { stopped <- l() }()
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-stopped:
+		return fmt.Errorf("a site listener stopped: %w", err)
+	}
+}
+
+func (listener) NeedLeaderElection() bool { return false }
+
+// dispatching reports whether the site starts delivered assignments now. A
+// site with no dispatch file always does. A site with one starts them only
+// while the file holds true, so the lab can deliver an assignment before
+// anything runs it, without restarting the site. The handoff controller
+// asks when it reconciles an assignment that waits to start, which a change
+// to the file triggers.
 func (o siteOptions) dispatching() bool {
 	if o.dispatchFile == "" {
 		return true
@@ -282,6 +340,9 @@ func (o siteOptions) dispatching() bool {
 	return err == nil && strings.TrimSpace(string(data)) == "true"
 }
 
+// siteRunner is the site runner for this cell's provider, and the listeners
+// that serve from its store. A Redfish site reads each Device's own BMC
+// credential Secret, never a shared credential.
 func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*site.Runner, []func() error, error) {
 	results := site.NewResults(store)
 	if hardwareMode() {
@@ -323,7 +384,11 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 	if err := corev1.AddToScheme(scheme); err != nil {
 		return nil, nil, err
 	}
-	reader, err := client.New(config, client.Options{Scheme: scheme})
+	// The manager's configuration has no request timeout, because a timeout
+	// would cut its watch. A Secret read is bounded here instead.
+	bounded := rest.CopyConfig(config)
+	bounded.Timeout = 30 * time.Second
+	reader, err := client.New(bounded, client.Options{Scheme: scheme})
 	if err != nil {
 		return nil, nil, err
 	}

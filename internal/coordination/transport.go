@@ -182,17 +182,6 @@ type Hub struct {
 	ProviderProject string
 	Namespace       string
 	Cell            string
-	// MaxAge is how old a fence report may be. A result is a durable fact
-	// and has no age limit.
-	MaxAge time.Duration
-	Now    func() time.Time
-}
-
-func (h *Hub) now() time.Time {
-	if h.Now != nil {
-		return h.Now().UTC()
-	}
-	return time.Now().UTC()
 }
 
 func (h *Hub) api() dynamic.ResourceInterface { return h.API.Resource(Resource).Namespace(h.Namespace) }
@@ -300,7 +289,10 @@ func (h *Hub) ensurePayload(ctx context.Context, name string, payload site.Paylo
 	return nil
 }
 
-// reflected returns the one valid observation of this cell.
+// reflected returns the one valid observation of this cell. It does not
+// compare the observation's time with the hub's clock: the cell writes a
+// report or a result once, so a cell clock ahead of the hub must not make
+// it invalid.
 func (h *Hub) reflected(object *unstructured.Unstructured) (Spec, Observation, error) {
 	var status HubStatus
 	spec, err := decode(object, &status)
@@ -309,28 +301,29 @@ func (h *Hub) reflected(object *unstructured.Unstructured) (Spec, Observation, e
 	}
 	reflected := status.Reflected[0]
 	observation := reflected.Observation
-	if reflected.ClusterName != h.Cell || observation.Cell != h.Cell || observation.ObservedAt.IsZero() || observation.ObservedAt.After(h.now()) {
+	if reflected.ClusterName != h.Cell || observation.Cell != h.Cell || observation.ObservedAt.IsZero() {
 		return spec, Observation{}, ErrInvalid
 	}
 	return spec, observation, nil
 }
 
 // Fence reads the Device's fence report, creating its report handoff on
-// first use. A missing, stale or foreign report is not a report.
+// first use. A missing or foreign report is not a report. A report has no
+// age limit: the site writes it when its contents change.
 func (h *Hub) Fence(ctx context.Context, device string) (custody.SiteFence, bool, error) {
 	object, err := h.ensure(ctx, ReportName(device), RoleReport, Spec{Cell: h.Cell, Device: device})
 	if err != nil {
 		return custody.SiteFence{}, false, err
 	}
 	spec, observation, err := h.reflected(object)
-	if err != nil || spec.Device != device || observation.AssignmentDigest != "" || h.now().Sub(observation.ObservedAt) > h.MaxAge {
+	if err != nil || spec.Device != device || observation.AssignmentDigest != "" {
 		return custody.SiteFence{}, false, nil
 	}
 	return custody.SiteFence{Seen: observation.Fence.Seen}, true, nil
 }
 
 // DeliveryMethods reads the site's delivery declaration from the Device's
-// report handoff. A missing, stale or foreign report, or one with no valid
+// report handoff. A missing or foreign report, or one with no valid
 // declaration, is no declaration: the coordinator then decides nothing.
 func (h *Hub) DeliveryMethods(ctx context.Context, device string) ([]custody.OfferedMethod, bool, error) {
 	object, err := h.ensure(ctx, ReportName(device), RoleReport, Spec{Cell: h.Cell, Device: device})
@@ -338,7 +331,7 @@ func (h *Hub) DeliveryMethods(ctx context.Context, device string) ([]custody.Off
 		return nil, false, err
 	}
 	spec, observation, err := h.reflected(object)
-	if err != nil || spec.Device != device || observation.AssignmentDigest != "" || h.now().Sub(observation.ObservedAt) > h.MaxAge || observation.Delivery == nil {
+	if err != nil || spec.Device != device || observation.AssignmentDigest != "" || observation.Delivery == nil {
 		return nil, false, nil
 	}
 	methods, err := custody.ParseOffered([]byte(observation.Delivery.Methods))

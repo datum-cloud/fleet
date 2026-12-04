@@ -3,9 +3,9 @@
 The [multi-plane acceptance](multiplane.md) runs each selected cell's work in
 one long-lived site process, as a site of
 [Device custody](../development/device-custody.md). The cell's Flux owns the
-site's one Deployment. The site process reads the handoffs Karmada delivers
-to its cell, runs each assignment itself, and reports what it holds on the
-handoff's status.
+site's one Deployment. The site process watches the handoffs Karmada
+delivers to its cell, runs each assignment itself, and reports what it holds
+on the handoff's status.
 
 This is an **implemented local acceptance composition**, not a production
 deployment. The [PXE installation proposal](../enhancements/pxe-installation/README.md#location-execution)
@@ -42,6 +42,7 @@ Pod fleet-site
 | Resource | Owner | Privileges | Role |
 | --- | --- | --- | --- |
 | `fleet-site` namespace and ServiceAccount; Role and RoleBinding `fleet-site` in `fleet-coordination` | Flux `fleet-site-base` | get, list and watch handoffs; write handoff status; get a payload by name | The site is the only cell identity that reads handoffs and writes their status |
+| Role and RoleBinding `fleet-site-leader-election` in `fleet-site` | Flux `fleet-site-base` | create a Lease; get and update only the Lease `fleet-site.fleet.datumapis.com`; create and patch Events | One site process at a time runs the cell's assignments |
 | `fleet-site` Deployment (`Recreate`, one replica) | Flux `fleet-site-services` | `site`: uid 0, all capabilities dropped, read-only root filesystem, the only container with the API token. `libvirt`: privileged | Runs every assignment for the cell |
 | `fleet-site-boot` Service | Flux `fleet-site-services` | none | Fixed ClusterIP, so the boot origin survives the Service being recreated |
 | `fleet-site-delivery` ConfigMap | Flux `fleet-site-services` | none | The site's boot delivery declaration, and the `dispatch` switch |
@@ -57,14 +58,52 @@ The site claims no PersistentVolume. Every volume in the Pod is an
 Guest disks, boot evidence, the libvirt socket and console logs live in
 `emptyDir` volumes and last as long as the Pod.
 
+### The site process
+
+The site process (`fleet-multiplane site`) is a controller manager with one
+controller, for the cell's handoffs.
+
+- **Watch, not poll.** An informer watches the handoffs in
+  `fleet-coordination` that carry this cell's label. The site caches no
+  other cell's handoffs and no payloads.
+- **What starts a reconcile.** A handoff is reconciled when it is delivered,
+  when its labels change (the coordinator answered it), when it starts being
+  deleted, when its worker stores its fence and when it stops, and when
+  another writer changes or clears the observation the site wrote. Every
+  handoff is reconciled when the
+  mounted `fleet-site-delivery` files change. A status write changes none of
+  these, so the site's own reports do not wake it.
+- **What a reconcile does.** It reads the handoff from the cache. For a
+  delivered assignment with no worker and no stored result it starts the
+  worker, in the site process. It then writes the Device's fence and the
+  stored result to the handoff's status, only if they differ from what the
+  status already holds.
+- **Reports have no age limit.** The site writes a fence report or a result
+  when its contents change and never on a timer. The coordinator reads the
+  last report written, however old, and does not compare its time with its
+  own clock. It does not detect a site that stopped.
+- **Waiting.** An assignment whose worker stopped without a result (for
+  example its payload has not arrived) is reconciled again after 10
+  seconds. So is one held by the dispatch switch, as a backstop to the file
+  watch.
+- **One active site.** The process holds the Lease
+  `fleet-site.fleet.datumapis.com` in its own namespace before its
+  controller runs, and releases it when it stops.
+- **Shutdown.** On a termination signal the site stops every worker, waits
+  for each to return, and then exits. A stopped worker stores no result.
+- **Probes and metrics.** `/healthz` and `/readyz` are served on port 8083
+  and controller metrics on port 8082. The site is ready once its handoff
+  cache has synced.
+
 ### Dispatch
 
-The site reads the mounted `dispatch` key of `fleet-site-delivery` on every
-pass. While it is not `true` the site still reports fences and its delivery
-declaration, but starts no assignment. The acceptance uses this to show a
-handoff was delivered before any effect could start. Changing the key does
-not restart the Pod; the change takes effect once the kubelet refreshes the
-mounted file.
+The site watches the mounted `dispatch` key of `fleet-site-delivery`. While
+it is not `true` the site still reports fences and its delivery declaration,
+but starts no assignment. When the file changes the site reconciles every
+handoff, so a held assignment starts. The acceptance uses this to
+show a handoff was delivered before any effect could start. Changing the key
+does not restart the Pod; the change takes effect once the kubelet refreshes
+the mounted file.
 
 ### Routing a provider's physical Devices
 
@@ -121,9 +160,8 @@ access. This path has not been qualified on physical hardware.
 - **One worker per Device.** The site holds a run lock per Device. A newer
   assignment raises the fence and the older worker stops at its next step. A
   handoff that is redelivered while its assignment runs starts nothing.
-- **The site reports only what it holds.** Each pass it publishes the
-  Device's fence, its delivery declaration and the stored result of the
-  assignment. The coordinator accepts only this cell's observation of exactly
+- **The site reports only what it holds.** It publishes the Device's fence,
+  its delivery declaration and the stored result of the assignment. The coordinator accepts only this cell's observation of exactly
   the assignment the handoff carries, at its fence, and then labels
   the handoff answered. The site forgets a result once its handoff is
   answered.
