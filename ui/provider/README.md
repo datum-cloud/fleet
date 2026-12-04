@@ -260,9 +260,9 @@ still supplies its design system. Inventory-specific CSS is scoped under
 navigation is introduced. Fixture mode includes all six inventory kinds with
 explicitly synthetic identities and no verified state (see [Fixture mode](#fixture-mode)).
 
-- The local harness pins react-router 7.18.2 and shares it with
-  `requiredVersion: false`. The supplied current host pin uses Router ^8.3.1;
-  authenticated host integration remains an acceptance check, not proven by
+- The local harness pins react-router 8.5.3 and shares it with
+  `requiredVersion: false`, matching the host's Router ^8.3.1 major version.
+  Authenticated host integration remains an acceptance check, not proven by
   local harness tests.
 - staff-portal shares only the `badge`, `button`, `card`, `icons` and
   `skeleton` datum-ui subpaths. Everything else, including the data table, is
