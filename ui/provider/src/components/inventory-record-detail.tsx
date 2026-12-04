@@ -26,6 +26,7 @@ import { CapacityBar, useTelemetry } from './power-telemetry';
 import { BmcChip, BmcComparison, DiscoveryHealth, IdentityComparison, NicComparison } from './device-discovery';
 import { discovered, identityRows } from '../lib/device-discovery';
 import { DevicePowerFact, DevicePowerHistory } from './device-power';
+import { DeviceUsage } from './device-usage';
 
 export type DetailKind = 'Site' | 'Device' | 'Facility' | 'Rack' | 'DeviceClaim' | 'Cable' | 'PowerFeed' | 'Manufacturer' | 'DeviceType';
 export type DetailEntry = { kind: DetailKind; record: RawDevice | RawDeviceClaim | PhysicalRecord };
@@ -122,6 +123,7 @@ export function deviceDetail(device: RawDevice, helpers: DetailHelpers, location
       <DevicePowerFact device={device} />
       <BmcChip device={device} />
     </dl>
+    <DeviceUsage device={device} devices={helpers.entries.flatMap(entry => entry.kind === 'Device' ? [entry.record as RawDevice] : [])} />
   </>;
 
   const shape = catalog?.model.spec.modelShape;

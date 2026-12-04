@@ -79,7 +79,7 @@ describe('directory toolbar', () => {
 describe('directory columns', () => {
   it('shows each kind its own columns instead of Details and Location / reference', () => {
     const expected: Record<string, [string, string[]]> = {
-      Device: ['Devices', ['Name', 'Rack', 'U', 'Face', 'Model', 'Serial', 'Asset tag', 'Power']],
+      Device: ['Devices', ['Name', 'Rack', 'U', 'Face', 'Model', 'Serial', 'Asset tag', 'Power feed']],
       Cable: ['Cables', ['Name', 'Medium', 'A end', 'B end', 'Lanes']],
       PowerFeed: ['Power feeds', ['Name', 'Location', 'Type', 'Voltage', 'Breaker', 'Capacity', 'Load']],
       Site: ['Operational sites', ['Name', 'Code', 'Facilities', 'Racks', 'Devices']],

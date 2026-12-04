@@ -89,7 +89,7 @@ describe('detail tabs held in the URL', () => {
 
 describe('Device page states each fact once', () => {
   const connections = () => within(screen.getByRole('region', { name: 'Components and connections' }));
-  const facts = (container: HTMLElement) => [...container.querySelectorAll('.inventory-fact-strip > div')].map(item => item.textContent);
+  const facts = (container: HTMLElement) => [...container.querySelectorAll('.inventory-fact-strip[aria-label="Identity"] > div')].map(item => item.textContent);
 
   it('always shows the drawn faceplate when the model records a layout, with no Picture or Table choice', () => {
     show(record('Device', 'example-srv-a01-01'));
@@ -137,7 +137,7 @@ describe('Device page states each fact once', () => {
     const { container } = show(record('Device', 'example-srv-a01-01'));
     const header = container.querySelector<HTMLElement>('.inventory-record-header')!;
     expect(header.querySelector('dl.inventory-fact-strip')).toHaveAttribute('aria-label', 'Identity');
-    expect(facts(header)).toEqual(['ModelExample 1U compute', 'SerialSYNTH-EX-01', 'Asset tagEX-ASSET-01', expect.stringMatching(/^PowerOn/), expect.stringMatching(/^BMCBMC ✓/)]);
+    expect(facts(header)).toEqual(['ModelExample 1U compute', 'SerialSYNTH-EX-01', 'Asset tagEX-ASSET-01', expect.stringMatching(/^Power stateOn · \d+ min ago/), expect.stringMatching(/^BMCBMC ✓/)]);
     // The old Identity row and its separate draw line are gone from the body.
     expect(container.querySelector('.inventory-primary .inventory-fields')).toBeNull();
     expect(container.querySelector('.inventory-primary .inventory-device-draw')).toBeNull();
@@ -260,7 +260,7 @@ describe('search-first lists', () => {
     const table = screen.getByRole('table', { name: 'Devices' });
     expect(within(table).queryByText('example-srv-a01-01')).not.toBeInTheDocument();
     // Location first, so it stays in view at phone width; optional columns appear because some device records them.
-    expect(within(table).getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['Name', 'Rack', 'U', 'Face', 'Model', 'Serial', 'Asset tag', 'Power']);
+    expect(within(table).getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['Name', 'Rack', 'U', 'Face', 'Model', 'Serial', 'Asset tag', 'Power feed']);
     expect(table.closest('[data-testid="fleet-plugin-inventory-table"]')).not.toBeNull();
     fireEvent.click(within(table).getByText('SYNTH-EX-01'));
     expect(url().get('record')).toBe('example-srv-a01-01');

@@ -64,6 +64,10 @@ Operations in the navigation. The page has four tabs:
   Device detail adds a connection view of Cable records
   (diagram and list), not live link state; see the
   [connection view](../../docs/development/staff-inventory-ui.md#device-connection-view-implemented).
+  A server's Device page and the Devices list show its capacity: state, pool,
+  reserved project, bound Machine and offerings, or what it needs to be
+  registered, with a Capacity filter (`capacity=`); see
+  [Device page: capacity](../../docs/development/staff-inventory-ui.md#device-page-capacity-implemented-in-the-ui).
   Missing claims do not hide hardware, and historical
   registrations do not establish an active device. Authorized manual management uses
   focused Datum dialogs for Facility/Rack creation, display-name editing, and
@@ -86,7 +90,10 @@ of them. The Capacity page shows the Machine bound to each server from
 `machineallocations`, which the same role reads. The Inventory tab needs list access to
 the six physical kinds and observational Sites in `fleet.datumapis.com`, which
 `fleet.datumapis.com-inventory-viewer` grants; metal roles grant no inventory
-access. Capacity registration additionally requires current named Device read
+access. The Devices list and Device page also read `machinecapacities`,
+`machineallocations` and `machineofferings` in the provider project for each
+server's capacity; without them the inventory still renders and capacity reads
+"Unreadable". Capacity registration additionally requires current named Device read
 permission. Fixture builds cannot register capacity. Errors show inside the create dialog,
 because staff-portal does not share its toast module with plugins.
 
@@ -125,7 +132,10 @@ fixture build replaces every API read with synthetic data:
   offerings start with the standalone fixture's, with one assignment to every
   consumer and one suspended assignment to a named project; ones you create
   or change stay in memory until the page reloads. Fixture builds list no
-  consumer projects to assign to.
+  consumer projects to assign to. Four more capacities back preview inventory
+  servers (in use by a Machine, available, reserved, unhealthy) in pool
+  `example-dc1-metal`, with the allocation for the in-use one and an offering
+  that sells the pool.
 - `useInventory` returns the preview dataset in `src/lib/inventory-fixtures.ts`:
   one facility with three 42U racks, about fifteen Devices (1U and 2U servers,
   a 48+8-port leaf mounted reversed, a half-depth rear patch panel, a PDU on a
@@ -188,6 +198,8 @@ staff-portal mounts, with no login and no session boundary. Stable URLs:
 | Denied peer                  | the server URL plus `&fixture=power-feeds-denied`                                                |
 | Power path                   | `/plugins/metal-datumapis-com/inventory?kind=PowerFeed&record=example-feed-a&namespace=default`  |
 | Rack power redundancy        | the rack elevation URL plus `&tab=power`                                                         |
+| Servers that are not capacity | `/plugins/metal-datumapis-com/inventory?kind=Device&capacity=not-capacity`                      |
+| Server not registrable       | `/plugins/metal-datumapis-com/inventory?kind=Device&record=example-srv-a03-04&namespace=default` |
 
 The banner's button switches light and dark; `?theme=light` or `?theme=dark`
 on any URL sets it directly. The choice is remembered in local storage. The

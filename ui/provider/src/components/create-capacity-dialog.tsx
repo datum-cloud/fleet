@@ -2,7 +2,7 @@ import { Spinner } from '@datum-cloud/datum-ui/spinner';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Label } from '@datum-cloud/datum-ui/label';
 import { useQuery } from '@tanstack/react-query';
-import { useContext, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { Device } from '../../../shared/fleet-api';
 import { capacityNameFor, ineligibleReason, registerCapacity, registrationDevices, registrationPermission, RegistrationUnknown } from '../lib/capacity-registration';
 import { InventoryOperationContext, InventoryOperationReadyContext, InventoryOperationScope, type InventoryOperation } from '../lib/inventory-operation';
@@ -12,8 +12,9 @@ import { FieldSelect } from './field-select';
 import { confirmInventoryDismissal, InventoryDraftGuard, InventoryForm, InventoryFormSurface } from './inventory-form-surface';
 import { InventorySessionBoundary } from './inventory-session-boundary';
 
-export function CreateCapacityDialog({ onRegistered }: { onRegistered?: () => void }) {
-  return <InventorySessionBoundary pending={<UnavailableTrigger reason="Checking registration session…" />} unavailable={() => <UnavailableTrigger reason="Registration unavailable: a verified staff session is required." />}><CapacityRegistrationForm onRegistered={onRegistered} /></InventorySessionBoundary>;
+/** `device` preselects that Device, by record name, from the form's own fresh read when it can be registered. */
+export function CreateCapacityDialog({ onRegistered, device }: { onRegistered?: () => void; device?: string }) {
+  return <InventorySessionBoundary pending={<UnavailableTrigger reason="Checking registration session…" />} unavailable={() => <UnavailableTrigger reason="Registration unavailable: a verified staff session is required." />}><CapacityRegistrationForm onRegistered={onRegistered} device={device} /></InventorySessionBoundary>;
 }
 
 // Without a verified session the trigger is disabled and opens nothing; the
@@ -23,7 +24,7 @@ function UnavailableTrigger({ reason }: { reason: string }) {
   return <div className="inventory-management-controls" title={reason}><Button type="primary" size="small" disabled aria-describedby={id}>Register capacity</Button><span id={id} className="inventory-visually-hidden">{reason}</span></div>;
 }
 
-export function CapacityRegistrationForm({ onRegistered }: { onRegistered?: () => void }) {
+export function CapacityRegistrationForm({ onRegistered, device: preselect }: { onRegistered?: () => void; device?: string }) {
   const parent = useContext(InventoryOperationContext);
   const ready = useContext(InventoryOperationReadyContext);
   const [scope] = useState(() => new InventoryOperationScope());
@@ -41,6 +42,14 @@ export function CapacityRegistrationForm({ onRegistered }: { onRegistered?: () =
   const devices = useQuery({ queryKey: ['capacity-registration-devices'], queryFn: readDevices, enabled: open && permission.data === true, retry: false, refetchOnWindowFocus: false });
   // Devices that share a display name show their record name beside it.
   const colliding = useMemo(() => collidingLabels(devices.data?.map(displayLabel) ?? []), [devices.data]);
+  // Preselected once per opening, from this read, so the exact version registered is the one just read.
+  const preselected = useRef(false);
+  useEffect(() => {
+    if (!open || !preselect || preselected.current || !devices.data) return;
+    preselected.current = true;
+    const found = devices.data.find(item => item.metadata.name === preselect && !ineligibleReason(item, devices.data));
+    if (found) setSelected(structuredClone(found));
+  }, [open, preselect, devices.data]);
   useLayoutEffect(() => { scope.startLifecycle(); return () => scope.invalidate(); }, [scope]);
   const available = ready && !!parent && permission.data === true;
   const dismiss = () => {
@@ -65,7 +74,7 @@ export function CapacityRegistrationForm({ onRegistered }: { onRegistered?: () =
     <InventoryDraftGuard dirty={open && !!selected} pending={pending} uncertain={unknown} />
     <InventoryFormSurface open={open} title="Register inventory-backed capacity" description="Creates a Disabled/Retain MachineCapacity from an Active Device in default. No hardware is prepared or changed." status={status} hint={hint} onDismiss={dismiss} trigger={<Button type="primary" size="small" disabled={!available} aria-describedby={hint?.id} onClick={() => {
       scope.startLifecycle(); operation.current = scope.begin(parent); operationID.current = crypto.randomUUID();
-      setSelected(undefined); setUnknown(false); setMessage(''); setOpen(true);
+      setSelected(undefined); setUnknown(false); setMessage(''); preselected.current = false; setOpen(true);
     }}>Register capacity</Button>}>
       <InventoryForm onSubmit={event => void submit(event)} message={message}>
         <fieldset disabled={pending || unknown || !available}>

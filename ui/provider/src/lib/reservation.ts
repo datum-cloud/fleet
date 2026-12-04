@@ -127,7 +127,7 @@ export interface AllocationRecord {
 }
 
 export async function allocationRecords(): Promise<AllocationRecord[]> {
-  return USE_FIXTURES ? [] : listAll<AllocationRecord>(`${METAL_API}/machineallocations`);
+  return USE_FIXTURES ? (await import('./fixtures')).FIXTURE_ALLOCATIONS : listAll<AllocationRecord>(`${METAL_API}/machineallocations`);
 }
 
 /**

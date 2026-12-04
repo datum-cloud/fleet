@@ -55,16 +55,19 @@ function SearchField({ section, search, onSearch }: { section: Section; search: 
  * switcher laid over its left end (by the page frame), a borderless search,
  * one Filter popover for facility and model, then Refresh and Create.
  */
-export function InventoryToolbar({ section, search = '', onSearch, location = '', onLocation, facilities = [], model = '', onModel, models = [], onClear, onRetry, management }: {
+export function InventoryToolbar({ section, search = '', onSearch, location = '', onLocation, facilities = [], model = '', onModel, models = [], capacity = '', onCapacity, capacities = [], onClear, onRetry, management }: {
   section: Section; search?: string; onSearch?: (value: string) => void;
   location?: string; onLocation?: (value: string) => void; facilities?: { value: string; label: string }[];
   model?: string; onModel?: (value: string) => void; models?: string[];
+  /** Devices only: servers by capacity state. */
+  capacity?: string; onCapacity?: (value: string) => void; capacities?: { value: string; label: string }[];
   onClear?: () => void; onRetry?: () => void; management?: ReactNode;
 }) {
   const hasLocation = ['Device', 'DeviceClaim', 'Rack', 'PowerFeed'].includes(section.kind);
   const hasModel = ['Device', 'Cable'].includes(section.kind);
   const modelWord = section.kind === 'Cable' ? 'medium' : 'model';
-  const active = [hasLocation && location, hasModel && model].filter(Boolean).length;
+  const hasCapacity = section.kind === 'Device';
+  const active = [hasLocation && location, hasModel && model, hasCapacity && capacity].filter(Boolean).length;
   return <div className="inventory-toolbar">
     <SearchField section={section} search={search} onSearch={onSearch} />
     {(hasLocation || hasModel) && <Popover>
@@ -75,6 +78,7 @@ export function InventoryToolbar({ section, search = '', onSearch, location = ''
       </PopoverTrigger>
       <PopoverContent align="end" className="inventory-filter-panel" aria-label={`Filter ${section.title.toLowerCase()}`}>
         {hasLocation && <Label className="inventory-filter-field">Facility<FieldSelect aria-label="Filter by facility" value={location} disabled={!onLocation} onValueChange={value => onLocation?.(value)} none="All facilities" options={facilities} /></Label>}
+        {hasCapacity && <Label className="inventory-filter-field">Capacity<FieldSelect aria-label="Filter by capacity" value={capacity} disabled={!onCapacity} onValueChange={value => onCapacity?.(value)} none="All devices" options={capacities} /></Label>}
         {hasModel && <Label className="inventory-filter-field">{section.kind === 'Cable' ? 'Medium' : 'Model'}<FieldSelect aria-label={`Filter by ${modelWord}`} value={model} disabled={!onModel} onValueChange={value => onModel?.(value)} none={section.kind === 'Cable' ? 'All media' : 'All models'} options={models.map(value => ({ value, label: value }))} /></Label>}
         <Button type="secondary" theme="outline" size="small" htmlType="button" disabled={!active || !onClear} onClick={onClear}>Clear filters</Button>
       </PopoverContent>

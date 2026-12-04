@@ -716,3 +716,22 @@
 .inventory-power-outcome[data-tone="progress"] { border-style:dashed; }
 .inventory-power-confirm { margin:8px 0; color:var(--destructive); }
 .inventory-power-reason { display:inline-block; max-width:32ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:bottom; }
+/* The list table sizes its columns to their content and cuts long values with an ellipsis (the
+   full value is the cell's tooltip): the shared 120 px cell minimum and unbounded one-line cells
+   pushed the right-most column out of view at 1280 px. Headers never break inside a word. */
+.fleet-inventory .inventory-list-table th,.fleet-inventory .inventory-list-table td { min-width:0; }
+.fleet-inventory .inventory-list-table th { white-space:nowrap; overflow-wrap:normal; }
+.fleet-inventory .inventory-list-table th,.fleet-inventory .inventory-list-table td { padding-left:10px; padding-right:10px; }
+.fleet-inventory .inventory-list-table th:first-child,.fleet-inventory .inventory-list-table td:first-child { padding-left:16px; }
+.fleet-inventory .inventory-list-table td { max-width:180px; overflow:hidden; text-overflow:ellipsis; }
+.fleet-inventory .inventory-list-table td:first-child { max-width:240px; }
+
+/* Device page: the capacity strip under the identity facts, and what a server still needs before it can be registered. */
+.inventory-usage { margin-top:2px; }
+.inventory-usage-badge { display:inline-flex; align-items:center; }
+.fleet-inventory .inventory-usage .inventory-management-controls,.fleet-inventory .inventory-usage .inventory-management-controls > button { min-width:0; }
+.inventory-usage-action { display:inline-flex; align-items:center; }
+.inventory-usage-action .inventory-management-status:empty { display:none; }
+.inventory-usage-steps { display:flex; flex-wrap:wrap; gap:2px 12px; margin:0; padding:0; list-style:none; }
+.inventory-usage-steps > li { display:inline-flex; align-items:center; gap:4px; color:var(--warning,#b45309); }
+.inventory-power-unreadable { width:fit-content; }

@@ -143,3 +143,17 @@ it('adds the record name to Devices that share a display name, and registers the
   const [, init] = fetcher.mock.calls.find(([url, init]) => String(url).includes('machinecapacities') && init?.method === 'POST')!;
   expect(JSON.parse(String(init!.body)).spec.deviceRef).toEqual({ name: 'example-server-b' });
 });
+
+it.each([[true, 'device-1'], [false, '']])('preselects the named Device from its own fresh read only when it can be registered (eligible: %s)', async (eligible, expected) => {
+  if (!eligible) fetcher.mockImplementation(async (input) => {
+    if (String(input).includes('selfsubjectaccessreviews')) return Response.json({ data: { status: { allowed: true } } });
+    return Response.json({ data: { items: [{ ...device, spec: { ...device.spec, lifecycle: 'Retired' } }] } });
+  });
+  const router = createMemoryRouter([{ id: 'layouts/milo.layout', path: '/', loader: () => ({ user: { metadata: { uid: 'operator-1' } } }), element: <Outlet />, children: [{ index: true, element: <CreateCapacityDialog device="server-a" /> }] }]);
+  render(<RouterProvider router={router} />);
+  const trigger = await screen.findByRole('button', { name: 'Register capacity' });
+  await waitFor(() => expect(trigger).toBeEnabled()); fireEvent.click(trigger);
+  await waitFor(() => expect(document.querySelector('select[aria-hidden="true"] option[value="device-1"]')).not.toBeNull());
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Register Disabled capacity' })).toHaveProperty('disabled', !eligible));
+  expect((document.querySelector('select[aria-hidden="true"]') as HTMLSelectElement).value).toBe(expected);
+});

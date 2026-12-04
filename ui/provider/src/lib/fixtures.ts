@@ -2,6 +2,7 @@ import { ApiError } from './api';
 import type { RawDevice, RawDeviceClaim } from '../inventory';
 import type { PhysicalRecord } from '../../../shared/fleet-api';
 import type { RawMachineCapacity, RawMachineOffering, RawMachineOfferingAssignment, RawMachineProfile } from '../types';
+import type { AllocationRecord } from './reservation';
 
 // Synthetic MachineCapacities used while the Fleet API cannot be read
 // (VITE_FLEET_FIXTURES=true). The namespace, pool label and provider come from
@@ -54,9 +55,47 @@ export const FIXTURE_CAPACITIES: RawMachineCapacity[] = [
   },
 ];
 
+// Capacity for servers in the preview inventory (inventory-fixtures.ts), in
+// its namespace and one pool, so the Device pages show every usage state: one
+// in use by a Machine, one available, one reserved for a project and one
+// unhealthy. Other servers there have no capacity: example-srv-a02-02 can be
+// registered, example-srv-a03-04 has no serial or system UUID, and switches,
+// PDUs and patch panels are not servers.
+const INVENTORY_POOL = { 'fleet.datumapis.com/capacity-pool': 'example-dc1-metal' };
+const inventoryCapacity = (device: string, conditions: { type: string; status: 'True' | 'False' | 'Unknown'; reason: string }[], extra: Partial<RawMachineCapacity['spec']> = {}): RawMachineCapacity => ({
+  metadata: { name: `device-synthetic-${device}`, namespace: 'default', labels: INVENTORY_POOL, annotations: { 'fleet.datumapis.com/registration-device-uid': `synthetic-${device}` } },
+  spec: { ...spec(device, 'Enabled'), ...extra },
+  status: { hardware: HARDWARE, conditions },
+});
+
+export const FIXTURE_INVENTORY_CAPACITIES: RawMachineCapacity[] = [
+  inventoryCapacity('example-srv-a01-01', [...EVIDENCE_CURRENT, { type: 'Available', status: 'False', reason: 'Allocated' }]),
+  inventoryCapacity('example-srv-a02-03', [...EVIDENCE_CURRENT, { type: 'Available', status: 'True', reason: 'SyntheticEvidence' }]),
+  inventoryCapacity('example-srv-a01-02', [...EVIDENCE_CURRENT, { type: 'Available', status: 'True', reason: 'SyntheticEvidence' }], { reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'example-project' } }),
+  inventoryCapacity('example-srv-a01-05', [
+    { type: 'Prepared', status: 'True', reason: 'SyntheticEvidence' },
+    { type: 'Healthy', status: 'False', reason: 'DiscoveryNotCurrent' },
+    { type: 'Available', status: 'False', reason: 'NotHealthy' },
+  ]),
+];
+
+/** The one Machine bound to inventory-backed capacity: example-srv-a01-01. */
+export const FIXTURE_ALLOCATIONS: AllocationRecord[] = [
+  {
+    metadata: { name: 'example-allocation-web-01', namespace: 'default', labels: { 'fleet.datumapis.com/device-uid': 'synthetic-example-srv-a01-01' } },
+    spec: {
+      consumerRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'example-project' },
+      machineCapacityRef: { namespace: 'default', name: 'device-synthetic-example-srv-a01-01' },
+      deviceRef: { name: 'example-srv-a01-01' },
+      machineRef: { namespace: 'default', name: 'web-01' },
+    },
+    status: { phase: 'Bound' },
+  },
+];
+
 // Created capacity is kept in memory until the page reloads. A new record
 // has no status: only Fleet's discovery reports hardware and conditions.
-const capacities = [...FIXTURE_CAPACITIES];
+const capacities = [...FIXTURE_CAPACITIES, ...FIXTURE_INVENTORY_CAPACITIES];
 
 export const fixtureCapacities = {
   list: (): RawMachineCapacity[] => [...capacities],
@@ -225,6 +264,17 @@ function store<T extends { metadata: { name: string; resourceVersion?: string; g
 
 export const FIXTURE_OFFERINGS = offerings.map((o) => structuredClone(o));
 export const FIXTURE_ASSIGNMENTS = assignments.map((a) => structuredClone(a));
+
+/** The offering that sells the preview inventory's pool (FIXTURE_INVENTORY_CAPACITIES). */
+export const FIXTURE_INVENTORY_OFFERING: RawMachineOffering = {
+  metadata: { name: 'example-dc1-metal', resourceVersion: '1', annotations: { 'kubernetes.io/display-name': 'Example DC1 metal' }, creationTimestamp: '2026-11-05T12:00:00Z' },
+  spec: {
+    profilePolicy: { allowedProfiles: [{ name: 'general-purpose-24c-128g' }], customProfiles: { enabled: false } },
+    access: { consoleModes: [], powerControl: true },
+    capacity: { machineCapacities: { namespace: 'default', selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'example-dc1-metal' } } } },
+  },
+};
+offerings.push(structuredClone(FIXTURE_INVENTORY_OFFERING));
 export const fixtureOfferings = store(offerings, 'machineofferings');
 export const fixtureAssignments = store(assignments, 'machineofferingassignments');
 

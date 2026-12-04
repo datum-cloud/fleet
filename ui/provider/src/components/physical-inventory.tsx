@@ -32,14 +32,19 @@ import { deviceCatalog } from '../lib/hardware-catalog';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { InventoryDirectoryHeading, InventoryToolbar } from './inventory-directory-heading';
 import { InventoryPageTitle, inventoryDirectoryPath, inventoryReturnSearch } from './inventory-page-title';
-import { directoryColumns, directoryRows, rowText, type Cell } from './inventory-directory-rows';
+import { directoryColumns, directoryRows, rowText, type Cell, type DirectoryRow } from './inventory-directory-rows';
 import { InventoryListTable, type InventoryListColumn } from './inventory-list-table';
 import { IssueBanners, RecordFooter, RecordSummary, RecordTabs, SummaryParts } from './inventory-record-layout';
 import { cableDetail, claimDetail, deviceDetail, deviceTypeDetail, facilityDetail, powerFeedDetail, type DetailHelpers, type DetailView } from './inventory-record-detail';
 import { useTelemetry } from './power-telemetry';
+import { StatusBadge } from './status-badge';
+import { deviceUsage, matchesUsage, usageOf, useDeviceCapacity, USAGE_FILTERS } from '../lib/device-capacity';
 
 type Kind = 'Site' | 'Device' | 'Facility' | 'Rack' | 'DeviceClaim' | 'Cable' | 'PowerFeed' | 'Manufacturer' | 'DeviceType';
 type RecordEntry = { kind: Kind; record: RawDevice | RawDeviceClaim | PhysicalRecord };
+const unauthenticatedRead = (inventory: Inventory) => Object.values(inventory.issues ?? {}).some(issue => issue?.status === 401);
+/** The list filters kept in the URL, and carried to and from record pages. */
+const FILTER_KEYS = ['q', 'location', 'model', 'capacity'];
 
 
 export { endpointLabel } from '../inventory';
@@ -57,16 +62,18 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   const search = params.get('q') ?? '';
   const locationFilter = params.get('location') ?? '';
   const modelFilter = params.get('model') ?? '';
+  const capacityFilter = params.get('capacity') ?? '';
   const setFilter = (key: string, value: string) => setParams(previous => { const next = new URLSearchParams(previous); if (value) next.set(key, value); else next.delete(key); return next; }, { replace: true });
   const setLocationFilter = (value: string) => setFilter('location', value);
   const setModelFilter = (value: string) => setFilter('model', value);
+  const setCapacityFilter = (value: string) => setFilter('capacity', value);
   const heading = useRef<HTMLDivElement>(null);
   const defaultKind = scope === 'catalog' ? 'Manufacturer' : 'Device';
   const section = sections.find((item) => item.kind === params.get('kind')) ?? sections.find(item => item.kind === defaultKind)!;
   // Absolute, so a link reaches the Inventory or Catalog page its kind lives on.
   const href = (kind: string, namespace?: string, name?: string) => {
     const next = new URLSearchParams(inventoryHref(kind, namespace, name));
-    if (kind === section.kind) for (const key of ['q', 'location', 'model']) { const value = params.get(key); if (value) next.set(key, value); }
+    if (kind === section.kind) for (const key of FILTER_KEYS) { const value = params.get(key); if (value) next.set(key, value); }
     return `${inventoryDirectoryPath(pathname, kind)}?${next}`;
   };
   const entries: RecordEntry[] = [
@@ -162,7 +169,11 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   };
   const modelKey = (entry: RecordEntry) => entry.kind === 'Device' ? deviceCatalog(entry.record as RawDevice, inventory)?.model.spec.model ?? (entry.record as RawDevice).spec.identity.model : entry.kind === 'Cable' ? (entry.record as PhysicalRecord).spec.medium ?? '' : '';
   const filterOptions = [...new Set(records.map(modelKey).filter(Boolean))].sort();
-  const rows = directoryRows(records, inventory, telemetry);
+  // Devices list and Device page: each server's capacity, read from the Capacity tab's API group.
+  const capacity = useDeviceCapacity(section.kind === 'Device' && !inventory.issues?.Device && !unauthenticatedRead(inventory));
+  const listedDevices = entries.flatMap(entry => entry.kind === 'Device' ? [entry.record as RawDevice] : []);
+  const usage = (device: RawDevice) => section.kind === 'Device' ? deviceUsage(device, capacity, listedDevices) : undefined;
+  const rows = directoryRows(records, inventory, telemetry, usage);
   const columns = directoryColumns(section.kind, inventory).filter(column => !column.optional || records.some(entry => rows.get(entry)?.cells[column.head]));
   const searchText = (entry: RecordEntry) => {
     const device = entry.kind === 'Device' ? entry.record as RawDevice : undefined;
@@ -171,6 +182,7 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   const order = (entry: RecordEntry) => rows.get(entry)!.order ?? [];
   const matching = records
     .filter(entry => (!locationFilter || locationKey(entry) === locationFilter) && (!modelFilter || modelKey(entry) === modelFilter))
+    .filter(entry => !capacityFilter || entry.kind !== 'Device' || matchesUsage(usageOf(usage(entry.record as RawDevice)), capacityFilter))
     .filter((entry) =>
       searchText(entry).includes(search.trim().toLowerCase()),
     )
@@ -184,8 +196,14 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
       return recordName(left).localeCompare(recordName(right)) ||
         slotKey(left.record.metadata.namespace, left.record.metadata.name).localeCompare(slotKey(right.record.metadata.namespace, right.record.metadata.name));
     });
-  const filtered = !!(search.trim() || locationFilter || modelFilter);
-  const clearFilters = () => setParams(previous => { const next = new URLSearchParams(previous); for (const key of ['q', 'location', 'model']) next.delete(key); return next; }, { replace: true });
+  const filtered = !!(search.trim() || locationFilter || modelFilter || (section.kind === 'Device' && capacityFilter));
+  const clearFilters = () => setParams(previous => { const next = new URLSearchParams(previous); for (const key of FILTER_KEYS) next.delete(key); return next; }, { replace: true });
+  // A reason every listed row shares (data no record has yet) is not a per-row signal: it stays in the
+  // row tooltip, but only rows with a reason of their own, or a disagreement, carry the colour edge.
+  const shared = section.kind === 'Device' && matching.length > 1
+    ? matching.map(entry => rows.get(entry)!.reasons).reduce((common, reasons) => common.filter(reason => reasons.includes(reason)))
+    : [];
+  const attentionOf = (row: DirectoryRow) => row.attention === 'unavailable' && row.reasons.every(reason => shared.includes(reason)) ? undefined : row.attention;
   // Counts reach the kind tabs only from here, after the session boundary has resolved.
   const unauthenticated = Object.values(inventory.issues ?? {}).some(issue => issue?.status === 401);
   const counts: InventoryCounts = unauthenticated ? {} : Object.fromEntries(sections.map(item => [item.kind, {
@@ -257,7 +275,8 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   const rowOf = (entry: RecordEntry) => rowsByKey.get(entryKey(entry))!;
   // The list's columns come from the directory rows: the name links to the
   // record; other cells may link, carry a tooltip, or be marked for attention.
-  const cellText = (cell: Cell | undefined) => !cell ? null : cell.text === '?' ? <><span aria-hidden="true">?</span><span className="inventory-visually-hidden">{cell.title ?? 'Unknown'}</span></> : <>{cell.to ? <Link to={cell.to} onClick={event => event.stopPropagation()}>{cell.text}</Link> : cell.text}{cell.attention && cell.title && <span className="inventory-visually-hidden"> · {cell.title.split('\n')[0]}</span>}</>;
+  const cellText = (cell: Cell | undefined) => !cell ? null : cell.badge ? <><StatusBadge type={cell.badge}>{cell.text}</StatusBadge>{cell.title && <span className="inventory-visually-hidden"> · {cell.title.split('\n')[0]}</span>}</>
+    : cell.muted ? <span className="inventory-muted">{cell.text}<span className="inventory-visually-hidden">{cell.title ?? 'Not recorded'}</span></span> : cell.text === '?' ? <><span aria-hidden="true">?</span><span className="inventory-visually-hidden">{cell.title ?? 'Unknown'}</span></> : <>{cell.to ? <Link to={cell.to} onClick={event => event.stopPropagation()}>{cell.text}</Link> : cell.text}{cell.attention && cell.title && <span className="inventory-visually-hidden"> · {cell.title.split('\n')[0]}</span>}</>;
   const listColumns: InventoryListColumn<RecordEntry>[] = [
     { id: 'name', header: 'Name', sort: entry => recordName(entry), cell: entry => { const row = rowOf(entry); return <span title={[recordName(entry), ...row.reasons].join('\n')}>
       <Link to={href(entry.kind, entry.record.metadata.namespace, entry.record.metadata.name)} onClick={event => event.stopPropagation()}>{recordName(entry)}</Link>
@@ -299,11 +318,11 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
           ) : (
             <>
               <InventoryDirectoryHeading section={section} />
-              <InventoryToolbar key={section.kind} section={section} search={search} onSearch={value => setFilter('q', value)} location={locationFilter} onLocation={inventory.issues?.Facility ? undefined : setLocationFilter} facilities={inventory.physical.filter(record => record.kind === 'Facility').map(record => ({ value: slotKey(record.metadata.namespace, record.metadata.name), label: record.spec.displayName || record.metadata.name }))} model={modelFilter} onModel={setModelFilter} models={filterOptions} onClear={clearFilters} onRetry={onRetry} management={management} />
+              <InventoryToolbar key={section.kind} section={section} search={search} onSearch={value => setFilter('q', value)} location={locationFilter} onLocation={inventory.issues?.Facility ? undefined : setLocationFilter} facilities={inventory.physical.filter(record => record.kind === 'Facility').map(record => ({ value: slotKey(record.metadata.namespace, record.metadata.name), label: record.spec.displayName || record.metadata.name }))} model={modelFilter} onModel={setModelFilter} models={filterOptions} capacity={capacityFilter} onCapacity={capacity.error ? undefined : setCapacityFilter} capacities={USAGE_FILTERS} onClear={clearFilters} onRetry={onRetry} management={management} />
               {matching.length ? (
                 <InventoryListTable key={`table-${section.kind}`} label={section.title} rows={matching} total={records.length} columns={listColumns} resource={section.title.toLowerCase()}
                   rowKey={entry => slotKey(entry.record.metadata.namespace, entry.record.metadata.name)}
-                  rowMeta={entry => { const row = rowOf(entry); return { attention: row.attention, title: row.reasons.join('\n') || undefined }; }}
+                  rowMeta={entry => { const row = rowOf(entry); return { attention: attentionOf(row), title: row.reasons.join('\n') || undefined }; }}
                   onOpen={entry => void navigate(href(entry.kind, entry.record.metadata.namespace, entry.record.metadata.name))}
                   empty="No matching records" />
               ) : (

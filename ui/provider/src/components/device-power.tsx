@@ -21,6 +21,8 @@ import { formatAge } from '../lib/telemetry';
 import { FieldSelect } from './field-select';
 import { InventoryDraftGuard, InventoryForm, InventoryFormSurface } from './inventory-form-surface';
 import { SmallTable } from './inventory-record-layout';
+import { ErrorState, RestrictedState } from './states';
+import { readFailure } from '../lib/device-capacity';
 
 const HOUR = 3_600_000;
 
@@ -49,8 +51,12 @@ export function DevicePowerFact({ device }: { device: Device }) {
   const finished = latest?.status?.finishedAt ? Date.parse(latest.status.finishedAt) : NaN;
   const recent = outcome && (outcome.tone === 'progress' || !(Date.now() - finished > HOUR));
   if (!state && !recent) return null;
-  return <div className="inventory-power-fact"><dt>Power</dt><dd>
-    {state && <span className={stale ? 'inventory-discovery-mark' : undefined} data-tone={stale ? 'warning' : undefined} title={stale ?? `Observed ${device.status?.discovery?.inventory?.observedAt ?? ''}`}>{state}{stale && <span className="inventory-visually-hidden">. Check: {stale}</span>}</span>}
+  // The state is the System's as BMC discovery last read it; the read's time follows it.
+  const observedAt = device.status?.discovery?.inventory?.observedAt;
+  const observed = observedAt ? Date.parse(observedAt) : NaN;
+  return <div className="inventory-power-fact"><dt>Power state</dt><dd>
+    {state && <span className={stale ? 'inventory-discovery-mark' : undefined} data-tone={stale ? 'warning' : undefined} title={stale ?? `Observed ${observedAt ?? ''}`}>{state}{stale && <span className="inventory-visually-hidden">. Check: {stale}</span>}</span>}
+    {state && Number.isFinite(observed) && <span className="inventory-muted"> · <time dateTime={observedAt} title={`Observed ${observedAt}`}>{formatAge((Date.now() - observed) / 1000)}</time></span>}
     {recent && latest && <> <PowerOutcomeBadge outcome={outcome} prefix={ACTION_WORDS[latest.spec.action] ?? latest.spec.action} /></>}
   </dd></div>;
 }
@@ -195,7 +201,15 @@ function historyRow(operation: DevicePowerOperation, now: number) {
 /** Recent power operations for the Device, newest first. */
 export function DevicePowerHistory({ device }: { device: Device }) {
   const operations = usePowerOperations(device);
-  if (operations.error) return <p className="inventory-muted">{operations.error.status === 403 ? 'Power operations unreadable' : 'Power operations could not be read'}</p>;
+  if (operations.error) {
+    // What is unreadable and why: a denied list versus a failed read. The status and message are the tooltip.
+    const { denied, reason } = readFailure(operations.error);
+    return <div className="inventory-power-unreadable" title={reason} data-testid="fleet-plugin-power-operations-unreadable">
+      {denied ? <RestrictedState message="You don't have permission to read this Device's power operations." />
+        : <ErrorState error={new Error("This Device's power operations could not be read.")} onRetry={() => void operations.refetch()} />}
+      <span className="inventory-visually-hidden">{reason}</span>
+    </div>;
+  }
   if (!operations.data) return <p className="inventory-muted">Loading…</p>;
   if (!operations.data.length) return <p className="inventory-muted">No power operations</p>;
   const now = Date.now();
@@ -206,6 +220,6 @@ export function DevicePowerHistory({ device }: { device: Device }) {
 /** The Operations tab's count: the number of operations, or "?" when unreadable. */
 export function usePowerTabCount(device: Device | undefined): { count?: number | string; countNote?: string } {
   const operations = usePowerOperations(device);
-  if (operations.error) return { count: '?', countNote: 'Power operations unreadable' };
+  if (operations.error) return { count: '?', countNote: readFailure(operations.error).denied ? 'Power operations: permission denied' : 'Power operations: read failed' };
   return { count: operations.data?.length };
 }
