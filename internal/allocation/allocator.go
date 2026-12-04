@@ -536,18 +536,22 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 	if err != nil {
 		return nil, err
 	}
-	// The manifest pins every drive the server has now. A server with a drive
-	// the policy cannot clean, or storage discovery has not reported, is not
-	// covered.
-	drives, err := cleaning.Manifest(policy.Spec, cleaning.StorageOf(device))
-	if err != nil {
-		return nil, fmt.Errorf("%w: capacity %s: %v", ErrCleaningUncovered, capacity.Name, err)
-	}
-	// An allocation-only allocation pins no boot or install inputs.
+	// An allocation-only allocation pins no boot or install inputs and no
+	// drive manifest: Fleet never installs on or wipes its server, so it
+	// accounts for none of its drives.
 	bootInterface, targetDisks := a.BootInterface, slices.Clone(a.TargetDisks)
+	drives := []ops.ManifestDrive{}
 	allocationOnly := a.allocationOnly(device.Name)
 	if allocationOnly {
 		bootInterface, targetDisks = "", nil
+	} else {
+		// The manifest pins every drive the server has now. A server with a
+		// drive the policy cannot clean, or storage discovery has not
+		// reported, is not covered.
+		drives, err = cleaning.Manifest(policy.Spec, cleaning.StorageOf(device))
+		if err != nil {
+			return nil, fmt.Errorf("%w: capacity %s: %v", ErrCleaningUncovered, capacity.Name, err)
+		}
 	}
 	for _, disk := range targetDisks {
 		if !slices.ContainsFunc(drives, func(d ops.ManifestDrive) bool { return d.Name == disk }) {

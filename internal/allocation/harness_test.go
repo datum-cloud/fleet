@@ -357,6 +357,18 @@ func (e *env) addDrive(name, disk string) {
 	}
 }
 
+// unreportedDrive makes discovery report a drive with no serial number or
+// capacity, as a BMC's empty virtual media does. No cleaning policy covers it.
+func (e *env) unreportedDrive(name string) {
+	e.t.Helper()
+	device := e.device(name)
+	storage := device.Status.Discovery.Inventory.Systems[0].Storage
+	storage.Drives = append(storage.Drives, inventory.ObservedDrive{ID: "virtual-media-0", Protocol: "USB", MediaType: "HDD"})
+	if err := e.admin.Status().Update(e.ctx, device); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
 // diskNames are the disks the site enrolls for each new server.
 func (e *env) diskNames() []string {
 	if len(e.disks) == 0 {

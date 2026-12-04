@@ -287,6 +287,9 @@ simulator site. No run at a site exercises it yet.
   reservation, never as shared capacity, and marks the allocation
   `allocationOnly`. Fleet refuses to install on that allocation, to power it,
   to attach its interfaces and to wipe it, so binding admits no operation.
+  The allocation pins an empty drive manifest: Fleet accounts for none of
+  the server's drives, so a drive the cleaning policy does not cover does
+  not block the binding.
   The Machine reports `Bound` true and `Ready` false with reason
   `AllocationOnly`.
 - **Release without a wipe.** An allocation-only allocation goes through the

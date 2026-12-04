@@ -392,7 +392,8 @@ spec:
             x-kubernetes-validations:
             - {rule: 'self == oldSelf', message: MachineAllocation identity and endpoints are immutable}
             # Every allocation pins its boot and install inputs, except one
-            # marked allocation-only, which pins neither.
+            # marked allocation-only, which pins neither and an empty drive
+            # manifest.
             - rule: 'has(self.allocationOnly) && self.allocationOnly ? !has(self.bootInterface) && !has(self.targetDisks) : has(self.bootInterface) && has(self.targetDisks)'
               message: an allocation pins a boot interface and target disks unless it is allocation-only, which pins neither
             properties:

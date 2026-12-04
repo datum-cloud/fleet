@@ -481,7 +481,8 @@ type MachineAllocationSpec struct {
 	CleaningPolicy ops.PinnedCleaningPolicy `json:"cleaningPolicy"`
 	// Drives is the media manifest: every drive the server had when Fleet
 	// allocated it, named for this allocation and matched to a rule of the
-	// pinned policy. Release cleans every one of them.
+	// pinned policy. Release cleans every one of them. It is empty on an
+	// allocation-only allocation, whose server Fleet never wipes.
 	Drives []ops.ManifestDrive `json:"drives"`
 	// BootInterface and TargetDisks are what installations and wipes for
 	// this allocation use. Every allocation that is not AllocationOnly

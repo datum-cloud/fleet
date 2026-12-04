@@ -95,8 +95,9 @@ func (e *env) allocationOnly() *quota {
 
 // TestAnAllocationOnlyServerIsBoundOnlyThroughItsReservation offers an
 // allocation-only server to nobody until it is reserved, then only to the
-// reserved project. The allocation pins no boot or install inputs, and
-// Fleet refuses to install on it.
+// reserved project. The allocation pins no boot or install inputs and no
+// drive manifest, so a drive the cleaning policy cannot cover does not block
+// the binding, and Fleet refuses to install on it.
 func TestAnAllocationOnlyServerIsBoundOnlyThroughItsReservation(t *testing.T) {
 	e := startEnv(t)
 	e.allocationOnly()
@@ -108,6 +109,7 @@ func TestAnAllocationOnlyServerIsBoundOnlyThroughItsReservation(t *testing.T) {
 		}
 	}
 	e.reserve(device.Name, &owner.Machine.Consumer)
+	e.unreportedDrive(device.Name)
 	if _, err := e.allocator.Allocate(e.ctx, other); !errors.Is(err, ErrInsufficientCapacity) {
 		t.Fatalf("another project's Machine: %v, want insufficient capacity", err)
 	}
@@ -117,7 +119,7 @@ func TestAnAllocationOnlyServerIsBoundOnlyThroughItsReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := allocation.Spec
-	if !spec.AllocationOnly || spec.BootInterface != "" || len(spec.TargetDisks) != 0 || allocation.Status.Phase != fleetv1.AllocationActive {
+	if !spec.AllocationOnly || spec.BootInterface != "" || len(spec.TargetDisks) != 0 || len(spec.Drives) != 0 || allocation.Status.Phase != fleetv1.AllocationActive {
 		t.Fatalf("allocation = %+v, %s", spec, allocation.Status.Phase)
 	}
 	state := e.custody(device.Name)
