@@ -1,10 +1,10 @@
-# Experimental Kubernetes site for one selected local cell. Reconciled by the
-# cell's Flux after the MachineAllocationHandoff CRD and fleet-coordination
-# namespace exist. See docs/operations/site-execution.md and gitops.md.
+# The site's namespace, identity and RBAC on one cell. Applied after the
+# MachineAllocationHandoff CRD and fleet-coordination namespace exist. See
+# docs/operations/site-execution.md and gitops.md.
 #
-# The site claims no volume. Its one Pod (config/site/services) keeps the
-# site store in the site process's memory and everything else in scratch
-# volumes that last as long as the Pod.
+# The site claims no volume. Its one Pod keeps the site store in the site
+# process's memory and anything else in scratch volumes that last as long as
+# the Pod.
 apiVersion: v1
 kind: Namespace
 metadata:
