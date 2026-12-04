@@ -68,20 +68,21 @@ controller, for the cell's handoffs.
   other cell's handoffs and no payloads.
 - **What starts a reconcile.** A handoff is reconciled when it is delivered,
   when its labels change (the coordinator answered it), when it starts being
-  deleted, and when its worker stops. A status write changes none of these,
-  so the site's own reports do not wake it.
+  deleted, and when its worker stops. Every handoff is reconciled when the
+  mounted `fleet-site-delivery` files change. A status write changes none of
+  these, so the site's own reports do not wake it.
 - **What a reconcile does.** It reads the handoff from the cache. For a
   delivered assignment with no worker and no stored result it starts the
   worker, in the site process. It then writes the Device's fence and the
   stored result to the handoff's status, only if they differ from what the
   status already holds.
-- **Fence reports are refreshed.** The coordinator ignores a fence report
-  older than one minute. So the site writes each report handoff again every
-  `--report-interval` (10 seconds by default) even when nothing changed. An
-  assignment's result has no age limit and is written once.
-- **Waiting.** An assignment held by the dispatch switch, or whose worker
-  stopped without a result (for example its payload has not arrived), is
-  reconciled again after 10 seconds.
+- **Reports have no age limit.** The site writes a fence report or a result
+  when its contents change and never on a timer. The coordinator reads the
+  last report written, however old. It does not detect a site that stopped.
+- **Waiting.** An assignment whose worker stopped without a result (for
+  example its payload has not arrived) is reconciled again after 10
+  seconds. So is one held by the dispatch switch, as a backstop to the file
+  watch.
 - **One active site.** The process holds the Lease
   `fleet-site.fleet.datumapis.com` in its own namespace before its
   controller runs, and releases it when it stops.
@@ -93,10 +94,10 @@ controller, for the cell's handoffs.
 
 ### Dispatch
 
-The site reads the mounted `dispatch` key of `fleet-site-delivery` each time
-it reconciles an assignment that waits to start. While it is not `true` the
-site still reports fences and its delivery declaration, but starts no
-assignment, and looks again every 10 seconds. The acceptance uses this to
+The site watches the mounted `dispatch` key of `fleet-site-delivery`. While
+it is not `true` the site still reports fences and its delivery declaration,
+but starts no assignment. When the file changes the site reconciles every
+handoff, so a held assignment starts. The acceptance uses this to
 show a handoff was delivered before any effect could start. Changing the key
 does not restart the Pod; the change takes effect once the kubelet refreshes
 the mounted file.

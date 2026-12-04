@@ -64,7 +64,7 @@ func (config *physicalSite) attach(sites *delivery.Sites) error {
 	if err != nil {
 		return err
 	}
-	return sites.AttachDefault(config.Cell, &coordination.Hub{API: api, Namespace: "fleet-coordination", Cell: config.Cell, ProviderProject: config.ProviderProject, MaxAge: time.Minute})
+	return sites.AttachDefault(config.Cell, &coordination.Hub{API: api, Namespace: "fleet-coordination", Cell: config.Cell, ProviderProject: config.ProviderProject})
 }
 
 func (config *physicalSite) checkScope(flags *managerFlags, provider string) error {

@@ -213,10 +213,9 @@ func redfishConfig() (redfishwork.Config, redfish.Enrollment, error) {
 
 // siteOptions are the site process's flags.
 type siteOptions struct {
-	cell           string
-	reportInterval time.Duration
-	dispatchFile   string
-	deliveryFile   string
+	cell         string
+	dispatchFile string
+	deliveryFile string
 	// metricsAddress and probeAddress are where the manager serves its
 	// metrics and its health and readiness probes.
 	metricsAddress, probeAddress string
@@ -270,7 +269,7 @@ func serveSite(ctx context.Context, config *rest.Config, options siteOptions) er
 	runner.Payloads = coordination.HandoffPayloads{Reader: mgr.GetAPIReader(), Namespace: coordinationNamespace, Cell: options.cell}
 	reconciler := &coordination.SiteReconciler{
 		Client: mgr.GetClient(), Namespace: coordinationNamespace, Cell: options.cell, Runner: runner,
-		Dispatch: options.dispatching, ReportInterval: options.reportInterval,
+		Dispatch: options.dispatching, ConfigFiles: []string{options.dispatchFile, options.deliveryFile},
 		Delivery: func() ([]custody.OfferedMethod, error) {
 			data, err := os.ReadFile(options.deliveryFile)
 			if err != nil {
@@ -298,24 +297,41 @@ func serveSite(ctx context.Context, config *rest.Config, options siteOptions) er
 	}); err != nil {
 		return err
 	}
-	ctx, stop := context.WithCancelCause(ctx)
-	defer stop(nil)
+	// The site's listeners serve from the store whether or not this
+	// process holds the lease, and a listener that stops ends the manager.
 	for _, serve := range servers {
-		go func() { stop(fmt.Errorf("a site listener stopped: %w", serve())) }()
+		if err := mgr.Add(listener(serve)); err != nil {
+			return err
+		}
 	}
 	ctrl.Log.Info("site running", "cell", options.cell)
-	err = mgr.Start(ctx)
-	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
-		return cause
-	}
-	return err
+	return mgr.Start(ctx)
 }
+
+// listener runs one of the site's listeners as a manager runnable. It needs
+// no leader election. A listener that returns fails the manager, so the
+// site never runs without its boot service.
+type listener func() error
+
+func (l listener) Start(ctx context.Context) error {
+	stopped := make(chan error, 1)
+	go func() { stopped <- l() }()
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-stopped:
+		return fmt.Errorf("a site listener stopped: %w", err)
+	}
+}
+
+func (listener) NeedLeaderElection() bool { return false }
 
 // dispatching reports whether the site starts delivered assignments now. A
 // site with no dispatch file always does. A site with one starts them only
 // while the file holds true, so the lab can deliver an assignment before
 // anything runs it, without restarting the site. The handoff controller
-// asks each time it reconciles an assignment that waits to start.
+// asks when it reconciles an assignment that waits to start, which a change
+// to the file triggers.
 func (o siteOptions) dispatching() bool {
 	if o.dispatchFile == "" {
 		return true

@@ -635,8 +635,8 @@ result, through the site runner, which fences and checks every step. An
 assignment below the Device's stored fence is refused. It publishes the
 fence it has seen for the Device and, for an assignment, its stored result,
 and it forgets a result once the coordinator has labelled the handoff
-answered. It writes each fence report again every 10 seconds, because the
-coordinator ignores a report older than one minute. See
+answered. It writes a report only when its contents change, and the
+coordinator reads the last report written, with no age limit. See
 [site execution](site-execution.md#the-site-process).
 
 The site holds no hub, consumer or provider-project credential. The
@@ -718,8 +718,8 @@ Deterministic Go tests cover, among others:
   (`TestAllocateInstallReleaseReuse`, `TestConcurrentAllocatorsOneWinner`,
   `TestAnAllocationThatLostItsDeviceIsReplaced`);
 - the federation layer: an assignment's round trip, only this cell's observation
-  accepted, a stale fence report ignored, and a cell running only its own
-  assignments (`internal/coordination`);
+  accepted, and a cell running only its own assignments
+  (`internal/coordination`);
 - the local VM site: install then wipe, and the boot server serving only an
   open admission at the stored fence (`internal/site/vmwork`);
 - the site framework's fences, deadlines and results (`internal/site`);

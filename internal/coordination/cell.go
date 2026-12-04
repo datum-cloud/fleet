@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"path/filepath"
 	"sync"
 	"time"
 
+	"github.com/fsnotify/fsnotify"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -39,11 +41,9 @@ var ErrNotDelivered = errors.New("coordination: the handoff is not an assignment
 // the cell yet. The worker sends nothing and is retried.
 var ErrPayloadPending = errors.New("coordination: the bootstrap payload has not reached the cell")
 
-// DefaultInterval is how often the site refreshes a fence report, and how
-// long it waits before it looks again at an assignment it could not start.
-// The coordinator ignores a fence report older than its Hub.MaxAge, so the
-// report interval must stay well below that.
-const DefaultInterval = 10 * time.Second
+// DefaultRetryInterval is how long the site waits before it looks again at
+// an assignment it could not start.
+const DefaultRetryInterval = 10 * time.Second
 
 // SiteLease is the site's leader lease. A cell cluster runs one cell's site,
 // so the lease in the site's namespace is that cell's.
@@ -64,9 +64,9 @@ func CacheOptions(namespace, cell string) cache.Options {
 // site store: it runs every delivered assignment in that process and is the
 // only writer of handoff status, where it reports only what its store holds.
 //
-// Each handoff is reconciled when it is delivered or relabelled and when its
-// worker stops. A report handoff is also reconciled every ReportInterval,
-// because the coordinator reads how old a fence report is.
+// Each handoff is reconciled when it is delivered or relabelled, when its
+// worker stops, and when a file the site reads its configuration from
+// changes. Its status is written only when what the site holds changed.
 type SiteReconciler struct {
 	fixtureSeeds bool // Enabled only by in-package tests; never configurable by a deployment.
 
@@ -82,12 +82,15 @@ type SiteReconciler struct {
 	// Delivery reads the site enrollment's delivery declaration. An error
 	// publishes no declaration.
 	Delivery func() ([]custody.OfferedMethod, error)
-	// ReportInterval is how often a fence report is refreshed, and
-	// RetryInterval how long an assignment that could not start waits. Both
-	// default to DefaultInterval.
-	ReportInterval time.Duration
-	RetryInterval  time.Duration
-	Now            func() time.Time
+	// ConfigFiles are the files Dispatch and Delivery read. A change in
+	// one of their directories reconciles every handoff, so a new
+	// declaration is published and a held assignment starts without a
+	// restart.
+	ConfigFiles []string
+	// RetryInterval is how long an assignment that could not start waits.
+	// It defaults to DefaultRetryInterval.
+	RetryInterval time.Duration
+	Now           func() time.Time
 
 	once     sync.Once
 	base     context.Context
@@ -121,18 +124,11 @@ func (r *SiteReconciler) now() time.Time {
 	return time.Now().UTC()
 }
 
-func (r *SiteReconciler) reportInterval() time.Duration {
-	if r.ReportInterval > 0 {
-		return r.ReportInterval
-	}
-	return DefaultInterval
-}
-
 func (r *SiteReconciler) retryInterval() time.Duration {
 	if r.RetryInterval > 0 {
 		return r.RetryInterval
 	}
-	return DefaultInterval
+	return DefaultRetryInterval
 }
 
 // SetupWithManager registers the handoff controller: an informer on this
@@ -145,6 +141,9 @@ func (r *SiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	r.init()
 	if err := mgr.Add(manager.RunnableFunc(r.drain)); err != nil {
+		return err
+	}
+	if err := mgr.Add(manager.RunnableFunc(r.watchFiles)); err != nil {
 		return err
 	}
 	return ctrl.NewControllerManagedBy(mgr).
@@ -261,7 +260,7 @@ func (r *SiteReconciler) reconcileAssignment(ctx context.Context, handoff *Machi
 	case !answered:
 		wait = r.start(ctx, handoff, assignment)
 	}
-	if _, err := r.publish(ctx, handoff, assignment.Device, observation, 0); err != nil {
+	if err := r.publish(ctx, handoff, assignment.Device, observation); err != nil {
 		return reconcile.Result{}, err
 	}
 	return reconcile.Result{RequeueAfter: wait}, nil
@@ -278,8 +277,7 @@ func (r *SiteReconciler) reconcileReport(ctx context.Context, handoff *MachineAl
 		log.FromContext(ctx).Info("the site publishes no delivery declaration", "reason", err.Error())
 	}
 	observation.Delivery = declared
-	wait, err := r.publish(ctx, handoff, spec.Device, observation, r.reportInterval())
-	return reconcile.Result{RequeueAfter: wait}, err
+	return reconcile.Result{}, r.publish(ctx, handoff, spec.Device, observation)
 }
 
 // declaration reads the delivery declaration, or nil.
@@ -299,34 +297,24 @@ func (r *SiteReconciler) declaration() (*DeliveryDeclaration, error) {
 }
 
 // publish writes the observation with the Device's stored fence, through
-// the status subresource, when it differs from the one the handoff carries
-// or that one is older than refresh. A zero refresh never rewrites an
-// unchanged observation. It returns how long until the next refresh is due.
-func (r *SiteReconciler) publish(ctx context.Context, handoff *MachineAllocationHandoff, device string, observation Observation, refresh time.Duration) (time.Duration, error) {
+// the status subresource, only when it differs from the one the handoff
+// carries.
+func (r *SiteReconciler) publish(ctx context.Context, handoff *MachineAllocationHandoff, device string, observation Observation) error {
 	seen, err := r.Runner.Store.Peek(device)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	observation.Fence = FenceReport{Seen: seen}
-	now := r.now()
 	if current := handoff.Status.Observation; current != nil && sameObservation(*current, observation) {
-		if refresh == 0 {
-			return 0, nil
-		}
-		if age := now.Sub(current.ObservedAt); age >= 0 && age < refresh {
-			return refresh - age, nil
-		}
+		return nil
 	}
-	observation.ObservedAt = now
+	observation.ObservedAt = r.now()
 	updated := handoff.DeepCopy()
 	updated.Status.Observation = &observation
 	// A merge patch of the status alone carries no resourceVersion, so it
 	// cannot conflict with the coordinator's label change. Any error is
 	// returned and the handoff is reconciled again with backoff.
-	if err := r.Client.Status().Patch(ctx, updated, client.MergeFrom(handoff)); err != nil {
-		return 0, err
-	}
-	return refresh, nil
+	return r.Client.Status().Patch(ctx, updated, client.MergeFrom(handoff))
 }
 
 // sameObservation compares two observations apart from when they were made.
@@ -395,6 +383,60 @@ func (r *SiteReconciler) start(ctx context.Context, handoff *MachineAllocationHa
 		r.wake(ReportName(assignment.Device))
 	}()
 	return 0
+}
+
+// watchFiles reconciles every handoff when a directory holding one of
+// ConfigFiles changes. It watches directories, because a mounted ConfigMap
+// is replaced by renaming a link beside the file.
+func (r *SiteReconciler) watchFiles(ctx context.Context) error {
+	logger := log.FromContext(ctx).WithName("site-config")
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		return err
+	}
+	defer watcher.Close()
+	watched := map[string]bool{}
+	for _, file := range r.ConfigFiles {
+		if file == "" || watched[filepath.Dir(file)] {
+			continue
+		}
+		directory := filepath.Dir(file)
+		watched[directory] = true
+		// A site may run without one of its files; it then reads none.
+		if err := watcher.Add(directory); err != nil {
+			logger.Info("a configuration directory is not watched", "directory", directory, "reason", err.Error())
+		}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case _, open := <-watcher.Events:
+			if !open {
+				return nil
+			}
+			if err := r.wakeAll(ctx); err != nil {
+				logger.Error(err, "could not reconcile the handoffs after a configuration change")
+			}
+		case err, open := <-watcher.Errors:
+			if !open {
+				return nil
+			}
+			logger.Error(err, "the configuration watch reported an error")
+		}
+	}
+}
+
+// wakeAll reconciles every handoff the cache holds.
+func (r *SiteReconciler) wakeAll(ctx context.Context) error {
+	list := &MachineAllocationHandoffList{}
+	if err := r.Client.List(ctx, list, client.InNamespace(r.Namespace)); err != nil {
+		return err
+	}
+	for index := range list.Items {
+		r.wake(list.Items[index].Name)
+	}
+	return nil
 }
 
 func (r *SiteReconciler) wake(name string) {

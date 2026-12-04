@@ -19,7 +19,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	"go.datum.net/fleet/internal/coordination"
 	"go.datum.net/fleet/internal/multiplane"
 	"go.datum.net/fleet/internal/redfish"
 )
@@ -37,13 +36,12 @@ func run() error {
 	}
 	fs := flag.NewFlagSet(os.Args[1], flag.ContinueOnError)
 	once := fs.Bool("once", false, "one attempt, for fault injection")
-	dispatchFile := fs.String("dispatch-file", "", "file read whenever an assignment waits to start: the site starts delivered assignments only while it holds true; unset always starts them (site)")
+	dispatchFile := fs.String("dispatch-file", "", "watched file: the site starts delivered assignments only while it holds true; unset always starts them (site)")
 	hardwareConfig := fs.String("config-file", "", "JSON enrollment of the servers a hardware site commissions (site)")
 	credentialDir := fs.String("bmc-credential-dir", "", "directory of BMC credential files, three per Device name (site, hardware provider)")
 	sshKey := fs.String("ssh-key-file", "", "file containing the site's SSH private key (site, hardware provider)")
 	device := fs.String("device", "", "Device namespace/name whose site store state to print (store)")
 	origin := fs.String("origin", "", "boot listener origin to probe, http://IPv4:port (boot-denials; required)")
-	reportInterval := fs.Duration("report-interval", coordination.DefaultInterval, "how often the site refreshes each fence report; the coordinator ignores a report older than one minute (site)")
 	metricsAddress := fs.String("metrics-bind-address", ":8082", "address the site serves its metrics on; 0 disables them (site)")
 	probeAddress := fs.String("health-probe-bind-address", ":8083", "address the site serves /healthz and /readyz on (site)")
 	leaderElection := fs.Bool("leader-elect", true, "hold the cell's site lease, so one site process runs its assignments (site)")
@@ -162,12 +160,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if *reportInterval <= 0 || *reportInterval > 30*time.Second {
-		return fmt.Errorf("site: -report-interval must be positive and at most 30s, half the age at which the coordinator ignores a report")
-	}
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOptions)))
 	return serveSite(ctrl.SetupSignalHandler(), cfg, siteOptions{
-		cell: *cell, reportInterval: *reportInterval, dispatchFile: *dispatchFile, deliveryFile: *deliveryFile,
+		cell: *cell, dispatchFile: *dispatchFile, deliveryFile: *deliveryFile,
 		metricsAddress: *metricsAddress, probeAddress: *probeAddress,
 		leaderElection: *leaderElection, leaderElectionNamespace: *leaderElectionNamespace,
 		syncToken: *syncToken, tlsCert: *tlsCert, tlsKey: *tlsKey,

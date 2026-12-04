@@ -169,7 +169,7 @@ func startSite(t *testing.T, kind site.Kind, configure func(*managedSite)) *mana
 		Delivery: func() ([]custody.OfferedMethod, error) {
 			return []custody.OfferedMethod{{Method: ops.DeliveryNetworkBoot}}, nil
 		},
-		ReportInterval: 200 * time.Millisecond, RetryInterval: 100 * time.Millisecond,
+		RetryInterval: 100 * time.Millisecond,
 	}
 	if configure != nil {
 		configure(s)
@@ -289,7 +289,8 @@ func reconciles(t *testing.T) float64 {
 
 // TestADeliveredAssignmentRunsOnceAndReportsItsResult: a handoff's arrival
 // starts its worker, the worker's end publishes the result, and the Device's
-// report carries the fence and the delivery declaration and stays fresh.
+// report carries the fence and the delivery declaration and is not written
+// again while it is unchanged.
 func TestADeliveredAssignmentRunsOnceAndReportsItsResult(t *testing.T) {
 	s := startSite(t, nil, nil)
 	s.create(ReportName(device), RoleReport, Spec{Cell: cellName, Device: device})
@@ -301,20 +302,24 @@ func TestADeliveredAssignmentRunsOnceAndReportsItsResult(t *testing.T) {
 	if observation := s.handoff(name).Status.Observation; observation.Cell != cellName || observation.AssignmentDigest != Digest(s.handoff(name).Spec.AssignmentJSON) || observation.ObservedAt.IsZero() {
 		t.Fatalf("observation = %+v", observation)
 	}
-	var first time.Time
+	var written string
 	eventually(t, "the report carries the raised fence", func() bool {
-		observation := s.handoff(ReportName(device)).Status.Observation
+		report := s.handoff(ReportName(device))
+		observation := report.Status.Observation
 		if observation == nil || observation.Fence.Seen != 3 || observation.Delivery == nil || observation.Result != nil {
 			return false
 		}
-		first = observation.ObservedAt
+		written = report.ResourceVersion
 		return true
 	})
-	// The coordinator ignores an old report, so an unchanged one is
-	// written again every report interval.
-	eventually(t, "the report is refreshed", func() bool {
-		return s.handoff(ReportName(device)).Status.Observation.ObservedAt.After(first)
-	})
+	// An unchanged report is not written again, on a timer or on an event.
+	s.label(ReportName(device), "example.invalid/touched", "a")
+	time.Sleep(500 * time.Millisecond)
+	touched := s.handoff(ReportName(device)).ResourceVersion
+	time.Sleep(500 * time.Millisecond)
+	if again := s.handoff(ReportName(device)).ResourceVersion; again != touched || touched == written {
+		t.Fatalf("an unchanged report was written again: %s, %s, %s", written, touched, again)
+	}
 	// Answering the result makes the site forget it and report none.
 	s.label(name, AnsweredLabel, "true")
 	eventually(t, "the answered result is forgotten", func() bool {
@@ -413,8 +418,7 @@ func TestDispatchOffHoldsAnAssignmentUntilItTurnsOn(t *testing.T) {
 // other status-only change, reconcile nothing, so the controller cannot
 // loop on what it writes. A label change still does.
 func TestAStatusWriteWakesNoReconcile(t *testing.T) {
-	// A long report interval, so nothing is due during the test.
-	s := startSite(t, nil, func(s *managedSite) { s.reconciler.ReportInterval = time.Hour })
+	s := startSite(t, nil, nil)
 	s.create(ReportName(device), RoleReport, Spec{Cell: cellName, Device: device})
 	name := s.deliverAssignment(s.wipe(3, "00000000-0000-4000-8000-000000000207"))
 	s.result(name)
@@ -537,5 +541,63 @@ func TestTheSiteIdentityHoldsOnlyItsGrant(t *testing.T) {
 	leases := &unstructured.UnstructuredList{Object: map[string]any{"apiVersion": "coordination.k8s.io/v1", "kind": "LeaseList"}}
 	if err := as.List(ctx, leases, ctrlclient.InNamespace(siteNamespace)); !apierrors.IsForbidden(err) {
 		t.Fatalf("the site listed leases: %v", err)
+	}
+}
+
+// TestAConfigurationFileChangeIsReconciled: the site watches the files it
+// reads its dispatch switch and delivery declaration from. Turning dispatch
+// on starts the held assignment, and a changed declaration is published,
+// with no restart, no new handoff event and no timer.
+func TestAConfigurationFileChangeIsReconciled(t *testing.T) {
+	directory := t.TempDir()
+	dispatch, methods := filepath.Join(directory, "dispatch"), filepath.Join(directory, "methods")
+	write := func(file, contents string) {
+		t.Helper()
+		// Replace the file by rename, as a mounted ConfigMap is replaced.
+		if err := os.WriteFile(file+".next", []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(file+".next", file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(dispatch, "false")
+	write(methods, `[{"method":"NetworkBoot"}]`)
+	s := startSite(t, nil, func(s *managedSite) {
+		// The retry interval never comes due, so only the watch can
+		// start the held assignment.
+		s.reconciler.RetryInterval = time.Hour
+		s.reconciler.ConfigFiles = []string{dispatch, methods}
+		s.reconciler.Dispatch = func() bool {
+			data, err := os.ReadFile(dispatch)
+			return err == nil && string(data) == "true"
+		}
+		s.reconciler.Delivery = func() ([]custody.OfferedMethod, error) {
+			data, err := os.ReadFile(methods)
+			if err != nil {
+				return nil, err
+			}
+			return custody.ParseOffered(data)
+		}
+	})
+	s.create(ReportName(device), RoleReport, Spec{Cell: cellName, Device: device})
+	name := s.deliverAssignment(s.wipe(3, "00000000-0000-4000-8000-000000000209"))
+	declared := func() string {
+		if observation := s.handoff(ReportName(device)).Status.Observation; observation != nil && observation.Delivery != nil {
+			return observation.Delivery.Methods
+		}
+		return ""
+	}
+	eventually(t, "the declaration is published", func() bool { return declared() == `[{"method":"NetworkBoot"}]` })
+	eventually(t, "the held handoff is reported", func() bool { return s.handoff(name).Status.Observation != nil })
+	time.Sleep(300 * time.Millisecond)
+	if s.handoff(name).Status.Observation.Result != nil {
+		t.Fatal("a site with dispatch off ran work")
+	}
+	write(methods, `[]`)
+	eventually(t, "the changed declaration is published", func() bool { return declared() == `[]` })
+	write(dispatch, "true")
+	if result := s.result(name); result.Fence != 3 {
+		t.Fatalf("result = %+v", result)
 	}
 }

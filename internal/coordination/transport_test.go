@@ -156,7 +156,7 @@ func newFixture(t *testing.T) *rig {
 	runner := &site.Runner{Site: cellName, Store: store, Results: results, Access: fixture.Access{Enrollment: enrollment}, Kinds: map[string]site.Kind{"DeviceWipe": simwork.Wipe{}}, Poll: 10 * time.Millisecond}
 	return &rig{
 		t: t, ctx: context.Background(), store: store, results: results, snapshot: snapshot, runner: runner,
-		hub: &Hub{fixtureSeeds: true, API: hubAPI, Namespace: namespace, Cell: cellName, MaxAge: time.Minute},
+		hub: &Hub{fixtureSeeds: true, API: hubAPI, Namespace: namespace, Cell: cellName},
 		// Dispatch is off, so reconciling a handoff only reports it; a test
 		// runs an assignment's worker itself, with work.
 		cell: &SiteReconciler{fixtureSeeds: true, Client: cellAPI, Namespace: namespace, Cell: cellName, Runner: runner, Dispatch: func() bool { return false }},
@@ -320,21 +320,6 @@ func (f *rig) reflect(t *testing.T, assignment site.Assignment, spec Spec, statu
 		t.Fatal(err)
 	}
 	return held
-}
-
-// TestAStaleFenceReportIsNoReport keeps admission from deciding on an old
-// fence.
-func TestAStaleFenceReportIsNoReport(t *testing.T) {
-	f := newFixture(t)
-	if _, _, err := f.hub.Fence(f.ctx, device); err != nil {
-		t.Fatal(err)
-	}
-	f.fed.sync()
-	f.observe()
-	f.hub.Now = func() time.Time { return time.Now().Add(2 * time.Minute) }
-	if _, reported, err := f.hub.Fence(f.ctx, device); err != nil || reported {
-		t.Fatalf("a stale report counts: %v %v", reported, err)
-	}
 }
 
 // TestTheCellRunsOnlyItsOwnAssignments refuses a handoff for another cell
@@ -516,7 +501,7 @@ func TestTheHubSweepsPayloadsNoOperationNeeds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	other := &Hub{fixtureSeeds: true, API: f.hub.API, Namespace: namespace, Cell: "cell-example-b", MaxAge: time.Minute}
+	other := &Hub{fixtureSeeds: true, API: f.hub.API, Namespace: namespace, Cell: "cell-example-b"}
 	foreign, foreignPayload := f.sealedWipe(5, "00000000-0000-4000-8000-000000000143")
 	if err := other.Deliver(f.ctx, foreign, &foreignPayload); err != nil {
 		t.Fatal(err)
@@ -628,7 +613,7 @@ func TestASweepDeletesOnlyThePayloadItListed(t *testing.T) {
 
 // TestTheHubReadsTheSiteDeliveryDeclaration reads the declaration the
 // site's observer publishes on the report handoff, follows its changes, and
-// counts a missing, unreadable or stale one as no declaration.
+// counts a missing or unreadable one as no declaration.
 func TestTheHubReadsTheSiteDeliveryDeclaration(t *testing.T) {
 	f := newFixture(t)
 	if _, _, err := f.hub.DeliveryMethods(f.ctx, device); err != nil {
@@ -664,10 +649,14 @@ func TestTheHubReadsTheSiteDeliveryDeclaration(t *testing.T) {
 	if _, known, _ := f.hub.DeliveryMethods(f.ctx, device); known {
 		t.Fatal("an unreadable declaration keeps the last one")
 	}
+	// A report has no age limit: the site writes it only when it changes.
 	unreadable = nil
 	f.observe()
-	f.hub.Now = func() time.Time { return time.Now().Add(2 * time.Minute) }
-	if _, known, _ := f.hub.DeliveryMethods(f.ctx, device); known {
-		t.Fatal("a stale declaration counts")
+	f.hub.Now = func() time.Time { return time.Now().Add(24 * time.Hour) }
+	if _, known, _ := f.hub.DeliveryMethods(f.ctx, device); !known {
+		t.Fatal("an old declaration is no declaration")
+	}
+	if _, reported, _ := f.hub.Fence(f.ctx, device); !reported {
+		t.Fatal("an old fence report is no report")
 	}
 }
