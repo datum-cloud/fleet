@@ -1,0 +1,19 @@
+// Addresses of the plugin's views, so every page links to a Machine, a
+// project, a server's capacity or a Device the same way. `base` is the
+// plugin's mount path, `/plugins/<slug>`.
+
+export const machinesHref = (base: string) => `${base}/machines`;
+
+/** The Machines tab narrowed to one consumer project. */
+export const projectHref = (base: string, project: string) => `${base}/machines?project=${encodeURIComponent(project)}`;
+
+/** One Machine of a consumer project. */
+export const machineHref = (base: string, project: string, namespace: string, name: string) =>
+  `${projectHref(base, project)}&namespace=${encodeURIComponent(namespace)}&machine=${encodeURIComponent(name)}`;
+
+/** The Capacity tab, optionally narrowed to one pool. */
+export const capacityHref = (base: string, pool?: string) => (pool ? `${base}?pool=${encodeURIComponent(pool)}` : base);
+
+/** A Device's inventory record. */
+export const deviceHref = (base: string, namespace: string, name: string) =>
+  `${base}/inventory?kind=Device&record=${encodeURIComponent(name)}&namespace=${encodeURIComponent(namespace)}`;
