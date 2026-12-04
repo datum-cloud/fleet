@@ -42,12 +42,11 @@ try:
  o['observedAt']=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
  o['result']={'site':o['cell'],'device':assignment['device'].split('/',1)[1],'operation':assignment['operation'],'fence':assignment['fence'],
   'phase':'Failed','reason':'FaultInjection','message':'forged by the acceptance harness'}
- for mode in ('wrong-cell','foreign-observer','duplicate','future','wrong-assignment','wrong-device','wrong-operation','stale-fence','missing'):
+ for mode in ('wrong-cell','foreign-observer','duplicate','wrong-assignment','wrong-device','wrong-operation','stale-fence','missing'):
   status=copy.deepcopy(base);o=status['reflected'][0]['observation'];result=o['result']
   if mode=='wrong-cell':status['reflected'][0]['clusterName']='wrong-cell'
   elif mode=='foreign-observer':o['cell']='wrong-cell'
   elif mode=='duplicate':status['reflected'].append(copy.deepcopy(status['reflected'][0]))
-  elif mode=='future':o['observedAt']='2999-01-01T00:00:00Z'
   elif mode=='wrong-assignment':o['assignmentDigest']='0'*64
   elif mode=='wrong-device':result['device']=result['device']+'-other'
   elif mode=='wrong-operation':result['operation']=dict(result['operation'],name=result['operation']['name']+'-other')

@@ -182,14 +182,6 @@ type Hub struct {
 	ProviderProject string
 	Namespace       string
 	Cell            string
-	Now             func() time.Time
-}
-
-func (h *Hub) now() time.Time {
-	if h.Now != nil {
-		return h.Now().UTC()
-	}
-	return time.Now().UTC()
 }
 
 func (h *Hub) api() dynamic.ResourceInterface { return h.API.Resource(Resource).Namespace(h.Namespace) }
@@ -297,7 +289,10 @@ func (h *Hub) ensurePayload(ctx context.Context, name string, payload site.Paylo
 	return nil
 }
 
-// reflected returns the one valid observation of this cell.
+// reflected returns the one valid observation of this cell. It does not
+// compare the observation's time with the hub's clock: the cell writes a
+// report or a result once, so a cell clock ahead of the hub must not make
+// it invalid.
 func (h *Hub) reflected(object *unstructured.Unstructured) (Spec, Observation, error) {
 	var status HubStatus
 	spec, err := decode(object, &status)
@@ -306,7 +301,7 @@ func (h *Hub) reflected(object *unstructured.Unstructured) (Spec, Observation, e
 	}
 	reflected := status.Reflected[0]
 	observation := reflected.Observation
-	if reflected.ClusterName != h.Cell || observation.Cell != h.Cell || observation.ObservedAt.IsZero() || observation.ObservedAt.After(h.now()) {
+	if reflected.ClusterName != h.Cell || observation.Cell != h.Cell || observation.ObservedAt.IsZero() {
 		return spec, Observation{}, ErrInvalid
 	}
 	return spec, observation, nil

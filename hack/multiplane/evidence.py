@@ -86,7 +86,7 @@ if not custody_rules.get('objectsRemoved') or len(custody_rules.get('checks', []
     fail('the provider project API did not refuse every forbidden custody write')
 
 phases = (s / 'phases.log').read_text()
-REFLECTION_FAULTS = ('wrong-cell', 'foreign-observer', 'duplicate', 'future', 'wrong-assignment', 'wrong-device', 'wrong-operation', 'stale-fence', 'missing')
+REFLECTION_FAULTS = ('wrong-cell', 'foreign-observer', 'duplicate', 'wrong-assignment', 'wrong-device', 'wrong-operation', 'stale-fence', 'missing')
 markers = ('custody-crd-rules: the provider project API refused every forbidden custody and operation write', 'Verified forbidden site/project/hub writes', 'allocate: verified', 'contention: consumer-a Bound', 'delivery: Karmada delivered exactly one',
            'complete: the site process completed the install', 'PXE succeeded cell-locally while hub/consumer disconnected; public Ready stayed False', 'install: verified',
            'delivery-faults: duplicate refused by the API', 'boot-denials: PASS', 'release: verified', 'release-status-a: consumer-a Machine Released', 'Installation Released, Ready False', 'reuse: verified', 'reuse-status: consumer-b Bound', 'release-b: verified', 'release-status-b: consumer-b Machine deleted',

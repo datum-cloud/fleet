@@ -68,7 +68,9 @@ controller, for the cell's handoffs.
   other cell's handoffs and no payloads.
 - **What starts a reconcile.** A handoff is reconciled when it is delivered,
   when its labels change (the coordinator answered it), when it starts being
-  deleted, and when its worker stops. Every handoff is reconciled when the
+  deleted, when its worker stores its fence and when it stops, and when
+  another writer changes or clears the observation the site wrote. Every
+  handoff is reconciled when the
   mounted `fleet-site-delivery` files change. A status write changes none of
   these, so the site's own reports do not wake it.
 - **What a reconcile does.** It reads the handoff from the cache. For a
@@ -78,7 +80,8 @@ controller, for the cell's handoffs.
   status already holds.
 - **Reports have no age limit.** The site writes a fence report or a result
   when its contents change and never on a timer. The coordinator reads the
-  last report written, however old. It does not detect a site that stopped.
+  last report written, however old, and does not compare its time with its
+  own clock. It does not detect a site that stopped.
 - **Waiting.** An assignment whose worker stopped without a result (for
   example its payload has not arrived) is reconciled again after 10
   seconds. So is one held by the dispatch switch, as a backstop to the file

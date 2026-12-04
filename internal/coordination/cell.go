@@ -8,6 +8,7 @@ import (
 	"maps"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -106,14 +107,29 @@ type SiteReconciler struct {
 	// retryAt is when a worker that stopped without a result may start
 	// again.
 	retryAt map[string]time.Time
+	// published is the observation the site last wrote to each handoff. A
+	// status that no longer carries it was changed by another writer.
+	published map[string]Observation
+	// starts counts the workers started.
+	starts  atomic.Int64
 	workers sync.WaitGroup
 }
 
 func (r *SiteReconciler) init() {
 	r.once.Do(func() {
 		r.base, r.stop = context.WithCancel(context.Background())
-		r.finished = make(chan event.GenericEvent, 16)
+		r.finished = make(chan event.GenericEvent, 1024)
 		r.running, r.rejected, r.retryAt = map[string]bool{}, map[string]types.UID{}, map[string]time.Time{}
+		r.published = map[string]Observation{}
+		// A worker stores its fence before it runs anything. Its handoff
+		// and the Device's report are woken then, so both carry the new
+		// fence while the worker runs.
+		if r.Runner != nil && r.Runner.Raised == nil {
+			r.Runner.Raised = func(assignment site.Assignment) {
+				r.wake(AssignmentName(assignment))
+				r.wake(ReportName(assignment.Device))
+			}
+		}
 	})
 }
 
@@ -148,7 +164,7 @@ func (r *SiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("site-handoff").
-		For(&MachineAllocationHandoff{}, builder.WithPredicates(handoffChanged())).
+		For(&MachineAllocationHandoff{}, builder.WithPredicates(r.handoffChanged())).
 		WatchesRawSource(source.Channel(r.finished, &handler.EnqueueRequestForObject{})).
 		// A reconcile only reads the cache and writes one status, so a
 		// minute bounds an API server that stopped answering.
@@ -156,18 +172,38 @@ func (r *SiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// handoffChanged passes every event but an update that changes only what
-// the site itself writes. A handoff's spec is immutable, so an update
-// matters when its labels change (the coordinator answered it), when it
-// starts being deleted, or when the informer resyncs.
-func handoffChanged() predicate.Predicate {
+// handoffChanged passes every event but an update that leaves the site
+// nothing to do. A handoff's spec is immutable, so an update matters when
+// its labels change (the coordinator answered it), when it starts being
+// deleted, when the informer resyncs, or when its status no longer carries
+// the observation the site wrote. The site's own status write carries that
+// observation, so it wakes nothing.
+func (r *SiteReconciler) handoffChanged() predicate.Predicate {
 	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
 		before, after := e.ObjectOld, e.ObjectNew
 		return before.GetResourceVersion() == after.GetResourceVersion() ||
 			before.GetGeneration() != after.GetGeneration() ||
 			!maps.Equal(before.GetLabels(), after.GetLabels()) ||
-			before.GetDeletionTimestamp().IsZero() != after.GetDeletionTimestamp().IsZero()
+			before.GetDeletionTimestamp().IsZero() != after.GetDeletionTimestamp().IsZero() ||
+			r.overwritten(after)
 	}}
+}
+
+// overwritten reports whether the handoff's status differs from the
+// observation the site last wrote to it.
+func (r *SiteReconciler) overwritten(object client.Object) bool {
+	handoff, ok := object.(*MachineAllocationHandoff)
+	if !ok {
+		return false
+	}
+	r.mu.Lock()
+	wrote, known := r.published[handoff.Name]
+	r.mu.Unlock()
+	current := handoff.Status.Observation
+	if !known || current == nil {
+		return known || current != nil
+	}
+	return !current.ObservedAt.Equal(wrote.ObservedAt) || !sameObservation(*current, wrote)
 }
 
 // drain runs until the manager stops, then stops every worker and waits for
@@ -192,6 +228,7 @@ func (r *SiteReconciler) Reconcile(ctx context.Context, request reconcile.Reques
 			r.mu.Lock()
 			delete(r.rejected, request.Name)
 			delete(r.retryAt, request.Name)
+			delete(r.published, request.Name)
 			r.mu.Unlock()
 			return reconcile.Result{}, nil
 		}
@@ -306,9 +343,18 @@ func (r *SiteReconciler) publish(ctx context.Context, handoff *MachineAllocation
 	}
 	observation.Fence = FenceReport{Seen: seen}
 	if current := handoff.Status.Observation; current != nil && sameObservation(*current, observation) {
+		// The site adopts an equal observation as its own, for example
+		// one a site process before this one wrote.
+		r.mu.Lock()
+		r.published[handoff.Name] = *current.deepCopy()
+		r.mu.Unlock()
 		return nil
 	}
 	observation.ObservedAt = r.now()
+	// Recorded before the write, so the write's own event is recognised.
+	r.mu.Lock()
+	r.published[handoff.Name] = *observation.deepCopy()
+	r.mu.Unlock()
 	updated := handoff.DeepCopy()
 	updated.Status.Observation = &observation
 	// A merge patch of the status alone carries no resourceVersion, so it
@@ -357,6 +403,7 @@ func (r *SiteReconciler) start(ctx context.Context, handoff *MachineAllocationHa
 		return wait
 	}
 	r.running[name] = true
+	r.starts.Add(1)
 	r.workers.Add(1)
 	logger := log.FromContext(ctx)
 	go func() {
@@ -378,7 +425,7 @@ func (r *SiteReconciler) start(ctx context.Context, handoff *MachineAllocationHa
 			logger.Info("worker stopped without a result", "outcome", Outcome(err))
 		}
 		// The stopped worker wakes its handoff, so the result is published
-		// now, and the Device's report, whose fence the worker raised.
+		// now, and the Device's report.
 		r.wake(name)
 		r.wake(ReportName(assignment.Device))
 	}()

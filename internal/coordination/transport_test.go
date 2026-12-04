@@ -266,7 +266,6 @@ func TestReflectionIsRejectedUnlessItIsThisCellsObservation(t *testing.T) {
 		"another cell":     func(s *HubStatus, _ *Spec) { s.Reflected[0].Observation.Cell = "cell-example-b" },
 		"two cells":        func(s *HubStatus, _ *Spec) { s.Reflected = append(s.Reflected, s.Reflected[0]) },
 		"none":             func(s *HubStatus, _ *Spec) { s.Reflected = nil },
-		"future":           func(s *HubStatus, _ *Spec) { s.Reflected[0].Observation.ObservedAt = time.Now().Add(time.Hour) },
 		"other inputs":     func(s *HubStatus, _ *Spec) { s.Reflected[0].Observation.AssignmentDigest = keyDigest },
 		"another fence":    func(s *HubStatus, _ *Spec) { s.Reflected[0].Observation.Result.Fence++ },
 		"another op":       func(s *HubStatus, _ *Spec) { s.Reflected[0].Observation.Result.Operation.Name = "other" },
@@ -652,11 +651,37 @@ func TestTheHubReadsTheSiteDeliveryDeclaration(t *testing.T) {
 	// A report has no age limit: the site writes it only when it changes.
 	unreadable = nil
 	f.observe()
-	f.hub.Now = func() time.Time { return time.Now().Add(24 * time.Hour) }
 	if _, known, _ := f.hub.DeliveryMethods(f.ctx, device); !known {
-		t.Fatal("an old declaration is no declaration")
+		t.Fatal("a readable declaration is no declaration")
 	}
-	if _, reported, _ := f.hub.Fence(f.ctx, device); !reported {
-		t.Fatal("an old fence report is no report")
+}
+
+// TestAReportIsValidWhateverTheClocksSay: the cell writes a report or a
+// result once, so the hub accepts it however old it is and when the cell's
+// clock is ahead of its own.
+func TestAReportIsValidWhateverTheClocksSay(t *testing.T) {
+	for name, offset := range map[string]time.Duration{"a cell clock ahead": 6 * time.Hour, "an old report": -30 * 24 * time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.cell.Now = func() time.Time { return time.Now().Add(offset) }
+			if _, _, err := f.hub.Fence(f.ctx, device); err != nil {
+				t.Fatal(err)
+			}
+			assignment := f.wipe(3, "00000000-0000-4000-8000-000000000171")
+			if err := f.hub.Deliver(f.ctx, assignment, nil); err != nil {
+				t.Fatal(err)
+			}
+			f.fed.sync()
+			if err := f.work(AssignmentName(assignment)); err != nil {
+				t.Fatal(err)
+			}
+			f.observe()
+			if report, reported, err := f.hub.Fence(f.ctx, device); err != nil || !reported || report.Seen != 3 {
+				t.Fatalf("report = %+v, %v, %v", report, reported, err)
+			}
+			if held, err := f.hub.Results(f.ctx); err != nil || len(held) != 1 || held[0].Result.Fence != 3 {
+				t.Fatalf("results = %+v, %v", held, err)
+			}
+		})
 	}
 }

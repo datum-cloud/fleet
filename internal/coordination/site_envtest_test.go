@@ -302,23 +302,25 @@ func TestADeliveredAssignmentRunsOnceAndReportsItsResult(t *testing.T) {
 	if observation := s.handoff(name).Status.Observation; observation.Cell != cellName || observation.AssignmentDigest != Digest(s.handoff(name).Spec.AssignmentJSON) || observation.ObservedAt.IsZero() {
 		t.Fatalf("observation = %+v", observation)
 	}
-	var written string
+	var written time.Time
 	eventually(t, "the report carries the raised fence", func() bool {
-		report := s.handoff(ReportName(device))
-		observation := report.Status.Observation
+		observation := s.handoff(ReportName(device)).Status.Observation
 		if observation == nil || observation.Fence.Seen != 3 || observation.Delivery == nil || observation.Result != nil {
 			return false
 		}
-		written = report.ResourceVersion
+		written = observation.ObservedAt
 		return true
 	})
-	// An unchanged report is not written again, on a timer or on an event.
-	s.label(ReportName(device), "example.invalid/touched", "a")
-	time.Sleep(500 * time.Millisecond)
-	touched := s.handoff(ReportName(device)).ResourceVersion
-	time.Sleep(500 * time.Millisecond)
-	if again := s.handoff(ReportName(device)).ResourceVersion; again != touched || touched == written {
-		t.Fatalf("an unchanged report was written again: %s, %s, %s", written, touched, again)
+	// An unchanged report is not written again when it is reconciled.
+	// Every write stamps a new time, so the time shows a rewrite.
+	for _, value := range []string{"a", "b"} {
+		before := reconciles(t)
+		s.label(ReportName(device), "example.invalid/touched", value)
+		eventually(t, "the touched report is reconciled", func() bool { return reconciles(t) > before })
+	}
+	time.Sleep(300 * time.Millisecond)
+	if again := s.handoff(ReportName(device)).Status.Observation.ObservedAt; !again.Equal(written) {
+		t.Fatalf("an unchanged report was written again: first at %s, then at %s", written, again)
 	}
 	// Answering the result makes the site forget it and report none.
 	s.label(name, AnsweredLabel, "true")
@@ -337,8 +339,18 @@ func TestADeliveredAssignmentRunsOnceAndReportsItsResult(t *testing.T) {
 func TestARepeatedEventStartsNoSecondWorker(t *testing.T) {
 	kind := &held{release: make(chan struct{})}
 	s := startSite(t, kind, nil)
+	s.create(ReportName(device), RoleReport, Spec{Cell: cellName, Device: device})
 	name := s.deliverAssignment(s.wipe(3, "00000000-0000-4000-8000-000000000202"))
 	eventually(t, "the worker runs", func() bool { return kind.starts.Load() == 1 })
+	// The fence the worker stored is reported while it still runs, on its
+	// own handoff and on the Device's report.
+	eventually(t, "the running worker's fence is reported", func() bool {
+		assignment, report := s.handoff(name).Status.Observation, s.handoff(ReportName(device)).Status.Observation
+		return assignment != nil && assignment.Fence.Seen == 3 && assignment.Result == nil && report != nil && report.Fence.Seen == 3
+	})
+	if kind.stops.Load() != 0 || s.handoff(name).Status.Observation.Result != nil {
+		t.Fatal("the worker ended before its fence was reported")
+	}
 	before := reconciles(t)
 	for _, value := range []string{"a", "b", "c"} {
 		s.label(name, "example.invalid/touched", value)
@@ -388,8 +400,23 @@ func TestAHigherFenceStopsTheOlderWorker(t *testing.T) {
 		observation := s.handoff(stale).Status.Observation
 		return observation != nil && observation.Fence.Seen == 4
 	})
-	s.label(stale, "example.invalid/touched", "a")
+	eventually(t, "the stale handoff's worker is refused", func() bool {
+		s.reconciler.mu.Lock()
+		defer s.reconciler.mu.Unlock()
+		_, refused := s.reconciler.rejected[stale]
+		return refused && !s.reconciler.running[stale]
+	})
+	// A refused handoff starts no worker again, whatever reconciles it.
+	started := s.reconciler.starts.Load()
+	for _, value := range []string{"a", "b", "c"} {
+		before := reconciles(t)
+		s.label(stale, "example.invalid/touched", value)
+		eventually(t, "the refused handoff is reconciled", func() bool { return reconciles(t) > before })
+	}
 	time.Sleep(300 * time.Millisecond)
+	if again := s.reconciler.starts.Load(); again != started {
+		t.Fatalf("a refused handoff started %d more workers", again-started)
+	}
 	if observation := s.handoff(stale).Status.Observation; observation.Result != nil || kind.starts.Load() != 2 {
 		t.Fatalf("a stale assignment ran: %+v, %d starts", observation, kind.starts.Load())
 	}
@@ -451,6 +478,20 @@ func TestAStatusWriteWakesNoReconcile(t *testing.T) {
 	}
 	s.label(name, "example.invalid/touched", "a")
 	eventually(t, "a label change is reconciled", func() bool { return reconciles(t) > count })
+	// Another writer clearing or changing the site's observation is
+	// reconciled, and the site writes its observation again.
+	for what, patch := range map[string]string{
+		"cleared": `{"status":{"observation":null}}`,
+		"changed": `{"status":{"observation":{"fence":{"seen":99}}}}`,
+	} {
+		if err := s.admin.Status().Patch(s.ctx, &MachineAllocationHandoff{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}, ctrlclient.RawPatch(types.MergePatchType, []byte(patch))); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the "+what+" observation is written again", func() bool {
+			observation := s.handoff(name).Status.Observation
+			return observation != nil && observation.Result != nil && observation.Fence.Seen == 3
+		})
+	}
 }
 
 // TestShutdownStopsAndWaitsForRunningWorkers: the manager returns only once
@@ -598,6 +639,37 @@ func TestAConfigurationFileChangeIsReconciled(t *testing.T) {
 	eventually(t, "the changed declaration is published", func() bool { return declared() == `[]` })
 	write(dispatch, "true")
 	if result := s.result(name); result.Fence != 3 {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+// TestASecondSiteRunsNothingUntilTheFirstReleasesTheLease: two site
+// processes for one cell share the lease. The second starts no worker while
+// the first holds it, and takes over once the first stops.
+func TestASecondSiteRunsNothingUntilTheFirstReleasesTheLease(t *testing.T) {
+	firstKind, secondKind := &held{release: make(chan struct{})}, &held{release: make(chan struct{})}
+	first := startSite(t, firstKind, nil)
+	name := first.deliverAssignment(first.wipe(3, "00000000-0000-4000-8000-000000000210"))
+	eventually(t, "the first site's worker runs", func() bool { return firstKind.starts.Load() == 1 })
+	second := startSite(t, secondKind, nil)
+	// Longer than the lease retry period, so the second site has asked
+	// for the lease and been refused.
+	time.Sleep(5 * time.Second)
+	if second.reconciler.starts.Load() != 0 || secondKind.starts.Load() != 0 {
+		t.Fatalf("a site without the lease started %d workers", second.reconciler.starts.Load())
+	}
+	if fence, _ := second.store.Peek(device); fence != 0 {
+		t.Fatalf("a site without the lease stored fence %d", fence)
+	}
+	if err := first.stop(); err != nil {
+		t.Fatal(err)
+	}
+	if firstKind.stops.Load() != 1 {
+		t.Fatal("the first site returned while its worker ran")
+	}
+	eventually(t, "the second site takes the lease and runs the assignment", func() bool { return secondKind.starts.Load() == 1 })
+	close(secondKind.release)
+	if result := second.result(name); result.Fence != 3 {
 		t.Fatalf("result = %+v", result)
 	}
 }

@@ -419,7 +419,7 @@ The phases are then:
 8. **Invalid and stale results.** With the Karmada `HelmRelease` suspended and its
     controller stopped, the harness reopens the answered install handoff and
     substitutes one attribute of the real reflected result at a time: wrong
-    cluster name, foreign reporter, duplicate replicas, a future time, wrong
+    cluster name, foreign reporter, duplicate replicas, wrong
     assignment digest, wrong Device, wrong operation, a stale fence, and missing
     reflection. The coordinator must ignore each: custody stays unchanged and the
     handoff stays unanswered. This is fault injection, not a replacement status
