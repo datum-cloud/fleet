@@ -240,6 +240,11 @@ func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*accepted
 		if !publishedBy(local, h.ProviderProject) || !profilePublished(local) {
 			return nil, h.rejected(ctx, claim, "UnresolvedPublication", "Published MachineProfile provenance is incomplete.")
 		}
+		// The publisher names each copy for its source; a copy under another
+		// name is not one it wrote.
+		if local.Annotations[publicationSourceNameAnnotation] != local.Name {
+			return nil, h.rejected(ctx, claim, "PublicationDrift", "A published MachineProfile carries the name of its provider source.")
+		}
 		profile = &fleetv1.MachineProfile{}
 		if err := publisher.Client.Get(ctx, client.ObjectKey{Name: local.Annotations[publicationSourceNameAnnotation]}, profile); err != nil {
 			return nil, h.dependency(ctx, claim, "SourceMachineProfilePending", err)

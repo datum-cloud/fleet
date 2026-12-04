@@ -72,13 +72,3 @@ func TestSyntheticFlagsRequireAndScopeStaging(t *testing.T) {
 		}
 	}
 }
-
-// Assignments decide which consumers are served and what they see, so the
-// single-consumer and published-name flags no longer exist.
-func TestRemovedSyntheticConsumerFlagsAreRejected(t *testing.T) {
-	for _, removed := range []string{"--synthetic-consumer-project-name=consumer", "--synthetic-published-class-name=c", "--synthetic-published-profile-name=p"} {
-		if err := parse(t, append(required, removed)...); err == nil || errors.Is(err, errFlags) {
-			t.Fatalf("%s: err = %v, want an unknown flag", removed, err)
-		}
-	}
-}

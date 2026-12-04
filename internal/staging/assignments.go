@@ -2,6 +2,7 @@ package staging
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -34,6 +35,12 @@ import (
 type AssignmentRequest struct {
 	ClusterName multicluster.ClusterName
 	Name        string
+	// Fanout asks the reconciler to list the assignments itself, those of
+	// Offering or every one when Offering is empty. An event handler enqueues
+	// it when it cannot list them, so a list failure is retried through the
+	// workqueue instead of dropping the event.
+	Fanout   bool
+	Offering string
 }
 
 func (r AssignmentRequest) Cluster() multicluster.ClusterName { return r.ClusterName }
@@ -43,7 +50,30 @@ func (r AssignmentRequest) WithCluster(name multicluster.ClusterName) Assignment
 	return r
 }
 
-func (r AssignmentRequest) String() string { return "assignment://" + r.Name }
+func (r AssignmentRequest) String() string {
+	if r.Fanout {
+		return "assignments://" + r.Offering
+	}
+	return "assignment://" + r.Name
+}
+
+// assignmentRequests maps an event to the assignments of one offering, or to
+// every assignment when offeringName is empty. When the list fails it
+// returns one Fanout request, which the reconciler resolves by listing again
+// and retries with backoff until the list succeeds.
+func assignmentRequests(ctx context.Context, reader client.Reader, offeringName string) []AssignmentRequest {
+	var assignments providerv1.MachineOfferingAssignmentList
+	if err := reader.List(ctx, &assignments); err != nil {
+		return []AssignmentRequest{{Fanout: true, Offering: offeringName}}
+	}
+	var requests []AssignmentRequest
+	for index := range assignments.Items {
+		if offeringName == "" || assignments.Items[index].Spec.MachineOfferingRef.Name == offeringName {
+			requests = append(requests, AssignmentRequest{Name: assignments.Items[index].Name})
+		}
+	}
+	return requests
+}
 
 // setupAssignmentStatus wires the assignment status reconciler, the only
 // writer of MachineOfferingAssignment status. It runs on events alone: the
@@ -52,17 +82,7 @@ func (r AssignmentRequest) String() string { return "assignment://" + r.Name }
 func setupAssignmentStatus(mgr mcmanager.Manager, projects *manager.Projects, provider ctrlcluster.Cluster, providerProject controller.ProjectIdentity) error {
 	reader := provider.GetClient()
 	every := func(ctx context.Context, offeringName string) []AssignmentRequest {
-		var assignments providerv1.MachineOfferingAssignmentList
-		if err := reader.List(ctx, &assignments); err != nil {
-			return nil
-		}
-		var requests []AssignmentRequest
-		for index := range assignments.Items {
-			if offeringName == "" || assignments.Items[index].Spec.MachineOfferingRef.Name == offeringName {
-				requests = append(requests, AssignmentRequest{Name: assignments.Items[index].Name})
-			}
-		}
-		return requests
+		return assignmentRequests(ctx, reader, offeringName)
 	}
 	consumerEvents := func(name multicluster.ClusterName, _ ctrlcluster.Cluster) handler.TypedEventHandler[client.Object, AssignmentRequest] {
 		return assignmentEvents(func(ctx context.Context, _ client.Object) []AssignmentRequest {
@@ -87,7 +107,7 @@ func setupAssignmentStatus(mgr mcmanager.Manager, projects *manager.Projects, pr
 		Named("fleet-synthetic-assignment-status").
 		Watches(&fleetv1.MachineClass{}, consumerEvents, engage...).
 		Watches(&fleetv1.MachineProfile{}, consumerEvents, engage...).
-		Watches(&corev1.Namespace{}, consumerEvents, engage...).
+		Watches(&corev1.Namespace{}, consumerEvents, append(engage, mcbuilder.WithPredicates(namespaceReplay))...).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&providerv1.MachineOfferingAssignment{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&providerv1.MachineOffering{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineProfile{}), providerEvents)).
@@ -129,6 +149,20 @@ type AssignmentStatus struct {
 func (r AssignmentStatus) Reconcile(ctx context.Context, request AssignmentRequest) (reconcile.Result, error) {
 	if r.Projects == nil || r.Provider == nil || !r.ProviderProject.Valid() {
 		return reconcile.Result{}, manager.ErrEventWiringUnavailable
+	}
+	if request.Fanout {
+		var assignments providerv1.MachineOfferingAssignmentList
+		if err := r.Provider.List(ctx, &assignments); err != nil {
+			return reconcile.Result{}, err
+		}
+		var failed error
+		for index := range assignments.Items {
+			if request.Offering == "" || assignments.Items[index].Spec.MachineOfferingRef.Name == request.Offering {
+				_, err := r.Reconcile(ctx, AssignmentRequest{ClusterName: request.ClusterName, Name: assignments.Items[index].Name})
+				failed = errors.Join(failed, err)
+			}
+		}
+		return reconcile.Result{}, failed
 	}
 	assignment := &providerv1.MachineOfferingAssignment{}
 	if err := r.Provider.Get(ctx, client.ObjectKey{Name: request.Name}, assignment); apierrors.IsNotFound(err) {

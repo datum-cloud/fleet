@@ -42,9 +42,10 @@ func (s *stack) allocated(project controller.ProjectIdentity, claim *fleetv1.Mac
 	return record
 }
 
-// Suspending an assignment blocks new allocations at once, before the
+// Once the suspension is observed, it blocks new allocations, before the
 // catalog is pruned and after; a Machine already allocated keeps working and
-// is released normally.
+// is released normally. (The test reads assignments directly, so it observes
+// the suspension at once; through the watch cache it can lag briefly.)
 func TestSuspendingAccessBlocksOnlyNewAllocations(t *testing.T) {
 	s := startStack(t)
 	device := s.server(1)

@@ -18,7 +18,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcluster "sigs.k8s.io/controller-runtime/pkg/cluster"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
@@ -79,7 +81,7 @@ func SetupPublisher(mgr mcmanager.Manager, projects *manager.Projects, provider 
 		Named("fleet-synthetic-publication").
 		Watches(&fleetv1.MachineClass{}, consumerEvents, engage...).
 		Watches(&fleetv1.MachineProfile{}, consumerEvents, engage...).
-		Watches(&corev1.Namespace{}, consumerEvents, engage...).
+		Watches(&corev1.Namespace{}, consumerEvents, append(engage, mcbuilder.WithPredicates(namespaceReplay))...).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&providerv1.MachineOffering{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&providerv1.MachineOfferingAssignment{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineProfile{}), providerEvents))
@@ -87,6 +89,16 @@ func SetupPublisher(mgr mcmanager.Manager, projects *manager.Projects, provider 
 		return err
 	}
 	return setupAssignmentStatus(mgr, projects, provider, options.ProviderProject)
+}
+
+// namespaceReplay admits only Namespace creations. The Namespace watches exist
+// so that engaging a project replays its Namespaces and requests its catalog;
+// Namespace updates and deletions change nothing published.
+var namespaceReplay = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return true },
+	UpdateFunc:  func(event.UpdateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
 }
 
 // isProvider reports whether an engaged project is the provider project.
@@ -308,6 +320,16 @@ func (p *Publisher) ensureClass(ctx context.Context, plan grantPlan, unpublished
 	var local fleetv1.MachineClass
 	err := p.Consumer.Get(ctx, client.ObjectKey{Name: plan.offering.Name}, &local)
 	wantSpec := p.classSpec(plan.offering)
+	if err == nil && publishedBy(&local, p.ProviderProject) && local.Annotations[publicationSourceUIDAnnotation] != string(plan.offering.UID) {
+		// The publisher's own class for an earlier offering of the same name,
+		// deleted and recreated. It is replaced, never left to block the new
+		// offering. Its admitted allocations keep their accepted contract.
+		if err := p.remove(ctx, &local); err != nil {
+			return err
+		}
+		local = fleetv1.MachineClass{}
+		err = apierrors.NewNotFound(fleetv1.GroupVersion.WithResource("machineclasses").GroupResource(), plan.offering.Name)
+	}
 	if apierrors.IsNotFound(err) {
 		local = fleetv1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: plan.offering.Name, Annotations: p.annotations(plan.offering)}, Spec: wantSpec}
 		if err := p.Consumer.Create(ctx, &local); err != nil {

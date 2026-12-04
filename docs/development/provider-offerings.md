@@ -58,7 +58,12 @@ engaged consumer it writes one MachineClass per granted offering, named for the
 offering, and one protected copy of each granted provider profile. It deletes
 its own copies that no remaining grant needs, each only as the incarnation it
 read. It never adopts, overwrites or deletes an object without its provenance;
-a class does not list a profile whose name a customer object holds.
+a class does not list a profile whose name a customer object holds. When an offering is deleted and recreated under the same name, the publisher
+replaces its own class for the old offering. Provenance annotations are not
+authority: an object that carries them is treated as the publisher's, so
+acquisition still needs an Active assignment, and the publisher deletes such an
+object when no grant needs it. A published profile copy must keep its source's
+name to be acquired.
 
 ## Acquisition
 
@@ -70,7 +75,13 @@ selects from the offering's capacity and records the accepted offering's name,
 generation and spec digest on the allocation, next to the class and profile.
 Suspending or deleting an assignment, or changing the offering, blocks only new
 allocations. An existing allocation keeps its accepted contract, keeps working,
-and is released normally. Capacity reservations (`MachineCapacity.spec.reservedFor`)
+and is released normally.
+
+Revocation is not instantaneous. The check reads assignments and offerings from
+the watch cache, and it is not atomic with the allocation, so a suspension or
+deletion takes effect once the cache has observed it. A Machine whose
+MachineAllocation record already exists, but is not yet Active, is past the
+check: it completes its claim after a suspension. Capacity reservations (`MachineCapacity.spec.reservedFor`)
 and allocation-only binding are unchanged.
 
 ## Assignment status
@@ -95,8 +106,8 @@ Evidence that cannot be read is `Unknown`, never a guess.
 - A `projectRef` names a project by plain name. A project deleted and recreated
   under the same name is granted again; the publisher and handler still verify
   the engaged project lifetime before every write.
-- The standalone mode checks no assignments: its one consumer uses the class
-  and offering from its fixtures.
+- The standalone mode and the multi-plane lab runner check no assignments:
+  each allocates through the class and offering from its own fixtures.
 - A project that disengages does not refresh assignment delivery counts until
   the next assignment, offering or profile event.
 - Access is the synthetic service's own decision. Caller-preserving admission

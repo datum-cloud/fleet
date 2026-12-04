@@ -5,11 +5,13 @@ import (
 	"errors"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
 	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
@@ -123,4 +125,52 @@ func TestAssignmentStatusIsUnknownWithoutEvidence(t *testing.T) {
 	a.Binding.Client = refused
 	got = reconcileAssignment(t, base, lookup{"consumer-a": a}, "one")
 	assertAssignment(t, got, providerv1.ConditionPublished, metav1.ConditionUnknown, "DeliveryUnknown")
+}
+
+// An event whose assignments cannot be listed is not dropped: it becomes one
+// Fanout request, whose reconcile lists again and returns the error, so the
+// workqueue retries it with backoff until the list succeeds.
+func TestAssignmentListFailureRetriesThroughTheQueue(t *testing.T) {
+	base := providerCatalog(t, entitled("default", "standard", nil), assigned("other", "premium", consumerA.RouteName, nil))
+	listErr := errors.New("assignment list refused")
+	failing := true
+	provider := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		if _, ok := list.(*providerv1.MachineOfferingAssignmentList); ok && failing {
+			return listErr
+		}
+		return c.List(ctx, list, opts...)
+	}})
+	requests := assignmentRequests(context.Background(), provider, "standard")
+	if len(requests) != 1 || !requests[0].Fanout || requests[0].Offering != "standard" {
+		t.Fatalf("requests on a list failure = %+v", requests)
+	}
+	a, _ := engaged(t, consumerA)
+	status := AssignmentStatus{Projects: lookup{"consumer-a": a}, Provider: provider, ProviderProject: catalogProvider}
+	if _, err := status.Reconcile(context.Background(), requests[0]); !errors.Is(err, listErr) {
+		t.Fatalf("fanout reconcile err = %v, want the list error returned for retry", err)
+	}
+	failing = false
+	if _, err := status.Reconcile(context.Background(), requests[0]); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"default": true, "other": false} {
+		var current providerv1.MachineOfferingAssignment
+		if err := base.Get(context.Background(), client.ObjectKey{Name: name}, &current); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(current.Status.Conditions) > 0; got != want {
+			t.Fatalf("%s reconciled = %v, want %v", name, got, want)
+		}
+	}
+	if got := assignmentRequests(context.Background(), provider, ""); len(got) != 2 || got[0].Fanout {
+		t.Fatalf("requests after recovery = %+v", got)
+	}
+}
+
+// The Namespace watches only replay engagement: creations pass, nothing else.
+func TestNamespaceWatchesAdmitOnlyCreations(t *testing.T) {
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+	if !namespaceReplay.Create(event.CreateEvent{Object: ns}) || namespaceReplay.Update(event.UpdateEvent{ObjectOld: ns, ObjectNew: ns}) || namespaceReplay.Delete(event.DeleteEvent{Object: ns}) || namespaceReplay.Generic(event.GenericEvent{Object: ns}) {
+		t.Fatal("the Namespace predicate admits more than creations")
+	}
 }

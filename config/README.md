@@ -416,13 +416,9 @@ data:
   providerProjectName: <provider Milo Project name>
 ```
 
-The `consumerProjectName`, `publishedClassName` and `publishedProfileName` keys
-and their `--synthetic-consumer-project-name`,
-`--synthetic-published-class-name` and `--synthetic-published-profile-name`
-flags are gone: the manager rejects the flags. Remove the keys from the
-environment's ConfigMap. Instead, create in the provider project a
-`MachineOffering` for each class to offer and `MachineOfferingAssignment`
-objects granting it; see [Offerings and access](#offerings-and-access).
+What each consumer project sees and may acquire comes from the provider
+project's `MachineOffering` and `MachineOfferingAssignment` objects; see
+[Offerings and access](#offerings-and-access).
 
 The overlay also takes these inputs for the custody coordinator, which the
 manager runs under its leader lease together with fixture discovery:
