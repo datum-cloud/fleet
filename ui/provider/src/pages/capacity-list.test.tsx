@@ -6,7 +6,8 @@ import { toMachineCapacity } from '../types';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openSelect } from '../test/field-select';
 
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof api>('../lib/api');
@@ -153,12 +154,13 @@ describe('CapacityList', () => {
     const table = screen.getByTestId('fleet-plugin-capacity-table');
     expect(within(table).queryByText('Namespace')).toBeNull();
     expect(within(table).queryByText('fleet-provider')).toBeNull();
-    expect(within(table).getAllByRole('columnheader').map((th) => th.textContent).slice(0, 3)).toEqual(['Name', 'State', 'Device']);
+    // The Device names the row, so it has no column of its own.
+    expect(within(table).getAllByRole('columnheader').map((th) => th.textContent).slice(0, 3)).toEqual(['Name', 'State', 'Reserved for']);
 
     const free = row(table, 'central1-baremetal-01');
     expect(within(free).getByLabelText('Available: Prepared True (SyntheticEvidence) · Healthy True (SyntheticEvidence) · Available True (SyntheticEvidence)')).not.toHaveAttribute('data-attention');
     expect(within(free).getByText('Enabled')).toBeInTheDocument();
-    expect(within(free).getByText('synthetic-device-central-01')).toBeInTheDocument();
+    expect(within(free).queryByText('synthetic-device-central-01')).toBeNull();
     expect(within(free).queryByText(/^(Yes|No)$/)).toBeNull();
 
     const allocated = row(table, 'central1-baremetal-02');
@@ -183,14 +185,14 @@ describe('CapacityList', () => {
     expect(unknown).toHaveAttribute('data-attention', 'unavailable');
   });
 
-  it('links a Device in the inventory namespace to its inventory record', () => {
+  it('links the name of capacity in the inventory namespace to its Device record', () => {
     const base = toMachineCapacity(FIXTURE_CAPACITIES[0]);
     mockResult({ data: [base, { ...base, name: 'device-uid-1', namespace: 'default', device: 'server-a' }, { ...base, name: 'unbacked', device: undefined }] });
     renderPage();
     const table = screen.getByTestId('fleet-plugin-capacity-table');
-    expect(within(row(table, 'device-uid-1')).getByRole('link', { name: 'server-a' })).toHaveAttribute('href', '/plugins/metal-datumapis-com/inventory?kind=Device&record=server-a&namespace=default');
-    // Inventory holds only the default namespace, so other Devices are named, not linked.
-    expect(within(row(table, 'central1-baremetal-01')).getByText('synthetic-device-central-01').closest('a')).toBeNull();
+    expect(within(row(table, 'device-uid-1')).getByRole('link', { name: 'device-uid-1' })).toHaveAttribute('href', '/plugins/metal-datumapis-com/inventory?kind=Device&record=server-a&namespace=default');
+    // Inventory holds only the default namespace, so other capacity is named, not linked.
+    expect(within(row(table, 'central1-baremetal-01')).queryByRole('link')).toBeNull();
     expect(within(row(table, 'unbacked')).queryByRole('link')).toBeNull();
   });
 
@@ -269,5 +271,128 @@ describe('CapacityList', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete central1-baremetal-03' }));
     const form = await screen.findByTestId('fleet-plugin-delete-form');
     expect(within(form).getByText('machinecapacities "x" is forbidden')).toBeInTheDocument();
+  });
+});
+
+describe('CapacityList names', () => {
+  // Synthetic records: registered capacity named from a Device UID, an
+  // importer-named Device with a display name, and a project in an organization.
+  const UID = '0a1b2c3d-0000-4000-8000-000000000001';
+  const CAPACITY = `device-${UID}`;
+  const DEVICE = 'importer-0123456789abcdef0123';
+  const PROJECT = 'project-abc12';
+  const base = toMachineCapacity(FIXTURE_CAPACITIES[0]);
+  const registered = { ...base, name: CAPACITY, namespace: 'default', device: DEVICE, deviceUID: UID, reservedFor: PROJECT };
+  const filler = Array.from({ length: 10 }, (_, i) => ({ ...base, name: `example-capacity-${i}` }));
+  const fetcher = vi.fn<typeof fetch>();
+
+  const allocation = {
+    metadata: { name: 'allocation-1', labels: { 'fleet.datumapis.com/device-uid': UID } },
+    spec: { consumerRef: { kind: 'Project', name: PROJECT }, deviceRef: { name: DEVICE }, machineRef: { namespace: 'default', name: 'example-db' }, machineCapacityRef: { namespace: 'default', name: CAPACITY } },
+    status: { phase: 'Active' },
+  };
+
+  function respond({ devices = 'ok', allocations = [] }: { devices?: 'ok' | 'denied'; allocations?: unknown[] } = {}) {
+    fetcher.mockImplementation(async (input, init) => {
+      const url = String(input);
+      const data = (body: unknown) => Response.json({ data: body });
+      if (init?.method === 'PATCH') return data({});
+      if (url.includes('/devices?')) {
+        if (devices === 'denied') return Response.json({ error: 'forbidden' }, { status: 403 });
+        return data({ items: [{ metadata: { name: DEVICE, namespace: 'default', uid: UID }, spec: { displayName: 'Example server 01', claimRef: { name: 'plan' }, identity: { model: 'example' } } }] });
+      }
+      if (url.includes('/machineallocations?')) return data({ items: allocations });
+      if (url.includes('/serviceconsumers?')) {
+        return data({ items: [{ metadata: { name: 'consumer', generation: 1 }, spec: { serviceRef: { name: 'metal' }, consumerProjectRef: { name: PROJECT } }, status: { phase: 'Active', observedGeneration: 1, conditions: [{ type: 'Ready', status: 'True', observedGeneration: 1 }, { type: 'Suspended', status: 'False', observedGeneration: 1 }] } }] });
+      }
+      if (url.endsWith(`/projects/${PROJECT}`)) return data({ metadata: { name: PROJECT, annotations: { 'kubernetes.io/display-name': 'Edge' } }, spec: { ownerRef: { kind: 'Organization', name: 'org-1' } } });
+      if (url.endsWith('/organizations/org-1')) return data({ metadata: { name: 'org-1', annotations: { 'kubernetes.io/display-name': 'Example Org' } } });
+      return Response.json({ error: 'not found' }, { status: 404 });
+    });
+  }
+
+  beforeEach(() => {
+    fetcher.mockReset();
+    vi.stubGlobal('fetch', fetcher);
+    respond();
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('names registered capacity by its Device and links it to the Device record', async () => {
+    mockResult({ data: [registered] });
+    renderPage();
+    const table = screen.getByTestId('fleet-plugin-capacity-table');
+    const link = await within(table).findByRole('link', { name: 'Example server 01' });
+    expect(link).toHaveAttribute('href', `/plugins/metal-datumapis-com/inventory?kind=Device&record=${DEVICE}&namespace=default`);
+    expect(await within(table).findByText('Example Org / Edge')).toBeInTheDocument();
+    expect(within(table).queryByText(CAPACITY)).toBeNull();
+    expect(within(table).queryByText(DEVICE)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Reserve Example server 01 for a project' })).toBeInTheDocument();
+    // One Device list and one read each for the project and its organization.
+    const reads = fetcher.mock.calls.map(([url]) => String(url));
+    expect(reads.filter((url) => url.includes('/devices?'))).toHaveLength(1);
+    expect(reads.filter((url) => url.endsWith(`/projects/${PROJECT}`))).toHaveLength(1);
+  });
+
+  it('names a bound Machine, with its project only when the reservation does not already say it', async () => {
+    respond({ allocations: [allocation] });
+    mockResult({ data: [{ ...registered, reservedFor: undefined }] });
+    const { unmount } = renderPage();
+    const machine = await screen.findByLabelText('example-db in Example Org / Edge');
+    expect(machine).toHaveTextContent('example-db · Example Org / Edge');
+    unmount();
+    mockResult({ data: [registered] });
+    renderPage();
+    await screen.findByText('Example Org / Edge');
+    expect(await screen.findByLabelText('example-db in Example Org / Edge')).toHaveTextContent(/^example-db$/);
+  });
+
+  it('keeps the resource name when the Device cannot be read', async () => {
+    respond({ devices: 'denied' });
+    mockResult({ data: [registered] });
+    renderPage();
+    await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).includes('/devices?'))).toBe(true));
+    const table = screen.getByTestId('fleet-plugin-capacity-table');
+    expect(within(table).getByRole('link', { name: CAPACITY })).toBeInTheDocument();
+  });
+
+  it('titles the Reserve dialog by the label and writes resource names', async () => {
+    mockResult({ data: [registered] });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Reserve Example server 01 for a project' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Reserve Example server 01')).toBeInTheDocument();
+    const trigger = within(dialog).getByRole('combobox');
+    await waitFor(() => expect(within(openSelect(trigger)).getByRole('option', { name: 'Example Org / Edge' })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reserve' }));
+    await waitFor(() => expect(fetcher.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(true));
+    const [url, init] = fetcher.mock.calls.find(([, init]) => init?.method === 'PATCH')!;
+    expect(String(url)).toMatch(new RegExp(`/namespaces/default/machinecapacities/${CAPACITY}$`));
+    expect(JSON.parse(String(init!.body))).toEqual({ spec: { reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: PROJECT } } });
+  });
+
+  it('finds rows by the names they show', async () => {
+    mockResult({ data: [registered, ...filler] });
+    renderPage();
+    const table = screen.getByTestId('fleet-plugin-capacity-table');
+    await within(table).findByText('Example Org / Edge');
+    const search = screen.getByPlaceholderText('Search machine capacity');
+    for (const term of ['Example Org', 'example server', CAPACITY, PROJECT]) {
+      fireEvent.change(search, { target: { value: term } });
+      await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(2));
+      expect(within(table).getByRole('link', { name: 'Example server 01' })).toBeInTheDocument();
+    }
+  });
+
+  it('confirms deletion by the label and deletes by resource name', async () => {
+    mockResult({ data: [registered] });
+    renderPage();
+    await screen.findByRole('link', { name: 'Example server 01' });
+    const form = await confirmDelete('Example server 01');
+    expect(screen.getByRole('dialog')).toHaveTextContent('Delete machine capacity Example server 01?');
+    expect(form).not.toHaveTextContent(CAPACITY);
+    await waitFor(() => expect(remove).toHaveBeenCalled());
+    expect(remove.mock.calls[0][0]).toMatchObject({ name: CAPACITY, namespace: 'default' });
   });
 });

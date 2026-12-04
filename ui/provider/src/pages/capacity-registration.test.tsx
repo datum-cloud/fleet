@@ -95,3 +95,23 @@ it('lists ineligible Devices, including one without a uid, as disabled choices w
   expect(options.map(option => [option.text, option.disabled])).toEqual([['server-a', false], ['server-b — Device incarnation is unavailable or deleting', true]]);
   expect(screen.getByLabelText('Device')).toHaveTextContent('Choose an existing Device');
 });
+
+it('lists Devices by display name, with the record name as the tooltip, and registers by record name', async () => {
+  const named: Device = { ...device, metadata: { ...device.metadata, name: 'importer-0123456789abcdef0123' }, spec: { ...device.spec, displayName: 'Example server 01' } };
+  fetcher.mockImplementation(async (input, init) => {
+    if (String(input).includes('selfsubjectaccessreviews')) return Response.json({ data: { status: { allowed: true } } });
+    if (init?.method === 'POST') { const body = JSON.parse(String(init.body)); return Response.json({ data: { ...body, metadata: { ...body.metadata, uid: 'capacity-1' } } }); }
+    return Response.json({ data: String(input).endsWith('/devices') ? { items: [named] } : named });
+  });
+  const onRegistered = vi.fn();
+  render(<RouterProvider router={createMemoryRouter([{ id: 'layouts/milo.layout', path: '/', loader: () => ({ user: { metadata: { uid: 'operator-1' } } }), element: <Outlet />, children: [{ index: true, element: <CreateCapacityDialog onRegistered={onRegistered} /> }] }])} />);
+  const trigger = await screen.findByRole('button', { name: 'Register capacity' });
+  await waitFor(() => expect(trigger).toBeEnabled()); fireEvent.click(trigger);
+  await waitFor(() => expect(document.querySelector('select[aria-hidden="true"] option[value="device-1"]')).not.toBeNull());
+  expect(selectOptions(screen.getByLabelText('Device')).map(option => [option.text, option.title])).toEqual([['Example server 01', 'importer-0123456789abcdef0123']]);
+  chooseValue(screen.getByLabelText('Device'), 'device-1');
+  fireEvent.click(screen.getByRole('button', { name: 'Register Disabled capacity' }));
+  await waitFor(() => expect(onRegistered).toHaveBeenCalledTimes(1));
+  const [, init] = fetcher.mock.calls.find(([url, init]) => String(url).includes('machinecapacities') && init?.method === 'POST')!;
+  expect(JSON.parse(String(init!.body)).spec.deviceRef).toEqual({ name: 'importer-0123456789abcdef0123' });
+});

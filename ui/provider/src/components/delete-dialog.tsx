@@ -31,10 +31,12 @@ export function DeleteButton({ name, onClick }: { name: string; onClick: () => v
 }
 
 // Deleting is permanent and Fleet doesn't yet guard what still references the
-// record, so the user types its name and the dialog says what breaks. Errors
-// render in the dialog because staff-portal does not share its toast module.
+// record, so the user types the name the page shows and the dialog says what
+// breaks. Errors render in the dialog because staff-portal does not share its
+// toast module.
 export function DeleteDialog({
   name,
+  label = name,
   resource,
   warning,
   pending,
@@ -44,6 +46,8 @@ export function DeleteDialog({
 }: {
   /** The record to delete; the dialog is closed when absent. */
   name: string | undefined;
+  /** The record as the page names it, when that is not its resource name. */
+  label?: string;
   /** e.g. "machine capacity", used in the title. */
   resource: string;
   warning: ReactNode;
@@ -59,9 +63,9 @@ export function DeleteDialog({
         key={name}
         open={!!name}
         onOpenChange={onOpenChange}
-        title={`Delete ${resource} ${name ?? ''}?`}
+        title={`Delete ${resource} ${label ?? ''}?`}
         description="This can't be undone."
-        schema={confirmSchema(name ?? '')}
+        schema={confirmSchema(label ?? '')}
         onSubmit={onConfirm}
         loading={pending}
         submitType="danger"
@@ -75,7 +79,7 @@ export function DeleteDialog({
             </Alert>
           )}
           <div className="text-muted-foreground text-sm">{warning}</div>
-          <Form.Field name="confirm" label={`Type ${name ?? ''} to confirm`} required>
+          <Form.Field name="confirm" label={`Type ${label ?? ''} to confirm`} required>
             <Form.Input autoComplete="off" />
           </Form.Field>
         </div>

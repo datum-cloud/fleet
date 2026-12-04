@@ -1,7 +1,10 @@
-import type { List, ObjectMeta } from '../../../shared/fleet-api';
-import { PLUGIN_ID, PROVIDER_PROJECT, platformFetch, proxyFetch, type ApiError } from './api';
+import type { Device, List, ObjectMeta } from '../../../shared/fleet-api';
+import { PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, platformFetch, proxyFetch, type ApiError } from './api';
+import { displayLabel, type Named } from './display-names';
+import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import type { MachineCapacity } from '../types';
-import { useMutation, useQueries, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
+import { useMemo } from 'react';
+import { useMutation, useQueries, useQuery, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
 
 const CATALOG_API = '/apis/services.miloapis.com/v1alpha1';
 const METAL_API = '/apis/metal.datumapis.com/v1alpha1';
@@ -48,20 +51,15 @@ export async function customerProjects(): Promise<string[]> {
   return USE_FIXTURES ? [] : activeCustomers(await listAll<ServiceConsumer>(`${CATALOG_API}/serviceconsumers`));
 }
 
-interface Named { metadata: ObjectMeta }
-interface ProjectRecord extends Named { spec?: { ownerRef?: { kind?: string; name?: string } } }
-
-/** A record's display name, or its resource name when it records none. */
-export function displayName(record: Named): string {
-  const annotations = record.metadata.annotations;
-  return annotations?.['kubernetes.io/display-name']?.trim() || annotations?.['kubernetes.io/description']?.trim() || record.metadata.name;
-}
+interface ProjectRecord { metadata: ObjectMeta; spec?: { ownerRef?: { kind?: string; name?: string } } }
 
 /** A project as staff read it: its organization, then its own display name. */
 export function projectLabel(project: ProjectRecord, organization?: Named): string {
   const reference = project.spec?.ownerRef;
-  const owner = organization ? displayName(organization) : !reference?.kind || reference.kind === 'Organization' ? reference?.name : undefined;
-  return owner ? `${owner} / ${displayName(project)}` : displayName(project);
+  const owner = organization ? displayLabel(organization) : !reference?.kind || reference.kind === 'Organization' ? reference?.name : undefined;
+  // Projects carry their name in annotations only.
+  const own = displayLabel({ metadata: project.metadata });
+  return owner ? `${owner} / ${own}` : own;
 }
 
 const RESOURCE_MANAGER_API = `/apis/${PROJECT_GROUP}/v1alpha1`;
@@ -76,14 +74,45 @@ async function fetchProjectLabel(name: string): Promise<string> {
   return projectLabel(project, organization);
 }
 
-/** Labels for the projects, by resource name. A project that cannot be read keeps its resource name. */
+/**
+ * Labels for the projects, by resource name: one cached read per project (and
+ * its organization), never polled. A project that cannot be read, or has not
+ * answered yet, keeps its resource name. The returned function changes only
+ * when a label does, so callers can memoize on it.
+ */
 export function useProjectLabels(names: (string | undefined)[]): (name: string) => string {
   const unique = [...new Set(names.filter((name): name is string => !!name))].sort();
   const results = useQueries({
     queries: unique.map((name) => ({ queryKey: [PLUGIN_ID, 'project-label', name], queryFn: () => fetchProjectLabel(name), staleTime: 5 * 60_000, retry: false })),
   });
-  const labels = new Map(unique.map((name, index) => [name, results[index]?.data]));
-  return (name) => labels.get(name) ?? name;
+  const entries = JSON.stringify(unique.map((name, index) => [name, results[index]?.data ?? name]));
+  return useMemo(() => {
+    const labels = new Map<string, string>(JSON.parse(entries));
+    return (name: string) => labels.get(name) ?? name;
+  }, [entries]);
+}
+
+async function capacityDevices(): Promise<Device[]> {
+  return USE_FIXTURES ? [] : fetchInventoryCollection<Device>('devices');
+}
+
+/**
+ * The inventory Devices by record name, to name the capacity they back. One
+ * list read, cached and not polled: display names rarely change. Until it
+ * loads, or when it cannot be read, the map is empty and capacity keeps its
+ * resource name.
+ */
+export function useCapacityDevices(enabled: boolean): Map<string, Device> {
+  const devices = useQuery({
+    queryKey: [PLUGIN_ID, 'capacity-devices', PROVIDER_PROJECT, INVENTORY_NAMESPACE],
+    queryFn: capacityDevices,
+    enabled,
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+  const data = devices.data;
+  return useMemo(() => new Map((data ?? []).map((device) => [device.metadata.name, device])), [data]);
 }
 
 export interface AllocationRecord {
@@ -115,7 +144,7 @@ export function withBinding(capacity: MachineCapacity, records?: AllocationRecor
   );
   if (bound.length !== 1) return bound.length ? { ...capacity, bindingUnknown: true } : capacity;
   const { consumerRef, machineRef } = bound[0].spec;
-  return { ...capacity, machine: `${machineRef.namespace}/${machineRef.name}`, machineProject: consumerRef.name };
+  return { ...capacity, machine: machineRef.name, machineNamespace: machineRef.namespace, machineProject: consumerRef.name };
 }
 
 /** Reserves the capacity for one project, or clears the reservation. */

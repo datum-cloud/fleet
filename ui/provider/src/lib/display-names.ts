@@ -1,12 +1,25 @@
 // Short, human names for dense views (rack panels, port tiles, grouped
-// cable lists). Generated record names stay out of these views; callers show
-// the full record name only in a details disclosure or the record's own page.
+// cable lists, capacity rows). Generated record names stay out of these views;
+// callers show the full record name only in a tooltip, a details disclosure or
+// the record's own page. Labels are for reading only: writes, links, query keys
+// and React keys keep using resource names.
 
-interface Named { metadata: { name: string }; spec: { displayName?: string } }
+/**
+ * A record that may carry a human name. Inventory kinds record it in
+ * `spec.displayName`; platform records (Projects, Organizations) in the
+ * `kubernetes.io/display-name` annotation, or `kubernetes.io/description`.
+ */
+export interface Named { metadata: { name: string; annotations?: Record<string, string> }; spec?: { displayName?: string } }
+
+/** The human name the record itself carries, or undefined. */
+export function recordedName(record: Named): string | undefined {
+  const annotations = record.metadata.annotations;
+  return record.spec?.displayName?.trim() || annotations?.['kubernetes.io/display-name']?.trim() || annotations?.['kubernetes.io/description']?.trim() || undefined;
+}
 
 /** The display name, or the record name when no display name is recorded. */
 export function displayLabel(record: Named): string {
-  return record.spec.displayName || record.metadata.name;
+  return recordedName(record) || record.metadata.name;
 }
 
 // Names that importers generate (`netbox-ca213d185ea9153b853f295e`), and UIDs.
@@ -19,8 +32,23 @@ export const isGeneratedName = (name: string) => GENERATED_NAME.test(name);
  * (`pdu-a.rack-01.ex1`). Never a generated name: undefined when there is none.
  */
 export function humanName(record: Named): string | undefined {
-  for (const candidate of [record.spec.displayName?.trim(), record.metadata.name]) if (candidate && !isGeneratedName(candidate)) return candidate;
+  for (const candidate of [recordedName(record), record.metadata.name]) if (candidate && !isGeneratedName(candidate)) return candidate;
   return undefined;
+}
+
+/**
+ * A MachineCapacity as people read it. Capacity records no name of its own,
+ * and registered capacity is named from its Device's UID, so the server it
+ * stands for names it: the Device's display name when the Device is the
+ * incarnation the capacity was registered for. Otherwise the capacity's own
+ * name when it reads as human, then the Device's, then the capacity's name.
+ */
+export function capacityLabel(capacity: { name: string; device?: string; deviceUID?: string }, device?: Named & { metadata: { uid?: string } }): string {
+  const sameDevice = device && device.metadata.name === capacity.device && (!capacity.deviceUID || device.metadata.uid === capacity.deviceUID);
+  const recorded = sameDevice ? recordedName(device) : undefined;
+  if (recorded && !isGeneratedName(recorded)) return recorded;
+  for (const candidate of [capacity.name, capacity.device]) if (candidate && !isGeneratedName(candidate)) return candidate;
+  return capacity.name;
 }
 
 const ABBREVIATIONS: [RegExp, string][] = [

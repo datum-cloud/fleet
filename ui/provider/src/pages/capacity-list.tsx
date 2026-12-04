@@ -5,8 +5,10 @@ import { CapacityTable } from '../components/capacity-table';
 import { ReserveCapacityDialog } from '../components/reserve-capacity-dialog';
 import { ErrorOrRestrictedState, LoadingState } from '../components/states';
 import { PLUGIN_ID, PROVIDER_PROJECT, useDeleteMachineCapacity, useMachineCapacities } from '../lib/api';
-import { allocationRecords, withBinding } from '../lib/reservation';
-import type { MachineCapacity } from '../types';
+import { capacityLabel } from '../lib/display-names';
+import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
+import { allocationRecords, useCapacityDevices, useProjectLabels, withBinding } from '../lib/reservation';
+import type { CapacityRow } from '../types';
 import { EmptyContent } from '@datum-cloud/datum-ui/empty-content';
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useMemo, useState } from 'react';
@@ -20,14 +22,28 @@ export default function CapacityList() {
   const namespace = params.get('namespace') ?? undefined;
   const capacities = pool || namespace ? all?.filter((c) => (!pool || c.pool === pool) && (!namespace || c.namespace === namespace)) : all;
   const isEmpty = !isLoading && !error && (capacities?.length ?? 0) === 0;
-  const [deleting, setDeleting] = useState<MachineCapacity>();
-  const [reserving, setReserving] = useState<MachineCapacity>();
+  const [deleting, setDeleting] = useState<CapacityRow>();
+  const [reserving, setReserving] = useState<CapacityRow>();
   // The Machine bound to each server comes from the provider's allocations.
   const allocations = useQuery({ queryKey: [PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT], queryFn: allocationRecords, enabled: !!capacities?.length, refetchInterval: 10_000, retry: false });
-  const rows = useMemo(() => capacities?.map((capacity) => withBinding(capacity, allocations.data)), [capacities, allocations.data]);
+  const bound = useMemo(() => capacities?.map((capacity) => withBinding(capacity, allocations.data)), [capacities, allocations.data]);
+  // Rows are named by their Device and projects by their organization; until
+  // those reads answer, or when they fail, rows keep resource names.
+  const devices = useCapacityDevices(!!capacities?.some((capacity) => capacity.device && capacity.namespace === INVENTORY_NAMESPACE));
+  const projectLabel = useProjectLabels(bound?.flatMap((capacity) => [capacity.reservedFor, capacity.machineProject]) ?? []);
+  const rows = useMemo(
+    () =>
+      bound?.map((capacity): CapacityRow => ({
+        ...capacity,
+        label: capacityLabel(capacity, capacity.namespace === INVENTORY_NAMESPACE && capacity.device ? devices.get(capacity.device) : undefined),
+        reservedForLabel: capacity.reservedFor && projectLabel(capacity.reservedFor),
+        machineProjectLabel: capacity.machineProject && projectLabel(capacity.machineProject),
+      })),
+    [bound, devices, projectLabel]
+  );
   const deletion = useDeleteMachineCapacity();
   const startDelete = useCallback(
-    (capacity: MachineCapacity) => {
+    (capacity: CapacityRow) => {
       deletion.reset();
       setDeleting(capacity);
     },
@@ -71,6 +87,7 @@ export default function CapacityList() {
 
       <DeleteDialog
         name={deleting?.name}
+        label={deleting?.label}
         resource="machine capacity"
         warning={`Deletion in ${deleting?.namespace ?? 'its namespace'} is subject to server lifecycle fences. The production registration authority rejects deletion. Never use deletion to roll back an uncertain registration.`}
         pending={deletion.isPending}

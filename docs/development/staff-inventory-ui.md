@@ -1035,6 +1035,14 @@ resource name ("Copper cable #295e"). A denied peer is never named or
 disambiguated. Full resource names appear only in each record's own footer. Type
 words ("Device", "Power", "NetworkPort") appear only in group headers.
 
+The same helpers name the Bare Metal tabs. `recordedName()` reads
+`spec.displayName` for inventory kinds and the `kubernetes.io/display-name`,
+then `kubernetes.io/description`, annotation for platform Projects and
+Organizations. A MachineCapacity carries no name of its own, so
+`capacityLabel()` names it by the display name of the Device it was registered
+for. MachineProfiles, MachineClasses, capacity pools and Machines have no
+display name; their resource names are chosen by people and shown as they are.
+
 ### Port tiles
 
 The tiles are the picture when the Device's model records no layout.

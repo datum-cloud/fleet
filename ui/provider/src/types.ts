@@ -36,8 +36,9 @@ export interface MachineCapacity {
   deviceUID?: string;
   /** The project the capacity is reserved for. */
   reservedFor?: string;
-  /** The bound Machine as namespace/name, and its project. */
+  /** The bound Machine's name and namespace, and its project. */
   machine?: string;
+  machineNamespace?: string;
   machineProject?: string;
   /** Allocations could not be read, or more than one names this server. */
   bindingUnknown?: boolean;
@@ -46,6 +47,14 @@ export interface MachineCapacity {
   prepared: ConditionSummary;
   healthy: ConditionSummary;
   available: ConditionSummary;
+}
+
+/** A capacity as the table shows it. Labels are for reading; every write, link and key uses the resource names. */
+export interface CapacityRow extends MachineCapacity {
+  /** From capacityLabel(): the backing Device's display name when it has one. */
+  label: string;
+  reservedForLabel?: string;
+  machineProjectLabel?: string;
 }
 
 // An absent condition means Unknown under the status contract.
@@ -120,7 +129,7 @@ export function toMachineProfile(raw: RawMachineProfile): MachineProfile {
 export interface MachineClass {
   name: string;
   /** A class published from another project; staff rarely see these here. */
-  source?: string;
+  source?: { project: string; name: string };
   allowedProfiles: string[];
   customProfiles: boolean;
   /** The MachineCapacities namespace and the capacity pool label value the class selects. */
@@ -137,7 +146,7 @@ export function toMachineClass(raw: RawMachineClass): MachineClass {
   const pool = capacities?.selector?.matchLabels?.[CAPACITY_POOL_LABEL];
   return {
     name: raw.metadata.name,
-    source: spec.source && `${spec.source.project}/${spec.source.name}`,
+    source: spec.source && { project: spec.source.project, name: spec.source.name },
     allowedProfiles: (spec.profilePolicy?.allowedProfiles ?? []).map((p) => p.name),
     customProfiles: !!spec.profilePolicy?.customProfiles?.enabled,
     capacityNamespace: capacities?.namespace,

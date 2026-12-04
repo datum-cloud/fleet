@@ -1,6 +1,7 @@
 import { DeleteButton } from './delete-dialog';
 import { SEARCH_MIN_ROWS } from './fleet-page';
 import { StatusBadge, type BadgeType } from './status-badge';
+import { useProjectLabels } from '../lib/reservation';
 import { capacityState, type MachineCapacity, type MachineClass } from '../types';
 import { DataTable, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
@@ -39,10 +40,18 @@ export type ClassCapacities = MachineCapacity[] | 'unknown' | undefined;
 // The pool the class selects, with "available / in pool" from live capacity,
 // linked to the Capacity tab filtered to that pool. Amber when nothing in the
 // pool is available, "?" when capacity cannot be read.
-function PoolCell({ machineClass, capacities }: { machineClass: MachineClass; capacities: ClassCapacities }) {
+// A published class names its source by the project's label; the project and
+// class resource names are the tooltip.
+function PoolCell({ machineClass, capacities, projectLabel }: { machineClass: MachineClass; capacities: ClassCapacities; projectLabel: (name: string) => string }) {
   const { slug } = useParams();
   const { source, capacityNamespace: namespace, capacityPool: pool } = machineClass;
-  if (source) return <Muted>from {source}</Muted>;
+  if (source) {
+    return (
+      <Tooltip message={`${source.project}/${source.name}`}>
+        <span><Muted>from {projectLabel(source.project)} · {source.name}</Muted></span>
+      </Tooltip>
+    );
+  }
   if (!pool || !namespace) return <Muted>—</Muted>;
   const inPool = Array.isArray(capacities) ? capacities.filter((c) => c.namespace === namespace && c.pool === pool) : undefined;
   const available = inPool?.filter((c) => capacityState(c) === 'Available').length;
@@ -58,17 +67,18 @@ function PoolCell({ machineClass, capacities }: { machineClass: MachineClass; ca
   );
 }
 
-function matchesSearch(machineClass: MachineClass, search: string): boolean {
+const searchBy = (projectLabel: (name: string) => string) => (machineClass: MachineClass, search: string): boolean => {
   const needle = search.trim().toLowerCase();
   if (!needle) return true;
-  return [machineClass.name, machineClass.capacityPool, machineClass.source, ...machineClass.allowedProfiles]
+  const { source } = machineClass;
+  return [machineClass.name, machineClass.capacityPool, source?.name, source?.project, source && projectLabel(source.project), ...machineClass.allowedProfiles]
     .filter(Boolean)
     .join(' ')
     .toLowerCase()
     .includes(needle);
-}
+};
 
-const columnsFor = (capacities: ClassCapacities): ClassColumn[] => [
+const columnsFor = (capacities: ClassCapacities, projectLabel: (name: string) => string): ClassColumn[] => [
   {
     id: 'name',
     accessorKey: 'name',
@@ -78,7 +88,7 @@ const columnsFor = (capacities: ClassCapacities): ClassColumn[] => [
   {
     id: 'capacity',
     header: 'Capacity',
-    cell: ({ row }) => <PoolCell machineClass={row.original} capacities={capacities} />,
+    cell: ({ row }) => <PoolCell machineClass={row.original} capacities={capacities} projectLabel={projectLabel} />,
   },
   {
     id: 'profiles',
@@ -110,9 +120,11 @@ export function ClassTable({
   capacities: ClassCapacities;
   onDelete: (machineClass: MachineClass) => void;
 }) {
+  const projectLabel = useProjectLabels(classes.map((machineClass) => machineClass.source?.project));
+  const matchesSearch = useMemo(() => searchBy(projectLabel), [projectLabel]);
   const withActions = useMemo<ClassColumn[]>(
     () => [
-      ...columnsFor(capacities),
+      ...columnsFor(capacities, projectLabel),
       {
         id: 'actions',
         header: '',
@@ -123,7 +135,7 @@ export function ClassTable({
         ),
       },
     ],
-    [capacities, onDelete]
+    [capacities, onDelete, projectLabel]
   );
 
   return (

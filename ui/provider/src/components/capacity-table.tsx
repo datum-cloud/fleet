@@ -3,8 +3,7 @@ import { DeleteButton } from './delete-dialog';
 import { SEARCH_MIN_ROWS } from './fleet-page';
 import { inventoryHref } from './inventory-location';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
-import { useProjectLabels } from '../lib/reservation';
-import { capacityState, type CapacityState, type ConditionSummary, type MachineCapacity } from '../types';
+import { capacityState, type CapacityRow, type CapacityState, type ConditionSummary, type MachineCapacity } from '../types';
 import { DataTable, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
@@ -12,7 +11,7 @@ import type { ColumnDef } from '@tanstack/react-table';
 import { useMemo } from 'react';
 import { Link, useParams } from 'react-router';
 
-type CapacityColumn = ColumnDef<DataTableFeatures, MachineCapacity, unknown>;
+type CapacityColumn = ColumnDef<DataTableFeatures, CapacityRow, unknown>;
 
 function Muted({ children }: { children: React.ReactNode }) {
   return <Text textColor="muted">{children}</Text>;
@@ -40,27 +39,41 @@ export function CapacityStateCell({ capacity }: { capacity: MachineCapacity }) {
   );
 }
 
-// The Device link opens the inventory record, which lives only in the
-// inventory namespace; capacity elsewhere names its Device without a link.
-function DeviceCell({ capacity }: { capacity: MachineCapacity }) {
+// A row is named by the server it stands for (capacityLabel). The name links
+// to the Device's inventory record, which lives only in the inventory
+// namespace; elsewhere it is plain text. The capacity's resource name, and the
+// Device's when it differs, are the tooltip.
+function NameCell({ capacity }: { capacity: CapacityRow }) {
   const { slug } = useParams();
-  if (!capacity.device) return <Muted>—</Muted>;
-  if (capacity.namespace !== INVENTORY_NAMESPACE) return <Muted>{capacity.device}</Muted>;
-  return <Link className="fleet-link" to={`/plugins/${slug}/inventory${inventoryHref('Device', INVENTORY_NAMESPACE, capacity.device)}`}>{capacity.device}</Link>;
+  const identifiers = [capacity.name, capacity.device && capacity.device !== capacity.label && `Device ${capacity.device}`].filter(Boolean).join(' · ');
+  const name = capacity.device && capacity.namespace === INVENTORY_NAMESPACE
+    ? <Link className="fleet-link" to={`/plugins/${slug}/inventory${inventoryHref('Device', INVENTORY_NAMESPACE, capacity.device)}`}>{capacity.label}</Link>
+    : <Text weight="medium">{capacity.label}</Text>;
+  return (
+    <Tooltip message={identifiers} hidden={identifiers === capacity.label}>
+      <span data-testid="fleet-plugin-capacity-name">{name}</span>
+    </Tooltip>
+  );
 }
 
-function matchesSearch(capacity: MachineCapacity, search: string): boolean {
+// Search matches what the row shows as well as the resource names behind it.
+function matchesSearch(capacity: CapacityRow, search: string): boolean {
   const needle = search.trim().toLowerCase();
   if (!needle) return true;
-  return [capacity.name, capacity.device, capacity.pool, capacity.reservedFor, capacity.machine, capacity.machineProject, capacity.allocationPolicy, STATE_LABEL[capacityState(capacity)]]
+  return [
+    capacity.label, capacity.name, capacity.device, capacity.pool, capacity.reservedForLabel, capacity.reservedFor,
+    capacity.machine, capacity.machineProjectLabel, capacity.machineProject, capacity.allocationPolicy, STATE_LABEL[capacityState(capacity)],
+  ]
     .filter(Boolean)
     .join(' ')
     .toLowerCase()
     .includes(needle);
 }
 
-// The Machine an allocation binds to the server; its project is the tooltip.
-function MachineCell({ capacity }: { capacity: MachineCapacity }) {
+// The Machine an allocation binds to the server, by its name. Its project
+// follows when the row does not already name it as the reservation; the
+// Machine's namespace/name and the project's resource name are the tooltip.
+function MachineCell({ capacity }: { capacity: CapacityRow }) {
   if (capacity.bindingUnknown) {
     return (
       <Tooltip message="Allocations could not be read">
@@ -69,20 +82,24 @@ function MachineCell({ capacity }: { capacity: MachineCapacity }) {
     );
   }
   if (!capacity.machine) return <Muted>—</Muted>;
+  const project = capacity.machineProjectLabel ?? capacity.machineProject;
+  const showProject = project && capacity.machineProject !== capacity.reservedFor;
+  const identifiers = [`${capacity.machineNamespace ? `${capacity.machineNamespace}/` : ''}${capacity.machine}`, capacity.machineProject && `project ${capacity.machineProject}`].filter(Boolean).join(' · ');
   return (
-    <Tooltip message={`Project ${capacity.machineProject}`}>
-      <span aria-label={`${capacity.machine} in project ${capacity.machineProject}`}>{capacity.machine}</span>
+    <Tooltip message={identifiers}>
+      <span aria-label={project ? `${capacity.machine} in ${project}` : capacity.machine}>
+        {capacity.machine}{showProject && <Muted> · {project}</Muted>}
+      </span>
     </Tooltip>
   );
 }
 
-// The project's display name; its resource name is the tooltip.
-function ProjectCell({ project }: { project?: string }) {
-  const label = useProjectLabels([project]);
+// The project's label (organization / project); its resource name is the tooltip.
+function ProjectCell({ project, label }: { project?: string; label?: string }) {
   if (!project) return <Muted>—</Muted>;
   return (
-    <Tooltip message={project}>
-      <span>{label(project)}</span>
+    <Tooltip message={project} hidden={(label ?? project) === project}>
+      <span>{label ?? project}</span>
     </Tooltip>
   );
 }
@@ -91,13 +108,12 @@ function ProjectCell({ project }: { project?: string }) {
 const columns: CapacityColumn[] = [
   {
     id: 'name',
-    accessorKey: 'name',
+    accessorKey: 'label',
     header: 'Name',
-    cell: ({ row }) => <Text weight="medium">{row.original.name}</Text>,
+    cell: ({ row }) => <NameCell capacity={row.original} />,
   },
   { id: 'state', header: 'State', cell: ({ row }) => <CapacityStateCell capacity={row.original} /> },
-  { id: 'device', header: 'Device', cell: ({ row }) => <DeviceCell capacity={row.original} /> },
-  { id: 'reservedFor', header: 'Reserved for', cell: ({ row }) => <ProjectCell project={row.original.reservedFor} /> },
+  { id: 'reservedFor', header: 'Reserved for', cell: ({ row }) => <ProjectCell project={row.original.reservedFor} label={row.original.reservedForLabel} /> },
   { id: 'machine', header: 'Machine', cell: ({ row }) => <MachineCell capacity={row.original} /> },
   { id: 'pool', header: 'Pool', cell: ({ row }) => <Muted>{row.original.pool ?? '—'}</Muted> },
   {
@@ -114,9 +130,9 @@ export function CapacityTable({
   onDelete,
   onReserve,
 }: {
-  capacities: MachineCapacity[];
-  onDelete: (capacity: MachineCapacity) => void;
-  onReserve?: (capacity: MachineCapacity) => void;
+  capacities: CapacityRow[];
+  onDelete: (capacity: CapacityRow) => void;
+  onReserve?: (capacity: CapacityRow) => void;
 }) {
   const withActions = useMemo<CapacityColumn[]>(
     () => [
@@ -127,11 +143,11 @@ export function CapacityTable({
         cell: ({ row }) => (
           <div className="flex items-center justify-end gap-3">
             {onReserve && (
-              <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" aria-label={`Reserve ${row.original.name} for a project`} onClick={() => onReserve(row.original)}>
+              <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" aria-label={`Reserve ${row.original.label} for a project`} onClick={() => onReserve(row.original)}>
                 Reserve
               </Button>
             )}
-            {row.original.registrationProtected ? <Muted>Retained registration</Muted> : <DeleteButton name={row.original.name} onClick={() => onDelete(row.original)} />}
+            {row.original.registrationProtected ? <Muted>Retained registration</Muted> : <DeleteButton name={row.original.label} onClick={() => onDelete(row.original)} />}
           </div>
         ),
       },

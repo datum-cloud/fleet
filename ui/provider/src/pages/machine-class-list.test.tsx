@@ -120,6 +120,26 @@ describe('MachineClassList', () => {
     expect(screen.getByTestId('fleet-plugin-class-empty')).toBeInTheDocument();
   });
 
+  it('names a published class by its source project\'s label, falling back to the resource name', async () => {
+    const published = { ...toMachineClass(fixtureClasses.list()[0]), name: 'published-metal', source: { project: 'project-abc12', name: 'shared-metal' } };
+    const fetcher = vi.fn<typeof fetch>(async (input) =>
+      String(input).endsWith('/projects/project-abc12')
+        ? Response.json({ data: { metadata: { name: 'project-abc12', annotations: { 'kubernetes.io/display-name': 'Edge' } }, spec: { ownerRef: { kind: 'Organization', name: 'org-1' } } } })
+        : Response.json({ error: 'forbidden' }, { status: 403 })
+    );
+    vi.stubGlobal('fetch', fetcher);
+    try {
+      mockClasses({ data: [published] });
+      renderPage();
+      const tr = within(screen.getByTestId('fleet-plugin-class-table')).getByText('published-metal').closest('tr') as HTMLElement;
+      // The organization cannot be read, so it keeps its resource name.
+      expect(await within(tr).findByText('from org-1 / Edge · shared-metal')).toBeInTheDocument();
+      expect(within(tr).queryByText(/project-abc12/)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('lists classes with profiles, capacity and status', () => {
     mockClasses({ data: fixtureClasses.list().map(toMachineClass) });
     renderPage();

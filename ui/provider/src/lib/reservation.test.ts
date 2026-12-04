@@ -54,7 +54,7 @@ describe('capacity reservation view', () => {
   };
 
   it('joins the bound Machine only to its own server and ignores released history', () => {
-    expect(withBinding(capacity, [allocation, { ...allocation, status: { phase: 'Released' } }])).toMatchObject({ machine: 'work/database', machineProject: 'customer' });
+    expect(withBinding(capacity, [allocation, { ...allocation, status: { phase: 'Released' } }])).toMatchObject({ machine: 'database', machineNamespace: 'work', machineProject: 'customer' });
     expect(withBinding({ ...capacity, deviceUID: 'replacement' }, [allocation]).machine).toBeUndefined();
     expect(withBinding(capacity, [{ ...allocation, spec: { ...allocation.spec, machineCapacityRef: { name: capacity.name, namespace: 'other' } } }]).machine).toBeUndefined();
   });
