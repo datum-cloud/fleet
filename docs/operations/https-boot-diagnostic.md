@@ -41,13 +41,13 @@ or the URI after `diag-record`:
   The other actor's settings stay in place, and the evidence
   never claims a restore.
 
-A board that reports no ETag is refused before the arm. The SRV1 BMC sends one
+A board that reports no ETag is refused before the arm. The test server's BMC sends one
 and accepted `If-Match` on every `PATCH` in the HTTP test. Whether it refuses
 a stale ETag has not been observed.
 
 ### Restore and settle
 
-Firmware writes the consumed override back on its own schedule. On SRV1 it
+Firmware writes the consumed override back on its own schedule. On the test server it
 wrote `Once` to `Disabled` about 2.5 minutes after `On`. The restore
 therefore waits until the override reads consumed, or until the plan's bound
 passes, and never races that write.
@@ -173,7 +173,7 @@ Enrolling the root is a person's step and is not automated.
 | Boot service | At start and every 10 seconds | At start and every 10 seconds | At start, on every handshake and every 10 seconds |
 | iPXE loader | Yes, rehearsed | Yes, rehearsed | Yes, rehearsed, using the host clock |
 | OVMF firmware (rehearsal) | Yes | Yes | **No.** It accepted an expired leaf |
-| AMI firmware on SRV1 | Unknown | Unknown | Unknown |
+| AMI firmware on the test server | Unknown | Unknown | Unknown |
 
 The boot service's expiry check does not make firmware reject an expired
 certificate. Anyone holding the CA key, or the key of any leaf it ever
