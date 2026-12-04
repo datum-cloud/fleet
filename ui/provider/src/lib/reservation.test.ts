@@ -25,11 +25,13 @@ describe('capacity reservation view', () => {
     ).toEqual(['customer']);
   });
 
-  it('labels a project by its display name, then its description, then its name', () => {
-    const project = (annotations?: Record<string, string>) => ({ metadata: { name: 'project-abc12', annotations } });
-    expect(projectLabel(project({ 'kubernetes.io/display-name': 'Acme', 'kubernetes.io/description': 'Older' }))).toBe('Acme');
-    expect(projectLabel(project({ 'kubernetes.io/display-name': ' ', 'kubernetes.io/description': 'Older' }))).toBe('Older');
+  it('labels a project by its organization and its display name, then description, then name', () => {
+    const project = (annotations?: Record<string, string>, owner?: string) => ({ metadata: { name: 'project-abc12', annotations }, spec: owner ? { ownerRef: { kind: 'Organization', name: owner } } : undefined });
+    const organization = { metadata: { name: 'org-1', annotations: { 'kubernetes.io/display-name': 'Acme Inc' } } };
+    expect(projectLabel(project({ 'kubernetes.io/display-name': 'Edge', 'kubernetes.io/description': 'Older' }, 'org-1'), organization)).toBe('Acme Inc / Edge');
+    expect(projectLabel(project({ 'kubernetes.io/display-name': ' ', 'kubernetes.io/description': 'Older' }, 'org-1'))).toBe('org-1 / Older');
     expect(projectLabel(project())).toBe('project-abc12');
+    expect(projectLabel({ metadata: { name: 'project-abc12' }, spec: { ownerRef: { kind: 'User', name: 'someone' } } })).toBe('project-abc12');
   });
 
   it('reads the reservation from the capacity', () => {

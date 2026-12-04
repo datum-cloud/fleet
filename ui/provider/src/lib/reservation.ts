@@ -48,18 +48,35 @@ export async function customerProjects(): Promise<string[]> {
   return USE_FIXTURES ? [] : activeCustomers(await listAll<ServiceConsumer>(`${CATALOG_API}/serviceconsumers`));
 }
 
-/** A project's display name, or its resource name when it records none. */
-export function projectLabel(project: { metadata: ObjectMeta }): string {
-  const annotations = project.metadata.annotations;
-  return annotations?.['kubernetes.io/display-name']?.trim() || annotations?.['kubernetes.io/description']?.trim() || project.metadata.name;
+interface Named { metadata: ObjectMeta }
+interface ProjectRecord extends Named { spec?: { ownerRef?: { kind?: string; name?: string } } }
+
+/** A record's display name, or its resource name when it records none. */
+export function displayName(record: Named): string {
+  const annotations = record.metadata.annotations;
+  return annotations?.['kubernetes.io/display-name']?.trim() || annotations?.['kubernetes.io/description']?.trim() || record.metadata.name;
 }
+
+/** A project as staff read it: its organization, then its own display name. */
+export function projectLabel(project: ProjectRecord, organization?: Named): string {
+  const reference = project.spec?.ownerRef;
+  const owner = organization ? displayName(organization) : !reference?.kind || reference.kind === 'Organization' ? reference?.name : undefined;
+  return owner ? `${owner} / ${displayName(project)}` : displayName(project);
+}
+
+const RESOURCE_MANAGER_API = `/apis/${PROJECT_GROUP}/v1alpha1`;
 
 async function fetchProjectLabel(name: string): Promise<string> {
   if (USE_FIXTURES) return name;
-  return projectLabel(await platformFetch<{ metadata: ObjectMeta }>(`/apis/${PROJECT_GROUP}/v1alpha1/projects/${encodeURIComponent(name)}`));
+  const project = await platformFetch<ProjectRecord>(`${RESOURCE_MANAGER_API}/projects/${encodeURIComponent(name)}`);
+  const owner = project.spec?.ownerRef;
+  if (!owner?.name || (owner.kind && owner.kind !== 'Organization')) return projectLabel(project);
+  // An organization that cannot be read keeps its resource name.
+  const organization = await platformFetch<Named>(`${RESOURCE_MANAGER_API}/organizations/${encodeURIComponent(owner.name)}`).catch(() => undefined);
+  return projectLabel(project, organization);
 }
 
-/** Display names for the projects, by resource name. A project that cannot be read keeps its resource name. */
+/** Labels for the projects, by resource name. A project that cannot be read keeps its resource name. */
 export function useProjectLabels(names: (string | undefined)[]): (name: string) => string {
   const unique = [...new Set(names.filter((name): name is string => !!name))].sort();
   const results = useQueries({
