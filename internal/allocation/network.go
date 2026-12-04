@@ -48,6 +48,9 @@ func (a *Allocator) Attach(ctx context.Context, allocation *fleetv1.MachineAlloc
 	if a.Network == nil {
 		return nil, false, network.ErrUnsupported
 	}
+	if allocation.Spec.AllocationOnly {
+		return nil, false, ErrAllocationOnly
+	}
 	if allocation.Status.Phase != fleetv1.AllocationActive {
 		return nil, false, ErrReleased
 	}

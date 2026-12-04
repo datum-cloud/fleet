@@ -149,6 +149,8 @@ export interface MachineCapacity {
     allocationPolicy: AllocationPolicy;
     cleaningPolicyRef: LocalReference;
     reclaimPolicy: 'Retain';
+    /** The one consumer whose Machines may be allocated this server. */
+    reservedFor?: { apiGroup?: string; kind: string; name: string };
   };
   status?: {
     hardware?: Hardware;

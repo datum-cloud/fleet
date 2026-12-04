@@ -17,6 +17,11 @@ Operations in the navigation. The page has four tabs:
   Conflicting. The server enforces permissions and checks live Devices for
   duplicates. Unknown completion blocks retries in the form and never deletes
   capacity to roll back. See the [registration contract](../../docs/development/inventory-capacity-registration.md).
+  **Reserve** on a row opens a picker of the projects that consume Metal now
+  and writes `spec.reservedFor`, or clears it. The table shows the project
+  each capacity is reserved for and the Machine bound to it, read from the
+  provider's MachineAllocations; a staff member who cannot list them sees `?`.
+  See [reserved capacity](../../docs/development/device-custody.md#reserved-capacity-and-allocation-only-binding).
 - **Profiles** (`profiles`) lists MachineProfiles and creates new ones. A
   profile can't be changed after it is created, so there is no edit.
 - **Classes** (`classes`) lists MachineClasses and creates new ones: the

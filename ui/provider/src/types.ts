@@ -32,6 +32,15 @@ export interface MachineCapacity {
   device?: string;
   pool?: string;
   allocationPolicy: string;
+  /** The Device incarnation the capacity was registered for. */
+  deviceUID?: string;
+  /** The project the capacity is reserved for. */
+  reservedFor?: string;
+  /** The bound Machine as namespace/name, and its project. */
+  machine?: string;
+  machineProject?: string;
+  /** Allocations could not be read, or more than one names this server. */
+  bindingUnknown?: boolean;
   cpu?: string;
   memory?: string;
   prepared: ConditionSummary;
@@ -79,6 +88,8 @@ export function toMachineCapacity(raw: RawMachineCapacity): MachineCapacity {
     device: raw.spec.deviceRef?.name || undefined,
     pool: raw.metadata.labels?.[CAPACITY_POOL_LABEL],
     allocationPolicy: raw.spec.allocationPolicy ?? 'Disabled',
+    deviceUID: raw.metadata.annotations?.['fleet.datumapis.com/registration-device-uid'],
+    reservedFor: raw.spec.reservedFor?.name,
     cpu: cpuSummary(hw?.cpu),
     memory: hw?.memory?.capacity,
     prepared: summarize(conditions, 'Prepared'),

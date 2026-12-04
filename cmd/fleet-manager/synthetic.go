@@ -120,8 +120,11 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 		return nil, loop, nil, nil
 	}
 	allocator := &allocation.Allocator{
-		AllowsDevice: func(name string) bool { _, ok := enrollment[namespace+"/"+name]; return ok },
-		Provider:     provider, ProviderCreator: providerCreator,
+		// A Device the synthetic site does not enroll has no boot or install
+		// inputs here. It is bound allocation-only, and only to the project
+		// its capacity is reserved for.
+		AllocationOnly: func(name string) bool { _, ok := enrollment[namespace+"/"+name]; return !ok },
+		Provider:       provider, ProviderCreator: providerCreator,
 		Releaser: releaseClient, ReleaseCreator: releaseCreator,
 		Custody: coordinator, Namespace: namespace,
 		Capacity: &capacity.Projector{Reader: provider, Namespace: namespace, Cleaning: capacity.Policies(provider, namespace)},

@@ -323,3 +323,34 @@ func TestPublicationRecordsReferenceASupportedTenant(t *testing.T) {
 		})
 	}
 }
+
+// TestCapacityIsReservedForASupportedTenant: a capacity's reservation is a
+// typed reference to a Milo Project or a Namespace, and it is optional.
+func TestCapacityIsReservedForASupportedTenant(t *testing.T) {
+	crd := loadCRDs(t)["machinecapacities.metal.datumapis.com"]
+	capacity := func(reserved map[string]any) map[string]any {
+		spec := map[string]any{"deviceRef": map[string]any{"name": "device"}, "allocationPolicy": "Disabled", "cleaningPolicyRef": map[string]any{"name": ""}, "reclaimPolicy": "Retain"}
+		if reserved != nil {
+			spec["reservedFor"] = reserved
+		}
+		return map[string]any{"apiVersion": "metal.datumapis.com/v1alpha1", "kind": "MachineCapacity", "metadata": map[string]any{"name": "record", "namespace": "default"}, "spec": spec}
+	}
+	for _, test := range []struct {
+		name     string
+		reserved map[string]any
+		allowed  bool
+	}{
+		{"shared", nil, true},
+		{"a Milo Project", map[string]any{"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "consumer-example"}, true},
+		{"a standalone Namespace", map[string]any{"kind": "Namespace", "name": "consumer-example"}, true},
+		{"another kind", map[string]any{"apiGroup": "resourcemanager.miloapis.com", "kind": "Organization", "name": "consumer-example"}, false},
+		{"a Project in the core group", map[string]any{"kind": "Project", "name": "consumer-example"}, false},
+		{"no name", map[string]any{"apiGroup": "resourcemanager.miloapis.com", "kind": "Project"}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if errs := validateObject(t, crd, capacity(test.reserved), nil); (len(errs) == 0) != test.allowed {
+				t.Fatalf("allowed = %v, errors: %v", len(errs) == 0, errs)
+			}
+		})
+	}
+}

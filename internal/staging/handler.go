@@ -171,6 +171,9 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	if err != nil {
 		return manager.Outcome{RetryError: err}
 	}
+	if record.Spec.AllocationOnly {
+		return h.allocationOnly(ctx, &claim, record, profile.Name, now, crossProject)
+	}
 	networkStatus, networkReady, networkErr := h.Allocator.Attach(ctx, record, &claim)
 	networkCondition := allocation.NetworkCondition(&claim, networkReady, networkErr)
 	if networkCondition.Status == metav1.ConditionUnknown {
@@ -217,6 +220,32 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		return manager.Outcome{RetryError: err}
 	}
 	return manager.Outcome{RetryError: retry}
+}
+
+// allocationOnly reports a Machine bound to a server Fleet does no work on:
+// it is Bound, and it is not Ready, because nothing powers, installs or
+// attaches it.
+func (h Handler) allocationOnly(ctx context.Context, claim *fleetv1.Machine, record *fleetv1.MachineAllocation, profile string, now time.Time, crossProject bool) manager.Outcome {
+	observed := metav1.NewTime(now)
+	if claim.Status.AllocatedHardware != nil && claim.Status.AllocatedHardware.ObservedAt != nil {
+		observed = *claim.Status.AllocatedHardware.ObservedAt
+	}
+	status := fleetv1.MachineStatus{
+		Phase: "Pending", Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: h.Location}},
+		AcceptedProfileRef: &fleetv1.LocalReference{Name: profile},
+		AllocatedHardware:  &fleetv1.AllocatedHardwareStatus{ObservedAt: &observed, Hardware: record.Spec.Hardware},
+		Conditions: []metav1.Condition{
+			condition("Accepted", metav1.ConditionTrue, claim.Generation, admissionReason(crossProject), admissionMessage(crossProject)),
+			condition("Bound", metav1.ConditionTrue, claim.Generation, "MachineAllocationActive", "Device custody names this Machine's allocation."),
+			condition("Ready", metav1.ConditionFalse, claim.Generation, "AllocationOnly", "The server is bound. Fleet does not power it, install it or attach its network."),
+		},
+	}
+	status = preserveRequest(claim.Status, status)
+	if sameStatus(claim.Status, status) {
+		return manager.Outcome{}
+	}
+	claim.Status = status
+	return manager.Outcome{RetryError: h.Public.Status().Update(ctx, claim)}
 }
 
 // machine is the claim's exact identity in its consumer project.
@@ -280,6 +309,16 @@ func (h Handler) release(ctx context.Context, namespace string, uid types.UID, c
 	// Release also covers a Machine deleted before its allocation existed,
 	// which may hold a quota claim.
 	released, err := h.Allocator.ReleaseMachine(ctx, machine)
+	if errors.Is(err, allocation.ErrEffectsUnproven) {
+		// The server, its quota and the finalizer stay; the Machine says why.
+		blocked := condition("Ready", metav1.ConditionFalse, claim.Generation, "ReleaseUnproven", "Fleet cannot show that nothing ran on this server while it was bound, so it stays allocated until staff resolve it.")
+		if apiMeta.SetStatusCondition(&claim.Status.Conditions, blocked) {
+			if updateErr := h.Public.Status().Update(ctx, claim); updateErr != nil {
+				return manager.Outcome{RetryError: updateErr}
+			}
+		}
+		return manager.Outcome{RetryError: err}
+	}
 	if err != nil {
 		return manager.Outcome{RetryError: err}
 	}
