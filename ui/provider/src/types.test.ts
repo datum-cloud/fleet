@@ -9,7 +9,8 @@ import {
   type RawMachineOfferingAssignment,
   type RawMachineProfile,
 } from './types';
-import { FIXTURE_ALLOCATIONS, FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from './lib/fixtures';
+import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from './lib/fixtures';
+import { FIXTURE_ALLOCATIONS } from './lib/machine-fixtures';
 import { capacityState } from './lib/capacity-state';
 import { withBinding, type AllocationRecord } from './lib/reservation';
 import { describe, expect, it } from 'vitest';
@@ -190,7 +191,7 @@ describe('toOfferingAssignment', () => {
 
   it('keeps delivery counts and condition reasons and messages', () => {
     const assignment = toOfferingAssignment(FIXTURE_ASSIGNMENTS[0]);
-    expect(assignment.delivery).toEqual({ eligible: 2, published: 2 });
+    expect(assignment.delivery).toEqual({ eligible: 4, published: 4 });
     expect(assignment.observedGeneration).toBe(1);
     expect(assignment.published).toEqual({ state: 'True', reason: 'Published', message: 'Every eligible project holds the granted class and profiles.' });
     expect(assignment.revoked).toMatchObject({ state: 'False', reason: 'Active' });

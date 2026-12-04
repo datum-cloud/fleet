@@ -34,7 +34,7 @@ describe('Device page: expected next to observed identity', () => {
     expect(cells('Identity', 'SKU').map(cell => cell.textContent)).toEqual(['SKU', '', 'SYNTH-SKU-1']);
     // Power is stated once, in the header strip.
     expect(within(table('Identity')).queryByRole('cell', { name: 'Power' })).toBeNull();
-    expect(within(screen.getByLabelText('Identity', { selector: 'dl' })).getByText('Power', { selector: 'dt' }).nextElementSibling).toHaveTextContent(/^On/);
+    expect(within(screen.getByLabelText('Identity', { selector: 'dl' })).getByText('Power state', { selector: 'dt' }).nextElementSibling).toHaveTextContent(/^On/);
     expect(table('Identity').querySelector('[data-tone]')).toBeNull();
     expect(hardware()).not.toHaveTextContent(/verified/i);
     // The table states the system UUID; the plain fact is not repeated.

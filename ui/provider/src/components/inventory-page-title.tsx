@@ -18,7 +18,7 @@ export function inventoryDirectoryPath(pathname: string, kind?: string) {
 export function inventoryReturnSearch(search: string, kind: string) {
   const source = new URLSearchParams(search);
   const result = new URLSearchParams({ kind });
-  for (const key of ['q', 'location', 'model']) {
+  for (const key of ['q', 'location', 'model', 'capacity']) {
     const value = source.get(key);
     if (value) result.set(key, value);
   }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Condition } from '../../../shared/conditions';
 import type { Machine as RawMachine } from '../../../shared/fleet-api';
-import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_OFFERINGS } from './fixtures';
+import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_INVENTORY_CAPACITIES, FIXTURE_OFFERINGS } from './fixtures';
 import { FIXTURE_ALLOCATIONS, FIXTURE_CONSUMER_PROJECTS, fixtureProjectMachines } from './machine-fixtures';
 import { grantFor, machineAllocation, machineState, poolFor, reasonWords, type MachineStateInput } from './machine-state';
 import type { AllocationRecord } from './reservation';
@@ -185,16 +185,17 @@ describe('reasonWords', () => {
 });
 
 describe('the fixture Machines', () => {
-  it('cover a bound Machine, waiting, no grant, suspended and an unknown profile', () => {
+  it('cover bound Machines, waiting, no grant, suspended and an unknown profile', () => {
     const offerings = FIXTURE_OFFERINGS.map(toMachineOffering);
     const assignments = FIXTURE_ASSIGNMENTS.map(toOfferingAssignment);
-    const capacities = FIXTURE_CAPACITIES.map(toMachineCapacity);
+    const capacities = [...FIXTURE_CAPACITIES, ...FIXTURE_INVENTORY_CAPACITIES].map(toMachineCapacity);
     const labels = FIXTURE_CONSUMER_PROJECTS.filter((p) => p !== 'example-project-delta').flatMap((project) =>
       fixtureProjectMachines(project).map((m) => `${m.metadata.name}: ${machineState({ machine: m, project, offerings, assignments, capacities, allocations: FIXTURE_ALLOCATIONS }).label}`)
     );
     expect(labels).toEqual([
-      'web-01: Running on central1-baremetal-02',
+      'web-01: Running on device-synthetic-example-srv-a01-01',
       'batch-01: Waiting for capacity · no servers in pool',
+      'app-01: Running on central1-baremetal-02',
       'db-01: No offering assigned to this project',
       'cache-01: Profile not in the offering',
       'render-01: Offering suspended',

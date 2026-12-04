@@ -2,7 +2,6 @@ import type { Device, List, ObjectMeta } from '../../../shared/fleet-api';
 import { PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, platformFetch, proxyFetch, type ApiError } from './api';
 import { displayLabel, type Named } from './display-names';
 import type { CapacityStateView } from './capacity-state';
-import { FIXTURE_ALLOCATIONS, FIXTURE_PROJECTS } from './fixtures';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import type { MachineCapacity } from '../types';
 import { useMemo } from 'react';
@@ -50,7 +49,7 @@ export function activeCustomers(consumers: ServiceConsumer[]): string[] {
 }
 
 export async function customerProjects(): Promise<string[]> {
-  return USE_FIXTURES ? [...FIXTURE_PROJECTS] : activeCustomers(await listAll<ServiceConsumer>(`${CATALOG_API}/serviceconsumers`));
+  return USE_FIXTURES ? [...(await import('./machine-fixtures')).FIXTURE_CONSUMER_PROJECTS] : activeCustomers(await listAll<ServiceConsumer>(`${CATALOG_API}/serviceconsumers`));
 }
 
 interface ProjectRecord { metadata: ObjectMeta; spec?: { ownerRef?: { kind?: string; name?: string } } }
@@ -103,7 +102,7 @@ export function useProjectLabels(names: (string | undefined)[]): (name: string) 
 }
 
 async function capacityDevices(): Promise<Device[]> {
-  return USE_FIXTURES ? [] : fetchInventoryCollection<Device>('devices');
+  return USE_FIXTURES ? (await import('./inventory-fixtures')).inventoryFixture.devices : fetchInventoryCollection<Device>('devices');
 }
 
 /**
@@ -137,7 +136,7 @@ export interface AllocationRecord {
 }
 
 export async function allocationRecords(): Promise<AllocationRecord[]> {
-  return USE_FIXTURES ? structuredClone(FIXTURE_ALLOCATIONS) : listAll<AllocationRecord>(`${METAL_API}/machineallocations`);
+  return USE_FIXTURES ? structuredClone((await import('./machine-fixtures')).FIXTURE_ALLOCATIONS) : listAll<AllocationRecord>(`${METAL_API}/machineallocations`);
 }
 
 /**

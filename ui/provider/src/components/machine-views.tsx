@@ -1,10 +1,11 @@
-import { CapacityStateCell } from './capacity-table';
 import { MachineStateText, MachineTable, ProjectLink, ServerLink, UnreadableText, usePluginBase } from './machine-table';
-import { StatusBadge } from './status-badge';
+import { CapacityStateBadge, StatusBadge } from './status-badge';
+import { capacityState, type CapacityStateView } from '../lib/capacity-state';
 import { capacityHref, machineHref, machinesHref } from '../lib/links';
 import { applicableAssignments, type NextStep } from '../lib/machine-state';
 import { shortAge, type MachineRow, type MachinesView, type ServerRef } from '../lib/machines';
 import { profileRestrictionLabel } from '../lib/offerings';
+import { withBinding } from '../lib/reservation';
 import type { MachineCapacity } from '../types';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@datum-cloud/datum-ui/table';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
@@ -153,17 +154,19 @@ export function MachineDetail({ view, project, namespace, name }: { view: Machin
 interface HeldServer {
   key: string;
   server: ServerRef;
-  reserved: boolean;
+  /** The Capacity tab's state, with the Machine bound to the server. */
+  state?: CapacityStateView;
   machine?: { namespace: string; name: string };
 }
 
 /** The servers reserved for the project or bound to its Machines. */
 function heldServers(view: MachinesView, project: string): HeldServer[] {
   const byKey = new Map<string, HeldServer>();
+  const stateOf = (capacity?: MachineCapacity) => capacity && capacityState(withBinding(capacity, view.allocations), { projectLabel: view.projectLabel });
   for (const capacity of view.capacities ?? []) {
     if (capacity.reservedFor !== project) continue;
     const key = `${capacity.namespace ?? ''}/${capacity.name}`;
-    byKey.set(key, { key, reserved: true, server: view.serverFor(capacity) });
+    byKey.set(key, { key, server: view.serverFor(capacity), state: stateOf(capacity) });
   }
   for (const allocation of view.allocations ?? []) {
     if (allocation.status?.phase === 'Released' || allocation.spec.consumerRef.name !== project) continue;
@@ -171,7 +174,7 @@ function heldServers(view: MachinesView, project: string): HeldServer[] {
     const key = `${ref.namespace}/${ref.name}`;
     const capacity = view.capacities?.find((c) => c.name === ref.name && c.namespace === ref.namespace);
     const existing = byKey.get(key);
-    byKey.set(key, { key, reserved: existing?.reserved ?? false, server: existing?.server ?? view.serverFor(capacity, allocation), machine: allocation.spec.machineRef });
+    byKey.set(key, { key, server: existing?.server ?? view.serverFor(capacity, allocation), state: existing?.state ?? stateOf(capacity), machine: allocation.spec.machineRef });
   }
   return [...byKey.values()].sort((a, b) => a.server.label.localeCompare(b.server.label));
 }
@@ -223,27 +226,19 @@ function ProjectServers({ view, project }: { view: MachinesView; project: string
     <div className="fleet-machines-dense">
       <Table aria-label="Servers" data-testid="fleet-plugin-project-servers">
         <TableHeader>
-          <TableRow><TableHead>Server</TableHead><TableHead>Use</TableHead><TableHead>Pool</TableHead><TableHead>State</TableHead></TableRow>
+          <TableRow><TableHead>Server</TableHead><TableHead>State</TableHead><TableHead>Machine</TableHead><TableHead>Pool</TableHead></TableRow>
         </TableHeader>
         <TableBody>
-          {servers.map(({ key, server, reserved, machine }) => (
+          {servers.map(({ key, server, state, machine }) => (
             <TableRow key={key}>
               <TableCell><ServerLink server={server} base={base} /></TableCell>
+              <TableCell>{state ? <CapacityStateBadge state={state} /> : '—'}</TableCell>
               <TableCell>
-                {[
-                  reserved && <span key="r">Reserved</span>,
-                  machine && (
-                    <span key="m">
-                      {reserved && ' · '}
-                      Held by <Link className="fleet-link" to={machineHref(base, project, machine.namespace, machine.name)}>{machine.name}</Link>
-                    </span>
-                  ),
-                ]}
+                {machine ? <Link className="fleet-link" to={machineHref(base, project, machine.namespace, machine.name)}>{machine.name}</Link> : '—'}
               </TableCell>
               <TableCell>
                 {server.capacity?.pool ? <Link className="fleet-link" to={capacityHref(base, server.capacity.pool)}>{server.capacity.pool}</Link> : '—'}
               </TableCell>
-              <TableCell>{server.capacity ? <CapacityStateCell capacity={server.capacity} /> : '—'}</TableCell>
             </TableRow>
           ))}
         </TableBody>

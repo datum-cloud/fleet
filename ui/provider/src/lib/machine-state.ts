@@ -8,6 +8,7 @@
 import { findCondition, type Condition } from '../../../shared/conditions';
 import type { Machine as RawMachine } from '../../../shared/fleet-api';
 import { selectsBeyondPool, type MachineCapacity, type MachineOffering, type OfferingAssignment } from '../types';
+import { capacityState } from './capacity-state';
 import type { AllocationRecord } from './reservation';
 
 export type MachineStateKind =
@@ -137,14 +138,18 @@ export function grantFor(offering: MachineOffering, assignments: OfferingAssignm
 
 /**
  * The offering's pool as one project sees it: capacity in the namespace and
- * pool the offering selects, and free when Fleet reports it Available and it
- * is reserved for no other project. Undefined when the offering selects more
+ * pool the offering selects, and free when capacityState() reads it
+ * Available, or Reserved for this project. Undefined when the offering selects more
  * than the pool label, which the capacity list cannot evaluate.
  */
 export function poolFor(offering: MachineOffering, capacities: MachineCapacity[], project: string): { free: number; total: number } | undefined {
   if (!offering.capacityPool || selectsBeyondPool(offering)) return undefined;
   const inPool = capacities.filter((c) => c.namespace === offering.capacityNamespace && c.pool === offering.capacityPool);
-  const free = inPool.filter((c) => c.available.state === 'True' && (!c.reservedFor || c.reservedFor === project)).length;
+  // Free in the Capacity tab's words: Available, or Reserved for this project.
+  const free = inPool.filter((c) => {
+    const { key } = capacityState(c);
+    return key === 'available' || (key === 'reserved' && c.reservedFor === project);
+  }).length;
   return { free, total: inPool.length };
 }
 

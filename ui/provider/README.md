@@ -96,6 +96,10 @@ Operations in the navigation. The page has these tabs:
   Device detail adds a connection view of Cable records
   (diagram and list), not live link state; see the
   [connection view](../../docs/development/staff-inventory-ui.md#device-connection-view-implemented).
+  A server's Device page and the Devices list show its capacity: state, pool,
+  reserved project, bound Machine and offerings, or what it needs to be
+  registered, with a Capacity filter (`capacity=`); see
+  [Device page: capacity](../../docs/development/staff-inventory-ui.md#device-page-capacity-implemented-in-the-ui).
   Missing claims do not hide hardware, and historical
   registrations do not establish an active device. Authorized manual management uses
   focused Datum dialogs for Facility/Rack creation, display-name editing, and
@@ -123,7 +127,10 @@ provider project, names projects as the Capacity tab does, and needs
 projects, so a project the staff member holds no role in reads Unreadable. The Inventory tab needs list access to
 the six physical kinds and observational Sites in `fleet.datumapis.com`, which
 `fleet.datumapis.com-inventory-viewer` grants; metal roles grant no inventory
-access. Capacity registration additionally requires current named Device read
+access. The Devices list and Device page also read `machinecapacities`,
+`machineallocations` and `machineofferings` in the provider project for each
+server's capacity; without them the inventory still renders and capacity reads
+"Unreadable". Capacity registration additionally requires current named Device read
 permission and list access to MachineCapacities, Sites, Racks and
 DeviceClaims in `default`; without the capacity list it is blocked, and
 without the others servers show no site. Fixture builds cannot register capacity. Errors show inside the create dialog,
@@ -159,18 +166,21 @@ The Fleet CRDs are on staging, but reading them needs a Bare Metal role. A
 fixture build replaces every API read with synthetic data:
 
 - `useMachineCapacities` returns the MachineCapacities in `src/lib/fixtures.ts`:
-  one free, one allocated and one just enrolled, following Fleet's standalone
-  fixtures and the statuses its standalone runner writes. Profiles and
+  one in each state the Capacity tab names but Retired, with the conditions
+  Fleet's capacity projector writes. Profiles and
   offerings start with the standalone fixture's, with one assignment to every
   consumer and one suspended assignment to a named project; ones you create
-  or change stay in memory until the page reloads. Fixture builds list no
-  consumer projects to assign to. A second offering, `gpu-metal`, has an
-  empty pool and is granted to one project and suspended for another.
+  or change stay in memory until the page reloads. A second offering, `gpu-metal`, has an
+  empty pool and is granted to one project and suspended for another; a
+  third, `example-dc1-metal`, sells four capacities that back preview
+  inventory servers (in use, available, reserved, unhealthy).
 - The Machines tab reads `src/lib/machine-fixtures.ts`: four consumer
-  projects with a running Machine bound through one MachineAllocation, one
-  waiting for capacity, one without a grant, one asking for a profile its
-  offering lacks, one whose offering is suspended, and one project that
-  answers 403.
+  projects with two running Machines bound through MachineAllocations (one on
+  a preview-inventory server, so its Device page names it), one waiting for
+  capacity, one without a grant, one asking for a profile its offering lacks,
+  one whose offering is suspended, and one project that answers 403. The
+  Reserve picker lists the same projects, and every tab reads the same
+  reservations and allocations.
 - `useInventory` returns the preview dataset in `src/lib/inventory-fixtures.ts`:
   one facility with three 42U racks, about fifteen Devices (1U and 2U servers,
   a 48+8-port leaf mounted reversed, a half-depth rear patch panel, a PDU on a
@@ -236,6 +246,8 @@ staff-portal mounts, with no login and no session boundary. Stable URLs:
 | Denied peer                  | the server URL plus `&fixture=power-feeds-denied`                                                |
 | Power path                   | `/plugins/metal-datumapis-com/inventory?kind=PowerFeed&record=example-feed-a&namespace=default`  |
 | Rack power redundancy        | the rack elevation URL plus `&tab=power`                                                         |
+| Servers that are not capacity | `/plugins/metal-datumapis-com/inventory?kind=Device&capacity=not-capacity`                      |
+| Server not registrable       | `/plugins/metal-datumapis-com/inventory?kind=Device&record=example-srv-a03-04&namespace=default` |
 
 The banner's button switches light and dark; `?theme=light` or `?theme=dark`
 on any URL sets it directly. The choice is remembered in local storage. The

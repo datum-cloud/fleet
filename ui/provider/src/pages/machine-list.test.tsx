@@ -1,6 +1,7 @@
 import MachineList from './machine-list';
 import CapacityList from './capacity-list';
-import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from '../lib/fixtures';
+import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_INVENTORY_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from '../lib/fixtures';
+import { inventoryFixture } from '../lib/inventory-fixtures';
 import { FIXTURE_ALLOCATIONS, FIXTURE_CONSUMER_PROJECTS, fixtureProjectLabel, fixtureProjectMachines } from '../lib/machine-fixtures';
 import { fetchConsumerMachines, machinesCount } from '../lib/machines';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -34,7 +35,8 @@ function respond({ consumers = 'ok', denied = ['example-project-delta'], allocat
       return data({ items: FIXTURE_CONSUMER_PROJECTS.map(consumer) });
     }
     if (url.includes('/machineallocations?')) return data({ items: allocations });
-    if (url.includes('/machinecapacities?')) return data({ items: FIXTURE_CAPACITIES });
+    if (url.includes('/machinecapacities?')) return data({ items: [...FIXTURE_CAPACITIES, ...FIXTURE_INVENTORY_CAPACITIES] });
+    if (url.includes('/namespaces/default/devices?')) return data({ items: inventoryFixture.devices });
     if (url.includes('/machineofferings?')) return data({ items: FIXTURE_OFFERINGS });
     if (url.includes('/machineofferingassignments?')) return data({ items: FIXTURE_ASSIGNMENTS });
     if (url.includes('/machineprofiles?')) return data({ items: fixtureProfiles.list() });
@@ -84,14 +86,14 @@ describe('fetchConsumerMachines', () => {
     const projects = await fetchConsumerMachines();
     expect(projects.map((p) => [p.project, p.machines?.length ?? p.error?.status])).toEqual([
       ['example-project-alpha', 2],
-      ['example-project-bravo', 2],
+      ['example-project-bravo', 3],
       ['example-project-charlie', 1],
       ['example-project-delta', 403],
     ]);
     const reads = fetcher.mock.calls.map(([url]) => String(url)).filter((url) => url.includes('/machines?'));
     expect(reads).toContain('/api/internal/apis/resourcemanager.miloapis.com/v1alpha1/projects/example-project-alpha/control-plane/apis/metal.datumapis.com/v1alpha1/machines?limit=100');
     for (const [, init] of fetcher.mock.calls) expect(init?.method ?? 'GET').toBe('GET');
-    expect(machinesCount({ data: projects, error: null })).toBe('5+');
+    expect(machinesCount({ data: projects, error: null })).toBe('6+');
   });
 
   it('fails as a whole only when the consumer projects cannot be listed, or the session expired', async () => {
@@ -121,7 +123,7 @@ describe('MachineList', () => {
     const tab = screen.getByRole('tab', { name: /^Machines/ });
     expect(tab).toHaveAttribute('data-state', 'active');
     expect(screen.getAllByRole('tab').map((t) => t.textContent?.replace(/\d|\+|\?/g, ''))).toEqual(['Capacity', 'Machines', 'Profiles', 'Offerings', 'Inventory', 'Catalog']);
-    await waitFor(() => expect(tab).toHaveTextContent('Machines5+'));
+    await waitFor(() => expect(tab).toHaveTextContent('Machines6+'));
   });
 
   it('lists every Machine with its project, state in staff words, server, offering and profile', async () => {
@@ -133,8 +135,9 @@ describe('MachineList', () => {
     expect(within(web).getByRole('link', { name: 'Example Org / Alpha' })).toHaveAttribute('href', `${MACHINES}?project=example-project-alpha`);
     // The server has its own column, so the state does not repeat it.
     await waitFor(() => expect(within(web).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^Running$/));
-    expect(web).toHaveTextContent('central1-baremetal-02');
-    expect(web).toHaveTextContent('Standard metal');
+    // The server is named by its Device and links to it, as on the Capacity tab.
+    await waitFor(() => expect(within(web).getByRole('link', { name: 'Compute a01-01' })).toHaveAttribute('href', `${BASE}/inventory?kind=Device&record=example-srv-a01-01&namespace=default`));
+    expect(web).toHaveTextContent('Example DC1 metal');
     expect(web).toHaveTextContent('general-purpose-24c-128g');
     // The raw conditions are only in the state's accessible name and tooltip.
     expect(within(web).getByTestId('fleet-plugin-machine-state')).toHaveAccessibleName(/Ready True · SyntheticHandoffReady/);
@@ -192,7 +195,7 @@ describe('Machine detail', () => {
     const facts = within(detail).getByLabelText('Machine');
     expect(facts).toHaveTextContent('allocation-web-01');
     expect(facts).toHaveTextContent('PowerOn');
-    expect(within(facts).getByRole('link', { name: 'central-metal' })).toHaveAttribute('href', `${BASE}?pool=central-metal`);
+    expect(within(facts).getByRole('link', { name: 'example-dc1-metal' })).toHaveAttribute('href', `${BASE}?pool=example-dc1-metal`);
     await waitFor(() => expect(within(facts).getByRole('link', { name: 'Example Org / Alpha' })).toHaveAttribute('href', `${MACHINES}?project=example-project-alpha`));
     const conditions = within(detail).getByTestId('fleet-plugin-machine-conditions');
     expect(within(conditions).getAllByRole('row').map((r) => r.querySelector('td')?.textContent).filter(Boolean)).toEqual(['Ready', 'Bound', 'Accepted', 'RequestResolved']);
@@ -230,11 +233,16 @@ describe('Project view', () => {
     await waitFor(() => expect(within(view).getByRole('heading', { level: 2 })).toHaveTextContent('Example Org / Alpha'));
     const offerings = await within(view).findByTestId('fleet-plugin-project-offerings');
     expect(within(offerings).getAllByRole('row').slice(1).map((r) => r.textContent)).toEqual([
+      'Example DC1 metalAll consumer projectsActivegeneral-purpose-24c-128g',
       'GPU metalThis projectActivegeneral-purpose-24c-128g',
       'Standard metalAll consumer projectsActivegeneral-purpose-24c-128g',
     ]);
     const servers = await within(view).findByTestId('fleet-plugin-project-servers');
-    expect(servers).toHaveTextContent('central1-baremetal-02');
+    // The server it holds and the one reserved for it, each in the Capacity tab's words.
+    const stateOf = (name: string) => within(within(servers).getByText(name, { exact: false }).closest('tr')!).getByLabelText(/^[A-Z]/, { selector: '.fleet-state-badge' });
+    await waitFor(() => expect(stateOf('Compute a01-01')).toHaveAttribute('data-state', 'in-use'));
+    expect(stateOf('Compute a01-01').getAttribute('aria-label')).toMatch(/^In use: Held by web-01 in Example Org \/ Alpha; /);
+    expect(stateOf('edge1-baremetal-02')).toHaveAttribute('aria-label', 'Reserved: Only Example Org / Alpha can allocate this server.');
     expect(within(servers).getByRole('link', { name: 'web-01' })).toHaveAttribute('href', `${MACHINES}?project=example-project-alpha&namespace=default&machine=web-01`);
     const table = within(view).getByTestId('fleet-plugin-machine-table');
     expect(within(table).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent)).toEqual(['batch-01', 'web-01']);

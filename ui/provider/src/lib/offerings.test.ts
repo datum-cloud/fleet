@@ -141,7 +141,7 @@ describe('assignmentStatus', () => {
   });
 
   it('reads the fixture assignments', () => {
-    expect(FIXTURE_ASSIGNMENTS.map((raw) => assignmentStatus(toOfferingAssignment(raw)).label)).toEqual(['Published to 2 projects', 'Suspended', 'Published to 1 project', 'Suspended']);
+    expect(FIXTURE_ASSIGNMENTS.map((raw) => assignmentStatus(toOfferingAssignment(raw)).label)).toEqual(['Published to 4 projects', 'Suspended', 'Published to 1 project', 'Suspended', 'Published to 4 projects']);
   });
 });
 
@@ -151,7 +151,7 @@ describe('poolCounts', () => {
     const counts = poolCounts(capacities, 'fleet-provider', 'central-metal');
     expect(counts).toEqual({ total: 8, available: 1, reserved: 1 });
     expect(freeLabel(counts)).toBe('2 of 8 free');
-    expect(freeLabel(poolCounts(capacities, 'fleet-provider', 'edge-metal'))).toBe('1 of 2 free');
+    expect(freeLabel(poolCounts(capacities, 'fleet-provider', 'edge-metal'))).toBe('2 of 2 free');
     expect(freeLabel(poolCounts(capacities, 'other', 'central-metal'))).toBe('0 of 0 free');
   });
 });

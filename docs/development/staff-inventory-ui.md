@@ -962,10 +962,13 @@ admission. The page repeats only the checks its records show; discovery age
 is left to the coordinator, because the page does not know the configured
 discovery interval.
 
-- **Header.** The identity strip shows **Power** with the observed state of the
-  System discovery compares (amber when read from another endpoint). The latest
-  power operation follows it as a badge while it runs and for an hour after it
-  ends.
+- **Header.** The identity strip shows **Power state** with the observed state
+  of the System discovery compares (amber when read from another endpoint),
+  then how long ago discovery read it (`status.discovery.inventory.observedAt`;
+  the full time is the tooltip). The latest power operation follows it as a
+  badge while it runs and for an hour after it ends. "Power state" is the
+  server's own state; the Devices list's **Power feed** column is the feed its
+  PSUs reach in the Cable records.
 - **Power button.** It sits in the header actions. Users for whom a
   SelfSubjectAccessReview does not allow `create` on `devicepoweroperations` in
   `default` do not see it. The answer is cached and rechecked on
@@ -1004,7 +1007,10 @@ discovery interval.
 - **Operations tab.** Up to 20 power operations for the Device, newest first:
   Time, Action, Result, Power (before → after, with when the command was sent
   and the reset evidence as the tooltip), Creator, Reason. The tab carries the
-  count, or an amber `?` when the list is unreadable. Results: Pending,
+  count, or an amber `?` when the list is unreadable. An unreadable list shows
+  the package's restricted state when the read is denied (401, 403) and its
+  error state with Retry when it failed; the status is the tooltip. The
+  server's error message is never shown. Results: Pending,
   Admitted, Sent and Verifying (dashed); Succeeded (plain); Refused (red, a
   `Failed` that sent no command) or Failed (red, sent); Expired (amber,
   `Cancelled` with `Expired`) or Cancelled (amber).
@@ -1021,6 +1027,64 @@ a history covering each result, and a01-02 is allocated. `device-power.test.tsx`
 `device-power.test.ts` cover the offered actions, the required reason, the
 destructive confirmation, the exact request body, the hidden and each disabled
 state, each phase and result, and the unknown create outcome.
+
+### Device page: capacity (implemented in the UI)
+
+A server's page says whether it is sellable and who uses it, in one strip under
+the identity facts. Its reads are the Capacity and Offerings tabs' own
+(`machinecapacities`, `machineallocations` and `machineofferings` in the
+provider project, same queries and 10-second refresh), matched to the Device by
+`spec.deviceRef` in the inventory namespace.
+
+- **Which Devices.** A server is a Device that records a BMC endpoint
+  (`spec.bmc`), which Fleet needs to discover, commission and power it, or one a
+  MachineCapacity already names. Switches, PDUs and patch panels record
+  neither and show no capacity strip. The registration form's server picker,
+  this strip and the Devices list use the same test.
+- **Capacity.** The Capacity tab's own state badge, from the same function
+  (`capacityState`): Available, Reserved, In use, Busy (or Releasing, In
+  service), Disabled, Retired, Not ready, Unhealthy or Unknown. The tooltip
+  gives the reason, the next step and the conditions as Fleet wrote them, with
+  projects by their "organization / project" labels.
+- **Pool, Reserved for, Machine, Offerings.** The pool links to the Capacity
+  tab narrowed to it; the reserved project and the bound Machine link to the
+  Machines views. Offerings are those whose capacity selector names the
+  capacity's namespace and pool; one whose selector narrows further says so in
+  its tooltip.
+- **Not capacity.** A server no MachineCapacity names reads "Not capacity".
+  When the registration form's own check (`ineligibleReason`) passes, the strip
+  offers **Register capacity**, which opens the registration form with this
+  Device preselected from the form's own fresh read. Otherwise it lists what to
+  do (record the serial number, record the system UUID, set lifecycle to
+  Active, replace a placeholder identity, resolve a duplicate identity), with
+  the check's reason as each item's tooltip.
+- **Unreadable.** When the capacity read is denied or fails, the inventory
+  page still renders and the strip reads "Unreadable" with "Permission denied"
+  or "Read failed" and the status as the tooltip.
+
+The Devices list adds a **Capacity** column with the same badge for servers,
+empty for other Devices, and a muted dash with the reason when capacity is
+unreadable. The Filter adds **Capacity**: all servers, each state the Capacity
+tab names, in its order, and Not capacity; it is kept in the URL as `capacity=` like the other filters. The
+**Power feed** column (formerly "Power") shows the feeds the PSUs reach; a PSU
+whose feed is not recorded is a muted dash with each PSU's reason as the
+tooltip, not a `?`. A row's amber edge is kept only for a reason the row does
+not share with every listed Device: a reason common to all of them (such as
+no placement reported anywhere) stays in the row tooltip without marking every
+row. The list sizes columns to their content and cuts long values with an
+ellipsis, so the Devices list fits a 1280 px window; narrower content areas
+scroll the table sideways.
+
+Fixtures: `src/lib/fixtures.ts` adds capacity for example-srv-a01-01 (in use by
+example-project-alpha's Machine web-01, with stale discovery evidence), a02-03
+(available), a01-02 (reserved for example-project-bravo) and a01-05
+(unhealthy) in pool `example-dc1-metal`, sold by the offering
+`example-dc1-metal`; the allocation for web-01 is with the Machines tab's
+fixtures in `src/lib/machine-fixtures.ts`, so every tab shows the same binding. a02-02 is registrable but
+not capacity, a03-04 has a BMC but no serial or system UUID, and the leaf, PDU
+and patch panel are not servers. `device-capacity.test.ts` and
+`device-usage.test.tsx` cover the mapping, the checklist, the strip, the column,
+the filter and the unreadable states.
 
 ### Names
 

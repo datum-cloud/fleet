@@ -46,6 +46,15 @@ export const FIXTURE_NAMES = {
   imported: 'example-imported-sw-01',
   /** Both PSUs reach Feed A through the same PDU: "Single feed (recorded)". */
   singleFeedServer: 'example-srv-a01-05',
+  // Capacity usage (fixtures.ts FIXTURE_INVENTORY_CAPACITIES): in use by a
+  // Machine, available, reserved for a project, unhealthy, registrable but not
+  // capacity, and not registrable because it has no serial or system UUID.
+  inUseServer: 'example-srv-a01-01',
+  availableServer: 'example-srv-a02-03',
+  reservedServer: 'example-srv-a01-02',
+  unhealthyServer: 'example-srv-a01-05',
+  registrableServer: 'example-srv-a02-02',
+  unidentifiedServer: 'example-srv-a03-04',
 } as const;
 
 const meta = (name: string, extra: Partial<PhysicalRecord['metadata']> = {}) => ({
@@ -372,6 +381,11 @@ const devices: Device[] = [
   device({
     name: FIXTURE_NAMES.imported, displayName: 'Imported switch 01', type: TYPES.imported,
     placement: placed({}), extra: { components: importedComponents },
+  }),
+  // A server with a BMC but no serial or system UUID recorded yet: it cannot be registered as capacity.
+  server(FIXTURE_NAMES.unidentifiedServer, 'example-rack-a03', 14, {
+    displayName: 'Compute a03-04',
+    extra: { bmc: { endpoint: 'https://192.0.2.44:443' }, identity: { manufacturer: 'example-compute', model: 'EX-C1' } },
   }),
 ];
 

@@ -145,8 +145,8 @@ describe('CapacityList', () => {
     expect(within(table).getAllByRole('row')).toHaveLength(3);
     // Allocations are unreadable here, so a project matches by its reservations.
     chooseValue(screen.getByRole('combobox', { name: 'Filter by pool' }), '');
-    expect(selectOptions(screen.getByRole('combobox', { name: 'Filter by project' })).map((o) => o.value)).toEqual(['', 'example-project-a', 'example-project-b']);
-    chooseValue(screen.getByRole('combobox', { name: 'Filter by project' }), 'example-project-b');
+    expect(selectOptions(screen.getByRole('combobox', { name: 'Filter by project' })).map((o) => o.value)).toEqual(['', 'example-project-alpha', 'example-project-bravo']);
+    chooseValue(screen.getByRole('combobox', { name: 'Filter by project' }), 'example-project-bravo');
     expect(within(table).getAllByRole('row')).toHaveLength(2);
     expect(within(table).getByText('central1-baremetal-04')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
@@ -159,7 +159,7 @@ describe('CapacityList', () => {
     const summary = screen.getByTestId('fleet-plugin-capacity-summary');
     // The fixture Machines are not bound in tests, so allocation holds read as in use from the conditions.
     expect(within(summary).getByRole('listitem', { name: 'central-metal' })).toHaveTextContent('central-metal8 servers1 available1 in use1 reserved1 unhealthy');
-    expect(within(summary).getByRole('listitem', { name: 'edge-metal' })).toHaveTextContent('edge-metal2 servers1 available1 in use');
+    expect(within(summary).getByRole('listitem', { name: 'edge-metal' })).toHaveTextContent('edge-metal2 servers1 available1 reserved');
     fireEvent.click(within(within(summary).getByRole('listitem', { name: 'central-metal' })).getByRole('button', { name: '1 unhealthy' }));
     const table = screen.getByTestId('fleet-plugin-capacity-table');
     expect(within(table).getAllByRole('row')).toHaveLength(2);
@@ -206,7 +206,7 @@ describe('CapacityList', () => {
     expect(state('central1-baremetal-02')).toHaveAttribute('aria-label', 'In use: Allocated to a Machine; allocations could not be read.');
     expect(state('central1-baremetal-02')).toHaveAttribute('data-tone', 'neutral');
     expect(state('central1-baremetal-03')).toHaveAttribute('aria-label', 'Unknown: Fleet has not checked this server yet.');
-    expect(state('central1-baremetal-04')).toHaveAttribute('aria-label', 'Reserved: Only example-project-b can allocate this server.');
+    expect(state('central1-baremetal-04')).toHaveAttribute('aria-label', 'Reserved: Only example-project-bravo can allocate this server.');
     expect(state('central1-baremetal-05')).toHaveAttribute('aria-label', 'Unhealthy: The last inventory read from its management controller is missing or out of date. Next: Retry discovery.');
     expect(state('central1-baremetal-05')).toHaveAttribute('data-tone', 'fault');
     expect(state('central1-baremetal-06')).toHaveAttribute('aria-label', 'Not ready: The server has not passed commissioning. Next: Commission the server.');
@@ -465,13 +465,16 @@ describe('CapacityList names', () => {
     renderPage();
     await screen.findByLabelText('example-db in Example Org / Edge');
     expect(screen.getByLabelText(/^In use: Held by example-db in Example Org \/ Edge\.$/)).toHaveAttribute('data-tone', 'neutral');
+    // The Machines tab's count lists consumer projects; the dialog must not add a read of its own.
+    const consumerReads = () => fetcher.mock.calls.filter(([url]) => String(url).includes('/serviceconsumers?')).length;
+    const before = consumerReads();
     await rowAction('Example server 01', 'Reserve…');
     const dialog = await screen.findByRole('dialog');
     const trigger = within(dialog).getByRole('combobox');
     expect(trigger).toHaveTextContent('Example Org / Edge');
     expect(within(openSelect(trigger)).getAllByRole('option').map((option) => option.textContent)).toEqual(['Example Org / Edge']);
     // The service-consumer list is not needed: only the Machine's project can be chosen.
-    expect(fetcher.mock.calls.some(([url]) => String(url).includes('/serviceconsumers?'))).toBe(false);
+    expect(consumerReads()).toBe(before);
   });
 
   it('finds rows by the names they show', async () => {

@@ -1,7 +1,8 @@
 // Directory rows: one dense line per record, with the columns an operator
 // scans each kind for. Cells hold plain text, so search matches what the row
 // shows. Unknown reads "?", never 0 or empty; a denied collection names
-// nothing. A row that needs checking carries a colour edge: red when records
+// nothing. A value that is simply not recorded (a PSU's feed) is a muted dash
+// with the reason as its tooltip, so it does not read as a fault. A row that needs checking carries a colour edge: red when records
 // disagree, amber for a missing or unreadable peer. The reason is the cell or
 // row tooltip and is part of the row's accessible name.
 
@@ -15,9 +16,11 @@ import { classifyFeeds, FEED_CLASS_WORDS, psuFeeds } from '../lib/power-paths';
 import { formatAge, valid, type TelemetryContextValue } from '../lib/telemetry';
 import { inventoryHref, rackPlacements } from './inventory-location';
 import { rackIssues } from './rack-detail';
+import type { BadgeType } from './status-badge';
+import type { DeviceUsage } from '../lib/device-capacity';
 
 export type Attention = 'conflict' | 'unavailable';
-export interface Cell { text: string; to?: string; title?: string; attention?: Attention; numeric?: boolean }
+export interface Cell { text: string; to?: string; title?: string; attention?: Attention; numeric?: boolean; muted?: boolean; badge?: BadgeType }
 export interface DirectoryRow {
   cells: Record<string, Cell | undefined>;
   /** A short muted word after the name, such as a non-Active lifecycle. */
@@ -41,7 +44,7 @@ const KIND_WORDS: Record<Kind, string> = { Site: 'Operational site', Device: 'De
 export function directoryColumns(kind: Kind, inventory: Inventory): DirectoryColumn[] {
   const facilities = inventory.physical.filter(record => record.kind === 'Facility').length > 1 ? [{ head: 'Facility' }] : [];
   switch (kind) {
-    case 'Device': return [...facilities, { head: 'Rack' }, { head: 'U' }, { head: 'Face' }, { head: 'Model' }, { head: 'Serial', optional: true }, { head: 'Asset tag', optional: true }, { head: 'Power', optional: true }];
+    case 'Device': return [...facilities, { head: 'Rack' }, { head: 'U' }, { head: 'Face' }, { head: 'Model' }, { head: 'Capacity', optional: true }, { head: 'Serial', optional: true }, { head: 'Asset tag', optional: true }, { head: 'Power feed', optional: true }];
     case 'Cable': return [{ head: 'Medium' }, { head: 'A end' }, { head: 'B end' }, { head: 'Lanes', optional: true }];
     case 'PowerFeed': return [{ head: 'Location' }, { head: 'Type' }, { head: 'Voltage' }, { head: 'Breaker' }, { head: 'Capacity' }, { head: 'Load' }];
     case 'Site': return [{ head: 'Code' }, { head: 'Facilities' }, { head: 'Racks' }, { head: 'Devices' }];
@@ -53,7 +56,33 @@ export function directoryColumns(kind: Kind, inventory: Inventory): DirectoryCol
   }
 }
 
-export function directoryRows(entries: Entry[], inventory: Inventory, telemetry: TelemetryContextValue): Map<Entry, DirectoryRow> {
+/** A muted dash: nothing is known, which is not by itself a problem. The reason is the tooltip. */
+const unrecorded = (title: string): Cell => ({ text: '—', title, muted: true });
+
+/**
+ * The Power feed cell: the feeds a Device's PSUs reach in the records. A PSU
+ * whose feed is unknown is a muted dash with its reason in the tooltip, never
+ * a "?" that reads as a fault.
+ */
+export function powerFeedCell(device: Device, inventory: Inventory): Cell | undefined {
+  if (!device.spec.components?.some(component => component.type === 'PowerInlet')) return undefined;
+  const psus = psuFeeds(device, inventory);
+  if (!psus) return unrecorded('Feed unknown · Cable records unavailable');
+  const classified = classifyFeeds(psus);
+  const feeds = [...new Set(psus.flatMap(psu => psu.feed ? [psu.feed.label] : []))];
+  const unknownPsus = psus.filter(psu => !psu.feed).map(psu => `${psu.name}: ${psu.unknown ?? 'Feed unknown'}`);
+  if (!feeds.length) return unrecorded(['Feed unknown', ...unknownPsus].join('\n'));
+  return { text: [...feeds, ...(unknownPsus.length ? ['—'] : [])].join(' + '), title: [classified && FEED_CLASS_WORDS[classified.class], ...unknownPsus].filter(Boolean).join('\n') || undefined };
+}
+
+/** The Capacity cell: a state badge for a server, empty for anything else and while capacity is read. */
+export function capacityCell(usage: DeviceUsage | undefined): Cell | undefined {
+  if (!usage || usage.kind === 'pending') return undefined;
+  if (usage.kind === 'unreadable') return unrecorded(`Capacity unreadable · ${usage.reason}`);
+  return { text: usage.usage.label, title: usage.usage.reason, badge: usage.usage.tone };
+}
+
+export function directoryRows(entries: Entry[], inventory: Inventory, telemetry: TelemetryContextValue, usage?: (device: Device) => DeviceUsage | undefined): Map<Entry, DirectoryRow> {
   const devices = [...inventory.slots.flatMap(slot => slot.devices), ...inventory.unboundDevices];
   const placements = equipmentPlacements(inventory);
   const record = (kind: Kind, namespace: string | undefined, name: string): Entry['record'] | undefined => {
@@ -137,12 +166,8 @@ export function directoryRows(entries: Entry[], inventory: Inventory, telemetry:
         row.cells.Model = { text: catalog ? label('DeviceType', catalog.model) : modelLabel(device.spec.identity) };
         row.cells.Serial = device.spec.identity.serial ? { text: device.spec.identity.serial, numeric: true } : device.spec.identity.unidentified ? { text: 'None', title: device.spec.identity.unidentifiedReason ?? 'No hardware identity' } : undefined;
         row.cells['Asset tag'] = device.spec.assetTag ? { text: device.spec.assetTag, numeric: true } : undefined;
-        if (device.spec.components?.some(component => component.type === 'PowerInlet')) {
-          const psus = psuFeeds(device, inventory);
-          const classified = classifyFeeds(psus);
-          const feeds = [...new Set(psus?.flatMap(psu => psu.feed ? [psu.feed.label] : []) ?? [])];
-          row.cells.Power = !psus ? unknown('Cable records unavailable') : { text: [...feeds, ...(psus.some(psu => !psu.feed) ? ['?'] : [])].join(' + '), title: classified ? FEED_CLASS_WORDS[classified.class] : undefined };
-        }
+        row.cells['Power feed'] = powerFeedCell(device, inventory);
+        row.cells.Capacity = capacityCell(usage?.(device));
         if (device.spec.lifecycle && device.spec.lifecycle !== 'Active') row.note = { text: device.spec.lifecycle, title: `Lifecycle: ${device.spec.lifecycle}` };
         const placement = projected?.placement;
         // Location order, as in the elevation: facility, rack, then top of rack first; unplaced last.

@@ -358,10 +358,23 @@ describe('Operations history', () => {
     expect(await screen.findByText('No power operations')).toBeInTheDocument();
   });
 
-  it('says the history is unreadable rather than empty', async () => {
+  it('says the history is unreadable rather than empty, and why: permission denied', async () => {
     stub({ operations: 403 });
     show(named(SERVER), 'history');
-    expect(await screen.findByText('Power operations unreadable')).toBeInTheDocument();
+    const state = await screen.findByTestId('fleet-plugin-power-operations-unreadable');
+    expect(state).toHaveAttribute('title', 'Permission denied (403)');
+    expect(within(state).getByText('Access restricted')).toBeInTheDocument();
+    expect(state).toHaveTextContent("You don't have permission to read this Device's power operations.");
+    expect(within(state).queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
+  it('says a failed history read failed, with its status as the tooltip and a retry', async () => {
+    stub({ operations: 500 });
+    show(named(SERVER), 'history');
+    const state = await screen.findByTestId('fleet-plugin-power-operations-unreadable');
+    expect(state).toHaveAttribute('title', 'Read failed (500)');
+    expect(state).toHaveTextContent("This Device's power operations could not be read.");
+    expect(within(state).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
   });
 });
 
@@ -369,12 +382,14 @@ describe('header power fact', () => {
   it('shows the observed state and the running operation', async () => {
     stub({ operations: [{ ...fixturePowerOperations[0], status: { phase: 'Verifying' } }] });
     show(named(SERVER), 'fact');
-    await waitFor(() => expect(screen.getByRole('definition')).toHaveTextContent('On Force restart · Verifying'));
+    await waitFor(() => expect(screen.getByRole('definition')).toHaveTextContent(/^On · \d+ min ago Force restart · Verifying$/));
+    expect(screen.getByRole('term')).toHaveTextContent('Power state');
+    expect(screen.getByRole('definition').querySelector('time')).toHaveAttribute('title', expect.stringMatching(/^Observed \d{4}-/));
   });
 
   it('drops an operation that ended over an hour ago', async () => {
     stub({ operations: [{ ...fixturePowerOperations[0], status: { phase: 'Succeeded', finishedAt: new Date(Date.now() - 2 * 3_600_000).toISOString() } }] });
     show(named(SERVER), 'fact');
-    await waitFor(() => expect(screen.getByRole('definition')).toHaveTextContent(/^On$/));
+    await waitFor(() => expect(screen.getByRole('definition')).toHaveTextContent(/^On · \d+ min ago$/));
   });
 });

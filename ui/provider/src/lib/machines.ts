@@ -49,7 +49,7 @@ export async function fetchProjectMachines(project: string): Promise<RawMachine[
 }
 
 export async function consumerProjects(): Promise<string[]> {
-  return USE_FIXTURES ? (await import('./machine-fixtures')).FIXTURE_CONSUMER_PROJECTS : customerProjects();
+  return customerProjects();
 }
 
 /**

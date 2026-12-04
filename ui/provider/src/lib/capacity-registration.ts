@@ -106,10 +106,12 @@ export function deviceSite(device: Device, records: SiteRecords | undefined): Ph
  * A server is a Device with a management controller endpoint: Fleet reads a
  * server's inventory, commissions it and checks its health through that
  * controller, so a Device without one (a PDU, a switch, a patch panel) can
- * never become available capacity.
+ * never become available capacity. A Device that capacity already names is a
+ * server too, whatever its record says. The Register picker, the Device
+ * page's capacity strip and the Devices list all use this one test.
  */
-export function isServer(device: Device): boolean {
-  return !!device.spec.bmc?.endpoint?.trim();
+export function isServer(device: Device, namedByCapacity = false): boolean {
+  return namedByCapacity || !!device.spec.bmc?.endpoint?.trim();
 }
 
 /** Whether capacity already exists for the Device, by its record name or by the name derived from its UID. */

@@ -2,7 +2,8 @@
 // MachineAllocations for fixture builds (VITE_FLEET_FIXTURES=true). Loaded
 // lazily, so a normal build does not carry them. Together with the offerings
 // and capacities in fixtures.ts they cover each state the Machines tab
-// derives: a bound Machine, one waiting for capacity, one in a project no
+// derives: two running Machines (one on a preview-inventory server, so its
+// Device page shows it), one waiting for capacity, one in a project no
 // assignment grants its offering to, one whose offering is suspended, one
 // asking for a profile the offering lacks, and one unreadable project.
 
@@ -37,7 +38,7 @@ const accepted = (at: string) => condition('Accepted', 'True', 'MachineAccepted'
 
 const MACHINES: Record<string, RawMachine[]> = {
   'example-project-alpha': [
-    machine('web-01', 'standard-metal', 'general-purpose-24c-128g', '2026-11-20T09:00:00Z', [
+    machine('web-01', 'example-dc1-metal', 'general-purpose-24c-128g', '2026-11-20T09:00:00Z', [
       accepted('2026-11-20T09:00:02Z'),
       condition('RequestResolved', 'True', 'Resolved', 'The profile resolved to exact hardware.', '2026-11-20T09:00:02Z'),
       condition('Bound', 'True', 'MachineAllocationActive', "Device custody names this Machine's allocation.", '2026-11-20T09:00:05Z'),
@@ -49,6 +50,12 @@ const MACHINES: Record<string, RawMachine[]> = {
     ]),
   ],
   'example-project-bravo': [
+    machine('app-01', 'standard-metal', 'general-purpose-24c-128g', '2026-11-24T10:00:00Z', [
+      accepted('2026-11-24T10:00:01Z'),
+      condition('RequestResolved', 'True', 'Resolved', 'The profile resolved to exact hardware.', '2026-11-24T10:00:01Z'),
+      condition('Bound', 'True', 'MachineAllocationActive', "Device custody names this Machine's allocation.", '2026-11-24T10:00:04Z'),
+      condition('Ready', 'True', 'SyntheticHandoffReady', 'The server is handed over.', '2026-11-24T10:18:00Z'),
+    ], { phase: 'Ready', power: { state: 'On' } }),
     machine('db-01', 'gpu-metal', 'general-purpose-24c-128g', '2026-12-02T08:30:00Z', [
       condition('Accepted', 'False', 'AccessNotGranted', 'No active assignment grants this class to the project.', '2026-12-02T08:30:01Z'),
     ]),
@@ -69,15 +76,20 @@ export function fixtureProjectMachines(project: string): RawMachine[] {
   return structuredClone(MACHINES[project] ?? []);
 }
 
-export const FIXTURE_ALLOCATIONS: AllocationRecord[] = [
-  {
-    metadata: { name: 'allocation-web-01', creationTimestamp: '2026-11-20T09:00:04Z' },
-    spec: {
-      consumerRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'example-project-alpha' },
-      machineCapacityRef: { namespace: 'fleet-provider', name: 'central1-baremetal-02' },
-      deviceRef: { name: 'synthetic-device-central-02' },
-      machineRef: { namespace: 'default', name: 'web-01' },
-    },
-    status: { phase: 'Active' },
+// deviceUID is the Device incarnation label Fleet stamps when the capacity records one (its registration annotation).
+const allocation = (machine: string, project: string, capacity: { namespace: string; name: string }, device: string, createdAt: string, deviceUID?: string): AllocationRecord => ({
+  metadata: { name: `allocation-${machine}`, creationTimestamp: createdAt, ...(deviceUID && { labels: { 'fleet.datumapis.com/device-uid': deviceUID } }) },
+  spec: {
+    consumerRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: project },
+    machineCapacityRef: capacity,
+    deviceRef: { name: device },
+    machineRef: { namespace: 'default', name: machine },
   },
+  status: { phase: 'Bound' },
+});
+
+/** The provider's MachineAllocations: one per running Machine, naming the capacity in fixtures.ts that the Capacity tab shows in use. */
+export const FIXTURE_ALLOCATIONS: AllocationRecord[] = [
+  allocation('web-01', 'example-project-alpha', { namespace: 'default', name: 'device-synthetic-example-srv-a01-01' }, 'example-srv-a01-01', '2026-11-20T09:00:04Z', 'synthetic-example-srv-a01-01'),
+  allocation('app-01', 'example-project-bravo', { namespace: 'fleet-provider', name: 'central1-baremetal-02' }, 'synthetic-device-central-02', '2026-11-24T10:00:03Z'),
 ];

@@ -162,7 +162,7 @@ describe('MachineOfferingList', () => {
     const all = assignmentRow('All consumer projects');
     expect(within(all).getByText('Standard metal')).toBeInTheDocument();
     expect(within(all).getByText('All')).toBeInTheDocument();
-    expect(within(all).getByText('Published to 2 projects')).toBeInTheDocument();
+    expect(within(all).getByText('Published to 4 projects')).toBeInTheDocument();
     // Status says Suspended; there is no separate state column repeating it.
     expect(screen.queryByRole('columnheader', { name: 'State' })).toBeNull();
 
@@ -176,7 +176,7 @@ describe('MachineOfferingList', () => {
 
   it('carries the status reason in the badge tooltip', async () => {
     renderPage();
-    const badge = within(assignmentRow('All consumer projects')).getByLabelText(/^Published to 2 projects: /);
+    const badge = within(assignmentRow('All consumer projects')).getByLabelText(/^Published to 4 projects: /);
     fireEvent.focus(badge);
     const tooltip = await screen.findByRole('tooltip');
     expect(tooltip).toHaveTextContent('Every eligible project holds the granted class and profiles.');
@@ -200,7 +200,7 @@ describe('MachineOfferingList', () => {
     fireEvent.change(form.querySelector('input[name="name"]') as HTMLInputElement, { target: { value: 'compute-metal' } });
     fireEvent.change(form.querySelector('input[name="displayName"]') as HTMLInputElement, { target: { value: 'Compute metal' } });
     fireEvent.click(within(form).getByText('compute-32c-256g'));
-    expect(selectOptions(within(form).getByRole('combobox')).map((option) => option.text)).toEqual(['central-metal · 2 of 8 free', 'edge-metal · 1 of 2 free']);
+    expect(selectOptions(within(form).getByRole('combobox')).map((option) => option.text)).toEqual(['central-metal · 2 of 8 free', 'edge-metal · 2 of 2 free']);
     chooseOption(within(form).getByRole('combobox'), 'central-metal · 2 of 8 free');
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
 

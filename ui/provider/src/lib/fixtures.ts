@@ -42,43 +42,53 @@ function capacity(name: string, device: string, labels: Record<string, string>, 
   return { metadata: { name, namespace: NAMESPACE, labels }, spec: capacitySpec, ...(conditions && { status: { hardware: HARDWARE, conditions } }) };
 }
 
-/** Consumer projects in fixture mode. */
-export const FIXTURE_PROJECTS = ['example-project-a', 'example-project-b'];
+// The consumer projects (machine-fixtures.ts) the capacity below is reserved
+// for or used by. Every tab reads these same records: the Machine a project
+// runs on a server is the one the Capacity tab, the Device page and the
+// project view show on it.
+const ALPHA = 'example-project-alpha';
+const BRAVO = 'example-project-bravo';
+
+const AVAILABLE = c('Available', 'True', 'Available', 'the server can be allocated');
 
 export const FIXTURE_CAPACITIES: RawMachineCapacity[] = [
-  capacity('central1-baremetal-01', 'synthetic-device-central-01', LABELS, spec('synthetic-device-central-01', 'Enabled'), [PREPARED, HEALTHY, c('Available', 'True', 'Available', 'the server can be allocated')]),
+  capacity('central1-baremetal-01', 'synthetic-device-central-01', LABELS, spec('synthetic-device-central-01', 'Enabled'), [PREPARED, HEALTHY, AVAILABLE]),
+  // In use by example-project-bravo's app-01.
   capacity('central1-baremetal-02', 'synthetic-device-central-02', LABELS, spec('synthetic-device-central-02', 'Enabled'), [PREPARED, HEALTHY, held('Allocation')]),
   { metadata: { name: 'central1-baremetal-03', namespace: NAMESPACE, labels: LABELS }, spec: spec('synthetic-device-central-03', 'Disabled') },
-  capacity('central1-baremetal-04', 'synthetic-device-central-04', LABELS, spec('synthetic-device-central-04', 'Enabled', 'example-project-b'), [PREPARED, HEALTHY, c('Available', 'True', 'Available', 'the server can be allocated')]),
+  capacity('central1-baremetal-04', 'synthetic-device-central-04', LABELS, spec('synthetic-device-central-04', 'Enabled', BRAVO), [PREPARED, HEALTHY, AVAILABLE]),
   capacity('central1-baremetal-05', 'synthetic-device-central-05', LABELS, spec('synthetic-device-central-05', 'Enabled'), [PREPARED, c('Healthy', 'False', 'DiscoveryNotCurrent', 'discovery evidence is missing or old'), NOT_HEALTHY]),
   capacity('central1-baremetal-06', 'synthetic-device-central-06', LABELS, spec('synthetic-device-central-06', 'Disabled'), [c('Prepared', 'False', 'NotCommissioned', 'no commissioning has succeeded'), c('Healthy', 'False', 'NotPrepared', 'the server is not prepared'), NOT_HEALTHY]),
   capacity('central1-baremetal-07', 'synthetic-device-central-07', LABELS, spec('synthetic-device-central-07', 'Disabled'), [PREPARED, HEALTHY, c('Available', 'False', 'AllocationDisabled', 'the allocation policy is not enabled')]),
   capacity('central1-baremetal-08', 'synthetic-device-central-08', LABELS, spec('synthetic-device-central-08', 'Enabled'), [PREPARED, HEALTHY, held('Release')]),
-  capacity('edge1-baremetal-01', 'synthetic-device-edge-01', EDGE, spec('synthetic-device-edge-01', 'Enabled'), [PREPARED, HEALTHY, c('Available', 'True', 'Available', 'the server can be allocated')]),
-  // In use while its discovery evidence went stale.
-  capacity('edge1-baremetal-02', 'synthetic-device-edge-02', EDGE, spec('synthetic-device-edge-02', 'Enabled', 'example-project-a'), [PREPARED, c('Healthy', 'False', 'DiscoveryNotCurrent', 'discovery evidence is missing or old'), held('Allocation')]),
+  capacity('edge1-baremetal-01', 'synthetic-device-edge-01', EDGE, spec('synthetic-device-edge-01', 'Enabled'), [PREPARED, HEALTHY, AVAILABLE]),
+  capacity('edge1-baremetal-02', 'synthetic-device-edge-02', EDGE, spec('synthetic-device-edge-02', 'Enabled', ALPHA), [PREPARED, HEALTHY, AVAILABLE]),
 ];
 
-const allocation = (name: string, capacityName: string, device: string, project: string, machine: string) => ({
-  metadata: { name, namespace: NAMESPACE },
-  spec: {
-    consumerRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: project },
-    machineCapacityRef: { namespace: NAMESPACE, name: capacityName },
-    deviceRef: { name: device },
-    machineRef: { namespace: 'default', name: machine },
-  },
-  status: { phase: 'Active' },
+// Capacity for servers in the preview inventory (inventory-fixtures.ts), in
+// its namespace and one pool, so the Device pages show each state: in use by
+// example-project-alpha's web-01 while its discovery evidence went stale,
+// available, reserved for example-project-bravo, and unhealthy. Other servers
+// there have no capacity: example-srv-a02-02 can be registered,
+// example-srv-a03-04 has no serial or system UUID, and switches, PDUs and
+// patch panels are not servers.
+const INVENTORY_POOL = { [POOL]: 'example-dc1-metal' };
+const inventoryCapacity = (device: string, conditions: ReturnType<typeof c>[], reservedFor?: string): RawMachineCapacity => ({
+  metadata: { name: `device-synthetic-${device}`, namespace: 'default', labels: INVENTORY_POOL, annotations: { 'fleet.datumapis.com/registration-device-uid': `synthetic-${device}` } },
+  spec: spec(device, 'Enabled', reservedFor),
+  status: { hardware: HARDWARE, conditions },
 });
 
-/** The MachineAllocations that bind fixture Machines to the in-use fixture capacity. */
-export const FIXTURE_ALLOCATIONS = [
-  allocation('example-allocation-1', 'central1-baremetal-02', 'synthetic-device-central-02', 'example-project-b', 'example-web-01'),
-  allocation('example-allocation-2', 'edge1-baremetal-02', 'synthetic-device-edge-02', 'example-project-a', 'example-db-01'),
+export const FIXTURE_INVENTORY_CAPACITIES: RawMachineCapacity[] = [
+  inventoryCapacity('example-srv-a01-01', [PREPARED, c('Healthy', 'False', 'DiscoveryNotCurrent', 'discovery evidence is missing or old'), held('Allocation')]),
+  inventoryCapacity('example-srv-a02-03', [PREPARED, HEALTHY, AVAILABLE]),
+  inventoryCapacity('example-srv-a01-02', [PREPARED, HEALTHY, AVAILABLE], BRAVO),
+  inventoryCapacity('example-srv-a01-05', [PREPARED, c('Healthy', 'False', 'DiscoveryNotCurrent', 'discovery evidence is missing or old'), NOT_HEALTHY]),
 ];
 
 // Created capacity is kept in memory until the page reloads. A new record
 // has no status: only Fleet's discovery reports hardware and conditions.
-const capacities = [...FIXTURE_CAPACITIES];
+const capacities = [...FIXTURE_CAPACITIES, ...FIXTURE_INVENTORY_CAPACITIES];
 
 export const fixtureCapacities = {
   list: (): RawMachineCapacity[] => [...capacities],
@@ -185,6 +195,16 @@ const offerings: RawMachineOffering[] = [
       },
     },
   },
+  // The product the preview inventory's servers are sold as, granted to
+  // every consumer project.
+  {
+    metadata: { name: 'example-dc1-metal', resourceVersion: '1', annotations: { 'kubernetes.io/display-name': 'Example DC1 metal' }, creationTimestamp: '2026-11-05T12:00:00Z' },
+    spec: {
+      profilePolicy: { allowedProfiles: [{ name: 'general-purpose-24c-128g' }], customProfiles: { enabled: false } },
+      access: { consoleModes: [], powerControl: true },
+      capacity: { machineCapacities: { namespace: 'default', selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'example-dc1-metal' } } } },
+    },
+  },
 ];
 
 const condition = (type: string, status: 'True' | 'False', reason: string, message: string) => ({ type, status, reason, message, observedGeneration: 1 });
@@ -195,7 +215,7 @@ const assignments: RawMachineOfferingAssignment[] = [
     spec: { machineOfferingRef: { name: 'standard-metal' }, audience: { entitledProjects: { enabled: true } }, state: 'Active' },
     status: {
       observedGeneration: 1,
-      delivery: { eligibleProjects: 2, publishedProjects: 2 },
+      delivery: { eligibleProjects: 4, publishedProjects: 4 },
       conditions: [
         condition('Accepted', 'True', 'Valid', 'The assignment is valid against its offering.'),
         condition('Revoked', 'False', 'Active', 'The assignment grants acquisition to its audience.'),
@@ -204,11 +224,11 @@ const assignments: RawMachineOfferingAssignment[] = [
     },
   },
   {
-    metadata: { name: 'standard-metal.project.example-project', generation: 2, creationTimestamp: '2026-11-06T12:00:00Z' },
+    metadata: { name: 'standard-metal.project.example-project-bravo', generation: 2, creationTimestamp: '2026-11-06T12:00:00Z' },
     spec: {
       machineOfferingRef: { name: 'standard-metal' },
       profiles: { mode: 'Selected', allowedProfiles: [{ name: 'general-purpose-24c-128g' }] },
-      audience: { projectRef: { name: 'example-project' } },
+      audience: { projectRef: { name: 'example-project-bravo' } },
       state: 'Suspended',
     },
     status: {
@@ -244,6 +264,19 @@ const assignments: RawMachineOfferingAssignment[] = [
         { ...condition('Accepted', 'True', 'Valid', 'The assignment is valid against its offering.'), observedGeneration: 2 },
         { ...condition('Revoked', 'True', 'Suspended', 'The assignment is suspended and grants no new acquisition. Existing allocations are unaffected.'), observedGeneration: 2 },
         { ...condition('Published', 'False', 'Revoked', 'The assignment contributes no access, so it publishes nothing.'), observedGeneration: 2 },
+      ],
+    },
+  },
+  {
+    metadata: { name: 'example-dc1-metal.all-consumers', generation: 1, creationTimestamp: '2026-11-05T12:00:00Z' },
+    spec: { machineOfferingRef: { name: 'example-dc1-metal' }, audience: { entitledProjects: { enabled: true } }, state: 'Active' },
+    status: {
+      observedGeneration: 1,
+      delivery: { eligibleProjects: 4, publishedProjects: 4 },
+      conditions: [
+        condition('Accepted', 'True', 'Valid', 'The assignment is valid against its offering.'),
+        condition('Revoked', 'False', 'Active', 'The assignment grants acquisition to its audience.'),
+        condition('Published', 'True', 'Published', 'Every eligible project holds the granted class and profiles.'),
       ],
     },
   },
@@ -296,6 +329,8 @@ function store<T extends { metadata: { name: string; resourceVersion?: string; g
 
 export const FIXTURE_OFFERINGS = offerings.map((o) => structuredClone(o));
 export const FIXTURE_ASSIGNMENTS = assignments.map((a) => structuredClone(a));
+/** The offering that sells the preview inventory's pool (FIXTURE_INVENTORY_CAPACITIES). */
+export const FIXTURE_INVENTORY_OFFERING = FIXTURE_OFFERINGS.find((o) => o.metadata.name === 'example-dc1-metal')!;
 export const fixtureOfferings = store(offerings, 'machineofferings');
 export const fixtureAssignments = store(assignments, 'machineofferingassignments');
 
