@@ -1,5 +1,6 @@
 import MachineOfferingList from './pages/machine-offering-list';
 import CapacityList from './pages/capacity-list';
+import MachineList from './pages/machine-list';
 import MachineProfileList from './pages/machine-profile-list';
 import DeviceInventoryList from './pages/device-inventory-list';
 import InventoryCreatePage from './pages/inventory-create';
@@ -24,6 +25,7 @@ const queryClient = new QueryClient();
 const router = createBrowserRouter([
   { path: '/', element: <Navigate to={`/plugins/${SLUG}${fixtures ? '/inventory' : ''}`} replace /> },
   { path: '/plugins/:slug', element: <CapacityList /> },
+  { path: '/plugins/:slug/machines', element: <MachineList /> },
   { path: '/plugins/:slug/profiles', element: <MachineProfileList /> },
   { path: '/plugins/:slug/offerings', element: <MachineOfferingList /> },
   { path: '/plugins/:slug/inventory', element: <DeviceInventoryList /> },

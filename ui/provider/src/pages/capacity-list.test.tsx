@@ -388,6 +388,7 @@ describe('CapacityList names', () => {
     const link = await within(table).findByRole('link', { name: 'Example server 01' });
     expect(link).toHaveAttribute('href', `/plugins/metal-datumapis-com/inventory?kind=Device&record=${DEVICE}&namespace=default`);
     expect(await within(table).findByText('Example Org / Edge')).toBeInTheDocument();
+    expect(within(table).getByRole('link', { name: 'Example Org / Edge' })).toHaveAttribute('href', `/plugins/metal-datumapis-com/machines?project=${PROJECT}`);
     expect(within(table).queryByText(CAPACITY)).toBeNull();
     expect(within(table).queryByText(DEVICE)).toBeNull();
     expect(await menuActions('Example server 01')).toEqual(['Change reservation…', 'Release reservation…', 'Delete…']);
@@ -403,6 +404,7 @@ describe('CapacityList names', () => {
     const { unmount } = renderPage();
     const machine = await screen.findByLabelText('example-db in Example Org / Edge');
     expect(machine).toHaveTextContent('example-db · Example Org / Edge');
+    expect(within(machine).getByRole('link', { name: 'example-db' })).toHaveAttribute('href', `/plugins/metal-datumapis-com/machines?project=${PROJECT}&namespace=default&machine=example-db`);
     unmount();
     mockResult({ data: [registered] });
     renderPage();

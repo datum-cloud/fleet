@@ -67,7 +67,7 @@ export function projectLabel(project: ProjectRecord, organization?: Named): stri
 const RESOURCE_MANAGER_API = `/apis/${PROJECT_GROUP}/v1alpha1`;
 
 async function fetchProjectLabel(name: string): Promise<string> {
-  if (USE_FIXTURES) return name;
+  if (USE_FIXTURES) return (await import('./machine-fixtures')).fixtureProjectLabel(name);
   const project = await platformFetch<ProjectRecord>(`${RESOURCE_MANAGER_API}/projects/${encodeURIComponent(name)}`);
   const owner = project.spec?.ownerRef;
   if (!owner?.name || (owner.kind && owner.kind !== 'Organization')) return projectLabel(project);

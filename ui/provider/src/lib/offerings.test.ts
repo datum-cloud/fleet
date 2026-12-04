@@ -141,7 +141,7 @@ describe('assignmentStatus', () => {
   });
 
   it('reads the fixture assignments', () => {
-    expect(FIXTURE_ASSIGNMENTS.map((raw) => assignmentStatus(toOfferingAssignment(raw)).label)).toEqual(['Published to 2 projects', 'Suspended']);
+    expect(FIXTURE_ASSIGNMENTS.map((raw) => assignmentStatus(toOfferingAssignment(raw)).label)).toEqual(['Published to 2 projects', 'Suspended', 'Published to 1 project', 'Suspended']);
   });
 });
 
