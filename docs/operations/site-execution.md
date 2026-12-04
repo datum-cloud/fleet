@@ -127,8 +127,10 @@ startup. The `site` and `commissioning` keys of earlier versions are removed,
 so a deployed file that still carries either must drop it before the manager
 is upgraded.
 
-The cell serves every Device in the provider namespace that no other site
-names. A registered Device is managed without a second enrollment. Mount the
+A manager started with a physical site config routes every Device that no
+explicit site names to the cell. The only explicit site is the simulator,
+which serves the Devices in the synthetic enrollment when synthetic staging
+is enabled. A registered Device is managed without a second enrollment. Mount the
 hub kubeconfig privately and the three separate Milo client certificate
 directories (`tls.crt`, `tls.key`). The manager's Milo project credential
 identifies the provider. Keep the normal discovery and leader-lease flags.
@@ -220,9 +222,13 @@ Synthetic values:
 }
 ```
 
-The fields other than `gateway` are those of the
-[hardware site's enrollment](hardware-site.md#inputs-the-environment-supplies),
-and the same rules apply to them.
+The BMC endpoint and system UUID must equal the Device's recorded endpoint and
+identity exactly: the site compares them with each admitted snapshot. A host
+key is the fingerprint `ssh-keygen -lf` prints for the host's Ed25519 key, or
+for its ECDSA or RSA key if it has no Ed25519 key. An enrollment that pins
+another key type on a host that also has an Ed25519 key is refused until it
+pins the Ed25519 fingerprint. A Device name is enrolled once, whatever its
+namespace, because credential files are named for it alone.
 
 `bmc.gateway` is optional. It is the `host:port` of a TCP forwarder to that
 one BMC, for a cell with no route of its own to the BMC network. The site
@@ -240,11 +246,30 @@ The site refuses an enrollment in which:
 - a gateway is not a plain `host:port`;
 - two different BMCs share a gateway;
 - two systems of one BMC name different gateways, or only one names any;
-- any Device has a gateway and the site also has an SSH `relay`. A site
-  reaches its BMCs one way.
+- any field is unknown. The site has no SSH relay for BMC connections, so an
+  enrollment that still carries `relay` is refused.
 
 The forwarder itself, and whatever network path it uses, belong to the
 environment. This repository ships none.
+
+### How the site reaches a server
+
+| Path | Detail |
+| --- | --- |
+| Host | One SSH connection as `root`, accepting only the enrolled host key. The workload arrives on that connection. |
+| Result | The host's sshd forwards a loopback port back over the same connection. The workload posts its verdict there over TLS, to a certificate made for that run, with a token it received on stdin. No address of the site is reachable from the host. |
+| BMC | Redfish to the BMC's own endpoint, or to the Device's `bmc.gateway` when it names one. TLS runs end to end and the client accepts only the approved BMC key. |
+
+Before the first commissioning:
+
+1. Authorize the site's public key for `root` on each enrolled server. The
+   server needs `/usr/bin/python3` (3.8 or later) and an sshd that allows TCP
+   forwarding.
+2. Approve each BMC's key as [BMC discovery](bmc-discovery.md) describes, and
+   put that same digest in the BMC Secret.
+
+The SSH key is `root` on every enrolled server. Use a key made for this site,
+and remove it from the hosts when the site is retired.
 
 ### The first commissioning powers the server off
 

@@ -10,7 +10,7 @@ operating system came back; a person checks that.
 The cell's site process runs the worker and journals five steps in its
 memory. It never repeats a step it may have sent. The site's endpoint is
 configured for one Device, named in `FLEET_HTTPS_BOOT_DEVICE`, and the
-worker refuses any other. A [hardware site](hardware-site.md) does not serve
+worker refuses any other. A [hardware cell](site-execution.md#hardware-cell-deployment) does not serve
 the diagnostic. A site that restarts mid-cycle forgets the journal: the
 operation ends `Failed` at its deadline, and a person restores the boot
 settings by hand, as described under [after a failure](#after-a-failure).

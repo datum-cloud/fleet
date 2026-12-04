@@ -70,7 +70,7 @@ Redfish, now runs on it.
 
 ### Where a site stores fences and its journal
 
-A site reached over the site API, the simulator or the hardware site, keeps
+The simulator, the site reached over the site API, keeps
 its store in its own memory and claims no volume. For each Device the store
 holds the highest fence the site has seen and the journal. It also holds per-operation
 records, such as boot admissions, and the site's copy of results.

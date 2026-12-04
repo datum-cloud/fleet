@@ -8,12 +8,9 @@ The workload uses every online logical CPU (it refuses restricted affinity), ver
 
 Drain outstanding commissioning work. Install both provider CRD schemas (`DeviceCommissioningPlan` and `DeviceCommissioning`) and deploy the manager and the site from the same revision as the workload below.
 
-The site that runs the workload is either of these, with the same enrollment, BMC credential files and SSH key:
+The site that runs the workload is a cell's site process in hardware mode, deployed from [`config/site/hardware`](../../config/site/hardware): `fleet-multiplane site` with `FLEET_SITE_PROVIDER=hardware`, `--config-file`, `--bmc-credential-dir` and `--ssh-key-file`. It receives the assignment as a handoff. Its ServiceAccount has the grants in [`config/site/identity/site.yaml`](../../config/site/identity/site.yaml): watch on its cell's handoffs, the handoff status write, and the leader Lease in its own namespace. See [hardware cell deployment](site-execution.md#hardware-cell-deployment).
 
-- The [hardware site](hardware-site.md) beside the coordinator, in a development environment.
-- A cell's site process in hardware mode, deployed from [`config/site/hardware`](../../config/site/hardware): `fleet-multiplane site` with `FLEET_SITE_PROVIDER=hardware`, `--config-file`, `--bmc-credential-dir` and `--ssh-key-file`. It receives the assignment as a handoff. Its ServiceAccount has the grants in [`config/site/identity/site.yaml`](../../config/site/identity/site.yaml): watch on its cell's handoffs, the handoff status write, and the leader Lease in its own namespace. See [hardware cell deployment](site-execution.md#hardware-cell-deployment).
-
-Before submitting, verify `/usr/bin/python3` (Python 3.8+) and the DMI product UUID on the host, and that the site can reach the host and its BMC as [the hardware site describes](hardware-site.md#how-it-reaches-a-server), or through the Device's [BMC gateway](site-execution.md#enrollment). Do not add a NetworkBoot offer, boot image, serial port or DHCP server for this method.
+Before submitting, verify `/usr/bin/python3` (Python 3.8+) and the DMI product UUID on the host, and that the site can reach the host and its BMC as [the hardware cell describes](site-execution.md#how-the-site-reaches-a-server): the BMC directly, or through the Device's [BMC gateway](site-execution.md#enrollment). Do not add a NetworkBoot offer, boot image, serial port or DHCP server for this method.
 
 On a cell that already runs the earlier commissioning dispatcher under kro, delete the dispatcher instance and its resource graph before you remove kro. If kro goes first, nothing is left to finish their deletion and they can stay terminating.
 
