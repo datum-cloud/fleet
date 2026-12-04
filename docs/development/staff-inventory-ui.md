@@ -1548,6 +1548,13 @@ the dialog with its error. A new assignment is named
 leaves out audiences that already hold the offering. The offering and audience
 are immutable and have no edit control. See [provider offerings](provider-offerings.md).
 
+Assignments are listed whenever any exist, including ones whose offering is
+gone (named by its resource name) and when offerings cannot be read. Deleting
+an offering first deletes its assignments, listed at delete time, so a later
+offering of the same name grants no old audience; its confirmation shows how
+many go with it. The first failed assignment delete stops it, keeps the
+offering, and keeps the dialog open with the error.
+
 ## Deliberate gaps and decisions
 
 | Interaction | Remaining boundary |
