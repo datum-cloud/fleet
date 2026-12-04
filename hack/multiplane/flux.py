@@ -304,7 +304,7 @@ def stage(args):
             if args.site != 'absent':
                 resources.insert(2, '../../config/multiplane/clusters/cell-site')
                 data.update(FLEET_SITE_IMAGE=env['siteImage'], FLEET_BOOT_SERVICE_IP=BOOT_SERVICE_IP,
-                            FLEET_SITE_DISPATCH='true' if args.site == 'dispatch' else 'false', FLEET_LOCAL_VM_ACCEL=harness.ACCEL,
+                            FLEET_SITE_DISPATCH=base64.b64encode(b'true' if args.site == 'dispatch' else b'false').decode(), FLEET_LOCAL_VM_ACCEL=harness.ACCEL,
                             # The central media service's certificate (public), so
                             # a Redfish site verifies it; empty where none runs.
                             FLEET_MEDIA_CA=env.get('mediaCA', ''),

@@ -124,7 +124,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check('hub environment beside the Karmada kubeconfig', 'name: fleet-environment\n  namespace: karmada-system' in hub1 and 'name: fleet-environment\n  namespace: flux-system' in hub1)
     check('stage dispatch revision', flux.stage(ns(revision=3, site='dispatch')) == 0)
     cell3 = render(3, 'cell')
-    check('dispatch revision carries the site', 'FLEET_SITE_DISPATCH: "true"' in cell3 and 'FLEET_SCOPED_ASSET' not in cell3
+    check('dispatch revision carries the site', 'FLEET_SITE_DISPATCH: dHJ1ZQ==' in cell3.replace('"', '') and 'FLEET_SCOPED_ASSET' not in cell3
           and 'path: ./config/site/services' in cell3 and ('FLEET_BOOT_SERVICE_IP: %s\n' % flux.BOOT_SERVICE_IP) in cell3.replace('"', ''))
     # Flux replaces an undefined variable with an empty string, which would give
     # the boot Service a random ClusterIP: every substituted variable must be defined.
@@ -136,7 +136,7 @@ with tempfile.TemporaryDirectory() as tmp:
             used |= set(re.findall(r'\$\{(FLEET_[A-Z_]+)\}', f.read_text()))
     check('substituted variables defined', used and used <= env_keys, str(sorted(used - env_keys)))
     check('site accelerator is the run parameter, TCG by default', 'FLEET_LOCAL_VM_ACCEL: tcg\n' in cell3.replace('"', ''))
-    check('stage off revision', flux.stage(ns(revision=2, site='off')) == 0 and 'FLEET_SITE_DISPATCH: "false"' in render(2, 'cell'))
+    check('stage off revision', flux.stage(ns(revision=2, site='off')) == 0 and 'FLEET_SITE_DISPATCH: ZmFsc2U=' in render(2, 'cell').replace('"', ''))
     def declared(rev):
         found = re.search(r'^  FLEET_SITE_DELIVERY_METHODS: "?([A-Za-z0-9+/=]+)"?$', render(rev, 'cell'), re.M)
         return found and base64.b64decode(found.group(1)).decode()

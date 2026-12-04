@@ -1,7 +1,7 @@
 import type { List, ObjectMeta } from '../../../shared/fleet-api';
-import { PLUGIN_ID, PROVIDER_PROJECT, proxyFetch, type ApiError } from './api';
+import { PLUGIN_ID, PROVIDER_PROJECT, platformFetch, proxyFetch, type ApiError } from './api';
 import type { MachineCapacity } from '../types';
-import { useMutation, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
+import { useMutation, useQueries, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
 
 const CATALOG_API = '/apis/services.miloapis.com/v1alpha1';
 const METAL_API = '/apis/metal.datumapis.com/v1alpha1';
@@ -46,6 +46,27 @@ export function activeCustomers(consumers: ServiceConsumer[]): string[] {
 
 export async function customerProjects(): Promise<string[]> {
   return USE_FIXTURES ? [] : activeCustomers(await listAll<ServiceConsumer>(`${CATALOG_API}/serviceconsumers`));
+}
+
+/** A project's display name, or its resource name when it records none. */
+export function projectLabel(project: { metadata: ObjectMeta }): string {
+  const annotations = project.metadata.annotations;
+  return annotations?.['kubernetes.io/display-name']?.trim() || annotations?.['kubernetes.io/description']?.trim() || project.metadata.name;
+}
+
+async function fetchProjectLabel(name: string): Promise<string> {
+  if (USE_FIXTURES) return name;
+  return projectLabel(await platformFetch<{ metadata: ObjectMeta }>(`/apis/${PROJECT_GROUP}/v1alpha1/projects/${encodeURIComponent(name)}`));
+}
+
+/** Display names for the projects, by resource name. A project that cannot be read keeps its resource name. */
+export function useProjectLabels(names: (string | undefined)[]): (name: string) => string {
+  const unique = [...new Set(names.filter((name): name is string => !!name))].sort();
+  const results = useQueries({
+    queries: unique.map((name) => ({ queryKey: [PLUGIN_ID, 'project-label', name], queryFn: () => fetchProjectLabel(name), staleTime: 5 * 60_000, retry: false })),
+  });
+  const labels = new Map(unique.map((name, index) => [name, results[index]?.data]));
+  return (name) => labels.get(name) ?? name;
 }
 
 export interface AllocationRecord {

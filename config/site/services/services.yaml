@@ -41,12 +41,11 @@ metadata:
   namespace: fleet-site
 binaryData:
   methods: ${FLEET_SITE_DELIVERY_METHODS}
-data:
   # Whether the site process starts delivered assignments. It watches the
   # mounted file, so a change takes effect without a restart, once the
   # kubelet refreshes the volume. It is false only while the
   # acceptance proves delivery before any effect can start.
-  dispatch: "${FLEET_SITE_DISPATCH}"
+  dispatch: ${FLEET_SITE_DISPATCH}
 ---
 apiVersion: apps/v1
 kind: Deployment

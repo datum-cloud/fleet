@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { activeCustomers, reserveCapacity, withBinding } from './reservation';
+import { activeCustomers, projectLabel, reserveCapacity, withBinding } from './reservation';
 import { PROVIDER_PROJECT } from './api';
 import { FIXTURE_CAPACITIES } from './fixtures';
 import { toMachineCapacity } from '../types';
@@ -23,6 +23,13 @@ describe('capacity reservation view', () => {
         { ...consumer, spec: { ...consumer.spec, consumerProjectRef: { name: PROVIDER_PROJECT } } },
       ])
     ).toEqual(['customer']);
+  });
+
+  it('labels a project by its display name, then its description, then its name', () => {
+    const project = (annotations?: Record<string, string>) => ({ metadata: { name: 'project-abc12', annotations } });
+    expect(projectLabel(project({ 'kubernetes.io/display-name': 'Acme', 'kubernetes.io/description': 'Older' }))).toBe('Acme');
+    expect(projectLabel(project({ 'kubernetes.io/display-name': ' ', 'kubernetes.io/description': 'Older' }))).toBe('Older');
+    expect(projectLabel(project())).toBe('project-abc12');
   });
 
   it('reads the reservation from the capacity', () => {

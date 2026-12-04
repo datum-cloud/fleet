@@ -65,7 +65,12 @@ export async function proxyFetch<T>(
   path: string,
   init: { method?: string; body?: unknown; contentType?: string } = {}
 ): Promise<T> {
-  const url = `/api/internal${getProjectScopedBase(projectName)}${path}`;
+  return platformFetch<T>(`${getProjectScopedBase(projectName)}${path}`, init);
+}
+
+/** Reads the platform API itself, outside any project's control plane. */
+export async function platformFetch<T>(path: string, init: { method?: string; body?: unknown; contentType?: string } = {}): Promise<T> {
+  const url = `/api/internal${path}`;
   const res = await fetch(url, {
     method: init.method ?? 'GET',
     headers: {
