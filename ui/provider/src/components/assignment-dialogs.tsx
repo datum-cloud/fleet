@@ -1,5 +1,5 @@
 import type { AssignmentRow } from './assignment-table';
-import { keepOpen } from './offering-dialog';
+import { keepOpen, RevalidateAfterSubmit } from './offering-dialog';
 import type { ShownOffering } from './offering-table';
 import { PLUGIN_ID, PROVIDER_PROJECT, useCreateOfferingAssignment, usePatchOfferingAssignment } from '../lib/api';
 import {
@@ -12,7 +12,7 @@ import {
   statePatch,
   toRawAssignment,
 } from '../lib/offerings';
-import { customerProjects, useProjectLabels } from '../lib/reservation';
+import { customerProjects, useProjectLabelState } from '../lib/reservation';
 import type { OfferingAssignment } from '../types';
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
 import { Checkbox } from '@datum-cloud/datum-ui/checkbox';
@@ -89,7 +89,9 @@ export function AddAssignmentDialog({
   onClose: () => void;
 }) {
   const projects = useQuery({ queryKey: [PLUGIN_ID, 'metal-customers', PROVIDER_PROJECT], queryFn: customerProjects, enabled: !!offering, retry: false });
-  const label = useProjectLabels(projects.data ?? []);
+  // Projects are listed once their labels answer, so names do not change under the pointer.
+  const { label, pending } = useProjectLabelState(projects.data ?? []);
+  const loading = projects.isPending || pending;
   const mutation = useCreateOfferingAssignment();
   const taken = new Set(assignments.filter((a) => a.offering === offering?.name).map((a) => audienceValue(a.audience)));
   const choices = [...(projects.data ?? [])].filter((name) => !taken.has(name)).sort((a, b) => label(a).localeCompare(label(b)));
@@ -115,11 +117,12 @@ export function AddAssignmentDialog({
         submitTextLoading="Assigning..."
         className={DIALOG_CLASS}>
         <div className="space-y-4 px-5" data-testid="fleet-plugin-assignment-form">
+          <RevalidateAfterSubmit />
           <ErrorAlert error={mutation.error ?? projects.error} />
           <Form.Field name="audience" label="Project" required>
-            <Form.Select placeholder={projects.isPending ? 'Loading…' : 'Choose who gets it'}>
+            <Form.Select placeholder={loading ? 'Loading…' : 'Choose who gets it'}>
               {!taken.has(ALL_CONSUMERS) && <Form.SelectItem value={ALL_CONSUMERS}>{ALL_CONSUMERS_LABEL}</Form.SelectItem>}
-              {choices.map((name) => (
+              {!loading && choices.map((name) => (
                 <Form.SelectItem key={name} value={name}>
                   {label(name)}
                 </Form.SelectItem>
@@ -169,6 +172,7 @@ export function AssignmentProfilesDialog({
         submitTextLoading="Saving..."
         className={DIALOG_CLASS}>
         <div className="space-y-4 px-5" data-testid="fleet-plugin-assignment-profiles-form">
+          <RevalidateAfterSubmit />
           <ErrorAlert error={mutation.error} />
           {assignment && <ProfileFields supported={supported} selected={selected} />}
         </div>

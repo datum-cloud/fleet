@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { activeCustomers, projectLabel, reserveCapacity, withBinding } from './reservation';
+import { activeCustomers, projectLabel, reservationActions, reserveCapacity, withBinding } from './reservation';
+import { capacityState } from './capacity-state';
 import { PROVIDER_PROJECT } from './api';
 import { FIXTURE_CAPACITIES } from './fixtures';
 import { toMachineCapacity } from '../types';
@@ -77,5 +78,41 @@ describe('capacity reservation view', () => {
     expect(reserve).toMatchObject({ method: 'PATCH', headers: { 'Content-Type': 'application/merge-patch+json' } });
     expect(JSON.parse(reserve.body as string)).toEqual({ spec: { reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'customer' } } });
     expect(JSON.parse(clear.body as string)).toEqual({ spec: { reservedFor: null } });
+  });
+});
+
+describe('reservationActions', () => {
+  const T = (reason: string) => ({ state: 'True' as const, reason });
+  const F = (reason: string, message?: string) => ({ state: 'False' as const, reason, message });
+  const ready = { allocationPolicy: 'Enabled', prepared: T('Commissioned'), healthy: T('EvidenceCurrent'), available: T('Available') };
+  const held = { ...ready, available: F('Held', 'the holder is Allocation') };
+  const actions = (capacity: Parameters<typeof capacityState>[0] & { reservedFor?: string; machine?: string; machineProject?: string }) => reservationActions(capacity, capacityState(capacity));
+
+  it('offers Reserve on a free or disabled server, for any project', () => {
+    expect(actions(ready)).toEqual({ reserve: true, change: false, release: false });
+    expect(actions({ ...ready, available: F('AllocationDisabled') })).toEqual({ reserve: true, change: false, release: false });
+  });
+
+  it.each([
+    ['unhealthy', { ...ready, healthy: F('DiscoveryNotCurrent'), available: F('NotHealthy') }, /^Unhealthy: /],
+    ['not ready', { ...ready, prepared: F('NotCommissioned'), healthy: F('NotPrepared'), available: F('NotHealthy') }, /^Not ready: /],
+    ['retired', { ...ready, available: F('DeviceNotActive') }, /^Not active: /],
+    ['unknown', { allocationPolicy: 'Disabled' }, /^Unknown: /],
+  ])('does not offer Reserve on a server that is %s, and says why', (_, capacity, why) => {
+    const result = actions(capacity);
+    expect(result).toMatchObject({ reserve: false, change: false, release: false });
+    expect(result.blocked).toMatch(why);
+  });
+
+  it('reserves a server in use only for the project whose Machine uses it', () => {
+    expect(actions({ ...held, machine: 'example-db', machineProject: 'example-project-a' })).toEqual({ reserve: true, change: false, release: false, only: 'example-project-a' });
+    // An allocation whose Machine cannot be named blocks reserving.
+    expect(actions(held)).toMatchObject({ reserve: false, blocked: 'In use by a Machine that could not be read.' });
+  });
+
+  it('offers Change and Release on a reserved server, and only Release while a Machine uses it', () => {
+    expect(actions({ ...ready, reservedFor: 'example-project-b' })).toEqual({ reserve: false, change: true, release: true });
+    expect(actions({ ...held, reservedFor: 'example-project-b', machine: 'example-db', machineProject: 'example-project-a' })).toEqual({ reserve: false, change: false, release: true, blocked: 'In use by example-db.' });
+    expect(actions({ ...ready, healthy: F('IdentityChanged'), available: F('NotHealthy'), reservedFor: 'example-project-b' })).toMatchObject({ reserve: false, change: false, release: true });
   });
 });

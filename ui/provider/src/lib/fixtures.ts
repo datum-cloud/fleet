@@ -5,19 +5,24 @@ import type { RawMachineCapacity, RawMachineOffering, RawMachineOfferingAssignme
 
 // Synthetic MachineCapacities used while the Fleet API cannot be read
 // (VITE_FLEET_FIXTURES=true). The namespace, pool label and provider come from
-// config/standalone/fixtures.yaml, and the hardware and conditions are what
-// Fleet's standalone runner writes (internal/standalone/runner.go): one
-// capacity free, one allocated, and one just enrolled with nothing observed.
+// config/standalone/fixtures.yaml, and the conditions are the ones Fleet's
+// capacity projector writes (internal/custody/capacity.go), so every state
+// the Capacity tab names appears: free, in use (one with stale evidence),
+// reserved, unhealthy, not commissioned, disabled, releasing, and one just
+// enrolled with nothing observed.
 
 const NAMESPACE = 'fleet-provider';
-const LABELS = { 'fleet.datumapis.com/capacity-pool': 'central-metal' };
+const POOL = 'fleet.datumapis.com/capacity-pool';
+const LABELS = { [POOL]: 'central-metal' };
+const EDGE = { [POOL]: 'edge-metal' };
 
-function spec(device: string, allocationPolicy: RawMachineCapacity['spec']['allocationPolicy']): RawMachineCapacity['spec'] {
+function spec(device: string, allocationPolicy: RawMachineCapacity['spec']['allocationPolicy'], reservedFor?: string): RawMachineCapacity['spec'] {
   return {
     deviceRef: { name: device },
     allocationPolicy,
     cleaningPolicyRef: { name: 'synthetic-tenant-reuse-v1' },
     reclaimPolicy: 'Retain',
+    ...(reservedFor && { reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: reservedFor } }),
   };
 }
 
@@ -26,32 +31,49 @@ const HARDWARE = {
   memory: { capacity: '128Gi' },
 };
 
-const EVIDENCE_CURRENT = [
-  { type: 'Prepared', status: 'True', reason: 'SyntheticEvidence' },
-  { type: 'Healthy', status: 'True', reason: 'SyntheticEvidence' },
-] as const;
+type Status = 'True' | 'False' | 'Unknown';
+const c = (type: string, status: Status, reason: string, message?: string) => ({ type, status, reason, ...(message && { message }) });
+const PREPARED = c('Prepared', 'True', 'Commissioned', 'the server passed commissioning under the current plan');
+const HEALTHY = c('Healthy', 'True', 'EvidenceCurrent', 'commissioning and discovery evidence are current');
+const NOT_HEALTHY = c('Available', 'False', 'NotHealthy', 'the server is not healthy');
+const held = (holder: string) => c('Available', 'False', 'Held', `the holder is ${holder}`);
+
+function capacity(name: string, device: string, labels: Record<string, string>, capacitySpec: RawMachineCapacity['spec'], conditions?: ReturnType<typeof c>[]): RawMachineCapacity {
+  return { metadata: { name, namespace: NAMESPACE, labels }, spec: capacitySpec, ...(conditions && { status: { hardware: HARDWARE, conditions } }) };
+}
+
+/** Consumer projects in fixture mode. */
+export const FIXTURE_PROJECTS = ['example-project-a', 'example-project-b'];
 
 export const FIXTURE_CAPACITIES: RawMachineCapacity[] = [
-  {
-    metadata: { name: 'central1-baremetal-01', namespace: NAMESPACE, labels: LABELS },
-    spec: spec('synthetic-device-central-01', 'Enabled'),
-    status: {
-      hardware: HARDWARE,
-      conditions: [...EVIDENCE_CURRENT, { type: 'Available', status: 'True', reason: 'SyntheticEvidence' }],
-    },
+  capacity('central1-baremetal-01', 'synthetic-device-central-01', LABELS, spec('synthetic-device-central-01', 'Enabled'), [PREPARED, HEALTHY, c('Available', 'True', 'Available', 'the server can be allocated')]),
+  capacity('central1-baremetal-02', 'synthetic-device-central-02', LABELS, spec('synthetic-device-central-02', 'Enabled'), [PREPARED, HEALTHY, held('Allocation')]),
+  { metadata: { name: 'central1-baremetal-03', namespace: NAMESPACE, labels: LABELS }, spec: spec('synthetic-device-central-03', 'Disabled') },
+  capacity('central1-baremetal-04', 'synthetic-device-central-04', LABELS, spec('synthetic-device-central-04', 'Enabled', 'example-project-b'), [PREPARED, HEALTHY, c('Available', 'True', 'Available', 'the server can be allocated')]),
+  capacity('central1-baremetal-05', 'synthetic-device-central-05', LABELS, spec('synthetic-device-central-05', 'Enabled'), [PREPARED, c('Healthy', 'False', 'DiscoveryNotCurrent', 'discovery evidence is missing or old'), NOT_HEALTHY]),
+  capacity('central1-baremetal-06', 'synthetic-device-central-06', LABELS, spec('synthetic-device-central-06', 'Disabled'), [c('Prepared', 'False', 'NotCommissioned', 'no commissioning has succeeded'), c('Healthy', 'False', 'NotPrepared', 'the server is not prepared'), NOT_HEALTHY]),
+  capacity('central1-baremetal-07', 'synthetic-device-central-07', LABELS, spec('synthetic-device-central-07', 'Disabled'), [PREPARED, HEALTHY, c('Available', 'False', 'AllocationDisabled', 'the allocation policy is not enabled')]),
+  capacity('central1-baremetal-08', 'synthetic-device-central-08', LABELS, spec('synthetic-device-central-08', 'Enabled'), [PREPARED, HEALTHY, held('Release')]),
+  capacity('edge1-baremetal-01', 'synthetic-device-edge-01', EDGE, spec('synthetic-device-edge-01', 'Enabled'), [PREPARED, HEALTHY, c('Available', 'True', 'Available', 'the server can be allocated')]),
+  // In use while its discovery evidence went stale.
+  capacity('edge1-baremetal-02', 'synthetic-device-edge-02', EDGE, spec('synthetic-device-edge-02', 'Enabled', 'example-project-a'), [PREPARED, c('Healthy', 'False', 'DiscoveryNotCurrent', 'discovery evidence is missing or old'), held('Allocation')]),
+];
+
+const allocation = (name: string, capacityName: string, device: string, project: string, machine: string) => ({
+  metadata: { name, namespace: NAMESPACE },
+  spec: {
+    consumerRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: project },
+    machineCapacityRef: { namespace: NAMESPACE, name: capacityName },
+    deviceRef: { name: device },
+    machineRef: { namespace: 'default', name: machine },
   },
-  {
-    metadata: { name: 'central1-baremetal-02', namespace: NAMESPACE, labels: LABELS },
-    spec: spec('synthetic-device-central-02', 'Enabled'),
-    status: {
-      hardware: HARDWARE,
-      conditions: [...EVIDENCE_CURRENT, { type: 'Available', status: 'False', reason: 'Allocated' }],
-    },
-  },
-  {
-    metadata: { name: 'central1-baremetal-03', namespace: NAMESPACE, labels: LABELS },
-    spec: spec('synthetic-device-central-03', 'Disabled'),
-  },
+  status: { phase: 'Active' },
+});
+
+/** The MachineAllocations that bind fixture Machines to the in-use fixture capacity. */
+export const FIXTURE_ALLOCATIONS = [
+  allocation('example-allocation-1', 'central1-baremetal-02', 'synthetic-device-central-02', 'example-project-b', 'example-web-01'),
+  allocation('example-allocation-2', 'edge1-baremetal-02', 'synthetic-device-edge-02', 'example-project-a', 'example-db-01'),
 ];
 
 // Created capacity is kept in memory until the page reloads. A new record

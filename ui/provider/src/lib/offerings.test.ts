@@ -1,4 +1,4 @@
-import { FIXTURE_ASSIGNMENTS, FIXTURE_OFFERINGS } from './fixtures';
+import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_OFFERINGS } from './fixtures';
 import {
   ALL_CONSUMERS,
   accessLabel,
@@ -7,6 +7,8 @@ import {
   audienceFromValue,
   audienceLabel,
   audienceValue,
+  freeLabel,
+  poolCounts,
   offeringPatch,
   offeringProfilesLabel,
   profileRestrictionLabel,
@@ -17,7 +19,7 @@ import {
   toRawAssignment,
   toRawMachineOffering,
 } from './offerings';
-import { toMachineOffering, toOfferingAssignment, type OfferingAssignment } from '../types';
+import { toMachineCapacity, toMachineOffering, toOfferingAssignment, type OfferingAssignment } from '../types';
 import { describe, expect, it } from 'vitest';
 
 const POOL = 'fleet.datumapis.com/capacity-pool';
@@ -62,9 +64,10 @@ describe('labels', () => {
   it("summarizes an offering's profiles and access", () => {
     expect(offeringProfilesLabel({ allowedProfiles: ['a', 'b'], customProfiles: false })).toBe('a, b');
     expect(offeringProfilesLabel({ allowedProfiles: [], customProfiles: true })).toBe('None + custom');
-    expect(accessLabel({ powerControl: true, consoleModes: [] })).toBe('Power');
-    expect(accessLabel({ powerControl: true, consoleModes: ['serial'] })).toBe('Power · Console: serial');
-    expect(accessLabel({ powerControl: false, consoleModes: [] })).toBe('—');
+    expect(accessLabel({ powerControl: true, consoleModes: [] })).toBe('Power on/off');
+    expect(accessLabel({ powerControl: true, consoleModes: ['serial'] })).toBe('Power on/off · serial console');
+    // Nothing consumers may do reads as nothing, not a dash.
+    expect(accessLabel({ powerControl: false, consoleModes: [] })).toBe('');
   });
 
   it('orders assignments by offering, all consumers first, then project label', () => {
@@ -80,44 +83,52 @@ describe('labels', () => {
 });
 
 describe('assignmentStatus', () => {
-  it('reads a delivered assignment as Published with its counts', () => {
+  it('reads a delivered assignment as published to its projects, with the condition last', () => {
     expect(assignmentStatus(assignment())).toEqual({
       type: 'success',
-      label: 'Published · 3/3',
+      label: 'Published to 3 projects',
       reason: 'Every eligible project holds the granted class and profiles.',
+      raw: 'Published True (Published)',
     });
+    expect(assignmentStatus(assignment({ delivery: { eligible: 1, published: 1 } })).label).toBe('Published to 1 project');
+    expect(assignmentStatus(assignment({ delivery: undefined })).label).toBe('Published');
   });
 
   it('never reads unreported status as delivered', () => {
     const status = assignmentStatus(
       assignment({ observedGeneration: undefined, delivery: undefined, accepted: { state: 'Unknown' }, revoked: { state: 'Unknown' }, published: { state: 'Unknown' } })
     );
-    expect(status).toMatchObject({ type: 'muted', label: 'Not evaluated' });
+    expect(status).toMatchObject({ type: 'muted', label: 'Not checked yet' });
   });
 
   it('marks status from an earlier generation as updating', () => {
     expect(assignmentStatus(assignment({ generation: 2, observedGeneration: 1 }))).toMatchObject({ type: 'muted', label: 'Updating' });
   });
 
-  it('puts a rejection first, with its message as the reason', () => {
+  it.each([
+    ['OfferingNotFound', 'Not published: offering missing'],
+    ['InvalidMode', 'Not published: invalid profile choice'],
+    ['ProfileNotOffered', 'Not published: profiles not offered'],
+  ])('puts a rejection first, in words, with its message and condition (%s)', (reason, label) => {
     const status = assignmentStatus(
-      assignment({ accepted: { state: 'False', reason: 'ProfileNotOffered', message: 'The offering does not support: large.' }, published: { state: 'False', reason: 'PublicationPending' } })
+      assignment({ accepted: { state: 'False', reason, message: 'Fleet message.' }, published: { state: 'False', reason: 'PublicationPending' } })
     );
-    expect(status).toEqual({ type: 'danger', label: 'Rejected', reason: 'The offering does not support: large.' });
+    expect(status).toEqual({ type: 'danger', label, reason: 'Fleet message.', raw: `Accepted False (${reason})` });
   });
 
-  it('reads a suspended assignment as quietly revoked, and any other revocation as a warning', () => {
+  it('reads a suspended assignment as Suspended, and any other revocation as not published', () => {
     const suspended = assignmentStatus(assignment({ state: 'Suspended', revoked: { state: 'True', reason: 'Suspended', message: 'The assignment is suspended.' } }));
-    expect(suspended).toEqual({ type: 'muted', label: 'Revoked', reason: 'The assignment is suspended.' });
+    expect(suspended).toEqual({ type: 'muted', label: 'Suspended', reason: 'The assignment is suspended.', raw: 'Revoked True (Suspended)' });
     const empty = assignmentStatus(assignment({ revoked: { state: 'True', reason: 'NoPermittedProfiles' } }));
-    expect(empty).toEqual({ type: 'warning', label: 'Revoked', reason: 'NoPermittedProfiles' });
+    expect(empty).toEqual({ type: 'warning', label: 'Not published: no offered profiles', reason: 'NoPermittedProfiles', raw: 'Revoked True (NoPermittedProfiles)' });
   });
 
   it('tells pending, conflicting and audience-less delivery apart', () => {
     const published = (reason: string) => assignment({ delivery: { eligible: 3, published: 1 }, published: { state: 'False', reason, message: `${reason} message` } });
-    expect(assignmentStatus(published('PublicationPending'))).toEqual({ type: 'warning', label: 'Pending · 1/3', reason: 'PublicationPending message' });
-    expect(assignmentStatus(published('PublicationConflict'))).toEqual({ type: 'danger', label: 'Conflict · 1/3', reason: 'PublicationConflict message' });
-    expect(assignmentStatus(published('NoEligibleProjects'))).toMatchObject({ type: 'muted', label: 'No projects' });
+    expect(assignmentStatus(published('PublicationPending'))).toEqual({ type: 'warning', label: 'Publishing: 1 of 3 projects', reason: 'PublicationPending message', raw: 'Published False (PublicationPending)' });
+    expect(assignmentStatus(published('PublicationConflict'))).toMatchObject({ type: 'danger', label: 'Not published: name conflict', reason: 'PublicationConflict message' });
+    expect(assignmentStatus(published('NoEligibleProjects'))).toMatchObject({ type: 'muted', label: 'Not published: no consumer projects' });
+    expect(assignmentStatus(published('SomethingNew'))).toMatchObject({ type: 'warning', label: 'Not published: SomethingNew' });
   });
 
   it('reads unknown delivery as Unknown', () => {
@@ -125,11 +136,23 @@ describe('assignmentStatus', () => {
       type: 'muted',
       label: 'Unknown',
       reason: 'The catalog could not be read in: project-a.',
+      raw: 'Published Unknown (DeliveryUnknown)',
     });
   });
 
   it('reads the fixture assignments', () => {
-    expect(FIXTURE_ASSIGNMENTS.map((raw) => assignmentStatus(toOfferingAssignment(raw)).label)).toEqual(['Published · 2/2', 'Revoked']);
+    expect(FIXTURE_ASSIGNMENTS.map((raw) => assignmentStatus(toOfferingAssignment(raw)).label)).toEqual(['Published to 2 projects', 'Suspended']);
+  });
+});
+
+describe('poolCounts', () => {
+  it('counts free servers in the pool, reserved ones included, from the shared state vocabulary', () => {
+    const capacities = FIXTURE_CAPACITIES.map(toMachineCapacity);
+    const counts = poolCounts(capacities, 'fleet-provider', 'central-metal');
+    expect(counts).toEqual({ total: 8, available: 1, reserved: 1 });
+    expect(freeLabel(counts)).toBe('2 of 8 free');
+    expect(freeLabel(poolCounts(capacities, 'fleet-provider', 'edge-metal'))).toBe('1 of 2 free');
+    expect(freeLabel(poolCounts(capacities, 'other', 'central-metal'))).toBe('0 of 0 free');
   });
 });
 

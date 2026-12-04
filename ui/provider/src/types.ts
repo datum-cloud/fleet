@@ -27,6 +27,7 @@ export type ConditionState = 'True' | 'False' | 'Unknown';
 export interface ConditionSummary {
   state: ConditionState;
   reason?: string;
+  message?: string;
 }
 
 export interface MachineCapacity {
@@ -65,7 +66,7 @@ export interface CapacityRow extends MachineCapacity {
 // An absent condition means Unknown under the status contract.
 function summarize(conditions: Condition[], type: string): ConditionSummary {
   const c = findCondition(conditions, type);
-  return { state: c?.status ?? 'Unknown', reason: c?.reason };
+  return { state: c?.status ?? 'Unknown', reason: c?.reason, message: c?.message };
 }
 
 function cpuSummary(cpu: NonNullable<NonNullable<RawMachineCapacity['status']>['hardware']>['cpu']) {
@@ -73,23 +74,6 @@ function cpuSummary(cpu: NonNullable<NonNullable<RawMachineCapacity['status']>['
   const threads = cpu.threads !== undefined ? ` / ${cpu.threads} threads` : '';
   const arch = cpu.architecture ? ` · ${cpu.architecture}` : '';
   return `${cpu.cores} cores${threads}${arch}`;
-}
-
-export type CapacityState = 'Available' | 'Allocated' | 'Disabled' | 'Unhealthy' | 'Unavailable' | 'Unknown';
-
-/**
- * One word for what an operator scans for. Healthy=False is a problem even on
- * Disabled capacity; Disabled capacity is otherwise expected to be idle.
- * Enabled capacity reads Available only when Fleet reports all three
- * conditions True; anything unreported reads Unknown, never free.
- */
-export function capacityState(capacity: Pick<MachineCapacity, 'allocationPolicy' | 'prepared' | 'healthy' | 'available'>): CapacityState {
-  const { prepared, healthy, available } = capacity;
-  if (healthy.state === 'False') return 'Unhealthy';
-  if (capacity.allocationPolicy === 'Disabled') return 'Disabled';
-  if (available.state === 'False') return available.reason === 'Allocated' ? 'Allocated' : 'Unavailable';
-  if (available.state === 'True' && prepared.state === 'True' && healthy.state === 'True') return 'Available';
-  return 'Unknown';
 }
 
 export function toMachineCapacity(raw: RawMachineCapacity): MachineCapacity {

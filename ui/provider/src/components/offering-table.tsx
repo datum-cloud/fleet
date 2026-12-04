@@ -2,8 +2,8 @@ import { Button } from '@datum-cloud/datum-ui/button';
 import { DeleteButton } from './delete-dialog';
 import { SEARCH_MIN_ROWS } from './fleet-page';
 import { collidingLabels, distinctLabel } from '../lib/display-names';
-import { accessLabel, offeringProfilesLabel } from '../lib/offerings';
-import { capacityState, selectsBeyondPool, type MachineCapacity, type MachineOffering } from '../types';
+import { accessLabel, freeLabel, offeringProfilesLabel, poolCounts } from '../lib/offerings';
+import { selectsBeyondPool, type MachineCapacity, type MachineOffering } from '../types';
 import { DataTable, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
@@ -39,9 +39,9 @@ function NameCell({ offering }: { offering: ShownOffering }) {
   );
 }
 
-// The pool the offering selects, with "available / in pool" from live
-// capacity, linked to the Capacity tab filtered to that pool. Amber when
-// nothing in the pool is available, "?" when capacity cannot be read.
+// The pool the offering selects, with "n of m free" from live capacity,
+// linked to the Capacity tab filtered to that pool. Amber when nothing in
+// the pool is free, "?" when capacity cannot be read.
 function PoolCell({ offering, capacities }: { offering: MachineOffering; capacities: OfferingCapacities }) {
   const { slug } = useParams();
   const { capacityNamespace: namespace, capacityPool: pool } = offering;
@@ -54,15 +54,16 @@ function PoolCell({ offering, capacities }: { offering: MachineOffering; capacit
       <Muted>—</Muted>
     );
   }
-  const inPool = Array.isArray(capacities) ? capacities.filter((c) => c.namespace === namespace && c.pool === pool) : undefined;
-  const available = inPool?.filter((c) => capacityState(c) === 'Available').length;
-  const counts = capacities === 'unknown' ? '?' : inPool ? `${available}/${inPool.length}` : undefined;
-  const title = capacities === 'unknown' ? `Capacity in ${namespace} could not be read` : inPool ? `${available} available of ${inPool.length} in pool ${pool} (${namespace})` : undefined;
-  const attention = capacities === 'unknown' || available === 0 ? 'unavailable' : undefined;
+  const counts = Array.isArray(capacities) ? poolCounts(capacities, namespace, pool) : undefined;
+  const text = capacities === 'unknown' ? '?' : counts ? freeLabel(counts) : undefined;
+  const title = capacities === 'unknown'
+    ? `Capacity in ${namespace} could not be read`
+    : counts ? `${counts.available} available and ${counts.reserved} reserved of ${counts.total} in pool ${pool} (${namespace})` : undefined;
+  const attention = capacities === 'unknown' || (counts && counts.available + counts.reserved === 0) ? 'unavailable' : undefined;
   return (
     <Tooltip message={title} hidden={!title}>
       <Link className="fleet-link" to={`/plugins/${slug}?${new URLSearchParams({ namespace, pool })}`} aria-label={title ? `${pool}: ${title}` : pool}>
-        {pool}{counts && <> · <span className="fleet-state" data-attention={attention}>{counts}</span></>}
+        {pool}{text && <> · <span className="fleet-state" data-attention={attention}>{text}</span></>}
       </Link>
     </Tooltip>
   );

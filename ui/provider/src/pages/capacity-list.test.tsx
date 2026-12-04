@@ -7,7 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { openSelect } from '../test/field-select';
+import { chooseValue, openSelect, selectOptions } from '../test/field-select';
 
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof api>('../lib/api');
@@ -28,8 +28,24 @@ function mockDelete(hook: unknown, result: { error?: unknown } = {}) {
   } as never);
 }
 
+/** Opens a row's menu and chooses one of its actions. */
+async function rowAction(name: string, action: string) {
+  fireEvent.click(await screen.findByRole('button', { name: `Actions for ${name}` }));
+  fireEvent.click(await screen.findByRole('button', { name: action }));
+}
+
+/** The actions a row's menu lists; the menu is closed again. */
+async function menuActions(name: string): Promise<string[]> {
+  fireEvent.click(await screen.findByRole('button', { name: `Actions for ${name}` }));
+  const panel = await screen.findByRole('dialog');
+  const actions = within(panel).getAllByRole('button').map((button) => button.textContent ?? '');
+  fireEvent.keyDown(panel, { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  return actions;
+}
+
 async function confirmDelete(name: string, typed = name) {
-  fireEvent.click(screen.getByRole('button', { name: `Delete ${name}` }));
+  await rowAction(name, 'Delete…');
   const form = await screen.findByTestId('fleet-plugin-delete-form');
   fireEvent.change(form.querySelector('input[name="confirm"]') as HTMLInputElement, {
     target: { value: typed },
@@ -97,7 +113,7 @@ describe('CapacityList', () => {
   it('counts each list on its tab, with ? for an unreadable one and none while loading', () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
     renderPage();
-    expect(screen.getByRole('tab', { name: /^Capacity/ })).toHaveTextContent('Capacity3');
+    expect(screen.getByRole('tab', { name: /^Capacity/ })).toHaveTextContent('Capacity10');
     expect(screen.getByRole('tab', { name: /^Profiles/ })).toHaveTextContent('Profiles1');
     expect(screen.getByRole('tab', { name: /^Offerings/ })).toHaveTextContent('Offerings?');
     expect(screen.getByRole('tab', { name: /^Inventory/ })).toHaveTextContent(/^Inventory$/);
@@ -113,15 +129,41 @@ describe('CapacityList', () => {
     expect(screen.getByRole('tab', { name: /^Capacity/ })).toHaveTextContent('Capacity?');
   });
 
-  it('shows search only for a list long enough to need it', () => {
+  it('searches and filters by project, pool and state, keeping the filters in the address', async () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
-    const { unmount } = renderPage();
-    expect(screen.queryByPlaceholderText('Search machine capacity')).toBeNull();
-    unmount();
-    const many = Array.from({ length: 10 }, (_, i) => ({ ...toMachineCapacity(FIXTURE_CAPACITIES[0]), name: `capacity-${i}` }));
-    mockResult({ data: many });
     renderPage();
-    expect(screen.getByPlaceholderText('Search machine capacity')).toBeInTheDocument();
+    const table = screen.getByTestId('fleet-plugin-capacity-table');
+    expect(within(table).getAllByRole('row')).toHaveLength(11);
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: 'edge1' } });
+    expect(within(table).getAllByRole('row')).toHaveLength(3);
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: '' } });
+    chooseValue(screen.getByRole('combobox', { name: 'Filter by state' }), 'unhealthy');
+    expect(within(table).getAllByRole('row')).toHaveLength(2);
+    expect(within(table).getByText('central1-baremetal-05')).toBeInTheDocument();
+    chooseValue(screen.getByRole('combobox', { name: 'Filter by state' }), '');
+    chooseValue(screen.getByRole('combobox', { name: 'Filter by pool' }), 'edge-metal');
+    expect(within(table).getAllByRole('row')).toHaveLength(3);
+    // Allocations are unreadable here, so a project matches by its reservations.
+    chooseValue(screen.getByRole('combobox', { name: 'Filter by pool' }), '');
+    expect(selectOptions(screen.getByRole('combobox', { name: 'Filter by project' })).map((o) => o.value)).toEqual(['', 'example-project-a', 'example-project-b']);
+    chooseValue(screen.getByRole('combobox', { name: 'Filter by project' }), 'example-project-b');
+    expect(within(table).getAllByRole('row')).toHaveLength(2);
+    expect(within(table).getByText('central1-baremetal-04')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(within(table).getAllByRole('row')).toHaveLength(11);
+  });
+
+  it('summarises each pool by state, and a count narrows the table', () => {
+    mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
+    renderPage();
+    const summary = screen.getByTestId('fleet-plugin-capacity-summary');
+    // The fixture Machines are not bound in tests, so allocation holds read as in use from the conditions.
+    expect(within(summary).getByRole('listitem', { name: 'central-metal' })).toHaveTextContent('central-metal8 servers1 available1 in use1 reserved1 unhealthy');
+    expect(within(summary).getByRole('listitem', { name: 'edge-metal' })).toHaveTextContent('edge-metal2 servers1 available1 in use');
+    fireEvent.click(within(within(summary).getByRole('listitem', { name: 'central-metal' })).getByRole('button', { name: '1 unhealthy' }));
+    const table = screen.getByTestId('fleet-plugin-capacity-table');
+    expect(within(table).getAllByRole('row')).toHaveLength(2);
+    expect(screen.getByRole('combobox', { name: 'Filter by state' })).toHaveTextContent('Unhealthy');
   });
 
   it('shows the loading state while fetching', () => {
@@ -148,41 +190,43 @@ describe('CapacityList', () => {
     expect(screen.getByTestId('fleet-plugin-capacity-empty')).toBeInTheDocument();
   });
 
-  it('lists the fixture capacity with one state word, its Device and policy', () => {
+  it('lists the fixture capacity with one plain state each, the reason, next step and raw conditions in its label', () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
     renderPage();
     const table = screen.getByTestId('fleet-plugin-capacity-table');
     expect(within(table).queryByText('Namespace')).toBeNull();
     expect(within(table).queryByText('fleet-provider')).toBeNull();
-    // The Device names the row, so it has no column of its own.
-    expect(within(table).getAllByRole('columnheader').map((th) => th.textContent).slice(0, 3)).toEqual(['Name', 'State', 'Reserved for']);
+    // The Device names the row, so it has no column of its own; allocation policy reads as a state, not a column.
+    expect(within(table).getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['Name', 'State', 'Reserved for', 'Machine', 'Pool', 'CPU', 'Memory', '']);
+    expect(within(table).queryByText('Enabled')).toBeNull();
 
-    const free = row(table, 'central1-baremetal-01');
-    expect(within(free).getByLabelText('Available: Prepared True (SyntheticEvidence) · Healthy True (SyntheticEvidence) · Available True (SyntheticEvidence)')).not.toHaveAttribute('data-attention');
-    expect(within(free).getByText('Enabled')).toBeInTheDocument();
-    expect(within(free).queryByText('synthetic-device-central-01')).toBeNull();
-    expect(within(free).queryByText(/^(Yes|No)$/)).toBeNull();
-
-    const allocated = row(table, 'central1-baremetal-02');
-    expect(within(allocated).getByLabelText(/^Allocated: .*Available False \(Allocated\)$/)).not.toHaveAttribute('data-attention');
-
-    const enrolled = row(table, 'central1-baremetal-03');
-    expect(within(enrolled).getByLabelText(/^Disabled: Prepared Unknown · Healthy Unknown · Available Unknown$/)).not.toHaveAttribute('data-attention');
-    expect(within(enrolled).getAllByText('—').length).toBeGreaterThan(0); // nothing observed
+    const state = (name: string) => within(row(table, name)).getByLabelText(/^[A-Z]/, { selector: '.fleet-state-badge' });
+    expect(state('central1-baremetal-01')).toHaveAttribute('aria-label', 'Available: Ready to allocate.');
+    expect(state('central1-baremetal-01')).toHaveAttribute('data-tone', 'positive');
+    expect(state('central1-baremetal-02')).toHaveAttribute('aria-label', 'In use: Allocated to a Machine; allocations could not be read.');
+    expect(state('central1-baremetal-02')).toHaveAttribute('data-tone', 'neutral');
+    expect(state('central1-baremetal-03')).toHaveAttribute('aria-label', 'Unknown: Fleet has not checked this server yet.');
+    expect(state('central1-baremetal-04')).toHaveAttribute('aria-label', 'Reserved: Only example-project-b can allocate this server.');
+    expect(state('central1-baremetal-05')).toHaveAttribute('aria-label', 'Unhealthy: The last inventory read from its management controller is missing or out of date. Next: Retry discovery.');
+    expect(state('central1-baremetal-05')).toHaveAttribute('data-tone', 'fault');
+    expect(state('central1-baremetal-06')).toHaveAttribute('aria-label', 'Not ready: The server has not passed commissioning. Next: Commission the server.');
+    expect(state('central1-baremetal-07')).toHaveAttribute('aria-label', 'Disabled: Allocation is turned off for this server. Next: Enable allocation.');
+    expect(state('central1-baremetal-08')).toHaveAttribute('aria-label', 'Releasing: Being cleaned after its Machine was released.');
+    expect(within(row(table, 'central1-baremetal-03')).getAllByText('—').length).toBeGreaterThan(0); // nothing observed
+    expect(within(table).queryByText(/Prepared|Healthy (True|False)/)).toBeNull();
   });
 
-  it('colours only capacity that needs attention, and never reads unknown as available', () => {
+  it('never colours a server in use as a warning, and never reads unknown as available', () => {
     const base = toMachineCapacity(FIXTURE_CAPACITIES[0]);
     mockResult({ data: [
-      { ...base, name: 'sick', healthy: { state: 'False', reason: 'BMCUnreachable' } },
+      { ...base, name: 'sick', healthy: { state: 'False', reason: 'IdentityChanged' } },
       { ...base, name: 'unreported', prepared: { state: 'Unknown' } },
     ] });
     renderPage();
     const table = screen.getByTestId('fleet-plugin-capacity-table');
-    expect(within(row(table, 'sick')).getByLabelText(/^Unhealthy: .*Healthy False \(BMCUnreachable\)/)).toHaveAttribute('data-attention', 'conflict');
-    const unknown = within(row(table, 'unreported')).getByLabelText(/^Unknown: Prepared Unknown/);
-    expect(unknown).toHaveTextContent('?');
-    expect(unknown).toHaveAttribute('data-attention', 'unavailable');
+    const badge = { selector: '.fleet-state-badge' };
+    expect(within(row(table, 'sick')).getByLabelText(/^Unhealthy: /, badge)).toHaveAttribute('data-tone', 'fault');
+    expect(within(row(table, 'unreported')).getByLabelText(/^Unknown: /, badge)).toHaveAttribute('data-tone', 'attention');
   });
 
   it('links the name of capacity in the inventory namespace to its Device record', () => {
@@ -198,22 +242,25 @@ describe('CapacityList', () => {
 
   it('filters to the pool an offering links to', () => {
     const base = toMachineCapacity(FIXTURE_CAPACITIES[0]);
-    mockResult({ data: [...FIXTURE_CAPACITIES.map(toMachineCapacity), { ...base, name: 'other-pool', pool: 'edge-metal' }, { ...base, name: 'other-namespace', namespace: 'default' }] });
+    mockResult({ data: [...FIXTURE_CAPACITIES.slice(0, 3).map(toMachineCapacity), { ...base, name: 'other-pool', pool: 'edge-metal' }, { ...base, name: 'other-namespace', namespace: 'default' }] });
     renderPage('/plugins/metal-datumapis-com?namespace=fleet-provider&pool=central-metal');
     const table = screen.getByTestId('fleet-plugin-capacity-table');
     expect(within(table).getAllByRole('row')).toHaveLength(4);
     expect(within(table).queryByText('other-pool')).toBeNull();
     expect(within(table).queryByText('other-namespace')).toBeNull();
-    expect(screen.getByTestId('fleet-plugin-capacity-filter')).toHaveTextContent('Pool central-metal');
+    expect(screen.getByRole('combobox', { name: 'Filter by pool' })).toHaveTextContent('central-metal');
     expect(screen.getByRole('tab', { name: /^Capacity/ })).toHaveTextContent('Capacity5');
-    fireEvent.click(screen.getByRole('link', { name: 'Show all' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
     expect(within(screen.getByTestId('fleet-plugin-capacity-table')).getAllByRole('row')).toHaveLength(6);
   });
 
-  it('says a filtered pool is empty rather than that no capacity exists', () => {
+  it('says a filtered namespace is empty rather than that no capacity exists, and filters that match nothing say so', () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
-    renderPage('/plugins/metal-datumapis-com?pool=missing');
+    const { unmount } = renderPage('/plugins/metal-datumapis-com?namespace=missing&pool=central-metal');
     expect(screen.getByTestId('fleet-plugin-capacity-empty')).toHaveTextContent('No machine capacity in this pool');
+    unmount();
+    renderPage('/plugins/metal-datumapis-com?pool=missing');
+    expect(screen.getByTestId('fleet-plugin-capacity-table')).toHaveTextContent('Nothing matches these filters.');
   });
 
   it.each([
@@ -257,18 +304,32 @@ describe('CapacityList', () => {
     expect(remove).not.toHaveBeenCalled();
   });
 
-  it('shows registration retention instead of an unsafe rollback action', () => {
+  it('offers no deletion of retained registrations, and shows no marker for it', async () => {
     mockResult({ data: [{ ...toMachineCapacity(FIXTURE_CAPACITIES[0]), registrationProtected: true }] });
     renderPage();
-    expect(screen.getByText('Retained registration')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: `Delete ${FIXTURE_CAPACITIES[0].metadata.name}` })).toBeNull();
+    expect(screen.queryByText('Retained registration')).toBeNull();
+    expect(await menuActions(FIXTURE_CAPACITIES[0].metadata.name)).toEqual(['Reserve…']);
+  });
+
+  it('lists in each row menu only the actions that make sense for the server', async () => {
+    mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
+    renderPage();
+    expect(await menuActions('central1-baremetal-01')).toEqual(['Reserve…', 'Delete…']);
+    // In use by a Machine that cannot be named here: no reservation.
+    expect(await menuActions('central1-baremetal-02')).toEqual(['Delete…']);
+    expect(await menuActions('central1-baremetal-04')).toEqual(['Change reservation…', 'Release reservation…', 'Delete…']);
+    expect(await menuActions('central1-baremetal-05')).toEqual(['Delete…']);
+    expect(await menuActions('central1-baremetal-06')).toEqual(['Delete…']);
+    expect(await menuActions('central1-baremetal-07')).toEqual(['Reserve…', 'Delete…']);
+    // The menu holds every write, so no Reserve or Delete sits beside the row's reads.
+    expect(screen.queryByRole('button', { name: /^(Reserve|Delete) / })).toBeNull();
   });
 
   it('shows a failed delete in the dialog', async () => {
     mockDelete(api.useDeleteMachineCapacity, { error: new ApiError(403, 'machinecapacities "x" is forbidden') });
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
     renderPage();
-    fireEvent.click(screen.getByRole('button', { name: 'Delete central1-baremetal-03' }));
+    await rowAction('central1-baremetal-03', 'Delete…');
     const form = await screen.findByTestId('fleet-plugin-delete-form');
     expect(within(form).getByText('machinecapacities "x" is forbidden')).toBeInTheDocument();
   });
@@ -329,7 +390,7 @@ describe('CapacityList names', () => {
     expect(await within(table).findByText('Example Org / Edge')).toBeInTheDocument();
     expect(within(table).queryByText(CAPACITY)).toBeNull();
     expect(within(table).queryByText(DEVICE)).toBeNull();
-    expect(screen.getByRole('button', { name: 'Reserve Example server 01 for a project' })).toBeInTheDocument();
+    expect(await menuActions('Example server 01')).toEqual(['Change reservation…', 'Release reservation…', 'Delete…']);
     // One Device list and one read each for the project and its organization.
     const reads = fetcher.mock.calls.map(([url]) => String(url));
     expect(reads.filter((url) => url.includes('/devices?'))).toHaveLength(1);
@@ -358,15 +419,21 @@ describe('CapacityList names', () => {
     expect(within(table).getByRole('link', { name: CAPACITY })).toBeInTheDocument();
   });
 
-  it('titles the Reserve dialog by the label and writes resource names', async () => {
-    mockResult({ data: [registered] });
+  it('titles the Reserve dialog by the label, says what reserving does, and writes resource names', async () => {
+    mockResult({ data: [{ ...registered, reservedFor: undefined }] });
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: 'Reserve Example server 01 for a project' }));
+    await screen.findByRole('link', { name: 'Example server 01' });
+    await rowAction('Example server 01', 'Reserve…');
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('Reserve Example server 01')).toBeInTheDocument();
+    // The server's state shows in the dialog.
+    expect(within(dialog).getByLabelText(/^Available: /)).toBeInTheDocument();
     const trigger = within(dialog).getByRole('combobox');
-    await waitFor(() => expect(within(openSelect(trigger)).getByRole('option', { name: 'Example Org / Edge' })).toBeInTheDocument());
+    // Projects are listed only once their labels have answered.
+    await waitFor(() => expect(trigger).not.toBeDisabled());
+    expect(within(openSelect(trigger)).getAllByRole('option').map((option) => option.textContent)).toEqual(['Example Org / Edge']);
     fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).toHaveTextContent('Only Example Org / Edge can allocate this server.');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Reserve' }));
     await waitFor(() => expect(fetcher.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(true));
     const [url, init] = fetcher.mock.calls.find(([, init]) => init?.method === 'PATCH')!;
@@ -374,12 +441,43 @@ describe('CapacityList names', () => {
     expect(JSON.parse(String(init!.body))).toEqual({ spec: { reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: PROJECT } } });
   });
 
+  it('releases a reservation explicitly', async () => {
+    mockResult({ data: [registered] });
+    renderPage();
+    await screen.findByText('Example Org / Edge');
+    await rowAction('Example server 01', 'Release reservation…');
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Release reservation of Example server 01')).toBeInTheDocument();
+    expect(within(dialog).getByText('Reserved for Example Org / Edge')).toBeInTheDocument();
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).toHaveTextContent('Any project granted its pool can then allocate this server.');
+    expect(within(dialog).queryByRole('combobox')).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Release' }));
+    await waitFor(() => expect(fetcher.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(true));
+    const [, init] = fetcher.mock.calls.find(([, init]) => init?.method === 'PATCH')!;
+    expect(JSON.parse(String(init!.body))).toEqual({ spec: { reservedFor: null } });
+  });
+
+  it('reserves a server in use only for the project whose Machine uses it', async () => {
+    respond({ allocations: [allocation] });
+    mockResult({ data: [{ ...registered, reservedFor: undefined, available: { state: 'False', reason: 'Held', message: 'the holder is Allocation' } }] });
+    renderPage();
+    await screen.findByLabelText('example-db in Example Org / Edge');
+    expect(screen.getByLabelText(/^In use: Held by example-db in Example Org \/ Edge\.$/)).toHaveAttribute('data-tone', 'neutral');
+    await rowAction('Example server 01', 'Reserve…');
+    const dialog = await screen.findByRole('dialog');
+    const trigger = within(dialog).getByRole('combobox');
+    expect(trigger).toHaveTextContent('Example Org / Edge');
+    expect(within(openSelect(trigger)).getAllByRole('option').map((option) => option.textContent)).toEqual(['Example Org / Edge']);
+    // The service-consumer list is not needed: only the Machine's project can be chosen.
+    expect(fetcher.mock.calls.some(([url]) => String(url).includes('/serviceconsumers?'))).toBe(false);
+  });
+
   it('finds rows by the names they show', async () => {
     mockResult({ data: [registered, ...filler] });
     renderPage();
     const table = screen.getByTestId('fleet-plugin-capacity-table');
     await within(table).findByText('Example Org / Edge');
-    const search = screen.getByPlaceholderText('Search machine capacity');
+    const search = screen.getByPlaceholderText('Search servers…');
     for (const term of ['Example Org', 'example server', CAPACITY, PROJECT]) {
       fireEvent.change(search, { target: { value: term } });
       await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(2));
@@ -413,11 +511,11 @@ describe('CapacityList names', () => {
     const second = within(table).getByRole('link', { name: `Example server 01 · ${CAPACITY2}` });
     expect(first).toHaveAttribute('href', `/plugins/metal-datumapis-com/inventory?kind=Device&record=${DEVICE}&namespace=default`);
     expect(second).toHaveAttribute('href', `/plugins/metal-datumapis-com/inventory?kind=Device&record=${DEVICE2}&namespace=default`);
-    expect(screen.getByRole('button', { name: `Reserve Example server 01 · ${CAPACITY} for a project` })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: `Reserve Example server 01 · ${CAPACITY2} for a project` })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Delete Example server 01' })).toBeNull();
+    expect(screen.getByRole('button', { name: `Actions for Example server 01 · ${CAPACITY}` })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: `Actions for Example server 01 · ${CAPACITY2}` })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Actions for Example server 01' })).toBeNull();
     // A label no other row shares stays alone.
-    expect(screen.getByRole('button', { name: 'Delete example-capacity-0' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Actions for example-capacity-0' })).toBeInTheDocument();
 
     const form = await confirmDelete(`Example server 01 · ${CAPACITY2}`, 'Example server 01');
     expect(screen.getByRole('dialog')).toHaveTextContent('Delete machine capacity Example server 01?');

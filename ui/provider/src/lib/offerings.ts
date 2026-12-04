@@ -2,11 +2,13 @@
 // every write, key and link uses resource names.
 
 import type { BadgeType } from '../components/status-badge';
+import { capacityState } from './capacity-state';
 import {
   CAPACITY_POOL_LABEL,
   DISPLAY_NAME_ANNOTATION,
   type Audience,
   type AssignmentState,
+  type MachineCapacity,
   type MachineOffering,
   type OfferingAssignment,
   type ProfileRestriction,
@@ -36,9 +38,10 @@ export function offeringProfilesLabel(offering: Pick<MachineOffering, 'allowedPr
   return offering.customProfiles ? `${names} + custom` : names;
 }
 
+/** What consumers may do with a Machine of the offering, or nothing when they may do neither. */
 export function accessLabel(offering: Pick<MachineOffering, 'powerControl' | 'consoleModes'>): string {
-  const parts = [offering.powerControl && 'Power', ...offering.consoleModes.map((mode) => `Console: ${mode}`)].filter(Boolean);
-  return parts.join(' · ') || '—';
+  const parts = [offering.powerControl && 'Power on/off', ...offering.consoleModes.map((mode) => `${mode} console`)].filter(Boolean);
+  return parts.join(' · ');
 }
 
 export interface AssignmentStatus {
@@ -46,39 +49,64 @@ export interface AssignmentStatus {
   label: string;
   /** The tooltip: the condition's message, else its reason. */
   reason?: string;
+  /** The deciding condition as Fleet wrote it, last in the tooltip. */
+  raw?: string;
 }
+
+const projectCount = (count: number) => `${count} project${count === 1 ? '' : 's'}`;
+
+// Why an assignment publishes nothing, by the reason the assignment status
+// reconciler wrote (internal/staging/assignments.go).
+const NOT_PUBLISHED: Record<string, string> = {
+  OfferingNotFound: 'offering missing',
+  InvalidMode: 'invalid profile choice',
+  ProfileNotOffered: 'profiles not offered',
+  NoPermittedProfiles: 'no offered profiles',
+  NoEligibleProjects: 'no consumer projects',
+  PublicationConflict: 'name conflict',
+  Revoked: 'revoked',
+};
 
 /**
  * One badge for an assignment's evaluation and delivery, from the conditions
- * its status reconciler writes. Unreported or stale status is never read as
- * delivered.
+ * its status reconciler writes, in plain words. Unreported or stale status is
+ * never read as delivered.
  */
 export function assignmentStatus(assignment: OfferingAssignment): AssignmentStatus {
   const { accepted, revoked, published, delivery, generation, observedGeneration } = assignment;
   const why = (c: { message?: string; reason?: string }) => c.message || c.reason;
+  const raw = (type: string, c: { state: string; reason?: string }) => `${type} ${c.state}${c.reason ? ` (${c.reason})` : ''}`;
+  const not = (c: { reason?: string }) => `Not published: ${NOT_PUBLISHED[c.reason ?? ''] ?? (c.reason || 'unknown reason')}`;
   if (observedGeneration === undefined && accepted.state === 'Unknown' && published.state === 'Unknown') {
-    return { type: 'muted', label: 'Not evaluated', reason: "Fleet hasn't evaluated this assignment yet." };
+    return { type: 'muted', label: 'Not checked yet', reason: "Fleet hasn't checked this assignment yet." };
   }
   if (generation !== undefined && observedGeneration !== undefined && observedGeneration < generation) {
-    return { type: 'muted', label: 'Updating', reason: "Fleet hasn't evaluated the latest change yet." };
+    return { type: 'muted', label: 'Updating', reason: "Fleet hasn't checked the latest change yet." };
   }
-  if (accepted.state === 'False') return { type: 'danger', label: 'Rejected', reason: why(accepted) };
-  if (revoked.state === 'True') return { type: assignment.state === 'Suspended' ? 'muted' : 'warning', label: 'Revoked', reason: why(revoked) };
-  const counts = delivery ? ` · ${delivery.published}/${delivery.eligible}` : '';
-  if (published.state === 'True') return { type: 'success', label: `Published${counts}`, reason: why(published) };
+  if (accepted.state === 'False') return { type: 'danger', label: not(accepted), reason: why(accepted), raw: raw('Accepted', accepted) };
+  if (revoked.state === 'True') {
+    if (revoked.reason === 'Suspended') return { type: 'muted', label: 'Suspended', reason: why(revoked), raw: raw('Revoked', revoked) };
+    return { type: 'warning', label: not(revoked), reason: why(revoked), raw: raw('Revoked', revoked) };
+  }
+  if (published.state === 'True') {
+    const label = !delivery ? 'Published' : delivery.published === delivery.eligible ? `Published to ${projectCount(delivery.eligible)}` : `Published to ${delivery.published} of ${projectCount(delivery.eligible)}`;
+    return { type: 'success', label, reason: why(published), raw: raw('Published', published) };
+  }
   if (published.state === 'False') {
+    const detail = { reason: why(published), raw: raw('Published', published) };
     switch (published.reason) {
       case 'NoEligibleProjects':
-        return { type: 'muted', label: 'No projects', reason: why(published) };
-      case 'PublicationConflict':
-        return { type: 'danger', label: `Conflict${counts}`, reason: why(published) };
       case 'Revoked':
-        return { type: 'muted', label: 'Revoked', reason: why(published) };
+        return { type: 'muted', label: not(published), ...detail };
+      case 'PublicationConflict':
+        return { type: 'danger', label: not(published), ...detail };
+      case 'PublicationPending':
+        return { type: 'warning', label: delivery ? `Publishing: ${delivery.published} of ${projectCount(delivery.eligible)}` : 'Publishing', ...detail };
       default:
-        return { type: 'warning', label: `Pending${counts}`, reason: why(published) };
+        return { type: 'warning', label: not(published), ...detail };
     }
   }
-  return { type: 'muted', label: 'Unknown', reason: why(published) ?? 'Delivery is unknown.' };
+  return { type: 'muted', label: 'Unknown', reason: why(published) ?? 'Delivery is unknown.', raw: raw('Published', published) };
 }
 
 /** Assignment names are derived from the offering and the audience, so the same grant can't be made twice by mistake. */
@@ -199,4 +227,30 @@ export function sortAssignments(
   return [...assignments].sort(
     (a, b) => offeringLabel(a.offering).localeCompare(offeringLabel(b.offering)) || key(a).localeCompare(key(b)) || a.name.localeCompare(b.name)
   );
+}
+
+/** Servers in one pool: how many there are and how many no Machine holds. */
+export interface PoolCounts {
+  total: number;
+  /** Available to any granted project. */
+  available: number;
+  /** Free, but only for the project each is reserved for. */
+  reserved: number;
+}
+
+export function poolCounts(capacities: MachineCapacity[], namespace: string, pool: string): PoolCounts {
+  const counts = { total: 0, available: 0, reserved: 0 };
+  for (const capacity of capacities) {
+    if (capacity.namespace !== namespace || capacity.pool !== pool) continue;
+    counts.total += 1;
+    const { key } = capacityState(capacity);
+    if (key === 'available') counts.available += 1;
+    if (key === 'reserved') counts.reserved += 1;
+  }
+  return counts;
+}
+
+/** "1 of 2 free": free counts reserved servers too, since no Machine holds them. */
+export function freeLabel(counts: PoolCounts): string {
+  return `${counts.available + counts.reserved} of ${counts.total} free`;
 }

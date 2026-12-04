@@ -2,6 +2,7 @@ import { Button } from '@datum-cloud/datum-ui/button';
 import { DeleteButton } from './delete-dialog';
 import { SEARCH_MIN_ROWS } from './fleet-page';
 import { StatusBadge } from './status-badge';
+import './capacity.css';
 import { assignmentStatus, audienceLabel, profileRestrictionLabel, type AssignmentStatus } from '../lib/offerings';
 import type { OfferingAssignment } from '../types';
 import { DataTable, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
@@ -54,9 +55,16 @@ function AudienceCell({ row }: { row: AssignmentRow }) {
   );
 }
 
+// The tooltip reads the reason, then the deciding condition as Fleet wrote it.
 function StatusCell({ status }: { status: AssignmentStatus }) {
+  const message = (
+    <span className="fleet-state-tooltip">
+      {status.reason && <span>{status.reason}</span>}
+      {status.raw && <span className="fleet-state-raw">{status.raw}</span>}
+    </span>
+  );
   return (
-    <Tooltip message={status.reason} hidden={!status.reason}>
+    <Tooltip message={message} hidden={!status.reason && !status.raw}>
       <span aria-label={status.reason ? `${status.label}: ${status.reason}` : status.label}>
         <StatusBadge type={status.type}>{status.label}</StatusBadge>
       </span>
@@ -78,11 +86,6 @@ const columns: AssignmentColumn[] = [
   { id: 'offering', accessorKey: 'offeringLabel', header: 'Offering', cell: ({ row }) => <Text weight="medium">{row.original.offeringLabel}</Text> },
   { id: 'audience', accessorKey: 'audienceText', header: 'Project', cell: ({ row }) => <AudienceCell row={row.original} /> },
   { id: 'profiles', header: 'Profiles', cell: ({ row }) => <Muted>{row.original.profilesText}</Muted> },
-  {
-    id: 'state',
-    header: 'State',
-    cell: ({ row }) => (row.original.state === 'Suspended' ? <Muted>Suspended</Muted> : <span>Active</span>),
-  },
   { id: 'status', header: 'Status', cell: ({ row }) => <StatusCell status={row.original.status} /> },
 ];
 

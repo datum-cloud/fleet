@@ -1,10 +1,12 @@
-import type { Device, List, MachineCapacity } from '../../../shared/fleet-api';
-import { ApiError, PROVIDER_PROJECT, proxyFetch } from './api';
+import type { Device, DeviceClaim, List, MachineCapacity, PhysicalRecord } from '../../../shared/fleet-api';
+import { ApiError, PROVIDER_PROJECT, fetchInventoryCollection, proxyFetch } from './api';
+import { displayLabel } from './display-names';
 import type { InventoryOperation } from './inventory-operation';
 
 export const REGISTRATION_DEVICE_UID = 'fleet.datumapis.com/registration-device-uid';
 export const REGISTRATION_DEVICE_VERSION = 'fleet.datumapis.com/registration-device-version';
 export const REGISTRATION_OPERATION = 'fleet.datumapis.com/registration-operation';
+export const CAPACITY_POOL_LABEL = 'fleet.datumapis.com/capacity-pool';
 const devicesPath = '/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devices';
 const capacitiesPath = '/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities';
 
@@ -55,16 +57,135 @@ export async function registrationDevices(): Promise<Device[]> {
   return result.items ?? [];
 }
 
+const FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
+
+/** The capacity already registered in the inventory namespace, every page of it. */
+export async function registrationCapacities(): Promise<MachineCapacity[]> {
+  if (FIXTURES) return [];
+  const items: MachineCapacity[] = [];
+  let token = '';
+  do {
+    const page = await proxyFetch<List<MachineCapacity> & { metadata?: { continue?: string } }>(PROVIDER_PROJECT, `${capacitiesPath}?limit=500${token ? `&continue=${encodeURIComponent(token)}` : ''}`);
+    items.push(...(page.items ?? []));
+    token = page.metadata?.continue ?? '';
+  } while (token);
+  return items;
+}
+
+/** The records that place a Device at a site: Sites, Racks and installation plans. */
+export interface SiteRecords { sites: PhysicalRecord[]; racks: PhysicalRecord[]; claims: DeviceClaim[] }
+
+export async function registrationSiteRecords(): Promise<SiteRecords> {
+  if (FIXTURES) return { sites: [], racks: [], claims: [] };
+  const [sites, racks, claims] = await Promise.all([
+    fetchInventoryCollection<PhysicalRecord>('sites'),
+    fetchInventoryCollection<PhysicalRecord>('racks'),
+    fetchInventoryCollection<DeviceClaim>('deviceclaims'),
+  ]);
+  return { sites, racks, claims };
+}
+
+/**
+ * The site a Device is at: the facility of its reported placement, else of
+ * its installation plan, either directly or through its rack, and the Site
+ * that names that facility. Undefined when any link is missing.
+ */
+export function deviceSite(device: Device, records: SiteRecords | undefined): PhysicalRecord | undefined {
+  if (!records) return undefined;
+  const rackFacility = (rack?: string) => rack ? records.racks.find(record => record.metadata.name === rack)?.spec.facilityRef?.name : undefined;
+  const claim = records.claims.find(record => record.metadata.name === device.spec.claimRef?.name);
+  const reported = device.spec.reportedPlacement;
+  const facility = reported
+    ? reported.facilityRef?.name ?? rackFacility(reported.rackRef?.name)
+    : claim?.spec.placement.facilityRef?.name ?? rackFacility(claim?.spec.placement.rackRef?.name);
+  if (!facility) return undefined;
+  return records.sites.find(site => !site.metadata.deletionTimestamp && site.spec.facilityRefs?.some(reference => reference.name === facility));
+}
+
+/**
+ * A server is a Device with a management controller endpoint: Fleet reads a
+ * server's inventory, commissions it and checks its health through that
+ * controller, so a Device without one (a PDU, a switch, a patch panel) can
+ * never become available capacity.
+ */
+export function isServer(device: Device): boolean {
+  return !!device.spec.bmc?.endpoint?.trim();
+}
+
+/** Whether capacity already exists for the Device, by its record name or by the name derived from its UID. */
+export function isRegistered(device: Device, capacities: MachineCapacity[]): boolean {
+  const derived = capacityNameFor(device);
+  return capacities.some(capacity => capacity.spec.deviceRef?.name === device.metadata.name || (!!device.metadata.uid && capacity.metadata.name === derived));
+}
+
+/** What staff must do before the Device can be registered, or undefined when it can be. */
+export function registrationAction(device: Device, listed: Device[] = []): string | undefined {
+  if (device.metadata.deletionTimestamp) return 'Wait: the Device is being deleted';
+  if (device.metadata.namespace !== 'default' || !device.metadata.uid || !device.metadata.resourceVersion) return 'Reload inventory: the Device record is incomplete';
+  const lifecycle = device.spec.lifecycle ?? 'Active';
+  if (lifecycle !== 'Active') return `Set the Device Active (it is ${lifecycle})`;
+  const serial = device.spec.identity.serial?.trim();
+  const uuid = device.spec.identity.systemUUID;
+  if (device.spec.identity.unidentified || (!serial && !uuid)) return 'Record its serial number and system UUID';
+  if (!serial) return 'Record its serial number';
+  if (!uuid) return 'Record its system UUID';
+  const reason = ineligibleReason(device, listed);
+  if (reason?.startsWith('Placeholder')) return 'Replace the placeholder serial number or system UUID';
+  if (reason?.startsWith('Conflicting')) return 'Resolve the duplicate Device that shares its identity';
+  return reason;
+}
+
+export interface RegistrationChoice {
+  device: Device;
+  label: string;
+  site?: string;
+  model: string;
+  /** What to do before it can be registered; undefined when it can be now. */
+  action?: string;
+}
+
+/**
+ * The servers the dialog offers: Devices with a management controller that
+ * no capacity names yet. Registrable servers come first, then the rest, each
+ * sorted by name.
+ */
+export function registrationChoices(devices: Device[], capacities: MachineCapacity[], records?: SiteRecords): RegistrationChoice[] {
+  return devices
+    .filter(device => isServer(device) && !isRegistered(device, capacities))
+    .map(device => {
+      const site = deviceSite(device, records);
+      return { device, label: displayLabel(device), site: site && (site.spec.code || site.spec.displayName), model: [device.spec.identity.manufacturer, device.spec.identity.model].filter(Boolean).join(' '), action: registrationAction(device, devices) };
+    })
+    .sort((a, b) => Number(!!a.action) - Number(!!b.action) || a.label.localeCompare(b.label, undefined, { numeric: true }) || a.device.metadata.name.localeCompare(b.device.metadata.name));
+}
+
+/** Choices whose name, record name, site or model contain the search. */
+export function searchChoices(choices: RegistrationChoice[], search: string): RegistrationChoice[] {
+  const needle = search.trim().toLowerCase();
+  if (!needle) return choices;
+  return choices.filter(choice => [choice.label, choice.device.metadata.name, choice.site, choice.model].filter(Boolean).join(' ').toLowerCase().includes(needle));
+}
+
+/** A pool name is a Kubernetes label value. */
+export const POOL_PATTERN = /^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$/;
+export const POOL_MESSAGE = 'Letters, numbers, hyphens, dots and underscores, starting and ending with a letter or number; at most 63 characters.';
+
+/** The pools registered capacity in the inventory namespace carries. */
+export function registrationPools(capacities: MachineCapacity[]): string[] {
+  return [...new Set(capacities.map(capacity => capacity.metadata.labels?.[CAPACITY_POOL_LABEL]).filter((pool): pool is string => !!pool))].sort();
+}
+
 export class RegistrationUnknown extends Error {
   constructor(name: string, readonly operationID: string, detail: string) {
     super(`Registration of ${name} is not confirmed. ${detail} Check whether capacity ${name} exists before registering again; its name is derived from the Device, so a repeat cannot create a second record. Do not delete capacity to roll back. Client operation ${operationID}.`);
   }
 }
 
-export async function registerCapacity(selected: Device, operationID: string, operation: InventoryOperation): Promise<MachineCapacity> {
+export async function registerCapacity(selected: Device, operationID: string, operation: InventoryOperation, pool?: string): Promise<MachineCapacity> {
   operation.assertCurrent();
   const name = capacityNameFor(selected);
   if (!selected.metadata.uid || !operationID) throw new Error('The selected Device has no incarnation to register.');
+  if (pool !== undefined && !POOL_PATTERN.test(pool)) throw new Error(`Pool name: ${POOL_MESSAGE}`);
   if (ineligibleReason(selected)) throw new Error(ineligibleReason(selected));
   if (!await registrationPermission()) throw new ApiError(403, 'Capacity registration permission is denied or unavailable.');
   operation.assertCurrent();
@@ -73,7 +194,7 @@ export async function registerCapacity(selected: Device, operationID: string, op
   if (ineligibleReason(current) || current.metadata.uid !== selected.metadata.uid || current.metadata.resourceVersion !== selected.metadata.resourceVersion) throw new Error('The selected Device changed. Close the form, inspect inventory, and explicitly select it again. No registration was dispatched.');
   const body: MachineCapacity & { apiVersion: string; kind: string } = {
     apiVersion: 'metal.datumapis.com/v1alpha1', kind: 'MachineCapacity',
-    metadata: { name, namespace: 'default', annotations: { [REGISTRATION_DEVICE_UID]: selected.metadata.uid!, [REGISTRATION_DEVICE_VERSION]: selected.metadata.resourceVersion!, [REGISTRATION_OPERATION]: operationID } },
+    metadata: { name, namespace: 'default', ...(pool && { labels: { [CAPACITY_POOL_LABEL]: pool } }), annotations: { [REGISTRATION_DEVICE_UID]: selected.metadata.uid!, [REGISTRATION_DEVICE_VERSION]: selected.metadata.resourceVersion!, [REGISTRATION_OPERATION]: operationID } },
     spec: { deviceRef: { name: selected.metadata.name }, allocationPolicy: 'Disabled', cleaningPolicyRef: { name: '' }, reclaimPolicy: 'Retain' },
   };
   await operation.settle();
@@ -81,7 +202,7 @@ export async function registerCapacity(selected: Device, operationID: string, op
   try {
     const result = await proxyFetch<MachineCapacity>(PROVIDER_PROJECT, `${capacitiesPath}?fieldManager=fleet-capacity-registration&fieldValidation=Strict`, { method: 'POST', body });
     operation.assertCurrent();
-    if (!result.metadata.uid || result.metadata.name !== name || result.metadata.namespace !== 'default' || result.metadata.annotations?.[REGISTRATION_OPERATION] !== operationID || result.metadata.annotations?.[REGISTRATION_DEVICE_UID] !== selected.metadata.uid || result.metadata.annotations?.[REGISTRATION_DEVICE_VERSION] !== selected.metadata.resourceVersion || result.spec.deviceRef.name !== selected.metadata.name || result.spec.allocationPolicy !== 'Disabled' || result.spec.reclaimPolicy !== 'Retain' || result.spec.cleaningPolicyRef.name !== '') throw new Error('The returned record does not match the exact requested binding.');
+    if (!result.metadata.uid || result.metadata.name !== name || result.metadata.namespace !== 'default' || result.metadata.annotations?.[REGISTRATION_OPERATION] !== operationID || result.metadata.annotations?.[REGISTRATION_DEVICE_UID] !== selected.metadata.uid || result.metadata.annotations?.[REGISTRATION_DEVICE_VERSION] !== selected.metadata.resourceVersion || result.spec.deviceRef.name !== selected.metadata.name || result.spec.allocationPolicy !== 'Disabled' || result.spec.reclaimPolicy !== 'Retain' || result.spec.cleaningPolicyRef.name !== '' || (pool !== undefined && result.metadata.labels?.[CAPACITY_POOL_LABEL] !== pool)) throw new Error('The returned record does not match the exact requested binding.');
     return result;
   } catch (error) {
     throw new RegistrationUnknown(name, operationID, error instanceof Error ? error.message : 'The API did not return a confirmed result.');

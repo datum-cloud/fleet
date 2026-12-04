@@ -1,6 +1,6 @@
 import type { OfferingCapacities } from './offering-table';
 import { useCreateMachineOffering, useMachineProfiles, usePatchMachineOffering } from '../lib/api';
-import { currentCapacity, offeringPatch, toRawMachineOffering } from '../lib/offerings';
+import { currentCapacity, freeLabel, offeringPatch, poolCounts, toRawMachineOffering, type PoolCounts } from '../lib/offerings';
 import type { MachineOffering, MachineProfile } from '../types';
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
 import { Button } from '@datum-cloud/datum-ui/button';
@@ -11,7 +11,7 @@ import { Icon } from '@datum-cloud/datum-ui/icons';
 import { Label } from '@datum-cloud/datum-ui/label';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { PlusIcon } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 
 const NAME_PATTERN = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
@@ -65,23 +65,21 @@ function ProfileChoices({ profiles, offering }: { profiles: MachineProfile[] | u
   );
 }
 
-export interface CapacityPool { namespace: string; pool: string; count: number }
+export interface CapacityPool { namespace: string; pool: string; counts?: PoolCounts }
 
-// The pools that existing MachineCapacities carry, with how many each holds.
-// An offering picks one of these, so a typo cannot select nothing. An edited
-// offering's own pool stays a choice even when no capacity carries it, or
-// capacity cannot be read (its count is then unknown).
+// The pools that existing MachineCapacities carry, with how many servers each
+// holds and how many are free. An offering picks one of these, so a typo
+// cannot select nothing. An edited offering's own pool stays a choice even
+// when no capacity carries it, or capacity cannot be read (its counts are
+// then unknown).
 export function capacityPools(capacities: OfferingCapacities, current?: { namespace?: string; pool?: string }): CapacityPool[] {
-  const pools = new Map<string, CapacityPool>();
-  if (current?.namespace && current.pool) {
-    pools.set(`${current.namespace}/${current.pool}`, { namespace: current.namespace, pool: current.pool, count: Array.isArray(capacities) ? 0 : NaN });
-  }
-  for (const c of Array.isArray(capacities) ? capacities : []) {
-    if (!c.pool || !c.namespace) continue;
-    const key = `${c.namespace}/${c.pool}`;
-    pools.set(key, { namespace: c.namespace, pool: c.pool, count: (pools.get(key)?.count ?? 0) + 1 });
-  }
-  return [...pools.values()].sort((a, b) => a.pool.localeCompare(b.pool) || a.namespace.localeCompare(b.namespace));
+  const keys = new Map<string, { namespace: string; pool: string }>();
+  if (current?.namespace && current.pool) keys.set(`${current.namespace}/${current.pool}`, { namespace: current.namespace, pool: current.pool });
+  const list = Array.isArray(capacities) ? capacities : [];
+  for (const c of list) if (c.pool && c.namespace) keys.set(`${c.namespace}/${c.pool}`, { namespace: c.namespace, pool: c.pool });
+  return [...keys.values()]
+    .map((p) => ({ ...p, ...(Array.isArray(capacities) && { counts: poolCounts(list, p.namespace, p.pool) }) }))
+    .sort((a, b) => a.pool.localeCompare(b.pool) || a.namespace.localeCompare(b.namespace));
 }
 
 function PoolChoices({ capacities, offering }: { capacities: OfferingCapacities; offering?: MachineOffering }) {
@@ -99,17 +97,49 @@ function PoolChoices({ capacities, offering }: { capacities: OfferingCapacities;
     <Form.Select placeholder="Choose a pool">
       {pools.map((p) => (
         <Form.SelectItem key={`${p.namespace}/${p.pool}`} value={`${p.namespace}/${p.pool}`}>
-          {p.pool}{shared(p.pool) ? ` (${p.namespace})` : ''} · {Number.isNaN(p.count) ? '?' : p.count}
+          {p.pool}{shared(p.pool) ? ` (${p.namespace})` : ''} · {p.counts ? freeLabel(p.counts) : '?'}
         </Form.SelectItem>
       ))}
     </Form.Select>
   );
 }
 
+/**
+ * Form.Dialog validates only on submit, so an error stays on screen after
+ * its field is fixed until the next submit. Once a submit has failed, this
+ * validates again on every edit, so each error clears as its field is fixed.
+ */
+export function RevalidateAfterSubmit() {
+  const { form } = Form.useFormContext();
+  const submitted = form.formState.submitCount > 0;
+  // The conform form changes identity on every render; the listener reads the latest.
+  const conform = useRef<{ validate?: (payload?: { name?: string }) => void } | undefined>(undefined);
+  conform.current = (form as { raw?: { form?: { validate?: (payload?: { name?: string }) => void } } }).raw?.form;
+  useEffect(() => {
+    const element = typeof document === 'undefined' ? null : document.getElementById(form.id);
+    if (!submitted || !element) return;
+    // Typed fields raise input, selects raise change, and datum-ui checkboxes
+    // click their hidden input once checked; the field is validated by name
+    // after the event, when the form data holds the new value.
+    const validate = (event: Event) => {
+      const target = event.target;
+      const name = target instanceof HTMLInputElement || target instanceof HTMLSelectElement || target instanceof HTMLTextAreaElement ? target.name : '';
+      if (name) setTimeout(() => element.isConnected && conform.current?.validate?.({ name }));
+    };
+    const events = ['input', 'change', 'click'];
+    for (const type of events) element.addEventListener(type, validate);
+    return () => {
+      for (const type of events) element.removeEventListener(type, validate);
+    };
+  }, [form.id, submitted]);
+  return null;
+}
+
 function OfferingFields({ offering, capacities, error }: { offering?: MachineOffering; capacities: OfferingCapacities; error: Error | null }) {
   const { data: profiles } = useMachineProfiles();
   return (
     <div className="space-y-4 px-5" data-testid="fleet-plugin-offering-form">
+      <RevalidateAfterSubmit />
       {error && (
         <Alert variant="destructive">
           <AlertDescription>{error.message}</AlertDescription>

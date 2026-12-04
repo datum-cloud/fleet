@@ -1,5 +1,4 @@
 import {
-  capacityState,
   formatConstraint,
   selectsBeyondPool,
   toMachineCapacity,
@@ -10,7 +9,9 @@ import {
   type RawMachineOfferingAssignment,
   type RawMachineProfile,
 } from './types';
-import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from './lib/fixtures';
+import { FIXTURE_ALLOCATIONS, FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from './lib/fixtures';
+import { capacityState } from './lib/capacity-state';
+import { withBinding, type AllocationRecord } from './lib/reservation';
 import { describe, expect, it } from 'vitest';
 
 function bare(spec: Partial<RawMachineCapacity['spec']> = {}): RawMachineCapacity {
@@ -27,7 +28,7 @@ function bare(spec: Partial<RawMachineCapacity['spec']> = {}): RawMachineCapacit
 }
 
 describe('toMachineCapacity', () => {
-  it('maps synthetic capacity written by the standalone runner', () => {
+  it('maps synthetic capacity as the capacity projector writes it', () => {
     expect(toMachineCapacity(FIXTURE_CAPACITIES[0])).toEqual({
       name: 'central1-baremetal-01',
       namespace: 'fleet-provider',
@@ -36,15 +37,15 @@ describe('toMachineCapacity', () => {
       allocationPolicy: 'Enabled',
       cpu: '24 cores / 48 threads · amd64',
       memory: '128Gi',
-      prepared: { state: 'True', reason: 'SyntheticEvidence' },
-      healthy: { state: 'True', reason: 'SyntheticEvidence' },
-      available: { state: 'True', reason: 'SyntheticEvidence' },
+      prepared: { state: 'True', reason: 'Commissioned', message: 'the server passed commissioning under the current plan' },
+      healthy: { state: 'True', reason: 'EvidenceCurrent', message: 'commissioning and discovery evidence are current' },
+      available: { state: 'True', reason: 'Available', message: 'the server can be allocated' },
     });
   });
 
   it('treats absent conditions as Unknown', () => {
     const capacity = toMachineCapacity(bare());
-    expect(capacity.prepared).toEqual({ state: 'Unknown', reason: undefined });
+    expect(capacity.prepared).toEqual({ state: 'Unknown', reason: undefined, message: undefined });
     expect(capacity.available.state).toBe('Unknown');
   });
 
@@ -59,31 +60,11 @@ describe('toMachineCapacity', () => {
   });
 });
 
-describe('capacityState', () => {
-  const conditions = (prepared: string, healthy: string, available: string, reason = 'Evidence') => [
-    { type: 'Prepared', status: prepared, reason }, { type: 'Healthy', status: healthy, reason }, { type: 'Available', status: available, reason },
-  ] as NonNullable<RawMachineCapacity['status']>['conditions'];
-  const state = (allocationPolicy: 'Enabled' | 'Disabled', c?: ReturnType<typeof conditions>) =>
-    capacityState(toMachineCapacity({ ...bare({ allocationPolicy }), status: c && { conditions: c } }));
-
-  it('reads the fixture capacity as Available, Allocated and Disabled', () => {
-    expect(FIXTURE_CAPACITIES.map((c) => capacityState(toMachineCapacity(c)))).toEqual(['Available', 'Allocated', 'Disabled']);
-  });
-
-  it('never reads unreported conditions as Available', () => {
-    expect(state('Enabled')).toBe('Unknown');
-    expect(state('Enabled', conditions('Unknown', 'True', 'True'))).toBe('Unknown');
-    expect(state('Enabled', conditions('True', 'True', 'True'))).toBe('Available');
-  });
-
-  it('reads Healthy=False as Unhealthy even when Disabled', () => {
-    expect(state('Disabled', conditions('True', 'False', 'False'))).toBe('Unhealthy');
-    expect(state('Disabled')).toBe('Disabled');
-  });
-
-  it('tells Allocated apart from other unavailable capacity', () => {
-    expect(state('Enabled', conditions('True', 'True', 'False', 'Allocated'))).toBe('Allocated');
-    expect(state('Enabled', conditions('False', 'True', 'False', 'NotPrepared'))).toBe('Unavailable');
+describe('fixture capacity', () => {
+  it('shows every state the Capacity tab names but retired, which only a retired Device reaches', () => {
+    const allocations = FIXTURE_ALLOCATIONS as AllocationRecord[];
+    const keys = FIXTURE_CAPACITIES.map((c) => capacityState(withBinding(toMachineCapacity(c), allocations)).key);
+    expect(new Set(keys)).toEqual(new Set(['available', 'in-use', 'unknown', 'reserved', 'unhealthy', 'not-ready', 'disabled', 'busy']));
   });
 });
 
