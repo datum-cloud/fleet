@@ -625,15 +625,19 @@ API-server normalization cannot reorder it and change its digest. `spec` is
 immutable through CRD CEL. The name derives from the Device, the operation UID and
 the fence, so a changed assignment under the same name conflicts.
 
-`internal/coordination.Cell.Serve` runs in the site process (`fleet-multiplane
-site`). Every 10 seconds it lists this cell's handoffs. It validates that each
-names this cell, that its name is derived from its assignment, and that the
-assignment is valid. While dispatch is on it starts each unanswered
-assignment that has no stored result, through the site runner, which fences
-and checks every step. An assignment below the Device's stored fence is
-refused. Each pass it also publishes the fence it has seen for the Device
-and, for an assignment, its stored result, and it forgets a result once the
-coordinator has labelled the handoff answered.
+`internal/coordination.SiteReconciler` runs in the site process
+(`fleet-multiplane site`), a controller manager that watches this cell's
+handoffs. It reconciles a handoff when it is delivered or relabelled and when
+its worker stops. It validates that the handoff names this cell, that its
+name is derived from its assignment, and that the assignment is valid. While
+dispatch is on it starts each unanswered assignment that has no stored
+result, through the site runner, which fences and checks every step. An
+assignment below the Device's stored fence is refused. It publishes the
+fence it has seen for the Device and, for an assignment, its stored result,
+and it forgets a result once the coordinator has labelled the handoff
+answered. It writes each fence report again every 10 seconds, because the
+coordinator ignores a report older than one minute. See
+[site execution](site-execution.md#the-site-process).
 
 The site holds no hub, consumer or provider-project credential. The
 coordinator accepts only this cell's observation of exactly the assignment the
@@ -664,8 +668,9 @@ any effect. No Device, capacity, allocation or Installation identity is
 substituted for another.
 
 The site has one identity: get, list and watch on handoffs, update of
-handoff status, and get on a payload by name. Its token is mounted only in
-the site container.
+handoff status, and get on a payload by name. In its own namespace it may
+create a Lease, get and update only its own leader Lease, and record Events.
+Its token is mounted only in the site container.
 
 The coordinator's hub Role grants handoff create, get, list, watch and patch (to
 label a result answered, while the spec stays immutable), but no status writes. Karmada uses a separate member
