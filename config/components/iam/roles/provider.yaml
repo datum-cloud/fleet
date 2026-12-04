@@ -36,6 +36,11 @@ spec:
     - metal.datumapis.com/machinecapacities.update
     - metal.datumapis.com/machinecapacities.patch
     - metal.datumapis.com/machinecapacities.delete
+    # A provider reads which Machine holds each server. Only the controller
+    # writes allocations.
+    - metal.datumapis.com/machineallocations.list
+    - metal.datumapis.com/machineallocations.get
+    - metal.datumapis.com/machineallocations.watch
     - provider.metal.datumapis.com/machineofferings.list
     - provider.metal.datumapis.com/machineofferings.get
     - provider.metal.datumapis.com/machineofferings.watch

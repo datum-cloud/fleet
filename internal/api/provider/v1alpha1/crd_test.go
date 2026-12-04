@@ -272,4 +272,14 @@ func TestProviderGroupPermissions(t *testing.T) {
 	if slices.Contains(all["metal.datumapis.com-provider"], "metal.datumapis.com/machineclasses.create") {
 		t.Error("a provider person can define a MachineClass directly")
 	}
+	for _, permission := range all["metal.datumapis.com-provider"] {
+		if verb, ok := strings.CutPrefix(permission, "metal.datumapis.com/machineallocations."); ok && !slices.Contains([]string{"list", "get", "watch"}, verb) {
+			t.Errorf("a provider person holds %s", permission)
+		}
+	}
+	for _, verb := range []string{"list", "get", "watch"} {
+		if !slices.Contains(all["metal.datumapis.com-provider"], "metal.datumapis.com/machineallocations."+verb) {
+			t.Errorf("the provider cannot %s machineallocations", verb)
+		}
+	}
 }

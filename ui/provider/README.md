@@ -82,7 +82,8 @@ and profiles needs a Bare Metal role with `machinecapacities.create` and
 `list`, `create`, `patch` and `delete` on
 `provider.metal.datumapis.com/machineofferings` and
 `machineofferingassignments` there; `metal.datumapis.com-provider` grants all
-of them. The Inventory tab needs list access to
+of them. The Capacity page shows the Machine bound to each server from
+`machineallocations`, which the same role reads. The Inventory tab needs list access to
 the six physical kinds and observational Sites in `fleet.datumapis.com`, which
 `fleet.datumapis.com-inventory-viewer` grants; metal roles grant no inventory
 access. Capacity registration additionally requires current named Device read
