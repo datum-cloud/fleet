@@ -130,20 +130,16 @@ func main() {
 		}
 		require(mounted, "the enrollment mount must resolve to the shared ConfigMap")
 	}
-	// The site store is the site process's memory: no site in this bundle
-	// claims or mounts a volume for it.
-	var hardware apps.Deployment
-	read("Deployment/fleet-hardware-site", &hardware)
+	// The site store is the site process's memory: the site in this bundle
+	// claims and mounts no volume for it.
 	for key := range objects {
 		require(!strings.HasPrefix(key, "PersistentVolumeClaim/"), "the bundle must not claim a volume: "+key)
 	}
-	for _, site := range []core.PodSpec{provider.Spec.Template.Spec, hardware.Spec.Template.Spec} {
-		for _, volume := range site.Volumes {
-			require(volume.Secret != nil || volume.ConfigMap != nil, "a site mounts only its Secrets and ConfigMaps: "+volume.Name)
-		}
-		for _, arg := range site.Containers[0].Args {
-			require(!strings.HasPrefix(arg, "--state-dir"), "a site takes no state directory")
-		}
+	for _, volume := range provider.Spec.Template.Spec.Volumes {
+		require(volume.Secret != nil || volume.ConfigMap != nil, "the site mounts only its Secrets and ConfigMaps: "+volume.Name)
+	}
+	for _, arg := range p.Args {
+		require(!strings.HasPrefix(arg, "--state-dir"), "the site takes no state directory")
 	}
 	require(service.Spec.Type == "" || service.Spec.Type == core.ServiceTypeClusterIP, "provider service must remain internal")
 	require(len(service.Spec.Ports) == 1 && service.Spec.Ports[0].Port == 8090 && service.Spec.Ports[0].TargetPort.StrVal == "runtime", "Service must expose only the runtime port")

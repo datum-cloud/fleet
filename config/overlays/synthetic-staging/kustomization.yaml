@@ -3,7 +3,6 @@ kind: Kustomization
 resources:
   - ../management-plane
   - provider.yaml
-  - hardware-site.yaml
 patches:
   - path: registration-exclusion.yaml
   - target:
@@ -46,9 +45,6 @@ patches:
       - op: add
         path: /spec/template/spec/containers/0/args/-
         value: --synthetic-site-enrollment-file=/etc/fleet/enrollment/enrollment.json
-      - op: add
-        path: /spec/template/spec/containers/0/args/-
-        value: --site-api-config=/etc/fleet/routing/routing.json
       - op: add
         path: /spec/template/spec/containers/0/env
         value:
@@ -111,37 +107,6 @@ patches:
           name: synthetic-site-enrollment
           mountPath: /etc/fleet/enrollment
           readOnly: true
-      - op: add
-        path: /spec/template/spec/containers/0/volumeMounts/-
-        value:
-          name: site-api-sites
-          mountPath: /etc/fleet/routing
-          readOnly: true
-      - op: add
-        path: /spec/template/spec/containers/0/volumeMounts/-
-        value:
-          name: hardware-site-token
-          mountPath: /var/run/fleet/hardware-site
-          readOnly: true
-      - op: add
-        path: /spec/template/spec/volumes/-
-        value:
-          name: site-api-sites
-          # The environment's routing of Devices to site API sites. It names
-          # real hardware, so the environment supplies it.
-          configMap:
-            name: fleet-site-api-sites
-            defaultMode: 0440
-      - op: add
-        path: /spec/template/spec/volumes/-
-        value:
-          name: hardware-site-token
-          secret:
-            secretName: fleet-hardware-site-auth
-            defaultMode: 0440
-            items:
-              - key: token
-                path: token
       - op: add
         path: /spec/template/spec/volumes/-
         value:
