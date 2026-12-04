@@ -3,6 +3,7 @@ package allocation
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -90,10 +91,11 @@ func TestAnAllocationThatNeverHeldItsDeviceIsReleased(t *testing.T) {
 	}
 }
 
-// TestAReleaseReportsCustodyItNoLongerHolds refuses to finish the release of
-// an Active allocation custody no longer names: nothing shows the server
-// was cleaned, so the allocation and its quota stay.
-func TestAReleaseReportsCustodyItNoLongerHolds(t *testing.T) {
+// TestAReleaseGoesOnAfterCustodyWasLost loses the custody of an Active
+// allocation. The coordinator creates it again held for that allocation, so
+// the server is not offered, and the release begins as usual with every
+// gate open.
+func TestAReleaseGoesOnAfterCustodyWasLost(t *testing.T) {
 	e := startEnv(t)
 	q := &quota{}
 	e.allocator.Quota = q
@@ -111,16 +113,48 @@ func TestAReleaseReportsCustodyItNoLongerHolds(t *testing.T) {
 	if err := e.admin.Delete(e.ctx, state); err != nil {
 		t.Fatal(err)
 	}
-	e.until("the coordinator creates custody again with no holder", func() bool {
+	e.until("the coordinator creates custody again held for the allocation", func() bool {
 		state := e.custody(device.Name)
-		return state != nil && state.DeletionTimestamp.IsZero() && state.Spec.Holder.Type == ops.HolderNone
+		return state != nil && state.DeletionTimestamp.IsZero() && state.Spec.Holder.Type == ops.HolderAllocation &&
+			state.Spec.Holder.AllocationRef != nil && state.Spec.Holder.AllocationRef.Name == allocation.Name
 	})
-	released, err := e.allocator.Release(e.ctx, allocation, machine(1))
-	if released || !errors.Is(err, ErrCustodyLost) {
-		t.Fatalf("release = %v, %v, want ErrCustodyLost", released, err)
+	if released, err := e.allocator.Release(e.ctx, allocation, machine(1)); released || err != nil {
+		t.Fatalf("release = %v, %v, want a release that began", released, err)
 	}
-	if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(allocation), allocation); err != nil || allocation.Status.Phase != fleetv1.AllocationActive || !q.holds(machine(1)) {
-		t.Fatalf("allocation = %s, quota held %v, %v", allocation.Status.Phase, q.holds(machine(1)), err)
+	holder := e.custody(device.Name).Spec.Holder
+	if holder.Type != ops.HolderRelease || !slices.Contains(holder.OpenGates, ops.GateCleaning) || !q.holds(machine(1)) {
+		t.Fatalf("holder = %+v, quota held %v; the release must keep the cleaning gate and the quota", holder, q.holds(machine(1)))
+	}
+}
+
+// TestAServerAnAllocationStillNamesIsNotOffered frees custody under an
+// Active allocation, as a restored or hand-edited record would. Custody
+// alone then reads free, but the allocation was never released and its
+// disks were never wiped, so neither the allocator nor a custody claim
+// gives the server to another Machine.
+func TestAServerAnAllocationStillNamesIsNotOffered(t *testing.T) {
+	e := startEnv(t)
+	device := e.server(1)
+	allocation, err := e.allocator.Allocate(e.ctx, e.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := e.custody(device.Name)
+	state.Spec.Holder = ops.Holder{Type: ops.HolderNone}
+	if err := e.admin.Update(e.ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	if !Free(e.custody(device.Name), device) {
+		t.Fatal("the fixture's custody does not read free")
+	}
+	if other, err := e.allocator.Allocate(e.ctx, e.request(2)); !errors.Is(err, ErrInsufficientCapacity) {
+		t.Fatalf("the server was offered again: %+v, %v", other, err)
+	}
+	if err := e.allocator.Custody.Claim(e.ctx, device.Name, device.UID, "another-allocation"); !errors.Is(err, custody.ErrUnavailable) {
+		t.Fatalf("custody gave the server to another allocation: %v", err)
+	}
+	if err := e.allocator.Custody.Claim(e.ctx, device.Name, device.UID, allocation.Name); err != nil {
+		t.Fatalf("the allocation that names the server could not take it back: %v", err)
 	}
 }
 

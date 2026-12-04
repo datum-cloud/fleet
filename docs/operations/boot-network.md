@@ -189,7 +189,10 @@ address. An unreadable claim leaves the operation `Pending` with
 `BootAddressUnavailable`; any other problem fails it with
 `BootAddressClaimMismatch`.
 
-Release follows the same rules as for an IPAM claim. The requester deletes the claim. The release counts only once a read
+Release follows the same rules as for an IPAM claim. An operation that failed
+after it was admitted, without proof that nothing ran, keeps its claim until a
+later operation on the Device succeeds, because a DHCP instance may still
+serve its reservation. The requester deletes the claim. The release counts only once a read
 finds NSO's claim gone and IPAM holds no allocation for the address NSO
 claimed for it. NSO may remove its claim before IPAM removes that address, so
 the release is checked from the allocation's own record rather than from the
@@ -604,9 +607,9 @@ exhaustion through IPAM. See [IPAM in the lab](redfish-lab.md#ipam-in-the-lab).
 | Refused contacts recorded and blocking withdrawal, so a removed instance whose synchronizer still polls keeps its operations unknown | Implemented; unit tested, including the rate limit, an unauthenticated request and a log that cannot be written. A removed replica whose synchronizer stopped while Kea serves is not detected |
 | Kea synchronizer: containing-subnet placement, restart re-apply, report only after Kea accepted | Implemented; unit tested against a fake Kea control socket |
 | Feed over TLS beside the boot service; Kea and the synchronizer as a central component, several instances behind one UDP 67 load balancer | Implemented; render checked in CI, and reservation-gated answers proved by the boot network lab with real Kea. Not deployed, and relayed requests across a WAN are not exercised |
-| Boot service and boot files in the central cluster, serving a UEFI HTTP boot loader | Proposed; the boot service runs in the site's boot Pod beside the site store, and serves the iPXE script but no EFI loader yet |
+| Boot service and boot files in the central cluster, serving a UEFI HTTP boot loader | Proposed for installation. The [HTTPS boot diagnostic](https-boot-diagnostic.md) serves a non-installing loader over HTTPS from a separate service |
 | Relay, provisioning VLAN, isolation and LACP fallback at a site | Network operations; see the [server networking enhancement][server-networking] |
-| Telling firmware what to boot in synced mode (Redfish `HttpBootUri` for UEFI HTTP boot, or the DHCP boot-file option above) | Proposed; the Redfish worker still arms `Pxe`, and the base configuration's HTTP boot class names a loader the boot service does not serve yet |
+| Telling firmware what to boot in synced mode (Redfish `HttpBootUri` for UEFI HTTP boot, or the DHCP boot-file option above) | Proposed for installation; the Redfish worker still arms `Pxe`. The [HTTPS boot diagnostic](https-boot-diagnostic.md) arms `UefiHttp` with `HttpBootUri` once, and the base configuration's HTTP boot class names a loader the boot service does not serve yet |
 | DHCPv6 reservations | Proposed; the feed accepts IPv6, the Kea DHCPv4 synchronizer and the claim reject it |
 | Lab acceptance in synced mode | Implemented as `run.sh --redfish --synced-dhcp`, with IPAM v0.6.0 (its own PostgreSQL, quota off) aggregated by the provider Milo API; not yet run. See [IPAM in the lab](redfish-lab.md#ipam-in-the-lab) |
 

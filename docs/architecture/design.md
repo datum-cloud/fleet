@@ -111,6 +111,8 @@ credentials. Partitions or uncertain results never imply readiness or settlement
    digests, target identities, predecessor preconditions, execution authority,
    and operation correlation. Timeouts mean unknown outcomes; recover the existing
    operation before retrying. A controller lease alone cannot fence a remote worker.
+   Superseded for now: Fleet does not track unknown outcomes, so a timed-out
+   operation ends `Failed` and the caller submits a new one.
 6. **Admit configuration changes explicitly.** Mutable catalog or policy changes
    produce candidates. Per-node approval pins retained content, including during
    partial rollout and repair. Conflicting configuration contributions fail

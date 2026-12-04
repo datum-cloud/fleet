@@ -456,6 +456,15 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 		if !Free(state, device) {
 			continue
 		}
+		// Custody with no holder does not show the server is free while an
+		// allocation that held it has not been Released: its disks are
+		// not wiped.
+		if occupant, err := custody.Occupant(ctx, a.Provider, device); err != nil {
+			failed = errors.Join(failed, fmt.Errorf("capacity %s: %w", capacity.Name, err))
+			continue
+		} else if occupant != "" {
+			continue
+		}
 		offered, hardware, err := offer(ctx, capacity)
 		if errors.Is(err, ErrCleaningUncovered) {
 			uncovered = fmt.Errorf("capacity %s: %w", capacity.Name, err)

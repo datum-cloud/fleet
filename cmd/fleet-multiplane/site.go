@@ -25,6 +25,7 @@ import (
 
 	"go.datum.net/fleet/internal/coordination"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
 	"go.datum.net/fleet/internal/site/fixture"
@@ -409,7 +410,11 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		return nil, nil, err
 	}
 	_, burnIn, _ := strings.Cut(server.Image, "@")
-	runner.Kinds = redfishKinds(work, burnIn)
+	httpsBoot, err := httpsBootConfig(os.Getenv)
+	if err != nil {
+		return nil, nil, err
+	}
+	runner.Kinds = redfishKinds(work, burnIn, httpsBoot)
 	servers := []func() error{
 		func() error { return serveBoot(server.Handler(), vmwork.DefaultBootWindow*2) },
 		func() error {
@@ -444,9 +449,9 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 // redfishKinds are the workers a Redfish site runs. Power runs only over
 // Redfish: the local VM site has no BMC, so it refuses a power operation as
 // an unsupported kind with nothing sent.
-func redfishKinds(work redfishwork.Config, burnIn string) map[string]site.Kind {
+func redfishKinds(work redfishwork.Config, burnIn string, httpsBoot *redfishwork.HTTPSBoot) map[string]site.Kind {
 	return map[string]site.Kind{"DeviceInstallation": redfishwork.Installation{Config: work}, "DeviceWipe": redfishwork.Wipe{Config: work},
-		"DeviceCommissioning":  redfishwork.Commissioning{Config: work, BurnInDigest: burnIn},
+		"DeviceCommissioning":  redfishwork.Commissioning{Config: work, BurnInDigest: burnIn, HTTPSBoot: httpsBoot},
 		"DevicePowerOperation": powerwork.Power{}}
 }
 
@@ -625,4 +630,47 @@ func feedEnrollment(raw, declaration []byte) (redfish.Enrollment, error) {
 		return redfish.Enrollment{}, errors.New("the DHCP reservation feed serves only a site whose enrollment declares network boot")
 	}
 	return enrollment, nil
+}
+
+// httpsBootConfig is the site's HTTPS boot diagnostic endpoint, or nil when
+// FLEET_HTTPS_BOOT_URL is unset. Every value is public except the evidence
+// token, which stays in its file and is read per request.
+func httpsBootConfig(getenv func(string) string) (*redfishwork.HTTPSBoot, error) {
+	raw := getenv("FLEET_HTTPS_BOOT_URL")
+	if raw == "" {
+		return nil, nil
+	}
+	bootURL, err := httpsboot.ParseBootURL(raw)
+	if err != nil {
+		return nil, err
+	}
+	digest := getenv("FLEET_HTTPS_BOOT_LOADER_DIGEST")
+	if len(digest) != len("sha256:")+64 || !strings.HasPrefix(digest, "sha256:") || strings.Trim(digest[len("sha256:"):], "0123456789abcdef") != "" {
+		return nil, errors.New("FLEET_HTTPS_BOOT_LOADER_DIGEST must be sha256:<64 lowercase hex>")
+	}
+	root, err := os.ReadFile(getenv("FLEET_HTTPS_BOOT_ROOT_FILE"))
+	if err != nil {
+		return nil, errors.New("FLEET_HTTPS_BOOT_ROOT_FILE must name the loader's PEM root")
+	}
+	fingerprint, err := httpsboot.RootFingerprint(root)
+	if err != nil {
+		return nil, err
+	}
+	source, err := netip.ParseAddr(getenv("FLEET_HTTPS_BOOT_SOURCE"))
+	if err != nil || !source.Is4() {
+		return nil, errors.New("FLEET_HTTPS_BOOT_SOURCE must be the Device's IPv4 boot address")
+	}
+	trust := redfishwork.FirmwareTrust(getenv("FLEET_HTTPS_BOOT_TRUST"))
+	if trust != redfishwork.TrustEnrolled && trust != redfishwork.TrustUnenrolledControl {
+		return nil, errors.New("FLEET_HTTPS_BOOT_TRUST must be Enrolled or UnenrolledControl")
+	}
+	evidence, err := httpsboot.NewEvidenceClient(getenv("FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN"), bootURL.Addr, root, getenv("FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE"), 15*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	device := getenv("FLEET_HTTPS_BOOT_DEVICE")
+	if device == "" {
+		return nil, errors.New("FLEET_HTTPS_BOOT_DEVICE must name the one Device the diagnostic serves")
+	}
+	return &redfishwork.HTTPSBoot{Device: device, BootURL: bootURL, LoaderDigest: digest, RootSHA256: fingerprint, Trust: trust, Source: source, Evidence: evidence}, nil
 }

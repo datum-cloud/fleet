@@ -29,11 +29,15 @@ const (
 	CleaningUnknown CleaningState = "Unknown"
 )
 
-// LatestCommissioning is a Device's latest succeeded commissioning.
+// LatestCommissioning is a Device's latest finished commissioning.
 type LatestCommissioning struct {
 	DeviceUID  string
 	FinishedAt time.Time
 	Evidence   ops.CommissioningEvidence
+	// Failed is the reason an admitted commissioning ended Failed, such as
+	// a passed deadline or invalid evidence. Its effects may have run, so
+	// nothing it or an earlier run recorded shows the server's state.
+	Failed string
 }
 
 // CurrentPlanInput is the Device's current plan, or why it has none.
@@ -129,6 +133,8 @@ func ProjectCapacity(in CapacityInputs) CapacityProjection {
 		prepared = no(ConditionPrepared, "DeviceReplaced", "the capacity was registered for another incarnation of its Device")
 	case latest == nil:
 		prepared = no(ConditionPrepared, "NotCommissioned", "no commissioning has succeeded")
+	case latest.Failed != "":
+		prepared = no(ConditionPrepared, "CommissioningFailed", "the latest commissioning ended Failed ("+latest.Failed+"); the server stays out of the pool until a commissioning passes")
 	case latest.Evidence.Result != ops.CommissioningPassed:
 		prepared = no(ConditionPrepared, "CommissioningFailed", "the latest commissioning failed in its "+string(latest.Evidence.FailedPhase)+" phase")
 	case plan.Plan == nil && plan.Reason == ReasonPlanAmbiguous:
@@ -185,14 +191,18 @@ type DeviceIncarnation struct {
 	UID  string
 }
 
-// LatestSucceeded returns, for each Device incarnation, the succeeded
-// operation that finished last. Ties break on the higher fence, then the
-// name, so every reader picks the same one.
-func LatestSucceeded(operations []ops.Operation) map[DeviceIncarnation]ops.Operation {
+// LatestFinished returns, for each Device incarnation, the commissioning
+// that finished last: one that Succeeded, or one that ended Failed after it
+// was admitted, whose effects may have run. A refusal at admission sent
+// nothing and is ignored, as are diagnostics and cancelled operations. Ties
+// break on the higher fence, then the name, so every reader picks the same
+// one.
+func LatestFinished(operations []ops.Operation) map[DeviceIncarnation]ops.Operation {
 	out := map[DeviceIncarnation]ops.Operation{}
 	for _, operation := range operations {
 		status := operation.OperationStatus()
-		if status.Phase != ops.PhaseSucceeded || status.FinishedAt == nil {
+		admittedFailure := status.Phase == ops.PhaseFailed && (status.Admission != nil || status.AdmittedAt != nil)
+		if (status.Phase != ops.PhaseSucceeded && !admittedFailure) || status.FinishedAt == nil || diagnosticOnly(operation) {
 			continue
 		}
 		device := DeviceIncarnation{Name: operation.Envelope().DeviceRef.Name, UID: operation.GetLabels()[ops.LabelDeviceUID]}
@@ -213,4 +223,11 @@ func later(a, b ops.Operation) bool {
 		return a.OperationStatus().Fence > b.OperationStatus().Fence
 	}
 	return a.GetName() > b.GetName()
+}
+
+// diagnosticOnly reports an operation whose evidence says nothing about the
+// Device's fitness, so it never replaces the latest commissioning.
+func diagnosticOnly(operation ops.Operation) bool {
+	commissioning, ok := operation.(*ops.DeviceCommissioning)
+	return ok && commissioning.Spec.Plan.Content.BurnIn.Method == ops.HTTPSBootDiagnostic
 }

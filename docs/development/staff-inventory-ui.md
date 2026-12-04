@@ -975,8 +975,8 @@ discovery interval.
   read the System with the recorded system UUID; no system UUID is recorded;
   the System offers no power action; IdentityMatched is not True at the
   Device's generation; the BMC key was not read at the recorded endpoint, or
-  another Device shares it; custody is missing, unreadable or
-  Unverified; the holder is `Allocation` or `Release` ("Allocated to a
+  another Device shares it; custody is missing or unreadable;
+  the holder is `Allocation` or `Release` ("Allocated to a
   customer") or `Retired`; custody has an active
   operation; the holder is `Service` without one; a power operation for the
   Device has not ended; the caller's

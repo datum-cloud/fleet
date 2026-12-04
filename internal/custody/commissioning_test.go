@@ -452,7 +452,7 @@ func TestCommissioning(t *testing.T) {
 		newer := older.DeepCopyObject().(*ops.DeviceCommissioning)
 		newer.Name, newer.Labels[ops.LabelDeviceUID] = "b", "second"
 		newer.Status.FinishedAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
-		latest := LatestSucceeded([]ops.Operation{older, newer})
+		latest := LatestFinished([]ops.Operation{older, newer})
 		if len(latest) != 2 || latest[DeviceIncarnation{Name: "server", UID: "second"}].GetName() != "b" {
 			t.Fatalf("latest = %v", latest)
 		}

@@ -1,6 +1,10 @@
 package custody
 
 import (
+	"crypto/sha256"
+	"fmt"
+	"regexp"
+
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -37,3 +41,18 @@ func NewCommissioning(device *inventory.Device, plan *ops.DeviceCommissioningPla
 		},
 	}, nil
 }
+
+// A diagnostic's reason ends by naming the person's manual preflight record
+// by the SHA-256 of its exact bytes, so the admitted operation shows which
+// passing record it ran under.
+const preflightPrefix = "; preflight sha256:"
+
+var preflightNamed = regexp.MustCompile(`^.+; preflight sha256:[0-9a-f]{64}$`)
+
+// WithPreflight returns the reason followed by the preflight record's digest.
+func WithPreflight(reason string, record []byte) string {
+	return fmt.Sprintf("%s%s%x", reason, preflightPrefix, sha256.Sum256(record))
+}
+
+// PreflightNamed reports whether a reason names a preflight record.
+func PreflightNamed(reason string) bool { return preflightNamed.MatchString(reason) }

@@ -9,6 +9,7 @@ import (
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -26,6 +27,63 @@ func TestANewDeviceGetsFreeCustody(t *testing.T) {
 	}
 	if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-example"); err != nil {
 		t.Fatalf("new custody was not claimable: %v", err)
+	}
+}
+
+// lose deletes a Device's custody as a forced delete or a restore would.
+func (e *env) lose(name string) {
+	e.t.Helper()
+	custody := e.custody(name)
+	custody.Finalizers = nil
+	if err := e.admin.Update(e.ctx, custody); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.admin.Delete(e.ctx, custody); err != nil && !apierrors.IsNotFound(err) {
+		e.t.Fatal(err)
+	}
+}
+
+func TestCustodyLostUnderAnActiveAllocationStaysHeld(t *testing.T) {
+	e := startEnv(t)
+	device := e.verified("server-example-051", uid(51), testKeyA)
+	allocation := e.allocation(device, "alloc-held", metal.AllocationActive)
+	if err := e.coord.Claim(e.ctx, device.Name, device.UID, allocation.Name); err != nil {
+		t.Fatal(err)
+	}
+	e.lose(device.Name)
+	e.settle(device.Name)
+	holder := e.custody(device.Name).Spec.Holder
+	if holder.Type != ops.HolderAllocation || holder.AllocationRef == nil || holder.AllocationRef.Name != allocation.Name {
+		t.Fatalf("recreated custody is held by %+v, not the active allocation", holder)
+	}
+	if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-next"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("another allocation claimed the server: %v", err)
+	}
+}
+
+func TestCustodyLostUnderAReleasingAllocationKeepsTheCleaningGate(t *testing.T) {
+	e := startEnv(t)
+	device := e.verified("server-example-052", uid(52), testKeyA)
+	allocation := e.allocation(device, "alloc-leaving", metal.AllocationReleasing)
+	e.lose(device.Name)
+	e.settle(device.Name)
+	holder := e.custody(device.Name).Spec.Holder
+	if holder.Type != ops.HolderRelease || holder.AllocationRef == nil || holder.AllocationRef.Name != allocation.Name || !slices.Contains(holder.OpenGates, ops.GateCleaning) {
+		t.Fatalf("recreated custody is held by %+v, not the release with its cleaning gate", holder)
+	}
+	if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-next"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("another allocation claimed the unwiped server: %v", err)
+	}
+}
+
+func TestCustodyLostAfterTheReleaseIsFree(t *testing.T) {
+	e := startEnv(t)
+	device := e.verified("server-example-053", uid(53), testKeyA)
+	e.allocation(device, "alloc-gone", metal.AllocationReleased)
+	e.lose(device.Name)
+	e.settle(device.Name)
+	if holder := e.custody(device.Name).Spec.Holder; holder.Type != ops.HolderNone {
+		t.Fatalf("a Released allocation still holds the server: %+v", holder)
 	}
 }
 

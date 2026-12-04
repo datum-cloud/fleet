@@ -174,9 +174,15 @@ func TestNothingElseInTheRepositorySetsTheWithholdHook(t *testing.T) {
 			case ".git", "docs", filepath.Join("cmd", "fleet-multiplane"):
 				return filepath.SkipDir
 			}
+			// Installed dependencies and build output are not tracked.
+			switch entry.Name() {
+			case "node_modules", "dist", ".pnpm-store":
+				return filepath.SkipDir
+			}
 			return nil
 		}
-		if strings.HasSuffix(rel, ".md") {
+		// A symbolic link is not a file of the repository's own.
+		if !entry.Type().IsRegular() || strings.HasSuffix(rel, ".md") {
 			return nil
 		}
 		data, err := os.ReadFile(path)
