@@ -30,3 +30,4 @@ overrides:
   # 6.3.1, which @babel/core pulls in, was published without provenance after
   # earlier semver releases had it, so trustPolicy rejects it. 6.3.2 has it.
   semver@6: ^6.3.2
+  dompurify: '>=3.5.0'
