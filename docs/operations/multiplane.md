@@ -467,7 +467,7 @@ The phases are then:
     - closed boot admission, no remaining domain or disk;
     - one site Pod for the whole run, whose site container never restarted,
       and no volume claim;
-    - custody `Verified` with no holder;
+    - custody with no holder;
     - zero OOM kills.
 14. **Final convergence and teardown.** `flux-final` requires all three
     clusters at the last revision with nothing suspended, and repeats the

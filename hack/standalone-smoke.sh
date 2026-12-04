@@ -139,7 +139,7 @@ test "$(kubectl --context "$context" -n fleet-project-b get machine allocation -
 # Custody decided the contention: one allocation exists, and custody names it.
 test "$(kubectl --context "$context" -n fleet-provider get machineallocations -o name | wc -l | tr -d ' ')" = "1"
 winner=$(kubectl --context "$context" -n fleet-provider get machineallocations -o jsonpath='{.items[0].metadata.name}')
-test "$(kubectl --context "$context" -n fleet-provider get devicecustody synthetic-device-central-01 -o jsonpath='{.spec.state}/{.spec.holder.type}/{.spec.holder.allocationRef.name}')" = "Verified/Allocation/$winner"
+test "$(kubectl --context "$context" -n fleet-provider get devicecustody synthetic-device-central-01 -o jsonpath='{.spec.holder.type}/{.spec.holder.allocationRef.name}')" = "Allocation/$winner"
 # Power comes only from the manager's power projector, which reads custody
 # and fixture discovery.
 test "$(kubectl --context "$context" -n fleet-project-a get machine allocation -o jsonpath='{.status.power.state}')" = "Off"

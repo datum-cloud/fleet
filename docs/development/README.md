@@ -341,8 +341,7 @@ ServiceAvailability can project a Location into entitled projects.
 allocation library on Device custody. The packaged fixture uses two Kubernetes
 namespaces as project stand-ins and one synthetic `us-central-1` machine with 24
 cores and 128Gi of memory. A coordinator Deployment runs the custody loop, and
-the simulator is the only site. The allocate phase waits for the Device's custody
-to be `Verified`, allocates for one claim, and leaves the competing claim pending.
+the simulator is the only site. The allocate phase allocates for one claim, and leaves the competing claim pending.
 The install phase admits one exact digest-pinned `DeviceInstallation` through the
 simulator and is idempotent across worker and simulator restart. A bounded
 reinstall phase uses a distinct Installation naming the initial Installation as
