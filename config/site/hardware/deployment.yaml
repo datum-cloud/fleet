@@ -1,0 +1,118 @@
+# The site of a physical cell: the cell's one site process, a controller
+# manager in hardware mode. It watches the cell's handoffs, commissions each
+# enrolled running host over SSH and reads and powers its server through the
+# BMC. It keeps the site store in memory and claims no volume: a restart
+# forgets the store, and an assignment the coordinator still delivers then
+# runs again from its first step.
+#
+# The environment supplies, outside this bundle, what names its hardware:
+#   ConfigMap fleet-site-enrollment  site.json, the site's enrollment
+#   ConfigMap fleet-site-delivery    methods, the delivery declaration, and
+#                                    dispatch, whether assignments start
+#   Secret    fleet-site-bmc         three keys per Device name
+#   Secret    fleet-site-ssh         id, the site's SSH private key
+# and replaces the --cell value with the cell's Karmada member name, which
+# the enrollment's site must equal. The Pod stays ContainerCreating until
+# all four exist. See docs/operations/site-execution.md.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fleet-site
+  namespace: fleet-site
+spec:
+  replicas: 1
+  # One site process per cell: the old Pod stops before the new one starts.
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: fleet-site}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: fleet-site}
+    spec:
+      serviceAccountName: fleet-site
+      # The site container holds the API token through the projected volume
+      # below.
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      # The image runs as its own unprivileged user. The group owns the
+      # mounted files, so that user reads them.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: site
+          image: ghcr.io/datum-cloud/fleet-site-runtime:latest
+          imagePullPolicy: IfNotPresent
+          # The image's entrypoint is fleet-multiplane.
+          args:
+            - site
+            - --cell=replace-with-karmada-member
+            - --config-file=/etc/fleet/site/site.json
+            - --bmc-credential-dir=/var/run/fleet/bmc
+            - --ssh-key-file=/var/run/fleet/ssh/id
+            - --delivery-methods=/etc/fleet-site-delivery/methods
+            - --dispatch-file=/etc/fleet-site-delivery/dispatch
+            - --metrics-bind-address=:8082
+            - --health-probe-bind-address=:8083
+          env:
+            - {name: FLEET_SITE_PROVIDER, value: hardware}
+          ports:
+            - {name: metrics, containerPort: 8082}
+            - {name: probes, containerPort: 8083}
+          startupProbe:
+            httpGet: {path: /healthz, port: probes}
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: {path: /healthz, port: probes}
+            periodSeconds: 10
+          # Ready once the site holds its cell's handoffs.
+          readinessProbe:
+            httpGet: {path: /readyz, port: probes}
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          # Every mount is read-only: the site process writes no file.
+          volumeMounts:
+            - {name: enrollment, mountPath: /etc/fleet/site, readOnly: true}
+            # The whole directory, never one file: the site watches it, so a
+            # change to either key takes effect without a restart.
+            - {name: delivery, mountPath: /etc/fleet-site-delivery, readOnly: true}
+            - {name: bmc-credentials, mountPath: /var/run/fleet/bmc, readOnly: true}
+            - {name: ssh-key, mountPath: /var/run/fleet/ssh, readOnly: true}
+            - {name: api-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+      volumes:
+        - name: enrollment
+          configMap:
+            name: fleet-site-enrollment
+            items: [{key: site.json, path: site.json}]
+        - name: delivery
+          configMap: {name: fleet-site-delivery}
+        - name: bmc-credentials
+          secret:
+            secretName: fleet-site-bmc
+            defaultMode: 0400
+        - name: ssh-key
+          secret:
+            secretName: fleet-site-ssh
+            defaultMode: 0400
+            items: [{key: id, path: id}]
+        - name: api-token
+          projected:
+            defaultMode: 0400
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 3600}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]
+              - downwardAPI:
+                  items:
+                    - {path: namespace, fieldRef: {fieldPath: metadata.namespace}}
