@@ -2,7 +2,7 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, feat/manual-inventory-records]
 permissions:
   contents: read
 # The checks run as parallel jobs, so wall time is the slowest job rather than
