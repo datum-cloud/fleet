@@ -2,9 +2,10 @@
 # (Kustomization fleet-site-services, scoped identity). Values come from the
 # environment's fleet-environment ConfigMap through postBuild substitution.
 #
-# The site is one Pod. Its site container is the cell's one site process: it
-# keeps the site store in memory, runs every delivered assignment, reports
-# fences and results on the handoffs and serves network boots. The runtime
+# The site is one Pod. Its site container is the cell's one site process, a
+# controller manager: it keeps the site store in memory, watches the cell's
+# handoffs, runs every delivered assignment, reports fences and results on
+# the handoffs and serves network boots. The runtime
 # container is the hypervisor. They share files through scratch volumes that
 # last as long as the Pod; the site claims no volume.
 #
@@ -41,9 +42,9 @@ metadata:
 binaryData:
   methods: ${FLEET_SITE_DELIVERY_METHODS}
 data:
-  # Whether the site process runs delivered assignments. It reads the
-  # mounted file every pass, so a change takes effect without a restart,
-  # once the kubelet refreshes the volume. It is false only while the
+  # Whether the site process starts delivered assignments. It reads the
+  # mounted file whenever an assignment waits to start, so a change takes
+  # effect without a restart, once the kubelet refreshes the volume. It is false only while the
   # acceptance proves delivery before any effect can start.
   dispatch: "${FLEET_SITE_DISPATCH}"
 ---
@@ -73,7 +74,7 @@ spec:
         - name: site
           image: "${FLEET_SITE_IMAGE}"
           imagePullPolicy: IfNotPresent
-          command: [fleet-multiplane, site, --cell, "${FLEET_CELL}", --interval, 10s, --delivery-methods, /etc/fleet-site-delivery/methods, --dispatch-file, /etc/fleet-site-delivery/dispatch]
+          command: [fleet-multiplane, site, --cell, "${FLEET_CELL}", --delivery-methods, /etc/fleet-site-delivery/methods, --dispatch-file, /etc/fleet-site-delivery/dispatch]
           env:
             - {name: FLEET_LOCAL_VM_ACCEL, value: "${FLEET_LOCAL_VM_ACCEL}"}
             # The site's enrollment of the Devices it serves.
@@ -90,8 +91,21 @@ spec:
             - {name: FLEET_LAB_BOOT_WITHHOLD, value: /var/lib/fleet-boot/lab-withhold}
           ports:
             - {name: http, containerPort: 8080}
+            - {name: metrics, containerPort: 8082}
+            - {name: probes, containerPort: 8083}
+          # The manager answers its probes only once the site has its
+          # configuration, which a local VM site gets from the runtime
+          # container, so startup is given six minutes.
+          startupProbe:
+            httpGet: {path: /healthz, port: probes}
+            periodSeconds: 5
+            failureThreshold: 72
+          livenessProbe:
+            httpGet: {path: /healthz, port: probes}
+            periodSeconds: 10
+          # Ready once the site holds its cell's handoffs.
           readinessProbe:
-            tcpSocket: {port: 8080}
+            httpGet: {path: /readyz, port: probes}
             periodSeconds: 5
           securityContext:
             runAsUser: 0

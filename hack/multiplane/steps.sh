@@ -31,7 +31,8 @@ site() { cell -n fleet-site "$@"; }
 runtime() { site exec deploy/fleet-site -c libvirt -- "$@"; }
 sitectl() { site exec deploy/fleet-site -c site -- fleet-multiplane "$@"; }
 # The site process reads its dispatch switch from the mounted delivery
-# ConfigMap every pass; the kubelet refreshes the file within a few minutes.
+# ConfigMap whenever an assignment waits to start; the kubelet refreshes the
+# file within a few minutes.
 dispatching() {
  for _ in $(seq 1 90); do
   [[ $(site exec deploy/fleet-site -c site -- cat /etc/fleet-site-delivery/dispatch 2>/dev/null) != "$1" ]] || return 0
@@ -164,8 +165,8 @@ case "$step" in
   # The commission phase needs the site to run work before any allocation
   # exists, so one source revision enables dispatch for it and the next
   # disables it again: the install below is still delivered before anything
-  # runs it. The site process reads the switch every pass and is not
-  # restarted.
+  # runs it. The site process reads the switch while an assignment
+  # waits and is not restarted.
   flux publish "$state" --revision "$(next_revision)" --site dispatch --purpose 'enable dispatch for commissioning' --cluster cell --cluster hub --cluster platform --timeout 600 >/dev/null
   dispatching true || { echo 'commissioning dispatch revision not applied' >&2; exit 1; }
   printf 'commission-dispatch: cell Flux enabled dispatch for the commissioning before any allocation\n'
