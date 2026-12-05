@@ -30,26 +30,56 @@ async function bundle(mode: 'production' | 'fixtures') {
   const previous = process.env.VITE_FLEET_FIXTURES;
   if (mode === 'fixtures') process.env.VITE_FLEET_FIXTURES = 'true';
   else delete process.env.VITE_FLEET_FIXTURES;
+  // Module federation drops itself under vitest unless told not to; without it the federated pages are not built.
+  const federation = process.env.MFE_VITE_NO_TEST_ENV_CHECK;
+  process.env.MFE_VITE_NO_TEST_ENV_CHECK = 'true';
   try {
     await build({ root: ROOT, configFile: resolve(ROOT, 'vite.config.ts'), mode, logLevel: 'silent', build: { outDir, emptyOutDir: true } });
   } finally {
     if (previous === undefined) delete process.env.VITE_FLEET_FIXTURES;
     else process.env.VITE_FLEET_FIXTURES = previous;
+    if (federation === undefined) delete process.env.MFE_VITE_NO_TEST_ENV_CHECK;
+    else process.env.MFE_VITE_NO_TEST_ENV_CHECK = federation;
   }
   const texts = await Promise.all((await files(outDir)).filter(file => TEXT.test(file)).map(async file => ({ file, text: await readFile(file, 'utf8') })));
-  return (needle: string) => texts.filter(item => item.text.includes(needle)).map(item => item.file.slice(outDir.length + 1));
+  return Object.assign((needle: string) => texts.filter(item => item.text.includes(needle)).map(item => item.file.slice(outDir.length + 1)), { outDir });
 }
+
+// The production bundle is built once and shared by the checks below.
+let production: ReturnType<typeof bundle> | undefined;
+const productionBundle = () => (production ??= bundle('production'));
 
 afterAll(async () => { await Promise.all(directories.map(dir => rm(dir, { recursive: true, force: true }))); });
 
 describe('mock telemetry production guard', () => {
   it('leaves every mock-only string out of the production bundle, and the fixture bundle proves the check works', async () => {
-    const production = await bundle('production');
-    for (const needle of MOCK_ONLY) expect(production(needle), needle).toEqual([]);
+    const found = await productionBundle();
+    for (const needle of MOCK_ONLY) expect(found(needle), needle).toEqual([]);
     // The production bundle still ships the default source's words.
-    expect(production('No telemetry source configured').length).toBeGreaterThan(0);
+    expect(found('No telemetry source configured').length).toBeGreaterThan(0);
 
     const fixtures = await bundle('fixtures');
     expect(fixtures(MOCK_ONLY[0]).some(file => file.endsWith('.js'))).toBe(true);
+  }, 240_000);
+});
+
+// The host ships only the Tailwind utilities it uses itself, and the harness's
+// compiled Tailwind sheet is never loaded by federated pages. So a design-system
+// control whose states are utilities must be styled by the CSS the exposed
+// page itself ships, or its thumb never moves in the portal.
+describe('federated page CSS', () => {
+  it('ships the rules that move the release switch thumb with the Capacity page', async () => {
+    const { outDir } = await productionBundle();
+    // Exactly the stylesheets the host loads with the Capacity page, as the federation manifest lists them.
+    const manifest = JSON.parse(await readFile(join(outDir, 'mf-manifest.json'), 'utf8')) as { exposes: { name: string; assets: { css: { sync: string[] } } }[] };
+    const page = manifest.exposes.find(expose => expose.name === 'CapacityList');
+    expect(page?.assets.css.sync.length).toBeGreaterThan(0);
+    const css = (await Promise.all(page!.assets.css.sync.map(file => readFile(join(outDir, file), 'utf8')))).join('\n');
+    // None of it is Tailwind: utilities come only from the host.
+    expect(css).not.toContain('tailwindcss');
+    expect(css).toMatch(/\.fleet-switch\[data-state="checked"\] \[data-slot="switch-thumb"\] \{[^}]*transform:translateX\(calc\(100% \+ 2px\)\)/);
+    expect(css).toMatch(/\.fleet-switch \[data-slot="switch-thumb"\] \{[^}]*transform:translateX\(0\)/);
+    // The icon for each state is chosen by the page's own CSS as well.
+    expect(css).toContain('.fleet-switch[data-state="checked"] [data-slot="switch-thumb"] > svg:first-child { display:none; }');
   }, 240_000);
 });

@@ -1627,7 +1627,10 @@ writes only the reservation and creates and deletes no Machines.
 **What happens to the Machine when the reservation ends.** Reserve, Edit
 reservation and Release carry one switch, "Take the server back when the
 reservation ends" (the design system's switch, labelled by its whole row,
-44px tall): off keeps the Machine running, on takes the server back. It is
+44px tall): off keeps the Machine running, on takes the server back. The
+switch's state styles (thumb position, track and thumb colours, the X or check
+icon, light and dark) are Tailwind variants the host portal does not ship, so
+the plugin restates them in its own CSS scoped to `.fleet-switch`. It is
 `spec.reservationReleasePolicy` (`Retain`, the API default and the reading of
 an absent value, or `Reclaim`; see
 [reclaim on reservation removal](device-custody.md#reclaim-on-reservation-removal)).

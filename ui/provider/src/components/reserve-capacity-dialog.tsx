@@ -154,7 +154,7 @@ function ReleaseChoice({ reclaim, onChange, disabled }: { reclaim: boolean; onCh
   const id = useId();
   return (
     <label className="fleet-release-switch" htmlFor={id} data-disabled={disabled || undefined} data-testid="fleet-plugin-reserve-release-choice">
-      <Switch id={id} checked={reclaim} onCheckedChange={onChange} disabled={disabled} />
+      <Switch id={id} className="fleet-switch" checked={reclaim} onCheckedChange={onChange} disabled={disabled} />
       <span>Take the server back when the reservation ends</span>
     </label>
   );

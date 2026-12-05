@@ -486,7 +486,12 @@ See [hardware directory scope and design gaps](../../docs/development/staff-inve
 
 The standalone harness imports `src/preview.css`, compiling the installed Datum UI
 theme with Tailwind. That stylesheet is not imported by federated pages; the host
-still supplies its design system. Inventory-specific CSS is scoped under
+still supplies its design system, but only the Tailwind utilities the host
+itself uses: a design-system control whose states are utilities the host never
+uses (the release switch's thumb position and icons) renders wrong in the portal
+while the harness looks right. Such states are restated in the plugin's own
+scoped CSS (`.fleet-switch`), and a production-bundle test checks the Capacity
+page's shipped CSS for them. Inventory-specific CSS is scoped under
 `.fleet-inventory` and shipped with the existing remote. No second app or host
 navigation is introduced. Fixture mode includes all six inventory kinds with
 explicitly synthetic identities and no verified state (see [Fixture mode](#fixture-mode)).

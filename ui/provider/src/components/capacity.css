@@ -19,6 +19,23 @@
 .fleet-register-effect { font-size:13px; }
 .fleet-release-switch { display:flex; align-items:center; gap:10px; min-height:44px; font-size:13px; cursor:pointer; }
 .fleet-release-switch[data-disabled] { cursor:not-allowed; opacity:.6; }
+/* The design-system Switch styles its states with utilities (data-[state=…]:, group-data-[…]:, dark:)
+   that only the harness's Tailwind build generates; the host ships only the utilities it uses itself.
+   So every state-dependent style it needs is restated here, scoped to .fleet-switch. */
+.fleet-switch { display:inline-flex; flex:none; align-items:center; width:44px; height:24px; padding:0; border:1px solid transparent; border-radius:9999px; background:var(--input); box-shadow:0 1px 2px 0 rgb(0 0 0 / .05); outline:none; cursor:pointer; transition:background-color .15s ease-out, border-color .15s ease-out, box-shadow .15s ease-out; }
+.fleet-switch[data-state="checked"] { background:var(--primary); }
+.dark .fleet-switch[data-state="unchecked"] { background:color-mix(in oklab, var(--input) 80%, transparent); }
+.fleet-switch:focus-visible { border-color:var(--ring); box-shadow:0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent); }
+.fleet-switch:disabled { cursor:not-allowed; opacity:.5; }
+.fleet-switch [data-slot="switch-thumb"] { display:flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:9999px; pointer-events:none; background:var(--background); color:var(--muted-foreground); transform:translateX(0); transition:transform .15s ease-out; }
+.fleet-switch[data-state="checked"] [data-slot="switch-thumb"] { transform:translateX(calc(100% + 2px)); }
+.dark .fleet-switch[data-state="unchecked"] [data-slot="switch-thumb"] { background:var(--foreground); color:var(--background); }
+.dark .fleet-switch[data-state="checked"] [data-slot="switch-thumb"] { background:var(--primary-foreground); color:var(--primary); }
+/* The thumb holds an X (off) then a check (on); show the one for the state. */
+.fleet-switch [data-slot="switch-thumb"] > svg { width:12px; height:12px; }
+.fleet-switch[data-state="unchecked"] [data-slot="switch-thumb"] > svg:first-child,.fleet-switch[data-state="checked"] [data-slot="switch-thumb"] > svg:last-child { display:block; }
+.fleet-switch[data-state="unchecked"] [data-slot="switch-thumb"] > svg:last-child,.fleet-switch[data-state="checked"] [data-slot="switch-thumb"] > svg:first-child { display:none; }
+@media (prefers-reduced-motion:reduce) { .fleet-switch,.fleet-switch [data-slot="switch-thumb"] { transition:none; } }
 .fleet-state-trigger[data-mark] { margin-left:6px; vertical-align:-2px; color:var(--muted-foreground); }
 .fleet-device-picker-empty { padding:6px 10px; color:var(--muted-foreground); font-size:12px; margin:0; }
 .fleet-reserve-warning { margin:0; font-size:13px; color:var(--warning, #b45309); }
