@@ -95,7 +95,7 @@ export function machineOutcome(bound: BoundMachine, after: { reclaim: boolean; h
 }
 
 /** What the write does to the Machine on the server, and so to the server, in one sentence; undefined while the binding is read. */
-export function consequence({ mode, moving, project, bound, outcome, reclaim = false, label = (name) => name }: {
+export function consequence({ mode, moving, project, bound, outcome, reclaim = false, owned = false, label = (name) => name }: {
   mode: ReservationMode;
   /** An Edit that names another project. */
   moving?: boolean;
@@ -105,6 +105,8 @@ export function consequence({ mode, moving, project, bound, outcome, reclaim = f
   outcome?: MachineOutcome;
   /** Take back is chosen: an unread binding may lose its server. */
   reclaim?: boolean;
+  /** The bound Machine belongs to the project the reservation names after the write (Reserve and a move). */
+  owned?: boolean;
   label?: (project: string) => string;
 }): string | undefined {
   if (bound.kind === 'loading') return undefined;
@@ -116,12 +118,13 @@ export function consequence({ mode, moving, project, bound, outcome, reclaim = f
   }
   if (mode === 'reserve' || moving) {
     const who = project ?? 'the chosen project';
-    if (bound.kind === 'unknown') return `${unread}; ${who} gets it once none does.`;
+    if (bound.kind === 'unknown') return reclaim ? `${unread}; one may lose it now.` : `${unread}; ${who} gets it once none does.`;
     if (bound.kind === 'none') return `Only ${who} can use this server, and gets a Machine on it.`;
     if (outcome === 'taken') return `${named} loses this server now, and ${who} gets a Machine on it.`;
     if (outcome === 'withdrawn') return `${named} is withdrawn before it starts, and ${who} gets a Machine on it.`;
     if (outcome === 'releasing') return `${bound.name} is already being released; then ${who} gets a Machine on it.`;
-    if (bound.phase !== 'Active') return `Only ${who} can use this server, and ${bound.name} stays on it.`;
+    // The project already has its Machine on the server: nothing else is created.
+    if (owned) return bound.phase === 'Active' ? `${bound.name} already runs on this server for ${who}.` : `${bound.name} already waits for this server in ${who}.`;
     return `${bound.name} keeps running; ${who} gets the server once ${bound.name} is released.`;
   }
   if (mode === 'release') {
@@ -211,8 +214,8 @@ export function submitLabel(mode: ReservationMode, outcome?: MachineOutcome, mov
  * `takenFrom` is the Machine the server is being taken back from, `keptBy` the
  * one that keeps running on it, so the project gets the server only after it.
  */
-export function reservationResult(mode: ReservationMode, server: string, project: string | undefined, { takenFrom, keptBy }: { takenFrom?: string; keptBy?: string } = {}): string {
-  const after = takenFrom ? `; taking it back from ${takenFrom}` : keptBy ? `; it gets the server once ${keptBy} is released` : '';
+export function reservationResult(mode: ReservationMode, server: string, project: string | undefined, { takenFrom, keptBy, ownedBy }: { takenFrom?: string; keptBy?: string; ownedBy?: string } = {}): string {
+  const after = takenFrom ? `; taking it back from ${takenFrom}` : ownedBy ? `; ${ownedBy} is already on it` : keptBy ? `; it gets the server once ${keptBy} is released` : '';
   if (mode === 'release') return `Released the reservation of ${server}${takenFrom ? `; taking it back from ${takenFrom}` : ''}.`;
   return mode === 'change' ? `${server} is now reserved for ${project}${after}.` : `Reserved ${server} for ${project}${after}.`;
 }
@@ -366,6 +369,14 @@ export function ReserveCapacityDialog({
   // A release or a move decides now, between two choices, starting from the stored choice: the operator chose
   // take back when reserving, so it stays chosen; otherwise keeping the Machine running.
   const [takeChosen, setTakeNow] = useState<boolean>();
+  // Each opening, and a flip between Reserve and Edit from the live read, starts both choices again.
+  const choiceKey = `${openKey}/${mode}`;
+  const [choiceFor, setChoiceFor] = useState(choiceKey);
+  if (choiceFor !== choiceKey) {
+    setChoiceFor(choiceKey);
+    setChoice(undefined);
+    setTakeNow(undefined);
+  }
   const takeNow = takeChosen ?? stored;
   const holder = live.data ? holderRef(live.data) : capacity && holderRef(capacity);
   // The reservation as the write leaves it: the project chosen, the holder kept, or none.
@@ -382,7 +393,9 @@ export function ReserveCapacityDialog({
   const bindingPending = !!live.data && bound.kind === 'loading';
   const bindingUnread = reclaim && bound.kind === 'unknown';
   const chosenLabel = chosen ? labels.label(chosen) : undefined;
-  const say = (reclaimed: boolean, result = outcome) => consequence({ mode, moving, project: chosenLabel, bound, outcome: result, reclaim: reclaimed, label: labels.label });
+  // Reserve or a move onto a server whose Machine (Active or Pending) already belongs to the project chosen.
+  const owned = (mode === 'reserve' || moving) && bound.kind === 'machine' && outcome === 'keeps' && !!(holderAfter && bound.consumer && sameConsumer(holderAfter, bound.consumer));
+  const say = (reclaimed: boolean, result = outcome) => consequence({ mode, moving, project: chosenLabel, bound, outcome: result, reclaim: reclaimed, owned: owned && result === 'keeps', label: labels.label });
   // Take back writes only when the live reads show a Machine it takes the server from now.
   const takesBack = outcome === 'taken' && !stored;
   const nothingToTakeBack = takeBackOnly && !takesBack;
@@ -395,7 +408,8 @@ export function ReserveCapacityDialog({
   // Edit with nothing changed has nothing to save.
   const unchanged = mode === 'change' && !moving && reclaim === stored;
   // A new reservation, or a move, creates the new project's Machine only when the server is known to come free for it (or is its own already).
-  const serverFor = bound.kind === 'none' || (bound.kind === 'machine' && (outcome !== 'keeps' || !!(holderAfter && bound.consumer && sameConsumer(holderAfter, bound.consumer))));
+  // A Machine the project already has on the server is its Machine: no second one is created.
+  const serverFor = bound.kind === 'none' || (bound.kind === 'machine' && outcome !== 'keeps');
   const createsMachine = (mode === 'reserve' || moving) && serverFor;
   const needsOffering = mode === 'reserve' || moving;
   // The offering step reads the server as the live read saw it: its pool, labels and hardware.
@@ -450,14 +464,16 @@ export function ReserveCapacityDialog({
         setChanged(true);
         // The holder, version and bound Machine are read again; the consequence and button follow, and only a new click writes.
         void live.refetch();
-        void readAllocations();
+        // Answers from before the refusal no longer count: the dialog reads (and the button waits) until the new one.
+        readAgain();
       }
       throw error;
     }
     const who = project && labels.label(project);
     const takenFrom = outcome === 'taken' && bound.kind === 'machine' ? bound.name : undefined;
     // A Machine left running keeps the server, so the new project gets it only once that Machine is released.
-    const keptBy = !createsMachine && outcome === 'keeps' && bound.kind === 'machine' ? bound.name : undefined;
+    const ownedBy = owned && bound.kind === 'machine' ? bound.name : undefined;
+    const keptBy = !createsMachine && !owned && outcome === 'keeps' && bound.kind === 'machine' ? bound.name : undefined;
     if (policyOnly) {
       onDone?.(releaseChoiceResult(capacity.label, reclaim, takenFrom));
     } else if (createsMachine && project && who && offering) {
@@ -475,7 +491,7 @@ export function ReserveCapacityDialog({
       }
       onDone?.(said, retry);
     } else {
-      onDone?.(reservationResult(mode, capacity.label, who, { takenFrom, keptBy }));
+      onDone?.(reservationResult(mode, capacity.label, who, { takenFrom, keptBy, ownedBy }));
     }
     close();
   };

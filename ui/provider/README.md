@@ -104,7 +104,10 @@ Operations in the navigation. The page has these tabs:
   failed reread, the dialog says so with **Read again**, offers no choice and
   keeps any running Machine (a plain button). Reserve or a move creates the
   new project's Machine only when the server is known to come free: nothing
-  bound, taken back, withdrawn or already being released. When the bound
+  bound, taken back, withdrawn or already being released. When the Machine
+  on the server already belongs to that project it says "<Machine> already
+  runs on this server for <project>." (or "already waits for this server
+  in" while Pending), offers no choice and creates none. When the bound
   Machine differs from the one the row showed (also after a 409 reload) the
   dialog says so before any click. A move whose server is then free creates the
   new project's Machine like Reserve, waiting within the same 30 seconds for

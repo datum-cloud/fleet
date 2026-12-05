@@ -74,7 +74,7 @@ describe('what the dialog says', () => {
     const none = { kind: 'none' } as const;
     const unknown = { kind: 'unknown' } as const;
     type Input = Parameters<typeof consequence>[0];
-    const say = (mode: Input['mode'], bound: Input['bound'], outcome?: Input['outcome'], extra: { moving?: boolean; project?: string; reclaim?: boolean } = {}) =>
+    const say = (mode: Input['mode'], bound: Input['bound'], outcome?: Input['outcome'], extra: { moving?: boolean; project?: string; reclaim?: boolean; owned?: boolean } = {}) =>
       consequence({ mode, bound, outcome, label, ...extra });
 
     it('says nothing while the binding is read', () => {
@@ -99,14 +99,20 @@ describe('what the dialog says', () => {
       expect(say('change', machine('Active'), 'taken', move)).toBe('web-01 in Org / example-project-a loses this server now, and Org / Next gets a Machine on it.');
       expect(say('change', machine('Releasing'), 'releasing', move)).toBe('web-01 is already being released; then Org / Next gets a Machine on it.');
       expect(say('change', unknown, undefined, move)).toBe('Could not read whether a Machine runs on this server; Org / Next gets it once none does.');
-      // A Machine of the project the reservation moves to stays.
-      expect(say('change', machine('Pending'), 'keeps', move)).toBe('Only Org / Next can use this server, and web-01 stays on it.');
+      // A Machine that already belongs to the project the reservation moves to is its Machine.
+      expect(say('change', machine('Active'), 'keeps', { ...move, owned: true })).toBe('web-01 already runs on this server for Org / Next.');
+      expect(say('change', machine('Pending'), 'keeps', { ...move, owned: true })).toBe('web-01 already waits for this server in Org / Next.');
     });
 
     it('Reserve: the same sentences, before and after a project is chosen', () => {
       expect(say('reserve', none)).toBe('Only the chosen project can use this server, and gets a Machine on it.');
       expect(say('reserve', none, undefined, { project: 'Org / Alpha' })).toBe('Only Org / Alpha can use this server, and gets a Machine on it.');
       expect(say('reserve', machine('Active'), 'keeps', { project: 'Org / Alpha' })).toBe('web-01 keeps running; Org / Alpha gets the server once web-01 is released.');
+      expect(say('reserve', machine('Active'), 'keeps', { project: 'Org / Alpha', owned: true })).toBe('web-01 already runs on this server for Org / Alpha.');
+      expect(say('reserve', machine('Pending'), 'keeps', { project: 'Org / Alpha', owned: true })).toBe('web-01 already waits for this server in Org / Alpha.');
+      // Unread binding: the sentence follows the switch, as the red button does.
+      expect(say('reserve', unknown, undefined, { project: 'Org / Alpha' })).toBe('Could not read whether a Machine runs on this server; Org / Alpha gets it once none does.');
+      expect(say('reserve', unknown, undefined, { project: 'Org / Alpha', reclaim: true })).toBe('Could not read whether a Machine runs on this server; one may lose it now.');
     });
 
     it('an Edit of the release choice alone: nothing changes now, unless Fleet\'s rule reaches a Machine at once', () => {
@@ -160,6 +166,8 @@ describe('what the dialog says', () => {
     expect(reservationResult('change', 'srv-1', 'Org / Alpha')).toBe('srv-1 is now reserved for Org / Alpha.');
     expect(reservationResult('change', 'srv-1', 'Org / Alpha', { keptBy: 'web-01' })).toBe('srv-1 is now reserved for Org / Alpha; it gets the server once web-01 is released.');
     expect(reservationResult('change', 'srv-1', 'Org / Alpha', { takenFrom: 'web-01' })).toBe('srv-1 is now reserved for Org / Alpha; taking it back from web-01.');
+    expect(reservationResult('change', 'srv-1', 'Org / Alpha', { ownedBy: 'web-01' })).toBe('srv-1 is now reserved for Org / Alpha; web-01 is already on it.');
+    expect(reservationResult('reserve', 'srv-1', 'Org / Alpha', { ownedBy: 'web-01' })).toBe('Reserved srv-1 for Org / Alpha; web-01 is already on it.');
     expect(reservationResult('release', 'srv-1', undefined)).toBe('Released the reservation of srv-1.');
     expect(reservationResult('release', 'srv-1', undefined, { takenFrom: 'web-01' })).toBe('Released the reservation of srv-1; taking it back from web-01.');
     expect(reservationResult('release', 'srv-1', undefined, { keptBy: 'web-01' })).toBe('Released the reservation of srv-1.');

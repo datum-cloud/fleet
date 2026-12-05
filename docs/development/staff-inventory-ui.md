@@ -1680,7 +1680,14 @@ binding; there are no stacked caveats and no row facts repeated.
   allocation "is already being released" and is neither kept nor taken back.
 - Reserve or a move creates the new project's Machine only when the server is
   known to come free for it: nothing bound, taken back, withdrawn or
-  Releasing (the step waits within its bound for the release).
+  Releasing (the step waits within its bound for the release). When the
+  Active or Pending Machine on the server already belongs to that project,
+  the dialog says "<Machine> already runs on this server for <project>." (or
+  "already waits for this server in <project>."), offers no choice and
+  creates no second Machine. With the binding unread, Reserve with the switch
+  on says "one may lose it now." beside its destructive button. After a 409
+  the dialog waits ("Reading…") for the new allocations before it decides
+  again, and each opening or Reserve/Edit flip starts the choices afresh.
 - Opening a dialog reads the allocations again and counts only answers that
   came after it; confirm reads "Reading…" until then. When they cannot be
   read, do not answer within 15 seconds, or a refetch fails over older data,
