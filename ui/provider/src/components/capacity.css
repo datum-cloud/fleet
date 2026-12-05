@@ -36,6 +36,27 @@
 .fleet-switch[data-state="unchecked"] [data-slot="switch-thumb"] > svg:first-child,.fleet-switch[data-state="checked"] [data-slot="switch-thumb"] > svg:last-child { display:block; }
 .fleet-switch[data-state="unchecked"] [data-slot="switch-thumb"] > svg:last-child,.fleet-switch[data-state="checked"] [data-slot="switch-thumb"] > svg:first-child { display:none; }
 @media (prefers-reduced-motion:reduce) { .fleet-switch,.fleet-switch [data-slot="switch-thumb"] { transition:none; } }
+/* Release and a move: keep the Machine running or take the server back, as two cards around the design
+   system's radio group. Its states are utilities the host does not ship, so they are restated here, scoped
+   to .fleet-choice, as for .fleet-switch. */
+.fleet-choices { display:flex; flex-direction:column; gap:8px; }
+.fleet-choice { display:grid; grid-template-columns:auto minmax(0,1fr); gap:2px 10px; align-items:start; min-height:44px; padding:10px 12px; border:1px solid var(--border); border-radius:8px; font-size:13px; cursor:pointer; }
+.fleet-choice-radio { grid-row:span 2; display:inline-flex; align-items:center; justify-content:center; width:16px; height:16px; margin-top:1px; padding:0; border:1px solid var(--input); border-radius:9999px; background:transparent; color:var(--primary); outline:none; cursor:inherit; }
+.fleet-choice-radio [data-slot="radio-group-indicator"] { display:flex; align-items:center; justify-content:center; }
+.fleet-choice-radio [data-slot="radio-group-indicator"] > svg { position:static; translate:none; transform:none; width:8px; height:8px; fill:currentColor; stroke:currentColor; }
+.fleet-choice-radio[data-state="checked"] { border-color:currentColor; }
+.fleet-choice-title { font-weight:500; }
+.fleet-choice-effect { grid-column:2; color:var(--muted-foreground); }
+.fleet-choice:has([data-state="checked"]) { border-color:var(--primary); background:var(--accent); }
+.fleet-choice:has(.fleet-choice-radio:focus-visible) { outline:2px solid var(--ring); outline-offset:2px; }
+.fleet-choice[data-tone="destructive"] .fleet-choice-title,.fleet-choice[data-tone="destructive"] .fleet-choice-radio { color:var(--destructive); }
+.fleet-choice[data-tone="destructive"]:has([data-state="checked"]) { border-color:var(--destructive); background:color-mix(in oklab, var(--destructive) 8%, transparent); }
+.fleet-choice[data-disabled] { cursor:not-allowed; opacity:.6; }
+@media (pointer:coarse) { .fleet-read-again.fleet-read-again { min-height:44px; } }
+/* Dialog footers keep the design system's order, Cancel then the confirm, side by side at every width: on a
+   phone the stacked footer would put a destructive confirm above Cancel. */
+.fleet-dialog [data-slot="dialog-footer"] { flex-direction:row; justify-content:flex-end; }
+@media (max-width:640px) { .fleet-dialog [data-slot="dialog-footer"] > * { flex:1 1 0; min-height:44px; } }
 .fleet-state-trigger[data-mark] { margin-left:6px; vertical-align:-2px; color:var(--muted-foreground); }
 .fleet-device-picker-empty { padding:6px 10px; color:var(--muted-foreground); font-size:12px; margin:0; }
 .fleet-reserve-warning { margin:0; font-size:13px; color:var(--warning, #b45309); }
@@ -68,6 +89,10 @@
 .fleet-row-menu-reason { font-size:12px; color:var(--muted-foreground); max-width:260px; white-space:normal; }
 /* A disabled item stays readable: its reason is the point of listing it. */
 .fleet-row-menu-item.fleet-row-menu-item[data-disabled] { opacity:1; color:var(--muted-foreground); }
+/* A destructive item (Take server back, Delete) reads red, also where the host lacks the variant's utilities. */
+.fleet-row-menu-item[data-variant="destructive"] { color:var(--destructive); }
+.fleet-row-menu-item[data-variant="destructive"]:focus,.fleet-row-menu-item[data-variant="destructive"][data-highlighted] { color:var(--destructive); background:color-mix(in oklab, var(--destructive) 10%, transparent); }
+.dark .fleet-row-menu-item[data-variant="destructive"]:focus,.dark .fleet-row-menu-item[data-variant="destructive"][data-highlighted] { background:color-mix(in oklab, var(--destructive) 40%, transparent); }
 @media (pointer:coarse), (max-width:640px) { .fleet-row-menu-item { min-height:44px; justify-content:center; } }
 .fleet-name-cell { display:flex; align-items:center; justify-content:space-between; gap:6px; min-width:0; }
 .fleet-name-cell > :first-child { min-width:0; overflow-wrap:break-word; }

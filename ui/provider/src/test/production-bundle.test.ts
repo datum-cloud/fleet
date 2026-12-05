@@ -82,4 +82,22 @@ describe('federated page CSS', () => {
     // The icon for each state is chosen by the page's own CSS as well.
     expect(css).toContain('.fleet-switch[data-state="checked"] [data-slot="switch-thumb"] > svg:first-child { display:none; }');
   }, 240_000);
+
+  it('ships the states of the release and move choices, the destructive menu item and the dialog footer with the Capacity page', async () => {
+    const { outDir } = await productionBundle();
+    const manifest = JSON.parse(await readFile(join(outDir, 'mf-manifest.json'), 'utf8')) as { exposes: { name: string; assets: { css: { sync: string[] } } }[] };
+    const page = manifest.exposes.find(expose => expose.name === 'CapacityList');
+    const css = (await Promise.all(page!.assets.css.sync.map(file => readFile(join(outDir, file), 'utf8')))).join('\n');
+    // The chosen card, and the destructive one when chosen.
+    expect(css).toMatch(/\.fleet-choice:has\(\[data-state="checked"\]\) \{[^}]*border-color:var\(--primary\)/);
+    expect(css).toMatch(/\.fleet-choice\[data-tone="destructive"\]:has\(\[data-state="checked"\]\) \{[^}]*border-color:var\(--destructive\)/);
+    expect(css).toMatch(/\.fleet-choice:has\(\.fleet-choice-radio:focus-visible\) \{[^}]*outline:2px solid var\(--ring\)/);
+    // The radio's own ring and dot, which are utilities in the design system.
+    expect(css).toMatch(/\.fleet-choice-radio\[data-state="checked"\] \{[^}]*border-color:currentColor/);
+    expect(css).toMatch(/\.fleet-choice-radio \[data-slot="radio-group-indicator"\] > svg \{[^}]*fill:currentColor/);
+    // Take server back and Delete read red, also where the host lacks the variant's utilities.
+    expect(css).toMatch(/\.fleet-row-menu-item\[data-variant="destructive"\] \{[^}]*color:var\(--destructive\)/);
+    // Cancel then the confirm, side by side at every width.
+    expect(css).toMatch(/\.fleet-dialog \[data-slot="dialog-footer"\] \{[^}]*flex-direction:row/);
+  }, 240_000);
 });

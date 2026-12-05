@@ -8,12 +8,14 @@ import { CAPACITY_TONE_BADGE, StatusBadge } from './status-badge';
 import { PLUGIN_ID, PROVIDER_PROJECT, useMachineOfferings, useMachineProfiles } from '../lib/api';
 import { projectRef, sameConsumer, type BindingPhase, type ConsumerRef } from '../lib/capacity-state';
 import { profilesHref } from '../lib/links';
-import { reservedOfferingStep, stepOffering, stepWrites, type ReservedOfferingStep } from '../lib/reserved-offering';
+import { reservedOfferingStep, stepOffering, type ReservedOfferingStep } from '../lib/reserved-offering';
 import { useMachineAllocations } from '../lib/machines';
 import { customerProjects, fetchCapacity, ReservationError, useProjectLabelState, useReserveCapacity, withBinding } from '../lib/reservation';
 import { machineFailedAfterReserve, machineResult, MachineStepError, stepProfile, useCreateReservedMachine, type MachineTarget } from '../lib/reserved-machine';
 import type { MachineCapacity } from '../types';
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
+import { Button } from '@datum-cloud/datum-ui/button';
+import { RadioGroup, RadioGroupItem } from '@datum-cloud/datum-ui/radio-group';
 import { Switch } from '@datum-cloud/datum-ui/switch';
 import { Dialog } from '@datum-cloud/datum-ui/dialog';
 import { Form } from '@datum-cloud/datum-ui/form';
@@ -23,6 +25,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { z } from 'zod';
+import './capacity.css';
 
 const CHOOSE = 'Choose a project.';
 const CHOOSE_LOCATION = 'Choose a Location.';
@@ -41,18 +44,8 @@ const releaseSchema = z.object({ project: z.string().optional(), location: z.str
 /** What the dialog shows after a write the API refused because someone else changed the capacity first. */
 export const CHANGED = 'Changed by someone else. Reloaded.';
 
-/** What a reservation does, in the operator's words: a new one also creates the project's Machine. */
-export function reservationEffect(project: string | undefined, offering: string | undefined, createsMachine = false): string {
-  const who = project ?? 'the project you choose';
-  const only = `Only ${who} can use this server.`;
-  if (!offering) return only;
-  return createsMachine ? `${only} Creates a Machine on it with class ${offering}.` : `${only} It can create a Machine with class ${offering} straight away.`;
-}
-
-/** What a release takes away. */
-export function releaseEffect(holder: string | undefined): string {
-  return `${holder ?? 'The project'} loses access to this server.`;
-}
+/** How long the dialog waits for the allocations it reads on opening before it says they could not be read. */
+export const ALLOCATIONS_READ = { timeoutMs: 15_000 };
 
 /**
  * The Machine on the server as the dialog sees it, read live: still loading,
@@ -101,62 +94,92 @@ export function machineOutcome(bound: BoundMachine, after: { reclaim: boolean; h
   return after.reclaim && bound.reservedOnly && !named ? 'taken' : 'keeps';
 }
 
-/** What Take back does: names the Machine it takes the server from, or says nothing would be taken back. */
-export function takeBackConsequence(bound: BoundMachine, outcome: MachineOutcome | undefined, stored: boolean, label?: (project: string) => string): string | undefined {
+/** What the write does to the Machine on the server, and so to the server, in one sentence; undefined while the binding is read. */
+export function consequence({ mode, moving, project, bound, outcome, reclaim = false, label = (name) => name }: {
+  mode: ReservationMode;
+  /** An Edit that names another project. */
+  moving?: boolean;
+  /** The project the reservation names after the write, as shown; for Reserve and a move. */
+  project?: string;
+  bound: BoundMachine;
+  outcome?: MachineOutcome;
+  /** Take back is chosen: an unread binding may lose its server. */
+  reclaim?: boolean;
+  label?: (project: string) => string;
+}): string | undefined {
   if (bound.kind === 'loading') return undefined;
-  if (bound.kind === 'unknown') return releaseConsequence(bound, outcome, label);
-  return outcome === 'taken' && !stored ? releaseConsequence(bound, outcome, label) : 'Nothing would be taken back.';
-}
-
-/** What the write does to the Machine on the server, by name, or undefined when there is nothing to say yet. */
-export function releaseConsequence(bound: BoundMachine, outcome: MachineOutcome | undefined, label: (project: string) => string = (project) => project, reclaim = false): string | undefined {
-  if (bound.kind === 'loading') return undefined;
-  if (bound.kind === 'unknown') return reclaim ? 'Whether a Machine runs on this server could not be read; one may lose it.' : 'Whether a Machine runs on this server could not be read.';
-  if (bound.kind === 'none') return 'Nothing runs on this server.';
-  const named = `${bound.name}${bound.project ? ` in ${label(bound.project)}` : ''}`;
-  if (outcome === 'taken') return `${named} loses this server and is not bound again.`;
+  const unread = 'Could not read whether a Machine runs on this server';
+  const named = bound.kind === 'machine' ? `${bound.name}${bound.project ? ` in ${label(bound.project)}` : ''}` : '';
+  if (mode === 'take-back') {
+    if (bound.kind === 'unknown') return `${unread}.`;
+    return outcome === 'taken' ? `${named} loses this server now.` : 'Nothing would be taken back.';
+  }
+  if (mode === 'reserve' || moving) {
+    const who = project ?? 'the chosen project';
+    if (bound.kind === 'unknown') return `${unread}; ${who} gets it once none does.`;
+    if (bound.kind === 'none') return `Only ${who} can use this server, and gets a Machine on it.`;
+    if (outcome === 'taken') return `${named} loses this server now, and ${who} gets a Machine on it.`;
+    if (outcome === 'withdrawn') return `${named} is withdrawn before it starts, and ${who} gets a Machine on it.`;
+    if (outcome === 'releasing') return `${bound.name} is already being released; then ${who} gets a Machine on it.`;
+    if (bound.phase !== 'Active') return `Only ${who} can use this server, and ${bound.name} stays on it.`;
+    return `${bound.name} keeps running; ${who} gets the server once ${bound.name} is released.`;
+  }
+  if (mode === 'release') {
+    if (bound.kind === 'unknown') return `${unread}; one that does keeps running.`;
+    if (bound.kind === 'none') return 'No Machine is on this server, so it comes back now.';
+    if (outcome === 'taken') return `${named} loses this server now.`;
+    if (outcome === 'withdrawn') return `${named} is withdrawn before it starts.`;
+    if (outcome === 'releasing') return `${bound.name} is already being released.`;
+    if (bound.phase !== 'Active') return `${bound.name} keeps its place on this server.`;
+    return `${bound.name} keeps running; the server comes back once it is released.`;
+  }
+  // Edit of the release choice alone: it is for when the reservation ends, unless Fleet's rule reaches a Machine now.
+  if (bound.kind === 'unknown') return reclaim ? `${unread}; one may lose it now.` : 'Nothing changes now.';
+  if (bound.kind !== 'machine') return 'Nothing changes now.';
+  if (outcome === 'taken') return `${named} loses this server now.`;
   if (outcome === 'withdrawn') return `${named} is withdrawn before it starts.`;
   if (outcome === 'releasing') return `${bound.name} is already being released.`;
-  return `${bound.name} keeps running on this server.`;
-}
-
-// What a reservation does, true to Fleet's allocator and the reserved-only
-// offering rule: only the chosen project can be given the server, and the
-// offering the dialog makes sure of lets it create a Machine on it at once.
-// Release says what the holder loses. What the write adds besides the
-// reservation is one muted line.
-function Effect({ mode, moving, step, holder, label, createsMachine }: { mode: ReservationMode; moving: boolean; step: ReservedOfferingStep; holder?: string; label: (name: string) => string; createsMachine: boolean }) {
-  const project = Form.useWatch<string>('project');
-  const writes = stepWrites(step);
-  return (
-    <>
-      {mode === 'take-back' ? null : mode === 'release' ? (
-        <Text as="p" className="fleet-register-effect" data-testid="fleet-plugin-reserve-effect">{releaseEffect(holder && label(holder))}</Text>
-      ) : (mode === 'reserve' || moving) && (
-        <>
-          <Text as="p" className="fleet-register-effect" data-testid="fleet-plugin-reserve-effect">
-            {reservationEffect(project ? label(project) : undefined, stepOffering(step), createsMachine)}
-          </Text>
-          {writes && <Text as="p" textColor="muted" className="fleet-register-effect" data-testid="fleet-plugin-reserve-writes">{writes}</Text>}
-        </>
-      )}
-    </>
-  );
+  return 'Nothing changes now.';
 }
 
 /**
- * What happens to the Machine on the server when the reservation is later
- * removed or moved: off keeps it running (the default), on takes the server
- * back. Written in the same update as the reservation. The whole row is the
- * label, so it is the touch target.
+ * What happens to the Machine on the server when the reservation later ends:
+ * off keeps it running (the default), on takes the server back. Written in
+ * the same update as the reservation. The whole row is the label, so it is
+ * the touch target. Offered where nothing ends now: Reserve, and an Edit that
+ * keeps the project.
  */
-function ReleaseChoice({ reclaim, onChange, disabled }: { reclaim: boolean; onChange: (reclaim: boolean) => void; disabled?: boolean }) {
+function ReleaseSwitch({ reclaim, onChange, disabled }: { reclaim: boolean; onChange: (reclaim: boolean) => void; disabled?: boolean }) {
   const id = useId();
   return (
     <label className="fleet-release-switch" htmlFor={id} data-disabled={disabled || undefined} data-testid="fleet-plugin-reserve-release-choice">
       <Switch id={id} className="fleet-switch" checked={reclaim} onCheckedChange={onChange} disabled={disabled} />
       <span>Take the server back when the reservation ends</span>
     </label>
+  );
+}
+
+/**
+ * The choice a release or a move makes now, offered only while a Machine runs
+ * on the server that taking it back would reach: keep it running (the
+ * default) or take the server back. Each says what it does. The design
+ * system's radio group (arrow keys move between them); its states, and the
+ * cards, are drawn by the plugin's own CSS, as for .fleet-switch.
+ */
+function EndChoice({ reclaim, onChange, keep, take, disabled }: { reclaim: boolean; onChange: (reclaim: boolean) => void; keep: string; take: string; disabled?: boolean }) {
+  const id = useId();
+  const option = (value: 'keep' | 'take', title: string, effect: string) => (
+    <label className="fleet-choice" htmlFor={`${id}-${value}`} data-tone={value === 'take' ? 'destructive' : undefined} data-disabled={disabled || undefined}>
+      <RadioGroupItem id={`${id}-${value}`} value={value} className="fleet-choice-radio" />
+      <span className="fleet-choice-title">{title}</span>
+      <span className="fleet-choice-effect" data-testid={`fleet-plugin-reserve-choice-${value}`}>{effect}</span>
+    </label>
+  );
+  return (
+    <RadioGroup value={reclaim ? 'take' : 'keep'} onValueChange={(value) => onChange(value === 'take')} disabled={disabled} aria-label="Machine on this server" className="fleet-choices" data-testid="fleet-plugin-reserve-end-choice">
+      {option('keep', 'Keep the Machine running', keep)}
+      {option('take', 'Take the server back', take)}
+    </RadioGroup>
   );
 }
 
@@ -174,22 +197,24 @@ export function reservationFailure(error: ReservationError, step: ReservedOfferi
 
 const TITLE: Record<ReservationMode, string> = { reserve: 'Reserve', change: 'Edit reservation of', release: 'Release reservation of', 'take-back': 'Take back' };
 
-/** The confirm button: it names taking the server back, or withdrawing its Machine, when the write does. */
+/** The confirm button: Move for a move, and it names taking the server back, or withdrawing its Machine, when the write does. */
 export function submitLabel(mode: ReservationMode, outcome?: MachineOutcome, moving = true): string {
   const also = outcome === 'taken' ? ' and take back' : outcome === 'withdrawn' ? ' and withdraw' : '';
   if (mode === 'reserve') return `Reserve${also}`;
   if (mode === 'release') return `Release${also}`;
   if (mode === 'take-back') return 'Take back';
-  if (!also) return 'Save';
   return `${moving ? 'Move' : 'Save'}${also}`;
 }
 
-/** What the page says once the write is done; `takenFrom` is the Machine the server is being taken back from. */
-export function reservationResult(mode: ReservationMode, server: string, project: string | undefined, offering?: string, takenFrom?: string): string {
-  const taking = takenFrom ? `; taking it back from ${takenFrom}` : '';
-  if (mode === 'release') return `Released the reservation of ${server}${taking}.`;
-  const done = mode === 'change' ? `${server} is now reserved for ${project}${taking}.` : `Reserved ${server} for ${project}.`;
-  return offering && !takenFrom ? `${done} It can create a Machine with class ${offering}.` : done;
+/**
+ * What the page says once the write is done, when no Machine was created:
+ * `takenFrom` is the Machine the server is being taken back from, `keptBy` the
+ * one that keeps running on it, so the project gets the server only after it.
+ */
+export function reservationResult(mode: ReservationMode, server: string, project: string | undefined, { takenFrom, keptBy }: { takenFrom?: string; keptBy?: string } = {}): string {
+  const after = takenFrom ? `; taking it back from ${takenFrom}` : keptBy ? `; it gets the server once ${keptBy} is released` : '';
+  if (mode === 'release') return `Released the reservation of ${server}${takenFrom ? `; taking it back from ${takenFrom}` : ''}.`;
+  return mode === 'change' ? `${server} is now reserved for ${project}${after}.` : `Reserved ${server} for ${project}${after}.`;
 }
 
 /** What the page says once only the release choice was saved. */
@@ -288,8 +313,31 @@ export function ReserveCapacityDialog({
   const reservedFor = live.data ? live.data.reservedFor : capacity?.reservedFor;
   // The bound Machine from live reads, never the row the dialog was opened from: it follows every refetch.
   const allocations = useMachineAllocations(!!capacity);
-  // A failed read, also a failed refetch that keeps older data, leaves the binding unknown rather than stale.
-  const liveBinding = !live.data ? undefined : allocations.isError ? withBinding(live.data, undefined) : allocations.data ? withBinding(live.data, allocations.data) : undefined;
+  // Each opening reads the allocations again and counts only answers that came after it; a read that fails, or does
+  // not answer in time, leaves the binding unknown (said, with Read again) rather than stale or loading for ever.
+  const openKey = capacity ? `${capacity.namespace ?? ''}/${capacity.name}/${opened}` : '';
+  const [since, setSince] = useState({ key: '', at: 0 });
+  if (since.key !== openKey) setSince({ key: openKey, at: Date.now() });
+  const readAllocations = allocations.refetch;
+  useEffect(() => {
+    if (openKey) void readAllocations();
+  }, [openKey, readAllocations]);
+  const allocationsFailed = allocations.isError && allocations.errorUpdatedAt >= since.at;
+  const allocationsFresh = !allocations.isError && !!allocations.data && allocations.dataUpdatedAt >= since.at;
+  const [lateFor, setLateFor] = useState<number>();
+  const allocationsLate = !allocationsFresh && !allocationsFailed && lateFor === since.at;
+  useEffect(() => {
+    if (!openKey || allocationsFresh || allocationsFailed) return;
+    const at = since.at;
+    const timer = setTimeout(() => setLateFor(at), ALLOCATIONS_READ.timeoutMs);
+    return () => clearTimeout(timer);
+  }, [openKey, since.at, allocationsFresh, allocationsFailed]);
+  const readAgain = () => {
+    setSince({ key: openKey, at: Date.now() });
+    void readAllocations();
+  };
+  const liveBinding = !live.data ? undefined : allocationsFailed || allocationsLate ? withBinding(live.data, undefined) : allocationsFresh ? withBinding(live.data, allocations.data) : undefined;
+  const bindingError = allocationsFailed ? `Machines on this server: ${readFailure(allocations.error).reason}.` : allocationsLate ? 'Machines on this server: no answer in time.' : undefined;
   const bound = boundMachine(liveBinding);
   const labels = useProjectLabelState([...(projects.data ?? []), reservedFor, liveBinding?.machineProject]);
   const plan = reservationPlan(opened, capacity ?? {}, { pending: live.isPending, error: live.error, data: live.data }, labels.label);
@@ -310,30 +358,34 @@ export function ReserveCapacityDialog({
   // The project chosen: in Edit, the current holder until another is chosen.
   const [chosen, setChosen] = useState<string>();
   const moving = mode === 'change' && !!chosen && chosen !== reservedFor;
-  // Removing or moving the reservation: the dialog also says when nothing runs on the server.
-  const ending = mode === 'release' || moving;
-  // A new reservation starts from keeping the Machine running; Edit and Release start from the stored choice.
+  // A new reservation, and an Edit that keeps the project, set the release choice for later with the switch;
+  // nothing ends now. A new reservation starts from keeping the Machine running, an Edit from the stored choice.
+  const forLater = mode === 'reserve' || (mode === 'change' && !moving);
   const stored = !!(live.data ?? capacity)?.reclaimOnRelease;
   const [choice, setChoice] = useState<boolean>();
-  // Take back writes the choice alone, set to take back; a new reservation never inherits a stale stored value.
-  const reclaim = takeBackOnly || (choice ?? (mode === 'reserve' ? false : stored));
+  // A release or a move decides now, between two choices, starting from keeping the Machine running.
+  const [takeNow, setTakeNow] = useState(false);
   const holder = live.data ? holderRef(live.data) : capacity && holderRef(capacity);
   // The reservation as the write leaves it: the project chosen, the holder kept, or none.
   const holderAfter = mode === 'release' ? undefined : moving || mode === 'reserve' ? (chosen ? projectRef(chosen) : undefined) : holder;
+  // Release and a move offer the choice only while taking the server back would reach a Machine running on it.
+  const choiceNow = (mode === 'release' || moving) && machineOutcome(bound, { reclaim: true, holder: holderAfter }) === 'taken';
+  // Take back writes the choice alone, set to take back. Without a choice to make, a release or a move keeps the
+  // stored choice for whatever Machine is not running yet; with the binding unread it keeps any Machine running.
+  const reclaim = takeBackOnly || (forLater ? (choice ?? (mode === 'reserve' ? false : stored)) : choiceNow ? takeNow : bound.kind === 'machine' || bound.kind === 'none' ? stored : false);
   const outcome = machineOutcome(bound, { reclaim, holder: holderAfter });
   // The write ends the bound Machine's hold: taken back, or withdrawn before it starts.
   const takingBack = outcome === 'taken' || outcome === 'withdrawn';
   // No write while the binding is still being read: what it does to a Machine is not known yet.
   const bindingPending = !!live.data && bound.kind === 'loading';
   const bindingUnread = reclaim && bound.kind === 'unknown';
-  // Every write says what happens to a bound Machine; a release or a move also says when none runs, and an unread binding is said when it matters.
-  const consequence = takeBackOnly
-    ? takeBackConsequence(bound, outcome, stored, labels.label)
-    : bound.kind === 'machine' || (bound.kind === 'none' && ending) || (bound.kind === 'unknown' && (ending || reclaim))
-      ? releaseConsequence(bound, outcome, labels.label, reclaim)
-      : undefined;
-  // Take back writes only when the live reads show a Machine it takes the server from.
-  const nothingToTakeBack = takeBackOnly && !(outcome === 'taken' && !stored);
+  const chosenLabel = chosen ? labels.label(chosen) : undefined;
+  const say = (reclaimed: boolean, result = outcome) => consequence({ mode, moving, project: chosenLabel, bound, outcome: result, reclaim: reclaimed, label: labels.label });
+  // Take back writes only when the live reads show a Machine it takes the server from now.
+  const takesBack = outcome === 'taken' && !stored;
+  const nothingToTakeBack = takeBackOnly && !takesBack;
+  // One sentence, true for what is chosen now; a release or a move with the choice to make says it on each choice instead.
+  const sentence = choiceNow ? undefined : takeBackOnly ? say(true, takesBack ? 'taken' : undefined) : say(reclaim);
   // The Machine the row showed when the dialog opened; when the live reads bind another, the dialog says so before any click.
   const openedBound = capacity && !capacity.bindingUnknown ? boundMachine(capacity) : undefined;
   const bindingChanged = !!openedBound && (bound.kind === 'machine' || bound.kind === 'none') && bindingKey(openedBound) !== bindingKey(bound);
@@ -351,6 +403,7 @@ export function ReserveCapacityDialog({
   // Offerings and profiles have not answered yet: Save waits, and says nothing more.
   const offeringsReading = needsOffering && step.kind === 'unknown' && !offerings.error && !profiles.error;
   const [changed, setChanged] = useState(false);
+  const [location, setLocation] = useState<string>();
   // The project chosen, whose Locations a new Machine may name.
   const places = useMachineLocations(createsMachine ? chosen || undefined : undefined);
   const rules = useRef({ project: false, location: false });
@@ -360,12 +413,15 @@ export function ReserveCapacityDialog({
   const writing = reservation.isPending || machine.isPending;
   // Save waits for the chosen project's Locations, so a project with several always shows the choice first.
   const locationsReading = createsMachine && !!chosen && !places.settled;
+  // Required fields: Reserve names a project, and a Location while the project has several.
+  const missing = (mode === 'reserve' && !chosen) || (createsMachine && places.choose && !location);
   const close = () => {
     reservation.reset();
     machine.reset();
     setSaving(undefined);
     setChanged(false);
     setChoice(undefined);
+    setTakeNow(false);
     onClose();
   };
   const listing = choosing && (projects.isPending || labels.pending);
@@ -392,12 +448,14 @@ export function ReserveCapacityDialog({
         setChanged(true);
         // The holder, version and bound Machine are read again; the consequence and button follow, and only a new click writes.
         void live.refetch();
-        void allocations.refetch();
+        void readAllocations();
       }
       throw error;
     }
     const who = project && labels.label(project);
     const takenFrom = outcome === 'taken' && bound.kind === 'machine' ? bound.name : undefined;
+    // A Machine left running keeps the server, so the new project gets it only once that Machine is released.
+    const keptBy = !createsMachine && outcome === 'keeps' && bound.kind === 'machine' ? bound.name : undefined;
     if (policyOnly) {
       onDone?.(releaseChoiceResult(capacity.label, reclaim, takenFrom));
     } else if (createsMachine && project && who && offering) {
@@ -415,7 +473,7 @@ export function ReserveCapacityDialog({
       }
       onDone?.(said, retry);
     } else {
-      onDone?.(reservationResult(mode, capacity.label, who, offering, takenFrom));
+      onDone?.(reservationResult(mode, capacity.label, who, { takenFrom, keptBy }));
     }
     close();
   };
@@ -426,7 +484,7 @@ export function ReserveCapacityDialog({
   return (
     <ConformAdapter>
       <Dialog open={!!capacity} onOpenChange={(open) => !open && !writing && close()}>
-        <Dialog.Content className="w-full focus:ring-0 focus:outline-none sm:max-w-lg">
+        <Dialog.Content className="fleet-dialog w-full focus:ring-0 focus:outline-none sm:max-w-lg">
           <Form.Root
             // A change of mode or holder, from the live read, starts the choice again.
             key={`${capacity?.namespace}/${capacity?.name}/${mode}/${formHolder.current ?? ''}`}
@@ -441,7 +499,8 @@ export function ReserveCapacityDialog({
             <Dialog.Body className="space-y-0">
               <div className="space-y-4 px-5" data-testid="fleet-plugin-reserve-capacity-form">
                 {choosing && <RevalidateAfterSubmit />}
-                {choosing && <WatchProject onChange={setChosen} />}
+                {choosing && <Watch name="project" onChange={setChosen} />}
+                {choosing && <Watch name="location" onChange={setLocation} />}
                 {changed && (
                   <Alert variant="warning" data-testid="fleet-plugin-reserve-changed">
                     <AlertDescription>{CHANGED}</AlertDescription>
@@ -490,17 +549,27 @@ export function ReserveCapacityDialog({
                     {reservedFor && <Text textColor="muted" data-testid="fleet-plugin-reserve-current">Reserved for {labels.label(reservedFor)}</Text>}
                   </div>
                 )}
-                {capacity && !(offeringBlock && !offeringsReading) && <Effect mode={mode} moving={moving} step={step} holder={reservedFor} label={labels.label} createsMachine={createsMachine} />}
-                {capacity && !takeBackOnly && <ReleaseChoice reclaim={reclaim} onChange={setChoice} disabled={writing || !!readBlock || live.isPending} />}
-                {/* What the write does to the Machine on the server, by name, from the live reads. */}
-                {capacity && consequence && <Text as="p" className="fleet-register-effect" data-testid="fleet-plugin-reserve-consequence">{consequence}</Text>}
+                {bindingError && (
+                  <Alert variant="destructive" data-testid="fleet-plugin-reserve-binding-error">
+                    <AlertDescription>
+                      {bindingError}{' '}
+                      <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link fleet-read-again" onClick={readAgain}>
+                        Read again
+                      </Button>
+                    </AlertDescription>
+                  </Alert>
+                )}
+                {/* What the write does, from the live reads, in one sentence; hidden while the offering step blocks a reservation. */}
+                {capacity && sentence && !(offeringBlock && !offeringsReading) && <Text as="p" className="fleet-register-effect" data-testid="fleet-plugin-reserve-consequence">{sentence}</Text>}
+                {capacity && choiceNow && <EndChoice reclaim={takeNow} onChange={setTakeNow} keep={say(false, machineOutcome(bound, { reclaim: false, holder: holderAfter }))!} take={say(true, 'taken')!} disabled={writing} />}
+                {capacity && forLater && <ReleaseSwitch reclaim={reclaim} onChange={setChoice} disabled={writing || !!readBlock || live.isPending} />}
               </div>
             </Dialog.Body>
             <Dialog.Footer className="border-t">
               <Form.Button type="quaternary" theme="outline" onClick={close} disableOnSubmit>
                 Cancel
               </Form.Button>
-              <Form.Submit type={takingBack || bindingUnread ? 'danger' : 'primary'} disabled={!!unsaveable || listing || writing || locationsReading || unchanged || bindingPending || nothingToTakeBack} loading={writing}>
+              <Form.Submit type={takingBack || bindingUnread ? 'danger' : 'primary'} disabled={!!unsaveable || listing || writing || locationsReading || unchanged || missing || bindingPending || nothingToTakeBack} loading={writing}>
                 {live.isPending || offeringsReading || bindingPending ? 'Reading…' : machine.isPending ? 'Creating Machine…' : reservation.isPending ? 'Saving...' : submitLabel(mode, outcome, moving)}
               </Form.Submit>
             </Dialog.Footer>
@@ -511,10 +580,10 @@ export function ReserveCapacityDialog({
   );
 }
 
-/** Reports the chosen project as it changes. */
-function WatchProject({ onChange }: { onChange: (project: string | undefined) => void }) {
-  const project = Form.useWatch<string>('project');
-  useEffect(() => onChange(project || undefined), [project, onChange]);
+/** Reports a field's value as it changes. */
+function Watch({ name, onChange }: { name: string; onChange: (value: string | undefined) => void }) {
+  const value = Form.useWatch<string>(name);
+  useEffect(() => onChange(value || undefined), [value, onChange]);
   return null;
 }
 

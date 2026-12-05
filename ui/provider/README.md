@@ -55,57 +55,68 @@ Operations in the navigation. The page has these tabs:
   `status.reservations` to show the class published in the project, and
   creates a Machine in `default` with the reserved-only class, a profile the
   server fits and the project's Location; a project with several Locations
-  gets a Location select in the dialog, and Save waits for that read. The
+  gets a Location select in the dialog, and Save waits for that read. Reserve
+  stays off until a project (and that Location) is chosen. The
   name comes from the server's records alone (its Device's display name,
   else the capacity's name), so two flows for one server pick the same name.
   The project's Machines are read again right before the create; a Machine
   already bound to the server, or one of the class already waiting in the
-  project, is not duplicated, and a name already taken gets a short suffix. The dialog
-  says "Only <project> can use this server. Creates a Machine on it with
-  class <offering>.", with what it adds besides the reservation in one muted
-  line, and the page "Reserved <server> for <project> and created Machine
-  <name>." When the Machine cannot be created the reservation stays and the
-  line says why, with **Create Machine** to try again. Every dialog carries
-  one switch, **Take the server back when the reservation ends**: off keeps
-  the Machine running (a new reservation's default), on takes the server
-  back. It is the design system's switch, labelled by its whole 44px row, and
-  is written as
+  project, is not duplicated, and a name already taken gets a short suffix.
+  Each dialog says what its write does in one sentence, from the live server
+  and allocations and true for what is chosen, naming no class or offering:
+  Reserve "Only <project> can use this server, and gets a Machine on it.";
+  Release with nothing on the server "No Machine is on this server, so it
+  comes back now."; a Pending Machine "<Machine> in <project> is withdrawn
+  before it starts." (whatever is chosen); a Releasing one "<Machine> is
+  already being released." The page says "Reserved <server> for <project> and
+  created Machine <name>." When the Machine cannot be created the reservation
+  stays and the line says why, with **Create Machine** to try again. While a
+  Machine runs on the server that taking it back would reach, Release and a
+  move in Edit offer two choices instead of a sentence, each with its own:
+  **Keep the Machine running** (the default, "<Machine> keeps running; the
+  server comes back once it is released." or "…; <project> gets the server
+  once <Machine> is released.", and the move creates no Machine) or **Take
+  the server back** ("<Machine> in <project> loses this server now."), whose
+  button turns destructive: "Release and take back" or "Move and take back";
+  otherwise "Release" or "Move". Reserve and an Edit that keeps the project
+  carry instead one switch, **Take the server back when the reservation
+  ends**, for later; Edit then says "Nothing changes now." The switch is the
+  design system's, labelled by its whole 44px row, and the choices are its radio
+  group; the states of both come from the plugin's own CSS (`.fleet-switch`,
+  `.fleet-choice`), since the host lacks those utilities. Either is written as
   `spec.reservationReleasePolicy` (`Retain` or `Reclaim`; absent reads as
   `Retain`) in the same guarded merge patch as the reservation, never a second
-  write. Edit and Release start from the stored choice. Edit pre-fills the
-  holder; saving with the same project writes the choice alone, and Save stays
-  off while nothing changed. Every write says, from the live server and
-  allocations, what it does to a bound Machine: "<Machine> keeps running on
-  this server." or "<Machine> in <project> loses this server and is not bound
-  again."; a release or a move with nothing bound says "Nothing runs on this
-  server." Fleet's rule is level-based: with the switch on after the
-  write, an Active Machine bound through a reserved-only offering whose project
-  the reservation then does not name is taken back at once, whoever held the
-  reservation before. A Machine whose allocation is still Pending is
-  withdrawn whatever the choice when the reservation then names another
-  project, or none while it came through a reserved-only offering: "<Machine>
-  in <project> is withdrawn before it starts." A Releasing one reads
-  "<Machine> is already being released." A write that takes back or withdraws
+  write; a release or a move with no choice to make keeps the stored value.
+  Reserve starts with the switch off and writes that, whatever an unreserved
+  server has stored; Edit starts from the stored value. Edit pre-fills the
+  holder; saving with the same project writes the choice alone, and Save
+  stays off while nothing changed. Fleet's rule is level-based: with take
+  back after the write, an Active Machine bound through a reserved-only
+  offering whose project the reservation then does not name is taken back at
+  once, whoever held the reservation before, so such an Edit says "<Machine>
+  in <project> loses this server now." A write that takes back or withdraws
   has a destructive confirm button reading "<Action> and take back" or
-  "<Action> and withdraw" (Reserve, Release, Move or Save). The button waits
-  for the allocations; when they cannot be read, also after a failed reread,
-  the line says so ("one may lose it" under take-back) and, under take-back,
-  the button is destructive. Reserve or a move creates the new project's
-  Machine only when the server is known to come free: nothing bound, taken
-  back, withdrawn or already being released. When the bound Machine differs from the one the row showed
-  (also after a 409 reload) the dialog says so before any click.
-  A move whose server is then free (nothing bound, or taken back) creates the
+  "<Action> and withdraw" (Reserve, Release, Move or Save). Opening a dialog
+  reads the allocations again, and the button reads "Reading…" until they
+  answer. When they fail, or do not answer within 15 seconds, also after a
+  failed reread, the dialog says so with **Read again**, offers no choice and
+  keeps any running Machine (a plain button). Reserve or a move creates the
+  new project's Machine only when the server is known to come free: nothing
+  bound, taken back, withdrawn or already being released. When the bound
+  Machine differs from the one the row showed (also after a 409 reload) the
+  dialog says so before any click. A move whose server is then free creates the
   new project's Machine like Reserve, waiting within the same 30 seconds for
   the old allocation to be Released; if it is not, the line says "the server
   was not free in time: Machine <name> still holds it" with **Create
   Machine**. Release creates and deletes no Machines. An unreserved server
   still running an Active Machine a reservation bound (released earlier
-  keeping it running) offers **Take server back…**: the same dialog with no
-  switch, the consequence line and a destructive **Take back**, writing only
-  the choice set to take back under the version guard; when the live reads
-  show nothing to take back it says so and stays off. Reserve always starts
-  with the switch off and writes that, whatever an unreserved server has
-  stored. A reserved row whose switch is on carries a small mark after its project, with
+  keeping it running) offers **Take server back…**, red like Delete: the same
+  dialog with no switch, the sentence and a destructive **Take back**,
+  writing only the choice set to take back under the version guard; when the
+  live reads show nothing to take back it says "Nothing would be taken back."
+  and stays off. Every dialog's footer keeps Cancel first and the confirm
+  second, side by side also on a phone (`.fleet-dialog`). A reserved row whose
+  stored choice is take back carries a small mark after its project, with
   the reason in a popover. While Fleet takes a server back its state reads
   Releasing ("Being taken back from <Machine>…"); a refused take-back keeps In
   use with a warning mark and says so. A write that stops after the offering says

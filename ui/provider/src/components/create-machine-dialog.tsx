@@ -11,6 +11,7 @@ import { ConformAdapter } from '@datum-cloud/datum-ui/form/adapters/conform';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { useEffect, useMemo, useRef } from 'react';
 import { z } from 'zod';
+import './capacity.css';
 
 const CHOOSE_LOCATION = 'Choose a Location.';
 
@@ -102,7 +103,7 @@ export function CreateMachineDialog({
   return (
     <ConformAdapter>
       <Dialog open={!!target} onOpenChange={(open) => !open && !create.isPending && close()}>
-        <Dialog.Content className="w-full focus:ring-0 focus:outline-none sm:max-w-lg">
+        <Dialog.Content className="fleet-dialog w-full focus:ring-0 focus:outline-none sm:max-w-lg">
           <Form.Root key={key} schema={schema} defaultValues={{ location: '' }} mode="onSubmit" onSubmit={(values: { location?: string }) => run(values.location)} onError={keepOpen} isSubmitting={create.isPending} className="space-y-0">
             <Dialog.Header title={`Create Machine for ${target?.label ?? ''}`} className="border-b" />
             <Dialog.Body className="space-y-0">

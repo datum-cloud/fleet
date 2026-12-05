@@ -3,6 +3,7 @@ import * as api from '../lib/api';
 import { ApiError } from '../lib/api';
 import { FIXTURE_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from '../lib/fixtures';
 import { PUBLICATION_WAIT, suffixedName } from '../lib/reserved-machine';
+import { ALLOCATIONS_READ } from '../components/reserve-capacity-dialog';
 import { toMachineCapacity, toMachineOffering, toMachineProfile } from '../types';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -557,14 +558,18 @@ describe('CapacityList names', () => {
     const trigger = within(dialog).getByRole('combobox');
     // Projects are listed only once their labels and the live capacity have answered.
     await waitFor(() => expect(trigger).not.toBeDisabled());
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).toHaveTextContent(`Only the project you choose can use this server. Creates a Machine on it with class ${RESERVED}.`);
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-writes')).toHaveTextContent(`Adds offering ${RESERVED} with general-purpose-24c-128g.`);
+    // One sentence, with no class or offering name, and no line for what else the write adds.
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^Only the chosen project can use this server, and gets a Machine on it\.$/);
+    expect(within(dialog).queryByTestId('fleet-plugin-reserve-writes')).toBeNull();
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-capacity-form')).not.toHaveTextContent(RESERVED);
+    // Reserve stays off until a project is chosen.
+    expect(within(dialog).getByRole('button', { name: 'Reserve' })).toBeDisabled();
     expect(within(openSelect(trigger)).getAllByRole('option').map((option) => option.textContent)).toEqual(['Example Org / Edge', 'Example Org / Next']);
     fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).toHaveTextContent(`Only Example Org / Edge can use this server. Creates a Machine on it with class ${RESERVED}.`);
-    // A new reservation keeps its Machine running by default; nothing runs on the server yet, so nothing is said about one.
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^Only Example Org \/ Edge can use this server, and gets a Machine on it\.$/);
+    // A new reservation keeps its Machine running by default; the switch is for when the reservation ends, and nothing ends now.
     expect(within(dialog).getByRole('switch', { name: TAKE_BACK_SWITCH })).not.toBeChecked();
-    expect(within(dialog).queryByTestId('fleet-plugin-reserve-consequence')).toBeNull();
+    expect(within(dialog).queryByTestId('fleet-plugin-reserve-end-choice')).toBeNull();
     expect(within(dialog).queryByTestId('fleet-plugin-reserve-no-offering')).toBeNull();
     // One Location: nothing to choose.
     expect(within(dialog).queryByText('Location')).toBeNull();
@@ -640,7 +645,7 @@ describe('CapacityList names', () => {
     const dialog = await screen.findByRole('dialog');
     const trigger = within(dialog).getByRole('combobox');
     await waitFor(() => expect(trigger).not.toBeDisabled());
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-writes')).toHaveTextContent(`Adds general-purpose-24c-128g to ${RESERVED}.`);
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-capacity-form')).not.toHaveTextContent(RESERVED);
     openSelect(trigger);
     fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
     await pressReserve(dialog);
@@ -823,9 +828,11 @@ describe('CapacityList names', () => {
     expect(fetcher.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false);
     openSelect(trigger);
     fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
-    // A move says what happens to the Machine on the server: none runs there.
-    expect(await within(dialog).findByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^Nothing runs on this server\.$/);
-    const save = within(dialog).getByRole('button', { name: 'Save' });
+    // A move with nothing on the server offers no choice, just what it does.
+    expect(await within(dialog).findByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^Only Example Org \/ Edge can use this server, and gets a Machine on it\.$/);
+    expect(within(dialog).queryByTestId('fleet-plugin-reserve-end-choice')).toBeNull();
+    expect(within(dialog).queryByRole('switch')).toBeNull();
+    const save = within(dialog).getByRole('button', { name: 'Move' });
     await waitFor(() => expect(save).not.toBeDisabled());
     fireEvent.click(save);
     await waitFor(() => expect(fetcher.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(true));
@@ -835,16 +842,23 @@ describe('CapacityList names', () => {
     expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Reserved Example server 01 for Example Org / Edge and created Machine example-server-01.');
   });
 
-  it('asks again for a project when Reserve is pressed without one', async () => {
+  it('keeps Reserve off until a project is chosen', async () => {
     mockResult({ data: [{ ...registered, reservedFor: undefined }] });
     renderPage();
     await screen.findByRole('link', { name: 'Example server 01' });
     await rowAction('Example server 01', 'Reserve…');
     const dialog = await screen.findByRole('dialog');
-    await waitFor(() => expect(within(dialog).getByRole('combobox')).not.toBeDisabled());
-    await pressReserve(dialog);
-    expect(await within(dialog).findByText('Choose a project.')).toBeInTheDocument();
+    const trigger = within(dialog).getByRole('combobox');
+    await waitFor(() => expect(trigger).not.toBeDisabled());
+    await within(dialog).findByTestId('fleet-plugin-reserve-consequence');
+    const reserve = within(dialog).getByRole('button', { name: 'Reserve' });
+    expect(reserve).toBeDisabled();
+    fireEvent.submit(reserve.closest('form')!);
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(fetcher.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false);
+    openSelect(trigger);
+    fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
+    await waitFor(() => expect(reserve).not.toBeDisabled());
   });
 
   it('says when someone else changed the server first, and shows it as it is now', async () => {
@@ -885,9 +899,13 @@ describe('CapacityList names', () => {
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('Release reservation of Example server 01')).toBeInTheDocument();
     expect(within(dialog).getByText('Reserved for Example Org / Edge')).toBeInTheDocument();
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).toHaveTextContent(/^Example Org \/ Edge loses access to this server\.$/);
-    expect(await within(dialog).findByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^Nothing runs on this server\.$/);
+    // Nothing runs on the server: one sentence, no choice and no switch.
+    expect(await within(dialog).findByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^No Machine is on this server, so it comes back now\.$/);
+    expect(within(dialog).queryByTestId('fleet-plugin-reserve-effect')).toBeNull();
+    expect(within(dialog).queryByTestId('fleet-plugin-reserve-end-choice')).toBeNull();
+    expect(within(dialog).queryByRole('switch')).toBeNull();
     expect(within(dialog).queryByRole('combobox')).toBeNull();
+    expect(within(dialog).getByRole('button', { name: 'Release' })).not.toHaveClass('bg-btn-danger');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Release' }));
     await waitFor(() => expect(fetcher.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(true));
     const [, init] = fetcher.mock.calls.find(([, init]) => init?.method === 'PATCH')!;
@@ -1147,8 +1165,8 @@ describe('CapacityList names', () => {
     // A Location that is not ready is not offered.
     expect(within(openSelect(select)).getAllByRole('option').map((option) => option.textContent)).toEqual(['Example A', 'Example B']);
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
-    await pressReserve(dialog);
-    expect(await within(dialog).findByText('Choose a Location.')).toBeInTheDocument();
+    // Reserve stays off until a Location is chosen.
+    expect(within(dialog).getByRole('button', { name: 'Reserve' })).toBeDisabled();
     expect(writes('PATCH')).toHaveLength(0);
     openSelect(select);
     fireEvent.click(screen.getByRole('option', { name: 'Example B' }));
@@ -1208,14 +1226,19 @@ describe('CapacityList names', () => {
   const publishedToBoth = { ...publishedOffering(), status: { reservations: [PROJECT, NEXT].map((project) => ({ project, published: 'True', reason: 'Published' })) } };
   const reservedForNext = { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: NEXT };
 
-  /** Opens a row's reservation dialog once its bound Machine shows, and waits for the live read. */
+  /** Opens a row's reservation dialog once its bound Machine shows, and waits until it says what the write does. */
   async function openReservation(action: 'Edit reservation…' | 'Release reservation…', shown = 'example-db in Example Org / Edge'): Promise<HTMLElement> {
     renderPage();
     await screen.findByLabelText(shown);
     await rowAction('Example server 01', action);
     const dialog = await screen.findByRole('dialog');
-    await waitFor(() => expect(within(dialog).getByRole('switch', { name: TAKE_BACK_SWITCH })).not.toBeDisabled());
+    await bindingRead(dialog);
     return dialog;
+  }
+
+  /** Waits until the dialog has read the binding: it says what the write does, or offers the choice. */
+  async function bindingRead(dialog: HTMLElement) {
+    await waitFor(() => expect(within(dialog).queryByTestId('fleet-plugin-reserve-consequence') ?? within(dialog).queryByTestId('fleet-plugin-reserve-end-choice')).not.toBeNull());
   }
 
   /** Chooses the project an Edit moves the reservation to. */
@@ -1225,6 +1248,12 @@ describe('CapacityList names', () => {
     openSelect(trigger);
     fireEvent.click(screen.getByRole('option', { name }));
   }
+
+  /** The two choices a release or a move offers while a Machine runs on the server. */
+  const keepChoice = (dialog: HTMLElement) => within(dialog).getByRole('radio', { name: /^Keep the Machine running/ });
+  const takeChoice = (dialog: HTMLElement) => within(dialog).getByRole('radio', { name: /^Take the server back/ });
+  const keepSays = (dialog: HTMLElement) => within(dialog).getByTestId('fleet-plugin-reserve-choice-keep');
+  const takeSays = (dialog: HTMLElement) => within(dialog).getByTestId('fleet-plugin-reserve-choice-take');
 
   it('saves the release choice alone from Edit, leaving the reservation as it is', async () => {
     respond({ current: stored(PROJECT, 'Retain') });
@@ -1241,12 +1270,14 @@ describe('CapacityList names', () => {
     expect(within(dialog).getByRole('switch', { name: TAKE_BACK_SWITCH })).not.toBeChecked();
     const save = within(dialog).getByRole('button', { name: 'Save' });
     expect(save).toBeDisabled();
+    // The project stays, so the switch is for later and nothing happens now; there is no choice to make now.
+    expect(await within(dialog).findByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^Nothing changes now\.$/);
+    expect(within(dialog).queryByTestId('fleet-plugin-reserve-end-choice')).toBeNull();
     // The label switches it too: the whole row is the target.
     fireEvent.click(within(dialog).getByText(TAKE_BACK_SWITCH));
     expect(within(dialog).getByRole('switch', { name: TAKE_BACK_SWITCH })).toBeChecked();
     await waitFor(() => expect(save).not.toBeDisabled());
-    // Nothing moves, so nothing happens to a Machine now.
-    expect(within(dialog).queryByTestId('fleet-plugin-reserve-consequence')).toBeNull();
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^Nothing changes now\.$/);
     expect(save).not.toHaveClass('bg-btn-danger');
     fireEvent.click(save);
     expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent(/^Example server 01 is taken back when its reservation ends\.$/);
@@ -1254,29 +1285,37 @@ describe('CapacityList names', () => {
     expect(writes('POST')).toHaveLength(0);
   });
 
-  it('releases keeping the bound Machine running by default, naming it, in one write', async () => {
+  it('releases keeping the bound Machine running by default, with the two choices and what each does, in one write', async () => {
     respond({ current: stored(PROJECT, 'Retain'), allocations: [throughReservation()] });
     mockResult({ data: [inUse] });
     const dialog = await openReservation('Release reservation…');
-    expect(within(dialog).getByRole('switch', { name: TAKE_BACK_SWITCH })).not.toBeChecked();
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^example-db keeps running on this server\.$/);
+    // Two explicit choices replace the switch; each says what it does, and no other line repeats it.
+    expect(within(dialog).queryByRole('switch')).toBeNull();
+    expect(within(dialog).queryByTestId('fleet-plugin-reserve-consequence')).toBeNull();
+    expect(keepChoice(dialog)).toBeChecked();
+    expect(keepSays(dialog)).toHaveTextContent(/^example-db keeps running; the server comes back once it is released\.$/);
+    expect(takeSays(dialog)).toHaveTextContent(/^example-db in Example Org \/ Edge loses this server now\.$/);
+    expect(takeChoice(dialog).closest('label')).toHaveAttribute('data-tone', 'destructive');
     expect(within(dialog).getByRole('button', { name: 'Release' })).not.toHaveClass('bg-btn-danger');
-    // Choosing to take it back says the consequence and turns the button destructive; choosing again undoes it.
-    fireEvent.click(within(dialog).getByRole('switch', { name: TAKE_BACK_SWITCH }));
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^example-db in Example Org \/ Edge loses this server and is not bound again\.$/);
+    // The footer keeps Cancel first, then the confirm, side by side on a phone too (the plugin's .fleet-dialog CSS).
+    expect(dialog).toHaveClass('fleet-dialog');
+    expect([...dialog.querySelectorAll('[data-slot="dialog-footer"] button')].map((button) => button.textContent)).toEqual(['Cancel', 'Release']);
+    // Taking it back turns the button destructive and names it; choosing again undoes it.
+    fireEvent.click(takeChoice(dialog));
     expect(within(dialog).getByRole('button', { name: 'Release and take back' })).toHaveClass('bg-btn-danger');
-    fireEvent.click(within(dialog).getByRole('switch', { name: TAKE_BACK_SWITCH }));
+    fireEvent.click(keepChoice(dialog));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Release' }));
     expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent(/^Released the reservation of Example server 01\.$/);
     expect(patchBodies()).toEqual([{ metadata: { resourceVersion: '7' }, spec: { reservedFor: null, reservationReleasePolicy: 'Retain' } }]);
   });
 
-  it('releases taking the server back from the bound Machine, pre-filled from the stored choice, with a destructive button naming it', async () => {
+  it('starts a release from keeping the Machine running even when take-back is stored, and takes it back only when chosen', async () => {
     respond({ current: stored(PROJECT, 'Reclaim'), allocations: [throughReservation()] });
     mockResult({ data: [{ ...inUse, reclaimOnRelease: true }] });
     const dialog = await openReservation('Release reservation…');
-    expect(within(dialog).getByRole('switch', { name: TAKE_BACK_SWITCH })).toBeChecked();
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^example-db in Example Org \/ Edge loses this server and is not bound again\.$/);
+    expect(keepChoice(dialog)).toBeChecked();
+    expect(within(dialog).getByRole('button', { name: 'Release' })).not.toHaveClass('bg-btn-danger');
+    fireEvent.click(takeChoice(dialog));
     const confirm = within(dialog).getByRole('button', { name: 'Release and take back' });
     expect(confirm).toHaveClass('bg-btn-danger');
     fireEvent.click(confirm);
@@ -1285,26 +1324,32 @@ describe('CapacityList names', () => {
     expect(patchBodies()).toEqual([{ metadata: { resourceVersion: '7' }, spec: { reservedFor: null, reservationReleasePolicy: 'Reclaim' } }]);
   });
 
-  it('never takes back a Machine the reservation did not bind: one on an ordinary offering keeps running', async () => {
+  it('never takes back a Machine the reservation did not bind: one on an ordinary offering keeps running, with no choice offered', async () => {
     respond({ current: stored(PROJECT, 'Reclaim'), allocations: [allocation] });
     mockResult({ data: [{ ...inUse, reclaimOnRelease: true }] });
     const dialog = await openReservation('Release reservation…');
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^example-db keeps running on this server\.$/);
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^example-db keeps running; the server comes back once it is released\.$/);
+    expect(within(dialog).queryByTestId('fleet-plugin-reserve-end-choice')).toBeNull();
     expect(within(dialog).getByRole('button', { name: 'Release' })).not.toHaveClass('bg-btn-danger');
   });
 
-  it('moves a reservation leaving the bound Machine running, and creates no Machine the server could not take', async () => {
+  it('moves a reservation leaving the bound Machine running: the new project gets the server once it is released, and no Machine is created', async () => {
     respond({ current: stored(PROJECT, 'Retain'), allocations: [throughReservation()] });
     mockResult({ data: [inUse] });
     const dialog = await openReservation('Edit reservation…');
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^example-db keeps running on this server\.$/);
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^Nothing changes now\.$/);
     await moveTo(dialog, 'Example Org / Next');
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^example-db keeps running on this server\.$/);
-    const save = within(dialog).getByRole('button', { name: 'Save' });
-    expect(save).not.toHaveClass('bg-btn-danger');
-    await waitFor(() => expect(save).not.toBeDisabled());
-    fireEvent.click(save);
-    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent(/^Example server 01 is now reserved for Example Org \/ Next\./);
+    // A move with a Machine running offers the choice in place of the switch.
+    expect(within(dialog).queryByRole('switch')).toBeNull();
+    expect(within(dialog).queryByTestId('fleet-plugin-reserve-consequence')).toBeNull();
+    expect(keepChoice(dialog)).toBeChecked();
+    expect(keepSays(dialog)).toHaveTextContent(/^example-db keeps running; Example Org \/ Next gets the server once example-db is released\.$/);
+    expect(takeSays(dialog)).toHaveTextContent(/^example-db in Example Org \/ Edge loses this server now, and Example Org \/ Next gets a Machine on it\.$/);
+    const move = within(dialog).getByRole('button', { name: 'Move' });
+    expect(move).not.toHaveClass('bg-btn-danger');
+    await waitFor(() => expect(move).not.toBeDisabled());
+    fireEvent.click(move);
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent(/^Example server 01 is now reserved for Example Org \/ Next; it gets the server once example-db is released\.$/);
     expect(patchBodies()).toEqual([{ metadata: { resourceVersion: '7' }, spec: { reservedFor: reservedForNext, reservationReleasePolicy: 'Retain' } }]);
     expect(machineWrites()).toHaveLength(0);
   });
@@ -1323,8 +1368,7 @@ describe('CapacityList names', () => {
     const dialog = await openReservation('Edit reservation…');
     expect(within(dialog).getByRole('switch', { name: TAKE_BACK_SWITCH })).toBeChecked();
     await moveTo(dialog, 'Example Org / Next');
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^example-db in Example Org \/ Edge loses this server and is not bound again\.$/);
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).toHaveTextContent(`Only Example Org / Next can use this server. Creates a Machine on it with class ${RESERVED}.`);
+    fireEvent.click(takeChoice(dialog));
     const confirm = within(dialog).getByRole('button', { name: 'Move and take back' });
     expect(confirm).toHaveClass('bg-btn-danger');
     await waitFor(() => expect(confirm).not.toBeDisabled());
@@ -1341,6 +1385,7 @@ describe('CapacityList names', () => {
     mockResult({ data: [{ ...inUse, reclaimOnRelease: true }] });
     const dialog = await openReservation('Edit reservation…');
     await moveTo(dialog, 'Example Org / Next');
+    fireEvent.click(takeChoice(dialog));
     const confirm = within(dialog).getByRole('button', { name: 'Move and take back' });
     await waitFor(() => expect(confirm).not.toBeDisabled());
     const before = fetcher.mock.calls.length;
@@ -1372,9 +1417,9 @@ describe('CapacityList names', () => {
     respond({ current: stored(PROJECT, 'Retain'), allocations: [oldMachine()] });
     mockResult({ data: [inUse] });
     const dialog = await openReservation('Edit reservation…', `example-old in ${OLD}`);
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^example-old keeps running on this server\.$/);
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^Nothing changes now\.$/);
     fireEvent.click(within(dialog).getByRole('switch', { name: TAKE_BACK_SWITCH }));
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(new RegExp(`^example-old in ${OLD} loses this server and is not bound again\\.$`));
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(new RegExp(`^example-old in ${OLD} loses this server now\\.$`));
     const confirm = within(dialog).getByRole('button', { name: 'Save and take back' });
     expect(confirm).toHaveClass('bg-btn-danger');
     await waitFor(() => expect(confirm).not.toBeDisabled());
@@ -1384,7 +1429,7 @@ describe('CapacityList names', () => {
     expect(machineWrites()).toHaveLength(0);
   });
 
-  it('(b) a move or a release under take-back names the Machine of a project the reservation left, and a move still creates the new project\'s Machine once the server is free', async () => {
+  it('(b) a move taking the server back names the Machine of a project the reservation left, and still creates the new project\'s Machine once the server is free', async () => {
     const allocations = [oldMachine()];
     respond({ current: stored(PROJECT, 'Reclaim'), allocations, offering: publishedToBoth });
     const original = fetcher.getMockImplementation()!;
@@ -1396,10 +1441,10 @@ describe('CapacityList names', () => {
     mockResult({ data: [{ ...inUse, reclaimOnRelease: true }] });
     const dialog = await openReservation('Edit reservation…', `example-old in ${OLD}`);
     // Already due back under the stored choice, so the line says so before anything changes.
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^example-old in project-old78 loses this server/);
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(new RegExp(`^example-old in ${OLD} loses this server now\\.$`));
     await moveTo(dialog, 'Example Org / Next');
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(new RegExp(`^example-old in ${OLD} loses this server and is not bound again\\.$`));
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).toHaveTextContent(`Only Example Org / Next can use this server. Creates a Machine on it with class ${RESERVED}.`);
+    expect(takeSays(dialog)).toHaveTextContent(new RegExp(`^example-old in ${OLD} loses this server now, and Example Org / Next gets a Machine on it\\.$`));
+    fireEvent.click(takeChoice(dialog));
     const confirm = within(dialog).getByRole('button', { name: 'Move and take back' });
     expect(confirm).toHaveClass('bg-btn-danger');
     await waitFor(() => expect(confirm).not.toBeDisabled());
@@ -1409,11 +1454,12 @@ describe('CapacityList names', () => {
     expect(String(machineWrites()[0][0])).toContain(`/projects/${NEXT}/`);
   });
 
-  it('(b) a release under take-back names the Machine of a project the reservation left, with a destructive button', async () => {
+  it('(b) a release taking the server back names the Machine of a project the reservation left, with a destructive button', async () => {
     respond({ current: stored(PROJECT, 'Reclaim'), allocations: [oldMachine()] });
     mockResult({ data: [{ ...inUse, reclaimOnRelease: true }] });
     const dialog = await openReservation('Release reservation…', `example-old in ${OLD}`);
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(new RegExp(`^example-old in ${OLD} loses this server and is not bound again\\.$`));
+    expect(takeSays(dialog)).toHaveTextContent(new RegExp(`^example-old in ${OLD} loses this server now\\.$`));
+    fireEvent.click(takeChoice(dialog));
     const confirm = within(dialog).getByRole('button', { name: 'Release and take back' });
     expect(confirm).toHaveClass('bg-btn-danger');
     fireEvent.click(confirm);
@@ -1440,12 +1486,13 @@ describe('CapacityList names', () => {
     fetcher.mockImplementation(async (input, init) => ((init?.method ?? 'GET') === 'GET' && new RegExp(`/machinecapacities/${CAPACITY}`).test(String(input)) ? Response.json({ data: { ...stored(PROJECT, 'Reclaim'), metadata: { ...stored(PROJECT, 'Reclaim').metadata, resourceVersion: version } } }) : original(input, init)));
     mockResult({ data: [{ ...inUse, reclaimOnRelease: true }] });
     const dialog = await openReservation('Release reservation…');
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^example-db in Example Org \/ Edge loses this server/);
+    expect(takeSays(dialog)).toHaveTextContent(/^example-db in Example Org \/ Edge loses this server now\.$/);
     expect(within(dialog).queryByTestId('fleet-plugin-reserve-machine-changed')).toBeNull();
+    fireEvent.click(takeChoice(dialog));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Release and take back' }));
     expect(await within(dialog).findByTestId('fleet-plugin-reserve-changed')).toHaveTextContent('Changed by someone else. Reloaded.');
     expect(await within(dialog).findByTestId('fleet-plugin-reserve-machine-changed')).toHaveTextContent(/^Changed since you opened it: example-old is on this server now\.$/);
-    await waitFor(() => expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(new RegExp(`^example-old in ${OLD} loses this server and is not bound again\\.$`)));
+    await waitFor(() => expect(takeSays(dialog)).toHaveTextContent(new RegExp(`^example-old in ${OLD} loses this server now\\.$`)));
     expect(within(dialog).getByRole('button', { name: 'Release and take back' })).toHaveClass('bg-btn-danger');
     expect(writes('PATCH')).toHaveLength(1);
     expect(screen.queryByTestId('fleet-plugin-result')).toBeNull();
@@ -1454,7 +1501,7 @@ describe('CapacityList names', () => {
     expect(patchBodies().map((body) => body.metadata.resourceVersion)).toEqual(['7', '8']);
   });
 
-  it('(d) with take-back chosen, waits for the bound Machine to be read, and when it cannot be read says so with a destructive button', async () => {
+  it('(d) waits for the bound Machine to be read, and when it cannot be read says so with Read again, keeping any Machine running, never destructive', async () => {
     let answer: (response: Response) => void = () => undefined;
     respond({ current: stored(PROJECT, 'Reclaim') });
     const original = fetcher.getMockImplementation()!;
@@ -1464,28 +1511,74 @@ describe('CapacityList names', () => {
     await screen.findByText('Example Org / Edge');
     await rowAction('Example server 01', 'Release reservation…');
     const dialog = await screen.findByRole('dialog');
-    await waitFor(() => expect(within(dialog).getByRole('switch', { name: TAKE_BACK_SWITCH })).not.toBeDisabled());
-    expect(within(dialog).getByRole('button', { name: 'Reading…' })).toBeDisabled();
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Reading…' })).toBeDisabled());
     expect(within(dialog).queryByTestId('fleet-plugin-reserve-consequence')).toBeNull();
     answer(Response.json({ error: 'forbidden' }, { status: 403 }));
-    expect(await within(dialog).findByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^Whether a Machine runs on this server could not be read; one may lose it\.$/);
+    expect(await within(dialog).findByTestId('fleet-plugin-reserve-binding-error')).toHaveTextContent(/^Machines on this server: Permission denied \(403\)\. Read again$/);
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^Could not read whether a Machine runs on this server; one that does keeps running\.$/);
+    expect(within(dialog).queryByTestId('fleet-plugin-reserve-end-choice')).toBeNull();
     const confirm = within(dialog).getByRole('button', { name: 'Release' });
-    expect(confirm).toHaveClass('bg-btn-danger');
+    expect(confirm).not.toHaveClass('bg-btn-danger');
     expect(confirm).not.toBeDisabled();
     expect(writes('PATCH')).toHaveLength(0);
+    // Read again reads them once more, and the dialog follows the answer.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Read again' }));
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Reading…' })).toBeDisabled());
+    answer(Response.json({ data: { items: [throughReservation()] } }));
+    expect(await within(dialog).findByTestId('fleet-plugin-reserve-end-choice')).toBeInTheDocument();
+    expect(within(dialog).queryByTestId('fleet-plugin-reserve-binding-error')).toBeNull();
+    // Writing keeps the Machine running unless take back is chosen.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Release' }));
+    await screen.findByTestId('fleet-plugin-result');
+    expect(patchBodies()).toEqual([{ metadata: { resourceVersion: '7' }, spec: { reservedFor: null, reservationReleasePolicy: 'Retain' } }]);
   });
 
-  it('(e) a Machine not bound through the reservation keeps the server under take-back, whoever holds the reservation', async () => {
+  it('stops waiting for allocations that never answer, says so, and keeps the button off any destructive default', async () => {
+    const timeout = ALLOCATIONS_READ.timeoutMs;
+    ALLOCATIONS_READ.timeoutMs = 50;
+    try {
+      respond({ current: stored(PROJECT, 'Reclaim') });
+      const original = fetcher.getMockImplementation()!;
+      fetcher.mockImplementation(async (input, init) => (String(input).includes('/machineallocations?') ? new Promise<Response>(() => undefined) : original(input, init)));
+      mockResult({ data: [{ ...inUse, reclaimOnRelease: true }] });
+      renderPage();
+      await screen.findByText('Example Org / Edge');
+      await rowAction('Example server 01', 'Release reservation…');
+      const dialog = await screen.findByRole('dialog');
+      expect(await within(dialog).findByTestId('fleet-plugin-reserve-binding-error')).toHaveTextContent(/^Machines on this server: no answer in time\. Read again$/);
+      const confirm = within(dialog).getByRole('button', { name: 'Release' });
+      expect(confirm).not.toHaveClass('bg-btn-danger');
+      expect(confirm).not.toBeDisabled();
+    } finally {
+      ALLOCATIONS_READ.timeoutMs = timeout;
+    }
+  });
+
+  it('reads the allocations again when the dialog opens, and counts only the answer that follows', async () => {
+    respond({ current: stored(PROJECT, 'Retain'), allocations: [throughReservation()] });
+    mockResult({ data: [inUse] });
+    renderPage();
+    await screen.findByLabelText('example-db in Example Org / Edge');
+    const allocationReads = () => fetcher.mock.calls.filter(([url]) => String(url).includes('/machineallocations?')).length;
+    const before = allocationReads();
+    await rowAction('Example server 01', 'Release reservation…');
+    const dialog = await screen.findByRole('dialog');
+    await bindingRead(dialog);
+    expect(allocationReads()).toBeGreaterThan(before);
+  });
+
+  it('(e) a Machine not bound through the reservation keeps the server under take-back, whoever holds the reservation, and a move offers no choice', async () => {
     respond({ current: stored(PROJECT, 'Retain'), allocations: [oldMachine({ phase: 'Active' }, false)] });
     mockResult({ data: [inUse] });
     const dialog = await openReservation('Edit reservation…', `example-old in ${OLD}`);
     fireEvent.click(within(dialog).getByRole('switch', { name: TAKE_BACK_SWITCH }));
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^example-old keeps running on this server\.$/);
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^Nothing changes now\.$/);
     const save = within(dialog).getByRole('button', { name: 'Save' });
     expect(save).not.toHaveClass('bg-btn-danger');
     await moveTo(dialog, 'Example Org / Next');
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^example-old keeps running on this server\.$/);
-    expect(within(dialog).getByRole('button', { name: 'Save' })).not.toHaveClass('bg-btn-danger');
+    expect(within(dialog).queryByTestId('fleet-plugin-reserve-end-choice')).toBeNull();
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^example-old keeps running; Example Org \/ Next gets the server once example-old is released\.$/);
+    expect(within(dialog).getByRole('button', { name: 'Move' })).not.toHaveClass('bg-btn-danger');
   });
 
   // ---- Pending and Releasing bindings, as Fleet's allocator treats them ----
@@ -1497,7 +1590,7 @@ describe('CapacityList names', () => {
     await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).includes('/machineallocations?'))).toBe(true));
     await rowAction('Example server 01', action);
     const dialog = await screen.findByRole('dialog');
-    await waitFor(() => expect(within(dialog).getByRole('switch', { name: TAKE_BACK_SWITCH })).not.toBeDisabled());
+    await bindingRead(dialog);
     return dialog;
   }
   const consequence = (dialog: HTMLElement) => within(dialog).getByTestId('fleet-plugin-reserve-consequence');
@@ -1523,11 +1616,10 @@ describe('CapacityList names', () => {
     openSelect(trigger);
     fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
     await pressReserve(dialog);
-    await waitFor(() => expect(consequence(dialog)).toHaveTextContent(new RegExp(`^example-old in ${OLD} is withdrawn before it starts\\.$`)));
+    await waitFor(() => expect(consequence(dialog)).toHaveTextContent(new RegExp(`^example-old in ${OLD} is withdrawn before it starts, and Example Org / Edge gets a Machine on it\\.$`)));
     expect(within(dialog).getByTestId('fleet-plugin-reserve-machine-changed')).toHaveTextContent('Changed since you opened it: example-old is on this server now.');
     const confirm = within(dialog).getByRole('button', { name: 'Reserve and withdraw' });
     expect(confirm).toHaveClass('bg-btn-danger');
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).toHaveTextContent('Creates a Machine on it');
     expect(writes('PATCH')).toHaveLength(1);
     freedAfterWrite(allocations);
     fireEvent.click(confirm);
@@ -1545,9 +1637,8 @@ describe('CapacityList names', () => {
     openSelect(trigger);
     fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
     await pressReserve(dialog);
-    await waitFor(() => expect(consequence(dialog)).toHaveTextContent(/^example-old is already being released\.$/));
+    await waitFor(() => expect(consequence(dialog)).toHaveTextContent(/^example-old is already being released; then Example Org \/ Edge gets a Machine on it\.$/));
     expect(within(dialog).getByRole('button', { name: 'Reserve' })).not.toHaveClass('bg-btn-danger');
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).toHaveTextContent('Creates a Machine on it');
   });
 
   it('Edit, choice alone: a Pending binding of a project the reservation does not name is withdrawn whatever the choice; its own project\'s keeps the server', async () => {
@@ -1570,7 +1661,7 @@ describe('CapacityList names', () => {
     mockResult({ data: [inUse] });
     const dialog = await openOn('Edit reservation…');
     fireEvent.click(within(dialog).getByRole('switch', { name: TAKE_BACK_SWITCH }));
-    expect(consequence(dialog)).toHaveTextContent(/^example-db keeps running on this server\.$/);
+    expect(consequence(dialog)).toHaveTextContent(/^Nothing changes now\.$/);
     expect(within(dialog).getByRole('button', { name: 'Save' })).not.toHaveClass('bg-btn-danger');
   });
 
@@ -1583,15 +1674,15 @@ describe('CapacityList names', () => {
     expect(within(dialog).getByRole('button', { name: 'Save' })).not.toHaveClass('bg-btn-danger');
   });
 
-  it('Move under keep running: the holder\'s Pending binding is withdrawn, with a destructive button, and the new project\'s Machine follows', async () => {
+  it('Move: the holder\'s Pending binding is withdrawn, with no choice and a destructive button, and the new project\'s Machine follows', async () => {
     const allocations: unknown[] = [throughReservation(PENDING)];
     respond({ current: stored(PROJECT, 'Retain'), allocations, offering: publishedToBoth });
     mockResult({ data: [inUse] });
     const dialog = await openOn('Edit reservation…');
     expect(within(dialog).getByRole('switch', { name: TAKE_BACK_SWITCH })).not.toBeChecked();
     await moveTo(dialog, 'Example Org / Next');
-    expect(consequence(dialog)).toHaveTextContent(/^example-db in Example Org \/ Edge is withdrawn before it starts\.$/);
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).toHaveTextContent(`Only Example Org / Next can use this server. Creates a Machine on it with class ${RESERVED}.`);
+    expect(within(dialog).queryByTestId('fleet-plugin-reserve-end-choice')).toBeNull();
+    expect(consequence(dialog)).toHaveTextContent(/^example-db in Example Org \/ Edge is withdrawn before it starts, and Example Org \/ Next gets a Machine on it\.$/);
     const confirm = within(dialog).getByRole('button', { name: 'Move and withdraw' });
     expect(confirm).toHaveClass('bg-btn-danger');
     await waitFor(() => expect(confirm).not.toBeDisabled());
@@ -1608,19 +1699,20 @@ describe('CapacityList names', () => {
     mockResult({ data: [inUse] });
     const dialog = await openOn('Edit reservation…');
     await moveTo(dialog, 'Example Org / Next');
-    expect(consequence(dialog)).toHaveTextContent(/^example-db is already being released\.$/);
-    const save = within(dialog).getByRole('button', { name: 'Save' });
-    expect(save).not.toHaveClass('bg-btn-danger');
-    await waitFor(() => expect(save).not.toBeDisabled());
+    expect(consequence(dialog)).toHaveTextContent(/^example-db is already being released; then Example Org \/ Next gets a Machine on it\.$/);
+    const move = within(dialog).getByRole('button', { name: 'Move' });
+    expect(move).not.toHaveClass('bg-btn-danger');
+    await waitFor(() => expect(move).not.toBeDisabled());
     freedAfterWrite(allocations);
-    fireEvent.click(save);
+    fireEvent.click(move);
     expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent(/and created Machine example-server-01\.$/);
   });
 
-  it('Release under keep running: a Pending reserved-only binding is withdrawn', async () => {
+  it('Release: a Pending reserved-only binding is withdrawn, with no choice', async () => {
     respond({ current: stored(PROJECT, 'Retain'), allocations: [throughReservation(PENDING)] });
     mockResult({ data: [inUse] });
     const dialog = await openOn('Release reservation…');
+    expect(within(dialog).queryByTestId('fleet-plugin-reserve-end-choice')).toBeNull();
     expect(consequence(dialog)).toHaveTextContent(/^example-db in Example Org \/ Edge is withdrawn before it starts\.$/);
     const confirm = within(dialog).getByRole('button', { name: 'Release and withdraw' });
     expect(confirm).toHaveClass('bg-btn-danger');
@@ -1629,24 +1721,27 @@ describe('CapacityList names', () => {
     expect(patchBodies()).toEqual([{ metadata: { resourceVersion: '7' }, spec: { reservedFor: null, reservationReleasePolicy: 'Retain' } }]);
   });
 
-  it('Release: a Releasing binding is already going, with a plain button', async () => {
+  it('Release: a Releasing binding is already going, with a plain button and no choice', async () => {
     respond({ current: stored(PROJECT, 'Retain'), allocations: [throughReservation(RELEASING)] });
     mockResult({ data: [inUse] });
     const dialog = await openOn('Release reservation…');
+    expect(within(dialog).queryByTestId('fleet-plugin-reserve-end-choice')).toBeNull();
     expect(consequence(dialog)).toHaveTextContent(/^example-db is already being released\.$/);
     expect(within(dialog).getByRole('button', { name: 'Release' })).not.toHaveClass('bg-btn-danger');
   });
 
-  it('treats a failed reread of the allocations after a refused write as unknown, never the older answer', async () => {
+  it('treats a failed reread of the allocations after a refused write as unknown, never the older answer, and drops back to keeping any Machine running', async () => {
     let failing = false;
     respond({ current: stored(PROJECT, 'Reclaim'), allocations: [throughReservation()], patch: () => { failing = true; return Response.json({ error: 'the object has been modified' }, { status: 409 }); } });
     const original = fetcher.getMockImplementation()!;
     fetcher.mockImplementation(async (input, init) => (failing && String(input).includes('/machineallocations?') ? Response.json({ error: 'unavailable' }, { status: 500 }) : original(input, init)));
     mockResult({ data: [{ ...inUse, reclaimOnRelease: true }] });
     const dialog = await openReservation('Release reservation…');
+    fireEvent.click(takeChoice(dialog));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Release and take back' }));
-    await waitFor(() => expect(consequence(dialog)).toHaveTextContent(/^Whether a Machine runs on this server could not be read; one may lose it\.$/));
-    expect(within(dialog).getByRole('button', { name: 'Release' })).toHaveClass('bg-btn-danger');
+    await waitFor(() => expect(consequence(dialog)).toHaveTextContent(/^Could not read whether a Machine runs on this server; one that does keeps running\.$/));
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-binding-error')).toHaveTextContent(/^Machines on this server: Read failed \(500\)\. Read again$/);
+    expect(within(dialog).getByRole('button', { name: 'Release' })).not.toHaveClass('bg-btn-danger');
     expect(writes('PATCH')).toHaveLength(1);
   });
 
@@ -1657,11 +1752,10 @@ describe('CapacityList names', () => {
     mockResult({ data: [inUse] });
     const dialog = await openOn('Edit reservation…');
     await moveTo(dialog, 'Example Org / Next');
-    expect(consequence(dialog)).toHaveTextContent(/^Whether a Machine runs on this server could not be read\.$/);
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).not.toHaveTextContent('Creates a Machine');
-    const save = within(dialog).getByRole('button', { name: 'Save' });
-    await waitFor(() => expect(save).not.toBeDisabled());
-    fireEvent.click(save);
+    expect(consequence(dialog)).toHaveTextContent(/^Could not read whether a Machine runs on this server; Example Org \/ Next gets it once none does\.$/);
+    const move = within(dialog).getByRole('button', { name: 'Move' });
+    await waitFor(() => expect(move).not.toBeDisabled());
+    fireEvent.click(move);
     await screen.findByTestId('fleet-plugin-result');
     expect(writes('PATCH')).toHaveLength(1);
     expect(machineWrites()).toHaveLength(0);
@@ -1687,10 +1781,16 @@ describe('CapacityList names', () => {
     renderPage();
     await screen.findByLabelText('example-db in Example Org / Edge');
     expect(await menuActions('Example server 01')).toEqual(['Reserve… (disabled)', 'Take server back…', 'Delete… (disabled)']);
+    // Destructive like Delete: the plugin's own CSS colours it from this.
+    const menu = await openMenu('Example server 01');
+    expect(within(menu).getByRole('menuitem', { name: /^Take server back/ })).toHaveAttribute('data-variant', 'destructive');
+    expect(within(menu).getByRole('menuitem', { name: /^Delete/ })).toHaveAttribute('data-variant', 'destructive');
+    fireEvent.keyDown(menu, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
     await rowAction('Example server 01', 'Take server back…');
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('Take back Example server 01')).toBeInTheDocument();
-    expect(await within(dialog).findByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^example-db in Example Org \/ Edge loses this server and is not bound again\.$/);
+    expect(await within(dialog).findByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^example-db in Example Org \/ Edge loses this server now\.$/);
     // Nothing to choose: no project, no release choice.
     expect(within(dialog).queryByRole('switch')).toBeNull();
     expect(within(dialog).queryByRole('combobox')).toBeNull();
@@ -1774,7 +1874,7 @@ describe('CapacityList names', () => {
     expect(row(table, 'Example server 01')).toContainElement(marks[0]);
     expect(marks[0]).toHaveAccessibleName(/^Taken back when the reservation ends: /);
     fireEvent.click(marks[0]);
-    expect(await screen.findByTestId('fleet-plugin-capacity-reclaim-popover')).toHaveTextContent('When this reservation is released or moved, the server is taken back from the Machine using it.');
+    expect(await screen.findByTestId('fleet-plugin-capacity-reclaim-popover')).toHaveTextContent('Set to take the server back from its Machine when the reservation ends.');
     // No column of its own.
     expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual(['Name', 'State', 'Reserved for', 'Machine', 'Pool', 'CPU', 'Memory'].map((name) => expect.stringMatching(new RegExp(`^${name}`))));
   });

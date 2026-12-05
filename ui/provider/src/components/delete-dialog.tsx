@@ -7,6 +7,7 @@ import { Icon } from '@datum-cloud/datum-ui/icons';
 import { Trash2Icon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { z } from 'zod';
+import './capacity.css';
 
 export function confirmSchema(name: string) {
   return z.object({
@@ -78,7 +79,7 @@ export function DeleteDialog({
         submitType="danger"
         submitText="Delete"
         submitTextLoading="Deleting..."
-        className="w-full focus:ring-0 focus:outline-none sm:max-w-lg">
+        className="fleet-dialog w-full focus:ring-0 focus:outline-none sm:max-w-lg">
         <div className="space-y-4 px-5" data-testid="fleet-plugin-delete-form">
           {name && label !== name && <code className="block text-sm break-all" data-testid="fleet-plugin-delete-identifier">{name}</code>}
           {error && (

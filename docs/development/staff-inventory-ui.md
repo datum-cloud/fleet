@@ -1617,43 +1617,60 @@ make sure a reserved-only offering sells the server, then write
 An offering of that name that already exists counts as created only when it
 is reserved-only and selects the server. A server with no pool, unread
 hardware, or no fitting profile cannot be reserved; the last case links to
-Profiles. The dialog says in one line what it does ("Only Alpha can use this
-server. Creates a Machine on it with class edge-metal-reserved.") and, muted,
-what it will write. When the offering is written and the reservation is not,
+Profiles. The dialog says in one sentence what it does ("Only Alpha can use
+this server, and gets a Machine on it."), naming no class or offering, and
+Reserve stays off until a project (and a Location, when the project has
+several) is chosen. When the offering is written and the reservation is not,
 the dialog stays open, says so in one line, and Save retries the reservation
 alone. A version conflict keeps the changed-since-opened behaviour. Release
 writes only the reservation and creates and deletes no Machines.
 
-**What happens to the Machine when the reservation ends.** Reserve, Edit
-reservation and Release carry one switch, "Take the server back when the
-reservation ends" (the design system's switch, labelled by its whole row,
-44px tall): off keeps the Machine running, on takes the server back. The
-switch's state styles (thumb position, track and thumb colours, the X or check
-icon, light and dark) are Tailwind variants the host portal does not ship, so
-the plugin restates them in its own CSS scoped to `.fleet-switch`. It is
-`spec.reservationReleasePolicy` (`Retain`, the API default and the reading of
-an absent value, or `Reclaim`; see
-[reclaim on reservation removal](device-custody.md#reclaim-on-reservation-removal)).
+**What happens to the Machine when the reservation ends.** Each dialog is
+built around one sentence that is true for what is chosen and for the live
+binding; there are no stacked caveats and no row facts repeated.
 
-- A new reservation starts with the switch off; Edit and Release start from the stored
-  value. The choice goes out in the same merge patch as the reservation,
-  guarded by the same `resourceVersion`, so Fleet never reads the reservation
-  gone under a stale choice.
+- Release, and an Edit that moves the reservation to another project, decide
+  now. While a Machine runs on the server that taking it back would reach (an
+  Active allocation made through a reserved-only offering whose project the
+  reservation after the write does not name), they offer two choices, the design
+  system's radio group drawn as cards, its states restated in the plugin's
+  own CSS (`.fleet-choice`) as for the switch, each with
+  its sentence: "Keep the Machine running" (the default, also when take back
+  is stored) and "Take the server back" (destructive). Keep says "<Machine>
+  keeps running; the server comes back once it is released." or, for a move,
+  "…; <project> gets the server once <Machine> is released.", and a move that
+  keeps the Machine running creates no Machine for the new project. Take back
+  says "<Machine> in <project> loses this server now." (", and <project> gets
+  a Machine on it." for a move). The button follows: "Release" or "Move",
+  or red "Release and take back" or "Move and take back". With no such
+  Machine there is no choice, just the sentence, and the stored value is
+  written again.
+- Reserve and an Edit that keeps the project set the choice for later with
+  one switch, "Take the server back when the reservation ends" (the design
+  system's switch, labelled by its whole row, 44px tall); Edit then says
+  "Nothing changes now." unless Fleet's level-based rule reaches a Machine at
+  once (below). The switch's state styles (thumb position, track and thumb
+  colours, the X or check icon, light and dark) are Tailwind variants the
+  host portal does not ship, so the plugin restates them in its own CSS
+  scoped to `.fleet-switch`.
+- Either is `spec.reservationReleasePolicy` (`Retain`, the API default and
+  the reading of an absent value, or `Reclaim`; see
+  [reclaim on reservation removal](device-custody.md#reclaim-on-reservation-removal)),
+  sent in the same merge patch as the reservation, guarded by the same
+  `resourceVersion`, so Fleet never reads the reservation gone under a stale
+  choice. A new reservation starts with the switch off; Edit starts from the
+  stored value.
 - Edit (formerly Change) is offered on every reserved server, also while a
   Machine runs on it. It pre-fills the holder; with the holder kept it writes
   the choice alone, and Save stays off until something changed.
-- Every write says what it does to the Machine on the server, by name and
-  project: it keeps running or it loses the server and is not bound again; a
-  release or a move with nothing bound says nothing runs there. Fleet's rule
-  is level-based: with `Reclaim` after the write, an Active allocation made
-  through a reserved-only offering (`reservedOnly`) whose project the
-  reservation after the write does not name is released at once, whoever held
-  the reservation before. The dialog decides from the reservation as the
-  write leaves it and from the live capacity joined to the allocations
-  (refetched while open), never from the row it was opened from. A write that
-  takes a server back uses the destructive style and reads "Release and take
-  back", "Move and take back", "Save and take back" (the choice alone) or
-  "Reserve and take back".
+- Fleet's rule is level-based: with `Reclaim` after the write, an Active
+  allocation made through a reserved-only offering (`reservedOnly`) whose
+  project the reservation after the write does not name is released at once,
+  whoever held the reservation before, so an Edit that only turns the switch
+  on can say "<Machine> in <project> loses this server now." and read "Save
+  and take back". The dialog decides from the reservation as the write leaves
+  it and from the live capacity joined to the allocations, never from the
+  row it was opened from.
 - The allocator's claim withdraws an allocation that is not yet Active when
   the capacity is reserved for another consumer, or unreserved while the
   allocation is reserved-only or allocation-only, whatever the release
@@ -1663,9 +1680,11 @@ an absent value, or `Reclaim`; see
 - Reserve or a move creates the new project's Machine only when the server is
   known to come free for it: nothing bound, taken back, withdrawn or
   Releasing (the step waits within its bound for the release).
-- Confirm stays off while the allocations load. When they cannot be read,
-  also when a refetch fails over older data, the binding is unknown: the line
-  says so, adds "one may lose it" under take-back, and then the button is
+- Opening a dialog reads the allocations again and counts only answers that
+  came after it; confirm reads "Reading…" until then. When they cannot be
+  read, do not answer within 15 seconds, or a refetch fails over older data,
+  the binding is unknown: an alert says so with Read again, no choice is
+  offered, a release or a move writes keep, and the button is not
   destructive. When the live binding differs from the row's (another Machine,
   or none), the dialog says so before any click; after a 409 the server and
   allocations are read again and only a new click writes.
@@ -1682,13 +1701,18 @@ an absent value, or `Reclaim`; see
   that reserved-only Machine still Active on it. Fleet takes it back as soon
   as the choice is set to take back on the unreserved capacity, so that row
   (and only that one, and only while the stored choice is keep) offers
-  "Take server back…". It opens the reservation dialog in its own mode: no
-  project or switch, the consequence line naming the Machine and its project
+  "Take server back…", styled destructive like Delete by the plugin's own CSS.
+  It opens the reservation dialog in its own mode: no
+  project or switch, the sentence naming the Machine and its project
   from the live reads, and a destructive "Take back" that writes the choice
   alone with the `resourceVersion` guard, with the same 409 reread. When the
   live reads show no Active reserved-only Machine, or the server reserved
   meanwhile, it says nothing would be taken back and stays off. The result is
   "<server> is being taken back from <Machine>."
+- These dialogs, Create Machine and Delete keep the design system's footer
+  order, Cancel then the confirm, and keep them side by side on a phone too
+  (the plugin's `.fleet-dialog` CSS), where the stacked footer would put a
+  destructive confirm above Cancel.
 - After a take-back the server stays unreserved with take-back stored. Reserve
   still starts with the switch off for the new reservation and writes the choice
   explicitly in the same patch, so nothing is inherited silently.
