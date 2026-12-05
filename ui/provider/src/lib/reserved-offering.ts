@@ -28,7 +28,7 @@ export function shortHash(text: string): string {
 }
 
 /** Lowercase letters, digits and single hyphens, never at either end. */
-function nameSafe(text: string | undefined): string {
+export function nameSafe(text: string | undefined): string {
   return (text ?? '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
 }
 

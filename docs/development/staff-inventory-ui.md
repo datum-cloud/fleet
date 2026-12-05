@@ -1617,13 +1617,38 @@ make sure a reserved-only offering sells the server, then write
 An offering of that name that already exists counts as created only when it
 is reserved-only and selects the server. A server with no pool, unread
 hardware, or no fitting profile cannot be reserved; the last case links to
-Profiles. The dialog says in one line what the project can do ("Only Alpha
-can use this server. It can create a Machine with class edge-metal-reserved
-straight away.") and, muted, what it will write. When the offering is written
-and the reservation is not, the dialog stays open, says so in one line, and
-Save retries the reservation alone. A version conflict keeps the
-changed-since-opened behaviour. Release writes only the reservation and says
-the project loses access while running Machines keep running.
+Profiles. The dialog says in one line what it does ("Only Alpha can use this
+server. Creates a Machine on it with class edge-metal-reserved.") and, muted,
+what it will write. When the offering is written and the reservation is not,
+the dialog stays open, says so in one line, and Save retries the reservation
+alone. A version conflict keeps the changed-since-opened behaviour. Change
+and Release write only the reservation, create and delete no Machines, and
+Release says the project loses access while running Machines keep running.
+
+**Reserve creates the Machine.** A customer who sees a reserved server but no
+Machine reads the reservation as failed, so a new reservation continues, as
+the signed-in staff member, into the customer project:
+
+- It waits, at most 30 seconds, for the offering's `status.reservations` to
+  show the class published in the project.
+- It creates one Machine in namespace `default`, named from the server's
+  display name as a DNS label, with the reserved-only class, the first
+  profile the offering allows that the server fits, and a Location. Fleet's
+  allocator does not pick servers by location, so any Location of the project
+  serves: its only usable one (not deleting, not Ready False), or the one the
+  operator chooses in a select shown only when there are several.
+- A Machine bound to the server, or unbound Machines of the class at least as
+  many as the project's free reserved servers in the pool, counts as already
+  there. A Machine of the same name and class counts as created; one of
+  another class moves the name to a five-character suffix.
+
+The result line says "Reserved <server> for <project> and created Machine
+<name>." If the Machine cannot be created (denied, class not published in
+time, no Location) the reservation is kept, and the line says why and offers
+**Create Machine**, which opens the same step in its own dialog. Create
+Machine is also in the Capacity row menu and the project view's Servers table
+for a reserved, usable server with no Machine bound or waiting; Make usable
+continues into it on its own.
 
 A server reserved for a project that cannot use it (no reserved-only offering
 with a fitting profile and no Active assignment of an ordinary offering that

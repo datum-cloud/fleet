@@ -41,6 +41,8 @@ describe('what the dialog says', () => {
     expect(reservationEffect('Org / Alpha', 'edge-metal-reserved')).toBe('Only Org / Alpha can use this server. It can create a Machine with class edge-metal-reserved straight away.');
     expect(reservationEffect(undefined, 'edge-metal-reserved')).toBe('Only the project you choose can use this server. It can create a Machine with class edge-metal-reserved straight away.');
     expect(reservationEffect('Org / Alpha', undefined)).toBe('Only Org / Alpha can use this server.');
+    // A new reservation also creates the project's Machine; a moved one does not.
+    expect(reservationEffect('Org / Alpha', 'edge-metal-reserved', true)).toBe('Only Org / Alpha can use this server. Creates a Machine on it with class edge-metal-reserved.');
     expect(releaseEffect('Org / Alpha')).toBe('Org / Alpha loses access to this server. Machines already running on it keep running.');
     expect(releaseEffect(undefined)).toBe('The project loses access to this server. Machines already running on it keep running.');
   });

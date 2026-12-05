@@ -1,0 +1,269 @@
+// The Machine a reservation creates. Reserving a server for a project should
+// leave the project with the server, not with a class it still has to use,
+// so after a reservation the UI creates one Machine in the customer project,
+// as the signed-in staff member: the reserved-only offering's class, a
+// profile the server fits, and a Location of the project. The allocator
+// gives a Machine of a reserved-only class only servers reserved for its
+// project, so that Machine binds to the reserved server. A failure keeps the
+// reservation; the same step runs again from "Create Machine".
+//
+// Location: Fleet's allocator does not choose servers by location
+// (internal/allocation, candidate), so the Location only has to be one the
+// project can place a Machine in. The project's own Locations are read; one
+// that is being deleted or reports Ready False is left out. One left is
+// used; with more, the operator chooses.
+
+import type { Machine as RawMachine } from '../../../shared/fleet-api';
+import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchMachineCapacities, fetchMachineOffering } from './api';
+import { isReservedFor, projectRef, sameConsumer } from './capacity-state';
+import { readFailure, writeFailure } from './failure';
+import { ALLOCATIONS_KEY, CONSUMER_MACHINES_KEY, PROJECT_MACHINES_KEY, createProjectMachine, fetchProjectLocations, fetchProjectMachine, fetchProjectMachines, type ProjectLocation } from './machines';
+import { inOfferingPool } from './offerings';
+import { allocationRecords, bindingPhase, withBinding, type AllocationRecord } from './reservation';
+import { fittingProfiles, nameSafe, reservedOfferingStep, shortHash, type ReservedOfferingStep } from './reserved-offering';
+import { toMachineOffering, type MachineCapacity, type MachineOffering, type MachineProfile } from '../types';
+import { useMutation, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
+
+const USE_FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
+
+/** Machines the UI creates go here, where customers create theirs. */
+export const MACHINE_NAMESPACE = 'default';
+/** A Machine's name is a DNS label: at most this many characters. */
+const NAME_LIMIT = 63;
+
+/** What one Create Machine step needs. */
+export interface MachineTarget {
+  project: string;
+  capacity: Pick<MachineCapacity, 'name' | 'namespace' | 'pool' | 'labels'>;
+  /** The server's display name, which names the Machine. */
+  label: string;
+  /** The reserved-only offering, whose name is the customer's class. */
+  offering: string;
+  profile: string;
+}
+
+/** A Machine name from the server's display name: lowercase, digits and hyphens, at most 63 characters. */
+export function machineName(label: string): string {
+  return nameSafe(label).slice(0, NAME_LIMIT).replace(/-+$/, '') || 'machine';
+}
+
+/** The name with a short tag from the server's resource name, for when another Machine has the plain name. */
+export function suffixedName(base: string, capacity: Pick<MachineCapacity, 'name' | 'namespace'>): string {
+  const tag = shortHash(`${capacity.namespace ?? ''}/${capacity.name}`).slice(0, 5);
+  return `${base.slice(0, NAME_LIMIT - tag.length - 1).replace(/-+$/, '')}-${tag}`;
+}
+
+/** The profile a Machine on the server names once the offering step is written: the first the offering allows that the server fits. */
+export function stepProfile(step: ReservedOfferingStep, profiles: Pick<MachineProfile, 'name' | 'spec'>[] | undefined, hardware: MachineCapacity['hardware']): string | undefined {
+  const allowed =
+    step.kind === 'ready' ? step.offering.allowedProfiles
+      : step.kind === 'add-profiles' ? [...step.offering.allowedProfiles, ...step.profiles]
+        : step.kind === 'create' ? step.profiles
+          : [];
+  return fittingProfiles(profiles ?? [], hardware).find((name) => allowed.includes(name));
+}
+
+/** A Machine already there for a reservation. */
+export interface ExistingMachine {
+  name: string;
+  namespace: string;
+  /** Bound to this server, rather than waiting in the project for one. */
+  bound: boolean;
+}
+
+/**
+ * The Machine a reserved server already has: the one an allocation binds to
+ * it, or one in the project that waits on the reserved-only class. Waiting
+ * Machines of the class take the project's free reserved servers it
+ * selects in turn, so this server has one only while they are at least as
+ * many as those servers. `capacities` are joined to their allocations.
+ */
+export function existingMachine({
+  capacity,
+  project,
+  offering,
+  machines,
+  capacities,
+  allocations,
+}: {
+  capacity: Pick<MachineCapacity, 'name' | 'namespace' | 'machine' | 'machineNamespace'>;
+  project: string;
+  offering: Pick<MachineOffering, 'name' | 'capacityNamespace' | 'capacityPool' | 'selector'>;
+  machines: RawMachine[];
+  capacities: MachineCapacity[];
+  allocations: AllocationRecord[];
+}): ExistingMachine | undefined {
+  if (capacity.machine) return { name: capacity.machine, namespace: capacity.machineNamespace ?? MACHINE_NAMESPACE, bound: true };
+  const allocated = new Set(
+    allocations
+      .filter((record) => bindingPhase(record) !== 'Released' && sameConsumer(record.spec.consumerRef, projectRef(project)))
+      .map((record) => `${record.spec.machineRef.namespace}/${record.spec.machineRef.name}`)
+  );
+  const waiting = machines
+    .filter((m) => !m.metadata.deletionTimestamp && m.spec.machineClassRef.name === offering.name && !allocated.has(`${m.metadata.namespace ?? MACHINE_NAMESPACE}/${m.metadata.name}`))
+    .sort((a, b) => (a.metadata.creationTimestamp ?? '').localeCompare(b.metadata.creationTimestamp ?? '') || a.metadata.name.localeCompare(b.metadata.name));
+  if (!waiting.length) return undefined;
+  const free = capacities.filter((c) => isReservedFor(c, project) && !c.machine && !c.bindingUnknown && !c.deleting && inOfferingPool(c, offering));
+  if (waiting.length < free.length) return undefined;
+  return { name: waiting[0].metadata.name, namespace: waiting[0].metadata.namespace ?? MACHINE_NAMESPACE, bound: false };
+}
+
+/**
+ * What Create Machine targets on a reserved server, or undefined when it
+ * does not apply: not reserved for a project, already bound, its binding
+ * unknown, or no reserved-only offering with a profile it fits sells it
+ * (Make usable comes first).
+ */
+export function machineTarget(
+  capacity: MachineCapacity & { label: string },
+  offerings: MachineOffering[] | undefined,
+  profiles: Pick<MachineProfile, 'name' | 'spec'>[] | undefined
+): MachineTarget | undefined {
+  if (!capacity.reservedFor || capacity.machine || capacity.bindingUnknown || capacity.deleting) return undefined;
+  const step = reservedOfferingStep(capacity, offerings, profiles);
+  if (step.kind !== 'ready') return undefined;
+  const profile = stepProfile(step, profiles, capacity.hardware);
+  if (!profile) return undefined;
+  return { project: capacity.reservedFor, capacity, label: capacity.label, offering: step.offering.name, profile };
+}
+
+/** The Locations a Machine may name: not being deleted, and not reporting Ready False. Sorted by name. */
+export function usableLocations(locations: ProjectLocation[]): ProjectLocation[] {
+  return locations
+    .filter((l) => !l.metadata.deletionTimestamp && l.status?.conditions?.find((c) => c.type === 'Ready')?.status !== 'False')
+    .sort((a, b) => a.metadata.name.localeCompare(b.metadata.name));
+}
+
+/** A step that stopped before the Machine was created, with its reason in a few words. */
+export class MachineStepError extends Error {
+  reason: string;
+  cause: unknown;
+
+  constructor(reason: string, cause?: unknown) {
+    super(reason);
+    this.name = 'MachineStepError';
+    this.reason = reason;
+    this.cause = cause;
+  }
+}
+
+/** Why the step failed, in the words the page shows. */
+export function machineFailure(error: unknown): string {
+  return error instanceof MachineStepError ? error.reason : writeFailure(error).reason;
+}
+
+/** How long the step waits for the class to reach the project, and how often it looks. */
+export const PUBLICATION_WAIT = { timeoutMs: 30_000, intervalMs: 2_000 };
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Waits until the offering's status says its class is published in the
+ * project, reading the offering at most timeout / interval + 1 times.
+ */
+export async function waitForPublication(offering: string, project: string, wait = PUBLICATION_WAIT): Promise<void> {
+  // Fixture offerings carry no status; the preview takes publication as done.
+  if (USE_FIXTURES) return;
+  const deadline = Date.now() + wait.timeoutMs;
+  for (;;) {
+    const raw = await read('The offering', () => fetchMachineOffering(offering));
+    if (raw.status?.reservations?.some((grant) => grant.project === project && grant.published === 'True')) return;
+    if (Date.now() + wait.intervalMs > deadline) throw new MachineStepError(`class ${offering} was not published to the project in time`);
+    await sleep(wait.intervalMs);
+  }
+}
+
+async function read<T>(what: string, fetcher: () => Promise<T>): Promise<T> {
+  try {
+    return await fetcher();
+  } catch (error) {
+    throw new MachineStepError(`${what} could not be read: ${readFailure(error).reason}`, error);
+  }
+}
+
+/** The Location a new Machine names: the one chosen, or the project's only usable one. */
+export async function resolveLocation(project: string, chosen?: string): Promise<string> {
+  if (chosen) return chosen;
+  const locations = usableLocations(await read("The project's Locations", () => fetchProjectLocations(project)));
+  if (locations.length === 1) return locations[0].metadata.name;
+  throw new MachineStepError(locations.length ? 'choose a Location' : 'the project has no Location');
+}
+
+/** What the step did: created the Machine, or found one already there. */
+export interface MachineOutcome {
+  name: string;
+  created: boolean;
+}
+
+/**
+ * Creates the reservation's Machine, unless one is already there. The
+ * project's Machines, the allocations, the servers and the offering are read
+ * fresh first; then the Location, the wait for the class, and the create. A
+ * Machine of the chosen name that asks for this class counts as already
+ * created; one of another class moves the name to its suffixed form.
+ */
+export async function createReservedMachine(target: MachineTarget, location?: string): Promise<MachineOutcome> {
+  const { project, offering } = target;
+  const [machines, allocations, capacities, raw] = await Promise.all([
+    read("The project's Machines", () => fetchProjectMachines(project)),
+    read('Allocations', allocationRecords),
+    read('Servers', fetchMachineCapacities),
+    read('The offering', () => fetchMachineOffering(offering)),
+  ]);
+  const bound = capacities.map((c) => withBinding(c, allocations));
+  const server = bound.find((c) => c.name === target.capacity.name && c.namespace === target.capacity.namespace);
+  if (!server || !isReservedFor(server, project)) throw new MachineStepError('the server is no longer reserved for the project');
+  if (server.bindingUnknown) throw new MachineStepError('allocations name the server more than once');
+  const existing = existingMachine({ capacity: server, project, offering: toMachineOffering(raw), machines, capacities: bound, allocations });
+  if (existing) return { name: existing.name, created: false };
+  const locationRef = await resolveLocation(project, location);
+  await waitForPublication(offering, project);
+  const base = machineName(target.label);
+  const names = [base, suffixedName(base, target.capacity)];
+  const ours = (machine: RawMachine) => machine.spec.machineClassRef.name === offering;
+  for (const name of names) {
+    const same = machines.find((m) => m.metadata.name === name && (m.metadata.namespace ?? MACHINE_NAMESPACE) === MACHINE_NAMESPACE);
+    if (same) {
+      if (ours(same)) return { name, created: false };
+      continue;
+    }
+    try {
+      await createProjectMachine(project, {
+        metadata: { name, namespace: MACHINE_NAMESPACE },
+        spec: { machineClassRef: { name: offering }, machineProfileRef: { name: target.profile }, locationRef: { name: locationRef } },
+      });
+      return { name, created: true };
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 409)) throw new MachineStepError(writeFailure(error).reason, error);
+      const found = await read(`Machine ${name}`, () => fetchProjectMachine(project, MACHINE_NAMESPACE, name));
+      if (ours(found)) return { name, created: false };
+    }
+  }
+  throw new MachineStepError(`Machines named ${names.join(' and ')} already exist`);
+}
+
+/** Runs the step; the Machines, allocations and offerings refresh after it, also after a failure. */
+export function useCreateReservedMachine(): UseMutationResult<MachineOutcome, unknown, { target: MachineTarget; location?: string }> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ target, location }) => createReservedMachine(target, location),
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: PROJECT_MACHINES_KEY }),
+        queryClient.invalidateQueries({ queryKey: CONSUMER_MACHINES_KEY }),
+        queryClient.invalidateQueries({ queryKey: ALLOCATIONS_KEY }),
+        queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT] }),
+      ]),
+  });
+}
+
+/** What the page says once the step is done, after "Reserved <server> for <project>" or alone. */
+export function machineResult(outcome: MachineOutcome, server: string, project: string, reserved: boolean): string {
+  if (reserved) return outcome.created ? `Reserved ${server} for ${project} and created Machine ${outcome.name}.` : `Reserved ${server} for ${project}; Machine ${outcome.name} was already there.`;
+  return outcome.created ? `Created Machine ${outcome.name} for ${server} in ${project}.` : `Machine ${outcome.name} was already there for ${server} in ${project}.`;
+}
+
+/** What the page says when the reservation was written but the step failed. */
+export function machineFailedAfterReserve(server: string, project: string, error: unknown): string {
+  return `Reserved ${server} for ${project}, but no Machine was created: ${machineFailure(error)}.`;
+}

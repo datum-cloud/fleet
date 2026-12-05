@@ -31,3 +31,6 @@
 .fleet-project-head h1 { margin:0; font-size:20px; font-weight:600; }
 .fleet-project-actions { display:flex; align-items:center; gap:8px; margin-left:auto; }
 .fleet-project-empty { margin:0; padding:16px; border:1px dashed var(--border); border-radius:8px; font-size:14px; color:var(--muted-foreground); text-align:center; }
+/* Create Machine on a reserved server with none (machine-views.tsx). */
+.fleet-create-machine { white-space:nowrap; }
+@media (pointer:coarse) { .fleet-create-machine { min-height:44px; } }

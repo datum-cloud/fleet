@@ -55,6 +55,10 @@
 .fleet-result { display:flex; align-items:center; gap:8px; margin:0; padding:6px 10px; border:1px solid var(--border); border-radius:6px; font-size:13px; width:fit-content; max-width:100%; }
 .fleet-result[data-tone="failure"] { border-color:var(--destructive); color:var(--destructive); }
 .fleet-result button { background:none; border:0; padding:0 2px; color:var(--muted-foreground); cursor:pointer; min-width:24px; min-height:24px; }
+.fleet-result > span { min-width:0; overflow-wrap:anywhere; }
+/* The action that finishes a write that succeeded in part (Create Machine). */
+.fleet-result .fleet-result-action { color:inherit; text-decoration:underline; white-space:nowrap; }
+@media (pointer:coarse) { .fleet-result .fleet-result-action { min-height:44px; } }
 .fleet-pool-warning { display:inline-flex; vertical-align:middle; margin-left:4px; }
 .fleet-filter-note { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:0.875rem; }
 .fleet-name-cell > span > .fleet-state-trigger { margin-left:4px; }

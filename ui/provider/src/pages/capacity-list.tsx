@@ -1,4 +1,5 @@
 import { CreateCapacityDialog } from '../components/create-capacity-dialog';
+import { CreateMachineDialog } from '../components/create-machine-dialog';
 import { DeleteDialog } from '../components/delete-dialog';
 import { FleetPage } from '../components/fleet-page';
 import { CapacityTable, CapacityToolbar, filterCapacities, noDeviceLinkReason, type CapacityFilters, type CapacityTableRow, type ReservationMode } from '../components/capacity-table';
@@ -10,8 +11,9 @@ import { capacityState } from '../lib/capacity-state';
 import { discoveryCause } from '../lib/device-discovery';
 import { capacityLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
-import { useMachineAllocations } from '../lib/machines';
-import { reservationFix } from '../lib/reserved-offering';
+import { useMachineAllocations, useProjectsMachines } from '../lib/machines';
+import { existingMachine, machineTarget, stepProfile, type MachineTarget } from '../lib/reserved-machine';
+import { reservationFix, stepOffering } from '../lib/reserved-offering';
 import { capacityActions, useCapacityDevices, useProjectLabels, withBinding } from '../lib/reservation';
 import { EmptyContent } from '@datum-cloud/datum-ui/empty-content';
 import { useCallback, useMemo, useState } from 'react';
@@ -46,6 +48,7 @@ export default function CapacityList() {
   const [deleting, setDeleting] = useState<CapacityTableRow>();
   const [reserving, setReserving] = useState<{ capacity: CapacityTableRow; mode: ReservationMode }>();
   const { result, show, clear: clearResult } = useResult();
+  const [creating, setCreating] = useState<{ target: MachineTarget; auto?: boolean }>();
   // The Machine bound to each server comes from the provider's allocations.
   const allocations = useMachineAllocations(!!capacities?.length);
   const offerings = useMachineOfferings();
@@ -57,24 +60,34 @@ export default function CapacityList() {
   const devicesRead = useCapacityDevices(!!capacities?.some((capacity) => capacity.device && capacity.namespace === INVENTORY_NAMESPACE));
   const devices = devicesRead.devices;
   const projectLabel = useProjectLabels(bound?.flatMap((capacity) => [capacity.reservedFor, capacity.machineProject]) ?? []);
+  // A reserved server with no Machine bound offers Create Machine unless its
+  // project already has one waiting on the class: those projects' Machines are read.
+  const unbound = useMemo(() => [...new Set((bound ?? []).filter((c) => c.reservedFor && !c.machine && !c.bindingUnknown).map((c) => c.reservedFor!))], [bound]);
+  const projectMachines = useProjectsMachines(allocations.data ? unbound : []);
   const rows = useMemo(
     () =>
       bound?.map((capacity): CapacityTableRow => {
         const device = capacity.namespace === INVENTORY_NAMESPACE && capacity.device ? devices.get(capacity.device) : undefined;
         const state = capacityState(capacity, { projectLabel, discovery: device && discoveryCause(device) });
         const noLink = noDeviceLinkReason(capacity, devicesRead.loaded ? !!device : undefined);
+        const label = capacityLabel(capacity, device);
+        const fix = capacity.reservedFor ? reservationFix(capacity, capacity.reservedFor, offerings.data, assignments.data, profiles.data) : undefined;
+        const fixOffering = fix && stepOffering(fix);
+        const fixProfile = fix && stepProfile(fix, profiles.data, capacity.hardware);
         return {
           ...capacity,
-          label: capacityLabel(capacity, device),
+          label,
           reservedForLabel: capacity.reservedFor && projectLabel(capacity.reservedFor),
           machineProjectLabel: capacity.machineProject && projectLabel(capacity.machineProject),
           state,
           actions: capacityActions(capacity, state),
-          fix: capacity.reservedFor ? reservationFix(capacity, capacity.reservedFor, offerings.data, assignments.data, profiles.data) : undefined,
+          fix,
           deviceLink: noLink ? { linked: false, reason: noLink } : { linked: true },
+          machineTarget: allocations.data ? withoutMachine(machineTarget({ ...capacity, label }, offerings.data, profiles.data), projectMachines, bound, allocations.data, offerings.data) : undefined,
+          usableTarget: capacity.reservedFor && fixOffering && fixProfile ? { project: capacity.reservedFor, capacity, label, offering: fixOffering, profile: fixProfile } : undefined,
         };
       }),
-    [bound, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data, profiles.data]
+    [bound, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data, profiles.data, projectMachines, allocations.data]
   );
   const shown = useMemo(() => rows && filterCapacities(rows, filters), [rows, filters.search, filters.project, filters.pool, filters.state]);
   const isEmpty = !isLoading && !error && (capacities?.length ?? 0) === 0;
@@ -91,6 +104,12 @@ export default function CapacityList() {
     clearResult();
     setReserving({ capacity, mode });
   }, [clearResult]);
+  const startCreate = useCallback((target: MachineTarget, auto?: boolean) => setCreating({ target, auto }), []);
+  // A reservation whose Machine failed says so, with Create Machine to try again.
+  const reserved = useCallback(
+    (text: string, retry?: MachineTarget) => show(text, retry && { failure: true, action: { label: 'Create Machine', onSelect: () => startCreate(retry) } }),
+    [show, startCreate]
+  );
   const clear = () => setFilters({ search: '', project: '', pool: '', state: '', ...(namespace && { namespace: '' }) } as Partial<CapacityFilters>);
   const filtered = FILTER_KEYS.some((key) => params.get(key)) || !!namespace;
 
@@ -121,11 +140,18 @@ export default function CapacityList() {
       {!isLoading && !error && rows && rows.length > 0 && shown && (
         <>
           <CapacityToolbar rows={rows} filters={filters} projectLabel={projectLabel} onChange={setFilters} onClear={filtered ? clear : undefined} />
-          <CapacityTable capacities={shown} onDelete={startDelete} onReserve={startReserve} onClear={filtered ? clear : undefined} onResult={show} />
+          <CapacityTable capacities={shown} onDelete={startDelete} onReserve={startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={startCreate} />
         </>
       )}
 
-      <ReserveCapacityDialog capacity={reserving?.capacity} mode={reserving?.mode} onClose={() => setReserving(undefined)} onDone={show} />
+      <ReserveCapacityDialog capacity={reserving?.capacity} mode={reserving?.mode} onClose={() => setReserving(undefined)} onDone={reserved} />
+
+      <CreateMachineDialog
+        target={creating?.target}
+        auto={creating?.auto}
+        onClose={() => setCreating(undefined)}
+        onDone={show}
+      />
 
       <DeleteDialog
         name={deleting?.name}
@@ -141,4 +167,27 @@ export default function CapacityList() {
       />
     </FleetPage>
   );
+}
+
+/**
+ * The target, unless the project's Machines show one already waiting on the
+ * class for it. Until they are read nothing is offered; when they cannot be
+ * read the action stays, and its dialog says why it cannot run.
+ */
+function withoutMachine(
+  target: MachineTarget | undefined,
+  machines: ReturnType<typeof useProjectsMachines>,
+  capacities: Parameters<typeof existingMachine>[0]['capacities'],
+  allocations: Parameters<typeof existingMachine>[0]['allocations'],
+  offerings: Parameters<typeof machineTarget>[1]
+): MachineTarget | undefined {
+  if (!target) return undefined;
+  const read = machines.get(target.project);
+  if (!read) return undefined;
+  if (read.error) return target;
+  const offering = offerings?.find((o) => o.name === target.offering);
+  if (!offering) return undefined;
+  const capacity = capacities.find((c) => c.name === target.capacity.name && c.namespace === target.capacity.namespace);
+  if (!capacity) return undefined;
+  return existingMachine({ capacity, project: target.project, offering, machines: read.machines ?? [], capacities, allocations }) ? undefined : target;
 }

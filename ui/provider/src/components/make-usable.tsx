@@ -22,20 +22,24 @@ export function madeUsable(project: string, offering: string): string {
  * A server reserved for a project the project cannot use. When an offering
  * would fix it, one action writes it: the reserved-only offering for the
  * server's pool, or the server's profiles added to the one that selects it.
- * It grants nothing beyond the reservation, so it needs no confirmation.
- * Otherwise a warning says why, with the next step.
+ * It grants nothing beyond the reservation, so it needs no confirmation;
+ * `onUsable` then continues to the project's Machine. Otherwise a warning
+ * says why, with the next step.
  */
 export function MakeUsable({
   fix,
   project,
   capacity,
   onDone,
+  onUsable,
 }: {
   fix: ReservationFix;
   /** The project's label. */
   project: string;
   capacity: Pick<MachineCapacity, 'namespace' | 'pool' | 'labels'>;
   onDone?: (result: string) => void;
+  /** Called once the offering is written, to create the project's Machine. */
+  onUsable?: () => void;
 }) {
   const { slug } = useParams();
   const ensure = useEnsureReservedOffering();
@@ -75,7 +79,7 @@ export function MakeUsable({
           className="fleet-link"
           disabled={ensure.isPending}
           data-testid="fleet-plugin-make-usable"
-          onClick={() => ensure.mutate({ step: fix, capacity }, { onSuccess: () => onDone?.(madeUsable(project, offering)) })}>
+          onClick={() => ensure.mutate({ step: fix, capacity }, { onSuccess: () => { onDone?.(madeUsable(project, offering)); onUsable?.(); } })}>
           {ensure.isPending ? 'Making usable…' : 'Make usable'}
         </Button>
       </Tooltip>

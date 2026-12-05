@@ -1,6 +1,8 @@
 import { MachineStateText, MachineTable, nextHref, ProjectLink, ProjectScope, ServerLink, UnreadableText, useMachineHref, usePluginBase } from './machine-table';
 import { AssignmentStatusBadge } from './assignment-table';
+import { CreateMachineDialog } from './create-machine-dialog';
 import { MakeUsable, type ReservationFix } from './make-usable';
+import { ResultNote, useResult } from './result-note';
 import { CapacityStateBadge, StatePopover } from './state-popover';
 import { capacityState, isReservedFor, projectRef, sameConsumer, type CapacityStateView } from '../lib/capacity-state';
 import { capacityHref, machinesHref, offeringHref, projectMachinesHref } from '../lib/links';
@@ -8,13 +10,14 @@ import { applicableAssignments, conditionLabel, grantFor, MACHINE_REASON, reason
 import { readFailure } from '../lib/failure';
 import { shortAge, type MachineRow, type MachinesView, type ServerRef } from '../lib/machines';
 import { assignmentStatus, holdsByReservation } from '../lib/offerings';
-import { reservationFix } from '../lib/reserved-offering';
+import { existingMachine, machineTarget, stepProfile, type MachineTarget } from '../lib/reserved-machine';
+import { reservationFix, stepOffering } from '../lib/reserved-offering';
 import type { MachineCapacity } from '../types';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@datum-cloud/datum-ui/table';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { Button } from '@datum-cloud/datum-ui/button';
-import { useContext, useMemo, type ReactNode } from 'react';
+import { useContext, useMemo, useState, type ReactNode } from 'react';
 import { RefreshCw, SquareArrowOutUpRight } from 'lucide-react';
 import { Link } from 'react-router';
 import './machines.css';
@@ -196,6 +199,10 @@ interface HeldServer {
   /** The Capacity tab's state, with the Machine bound to the server. */
   state?: CapacityStateView;
   machine?: { namespace: string; name: string };
+  /** Reserved and usable with no Machine bound or waiting: what Create Machine makes. */
+  create?: MachineTarget;
+  /** The Machine to create once Make usable has written the offering. */
+  afterFix?: MachineTarget;
 }
 
 /** The servers reserved for the project or bound to its Machines. */
@@ -203,10 +210,26 @@ function heldServers(view: MachinesView, project: string): HeldServer[] {
   const byKey = new Map<string, HeldServer>();
   // view.capacities are already joined to their allocations.
   const stateOf = (capacity?: MachineCapacity) => capacity && capacityState(capacity, { projectLabel: view.projectLabel });
+  // The project's Machines, when they were read, show one already waiting on a reserved server's class.
+  const read = view.projects.find((p) => p.project === project);
   for (const capacity of view.capacities ?? []) {
     if (!isReservedFor(capacity, project)) continue;
     const key = `${capacity.namespace ?? ''}/${capacity.name}`;
-    byKey.set(key, { key, server: view.serverFor(capacity), state: stateOf(capacity), fix: reservationFix(capacity, project, view.offerings, view.assignments, view.profiles) });
+    const server = view.serverFor(capacity);
+    const fix = reservationFix(capacity, project, view.offerings, view.assignments, view.profiles);
+    const fixOffering = fix && stepOffering(fix);
+    const fixProfile = fix && stepProfile(fix, view.profiles, capacity.hardware);
+    const target = view.allocations && read && machineTarget({ ...capacity, label: server.label }, view.offerings, view.profiles);
+    const offering = target && view.offerings?.find((o) => o.name === target.offering);
+    const waiting = target && offering && read?.machines && existingMachine({ capacity, project, offering, machines: read.machines, capacities: view.capacities ?? [], allocations: view.allocations ?? [] });
+    byKey.set(key, {
+      key,
+      server,
+      state: stateOf(capacity),
+      fix,
+      create: target && (read?.error || (offering && !waiting)) ? target : undefined,
+      afterFix: fixOffering && fixProfile ? { project, capacity, label: server.label, offering: fixOffering, profile: fixProfile } : undefined,
+    });
   }
   for (const allocation of view.allocations ?? []) {
     if (allocation.status?.phase === 'Released' || !sameConsumer(allocation.spec.consumerRef, projectRef(project))) continue;
@@ -331,25 +354,35 @@ function ProjectServers({ view, project }: { view: MachinesView; project: string
   const base = usePluginBase();
   const href = useMachineHref();
   const servers = useMemo(() => heldServers(view, project), [view, project]);
+  const { result, show, clear } = useResult();
+  const [creating, setCreating] = useState<{ target: MachineTarget; auto?: boolean }>();
+  const label = view.projectLabel(project);
   if (servers.length === 0) return <Text as="p" textColor="muted" data-testid="fleet-plugin-project-no-servers">None</Text>;
   return (
     <div className="fleet-machines-dense">
+      <ResultNote result={result} onDismiss={clear} />
+      <CreateMachineDialog target={creating?.target} auto={creating?.auto} onClose={() => setCreating(undefined)} onDone={show} />
       <Table aria-label="Servers" data-testid="fleet-plugin-project-servers">
         <TableHeader>
           <TableRow><TableHead>Server</TableHead><TableHead>State</TableHead><TableHead>Machine</TableHead><TableHead>Pool</TableHead></TableRow>
         </TableHeader>
         <TableBody>
-          {servers.map(({ key, server, state, machine, fix }) => (
+          {servers.map(({ key, server, state, machine, fix, create, afterFix }) => (
             <TableRow key={key}>
               <TableCell>
                 <span className="fleet-name-cell">
                   <ServerLink server={server} base={base} />
-                  {fix && server.capacity && <MakeUsable fix={fix} project={view.projectLabel(project)} capacity={server.capacity} />}
+                  {fix && server.capacity && <MakeUsable fix={fix} project={label} capacity={server.capacity} onDone={show} onUsable={afterFix && (() => setCreating({ target: afterFix, auto: true }))} />}
                 </span>
               </TableCell>
               <TableCell>{state ? <CapacityStateBadge state={state} /> : '—'}</TableCell>
               <TableCell>
-                {machine ? <Link className="fleet-link" to={href(project, machine.namespace, machine.name)}>{machine.name}</Link> : '—'}
+                {machine ? <Link className="fleet-link" to={href(project, machine.namespace, machine.name)}>{machine.name}</Link>
+                  : create ? (
+                    <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link fleet-create-machine" data-testid="fleet-plugin-create-machine" onClick={() => { clear(); setCreating({ target: create }); }}>
+                      Create Machine
+                    </Button>
+                  ) : '—'}
               </TableCell>
               <TableCell>
                 {server.capacity?.pool ? <Link className="fleet-link" to={capacityHref(base, server.capacity.pool)}>{server.capacity.pool}</Link> : '—'}

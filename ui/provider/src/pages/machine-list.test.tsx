@@ -426,8 +426,9 @@ describe('Project view: reserved-only offerings', () => {
     expect(within(offerings).getAllByTestId('fleet-plugin-project-class').map((c) => c.textContent)).toEqual(['central-metal-reserved', 'example-dc1-metal', 'standard-metal']);
   });
 
-  it('makes a reserved server usable from the project view, and the project then holds the new class', async () => {
-    const created: unknown[] = [];
+  it('makes a reserved server usable from the project view, the project then holds the new class, and its Machine is created', async () => {
+    const created: { metadata: { name: string } }[] = [];
+    const machines: unknown[] = [];
     respond();
     const original = fetcher.getMockImplementation()!;
     fetcher.mockImplementation(async (input, init) => {
@@ -436,7 +437,14 @@ describe('Project view: reserved-only offerings', () => {
         created.push(JSON.parse(String(init.body)));
         return Response.json({ data: {} });
       }
+      if (init?.method === 'POST' && url.endsWith('/projects/example-project-alpha/control-plane/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines')) {
+        machines.push(JSON.parse(String(init.body)));
+        return Response.json({ data: {} });
+      }
       if (url.includes('/machineofferings?')) return Response.json({ data: { items: [...FIXTURE_OFFERINGS, ...created] } });
+      // Fleet has published the new class to the project.
+      if (url.endsWith('/machineofferings/edge-metal-reserved')) return Response.json({ data: { ...created[0], status: { reservations: [{ project: 'example-project-alpha', published: 'True', reason: 'Published' }] } } });
+      if (url.includes('/projects/example-project-alpha/control-plane/apis/locations.miloapis.com/v1alpha1/locations?')) return Response.json({ data: { items: [{ metadata: { name: 'example-location' } }] } });
       return original(input, init);
     });
     renderPage(`${MACHINES}?project=example-project-alpha`);
@@ -449,5 +457,8 @@ describe('Project view: reserved-only offerings', () => {
     expect(created).toHaveLength(1);
     expect(created[0]).toMatchObject({ metadata: { name: 'edge-metal-reserved' }, spec: { capacity: { reservedOnly: true, machineCapacities: { namespace: 'fleet-provider', selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'edge-metal' } } } } } });
     await waitFor(() => expect(within(servers).queryByTestId('fleet-plugin-make-usable')).toBeNull());
+    // Then the Machine, on its own: the project has one Location.
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Created Machine edge1-baremetal-02 for edge1-baremetal-02 in Example Org / Alpha.');
+    expect(machines).toEqual([{ apiVersion: 'metal.datumapis.com/v1alpha1', kind: 'Machine', metadata: { name: 'edge1-baremetal-02', namespace: 'default' }, spec: { machineClassRef: { name: 'edge-metal-reserved' }, machineProfileRef: { name: 'general-purpose-24c-128g' }, locationRef: { name: 'example-location' } } }]);
   });
 });

@@ -49,14 +49,28 @@ Operations in the navigation. The page has these tabs:
   until the reads answer, and the dialog closes only after a write. When the
   read shows another reservation than the row did, Reserve becomes Change and
   names the holder. A 409 says "Changed by someone else. Reloaded." and
-  rereads. The dialog says "Only <project> can use this server. It can create
-  a Machine with class <offering> straight away.", with what it adds besides
-  the reservation in one muted line; Release says the project loses access
-  and running Machines keep running. A write that stops after the offering
-  says so in one line and is safe to retry. A reserved server its project
-  cannot use (no Active assignment of an ordinary offering, no reserved-only
+  rereads. Reserve then creates the project's Machine on the server, as the
+  signed-in staff member: it waits (at most 30 seconds) for the offering's
+  `status.reservations` to show the class published in the project, and
+  creates `default/<server name>` with the reserved-only class, a profile the
+  server fits and the project's Location; a project with several Locations
+  gets a Location select in the dialog. A Machine already bound to the
+  server, or one of the class already waiting in the project, is not
+  duplicated; a name taken by another class gets a short suffix. The dialog
+  says "Only <project> can use this server. Creates a Machine on it with
+  class <offering>.", with what it adds besides the reservation in one muted
+  line, and the page "Reserved <server> for <project> and created Machine
+  <name>." When the Machine cannot be created the reservation stays and the
+  line says why, with **Create Machine** to try again. Change and Release
+  create and delete no Machines; Release says the project loses access and
+  running Machines keep running. A write that stops after the offering says
+  so in one line and is safe to retry. A reserved server its project cannot
+  use (no Active assignment of an ordinary offering, no reserved-only
   offering with a fitting profile) shows **Make usable**, which writes that
-  offering; when nothing would help, a warning says why. Every write says
+  offering and then creates the Machine the same way; when nothing would
+  help, a warning says why. **Create Machine** is also in the row menu, and
+  in the project view's Servers table, of a reserved server with no Machine
+  bound or waiting. Every write says
   what it did in one line above the table; failures stay in the dialog. The table shows the project
   each capacity is reserved for and the Machine bound to it, read from the
   provider's MachineAllocations; a staff member who cannot list them sees `?`.
@@ -179,7 +193,11 @@ and profiles needs a Bare Metal role with `machinecapacities.create` and
 `machineofferingassignments` there; `metal.datumapis.com-provider` grants all
 of them. Reserve and Make usable also need `list`, `get`, `create` and
 `patch` on `machineofferings` and `list` on `machineprofiles`, since they
-write the reserved-only offering; the same role grants them. The Capacity
+write the reserved-only offering; the same role grants them. Creating the
+reservation's Machine needs `metal.datumapis.com/machines.list` and
+`machines.create` and `locations.miloapis.com/locations.list` in the
+customer project; without them the reservation stays and the result line
+says "Permission denied (403)". The Capacity
 page shows the Machine bound to each server from `machineallocations`, which
 the same role reads. The Machines tab lists
 consumer projects with `services.miloapis.com/serviceconsumers.list` in the

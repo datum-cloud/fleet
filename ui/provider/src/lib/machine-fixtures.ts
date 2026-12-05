@@ -9,6 +9,7 @@
 // could not confirm (its allocation Releasing), and one unreadable project.
 
 import { ApiError } from './api';
+import type { ProjectLocation } from './machines';
 import type { AllocationRecord } from './reservation';
 import type { Machine as RawMachine } from '../../../shared/fleet-api';
 import type { Condition } from '../../../shared/conditions';
@@ -82,6 +83,26 @@ const MACHINES: Record<string, RawMachine[]> = {
 export function fixtureProjectMachines(project: string): RawMachine[] {
   if (project === 'example-project-delta') throw new ApiError(403, `machines.metal.datumapis.com is forbidden: User "example-staff" cannot list resource "machines" in project "${project}"`);
   return structuredClone(MACHINES[project] ?? []);
+}
+
+/** Creates a Machine in a fixture project, kept until the page reloads; one of the same name answers 409. */
+export function fixtureCreateMachine(project: string, request: Pick<RawMachine, 'metadata' | 'spec'>): RawMachine {
+  const machines = fixtureProjectMachines(project);
+  if (machines.some((m) => m.metadata.name === request.metadata.name)) throw new ApiError(409, `machines "${request.metadata.name}" already exists`);
+  const created: RawMachine = { ...request, metadata: { ...request.metadata, namespace: request.metadata.namespace ?? 'default', generation: 1, resourceVersion: '1', creationTimestamp: new Date().toISOString() } };
+  MACHINES[project] = [...(MACHINES[project] ?? []), created];
+  return structuredClone(created);
+}
+
+const location = (name: string, display: string): ProjectLocation => ({
+  metadata: { name, annotations: { 'kubernetes.io/display-name': display } },
+  status: { conditions: [{ type: 'Ready', status: 'True', reason: 'Ready' }] },
+});
+
+/** Each fixture project has one Location, except Charlie, which has two, so the dialogs ask which. */
+export function fixtureProjectLocations(project: string): ProjectLocation[] {
+  if (project === 'example-project-charlie') return [location('example-location', 'Example Location'), location('example-location-2', 'Second Example Location')];
+  return [location('example-location', 'Example Location')];
 }
 
 // deviceUID is the Device incarnation label Fleet stamps when the capacity records one (its registration annotation).

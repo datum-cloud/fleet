@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openSelect } from '../test/field-select';
 
 const SLUG = 'metal-datumapis-com';
 const SECTION = `/plugins/${SLUG}`;
@@ -187,5 +188,84 @@ describe('Project page: reserved-only offerings', () => {
     const link = await within(offerings).findByRole('link', { name: 'central-metal-reserved' });
     expect(within(link.closest('tr')!).getByTestId('fleet-plugin-project-class')).toHaveTextContent('central-metal-reserved');
     expect(within(link.closest('tr')!).getByTestId('fleet-plugin-project-reserved-grant')).toBeInTheDocument();
+  });
+});
+
+describe('Project page: Create Machine', () => {
+  const BRAVO = 'example-project-bravo';
+  const RESERVED = 'central-metal-reserved';
+  const machineWrites = () => fetcher.mock.calls.filter(([url, init]) => init?.method === 'POST' && /\/machines$/.test(String(url)));
+
+  /** Bravo's answers, with its Locations, its Machines and the offering's publication as given. */
+  function respondBravo({ locations = ['example-location'], waiting = false }: { locations?: string[]; waiting?: boolean } = {}) {
+    respond();
+    const original = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith(`/projects/${BRAVO}/control-plane/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines`)) return Response.json({ data: JSON.parse(String(init.body)) });
+      if (url.includes(`/projects/${BRAVO}/control-plane/apis/metal.datumapis.com/v1alpha1/machines?`)) {
+        const extra = waiting ? [{ metadata: { name: 'example-waiting', namespace: 'default', creationTimestamp: '2026-12-04T00:00:00Z' }, spec: { machineClassRef: { name: RESERVED }, machineProfileRef: { name: 'general-purpose-24c-128g' }, locationRef: { name: 'example-location' } } }] : [];
+        return Response.json({ data: { items: [...fixtureProjectMachines(BRAVO), ...extra] } });
+      }
+      if (url.endsWith(`/machineofferings/${RESERVED}`)) {
+        const offering = FIXTURE_OFFERINGS.find((o) => o.metadata.name === RESERVED)!;
+        return Response.json({ data: { ...offering, status: { reservations: [{ project: BRAVO, published: 'True', reason: 'Published' }] } } });
+      }
+      if (url.includes(`/projects/${BRAVO}/control-plane/apis/locations.miloapis.com/v1alpha1/locations?`)) {
+        return Response.json({ data: { items: locations.map((name) => ({ metadata: { name, annotations: { 'kubernetes.io/display-name': `Display ${name}` } } })) } });
+      }
+      return original(input, init);
+    });
+  }
+
+  const serverRow = async (name: string) => {
+    const servers = await screen.findByTestId('fleet-plugin-project-servers');
+    return (await within(servers).findByText(name)).closest('tr') as HTMLElement;
+  };
+
+  it('offers Create Machine on a reserved server with none, and creates it in the project', async () => {
+    respondBravo();
+    renderPage(page(BRAVO));
+    const row = await serverRow('central1-baremetal-04');
+    const action = await within(row).findByTestId('fleet-plugin-create-machine');
+    expect(action).toHaveTextContent('Create Machine');
+    // A server already bound has its Machine instead.
+    expect(within(await serverRow('central1-baremetal-02')).queryByTestId('fleet-plugin-create-machine')).toBeNull();
+    fireEvent.click(action);
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Create Machine for central1-baremetal-04')).toBeInTheDocument();
+    const create = await within(dialog).findByRole('button', { name: 'Create' });
+    await waitFor(() => expect(create).not.toBeDisabled());
+    expect(within(dialog).queryByRole('combobox')).toBeNull();
+    fireEvent.click(create);
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Created Machine central1-baremetal-04 for central1-baremetal-04 in Example Org / Bravo.');
+    expect(JSON.parse(String(machineWrites()[0][1]!.body))).toMatchObject({
+      metadata: { name: 'central1-baremetal-04', namespace: 'default' },
+      spec: { machineClassRef: { name: RESERVED }, machineProfileRef: { name: 'general-purpose-24c-128g' }, locationRef: { name: 'example-location' } },
+    });
+  });
+
+  it('hides Create Machine while a Machine of the class waits in the project', async () => {
+    respondBravo({ waiting: true });
+    renderPage(page(BRAVO));
+    const row = await serverRow('central1-baremetal-04');
+    await waitFor(() => expect(machineReads().length).toBeGreaterThan(0));
+    await screen.findByText('example-waiting');
+    expect(within(row).queryByTestId('fleet-plugin-create-machine')).toBeNull();
+  });
+
+  it('asks which Location when the project has several', async () => {
+    respondBravo({ locations: ['example-location-a', 'example-location-b'] });
+    renderPage(page(BRAVO));
+    fireEvent.click(await within(await serverRow('central1-baremetal-04')).findByTestId('fleet-plugin-create-machine'));
+    const dialog = await screen.findByRole('dialog');
+    const create = await within(dialog).findByRole('button', { name: 'Create' });
+    fireEvent.click(create);
+    expect(await within(dialog).findByText('Choose a Location.')).toBeInTheDocument();
+    expect(machineWrites()).toHaveLength(0);
+    fireEvent.click(within(openSelect(within(dialog).getByRole('combobox'))).getByRole('option', { name: 'Display example-location-b' }));
+    fireEvent.click(create);
+    await screen.findByTestId('fleet-plugin-result');
+    expect(JSON.parse(String(machineWrites()[0][1]!.body)).spec.locationRef).toEqual({ name: 'example-location-b' });
   });
 });

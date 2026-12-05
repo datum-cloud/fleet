@@ -7,6 +7,7 @@ import { collidingLabels, distinctLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { deviceHardwareHref, deviceHref, machineHref, projectHref } from '../lib/links';
 import type { CapacityActions } from '../lib/reservation';
+import type { MachineTarget } from '../lib/reserved-machine';
 import type { CapacityRow } from '../types';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { DataTable, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
@@ -28,6 +29,10 @@ export interface CapacityTableRow extends CapacityRow {
   fix?: ReservationFix;
   /** The Device page the name links to, or why there is none. */
   deviceLink?: { linked: true } | { linked: false; reason: string };
+  /** Reserved, usable, and with no Machine bound or waiting: the Machine Create Machine makes. */
+  machineTarget?: MachineTarget;
+  /** The Machine to create once Make usable has written the offering. */
+  usableTarget?: MachineTarget;
 }
 
 // A row as the table shows it. When another row shares its label, the row's
@@ -139,7 +144,7 @@ function StateCell({ row }: { row: ShownRow }) {
 }
 
 // The project's label (organization / project); its resource name is the tooltip.
-function ProjectCell({ row, onResult }: { row: CapacityTableRow; onResult?: (result: string) => void }) {
+function ProjectCell({ row, onResult, onCreateMachine }: { row: CapacityTableRow; onResult?: (result: string) => void; onCreateMachine?: CreateMachine }) {
   const { slug } = useParams();
   const project = row.reservedFor;
   const label = row.reservedForLabel;
@@ -149,13 +154,16 @@ function ProjectCell({ row, onResult }: { row: CapacityTableRow; onResult?: (res
       <Tooltip message={project} hidden={(label ?? project) === project}>
         <Link className="fleet-link" to={projectHref(`/plugins/${slug}`, project)}>{label ?? project}</Link>
       </Tooltip>
-      {row.fix && <MakeUsable fix={row.fix} project={label ?? project} capacity={row} onDone={onResult} />}
+      {row.fix && <MakeUsable fix={row.fix} project={label ?? project} capacity={row} onDone={onResult} onUsable={row.usableTarget && onCreateMachine && (() => onCreateMachine(row.usableTarget!, true))} />}
     </span>
   );
 }
 
 // Name, State and Project lead so they stay in view on a phone; the row menu sits in the name cell.
-const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (result: string) => void): CapacityColumn[] => [
+/** Opens Create Machine for a target; `auto` runs it at once when nothing needs choosing. */
+export type CreateMachine = (target: MachineTarget, auto?: boolean) => void;
+
+const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (result: string) => void, onCreateMachine?: CreateMachine): CapacityColumn[] => [
   {
     id: 'name',
     accessorKey: 'label',
@@ -163,7 +171,7 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
     cell: ({ row }) => <NameCell capacity={row.original} actions={actionsOf(row.original)} />,
   },
   { id: 'state', header: 'State', cell: ({ row }) => <StateCell row={row.original} /> },
-  { id: 'reservedFor', header: 'Reserved for', cell: ({ row }) => <ProjectCell row={row.original} onResult={onResult} /> },
+  { id: 'reservedFor', header: 'Reserved for', cell: ({ row }) => <ProjectCell row={row.original} onResult={onResult} onCreateMachine={onCreateMachine} /> },
   { id: 'machine', header: 'Machine', cell: ({ row }) => <MachineCell capacity={row.original} /> },
   { id: 'pool', header: 'Pool', cell: ({ row }) => <Muted>{row.original.pool ?? '—'}</Muted> },
   { id: 'cpu', header: 'CPU', cell: ({ row }) => <Muted>{row.original.cpu ?? '—'}</Muted> },
@@ -171,9 +179,10 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
 ];
 
 /** The row menu's entries, from the actions the row allows. */
-export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTableRow, mode: ReservationMode) => void) | undefined, onDelete: (row: CapacityTableRow) => void): RowAction[] {
-  const { actions } = row;
+export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTableRow, mode: ReservationMode) => void) | undefined, onDelete: (row: CapacityTableRow) => void, onCreateMachine?: CreateMachine): RowAction[] {
+  const { actions, machineTarget } = row;
   const entries: RowAction[] = [];
+  if (onCreateMachine && machineTarget) entries.push({ key: 'create-machine', label: 'Create Machine…', onSelect: () => onCreateMachine(machineTarget) });
   if (onReserve && actions.reserve) entries.push({ key: 'reserve', label: 'Reserve…', disabledReason: actions.reserve.reason, onSelect: () => onReserve(row, 'reserve') });
   if (onReserve && actions.change) entries.push({ key: 'change', label: 'Change reservation…', disabledReason: actions.change.reason, onSelect: () => onReserve(row, 'change') });
   if (onReserve && actions.release) entries.push({ key: 'release', label: 'Release reservation…', disabledReason: actions.release.reason, onSelect: () => onReserve(row, 'release') });
@@ -187,12 +196,15 @@ export function CapacityTable({
   onReserve,
   onClear,
   onResult,
+  onCreateMachine,
 }: {
   capacities: CapacityTableRow[];
   onDelete: (capacity: CapacityTableRow) => void;
   onReserve?: (capacity: CapacityTableRow, mode: ReservationMode) => void;
   /** Says what a row's own action (Make usable) did. */
   onResult?: (result: string) => void;
+  /** Opens Create Machine for a reserved server with none. */
+  onCreateMachine?: CreateMachine;
   /** Clears the filters; offered when they leave nothing to show. */
   onClear?: () => void;
 }) {
@@ -200,7 +212,7 @@ export function CapacityTable({
     const colliding = collidingLabels(capacities.map((capacity) => capacity.label));
     return capacities.map((capacity) => ({ ...capacity, shown: distinctLabel(capacity.label, capacity.name, colliding) }));
   }, [capacities]);
-  const withActions = useMemo<CapacityColumn[]>(() => columnsFor((row) => capacityMenu(row, onReserve, onDelete), onResult), [onDelete, onReserve, onResult]);
+  const withActions = useMemo<CapacityColumn[]>(() => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine), onResult, onCreateMachine), [onDelete, onReserve, onResult, onCreateMachine]);
 
   return (
     <DataTable.Client

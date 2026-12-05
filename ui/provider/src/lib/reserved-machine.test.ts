@@ -1,0 +1,137 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { existingMachine, machineFailedAfterReserve, machineName, machineResult, machineTarget, MachineStepError, PUBLICATION_WAIT, stepProfile, suffixedName, usableLocations, waitForPublication } from './reserved-machine';
+import { ApiError } from './api';
+import { FIXTURE_CAPACITIES, fixtureProfiles } from './fixtures';
+import type { AllocationRecord } from './reservation';
+import { toMachineCapacity, toMachineOffering, toMachineProfile, type MachineCapacity } from '../types';
+import type { Machine as RawMachine } from '../../../shared/fleet-api';
+
+const PROJECT = 'example-project-alpha';
+const RESERVED = 'central-metal-reserved';
+const PROFILES = fixtureProfiles.list().map(toMachineProfile);
+const offering = toMachineOffering({
+  metadata: { name: RESERVED },
+  spec: { profilePolicy: { allowedProfiles: [{ name: PROFILES[0].name }] }, capacity: { machineCapacities: { namespace: 'fleet-provider', selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'central-metal' } } }, reservedOnly: true } },
+});
+const server = (name: string, extra: Partial<MachineCapacity> = {}): MachineCapacity => ({ ...toMachineCapacity(FIXTURE_CAPACITIES[0]), name, reservedFor: PROJECT, reservedForRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: PROJECT }, ...extra });
+const machine = (name: string, machineClass = RESERVED, extra: Partial<RawMachine['metadata']> = {}): RawMachine => ({
+  metadata: { name, namespace: 'default', creationTimestamp: '2026-12-01T00:00:00Z', ...extra },
+  spec: { machineClassRef: { name: machineClass }, machineProfileRef: { name: 'p' }, locationRef: { name: 'l' } },
+});
+const allocation = (machineName: string): AllocationRecord => ({
+  metadata: { name: `allocation-${machineName}` },
+  spec: { consumerRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: PROJECT }, machineCapacityRef: { namespace: 'fleet-provider', name: 'other' }, deviceRef: { name: 'd' }, machineRef: { namespace: 'default', name: machineName } },
+  status: { phase: 'Active' },
+});
+
+describe('machineName', () => {
+  it('makes a DNS label from the server display name', () => {
+    expect(machineName('Example server 01')).toBe('example-server-01');
+    expect(machineName('  Rack 2 / U14 (GPU)  ')).toBe('rack-2-u14-gpu');
+    expect(machineName('***')).toBe('machine');
+    expect(machineName('a'.repeat(80))).toHaveLength(63);
+  });
+
+  it('adds a short tag from the server for the second choice, still at most 63 characters', () => {
+    const tagged = suffixedName('example-server-01', { namespace: 'fleet-provider', name: 'central1-baremetal-01' });
+    expect(tagged).toMatch(/^example-server-01-[0-9a-f]{5}$/);
+    expect(suffixedName('example-server-01', { namespace: 'fleet-provider', name: 'central1-baremetal-01' })).toBe(tagged);
+    expect(suffixedName('a'.repeat(63), { name: 'x' })).toHaveLength(63);
+  });
+});
+
+describe('existingMachine', () => {
+  const base = { project: PROJECT, offering, allocations: [] as AllocationRecord[] };
+
+  it('names the Machine bound to the server', () => {
+    const bound = server('s1', { machine: 'web-01', machineNamespace: 'default' });
+    expect(existingMachine({ ...base, capacity: bound, machines: [], capacities: [bound] })).toEqual({ name: 'web-01', namespace: 'default', bound: true });
+  });
+
+  it('counts an unbound Machine of the class as this server’s while there are no more free reserved servers than waiting Machines', () => {
+    const one = server('s1');
+    expect(existingMachine({ ...base, capacity: one, machines: [machine('waiting')], capacities: [one] })).toEqual({ name: 'waiting', namespace: 'default', bound: false });
+    const two = [server('s1'), server('s2')];
+    expect(existingMachine({ ...base, capacity: two[0], machines: [machine('waiting')], capacities: two })).toBeUndefined();
+    expect(existingMachine({ ...base, capacity: two[0], machines: [machine('w1'), machine('w2')], capacities: two })?.bound).toBe(false);
+  });
+
+  it('ignores Machines of other classes, being deleted, or bound elsewhere', () => {
+    const one = server('s1');
+    const machines = [machine('other', 'standard-metal'), machine('gone', RESERVED, { deletionTimestamp: '2026-12-02T00:00:00Z' }), machine('elsewhere')];
+    expect(existingMachine({ ...base, capacity: one, machines, capacities: [one], allocations: [allocation('elsewhere')] })).toBeUndefined();
+  });
+});
+
+describe('machineTarget and stepProfile', () => {
+  it('targets a reserved, usable server with none bound, with a profile the offering allows that it fits', () => {
+    expect(machineTarget({ ...server('s1'), label: 'Server 1' }, [offering], PROFILES)).toEqual({ project: PROJECT, capacity: expect.objectContaining({ name: 's1' }), label: 'Server 1', offering: RESERVED, profile: PROFILES[0].name });
+  });
+
+  it('targets nothing when the server is unreserved, bound, unknown or not yet usable', () => {
+    expect(machineTarget({ ...server('s1', { reservedFor: undefined, reservedForRef: undefined }), label: 'x' }, [offering], PROFILES)).toBeUndefined();
+    expect(machineTarget({ ...server('s1', { machine: 'web-01' }), label: 'x' }, [offering], PROFILES)).toBeUndefined();
+    expect(machineTarget({ ...server('s1', { bindingUnknown: true }), label: 'x' }, [offering], PROFILES)).toBeUndefined();
+    expect(machineTarget({ ...server('s1'), label: 'x' }, [], PROFILES)).toBeUndefined();
+  });
+
+  it('takes the profile from the step that makes the server usable', () => {
+    const hardware = server('s1').hardware;
+    expect(stepProfile({ kind: 'create', name: 'n', profiles: [PROFILES[0].name], raw: {} as never }, PROFILES, hardware)).toBe(PROFILES[0].name);
+    expect(stepProfile({ kind: 'add-profiles', offering: { ...offering, allowedProfiles: ['other'] }, profiles: [PROFILES[0].name] }, PROFILES, hardware)).toBe(PROFILES[0].name);
+    expect(stepProfile({ kind: 'blocked', reason: 'r' }, PROFILES, hardware)).toBeUndefined();
+  });
+});
+
+describe('usableLocations', () => {
+  it('leaves out Locations being deleted or not Ready, and sorts by name', () => {
+    const locations = [
+      { metadata: { name: 'b' } },
+      { metadata: { name: 'a' }, status: { conditions: [{ type: 'Ready', status: 'True' as const }] } },
+      { metadata: { name: 'c' }, status: { conditions: [{ type: 'Ready', status: 'False' as const }] } },
+      { metadata: { name: 'd', deletionTimestamp: '2026-12-01T00:00:00Z' } },
+    ];
+    expect(usableLocations(locations).map((l) => l.metadata.name)).toEqual(['a', 'b']);
+  });
+});
+
+describe('waitForPublication', () => {
+  const fetcher = vi.fn<typeof fetch>();
+  const published = (status: string) => Response.json({ data: { metadata: { name: RESERVED }, spec: {}, status: { reservations: [{ project: PROJECT, published: status, reason: 'x' }] } } });
+  beforeEach(() => {
+    fetcher.mockReset();
+    vi.stubGlobal('fetch', fetcher);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('returns once the project shows the class published', async () => {
+    fetcher.mockResolvedValueOnce(published('False')).mockResolvedValueOnce(published('True'));
+    await waitForPublication(RESERVED, PROJECT, { timeoutMs: 100, intervalMs: 5 });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives up after a bounded number of reads', async () => {
+    fetcher.mockImplementation(async () => published('False'));
+    await expect(waitForPublication(RESERVED, PROJECT, { timeoutMs: 40, intervalMs: 10 })).rejects.toThrow(`class ${RESERVED} was not published to the project in time`);
+    expect(fetcher.mock.calls.length).toBeLessThanOrEqual(5);
+    expect(PUBLICATION_WAIT.timeoutMs / PUBLICATION_WAIT.intervalMs).toBeLessThanOrEqual(30);
+  });
+
+  it('says a refused read in the read-failure words', async () => {
+    fetcher.mockResolvedValue(Response.json({ error: 'forbidden' }, { status: 403 }));
+    await expect(waitForPublication(RESERVED, PROJECT, { timeoutMs: 40, intervalMs: 10 })).rejects.toThrow('The offering could not be read: Permission denied (403)');
+  });
+});
+
+describe('what the page says', () => {
+  it('says what was created, or found, after a reservation or alone', () => {
+    expect(machineResult({ name: 'm', created: true }, 'Server 1', 'Org / P', true)).toBe('Reserved Server 1 for Org / P and created Machine m.');
+    expect(machineResult({ name: 'm', created: false }, 'Server 1', 'Org / P', true)).toBe('Reserved Server 1 for Org / P; Machine m was already there.');
+    expect(machineResult({ name: 'm', created: true }, 'Server 1', 'Org / P', false)).toBe('Created Machine m for Server 1 in Org / P.');
+  });
+
+  it('says a failed Machine after a reservation in one line, a 403 as permission', () => {
+    expect(machineFailedAfterReserve('Server 1', 'Org / P', new ApiError(403, 'machines is forbidden: internal detail'))).toBe('Reserved Server 1 for Org / P, but no Machine was created: Permission denied (403).');
+    expect(machineFailedAfterReserve('Server 1', 'Org / P', new MachineStepError('the project has no Location'))).toBe('Reserved Server 1 for Org / P, but no Machine was created: the project has no Location.');
+  });
+});

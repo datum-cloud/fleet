@@ -5,15 +5,16 @@
 // metal.datumapis.com/machines.list in that project. A project whose read
 // fails is kept as unreadable with its status, and never fails the others.
 
-import type { Device, Machine as RawMachine } from '../../../shared/fleet-api';
-import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, listAllPages, useMachineCapacities, useMachineOfferings, useMachineProfiles, useOfferingAssignments } from './api';
+import type { Condition } from '../../../shared/conditions';
+import type { Device, Machine as RawMachine, ObjectMeta } from '../../../shared/fleet-api';
+import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, listAllPages, proxyFetch, useMachineCapacities, useMachineOfferings, useMachineProfiles, useOfferingAssignments } from './api';
 import { capacityLabel } from './display-names';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { machineState, type MachineState } from './machine-state';
 import { allocationRecords, customerProjects, useCapacityDevices, useProjectLabels, withBinding, type AllocationRecord } from './reservation';
 import { readFailure } from './failure';
 import type { MachineCapacity, MachineOffering, MachineProfile, OfferingAssignment } from '../types';
-import { skipToken, useQuery, type UseQueryResult } from '@tanstack/react-query';
+import { skipToken, useQueries, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
 const USE_FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
@@ -24,7 +25,7 @@ const MACHINES_REFETCH_MS = 30_000;
 const ALLOCATIONS_REFETCH_MS = 10_000;
 
 export const CONSUMER_MACHINES_KEY = [PLUGIN_ID, 'consumer-machines'] as const;
-const PROJECT_MACHINES_KEY = [PLUGIN_ID, 'project-machines'] as const;
+export const PROJECT_MACHINES_KEY = [PLUGIN_ID, 'project-machines'] as const;
 export const ALLOCATIONS_KEY = [PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT] as const;
 
 export interface ProjectMachines {
@@ -38,6 +39,48 @@ export interface ProjectMachines {
 export async function fetchProjectMachines(project: string): Promise<RawMachine[]> {
   if (USE_FIXTURES) return (await import('./machine-fixtures')).fixtureProjectMachines(project);
   return listAllPages<RawMachine>(project, `${METAL_API}/machines`);
+}
+
+/** One Machine in a consumer project, as written now. */
+export async function fetchProjectMachine(project: string, namespace: string, name: string): Promise<RawMachine> {
+  if (USE_FIXTURES) {
+    const found = (await import('./machine-fixtures')).fixtureProjectMachines(project).find((m) => m.metadata.name === name && (m.metadata.namespace ?? 'default') === namespace);
+    if (!found) throw new ApiError(404, `machines "${name}" not found`);
+    return found;
+  }
+  return proxyFetch<RawMachine>(project, `${METAL_API}/namespaces/${encodeURIComponent(namespace)}/machines/${encodeURIComponent(name)}`);
+}
+
+/**
+ * Creates a Machine in a consumer project's control plane, as the signed-in
+ * staff member: it needs metal.datumapis.com/machines.create there.
+ */
+export async function createProjectMachine(project: string, machine: Pick<RawMachine, 'metadata' | 'spec'>): Promise<RawMachine> {
+  if (USE_FIXTURES) return (await import('./machine-fixtures')).fixtureCreateMachine(project, machine);
+  const namespace = encodeURIComponent(machine.metadata.namespace ?? 'default');
+  return proxyFetch<RawMachine>(project, `${METAL_API}/namespaces/${namespace}/machines`, {
+    method: 'POST',
+    body: { apiVersion: 'metal.datumapis.com/v1alpha1', kind: 'Machine', ...machine },
+  });
+}
+
+/** A project's Location, as a Machine's locationRef names it. Cluster-scoped in the project's control plane. */
+export interface ProjectLocation {
+  metadata: ObjectMeta;
+  status?: { conditions?: Condition[] };
+}
+
+const LOCATIONS_API = '/apis/locations.miloapis.com/v1alpha1';
+
+/** Every Location in a consumer project's control plane. */
+export async function fetchProjectLocations(project: string): Promise<ProjectLocation[]> {
+  if (USE_FIXTURES) return (await import('./machine-fixtures')).fixtureProjectLocations(project);
+  return listAllPages<ProjectLocation>(project, `${LOCATIONS_API}/locations`);
+}
+
+/** One project's Locations, read once per dialog; nothing when `project` is undefined. */
+export function useProjectLocations(project: string | undefined): UseQueryResult<ProjectLocation[], ApiError> {
+  return useQuery({ queryKey: [PLUGIN_ID, 'project-locations', project ?? ''], queryFn: project ? () => fetchProjectLocations(project) : skipToken, staleTime: 0, retry: false });
 }
 
 export async function consumerProjects(): Promise<string[]> {
@@ -131,6 +174,29 @@ export function useConsumerProjectMachines(project: string | undefined): UseQuer
     refetchInterval: project === undefined ? false : MACHINES_REFETCH_MS,
     retry: false,
   });
+}
+
+/**
+ * Several projects' Machines, by project, sharing each project page's
+ * cache. A project not yet read, or whose read failed, is absent.
+ */
+export function useProjectsMachines(projects: string[]): Map<string, ProjectMachines> {
+  const unique = [...new Set(projects)].sort();
+  const results = useQueries({
+    queries: unique.map((project) => ({
+      queryKey: [...PROJECT_MACHINES_KEY, project],
+      queryFn: () => fetchConsumerProjectMachines(project),
+      refetchInterval: MACHINES_REFETCH_MS,
+      retry: false,
+    })),
+  });
+  // Changes only when a read answers, so callers can memoize on it.
+  const stamp = results.map((result) => result.dataUpdatedAt).join();
+  const joined = unique.join();
+  return useMemo(
+    () => new Map(results.map((result) => result.data?.[0]).filter((p): p is ProjectMachines => !!p).map((p) => [p.project, p])),
+    [stamp, joined]
+  );
 }
 
 /** The consumer Machines stay cached while the page is open, never collected between tabs. */

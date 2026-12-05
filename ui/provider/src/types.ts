@@ -26,6 +26,8 @@ export type RawMachineOffering = Omit<SharedMachineOffering, 'spec'> & {
   spec: Omit<SharedMachineOffering['spec'], 'capacity'> & {
     capacity: SharedMachineOffering['spec']['capacity'] & { reservedOnly?: boolean };
   };
+  /** Written by Fleet: each project a reserved-only offering is granted to, and whether its class is published there. */
+  status?: { observedGeneration?: number; reservations?: { project: string; published: ConditionState; reason?: string }[] };
 };
 
 export type { AssignmentState, Condition, RawMachineCapacity, RawMachineOfferingAssignment, RawMachineProfile };
