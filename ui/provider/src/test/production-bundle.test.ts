@@ -108,13 +108,45 @@ describe('federated page CSS', () => {
       const page = manifest.exposes.find(expose => expose.name === name);
       return (await Promise.all(page!.assets.css.sync.map(file => readFile(join(outDir, file), 'utf8')))).join('\n');
     };
-    for (const name of ['CapacityList', 'MachineList', 'MachineProfileList', 'MachineOfferingList', 'DeviceInventoryList', 'HardwareCatalog']) {
+    for (const name of ['CapacityList', 'MachineList', 'MachineProfileList', 'MachineOfferingList', 'DeviceInventoryList', 'InventoryCreatePage', 'HardwareCatalog']) {
       const css = await cssOf(name);
       expect(css, name).toMatch(/\.fleet-more-trigger \{[^}]*min-height:36px/);
+      // Open and hovered read like a tab under the pointer; the focus ring is inset, so the scrolling tab nav cannot clip it.
+      expect(css, name).toMatch(/\.fleet-more-trigger:hover,\.fleet-more-trigger\[data-state="open"\] \{[^}]*color:var\(--primary\)/);
+      expect(css, name).toMatch(/\.fleet-more-trigger:focus-visible \{[^}]*outline:2px solid var\(--ring\); outline-offset:-2px/);
+      expect(css, name).toMatch(/\.fleet-more-item \{[^}]*min-height:36px/);
+      expect(css, name).toMatch(/\.fleet-more-item\[aria-current="page"\] \{[^}]*font-weight:500/);
       expect(css, name).toMatch(/\.fleet-more-trigger\[data-active="true"\] \{[^}]*color:var\(--primary\)/);
       expect(css, name).toMatch(/\.fleet-more-trigger\[data-active="true"\]::after \{[^}]*background:var\(--primary\)/);
       expect(css, name).toMatch(/\.fleet-tab-nav \{[^}]*display:flex/);
     }
     expect(await cssOf('MachineOfferingList')).toMatch(/\.fleet-offering-actions > button \{[^}]*min-height:36px; min-width:36px/);
+  }, 240_000);
+
+  it('ships the phone columns, the scroll fade, the touch targets and the Machine page disclosure with the Servers and Machines pages', async () => {
+    const { outDir } = await productionBundle();
+    const manifest = JSON.parse(await readFile(join(outDir, 'mf-manifest.json'), 'utf8')) as { exposes: { name: string; assets: { css: { sync: string[] } } }[] };
+    const cssOf = async (name: string) => {
+      const page = manifest.exposes.find(expose => expose.name === name);
+      return (await Promise.all(page!.assets.css.sync.map(file => readFile(join(outDir, file), 'utf8')))).join('\n');
+    };
+    for (const name of ['CapacityList', 'MachineList', 'ProjectMachines', 'ProjectMachineDetail']) {
+      const css = await cssOf(name);
+      // Three columns at phone width, wrapped; the Project header and the using Machine's project show only there.
+      expect(css, name).toMatch(/@media \(max-width:480px\) \{[^@]*\.fleet-table\.fleet-phone-columns th:nth-child\(n\+4\),\.fleet-table\.fleet-phone-columns td:nth-child\(n\+4\) \{ display:none; \}/);
+      expect(css, name).toMatch(/@media \(max-width:480px\) \{[^@]*\.fleet-phone-only \{ display:inline; \}/);
+      expect(css, name).toContain('.fleet-phone-only { display:none; }');
+      // The fade is drawn only on a marked frame, in the card colour.
+      expect(css, name).toMatch(/\.fleet-table\[data-scroll-more\]::after[^{]*\{[^}]*linear-gradient\(to right, color-mix\(in oklab, var\(--card\) 0%, transparent\), var\(--card\)\)/);
+      expect(css, name).not.toMatch(/\[data-slot="table-container"\][^{]*\{[^}]*gradient/);
+      expect(css, name).toMatch(/\.fleet-row-menu-trigger \{[^}]*min-width:36px; min-height:36px/);
+      expect(css, name).toMatch(/\.field-select-content \[data-slot="select-item"\] \{ min-height:36px; \}/);
+    }
+    for (const name of ['MachineList', 'ProjectMachines', 'ProjectMachineDetail']) {
+      const css = await cssOf(name);
+      expect(css, name).toMatch(/\.fleet-machines-portal \{[^}]*min-width:36px; min-height:36px/);
+      expect(css, name).toMatch(/\.fleet-machines-disclosure > summary \{[^}]*min-height:36px/);
+      expect(css, name).toMatch(/\.fleet-machines-menu \{[^}]*margin-left:auto/);
+    }
   }, 240_000);
 });

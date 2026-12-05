@@ -38,6 +38,7 @@ describe('FleetPage tabs', () => {
     expect(screen.getByRole('tab', { name: 'Servers' }).closest('a')).toHaveAttribute('href', BASE);
     expect(screen.getByRole('tab', { name: 'Machines' }).closest('a')).toHaveAttribute('href', `${BASE}/machines`);
     expect(screen.getByTestId('fleet-plugin-more')).toHaveTextContent(/^More$/);
+    expect(screen.getByTestId('fleet-plugin-more')).toHaveAccessibleName('More');
     expect(screen.getByTestId('fleet-plugin-more')).not.toHaveAttribute('data-active');
     expect(document.querySelector('.fleet-tab-count')).toBeNull();
     expect(fetcher).not.toHaveBeenCalled();
@@ -64,6 +65,8 @@ describe('FleetPage tabs', () => {
     expect(screen.getByText(`${name} page`)).toBeInTheDocument();
     const trigger = screen.getByTestId('fleet-plugin-more');
     expect(trigger).toHaveTextContent(new RegExp(`^${name}$`));
+    // Named as the menu it opens, with the page open now.
+    expect(trigger).toHaveAccessibleName(`More: ${name}`);
     expect(trigger).toHaveAttribute('data-active', 'true');
     for (const tab of screen.getAllByRole('tab')) expect(tab).toHaveAttribute('data-state', 'inactive');
     expect(within(openMore()).getByRole('menuitem', { name })).toHaveAttribute('aria-current', 'page');

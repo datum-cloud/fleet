@@ -82,7 +82,7 @@
 /* Dark theme: the grey badge (In use, Reserved, Disabled, Releasing) uses the host's own muted surface and foreground, for contrast. */
 .dark .fleet-status-badge[data-tone="muted"] { background:var(--muted); color:var(--foreground); border-color:var(--border); }
 /* A row's menu: the trigger sits beside the row's name, so a phone reaches it without scrolling the table. */
-.fleet-row-menu-trigger { display:inline-flex; align-items:center; justify-content:center; min-width:28px; min-height:28px; flex:none; background:none; border:0; border-radius:4px; color:var(--muted-foreground); cursor:pointer; }
+.fleet-row-menu-trigger { display:inline-flex; align-items:center; justify-content:center; min-width:36px; min-height:36px; flex:none; background:none; border:0; border-radius:4px; color:var(--muted-foreground); cursor:pointer; }
 .fleet-row-menu-trigger:hover,.fleet-row-menu-trigger[data-state="open"] { color:var(--foreground); background:var(--accent); }
 .fleet-row-menu-trigger:focus-visible { outline:2px solid var(--ring); outline-offset:1px; }
 .fleet-row-menu-item { flex-direction:column; align-items:flex-start; gap:0; min-height:36px; }
@@ -118,3 +118,29 @@
 @media (pointer:coarse), (max-width:640px) { .fleet-offering-actions > button { min-height:44px; min-width:44px; } }
 @media (pointer:coarse) { .fleet-make-usable button { min-height:44px; } }
 .fleet-checkbox-row { display:flex; align-items:center; gap:6px; }
+/* A table frame whose table has columns off screen to the right (data-scroll-more, scroll-fade.ts):
+   that edge fades into the card. Theme tokens only, and nothing is drawn while nothing scrolls. */
+.fleet-table,.fleet-machines-dense,.inventory-list-table { position:relative; }
+.fleet-table[data-scroll-more]::after,.fleet-machines-dense[data-scroll-more]::after,.inventory-list-table[data-scroll-more]::after { content:""; position:absolute; top:0; right:0; bottom:0; z-index:2; width:28px; pointer-events:none; background:linear-gradient(to right, color-mix(in oklab, var(--card) 0%, transparent), var(--card)); }
+/* Phone: the Servers table and a project's Machines table keep three columns (Server, State, Project;
+   Machine, State, Server) and wrap them, so nothing scrolls sideways; the rest is on the row's detail page.
+   The Project column names the reservation's project, or the using Machine's when unreserved. */
+.fleet-phone-only { display:none; }
+@media (max-width:480px) {
+  .fleet-phone-only { display:inline; }
+  .fleet-wide-only { display:none; }
+  .fleet-table.fleet-phone-columns table { width:100%; table-layout:fixed; }
+  .fleet-table.fleet-phone-columns th:nth-child(n+4),.fleet-table.fleet-phone-columns td:nth-child(n+4) { display:none; }
+  .fleet-table.fleet-phone-columns th,.fleet-table.fleet-phone-columns td { white-space:normal; overflow-wrap:break-word; padding-left:8px; padding-right:8px; vertical-align:middle; }
+  .fleet-table.fleet-phone-columns th:first-child,.fleet-table.fleet-phone-columns td:first-child { position:static; width:40%; max-width:none; box-shadow:none; }
+  .fleet-table.fleet-phone-columns th:nth-child(2) { width:26%; }
+  .fleet-table.fleet-phone-columns .fleet-state-trigger { white-space:normal; text-align:left; }
+  .fleet-table.fleet-phone-columns .fleet-name-cell { gap:2px; }
+}
+/* Touch targets on the Servers and Machines pages: select options and state marks are at least 36 px, 44 px on a coarse pointer. */
+.field-select-content [data-slot="select-item"] { min-height:36px; }
+.fleet-name-cell .fleet-state-trigger { min-width:36px; min-height:36px; justify-content:center; }
+@media (pointer:coarse) {
+  .field-select-content [data-slot="select-item"],.fleet-name-cell .fleet-state-trigger { min-height:44px; }
+  .fleet-name-cell .fleet-state-trigger { min-width:44px; }
+}

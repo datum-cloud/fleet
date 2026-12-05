@@ -1,4 +1,5 @@
 import { Button } from '@datum-cloud/datum-ui/button';
+import { ScrollFrame } from './scroll-fade';
 import { DeleteButton } from './delete-dialog';
 import { SEARCH_MIN_ROWS } from './fleet-page';
 import { StatusBadge } from './status-badge';
@@ -132,7 +133,7 @@ export function AssignmentTable({
   return (
     <DataTable.Client data={rows} columns={withActions} getRowId={(row) => row.name} searchFn={matchesSearch} className="space-y-6">
       {rows.length >= SEARCH_MIN_ROWS && <DataTable.Search placeholder="Search assignments" className="w-full sm:max-w-xs" />}
-      <div className="fleet-table overflow-hidden rounded-lg border" data-testid="fleet-plugin-assignment-table">
+      <ScrollFrame className="fleet-table overflow-hidden rounded-lg border" data-testid="fleet-plugin-assignment-table">
         <DataTable.Content
           emptyMessage={
             <Text as="p" textColor="muted" className="py-8 text-center">
@@ -140,7 +141,7 @@ export function AssignmentTable({
             </Text>
           }
         />
-      </div>
+      </ScrollFrame>
     </DataTable.Client>
   );
 }

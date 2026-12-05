@@ -17,8 +17,9 @@ import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Info, Search, Undo2 } from 'lucide-react';
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import { Link, useParams } from 'react-router';
+import { useScrollFade } from './scroll-fade';
 import './capacity.css';
 
 /** A capacity row with its state and the actions it allows. */
@@ -153,12 +154,30 @@ function ReclaimMark({ row }: { row: CapacityTableRow }) {
   return <StatePopover label={<Undo2 size={13} aria-hidden="true" />} labelText="Taken back when the reservation ends" reason={RECLAIM_MARK} testId="fleet-plugin-capacity-reclaim" data={{ mark: 'reclaim' }} />;
 }
 
+// On a phone, where the Machine column is not shown, an unreserved server names the project of the Machine using it.
+function MachineProject({ row }: { row: CapacityTableRow }) {
+  const { slug } = useParams();
+  const project = row.machineProject;
+  const label = row.machineProjectLabel ?? project;
+  if (!project || !label) return <Muted>—</Muted>;
+  return (
+    <>
+      <span className="fleet-wide-only"><Muted>—</Muted></span>
+      <span className="fleet-phone-only">
+        <Tooltip message={row.machine ? `${row.machine} · ${project}` : project}>
+          <Link className="fleet-link" to={projectHref(`/plugins/${slug}`, project)} data-testid="fleet-plugin-capacity-machine-project">{label}</Link>
+        </Tooltip>
+      </span>
+    </>
+  );
+}
+
 // The project's label (organization / project); its resource name is the tooltip.
 function ProjectCell({ row, onResult, onCreateMachine }: { row: CapacityTableRow; onResult?: (result: string) => void; onCreateMachine?: CreateMachine }) {
   const { slug } = useParams();
   const project = row.reservedFor;
   const label = row.reservedForLabel;
-  if (!project) return row.reservedForRef ? <span><Muted>{`${row.reservedForRef.kind} ${row.reservedForRef.name}`}</Muted><ReclaimMark row={row} /></span> : <Muted>—</Muted>;
+  if (!project) return row.reservedForRef ? <span><Muted>{`${row.reservedForRef.kind} ${row.reservedForRef.name}`}</Muted><ReclaimMark row={row} /></span> : <MachineProject row={row} />;
   return (
     <span>
       <Tooltip message={project} hidden={(label ?? project) === project}>
@@ -170,7 +189,7 @@ function ProjectCell({ row, onResult, onCreateMachine }: { row: CapacityTableRow
   );
 }
 
-// Name, State and Project lead so they stay in view on a phone; the row menu sits in the name cell.
+// Server, State and Project lead: on a phone (fleet-phone-columns) they are the only columns, and the row menu sits in the name cell.
 /** Opens Create Machine for a target; `auto` runs it at once when nothing needs choosing. */
 export type CreateMachine = (target: MachineTarget, auto?: boolean) => void;
 
@@ -182,7 +201,7 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
     cell: ({ row }) => <NameCell capacity={row.original} actions={actionsOf(row.original)} />,
   },
   { id: 'state', header: 'State', cell: ({ row }) => <StateCell row={row.original} /> },
-  { id: 'reservedFor', header: 'Reserved for', cell: ({ row }) => <ProjectCell row={row.original} onResult={onResult} onCreateMachine={onCreateMachine} /> },
+  { id: 'reservedFor', header: () => <><span className="fleet-wide-only">Reserved for</span><span className="fleet-phone-only">Project</span></>, cell: ({ row }) => <ProjectCell row={row.original} onResult={onResult} onCreateMachine={onCreateMachine} /> },
   { id: 'machine', header: 'Machine', cell: ({ row }) => <MachineCell capacity={row.original} /> },
   { id: 'pool', header: 'Pool', cell: ({ row }) => <Muted>{row.original.pool ?? '—'}</Muted> },
   { id: 'cpu', header: 'CPU', cell: ({ row }) => <Muted>{row.original.cpu ?? '—'}</Muted> },
@@ -190,7 +209,7 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
 ];
 
 /** The row menu's entries, from the actions the row allows. */
-export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTableRow, mode: ReservationMode) => void) | undefined, onDelete: (row: CapacityTableRow) => void, onCreateMachine?: CreateMachine): RowAction[] {
+export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTableRow, mode: ReservationMode) => void) | undefined, onDelete: ((row: CapacityTableRow) => void) | undefined, onCreateMachine?: CreateMachine): RowAction[] {
   const { actions, machineTarget } = row;
   const entries: RowAction[] = [];
   if (onCreateMachine && machineTarget) entries.push({ key: 'create-machine', label: 'Create Machine…', onSelect: () => onCreateMachine(machineTarget) });
@@ -198,7 +217,7 @@ export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTa
   if (onReserve && actions.change) entries.push({ key: 'change', label: 'Edit reservation…', disabledReason: actions.change.reason, onSelect: () => onReserve(row, 'change') });
   if (onReserve && actions.release) entries.push({ key: 'release', label: 'Release reservation…', disabledReason: actions.release.reason, onSelect: () => onReserve(row, 'release') });
   if (onReserve && actions.takeBack) entries.push({ key: 'take-back', label: 'Take server back…', destructive: true, onSelect: () => onReserve(row, 'take-back') });
-  if (actions.delete) entries.push({ key: 'delete', label: 'Delete…', destructive: true, disabledReason: actions.delete.reason, onSelect: () => onDelete(row) });
+  if (onDelete && actions.delete) entries.push({ key: 'delete', label: 'Delete…', destructive: true, disabledReason: actions.delete.reason, onSelect: () => onDelete(row) });
   return entries;
 }
 
@@ -225,6 +244,8 @@ export function CapacityTable({
     return capacities.map((capacity) => ({ ...capacity, shown: distinctLabel(capacity.label, capacity.name, colliding) }));
   }, [capacities]);
   const withActions = useMemo<CapacityColumn[]>(() => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine), onResult, onCreateMachine), [onDelete, onReserve, onResult, onCreateMachine]);
+  const frame = useRef<HTMLDivElement>(null);
+  useScrollFade(frame);
 
   return (
     <DataTable.Client
@@ -233,7 +254,7 @@ export function CapacityTable({
       getRowId={(capacity) => `${capacity.namespace ?? ''}/${capacity.name}`}
       defaultSort={[{ id: 'name', desc: false }]}
       className="space-y-6">
-      <div className="fleet-table overflow-hidden rounded-lg border" data-testid="fleet-plugin-capacity-table">
+      <div ref={frame} className="fleet-table fleet-phone-columns overflow-hidden rounded-lg border" data-testid="fleet-plugin-capacity-table">
         <DataTable.Content
           emptyMessage={
             <span className="flex flex-col items-center gap-2 py-8" data-testid="fleet-plugin-capacity-no-match">

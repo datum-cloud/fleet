@@ -1,5 +1,6 @@
 import { MachineStateText, MachineTable, nextHref, ProjectLink, ProjectScope, ServerLink, UnreadableText, usePluginBase } from './machine-table';
-import { CreateMachineDialog } from './create-machine-dialog';
+import { ServerMenu, serverRow, useServerActions } from './server-actions';
+import { ScrollFrame } from './scroll-fade';
 import { MakeUsable } from './make-usable';
 import { ResultNote, useResult } from './result-note';
 import { StatePopover } from './state-popover';
@@ -8,15 +9,14 @@ import { capacityHref, machinesHref, offeringHref, projectMachinesHref } from '.
 import { conditionLabel, MACHINE_REASON, reasonWords, type MachineState, type NextStep } from '../lib/machine-state';
 import { readFailure } from '../lib/failure';
 import { shortAge, type MachineRow, type MachinesView } from '../lib/machines';
-import { projectRows, type HeldServer } from '../lib/project-rows';
-import type { MachineTarget } from '../lib/reserved-machine';
+import { projectRows, type HeldServer, type ProjectRow } from '../lib/project-rows';
 import type { MachineCapacity } from '../types';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@datum-cloud/datum-ui/table';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { Button } from '@datum-cloud/datum-ui/button';
-import { useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
-import { RefreshCw, SquareArrowOutUpRight } from 'lucide-react';
+import { useCallback, useContext, useMemo, type ReactNode } from 'react';
+import { ChevronRight, RefreshCw, SquareArrowOutUpRight } from 'lucide-react';
 import { Link } from 'react-router';
 import './machines.css';
 
@@ -90,16 +90,23 @@ export function conditionWords(c: { reason?: string; message?: string }, state?:
   return MACHINE_REASON[reason] ?? { label: reasonWords(reason), reason: c.message || reasonWords(reason) };
 }
 
+// Closed by default: the allocation record and the conditions are what Fleet wrote, behind the state's own words.
 // Plain names lead; the type, status and reason as Fleet wrote them are in each reason's Details.
-function Conditions({ row }: { row: MachineRow }) {
+function Conditions({ row, allocation }: { row: MachineRow; allocation?: string }) {
   const conditions = [...(row.machine?.status?.conditions ?? [])].sort((a, b) => (b.lastTransitionTime ?? '').localeCompare(a.lastTransitionTime ?? ''));
   return (
-    <section className="fleet-machines-section" aria-labelledby="fleet-machine-conditions">
-      <h3 id="fleet-machine-conditions">Conditions</h3>
+    <details className="fleet-machines-disclosure" data-testid="fleet-plugin-machine-details">
+      <summary><ChevronRight size={14} aria-hidden="true" />Conditions</summary>
+      <div className="fleet-machines-section">
+      {allocation && (
+        <dl className="fleet-machines-facts" aria-label="Allocation">
+          <Fact label="Allocation"><span className="font-mono text-xs" data-testid="fleet-plugin-machine-allocation">{allocation}</span></Fact>
+        </dl>
+      )}
       {conditions.length === 0 ? (
         <Text as="p" textColor="muted">None reported</Text>
       ) : (
-        <div className="fleet-machines-dense">
+        <ScrollFrame className="fleet-machines-dense">
           <Table aria-label="Conditions" data-testid="fleet-plugin-machine-conditions">
             <TableHeader>
               <TableRow><TableHead>Condition</TableHead><TableHead>Status</TableHead><TableHead>Reason</TableHead><TableHead>Changed</TableHead></TableRow>
@@ -126,9 +133,10 @@ function Conditions({ row }: { row: MachineRow }) {
               })}
             </TableBody>
           </Table>
-        </div>
+        </ScrollFrame>
       )}
-    </section>
+      </div>
+    </details>
   );
 }
 
@@ -140,6 +148,8 @@ export function MachineDetail({ view, project, namespace, name }: { view: Machin
   const label = view.projectLabel(project);
   const projectRead = view.projects.find((p) => p.project === project);
   const row = view.rows.find((r) => r.project === project && r.namespace === namespace && r.name === name);
+  const { result, show, clear } = useResult();
+  const server = useServerActions({ show, clear, onWritten: () => refresh(view) });
   const crumbs = scoped
     ? [<Link key="m" className="fleet-link" to={projectMachinesHref(base, project)}>Machines</Link>, <span key="n">{name}</span>]
     : [<Link key="m" className="fleet-link" to={machinesHref(base)}>Machines</Link>, <ProjectLink key="p" project={project} label={label} base={base} />, <span key="n">{name}</span>];
@@ -166,8 +176,15 @@ export function MachineDetail({ view, project, namespace, name }: { view: Machin
           <h2 id="fleet-machine-title">{name}</h2>
           <span className="fleet-machines-state"><MachineStateText state={state} /></span>
           {state.next && <NextLink next={state.next} base={base} />}
+          {row.server?.capacity && state.kind !== 'Reclaimed' && (
+            <span className="fleet-machines-menu" data-testid="fleet-plugin-machine-server-menu">
+              <ServerMenu row={serverRow(row.server.capacity, row.server.label, view.projectLabel)} actions={server} />
+            </span>
+          )}
         </div>
       </div>
+      <ResultNote result={result} onDismiss={clear} />
+      {server.dialogs}
       <dl className="fleet-machines-facts" aria-label="Machine">
         {!scoped && <Fact label="Project"><ProjectLink project={project} label={label} base={base} /></Fact>}
         <Fact label="Offering">
@@ -178,33 +195,50 @@ export function MachineDetail({ view, project, namespace, name }: { view: Machin
         <Fact label="Profile">{row.profile}</Fact>
         <Fact label="Server">{row.server ? <ServerLink server={row.server} base={base} /> : '—'}</Fact>
         {allocation && <Fact label="Pool"><CapacityLink capacity={state.capacity} name={allocation.spec.machineCapacityRef.name} base={base} /></Fact>}
-        {allocation && <Fact label="Allocation"><span className="font-mono text-xs">{allocation.metadata.name}</span></Fact>}
         <Power row={row} />
         <Fact label="Location">{machine.spec.locationRef.name}</Fact>
         <Fact label="Created"><When iso={row.createdAt} /></Fact>
         {namespace !== 'default' && <Fact label="Namespace">{namespace}</Fact>}
       </dl>
-      <Conditions row={row} />
+      <Conditions row={row} allocation={allocation?.metadata.name} />
     </article>
   );
+}
+
+/** After a reservation write or a new Machine: the Machines and allocations are read again (the capacities refresh with the write). */
+function refresh(view: Pick<MachinesView, 'refetch' | 'refetchAllocations'>) {
+  view.refetch();
+  view.refetchAllocations();
 }
 
 /** The project's Machines and held servers, one row per Machine and server pair. */
 function ProjectMachineTable({ view, project }: { view: MachinesView; project: string }) {
   const rows = useMemo(() => projectRows(view, project), [view, project]);
   const { result, show, clear } = useResult();
-  const [creating, setCreating] = useState<{ target: MachineTarget; auto?: boolean }>();
   const label = view.projectLabel(project);
+  const actions = useServerActions({ show, clear, onWritten: () => refresh(view) });
+  const { startCreate, startReserve } = actions;
   const action = useCallback(
     ({ server, fix, create, afterFix }: HeldServer) =>
       create ? (
-        <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link fleet-create-machine" data-testid="fleet-plugin-create-machine" onClick={() => { clear(); setCreating({ target: create }); }}>
+        <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link fleet-create-machine" data-testid="fleet-plugin-create-machine" onClick={() => { clear(); startCreate(create); }}>
           Create Machine
         </Button>
       ) : fix && server.capacity ? (
-        <MakeUsable fix={fix} project={label} capacity={server.capacity} onDone={show} onUsable={afterFix && (() => setCreating({ target: afterFix, auto: true }))} />
+        <MakeUsable fix={fix} project={label} capacity={server.capacity} onDone={show} onUsable={afterFix && (() => startCreate(afterFix, true))} />
       ) : null,
-    [clear, show, label]
+    [clear, show, label, startCreate]
+  );
+  // A row on a server reserved for the project or bound to its Machine has the Servers table's menu; a Machine
+  // with no server, or one the provider took back, has none.
+  const { projectLabel } = view;
+  const menu = useCallback(
+    (row: ProjectRow) => {
+      const capacity = row.held?.server.capacity;
+      if (!row.held || !capacity || row.state?.kind === 'Reclaimed') return null;
+      return <ServerMenu row={serverRow(capacity, row.held.server.label, projectLabel, row.name ? undefined : row.held.create)} actions={{ startReserve, startCreate }} />;
+    },
+    [projectLabel, startReserve, startCreate]
   );
   // With nothing to list, the held servers may be missing only because the allocations are not read yet.
   if (rows.length === 0 && !view.allocations) {
@@ -215,8 +249,8 @@ function ProjectMachineTable({ view, project }: { view: MachinesView; project: s
   return (
     <>
       <ResultNote result={result} onDismiss={clear} />
-      <CreateMachineDialog target={creating?.target} auto={creating?.auto} onClose={() => setCreating(undefined)} onDone={show} />
-      <MachineTable rows={rows} projects={view.projects.map((p) => p.project)} project={project} projectLabel={view.projectLabel} action={action} />
+      {actions.dialogs}
+      <MachineTable rows={rows} projects={view.projects.map((p) => p.project)} project={project} projectLabel={view.projectLabel} action={action} menu={menu} />
     </>
   );
 }

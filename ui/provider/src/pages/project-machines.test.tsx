@@ -383,3 +383,102 @@ describe('Project page: one row per Machine and server', () => {
     expect(document.body.textContent).not.toMatch(/forbidden/i);
   });
 });
+
+describe('Project page and Machine page: the Servers table\'s row menu', () => {
+  const BRAVO = 'example-project-bravo';
+  const ALPHA = 'example-project-alpha';
+  const patches = () => fetcher.mock.calls.filter(([, init]) => init?.method === 'PATCH');
+  const allocationReads = () => fetcher.mock.calls.filter(([url, init]) => (init?.method ?? 'GET') === 'GET' && String(url).includes('/machineallocations?')).length;
+
+  /** The project's answers, with each capacity read and patched as the API answers it. */
+  function respondWrites() {
+    respond();
+    const original = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (input, init) => {
+      const url = String(input);
+      const one = url.match(/\/namespaces\/([^/]+)\/machinecapacities\/([^/?]+)$/);
+      if (one) {
+        const found = [...FIXTURE_CAPACITIES, ...FIXTURE_INVENTORY_CAPACITIES].find((c) => c.metadata.name === one[2] && c.metadata.namespace === one[1]);
+        if (!found) return Response.json({ error: 'not found' }, { status: 404 });
+        return Response.json({ data: init?.method === 'PATCH' ? { ...found, metadata: { ...found.metadata, resourceVersion: '2' } } : found });
+      }
+      return original(input, init);
+    });
+  }
+
+  const table = () => screen.findByTestId('fleet-plugin-machine-table');
+  const rowOf = async (text: string) => (await within(await table()).findByText(text)).closest('tr') as HTMLElement;
+  const menuItems = async (trigger: HTMLElement) => {
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    const menu = await screen.findByRole('menu');
+    const items = within(menu).getAllByRole('menuitem').map((item) => item.firstElementChild?.textContent);
+    return { menu, items };
+  };
+
+  it('gives a row on a server the same menu as the Servers table, without Delete, and none to a Machine with no server', async () => {
+    respondWrites();
+    renderPage(page(BRAVO));
+    // A reserved server with no Machine: the Servers table's entries for it.
+    const held = await rowOf('central1-baremetal-04');
+    const trigger = await within(held).findByRole('button', { name: 'Actions for central1-baremetal-04' });
+    const { items, menu } = await menuItems(trigger);
+    expect(items).toEqual(['Create Machine…', 'Edit reservation…', 'Release reservation…']);
+    fireEvent.keyDown(menu, { key: 'Escape' });
+    // A Machine and its server: the menu sits with the server.
+    const bound = await rowOf('central1-baremetal-02');
+    expect(within(bound).getByRole('button', { name: 'Actions for central1-baremetal-02' }).closest('td')).toHaveTextContent('central1-baremetal-02');
+    // A Machine waiting for a server has none.
+    await screen.findByText('db-01');
+    const waiting = (await screen.findByRole('link', { name: 'db-01' })).closest('tr') as HTMLElement;
+    expect(within(waiting).queryByTestId('fleet-plugin-row-menu')).toBeNull();
+  });
+
+  it('reads the project again after a write from its menu', async () => {
+    respondWrites();
+    renderPage(page(BRAVO));
+    const held = await rowOf('central1-baremetal-04');
+    await waitFor(() => expect(allocationReads()).toBeGreaterThan(0));
+    const machinesBefore = machineReads().length;
+    const allocationsBefore = allocationReads();
+    const { menu } = await menuItems(await within(held).findByRole('button', { name: 'Actions for central1-baremetal-04' }));
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /^Release reservation…/ }));
+    const dialog = await screen.findByRole('dialog');
+    const release = await within(dialog).findByRole('button', { name: 'Release' });
+    await waitFor(() => expect(release).not.toBeDisabled());
+    fireEvent.click(release);
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Released the reservation of central1-baremetal-04.');
+    // The same merge patch as the Servers tab writes.
+    expect(JSON.parse(String(patches()[0][1]!.body))).toEqual({ metadata: { resourceVersion: '1' }, spec: { reservedFor: null, reservationReleasePolicy: 'Retain' } });
+    await waitFor(() => expect(machineReads().length).toBeGreaterThan(machinesBefore));
+    await waitFor(() => expect(allocationReads()).toBeGreaterThan(allocationsBefore));
+  });
+
+  it('puts the menu in the Machine page header when the Machine is on a server, and reads again after a write', async () => {
+    respondWrites();
+    const { unmount } = renderPage(`${page(ALPHA)}/default/batch-01`);
+    const waiting = await screen.findByTestId('fleet-plugin-machine-detail');
+    await waitFor(() => expect(within(waiting).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/Waiting/));
+    expect(within(waiting).queryByTestId('fleet-plugin-machine-server-menu')).toBeNull();
+    unmount();
+
+    renderPage(`${page(BRAVO)}/default/reserved-01`);
+    const detail = await screen.findByTestId('fleet-plugin-project-machine-detail');
+    const header = await within(detail).findByTestId('fleet-plugin-machine-server-menu');
+    expect(header.closest('.fleet-machines-title')).not.toBeNull();
+    const { menu, items } = await menuItems(within(header).getByRole('button', { name: 'Actions for central1-baremetal-09' }));
+    expect(items).toEqual(['Edit reservation…', 'Release reservation…']);
+    await waitFor(() => expect(allocationReads()).toBeGreaterThan(0));
+    const machinesBefore = machineReads().length;
+    const allocationsBefore = allocationReads();
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /^Edit reservation…/ }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(await within(dialog).findByRole('switch'));
+    const save = await within(dialog).findByRole('button', { name: /^Save/ });
+    await waitFor(() => expect(save).not.toBeDisabled());
+    fireEvent.click(save);
+    await screen.findByTestId('fleet-plugin-result');
+    expect(patches()).toHaveLength(1);
+    await waitFor(() => expect(machineReads().length).toBeGreaterThan(machinesBefore));
+    await waitFor(() => expect(allocationReads()).toBeGreaterThan(allocationsBefore));
+  });
+});

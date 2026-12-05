@@ -1,10 +1,9 @@
 import { CreateCapacityDialog } from '../components/create-capacity-dialog';
-import { CreateMachineDialog } from '../components/create-machine-dialog';
 import { DeleteDialog } from '../components/delete-dialog';
 import { FleetPage } from '../components/fleet-page';
-import { CapacityTable, CapacityToolbar, filterCapacities, noDeviceLinkReason, type CapacityFilters, type CapacityTableRow, type ReservationMode } from '../components/capacity-table';
+import { CapacityTable, CapacityToolbar, filterCapacities, noDeviceLinkReason, type CapacityFilters, type CapacityTableRow } from '../components/capacity-table';
 import { ResultNote, useResult } from '../components/result-note';
-import { ReserveCapacityDialog } from '../components/reserve-capacity-dialog';
+import { useServerActions } from '../components/server-actions';
 import { ErrorOrRestrictedState, LoadingState } from '../components/states';
 import { PROVIDER_PROJECT, useDeleteMachineCapacity, useMachineCapacities, useMachineOfferings, useMachineProfiles, useOfferingAssignments } from '../lib/api';
 import { capacityState } from '../lib/capacity-state';
@@ -46,9 +45,9 @@ export default function CapacityList() {
   );
   const capacities = namespace ? all?.filter((c) => c.namespace === namespace) : all;
   const [deleting, setDeleting] = useState<CapacityTableRow>();
-  const [reserving, setReserving] = useState<{ capacity: CapacityTableRow; mode: ReservationMode }>();
   const { result, show, clear: clearResult } = useResult();
-  const [creating, setCreating] = useState<{ target: MachineTarget; auto?: boolean }>();
+  // Reserve, Edit, Release, Take back and Create Machine: the same menu and dialogs as a project's Machines and a Machine's page.
+  const server = useServerActions({ show, clear: clearResult });
   // The Machine bound to each server comes from the provider's allocations.
   const allocations = useMachineAllocations(!!capacities?.length);
   const offerings = useMachineOfferings();
@@ -100,16 +99,6 @@ export default function CapacityList() {
     },
     [deletion.reset, clearResult]
   );
-  const startReserve = useCallback((capacity: CapacityTableRow, mode: ReservationMode) => {
-    clearResult();
-    setReserving({ capacity, mode });
-  }, [clearResult]);
-  const startCreate = useCallback((target: MachineTarget, auto?: boolean) => setCreating({ target, auto }), []);
-  // A reservation whose Machine failed says so, with Create Machine to try again.
-  const reserved = useCallback(
-    (text: string, retry?: MachineTarget) => show(text, retry && { failure: true, action: { label: 'Create Machine', onSelect: () => startCreate(retry) } }),
-    [show, startCreate]
-  );
   const clear = () => setFilters({ search: '', project: '', pool: '', state: '', ...(namespace && { namespace: '' }) } as Partial<CapacityFilters>);
   const filtered = FILTER_KEYS.some((key) => params.get(key)) || !!namespace;
 
@@ -139,18 +128,11 @@ export default function CapacityList() {
       {!isLoading && !error && rows && rows.length > 0 && shown && (
         <>
           <CapacityToolbar rows={rows} filters={filters} projectLabel={projectLabel} onChange={setFilters} onClear={filtered ? clear : undefined} />
-          <CapacityTable capacities={shown} onDelete={startDelete} onReserve={startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={startCreate} />
+          <CapacityTable capacities={shown} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} />
         </>
       )}
 
-      <ReserveCapacityDialog capacity={reserving?.capacity} mode={reserving?.mode} onClose={() => setReserving(undefined)} onDone={reserved} />
-
-      <CreateMachineDialog
-        target={creating?.target}
-        auto={creating?.auto}
-        onClose={() => setCreating(undefined)}
-        onDone={show}
-      />
+      {server.dialogs}
 
       <DeleteDialog
         name={deleting?.name}

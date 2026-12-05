@@ -1,4 +1,5 @@
 import { Button } from '@datum-cloud/datum-ui/button';
+import { useScrollFade } from './scroll-fade';
 import { DataTable, DataTableColumnHeader, useDataTablePagination, useDataTableRows, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
 import type { ColumnDef, Row, RowData } from '@tanstack/react-table';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
@@ -54,6 +55,7 @@ export function InventoryListTable<T extends RowData>({ label, rows, total, colu
     cell: ({ row }) => column.cell(row.original),
   })), [columns]);
   const table = useRef<HTMLDivElement>(null);
+  useScrollFade(table);
   return <DataTable.Client data={rows} columns={definitions} getRowId={rowKey} pageSize={50} className="inventory-list-table-root">
     <div ref={table} className="inventory-list-table" data-testid="fleet-plugin-inventory-table">
       <DataTable.Content density="compact" emptyMessage={empty} rowClassName="inventory-row-link" onRowClick={row => { if (!window.getSelection()?.toString()) onOpen(row as T); }} />

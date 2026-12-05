@@ -12,7 +12,8 @@ import { DataTable, type DataTableFeatures } from '@datum-cloud/datum-ui/data-ta
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import type { ColumnDef } from '@tanstack/react-table';
-import { createContext, useContext, useMemo, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useRef, type ReactNode } from 'react';
+import { useScrollFade } from './scroll-fade';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import './machines.css';
 
@@ -125,6 +126,8 @@ function matchesSearch(row: ProjectRow, search: string): boolean {
 
 /** What a held server offers in a project's list: Create Machine or Make usable. */
 export type HeldAction = (held: HeldServer) => ReactNode;
+/** A row's server menu, beside its server, or nothing. */
+export type ServerMenuOf = (row: ProjectRow) => ReactNode;
 
 function MachineName({ project, namespace, name, href }: { project: string; namespace: string; name: string; href: MachineHref }) {
   return (
@@ -134,7 +137,7 @@ function MachineName({ project, namespace, name, href }: { project: string; name
   );
 }
 
-function columns(base: string, showProject: boolean, href: MachineHref, action?: HeldAction): MachineColumn[] {
+function columns(base: string, showProject: boolean, href: MachineHref, action?: HeldAction, menu?: ServerMenuOf): MachineColumn[] {
   const all: (MachineColumn | false)[] = [
     {
       id: 'name',
@@ -169,9 +172,11 @@ function columns(base: string, showProject: boolean, href: MachineHref, action?:
       header: 'Server',
       cell: ({ row: { original: row } }) => {
         if (!row.server) return <Muted>—</Muted>;
-        // With its Machine beside it, a held server's Make usable sits with the server.
+        // With its Machine beside it, a held server's Make usable sits with the server; its menu ends the cell.
         const extra = row.name && row.held && action?.(row.held);
-        return extra ? <span className="fleet-name-cell"><ServerLink server={row.server} base={base} />{extra}</span> : <ServerLink server={row.server} base={base} />;
+        const actions = menu?.(row);
+        if (!extra && !actions) return <ServerLink server={row.server} base={base} />;
+        return <span className="fleet-name-cell"><span><ServerLink server={row.server} base={base} />{extra}</span>{actions}</span>;
       },
     },
     {
@@ -219,7 +224,7 @@ export function stateKey(row: ProjectRow): string {
  * project's rows also carry its held servers, with `action` for those
  * without a Machine.
  */
-export function MachineTable({ rows, projects, project, projectLabel, action }: { rows: ProjectRow[]; projects: string[]; project?: string; projectLabel: (name: string) => string; action?: HeldAction }) {
+export function MachineTable({ rows, projects, project, projectLabel, action, menu }: { rows: ProjectRow[]; projects: string[]; project?: string; projectLabel: (name: string) => string; action?: HeldAction; menu?: ServerMenuOf }) {
   const base = usePluginBase();
   const href = useMachineHref();
   const scoped = useContext(ProjectScope);
@@ -227,7 +232,9 @@ export function MachineTable({ rows, projects, project, projectLabel, action }: 
   const [params, setParams] = useSearchParams();
   const state = params.get('state') ?? '';
   const shown = useMemo(() => (state ? rows.filter((row) => stateKey(row) === state) : rows), [rows, state]);
-  const definitions = useMemo(() => columns(base, !project, href, action), [base, project, href, action]);
+  const definitions = useMemo(() => columns(base, !project, href, action, menu), [base, project, href, action, menu]);
+  const frame = useRef<HTMLDivElement>(null);
+  useScrollFade(frame);
   const kinds = useMemo(() => [...new Set(rows.map(stateKey))].filter(Boolean).sort(), [rows]);
   const label = (kind: string): string | undefined => (kind === UNREADABLE ? UNREADABLE : kind.startsWith(SERVER_STATE) ? kind.slice(SERVER_STATE.length) : STATE_KIND_LABEL[kind as MachineStateKind]);
   // Server states sit in their own group, so a label both kinds use reads apart.
@@ -266,7 +273,8 @@ export function MachineTable({ rows, projects, project, projectLabel, action }: 
           }
         />
       </div>
-      <div className="fleet-table overflow-hidden rounded-lg border" data-testid="fleet-plugin-machine-table">
+      {/* A project's table keeps Machine, State and Server on a phone; the Machine's page has the rest. */}
+      <div ref={frame} className={`fleet-table${project ? ' fleet-phone-columns' : ''} overflow-hidden rounded-lg border`} data-testid="fleet-plugin-machine-table">
         <DataTable.Content
           emptyMessage={
             state ? (

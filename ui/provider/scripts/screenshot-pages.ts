@@ -52,7 +52,7 @@ const record = (kind: string, name: string, extra = '') => `${INVENTORY}?kind=${
 export const PAGES: CapturePage[] = [
   { name: 'inventory-list', path: INVENTORY, ready: '[data-testid="fleet-plugin-inventory-list"] table' },
   { name: 'catalog-list', path: '/plugins/metal-datumapis-com/catalog', ready: '[data-testid="fleet-plugin-catalog"] table' },
-  { name: 'capacity-list', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table' },
+  { name: 'capacity-list', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', viewports: ['desktop-light', 'desktop-dark', 'phone', 'phone-dark'] },
   { name: 'capacity-pool', path: '/plugins/metal-datumapis-com?namespace=fleet-provider&pool=central-metal', ready: '[data-testid="fleet-plugin-capacity-filter"]', viewports: ['desktop-light'] },
   // The Reserve dialog: what a reservation does before a project is chosen, then in a pool no offering sells, where Reserve also adds the reserved-only offering.
   { name: 'capacity-reserve', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-01"]', 'role=menuitem[name=/^Reserve…/]'], viewports: ['desktop-light', 'phone', 'phone-dark'] },
@@ -65,15 +65,19 @@ export const PAGES: CapturePage[] = [
   // A reservation that takes the server back when it ends, with its Machine running: Release names the Machine and turns destructive; Edit pre-fills the choice.
   { name: 'capacity-release-take-back', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-09"]', 'role=menuitem[name=/^Release reservation…/]'], viewports: ['desktop-light', 'phone'] },
   { name: 'capacity-edit-reservation', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-09"]', 'role=menuitem[name=/^Edit reservation…/]'], viewports: ['desktop-light', 'phone'] },
-  { name: 'machine-detail-reclaimed', path: '/plugins/metal-datumapis-com/machines?project=example-project-charlie&namespace=default&machine=reserved-04', ready: '[data-testid="fleet-plugin-machine-conditions"]', viewports: ['desktop-light', 'phone'] },
+  { name: 'machine-detail-reclaimed', path: '/plugins/metal-datumapis-com/machines?project=example-project-charlie&namespace=default&machine=reserved-04', ready: '[data-testid="fleet-plugin-machine-details"]', viewports: ['desktop-light', 'phone'] },
   { name: 'machine-list', path: '/plugins/metal-datumapis-com/machines', ready: '[data-testid="fleet-plugin-machine-table"] table' },
-  { name: 'machine-project', path: '/plugins/metal-datumapis-com/machines?project=example-project-alpha', ready: '[data-testid="fleet-plugin-project-view"] [data-testid="fleet-plugin-machine-table"] table' },
-  { name: 'machine-detail-bound', path: '/plugins/metal-datumapis-com/machines?project=example-project-alpha&namespace=default&machine=web-01', ready: '[data-testid="fleet-plugin-machine-conditions"]' },
-  { name: 'machine-detail-waiting', path: '/plugins/metal-datumapis-com/machines?project=example-project-alpha&namespace=default&machine=batch-01', ready: '[data-testid="fleet-plugin-machine-conditions"]', viewports: ['desktop-light', 'phone'] },
+  { name: 'machine-project', path: '/plugins/metal-datumapis-com/machines?project=example-project-alpha', ready: '[data-testid="fleet-plugin-project-view"] [data-testid="fleet-plugin-machine-table"] table', viewports: ['desktop-light', 'desktop-dark', 'phone', 'phone-dark'] },
+  { name: 'machine-detail-bound', path: '/plugins/metal-datumapis-com/machines?project=example-project-alpha&namespace=default&machine=web-01', ready: '[data-testid="fleet-plugin-machine-details"]' },
+  { name: 'machine-detail-waiting', path: '/plugins/metal-datumapis-com/machines?project=example-project-alpha&namespace=default&machine=batch-01', ready: '[data-testid="fleet-plugin-machine-details"]', viewports: ['desktop-light', 'phone'] },
   { name: 'machine-project-unreadable', path: '/plugins/metal-datumapis-com/machines?project=example-project-delta', ready: '[data-testid="fleet-plugin-project-view"]', viewports: ['desktop-light'] },
   // A customer project's own Bare Metal page, at the host's project-scoped mount: its Machines, one Machine, and a project that is not a consumer.
+  // The Servers table's row menu on a project's server, and on a Machine's page; the Machine's conditions opened.
+  { name: 'machine-project-menu', path: '/plugins/metal-datumapis-com/machines?project=example-project-bravo', ready: '[data-testid="fleet-plugin-project-view"] [data-testid="fleet-plugin-machine-table"] table', click: '[aria-label="Actions for central1-baremetal-04"]', viewports: ['desktop-light', 'phone', 'phone-dark'] },
+  { name: 'machine-detail-menu', path: '/plugins/metal-datumapis-com/machines?project=example-project-bravo&namespace=default&machine=reserved-01', ready: '[data-testid="fleet-plugin-machine-server-menu"]', click: '[aria-label="Actions for central1-baremetal-09"]', viewports: ['desktop-light', 'phone'] },
+  { name: 'machine-detail-conditions', path: '/plugins/metal-datumapis-com/machines?project=example-project-alpha&namespace=default&machine=web-01', ready: '[data-testid="fleet-plugin-machine-details"]', click: '[data-testid="fleet-plugin-machine-details"] > summary', viewports: ['desktop-light', 'phone'] },
   { name: 'project-machines', path: '/customers/projects/example-project-alpha/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-project-machines"] [data-testid="fleet-plugin-machine-table"] table' },
-  { name: 'project-machine-detail', path: '/customers/projects/example-project-alpha/plugins/metal-datumapis-com/default/web-01', ready: '[data-testid="fleet-plugin-machine-conditions"]' },
+  { name: 'project-machine-detail', path: '/customers/projects/example-project-alpha/plugins/metal-datumapis-com/default/web-01', ready: '[data-testid="fleet-plugin-machine-details"]' },
   { name: 'project-not-consumer', path: '/customers/projects/example-project-echo/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-project-not-consumer"]', viewports: ['desktop-light'] },
   { name: 'profile-list', path: '/plugins/metal-datumapis-com/profiles', ready: '[data-testid="fleet-plugin-profile-table"] table' },
   { name: 'offering-list', path: '/plugins/metal-datumapis-com/offerings', ready: '[data-testid="fleet-plugin-assignment-table"] table' },

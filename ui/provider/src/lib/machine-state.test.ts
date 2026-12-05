@@ -74,12 +74,12 @@ describe('machineState', () => {
     expect(state(machine(waiting))).toMatchObject({ short: 'Waiting for a server · 0 free of 1' });
   });
 
-  it('reads a Machine whose server the provider took back as Reclaimed, with Fleet\'s message and no step to bind it again', () => {
+  it('reads a Machine whose server the provider took back as Taken back, with Fleet\'s message and no step to bind it again', () => {
     const taking = "The provider is taking this Machine's server back because its reservation was removed; this Machine will not be bound again.";
     const reclaimed = [c('Accepted', 'True', 'MachineAccepted'), c('Bound', 'False', 'ReclaimedByProvider', taking), c('Ready', 'False', 'ReclaimedByProvider', taking)];
-    // While the release runs its allocation is still there: the state stays Reclaimed, never Binding.
+    // While the release runs its allocation is still there: the state stays Taken back, never Binding.
     const s = state(machine(reclaimed), { allocations: [allocation({ phase: 'Releasing' })] });
-    expect(s).toMatchObject({ kind: 'Reclaimed', label: 'Reclaimed', short: 'Reclaimed', attention: undefined, reason: taking });
+    expect(s).toMatchObject({ kind: 'Reclaimed', label: 'Taken back', short: 'Taken back', attention: undefined, reason: taking });
     expect(s.next).toBeUndefined();
     // Once released, with a server reserved for the project and no allocation, it does not read as waiting either.
     const done = state(machine([c('Bound', 'False', 'ReclaimedByProvider'), c('Ready', 'False', 'ReclaimedByProvider')]), { capacities: [capacity('c-1', 'True', { reservedFor: PROJECT })] });
@@ -87,6 +87,10 @@ describe('machineState', () => {
     expect(done.next).toBeUndefined();
     expect(isReclaimed(machine(reclaimed))).toBe(true);
     expect(isReclaimed(machine(waiting))).toBe(false);
+    // Accepted, with only the reason on Bound and an Unknown status: still taken back, never Waiting for a server.
+    const unknown = state(machine([c('Accepted', 'True', 'MachineAccepted'), c('Bound', 'Unknown', 'ReclaimedByProvider')]), { capacities: [capacity('c-1', 'True', { reservedFor: PROJECT })] });
+    expect(unknown).toMatchObject({ kind: 'Reclaimed', label: 'Taken back' });
+    expect(unknown.label).not.toMatch(/Waiting/);
   });
 
   it('reads a deleted Machine as releasing, before anything else', () => {
@@ -284,8 +288,8 @@ describe('the fixture Machines', () => {
       'cache-01: Profile not found',
       'reserved-01: In use on central1-baremetal-09',
       'render-01: Offering suspended',
-      'reserved-03: Reclaimed',
-      'reserved-04: Reclaimed',
+      'reserved-03: Taken back',
+      'reserved-04: Taken back',
     ]);
     expect(() => fixtureProjectMachines('example-project-delta')).toThrow(/forbidden/);
   });

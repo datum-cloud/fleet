@@ -1,4 +1,5 @@
 import { DeleteButton } from './delete-dialog';
+import { ScrollFrame } from './scroll-fade';
 import { SEARCH_MIN_ROWS } from './fleet-page';
 import type { MachineProfile } from '../types';
 import { DataTable, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
@@ -75,7 +76,7 @@ export function ProfileTable({
       searchFn={matchesSearch}
       className="space-y-6">
       {profiles.length >= SEARCH_MIN_ROWS && <DataTable.Search placeholder="Search profiles" className="w-full sm:max-w-xs" />}
-      <div className="fleet-table overflow-hidden rounded-lg border" data-testid="fleet-plugin-profile-table">
+      <ScrollFrame className="fleet-table overflow-hidden rounded-lg border" data-testid="fleet-plugin-profile-table">
         <DataTable.Content
           emptyMessage={
             <Text as="p" textColor="muted" className="py-8 text-center">
@@ -83,7 +84,7 @@ export function ProfileTable({
             </Text>
           }
         />
-      </div>
+      </ScrollFrame>
     </DataTable.Client>
   );
 }

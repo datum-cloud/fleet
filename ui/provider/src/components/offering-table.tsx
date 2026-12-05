@@ -1,4 +1,5 @@
 import { Button } from '@datum-cloud/datum-ui/button';
+import { ScrollFrame } from './scroll-fade';
 import { DeleteButton } from './delete-dialog';
 import { SEARCH_MIN_ROWS } from './fleet-page';
 import { StatePopover } from './state-popover';
@@ -54,13 +55,14 @@ function NameCell({ offering, capacities }: { offering: ShownOffering; capacitie
 
 /**
  * The "Reservation" marker of a reserved-only offering, which the Reserve
- * dialog creates for a pool: what it is, why it cannot be deleted here, and
- * who holds it now, each linked to its project view.
+ * dialog creates for a pool: what it is, who holds it now, each linked to its
+ * project view, and, while anyone does, that it cannot be deleted here.
  */
 export function ReservedOnlyMark({ offering, capacities, projectLabel }: { offering: MachineOffering; capacities: OfferingCapacities; projectLabel: (name: string) => string }) {
   const { slug } = useParams();
   const holders = Array.isArray(capacities) ? reservationHolders(offering, capacities) : undefined;
-  const reason = `Sold only with a reservation: a project with a server in ${offering.capacityPool ?? 'its pool'} reserved for it creates Machines with class ${offering.name}. Reservations depend on it, so it cannot be deleted here.`;
+  const sold = `Sold only with a reservation: a project with a server in ${offering.capacityPool ?? 'its pool'} reserved for it creates Machines with class ${offering.name}.`;
+  const reason = holders?.length ? `${sold} Reservations depend on it, so it cannot be deleted here.` : sold;
   return (
     <StatePopover
       label="Reservation"
@@ -86,6 +88,16 @@ export function ReservedOnlyMark({ offering, capacities, projectLabel }: { offer
       testId="fleet-plugin-offering-reserved-only"
     />
   );
+}
+
+/**
+ * Whether Delete is offered: always for an ordinary offering; for a
+ * reserved-only one only once capacity is read and no server is reserved
+ * through it.
+ */
+export function offeringDeletable(offering: MachineOffering, capacities: OfferingCapacities): boolean {
+  if (!offering.reservedOnly) return true;
+  return Array.isArray(capacities) && reservationHolders(offering, capacities).length === 0;
 }
 
 /** Profile specs by name, which a server must fit to count as free for an offering. */
@@ -199,8 +211,8 @@ export function OfferingTable({
             <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" aria-label={`Edit ${row.original.shown}`} onClick={() => onEdit(row.original)}>
               Edit
             </Button>
-            {/* Reservations depend on a reserved-only offering; its marker says so. */}
-            {!row.original.reservedOnly && <DeleteButton name={row.original.shown} onClick={() => onDelete(row.original)} />}
+            {/* While reservations depend on a reserved-only offering it is not deleted; its marker says so. */}
+            {offeringDeletable(row.original, capacities) && <DeleteButton name={row.original.shown} onClick={() => onDelete(row.original)} />}
           </div>
         ),
       },
@@ -218,7 +230,7 @@ export function OfferingTable({
       searchFn={matchesSearch}
       className="space-y-6">
       {offerings.length >= SEARCH_MIN_ROWS && <DataTable.Search placeholder="Search offerings" className="w-full sm:max-w-xs" />}
-      <div className="fleet-table overflow-hidden rounded-lg border" data-testid="fleet-plugin-offering-table">
+      <ScrollFrame className="fleet-table overflow-hidden rounded-lg border" data-testid="fleet-plugin-offering-table">
         <DataTable.Content
           emptyMessage={
             <Text as="p" textColor="muted" className="py-8 text-center">
@@ -226,7 +238,7 @@ export function OfferingTable({
             </Text>
           }
         />
-      </div>
+      </ScrollFrame>
     </DataTable.Client>
     </ProjectLabels.Provider>
   );

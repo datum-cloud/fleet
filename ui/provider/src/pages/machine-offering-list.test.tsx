@@ -592,14 +592,26 @@ describe('reserved-only offerings', () => {
     expect(holders).toHaveTextContent('· 2 servers');
   });
 
-  it('says no server is reserved yet', async () => {
+  it('says no server is reserved yet, and offers Delete while nothing is reserved through it', async () => {
     mockQuery(api.useMachineOfferings, { data: [RESERVED] });
     mockQuery(api.useMachineCapacities, { data: CAPACITIES.map((c) => ({ ...c, reservedFor: undefined, reservedForRef: undefined })) });
     renderPage();
     // Capacity is counted once the allocations answer; the popover opens on the settled row.
     await waitFor(() => expect(within(offeringRow('central-metal-reserved')).getByRole('link', { name: /^central-metal: / })).toHaveTextContent('central-metal · 0 reserved'));
+    expect(within(offeringRow('central-metal-reserved')).getByRole('button', { name: /^Delete/ })).toBeInTheDocument();
     fireEvent.click(within(offeringRow('central-metal-reserved')).getByTestId('fleet-plugin-offering-reserved-only'));
     expect(await screen.findByTestId('fleet-plugin-offering-holders')).toHaveTextContent('No server is reserved yet.');
+    const popover = screen.getByTestId('fleet-plugin-offering-reserved-only-popover');
+    expect(popover).toHaveTextContent('Sold only with a reservation');
+    expect(popover).not.toHaveTextContent('cannot be deleted');
+  });
+
+  it('offers no Delete on a reserved-only offering while its capacity is unread', async () => {
+    mockQuery(api.useMachineOfferings, { data: [RESERVED] });
+    mockQuery(api.useMachineCapacities, { data: undefined, error: new ApiError(403, 'forbidden') });
+    renderPage();
+    const row = await waitFor(() => offeringRow('central-metal-reserved'));
+    expect(within(row).queryByRole('button', { name: /^Delete/ })).toBeNull();
   });
 
   it('creates a reserved-only offering from the checkbox, which explains itself', async () => {

@@ -7,7 +7,7 @@ mounts its pages under `/plugins/<slug>/`, with a **Bare Metal** item under
 Operations in the navigation. The page has two tabs, **Servers** and
 **Machines**, without counts. Profiles, Offerings, Inventory and Catalog sit
 behind one menu at the end of the tab row (**More**, which names the setup
-page open now); each keeps its own route, so links and deep links reach it
+page open now and is then announced as "More: <page>"); each keeps its own route, so links and deep links reach it
 directly. In operator text a server is the physical capacity, a Machine is the
 customer's, a project reads "organization / project", and a server holding a
 Machine reads **In use**; API phase names stay in popovers.
@@ -25,8 +25,14 @@ Machine reads **In use**; API phase names stay in popovers.
   words, the next step and the raw conditions behind a Details disclosure,
   closed by default. An In use server with a fault keeps "In use" with a
   warning mark and the fault, read as the Device page reads it; a next step
-  about the hardware links to the Device's Hardware tab. On a phone, names wrap
-  rather than truncate. A verified host session can
+  about the hardware links to the Device's Hardware tab. At 480px and below
+  the table keeps three columns, wrapped, with no sideways scrolling: Server
+  (with its row menu), State and Project (the reservation's project, or the
+  project of the Machine using an unreserved server); Machine, pool, CPU and
+  memory are on the Device page and the project's view. A table that scrolls
+  sideways fades its right edge into the card colour only while columns are
+  off screen. Row menus, state marks and select options are at least 36px
+  targets (44px on a coarse pointer). A verified host session can
   **Register server**: one existing `default` Device as `device-<Device UID>` capacity.
   The dialog lists only servers (Devices with a BMC endpoint) that no
   capacity names yet, registrable ones first, searchable by name, site and
@@ -155,8 +161,9 @@ Machine reads **In use**; API phase names stay in popovers.
   words (an allocation-only binding reads **In use**; one waiting reads
   "Waiting for a server"), the bound server (linked to its Device), its offering, profile and
   age. The state comes from the Machine's own conditions first (including
-  `ReleaseUnproven`, "Release not confirmed", `ReclaimedByProvider`,
-  "Reclaimed" with Fleet's message and no next step, and `RequestResolved`), and only
+  `ReleaseUnproven`, "Release not confirmed", `ReclaimedByProvider` on Bound
+  or Ready, "Taken back" with Fleet's message in its popover, no next step and
+  never "Waiting for a server", and `RequestResolved`), and only
   for an unbound Machine whose own reasons say nothing more, from the provider
   side: no offering of that name, no assignment granting it to the project
   (or, for a reserved-only offering, no server reserved for it), every
@@ -171,15 +178,24 @@ Machine reads **In use**; API phase names stay in popovers.
   project's view: one Machines table, with no Offerings table above it, a row
   per Machine and server pair: a Machine bound to a server is one row, a
   server reserved for the project with no Machine has the Machine side empty
-  (Create Machine or Make usable in its place; a Reclaimed Machine never
+  (Create Machine or Make usable in its place; a Machine taken back never
   binds again, so it does not count, and the new Machine takes the next free
   of the plain name, the suffixed name and up to four counted ones after it) and the server's Capacity
-  state, and a Machine with no server has the server side empty. Search and
+  state, and a Machine with no server has the server side empty. A row on a
+  server carries the Servers table's row menu beside the server (Create
+  Machine, Reserve, Edit reservation, Release reservation, Take server back;
+  no Delete), with the same dialogs; a Machine with no server, or one taken
+  back, has none. After a write the project's Machines and the allocations
+  are read again. At 480px and below the table keeps Machine, State and
+  Server. Search and
   the state filter cover those server rows too; an icon in its header opens the project's own Bare Metal page
   (below). Adding `&namespace=&machine=` opens one
-  Machine: state and the next step, project, offering, profile, server,
-  pool, allocation, power with when it was observed, and its
-  conditions with times. Server
+  Machine: state and the next step, with the server's row menu at the end of
+  the title while the Machine is on a server (not once taken back); project,
+  offering, profile, server, pool and power with when it was observed; then
+  a **Conditions** disclosure, closed by default, with the allocation's name
+  and the conditions with times. A write from the menu reads the Machines
+  and allocations again. Server
   rows link their Machine and reserved project here. Consumer projects are
   the ones the Reserve picker lists; each project's Machines are read through
   the same per-project proxy path, at most six at a time, every 30 seconds
@@ -203,8 +219,10 @@ Machine reads **In use**; API phase names stay in popovers.
   as "n free · r reserved of m", its profiles and what consumers
   may do (power, console), or nothing. A reserved-only offering (the kind
   Reserve creates as `<pool>-reserved`) is marked **Reservation**, counts its
-  pool as "n reserved", and offers no Delete, since reservations depend on it;
-  its marker's popover says so and lists the projects that hold it through
+  pool as "n reserved", and offers no Delete while a server is reserved through
+  it (or capacity is unread), since reservations depend on it; its marker's
+  popover then says so (with no holders it offers Delete and says nothing about
+  deletion) and lists the projects that hold it through
   reservations, each linking to its project view. Assign, Edit and Delete are
   at least 36px targets (44px on touch). Create and Edit set the display name, profiles, pool, power control
   and **Reserved servers only**; custom
@@ -347,8 +365,8 @@ fixture build replaces every API read with synthetic data:
   one whose release is not confirmed on a Releasing allocation, one waiting
   for capacity, one without a grant, one asking for a profile that does not
   exist, one whose offering is suspended, four on reserved servers (bound,
-  bound with a refused take-back, Reclaimed while being taken back, and
-  Reclaimed), and one project that answers 403. The
+  bound with a refused take-back, Taken back while the server is released,
+  and Taken back), and one project that answers 403. The
   Reserve picker lists the same projects, and every tab reads the same
   reservations and allocations.
 - `useInventory` returns the preview dataset in `src/lib/inventory-fixtures.ts`:

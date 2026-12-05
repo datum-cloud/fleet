@@ -1,0 +1,82 @@
+// A server's reservation actions, wherever the server shows: the Servers
+// table, a project's Machines and a Machine's page use the same row menu
+// (capacityMenu), the same Reserve/Edit/Release/Take back dialog and the same
+// Create Machine dialog.
+
+import { capacityMenu, type CapacityTableRow, type ReservationMode } from './capacity-table';
+import { CreateMachineDialog } from './create-machine-dialog';
+import { ReserveCapacityDialog } from './reserve-capacity-dialog';
+import type { Result } from './result-note';
+import { RowMenu } from './row-menu';
+import { capacityState } from '../lib/capacity-state';
+import { capacityActions } from '../lib/reservation';
+import type { MachineTarget } from '../lib/reserved-machine';
+import type { MachineCapacity } from '../types';
+import { useCallback, useRef, useState, type ReactNode } from 'react';
+
+export interface ServerActions {
+  startReserve: (capacity: CapacityTableRow, mode: ReservationMode) => void;
+  startCreate: (target: MachineTarget, auto?: boolean) => void;
+  /** The dialogs; render once on the page. */
+  dialogs: ReactNode;
+}
+
+/**
+ * The dialogs a server's menu opens, and what opens them. What a write did is
+ * said with `show`; `onWritten` then refreshes what the page reads beyond the
+ * capacities, which every reservation write refreshes itself.
+ */
+export function useServerActions({ show, clear, onWritten }: { show: (text: string, more?: Omit<Result, 'text'>) => void; clear: () => void; onWritten?: () => void }): ServerActions {
+  const [reserving, setReserving] = useState<{ capacity: CapacityTableRow; mode: ReservationMode }>();
+  const [creating, setCreating] = useState<{ target: MachineTarget; auto?: boolean }>();
+  // The latest refresh, so the callbacks below stay the same across renders.
+  const written = useRef(onWritten);
+  written.current = onWritten;
+  const startReserve = useCallback((capacity: CapacityTableRow, mode: ReservationMode) => {
+    clear();
+    setReserving({ capacity, mode });
+  }, [clear]);
+  // A line a row's own action (Make usable) just said stays while its Machine is created.
+  const startCreate = useCallback((target: MachineTarget, auto?: boolean) => setCreating({ target, auto }), []);
+  // A reservation whose Machine failed says so, with Create Machine to try again.
+  const reserved = useCallback(
+    (text: string, retry?: MachineTarget) => {
+      show(text, retry && { failure: true, action: { label: 'Create Machine', onSelect: () => startCreate(retry) } });
+      written.current?.();
+    },
+    [show, startCreate]
+  );
+  const created = useCallback((text: string) => {
+    show(text);
+    written.current?.();
+  }, [show]);
+  return {
+    startReserve,
+    startCreate,
+    dialogs: (
+      <>
+        <ReserveCapacityDialog capacity={reserving?.capacity} mode={reserving?.mode} onClose={() => setReserving(undefined)} onDone={reserved} />
+        <CreateMachineDialog target={creating?.target} auto={creating?.auto} onClose={() => setCreating(undefined)} onDone={created} />
+      </>
+    ),
+  };
+}
+
+/** A capacity as the Servers table's row: its state in the Servers tab's words and the actions it allows. */
+export function serverRow(capacity: MachineCapacity, label: string, projectLabel: (project: string) => string, machineTarget?: MachineTarget): CapacityTableRow {
+  const state = capacityState(capacity, { projectLabel });
+  return {
+    ...capacity,
+    label,
+    reservedForLabel: capacity.reservedFor && projectLabel(capacity.reservedFor),
+    machineProjectLabel: capacity.machineProject && projectLabel(capacity.machineProject),
+    state,
+    actions: capacityActions(capacity, state),
+    machineTarget,
+  };
+}
+
+/** The Servers table's row menu for one server, outside the Servers tab: the same entries, without Delete. */
+export function ServerMenu({ row, actions }: { row: CapacityTableRow; actions: Pick<ServerActions, 'startReserve' | 'startCreate'> }) {
+  return <RowMenu label={`Actions for ${row.label}`} actions={capacityMenu(row, actions.startReserve, undefined, actions.startCreate)} />;
+}

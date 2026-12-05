@@ -29,12 +29,12 @@ export function setupPages(base: string): Page[] {
   ];
 }
 
-// The menu's trigger reads "More", or the setup page open now, marked like an active tab.
+// The menu's trigger reads "More", or the setup page open now, marked like an active tab and named "More: <page>".
 function SetupMenu({ pages, current }: { pages: Page[]; current?: Page }) {
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
-        <button type="button" className="fleet-more-trigger" data-active={current ? 'true' : undefined} data-testid="fleet-plugin-more">
+        <button type="button" className="fleet-more-trigger" aria-label={current ? `More: ${current.label}` : undefined} data-active={current ? 'true' : undefined} data-testid="fleet-plugin-more">
           {current?.label ?? 'More'}
           <ChevronDown size={14} aria-hidden="true" />
         </button>

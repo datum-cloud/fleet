@@ -1554,8 +1554,8 @@ Operators reserve servers for customer projects and look at customers'
 Machines, so the primary surface is two tabs, **Servers** (the plugin root)
 and **Machines**. Profiles, Offerings, Inventory and Catalog are setup pages
 behind one design-system menu at the end of the tab row. Its trigger reads
-"More", or the name of the setup page open now, marked like an active tab;
-the menu marks that page as current. Every page keeps its own route, so links
+"More", or the name of the setup page open now, marked like an active tab
+and announced as "More: <page>"; the menu marks that page as current. Every page keeps its own route, so links
 and deep links (`/offerings?offering=…`, `/inventory?kind=Device&record=…`)
 open it directly. No tab carries a count, so no page reads another page's
 lists for the tab row.
@@ -1565,25 +1565,40 @@ with the page action (Register server, Create profile, Create offering) at its
 right end, so switching pages never moves the row. There is no page title or
 project subtitle; Servers, Machines, Profiles and Offerings carry a visually
 hidden "Bare Metal" heading, and Inventory pages title themselves below the
-tabs. The menu trigger's states (hover, open, active underline) are plain CSS
-in the plugin's own stylesheet (`.fleet-more-trigger`), since the host lacks
-the utilities; `production-bundle.test.ts` pins them in each page's CSS.
+tabs. The menu trigger's states (hover, open, active underline, an inset
+focus ring that the sideways-scrolling tab nav cannot clip) and its items
+(36px, the current page bold) are plain CSS in the plugin's own stylesheet
+(`.fleet-more-trigger`, `.fleet-more-item`), since the host lacks the
+utilities; `production-bundle.test.ts` pins them in each tabbed page's CSS,
+the create page included.
 
 Operator text on Servers and Machines uses one vocabulary: a **server** is
 the physical capacity, a **Machine** is the customer's, a **project** reads
 "organization / project", and a **pool** groups servers. A server holding a
 Machine, and a Machine bound allocation-only, both read **In use**; a Machine
 with no free server reads "Waiting for a server". API phase and condition
-names stay in popovers and the Machine page's Conditions table. API fields and
+names stay in popovers and the Machine page's Conditions disclosure. API fields and
 identifiers keep their names.
 - **Search** appears only when a list has 10 or more rows (`SEARCH_MIN_ROWS`).
 - **Tables** keep one line per row. At phone width the table scrolls inside
   its frame and the page does not; the leading columns are the ones operators
-  scan for.
+  scan for. While columns are off screen to the right the frame is marked
+  (`data-scroll-more`, `scroll-fade.tsx`) and its right edge fades into
+  `--card`; nothing is drawn when nothing scrolls. The earlier always-on
+  background gradient on the table container drew a dark block in the host's
+  dark theme and is gone.
+- **Phone columns.** At 480px and below the Servers table and a project's
+  Machines table (`.fleet-phone-columns`) keep three wrapped columns and do
+  not scroll: Server, State, Project on Servers (Project is the reservation's
+  project, or the project of the Machine using an unreserved server, shown
+  through `.fleet-phone-only`), and Machine, State, Server on a project's
+  table. The rest is a link away: the Device page, the project's view, the
+  Machine's page. Row menus, state marks, select options and the project-page
+  icon link are at least 36px targets, 44px on a coarse pointer.
 
 **Servers** columns are Server | State | Reserved for | Machine | Pool | CPU |
 Memory; the row menu sits beside the name, so at phone width name, menu and
-state come first. State comes from `capacityState()` in
+state come first, and the third column is headed Project. State comes from `capacityState()` in
 `lib/capacity-state.ts`, the bound MachineAllocation first:
 
 | State | When |
@@ -1742,10 +1757,12 @@ binding; there are no stacked caveats and no row facts repeated.
   <Machine> because its reservation was removed." `Reclaimed` False with
   `ReleaseUnproven` keeps the phase's state (In use) with a warning mark and
   adds "Taking it back was refused: Fleet cannot show that nothing ran on it."
-- A Machine whose Bound or Ready reason is `ReclaimedByProvider` reads
-  Reclaimed, with Fleet's message, on the Machines tab, the project table and
-  its page, and has no next step. It never binds again, so it does not count
-  as the server's Machine for Create Machine. Each Reclaimed Machine keeps
+- A Machine whose Bound or Ready reason is `ReclaimedByProvider` (any status
+  but True) reads **Taken back**, with Fleet's message in its popover, on the
+  Machines tab, the project table and its page, and has no next step; it is
+  never "Waiting for a server", and its row and page carry no reservation
+  menu. It never binds again, so it does not count as the server's Machine
+  for Create Machine. Each such Machine keeps
   its name, so the new Machine takes the first free of the plain name, the
   suffixed name and the suffixed name with `-2` to `-5`.
 
@@ -1781,6 +1798,22 @@ table, in the Machine column of a reserved, usable server with no Machine
 bound or waiting; Make usable
 continues into it on its own.
 
+**One menu wherever a server shows.** A row of a project's Machines table
+that maps to a server (reserved for the project or bound to its Machine)
+carries the Servers table's row menu beside the server, and a Machine's page
+carries it at the end of its title while the Machine is on a server: the same
+`capacityMenu()` entries and the same Reserve/Edit/Release/Take back and
+Create Machine dialogs (`server-actions.tsx`, which the Servers tab uses
+too), without Delete. A Machine with no server, or one taken back, has no
+menu. A write refreshes the capacities as on the Servers tab and then reads
+the project's Machines and the allocations again, so the row and the
+Machine's state follow at once.
+
+A Machine's page shows its state, next step and primary facts (project,
+offering, profile, server, pool, power, Location, created); the allocation's
+name and the conditions table sit behind a **Conditions** disclosure, closed
+by default.
+
 A project's view lists its Machines and servers in one table, since a
 reservation now creates the Machine and separate Servers and Machines tables
 showed the same pair twice. That table is the page: no Offerings table sits
@@ -1801,8 +1834,10 @@ usable" popover gives the reason instead.
 
 **Offerings** columns are Name | Capacity | Profiles | Access. A reserved-only
 offering, the kind Reserve creates as `<pool>-reserved`, carries a
-"Reservation" mark beside its name and offers no Delete: reservations depend
-on it. The mark's popover says so and lists the projects that hold it,
+"Reservation" mark beside its name and offers no Delete while any server is
+reserved through it, or while capacity is unread: reservations depend on it.
+The mark's popover then says so; with no holders Delete is offered and the
+popover says nothing about deletion. It lists the projects that hold it,
 derived from the reserved capacities it selects, and its Capacity cell reads
 `pool · n reserved`. Fleet writes no marker for an offering the UI created,
 so every reserved-only offering is treated alike. A row's Assign, Edit and

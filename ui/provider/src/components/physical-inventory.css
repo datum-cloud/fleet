@@ -513,14 +513,13 @@
 /* The tabs and the setup menu's trigger, which reads like a line tab and is marked like the active one
    while a setup page is open. The host ships only the utilities it uses itself, so its states are plain CSS. */
 .fleet-tab-nav { display:flex; align-items:stretch; gap:28px; }
-/* Two tabs never overflow, so the tab list's scroll shadow is not drawn beside the menu. */
-.fleet-tab-row .fleet-tab-nav [role="tablist"] { background:none; }
 @media (max-width:480px) { .fleet-tab-nav { gap:16px; } }
 .fleet-more-trigger { position:relative; display:inline-flex; align-items:center; gap:4px; min-height:36px; padding:0; border:0; background:none; font:inherit; font-size:14px; line-height:20px; color:var(--foreground); white-space:nowrap; cursor:pointer; }
 .fleet-more-trigger:hover,.fleet-more-trigger[data-state="open"] { color:var(--primary); }
 .fleet-more-trigger[data-active="true"] { color:var(--primary); font-weight:500; }
 .fleet-more-trigger[data-active="true"]::after { content:""; position:absolute; left:0; right:0; bottom:0; height:2px; background:var(--primary); }
-.fleet-more-trigger:focus-visible { outline:2px solid var(--ring); outline-offset:2px; border-radius:2px; }
+/* Inset: the tab nav scrolls sideways (overflow-x), which would clip an outline drawn outside the trigger. */
+.fleet-more-trigger:focus-visible { outline:2px solid var(--ring); outline-offset:-2px; border-radius:2px; }
 .fleet-more-trigger > svg { flex:none; color:var(--muted-foreground); }
 .fleet-more-item { min-height:36px; cursor:pointer; }
 .fleet-more-item[aria-current="page"] { font-weight:500; }
@@ -752,25 +751,14 @@
 
 /* Narrow screens: every Bare Metal table (Capacity, Machines, a project's and a Machine's tables,
    Offerings, Assignments, the Devices list) scrolls sideways inside its own frame, never the page.
-   The first column, the thing's name, stays in place while the rest scrolls; a shadow at the
-   frame's right edge says more columns are off screen and disappears at the end. The plugin has
-   no CSS build, so the datum-ui table container's own overflow class may not exist in the host:
+   The first column, the thing's name, stays in place while the rest scrolls. The edge fade is
+   drawn by capacity.css (scroll-fade.ts) only while columns are off screen. The plugin has no
+   CSS build, so the datum-ui table container's own overflow class may not exist in the host:
    these rules set it. */
 .fleet-table,.fleet-machines-dense { overflow:hidden; background:var(--card); }
-.fleet-table [data-slot="table-container"],.fleet-machines-dense [data-slot="table-container"],.inventory-list-table [data-slot="table-container"] {
-  overflow-x:auto; overscroll-behavior-x:contain;
-  background:
-    linear-gradient(to left, var(--card) 40%, transparent) right center / 32px 100% no-repeat local,
-    linear-gradient(to left, color-mix(in srgb, var(--foreground) 16%, transparent), transparent) right center / 12px 100% no-repeat scroll,
-    var(--card);
-}
+.fleet-table [data-slot="table-container"],.fleet-machines-dense [data-slot="table-container"],.inventory-list-table [data-slot="table-container"] { overflow-x:auto; overscroll-behavior-x:contain; }
 .fleet-tab-row > :first-child { overflow:hidden; }
-.fleet-tab-row [role="tablist"] {
-  max-width:100%; overflow-x:auto; overscroll-behavior-x:contain;
-  background:
-    linear-gradient(to left, var(--background) 40%, transparent) right center / 32px 100% no-repeat local,
-    linear-gradient(to left, color-mix(in srgb, var(--foreground) 16%, transparent), transparent) right center / 12px 100% no-repeat scroll;
-}
+.fleet-tab-row [role="tablist"] { max-width:100%; overflow-x:auto; overscroll-behavior-x:contain; }
 .fleet-table th:first-child,.fleet-table td:first-child,.fleet-machines-dense th:first-child,.fleet-machines-dense td:first-child,
 .fleet-inventory .inventory-list-table th:first-child,.fleet-inventory .inventory-list-table td:first-child { position:sticky; left:0; z-index:1; background:var(--card); }
 /* The Devices list's header cells are sticky to the top with their own colour; the name header keeps both. */
