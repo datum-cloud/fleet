@@ -1464,7 +1464,7 @@ describe('CapacityList names', () => {
     expect(within(dialog).getByRole('button', { name: 'Reading…' })).toBeDisabled();
     expect(within(dialog).queryByTestId('fleet-plugin-reserve-consequence')).toBeNull();
     answer(Response.json({ error: 'forbidden' }, { status: 403 }));
-    expect(await within(dialog).findByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^Whether a Machine runs on this server could not be read\.$/);
+    expect(await within(dialog).findByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^Whether a Machine runs on this server could not be read; one may lose it\.$/);
     const confirm = within(dialog).getByRole('button', { name: 'Release' });
     expect(confirm).toHaveClass('bg-btn-danger');
     expect(confirm).not.toBeDisabled();
@@ -1482,6 +1482,185 @@ describe('CapacityList names', () => {
     await moveTo(dialog, 'Example Org / Next');
     expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^example-old keeps running on this server\.$/);
     expect(within(dialog).getByRole('button', { name: 'Save' })).not.toHaveClass('bg-btn-danger');
+  });
+
+  // ---- Pending and Releasing bindings, as Fleet's allocator treats them ----
+
+  /** Opens a row's dialog and waits until it says what the write does to the bound Machine. */
+  async function openOn(action: 'Reserve…' | 'Edit reservation…' | 'Release reservation…'): Promise<HTMLElement> {
+    renderPage();
+    await screen.findByRole('link', { name: 'Example server 01' });
+    await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).includes('/machineallocations?'))).toBe(true));
+    await rowAction('Example server 01', action);
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(within(dialog).getByRole('radio', { name: 'Keep the Machine running' })).not.toBeDisabled());
+    return dialog;
+  }
+  const consequence = (dialog: HTMLElement) => within(dialog).getByTestId('fleet-plugin-reserve-consequence');
+  const PENDING = { phase: 'Pending' };
+  const RELEASING = { phase: 'Releasing' };
+  /** After the write, Fleet ends the binding: the step's reads find the server free. */
+  const freedAfterWrite = (allocations: unknown[]) => {
+    const original = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (input, init) => {
+      if (String(input).includes('/machineallocations?') && writes('PATCH').length) allocations.length = 0;
+      return original(input, init);
+    });
+  };
+
+  it('Reserve: a Pending binding of another project found after a refused write is withdrawn, and the project\'s Machine follows once the server is free', async () => {
+    const allocations: unknown[] = [];
+    let refused = false;
+    respond({ current: live(), allocations, patch: () => { if (refused) return Response.json({ data: {} }); refused = true; allocations.push(oldMachine(PENDING)); return Response.json({ error: 'the object has been modified' }, { status: 409 }); } });
+    mockResult({ data: [{ ...registered, reservedFor: undefined }] });
+    const dialog = await openOn('Reserve…');
+    const trigger = within(dialog).getByRole('combobox');
+    await waitFor(() => expect(trigger).not.toBeDisabled());
+    openSelect(trigger);
+    fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
+    await pressReserve(dialog);
+    await waitFor(() => expect(consequence(dialog)).toHaveTextContent(new RegExp(`^example-old in ${OLD} is withdrawn before it starts\\.$`)));
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-machine-changed')).toHaveTextContent('Changed since you opened it: example-old is on this server now.');
+    const confirm = within(dialog).getByRole('button', { name: 'Reserve and withdraw' });
+    expect(confirm).toHaveClass('bg-btn-danger');
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).toHaveTextContent('Creates a Machine on it');
+    expect(writes('PATCH')).toHaveLength(1);
+    freedAfterWrite(allocations);
+    fireEvent.click(confirm);
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent(/and created Machine example-server-01\.$/);
+    expect(patchBodies()[1]).toEqual({ metadata: { resourceVersion: '7' }, spec: { reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: PROJECT }, reservationReleasePolicy: 'Retain' } });
+  });
+
+  it('Reserve: a Releasing binding found after a refused write is said as already going, with a plain button', async () => {
+    const allocations: unknown[] = [];
+    respond({ current: live(), allocations, patch: () => { allocations.push(oldMachine(RELEASING)); return Response.json({ error: 'the object has been modified' }, { status: 409 }); } });
+    mockResult({ data: [{ ...registered, reservedFor: undefined }] });
+    const dialog = await openOn('Reserve…');
+    const trigger = within(dialog).getByRole('combobox');
+    await waitFor(() => expect(trigger).not.toBeDisabled());
+    openSelect(trigger);
+    fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
+    await pressReserve(dialog);
+    await waitFor(() => expect(consequence(dialog)).toHaveTextContent(/^example-old is already being released\.$/));
+    expect(within(dialog).getByRole('button', { name: 'Reserve' })).not.toHaveClass('bg-btn-danger');
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).toHaveTextContent('Creates a Machine on it');
+  });
+
+  it('Edit, choice alone: a Pending binding of a project the reservation does not name is withdrawn whatever the choice; its own project\'s keeps the server', async () => {
+    respond({ current: stored(PROJECT, 'Retain'), allocations: [oldMachine(PENDING)] });
+    mockResult({ data: [inUse] });
+    const dialog = await openOn('Edit reservation…');
+    expect(consequence(dialog)).toHaveTextContent(new RegExp(`^example-old in ${OLD} is withdrawn before it starts\\.$`));
+    expect(within(dialog).getByRole('button', { name: 'Save and withdraw' })).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'Take the server back' }));
+    const confirm = within(dialog).getByRole('button', { name: 'Save and withdraw' });
+    expect(confirm).toHaveClass('bg-btn-danger');
+    await waitFor(() => expect(confirm).not.toBeDisabled());
+    fireEvent.click(confirm);
+    await screen.findByTestId('fleet-plugin-result');
+    expect(patchBodies()).toEqual([{ metadata: { resourceVersion: '7' }, spec: { reservationReleasePolicy: 'Reclaim' } }]);
+  });
+
+  it('Edit, choice alone: a Pending binding of the holder keeps the server', async () => {
+    respond({ current: stored(PROJECT, 'Retain'), allocations: [throughReservation(PENDING)] });
+    mockResult({ data: [inUse] });
+    const dialog = await openOn('Edit reservation…');
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'Take the server back' }));
+    expect(consequence(dialog)).toHaveTextContent(/^example-db keeps running on this server\.$/);
+    expect(within(dialog).getByRole('button', { name: 'Save' })).not.toHaveClass('bg-btn-danger');
+  });
+
+  it('Edit, choice alone: a Releasing binding is already going', async () => {
+    respond({ current: stored(PROJECT, 'Retain'), allocations: [throughReservation(RELEASING)] });
+    mockResult({ data: [inUse] });
+    const dialog = await openOn('Edit reservation…');
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'Take the server back' }));
+    expect(consequence(dialog)).toHaveTextContent(/^example-db is already being released\.$/);
+    expect(within(dialog).getByRole('button', { name: 'Save' })).not.toHaveClass('bg-btn-danger');
+  });
+
+  it('Move under keep running: the holder\'s Pending binding is withdrawn, with a destructive button, and the new project\'s Machine follows', async () => {
+    const allocations: unknown[] = [throughReservation(PENDING)];
+    respond({ current: stored(PROJECT, 'Retain'), allocations, offering: publishedToBoth });
+    mockResult({ data: [inUse] });
+    const dialog = await openOn('Edit reservation…');
+    expect(within(dialog).getByRole('radio', { name: 'Keep the Machine running' })).toBeChecked();
+    await moveTo(dialog, 'Example Org / Next');
+    expect(consequence(dialog)).toHaveTextContent(/^example-db in Example Org \/ Edge is withdrawn before it starts\.$/);
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).toHaveTextContent(`Only Example Org / Next can use this server. Creates a Machine on it with class ${RESERVED}.`);
+    const confirm = within(dialog).getByRole('button', { name: 'Move and withdraw' });
+    expect(confirm).toHaveClass('bg-btn-danger');
+    await waitFor(() => expect(confirm).not.toBeDisabled());
+    freedAfterWrite(allocations);
+    fireEvent.click(confirm);
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent(/^Reserved Example server 01 for Example Org \/ Next and created Machine example-server-01\.$/);
+    expect(patchBodies()).toEqual([{ metadata: { resourceVersion: '7' }, spec: { reservedFor: reservedForNext, reservationReleasePolicy: 'Retain' } }]);
+    expect(String(machineWrites()[0][0])).toContain(`/projects/${NEXT}/`);
+  });
+
+  it('Move: a Releasing binding is already going, with a plain button, and the new project\'s Machine follows once it is released', async () => {
+    const allocations: unknown[] = [throughReservation(RELEASING)];
+    respond({ current: stored(PROJECT, 'Retain'), allocations, offering: publishedToBoth });
+    mockResult({ data: [inUse] });
+    const dialog = await openOn('Edit reservation…');
+    await moveTo(dialog, 'Example Org / Next');
+    expect(consequence(dialog)).toHaveTextContent(/^example-db is already being released\.$/);
+    const save = within(dialog).getByRole('button', { name: 'Save' });
+    expect(save).not.toHaveClass('bg-btn-danger');
+    await waitFor(() => expect(save).not.toBeDisabled());
+    freedAfterWrite(allocations);
+    fireEvent.click(save);
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent(/and created Machine example-server-01\.$/);
+  });
+
+  it('Release under keep running: a Pending reserved-only binding is withdrawn', async () => {
+    respond({ current: stored(PROJECT, 'Retain'), allocations: [throughReservation(PENDING)] });
+    mockResult({ data: [inUse] });
+    const dialog = await openOn('Release reservation…');
+    expect(consequence(dialog)).toHaveTextContent(/^example-db in Example Org \/ Edge is withdrawn before it starts\.$/);
+    const confirm = within(dialog).getByRole('button', { name: 'Release and withdraw' });
+    expect(confirm).toHaveClass('bg-btn-danger');
+    fireEvent.click(confirm);
+    await screen.findByTestId('fleet-plugin-result');
+    expect(patchBodies()).toEqual([{ metadata: { resourceVersion: '7' }, spec: { reservedFor: null, reservationReleasePolicy: 'Retain' } }]);
+  });
+
+  it('Release: a Releasing binding is already going, with a plain button', async () => {
+    respond({ current: stored(PROJECT, 'Retain'), allocations: [throughReservation(RELEASING)] });
+    mockResult({ data: [inUse] });
+    const dialog = await openOn('Release reservation…');
+    expect(consequence(dialog)).toHaveTextContent(/^example-db is already being released\.$/);
+    expect(within(dialog).getByRole('button', { name: 'Release' })).not.toHaveClass('bg-btn-danger');
+  });
+
+  it('treats a failed reread of the allocations after a refused write as unknown, never the older answer', async () => {
+    let failing = false;
+    respond({ current: stored(PROJECT, 'Reclaim'), allocations: [throughReservation()], patch: () => { failing = true; return Response.json({ error: 'the object has been modified' }, { status: 409 }); } });
+    const original = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (input, init) => (failing && String(input).includes('/machineallocations?') ? Response.json({ error: 'unavailable' }, { status: 500 }) : original(input, init)));
+    mockResult({ data: [{ ...inUse, reclaimOnRelease: true }] });
+    const dialog = await openReservation('Release reservation…');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Release and take back' }));
+    await waitFor(() => expect(consequence(dialog)).toHaveTextContent(/^Whether a Machine runs on this server could not be read; one may lose it\.$/));
+    expect(within(dialog).getByRole('button', { name: 'Release' })).toHaveClass('bg-btn-danger');
+    expect(writes('PATCH')).toHaveLength(1);
+  });
+
+  it('creates no Machine after a move while the binding cannot be read', async () => {
+    respond({ current: stored(PROJECT, 'Retain'), offering: publishedToBoth });
+    const original = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (input, init) => (String(input).includes('/machineallocations?') ? Response.json({ error: 'forbidden' }, { status: 403 }) : original(input, init)));
+    mockResult({ data: [inUse] });
+    const dialog = await openOn('Edit reservation…');
+    await moveTo(dialog, 'Example Org / Next');
+    expect(consequence(dialog)).toHaveTextContent(/^Whether a Machine runs on this server could not be read\.$/);
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).not.toHaveTextContent('Creates a Machine');
+    const save = within(dialog).getByRole('button', { name: 'Save' });
+    await waitFor(() => expect(save).not.toBeDisabled());
+    fireEvent.click(save);
+    await screen.findByTestId('fleet-plugin-result');
+    expect(writes('PATCH')).toHaveLength(1);
+    expect(machineWrites()).toHaveLength(0);
   });
 
   it('names a third Machine apart from two the server was taken back from', async () => {

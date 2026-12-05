@@ -75,6 +75,8 @@ export interface MachineCapacity {
   machinePhase?: BindingPhase;
   /** The allocation was made through a reserved-only offering, so the release policy applies to it. */
   machineReservedOnly?: boolean;
+  /** The bound allocation is allocation-only: like reserved-only, it needs the server reserved for its project until it holds it. */
+  machineAllocationOnly?: boolean;
   /** The allocation's Reclaimed condition: True while Fleet takes the server back, False when the release was refused. */
   machineReclaim?: MachineReclaim;
   /** Allocations could not be read, or more than one names this server. */

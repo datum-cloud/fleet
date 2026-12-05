@@ -1650,8 +1650,18 @@ an absent value, or `Reclaim`; see
   takes a server back uses the destructive style and reads "Release and take
   back", "Move and take back", "Save and take back" (the choice alone) or
   "Reserve and take back".
-- With Take the server back chosen, confirm stays off while the allocations
-  load; when they cannot be read the line says so and the button is
+- The allocator's claim withdraws an allocation that is not yet Active when
+  the capacity is reserved for another consumer, or unreserved while the
+  allocation is reserved-only or allocation-only, whatever the release
+  choice. The dialog mirrors it: such a Machine "is withdrawn before it
+  starts", with a destructive button ending "and withdraw". A Releasing
+  allocation "is already being released" and is neither kept nor taken back.
+- Reserve or a move creates the new project's Machine only when the server is
+  known to come free for it: nothing bound, taken back, withdrawn or
+  Releasing (the step waits within its bound for the release).
+- Confirm stays off while the allocations load. When they cannot be read,
+  also when a refetch fails over older data, the binding is unknown: the line
+  says so, adds "one may lose it" under take-back, and then the button is
   destructive. When the live binding differs from the row's (another Machine,
   or none), the dialog says so before any click; after a 409 the server and
   allocations are read again and only a new click writes.

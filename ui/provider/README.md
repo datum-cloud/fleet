@@ -79,11 +79,18 @@ Operations in the navigation. The page has these tabs:
   server." Fleet's rule is level-based: with Take the server back after the
   write, an Active Machine bound through a reserved-only offering whose project
   the reservation then does not name is taken back at once, whoever held the
-  reservation before. Such a write has a destructive confirm button reading
-  **Release and take back**, **Move and take back**, **Save and take back** or
-  **Reserve and take back**. With take-back chosen the button waits for the
-  allocations; when they cannot be read the line says so and the button is
-  destructive. When the bound Machine differs from the one the row showed
+  reservation before. A Machine whose allocation is still Pending is
+  withdrawn whatever the choice when the reservation then names another
+  project, or none while it came through a reserved-only offering: "<Machine>
+  in <project> is withdrawn before it starts." A Releasing one reads
+  "<Machine> is already being released." A write that takes back or withdraws
+  has a destructive confirm button reading "<Action> and take back" or
+  "<Action> and withdraw" (Reserve, Release, Move or Save). The button waits
+  for the allocations; when they cannot be read, also after a failed reread,
+  the line says so ("one may lose it" under take-back) and, under take-back,
+  the button is destructive. Reserve or a move creates the new project's
+  Machine only when the server is known to come free: nothing bound, taken
+  back, withdrawn or already being released. When the bound Machine differs from the one the row showed
   (also after a 409 reload) the dialog says so before any click.
   A move whose server is then free (nothing bound, or taken back) creates the
   new project's Machine like Reserve, waiting within the same 30 seconds for
