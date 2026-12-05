@@ -43,6 +43,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
         // Keys map 1:1 to the manifest's `exposedModules` keys / $codeRefs.
         exposes: {
           './CapacityList': './src/pages/capacity-list.tsx',
+          './MachineList': './src/pages/machine-list.tsx',
           './MachineProfileList': './src/pages/machine-profile-list.tsx',
           './MachineOfferingList': './src/pages/machine-offering-list.tsx',
           './DeviceInventoryList': './src/pages/device-inventory-list.tsx',
