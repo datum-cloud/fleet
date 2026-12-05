@@ -27,8 +27,8 @@
 .dark .fleet-switch[data-state="unchecked"] { background:color-mix(in oklab, var(--input) 80%, transparent); }
 .fleet-switch:focus-visible { border-color:var(--ring); box-shadow:0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent); }
 .fleet-switch:disabled { cursor:not-allowed; opacity:.5; }
-.fleet-switch [data-slot="switch-thumb"] { display:flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:9999px; pointer-events:none; background:var(--background); color:var(--muted-foreground); transform:translateX(0); transition:transform .15s ease-out; }
-.fleet-switch[data-state="checked"] [data-slot="switch-thumb"] { transform:translateX(calc(100% + 2px)); }
+.fleet-switch [data-slot="switch-thumb"] { display:flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:9999px; pointer-events:none; background:var(--background); color:var(--muted-foreground); translate:0 0; transition:translate .15s ease-out; }
+.fleet-switch[data-state="checked"] [data-slot="switch-thumb"] { translate:calc(100% + 2px) 0; }
 .dark .fleet-switch[data-state="unchecked"] [data-slot="switch-thumb"] { background:var(--foreground); color:var(--background); }
 .dark .fleet-switch[data-state="checked"] [data-slot="switch-thumb"] { background:var(--primary-foreground); color:var(--primary); }
 /* The thumb holds an X (off) then a check (on); show the one for the state. */

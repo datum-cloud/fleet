@@ -77,8 +77,8 @@ describe('federated page CSS', () => {
     const css = (await Promise.all(page!.assets.css.sync.map(file => readFile(join(outDir, file), 'utf8')))).join('\n');
     // None of it is Tailwind: utilities come only from the host.
     expect(css).not.toContain('tailwindcss');
-    expect(css).toMatch(/\.fleet-switch\[data-state="checked"\] \[data-slot="switch-thumb"\] \{[^}]*transform:translateX\(calc\(100% \+ 2px\)\)/);
-    expect(css).toMatch(/\.fleet-switch \[data-slot="switch-thumb"\] \{[^}]*transform:translateX\(0\)/);
+    expect(css).toMatch(/\.fleet-switch\[data-state="checked"\] \[data-slot="switch-thumb"\] \{[^}]*translate:calc\(100% \+ 2px\) 0/);
+    expect(css).toMatch(/\.fleet-switch \[data-slot="switch-thumb"\] \{[^}]*translate:0 0/);
     // The icon for each state is chosen by the page's own CSS as well.
     expect(css).toContain('.fleet-switch[data-state="checked"] [data-slot="switch-thumb"] > svg:first-child { display:none; }');
   }, 240_000);
