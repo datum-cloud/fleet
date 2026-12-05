@@ -441,6 +441,38 @@ describe('Machine detail', () => {
     expect(fetcher.mock.calls.filter(([, init]) => init?.method && init.method !== 'GET')).toEqual([]);
   });
 
+  it('opens Taken back, with no "No Machines" above it, for a project whose Machines were all taken back', async () => {
+    const original = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (input, init) =>
+      /\/projects\/example-project-charlie\/control-plane\/apis\/metal\.datumapis\.com\/v1alpha1\/machines\?/.test(String(input))
+        ? Response.json({ data: { items: fixtureProjectMachines('example-project-charlie').filter((m) => m.metadata.name !== 'render-01') } })
+        : original(input, init));
+    renderPage(`${MACHINES}?project=example-project-charlie`);
+    const view = await screen.findByTestId('fleet-plugin-project-view');
+    const section = await within(view).findByTestId('fleet-plugin-machine-taken-back');
+    expect(section).toHaveAttribute('open');
+    expect(section.querySelector('summary')).toHaveTextContent(/^Taken back \(2\)$/);
+    expect(within(view).getByTestId('fleet-plugin-machine-table')).not.toBeVisible();
+    expect(view).not.toHaveTextContent('No Machines');
+    expect(within(section).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent).sort()).toEqual(['reserved-03', 'reserved-04']);
+  });
+
+  it('opens Taken back, with no "No Machines" above it, when the search matches only Machines taken back, and closes it again when it matches others', async () => {
+    renderPage();
+    const table = await screen.findByTestId('fleet-plugin-machine-table');
+    await waitFor(() => expect(within(table).getByRole('link', { name: 'web-01' })).toBeInTheDocument());
+    expect(screen.getByTestId('fleet-plugin-machine-taken-back')).not.toHaveAttribute('open');
+    const search = screen.getByPlaceholderText('Search Machines, projects, organizations');
+    fireEvent.change(search, { target: { value: 'reserved-04' } });
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-machine-taken-back')).toHaveAttribute('open'));
+    expect(screen.getByTestId('fleet-plugin-machine-table')).not.toBeVisible();
+    expect(screen.getByTestId('fleet-plugin-machine-list')).not.toHaveTextContent('No Machines');
+    expect(within(screen.getByTestId('fleet-plugin-machine-taken-back')).getByRole('link', { name: 'reserved-04' })).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: 'reserved-0' } });
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-machine-table')).toBeVisible());
+    expect(screen.getByTestId('fleet-plugin-machine-taken-back')).not.toHaveAttribute('open');
+  });
+
   it('collapses a project\'s Machines taken back the same way', async () => {
     renderPage(`${MACHINES}?project=example-project-charlie`);
     const view = await screen.findByTestId('fleet-plugin-project-view');

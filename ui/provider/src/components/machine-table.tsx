@@ -204,14 +204,13 @@ const isTakenBack = (row: ProjectRow): boolean => row.state?.kind === 'Reclaimed
  * their count that opens their own table. They follow the table's search; a
  * state filter lists them in the table itself instead.
  */
-function TakenBack({ rows, columns, defaultSort, frameClass }: { rows: ProjectRow[]; columns: MachineColumn[]; defaultSort: { id: string; desc: boolean }[]; frameClass: string }) {
-  const { search } = useDataTableSearch();
-  const shown = useMemo(() => rows.filter((row) => matchesSearch(row, search)), [rows, search]);
+function TakenBack({ shown, open, columns, defaultSort, frameClass }: { shown: ProjectRow[]; open: boolean; columns: MachineColumn[]; defaultSort: { id: string; desc: boolean }[]; frameClass: string }) {
   const frame = useRef<HTMLDivElement>(null);
   useScrollFade(frame);
   if (!shown.length) return null;
   return (
-    <details className="fleet-machines-disclosure fleet-taken-back" data-testid="fleet-plugin-machine-taken-back">
+    // Open when nothing else is listed; remounted when that changes, so a click keeps it as the person left it otherwise.
+    <details key={open ? 'open' : 'closed'} open={open || undefined} className="fleet-machines-disclosure fleet-taken-back" data-testid="fleet-plugin-machine-taken-back">
       <summary><ChevronRight size={14} aria-hidden="true" />Taken back ({shown.length})</summary>
       <DataTable.Client data={shown} columns={columns} getRowId={(row) => row.key} defaultSort={defaultSort}>
         <div ref={frame} className={frameClass} data-testid="fleet-plugin-machine-taken-back-table">
@@ -219,6 +218,28 @@ function TakenBack({ rows, columns, defaultSort, frameClass }: { rows: ProjectRo
         </div>
       </DataTable.Client>
     </details>
+  );
+}
+
+/**
+ * The table and, after it, the Machines taken back, both narrowed by the
+ * table's search. When the search leaves only Machines taken back, the table
+ * is hidden (no "No Machines" above them) and their row is open.
+ */
+function Tables({ active, takenBack, columns, defaultSort, frameClass, children: emptyMessage }: { active: ProjectRow[]; takenBack: ProjectRow[]; columns: MachineColumn[]; defaultSort: { id: string; desc: boolean }[]; frameClass: string; children: ReactNode }) {
+  const { search } = useDataTableSearch();
+  const taken = useMemo(() => takenBack.filter((row) => matchesSearch(row, search)), [takenBack, search]);
+  const onlyTaken = taken.length > 0 && !active.some((row) => matchesSearch(row, search));
+  const frame = useRef<HTMLDivElement>(null);
+  useScrollFade(frame);
+  return (
+    <>
+      {/* A project's table keeps Machine, State and Server on a phone; the Machine's page has the rest. */}
+      <div ref={frame} className={frameClass} hidden={onlyTaken} data-testid="fleet-plugin-machine-table">
+        <DataTable.Content emptyMessage={onlyTaken ? null : emptyMessage} />
+      </div>
+      <TakenBack shown={taken} open={onlyTaken} columns={columns} defaultSort={defaultSort} frameClass={frameClass} />
+    </>
   );
 }
 
@@ -251,8 +272,6 @@ export function MachineTable({ rows, projects, project, projectLabel, action, me
   const defaultSort = useMemo(() => [{ id: project ? 'name' : 'project', desc: false }], [project]);
   const frameClass = `fleet-table${project ? ' fleet-phone-columns' : ''} overflow-hidden rounded-lg border`;
   const definitions = useMemo(() => columns(base, !project, href, action, menu), [base, project, href, action, menu]);
-  const frame = useRef<HTMLDivElement>(null);
-  useScrollFade(frame);
   const kinds = useMemo(() => [...new Set(rows.map(stateKey))].filter(Boolean).sort(), [rows]);
   const label = (kind: string): string | undefined => (kind === UNREADABLE ? UNREADABLE : kind.startsWith(SERVER_STATE) ? kind.slice(SERVER_STATE.length) : STATE_KIND_LABEL[kind as MachineStateKind]);
   // Server states sit in their own group, so a label both kinds use reads apart.
@@ -291,22 +310,16 @@ export function MachineTable({ rows, projects, project, projectLabel, action, me
           }
         />
       </div>
-      {/* A project's table keeps Machine, State and Server on a phone; the Machine's page has the rest. */}
-      <div ref={frame} className={frameClass} data-testid="fleet-plugin-machine-table">
-        <DataTable.Content
-          emptyMessage={
-            state ? (
+      <Tables active={shown} takenBack={takenBack} columns={definitions} defaultSort={defaultSort} frameClass={frameClass}>
+        {state ? (
               <div className="flex flex-col items-center gap-2 py-8" data-testid="fleet-plugin-machine-no-match">
                 <Text as="p" textColor="muted">No {state.startsWith(SERVER_STATE) ? 'servers' : 'Machines'} are {(label(state) ?? state).toLowerCase()}.</Text>
                 <Button type="secondary" theme="outline" size="small" htmlType="button" onClick={clearState}>Clear filter</Button>
               </div>
             ) : (
               <Text as="p" textColor="muted" className="py-8 text-center">No Machines</Text>
-            )
-          }
-        />
-      </div>
-      <TakenBack rows={takenBack} columns={definitions} defaultSort={defaultSort} frameClass={frameClass} />
+            )}
+      </Tables>
     </DataTable.Client>
   );
 }
