@@ -110,9 +110,8 @@ describe('ProjectMachines', () => {
     const view = await screen.findByTestId('fleet-plugin-project-view');
     const table = within(view).getByTestId('fleet-plugin-machine-table');
     await waitFor(() => expect(within(table).getByRole('link', { name: 'web-01' })).toHaveAttribute('href', `${page('example-project-alpha')}/default/web-01`));
-    const servers = await within(view).findByTestId('fleet-plugin-project-servers');
-    expect(within(servers).getByRole('link', { name: 'web-01' })).toHaveAttribute('href', `${page('example-project-alpha')}/default/web-01`);
-    await waitFor(() => expect(within(servers).getByRole('link', { name: 'Compute a01-01' })).toHaveAttribute('href', `${SECTION}/inventory?kind=Device&record=example-srv-a01-01&namespace=default`));
+    const web = within(table).getByRole('link', { name: 'web-01' }).closest('tr')!;
+    await waitFor(() => expect(within(web).getByRole('link', { name: 'Compute a01-01' })).toHaveAttribute('href', `${SECTION}/inventory?kind=Device&record=example-srv-a01-01&namespace=default`));
     expect(within(view).getByRole('link', { name: 'GPU metal' })).toHaveAttribute('href', `${SECTION}/offerings?offering=gpu-metal`);
 
     fireEvent.click(within(table).getByRole('link', { name: 'web-01' }));
@@ -218,10 +217,8 @@ describe('Project page: Create Machine', () => {
     });
   }
 
-  const serverRow = async (name: string) => {
-    const servers = await screen.findByTestId('fleet-plugin-project-servers');
-    return (await within(servers).findByText(name)).closest('tr') as HTMLElement;
-  };
+  const table = () => screen.findByTestId('fleet-plugin-machine-table');
+  const serverRow = async (name: string) => (await within(await table()).findByText(name)).closest('tr') as HTMLElement;
 
   it('offers Create Machine on a reserved server with none, and creates it in the project', async () => {
     respondBravo();
@@ -229,8 +226,14 @@ describe('Project page: Create Machine', () => {
     const row = await serverRow('central1-baremetal-04');
     const action = await within(row).findByTestId('fleet-plugin-create-machine');
     expect(action).toHaveTextContent('Create Machine');
+    // The Machine side is empty: the server's state is the row's one state.
+    expect(within(row).queryByTestId('fleet-plugin-machine-link')).toBeNull();
+    expect(within(row).getByTestId('fleet-plugin-capacity-state')).toHaveTextContent('Reserved');
+    expect(within(row).queryByTestId('fleet-plugin-machine-state')).toBeNull();
     // A server already bound has its Machine instead.
-    expect(within(await serverRow('central1-baremetal-02')).queryByTestId('fleet-plugin-create-machine')).toBeNull();
+    const bound = await serverRow('central1-baremetal-02');
+    expect(within(bound).getByRole('link', { name: 'app-01' })).toBeInTheDocument();
+    expect(within(bound).queryByTestId('fleet-plugin-create-machine')).toBeNull();
     fireEvent.click(action);
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('Create Machine for central1-baremetal-04')).toBeInTheDocument();
@@ -267,5 +270,70 @@ describe('Project page: Create Machine', () => {
     fireEvent.click(create);
     await screen.findByTestId('fleet-plugin-result');
     expect(JSON.parse(String(machineWrites()[0][1]!.body)).spec.locationRef).toEqual({ name: 'example-location-b' });
+  });
+});
+
+describe('Project page: one row per Machine and server', () => {
+  const BRAVO = 'example-project-bravo';
+  const PAIR = 'example-pair-01';
+
+  /** Bravo with a Machine of the reserved-only class bound to central1-baremetal-04, the server reserved for it. */
+  function respondPair() {
+    respond();
+    const original = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes(`/projects/${BRAVO}/control-plane/apis/metal.datumapis.com/v1alpha1/machines?`)) {
+        const bound = {
+          metadata: { name: PAIR, namespace: 'default', creationTimestamp: '2026-12-04T00:00:00Z' },
+          spec: { machineClassRef: { name: 'central-metal-reserved' }, machineProfileRef: { name: 'general-purpose-24c-128g' }, locationRef: { name: 'example-location' } },
+          status: { conditions: [{ type: 'Bound', status: 'True', reason: 'MachineAllocationActive', message: 'Bound.', lastTransitionTime: '2026-12-04T00:00:05Z' }] },
+        };
+        return Response.json({ data: { items: [...fixtureProjectMachines(BRAVO), bound] } });
+      }
+      if (url.includes('/machineallocations?')) {
+        const pair = {
+          metadata: { name: `allocation-${PAIR}`, creationTimestamp: '2026-12-04T00:00:04Z' },
+          spec: { consumerRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: BRAVO }, machineCapacityRef: { namespace: 'fleet-provider', name: 'central1-baremetal-04' }, deviceRef: { name: 'synthetic-device-central-04' }, machineRef: { namespace: 'default', name: PAIR } },
+          status: { phase: 'Active' },
+        };
+        return Response.json({ data: { items: [...FIXTURE_ALLOCATIONS, pair] } });
+      }
+      return original(input, init);
+    });
+  }
+
+  const rows = (table: HTMLElement) => within(table).getAllByRole('row').slice(1);
+
+  it('shows a Machine and the reserved server it is bound to as one row, without Create Machine', async () => {
+    respondPair();
+    renderPage(page(BRAVO));
+    const table = await screen.findByTestId('fleet-plugin-machine-table');
+    const pair = (await within(table).findByRole('link', { name: PAIR })).closest('tr')!;
+    await waitFor(() => expect(pair).toHaveTextContent('central1-baremetal-04'));
+    expect(within(table).getAllByText('central1-baremetal-04')).toHaveLength(1);
+    expect(within(pair).getAllByTestId('fleet-plugin-machine-state')).toHaveLength(1);
+    expect(within(pair).queryByTestId('fleet-plugin-capacity-state')).toBeNull();
+    expect(within(table).queryByTestId('fleet-plugin-create-machine')).toBeNull();
+  });
+
+  it('searches and filters the merged rows: a server without a Machine by its name and its capacity state', async () => {
+    renderPage(page(BRAVO));
+    const table = await screen.findByTestId('fleet-plugin-machine-table');
+    await within(table).findByTestId('fleet-plugin-create-machine');
+    const search = screen.getByPlaceholderText('Search Machines');
+    fireEvent.change(search, { target: { value: 'central1-baremetal-04' } });
+    await waitFor(() => expect(rows(table)).toHaveLength(1));
+    expect(within(rows(table)[0]).getByTestId('fleet-plugin-create-machine')).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: '' } });
+    await waitFor(() => expect(rows(table).length).toBeGreaterThan(1));
+    fireEvent.click(within(openSelect(screen.getByRole('combobox', { name: 'State' }))).getByRole('option', { name: 'Reserved' }));
+    await waitFor(() => expect(rows(table).every((row) => within(row).queryByTestId('fleet-plugin-capacity-state')?.textContent === 'Reserved')).toBe(true));
+    expect(rows(table).map((row) => row.querySelector('td:nth-child(3)')?.textContent)).toContain('central1-baremetal-04');
+    expect(within(table).queryByTestId('fleet-plugin-machine-link')).toBeNull();
+    // Machines still filter by their own state.
+    fireEvent.click(within(openSelect(screen.getByRole('combobox', { name: 'State' }))).getByRole('option', { name: 'Running' }));
+    await waitFor(() => expect(within(table).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent)).toEqual(['app-01']));
+    expect(rows(table)).toHaveLength(1);
   });
 });

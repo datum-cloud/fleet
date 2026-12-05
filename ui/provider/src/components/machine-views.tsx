@@ -1,23 +1,22 @@
-import { MachineStateText, MachineTable, nextHref, ProjectLink, ProjectScope, ServerLink, UnreadableText, useMachineHref, usePluginBase } from './machine-table';
+import { MachineStateText, MachineTable, nextHref, ProjectLink, ProjectScope, ServerLink, UnreadableText, usePluginBase } from './machine-table';
 import { AssignmentStatusBadge } from './assignment-table';
 import { CreateMachineDialog } from './create-machine-dialog';
-import { MakeUsable, type ReservationFix } from './make-usable';
+import { MakeUsable } from './make-usable';
 import { ResultNote, useResult } from './result-note';
-import { CapacityStateBadge, StatePopover } from './state-popover';
-import { capacityState, isReservedFor, projectRef, sameConsumer, type CapacityStateView } from '../lib/capacity-state';
+import { StatePopover } from './state-popover';
 import { capacityHref, machinesHref, offeringHref, projectMachinesHref } from '../lib/links';
 import { applicableAssignments, conditionLabel, grantFor, MACHINE_REASON, reasonWords, type MachineState, type NextStep } from '../lib/machine-state';
 import { readFailure } from '../lib/failure';
-import { shortAge, type MachineRow, type MachinesView, type ServerRef } from '../lib/machines';
+import { shortAge, type MachineRow, type MachinesView } from '../lib/machines';
 import { assignmentStatus, holdsByReservation } from '../lib/offerings';
-import { existingMachine, machineTarget, stepProfile, type MachineTarget } from '../lib/reserved-machine';
-import { reservationFix, stepOffering } from '../lib/reserved-offering';
+import { projectRows, type HeldServer } from '../lib/project-rows';
+import type { MachineTarget } from '../lib/reserved-machine';
 import type { MachineCapacity } from '../types';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@datum-cloud/datum-ui/table';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { Button } from '@datum-cloud/datum-ui/button';
-import { useContext, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
 import { RefreshCw, SquareArrowOutUpRight } from 'lucide-react';
 import { Link } from 'react-router';
 import './machines.css';
@@ -191,57 +190,6 @@ export function MachineDetail({ view, project, namespace, name }: { view: Machin
   );
 }
 
-interface HeldServer {
-  key: string;
-  server: ServerRef;
-  /** Reserved for the project, which cannot use it: what would let it, or why nothing would. */
-  fix?: ReservationFix;
-  /** The Capacity tab's state, with the Machine bound to the server. */
-  state?: CapacityStateView;
-  machine?: { namespace: string; name: string };
-  /** Reserved and usable with no Machine bound or waiting: what Create Machine makes. */
-  create?: MachineTarget;
-  /** The Machine to create once Make usable has written the offering. */
-  afterFix?: MachineTarget;
-}
-
-/** The servers reserved for the project or bound to its Machines. */
-function heldServers(view: MachinesView, project: string): HeldServer[] {
-  const byKey = new Map<string, HeldServer>();
-  // view.capacities are already joined to their allocations.
-  const stateOf = (capacity?: MachineCapacity) => capacity && capacityState(capacity, { projectLabel: view.projectLabel });
-  // The project's Machines, when they were read, show one already waiting on a reserved server's class.
-  const read = view.projects.find((p) => p.project === project);
-  for (const capacity of view.capacities ?? []) {
-    if (!isReservedFor(capacity, project)) continue;
-    const key = `${capacity.namespace ?? ''}/${capacity.name}`;
-    const server = view.serverFor(capacity);
-    const fix = reservationFix(capacity, project, view.offerings, view.assignments, view.profiles);
-    const fixOffering = fix && stepOffering(fix);
-    const fixProfile = fix && stepProfile(fix, view.profiles, capacity.hardware);
-    const target = view.allocations && read && machineTarget({ ...capacity, label: server.label }, view.offerings, view.profiles);
-    const offering = target && view.offerings?.find((o) => o.name === target.offering);
-    const waiting = target && offering && read?.machines && existingMachine({ capacity, project, offering, machines: read.machines, capacities: view.capacities ?? [], allocations: view.allocations ?? [] });
-    byKey.set(key, {
-      key,
-      server,
-      state: stateOf(capacity),
-      fix,
-      create: target && (read?.error || (offering && !waiting)) ? target : undefined,
-      afterFix: fixOffering && fixProfile ? { project, capacity, label: server.label, offering: fixOffering, profile: fixProfile } : undefined,
-    });
-  }
-  for (const allocation of view.allocations ?? []) {
-    if (allocation.status?.phase === 'Released' || !sameConsumer(allocation.spec.consumerRef, projectRef(project))) continue;
-    const ref = allocation.spec.machineCapacityRef;
-    const key = `${ref.namespace}/${ref.name}`;
-    const capacity = view.capacities?.find((c) => c.name === ref.name && c.namespace === ref.namespace);
-    const existing = byKey.get(key);
-    byKey.set(key, { ...existing, key, server: existing?.server ?? view.serverFor(capacity, allocation), state: existing?.state ?? stateOf(capacity), machine: allocation.spec.machineRef });
-  }
-  return [...byKey.values()].sort((a, b) => a.server.label.localeCompare(b.server.label));
-}
-
 /**
  * One row per offering that applies to the project, with what it grants
  * now: assignments add up, so a Suspended direct assignment takes nothing
@@ -350,59 +298,39 @@ function ProjectOfferings({ view, project }: { view: MachinesView; project: stri
 
 const scope = (a: { audience: { kind: string } }) => (a.audience.kind === 'all' ? 'all consumer projects' : 'this project');
 
-function ProjectServers({ view, project }: { view: MachinesView; project: string }) {
-  const base = usePluginBase();
-  const href = useMachineHref();
-  const servers = useMemo(() => heldServers(view, project), [view, project]);
+/** The project's Machines and held servers, one row per Machine and server pair. */
+function ProjectMachineTable({ view, project }: { view: MachinesView; project: string }) {
+  const rows = useMemo(() => projectRows(view, project), [view, project]);
   const { result, show, clear } = useResult();
   const [creating, setCreating] = useState<{ target: MachineTarget; auto?: boolean }>();
   const label = view.projectLabel(project);
-  if (servers.length === 0) return <Text as="p" textColor="muted" data-testid="fleet-plugin-project-no-servers">None</Text>;
+  const action = useCallback(
+    ({ server, fix, create, afterFix }: HeldServer) =>
+      create ? (
+        <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link fleet-create-machine" data-testid="fleet-plugin-create-machine" onClick={() => { clear(); setCreating({ target: create }); }}>
+          Create Machine
+        </Button>
+      ) : fix && server.capacity ? (
+        <MakeUsable fix={fix} project={label} capacity={server.capacity} onDone={show} onUsable={afterFix && (() => setCreating({ target: afterFix, auto: true }))} />
+      ) : null,
+    [clear, show, label]
+  );
   return (
-    <div className="fleet-machines-dense">
+    <>
       <ResultNote result={result} onDismiss={clear} />
       <CreateMachineDialog target={creating?.target} auto={creating?.auto} onClose={() => setCreating(undefined)} onDone={show} />
-      <Table aria-label="Servers" data-testid="fleet-plugin-project-servers">
-        <TableHeader>
-          <TableRow><TableHead>Server</TableHead><TableHead>State</TableHead><TableHead>Machine</TableHead><TableHead>Pool</TableHead></TableRow>
-        </TableHeader>
-        <TableBody>
-          {servers.map(({ key, server, state, machine, fix, create, afterFix }) => (
-            <TableRow key={key}>
-              <TableCell>
-                <span className="fleet-name-cell">
-                  <ServerLink server={server} base={base} />
-                  {fix && server.capacity && <MakeUsable fix={fix} project={label} capacity={server.capacity} onDone={show} onUsable={afterFix && (() => setCreating({ target: afterFix, auto: true }))} />}
-                </span>
-              </TableCell>
-              <TableCell>{state ? <CapacityStateBadge state={state} /> : '—'}</TableCell>
-              <TableCell>
-                {machine ? <Link className="fleet-link" to={href(project, machine.namespace, machine.name)}>{machine.name}</Link>
-                  : create ? (
-                    <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link fleet-create-machine" data-testid="fleet-plugin-create-machine" onClick={() => { clear(); setCreating({ target: create }); }}>
-                      Create Machine
-                    </Button>
-                  ) : '—'}
-              </TableCell>
-              <TableCell>
-                {server.capacity?.pool ? <Link className="fleet-link" to={capacityHref(base, server.capacity.pool)}>{server.capacity.pool}</Link> : '—'}
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
+      <MachineTable rows={rows} projects={view.projects.map((p) => p.project)} project={project} projectLabel={view.projectLabel} action={action} />
+    </>
   );
 }
 
-/** What one consumer project has: its offerings, its servers and its Machines. */
+/** What one consumer project has: its offerings, and its Machines with their servers. */
 export function ProjectView({ view, project }: { view: MachinesView; project: string }) {
   const base = usePluginBase();
   // On the project's own page the host shows the project's name and navigation.
   const scoped = useContext(ProjectScope);
   const label = view.projectLabel(project);
   const read = view.projects.find((p) => p.project === project);
-  const rows = view.rows.filter((r) => r.project === project);
   return (
     <article className="flex flex-col gap-5" data-testid="fleet-plugin-project-view" aria-labelledby={scoped ? undefined : 'fleet-project-title'} aria-label={scoped ? label : undefined}>
       {!scoped && <div className="flex flex-col gap-1">
@@ -425,17 +353,9 @@ export function ProjectView({ view, project }: { view: MachinesView; project: st
         <h3 id="fleet-project-offerings">Offerings</h3>
         <ProjectOfferings view={view} project={project} />
       </section>
-      <section className="fleet-machines-section" aria-labelledby="fleet-project-servers">
-        <h3 id="fleet-project-servers">Servers</h3>
-        <ProjectServers view={view} project={project} />
-      </section>
       <section className="fleet-machines-section" aria-labelledby="fleet-project-machines">
         <h3 id="fleet-project-machines">Machines</h3>
-        {read?.error ? (
-          <p><UnreadableText error={read.error} /></p>
-        ) : (
-          <MachineTable rows={rows} projects={view.projects.map((p) => p.project)} project={project} projectLabel={view.projectLabel} />
-        )}
+        <ProjectMachineTable view={view} project={project} />
       </section>
     </article>
   );

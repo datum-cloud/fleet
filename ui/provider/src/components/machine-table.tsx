@@ -3,19 +3,20 @@ import { FieldSelect } from './field-select';
 import { ApiError } from '../lib/api';
 import { readFailure } from '../lib/failure';
 import { STATE_KIND_LABEL, type MachineState, type MachineStateKind, type NextStep } from '../lib/machine-state';
-import { StatePopover } from './state-popover';
-import { shortAge, type MachineRow, type ServerRef } from '../lib/machines';
+import { CapacityStateBadge, StatePopover } from './state-popover';
+import { shortAge, type ServerRef } from '../lib/machines';
+import type { HeldServer, ProjectRow } from '../lib/project-rows';
 import { capacityHref, deviceHref, machineHref, machinesHref, offeringHref, profilesHref, projectHref, projectMachineHref, unregisteredServersHref } from '../lib/links';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { DataTable, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import type { ColumnDef } from '@tanstack/react-table';
-import { createContext, useContext, useMemo } from 'react';
+import { createContext, useContext, useMemo, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import './machines.css';
 
-type MachineColumn = ColumnDef<DataTableFeatures, MachineRow, unknown>;
+type MachineColumn = ColumnDef<DataTableFeatures, ProjectRow, unknown>;
 /** The state filter's value for a project whose Machines could not be read. */
 export const UNREADABLE = 'Unreadable';
 
@@ -112,36 +113,50 @@ export function ProjectLink({ project, label, base }: { project: string; label: 
   );
 }
 
-function matchesSearch(row: MachineRow, search: string): boolean {
+function matchesSearch(row: ProjectRow, search: string): boolean {
   const needle = search.trim().toLowerCase();
   if (!needle) return true;
-  return [row.name, row.namespace, row.project, row.projectLabel, row.state?.label, row.server?.label, row.server?.device, row.offering, row.offeringLabel, row.profile]
+  return [row.name, row.namespace, row.project, row.projectLabel, row.state?.label ?? row.held?.state?.label, row.server?.label, row.server?.device, row.offering, row.offeringLabel, row.profile]
     .filter(Boolean)
     .join(' ')
     .toLowerCase()
     .includes(needle);
 }
 
-function columns(base: string, showProject: boolean, href: MachineHref): MachineColumn[] {
+/** What a held server offers in a project's list: Create Machine or Make usable. */
+export type HeldAction = (held: HeldServer) => ReactNode;
+
+function MachineName({ project, namespace, name, href }: { project: string; namespace: string; name: string; href: MachineHref }) {
+  return (
+    <Tooltip message={`${namespace}/${name}`} hidden={namespace === 'default'}>
+      <Link className="fleet-link" to={href(project, namespace, name)} data-testid="fleet-plugin-machine-link">{name}</Link>
+    </Tooltip>
+  );
+}
+
+function columns(base: string, showProject: boolean, href: MachineHref, action?: HeldAction): MachineColumn[] {
   const all: (MachineColumn | false)[] = [
     {
       id: 'name',
-      accessorFn: (row) => row.name ?? '',
+      // A server without a Machine sorts by the server's name, which its Machine would take.
+      accessorFn: (row) => row.name ?? row.server?.label ?? '',
       header: 'Machine',
-      cell: ({ row: { original: row } }) =>
-        row.name ? (
-          <Tooltip message={`${row.namespace}/${row.name}`} hidden={row.namespace === 'default'}>
-            <Link className="fleet-link" to={href(row.project, row.namespace!, row.name)} data-testid="fleet-plugin-machine-link">{row.name}</Link>
-          </Tooltip>
-        ) : (
-          <Muted>—</Muted>
-        ),
+      cell: ({ row: { original: row } }) => {
+        if (row.name) return <MachineName project={row.project} namespace={row.namespace!} name={row.name} href={href} />;
+        // An allocation names the server's Machine, which the project's read does not show.
+        if (row.held?.machine) return <MachineName project={row.project} namespace={row.held.machine.namespace} name={row.held.machine.name} href={href} />;
+        return (row.held && action?.(row.held)) || <Muted>—</Muted>;
+      },
     },
     {
       id: 'state',
-      accessorFn: (row) => row.state?.short ?? UNREADABLE,
+      accessorFn: (row) => row.state?.short ?? row.held?.state?.label ?? UNREADABLE,
       header: 'State',
-      cell: ({ row: { original: row } }) => (row.unreadable ? <UnreadableText error={row.unreadable} /> : row.state && <MachineStateText state={row.state} />),
+      cell: ({ row: { original: row } }) =>
+        row.unreadable ? <UnreadableText error={row.unreadable} />
+          : row.state ? <MachineStateText state={row.state} />
+            : row.held?.state ? <CapacityStateBadge state={row.held.state} />
+              : <Muted>—</Muted>,
     },
     showProject && {
       id: 'project',
@@ -152,7 +167,12 @@ function columns(base: string, showProject: boolean, href: MachineHref): Machine
     {
       id: 'server',
       header: 'Server',
-      cell: ({ row: { original: row } }) => (row.server ? <ServerLink server={row.server} base={base} /> : <Muted>—</Muted>),
+      cell: ({ row: { original: row } }) => {
+        if (!row.server) return <Muted>—</Muted>;
+        // With its Machine beside it, a held server's Make usable sits with the server.
+        const extra = row.name && row.held && action?.(row.held);
+        return extra ? <span className="fleet-name-cell"><ServerLink server={row.server} base={base} />{extra}</span> : <ServerLink server={row.server} base={base} />;
+      },
     },
     {
       id: 'offering',
@@ -183,16 +203,23 @@ function columns(base: string, showProject: boolean, href: MachineHref): Machine
   return all.filter((column): column is MachineColumn => !!column);
 }
 
-export function stateKey(row: MachineRow): string {
-  return row.unreadable ? UNREADABLE : row.state!.kind;
+/** The state filter's prefix for a server without a Machine, before its capacity state's label. */
+const SERVER_STATE = 'server:';
+
+export function stateKey(row: ProjectRow): string {
+  if (row.unreadable) return UNREADABLE;
+  if (row.state) return row.state.kind;
+  return `${SERVER_STATE}${row.held?.state?.label ?? '—'}`;
 }
 
 /**
- * Every Machine of the rows given, searchable by Machine, project and
+ * Every Machine of the rows given, searchable by Machine, server, project and
  * organization, and filterable by project and state. The project filter
- * opens the project's view; the state filter is kept in the URL.
+ * opens the project's view; the state filter is kept in the URL. A
+ * project's rows also carry its held servers, with `action` for those
+ * without a Machine.
  */
-export function MachineTable({ rows, projects, project, projectLabel }: { rows: MachineRow[]; projects: string[]; project?: string; projectLabel: (name: string) => string }) {
+export function MachineTable({ rows, projects, project, projectLabel, action }: { rows: ProjectRow[]; projects: string[]; project?: string; projectLabel: (name: string) => string; action?: HeldAction }) {
   const base = usePluginBase();
   const href = useMachineHref();
   const scoped = useContext(ProjectScope);
@@ -200,9 +227,9 @@ export function MachineTable({ rows, projects, project, projectLabel }: { rows: 
   const [params, setParams] = useSearchParams();
   const state = params.get('state') ?? '';
   const shown = useMemo(() => (state ? rows.filter((row) => stateKey(row) === state) : rows), [rows, state]);
-  const definitions = useMemo(() => columns(base, !project, href), [base, project, href]);
+  const definitions = useMemo(() => columns(base, !project, href, action), [base, project, href, action]);
   const kinds = useMemo(() => [...new Set(rows.map(stateKey))].sort(), [rows]);
-  const label = (kind: string): string | undefined => (kind === UNREADABLE ? UNREADABLE : STATE_KIND_LABEL[kind as MachineStateKind]);
+  const label = (kind: string): string | undefined => (kind === UNREADABLE ? UNREADABLE : kind.startsWith(SERVER_STATE) ? kind.slice(SERVER_STATE.length) : STATE_KIND_LABEL[kind as MachineStateKind]);
   const clearState = () => setParams((current) => { const next = new URLSearchParams(current); next.delete('state'); return next; });
   const projectOptions = useMemo(
     () => projects.map((name) => ({ value: name, label: projectLabel(name) })).sort((a, b) => a.label.localeCompare(b.label)),
@@ -240,7 +267,7 @@ export function MachineTable({ rows, projects, project, projectLabel }: { rows: 
           emptyMessage={
             state ? (
               <div className="flex flex-col items-center gap-2 py-8" data-testid="fleet-plugin-machine-no-match">
-                <Text as="p" textColor="muted">No Machines are {(label(state) ?? state).toLowerCase()}.</Text>
+                <Text as="p" textColor="muted">No {state.startsWith(SERVER_STATE) ? 'servers' : 'Machines'} are {(label(state) ?? state).toLowerCase()}.</Text>
                 <Button type="secondary" theme="outline" size="small" htmlType="button" onClick={clearState}>Clear filter</Button>
               </div>
             ) : (

@@ -72,7 +72,7 @@ Operations in the navigation. The page has these tabs:
   offering with a fitting profile) shows **Make usable**, which writes that
   offering and then creates the Machine the same way; when nothing would
   help, a warning says why. **Create Machine** is also in the row menu, and
-  in the project view's Servers table, of a reserved server with no Machine
+  in the project view's Machines table, of a reserved server with no Machine
   bound or waiting. Every write says
   what it did in one line above the table; failures stay in the dialog. The table shows the project
   each capacity is reserved for and the Machine bound to it, read from the
@@ -103,9 +103,12 @@ Operations in the navigation. The page has these tabs:
   with no Machines offers to clear the filter. `?project=<name>` is a
   project's view: its offerings with the class name the customer uses and
   how each is held (assignments, or a reservation for a reserved-only
-  offering, which needs no assignment), the servers reserved
-  for or held by it (each in the Capacity tab's state words), and its
-  Machines; an icon in its header opens the project's own Bare Metal page
+  offering, which needs no assignment), and one Machines table with a row
+  per Machine and server pair: a Machine bound to a server is one row, a
+  server reserved for the project with no Machine has the Machine side empty
+  (Create Machine or Make usable in its place) and the server's Capacity
+  state, and a Machine with no server has the server side empty. Search and
+  the state filter cover those server rows too; an icon in its header opens the project's own Bare Metal page
   (below). Adding `&namespace=&machine=` opens one
   Machine: state and the next step, project, offering, profile, server,
   capacity pool, allocation, power with when it was observed, and its

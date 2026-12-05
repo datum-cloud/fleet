@@ -8,7 +8,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { openSelect } from '../test/field-select';
+import { openSelect, selectOptions } from '../test/field-select';
 
 const BASE = '/plugins/metal-datumapis-com';
 const MACHINES = `${BASE}/machines`;
@@ -161,6 +161,19 @@ describe('MachineList', () => {
     expect(tab).toHaveAttribute('data-state', 'active');
     expect(screen.getAllByRole('tab').map((t) => t.textContent?.replace(/\d|\+|\?/g, ''))).toEqual(['Capacity', 'Machines', 'Profiles', 'Offerings', 'Inventory', 'Catalog']);
     await waitFor(() => expect(tab).toHaveTextContent('Machines7+'));
+  });
+
+  it('lists Machines alone, without the servers reserved for projects', async () => {
+    renderPage();
+    const table = await screen.findByTestId('fleet-plugin-machine-table');
+    await waitFor(() => expect(within(table).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent).sort()).toEqual(['app-01', 'batch-01', 'cache-01', 'db-01', 'old-01', 'render-01', 'web-01']));
+    // The unreadable project's row besides the Machines; no reserved server is a row.
+    expect(within(table).getAllByRole('row')).toHaveLength(9);
+    expect(table).not.toHaveTextContent('central1-baremetal-04');
+    expect(table).not.toHaveTextContent('edge1-baremetal-02');
+    expect(within(table).queryByTestId('fleet-plugin-capacity-state')).toBeNull();
+    expect(within(table).queryByTestId('fleet-plugin-create-machine')).toBeNull();
+    expect(selectOptions(screen.getByRole('combobox', { name: 'State' })).map((o) => o.text)).not.toContain('Reserved');
   });
 
   it('lists every Machine with its project, state in staff words, server, offering and profile', async () => {
@@ -338,7 +351,7 @@ describe('Machine detail', () => {
 });
 
 describe('Project view', () => {
-  it('shows the project, its offerings, the servers it holds and its Machines', async () => {
+  it('shows the project, its offerings, and its Machines with the servers it holds, one row per pair', async () => {
     renderPage(`${MACHINES}?project=example-project-alpha`);
     const view = await screen.findByTestId('fleet-plugin-project-view');
     await waitFor(() => expect(within(view).getByRole('heading', { level: 2 })).toHaveTextContent('Example Org / Alpha'));
@@ -349,18 +362,29 @@ describe('Project view', () => {
     // The project's own Bare Metal page in the staff portal, outside the Bare Metal section.
     expect(within(view).getByTestId('fleet-plugin-project-portal')).toHaveAttribute('href', `/customers/projects/example-project-alpha${BASE}`);
     expect(within(view).getByTestId('fleet-plugin-project-portal')).toHaveAccessibleName('Customer project page for Example Org / Alpha');
-    const servers = await within(view).findByTestId('fleet-plugin-project-servers');
-    // The server it holds and the one reserved for it, each in the Capacity tab's words.
-    const stateOf = (name: string) => within(within(servers).getByText(name, { exact: false }).closest('tr')!).getByTestId('fleet-plugin-capacity-state');
-    await waitFor(() => expect(stateOf('Compute a01-01')).toHaveAttribute('data-state', 'in-use'));
-    expect(stateOf('Compute a01-01').getAttribute('aria-label')).toMatch(/^In use: Used by web-01 in Example Org \/ Alpha; /);
-    expect(stateOf('edge1-baremetal-02')).toHaveAttribute('aria-label', 'Reserved: Only Example Org / Alpha can use this server.');
-    // The deleted old-01's server, still being wiped, reads as releasing.
-    expect(stateOf('central1-baremetal-08')).toHaveAttribute('data-state', 'releasing');
-    expect(within(servers).getByRole('link', { name: 'web-01' })).toHaveAttribute('href', `${MACHINES}?project=example-project-alpha&namespace=default&machine=web-01`);
+    expect(within(view).queryByTestId('fleet-plugin-project-servers')).toBeNull();
     const table = within(view).getByTestId('fleet-plugin-machine-table');
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual([
+      expect.stringMatching(/^Machine/), expect.stringMatching(/^State/), expect.stringMatching(/^Server/), expect.stringMatching(/^Offering/), expect.stringMatching(/^Profile/), expect.stringMatching(/^Age/),
+    ]);
+    // Machines and the server reserved for the project with none, ordered by Machine or server name.
+    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(5));
     expect(within(table).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent)).toEqual(['batch-01', 'old-01', 'web-01']);
-    expect(within(table).queryByRole('columnheader', { name: /Project/ })).toBeNull();
+    // A Machine and its server (here on a shared offering) are one row, with the Machine's state alone.
+    const web = machineRow(table, 'web-01');
+    await waitFor(() => expect(within(web).getByRole('link', { name: 'Compute a01-01' })).toBeInTheDocument());
+    expect(within(web).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^Running$/);
+    expect(within(web).queryByTestId('fleet-plugin-capacity-state')).toBeNull();
+    expect(within(table).getAllByText('Compute a01-01')).toHaveLength(1);
+    expect(within(machineRow(table, 'old-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Release not confirmed');
+    expect(within(machineRow(table, 'old-01')).getByText('central1-baremetal-08')).toBeInTheDocument();
+    // A Machine with no server has the server side empty.
+    expect(within(machineRow(table, 'batch-01')).getAllByRole('cell')[2]).toHaveTextContent(/^—$/);
+    // A server with no Machine shows its state in the Capacity tab's words.
+    const edge = within(table).getByText('edge1-baremetal-02').closest('tr')!;
+    expect(within(edge).getByTestId('fleet-plugin-capacity-state')).toHaveAttribute('aria-label', 'Reserved: Only Example Org / Alpha can use this server.');
+    expect(within(edge).queryByTestId('fleet-plugin-machine-link')).toBeNull();
+    expect(within(table).queryByRole('columnheader', { name: /Project|Pool/ })).toBeNull();
   });
 
   it('shows a suspended grant and an unreadable project without failing the page', async () => {
@@ -372,7 +396,6 @@ describe('Project view', () => {
     expect(within(gpu).getByTestId('fleet-plugin-project-grant')).toHaveTextContent(/^—$/);
     expect(within(gpu).getByTestId('fleet-plugin-project-grant')).toHaveAccessibleName(/^Nothing granted: No Active assignment grants a profile/);
     expect(gpu.textContent?.match(/Suspended/gi)).toHaveLength(1);
-    expect(screen.getByTestId('fleet-plugin-project-no-servers')).toHaveTextContent('None');
     unmount();
     renderPage(`${MACHINES}?project=example-project-delta`);
     const view = await screen.findByTestId('fleet-plugin-project-view');
@@ -448,7 +471,7 @@ describe('Project view: reserved-only offerings', () => {
       return original(input, init);
     });
     renderPage(`${MACHINES}?project=example-project-alpha`);
-    const servers = await screen.findByTestId('fleet-plugin-project-servers');
+    const servers = await screen.findByTestId('fleet-plugin-machine-table');
     const action = await within(servers).findByTestId('fleet-plugin-make-usable');
     expect(action.closest('tr')).toHaveTextContent('edge1-baremetal-02');
     fireEvent.click(action);

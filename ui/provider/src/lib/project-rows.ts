@@ -1,0 +1,92 @@
+// One project's Machines and servers as one list: a Machine and the server
+// it is bound to are one row, a server reserved for the project with no
+// Machine is a row of its own, and so is a Machine with no server.
+
+import { capacityState, isReservedFor, projectRef, sameConsumer, type CapacityStateView } from './capacity-state';
+import type { MachineRow, MachinesView, ServerRef } from './machines';
+import { existingMachine, machineTarget, stepProfile, type MachineTarget } from './reserved-machine';
+import { reservationFix, stepOffering } from './reserved-offering';
+import type { MachineCapacity } from '../types';
+
+/** A server reserved for the project, or bound to one of its Machines. */
+export interface HeldServer {
+  /** The capacity's namespace/name. */
+  key: string;
+  server: ServerRef;
+  /** Reserved for the project, which cannot use it: what would let it, or why nothing would. */
+  fix?: ReturnType<typeof reservationFix>;
+  /** The Capacity tab's state. */
+  state?: CapacityStateView;
+  /** The Machine an allocation binds to the server. */
+  machine?: { namespace: string; name: string };
+  /** Reserved and usable with no Machine bound or waiting: what Create Machine makes. */
+  create?: MachineTarget;
+  /** The Machine to create once Make usable has written the offering. */
+  afterFix?: MachineTarget;
+}
+
+/** A row of the project's list: a Machine, its server, or both. */
+export interface ProjectRow extends MachineRow {
+  held?: HeldServer;
+}
+
+/** The servers reserved for the project or bound to its Machines. */
+export function heldServers(view: MachinesView, project: string): HeldServer[] {
+  const byKey = new Map<string, HeldServer>();
+  // view.capacities are already joined to their allocations.
+  const stateOf = (capacity?: MachineCapacity) => capacity && capacityState(capacity, { projectLabel: view.projectLabel });
+  // The project's Machines, when they were read, show one already waiting on a reserved server's class.
+  const read = view.projects.find((p) => p.project === project);
+  for (const capacity of view.capacities ?? []) {
+    if (!isReservedFor(capacity, project)) continue;
+    const key = `${capacity.namespace ?? ''}/${capacity.name}`;
+    const server = view.serverFor(capacity);
+    const fix = reservationFix(capacity, project, view.offerings, view.assignments, view.profiles);
+    const fixOffering = fix && stepOffering(fix);
+    const fixProfile = fix && stepProfile(fix, view.profiles, capacity.hardware);
+    const target = view.allocations && read && machineTarget({ ...capacity, label: server.label }, view.offerings, view.profiles);
+    const offering = target && view.offerings?.find((o) => o.name === target.offering);
+    const waiting = target && offering && read?.machines && existingMachine({ capacity, project, offering, machines: read.machines, capacities: view.capacities ?? [], allocations: view.allocations ?? [] });
+    byKey.set(key, {
+      key,
+      server,
+      state: stateOf(capacity),
+      fix,
+      create: target && (read?.error || (offering && !waiting)) ? target : undefined,
+      afterFix: fixOffering && fixProfile ? { project, capacity, label: server.label, offering: fixOffering, profile: fixProfile } : undefined,
+    });
+  }
+  for (const allocation of view.allocations ?? []) {
+    if (allocation.status?.phase === 'Released' || !sameConsumer(allocation.spec.consumerRef, projectRef(project))) continue;
+    const ref = allocation.spec.machineCapacityRef;
+    const key = `${ref.namespace}/${ref.name}`;
+    const capacity = view.capacities?.find((c) => c.name === ref.name && c.namespace === ref.namespace);
+    const existing = byKey.get(key);
+    byKey.set(key, { ...existing, key, server: existing?.server ?? view.serverFor(capacity, allocation), state: existing?.state ?? stateOf(capacity), machine: allocation.spec.machineRef });
+  }
+  return [...byKey.values()];
+}
+
+/**
+ * The project's rows: each of its Machines, joined to the held server it is
+ * bound to, and each held server no Machine read is bound to.
+ */
+export function projectRows(view: MachinesView, project: string): ProjectRow[] {
+  const machines = view.rows.filter((r) => r.project === project);
+  const label = view.projectLabel(project);
+  const rows: ProjectRow[] = machines.map((row) => ({ ...row }));
+  for (const held of heldServers(view, project)) {
+    const row = rows.find((r) => {
+      if (!r.name || r.held) return false;
+      const ref = r.state?.allocation?.spec.machineCapacityRef;
+      if (ref) return `${ref.namespace}/${ref.name}` === held.key;
+      return !!held.machine && held.machine.namespace === r.namespace && held.machine.name === r.name;
+    });
+    if (row) {
+      row.held = held;
+      continue;
+    }
+    rows.push({ key: `${project}/server/${held.key}`, project, projectLabel: label, server: held.server, held });
+  }
+  return rows;
+}

@@ -1652,15 +1652,25 @@ The result line says "Reserved <server> for <project> and created Machine
 <name>." If the Machine cannot be created (denied, class not published in
 time, no Location) the reservation is kept, and the line says why and offers
 **Create Machine**, which opens the same step in its own dialog. Create
-Machine is also in the Capacity row menu and the project view's Servers table
-for a reserved, usable server with no Machine bound or waiting; Make usable
+Machine is also in the Capacity row menu and, in the project view's Machines
+table, in the Machine column of a reserved, usable server with no Machine
+bound or waiting; Make usable
 continues into it on its own.
+
+A project's view lists its Machines and servers in one table, since a
+reservation now creates the Machine and separate Servers and Machines tables
+showed the same pair twice. A Machine and the server it is bound to are one
+row with the Machine's state; a server reserved for the project with no
+Machine is a row with its Capacity state and the Machine side empty; a
+Machine with no server has the server side empty. The state filter names
+those server rows by their Capacity state. The all-projects Machines tab
+lists Machines only.
 
 A server reserved for a project that cannot use it (no reserved-only offering
 with a fitting profile and no Active assignment of an ordinary offering that
 sells it to the project) shows **Make usable** beside the project, in the
-Capacity table and the project's held servers. It writes the same offering
-step without a confirmation, since the offering grants only the reservation
+Capacity table and the project view's row for the server. It writes the
+same offering step without a confirmation, since the offering grants only the reservation
 holder; its tooltip says what it writes. When no write would help, a "Not
 usable" popover gives the reason instead.
 
