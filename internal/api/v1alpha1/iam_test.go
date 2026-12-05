@@ -97,3 +97,36 @@ func TestCustomersCannotWriteImagesOrReadPublications(t *testing.T) {
 		t.Error("the Fleet provider cannot read publication records")
 	}
 }
+
+// TestOnlyTheProviderReservesAndOnlyFleetReleases: the provider role writes
+// MachineCapacity, so it sets a reservation and its release policy; the
+// Fleet controller reads capacity and writes allocation status, which a
+// reclaim needs; no customer role writes either, so a customer can neither
+// cause nor block a reclaim.
+func TestOnlyTheProviderReservesAndOnlyFleetReleases(t *testing.T) {
+	all := roles(t)
+	for _, name := range []string{"metal.datumapis.com-viewer", "metal.datumapis.com-claimant", "metal.datumapis.com-consumer"} {
+		permissions, ok := all[name]
+		if !ok {
+			t.Fatalf("role %s is missing", name)
+		}
+		for _, permission := range permissions {
+			for _, resource := range []string{"machinecapacities", "machineallocations"} {
+				verb, ok := strings.CutPrefix(permission, "metal.datumapis.com/"+resource+".")
+				if ok && !slices.Contains([]string{"list", "get", "watch"}, verb) {
+					t.Errorf("%s holds %s", name, permission)
+				}
+			}
+		}
+	}
+	for role, wanted := range map[string][]string{
+		"metal.datumapis.com-provider":   {"metal.datumapis.com/machinecapacities.update", "metal.datumapis.com/machinecapacities.patch"},
+		"metal.datumapis.com-controller": {"metal.datumapis.com/machinecapacities.get", "metal.datumapis.com/machinecapacities.watch", "metal.datumapis.com/machineallocations.updateStatus"},
+	} {
+		for _, permission := range wanted {
+			if !slices.Contains(all[role], permission) {
+				t.Errorf("%s lacks %s", role, permission)
+			}
+		}
+	}
+}

@@ -201,13 +201,14 @@ func marked(object *metav1.PartialObjectMetadata) bool {
 	return false
 }
 
-const mutationDisabled = "registered capacity changes only its allocation policy, cleaning policy and pool label; registration annotations cannot be added, changed or removed"
+const mutationDisabled = "registered capacity changes only its allocation policy, cleaning policy, pool label, reservation and reservation release policy; registration annotations cannot be added, changed or removed"
 
 // evaluateUpdate admits an update of registered capacity that changes only
-// the allocation policy, the cleaning policy reference, the pool label and
-// the reservation. While the capacity is Enabled, the only change is to
-// Disabled or to its reservation, which changes who may be allocated the
-// server and nothing about the server. Enabling
+// the allocation policy, the cleaning policy reference, the pool label, the
+// reservation and the reservation release policy. While the capacity is
+// Enabled, the only change is to Disabled or to its reservation and its
+// release policy, which change who may hold the server and nothing about
+// the server. Enabling
 // requires, at the time of the update, the caller's update permission, the
 // annotated Device incarnation Active, no duplicate identity in the provider
 // scope, a resolving cleaning policy and a pool label.
@@ -280,11 +281,11 @@ func (handler *Handler) evaluateUpdate(ctx context.Context, name string, request
 }
 
 // onlyStageTwoFields reports whether an update changes nothing but the
-// allocation policy, the cleaning policy reference, the pool label and the
-// reservation.
+// allocation policy, the cleaning policy reference, the pool label, the
+// reservation and the reservation release policy.
 func onlyStageTwoFields(previous, next metal.MachineCapacity) bool {
 	strip := func(capacity metal.MachineCapacity) metal.MachineCapacity {
-		capacity.Spec.AllocationPolicy, capacity.Spec.CleaningPolicyRef, capacity.Spec.ReservedFor = "", metal.LocalReference{}, nil
+		capacity.Spec.AllocationPolicy, capacity.Spec.CleaningPolicyRef, capacity.Spec.ReservedFor, capacity.Spec.ReservationReleasePolicy = "", metal.LocalReference{}, nil, ""
 		capacity.Status = metal.MachineCapacityStatus{}
 		labels := map[string]string{}
 		for key, value := range capacity.Labels {

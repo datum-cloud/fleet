@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -60,6 +61,7 @@ type stack struct {
 	t         *testing.T
 	ctx       context.Context
 	admin     client.Client
+	config    *rest.Config
 	allocator *allocation.Allocator
 	loop      *delivery.Loop
 	servers   fixture.Enrollment
@@ -107,7 +109,7 @@ func startStack(t *testing.T) *stack {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	s := &stack{t: t, ctx: ctx, admin: admin}
+	s := &stack{t: t, ctx: ctx, admin: admin, config: config}
 	s.create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: providerNamespace}})
 
 	store := site.NewStore(nil)

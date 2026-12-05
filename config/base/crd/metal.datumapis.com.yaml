@@ -204,6 +204,12 @@ spec:
                   apiGroup: {type: string}
                   kind: {type: string, minLength: 1}
                   name: {type: string, minLength: 1, maxLength: 253}
+              # What happens to a Machine bound through a reserved-only
+              # offering once reservedFor stops naming its consumer: Retain
+              # keeps it on the server, Reclaim releases the server. It sits
+              # beside reservedFor so it is still read after the reservation
+              # is cleared.
+              reservationReleasePolicy: {type: string, enum: [Retain, Reclaim], default: Retain}
           status:
             type: object
             properties:
@@ -580,7 +586,8 @@ spec:
               allocationOnly: {type: boolean}
               # Made through a reserved-only offering: until the allocation
               # holds its Device, the capacity must stay reserved for its
-              # consumer.
+              # consumer; after that the capacity's reservationReleasePolicy
+              # decides whether losing the reservation releases it.
               reservedOnly: {type: boolean}
               bootInterface: {type: string, minLength: 1, maxLength: 63}
               targetDisks:

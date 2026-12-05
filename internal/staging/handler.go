@@ -85,6 +85,11 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	if err != nil {
 		return manager.Outcome{RetryError: err}
 	}
+	// A reclaimed allocation is terminal and named for this Machine, so the
+	// Machine is never allocated again and keeps saying why.
+	if existing != nil && allocation.Reclaimed(existing) {
+		return h.reclaimed(ctx, &claim, existing)
+	}
 	allocate := allocation.Request{Machine: h.machine(&claim), Authority: authority}
 	if existing == nil {
 		// A new allocation is a new acquisition: it is checked against the
@@ -315,6 +320,33 @@ func (h Handler) allocationOnly(ctx context.Context, claim *fleetv1.Machine, rec
 			condition("Ready", metav1.ConditionFalse, claim.Generation, "AllocationOnly", "The server is bound. Fleet does not power it, install it or attach its network."),
 		},
 	}
+	status = preserveRequest(claim.Status, status)
+	if sameStatus(claim.Status, status) {
+		return manager.Outcome{}
+	}
+	claim.Status = status
+	return manager.Outcome{RetryError: h.Public.Status().Update(ctx, claim)}
+}
+
+// Messages of a Machine whose server the provider reclaimed.
+const (
+	reclaimingMessage = "The provider is taking this Machine's server back because its reservation was removed; this Machine will not be bound again."
+	reclaimedMessage  = "The provider took this Machine's server back when its reservation was removed; this Machine will not be bound again."
+)
+
+// reclaimed reports a Machine whose allocation the provider reclaimed: it
+// is no longer bound and holds no hardware. The Machine itself is left in
+// place for its owner to delete.
+func (h Handler) reclaimed(ctx context.Context, claim *fleetv1.Machine, record *fleetv1.MachineAllocation) manager.Outcome {
+	message := reclaimedMessage
+	if record.Status.Phase != fleetv1.AllocationReleased {
+		message = reclaimingMessage
+	}
+	status := fleetv1.MachineStatus{Phase: "Pending", Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: claim.Spec.LocationRef.Name}}, Conditions: []metav1.Condition{
+		condition("Accepted", metav1.ConditionTrue, claim.Generation, admissionReason, admissionMessage),
+		condition("Bound", metav1.ConditionFalse, claim.Generation, allocation.ReasonReclaimedByProvider, message),
+		condition("Ready", metav1.ConditionFalse, claim.Generation, allocation.ReasonReclaimedByProvider, message),
+	}}
 	status = preserveRequest(claim.Status, status)
 	if sameStatus(claim.Status, status) {
 		return manager.Outcome{}

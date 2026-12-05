@@ -355,6 +355,46 @@ func TestCapacityIsReservedForASupportedTenant(t *testing.T) {
 	}
 }
 
+// TestCapacityReservationReleasePolicyIsRetainOrReclaim: the reservation
+// release policy is optional, Retain by default, and only Retain or Reclaim.
+// It is valid with or without a reservation, so it can be set in the update
+// that clears one.
+func TestCapacityReservationReleasePolicyIsRetainOrReclaim(t *testing.T) {
+	crd := loadCRDs(t)["machinecapacities.metal.datumapis.com"]
+	policy := schemaProperty(t, crd, "spec").Properties["reservationReleasePolicy"]
+	if policy.Default == nil || string(policy.Default.Raw) != `"Retain"` {
+		t.Fatalf("reservationReleasePolicy default = %v, want Retain", policy.Default)
+	}
+	reserved := map[string]any{"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "consumer-example"}
+	for _, test := range []struct {
+		name     string
+		policy   any
+		reserved map[string]any
+		allowed  bool
+	}{
+		{"unset", nil, reserved, true},
+		{"Retain", ReservationReleaseRetain, reserved, true},
+		{"Reclaim", ReservationReleaseReclaim, reserved, true},
+		{"Reclaim with no reservation", ReservationReleaseReclaim, nil, true},
+		{"another value", "Delete", reserved, false},
+		{"empty", "", reserved, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			spec := map[string]any{"deviceRef": map[string]any{"name": "device"}, "allocationPolicy": "Disabled", "cleaningPolicyRef": map[string]any{"name": ""}, "reclaimPolicy": "Retain"}
+			if test.reserved != nil {
+				spec["reservedFor"] = test.reserved
+			}
+			if test.policy != nil {
+				spec["reservationReleasePolicy"] = test.policy
+			}
+			object := map[string]any{"apiVersion": "metal.datumapis.com/v1alpha1", "kind": "MachineCapacity", "metadata": map[string]any{"name": "record", "namespace": "default"}, "spec": spec}
+			if errs := validateObject(t, crd, object, nil); (len(errs) == 0) != test.allowed {
+				t.Fatalf("allowed = %v, errors: %v", len(errs) == 0, errs)
+			}
+		})
+	}
+}
+
 // TestMachineClassIsOnlyAPublishedView: a MachineClass names its publisher and
 // the provider offering it shows, and that source never changes. The
 // provider-side definition lives on the offering.

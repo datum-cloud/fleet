@@ -208,12 +208,36 @@ type MachineCapacitySpec struct {
 	DeviceRef         LocalReference `json:"deviceRef"`
 	AllocationPolicy  string         `json:"allocationPolicy"`
 	CleaningPolicyRef LocalReference `json:"cleaningPolicyRef"`
-	ReclaimPolicy     string         `json:"reclaimPolicy"`
+	// ReclaimPolicy is the asset's disposal policy, separate from consumer
+	// release. Retain is the only value.
+	ReclaimPolicy string `json:"reclaimPolicy"`
 	// ReservedFor dedicates the server to one consumer. Only that
 	// consumer's Machines are allocated it. The provider sets and clears
-	// it; it never moves a server an allocation already holds.
+	// it. A server an allocation already holds stays with it unless
+	// ReservationReleasePolicy is Reclaim.
 	ReservedFor *TypedReference `json:"reservedFor,omitempty"`
+	// ReservationReleasePolicy says what happens to a Machine bound through
+	// a reserved-only offering when ReservedFor stops naming its consumer,
+	// because the reservation was cleared or moved: Retain keeps the
+	// Machine on its server, Reclaim releases the server. It sits beside
+	// ReservedFor, not inside it, so it is still read once the reservation
+	// is cleared. Empty means Retain.
+	ReservationReleasePolicy string `json:"reservationReleasePolicy,omitempty"`
 }
+
+// Reservation release policies.
+const (
+	ReservationReleaseRetain  = "Retain"
+	ReservationReleaseReclaim = "Reclaim"
+)
+
+// ReclaimsOnReservationRelease reports whether a server bound through a
+// reserved-only offering is taken back once the reservation no longer names
+// its consumer.
+func (s MachineCapacitySpec) ReclaimsOnReservationRelease() bool {
+	return s.ReservationReleasePolicy == ReservationReleaseReclaim
+}
+
 type MachineCapacityStatus struct {
 	Hardware   Hardware           `json:"hardware,omitempty"`
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
@@ -508,7 +532,9 @@ type MachineAllocationSpec struct {
 	AllocationOnly bool `json:"allocationOnly,omitempty"`
 	// ReservedOnly marks an allocation made through a reserved-only
 	// offering. Until it holds its Device, the capacity must stay reserved
-	// for its consumer, or the allocation is withdrawn.
+	// for its consumer, or the allocation is withdrawn. Once it holds it,
+	// the capacity's ReservationReleasePolicy decides whether losing the
+	// reservation releases it.
 	ReservedOnly bool `json:"reservedOnly,omitempty"`
 }
 

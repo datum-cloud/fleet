@@ -94,6 +94,22 @@ func TestOnlyTheStageTwoFieldsChange(t *testing.T) {
 			if response := handler.Handle(context.Background(), update(t, device, reserved, state)); !response.Allowed {
 				t.Fatalf("clearing a reservation was denied: %+v", response.Result)
 			}
+			// The release policy changes on its own, and in the same
+			// write that clears the reservation.
+			reclaiming := func(c *metal.MachineCapacity) {
+				reserved(c)
+				c.Spec.ReservationReleasePolicy = metal.ReservationReleaseReclaim
+			}
+			if response := handler.Handle(context.Background(), update(t, device, reserved, reclaiming)); !response.Allowed {
+				t.Fatalf("setting the reservation release policy was denied: %+v", response.Result)
+			}
+			cleared := func(c *metal.MachineCapacity) {
+				state(c)
+				c.Spec.ReservationReleasePolicy = metal.ReservationReleaseReclaim
+			}
+			if response := handler.Handle(context.Background(), update(t, device, reserved, cleared)); !response.Allowed {
+				t.Fatalf("clearing a reservation with its release policy was denied: %+v", response.Result)
+			}
 		})
 	}
 	t.Run("an identical update of enabled capacity", func(t *testing.T) {

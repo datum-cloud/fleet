@@ -172,6 +172,9 @@ func main() {
 			template := staging.Handler{Allocator: allocator, Location: flags.syntheticLocation, Provider: providerCluster.GetClient(), ProviderProject: providerProject}
 			setupOptions.ProviderProject, setupOptions.ProviderCluster, setupOptions.ProviderVerifier = providerProject, providerCluster, verifierFor(providerProject)
 			must(staging.SetupPublisher(mgr, projects, providerCluster, staging.PublisherOptions{ProviderProject: providerProject}))
+			// Removing or moving a reservation under a Reclaim policy releases
+			// the Machine bound through it, from provider objects alone.
+			must(staging.SetupReclaim(ctx, mgr.GetLocalManager(), providerCluster, allocator))
 			setupOptions.HandlersFor = staging.ConsumerHandlers(eventmanager.DefaultHandlers, template)
 		}
 	}
