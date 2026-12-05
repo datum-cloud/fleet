@@ -10,7 +10,9 @@
     "MachineOfferingList": "./src/pages/machine-offering-list.tsx",
     "DeviceInventoryList": "./src/pages/device-inventory-list.tsx",
     "InventoryCreatePage": "./src/pages/inventory-create.tsx",
-    "HardwareCatalog": "./src/pages/hardware-catalog.tsx"
+    "HardwareCatalog": "./src/pages/hardware-catalog.tsx",
+    "ProjectMachines": "./src/pages/project-machines.tsx",
+    "ProjectMachineDetail": "./src/pages/project-machine-detail.tsx"
   },
   "extensions": [
     {
@@ -69,6 +71,22 @@
       "properties": {
         "path": "catalog",
         "component": { "$codeRef": "HardwareCatalog" }
+      }
+    },
+    {
+      "type": "portal.page/project",
+      "properties": {
+        "id": "metal-project-machines",
+        "path": "",
+        "component": { "$codeRef": "ProjectMachines" }
+      }
+    },
+    {
+      "type": "portal.page/project",
+      "properties": {
+        "id": "metal-project-machine-detail",
+        "path": ":namespace/:machineName",
+        "component": { "$codeRef": "ProjectMachineDetail" }
       }
     }
   ]

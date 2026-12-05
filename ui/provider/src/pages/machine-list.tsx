@@ -1,15 +1,10 @@
 import { FleetPage } from '../components/fleet-page';
 import { MachineTable } from '../components/machine-table';
-import { MachineDetail, ProjectView } from '../components/machine-views';
+import { MachineDetail, MachinesRefresh, ProjectView } from '../components/machine-views';
 import { ErrorOrRestrictedState, LoadingState } from '../components/states';
 import { PROVIDER_PROJECT } from '../lib/api';
 import { useMachinesView } from '../lib/machines';
-import { StatePopover } from '../components/state-popover';
-import { readFailure } from '../lib/failure';
-import { shortAge } from '../lib/machines';
-import { Button } from '@datum-cloud/datum-ui/button';
 import { EmptyContent } from '@datum-cloud/datum-ui/empty-content';
-import { RefreshCw } from 'lucide-react';
 import { useSearchParams } from 'react-router';
 
 /**
@@ -28,19 +23,7 @@ export default function MachineList() {
     <FleetPage
       live
       testId="fleet-plugin-machine-list"
-      actions={
-        <>
-          {view.stale && (
-            <StatePopover
-              label="Not current"
-              attention="unavailable"
-              reason={`The last refresh failed: ${readFailure(view.stale.error).reason}. Showing Machines as read ${shortAge(new Date(view.stale.since).toISOString())} ago.`}
-              testId="fleet-plugin-stale"
-            />
-          )}
-          <Button type="secondary" theme="borderless" size="icon" htmlType="button" aria-label="Refresh" onClick={view.refetch} icon={<RefreshCw size={16} aria-hidden="true" />} />
-        </>
-      }>
+      actions={<MachinesRefresh view={view} />}>
       {view.isLoading && <LoadingState />}
 
       {!view.isLoading && view.error && (

@@ -35,3 +35,15 @@ export const profilesHref = (base: string) => `${base}/profiles`;
 
 /** The Devices list narrowed to servers not registered as capacity, where each can be registered. */
 export const unregisteredServersHref = (base: string) => `${base}/inventory?kind=Device&capacity=not-capacity`;
+
+/**
+ * The project's own Bare Metal page in the staff portal: the plugin's
+ * project-scoped mount, `/customers/projects/<project>/plugins/<slug>`.
+ * `base` is the plugin's `/plugins/<slug>`, so the slug is the one the host
+ * mounted this page under.
+ */
+export const projectMachinesHref = (base: string, project: string) => `${customerProjectHref(project)}${base}`;
+
+/** One Machine on its project's own Bare Metal page. */
+export const projectMachineHref = (base: string, project: string, namespace: string, name: string) =>
+  `${projectMachinesHref(base, project)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`;

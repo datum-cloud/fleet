@@ -24,6 +24,7 @@ const MACHINES_REFETCH_MS = 30_000;
 const ALLOCATIONS_REFETCH_MS = 10_000;
 
 export const CONSUMER_MACHINES_KEY = [PLUGIN_ID, 'consumer-machines'] as const;
+const PROJECT_MACHINES_KEY = [PLUGIN_ID, 'project-machines'] as const;
 export const ALLOCATIONS_KEY = [PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT] as const;
 
 export interface ProjectMachines {
@@ -49,14 +50,27 @@ export async function consumerProjects(): Promise<string[]> {
  */
 export async function fetchConsumerMachines(): Promise<ProjectMachines[]> {
   const projects = await consumerProjects();
-  return mapLimited(projects, CONSUMER_READS, async (project): Promise<ProjectMachines> => {
-    try {
-      return { project, machines: await fetchProjectMachines(project) };
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 401) throw error;
-      return { project, error: { status: error instanceof ApiError ? error.status : 0 } };
-    }
-  });
+  return mapLimited(projects, CONSUMER_READS, readProject);
+}
+
+/**
+ * One project's Machines, for its own Bare Metal page: none when it is not a
+ * consumer project, so a customer project page never fans out a read per
+ * consumer project.
+ */
+export async function fetchConsumerProjectMachines(project: string): Promise<ProjectMachines[]> {
+  const projects = await consumerProjects();
+  return projects.includes(project) ? [await readProject(project)] : [];
+}
+
+/** A project's Machines, or its read's status; only an expired session fails the caller. */
+async function readProject(project: string): Promise<ProjectMachines> {
+  try {
+    return { project, machines: await fetchProjectMachines(project) };
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) throw error;
+    return { project, error: { status: error instanceof ApiError ? error.status : 0 } };
+  }
 }
 
 /** At most this many consumer projects are read at once. */
@@ -107,6 +121,16 @@ export function powerObservedAt(device: Device | undefined, state: string | unde
  */
 export function useConsumerMachines(read = true): UseQueryResult<ProjectMachines[], ApiError> {
   return useQuery({ queryKey: CONSUMER_MACHINES_KEY, queryFn: read ? fetchConsumerMachines : skipToken, refetchInterval: read ? MACHINES_REFETCH_MS : false, retry: false, gcTime: CONSUMER_MACHINES_GC });
+}
+
+/** One project's Machines, for its own Bare Metal page; nothing when `project` is undefined. */
+export function useConsumerProjectMachines(project: string | undefined): UseQueryResult<ProjectMachines[], ApiError> {
+  return useQuery({
+    queryKey: [...PROJECT_MACHINES_KEY, project ?? ''],
+    queryFn: project === undefined ? skipToken : () => fetchConsumerProjectMachines(project),
+    refetchInterval: project === undefined ? false : MACHINES_REFETCH_MS,
+    retry: false,
+  });
 }
 
 /** The consumer Machines stay cached while the page is open, never collected between tabs. */
@@ -171,9 +195,15 @@ export interface MachinesView {
   serverFor: (capacity: MachineCapacity | undefined, allocation?: AllocationRecord) => ServerRef;
 }
 
-/** Everything the Machines tab, a Machine and a project view read, joined into rows. */
-export function useMachinesView(): MachinesView {
-  const machines = useConsumerMachines();
+/**
+ * Everything the Machines tab, a Machine and a project view read, joined into
+ * rows. With `project`, only that project's Machines are read (the
+ * project-scoped pages); `projects` is then empty when it is not a consumer.
+ */
+export function useMachinesView(project?: string): MachinesView {
+  const every = useConsumerMachines(project === undefined);
+  const one = useConsumerProjectMachines(project);
+  const machines = project === undefined ? every : one;
   const allocations = useMachineAllocations();
   const capacities = useMachineCapacities();
   const offerings = useMachineOfferings();

@@ -75,8 +75,8 @@ Operations in the navigation. The page has these tabs:
   with no Machines offers to clear the filter. `?project=<name>` is a
   project's view: its offerings and assignment states, the servers reserved
   for or held by it (each in the Capacity tab's state words), and its
-  Machines; an icon in its header opens the staff portal's own page for the
-  project (`/customers/projects/<name>`). Adding `&namespace=&machine=` opens one
+  Machines; an icon in its header opens the project's own Bare Metal page
+  (below). Adding `&namespace=&machine=` opens one
   Machine: state and the next step, project, offering, profile, server,
   capacity pool, allocation, power with when it was observed, and its
   conditions with times. The project view says when a direct suspended
@@ -87,6 +87,15 @@ Operations in the navigation. The page has these tabs:
   while the Machines tab is open (other tabs show only the cached count). A
   project whose read fails shows as Unreadable; a failed refresh keeps the
   last good list, marked "Not current" with a Refresh button.
+- **On a customer project's page** the plugin adds two `portal.page/project`
+  pages, mounted at `/customers/projects/<project>/plugins/<slug>/`: the
+  project view above (index path `""`, `ProjectMachines`) and one Machine
+  (`<namespace>/<machine>`, `ProjectMachineDetail`). The project comes from the
+  route; the host shows its header, so there are no Bare Metal tabs, project
+  title or project filter. They read only that project's Machines; Machine
+  rows open the project-scoped detail, while servers, pools and offerings link
+  to the Bare Metal section. A project with no Active `metal` ServiceConsumer
+  shows "Bare Metal is not enabled for this project".
 - **Profiles** (`profiles`) lists MachineProfiles and creates new ones. A
   profile can't be changed after it is created, so there is no edit.
 - **Offerings** (`offerings`) lists the provider's MachineOfferings
@@ -156,7 +165,9 @@ consumer projects with `services.miloapis.com/serviceconsumers.list` in the
 provider project, names projects as the Capacity tab does, and needs
 `metal.datumapis.com/machines.list` in each consumer project, which
 `metal.datumapis.com-viewer` grants there; no Fleet role grants it across
-projects, so a project the staff member holds no role in reads Unreadable. The Inventory tab needs list access to
+projects, so a project the staff member holds no role in reads Unreadable. A customer
+project's Bare Metal page needs the same, but reads Machines in that project
+alone. The Inventory tab needs list access to
 the six physical kinds and observational Sites in `fleet.datumapis.com`, which
 `fleet.datumapis.com-inventory-viewer` grants; metal roles grant no inventory
 access. The Devices list and Device page also read `machinecapacities`,
@@ -266,14 +277,17 @@ pnpm preview:fixtures   # or pnpm dev:fixtures for hot reload
 ```
 
 Open http://localhost:7781/. The standalone harness (`index.html`, `src/main.tsx`)
-uses browser URLs under the same `/plugins/metal-datumapis-com/` paths
-staff-portal mounts, with no login and no session boundary. Stable URLs:
+uses browser URLs under the same `/plugins/metal-datumapis-com/` and
+`/customers/projects/<project>/plugins/metal-datumapis-com/` paths staff-portal mounts, with no login and no session boundary. Stable URLs:
 
 | View                         | Path                                                                                             |
 | ---------------------------- | ------------------------------------------------------------------------------------------------ |
 | Machines                     | `/plugins/metal-datumapis-com/machines`                                                          |
 | Project view                 | `/plugins/metal-datumapis-com/machines?project=example-project-alpha`                            |
 | Machine detail               | `/plugins/metal-datumapis-com/machines?project=example-project-alpha&namespace=default&machine=web-01` |
+| Project page (customer)      | `/customers/projects/example-project-alpha/plugins/metal-datumapis-com`                          |
+| Machine (customer project)   | `/customers/projects/example-project-alpha/plugins/metal-datumapis-com/default/web-01`           |
+| Not a consumer (customer)    | `/customers/projects/example-project-echo/plugins/metal-datumapis-com`                           |
 | Inventory list               | `/plugins/metal-datumapis-com/inventory`                                                         |
 | Rack elevation               | `/plugins/metal-datumapis-com/inventory?kind=Rack&record=example-rack-a01&namespace=default`     |
 | Server detail and connections | `/plugins/metal-datumapis-com/inventory?kind=Device&record=example-srv-a01-01&namespace=default` |

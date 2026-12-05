@@ -5,6 +5,8 @@ import MachineProfileList from './pages/machine-profile-list';
 import DeviceInventoryList from './pages/device-inventory-list';
 import InventoryCreatePage from './pages/inventory-create';
 import HardwareCatalog from './pages/hardware-catalog';
+import ProjectMachines from './pages/project-machines';
+import ProjectMachineDetail from './pages/project-machine-detail';
 import './preview.css';
 import { InventoryPreviewContext } from './components/inventory-session-boundary';
 import { applyPreviewTheme, initialPreviewTheme, PreviewThemeToggle } from './preview-theme';
@@ -31,6 +33,9 @@ const router = createBrowserRouter([
   { path: '/plugins/:slug/inventory', element: <DeviceInventoryList /> },
   { path: '/plugins/:slug/inventory/create/:kind', element: <InventoryCreatePage /> },
   { path: '/plugins/:slug/catalog', element: <HardwareCatalog /> },
+  // A customer project's Bare Metal page, at the path shape staff-portal mounts `portal.page/project` under.
+  { path: '/customers/projects/:projectName/plugins/:slug', element: <ProjectMachines /> },
+  { path: '/customers/projects/:projectName/plugins/:slug/:namespace/:machineName', element: <ProjectMachineDetail /> },
 ]);
 
 createRoot(document.getElementById('root')!).render(

@@ -21,4 +21,14 @@ describe('plugin container', () => {
       expect(Object.keys(exposed)).toContain(ref.slice('"$codeRef":"'.length, -1));
     }
   });
+
+  it("mounts the Machines pages on a customer project's page", () => {
+    const pages = manifest.extensions.filter((extension) => extension.type === 'portal.page/project').map((extension) => extension.properties);
+    expect(pages).toEqual([
+      { id: 'metal-project-machines', path: '', component: { $codeRef: 'ProjectMachines' } },
+      { id: 'metal-project-machine-detail', path: ':namespace/:machineName', component: { $codeRef: 'ProjectMachineDetail' } },
+    ]);
+    expect(exposed.ProjectMachines).toBe('./src/pages/project-machines.tsx');
+    expect(exposed.ProjectMachineDetail).toBe('./src/pages/project-machine-detail.tsx');
+  });
 });

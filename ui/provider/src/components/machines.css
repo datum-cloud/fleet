@@ -26,3 +26,8 @@
 .fleet-machines-portal { display:inline-flex; align-items:center; justify-content:center; min-width:24px; min-height:24px; align-self:center; border-radius:4px; color:var(--muted-foreground); }
 .fleet-machines-portal:hover { color:var(--foreground); }
 .fleet-machines-portal:focus-visible { outline:2px solid var(--ring); outline-offset:2px; }
+/* A customer project's Bare Metal page: its title, with Refresh at the right end. */
+.fleet-project-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; min-height:40px; }
+.fleet-project-head h1 { margin:0; font-size:20px; font-weight:600; }
+.fleet-project-actions { display:flex; align-items:center; gap:8px; margin-left:auto; }
+.fleet-project-empty { margin:0; padding:16px; border:1px dashed var(--border); border-radius:8px; font-size:14px; color:var(--muted-foreground); text-align:center; }

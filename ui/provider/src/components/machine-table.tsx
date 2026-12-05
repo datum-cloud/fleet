@@ -5,13 +5,13 @@ import { readFailure } from '../lib/failure';
 import { STATE_KIND_LABEL, type MachineState, type MachineStateKind, type NextStep } from '../lib/machine-state';
 import { StatePopover } from './state-popover';
 import { shortAge, type MachineRow, type ServerRef } from '../lib/machines';
-import { capacityHref, deviceHref, machineHref, machinesHref, offeringHref, profilesHref, projectHref, unregisteredServersHref } from '../lib/links';
+import { capacityHref, deviceHref, machineHref, machinesHref, offeringHref, profilesHref, projectHref, projectMachineHref, unregisteredServersHref } from '../lib/links';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { DataTable, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import type { ColumnDef } from '@tanstack/react-table';
-import { useMemo } from 'react';
+import { createContext, useContext, useMemo } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import './machines.css';
 
@@ -22,6 +22,25 @@ export const UNREADABLE = 'Unreadable';
 export function usePluginBase(): string {
   const { slug } = useParams();
   return `/plugins/${slug}`;
+}
+
+/**
+ * True inside the project-scoped pages, on a customer project's own page:
+ * Machine links stay there, and nothing offers another project. Links to a
+ * server, pool or offering still go to the Bare Metal section.
+ */
+export const ProjectScope = createContext(false);
+
+export type MachineHref = (project: string, namespace: string, name: string) => string;
+
+/** Where a Machine opens: on its project's own page inside the project scope, else the Machines tab. */
+export function useMachineHref(): MachineHref {
+  const base = usePluginBase();
+  const scoped = useContext(ProjectScope);
+  return useMemo(
+    () => (scoped ? (project, namespace, name) => projectMachineHref(base, project, namespace, name) : (project, namespace, name) => machineHref(base, project, namespace, name)),
+    [base, scoped]
+  );
 }
 
 function Muted({ children }: { children: React.ReactNode }) {
@@ -103,7 +122,7 @@ function matchesSearch(row: MachineRow, search: string): boolean {
     .includes(needle);
 }
 
-function columns(base: string, showProject: boolean): MachineColumn[] {
+function columns(base: string, showProject: boolean, href: MachineHref): MachineColumn[] {
   const all: (MachineColumn | false)[] = [
     {
       id: 'name',
@@ -112,7 +131,7 @@ function columns(base: string, showProject: boolean): MachineColumn[] {
       cell: ({ row: { original: row } }) =>
         row.name ? (
           <Tooltip message={`${row.namespace}/${row.name}`} hidden={row.namespace === 'default'}>
-            <Link className="fleet-link" to={machineHref(base, row.project, row.namespace!, row.name)} data-testid="fleet-plugin-machine-link">{row.name}</Link>
+            <Link className="fleet-link" to={href(row.project, row.namespace!, row.name)} data-testid="fleet-plugin-machine-link">{row.name}</Link>
           </Tooltip>
         ) : (
           <Muted>—</Muted>
@@ -175,11 +194,13 @@ export function stateKey(row: MachineRow): string {
  */
 export function MachineTable({ rows, projects, project, projectLabel }: { rows: MachineRow[]; projects: string[]; project?: string; projectLabel: (name: string) => string }) {
   const base = usePluginBase();
+  const href = useMachineHref();
+  const scoped = useContext(ProjectScope);
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const state = params.get('state') ?? '';
   const shown = useMemo(() => (state ? rows.filter((row) => stateKey(row) === state) : rows), [rows, state]);
-  const definitions = useMemo(() => columns(base, !project), [base, project]);
+  const definitions = useMemo(() => columns(base, !project, href), [base, project, href]);
   const kinds = useMemo(() => [...new Set(rows.map(stateKey))].sort(), [rows]);
   const label = (kind: string): string | undefined => (kind === UNREADABLE ? UNREADABLE : STATE_KIND_LABEL[kind as MachineStateKind]);
   const clearState = () => setParams((current) => { const next = new URLSearchParams(current); next.delete('state'); return next; });
@@ -191,14 +212,14 @@ export function MachineTable({ rows, projects, project, projectLabel }: { rows: 
   return (
     <DataTable.Client data={shown} columns={definitions} getRowId={(row) => row.key} defaultSort={[{ id: project ? 'name' : 'project', desc: false }]} searchFn={matchesSearch} className="space-y-4">
       <div className="fleet-machines-toolbar">
-        <DataTable.Search placeholder="Search Machines, projects, organizations" className="w-full sm:max-w-xs" />
-        <FieldSelect
+        <DataTable.Search placeholder={scoped ? 'Search Machines' : 'Search Machines, projects, organizations'} className="w-full sm:max-w-xs" />
+        {!scoped && <FieldSelect
           aria-label="Project"
           value={project ?? ''}
           none="All projects"
           options={projectOptions}
           onValueChange={(value) => navigate(value ? projectHref(base, value) : machinesHref(base))}
-        />
+        />}
         <FieldSelect
           aria-label="State"
           value={state}

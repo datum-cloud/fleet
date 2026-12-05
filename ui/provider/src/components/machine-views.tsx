@@ -1,18 +1,20 @@
-import { MachineStateText, MachineTable, nextHref, ProjectLink, ServerLink, UnreadableText, usePluginBase } from './machine-table';
+import { MachineStateText, MachineTable, nextHref, ProjectLink, ProjectScope, ServerLink, UnreadableText, useMachineHref, usePluginBase } from './machine-table';
 import { AssignmentStatusBadge } from './assignment-table';
 import { StrandedMark } from './capacity-table';
 import { CapacityStateBadge, StatePopover } from './state-popover';
 import { capacityState, isReservedFor, projectRef, sameConsumer, type CapacityStateView } from '../lib/capacity-state';
-import { capacityHref, customerProjectHref, machineHref, machinesHref, offeringHref } from '../lib/links';
+import { capacityHref, machinesHref, offeringHref, projectMachinesHref } from '../lib/links';
 import { applicableAssignments, conditionLabel, grantFor, MACHINE_REASON, reasonWords, type MachineState, type NextStep } from '../lib/machine-state';
+import { readFailure } from '../lib/failure';
 import { shortAge, type MachineRow, type MachinesView, type ServerRef } from '../lib/machines';
 import { assignmentStatus, projectHasOfferingFor } from '../lib/offerings';
 import type { MachineCapacity } from '../types';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@datum-cloud/datum-ui/table';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
-import { useMemo, type ReactNode } from 'react';
-import { SquareArrowOutUpRight } from 'lucide-react';
+import { Button } from '@datum-cloud/datum-ui/button';
+import { useContext, useMemo, type ReactNode } from 'react';
+import { RefreshCw, SquareArrowOutUpRight } from 'lucide-react';
 import { Link } from 'react-router';
 import './machines.css';
 
@@ -131,10 +133,14 @@ function Conditions({ row }: { row: MachineRow }) {
 /** One Machine: who it belongs to, its state and what to do, its server, and its conditions. */
 export function MachineDetail({ view, project, namespace, name }: { view: MachinesView; project: string; namespace: string; name: string }) {
   const base = usePluginBase();
+  // On the project's own page the host shows the project, so the crumbs lead back to its Machines alone.
+  const scoped = useContext(ProjectScope);
   const label = view.projectLabel(project);
   const projectRead = view.projects.find((p) => p.project === project);
   const row = view.rows.find((r) => r.project === project && r.namespace === namespace && r.name === name);
-  const crumbs = [<Link key="m" className="fleet-link" to={machinesHref(base)}>Machines</Link>, <ProjectLink key="p" project={project} label={label} base={base} />, <span key="n">{name}</span>];
+  const crumbs = scoped
+    ? [<Link key="m" className="fleet-link" to={projectMachinesHref(base, project)}>Machines</Link>, <span key="n">{name}</span>]
+    : [<Link key="m" className="fleet-link" to={machinesHref(base)}>Machines</Link>, <ProjectLink key="p" project={project} label={label} base={base} />, <span key="n">{name}</span>];
 
   if (!row?.state || !row.machine) {
     return (
@@ -161,7 +167,7 @@ export function MachineDetail({ view, project, namespace, name }: { view: Machin
         </div>
       </div>
       <dl className="fleet-machines-facts" aria-label="Machine">
-        <Fact label="Project"><ProjectLink project={project} label={label} base={base} /></Fact>
+        {!scoped && <Fact label="Project"><ProjectLink project={project} label={label} base={base} /></Fact>}
         <Fact label="Offering">
           <Tooltip message={row.offering} hidden={row.offering === row.offeringLabel}>
             <Link className="fleet-link" to={offeringHref(base, row.offering)}>{row.offeringLabel}</Link>
@@ -304,6 +310,7 @@ const scope = (a: { audience: { kind: string } }) => (a.audience.kind === 'all' 
 
 function ProjectServers({ view, project }: { view: MachinesView; project: string }) {
   const base = usePluginBase();
+  const href = useMachineHref();
   const servers = useMemo(() => heldServers(view, project), [view, project]);
   if (servers.length === 0) return <Text as="p" textColor="muted" data-testid="fleet-plugin-project-no-servers">None</Text>;
   return (
@@ -323,7 +330,7 @@ function ProjectServers({ view, project }: { view: MachinesView; project: string
               </TableCell>
               <TableCell>{state ? <CapacityStateBadge state={state} /> : '—'}</TableCell>
               <TableCell>
-                {machine ? <Link className="fleet-link" to={machineHref(base, project, machine.namespace, machine.name)}>{machine.name}</Link> : '—'}
+                {machine ? <Link className="fleet-link" to={href(project, machine.namespace, machine.name)}>{machine.name}</Link> : '—'}
               </TableCell>
               <TableCell>
                 {server.capacity?.pool ? <Link className="fleet-link" to={capacityHref(base, server.capacity.pool)}>{server.capacity.pool}</Link> : '—'}
@@ -339,19 +346,21 @@ function ProjectServers({ view, project }: { view: MachinesView; project: string
 /** What one consumer project has: its offerings, its servers and its Machines. */
 export function ProjectView({ view, project }: { view: MachinesView; project: string }) {
   const base = usePluginBase();
+  // On the project's own page the host shows the project's name and navigation.
+  const scoped = useContext(ProjectScope);
   const label = view.projectLabel(project);
   const read = view.projects.find((p) => p.project === project);
   const rows = view.rows.filter((r) => r.project === project);
   return (
-    <article className="flex flex-col gap-5" data-testid="fleet-plugin-project-view" aria-labelledby="fleet-project-title">
-      <div className="flex flex-col gap-1">
+    <article className="flex flex-col gap-5" data-testid="fleet-plugin-project-view" aria-labelledby={scoped ? undefined : 'fleet-project-title'} aria-label={scoped ? label : undefined}>
+      {!scoped && <div className="flex flex-col gap-1">
         <Crumbs>{[<Link key="m" className="fleet-link" to={machinesHref(base)}>Machines</Link>, <span key="p">{label}</span>]}</Crumbs>
         <div className="fleet-machines-title">
           <Tooltip message={project} hidden={label === project}>
             <h2 id="fleet-project-title">{label}</h2>
           </Tooltip>
           <Tooltip message="Customer project page">
-            <Link className="fleet-machines-portal" to={customerProjectHref(project)} aria-label={`Customer project page for ${label}`} data-testid="fleet-plugin-project-portal">
+            <Link className="fleet-machines-portal" to={projectMachinesHref(base, project)} aria-label={`Customer project page for ${label}`} data-testid="fleet-plugin-project-portal">
               <SquareArrowOutUpRight size={14} aria-hidden="true" />
             </Link>
           </Tooltip>
@@ -359,7 +368,7 @@ export function ProjectView({ view, project }: { view: MachinesView; project: st
             <Tooltip message="No active Bare Metal ServiceConsumer for this project"><span className="fleet-state" data-attention="unavailable">Not a consumer</span></Tooltip>
           )}
         </div>
-      </div>
+      </div>}
       <section className="fleet-machines-section" aria-labelledby="fleet-project-offerings">
         <h3 id="fleet-project-offerings">Offerings</h3>
         <ProjectOfferings view={view} project={project} />
@@ -377,5 +386,22 @@ export function ProjectView({ view, project }: { view: MachinesView; project: st
         )}
       </section>
     </article>
+  );
+}
+
+/** The Machines pages' header actions: "Not current" after a failed refresh, and Refresh. */
+export function MachinesRefresh({ view }: { view: Pick<MachinesView, 'stale' | 'refetch'> }) {
+  return (
+    <>
+      {view.stale && (
+        <StatePopover
+          label="Not current"
+          attention="unavailable"
+          reason={`The last refresh failed: ${readFailure(view.stale.error).reason}. Showing Machines as read ${shortAge(new Date(view.stale.since).toISOString())} ago.`}
+          testId="fleet-plugin-stale"
+        />
+      )}
+      <Button type="secondary" theme="borderless" size="icon" htmlType="button" aria-label="Refresh" onClick={view.refetch} icon={<RefreshCw size={16} aria-hidden="true" />} />
+    </>
   );
 }

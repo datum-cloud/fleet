@@ -346,8 +346,8 @@ describe('Project view', () => {
     expect(within(offerings).getAllByRole('row').slice(1).map((r) => r.querySelector('td')?.textContent)).toEqual(['Example DC1 metal', 'GPU metal', 'Standard metal']);
     expect(within(offerings).getAllByTestId('fleet-plugin-project-grant').map((g) => g.textContent)).toEqual(['general-purpose-24c-128g', 'general-purpose-24c-128g', 'general-purpose-24c-128g']);
     expect(within(offerings).getByRole('link', { name: 'GPU metal' })).toHaveAttribute('href', `${BASE}/offerings?offering=gpu-metal`);
-    // The customer's own project page in the staff portal, outside the plugin.
-    expect(within(view).getByTestId('fleet-plugin-project-portal')).toHaveAttribute('href', '/customers/projects/example-project-alpha');
+    // The project's own Bare Metal page in the staff portal, outside the Bare Metal section.
+    expect(within(view).getByTestId('fleet-plugin-project-portal')).toHaveAttribute('href', `/customers/projects/example-project-alpha${BASE}`);
     expect(within(view).getByTestId('fleet-plugin-project-portal')).toHaveAccessibleName('Customer project page for Example Org / Alpha');
     const servers = await within(view).findByTestId('fleet-plugin-project-servers');
     // The server it holds and the one reserved for it, each in the Capacity tab's words.

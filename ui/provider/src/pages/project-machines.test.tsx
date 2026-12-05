@@ -1,0 +1,181 @@
+import ProjectMachines from './project-machines';
+import ProjectMachineDetail from './project-machine-detail';
+import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_INVENTORY_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from '../lib/fixtures';
+import { inventoryFixture } from '../lib/inventory-fixtures';
+import { FIXTURE_ALLOCATIONS, FIXTURE_CONSUMER_PROJECTS, fixtureProjectLabel, fixtureProjectMachines } from '../lib/machine-fixtures';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const SLUG = 'metal-datumapis-com';
+const SECTION = `/plugins/${SLUG}`;
+const page = (project: string) => `/customers/projects/${project}/plugins/${SLUG}`;
+const fetcher = vi.fn<typeof fetch>();
+
+const consumer = (project: string) => ({
+  metadata: { name: `metal-${project}`, generation: 1 },
+  spec: { serviceRef: { name: 'metal' }, consumerProjectRef: { name: project } },
+  status: { phase: 'Active', observedGeneration: 1, conditions: [{ type: 'Ready', status: 'True', observedGeneration: 1 }, { type: 'Suspended', status: 'False', observedGeneration: 1 }] },
+});
+
+// The staff proxy answers as staff-portal does: { data } on success, { error } with the status on failure.
+function respond({ consumers = 200 }: { consumers?: number } = {}) {
+  fetcher.mockImplementation(async (input) => {
+    const url = String(input);
+    const data = (body: unknown) => Response.json({ data: body });
+    const machines = url.match(/\/projects\/([^/]+)\/control-plane\/apis\/metal\.datumapis\.com\/v1alpha1\/machines\?/);
+    if (machines) {
+      try {
+        return data({ items: fixtureProjectMachines(machines[1]) });
+      } catch {
+        return Response.json({ error: `machines is forbidden in ${machines[1]}` }, { status: 403 });
+      }
+    }
+    if (url.includes('/serviceconsumers?')) {
+      if (consumers !== 200) return Response.json({ error: 'serviceconsumers is forbidden for example-staff' }, { status: consumers });
+      return data({ items: FIXTURE_CONSUMER_PROJECTS.map(consumer) });
+    }
+    if (url.includes('/machineallocations?')) return data({ items: FIXTURE_ALLOCATIONS });
+    if (url.includes('/machinecapacities?')) return data({ items: [...FIXTURE_CAPACITIES, ...FIXTURE_INVENTORY_CAPACITIES] });
+    if (url.includes('/namespaces/default/devices?')) return data({ items: inventoryFixture.devices });
+    if (url.includes('/machineofferings?')) return data({ items: FIXTURE_OFFERINGS });
+    if (url.includes('/machineofferingassignments?')) return data({ items: FIXTURE_ASSIGNMENTS });
+    if (url.includes('/machineprofiles?')) return data({ items: fixtureProfiles.list() });
+    const project = url.match(/\/v1alpha1\/projects\/([^/?]+)$/);
+    if (project) {
+      const [org, own] = fixtureProjectLabel(project[1]).split(' / ');
+      return data({ metadata: { name: project[1], annotations: { 'kubernetes.io/display-name': own } }, spec: { ownerRef: { kind: 'Organization', name: `org-${org}` } } });
+    }
+    const organization = url.match(/\/organizations\/org-(.+)$/);
+    if (organization) return data({ metadata: { name: 'org', annotations: { 'kubernetes.io/display-name': decodeURIComponent(organization[1]) } } });
+    return Response.json({ error: 'not found' }, { status: 404 });
+  });
+}
+
+function Where() {
+  const location = useLocation();
+  return <output data-testid="location">{location.pathname + location.search}</output>;
+}
+
+// The host's project-scoped mount: the project comes from an ancestor route, the page's own path below the slug.
+function renderPage(entry: string) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[entry]}>
+        <Routes>
+          <Route path="/customers/projects/:projectName/plugins/:slug/*">
+            <Route index element={<ProjectMachines />} />
+            <Route path=":namespace/:machineName" element={<ProjectMachineDetail />} />
+          </Route>
+        </Routes>
+        <Where />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+}
+
+const machineReads = () => fetcher.mock.calls.map(([url]) => String(url)).filter((url) => /\/machines\?/.test(url));
+
+beforeEach(() => {
+  fetcher.mockReset();
+  vi.stubGlobal('fetch', fetcher);
+  respond();
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe('ProjectMachines', () => {
+  it("shows the route's project alone, without the Bare Metal tabs, and reads only its Machines", async () => {
+    renderPage(page('example-project-alpha'));
+    const view = await screen.findByTestId('fleet-plugin-project-view');
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Bare Metal');
+    const table = within(view).getByTestId('fleet-plugin-machine-table');
+    await waitFor(() => expect(within(table).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent)).toEqual(['batch-01', 'old-01', 'web-01']));
+    // The host shows the project: no tabs, crumbs, project title, customer-page link or project filter.
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).toBeNull();
+    expect(screen.queryByTestId('fleet-plugin-project-portal')).toBeNull();
+    expect(within(view).queryByRole('heading', { level: 2 })).toBeNull();
+    expect(within(view).queryByRole('combobox', { name: 'Project' })).toBeNull();
+    expect(within(view).getByTestId('fleet-plugin-project-offerings')).toBeInTheDocument();
+    expect(machineReads()).toHaveLength(1);
+    expect(machineReads()[0]).toContain('/projects/example-project-alpha/control-plane/');
+    for (const [, init] of fetcher.mock.calls) expect(init?.method ?? 'GET').toBe('GET');
+  });
+
+  it("links Machines to their detail on the project's page, and servers, pools and offerings to the Bare Metal section", async () => {
+    renderPage(page('example-project-alpha'));
+    const view = await screen.findByTestId('fleet-plugin-project-view');
+    const table = within(view).getByTestId('fleet-plugin-machine-table');
+    await waitFor(() => expect(within(table).getByRole('link', { name: 'web-01' })).toHaveAttribute('href', `${page('example-project-alpha')}/default/web-01`));
+    const servers = await within(view).findByTestId('fleet-plugin-project-servers');
+    expect(within(servers).getByRole('link', { name: 'web-01' })).toHaveAttribute('href', `${page('example-project-alpha')}/default/web-01`);
+    await waitFor(() => expect(within(servers).getByRole('link', { name: 'Compute a01-01' })).toHaveAttribute('href', `${SECTION}/inventory?kind=Device&record=example-srv-a01-01&namespace=default`));
+    expect(within(view).getByRole('link', { name: 'GPU metal' })).toHaveAttribute('href', `${SECTION}/offerings?offering=gpu-metal`);
+
+    fireEvent.click(within(table).getByRole('link', { name: 'web-01' }));
+    await screen.findByTestId('fleet-plugin-project-machine-detail');
+    expect(screen.getByTestId('location')).toHaveTextContent(`${page('example-project-alpha')}/default/web-01`);
+  });
+
+  it('says Bare Metal is not enabled for a project that is not a consumer, without reading Machines', async () => {
+    renderPage(page('example-project-echo'));
+    expect(await screen.findByTestId('fleet-plugin-project-not-consumer')).toHaveTextContent('Bare Metal is not enabled for this project');
+    expect(screen.queryByTestId('fleet-plugin-error')).toBeNull();
+    expect(screen.queryByTestId('fleet-plugin-project-view')).toBeNull();
+    expect(machineReads()).toEqual([]);
+  });
+
+  it("shows an unreadable project's Machines as Unreadable in the read-failure words, never the server's text", async () => {
+    renderPage(page('example-project-delta'));
+    const view = await screen.findByTestId('fleet-plugin-project-view');
+    const state = await within(view).findByTestId('fleet-plugin-machine-state');
+    expect(state).toHaveTextContent('Unreadable');
+    expect(state).toHaveAccessibleName(/Permission denied \(403\)/);
+    expect(document.body.textContent).not.toMatch(/forbidden/i);
+  });
+
+  it('shows a denied or failed consumer list in the read-failure words', async () => {
+    respond({ consumers: 403 });
+    const { unmount } = renderPage(page('example-project-alpha'));
+    expect(await screen.findByTestId('fleet-plugin-restricted')).toHaveTextContent('Permission denied (403)');
+    expect(document.body.textContent).not.toMatch(/forbidden/i);
+    unmount();
+    respond({ consumers: 500 });
+    renderPage(page('example-project-alpha'));
+    expect(await screen.findByTestId('fleet-plugin-error')).toHaveTextContent('Read failed (500)');
+    expect(document.body.textContent).not.toMatch(/forbidden/i);
+  });
+});
+
+describe('ProjectMachineDetail', () => {
+  it('opens the Machine named by the route, in the route project, with crumbs back to its Machines', async () => {
+    renderPage(`${page('example-project-alpha')}/default/web-01`);
+    const detail = await screen.findByTestId('fleet-plugin-machine-detail');
+    await waitFor(() => expect(within(detail).getByRole('heading', { level: 2 })).toHaveTextContent('web-01'));
+    expect(await within(detail).findByTestId('fleet-plugin-machine-conditions')).toBeInTheDocument();
+    const crumbs = within(detail).getByRole('navigation', { name: 'Breadcrumb' });
+    expect(within(crumbs).getByRole('link', { name: 'Machines' })).toHaveAttribute('href', page('example-project-alpha'));
+    expect(within(crumbs).getAllByRole('link')).toHaveLength(1);
+    // The host already shows the project.
+    expect(within(detail).queryByText('Project')).toBeNull();
+    expect(within(detail).getByRole('link', { name: 'Example DC1 metal' })).toHaveAttribute('href', `${SECTION}/offerings?offering=example-dc1-metal`);
+    expect(screen.queryByRole('tablist')).toBeNull();
+  });
+
+  it("finds no Machine of the same name in another project", async () => {
+    renderPage(`${page('example-project-bravo')}/default/web-01`);
+    expect(await screen.findByText('Machine not found')).toBeInTheDocument();
+  });
+
+  it('says Bare Metal is not enabled, or the project is unreadable', async () => {
+    const { unmount } = renderPage(`${page('example-project-echo')}/default/web-01`);
+    expect(await screen.findByTestId('fleet-plugin-project-not-consumer')).toBeInTheDocument();
+    unmount();
+    renderPage(`${page('example-project-delta')}/default/any`);
+    const detail = await screen.findByTestId('fleet-plugin-machine-detail');
+    await waitFor(() => expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Unreadable'));
+    expect(document.body.textContent).not.toMatch(/forbidden/i);
+  });
+});

@@ -63,6 +63,10 @@ export const PAGES: CapturePage[] = [
   { name: 'machine-detail-bound', path: '/plugins/metal-datumapis-com/machines?project=example-project-alpha&namespace=default&machine=web-01', ready: '[data-testid="fleet-plugin-machine-conditions"]' },
   { name: 'machine-detail-waiting', path: '/plugins/metal-datumapis-com/machines?project=example-project-alpha&namespace=default&machine=batch-01', ready: '[data-testid="fleet-plugin-machine-conditions"]', viewports: ['desktop-light', 'phone'] },
   { name: 'machine-project-unreadable', path: '/plugins/metal-datumapis-com/machines?project=example-project-delta', ready: '[data-testid="fleet-plugin-project-view"]', viewports: ['desktop-light'] },
+  // A customer project's own Bare Metal page, at the host's project-scoped mount: its Machines, one Machine, and a project that is not a consumer.
+  { name: 'project-machines', path: '/customers/projects/example-project-alpha/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-project-machines"] [data-testid="fleet-plugin-machine-table"] table' },
+  { name: 'project-machine-detail', path: '/customers/projects/example-project-alpha/plugins/metal-datumapis-com/default/web-01', ready: '[data-testid="fleet-plugin-machine-conditions"]' },
+  { name: 'project-not-consumer', path: '/customers/projects/example-project-echo/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-project-not-consumer"]', viewports: ['desktop-light'] },
   { name: 'profile-list', path: '/plugins/metal-datumapis-com/profiles', ready: '[data-testid="fleet-plugin-profile-table"] table' },
   { name: 'offering-list', path: '/plugins/metal-datumapis-com/offerings', ready: '[data-testid="fleet-plugin-assignment-table"] table' },
   { name: 'rack-elevation', path: record('Rack', 'example-rack-a01'), ready: '.inventory-rack-layout' },
