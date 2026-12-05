@@ -139,8 +139,13 @@ describe('federated page CSS', () => {
     };
     for (const name of ['CapacityList', 'MachineList', 'ProjectMachines', 'ProjectMachineDetail']) {
       const css = await cssOf(name);
-      // Three columns at phone width, wrapped; the Project header and the using Machine's project show only there.
-      expect(css, name).toMatch(/@media \(max-width:480px\) \{[^@]*\.fleet-table\.fleet-phone-columns th:nth-child\(n\+4\),\.fleet-table\.fleet-phone-columns td:nth-child\(n\+4\) \{ display:none; \}/);
+      // Every column at phone width: the frame scrolls sideways by touch, never the page; the first three fill it,
+      // the rest stay one line, the name is pinned on the card colour. The Project header and the using Machine's project show only there.
+      expect(css, name).not.toMatch(/\.fleet-phone-columns t[dh]:nth-child\(n\+4\)/);
+      expect(css, name).toMatch(/@media \(max-width:480px\) \{[^@]*\.fleet-table\.fleet-phone-columns \[data-slot="table-container"\] \{ overflow-x:auto; overscroll-behavior-x:contain; -webkit-overflow-scrolling:touch; \}/);
+      expect(css, name).toMatch(/@media \(max-width:480px\) \{[^@]*\.fleet-table\.fleet-phone-columns table \{ width:max-content; min-width:100%; table-layout:auto; \}/);
+      expect(css, name).toMatch(/@media \(max-width:480px\) \{[^@]*\.fleet-table\.fleet-phone-columns th,\.fleet-table\.fleet-phone-columns td \{ white-space:nowrap;/);
+      expect(css, name).toMatch(/@media \(max-width:480px\) \{[^@]*\.fleet-table\.fleet-phone-columns td:first-child \{ position:sticky; left:0; z-index:1; background:var\(--card\);[^}]*width:calc\(var\(--fleet-phone-frame\) \* \.4\)/);
       expect(css, name).toMatch(/@media \(max-width:480px\) \{[^@]*\.fleet-phone-only \{ display:inline; \}/);
       expect(css, name).toContain('.fleet-phone-only { display:none; }');
       // The fade is drawn only on a marked frame, in the card colour.

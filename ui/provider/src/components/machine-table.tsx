@@ -12,8 +12,8 @@ import { DataTable, useDataTableSearch, type DataTableFeatures } from '@datum-cl
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import type { ColumnDef } from '@tanstack/react-table';
-import { createContext, useContext, useMemo, useRef, type ReactNode } from 'react';
-import { useScrollFade } from './scroll-fade';
+import { createContext, useContext, useMemo, type ReactNode } from 'react';
+import { ScrollFrame } from './scroll-fade';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ChevronRight } from 'lucide-react';
 import './machines.css';
@@ -205,17 +205,15 @@ const isTakenBack = (row: ProjectRow): boolean => row.state?.kind === 'Reclaimed
  * state filter lists them in the table itself instead.
  */
 function TakenBack({ shown, open, columns, defaultSort, frameClass }: { shown: ProjectRow[]; open: boolean; columns: MachineColumn[]; defaultSort: { id: string; desc: boolean }[]; frameClass: string }) {
-  const frame = useRef<HTMLDivElement>(null);
-  useScrollFade(frame);
   if (!shown.length) return null;
   return (
     // Open when nothing else is listed; remounted when that changes, so a click keeps it as the person left it otherwise.
     <details key={open ? 'open' : 'closed'} open={open || undefined} className="fleet-machines-disclosure fleet-taken-back" data-testid="fleet-plugin-machine-taken-back">
       <summary><ChevronRight size={14} aria-hidden="true" />Taken back ({shown.length})</summary>
       <DataTable.Client data={shown} columns={columns} getRowId={(row) => row.key} defaultSort={defaultSort}>
-        <div ref={frame} className={frameClass} data-testid="fleet-plugin-machine-taken-back-table">
+        <ScrollFrame className={frameClass} data-testid="fleet-plugin-machine-taken-back-table">
           <DataTable.Content />
-        </div>
+        </ScrollFrame>
       </DataTable.Client>
     </details>
   );
@@ -230,14 +228,12 @@ function Tables({ active, takenBack, columns, defaultSort, frameClass, children:
   const { search } = useDataTableSearch();
   const taken = useMemo(() => takenBack.filter((row) => matchesSearch(row, search)), [takenBack, search]);
   const onlyTaken = taken.length > 0 && !active.some((row) => matchesSearch(row, search));
-  const frame = useRef<HTMLDivElement>(null);
-  useScrollFade(frame);
   return (
     <>
-      {/* A project's table keeps Machine, State and Server on a phone; the Machine's page has the rest. */}
-      <div ref={frame} className={frameClass} hidden={onlyTaken} data-testid="fleet-plugin-machine-table">
+      {/* On a phone the first three columns fill the frame and the rest scroll sideways inside it. */}
+      <ScrollFrame className={frameClass} hidden={onlyTaken} data-testid="fleet-plugin-machine-table">
         <DataTable.Content emptyMessage={onlyTaken ? null : emptyMessage} />
-      </div>
+      </ScrollFrame>
       <TakenBack shown={taken} open={onlyTaken} columns={columns} defaultSort={defaultSort} frameClass={frameClass} />
     </>
   );
@@ -270,7 +266,7 @@ export function MachineTable({ rows, projects, project, projectLabel, action, me
   const shown = useMemo(() => (state ? rows.filter((row) => stateKey(row) === state) : rows.filter((row) => !isTakenBack(row))), [rows, state]);
   const takenBack = useMemo(() => (state ? [] : rows.filter(isTakenBack)), [rows, state]);
   const defaultSort = useMemo(() => [{ id: project ? 'name' : 'project', desc: false }], [project]);
-  const frameClass = `fleet-table${project ? ' fleet-phone-columns' : ''} overflow-hidden rounded-lg border`;
+  const frameClass = 'fleet-table fleet-phone-columns overflow-hidden rounded-lg border';
   const definitions = useMemo(() => columns(base, !project, href, action, menu), [base, project, href, action, menu]);
   const kinds = useMemo(() => [...new Set(rows.map(stateKey))].filter(Boolean).sort(), [rows]);
   const label = (kind: string): string | undefined => (kind === UNREADABLE ? UNREADABLE : kind.startsWith(SERVER_STATE) ? kind.slice(SERVER_STATE.length) : STATE_KIND_LABEL[kind as MachineStateKind]);

@@ -183,7 +183,7 @@ describe('CapacityList', () => {
     expect(within(table).queryByText('Namespace')).toBeNull();
     expect(within(table).queryByText('fleet-provider')).toBeNull();
     // The Device names the row, so it has no column of its own; allocation policy reads as a state, not a column.
-    // Server, State and Reserved for lead: on a phone they are the only columns, the third headed Project; the row menu sits in the name cell.
+    // Server, State and Reserved for lead: on a phone they fill the screen, the third headed Project, and the rest scroll; the row menu sits in the name cell.
     expect(within(table).getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['Server', 'State', 'Reserved forProject', 'Machine', 'Pool', 'CPU', 'Memory']);
     expect(table).toHaveClass('fleet-phone-columns');
     const project = within(table).getAllByRole('columnheader')[2];

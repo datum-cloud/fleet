@@ -39,13 +39,28 @@ describe('phone layout of a table name', () => {
   });
 });
 
-describe('phone layout of the Servers and a project\'s Machines tables', () => {
-  it('keeps three columns at 480 px and below, wrapped, with no pinned name column', () => {
+describe('phone layout of the Servers and Machines tables', () => {
+  it('keeps every column at 480 px and below, scrolling sideways inside the frame, with the first three filling it', () => {
     const phone = phoneBlock(capacity, '.fleet-phone-only');
-    expect(rules(phone, '.fleet-table.fleet-phone-columns td:nth-child(n+4)').join('')).toContain('display:none');
-    expect(rules(phone, '.fleet-table.fleet-phone-columns th:nth-child(n+4)').join('')).toContain('display:none');
-    expect(rules(phone, '.fleet-table.fleet-phone-columns td').join('')).toContain('white-space:normal');
-    expect(rules(phone, '.fleet-table.fleet-phone-columns td:first-child').join('')).toContain('position:static');
+    // No column is hidden any more.
+    expect(phone).not.toMatch(/nth-child\(n\+4\)/);
+    for (const selector of ['.fleet-table.fleet-phone-columns td', '.fleet-table.fleet-phone-columns th']) expect(rules(phone, selector).join(''), selector).not.toContain('display:none');
+    // The frame scrolls, by touch, and never hands the sideways scroll to the page.
+    const scroller = rules(phone, '.fleet-table.fleet-phone-columns [data-slot="table-container"]').join('');
+    expect(scroller).toContain('overflow-x:auto');
+    expect(scroller).toContain('overscroll-behavior-x:contain');
+    expect(scroller).toContain('-webkit-overflow-scrolling:touch');
+    expect(rules(phone, '.fleet-table.fleet-phone-columns table').join('')).toMatch(/width:max-content; min-width:100%/);
+    // The scrolled columns stay one line; the first three wrap within their share of the frame (40, 26 and 34%).
+    expect(rules(phone, '.fleet-table.fleet-phone-columns td').join('')).toContain('white-space:nowrap');
+    expect(rules(phone, '.fleet-table.fleet-phone-columns td:nth-child(-n+3)').join('')).toContain('white-space:normal');
+    expect(rules(phone, '.fleet-table.fleet-phone-columns').join('')).toContain('--fleet-phone-frame:calc(100vw - 34px)');
+    const shares = [['.fleet-table.fleet-phone-columns td:first-child', '.4'], ['.fleet-table.fleet-phone-columns td:nth-child(2)', '.26'], ['.fleet-table.fleet-phone-columns td:nth-child(3)', '.34']];
+    for (const [selector, share] of shares) expect(rules(phone, selector).join(''), selector).toContain(`width:calc(var(--fleet-phone-frame) * ${share})`);
+    // The name stays pinned on the left on the opaque card colour.
+    const name = rules(phone, '.fleet-table.fleet-phone-columns td:first-child').join('');
+    expect(name).toContain('position:sticky; left:0');
+    expect(name).toContain('background:var(--card)');
     expect(rules(phone, '.fleet-phone-only').join('')).toContain('display:inline');
     expect(rules(phone, '.fleet-wide-only').join('')).toContain('display:none');
     expect(rules(capacity, '.fleet-phone-only').join('')).toContain('display:none');

@@ -1593,20 +1593,33 @@ identifiers keep their names.
   `--card`; nothing is drawn when nothing scrolls. The earlier always-on
   background gradient on the table container drew a dark block in the host's
   dark theme and is gone.
-- **Phone columns.** At 480px and below the Servers table and a project's
-  Machines table (`.fleet-phone-columns`) keep three wrapped columns and do
-  not scroll: Server, State, Project on Servers (Project is the reservation's
-  project, or the project of the Machine using an unreserved server, shown
-  through `.fleet-phone-only`), and Machine, State, Server on a project's
-  table. The rest is a link away: the Device page, the project's view, the
-  Machine's page.
+- **Phone columns.** At 480px and below the Servers table and every
+  Machines table, the Machines tab's, a project's and the Taken back table
+  (`.fleet-phone-columns`), keep every column and scroll sideways inside
+  their frame, by touch (`-webkit-overflow-scrolling`), with
+  `overscroll-behavior-x: contain` so the page never scrolls sideways. The
+  first three columns share the frame's width (40, 26 and 34% of the
+  viewport less the page padding and frame borders) and wrap, so they read
+  as before with nothing scrolled: Server, State, Project on Servers
+  (Project is the reservation's project, or the project of the Machine using
+  an unreserved server, shown through `.fleet-phone-only`, since Machine
+  starts off screen), Machine, State, Project on the Machines tab, and
+  Machine, State, Server on a project's table. The rest stay one line each
+  and are a swipe away; the edge fade says so, and clears at the end of the
+  scroll. The name column stays pinned on the left on `--card`, so a row
+  stays identifiable while scrolled. An earlier rule hid every column after
+  the third instead, which left a phone no way to reach Machine, Pool, CPU,
+  Memory or Age. Each frame is a `ScrollFrame`, which watches its own
+  element: a fade hook in the component above the DataTable attached before
+  the table's frame existed and never saw its scroll, so the fade stayed on
+  at the end. Row menus, state marks, select options and the project-page
+  icon link are at least 36px targets, 44px on a coarse pointer.
 - **Empty states** are one line, never the design system's illustrated
   empty card: "No servers registered yet" under the tab row, whose Register
   server is the action, and in Register server one line in place of the list
   saying what to do next (add servers, with their BMC address, in Inventory;
   or Read again when inventory or the registered servers could not be read),
-  with Register off. Row menus, state marks, select options and the project-page
-  icon link are at least 36px targets, 44px on a coarse pointer.
+  with Register off.
 
 **Servers** columns are Server | State | Reserved for | Machine | Pool | CPU |
 Memory; the row menu sits beside the name, so at phone width name, menu and
@@ -1804,8 +1817,10 @@ warning.
   table list them after the others, under one closed "Taken back (N)"
   disclosure that opens their own table with the same columns. The table's
   search narrows them as well and hides the row when none match; filtering
-  the state to Taken back lists them in the table itself instead. Each still
-  links to its Machine page.
+  the state to Taken back lists them in the table itself instead. When they
+  are the only Machines listed, or the only search matches, the row opens by
+  itself and the empty table above it is hidden, so no "No Machines" sits
+  over them. Each still links to its Machine page.
 
 **Reserve creates the Machine.** A customer who sees a reserved server but no
 Machine reads the reservation as failed, so a new reservation continues, as

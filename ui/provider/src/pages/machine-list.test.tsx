@@ -539,21 +539,24 @@ describe('Project view', () => {
 });
 
 describe('Phone columns', () => {
-  it("marks a project's Machines table and the Servers table for three phone columns, and not the table of every project", async () => {
+  it('marks every Machines table, the Taken back table and the Servers table for phone columns: the first three fill a phone, the rest scroll', async () => {
     const { unmount } = renderPage();
-    expect(await screen.findByTestId('fleet-plugin-machine-table')).not.toHaveClass('fleet-phone-columns');
+    const all = await screen.findByTestId('fleet-plugin-machine-table');
+    expect(all).toHaveClass('fleet-phone-columns');
+    expect(within(all).getAllByRole('columnheader').slice(0, 3).map((h) => h.textContent?.trim())).toEqual([expect.stringMatching(/^Machine/), expect.stringMatching(/^State/), expect.stringMatching(/^Project/)]);
+    expect(await screen.findByTestId('fleet-plugin-machine-taken-back-table')).toHaveClass('fleet-phone-columns');
     unmount();
     const project = renderPage(`${MACHINES}?project=example-project-alpha`);
     const view = await screen.findByTestId('fleet-plugin-project-view');
     const table = within(view).getByTestId('fleet-plugin-machine-table');
     expect(table).toHaveClass('fleet-phone-columns');
-    // Machine, State and Server are the first three, the ones a phone keeps.
+    // Machine, State and Server are the first three, the ones a phone shows before any scroll.
     expect(within(table).getAllByRole('columnheader').slice(0, 3).map((h) => h.textContent?.trim())).toEqual([expect.stringMatching(/^Machine/), expect.stringMatching(/^State/), expect.stringMatching(/^Server/)]);
     project.unmount();
     renderPage(BASE);
     const servers = await screen.findByTestId('fleet-plugin-capacity-table');
     expect(servers).toHaveClass('fleet-phone-columns');
-    // An unreserved server a Machine uses names that Machine's project in the phone's Project column.
+    // An unreserved server a Machine uses names that Machine's project in the phone's Project column, since Machine starts off screen.
     await waitFor(() => expect(within(servers).getByText('central1-baremetal-02').closest('tr')!.querySelector('.fleet-phone-only [data-testid="fleet-plugin-capacity-machine-project"]')).toHaveAttribute('href', `${MACHINES}?project=example-project-bravo`));
     const reserved = within(servers).getByText('central1-baremetal-04').closest('tr')!;
     expect(reserved.querySelector('[data-testid="fleet-plugin-capacity-machine-project"]')).toBeNull();

@@ -29,10 +29,12 @@ Machine reads **In use**; API phase names stay in popovers.
   closed by default. An In use server with a fault keeps "In use" with a
   warning mark and the fault, read as the Device page reads it; a next step
   about the hardware links to the Device's Hardware tab. At 480px and below
-  the table keeps three columns, wrapped, with no sideways scrolling: Server
-  (with its row menu), State and Project (the reservation's project, or the
-  project of the Machine using an unreserved server); Machine, pool, CPU and
-  memory are on the Device page and the project's view. With no server
+  the table keeps every column and scrolls sideways inside its frame, by
+  touch, never the page: Server (with its row menu, pinned on the left), State
+  and Project (the reservation's project, or the project of the Machine using
+  an unreserved server) share the screen's width and wrap, so nothing needs
+  scrolling to read them; Machine, pool, CPU and memory, one line each, are a
+  swipe away. With no server
   registered yet the tab shows one line, "No servers registered yet", under
   the tab row whose **Register server** is the action. A table that scrolls
   sideways fades its right edge into the card colour only while columns are
@@ -195,7 +197,9 @@ Machine reads **In use**; API phase names stay in popovers.
   with no Machines offers to clear the filter. Machines taken back come
   after the table, under one closed **Taken back (N)** row that opens their
   own table; the search narrows them too, and filtering to Taken back lists
-  them in the table itself. Nothing is deleted: a taken-back Machine stays in
+  them in the table itself. When they are the only Machines listed, or the
+  only search matches, the row opens by itself and no empty table sits above
+  it. Nothing is deleted: a taken-back Machine stays in
   the customer's project, and its page stays reachable. `?project=<name>` is a
   project's view: one Machines table, with no Offerings table above it, a row
   per Machine and server pair: a Machine bound to a server is one row, a
@@ -211,8 +215,9 @@ Machine reads **In use**; API phase names stay in popovers.
   deleted, taken back, on a server whose allocation is releasing, or on a
   server now reserved for another project has none. After a write the project's Machines and the allocations
   are read again. The table's columns are Machine, State, Server and Age
-  (with the same closed Taken back row); at 480px and below it keeps Machine,
-  State and Server. Search and
+  (with the same closed Taken back row); at 480px and below Machine, State
+  and Server fill the screen and Age is a swipe away, as on every Machines
+  table, the Taken back one included. Search and
   the state filter cover those server rows too; an icon in its header opens the project's own Bare Metal page
   (below). Adding `&namespace=&machine=` opens one
   Machine: state and the next step, with the server's row menu at the end of

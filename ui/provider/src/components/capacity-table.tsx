@@ -17,9 +17,9 @@ import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Info, Search, Undo2 } from 'lucide-react';
-import { useMemo, useRef } from 'react';
+import { useMemo } from 'react';
 import { Link, useParams } from 'react-router';
-import { useScrollFade } from './scroll-fade';
+import { ScrollFrame } from './scroll-fade';
 import './capacity.css';
 
 /** A capacity row with its state and the actions it allows. */
@@ -154,7 +154,7 @@ function ReclaimMark({ row }: { row: CapacityTableRow }) {
   return <StatePopover label={<Undo2 size={13} aria-hidden="true" />} labelText="Taken back when the reservation ends" reason={RECLAIM_MARK} testId="fleet-plugin-capacity-reclaim" data={{ mark: 'reclaim' }} />;
 }
 
-// On a phone, where the Machine column is not shown, an unreserved server names the project of the Machine using it.
+// On a phone, where the Machine column starts off screen, an unreserved server names the project of the Machine using it.
 function MachineProject({ row }: { row: CapacityTableRow }) {
   const { slug } = useParams();
   const project = row.machineProject;
@@ -189,7 +189,7 @@ function ProjectCell({ row, onResult, onCreateMachine }: { row: CapacityTableRow
   );
 }
 
-// Server, State and Project lead: on a phone (fleet-phone-columns) they are the only columns, and the row menu sits in the name cell.
+// Server, State and Project lead: on a phone (fleet-phone-columns) they fill the frame and the rest scroll sideways; the row menu sits in the name cell.
 /** Opens Create Machine for a target; `auto` runs it at once when nothing needs choosing. */
 export type CreateMachine = (target: MachineTarget, auto?: boolean) => void;
 
@@ -244,9 +244,6 @@ export function CapacityTable({
     return capacities.map((capacity) => ({ ...capacity, shown: distinctLabel(capacity.label, capacity.name, colliding) }));
   }, [capacities]);
   const withActions = useMemo<CapacityColumn[]>(() => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine), onResult, onCreateMachine), [onDelete, onReserve, onResult, onCreateMachine]);
-  const frame = useRef<HTMLDivElement>(null);
-  useScrollFade(frame);
-
   return (
     <DataTable.Client
       data={rows}
@@ -254,7 +251,8 @@ export function CapacityTable({
       getRowId={(capacity) => `${capacity.namespace ?? ''}/${capacity.name}`}
       defaultSort={[{ id: 'name', desc: false }]}
       className="space-y-6">
-      <div ref={frame} className="fleet-table fleet-phone-columns overflow-hidden rounded-lg border" data-testid="fleet-plugin-capacity-table">
+      {/* Its own component, so the scroll fade follows the frame DataTable mounts, not one before it. */}
+      <ScrollFrame className="fleet-table fleet-phone-columns overflow-hidden rounded-lg border" data-testid="fleet-plugin-capacity-table">
         <DataTable.Content
           emptyMessage={
             <span className="flex flex-col items-center gap-2 py-8" data-testid="fleet-plugin-capacity-no-match">
@@ -267,7 +265,7 @@ export function CapacityTable({
             </span>
           }
         />
-      </div>
+      </ScrollFrame>
     </DataTable.Client>
   );
 }
