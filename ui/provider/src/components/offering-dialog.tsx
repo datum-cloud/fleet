@@ -1,4 +1,5 @@
 import type { OfferingCapacities } from './offering-table';
+import { writeFailure } from '../lib/failure';
 import { useCreateMachineOffering, useMachineProfiles, usePatchMachineOffering } from '../lib/api';
 import { currentCapacity, freeLabel, offeringPatch, poolCounts, toRawMachineOffering, type PoolCounts } from '../lib/offerings';
 import type { MachineOffering, MachineProfile } from '../types';
@@ -142,7 +143,7 @@ function OfferingFields({ offering, capacities, error }: { offering?: MachineOff
       <RevalidateAfterSubmit />
       {error && (
         <Alert variant="destructive">
-          <AlertDescription>{error.message}</AlertDescription>
+          <AlertDescription>{writeFailure(error).reason}</AlertDescription>
         </Alert>
       )}
       {!offering && (

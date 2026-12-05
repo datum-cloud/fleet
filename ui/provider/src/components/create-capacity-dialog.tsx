@@ -1,4 +1,5 @@
 import { Spinner } from '@datum-cloud/datum-ui/spinner';
+import { writeFailure } from '../lib/failure';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Input } from '@datum-cloud/datum-ui/input';
 import { Label } from '@datum-cloud/datum-ui/label';
@@ -129,7 +130,7 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
       setSelected(undefined); setOpen(false); onRegistered?.();
     } catch (error) {
       setUnknown(error instanceof RegistrationUnknown);
-      setMessage(error instanceof Error ? error.message : 'Registration unavailable.');
+      setMessage(writeFailure(error).reason);
     } finally { setPending(false); }
   }
   const status = message ? <p role="alert">{message}</p> : null;

@@ -322,7 +322,8 @@ describe('MachineOfferingList', () => {
     respond({ failDelete: 'standard-metal.all-consumers' });
     renderPage();
     const form = await deleteOffering();
-    expect(await within(form).findByText('deletion is forbidden')).toBeInTheDocument();
+    expect(await within(form).findByText('Permission denied (403)')).toBeInTheDocument();
+    expect(within(form).queryByText('deletion is forbidden')).toBeNull();
     expect(writes().map((w) => w.url.slice(PROVIDER_API.length))).toEqual(['/machineofferingassignments/standard-metal.all-consumers']);
     expect(screen.getByTestId('fleet-plugin-delete-form')).toBeInTheDocument();
   });
@@ -465,7 +466,8 @@ describe('MachineOfferingList', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Suspend Standard metal · All consumer projects' }));
     const form = await screen.findByTestId('fleet-plugin-assignment-state-form');
     fireEvent.click(screen.getByRole('button', { name: 'Suspend' }));
-    expect(await within(form).findByText('machineofferingassignments is forbidden')).toBeInTheDocument();
+    expect(await within(form).findByText('Permission denied (403)')).toBeInTheDocument();
+    expect(within(form).queryByText(/is forbidden/)).toBeNull();
   });
 
   it('deletes an assignment once its name is typed', async () => {

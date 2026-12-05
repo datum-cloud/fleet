@@ -331,7 +331,8 @@ describe('CapacityList', () => {
     renderPage();
     await rowAction('central1-baremetal-03', 'Delete…');
     const form = await screen.findByTestId('fleet-plugin-delete-form');
-    expect(within(form).getByText('machinecapacities "x" is forbidden')).toBeInTheDocument();
+    expect(within(form).getByText('Permission denied (403)')).toBeInTheDocument();
+    expect(within(form).queryByText(/is forbidden/)).toBeNull();
   });
 });
 

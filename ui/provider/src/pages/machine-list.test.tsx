@@ -151,7 +151,8 @@ describe('MachineList', () => {
     // The unreadable project is a row of its own, with the reason in its tooltip.
     const delta = within(table).getByRole('link', { name: 'Second Example Org / Delta' }).closest('tr')!;
     expect(within(delta).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Unreadable');
-    expect(within(delta).getByTestId('fleet-plugin-machine-state')).toHaveAccessibleName(/403: machines is forbidden/);
+    expect(within(delta).getByTestId('fleet-plugin-machine-state')).toHaveAccessibleName(/Permission denied \(403\)/);
+    expect(within(delta).getByTestId('fleet-plugin-machine-state')).not.toHaveAccessibleName(/forbidden/);
   });
 
   it('searches by Machine, project and organization', async () => {

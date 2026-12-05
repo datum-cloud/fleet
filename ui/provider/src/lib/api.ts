@@ -15,9 +15,7 @@ import {
   type RawMachineCapacity,
   type RawMachineOffering,
   type RawMachineOfferingAssignment,
-  type RawMachineCapacityList,
   type RawMachineProfile,
-  type RawMachineProfileList,
 } from '../types';
 import {
   useMutation,
@@ -89,11 +87,31 @@ export async function platformFetch<T>(path: string, init: { method?: string; bo
   return envelope.data as T;
 }
 
+/**
+ * Every item of a list in a project's control plane, page by page. A
+ * continue token seen twice fails the read rather than loop or truncate.
+ */
+export async function listAllPages<T>(project: string, path: string): Promise<T[]> {
+  const items: T[] = [];
+  const seen = new Set<string>();
+  let token = '';
+  do {
+    const page = await proxyFetch<List<T>>(project, `${path}?limit=100${token ? `&continue=${encodeURIComponent(token)}` : ''}`);
+    items.push(...(page.items ?? []));
+    token = page.metadata?.continue ?? '';
+    if (token && seen.has(token)) throw new ApiError(502, `Pagination repeated: ${path}`);
+    seen.add(token);
+  } while (token);
+  return items;
+}
+
+/** Every item of a list in the provider project. */
+export const listAllProvider = <T,>(path: string): Promise<T[]> => listAllPages<T>(PROVIDER_PROJECT, path);
+
 // MachineCapacities are namespaced; the list spans every namespace in the project.
 export async function fetchMachineCapacities(): Promise<MachineCapacity[]> {
   if (USE_FIXTURES) return fixtureCapacities.list().map(toMachineCapacity);
-  const body = await proxyFetch<RawMachineCapacityList>(PROVIDER_PROJECT, `${METAL_API}/machinecapacities?limit=100`);
-  return (body.items ?? []).map(toMachineCapacity);
+  return (await listAllProvider<RawMachineCapacity>(`${METAL_API}/machinecapacities`)).map(toMachineCapacity);
 }
 
 export function useMachineCapacities(): UseQueryResult<MachineCapacity[], ApiError> {
@@ -132,11 +150,7 @@ export function useDeleteMachineCapacity(): UseMutationResult<
 
 export async function fetchMachineProfiles(): Promise<MachineProfile[]> {
   if (USE_FIXTURES) return fixtureProfiles.list().map(toMachineProfile);
-  const body = await proxyFetch<RawMachineProfileList>(
-    PROVIDER_PROJECT,
-    `${METAL_API}/machineprofiles?limit=100`
-  );
-  return (body.items ?? []).map(toMachineProfile);
+  return (await listAllProvider<RawMachineProfile>(`${METAL_API}/machineprofiles`)).map(toMachineProfile);
 }
 
 export function useMachineProfiles(): UseQueryResult<MachineProfile[], ApiError> {
@@ -190,20 +204,6 @@ export function useDeleteMachineProfile(): UseMutationResult<void, ApiError, str
 // MachineOfferings and their assignments are cluster-scoped in the provider
 // project's control plane, in provider.metal.datumapis.com. Consumer
 // MachineClasses are the publisher's views of offerings; staff never write them.
-
-async function listAllProvider<T>(path: string): Promise<T[]> {
-  const items: T[] = [];
-  const seen = new Set<string>();
-  let token = '';
-  do {
-    const page = await proxyFetch<List<T>>(PROVIDER_PROJECT, `${path}?limit=100${token ? `&continue=${encodeURIComponent(token)}` : ''}`);
-    items.push(...(page.items ?? []));
-    token = page.metadata?.continue ?? '';
-    if (token && seen.has(token)) throw new ApiError(502, `Pagination repeated: ${path}`);
-    seen.add(token);
-  } while (token);
-  return items;
-}
 
 const OFFERINGS_KEY = [PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT];
 const ASSIGNMENTS_KEY = [PLUGIN_ID, 'machineofferingassignments', PROVIDER_PROJECT];

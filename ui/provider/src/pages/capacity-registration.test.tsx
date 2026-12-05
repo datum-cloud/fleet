@@ -17,7 +17,7 @@ function serve({ devices = [device], capacities = [registeredCapacity('server-z'
     const url = String(input);
     if (url.includes('selfsubjectaccessreviews')) return Response.json({ data: { status: { allowed: true } } });
     if (init?.method === 'POST') { const body = JSON.parse(String(init.body)); return Response.json({ data: { ...body, metadata: { ...body.metadata, uid: 'capacity-1' } } }); }
-    if (url.endsWith('/devices')) return Response.json({ data: { items: devices } });
+    if (url.includes('/devices?')) return Response.json({ data: { items: devices } });
     if (url.includes('/machinecapacities?')) return capacitiesDenied ? Response.json({ error: 'forbidden' }, { status: 403 }) : Response.json({ data: { items: capacities } });
     if (url.includes('/sites?')) return Response.json({ data: { items: sites } });
     if (url.includes('?')) return Response.json({ data: { items: [] } });

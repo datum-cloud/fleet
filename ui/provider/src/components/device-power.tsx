@@ -63,7 +63,7 @@ export function DevicePowerFact({ device }: { device: Device }) {
 
 function failureMessage(error: unknown, sent: boolean): { message: string; uncertain: boolean } {
   if (error instanceof InventoryOperationInvalidated) return { message: error.dispatched ? 'Outcome unknown: the session changed after sending. Check Operations before another request.' : 'The session changed. Nothing was sent.', uncertain: error.dispatched };
-  if (error instanceof ApiError && error.status === 422) return { message: `Rejected: ${error.message}`, uncertain: false };
+  if (error instanceof ApiError && error.status === 422) return { message: 'Rejected (422). Nothing was created.', uncertain: false };
   if (error instanceof ApiError && [401, 403].includes(error.status)) return { message: 'Power operator access is no longer valid. Nothing was created.', uncertain: false };
   // Before the POST went out, nothing can have been created.
   if (!sent) return { message: 'Nothing was sent. Try again.', uncertain: false };

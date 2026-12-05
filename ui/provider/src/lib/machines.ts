@@ -5,8 +5,8 @@
 // metal.datumapis.com/machines.list in that project. A project whose read
 // fails is kept as unreadable with its status, and never fails the others.
 
-import type { List, Machine as RawMachine } from '../../../shared/fleet-api';
-import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, proxyFetch, useMachineCapacities, useMachineOfferings, useOfferingAssignments } from './api';
+import type { Machine as RawMachine } from '../../../shared/fleet-api';
+import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, listAllPages, useMachineCapacities, useMachineOfferings, useOfferingAssignments } from './api';
 import { capacityLabel } from './display-names';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { machineState, type MachineState } from './machine-state';
@@ -28,24 +28,14 @@ export const ALLOCATIONS_KEY = [PLUGIN_ID, 'machineallocations', PROVIDER_PROJEC
 export interface ProjectMachines {
   project: string;
   machines?: RawMachine[];
-  /** Set when the project's Machines could not be read. */
-  error?: { status: number; message: string };
+  /** Set when the project's Machines could not be read: the status only, never the server's text. */
+  error?: { status: number };
 }
 
 /** Every Machine in one consumer project, in every namespace, page by page. */
 export async function fetchProjectMachines(project: string): Promise<RawMachine[]> {
   if (USE_FIXTURES) return (await import('./machine-fixtures')).fixtureProjectMachines(project);
-  const items: RawMachine[] = [];
-  const seen = new Set<string>();
-  let token = '';
-  do {
-    const page = await proxyFetch<List<RawMachine>>(project, `${METAL_API}/machines?limit=100${token ? `&continue=${encodeURIComponent(token)}` : ''}`);
-    items.push(...(page.items ?? []));
-    token = page.metadata?.continue ?? '';
-    if (token && seen.has(token)) throw new ApiError(502, `Pagination repeated: ${project} machines`);
-    seen.add(token);
-  } while (token);
-  return items;
+  return listAllPages<RawMachine>(project, `${METAL_API}/machines`);
 }
 
 export async function consumerProjects(): Promise<string[]> {
@@ -64,7 +54,7 @@ export async function fetchConsumerMachines(): Promise<ProjectMachines[]> {
         return { project, machines: await fetchProjectMachines(project) };
       } catch (error) {
         if (error instanceof ApiError && error.status === 401) throw error;
-        return { project, error: { status: error instanceof ApiError ? error.status : 0, message: error instanceof Error ? error.message : 'Read failed' } };
+        return { project, error: { status: error instanceof ApiError ? error.status : 0 } };
       }
     })
   );
@@ -109,7 +99,7 @@ export interface MachineRow {
   profile?: string;
   createdAt?: string;
   /** The project's Machines could not be read. */
-  unreadable?: { status: number; message: string };
+  unreadable?: { status: number };
 }
 
 export interface MachinesView {

@@ -1,4 +1,5 @@
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
+import { writeFailure } from '../lib/failure';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Form } from '@datum-cloud/datum-ui/form';
 import { ConformAdapter } from '@datum-cloud/datum-ui/form/adapters/conform';
@@ -80,7 +81,7 @@ export function DeleteDialog({
           {name && label !== name && <code className="block text-sm break-all" data-testid="fleet-plugin-delete-identifier">{name}</code>}
           {error && (
             <Alert variant="destructive">
-              <AlertDescription>{error.message}</AlertDescription>
+              <AlertDescription>{writeFailure(error).reason}</AlertDescription>
             </Alert>
           )}
           {warning && <div className="text-muted-foreground text-sm" data-testid="fleet-plugin-delete-warning">{warning}</div>}

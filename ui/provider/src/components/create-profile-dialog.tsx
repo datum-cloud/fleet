@@ -1,4 +1,5 @@
 import { useCreateMachineProfile } from '../lib/api';
+import { writeFailure } from '../lib/failure';
 import type { RawMachineProfile } from '../types';
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
 import { Button } from '@datum-cloud/datum-ui/button';
@@ -101,7 +102,7 @@ export function CreateProfileDialog() {
           <div className="space-y-4 px-5" data-testid="fleet-plugin-create-profile-form">
             {mutation.error && (
               <Alert variant="destructive">
-                <AlertDescription>{mutation.error.message}</AlertDescription>
+                <AlertDescription>{writeFailure(mutation.error).reason}</AlertDescription>
               </Alert>
             )}
             <Form.Field name="name" label="Name" required>

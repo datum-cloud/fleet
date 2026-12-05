@@ -1,4 +1,5 @@
 import type { CapacityTableRow, ReservationMode } from './capacity-table';
+import { writeFailure } from '../lib/failure';
 import { CapacityStateBadge } from './status-badge';
 import { PLUGIN_ID, PROVIDER_PROJECT, useMachineOfferings, useOfferingAssignments } from '../lib/api';
 import { projectHasOfferingFor } from '../lib/offerings';
@@ -88,7 +89,7 @@ export function ReserveCapacityDialog({ capacity, mode = 'reserve', onClose }: {
         <div className="space-y-4 px-5" data-testid="fleet-plugin-reserve-capacity-form">
           {error && (
             <Alert variant="destructive">
-              <AlertDescription>{error.message}</AlertDescription>
+              <AlertDescription>{writeFailure(error).reason}</AlertDescription>
             </Alert>
           )}
           {capacity && (

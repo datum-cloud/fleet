@@ -1,5 +1,5 @@
-import type { Device, List, ObjectMeta } from '../../../shared/fleet-api';
-import { PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, platformFetch, proxyFetch, type ApiError } from './api';
+import type { Device, ObjectMeta } from '../../../shared/fleet-api';
+import { PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, listAllProvider, platformFetch, proxyFetch, type ApiError } from './api';
 import { displayLabel, type Named } from './display-names';
 import type { CapacityStateView } from './capacity-state';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
@@ -12,17 +12,6 @@ const METAL_API = '/apis/metal.datumapis.com/v1alpha1';
 const PROJECT_GROUP = 'resourcemanager.miloapis.com';
 const DEVICE_UID_LABEL = 'fleet.datumapis.com/device-uid';
 const USE_FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
-
-async function listAll<T>(path: string): Promise<T[]> {
-  const items: T[] = [];
-  let token = '';
-  do {
-    const page: List<T> = await proxyFetch(PROVIDER_PROJECT, `${path}?limit=100${token ? `&continue=${encodeURIComponent(token)}` : ''}`);
-    items.push(...(page.items ?? []));
-    token = page.metadata?.continue ?? '';
-  } while (token);
-  return items;
-}
 
 interface StatusCondition { type: string; status: string; observedGeneration?: number }
 export interface ServiceConsumer {
@@ -49,7 +38,7 @@ export function activeCustomers(consumers: ServiceConsumer[]): string[] {
 }
 
 export async function customerProjects(): Promise<string[]> {
-  return USE_FIXTURES ? [...(await import('./machine-fixtures')).FIXTURE_CONSUMER_PROJECTS] : activeCustomers(await listAll<ServiceConsumer>(`${CATALOG_API}/serviceconsumers`));
+  return USE_FIXTURES ? [...(await import('./machine-fixtures')).FIXTURE_CONSUMER_PROJECTS] : activeCustomers(await listAllProvider<ServiceConsumer>(`${CATALOG_API}/serviceconsumers`));
 }
 
 interface ProjectRecord { metadata: ObjectMeta; spec?: { ownerRef?: { kind?: string; name?: string } } }
@@ -136,7 +125,7 @@ export interface AllocationRecord {
 }
 
 export async function allocationRecords(): Promise<AllocationRecord[]> {
-  return USE_FIXTURES ? structuredClone((await import('./machine-fixtures')).FIXTURE_ALLOCATIONS) : listAll<AllocationRecord>(`${METAL_API}/machineallocations`);
+  return USE_FIXTURES ? structuredClone((await import('./machine-fixtures')).FIXTURE_ALLOCATIONS) : listAllProvider<AllocationRecord>(`${METAL_API}/machineallocations`);
 }
 
 /**

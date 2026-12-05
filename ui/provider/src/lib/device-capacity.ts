@@ -9,14 +9,15 @@ import { useQuery } from '@tanstack/react-query';
 import type { Device } from '../../../shared/fleet-api';
 import { CAPACITY_TONE_BADGE, type BadgeType } from '../components/status-badge';
 import type { MachineCapacity, MachineOffering } from '../types';
-import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchMachineCapacities, fetchMachineOfferings } from './api';
+import { type ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchMachineCapacities, fetchMachineOfferings } from './api';
 import { CAPACITY_STATE_LABEL, CAPACITY_STATE_ORDER, capacityState, type CapacityStateContext, type CapacityStateKey, type CapacityStateView } from './capacity-state';
 import { ineligibleReason, isServer } from './capacity-registration';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { useInventoryRead } from './inventory-read';
 import { allocationRecords, withBinding } from './reservation';
+import { readFailure } from './failure';
 
-export { isServer };
+export { isServer, readFailure };
 
 const REFETCH_INTERVAL_MS = 10_000;
 
@@ -154,16 +155,6 @@ export function useDeviceCapacity(enabled: boolean): DeviceCapacityRead {
     pending: enabled && capacities.isPending,
     refetch: () => void capacities.refetch(),
   };
-}
-
-/**
- * Why a read failed, in a few words: permission versus failure, with the
- * status. The server's message is never shown: it can carry internal detail.
- */
-export function readFailure(error: unknown): { denied: boolean; reason: string } {
-  const status = error instanceof ApiError ? error.status : 0;
-  if (status === 401 || status === 403) return { denied: true, reason: `Permission denied (${status})` };
-  return { denied: false, reason: status ? `Read failed (${status})` : 'Read failed' };
 }
 
 /** What the inventory pages show for one Device's capacity. Undefined for a non-server. */

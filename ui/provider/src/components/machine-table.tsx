@@ -1,4 +1,6 @@
 import { FieldSelect } from './field-select';
+import { ApiError } from '../lib/api';
+import { readFailure } from '../lib/failure';
 import { STATE_KIND_LABEL, type MachineState, type MachineStateKind } from '../lib/machine-state';
 import { shortAge, type MachineRow, type ServerRef } from '../lib/machines';
 import { deviceHref, machineHref, machinesHref, projectHref } from '../lib/links';
@@ -41,8 +43,8 @@ export function MachineStateText({ state }: { state: MachineState }) {
   );
 }
 
-export function UnreadableText({ error }: { error: { status: number; message: string } }) {
-  const reason = `${error.status || 'Network'}: ${error.message}`;
+export function UnreadableText({ error }: { error: { status: number } }) {
+  const { reason } = readFailure(new ApiError(error.status, ''));
   return (
     <Tooltip message={reason}>
       <span className="fleet-state" data-attention="unavailable" aria-label={`Unreadable: ${reason}`} data-testid="fleet-plugin-machine-state">

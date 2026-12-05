@@ -1,4 +1,5 @@
 import type { AssignmentRow } from './assignment-table';
+import { writeFailure } from '../lib/failure';
 import { keepOpen, RevalidateAfterSubmit } from './offering-dialog';
 import type { ShownOffering } from './offering-table';
 import { PLUGIN_ID, PROVIDER_PROJECT, useCreateOfferingAssignment, usePatchOfferingAssignment } from '../lib/api';
@@ -40,7 +41,7 @@ export const addAssignmentSchema = z
 function ErrorAlert({ error }: { error: Error | null | undefined }) {
   return error ? (
     <Alert variant="destructive">
-      <AlertDescription>{error.message}</AlertDescription>
+      <AlertDescription>{writeFailure(error).reason}</AlertDescription>
     </Alert>
   ) : null;
 }

@@ -1,5 +1,6 @@
-import type { Device, DeviceClaim, List, MachineCapacity, PhysicalRecord } from '../../../shared/fleet-api';
-import { ApiError, PROVIDER_PROJECT, fetchInventoryCollection, proxyFetch } from './api';
+import type { Device, DeviceClaim, MachineCapacity, PhysicalRecord } from '../../../shared/fleet-api';
+import { writeFailure } from './failure';
+import { ApiError, PROVIDER_PROJECT, fetchInventoryCollection, listAllProvider, proxyFetch } from './api';
 import { displayLabel } from './display-names';
 import type { InventoryOperation } from './inventory-operation';
 
@@ -53,8 +54,7 @@ export async function registrationPermission(): Promise<boolean> {
 
 export async function registrationDevices(): Promise<Device[]> {
   if (import.meta.env.VITE_FLEET_FIXTURES === 'true') return [];
-  const result = await proxyFetch<List<Device>>(PROVIDER_PROJECT, devicesPath);
-  return result.items ?? [];
+  return listAllProvider<Device>(devicesPath);
 }
 
 const FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
@@ -62,14 +62,7 @@ const FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
 /** The capacity already registered in the inventory namespace, every page of it. */
 export async function registrationCapacities(): Promise<MachineCapacity[]> {
   if (FIXTURES) return [];
-  const items: MachineCapacity[] = [];
-  let token = '';
-  do {
-    const page = await proxyFetch<List<MachineCapacity> & { metadata?: { continue?: string } }>(PROVIDER_PROJECT, `${capacitiesPath}?limit=500${token ? `&continue=${encodeURIComponent(token)}` : ''}`);
-    items.push(...(page.items ?? []));
-    token = page.metadata?.continue ?? '';
-  } while (token);
-  return items;
+  return listAllProvider<MachineCapacity>(capacitiesPath);
 }
 
 /** The records that place a Device at a site: Sites, Racks and installation plans. */
@@ -207,6 +200,6 @@ export async function registerCapacity(selected: Device, operationID: string, op
     if (!result.metadata.uid || result.metadata.name !== name || result.metadata.namespace !== 'default' || result.metadata.annotations?.[REGISTRATION_OPERATION] !== operationID || result.metadata.annotations?.[REGISTRATION_DEVICE_UID] !== selected.metadata.uid || result.metadata.annotations?.[REGISTRATION_DEVICE_VERSION] !== selected.metadata.resourceVersion || result.spec.deviceRef.name !== selected.metadata.name || result.spec.allocationPolicy !== 'Disabled' || result.spec.reclaimPolicy !== 'Retain' || result.spec.cleaningPolicyRef.name !== '' || (pool !== undefined && result.metadata.labels?.[CAPACITY_POOL_LABEL] !== pool)) throw new Error('The returned record does not match the exact requested binding.');
     return result;
   } catch (error) {
-    throw new RegistrationUnknown(name, operationID, error instanceof Error ? error.message : 'The API did not return a confirmed result.');
+    throw new RegistrationUnknown(name, operationID, error instanceof ApiError ? `The API answered ${writeFailure(error).reason}.` : error instanceof Error ? error.message : 'The API did not return a confirmed result.');
   }
 }

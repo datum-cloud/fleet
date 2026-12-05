@@ -156,7 +156,8 @@ describe('MachineProfileList', () => {
     renderPage();
     fireEvent.click(screen.getByRole('button', { name: /Create profile/ }));
     const form = await screen.findByTestId('fleet-plugin-create-profile-form');
-    expect(within(form).getByText(/is forbidden/)).toBeInTheDocument();
+    expect(within(form).getByText('Permission denied (403)')).toBeInTheDocument();
+    expect(within(form).queryByText(/is forbidden/)).toBeNull();
   });
 
   it('names the offerings that include a profile before deleting it', async () => {
