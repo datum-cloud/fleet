@@ -17,10 +17,8 @@
 .fleet-register-pool { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
 .fleet-register-pool .field-select { width:220px; max-width:100%; }
 .fleet-register-effect { font-size:13px; }
-.fleet-release-choice { border:0; margin:0; padding:0; min-width:0; display:flex; flex-direction:column; gap:4px; }
-.fleet-release-choice > legend { font-size:14px; font-weight:500; padding:0; margin-bottom:4px; }
-.fleet-release-choice-options { display:flex; flex-wrap:wrap; gap:0 16px; }
-.fleet-release-choice-options label { display:inline-flex; align-items:center; gap:8px; min-height:44px; font-size:13px; cursor:pointer; }
+.fleet-release-switch { display:flex; align-items:center; gap:10px; min-height:44px; font-size:13px; cursor:pointer; }
+.fleet-release-switch[data-disabled] { cursor:not-allowed; opacity:.6; }
 .fleet-state-trigger[data-mark] { margin-left:6px; vertical-align:-2px; color:var(--muted-foreground); }
 .fleet-device-picker-empty { padding:6px 10px; color:var(--muted-foreground); font-size:12px; margin:0; }
 .fleet-reserve-warning { margin:0; font-size:13px; color:var(--warning, #b45309); }

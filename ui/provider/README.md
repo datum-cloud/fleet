@@ -66,8 +66,10 @@ Operations in the navigation. The page has these tabs:
   line, and the page "Reserved <server> for <project> and created Machine
   <name>." When the Machine cannot be created the reservation stays and the
   line says why, with **Create Machine** to try again. Every dialog carries
-  one choice, "When the reservation ends": **Keep the Machine running** (a
-  new reservation's default) or **Take the server back**, written as
+  one switch, **Take the server back when the reservation ends**: off keeps
+  the Machine running (a new reservation's default), on takes the server
+  back. It is the design system's switch, labelled by its whole 44px row, and
+  is written as
   `spec.reservationReleasePolicy` (`Retain` or `Reclaim`; absent reads as
   `Retain`) in the same guarded merge patch as the reservation, never a second
   write. Edit and Release start from the stored choice. Edit pre-fills the
@@ -76,7 +78,7 @@ Operations in the navigation. The page has these tabs:
   allocations, what it does to a bound Machine: "<Machine> keeps running on
   this server." or "<Machine> in <project> loses this server and is not bound
   again."; a release or a move with nothing bound says "Nothing runs on this
-  server." Fleet's rule is level-based: with Take the server back after the
+  server." Fleet's rule is level-based: with the switch on after the
   write, an Active Machine bound through a reserved-only offering whose project
   the reservation then does not name is taken back at once, whoever held the
   reservation before. A Machine whose allocation is still Pending is
@@ -99,11 +101,11 @@ Operations in the navigation. The page has these tabs:
   Machine**. Release creates and deletes no Machines. An unreserved server
   still running an Active Machine a reservation bound (released earlier
   keeping it running) offers **Take server back…**: the same dialog with no
-  choice, the consequence line and a destructive **Take back**, writing only
+  switch, the consequence line and a destructive **Take back**, writing only
   the choice set to take back under the version guard; when the live reads
   show nothing to take back it says so and stays off. Reserve always starts
-  from Keep and writes it, whatever an unreserved server has stored. A reserved row whose
-  choice is Take the server back carries a small mark after its project, with
+  with the switch off and writes that, whatever an unreserved server has
+  stored. A reserved row whose switch is on carries a small mark after its project, with
   the reason in a popover. While Fleet takes a server back its state reads
   Releasing ("Being taken back from <Machine>…"); a refused take-back keeps In
   use with a warning mark and says so. A write that stops after the offering says

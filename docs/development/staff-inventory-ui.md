@@ -1625,13 +1625,14 @@ alone. A version conflict keeps the changed-since-opened behaviour. Release
 writes only the reservation and creates and deletes no Machines.
 
 **What happens to the Machine when the reservation ends.** Reserve, Edit
-reservation and Release carry one choice, "When the reservation ends": Keep
-the Machine running or Take the server back. It is
+reservation and Release carry one switch, "Take the server back when the
+reservation ends" (the design system's switch, labelled by its whole row,
+44px tall): off keeps the Machine running, on takes the server back. It is
 `spec.reservationReleasePolicy` (`Retain`, the API default and the reading of
 an absent value, or `Reclaim`; see
 [reclaim on reservation removal](device-custody.md#reclaim-on-reservation-removal)).
 
-- A new reservation starts from Keep; Edit and Release start from the stored
+- A new reservation starts with the switch off; Edit and Release start from the stored
   value. The choice goes out in the same merge patch as the reservation,
   guarded by the same `resourceVersion`, so Fleet never reads the reservation
   gone under a stale choice.
@@ -1672,21 +1673,21 @@ an absent value, or `Reclaim`; see
   Released; otherwise the result line says "the server was not free in time:
   Machine <name> still holds it" with Create Machine. A move that leaves the
   Machine running creates none.
-- A reserved Capacity row whose choice is Take the server back carries a small
-  mark after its project with the reason in a popover; Keep is unmarked.
+- A reserved Capacity row whose stored choice is take back carries a small
+  mark after its project with the reason in a popover; keep is unmarked.
 - A release that kept the Machine running leaves the server unreserved with
   that reserved-only Machine still Active on it. Fleet takes it back as soon
   as the choice is set to take back on the unreserved capacity, so that row
-  (and only that one, and only while the stored choice is Keep) offers
+  (and only that one, and only while the stored choice is keep) offers
   "Take server back…". It opens the reservation dialog in its own mode: no
-  project or choice, the consequence line naming the Machine and its project
+  project or switch, the consequence line naming the Machine and its project
   from the live reads, and a destructive "Take back" that writes the choice
   alone with the `resourceVersion` guard, with the same 409 reread. When the
   live reads show no Active reserved-only Machine, or the server reserved
   meanwhile, it says nothing would be taken back and stays off. The result is
   "<server> is being taken back from <Machine>."
 - After a take-back the server stays unreserved with take-back stored. Reserve
-  still starts from Keep for the new reservation and writes the choice
+  still starts with the switch off for the new reservation and writes the choice
   explicitly in the same patch, so nothing is inherited silently.
 - An allocation with `Reclaimed` True reads Releasing, "Being taken back from
   <Machine> because its reservation was removed." `Reclaimed` False with

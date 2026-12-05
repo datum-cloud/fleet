@@ -14,7 +14,7 @@ import { customerProjects, fetchCapacity, ReservationError, useProjectLabelState
 import { machineFailedAfterReserve, machineResult, MachineStepError, stepProfile, useCreateReservedMachine, type MachineTarget } from '../lib/reserved-machine';
 import type { MachineCapacity } from '../types';
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
-import { RadioGroup, RadioGroupItem } from '@datum-cloud/datum-ui/radio-group';
+import { Switch } from '@datum-cloud/datum-ui/switch';
 import { Dialog } from '@datum-cloud/datum-ui/dialog';
 import { Form } from '@datum-cloud/datum-ui/form';
 import { ConformAdapter } from '@datum-cloud/datum-ui/form/adapters/conform';
@@ -144,28 +144,19 @@ function Effect({ mode, moving, step, holder, label, createsMachine }: { mode: R
   );
 }
 
-/** The release choice's two answers, in the operator's words. */
-export const RELEASE_CHOICE = { keep: 'Keep the Machine running', reclaim: 'Take the server back' } as const;
-
 /**
  * What happens to the Machine on the server when the reservation is later
- * removed or moved: it keeps the server (the default) or the server is
- * taken back. Written in the same update as the reservation.
+ * removed or moved: off keeps it running (the default), on takes the server
+ * back. Written in the same update as the reservation. The whole row is the
+ * label, so it is the touch target.
  */
 function ReleaseChoice({ reclaim, onChange, disabled }: { reclaim: boolean; onChange: (reclaim: boolean) => void; disabled?: boolean }) {
   const id = useId();
   return (
-    <fieldset className="fleet-release-choice" data-testid="fleet-plugin-reserve-release-choice">
-      <legend>When the reservation ends</legend>
-      <RadioGroup aria-label="When the reservation ends" value={reclaim ? 'reclaim' : 'keep'} onValueChange={(value) => onChange(value === 'reclaim')} disabled={disabled} className="fleet-release-choice-options">
-        {(['keep', 'reclaim'] as const).map((value) => (
-          <label key={value} htmlFor={`${id}-${value}`}>
-            <RadioGroupItem id={`${id}-${value}`} value={value} />
-            <span>{RELEASE_CHOICE[value]}</span>
-          </label>
-        ))}
-      </RadioGroup>
-    </fieldset>
+    <label className="fleet-release-switch" htmlFor={id} data-disabled={disabled || undefined} data-testid="fleet-plugin-reserve-release-choice">
+      <Switch id={id} checked={reclaim} onCheckedChange={onChange} disabled={disabled} />
+      <span>Take the server back when the reservation ends</span>
+    </label>
   );
 }
 
