@@ -37,12 +37,12 @@ export type MachineStateKind =
 /** Filter labels: one per kind, without the server or counts a row adds. */
 export const STATE_KIND_LABEL: Record<MachineStateKind, string> = {
   Running: 'Running',
-  Bound: 'Bound',
+  Bound: 'In use',
   Preparing: 'Preparing',
   Releasing: 'Releasing',
   ReleaseUnproven: 'Release not confirmed',
   Reclaimed: 'Reclaimed',
-  Waiting: 'Waiting for capacity',
+  Waiting: 'Waiting for a server',
   OfferingNotFound: 'Offering not found',
   NoGrant: 'No offering assigned',
   Suspended: 'Offering suspended',
@@ -69,7 +69,7 @@ export type NextStep =
 
 export interface MachineState {
   kind: MachineStateKind;
-  /** The state in words: "Running on srv-01", "Waiting for capacity · 0 free of 1". */
+  /** The state in words: "Running on srv-01", "Waiting for a server · 0 free of 1". */
   label: string;
   /** The same without the server, for views that show the server beside it: "Running". */
   short: string;
@@ -144,7 +144,7 @@ export const MACHINE_REASON: Record<string, { label: string; reason: string }> =
   PublicationDrift: { label: 'Catalogue out of date', reason: "The project's copy of the offering differs from the provider's." },
   UnresolvedPublication: { label: 'Catalogue unreadable', reason: "Fleet could not match the project's offering to the provider's." },
   RequestedHardwareConflict: { label: 'Hardware request changed', reason: 'The hardware the Machine asks for changed after it was accepted.' },
-  InsufficientCapacity: { label: 'Waiting for capacity', reason: 'No free server fits the request.' },
+  InsufficientCapacity: { label: 'Waiting for a server', reason: 'No free server fits the request.' },
   CustodyLost: { label: 'Server custody lost', reason: 'Fleet no longer holds the server this Machine was given.' },
   NetworkAttachmentUnsupported: { label: 'Network not supported', reason: "The server's site cannot attach the requested network." },
   NetworkUseNotAuthorized: { label: 'Network not permitted', reason: 'The project may not use the requested network.' },
@@ -338,7 +338,7 @@ export function machineState(input: MachineStateInput): MachineState {
   if (ready?.status === 'True') return result({ kind: 'Running', label: on('Running on') ?? 'Running', short: 'Running', attention: undefined, reason: 'Bound to its server and handed over.' });
   if (bound?.status === 'True') {
     // An allocation-only binding is complete without Ready: Fleet does not install it.
-    if (ready?.reason === 'AllocationOnly') return result({ kind: 'Bound', label: on('Bound to') ?? 'Bound', short: 'Bound', attention: undefined, reason: 'The server is bound. Fleet does not power it, install it or attach its network.' });
+    if (ready?.reason === 'AllocationOnly') return result({ kind: 'Bound', label: on('In use on') ?? 'In use', short: 'In use', attention: undefined, reason: 'The server is in use. Fleet does not power it, install it or attach its network.' });
     const why = ready?.reason ? plain(ready.reason).reason : 'Fleet is preparing the server.';
     return result({ kind: 'Preparing', label: on('Preparing on') ?? 'Preparing', short: 'Preparing', attention: 'unavailable', reason: why });
   }
@@ -367,13 +367,13 @@ export function machineState(input: MachineStateInput): MachineState {
     if (pool && pool.free === 0 && !pool.unknown) {
       if (pool.total > 0 || offering!.reservedOnly) next = { text: `See servers in ${offering!.capacityPool}`, to: 'capacity', pool: offering!.capacityPool };
       // Registration writes capacity in the inventory namespace only; elsewhere the unregistered servers are still where to look.
-      else next = { text: offering!.capacityNamespace === INVENTORY_NAMESPACE ? 'Register a server' : 'Servers not registered as capacity', to: 'register' };
+      else next = { text: offering!.capacityNamespace === INVENTORY_NAMESPACE ? 'Register a server' : 'Unregistered servers', to: 'register' };
     }
     const why = pool?.total === 0 && offering?.reservedOnly ? `No server in ${offering.capacityPool} is reserved for this project.`
       : pool?.total === 0 ? `No server is registered in ${offering!.capacityPool}.`
       : pool && pool.unknown && !pool.free ? `Free servers in ${offering!.capacityPool} cannot be counted: allocations could not be read (${input.bindingError ?? 'more than one names a server'}).`
         : pool && pool.reserved && !pool.free ? `Every otherwise free server in ${offering!.capacityPool} is reserved for another project.` : 'No free server fits the request.';
-    return result({ kind: 'Waiting', label: `Waiting for capacity${counts}`, attention: 'unavailable', reason: why, pool, next });
+    return result({ kind: 'Waiting', label: `Waiting for a server${counts}`, attention: 'unavailable', reason: why, pool, next });
   }
 
   // A general reason, or none at all: the provider side may say why, once its reads have answered.

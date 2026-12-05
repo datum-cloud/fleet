@@ -32,7 +32,7 @@ export function CreateCapacityDialog({ onRegistered, initialDevice }: { onRegist
 // reason is its tooltip and accessible description.
 function UnavailableTrigger({ reason }: { reason: string }) {
   const id = useId();
-  return <div className="inventory-management-controls"><Button type="primary" size="small" disabled aria-describedby={id}>Register capacity</Button><span id={id} className="inventory-visually-hidden">{reason}</span><StatePopover label={<Info size={14} aria-hidden="true" />} labelText="Why unavailable" reason={reason} testId="fleet-plugin-unavailable-reason" /></div>;
+  return <div className="inventory-management-controls"><Button type="primary" size="small" disabled aria-describedby={id}>Register server</Button><span id={id} className="inventory-visually-hidden">{reason}</span><StatePopover label={<Info size={14} aria-hidden="true" />} labelText="Why unavailable" reason={reason} testId="fleet-plugin-unavailable-reason" /></div>;
 }
 
 /** The pool picker's value for a pool typed in. Pool names never contain a space. */
@@ -143,11 +143,11 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
   const selectedLabel = selected && choices?.find(choice => choice.device.metadata.uid === selectedUID)?.label;
   return <>
     <InventoryDraftGuard dirty={open && dirty} pending={pending} uncertain={unknown} />
-    <InventoryFormSurface open={open} title="Register capacity" status={status} hint={hint} hintPopover onDismiss={dismiss} trigger={<Button type="primary" size="small" disabled={!available} aria-describedby={hint?.id} onClick={() => {
+    <InventoryFormSurface open={open} title="Register server" status={status} hint={hint} hintPopover onDismiss={dismiss} trigger={<Button type="primary" size="small" disabled={!available} aria-describedby={hint?.id} onClick={() => {
       scope.startLifecycle(); operation.current = scope.begin(parent); operationID.current = crypto.randomUUID();
       preselected.current = false;
       setSelected(undefined); setSearch(''); setPoolChoice(''); setNewPool(''); setUnknown(false); setMessage(''); setOpen(true);
-    }}>Register capacity</Button>}>
+    }}>Register server</Button>}>
       <InventoryForm onSubmit={event => void submit(event)} message={message}>
         <fieldset disabled={pending || unknown || !available}>
           {loading && !blocked && <p role="status" className="inventory-loading"><Spinner aria-hidden="true" />Loading servers…</p>}

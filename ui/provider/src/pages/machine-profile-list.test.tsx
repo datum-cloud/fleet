@@ -94,17 +94,12 @@ beforeEach(() => {
 });
 
 describe('MachineProfileList', () => {
-  it('links the Capacity and Profiles tabs under the plugin mount', () => {
+  it('links the Servers tab under the plugin mount, and names Profiles on the setup menu', () => {
     mockList({ data: [] });
     renderPage();
-    expect(screen.getByRole('tab', { name: /^Capacity/ }).closest('a')).toHaveAttribute(
-      'href',
-      '/plugins/metal-datumapis-com'
-    );
-    expect(screen.getByRole('tab', { name: /^Profiles/ })).toHaveAttribute('data-state', 'active');
-    // An empty list that was read is a real zero.
-    expect(screen.getByRole('tab', { name: /^Capacity/ })).toHaveTextContent('Capacity0');
-    expect(screen.getByRole('tab', { name: /^Offerings/ })).toHaveTextContent('Offerings1');
+    expect(screen.getByRole('tab', { name: 'Servers' }).closest('a')).toHaveAttribute('href', '/plugins/metal-datumapis-com');
+    expect(screen.getByRole('tab', { name: 'Servers' })).toHaveAttribute('data-state', 'inactive');
+    expect(screen.getByTestId('fleet-plugin-more')).toHaveTextContent(/^Profiles$/);
   });
 
   it('shows the restricted state on a 403', () => {

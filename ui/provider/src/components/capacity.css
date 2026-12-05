@@ -112,5 +112,9 @@
 /* A reserved-only offering's name and its marker (offering-table.tsx). */
 .fleet-offering-name { display:inline-flex; flex-wrap:wrap; align-items:center; gap:6px; }
 .fleet-offering-holders { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:2px; }
+/* A row's Assign, Edit and Delete: each target at least 36 px, 44 px on touch. */
+.fleet-offering-actions { display:flex; align-items:center; justify-content:flex-end; gap:4px; }
+.fleet-offering-actions > button { min-height:36px; min-width:36px; padding:0 6px; }
+@media (pointer:coarse), (max-width:640px) { .fleet-offering-actions > button { min-height:44px; min-width:44px; } }
 @media (pointer:coarse) { .fleet-make-usable button { min-height:44px; } }
 .fleet-checkbox-row { display:flex; align-items:center; gap:6px; }

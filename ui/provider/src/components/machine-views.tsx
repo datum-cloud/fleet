@@ -1,15 +1,13 @@
 import { MachineStateText, MachineTable, nextHref, ProjectLink, ProjectScope, ServerLink, UnreadableText, usePluginBase } from './machine-table';
-import { AssignmentStatusBadge } from './assignment-table';
 import { CreateMachineDialog } from './create-machine-dialog';
 import { MakeUsable } from './make-usable';
 import { ResultNote, useResult } from './result-note';
 import { StatePopover } from './state-popover';
 import { ErrorOrRestrictedState, LoadingState } from './states';
 import { capacityHref, machinesHref, offeringHref, projectMachinesHref } from '../lib/links';
-import { applicableAssignments, conditionLabel, grantFor, MACHINE_REASON, reasonWords, type MachineState, type NextStep } from '../lib/machine-state';
+import { conditionLabel, MACHINE_REASON, reasonWords, type MachineState, type NextStep } from '../lib/machine-state';
 import { readFailure } from '../lib/failure';
 import { shortAge, type MachineRow, type MachinesView } from '../lib/machines';
-import { assignmentStatus, holdsByReservation } from '../lib/offerings';
 import { projectRows, type HeldServer } from '../lib/project-rows';
 import type { MachineTarget } from '../lib/reserved-machine';
 import type { MachineCapacity } from '../types';
@@ -179,7 +177,7 @@ export function MachineDetail({ view, project, namespace, name }: { view: Machin
         </Fact>
         <Fact label="Profile">{row.profile}</Fact>
         <Fact label="Server">{row.server ? <ServerLink server={row.server} base={base} /> : '—'}</Fact>
-        {allocation && <Fact label="Capacity"><CapacityLink capacity={state.capacity} name={allocation.spec.machineCapacityRef.name} base={base} /></Fact>}
+        {allocation && <Fact label="Pool"><CapacityLink capacity={state.capacity} name={allocation.spec.machineCapacityRef.name} base={base} /></Fact>}
         {allocation && <Fact label="Allocation"><span className="font-mono text-xs">{allocation.metadata.name}</span></Fact>}
         <Power row={row} />
         <Fact label="Location">{machine.spec.locationRef.name}</Fact>
@@ -190,114 +188,6 @@ export function MachineDetail({ view, project, namespace, name }: { view: Machin
     </article>
   );
 }
-
-/**
- * One row per offering that applies to the project, with what it grants
- * now: assignments add up, so a Suspended direct assignment takes nothing
- * away while an all-projects one is Active. A reserved-only offering applies
- * while a server it selects is reserved for the project, with or without an
- * assignment. Class is the name the customer creates a Machine with.
- */
-function ProjectOfferings({ view, project }: { view: MachinesView; project: string }) {
-  const base = usePluginBase();
-  const rows = useMemo(() => {
-    const offerings = new Map((view.offerings ?? []).map((o) => [o.name, o]));
-    const held = (view.offerings ?? []).filter((o) => holdsByReservation(o, project, view.capacities)).map((o) => o.name);
-    const names = [...new Set([...(view.assignments ?? []).map((a) => a.offering), ...held])];
-    return names
-      .map((name) => {
-        const offering = offerings.get(name);
-        const applicable = applicableAssignments(view.assignments ?? [], name, project);
-        const grant = offering && grantFor(offering, view.assignments ?? [], project, undefined, view.capacities);
-        return { name, offering, applicable, grant };
-      })
-      .filter((row) => row.applicable.length > 0 || row.grant?.reserved)
-      .sort((a, b) => (a.offering?.label ?? a.name).localeCompare(b.offering?.label ?? b.name));
-  }, [view.assignments, view.offerings, view.capacities, project]);
-  if (!view.assignments) return <Text as="p" textColor="muted">—</Text>;
-  if (rows.length === 0) {
-    return (
-      <StatePopover
-        label="—"
-        labelText="No offerings"
-        reason="No assignment gives this project an offering, directly or for all consumer projects, and no reserved-only offering selects a server reserved for it."
-        next={{ text: 'Open Offerings', to: offeringHref(base) }}
-        testId="fleet-plugin-project-no-offerings"
-      />
-    );
-  }
-  return (
-    <div className="fleet-machines-dense">
-      <Table aria-label="Offerings" data-testid="fleet-plugin-project-offerings">
-        <TableHeader>
-          <TableRow><TableHead>Offering</TableHead><TableHead>Class</TableHead><TableHead>Grants</TableHead><TableHead>Assignments</TableHead></TableRow>
-        </TableHeader>
-        <TableBody>
-          {rows.map(({ name, offering, applicable, grant }) => {
-            const profiles = grant ? [...grant.profiles].sort() : [];
-            const granted = profiles.length > 0 || !!grant?.custom;
-            const sources = [...(grant?.reserved ? ['a reservation'] : []), ...(grant?.by ?? []).map(scope)];
-            const standing = granted ? sources.join(' and ') : undefined;
-            return (
-              <TableRow key={name} data-reserved={grant?.reserved ? 'true' : undefined}>
-                <TableCell>
-                  <Link className="fleet-link" to={offeringHref(base, name)}>{offering?.label ?? name}</Link>
-                </TableCell>
-                <TableCell>
-                  <Tooltip message="The class the customer names when creating a Machine">
-                    <span className="font-mono text-xs" data-testid="fleet-plugin-project-class">{name}</span>
-                  </Tooltip>
-                </TableCell>
-                <TableCell>
-                  <StatePopover
-                    label={granted ? [...profiles, ...(grant?.custom ? ['custom profiles'] : [])].join(', ') : '—'}
-                    labelText={granted ? undefined : 'Nothing granted'}
-                    attention={granted ? undefined : 'unavailable'}
-                    reason={
-                      !offering ? `No offering is named ${name}.`
-                        : !granted ? 'No Active assignment grants a profile, so the project cannot create Machines from it.'
-                          : `Granted by ${standing}.`
-                    }
-                    testId="fleet-plugin-project-grant"
-                  />
-                </TableCell>
-                <TableCell>
-                  <span className="fleet-assignment-list">
-                    {grant?.reserved && (
-                      <span className="fleet-assignment-item">
-                        <StatePopover
-                          label="Reserved server"
-                          reason={`Held while a server in ${offering?.capacityPool ?? 'its pool'} is reserved for this project, with no assignment. Releasing the last one removes it; Machines already running keep running.`}
-                          testId="fleet-plugin-project-reserved-grant"
-                        />
-                      </span>
-                    )}
-                    {applicable.map((a) => {
-                      // A Suspended assignment shows one Suspended badge, whose popover says what it does here:
-                      // beside a grant that stands, it adds nothing and takes nothing away.
-                      const covered = a.state === 'Suspended' && granted;
-                      const status = a.state === 'Suspended'
-                        ? { ...assignmentStatus(a), type: 'muted' as const, label: 'Suspended', reason: covered ? `Suspended. It adds nothing and takes nothing away: ${offering?.label ?? name} stays granted by ${standing}.` : 'Suspended. No new Machines; running ones keep going.' }
-                        : assignmentStatus(a);
-                      return (
-                        <span key={a.name} className="fleet-assignment-item" data-union={covered ? 'true' : undefined}>
-                          <span className="fleet-muted">{scope(a)}</span>{' '}
-                          <AssignmentStatusBadge status={status} testId="fleet-plugin-project-assignment-status" />
-                        </span>
-                      );
-                    })}
-                  </span>
-                </TableCell>
-              </TableRow>
-            );
-          })}
-        </TableBody>
-      </Table>
-    </div>
-  );
-}
-
-const scope = (a: { audience: { kind: string } }) => (a.audience.kind === 'all' ? 'all consumer projects' : 'this project');
 
 /** The project's Machines and held servers, one row per Machine and server pair. */
 function ProjectMachineTable({ view, project }: { view: MachinesView; project: string }) {
@@ -331,7 +221,7 @@ function ProjectMachineTable({ view, project }: { view: MachinesView; project: s
   );
 }
 
-/** What one consumer project has: its offerings, and its Machines with their servers. */
+/** One consumer project's Machines with their servers: the table is the page. */
 export function ProjectView({ view, project }: { view: MachinesView; project: string }) {
   const base = usePluginBase();
   // On the project's own page the host shows the project's name and navigation.
@@ -346,24 +236,17 @@ export function ProjectView({ view, project }: { view: MachinesView; project: st
           <Tooltip message={project} hidden={label === project}>
             <h2 id="fleet-project-title">{label}</h2>
           </Tooltip>
-          <Tooltip message="Customer project page">
-            <Link className="fleet-machines-portal" to={projectMachinesHref(base, project)} aria-label={`Customer project page for ${label}`} data-testid="fleet-plugin-project-portal">
+          <Tooltip message="Project page">
+            <Link className="fleet-machines-portal" to={projectMachinesHref(base, project)} aria-label={`Project page for ${label}`} data-testid="fleet-plugin-project-portal">
               <SquareArrowOutUpRight size={14} aria-hidden="true" />
             </Link>
           </Tooltip>
           {!read && view.projects.length > 0 && (
-            <Tooltip message="No active Bare Metal ServiceConsumer for this project"><span className="fleet-state" data-attention="unavailable">Not a consumer</span></Tooltip>
+            <Tooltip message="No active Bare Metal ServiceConsumer for this project"><span className="fleet-state" data-attention="unavailable">Bare Metal not enabled</span></Tooltip>
           )}
         </div>
       </div>}
-      <section className="fleet-machines-section" aria-labelledby="fleet-project-offerings">
-        <h3 id="fleet-project-offerings">Offerings</h3>
-        <ProjectOfferings view={view} project={project} />
-      </section>
-      <section className="fleet-machines-section" aria-labelledby="fleet-project-machines">
-        <h3 id="fleet-project-machines">Machines</h3>
-        <ProjectMachineTable view={view} project={project} />
-      </section>
+      <ProjectMachineTable view={view} project={project} />
     </article>
   );
 }

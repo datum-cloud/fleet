@@ -73,7 +73,7 @@ describe('Device page: capacity strip', () => {
   it('offers registration, preselected, for a server that is not capacity and can be registered', async () => {
     show(record(FIXTURE_NAMES.registrableServer));
     expect(fact('Capacity')).toHaveTextContent(/^Not capacity/);
-    expect(await within(strip()).findByRole('button', { name: 'Register capacity' })).toBeInTheDocument();
+    expect(await within(strip()).findByRole('button', { name: 'Register server' })).toBeInTheDocument();
     expect(within(strip()).queryByRole('list', { name: 'To register' })).toBeNull();
   });
 
@@ -86,7 +86,7 @@ describe('Device page: capacity strip', () => {
     expect(first).not.toHaveAttribute('title');
     fireEvent.click(first);
     expect(await screen.findByText('Both serial and system UUID are required; partial identity is ambiguous')).toBeInTheDocument();
-    expect(within(strip()).queryByRole('button', { name: 'Register capacity' })).toBeNull();
+    expect(within(strip()).queryByRole('button', { name: 'Register server' })).toBeNull();
   });
 
   it.each([FIXTURE_NAMES.leaf, FIXTURE_NAMES.pdu, FIXTURE_NAMES.patchPanel])('shows nothing for %s, which is not a server', name => {

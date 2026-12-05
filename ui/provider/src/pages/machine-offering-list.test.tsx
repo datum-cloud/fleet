@@ -120,11 +120,10 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('MachineOfferingList', () => {
-  it('activates the Offerings tab with its count', () => {
+  it('names Offerings on the setup menu, without a count', () => {
     renderPage();
-    const tab = screen.getByRole('tab', { name: /^Offerings/ });
-    expect(tab).toHaveAttribute('data-state', 'active');
-    expect(tab).toHaveTextContent('Offerings1');
+    expect(screen.getByTestId('fleet-plugin-more')).toHaveTextContent(/^Offerings$/);
+    expect(screen.getByTestId('fleet-plugin-more')).toHaveAttribute('data-active', 'true');
   });
 
   it('shows the restricted state on a 403', () => {
@@ -577,11 +576,15 @@ describe('reserved-only offerings', () => {
     const row = offeringRow('central-metal-reserved');
     expect(within(offeringRow()).queryByTestId('fleet-plugin-offering-reserved-only')).toBeNull();
     const mark = within(row).getByTestId('fleet-plugin-offering-reserved-only');
-    expect(mark).toHaveTextContent('Reserved only');
+    expect(mark).toHaveTextContent(/^Reservation$/);
+    // Reservations depend on it: no Delete, while the ordinary offering keeps its own; Assign and Edit stay, at least 36 px.
+    expect(within(row).queryByRole('button', { name: /^Delete/ })).toBeNull();
+    expect(within(offeringRow()).getByRole('button', { name: /^Delete/ })).toBeInTheDocument();
+    for (const name of [/^Assign/, /^Edit/]) expect(within(row).getByRole('button', { name }).parentElement).toHaveClass('fleet-offering-actions');
     expect(within(row).getByRole('link', { name: /^central-metal: / })).toHaveAccessibleName('central-metal: 3 of the servers in central-metal (fleet-provider) reserved for 2 projects');
     fireEvent.click(mark);
     const popover = await screen.findByTestId('fleet-plugin-offering-reserved-only-popover');
-    expect(popover).toHaveTextContent('Only projects with a server in central-metal reserved for them can use it, with no assignment. Customers create Machines with class central-metal-reserved.');
+    expect(popover).toHaveTextContent('Sold only with a reservation: a project with a server in central-metal reserved for it creates Machines with class central-metal-reserved. Reservations depend on it, so it cannot be deleted here.');
     const holders = within(popover).getByRole('list', { name: 'Held by' });
     await waitFor(() => expect(within(holders).getByRole('link', { name: 'Example Org / Edge' })).toHaveAttribute('href', `/plugins/metal-datumapis-com/machines?project=${PROJECT}`));
     expect(within(holders).getByRole('link', { name: 'example-project-bravo' })).toHaveAttribute('href', '/plugins/metal-datumapis-com/machines?project=example-project-bravo');

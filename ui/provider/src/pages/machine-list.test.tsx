@@ -3,7 +3,7 @@ import CapacityList from './capacity-list';
 import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_INVENTORY_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from '../lib/fixtures';
 import { inventoryFixture } from '../lib/inventory-fixtures';
 import { FIXTURE_ALLOCATIONS, FIXTURE_CONSUMER_PROJECTS, fixtureProjectLabel, fixtureProjectMachines } from '../lib/machine-fixtures';
-import { fetchConsumerMachines, machinesCount, mapLimited } from '../lib/machines';
+import { fetchConsumerMachines, mapLimited } from '../lib/machines';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
@@ -93,7 +93,6 @@ describe('fetchConsumerMachines', () => {
     const reads = fetcher.mock.calls.map(([url]) => String(url)).filter((url) => url.includes('/machines?'));
     expect(reads).toContain('/api/internal/apis/resourcemanager.miloapis.com/v1alpha1/projects/example-project-alpha/control-plane/apis/metal.datumapis.com/v1alpha1/machines?limit=100');
     for (const [, init] of fetcher.mock.calls) expect(init?.method ?? 'GET').toBe('GET');
-    expect(machinesCount({ data: projects, error: null })).toBe('12+');
   });
 
   it('fails as a whole only when the consumer projects cannot be listed, or the session expired', async () => {
@@ -155,12 +154,27 @@ describe('mapLimited', () => {
 });
 
 describe('MachineList', () => {
-  it('sits between Capacity and Profiles, active, with a count that marks an unreadable project', async () => {
+  it('is the second tab, after Servers, active and without a count', async () => {
     renderPage();
-    const tab = screen.getByRole('tab', { name: /^Machines/ });
+    const tab = screen.getByRole('tab', { name: 'Machines' });
     expect(tab).toHaveAttribute('data-state', 'active');
-    expect(screen.getAllByRole('tab').map((t) => t.textContent?.replace(/\d|\+|\?/g, ''))).toEqual(['Capacity', 'Machines', 'Profiles', 'Offerings', 'Inventory', 'Catalog']);
-    await waitFor(() => expect(tab).toHaveTextContent('Machines12+'));
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Servers', 'Machines']);
+    await screen.findByTestId('fleet-plugin-machine-table');
+    expect(tab).toHaveTextContent(/^Machines$/);
+  });
+
+  it('speaks of Servers, Machines, Projects and Pools, and reads an allocation-only Machine as In use', async () => {
+    renderPage();
+    const table = await screen.findByTestId('fleet-plugin-machine-table');
+    await waitFor(() => expect(within(machineRow(table, 'reserved-02')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^In use$/));
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual(
+      ['Machine', 'State', 'Project', 'Server', 'Offering', 'Profile', 'Age'].map((name) => expect.stringMatching(new RegExp(`^${name}`)))
+    );
+    const states = selectOptions(screen.getByRole('combobox', { name: 'State' })).map((o) => o.text);
+    expect(states).toContain('In use');
+    // No API phase or plumbing word in the page's own text; popovers may carry them.
+    expect(screen.getByTestId('fleet-plugin-machine-list').textContent).not.toMatch(/\bBound\b|capacity|Customer|Class\b/i);
+    expect(states.join(' ')).not.toMatch(/\bBound\b|capacity/i);
   });
 
   it('lists Machines alone, without the servers reserved for projects', async () => {
@@ -198,7 +212,7 @@ describe('MachineList', () => {
     expect(popover).toHaveTextContent('Ready: True · SyntheticHandoffReady');
     expect(popover.querySelector('details')).not.toHaveAttribute('open');
 
-    expect(within(machineRow(table, 'batch-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Waiting for capacity · no servers in pool');
+    expect(within(machineRow(table, 'batch-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Waiting for a server · no servers in pool');
     expect(within(machineRow(table, 'db-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('No offering assigned to this project');
     expect(within(machineRow(table, 'cache-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Profile not found');
     expect(within(machineRow(table, 'render-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Offering suspended');
@@ -292,8 +306,8 @@ describe('Machine detail', () => {
   it('says what to do next for a Machine waiting on an empty pool', async () => {
     renderPage(`${MACHINES}?project=example-project-alpha&namespace=default&machine=batch-01`);
     const detail = await screen.findByTestId('fleet-plugin-machine-detail');
-    await waitFor(() => expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Waiting for capacity · no servers in pool'));
-    expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveAccessibleName('Waiting for capacity · no servers in pool: No server is registered in gpu-metal. Next: Servers not registered as capacity');
+    await waitFor(() => expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Waiting for a server · no servers in pool'));
+    expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveAccessibleName('Waiting for a server · no servers in pool: No server is registered in gpu-metal. Next: Unregistered servers');
     // The next step goes somewhere real: the Devices list narrowed to servers not registered as capacity.
     expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveAttribute('href', `${BASE}/inventory?kind=Device&capacity=not-capacity`);
     expect(within(detail).queryByText('Power')).toBeNull();
@@ -378,17 +392,17 @@ describe('Machine detail', () => {
 });
 
 describe('Project view', () => {
-  it('shows the project, its offerings, and its Machines with the servers it holds, one row per pair', async () => {
+  it('shows the project and its Machines with the servers it holds, one row per pair, and no Offerings table', async () => {
     renderPage(`${MACHINES}?project=example-project-alpha`);
     const view = await screen.findByTestId('fleet-plugin-project-view');
     await waitFor(() => expect(within(view).getByRole('heading', { level: 2 })).toHaveTextContent('Example Org / Alpha'));
-    const offerings = await within(view).findByTestId('fleet-plugin-project-offerings');
-    expect(within(offerings).getAllByRole('row').slice(1).map((r) => r.querySelector('td')?.textContent)).toEqual(['Example DC1 metal', 'GPU metal', 'Standard metal']);
-    expect(within(offerings).getAllByTestId('fleet-plugin-project-grant').map((g) => g.textContent)).toEqual(['general-purpose-24c-128g', 'general-purpose-24c-128g', 'general-purpose-24c-128g']);
-    expect(within(offerings).getByRole('link', { name: 'GPU metal' })).toHaveAttribute('href', `${BASE}/offerings?offering=gpu-metal`);
+    // The Machines table is the page: no Offerings table and no section headings above it.
+    expect(within(view).queryByTestId('fleet-plugin-project-offerings')).toBeNull();
+    expect(within(view).queryByRole('table', { name: 'Offerings' })).toBeNull();
+    expect(within(view).queryByRole('heading', { level: 3 })).toBeNull();
     // The project's own Bare Metal page in the staff portal, outside the Bare Metal section.
     expect(within(view).getByTestId('fleet-plugin-project-portal')).toHaveAttribute('href', `/customers/projects/example-project-alpha${BASE}`);
-    expect(within(view).getByTestId('fleet-plugin-project-portal')).toHaveAccessibleName('Customer project page for Example Org / Alpha');
+    expect(within(view).getByTestId('fleet-plugin-project-portal')).toHaveAccessibleName('Project page for Example Org / Alpha');
     expect(within(view).queryByTestId('fleet-plugin-project-servers')).toBeNull();
     const table = within(view).getByTestId('fleet-plugin-machine-table');
     expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual([
@@ -414,40 +428,10 @@ describe('Project view', () => {
     expect(within(table).queryByRole('columnheader', { name: /Project|Pool/ })).toBeNull();
   });
 
-  it('shows a suspended grant and an unreadable project without failing the page', async () => {
-    const { unmount } = renderPage(`${MACHINES}?project=example-project-charlie`);
-    const offerings = await screen.findByTestId('fleet-plugin-project-offerings');
-    await waitFor(() => expect(offerings).toHaveTextContent('this project Suspended'));
-    const gpu = within(offerings).getByRole('link', { name: 'GPU metal' }).closest('tr')!;
-    // Nothing granted reads "—", with the reason in its popover; "Suspended" is said once.
-    expect(within(gpu).getByTestId('fleet-plugin-project-grant')).toHaveTextContent(/^—$/);
-    expect(within(gpu).getByTestId('fleet-plugin-project-grant')).toHaveAccessibleName(/^Nothing granted: No Active assignment grants a profile/);
-    expect(gpu.textContent?.match(/Suspended/gi)).toHaveLength(1);
-    unmount();
+  it('shows an unreadable project without failing the page', async () => {
     renderPage(`${MACHINES}?project=example-project-delta`);
     const view = await screen.findByTestId('fleet-plugin-project-view');
     await waitFor(() => expect(within(view).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Unreadable'));
-    expect(within(view).getByTestId('fleet-plugin-project-offerings')).toBeInTheDocument();
-  });
-});
-
-describe('Project view grants', () => {
-  it('explains that an all-projects grant stands while the direct one is suspended', async () => {
-    const suspendedDirect = { metadata: { name: 'standard-metal.project.example-project-alpha', generation: 1 }, spec: { machineOfferingRef: { name: 'standard-metal' }, audience: { projectRef: { name: 'example-project-alpha' } }, state: 'Suspended' } };
-    const all = FIXTURE_ASSIGNMENTS.find((a) => a.spec.machineOfferingRef.name === 'standard-metal' && a.spec.audience.entitledProjects?.enabled)!;
-    respond();
-    const original = fetcher.getMockImplementation()!;
-    fetcher.mockImplementation(async (input, init) => String(input).includes('/machineofferingassignments?') ? Response.json({ data: { items: [all, suspendedDirect] } }) : original(input, init));
-    renderPage(`${MACHINES}?project=example-project-alpha`);
-    const offerings = await screen.findByTestId('fleet-plugin-project-offerings');
-    const grant = await within(offerings).findByTestId('fleet-plugin-project-grant');
-    await waitFor(() => expect(grant).toHaveAccessibleName(/Granted by all consumer projects\.$/));
-    // The explanation is on the Suspended badge's own popover, and "Suspended" shows once in the row.
-    const row = grant.closest('tr')!;
-    expect(row.textContent?.match(/Suspended/gi)).toHaveLength(1);
-    const suspended = within(row).getByRole('button', { name: /^Suspended: / });
-    expect(suspended).toHaveAccessibleName('Suspended: Suspended. It adds nothing and takes nothing away: Standard metal stays granted by all consumer projects.');
-    expect(suspended.closest('[data-union]')).toHaveAttribute('data-union', 'true');
   });
 });
 
@@ -463,20 +447,8 @@ describe('Capacity links', () => {
   });
 });
 
-describe('Project view: reserved-only offerings', () => {
-  it('lists a reserved-only offering the project holds through a reservation, with the class the customer names', async () => {
-    renderPage(`${MACHINES}?project=example-project-bravo`);
-    const offerings = await screen.findByTestId('fleet-plugin-project-offerings');
-    const row = await within(offerings).findByRole('link', { name: 'central-metal-reserved' }).then((link) => link.closest('tr')!);
-    expect(row).toHaveAttribute('data-reserved', 'true');
-    expect(within(row).getByTestId('fleet-plugin-project-class')).toHaveTextContent('central-metal-reserved');
-    expect(within(row).getByTestId('fleet-plugin-project-grant')).toHaveAccessibleName('general-purpose-24c-128g: Granted by a reservation.');
-    expect(within(row).getByTestId('fleet-plugin-project-reserved-grant')).toHaveAccessibleName(/^Reserved server: Held while a server in central-metal is reserved for this project, with no assignment\./);
-    // Every row names its class.
-    expect(within(offerings).getAllByTestId('fleet-plugin-project-class').map((c) => c.textContent)).toEqual(['central-metal-reserved', 'example-dc1-metal', 'standard-metal']);
-  });
-
-  it('makes a reserved server usable from the project view, the project then holds the new class, and its Machine is created', async () => {
+describe('Project view: a reserved server made usable', () => {
+  it('makes a reserved server usable from the project view, and its Machine is created', async () => {
     const created: { metadata: { name: string } }[] = [];
     const machines: unknown[] = [];
     respond();
@@ -502,9 +474,7 @@ describe('Project view: reserved-only offerings', () => {
     const action = await within(servers).findByTestId('fleet-plugin-make-usable');
     expect(action.closest('tr')).toHaveTextContent('edge1-baremetal-02');
     fireEvent.click(action);
-    const offerings = screen.getByTestId('fleet-plugin-project-offerings');
-    await waitFor(() => expect(within(offerings).getByRole('link', { name: 'edge-metal-reserved' })).toBeInTheDocument());
-    expect(created).toHaveLength(1);
+    await waitFor(() => expect(created).toHaveLength(1));
     expect(created[0]).toMatchObject({ metadata: { name: 'edge-metal-reserved' }, spec: { capacity: { reservedOnly: true, machineCapacities: { namespace: 'fleet-provider', selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'edge-metal' } } } } } });
     await waitFor(() => expect(within(servers).queryByTestId('fleet-plugin-make-usable')).toBeNull());
     // Then the Machine, on its own: the project has one Location.

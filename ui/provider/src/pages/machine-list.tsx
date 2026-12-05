@@ -21,7 +21,7 @@ export default function MachineList() {
 
   return (
     <FleetPage
-      live
+      heading
       testId="fleet-plugin-machine-list"
       actions={<MachinesRefresh view={view} />}>
       {view.isLoading && <LoadingState />}

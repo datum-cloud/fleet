@@ -4,10 +4,17 @@ A [staff-portal](https://github.com/datum-cloud/staff-portal) plugin for the
 provider project's Bare Metal resources (`metal.datumapis.com`). It is a Module Federation remote: the
 portal fetches `plugin-manifest.json` and `remoteEntry.js` server-side and
 mounts its pages under `/plugins/<slug>/`, with a **Bare Metal** item under
-Operations in the navigation. The page has these tabs:
+Operations in the navigation. The page has two tabs, **Servers** and
+**Machines**, without counts. Profiles, Offerings, Inventory and Catalog sit
+behind one menu at the end of the tab row (**More**, which names the setup
+page open now); each keeps its own route, so links and deep links reach it
+directly. In operator text a server is the physical capacity, a Machine is the
+customer's, a project reads "organization / project", and a server holding a
+Machine reads **In use**; API phase names stay in popovers.
 
-- **Capacity** (the mount root, where the nav item points) lists the
-  provider's MachineCapacities in every namespace. Search and project, pool
+- **Servers** (the mount root, where the nav item points) lists the
+  provider's MachineCapacities in every namespace, one row per server, the
+  first column headed Server. Search and project, pool
   and state filters are held in the URL as `q`,
   `project`, `pool`, `state` and `namespace`. Each row shows one state
   (Available, Reserved, Allocating, In use, Releasing, Busy, Disabled,
@@ -20,7 +27,7 @@ Operations in the navigation. The page has these tabs:
   warning mark and the fault, read as the Device page reads it; a next step
   about the hardware links to the Device's Hardware tab. On a phone, names wrap
   rather than truncate. A verified host session can
-  register an existing `default` Device as `device-<Device UID>` capacity.
+  **Register server**: one existing `default` Device as `device-<Device UID>` capacity.
   The dialog lists only servers (Devices with a BMC endpoint) that no
   capacity names yet, registrable ones first, searchable by name, site and
   model; the rest say what to fix. Staff pick an existing pool or name a new
@@ -145,7 +152,8 @@ Operations in the navigation. The page has these tabs:
   See [reserved capacity](../../docs/development/device-custody.md#reserved-capacity-and-allocation-only-binding).
 - **Machines** (`machines`) lists every Machine in every consumer project,
   bound or not: its project ("organization / project"), one state in staff
-  words, the bound server (linked to its Device), its offering, profile and
+  words (an allocation-only binding reads **In use**; one waiting reads
+  "Waiting for a server"), the bound server (linked to its Device), its offering, profile and
   age. The state comes from the Machine's own conditions first (including
   `ReleaseUnproven`, "Release not confirmed", `ReclaimedByProvider`,
   "Reclaimed" with Fleet's message and no next step, and `RequestResolved`), and only
@@ -160,9 +168,7 @@ Operations in the navigation. The page has these tabs:
   column after Machine. Search covers Machine,
   project and organization; filters pick a project and a state, and a state
   with no Machines offers to clear the filter. `?project=<name>` is a
-  project's view: its offerings with the class name the customer uses and
-  how each is held (assignments, or a reservation for a reserved-only
-  offering, which needs no assignment), and one Machines table with a row
+  project's view: one Machines table, with no Offerings table above it, a row
   per Machine and server pair: a Machine bound to a server is one row, a
   server reserved for the project with no Machine has the Machine side empty
   (Create Machine or Make usable in its place; a Reclaimed Machine never
@@ -172,13 +178,12 @@ Operations in the navigation. The page has these tabs:
   the state filter cover those server rows too; an icon in its header opens the project's own Bare Metal page
   (below). Adding `&namespace=&machine=` opens one
   Machine: state and the next step, project, offering, profile, server,
-  capacity pool, allocation, power with when it was observed, and its
-  conditions with times. The project view says when a direct suspended
-  assignment is overridden by an Active one to all projects. Capacity
+  pool, allocation, power with when it was observed, and its
+  conditions with times. Server
   rows link their Machine and reserved project here. Consumer projects are
   the ones the Reserve picker lists; each project's Machines are read through
   the same per-project proxy path, at most six at a time, every 30 seconds
-  while the Machines tab is open (other tabs show only the cached count). A
+  while the Machines tab is open (other pages read none). A
   project whose read fails shows as Unreadable; a failed refresh keeps the
   last good list, marked "Not current" with a Refresh button.
 - **On a customer project's page** the plugin adds two `portal.page/project`
@@ -196,10 +201,12 @@ Operations in the navigation. The page has these tabs:
 - **Offerings** (`offerings`) lists the provider's MachineOfferings
   (`provider.metal.datumapis.com`) by display name: the pool that serves each,
   as "n free · r reserved of m", its profiles and what consumers
-  may do (power, console), or nothing. A reserved-only offering is marked
-  **Reserved only**, counts its pool as "n reserved", and its marker lists the
-  projects that hold it through reservations, each linking to its project
-  view. Create and Edit set the display name, profiles, pool, power control
+  may do (power, console), or nothing. A reserved-only offering (the kind
+  Reserve creates as `<pool>-reserved`) is marked **Reservation**, counts its
+  pool as "n reserved", and offers no Delete, since reservations depend on it;
+  its marker's popover says so and lists the projects that hold it through
+  reservations, each linking to its project view. Assign, Edit and Delete are
+  at least 36px targets (44px on touch). Create and Edit set the display name, profiles, pool, power control
   and **Reserved servers only**; custom
   profiles and console access stay off on create and are left as they are on
   edit. An edit is a merge patch guarded by the version read. Below them,
@@ -265,11 +272,11 @@ reservation's Machine needs `metal.datumapis.com/machines.list` and
 `machines.create` and `locations.miloapis.com/locations.list` in the
 customer project, and for an inventory server the Devices list its name is
 read from; without them the reservation stays and the result line
-says "Permission denied (403)". The Capacity
+says "Permission denied (403)". The Servers
 page shows the Machine bound to each server from `machineallocations`, which
 the same role reads. The Machines tab lists
 consumer projects with `services.miloapis.com/serviceconsumers.list` in the
-provider project, names projects as the Capacity tab does, and needs
+provider project, names projects as the Servers tab does, and needs
 `metal.datumapis.com/machines.list` in each consumer project, which
 `metal.datumapis.com-viewer` grants there; no Fleet role grants it across
 projects, so a project the staff member holds no role in reads Unreadable. A customer
@@ -318,7 +325,7 @@ The Fleet CRDs are on staging, but reading them needs a Bare Metal role. A
 fixture build replaces every API read with synthetic data:
 
 - `useMachineCapacities` returns the MachineCapacities in `src/lib/fixtures.ts`:
-  one in each state the Capacity tab names but Retired, with the conditions
+  one in each state the Servers tab names but Retired, with the conditions
   Fleet's capacity projector writes. Profiles and
   offerings start with the standalone fixture's, with one assignment to every
   consumer and one suspended assignment to a named project; ones you create

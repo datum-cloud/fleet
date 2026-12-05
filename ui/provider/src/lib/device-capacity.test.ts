@@ -90,7 +90,7 @@ describe('deviceUsage on the preview fixtures', () => {
     expect(usageOf(usage(FIXTURE_NAMES.availableServer))?.label).toBe('Available');
     expect(usageOf(usage(FIXTURE_NAMES.reservedServer))?.label).toBe('Reserved');
     expect(usageOf(usage(FIXTURE_NAMES.unhealthyServer))?.label).toBe('Unhealthy');
-    expect(usage(FIXTURE_NAMES.registrableServer)).toEqual({ kind: 'none', usage: { ...NOT_CAPACITY, next: 'Register capacity' }, steps: [] });
+    expect(usage(FIXTURE_NAMES.registrableServer)).toEqual({ kind: 'none', usage: { ...NOT_CAPACITY, next: 'Register server' }, steps: [] });
     expect(usage(FIXTURE_NAMES.unidentifiedServer)).toMatchObject({ kind: 'none', steps: [{ todo: 'Record the serial number' }, { todo: 'Record the system UUID' }] });
     expect(usage(FIXTURE_NAMES.leaf)).toBeUndefined();
   });
@@ -164,7 +164,7 @@ describe('list cells', () => {
   it('shows capacity as a badge, and unreadable capacity as a muted dash with the reason', () => {
     expect(capacityCell(usage(FIXTURE_NAMES.unhealthyServer))).toMatchObject({ text: 'Unhealthy', badge: 'danger', explain: { reason: expect.any(String) } });
     // The repeated badge is short; its popover says it in full.
-    expect(capacityCell(usage(FIXTURE_NAMES.registrableServer))).toMatchObject({ text: 'Not capacity', badge: 'muted', explain: { reason: 'Not registered as capacity, so it cannot be sold.', next: 'Register capacity' } });
+    expect(capacityCell(usage(FIXTURE_NAMES.registrableServer))).toMatchObject({ text: 'Not capacity', badge: 'muted', explain: { reason: 'Not registered as capacity, so it cannot be sold.', next: 'Register server' } });
     // A next step is done on the Device's page: a capacity state's on its Hardware & management tab.
     const device = { namespace: 'default', name: FIXTURE_NAMES.unhealthyServer };
     expect(capacityCell(usage(FIXTURE_NAMES.unhealthyServer), device)?.explain?.nextOn).toEqual({ ...device, tab: 'hardware' });

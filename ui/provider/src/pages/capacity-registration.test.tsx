@@ -39,7 +39,7 @@ function renderDialog(onRegistered = vi.fn(), initialDevice?: InitialDevice) {
 
 async function openDialog(onRegistered = vi.fn(), initialDevice?: InitialDevice) {
   renderDialog(onRegistered, initialDevice);
-  const trigger = await screen.findByRole('button', { name: 'Register capacity' });
+  const trigger = await screen.findByRole('button', { name: 'Register server' });
   await waitFor(() => expect(trigger).toBeEnabled()); fireEvent.click(trigger);
   return within(await screen.findByTestId('fleet-plugin-register-devices'));
 }
@@ -145,7 +145,7 @@ it('shows a blocked preselected Device with what is missing', async () => {
 it('blocks registration when registered capacity cannot be read', async () => {
   serve({ capacitiesDenied: true });
   renderDialog();
-  const trigger = await screen.findByRole('button', { name: 'Register capacity' });
+  const trigger = await screen.findByRole('button', { name: 'Register server' });
   await waitFor(() => expect(trigger).toBeEnabled()); fireEvent.click(trigger);
   expect(await screen.findByText('Registered servers could not be read. Registration is blocked.')).toBeInTheDocument();
   expect(screen.queryByTestId('fleet-plugin-register-devices')).toBeNull();
@@ -163,7 +163,7 @@ it('leaves no message beside the trigger after a confirmed registration', async 
 it('gives a denied trigger its reason in a popover beside it, not page text or a tooltip', async () => {
   fetcher.mockImplementation(async () => Response.json({ data: { status: { allowed: false } } }));
   renderDialog();
-  const trigger = await screen.findByRole('button', { name: 'Register capacity' });
+  const trigger = await screen.findByRole('button', { name: 'Register server' });
   await waitFor(() => expect(trigger).toHaveAccessibleDescription('Registration denied or unavailable for this session.'));
   expect(trigger).toBeDisabled();
   expect(trigger.parentElement).not.toHaveAttribute('title');

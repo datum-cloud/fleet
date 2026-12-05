@@ -114,13 +114,13 @@ export default function CapacityList() {
   const filtered = FILTER_KEYS.some((key) => params.get(key)) || !!namespace;
 
   return (
-    <FleetPage live testId="fleet-plugin-capacity-list" actions={<CreateCapacityDialog onRegistered={() => { show('Registered. The server is not for sale until allocation is enabled.'); void refetch(); }} />}>
+    <FleetPage heading testId="fleet-plugin-capacity-list" actions={<CreateCapacityDialog onRegistered={() => { show('Registered. The server is not for sale until allocation is enabled.'); void refetch(); }} />}>
       {isLoading && <LoadingState />}
 
       {!isLoading && error && (
         <ErrorOrRestrictedState
           error={error}
-          restrictedMessage={`You don't have permission to view machine capacity in ${PROVIDER_PROJECT}.`}
+          restrictedMessage={`You don't have permission to view servers in ${PROVIDER_PROJECT}.`}
           onRetry={() => void refetch()}
         />
       )}
@@ -130,8 +130,7 @@ export default function CapacityList() {
       {isEmpty && (
         <div data-testid="fleet-plugin-capacity-empty">
           <EmptyContent
-            title={namespace ? 'No machine capacity in this pool' : 'No machine capacity yet'}
-            subtitle={namespace ? undefined : 'Register a server for an offering to draw from.'}
+            title={namespace ? 'No servers in this pool' : 'No servers yet'}
             className="w-full"
           />
         </div>
@@ -156,12 +155,12 @@ export default function CapacityList() {
       <DeleteDialog
         name={deleting?.name}
         label={deleting?.label}
-        resource="machine capacity"
+        resource="server registration"
         warning="The server stops being sellable; its Device stays in inventory."
         pending={deletion.isPending}
         error={deletion.error}
         onConfirm={() =>
-          deleting && deletion.mutate(deleting, { onSuccess: () => { show(`Deleted the capacity for ${deleting.label}.`); setDeleting(undefined); } })
+          deleting && deletion.mutate(deleting, { onSuccess: () => { show(`Deleted the registration for ${deleting.label}.`); setDeleting(undefined); } })
         }
         onOpenChange={(open) => !open && setDeleting(undefined)}
       />

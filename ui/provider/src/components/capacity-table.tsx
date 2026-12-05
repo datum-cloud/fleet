@@ -59,7 +59,7 @@ function Muted({ children }: { children: React.ReactNode }) {
 // the resource name.
 /** Why a capacity's name does not link to a Device page, or undefined when it does. */
 export function noDeviceLinkReason(capacity: Pick<CapacityRow, 'device' | 'namespace'>, deviceKnown: boolean | undefined): string | undefined {
-  if (!capacity.device) return 'The capacity names no Device.';
+  if (!capacity.device) return 'Its registration names no Device.';
   if (capacity.namespace !== INVENTORY_NAMESPACE) return 'Not in the site inventory.';
   if (deviceKnown === false) return `No Device named ${capacity.device} is in the inventory.`;
   return undefined;
@@ -178,7 +178,7 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
   {
     id: 'name',
     accessorKey: 'label',
-    header: 'Name',
+    header: 'Server',
     cell: ({ row }) => <NameCell capacity={row.original} actions={actionsOf(row.original)} />,
   },
   { id: 'state', header: 'State', cell: ({ row }) => <StateCell row={row.original} /> },

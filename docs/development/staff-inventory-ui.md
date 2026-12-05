@@ -1041,7 +1041,7 @@ provider project, same queries and 10-second refresh), matched to the Device by
   MachineCapacity already names. Switches, PDUs and patch panels record
   neither and show no capacity strip. The registration form's server picker,
   this strip and the Devices list use the same test.
-- **Capacity.** The Capacity tab's own state badge, from the same function
+- **Capacity.** The Servers tab's own state badge, from the same function
   (`capacityState`): Available, Reserved, Allocating, In use, Releasing, Busy
   (or In service), Disabled, Retired, Not ready, Unhealthy or Unknown. The
   badge is a button that opens a popover, by tap, click or keyboard, with the
@@ -1049,8 +1049,8 @@ provider project, same queries and 10-second refresh), matched to the Device by
   behind a closed Details disclosure, the conditions as Fleet wrote them
   without lines that repeat the reason, with projects
   by their "organization / project" labels. The same server reads the same
-  words here and on the Capacity tab.
-- **Pool, Reserved for, Machine, Offerings.** The pool links to the Capacity
+  words here and on the Servers tab.
+- **Pool, Reserved for, Machine, Offerings.** The pool links to the Servers
   tab narrowed to it; the reserved project and the bound Machine link to the
   Machines views, and each offering links to that offering. Offerings are those whose capacity selector names the
   capacity's namespace and pool; one whose selector narrows further says so in
@@ -1059,7 +1059,7 @@ provider project, same queries and 10-second refresh), matched to the Device by
 - **Not capacity.** A server no MachineCapacity names reads "Not capacity";
   the Capacity filter's option for it is "Not registered as capacity".
   When the registration form's own check (`ineligibleReason`) passes, the strip
-  offers **Register capacity**, which opens the registration form with this
+  offers **Register server**, which opens the registration form with this
   Device preselected from the form's own fresh read. Otherwise it lists what to
   do (record the serial number, record the system UUID, set lifecycle to
   Active, replace a placeholder identity, resolve a duplicate identity), with
@@ -1071,7 +1071,7 @@ provider project, same queries and 10-second refresh), matched to the Device by
 The Devices list adds a **Capacity** column with the same badge and popover
 for servers, empty for other Devices, and a muted dash with the reason when
 capacity is unreadable. The Filter adds **Capacity**: all servers, each state
-the Capacity tab names, in its order, and Not registered as capacity; it is
+the Servers tab names, in its order, and Not registered as capacity; it is
 kept in the URL as `capacity=` like the other filters. While capacity cannot be
 read the filter is disabled with the reason beside it and hides no rows, and a
 reason shared by every listed Device is worked out from the whole list, not
@@ -1548,26 +1548,40 @@ and fails if any mock-only string appears in it. The real source is a
 whose PSUs both reach Feed A through one PDU: "Single feed (recorded)").
 `rack-elevation` shows every unit.
 
-## Bare Metal tabs: Capacity, Profiles and Offerings (implemented)
+## Bare Metal tabs: Servers and Machines, and the setup menu (implemented)
 
-All four Bare Metal tabs share one header in `fleet-page.tsx`: the tab row
-comes first, with the page action (Register capacity, Create profile, Create
-offering) at its right end, so switching tabs never moves the row. There is no
-page title or project subtitle; Capacity, Profiles and Offerings carry a
-visually hidden "Bare Metal" heading, and Inventory pages title themselves
-below the tabs.
+Operators reserve servers for customer projects and look at customers'
+Machines, so the primary surface is two tabs, **Servers** (the plugin root)
+and **Machines**. Profiles, Offerings, Inventory and Catalog are setup pages
+behind one design-system menu at the end of the tab row. Its trigger reads
+"More", or the name of the setup page open now, marked like an active tab;
+the menu marks that page as current. Every page keeps its own route, so links
+and deep links (`/offerings?offering=…`, `/inventory?kind=Device&record=…`)
+open it directly. No tab carries a count, so no page reads another page's
+lists for the tab row.
 
-- **Tab counts.** Capacity, Profiles and Offerings each read all three lists
-  (shared with the page through React Query) and show their lengths on the
-  tabs. A failed or denied read shows "?"; a list still loading shows no count.
-  Inventory pages only read what is already cached and send no Bare Metal
-  requests of their own.
+Every page shares one header in `fleet-page.tsx`: the tab row comes first,
+with the page action (Register server, Create profile, Create offering) at its
+right end, so switching pages never moves the row. There is no page title or
+project subtitle; Servers, Machines, Profiles and Offerings carry a visually
+hidden "Bare Metal" heading, and Inventory pages title themselves below the
+tabs. The menu trigger's states (hover, open, active underline) are plain CSS
+in the plugin's own stylesheet (`.fleet-more-trigger`), since the host lacks
+the utilities; `production-bundle.test.ts` pins them in each page's CSS.
+
+Operator text on Servers and Machines uses one vocabulary: a **server** is
+the physical capacity, a **Machine** is the customer's, a **project** reads
+"organization / project", and a **pool** groups servers. A server holding a
+Machine, and a Machine bound allocation-only, both read **In use**; a Machine
+with no free server reads "Waiting for a server". API phase and condition
+names stay in popovers and the Machine page's Conditions table. API fields and
+identifiers keep their names.
 - **Search** appears only when a list has 10 or more rows (`SEARCH_MIN_ROWS`).
 - **Tables** keep one line per row. At phone width the table scrolls inside
   its frame and the page does not; the leading columns are the ones operators
   scan for.
 
-**Capacity** columns are Name | State | Reserved for | Machine | Pool | CPU |
+**Servers** columns are Server | State | Reserved for | Machine | Pool | CPU |
 Memory; the row menu sits beside the name, so at phone width name, menu and
 state come first. State comes from `capacityState()` in
 `lib/capacity-state.ts`, the bound MachineAllocation first:
@@ -1595,8 +1609,8 @@ Device when the capacity is in the inventory namespace (`default`); otherwise
 an info button says why it is not a link. `?namespace=…&pool=…` filters the
 list to one pool, with a "Show all" link.
 
-Register capacity is disabled when the session or permission is missing; an
-info button beside it opens the reason. A confirmed registration closes the
+**Register server** registers one server; it is disabled when the session or
+permission is missing, and an info button beside it opens the reason. A confirmed registration closes the
 dialog and says in one line that the server is not for sale until allocation
 is enabled. See
 [inventory-backed capacity registration](inventory-capacity-registration.md#ui).
@@ -1762,14 +1776,15 @@ The result line says "Reserved <server> for <project> and created Machine
 <name>." If the Machine cannot be created (denied, class not published in
 time, no Location) the reservation is kept, and the line says why and offers
 **Create Machine**, which opens the same step in its own dialog. Create
-Machine is also in the Capacity row menu and, in the project view's Machines
+Machine is also in the Servers row menu and, in the project view's Machines
 table, in the Machine column of a reserved, usable server with no Machine
 bound or waiting; Make usable
 continues into it on its own.
 
 A project's view lists its Machines and servers in one table, since a
 reservation now creates the Machine and separate Servers and Machines tables
-showed the same pair twice. A Machine and the server it is bound to are one
+showed the same pair twice. That table is the page: no Offerings table sits
+above it, on the Machines tab's project view or the customer project page. A Machine and the server it is bound to are one
 row with the Machine's state; a server reserved for the project with no
 Machine is a row with its Capacity state and the Machine side empty; a
 Machine with no server has the server side empty. The state filter names
@@ -1779,19 +1794,23 @@ lists Machines only.
 A server reserved for a project that cannot use it (no reserved-only offering
 with a fitting profile and no Active assignment of an ordinary offering that
 sells it to the project) shows **Make usable** beside the project, in the
-Capacity table and the project view's row for the server. It writes the
+Servers table and the project view's row for the server. It writes the
 same offering step without a confirmation, since the offering grants only the reservation
 holder; its tooltip says what it writes. When no write would help, a "Not
 usable" popover gives the reason instead.
 
 **Offerings** columns are Name | Capacity | Profiles | Access. A reserved-only
-offering carries a "Reserved only" mark beside its name whose popover lists
-the projects that hold it, derived from the reserved capacities it selects,
-and its Capacity cell reads `pool · n reserved`. Otherwise Capacity is the
+offering, the kind Reserve creates as `<pool>-reserved`, carries a
+"Reservation" mark beside its name and offers no Delete: reservations depend
+on it. The mark's popover says so and lists the projects that hold it,
+derived from the reserved capacities it selects, and its Capacity cell reads
+`pool · n reserved`. Fleet writes no marker for an offering the UI created,
+so every reserved-only offering is treated alike. A row's Assign, Edit and
+Delete are at least 36px targets (44px on touch, `.fleet-offering-actions`). Otherwise Capacity is the
 pool the offering selects as `central-metal · 1 free · 1 reserved of 8`,
 counted by the rule the Machines tab's Waiting state uses
 (`offeringPoolCounts`: the offering's whole label selector, each server joined
-to its MachineAllocation), linked to Capacity filtered to that pool. The count
+to its MachineAllocation), linked to Servers filtered to that pool. The count
 is amber when nothing in the pool is free, and "?" when capacity cannot be
 read; "? free" when allocations cannot be read, since a Pending allocation may
 hold any otherwise free server. `?offering=<name>`

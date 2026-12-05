@@ -148,10 +148,9 @@ export function powerObservedAt(device: Device | undefined, state: string | unde
 
 /**
  * Every consumer project's Machines. Only the Machines tab reads them
- * (`read`); elsewhere this answers from the cache alone, so other tabs never
+ * (`read`); elsewhere this answers from the cache alone, so other pages never
  * fan out one read per consumer project. The last read is kept for the
- * session (CONSUMER_MACHINES_GC), so every tab shows the same count once the
- * Machines tab has read it, and none before.
+ * session (CONSUMER_MACHINES_GC), so returning to the Machines tab shows it at once.
  */
 export function useConsumerMachines(read = true): UseQueryResult<ProjectMachines[], ApiError> {
   return useQuery({ queryKey: CONSUMER_MACHINES_KEY, queryFn: read ? fetchConsumerMachines : skipToken, refetchInterval: read ? MACHINES_REFETCH_MS : false, retry: false, gcTime: CONSUMER_MACHINES_GC });
@@ -197,14 +196,6 @@ export const CONSUMER_MACHINES_GC = Infinity;
 /** The provider's MachineAllocations, shared with the Capacity tab's query. */
 export function useMachineAllocations(enabled = true): UseQueryResult<AllocationRecord[], ApiError> {
   return useQuery({ queryKey: ALLOCATIONS_KEY, queryFn: allocationRecords, enabled, refetchInterval: ALLOCATIONS_REFETCH_MS, retry: false });
-}
-
-/** The Machines tab's count: readable Machines, with "+" when a project could not be read. */
-export function machinesCount(query: Pick<UseQueryResult<ProjectMachines[] | undefined>, 'data' | 'error'>): string | undefined {
-  if (query.error) return '?';
-  if (!query.data) return undefined;
-  const count = query.data.reduce((sum, p) => sum + (p.machines?.length ?? 0), 0);
-  return query.data.some((p) => p.error) ? `${count}+` : String(count);
 }
 
 export interface ServerRef {

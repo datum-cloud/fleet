@@ -510,7 +510,21 @@
 .fleet-tab-row { display:flex; flex-wrap:wrap; align-items:flex-end; justify-content:space-between; gap:8px; min-height:40px; border-bottom:1px solid var(--border); }
 .fleet-tab-row > :first-child { min-width:0; max-width:100%; overflow-x:auto; }
 @media (max-width:480px) { .fleet-tab-row [role="tablist"] { gap:16px; } }
-.fleet-tab-count { margin-left:6px; color:var(--muted-foreground); font-variant-numeric:tabular-nums; }
+/* The tabs and the setup menu's trigger, which reads like a line tab and is marked like the active one
+   while a setup page is open. The host ships only the utilities it uses itself, so its states are plain CSS. */
+.fleet-tab-nav { display:flex; align-items:stretch; gap:28px; }
+/* Two tabs never overflow, so the tab list's scroll shadow is not drawn beside the menu. */
+.fleet-tab-row .fleet-tab-nav [role="tablist"] { background:none; }
+@media (max-width:480px) { .fleet-tab-nav { gap:16px; } }
+.fleet-more-trigger { position:relative; display:inline-flex; align-items:center; gap:4px; min-height:36px; padding:0; border:0; background:none; font:inherit; font-size:14px; line-height:20px; color:var(--foreground); white-space:nowrap; cursor:pointer; }
+.fleet-more-trigger:hover,.fleet-more-trigger[data-state="open"] { color:var(--primary); }
+.fleet-more-trigger[data-active="true"] { color:var(--primary); font-weight:500; }
+.fleet-more-trigger[data-active="true"]::after { content:""; position:absolute; left:0; right:0; bottom:0; height:2px; background:var(--primary); }
+.fleet-more-trigger:focus-visible { outline:2px solid var(--ring); outline-offset:2px; border-radius:2px; }
+.fleet-more-trigger > svg { flex:none; color:var(--muted-foreground); }
+.fleet-more-item { min-height:36px; cursor:pointer; }
+.fleet-more-item[aria-current="page"] { font-weight:500; }
+@media (pointer:coarse), (max-width:640px) { .fleet-tab-nav [role="tab"],.fleet-more-trigger,.fleet-more-item { min-height:44px; } }
 .fleet-tab-actions { display:flex; align-items:center; gap:8px; margin-left:auto; padding-bottom:4px; }
 .fleet-table td,.fleet-table th { white-space:nowrap; }
 .fleet-state[data-attention="conflict"] { color:var(--destructive); font-weight:500; }

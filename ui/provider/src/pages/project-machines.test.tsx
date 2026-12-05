@@ -99,20 +99,22 @@ describe('ProjectMachines', () => {
     expect(screen.queryByTestId('fleet-plugin-project-portal')).toBeNull();
     expect(within(view).queryByRole('heading', { level: 2 })).toBeNull();
     expect(within(view).queryByRole('combobox', { name: 'Project' })).toBeNull();
-    expect(within(view).getByTestId('fleet-plugin-project-offerings')).toBeInTheDocument();
+    // The Machines table is the page: no Offerings table above it.
+    expect(within(view).queryByTestId('fleet-plugin-project-offerings')).toBeNull();
+    expect(within(view).queryByRole('table', { name: 'Offerings' })).toBeNull();
+    expect(within(view).queryByRole('heading', { level: 3 })).toBeNull();
     expect(machineReads()).toHaveLength(1);
     expect(machineReads()[0]).toContain('/projects/example-project-alpha/control-plane/');
     for (const [, init] of fetcher.mock.calls) expect(init?.method ?? 'GET').toBe('GET');
   });
 
-  it("links Machines to their detail on the project's page, and servers, pools and offerings to the Bare Metal section", async () => {
+  it("links Machines to their detail on the project's page, and servers to the Bare Metal section", async () => {
     renderPage(page('example-project-alpha'));
     const view = await screen.findByTestId('fleet-plugin-project-view');
     const table = within(view).getByTestId('fleet-plugin-machine-table');
     await waitFor(() => expect(within(table).getByRole('link', { name: 'web-01' })).toHaveAttribute('href', `${page('example-project-alpha')}/default/web-01`));
     const web = within(table).getByRole('link', { name: 'web-01' }).closest('tr')!;
     await waitFor(() => expect(within(web).getByRole('link', { name: 'Compute a01-01' })).toHaveAttribute('href', `${SECTION}/inventory?kind=Device&record=example-srv-a01-01&namespace=default`));
-    expect(within(view).getByRole('link', { name: 'GPU metal' })).toHaveAttribute('href', `${SECTION}/offerings?offering=gpu-metal`);
 
     fireEvent.click(within(table).getByRole('link', { name: 'web-01' }));
     await screen.findByTestId('fleet-plugin-project-machine-detail');
@@ -177,16 +179,6 @@ describe('ProjectMachineDetail', () => {
     const detail = await screen.findByTestId('fleet-plugin-machine-detail');
     await waitFor(() => expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Unreadable'));
     expect(document.body.textContent).not.toMatch(/forbidden/i);
-  });
-});
-
-describe('Project page: reserved-only offerings', () => {
-  it('shows the reserved-only class the project holds through a reservation', async () => {
-    renderPage(page('example-project-bravo'));
-    const offerings = await screen.findByTestId('fleet-plugin-project-offerings');
-    const link = await within(offerings).findByRole('link', { name: 'central-metal-reserved' });
-    expect(within(link.closest('tr')!).getByTestId('fleet-plugin-project-class')).toHaveTextContent('central-metal-reserved');
-    expect(within(link.closest('tr')!).getByTestId('fleet-plugin-project-reserved-grant')).toBeInTheDocument();
   });
 });
 

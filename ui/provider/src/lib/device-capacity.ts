@@ -53,7 +53,7 @@ export const NOT_CAPACITY: Usage = { key: 'not-capacity', label: 'Not capacity',
 export function notCapacity(steps: RegistrationStep[]): Usage {
   return steps.length
     ? { ...NOT_CAPACITY, reason: `Not registered as capacity, so it cannot be sold. Before it can be registered: ${steps.map(step => step.todo.toLowerCase()).join('; ')}.`, next: steps[0].todo }
-    : { ...NOT_CAPACITY, next: 'Register capacity' };
+    : { ...NOT_CAPACITY, next: 'Register server' };
 }
 
 /** Usage the list filter asks for: every server, one capacity state, or not capacity. */

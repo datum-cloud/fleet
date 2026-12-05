@@ -110,34 +110,17 @@ describe('CapacityList', () => {
     renderPage();
     expect(screen.getByRole('heading', { level: 1, name: 'Bare Metal' })).toBeInTheDocument();
     expect(screen.queryByText(/Provider resources in/)).toBeNull();
-    const row = screen.getByRole('tablist').parentElement!.parentElement!;
-    expect(row).toHaveClass('fleet-tab-row');
-    expect(within(row).getByRole('button', { name: 'Register capacity' })).toBeDisabled();
+    const row = screen.getByRole('tablist').closest('.fleet-tab-row') as HTMLElement;
+    expect(row).not.toBeNull();
+    expect(within(row).getByRole('button', { name: 'Register server' })).toBeDisabled();
   });
 
-  it('keeps Capacity active at the plugin root', () => {
-    mockResult({ data: [] });
-    renderPage();
-    expect(screen.getByRole('tab', { name: /^Capacity/ })).toHaveAttribute('data-state', 'active');
-  });
-
-  it('counts each list on its tab, with ? for an unreadable one and none while loading', () => {
+  it('keeps Servers active at the plugin root, with Machines beside it and no counts', () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
     renderPage();
-    expect(screen.getByRole('tab', { name: /^Capacity/ })).toHaveTextContent('Capacity15');
-    expect(screen.getByRole('tab', { name: /^Profiles/ })).toHaveTextContent('Profiles1');
-    expect(screen.getByRole('tab', { name: /^Offerings/ })).toHaveTextContent('Offerings?');
-    expect(screen.getByRole('tab', { name: /^Inventory/ })).toHaveTextContent(/^Inventory$/);
-  });
-
-  it('shows no capacity count while the list loads or after it fails', () => {
-    mockResult({ isLoading: true });
-    const { unmount } = renderPage();
-    expect(screen.getByRole('tab', { name: /^Capacity/ })).toHaveTextContent(/^Capacity$/);
-    unmount();
-    mockResult({ error: new ApiError(403, 'forbidden') });
-    renderPage();
-    expect(screen.getByRole('tab', { name: /^Capacity/ })).toHaveTextContent('Capacity?');
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Servers', 'Machines']);
+    expect(screen.getByRole('tab', { name: 'Servers' })).toHaveAttribute('data-state', 'active');
+    expect(screen.getByTestId('fleet-plugin-more')).toHaveTextContent(/^More$/);
   });
 
   it('searches and filters by project, pool and state, keeping the filters in the address', async () => {
@@ -196,8 +179,8 @@ describe('CapacityList', () => {
     expect(within(table).queryByText('Namespace')).toBeNull();
     expect(within(table).queryByText('fleet-provider')).toBeNull();
     // The Device names the row, so it has no column of its own; allocation policy reads as a state, not a column.
-    // Name, State and Reserved for lead so they stay in view on a phone; the row menu sits in the name cell.
-    expect(within(table).getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['Name', 'State', 'Reserved for', 'Machine', 'Pool', 'CPU', 'Memory']);
+    // Server, State and Reserved for lead so they stay in view on a phone; the row menu sits in the name cell.
+    expect(within(table).getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['Server', 'State', 'Reserved for', 'Machine', 'Pool', 'CPU', 'Memory']);
     expect(within(table).queryByText('Enabled')).toBeNull();
 
     const state = (name: string) => within(row(table, name)).getByTestId('fleet-plugin-capacity-state');
@@ -214,6 +197,13 @@ describe('CapacityList', () => {
     expect(state('central1-baremetal-08')).toHaveAttribute('aria-label', 'Releasing: Being wiped after its Machine was released.');
     expect(within(row(table, 'central1-baremetal-03')).getAllByText('—').length).toBeGreaterThan(0); // nothing observed
     expect(within(table).queryByText(/Prepared|Healthy (True|False)/)).toBeNull();
+  });
+
+  it('speaks of Servers, Projects and Pools in its own text, never capacity or Bound', () => {
+    mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
+    renderPage();
+    expect(screen.getByTestId('fleet-plugin-capacity-list').textContent).not.toMatch(/\bBound\b|capacity|Customer|Class\b/i);
+    expect(screen.getByRole('button', { name: 'Register server' })).toBeInTheDocument();
   });
 
   it('never colours a server in use as a warning, and never reads unknown as available', () => {
@@ -261,7 +251,6 @@ describe('CapacityList', () => {
     expect(within(table).queryByText('other-pool')).toBeNull();
     expect(within(table).queryByText('other-namespace')).toBeNull();
     expect(screen.getByRole('combobox', { name: 'Filter by pool' })).toHaveTextContent('central-metal');
-    expect(screen.getByRole('tab', { name: /^Capacity/ })).toHaveTextContent('Capacity5');
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
     expect(within(screen.getByTestId('fleet-plugin-capacity-table')).getAllByRole('row')).toHaveLength(6);
   });
@@ -269,7 +258,7 @@ describe('CapacityList', () => {
   it('says a filtered namespace is empty rather than that no capacity exists, and filters that match nothing say so', () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
     const { unmount } = renderPage('/plugins/metal-datumapis-com?namespace=missing&pool=central-metal');
-    expect(screen.getByTestId('fleet-plugin-capacity-empty')).toHaveTextContent('No machine capacity in this pool');
+    expect(screen.getByTestId('fleet-plugin-capacity-empty')).toHaveTextContent('No servers in this pool');
     unmount();
     renderPage('/plugins/metal-datumapis-com?pool=missing');
     expect(screen.getByTestId('fleet-plugin-capacity-table')).toHaveTextContent('Nothing matches these filters.');
@@ -285,7 +274,7 @@ describe('CapacityList', () => {
     mockResult(result);
     renderPage();
     // The trigger is disabled and opens nothing; the reason is its description.
-    const trigger = screen.getByRole('button', { name: 'Register capacity' });
+    const trigger = screen.getByRole('button', { name: 'Register server' });
     expect(trigger).toBeDisabled();
     expect(trigger).toHaveAccessibleDescription('Registration unavailable: a verified staff session is required.');
     fireEvent.click(trigger);
@@ -310,7 +299,7 @@ describe('CapacityList', () => {
       name: 'central1-baremetal-03',
       namespace: 'fleet-provider',
     });
-    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Deleted the capacity for central1-baremetal-03.');
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Deleted the registration for central1-baremetal-03.');
     void form;
   });
 
@@ -512,7 +501,7 @@ describe('CapacityList names', () => {
     mockResult({ data: [{ ...base, name: 'unbacked', device: undefined }] });
     renderPage();
     fireEvent.click(within(row(screen.getByTestId('fleet-plugin-capacity-table'), 'unbacked')).getByRole('button', { name: /^No Device page: / }));
-    expect(await screen.findByTestId('fleet-plugin-capacity-no-device-popover')).toHaveTextContent('The capacity names no Device.');
+    expect(await screen.findByTestId('fleet-plugin-capacity-no-device-popover')).toHaveTextContent('Its registration names no Device.');
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
   });
 
@@ -1931,7 +1920,7 @@ describe('CapacityList names', () => {
     fireEvent.click(marks[0]);
     expect(await screen.findByTestId('fleet-plugin-capacity-reclaim-popover')).toHaveTextContent('When this reservation is released or moved, the server is taken back from the Machine using it.');
     // No column of its own.
-    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual(['Name', 'State', 'Reserved for', 'Machine', 'Pool', 'CPU', 'Memory'].map((name) => expect.stringMatching(new RegExp(`^${name}`))));
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual(['Server', 'State', 'Reserved for', 'Machine', 'Pool', 'CPU', 'Memory'].map((name) => expect.stringMatching(new RegExp(`^${name}`))));
   });
 
   it('says in the state popover when taking the server back is under way, or was refused', async () => {
@@ -1991,7 +1980,7 @@ describe('CapacityList names', () => {
     renderPage();
     await screen.findByRole('link', { name: 'Example server 01' });
     const form = await confirmDelete('Example server 01');
-    expect(screen.getByRole('dialog')).toHaveTextContent('Delete machine capacity Example server 01?');
+    expect(screen.getByRole('dialog')).toHaveTextContent('Delete server registration Example server 01?');
     // The resource name appears once, as the record's identifier.
     expect(within(form).getByTestId('fleet-plugin-delete-identifier')).toHaveTextContent(new RegExp(`^${CAPACITY}$`));
     expect(form.textContent!.split(CAPACITY)).toHaveLength(2);
@@ -2019,7 +2008,7 @@ describe('CapacityList names', () => {
     expect(screen.getByRole('button', { name: 'Actions for example-capacity-0' })).toBeInTheDocument();
 
     const form = await confirmDelete(`Example server 01 · ${CAPACITY2}`, 'Example server 01');
-    expect(screen.getByRole('dialog')).toHaveTextContent('Delete machine capacity Example server 01?');
+    expect(screen.getByRole('dialog')).toHaveTextContent('Delete server registration Example server 01?');
     expect(within(form).getByTestId('fleet-plugin-delete-identifier')).toHaveTextContent(new RegExp(`^${CAPACITY2}$`));
     await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
     expect(remove.mock.calls[0][0]).toMatchObject({ name: CAPACITY2, namespace: 'default', device: DEVICE2 });

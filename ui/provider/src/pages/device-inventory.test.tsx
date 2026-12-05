@@ -50,10 +50,12 @@ describe('DeviceInventoryList', () => {
     expect(screen.queryByText(/No device types linked|No devices explicitly linked|private-vendor/)).not.toBeInTheDocument();
   });
 
-  it('marks the Inventory tab active', () => {
+  it('names Inventory on the setup menu, with no tab active', () => {
     mockInventory({ data: inventory });
     renderAt('/plugins/metal-datumapis-com/inventory');
-    expect(screen.getByRole('tab', { name: 'Inventory' })).toHaveAttribute('data-state', 'active');
+    expect(screen.getByTestId('fleet-plugin-more')).toHaveTextContent(/^Inventory$/);
+    expect(screen.getByTestId('fleet-plugin-more')).toHaveAttribute('data-active', 'true');
+    for (const tab of screen.getAllByRole('tab')) expect(tab).toHaveAttribute('data-state', 'inactive');
   });
 
   it('starts with physical devices and links to their own identity', () => {

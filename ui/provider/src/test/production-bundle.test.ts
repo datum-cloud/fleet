@@ -100,4 +100,21 @@ describe('federated page CSS', () => {
     // Cancel then the confirm, side by side at every width.
     expect(css).toMatch(/\.fleet-dialog \[data-slot="dialog-footer"\] \{[^}]*flex-direction:row/);
   }, 240_000);
+
+  it('ships the setup menu trigger and its active mark with every tabbed page, and 36 px offering actions', async () => {
+    const { outDir } = await productionBundle();
+    const manifest = JSON.parse(await readFile(join(outDir, 'mf-manifest.json'), 'utf8')) as { exposes: { name: string; assets: { css: { sync: string[] } } }[] };
+    const cssOf = async (name: string) => {
+      const page = manifest.exposes.find(expose => expose.name === name);
+      return (await Promise.all(page!.assets.css.sync.map(file => readFile(join(outDir, file), 'utf8')))).join('\n');
+    };
+    for (const name of ['CapacityList', 'MachineList', 'MachineProfileList', 'MachineOfferingList', 'DeviceInventoryList', 'HardwareCatalog']) {
+      const css = await cssOf(name);
+      expect(css, name).toMatch(/\.fleet-more-trigger \{[^}]*min-height:36px/);
+      expect(css, name).toMatch(/\.fleet-more-trigger\[data-active="true"\] \{[^}]*color:var\(--primary\)/);
+      expect(css, name).toMatch(/\.fleet-more-trigger\[data-active="true"\]::after \{[^}]*background:var\(--primary\)/);
+      expect(css, name).toMatch(/\.fleet-tab-nav \{[^}]*display:flex/);
+    }
+    expect(await cssOf('MachineOfferingList')).toMatch(/\.fleet-offering-actions > button \{[^}]*min-height:36px; min-width:36px/);
+  }, 240_000);
 });

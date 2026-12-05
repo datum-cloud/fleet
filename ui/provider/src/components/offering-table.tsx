@@ -35,8 +35,8 @@ export function shownOfferings(offerings: MachineOffering[]): ShownOffering[] {
 }
 
 // The label, with the resource name as the tooltip when they differ. A
-// reserved-only offering carries a marker whose popover says what that
-// means and lists the projects that hold it through reservations.
+// reserved-only offering carries a Reservation marker whose popover says what
+// that means and lists the projects that hold it through reservations.
 // Project labels arrive after the table renders; a context keeps the cells, and an open popover, in place when they do.
 const ProjectLabels = createContext<(name: string) => string>((name) => name);
 
@@ -52,14 +52,18 @@ function NameCell({ offering, capacities }: { offering: ShownOffering; capacitie
   );
 }
 
-/** The "Reserved only" marker: what it means, and who holds the offering now, each linked to its project view. */
+/**
+ * The "Reservation" marker of a reserved-only offering, which the Reserve
+ * dialog creates for a pool: what it is, why it cannot be deleted here, and
+ * who holds it now, each linked to its project view.
+ */
 export function ReservedOnlyMark({ offering, capacities, projectLabel }: { offering: MachineOffering; capacities: OfferingCapacities; projectLabel: (name: string) => string }) {
   const { slug } = useParams();
   const holders = Array.isArray(capacities) ? reservationHolders(offering, capacities) : undefined;
-  const reason = `Only projects with a server in ${offering.capacityPool ?? 'its pool'} reserved for them can use it, with no assignment. Customers create Machines with class ${offering.name}.`;
+  const reason = `Sold only with a reservation: a project with a server in ${offering.capacityPool ?? 'its pool'} reserved for it creates Machines with class ${offering.name}. Reservations depend on it, so it cannot be deleted here.`;
   return (
     <StatePopover
-      label="Reserved only"
+      label="Reservation"
       reason={reason}
       extra={
         <div data-testid="fleet-plugin-offering-holders">
@@ -188,14 +192,15 @@ export function OfferingTable({
         id: 'actions',
         header: '',
         cell: ({ row }) => (
-          <div className="flex items-center justify-end gap-3">
+          <div className="fleet-offering-actions">
             <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" aria-label={`Assign ${row.original.shown}`} onClick={() => onAssign(row.original)}>
               Assign
             </Button>
             <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" aria-label={`Edit ${row.original.shown}`} onClick={() => onEdit(row.original)}>
               Edit
             </Button>
-            <DeleteButton name={row.original.shown} onClick={() => onDelete(row.original)} />
+            {/* Reservations depend on a reserved-only offering; its marker says so. */}
+            {!row.original.reservedOnly && <DeleteButton name={row.original.shown} onClick={() => onDelete(row.original)} />}
           </div>
         ),
       },

@@ -294,7 +294,7 @@ export function capacityState(capacity: CapacityStateInput, context: CapacitySta
   if (available?.state === 'True') {
     const refusal = capacityRefusal(capacity);
     if (refusal === 'disabled') return view(AVAILABLE.AllocationDisabled);
-    if (refusal === 'deleting') return view({ key: 'retired', label: 'Deleting', reason: 'The capacity record is being deleted.' });
+    if (refusal === 'deleting') return view({ key: 'retired', label: 'Deleting', reason: "The server's registration is being deleted." });
     if (refusal === 'reserved') {
       const ref = capacity.reservedForRef;
       const who = capacity.reservedFor ? project(capacity.reservedFor) : ref ? `${ref.kind} ${ref.name}` : 'one consumer';

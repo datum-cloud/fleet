@@ -806,9 +806,9 @@ replacement for that.
 
 The Datum dialog uses the existing host-session boundary and isolated read
 cache. Without a verified session or registration permission, the Register
-capacity button is disabled and its tooltip gives the reason. The dialog shows
+server button is disabled and its tooltip gives the reason. The dialog shows
 the derived capacity name instead of a name field. A confirmed registration
-closes the dialog without a message; the new row in the Capacity table is the
+closes the dialog without a message; the new row in the Servers table is the
 confirmation. Missing
 host authority, denied registration, unavailable Devices, Devices that are not
 Active, partial identity and conflicting identities, including a conflict with
