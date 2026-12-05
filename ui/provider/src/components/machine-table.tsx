@@ -8,13 +8,14 @@ import { shortAge, type ServerRef } from '../lib/machines';
 import type { HeldServer, ProjectRow } from '../lib/project-rows';
 import { capacityHref, deviceHref, machineHref, machinesHref, offeringHref, profilesHref, projectHref, projectMachineHref, unregisteredServersHref } from '../lib/links';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
-import { DataTable, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
+import { DataTable, useDataTableSearch, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import type { ColumnDef } from '@tanstack/react-table';
 import { createContext, useContext, useMemo, useRef, type ReactNode } from 'react';
 import { useScrollFade } from './scroll-fade';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
+import { ChevronRight } from 'lucide-react';
 import './machines.css';
 
 type MachineColumn = ColumnDef<DataTableFeatures, ProjectRow, unknown>;
@@ -117,7 +118,7 @@ export function ProjectLink({ project, label, base }: { project: string; label: 
 function matchesSearch(row: ProjectRow, search: string): boolean {
   const needle = search.trim().toLowerCase();
   if (!needle) return true;
-  return [row.name, row.namespace, row.project, row.projectLabel, row.state?.label ?? row.held?.state?.label, row.server?.label, row.server?.device, row.offering, row.offeringLabel, row.profile]
+  return [row.name, row.namespace, row.project, row.projectLabel, row.state?.label ?? row.held?.state?.label, row.server?.label, row.server?.device]
     .filter(Boolean)
     .join(' ')
     .toLowerCase()
@@ -180,19 +181,6 @@ function columns(base: string, showProject: boolean, href: MachineHref, action?:
       },
     },
     {
-      id: 'offering',
-      header: 'Offering',
-      cell: ({ row: { original: row } }) =>
-        row.offering ? (
-          <Tooltip message={row.offering} hidden={row.offering === row.offeringLabel}>
-            <span>{row.offeringLabel}</span>
-          </Tooltip>
-        ) : (
-          <Muted>—</Muted>
-        ),
-    },
-    { id: 'profile', header: 'Profile', cell: ({ row: { original: row } }) => <Muted>{row.profile ?? '—'}</Muted> },
-    {
       id: 'age',
       header: 'Age',
       cell: ({ row: { original: row } }) =>
@@ -206,6 +194,32 @@ function columns(base: string, showProject: boolean, href: MachineHref, action?:
     },
   ];
   return all.filter((column): column is MachineColumn => !!column);
+}
+
+/** A Machine whose server the provider took back: it never binds again, and stays in the project until its owner deletes it. */
+const isTakenBack = (row: ProjectRow): boolean => row.state?.kind === 'Reclaimed';
+
+/**
+ * The Machines taken back, after the table and closed: one summary row with
+ * their count that opens their own table. They follow the table's search; a
+ * state filter lists them in the table itself instead.
+ */
+function TakenBack({ rows, columns, defaultSort, frameClass }: { rows: ProjectRow[]; columns: MachineColumn[]; defaultSort: { id: string; desc: boolean }[]; frameClass: string }) {
+  const { search } = useDataTableSearch();
+  const shown = useMemo(() => rows.filter((row) => matchesSearch(row, search)), [rows, search]);
+  const frame = useRef<HTMLDivElement>(null);
+  useScrollFade(frame);
+  if (!shown.length) return null;
+  return (
+    <details className="fleet-machines-disclosure fleet-taken-back" data-testid="fleet-plugin-machine-taken-back">
+      <summary><ChevronRight size={14} aria-hidden="true" />Taken back ({shown.length})</summary>
+      <DataTable.Client data={shown} columns={columns} getRowId={(row) => row.key} defaultSort={defaultSort}>
+        <div ref={frame} className={frameClass} data-testid="fleet-plugin-machine-taken-back-table">
+          <DataTable.Content />
+        </div>
+      </DataTable.Client>
+    </details>
+  );
 }
 
 /** The state filter's prefix for a server without a Machine, before its capacity state's label. */
@@ -231,7 +245,11 @@ export function MachineTable({ rows, projects, project, projectLabel, action, me
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const state = params.get('state') ?? '';
-  const shown = useMemo(() => (state ? rows.filter((row) => stateKey(row) === state) : rows), [rows, state]);
+  // With a state filter the table lists exactly that state; otherwise Machines taken back sit closed after it.
+  const shown = useMemo(() => (state ? rows.filter((row) => stateKey(row) === state) : rows.filter((row) => !isTakenBack(row))), [rows, state]);
+  const takenBack = useMemo(() => (state ? [] : rows.filter(isTakenBack)), [rows, state]);
+  const defaultSort = useMemo(() => [{ id: project ? 'name' : 'project', desc: false }], [project]);
+  const frameClass = `fleet-table${project ? ' fleet-phone-columns' : ''} overflow-hidden rounded-lg border`;
   const definitions = useMemo(() => columns(base, !project, href, action, menu), [base, project, href, action, menu]);
   const frame = useRef<HTMLDivElement>(null);
   useScrollFade(frame);
@@ -247,7 +265,7 @@ export function MachineTable({ rows, projects, project, projectLabel, action, me
   );
 
   return (
-    <DataTable.Client data={shown} columns={definitions} getRowId={(row) => row.key} defaultSort={[{ id: project ? 'name' : 'project', desc: false }]} searchFn={matchesSearch} className="space-y-4">
+    <DataTable.Client data={shown} columns={definitions} getRowId={(row) => row.key} defaultSort={defaultSort} searchFn={matchesSearch} className="space-y-4">
       <div className="fleet-machines-toolbar">
         <DataTable.Search placeholder={scoped ? 'Search Machines' : 'Search Machines, projects, organizations'} className="w-full sm:max-w-xs" />
         {!scoped && <FieldSelect
@@ -274,7 +292,7 @@ export function MachineTable({ rows, projects, project, projectLabel, action, me
         />
       </div>
       {/* A project's table keeps Machine, State and Server on a phone; the Machine's page has the rest. */}
-      <div ref={frame} className={`fleet-table${project ? ' fleet-phone-columns' : ''} overflow-hidden rounded-lg border`} data-testid="fleet-plugin-machine-table">
+      <div ref={frame} className={frameClass} data-testid="fleet-plugin-machine-table">
         <DataTable.Content
           emptyMessage={
             state ? (
@@ -288,6 +306,7 @@ export function MachineTable({ rows, projects, project, projectLabel, action, me
           }
         />
       </div>
+      <TakenBack rows={takenBack} columns={definitions} defaultSort={defaultSort} frameClass={frameClass} />
     </DataTable.Client>
   );
 }

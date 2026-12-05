@@ -168,7 +168,7 @@ describe('MachineList', () => {
     const table = await screen.findByTestId('fleet-plugin-machine-table');
     await waitFor(() => expect(within(machineRow(table, 'reserved-02')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^In use$/));
     expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual(
-      ['Machine', 'State', 'Project', 'Server', 'Offering', 'Profile', 'Age'].map((name) => expect.stringMatching(new RegExp(`^${name}`)))
+      ['Machine', 'State', 'Project', 'Server', 'Age'].map((name) => expect.stringMatching(new RegExp(`^${name}`)))
     );
     const states = selectOptions(screen.getByRole('combobox', { name: 'State' })).map((o) => o.text);
     expect(states).toContain('In use');
@@ -180,9 +180,9 @@ describe('MachineList', () => {
   it('lists Machines alone, without the servers reserved for projects', async () => {
     renderPage();
     const table = await screen.findByTestId('fleet-plugin-machine-table');
-    await waitFor(() => expect(within(table).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent).sort()).toEqual(['app-01', 'batch-01', 'cache-01', 'db-01', 'old-01', 'render-01', 'reserved-01', 'reserved-02', 'reserved-03', 'reserved-04', 'reserved-05', 'web-01']));
-    // The unreadable project's row besides the Machines; no reserved server is a row.
-    expect(within(table).getAllByRole('row')).toHaveLength(14);
+    await waitFor(() => expect(within(table).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent).sort()).toEqual(['app-01', 'batch-01', 'cache-01', 'db-01', 'old-01', 'render-01', 'reserved-01', 'reserved-02', 'reserved-05', 'web-01']));
+    // The unreadable project's row besides the Machines; no reserved server is a row. Machines taken back are listed apart.
+    expect(within(table).getAllByRole('row')).toHaveLength(12);
     expect(table).not.toHaveTextContent('central1-baremetal-04');
     expect(table).not.toHaveTextContent('edge1-baremetal-02');
     expect(within(table).queryByTestId('fleet-plugin-capacity-state')).toBeNull();
@@ -190,7 +190,7 @@ describe('MachineList', () => {
     expect(selectOptions(screen.getByRole('combobox', { name: 'State' })).map((o) => o.text)).not.toContain('Reserved');
   });
 
-  it('lists every Machine with its project, state in staff words, server, offering and profile', async () => {
+  it('lists every Machine with its project, state in staff words and server, and no offering or profile', async () => {
     renderPage();
     const table = await screen.findByTestId('fleet-plugin-machine-table');
     await waitFor(() => expect(within(table).getAllByText('Example Org / Alpha').length).toBeGreaterThan(0));
@@ -201,8 +201,10 @@ describe('MachineList', () => {
     await waitFor(() => expect(within(web).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^Running$/));
     // The server is named by its Device and links to it, as on the Capacity tab.
     await waitFor(() => expect(within(web).getByRole('link', { name: 'Compute a01-01' })).toHaveAttribute('href', `${BASE}/inventory?kind=Device&record=example-srv-a01-01&namespace=default`));
-    expect(web).toHaveTextContent('Example DC1 metal');
-    expect(web).toHaveTextContent('general-purpose-24c-128g');
+    // Offering and profile are plumbing: neither is a column, nor in the row's text.
+    expect(web).not.toHaveTextContent('Example DC1 metal');
+    expect(web).not.toHaveTextContent('general-purpose-24c-128g');
+    expect(within(table).queryByRole('columnheader', { name: /Offering|Profile/ })).toBeNull();
     // The reason is the state's accessible name; the raw conditions open with it, never in the row.
     expect(within(web).getByTestId('fleet-plugin-machine-state')).toHaveAccessibleName('Running: Bound to its server and handed over.');
     expect(table).not.toHaveTextContent('SyntheticHandoffReady');
@@ -240,7 +242,9 @@ describe('MachineList', () => {
     fireEvent.change(search, { target: { value: 'render' } });
     await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(2));
     fireEvent.change(search, { target: { value: 'Second Example' } });
-    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(5));
+    // Charlie's two Machines taken back match under their own row.
+    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(3));
+    expect(screen.getByTestId('fleet-plugin-machine-taken-back').querySelector('summary')).toHaveTextContent(/^Taken back \(2\)$/);
     fireEvent.change(search, { target: { value: 'example-project-bravo' } });
     await waitFor(() => expect(within(table).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent).sort()).toEqual(['app-01', 'cache-01', 'db-01', 'reserved-01']));
   });
@@ -306,7 +310,12 @@ describe('Machine detail', () => {
     expect(disclosure).toContainElement(within(detail).getByTestId('fleet-plugin-machine-conditions'));
     expect(within(facts).getByTestId('fleet-plugin-machine-power')).toHaveTextContent(/^On/);
     expect(within(facts).getByRole('link', { name: 'example-dc1-metal' })).toHaveAttribute('href', `${BASE}?pool=example-dc1-metal`);
-    expect(within(facts).getByRole('link', { name: 'Example DC1 metal' })).toHaveAttribute('href', `${BASE}/offerings?offering=example-dc1-metal`);
+    // The offering is not a primary fact; it sits with the allocation inside the disclosure. The profile stays a fact.
+    expect(within(facts).queryByRole('link', { name: 'Example DC1 metal' })).toBeNull();
+    expect(facts).not.toHaveTextContent('Offering');
+    expect(within(facts).getByText('general-purpose-24c-128g')).toBeInTheDocument();
+    expect(within(disclosure).getByTestId('fleet-plugin-machine-offering')).toHaveAttribute('href', `${BASE}/offerings?offering=example-dc1-metal`);
+    expect(within(disclosure).getByTestId('fleet-plugin-machine-offering')).toHaveTextContent(/^Example DC1 metal$/);
     await waitFor(() => expect(within(facts).getByRole('link', { name: 'Example Org / Alpha' })).toHaveAttribute('href', `${MACHINES}?project=example-project-alpha`));
     const conditions = within(detail).getByTestId('fleet-plugin-machine-conditions');
     // Plain names; the types as Fleet wrote them are in each reason's Details.
@@ -368,7 +377,8 @@ describe('Machine detail', () => {
     const taken = "The provider took this Machine's server back when its reservation was removed; this Machine will not be bound again.";
     // The Machines tab: the state, its message in the popover, a filter of its own.
     const { unmount } = renderPage();
-    const table = await screen.findByTestId('fleet-plugin-machine-table');
+    await screen.findByTestId('fleet-plugin-machine-table');
+    const table = await screen.findByTestId('fleet-plugin-machine-taken-back-table');
     await waitFor(() => expect(within(machineRow(table, 'reserved-04')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^Taken back$/));
     expect(within(machineRow(table, 'reserved-04')).getByTestId('fleet-plugin-machine-state')).toHaveAccessibleName(`Taken back: ${taken}`);
     // While the server is being taken back the Machine already reads Taken back, beside that server.
@@ -378,7 +388,7 @@ describe('Machine detail', () => {
     // The project's table: no Create Machine or Make usable beside it.
     const project = renderPage(`${MACHINES}?project=example-project-charlie`);
     const view = await screen.findByTestId('fleet-plugin-project-view');
-    const projectTable = within(view).getByTestId('fleet-plugin-machine-table');
+    const projectTable = await within(view).findByTestId('fleet-plugin-machine-taken-back-table');
     await waitFor(() => expect(within(machineRow(projectTable, 'reserved-04')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^Taken back$/));
     expect(within(machineRow(projectTable, 'reserved-04')).queryByTestId('fleet-plugin-create-machine')).toBeNull();
     expect(within(machineRow(projectTable, 'reserved-04')).queryByTestId('fleet-plugin-make-usable')).toBeNull();
@@ -396,6 +406,50 @@ describe('Machine detail', () => {
     expect(within(detail).queryByTestId('fleet-plugin-machine-next')).toBeNull();
     expect(within(detail).queryByTestId('fleet-plugin-machine-server-menu')).toBeNull();
     expect(detail).not.toHaveTextContent(/Waiting/);
+  });
+
+  it('lists Machines taken back after the others, closed under one "Taken back (N)" row that follows search, never deleting them', async () => {
+    const { unmount } = renderPage();
+    const table = await screen.findByTestId('fleet-plugin-machine-table');
+    const section = await screen.findByTestId('fleet-plugin-machine-taken-back');
+    // After the table, closed, with the count; the active table does not list them.
+    expect(section.tagName).toBe('DETAILS');
+    expect(section).not.toHaveAttribute('open');
+    expect(section.querySelector('summary')).toHaveTextContent(/^Taken back \(2\)$/);
+    expect(table.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await waitFor(() => expect(within(table).getAllByTestId('fleet-plugin-machine-link').length).toBeGreaterThan(0));
+    expect(within(table).queryByRole('link', { name: 'reserved-04' })).toBeNull();
+    // Opened, each is a row like any other, and its page stays reachable.
+    fireEvent.click(section.querySelector('summary')!);
+    expect(section).toHaveAttribute('open');
+    const taken = within(section).getByTestId('fleet-plugin-machine-taken-back-table');
+    expect(within(taken).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent).sort()).toEqual(['reserved-03', 'reserved-04']);
+    expect(within(taken).getByRole('link', { name: 'reserved-04' })).toHaveAttribute('href', `${MACHINES}?project=example-project-charlie&namespace=default&machine=reserved-04`);
+    // The table's search narrows them too, and hides the row when none matches.
+    const search = screen.getByPlaceholderText('Search Machines, projects, organizations');
+    fireEvent.change(search, { target: { value: 'reserved-04' } });
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-machine-taken-back').querySelector('summary')).toHaveTextContent(/^Taken back \(1\)$/));
+    fireEvent.change(search, { target: { value: 'web-01' } });
+    await waitFor(() => expect(screen.queryByTestId('fleet-plugin-machine-taken-back')).toBeNull());
+    unmount();
+    // Filtered to Taken back, the table itself lists them, with no second section.
+    renderPage(`${MACHINES}?state=Reclaimed`);
+    const filtered = await screen.findByTestId('fleet-plugin-machine-table');
+    await waitFor(() => expect(within(filtered).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent).sort()).toEqual(['reserved-03', 'reserved-04']));
+    expect(screen.queryByTestId('fleet-plugin-machine-taken-back')).toBeNull();
+    // Nothing is ever deleted.
+    expect(fetcher.mock.calls.filter(([, init]) => init?.method && init.method !== 'GET')).toEqual([]);
+  });
+
+  it('collapses a project\'s Machines taken back the same way', async () => {
+    renderPage(`${MACHINES}?project=example-project-charlie`);
+    const view = await screen.findByTestId('fleet-plugin-project-view');
+    const section = await within(view).findByTestId('fleet-plugin-machine-taken-back');
+    expect(section).not.toHaveAttribute('open');
+    expect(section.querySelector('summary')).toHaveTextContent(/^Taken back \(2\)$/);
+    const table = within(view).getByTestId('fleet-plugin-machine-table');
+    expect(within(table).queryByRole('link', { name: 'reserved-03' })).toBeNull();
+    expect(within(table).queryByRole('link', { name: 'reserved-04' })).toBeNull();
   });
 
   it('says a Machine is not found, or that its project is unreadable', async () => {
@@ -423,7 +477,7 @@ describe('Project view', () => {
     expect(within(view).queryByTestId('fleet-plugin-project-servers')).toBeNull();
     const table = within(view).getByTestId('fleet-plugin-machine-table');
     expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual([
-      expect.stringMatching(/^Machine/), expect.stringMatching(/^State/), expect.stringMatching(/^Server/), expect.stringMatching(/^Offering/), expect.stringMatching(/^Profile/), expect.stringMatching(/^Age/),
+      expect.stringMatching(/^Machine/), expect.stringMatching(/^State/), expect.stringMatching(/^Server/), expect.stringMatching(/^Age/),
     ]);
     // Machines and the server reserved for the project with none, ordered by Machine or server name.
     await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(7));

@@ -7,7 +7,10 @@ mounts its pages under `/plugins/<slug>/`, with a **Bare Metal** item under
 Operations in the navigation. The page has two tabs, **Servers** and
 **Machines**, without counts. Profiles, Offerings, Inventory and Catalog sit
 behind one menu at the end of the tab row (**More**, which names the setup
-page open now and is then announced as "More: <page>"); each keeps its own route, so links and deep links reach it
+page open now and is then announced as "More: <page>"); its type comes from
+the same tokens as the host's line tabs (`--text-sm` and its line height,
+normal weight, foreground colour; medium weight while active), never a fixed
+size, so it matches them at every width. Each setup page keeps its own route, so links and deep links reach it
 directly. In operator text a server is the physical capacity, a Machine is the
 customer's, a project reads "organization / project", and a server holding a
 Machine reads **In use**; API phase names stay in popovers.
@@ -29,14 +32,21 @@ Machine reads **In use**; API phase names stay in popovers.
   the table keeps three columns, wrapped, with no sideways scrolling: Server
   (with its row menu), State and Project (the reservation's project, or the
   project of the Machine using an unreserved server); Machine, pool, CPU and
-  memory are on the Device page and the project's view. A table that scrolls
+  memory are on the Device page and the project's view. With no server
+  registered yet the tab shows one line, "No servers registered yet", under
+  the tab row whose **Register server** is the action. A table that scrolls
   sideways fades its right edge into the card colour only while columns are
   off screen. Row menus, state marks and select options are at least 36px
   targets (44px on a coarse pointer). A verified host session can
   **Register server**: one existing `default` Device as `device-<Device UID>` capacity.
   The dialog lists only servers (Devices with a BMC endpoint) that no
   capacity names yet, registrable ones first, searchable by name, site and
-  model; the rest say what to fix. Staff pick an existing pool or name a new
+  model; the rest say what to fix. With nothing to pick it shows one line in
+  place of the list, and Register stays off: "No servers yet. Add one with
+  its BMC address in Inventory." or "Every server is registered. Add new ones
+  in Inventory." (Inventory links to adding a Device), or, when inventory or
+  the registered servers cannot be read, the reason with **Read again**.
+  Staff pick an existing pool or name a new
   one, written as the `fleet.datumapis.com/capacity-pool` label.
   Selection retains the exact Device UID/resourceVersion; the named reference
   is immutable. Registration is Disabled/Retain with cleaning explicitly
@@ -75,6 +85,10 @@ Machine reads **In use**; API phase names stay in popovers.
   The project's Machines are read again right before the create; a Machine
   already bound to the server, or one of the class already waiting in the
   project, is not duplicated, and a name already taken gets a short suffix.
+  Each dialog is its title, the Project select (Reserve and Edit), a Location
+  select only when the project has several, the choice or switch where one
+  applies, one sentence and the footer; it repeats neither the row's state
+  badge nor its holder.
   Each dialog says what its write does in one sentence, from the live server
   and allocations and true for what is chosen, naming no class or offering:
   Reserve "Only <project> can use this server, and gets a Machine on it.";
@@ -111,7 +125,10 @@ Machine reads **In use**; API phase names stay in popovers.
   once, whoever held the reservation before, so such an Edit says "<Machine>
   in <project> loses this server now." A write that takes back or withdraws
   has a destructive confirm button reading "<Action> and take back" or
-  "<Action> and withdraw" (Reserve, Release, Move or Save). Opening a dialog
+  "<Action> and withdraw" (Reserve, Release, Move or Save); an Edit that keeps
+  the project names it only when the edit itself causes it, so one that
+  happens whatever is chosen (a Pending Machine of another project) leaves a
+  plain **Save**. Opening a dialog
   reads the allocations again, and the button reads "Reading…" until they
   answer. When they fail, or do not answer within 15 seconds, also after a
   failed reread, the dialog says so with **Read again**, offers no choice and
@@ -135,7 +152,8 @@ Machine reads **In use**; API phase names stay in popovers.
   and stays off. Every dialog's footer keeps Cancel first and the confirm
   second, side by side also on a phone (`.fleet-dialog`). A reserved row whose
   stored choice is take back carries a small mark after its project, with
-  the reason in a popover. While Fleet takes a server back its state reads
+  the reason in a popover; a row reserved for nobody shows no mark or hint,
+  whatever is stored. While Fleet takes a server back its state reads
   Releasing ("Being taken back from <Machine>…"); a refused take-back keeps In
   use with a warning mark and says so. A write that stops after the offering says
   so in one line and is safe to retry. A reserved server its project cannot
@@ -159,8 +177,8 @@ Machine reads **In use**; API phase names stay in popovers.
 - **Machines** (`machines`) lists every Machine in every consumer project,
   bound or not: its project ("organization / project"), one state in staff
   words (an allocation-only binding reads **In use**; one waiting reads
-  "Waiting for a server"), the bound server (linked to its Device), its offering, profile and
-  age. The state comes from the Machine's own conditions first (including
+  "Waiting for a server"), the bound server (linked to its Device) and its
+  age; offering and profile are not columns. The state comes from the Machine's own conditions first (including
   `ReleaseUnproven`, "Release not confirmed", `ReclaimedByProvider` on Bound
   or Ready, "Taken back" with Fleet's message in its popover, no next step and
   never "Waiting for a server", and `RequestResolved`), and only
@@ -174,7 +192,11 @@ Machine reads **In use**; API phase names stay in popovers.
   with the reason, next step and raw conditions (behind Details). State is the
   column after Machine. Search covers Machine,
   project and organization; filters pick a project and a state, and a state
-  with no Machines offers to clear the filter. `?project=<name>` is a
+  with no Machines offers to clear the filter. Machines taken back come
+  after the table, under one closed **Taken back (N)** row that opens their
+  own table; the search narrows them too, and filtering to Taken back lists
+  them in the table itself. Nothing is deleted: a taken-back Machine stays in
+  the customer's project, and its page stays reachable. `?project=<name>` is a
   project's view: one Machines table, with no Offerings table above it, a row
   per Machine and server pair: a Machine bound to a server is one row, a
   server reserved for the project with no Machine has the Machine side empty
@@ -188,16 +210,17 @@ Machine reads **In use**; API phase names stay in popovers.
   server back; no Delete), with the same dialogs. A Machine with no server,
   deleted, taken back, on a server whose allocation is releasing, or on a
   server now reserved for another project has none. After a write the project's Machines and the allocations
-  are read again. At 480px and below the table keeps Machine, State and
-  Server. Search and
+  are read again. The table's columns are Machine, State, Server and Age
+  (with the same closed Taken back row); at 480px and below it keeps Machine,
+  State and Server. Search and
   the state filter cover those server rows too; an icon in its header opens the project's own Bare Metal page
   (below). Adding `&namespace=&machine=` opens one
   Machine: state and the next step, with the server's row menu at the end of
   the title while the Machine is on a server its project holds, by the same
   rule; project,
-  offering, profile, server, pool and power with when it was observed; then
-  a **Conditions** disclosure, closed by default, with the allocation's name
-  and the conditions with times. A write from the menu reads the Machines
+  profile, server, pool and power with when it was observed; then
+  a **Conditions** disclosure, closed by default, with the offering, the
+  allocation's name and the conditions with times. A write from the menu reads the Machines
   and allocations again. Server
   rows link their Machine and reserved project here. Consumer projects are
   the ones the Reserve picker lists; each project's Machines are read through

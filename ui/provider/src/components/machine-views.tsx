@@ -90,17 +90,24 @@ export function conditionWords(c: { reason?: string; message?: string }, state?:
   return MACHINE_REASON[reason] ?? { label: reasonWords(reason), reason: c.message || reasonWords(reason) };
 }
 
-// Closed by default: the allocation record and the conditions are what Fleet wrote, behind the state's own words.
-// Plain names lead; the type, status and reason as Fleet wrote them are in each reason's Details.
-function Conditions({ row, allocation }: { row: MachineRow; allocation?: string }) {
+// Closed by default: the offering, the allocation record and the conditions are what Fleet wrote, behind the
+// state's own words. Plain names lead; the type, status and reason as Fleet wrote them are in each reason's Details.
+function Conditions({ row, allocation, base }: { row: MachineRow; allocation?: string; base: string }) {
   const conditions = [...(row.machine?.status?.conditions ?? [])].sort((a, b) => (b.lastTransitionTime ?? '').localeCompare(a.lastTransitionTime ?? ''));
   return (
     <details className="fleet-machines-disclosure" data-testid="fleet-plugin-machine-details">
       <summary><ChevronRight size={14} aria-hidden="true" />Conditions</summary>
       <div className="fleet-machines-section">
-      {allocation && (
+      {(row.offering || allocation) && (
         <dl className="fleet-machines-facts" aria-label="Allocation">
-          <Fact label="Allocation"><span className="font-mono text-xs" data-testid="fleet-plugin-machine-allocation">{allocation}</span></Fact>
+          {row.offering && (
+            <Fact label="Offering">
+              <Tooltip message={row.offering} hidden={row.offering === row.offeringLabel}>
+                <Link className="fleet-link" to={offeringHref(base, row.offering)} data-testid="fleet-plugin-machine-offering">{row.offeringLabel}</Link>
+              </Tooltip>
+            </Fact>
+          )}
+          {allocation && <Fact label="Allocation"><span className="font-mono text-xs" data-testid="fleet-plugin-machine-allocation">{allocation}</span></Fact>}
         </dl>
       )}
       {conditions.length === 0 ? (
@@ -187,11 +194,6 @@ export function MachineDetail({ view, project, namespace, name }: { view: Machin
       {server.dialogs}
       <dl className="fleet-machines-facts" aria-label="Machine">
         {!scoped && <Fact label="Project"><ProjectLink project={project} label={label} base={base} /></Fact>}
-        <Fact label="Offering">
-          <Tooltip message={row.offering} hidden={row.offering === row.offeringLabel}>
-            <Link className="fleet-link" to={offeringHref(base, row.offering)}>{row.offeringLabel}</Link>
-          </Tooltip>
-        </Fact>
         <Fact label="Profile">{row.profile}</Fact>
         <Fact label="Server">{row.server ? <ServerLink server={row.server} base={base} /> : '—'}</Fact>
         {allocation && <Fact label="Pool"><CapacityLink capacity={state.capacity} name={allocation.spec.machineCapacityRef.name} base={base} /></Fact>}
@@ -200,7 +202,7 @@ export function MachineDetail({ view, project, namespace, name }: { view: Machin
         <Fact label="Created"><When iso={row.createdAt} /></Fact>
         {namespace !== 'default' && <Fact label="Namespace">{namespace}</Fact>}
       </dl>
-      <Conditions row={row} allocation={allocation?.metadata.name} />
+      <Conditions row={row} allocation={allocation?.metadata.name} base={base} />
     </article>
   );
 }

@@ -71,6 +71,8 @@ export const PAGES: CapturePage[] = [
   { name: 'machine-detail-bound', path: '/plugins/metal-datumapis-com/machines?project=example-project-alpha&namespace=default&machine=web-01', ready: '[data-testid="fleet-plugin-machine-details"]' },
   { name: 'machine-detail-waiting', path: '/plugins/metal-datumapis-com/machines?project=example-project-alpha&namespace=default&machine=batch-01', ready: '[data-testid="fleet-plugin-machine-details"]', viewports: ['desktop-light', 'phone'] },
   { name: 'machine-project-unreadable', path: '/plugins/metal-datumapis-com/machines?project=example-project-delta', ready: '[data-testid="fleet-plugin-project-view"]', viewports: ['desktop-light'] },
+  // A project's Machines taken back, opened from their one closed row after the table.
+  { name: 'machine-project-taken-back', path: '/plugins/metal-datumapis-com/machines?project=example-project-charlie', ready: '[data-testid="fleet-plugin-machine-taken-back"]', click: '[data-testid="fleet-plugin-machine-taken-back"] > summary', viewports: ['desktop-light', 'phone'] },
   // A customer project's own Bare Metal page, at the host's project-scoped mount: its Machines, one Machine, and a project that is not a consumer.
   // The Servers table's row menu on a project's server, and on a Machine's page; the Machine's conditions opened.
   { name: 'machine-project-menu', path: '/plugins/metal-datumapis-com/machines?project=example-project-bravo', ready: '[data-testid="fleet-plugin-project-view"] [data-testid="fleet-plugin-machine-table"] table', click: '[aria-label="Actions for central1-baremetal-04"]', viewports: ['desktop-light', 'phone', 'phone-dark'] },

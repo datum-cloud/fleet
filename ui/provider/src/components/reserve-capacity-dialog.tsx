@@ -3,8 +3,6 @@ import type { CapacityTableRow, ReservationMode } from './capacity-table';
 import { LocationField, useMachineLocations } from './create-machine-dialog';
 import { ControlledFormSelect } from './form-select';
 import { keepOpen, RevalidateAfterSubmit } from './offering-dialog';
-import { CapacityStateBadge } from './state-popover';
-import { CAPACITY_TONE_BADGE, StatusBadge } from './status-badge';
 import { PLUGIN_ID, PROVIDER_PROJECT, useMachineOfferings, useMachineProfiles } from '../lib/api';
 import { projectRef, sameConsumer, type BindingPhase, type ConsumerRef } from '../lib/capacity-state';
 import { profilesHref } from '../lib/links';
@@ -387,8 +385,11 @@ export function ReserveCapacityDialog({
   // stored choice for whatever Machine is not running yet; with the binding unread it keeps any Machine running.
   const reclaim = takeBackOnly || (forLater ? (choice ?? (mode === 'reserve' ? false : stored)) : choiceNow ? takeNow : bound.kind === 'machine' || bound.kind === 'none' ? stored : false);
   const outcome = machineOutcome(bound, { reclaim, holder: holderAfter });
+  // What the button names: an Edit that keeps the project names a take back or withdrawal only when the edit itself
+  // causes it; one the stored choice brings about anyway (a Pending Machine of another project) leaves plain Save.
+  const buttonOutcome = mode === 'change' && !moving && outcome === machineOutcome(bound, { reclaim: stored, holder: holderAfter }) ? undefined : outcome;
   // The write ends the bound Machine's hold: taken back, or withdrawn before it starts.
-  const takingBack = outcome === 'taken' || outcome === 'withdrawn';
+  const takingBack = buttonOutcome === 'taken' || buttonOutcome === 'withdrawn';
   // No write while the binding is still being read: what it does to a Machine is not known yet.
   const bindingPending = !!live.data && bound.kind === 'loading';
   const bindingUnread = reclaim && bound.kind === 'unknown';
@@ -557,16 +558,6 @@ export function ReserveCapacityDialog({
                   </Form.Field>
                 )}
                 {createsMachine && places.choose && <LocationField locations={places.usable} />}
-                {capacity && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    {/* Not focusable while the dialog reads, so first focus never lands on it. The
-                        row's badge is dropped once the live read shows it is out of date. */}
-                    {plan.moved ? null : listing || live.isPending
-                      ? <StatusBadge type={CAPACITY_TONE_BADGE[capacity.state.tone]}>{capacity.state.label}</StatusBadge>
-                      : <CapacityStateBadge state={capacity.state} />}
-                    {reservedFor && <Text textColor="muted" data-testid="fleet-plugin-reserve-current">Reserved for {labels.label(reservedFor)}</Text>}
-                  </div>
-                )}
                 {bindingError && (
                   <Alert variant="destructive" data-testid="fleet-plugin-reserve-binding-error">
                     <AlertDescription>
@@ -577,10 +568,10 @@ export function ReserveCapacityDialog({
                     </AlertDescription>
                   </Alert>
                 )}
-                {/* What the write does, from the live reads, in one sentence; hidden while the offering step blocks a reservation. */}
-                {capacity && sentence && !(offeringBlock && !offeringsReading) && <Text as="p" className="fleet-register-effect" data-testid="fleet-plugin-reserve-consequence">{sentence}</Text>}
                 {capacity && choiceNow && <EndChoice reclaim={takeNow} onChange={setTakeNow} keep={say(false, machineOutcome(bound, { reclaim: false, holder: holderAfter }))!} take={say(true, 'taken')!} disabled={writing} />}
                 {capacity && forLater && <ReleaseSwitch reclaim={reclaim} onChange={setChoice} disabled={writing || !!readBlock || live.isPending} />}
+                {/* What the write does, from the live reads, in one sentence; hidden while the offering step blocks a reservation. */}
+                {capacity && sentence && !(offeringBlock && !offeringsReading) && <Text as="p" className="fleet-register-effect" data-testid="fleet-plugin-reserve-consequence">{sentence}</Text>}
               </div>
             </Dialog.Body>
             <Dialog.Footer className="border-t">
@@ -588,7 +579,7 @@ export function ReserveCapacityDialog({
                 Cancel
               </Form.Button>
               <Form.Submit type={takingBack || bindingUnread ? 'danger' : 'primary'} disabled={!!unsaveable || listing || writing || locationsReading || unchanged || missing || bindingPending || nothingToTakeBack} loading={writing}>
-                {live.isPending || offeringsReading || bindingPending ? 'Reading…' : machine.isPending ? 'Creating Machine…' : reservation.isPending ? 'Saving...' : submitLabel(mode, outcome, moving)}
+                {live.isPending || offeringsReading || bindingPending ? 'Reading…' : machine.isPending ? 'Creating Machine…' : reservation.isPending ? 'Saving...' : submitLabel(mode, buttonOutcome, moving)}
               </Form.Submit>
             </Dialog.Footer>
           </Form.Root>

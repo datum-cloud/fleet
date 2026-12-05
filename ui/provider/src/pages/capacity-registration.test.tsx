@@ -142,12 +142,61 @@ it('shows a blocked preselected Device with what is missing', async () => {
   expect(listed(list)).toEqual([['server-a: Record its system UUID', false]]);
 });
 
-it('blocks registration when registered capacity cannot be read', async () => {
-  serve({ capacitiesDenied: true });
+async function openEmpty(world: World) {
+  serve(world);
   renderDialog();
   const trigger = await screen.findByRole('button', { name: 'Register server' });
   await waitFor(() => expect(trigger).toBeEnabled()); fireEvent.click(trigger);
-  expect(await screen.findByText('Registered servers could not be read. Registration is blocked.')).toBeInTheDocument();
+  return screen.findByTestId('fleet-plugin-register-empty');
+}
+
+it('blocks registration when registered capacity cannot be read, in one line with Read again', async () => {
+  const line = await openEmpty({ capacitiesDenied: true });
+  expect(line).toHaveTextContent(/^Registered servers could not be read: Permission denied \(403\)\. Read again$/);
+  expect(line).toHaveAttribute('role', 'alert');
+  expect(screen.queryByTestId('fleet-plugin-register-devices')).toBeNull();
+  expect(screen.queryByLabelText('Pool')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Register' })).toBeDisabled();
+  // Read again reads once more, and the list follows when the read answers.
+  serve();
+  fireEvent.click(within(line).getByRole('button', { name: 'Read again' }));
+  expect(await screen.findByTestId('fleet-plugin-register-devices')).toBeInTheDocument();
+  expect(screen.queryByTestId('fleet-plugin-register-empty')).toBeNull();
+});
+
+it('says in one line, with Read again, when inventory cannot be read', async () => {
+  serve();
+  const original = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (input, init) => (String(input).includes('/devices?') ? Response.json({ error: 'boom' }, { status: 500 }) : original(input, init)));
+  renderDialog();
+  const trigger = await screen.findByRole('button', { name: 'Register server' });
+  await waitFor(() => expect(trigger).toBeEnabled()); fireEvent.click(trigger);
+  const line = await screen.findByTestId('fleet-plugin-register-empty');
+  expect(line).toHaveTextContent(/^Inventory could not be read: Read failed \(500\)\. Read again$/);
+  expect(screen.getByRole('button', { name: 'Register' })).toBeDisabled();
+});
+
+it('says where servers come from when inventory has none, in one line, with nothing to search or pick', async () => {
+  const line = await openEmpty({ devices: [{ ...device, spec: { ...device.spec, bmc: undefined } }] });
+  expect(line).toHaveTextContent(/^No servers yet\. Add one with its BMC address in Inventory\.$/);
+  expect(screen.queryByRole('searchbox')).toBeNull();
+  expect(screen.queryByLabelText('Pool')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Register' })).toBeDisabled();
+});
+
+it('links Inventory to adding a server on a plugin page', async () => {
+  serve({ devices: [] });
+  const router = createMemoryRouter([{ id: 'layouts/milo.layout', path: '/', loader: () => ({ user: { metadata: { uid: 'operator-1' } } }), element: <Outlet />, children: [{ path: 'plugins/:slug', element: <CreateCapacityDialog /> }] }], { initialEntries: ['/plugins/metal-datumapis-com'] });
+  render(<RouterProvider router={router} />);
+  const trigger = await screen.findByRole('button', { name: 'Register server' });
+  await waitFor(() => expect(trigger).toBeEnabled()); fireEvent.click(trigger);
+  const line = await screen.findByTestId('fleet-plugin-register-empty');
+  expect(within(line).getByRole('link', { name: 'Inventory' })).toHaveAttribute('href', '/plugins/metal-datumapis-com/inventory/create/device');
+});
+
+it('says every server is registered, and where new ones come from, in one line', async () => {
+  const line = await openEmpty({ capacities: [registeredCapacity('server-a', 'device-1')] });
+  expect(line).toHaveTextContent(/^Every server is registered\. Add new ones in Inventory\.$/);
   expect(screen.queryByTestId('fleet-plugin-register-devices')).toBeNull();
   expect(screen.getByRole('button', { name: 'Register' })).toBeDisabled();
 });

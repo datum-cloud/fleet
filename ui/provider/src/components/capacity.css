@@ -17,6 +17,10 @@
 .fleet-register-pool { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
 .fleet-register-pool .field-select { width:220px; max-width:100%; }
 .fleet-register-effect { font-size:13px; }
+/* Nothing to pick in Register server: one line, with Read again or a link to Inventory. */
+.fleet-register-empty { margin:0; font-size:13px; }
+/* An empty Servers tab: one line under the tab row, whose Register server is the action. */
+.fleet-empty-line { margin:0; padding:16px; border:1px dashed var(--border); border-radius:8px; font-size:14px; color:var(--muted-foreground); text-align:center; }
 .fleet-release-switch { display:flex; align-items:center; gap:10px; min-height:44px; font-size:13px; cursor:pointer; }
 .fleet-release-switch[data-disabled] { cursor:not-allowed; opacity:.6; }
 /* The design-system Switch styles its states with utilities (data-[state=…]:, group-data-[…]:, dark:)

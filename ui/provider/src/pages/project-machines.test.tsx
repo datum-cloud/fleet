@@ -93,6 +93,9 @@ describe('ProjectMachines', () => {
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Bare Metal');
     const table = within(view).getByTestId('fleet-plugin-machine-table');
     await waitFor(() => expect(within(table).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent)).toEqual(['batch-01', 'old-01', 'reserved-02', 'reserved-05', 'web-01']));
+    // Machine, State, Server and Age: no offering or profile on the project's page.
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual(['Machine', 'State', 'Server', 'Age'].map((name) => expect.stringMatching(new RegExp(`^${name}`))));
+    expect(view).not.toHaveTextContent(/Example DC1 metal|general-purpose-24c-128g/);
     // The host shows the project: no tabs, crumbs, project title, customer-page link or project filter.
     expect(screen.queryByRole('tablist')).toBeNull();
     expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).toBeNull();
@@ -162,7 +165,9 @@ describe('ProjectMachineDetail', () => {
     expect(within(crumbs).getAllByRole('link')).toHaveLength(1);
     // The host already shows the project.
     expect(within(detail).queryByText('Project')).toBeNull();
-    expect(within(detail).getByRole('link', { name: 'Example DC1 metal' })).toHaveAttribute('href', `${SECTION}/offerings?offering=example-dc1-metal`);
+    // The offering only inside the closed Conditions disclosure, not among the facts.
+    expect(within(within(detail).getByTestId('fleet-plugin-machine-details')).getByRole('link', { name: 'Example DC1 metal' })).toHaveAttribute('href', `${SECTION}/offerings?offering=example-dc1-metal`);
+    expect(within(detail).getByLabelText('Machine')).not.toHaveTextContent('Example DC1 metal');
     expect(screen.queryByRole('tablist')).toBeNull();
   });
 
@@ -567,8 +572,10 @@ describe('Server menu: only for a server the project holds', () => {
 
     const charlie = renderPage(page(CHARLIE));
     // Taken back: reserved-03 on its Releasing allocation, reserved-04 on its Released one.
+    // Both sit closed under Taken back; still rows like any other once opened.
+    const takenBack = await screen.findByTestId('fleet-plugin-machine-taken-back-table');
     for (const name of ['reserved-03', 'reserved-04']) {
-      const row = await machineRow(name);
+      const row = (await within(takenBack).findByRole('link', { name })).closest('tr') as HTMLElement;
       await waitFor(() => expect(within(row).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Taken back'));
       expect(within(row).queryByTestId('fleet-plugin-row-menu')).toBeNull();
     }

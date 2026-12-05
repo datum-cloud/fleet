@@ -1,14 +1,15 @@
 import { Spinner } from '@datum-cloud/datum-ui/spinner';
-import { writeFailure } from '../lib/failure';
+import { readFailure, writeFailure } from '../lib/failure';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Input } from '@datum-cloud/datum-ui/input';
 import { Label } from '@datum-cloud/datum-ui/label';
 import { RadioGroup, RadioGroupItem } from '@datum-cloud/datum-ui/radio-group';
 import { useQuery } from '@tanstack/react-query';
+import { Link, useParams } from 'react-router';
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { Device } from '../../../shared/fleet-api';
 import {
-  capacityNameFor, POOL_MESSAGE, POOL_PATTERN, registerCapacity, registrationCapacities, registrationChoices, registrationDevices, registrationPermission,
+  capacityNameFor, isServer, POOL_MESSAGE, POOL_PATTERN, registerCapacity, registrationCapacities, registrationChoices, registrationDevices, registrationPermission,
   registrationPools, registrationSiteRecords, RegistrationUnknown, searchChoices, type RegistrationChoice,
 } from '../lib/capacity-registration';
 import { InventoryOperationContext, InventoryOperationReadyContext, InventoryOperationScope, type InventoryOperation } from '../lib/inventory-operation';
@@ -33,6 +34,29 @@ export function CreateCapacityDialog({ onRegistered, initialDevice }: { onRegist
 function UnavailableTrigger({ reason }: { reason: string }) {
   const id = useId();
   return <div className="inventory-management-controls"><Button type="primary" size="small" disabled aria-describedby={id}>Register server</Button><span id={id} className="inventory-visually-hidden">{reason}</span><StatePopover label={<Info size={14} aria-hidden="true" />} labelText="Why unavailable" reason={reason} testId="fleet-plugin-unavailable-reason" /></div>;
+}
+
+/** Why there is nothing to pick: a read failed, inventory has no server, or every server is registered. */
+export type RegistrationEmpty = { kind: 'unread'; text: string } | { kind: 'no-servers' | 'all-registered' };
+
+/** Undefined while there is something to pick, or the reads have not answered. */
+export function registrationEmpty({ devicesError, capacitiesError, devices, choices }: { devicesError?: unknown; capacitiesError?: unknown; devices?: Device[]; choices?: RegistrationChoice[] }): RegistrationEmpty | undefined {
+  if (devicesError) return { kind: 'unread', text: `Inventory could not be read: ${readFailure(devicesError).reason}.` };
+  if (capacitiesError) return { kind: 'unread', text: `Registered servers could not be read: ${readFailure(capacitiesError).reason}.` };
+  if (!devices || !choices || choices.length) return undefined;
+  return { kind: devices.some(device => isServer(device)) ? 'all-registered' : 'no-servers' };
+}
+
+// One line in place of the list, saying what to do next: read again, or add servers in Inventory, where they come from.
+function EmptyLine({ empty, onReadAgain }: { empty: RegistrationEmpty; onReadAgain: () => void }) {
+  const { slug } = useParams();
+  const inventory = slug ? <Link className="fleet-link" to={`/plugins/${slug}/inventory/create/device`}>Inventory</Link> : 'Inventory';
+  return <p className="fleet-register-empty" role={empty.kind === 'unread' ? 'alert' : 'status'} data-testid="fleet-plugin-register-empty">
+    {empty.kind === 'unread'
+      ? <>{empty.text} <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link fleet-read-again" onClick={onReadAgain}>Read again</Button></>
+      : empty.kind === 'no-servers' ? <>No servers yet. Add one with its BMC address in {inventory}.</>
+        : <>Every server is registered. Add new ones in {inventory}.</>}
+  </p>;
 }
 
 /** The pool picker's value for a pool typed in. Pool names never contain a space. */
@@ -66,7 +90,7 @@ function DevicePicker({ choices, selected, search, onSearch, onSelect }: {
           </label>
         </li>;
       })}
-      {!shown.length && <li><p className="fleet-device-picker-empty">{choices.length ? 'No server matches.' : 'Every server is registered.'}</p></li>}
+      {!shown.length && <li><p className="fleet-device-picker-empty">No server matches.</p></li>}
       </ul>
     </RadioGroup>
   </fieldset>;
@@ -138,7 +162,9 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
   const status = message ? <p role="alert">{message}</p> : null;
   const hint = available ? undefined : { id: hintID, text: permission.isPending ? 'Checking registration permission…' : permission.error ? 'Registration unavailable: authorization could not be checked.' : 'Registration denied or unavailable for this session.' };
   const loading = devices.isPending || capacities.isPending;
-  const blocked = devices.error ? 'Devices could not be read. Registration is blocked.' : capacities.error ? 'Registered servers could not be read. Registration is blocked.' : undefined;
+  const empty = registrationEmpty({ devicesError: devices.error, capacitiesError: capacities.error, devices: devices.data, choices });
+  const blocked = empty?.kind === 'unread';
+  const readAgain = () => { if (devices.error) void devices.refetch(); if (capacities.error) void capacities.refetch(); };
   const selectedUID = selected?.metadata.uid;
   const selectedLabel = selected && choices?.find(choice => choice.device.metadata.uid === selectedUID)?.label;
   return <>
@@ -151,9 +177,9 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
       <InventoryForm onSubmit={event => void submit(event)} message={message}>
         <fieldset disabled={pending || unknown || !available}>
           {loading && !blocked && <p role="status" className="inventory-loading"><Spinner aria-hidden="true" />Loading servers…</p>}
-          {blocked && <p role="alert">{blocked}</p>}
-          {choices && !blocked && <DevicePicker choices={choices} selected={selectedUID} search={search} onSearch={setSearch} onSelect={choice => setSelected(structuredClone(choice.device))} />}
-          {choices && !blocked && <div className="fleet-register-pool">
+          {empty && <EmptyLine empty={empty} onReadAgain={readAgain} />}
+          {choices && !empty && <DevicePicker choices={choices} selected={selectedUID} search={search} onSearch={setSearch} onSelect={choice => setSelected(structuredClone(choice.device))} />}
+          {choices && !empty && <div className="fleet-register-pool">
             <Label>Pool<FieldSelect required value={poolChoice} onValueChange={setPoolChoice} placeholder="Choose a pool" options={[...pools.map(value => ({ value, label: value })), { value: NEW_POOL, label: 'New pool…' }]} /></Label>
             {poolChoice === NEW_POOL && <Label>New pool name<Input required value={newPool} maxLength={63} aria-invalid={!!newPool && !poolValid} onChange={event => setNewPool(event.target.value)} placeholder="e.g. general-metal" /></Label>}
             {poolChoice === NEW_POOL && !!newPool && !poolValid && <p className="fleet-device-picker-missing" role="status">{POOL_MESSAGE}</p>}

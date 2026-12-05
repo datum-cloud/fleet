@@ -14,7 +14,6 @@ import { useMachineAllocations, useProjectsMachines } from '../lib/machines';
 import { existingMachine, machineTarget, stepProfile, type MachineTarget } from '../lib/reserved-machine';
 import { reservationFix, stepOffering } from '../lib/reserved-offering';
 import { capacityActions, useCapacityDevices, useProjectLabels, withBinding } from '../lib/reservation';
-import { EmptyContent } from '@datum-cloud/datum-ui/empty-content';
 import { useCallback, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
 
@@ -117,12 +116,8 @@ export default function CapacityList() {
       <ResultNote result={result} onDismiss={clearResult} />
 
       {isEmpty && (
-        <div data-testid="fleet-plugin-capacity-empty">
-          <EmptyContent
-            title={namespace ? 'No servers in this pool' : 'No servers yet'}
-            className="w-full"
-          />
-        </div>
+        // One line; Register server, at the end of the tab row above, is the action.
+        <p className="fleet-empty-line" data-testid="fleet-plugin-capacity-empty">{namespace ? 'No servers in this pool' : 'No servers registered yet'}</p>
       )}
 
       {!isLoading && !error && rows && rows.length > 0 && shown && (

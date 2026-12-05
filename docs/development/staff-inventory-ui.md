@@ -1570,7 +1570,13 @@ focus ring that the sideways-scrolling tab nav cannot clip) and its items
 (36px, the current page bold) are plain CSS in the plugin's own stylesheet
 (`.fleet-more-trigger`, `.fleet-more-item`), since the host lacks the
 utilities; `production-bundle.test.ts` pins them in each tabbed page's CSS,
-the create page included.
+the create page included. The trigger's type is set from the tokens the
+host's line tab uses (`--text-sm` and `--text-sm--line-height`, normal
+weight, `--color-foreground`; medium weight and `--color-primary` while
+active), scoped under `.fleet-tab-nav` so a host button rule cannot outrank
+it. A fixed 14px matched the tabs in the standalone harness, where both
+compute to 14px/20px, but not wherever the host sizes `text-sm` otherwise,
+which is how the trigger read larger than the tabs on a phone.
 
 Operator text on Servers and Machines uses one vocabulary: a **server** is
 the physical capacity, a **Machine** is the customer's, a **project** reads
@@ -1593,7 +1599,13 @@ identifiers keep their names.
   project, or the project of the Machine using an unreserved server, shown
   through `.fleet-phone-only`), and Machine, State, Server on a project's
   table. The rest is a link away: the Device page, the project's view, the
-  Machine's page. Row menus, state marks, select options and the project-page
+  Machine's page.
+- **Empty states** are one line, never the design system's illustrated
+  empty card: "No servers registered yet" under the tab row, whose Register
+  server is the action, and in Register server one line in place of the list
+  saying what to do next (add servers, with their BMC address, in Inventory;
+  or Read again when inventory or the registered servers could not be read),
+  with Register off. Row menus, state marks, select options and the project-page
   icon link are at least 36px targets, 44px on a coarse pointer.
 
 **Servers** columns are Server | State | Reserved for | Machine | Pool | CPU |
@@ -1625,7 +1637,13 @@ an info button says why it is not a link. `?namespace=…&pool=…` filters the
 list to one pool, with a "Show all" link.
 
 **Register server** registers one server; it is disabled when the session or
-permission is missing, and an info button beside it opens the reason. A confirmed registration closes the
+permission is missing, and an info button beside it opens the reason. With
+nothing to pick, the dialog shows one line instead of the search, list and
+pool: "No servers yet. Add one with its BMC address in Inventory." when
+inventory has no Device with a BMC endpoint, "Every server is registered.
+Add new ones in Inventory." when each has capacity (Inventory links to
+adding a Device), or "<Inventory | Registered servers> could not be read:
+<reason>." with Read again. A confirmed registration closes the
 dialog and says in one line that the server is not for sale until allocation
 is enabled. See
 [inventory-backed capacity registration](inventory-capacity-registration.md#ui).
@@ -1656,7 +1674,14 @@ writes only the reservation and creates and deletes no Machines.
 
 **What happens to the Machine when the reservation ends.** Each dialog is
 built around one sentence that is true for what is chosen and for the live
-binding; there are no stacked caveats and no row facts repeated.
+binding; there are no stacked caveats and no row facts repeated. Reserve,
+Edit, Release and Take back read, top to bottom: the title, the Project
+select (Reserve and Edit), a Location select only when the project has
+several, the choice or switch where one applies, the one sentence, and the
+footer. The row's state badge and a "Reserved for <project>" line are not
+repeated: the row and the Project select already say them, and a holder
+that changed since the row was read is said by the changed-since-opened
+warning.
 
 - Release, and an Edit that moves the reservation to another project, decide
   now. While a Machine runs on the server that taking it back would reach (an
@@ -1705,7 +1730,12 @@ binding; there are no stacked caveats and no row facts repeated.
   the capacity is reserved for another consumer, or unreserved while the
   allocation is reserved-only or allocation-only, whatever the release
   choice. The dialog mirrors it: such a Machine "is withdrawn before it
-  starts", with a destructive button ending "and withdraw". A Releasing
+  starts", with a destructive button ending "and withdraw". An Edit that
+  keeps the project names the withdrawal (or a take back) on its button only
+  when the edit itself causes it, compared with the stored choice: a Pending
+  Machine of another project is withdrawn whatever is chosen, so changing
+  only the switch reads a plain, non-destructive "Save", while the sentence
+  still says the Machine is withdrawn. A Releasing
   allocation "is already being released" and is neither kept nor taken back.
 - Reserve or a move creates the new project's Machine only when the server is
   known to come free for it: nothing bound, taken back, withdrawn or
@@ -1733,7 +1763,9 @@ binding; there are no stacked caveats and no row facts repeated.
   Machine <name> still holds it" with Create Machine. A move that leaves the
   Machine running creates none.
 - A reserved Capacity row whose stored choice is take back carries a small
-  mark after its project with the reason in a popover; keep is unmarked.
+  mark after its project with the reason in a popover; keep is unmarked, and
+  so is any row reserved for nobody, whatever it has stored: nothing ends
+  there, and Reserve starts from keep.
 - A release that kept the Machine running leaves the server unreserved with
   that reserved-only Machine still Active on it. Fleet takes it back as soon
   as the choice is set to take back on the unreserved capacity, so that row
@@ -1766,6 +1798,14 @@ binding; there are no stacked caveats and no row facts repeated.
   for Create Machine. Each such Machine keeps
   its name, so the new Machine takes the first free of the plain name, the
   suffixed name and the suffixed name with `-2` to `-5`.
+- Those Machines stay in the customer's project until the customer deletes
+  them; the plugin never deletes a customer's Machine. So that each take back
+  and re-reserve does not grow the list, the Machines tab and a project's
+  table list them after the others, under one closed "Taken back (N)"
+  disclosure that opens their own table with the same columns. The table's
+  search narrows them as well and hides the row when none match; filtering
+  the state to Taken back lists them in the table itself instead. Each still
+  links to its Machine page.
 
 **Reserve creates the Machine.** A customer who sees a reserved server but no
 Machine reads the reservation as failed, so a new reservation continues, as
@@ -1815,9 +1855,13 @@ the project's Machines and the allocations again, so the row and the
 Machine's state follow at once.
 
 A Machine's page shows its state, next step and primary facts (project,
-offering, profile, server, pool, power, Location, created); the allocation's
-name and the conditions table sit behind a **Conditions** disclosure, closed
-by default.
+profile, server, pool, power, Location, created); the offering, the
+allocation's name and the conditions table sit behind a **Conditions**
+disclosure, closed by default. The Machines tables' columns are Machine |
+State | Project | Server | Age on the Machines tab and Machine | State |
+Server | Age on a project's table: offering and profile are plumbing to a
+support engineer, and the offering's internal name (such as a pool's
+`-reserved` offering) is no primary fact anywhere.
 
 A project's view lists its Machines and servers in one table, since a
 reservation now creates the Machine and separate Servers and Machines tables
