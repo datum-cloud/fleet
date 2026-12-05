@@ -1594,9 +1594,12 @@ is enabled. See
 
 **Offerings** columns are Name | Capacity | Profiles | Access. Capacity is the
 pool the offering selects as `central-metal · 1 free · 1 reserved of 8`,
-counted by the rule the Machines tab's Waiting state uses (`poolCounts`),
-linked to Capacity filtered to that pool. The count is amber when nothing in
-the pool is free, and "?" when capacity cannot be read. `?offering=<name>`
+counted by the rule the Machines tab's Waiting state uses
+(`offeringPoolCounts`: the offering's whole label selector, each server joined
+to its MachineAllocation), linked to Capacity filtered to that pool. The count
+is amber when nothing in the pool is free, and "?" when capacity cannot be
+read; "? free" when allocations cannot be read, since a Pending allocation may
+hold any otherwise free server. `?offering=<name>`
 shows one offering with a "Show all" button. The create and
 edit forms pick the pool from the pools that MachineCapacities carry, each with
 its count, and derive the namespace from that choice; with no readable pool, an
@@ -1647,6 +1650,7 @@ offering, and keeps the dialog open with the error.
 | Device role/primary IP, cages/maps/address, cable length/color | No matching authoritative fields in the present contract |
 | Hosted infrastructure, circuit/service CRUD, provisioning | Out of scope; networking, IPAM, routing and billing remain with their owners |
 | Cross-object consistency and endpoint exclusivity | Prerequisite re-reads are not backend transactions/reservations; operators must review duplicates and changed references |
+| Allocation-only servers in synthetic mode | The UI cannot see allocation-only servers in synthetic mode, so it may show them as free |
 | Authenticated host acceptance | Still unverified. Supplied host pin `b1489125fe5b77ea6fc379ad378c8e1951174de5` uses Router `^8.3.1`; local harness uses Router 7.18.2. No live login was manipulated |
 
 ## Validation and review

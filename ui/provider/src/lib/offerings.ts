@@ -62,7 +62,8 @@ export interface AssignmentStatus {
 /**
  * The profiles of an Accepted=False ProfileNotOffered message, as the status
  * reconciler writes it: "The offering does not support: a, b. Those profiles
- * grant nothing." (internal/staging/assignments.go). Empty when it does not parse.
+ * grant nothing." (internal/staging/assignments.go, pinned by
+ * TestAssignmentProfileNotOfferedMessageListsProfiles). Empty when it does not parse.
  */
 export function unsupportedProfiles(message: string | undefined): string[] {
   const match = message?.match(/^The offering does not support: (.+)\. Those profiles grant nothing\.$/);

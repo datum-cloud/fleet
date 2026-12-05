@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { discoveryProblem } from './device-discovery';
 import type { Device } from '../../../shared/fleet-api';
-import { capacityState, KNOWN_CAPACITY_REASONS, type CapacityConditionInput, type CapacityStateInput } from './capacity-state';
+import { capacityRefusal, capacityState, KNOWN_CAPACITY_REASONS, type CapacityConditionInput, type CapacityStateInput } from './capacity-state';
 
 const T = (reason: string): CapacityConditionInput => ({ state: 'True', reason });
 const F = (reason: string, message?: string): CapacityConditionInput => ({ state: 'False', reason, message });
@@ -144,5 +144,20 @@ describe('capacityState', () => {
     const view = capacityState({ ...READY, healthy: F('DiscoveryNotCurrent'), available: F('NotHealthy') }, { discovery: cause });
     expect(view).toMatchObject({ key: 'unhealthy', reason: "The management controller's TLS key has not been approved.", next: 'Approve the BMC key' });
     expect(view.reason).toBe(cause?.reason);
+  });
+});
+
+describe('capacityRefusal', () => {
+  const free = { ...READY, available: T('Available') };
+  it('never reads a server free while its allocations are unknown', () => {
+    expect(capacityRefusal(free)).toBeUndefined();
+    expect(capacityRefusal({ ...free, bindingUnknown: true })).toBe('binding-unknown');
+    expect(capacityRefusal({ ...free, bindingUnknown: true }, { project: 'example-project' })).toBe('binding-unknown');
+  });
+
+  it('gives a known refusal before the unknown binding', () => {
+    expect(capacityRefusal({ ...free, bindingUnknown: true, reservedFor: 'example-project' })).toBe('reserved');
+    expect(capacityRefusal({ ...free, bindingUnknown: true }, { fits: false })).toBe('profile');
+    expect(capacityRefusal({ ...READY, available: F('NotHealthy'), bindingUnknown: true })).toBe('not-available');
   });
 });
