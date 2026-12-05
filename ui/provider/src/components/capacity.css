@@ -3,7 +3,6 @@
 .fleet-capacity-summary button { background:none; border:0; padding:0; color:var(--muted-foreground); cursor:pointer; font:inherit; min-height:24px; }
 .fleet-capacity-summary button:hover,.fleet-capacity-summary button[aria-pressed="true"] { text-decoration:underline; text-underline-offset:2px; }
 .fleet-capacity-summary button:focus-visible { outline:2px solid var(--ring); outline-offset:2px; border-radius:2px; }
-.fleet-capacity-summary button:not([data-state]) { color:var(--foreground); font-weight:600; }
 .fleet-capacity-summary button[data-state="available"] { color:var(--success, #15803d); font-weight:500; }
 .fleet-capacity-summary button[data-state="not-ready"] { color:var(--warning, #b45309); font-weight:500; }
 .fleet-capacity-summary button[data-state="unhealthy"] { color:var(--destructive); font-weight:500; }

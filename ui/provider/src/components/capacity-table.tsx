@@ -304,21 +304,20 @@ export function summarizeStates(rows: CapacityTableRow[]): Partial<Record<Capaci
 }
 
 /**
- * One line for the whole page: the servers, then every state any of them is
- * in, so the counts add up to the total. Each count narrows the table to
- * its state, and the total clears that.
+ * One line for the whole page: every state any server is in, with its
+ * count. A count narrows the table to its state; picking it again clears that.
  */
 export function CapacitySummary({ rows, state, onPick }: { rows: CapacityTableRow[]; state?: string; onPick: (next: Partial<CapacityFilters>) => void }) {
   const counts = summarizeStates(rows);
-  const pick = (key: string) => (
-    <Button type="quaternary" theme="borderless" size="link" htmlType="button" className="fleet-capacity-summary-count" data-state={key || undefined} aria-pressed={state === key} onClick={() => onPick({ state: key })}>
-      {key ? `${counts[key as CapacityStateKey]} ${SUMMARY_WORD[key as CapacityStateKey]}` : `${rows.length} ${rows.length === 1 ? 'server' : 'servers'}`}
-    </Button>
-  );
   return (
     <ul className="fleet-capacity-summary" aria-label="Servers by state" data-testid="fleet-plugin-capacity-summary">
-      <li>{pick('')}</li>
-      {SUMMARY_ORDER.filter((key) => counts[key]).map((key) => <li key={key}>{pick(key)}</li>)}
+      {SUMMARY_ORDER.filter((key) => counts[key]).map((key) => (
+        <li key={key}>
+          <Button type="quaternary" theme="borderless" size="link" htmlType="button" className="fleet-capacity-summary-count" data-state={key} aria-pressed={state === key} onClick={() => onPick({ state: state === key ? '' : key })}>
+            {counts[key]} {SUMMARY_WORD[key]}
+          </Button>
+        </li>
+      ))}
     </ul>
   );
 }
