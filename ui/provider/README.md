@@ -7,8 +7,8 @@ mounts its pages under `/plugins/<slug>/`, with a **Bare Metal** item under
 Operations in the navigation. The page has these tabs:
 
 - **Capacity** (the mount root, where the nav item points) lists the
-  provider's MachineCapacities in every namespace. A one-line summary of servers by state sits
-  above search and project, pool and state filters, held in the URL as `q`,
+  provider's MachineCapacities in every namespace. Search and project, pool
+  and state filters are held in the URL as `q`,
   `project`, `pool`, `state` and `namespace`. Each row shows one state
   (Available, Reserved, Allocating, In use, Releasing, Busy, Disabled,
   Retired, Not ready, Unhealthy or Unknown) derived from its `Prepared`,
@@ -19,8 +19,7 @@ Operations in the navigation. The page has these tabs:
   closed by default. An In use server with a fault keeps "In use" with a
   warning mark and the fault, read as the Device page reads it; a next step
   about the hardware links to the Device's Hardware tab. On a phone, names wrap
-  rather than truncate. Each count in the summary narrows the table to its
-  state. A verified host session can
+  rather than truncate. A verified host session can
   register an existing `default` Device as `device-<Device UID>` capacity.
   The dialog lists only servers (Devices with a BMC endpoint) that no
   capacity names yet, registrable ones first, searchable by name, site and

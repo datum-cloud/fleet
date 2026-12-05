@@ -2,7 +2,7 @@ import { FieldSelect } from './field-select';
 import { MakeUsable, type ReservationFix } from './make-usable';
 import { RowMenu, type RowAction } from './row-menu';
 import { CapacityStateBadge, StatePopover } from './state-popover';
-import { CAPACITY_STATE_LABEL, CAPACITY_STATE_ORDER, type CapacityStateKey, type CapacityStateView } from '../lib/capacity-state';
+import { CAPACITY_STATE_LABEL, CAPACITY_STATE_ORDER, type CapacityStateView } from '../lib/capacity-state';
 import { collidingLabels, distinctLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { deviceHardwareHref, deviceHref, machineHref, projectHref } from '../lib/links';
@@ -286,38 +286,5 @@ export function CapacityToolbar({
         </Button>
       )}
     </div>
-  );
-}
-
-/** The words the summary counts each state with, in the order a person scans for them. */
-const SUMMARY_WORD: Record<CapacityStateKey, string> = {
-  available: 'available', reserved: 'reserved', 'in-use': 'in use', releasing: 'releasing', busy: 'busy', unhealthy: 'unhealthy',
-  'not-ready': 'not ready', unknown: 'unknown', disabled: 'disabled', retired: 'retired',
-};
-const SUMMARY_ORDER: CapacityStateKey[] = ['available', 'reserved', 'in-use', 'releasing', 'busy', 'unhealthy', 'not-ready', 'unknown', 'disabled', 'retired'];
-
-/** Servers counted by state, across every pool. */
-export function summarizeStates(rows: CapacityTableRow[]): Partial<Record<CapacityStateKey, number>> {
-  const counts: Partial<Record<CapacityStateKey, number>> = {};
-  for (const row of rows) counts[row.state.key] = (counts[row.state.key] ?? 0) + 1;
-  return counts;
-}
-
-/**
- * One line for the whole page: every state any server is in, with its
- * count. A count narrows the table to its state; picking it again clears that.
- */
-export function CapacitySummary({ rows, state, onPick }: { rows: CapacityTableRow[]; state?: string; onPick: (next: Partial<CapacityFilters>) => void }) {
-  const counts = summarizeStates(rows);
-  return (
-    <ul className="fleet-capacity-summary" aria-label="Servers by state" data-testid="fleet-plugin-capacity-summary">
-      {SUMMARY_ORDER.filter((key) => counts[key]).map((key) => (
-        <li key={key}>
-          <Button type="quaternary" theme="borderless" size="link" htmlType="button" className="fleet-capacity-summary-count" data-state={key} aria-pressed={state === key} onClick={() => onPick({ state: state === key ? '' : key })}>
-            {counts[key]} {SUMMARY_WORD[key]}
-          </Button>
-        </li>
-      ))}
-    </ul>
   );
 }

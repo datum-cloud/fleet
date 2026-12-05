@@ -1,7 +1,7 @@
 import { CreateCapacityDialog } from '../components/create-capacity-dialog';
 import { DeleteDialog } from '../components/delete-dialog';
 import { FleetPage } from '../components/fleet-page';
-import { CapacitySummary, CapacityTable, CapacityToolbar, filterCapacities, noDeviceLinkReason, type CapacityFilters, type CapacityTableRow, type ReservationMode } from '../components/capacity-table';
+import { CapacityTable, CapacityToolbar, filterCapacities, noDeviceLinkReason, type CapacityFilters, type CapacityTableRow, type ReservationMode } from '../components/capacity-table';
 import { ResultNote, useResult } from '../components/result-note';
 import { ReserveCapacityDialog } from '../components/reserve-capacity-dialog';
 import { ErrorOrRestrictedState, LoadingState } from '../components/states';
@@ -120,7 +120,6 @@ export default function CapacityList() {
 
       {!isLoading && !error && rows && rows.length > 0 && shown && (
         <>
-          <CapacitySummary rows={rows} state={filters.state} onPick={setFilters} />
           <CapacityToolbar rows={rows} filters={filters} projectLabel={projectLabel} onChange={setFilters} onClear={filtered ? clear : undefined} />
           <CapacityTable capacities={shown} onDelete={startDelete} onReserve={startReserve} onClear={filtered ? clear : undefined} onResult={show} />
         </>

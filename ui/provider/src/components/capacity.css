@@ -1,12 +1,4 @@
-/* Capacity tab: the summary line, the filter row and the state tooltip. */
-.fleet-capacity-summary { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 16px; margin:0; padding:0; list-style:none; font-size:13px; }
-.fleet-capacity-summary button { background:none; border:0; padding:0; color:var(--muted-foreground); cursor:pointer; font:inherit; min-height:24px; }
-.fleet-capacity-summary button:hover,.fleet-capacity-summary button[aria-pressed="true"] { text-decoration:underline; text-underline-offset:2px; }
-.fleet-capacity-summary button:focus-visible { outline:2px solid var(--ring); outline-offset:2px; border-radius:2px; }
-.fleet-capacity-summary button[data-state="available"] { color:var(--success, #15803d); font-weight:500; }
-.fleet-capacity-summary button[data-state="not-ready"] { color:var(--warning, #b45309); font-weight:500; }
-.fleet-capacity-summary button[data-state="unhealthy"] { color:var(--destructive); font-weight:500; }
-@media (pointer:coarse), (max-width:640px) { .fleet-capacity-summary button { min-height:44px; } }
+/* Capacity tab: the filter row and the state tooltip. */
 .fleet-capacity-toolbar .fleet-capacity-search { flex:1; max-width:none; min-width:200px; }
 .fleet-capacity-toolbar .field-select { width:180px; max-width:100%; }
 .fleet-state-badge { display:inline-flex; }

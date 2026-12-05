@@ -159,23 +159,6 @@ describe('CapacityList', () => {
     expect(within(table).getAllByRole('row')).toHaveLength(12);
   });
 
-  it('summarises the servers in one line of counts by state, each narrowing the table to its state', () => {
-    mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
-    renderPage();
-    const summary = screen.getByTestId('fleet-plugin-capacity-summary');
-    // The fixture Machines are not bound in tests, so allocation holds read as in use from the conditions.
-    expect(summary).toHaveTextContent(/^3 available2 reserved1 in use1 releasing1 unhealthy1 not ready1 unknown1 disabled$/);
-    const counts = [...summary.querySelectorAll('[data-state]')].map((part) => Number.parseInt(part.textContent ?? '', 10));
-    expect(counts.reduce((sum, count) => sum + count, 0)).toBe(11);
-    const table = screen.getByTestId('fleet-plugin-capacity-table');
-    fireEvent.click(within(summary).getByRole('button', { name: '3 available' }));
-    expect(within(table).getAllByRole('row')).toHaveLength(4);
-    expect(within(summary).getByRole('button', { name: '3 available' })).toHaveAttribute('aria-pressed', 'true');
-    expect(within(summary).queryByRole('button', { name: /servers?$/ })).toBeNull();
-    fireEvent.click(within(summary).getByRole('button', { name: '3 available' }));
-    expect(within(table).getAllByRole('row')).toHaveLength(12);
-  });
-
   it('shows the loading state while fetching', () => {
     mockResult({ isLoading: true });
     renderPage();
