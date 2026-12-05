@@ -605,6 +605,8 @@ describe('CapacityList names', () => {
     expect(await within(dialog).findByText('Change reservation of Example server 01')).toBeInTheDocument();
     expect(within(dialog).getByTestId('fleet-plugin-reserve-moved')).toHaveTextContent('Changed since you opened it: now reserved for project-other.');
     expect(within(dialog).getByTestId('fleet-plugin-reserve-current')).toHaveTextContent('Reserved for project-other');
+    // The row's Available badge is out of date, so it is not shown beside the holder.
+    expect(within(dialog).queryByText('Available')).toBeNull();
     const trigger = within(dialog).getByRole('combobox');
     await waitFor(() => expect(trigger).not.toBeDisabled());
     // Nothing is chosen for the person: Save asks for a project first.

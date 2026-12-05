@@ -230,8 +230,9 @@ export function ReserveCapacityDialog({
                 )}
                 {capacity && (
                   <div className="flex flex-wrap items-center gap-2">
-                    {/* Not focusable while the dialog reads, so first focus never lands on it. */}
-                    {listing || live.isPending
+                    {/* Not focusable while the dialog reads, so first focus never lands on it. The
+                        row's badge is dropped once the live read shows it is out of date. */}
+                    {plan.moved ? null : listing || live.isPending
                       ? <StatusBadge type={CAPACITY_TONE_BADGE[capacity.state.tone]}>{capacity.state.label}</StatusBadge>
                       : <CapacityStateBadge state={capacity.state} />}
                     {reservedFor && <Text textColor="muted" data-testid="fleet-plugin-reserve-current">Reserved for {labels.label(reservedFor)}</Text>}

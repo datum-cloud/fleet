@@ -63,7 +63,7 @@
 .fleet-row-menu-item.fleet-row-menu-item[data-disabled] { opacity:1; color:var(--muted-foreground); }
 @media (pointer:coarse), (max-width:640px) { .fleet-row-menu-item { min-height:44px; justify-content:center; } }
 .fleet-name-cell { display:flex; align-items:center; justify-content:space-between; gap:6px; min-width:0; }
-.fleet-name-cell > :first-child { min-width:0; overflow-wrap:anywhere; }
+.fleet-name-cell > :first-child { min-width:0; overflow-wrap:break-word; }
 .fleet-no-link { display:inline-flex; align-items:center; margin-left:4px; color:var(--muted-foreground); vertical-align:middle; }
 .fleet-result { display:flex; align-items:center; gap:8px; margin:0; padding:6px 10px; border:1px solid var(--border); border-radius:6px; font-size:13px; width:fit-content; max-width:100%; }
 .fleet-result[data-tone="failure"] { border-color:var(--destructive); color:var(--destructive); }

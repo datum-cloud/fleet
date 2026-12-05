@@ -14,13 +14,15 @@ describe('phone layout of a table name', () => {
     const phone = inventory.slice(inventory.indexOf('{', at) + 1);
     const body = rules(phone, '.fleet-table td:first-child')[0];
     expect(body).toContain('white-space:normal');
-    expect(body).toContain('overflow-wrap:anywhere');
+    // break-word, not anywhere: the column keeps room for whole words and breaks at hyphens.
+    expect(body).toContain('overflow-wrap:break-word');
+    expect(body).toContain('width:44vw');
     expect(body).not.toContain('ellipsis');
   });
 
   it('keeps the row menu beside a wrapped name', () => {
     const name = rules(capacity, '.fleet-name-cell > :first-child').join('');
-    expect(name).toContain('overflow-wrap:anywhere');
+    expect(name).toContain('overflow-wrap:break-word');
     expect(name).not.toContain('ellipsis');
     expect(rules(capacity, '.fleet-row-menu-trigger').join('')).toContain('flex:none');
   });
