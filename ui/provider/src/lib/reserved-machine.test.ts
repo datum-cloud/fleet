@@ -37,6 +37,9 @@ describe('machineName', () => {
     expect(tagged).toMatch(/^example-server-01-[0-9a-f]{5}$/);
     expect(suffixedName('example-server-01', { namespace: 'fleet-provider', name: 'central1-baremetal-01' })).toBe(tagged);
     expect(suffixedName('a'.repeat(63), { name: 'x' })).toHaveLength(63);
+    // Further candidates add a counter after the same tag, still within the limit.
+    expect(suffixedName('example-server-01', { namespace: 'fleet-provider', name: 'central1-baremetal-01' }, 2)).toBe(`${tagged}-2`);
+    expect(suffixedName('a'.repeat(63), { name: 'x' }, 3)).toHaveLength(63);
   });
 });
 

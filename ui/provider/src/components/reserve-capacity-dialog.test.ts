@@ -48,30 +48,43 @@ describe('what the dialog says', () => {
     expect(releaseEffect(undefined)).toBe('The project loses access to this server.');
   });
 
-  it('says by name what removing or moving the reservation does to the bound Machine, and only reaches one the reservation bound', () => {
-    const holder = { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'example-project-a' };
-    const through = boundMachine({ machine: 'web-01', machineConsumer: holder, machineReservedOnly: true }, holder);
-    const ordinary = boundMachine({ machine: 'web-01', machineConsumer: holder }, holder);
-    const elsewhere = boundMachine({ machine: 'web-01', machineConsumer: { ...holder, name: 'example-project-b' }, machineReservedOnly: true }, holder);
-    expect(through).toEqual({ kind: 'machine', name: 'web-01', throughReservation: true });
-    expect(ordinary).toEqual({ kind: 'machine', name: 'web-01', throughReservation: false });
-    expect(elsewhere).toEqual({ kind: 'machine', name: 'web-01', throughReservation: false });
-    expect(releaseConsequence(through, true)).toBe('web-01 loses this server and is not bound again.');
+  it('takes the server from a reserved-only Active Machine whenever the reservation after the write does not name its project', () => {
+    const a = { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'example-project-a' };
+    const b = { ...a, name: 'example-project-b' };
+    const through = boundMachine({ machine: 'web-01', machineProject: 'example-project-a', machineConsumer: a, machinePhase: 'Active', machineReservedOnly: true });
+    const ordinary = boundMachine({ machine: 'web-01', machineConsumer: a, machinePhase: 'Active' });
+    const releasing = boundMachine({ machine: 'web-01', machineConsumer: a, machinePhase: 'Releasing', machineReservedOnly: true });
+    expect(through).toEqual({ kind: 'machine', name: 'web-01', project: 'example-project-a', consumer: a, reclaimable: true });
+    expect([ordinary, releasing].map((m) => m.kind === 'machine' && m.reclaimable)).toEqual([false, false]);
+    expect(boundMachine(undefined)).toEqual({ kind: 'loading' });
+    expect(boundMachine({ bindingUnknown: true })).toEqual({ kind: 'unknown' });
+    expect(boundMachine({})).toEqual({ kind: 'none' });
+    // Released, moved, or held by another project after the write: taken back.
+    expect(takesBack(through, { reclaim: true })).toBe(true);
+    expect(takesBack(through, { reclaim: true, holder: b })).toBe(true);
+    // Still reserved for its own project, or kept running: not taken back.
+    expect(takesBack(through, { reclaim: true, holder: a })).toBe(false);
+    expect(takesBack(through, { reclaim: false, holder: b })).toBe(false);
+    expect([ordinary, releasing, { kind: 'none' } as const, { kind: 'unknown' } as const, { kind: 'loading' } as const].map((m) => takesBack(m, { reclaim: true }))).toEqual([false, false, false, false, false]);
+  });
+
+  it('says by name what the write does to the bound Machine', () => {
+    const through = boundMachine({ machine: 'web-01', machineProject: 'example-project-a', machinePhase: 'Active', machineReservedOnly: true });
+    expect(releaseConsequence(through, true, (p) => `Org / ${p}`)).toBe('web-01 in Org / example-project-a loses this server and is not bound again.');
     expect(releaseConsequence(through, false)).toBe('web-01 keeps running on this server.');
-    expect(releaseConsequence(ordinary, true)).toBe('web-01 keeps running on this server.');
-    expect(releaseConsequence(elsewhere, true)).toBe('web-01 keeps running on this server.');
-    expect(releaseConsequence(boundMachine({}, holder), true)).toBe('Nothing runs on this server.');
-    expect(releaseConsequence(boundMachine({ bindingUnknown: true }, holder), true)).toBe('Whether a Machine runs on this server could not be read.');
-    expect(takesBack(through, true)).toBe(true);
-    expect([takesBack(through, false), takesBack(ordinary, true), takesBack({ kind: 'none' }, true), takesBack({ kind: 'unknown' }, true)]).toEqual([false, false, false, false]);
+    expect(releaseConsequence({ kind: 'none' }, true)).toBe('Nothing runs on this server.');
+    expect(releaseConsequence({ kind: 'unknown' }, true)).toBe('Whether a Machine runs on this server could not be read.');
+    expect(releaseConsequence({ kind: 'loading' }, true)).toBeUndefined();
   });
 
   it('names taking the server back on the confirm button, and nothing else', () => {
     expect(submitLabel('reserve', false)).toBe('Reserve');
+    expect(submitLabel('reserve', true)).toBe('Reserve and take back');
     expect(submitLabel('release', false)).toBe('Release');
     expect(submitLabel('release', true)).toBe('Release and take back');
     expect(submitLabel('change', false)).toBe('Save');
     expect(submitLabel('change', true)).toBe('Move and take back');
+    expect(submitLabel('change', true, false)).toBe('Save and take back');
   });
 
   it('names the class in the result line', () => {
@@ -82,6 +95,7 @@ describe('what the dialog says', () => {
     expect(reservationResult('change', 'srv-1', 'Org / Alpha', 'edge-metal-reserved', 'web-01')).toBe('srv-1 is now reserved for Org / Alpha; taking it back from web-01.');
     expect(releaseChoiceResult('srv-1', true)).toBe('srv-1 is taken back when its reservation ends.');
     expect(releaseChoiceResult('srv-1', false)).toBe('Machines on srv-1 keep running when its reservation ends.');
+    expect(releaseChoiceResult('srv-1', true, 'web-01')).toBe('srv-1 is being taken back from web-01.');
   });
 
   it('blocks on unreadable offerings or profiles, an offering step that cannot be written, and while reading', () => {

@@ -9,7 +9,8 @@ import { PLUGIN_ID, PROVIDER_PROJECT, useMachineOfferings, useMachineProfiles } 
 import { projectRef, sameConsumer, type ConsumerRef } from '../lib/capacity-state';
 import { profilesHref } from '../lib/links';
 import { reservedOfferingStep, stepOffering, stepWrites, type ReservedOfferingStep } from '../lib/reserved-offering';
-import { customerProjects, fetchCapacity, ReservationError, useProjectLabelState, useReserveCapacity } from '../lib/reservation';
+import { useMachineAllocations } from '../lib/machines';
+import { customerProjects, fetchCapacity, ReservationError, useProjectLabelState, useReserveCapacity, withBinding } from '../lib/reservation';
 import { machineFailedAfterReserve, machineResult, MachineStepError, stepProfile, useCreateReservedMachine, type MachineTarget } from '../lib/reserved-machine';
 import type { MachineCapacity } from '../types';
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
@@ -53,29 +54,49 @@ export function releaseEffect(holder: string | undefined): string {
   return `${holder ?? 'The project'} loses access to this server.`;
 }
 
-/** The Machine on the server as the release choice sees it: none, unknown, or one by name, and whether the choice applies to it. */
-export type BoundMachine = { kind: 'none' } | { kind: 'unknown' } | { kind: 'machine'; name: string; throughReservation: boolean };
-
 /**
- * The Machine bound to the server, and whether the release choice reaches
- * it: only a Machine of the reservation's own project bound through a
- * reserved-only offering is taken back (internal/custody, the reclaimer).
+ * The Machine on the server as the release choice sees it, read live: still
+ * loading, unknown (allocations unreadable, or more than one), none, or one
+ * by name with its project and whether Fleet could take the server from it
+ * (an Active allocation made through a reserved-only offering).
  */
-export function boundMachine(capacity: Pick<CapacityTableRow, 'machine' | 'machineConsumer' | 'machineReservedOnly' | 'bindingUnknown'>, holder: ConsumerRef | undefined): BoundMachine {
+export type BoundMachine =
+  | { kind: 'loading' }
+  | { kind: 'unknown' }
+  | { kind: 'none' }
+  | { kind: 'machine'; name: string; project?: string; consumer?: ConsumerRef; reclaimable: boolean };
+
+type Binding = Pick<MachineCapacity, 'machine' | 'machineConsumer' | 'machineProject' | 'machineReservedOnly' | 'machinePhase' | 'bindingUnknown'>;
+
+/** The bound Machine from the live capacity joined to the allocations (withBinding); loading while either read is pending. */
+export function boundMachine(capacity: Binding | undefined): BoundMachine {
+  if (!capacity) return { kind: 'loading' };
   if (capacity.bindingUnknown) return { kind: 'unknown' };
   if (!capacity.machine) return { kind: 'none' };
-  const own = !!holder && !!capacity.machineConsumer && sameConsumer(capacity.machineConsumer, holder);
-  return { kind: 'machine', name: capacity.machine, throughReservation: own && !!capacity.machineReservedOnly };
+  return { kind: 'machine', name: capacity.machine, project: capacity.machineProject, consumer: capacity.machineConsumer, reclaimable: capacity.machinePhase === 'Active' && !!capacity.machineReservedOnly };
 }
 
-/** Whether the write takes the server from a running Machine: the destructive case. */
-export const takesBack = (bound: BoundMachine, reclaim: boolean): boolean => reclaim && bound.kind === 'machine' && bound.throughReservation;
+const bindingKey = (bound: BoundMachine): string => (bound.kind === 'machine' ? `${bound.name}/${bound.reclaimable}` : bound.kind);
 
-/** What removing or moving the reservation does to the Machine on the server, by name. */
-export function releaseConsequence(bound: BoundMachine, reclaim: boolean): string {
+/**
+ * Whether the write takes the server from the bound Machine. Fleet's rule is
+ * level-based: with Reclaim after the write, an Active reserved-only
+ * allocation whose project the reservation after the write does not name
+ * (none at all after a release) is released at once, whoever held the
+ * reservation before.
+ */
+export function takesBack(bound: BoundMachine, after: { reclaim: boolean; holder?: ConsumerRef }): boolean {
+  if (!after.reclaim || bound.kind !== 'machine' || !bound.reclaimable) return false;
+  return !(after.holder && bound.consumer && sameConsumer(after.holder, bound.consumer));
+}
+
+/** What the write does to the Machine on the server, by name, or undefined when there is nothing to say yet. */
+export function releaseConsequence(bound: BoundMachine, taking: boolean, label: (project: string) => string = (project) => project): string | undefined {
+  if (bound.kind === 'loading') return undefined;
   if (bound.kind === 'unknown') return 'Whether a Machine runs on this server could not be read.';
   if (bound.kind === 'none') return 'Nothing runs on this server.';
-  return takesBack(bound, reclaim) ? `${bound.name} loses this server and is not bound again.` : `${bound.name} keeps running on this server.`;
+  if (!taking) return `${bound.name} keeps running on this server.`;
+  return `${bound.name}${bound.project ? ` in ${label(bound.project)}` : ''} loses this server and is not bound again.`;
 }
 
 // What a reservation does, true to Fleet's allocator and the reserved-only
@@ -142,10 +163,11 @@ export function reservationFailure(error: ReservationError, step: ReservedOfferi
 const TITLE: Record<ReservationMode, string> = { reserve: 'Reserve', change: 'Edit reservation of', release: 'Release reservation of' };
 
 /** The confirm button: it names taking the server back when the write does. */
-export function submitLabel(mode: ReservationMode, takingBack: boolean): string {
-  if (mode === 'reserve') return 'Reserve';
+export function submitLabel(mode: ReservationMode, takingBack: boolean, moving = true): string {
+  if (mode === 'reserve') return takingBack ? 'Reserve and take back' : 'Reserve';
   if (mode === 'release') return takingBack ? 'Release and take back' : 'Release';
-  return takingBack ? 'Move and take back' : 'Save';
+  if (!takingBack) return 'Save';
+  return moving ? 'Move and take back' : 'Save and take back';
 }
 
 /** What the page says once the write is done; `takenFrom` is the Machine the server is being taken back from. */
@@ -157,7 +179,8 @@ export function reservationResult(mode: ReservationMode, server: string, project
 }
 
 /** What the page says once only the release choice was saved. */
-export function releaseChoiceResult(server: string, reclaim: boolean): string {
+export function releaseChoiceResult(server: string, reclaim: boolean, takenFrom?: string): string {
+  if (takenFrom) return `${server} is being taken back from ${takenFrom}.`;
   return reclaim ? `${server} is taken back when its reservation ends.` : `Machines on ${server} keep running when its reservation ends.`;
 }
 
@@ -248,7 +271,11 @@ export function ReserveCapacityDialog({
   const choosingAtAll = opened !== 'release';
   const projects = useQuery({ queryKey: [PLUGIN_ID, 'metal-customers', PROVIDER_PROJECT], queryFn: customerProjects, enabled: !!capacity && choosingAtAll, retry: false });
   const reservedFor = live.data ? live.data.reservedFor : capacity?.reservedFor;
-  const labels = useProjectLabelState([...(projects.data ?? []), reservedFor]);
+  // The bound Machine from live reads, never the row the dialog was opened from: it follows every refetch.
+  const allocations = useMachineAllocations(!!capacity);
+  const liveBinding = live.data && (allocations.data || allocations.error) ? withBinding(live.data, allocations.data) : undefined;
+  const bound = boundMachine(liveBinding);
+  const labels = useProjectLabelState([...(projects.data ?? []), reservedFor, liveBinding?.machineProject]);
   const plan = reservationPlan(opened, capacity ?? {}, { pending: live.isPending, error: live.error, data: live.data }, labels.label);
   // Once the reservation is written the live read shows it reserved; the dialog keeps the mode it saved in while the Machine is created.
   const [saving, setSaving] = useState<ReservationMode>();
@@ -266,15 +293,25 @@ export function ReserveCapacityDialog({
   // The project chosen: in Edit, the current holder until another is chosen.
   const [chosen, setChosen] = useState<string>();
   const moving = mode === 'change' && !!chosen && chosen !== reservedFor;
-  // Removing or moving the reservation: what happens to the bound Machine is said, and decided by the release choice.
+  // Removing or moving the reservation: the dialog also says when nothing runs on the server.
   const ending = mode === 'release' || moving;
   // A new reservation starts from keeping the Machine running; Edit and Release start from the stored choice.
   const stored = !!(live.data ?? capacity)?.reclaimOnRelease;
   const [choice, setChoice] = useState<boolean>();
   const reclaim = choice ?? (mode === 'reserve' ? false : stored);
   const holder = live.data ? holderRef(live.data) : capacity && holderRef(capacity);
-  const bound: BoundMachine = capacity ? boundMachine(capacity, holder) : { kind: 'none' };
-  const takingBack = ending && takesBack(bound, reclaim);
+  // The reservation as the write leaves it: the project chosen, the holder kept, or none.
+  const holderAfter = mode === 'release' ? undefined : moving || mode === 'reserve' ? (chosen ? projectRef(chosen) : undefined) : holder;
+  const takingBack = takesBack(bound, { reclaim, holder: holderAfter });
+  // Take-back chosen while the binding is not known: never a silent write.
+  const bindingPending = reclaim && bound.kind === 'loading';
+  const bindingUnread = reclaim && bound.kind === 'unknown';
+  // Every write says what happens to a bound Machine; a release or a move also says when none runs, and an unread binding is said when it matters.
+  const consequence = bound.kind === 'machine' || (bound.kind === 'none' && ending) || (bound.kind === 'unknown' && (ending || reclaim)) ? releaseConsequence(bound, takingBack, labels.label) : undefined;
+  // The Machine the row showed when the dialog opened; when the live reads bind another, the dialog says so before any click.
+  const openedBound = capacity && !capacity.bindingUnknown ? boundMachine(capacity) : undefined;
+  const bindingChanged = !!openedBound && (bound.kind === 'machine' || bound.kind === 'none') && bindingKey(openedBound) !== bindingKey(bound);
+  const changedMessage = bound.kind !== 'machine' ? 'Changed since you opened it: no Machine is on this server now.' : openedBound?.kind === 'machine' && openedBound.name === bound.name ? `Changed since you opened it: ${bound.name} is no longer as it was.` : `Changed since you opened it: ${bound.name} is on this server now.`;
   // Edit with nothing changed has nothing to save.
   const unchanged = mode === 'change' && !moving && reclaim === stored;
   // A new reservation, or a move that leaves the server to the new project, creates that project's Machine.
@@ -326,14 +363,16 @@ export function ReserveCapacityDialog({
       setSaving(undefined);
       if (error instanceof ReservationError && error.conflict) {
         setChanged(true);
+        // The holder, version and bound Machine are read again; the consequence and button follow, and only a new click writes.
         void live.refetch();
+        void allocations.refetch();
       }
       throw error;
     }
     const who = project && labels.label(project);
     const takenFrom = takingBack && bound.kind === 'machine' ? bound.name : undefined;
     if (policyOnly) {
-      onDone?.(releaseChoiceResult(capacity.label, reclaim));
+      onDone?.(releaseChoiceResult(capacity.label, reclaim, takenFrom));
     } else if (createsMachine && project && who && offering) {
       // The reservation stands whatever happens next: a failed Machine is said, never rolled back.
       const profile = stepProfile(step, profiles.data, written.hardware);
@@ -381,6 +420,11 @@ export function ReserveCapacityDialog({
                     <AlertDescription>{CHANGED}</AlertDescription>
                   </Alert>
                 )}
+                {!saving && bindingChanged && (
+                  <Alert variant="warning" data-testid="fleet-plugin-reserve-machine-changed">
+                    <AlertDescription>{changedMessage}</AlertDescription>
+                  </Alert>
+                )}
                 {!changed && !saving && plan.moved && (
                   <Alert variant="warning" data-testid="fleet-plugin-reserve-moved">
                     <AlertDescription>{plan.moved}</AlertDescription>
@@ -421,16 +465,16 @@ export function ReserveCapacityDialog({
                 )}
                 {capacity && !(offeringBlock && !offeringsReading) && <Effect mode={mode} moving={moving} step={step} holder={reservedFor} label={labels.label} createsMachine={createsMachine} />}
                 {capacity && <ReleaseChoice reclaim={reclaim} onChange={setChoice} disabled={writing || !!readBlock || live.isPending} />}
-                {/* A release or a move says, by name, what happens to the Machine on the server. */}
-                {capacity && ending && !live.isPending && <Text as="p" className="fleet-register-effect" data-testid="fleet-plugin-reserve-consequence">{releaseConsequence(bound, reclaim)}</Text>}
+                {/* What the write does to the Machine on the server, by name, from the live reads. */}
+                {capacity && consequence && <Text as="p" className="fleet-register-effect" data-testid="fleet-plugin-reserve-consequence">{consequence}</Text>}
               </div>
             </Dialog.Body>
             <Dialog.Footer className="border-t">
               <Form.Button type="quaternary" theme="outline" onClick={close} disableOnSubmit>
                 Cancel
               </Form.Button>
-              <Form.Submit type={takingBack ? 'danger' : 'primary'} disabled={!!unsaveable || listing || writing || locationsReading || unchanged} loading={writing}>
-                {live.isPending || offeringsReading ? 'Reading…' : machine.isPending ? 'Creating Machine…' : reservation.isPending ? 'Saving...' : submitLabel(mode, takingBack)}
+              <Form.Submit type={takingBack || bindingUnread ? 'danger' : 'primary'} disabled={!!unsaveable || listing || writing || locationsReading || unchanged || bindingPending} loading={writing}>
+                {live.isPending || offeringsReading || bindingPending ? 'Reading…' : machine.isPending ? 'Creating Machine…' : reservation.isPending ? 'Saving...' : submitLabel(mode, takingBack, moving)}
               </Form.Submit>
             </Dialog.Footer>
           </Form.Root>

@@ -1638,13 +1638,23 @@ an absent value, or `Reclaim`; see
 - Edit (formerly Change) is offered on every reserved server, also while a
   Machine runs on it. It pre-fills the holder; with the holder kept it writes
   the choice alone, and Save stays off until something changed.
-- A release or a move says what happens to the Machine on the server, by
-  name: it keeps running, it loses the server and is not bound again, or
-  nothing runs there. Only a Machine of the holder bound through a
-  reserved-only offering (the allocation's `reservedOnly`) is taken back, as
-  Fleet's rule says. When the write takes a server back, the confirm button
-  uses the destructive style and reads "Release and take back" or "Move and
-  take back".
+- Every write says what it does to the Machine on the server, by name and
+  project: it keeps running or it loses the server and is not bound again; a
+  release or a move with nothing bound says nothing runs there. Fleet's rule
+  is level-based: with `Reclaim` after the write, an Active allocation made
+  through a reserved-only offering (`reservedOnly`) whose project the
+  reservation after the write does not name is released at once, whoever held
+  the reservation before. The dialog decides from the reservation as the
+  write leaves it and from the live capacity joined to the allocations
+  (refetched while open), never from the row it was opened from. A write that
+  takes a server back uses the destructive style and reads "Release and take
+  back", "Move and take back", "Save and take back" (the choice alone) or
+  "Reserve and take back".
+- With Take the server back chosen, confirm stays off while the allocations
+  load; when they cannot be read the line says so and the button is
+  destructive. When the live binding differs from the row's (another Machine,
+  or none), the dialog says so before any click; after a 409 the server and
+  allocations are read again and only a new click writes.
 - A move that leaves the server free for the new project (nothing bound, or
   taken back) creates the new project's Machine like Reserve. The step treats
   a Machine of another project still bound to the server as holding it and
@@ -1661,8 +1671,9 @@ an absent value, or `Reclaim`; see
 - A Machine whose Bound or Ready reason is `ReclaimedByProvider` reads
   Reclaimed, with Fleet's message, on the Machines tab, the project table and
   its page, and has no next step. It never binds again, so it does not count
-  as the server's Machine for Create Machine, and the new Machine takes the
-  suffixed name when the Reclaimed one holds the plain name.
+  as the server's Machine for Create Machine. Each Reclaimed Machine keeps
+  its name, so the new Machine takes the first free of the plain name, the
+  suffixed name and the suffixed name with `-2` to `-5`.
 
 **Reserve creates the Machine.** A customer who sees a reserved server but no
 Machine reads the reservation as failed, so a new reservation continues, as

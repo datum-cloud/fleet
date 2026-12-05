@@ -72,12 +72,19 @@ Operations in the navigation. The page has these tabs:
   `Retain`) in the same guarded merge patch as the reservation, never a second
   write. Edit and Release start from the stored choice. Edit pre-fills the
   holder; saving with the same project writes the choice alone, and Save stays
-  off while nothing changed. A release or a move adds one line about the
-  Machine on the server, by name: "<Machine> keeps running on this server.",
-  "<Machine> loses this server and is not bound again." (only a Machine of the
-  holder bound through a reserved-only offering is taken back), or "Nothing
-  runs on this server." When it takes the server back the confirm button is
-  destructive and reads **Release and take back** or **Move and take back**.
+  off while nothing changed. Every write says, from the live server and
+  allocations, what it does to a bound Machine: "<Machine> keeps running on
+  this server." or "<Machine> in <project> loses this server and is not bound
+  again."; a release or a move with nothing bound says "Nothing runs on this
+  server." Fleet's rule is level-based: with Take the server back after the
+  write, an Active Machine bound through a reserved-only offering whose project
+  the reservation then does not name is taken back at once, whoever held the
+  reservation before. Such a write has a destructive confirm button reading
+  **Release and take back**, **Move and take back**, **Save and take back** or
+  **Reserve and take back**. With take-back chosen the button waits for the
+  allocations; when they cannot be read the line says so and the button is
+  destructive. When the bound Machine differs from the one the row showed
+  (also after a 409 reload) the dialog says so before any click.
   A move whose server is then free (nothing bound, or taken back) creates the
   new project's Machine like Reserve, waiting within the same 30 seconds for
   the old allocation to be Released; if it is not, the line says "the server
@@ -128,8 +135,8 @@ Operations in the navigation. The page has these tabs:
   per Machine and server pair: a Machine bound to a server is one row, a
   server reserved for the project with no Machine has the Machine side empty
   (Create Machine or Make usable in its place; a Reclaimed Machine never
-  binds again, so it does not count, and the new Machine takes the suffixed
-  name when the Reclaimed one holds the plain one) and the server's Capacity
+  binds again, so it does not count, and the new Machine takes the next free
+  of the plain name, the suffixed name and up to four counted ones after it) and the server's Capacity
   state, and a Machine with no server has the server side empty. Search and
   the state filter cover those server rows too; an icon in its header opens the project's own Bare Metal page
   (below). Adding `&namespace=&machine=` opens one

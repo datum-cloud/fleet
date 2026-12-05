@@ -46,14 +46,22 @@ export interface MachineTarget {
   profile: string;
 }
 
+/** How many tagged names a new Machine tries after the plain one: deterministic, and bounded. */
+export const NAME_CANDIDATES = 5;
+
 /** A Machine name from the server's display name: lowercase, digits and hyphens, at most 63 characters. */
 export function machineName(label: string): string {
   return nameSafe(label).slice(0, NAME_LIMIT).replace(/-+$/, '') || 'machine';
 }
 
-/** The name with a short tag from the server's resource name, for when another Machine has the plain name. */
-export function suffixedName(base: string, capacity: Pick<MachineCapacity, 'name' | 'namespace'>): string {
-  const tag = shortHash(`${capacity.namespace ?? ''}/${capacity.name}`).slice(0, 5);
+/**
+ * The name with a short tag from the server's resource name, for when another
+ * Machine has the plain name; the nth candidate after the first adds a small
+ * counter, as each reclaimed Machine keeps the name it had.
+ */
+export function suffixedName(base: string, capacity: Pick<MachineCapacity, 'name' | 'namespace'>, n = 1): string {
+  const hash = shortHash(`${capacity.namespace ?? ''}/${capacity.name}`).slice(0, 5);
+  const tag = n > 1 ? `${hash}-${n}` : hash;
   return `${base.slice(0, NAME_LIMIT - tag.length - 1).replace(/-+$/, '')}-${tag}`;
 }
 
@@ -301,7 +309,7 @@ export async function createReservedMachine(target: MachineTarget, location?: st
     await sleep(PUBLICATION_WAIT.intervalMs, signal);
     state = await readState(target);
   }
-  const names = [base, suffixedName(base, target.capacity)];
+  const names = [base, ...Array.from({ length: NAME_CANDIDATES }, (_, i) => suffixedName(base, target.capacity, i + 1))];
   for (const name of names) {
     stopIfAborted(signal);
     const waiting = already(state);
@@ -320,7 +328,7 @@ export async function createReservedMachine(target: MachineTarget, location?: st
   }
   const waiting = already(state);
   if (waiting) return { name: waiting.name, created: false };
-  throw new MachineStepError(`Machines named ${names.join(' and ')} already exist`);
+  throw new MachineStepError(`Machines named ${names[0]} through ${names[names.length - 1]} already exist`);
 }
 
 /** Runs the step; the Machines, allocations and offerings refresh after it, also after a failure. */
