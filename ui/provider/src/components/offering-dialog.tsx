@@ -3,6 +3,7 @@ import { writeFailure } from '../lib/failure';
 import { useCreateMachineOffering, useMachineProfiles, usePatchMachineOffering } from '../lib/api';
 import { currentCapacity, freeLabel, offeringPatch, poolCounts, toRawMachineOffering, type PoolCounts } from '../lib/offerings';
 import type { MachineOffering, MachineProfile } from '../types';
+import { ControlledFormSelect } from './form-select';
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Checkbox } from '@datum-cloud/datum-ui/checkbox';
@@ -95,13 +96,13 @@ function PoolChoices({ capacities, offering }: { capacities: OfferingCapacities;
   // The namespace shows only when two namespaces share a pool name.
   const shared = (pool: string) => pools.filter((p) => p.pool === pool).length > 1;
   return (
-    <Form.Select placeholder="Choose a pool">
+    <ControlledFormSelect placeholder="Choose a pool">
       {pools.map((p) => (
         <Form.SelectItem key={`${p.namespace}/${p.pool}`} value={`${p.namespace}/${p.pool}`}>
           {p.pool}{shared(p.pool) ? ` (${p.namespace})` : ''} · {p.counts ? freeLabel(p.counts) : '?'}
         </Form.SelectItem>
       ))}
-    </Form.Select>
+    </ControlledFormSelect>
   );
 }
 

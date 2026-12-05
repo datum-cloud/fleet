@@ -1,5 +1,6 @@
 import { readFailure, writeFailure } from '../lib/failure';
 import type { CapacityTableRow, ReservationMode } from './capacity-table';
+import { ControlledFormSelect } from './form-select';
 import { keepOpen, RevalidateAfterSubmit } from './offering-dialog';
 import { CapacityStateBadge } from './state-popover';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, useMachineOfferings, useOfferingAssignments } from '../lib/api';
@@ -156,14 +157,14 @@ export function ReserveCapacityDialog({
           )}
           {choosing && (
             <Form.Field name="project" label="Project" required>
-              <Form.Select placeholder={loading ? 'Loading…' : 'Choose a project'} disabled={loading || !names.length}>
+              <ControlledFormSelect placeholder={loading ? 'Loading…' : 'Choose a project'} disabled={loading || !names.length}>
                 {!loading &&
                   [...names].sort((a, b) => labels.label(a).localeCompare(labels.label(b))).map((name) => (
                     <Form.SelectItem key={name} value={name}>
                       {labels.label(name)}
                     </Form.SelectItem>
                   ))}
-              </Form.Select>
+              </ControlledFormSelect>
             </Form.Field>
           )}
           {/* After the choice, so the dialog opens on it rather than on this badge. */}

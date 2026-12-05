@@ -1,5 +1,6 @@
 import { useCreateMachineProfile } from '../lib/api';
 import { writeFailure } from '../lib/failure';
+import { ControlledFormSelect } from './form-select';
 import { keepOpen } from './offering-dialog';
 import type { RawMachineProfile } from '../types';
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
@@ -114,13 +115,13 @@ export function CreateProfileDialog({ onDone }: { onDone?: (result: string) => v
               <Form.Input autoFocus placeholder="e.g. general-purpose-24c-128g" />
             </Form.Field>
             <Form.Field name="architecture" label="CPU architecture" required>
-              <Form.Select>
+              <ControlledFormSelect>
                 {ARCHITECTURES.map((arch) => (
                   <Form.SelectItem key={arch} value={arch}>
                     {arch}
                   </Form.SelectItem>
                 ))}
-              </Form.Select>
+              </ControlledFormSelect>
             </Form.Field>
             <Form.Field
               name="cores"

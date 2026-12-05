@@ -1,5 +1,6 @@
 import type { AssignmentRow } from './assignment-table';
 import { writeFailure } from '../lib/failure';
+import { ControlledFormSelect } from './form-select';
 import { keepOpen, RevalidateAfterSubmit } from './offering-dialog';
 import type { ShownOffering } from './offering-table';
 import { PLUGIN_ID, PROVIDER_PROJECT, useCreateOfferingAssignment, usePatchOfferingAssignment } from '../lib/api';
@@ -53,10 +54,10 @@ function ProfileFields({ supported, selected = [] }: { supported: string[]; sele
   return (
     <>
       <Form.Field name="mode" label="Profiles" required>
-        <Form.Select>
+        <ControlledFormSelect>
           <Form.SelectItem value="AllSupported">All</Form.SelectItem>
           <Form.SelectItem value="Selected">Selected</Form.SelectItem>
-        </Form.Select>
+        </ControlledFormSelect>
       </Form.Field>
       <Form.When field="mode" is="Selected">
         <Form.Field name="profiles">
@@ -129,14 +130,14 @@ export function AddAssignmentDialog({
           <RevalidateAfterSubmit />
           <ErrorAlert error={mutation.error ?? projects.error} />
           <Form.Field name="audience" label="Project" required>
-            <Form.Select placeholder={loading ? 'Loading…' : 'Choose who gets it'}>
+            <ControlledFormSelect placeholder={loading ? 'Loading…' : 'Choose who gets it'}>
               {!taken.has(ALL_CONSUMERS) && <Form.SelectItem value={ALL_CONSUMERS}>{ALL_CONSUMERS_LABEL}</Form.SelectItem>}
               {!loading && choices.map((name) => (
                 <Form.SelectItem key={name} value={name}>
                   {label(name)}
                 </Form.SelectItem>
               ))}
-            </Form.Select>
+            </ControlledFormSelect>
           </Form.Field>
           {offering && <ProfileFields supported={offering.allowedProfiles} />}
         </div>
