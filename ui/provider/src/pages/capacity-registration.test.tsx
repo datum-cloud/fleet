@@ -160,13 +160,16 @@ it('leaves no message beside the trigger after a confirmed registration', async 
   expect(screen.queryByText(/Registered device-device-1/)).toBeNull();
 });
 
-it('gives a denied trigger its reason as a tooltip, not page text', async () => {
+it('gives a denied trigger its reason in a popover beside it, not page text or a tooltip', async () => {
   fetcher.mockImplementation(async () => Response.json({ data: { status: { allowed: false } } }));
   renderDialog();
   const trigger = await screen.findByRole('button', { name: 'Register capacity' });
   await waitFor(() => expect(trigger).toHaveAccessibleDescription('Registration denied or unavailable for this session.'));
   expect(trigger).toBeDisabled();
-  expect(trigger.parentElement).toHaveAttribute('title', 'Registration denied or unavailable for this session.');
+  expect(trigger.parentElement).not.toHaveAttribute('title');
+  const why = screen.getByTestId('fleet-plugin-unavailable-reason');
+  fireEvent.click(why);
+  expect(await screen.findByTestId('fleet-plugin-unavailable-reason-popover')).toHaveTextContent('Registration denied or unavailable for this session.');
   expect(screen.queryByRole('alert')).toBeNull();
 });
 

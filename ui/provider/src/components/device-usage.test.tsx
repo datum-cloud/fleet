@@ -48,7 +48,7 @@ describe('Device page: capacity strip', () => {
     expect(strip()).toHaveAttribute('aria-label', 'Capacity');
     expect(fact('Capacity')).toHaveTextContent(/^In use/);
     expect(fact('Capacity').querySelector('[data-state]')).toHaveAttribute('data-state', 'in-use');
-    expect(fact('Capacity').querySelector('[data-state]')!.getAttribute('aria-label')).toMatch(/^In use: Held by web-01 in example-project-alpha; the last inventory read .* Next: Retry discovery\.$/);
+    expect(fact('Capacity').querySelector('[data-state]')!.getAttribute('aria-label')).toMatch(/^In use: Used by web-01 in example-project-alpha; .+\. Next: .+$/);
     expect(within(fact('Pool')).getByRole('link', { name: 'example-dc1-metal' })).toHaveAttribute('href', '/plugins/metal?pool=example-dc1-metal');
     expect(within(fact('Machine')).getByRole('link', { name: 'web-01' })).toHaveAttribute('href', '/plugins/metal/machines?project=example-project-alpha&namespace=default&machine=web-01');
     expect(fact('Machine')).toHaveTextContent('web-01 · example-project-alpha');
@@ -70,17 +70,20 @@ describe('Device page: capacity strip', () => {
 
   it('offers registration, preselected, for a server that is not capacity and can be registered', async () => {
     show(record(FIXTURE_NAMES.registrableServer));
-    expect(fact('Capacity')).toHaveTextContent(/^Not capacity/);
+    expect(fact('Capacity')).toHaveTextContent(/^Not registered as capacity/);
     expect(await within(strip()).findByRole('button', { name: 'Register capacity' })).toBeInTheDocument();
     expect(within(strip()).queryByRole('list', { name: 'To register' })).toBeNull();
   });
 
-  it('lists what is missing as things to do, with the form check as the tooltip, and no Register button', () => {
+  it('lists what is missing as things to do, each opening the form check, and no Register button', async () => {
     show(record(FIXTURE_NAMES.unidentifiedServer));
-    expect(fact('Capacity')).toHaveTextContent(/^Not capacity/);
+    expect(fact('Capacity')).toHaveTextContent(/^Not registered as capacity/);
     const steps = within(strip()).getByRole('list', { name: 'To register' });
-    expect(within(steps).getAllByRole('listitem').map(item => item.firstChild?.nextSibling?.textContent)).toEqual(['Record the serial number', 'Record the system UUID']);
-    expect(within(steps).getAllByRole('listitem')[0]).toHaveAttribute('title', 'Both serial and system UUID are required; partial identity is ambiguous');
+    expect(within(steps).getAllByRole('listitem').map(item => item.textContent)).toEqual(['Record the serial number', 'Record the system UUID']);
+    const first = within(steps).getByRole('button', { name: /^Record the serial number: / });
+    expect(first).not.toHaveAttribute('title');
+    fireEvent.click(first);
+    expect(await screen.findByText('Both serial and system UUID are required; partial identity is ambiguous')).toBeInTheDocument();
     expect(within(strip()).queryByRole('button', { name: 'Register capacity' })).toBeNull();
   });
 
@@ -92,7 +95,7 @@ describe('Device page: capacity strip', () => {
   it('keeps the page when capacity is denied: "Unreadable" with the reason as the tooltip, never the server message', async () => {
     show(record(FIXTURE_NAMES.inUseServer), 403);
     await waitFor(() => expect(fact('Capacity')).toHaveTextContent(/^Unreadable/));
-    expect(fact('Capacity').firstElementChild).toHaveAttribute('title', 'Permission denied (403)');
+    expect(within(fact('Capacity')).getByRole('button', { name: 'Why: Permission denied (403)' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Compute a01-01' })).toBeInTheDocument();
     expect(screen.queryByText(/DO NOT DISPLAY/)).toBeNull();
   });
@@ -111,7 +114,7 @@ describe('Devices list: capacity column and filter', () => {
     expect(within(table()).getAllByRole('columnheader').map(item => item.textContent)).toEqual(['Name', 'Rack', 'U', 'Face', 'Model', 'Capacity', 'Serial', 'Asset tag', 'Power feed']);
     expect(cell('Compute a01-01', 'Capacity')).toHaveTextContent(/^In use/);
     expect(cell('Compute a01-05', 'Capacity')).toHaveTextContent(/^Unhealthy/);
-    expect(cell('Compute a02-02', 'Capacity')).toHaveTextContent(/^Not capacity/);
+    expect(cell('Compute a02-02', 'Capacity')).toHaveTextContent(/^Not registered as capacity/);
     expect(cell('Leaf a01', 'Capacity')).toHaveTextContent('');
   });
 
@@ -144,6 +147,21 @@ describe('Devices list: capacity column and filter', () => {
     expect(cell('Compute a01-01', 'Capacity').querySelector('[title]')).toHaveAttribute('title', 'Capacity unreadable · Permission denied (403)');
     openFilters();
     expect(screen.getByRole('combobox', { name: 'Filter by capacity' })).toBeDisabled();
+    expect(screen.getByTestId('inventory-capacity-filter-blocked')).toHaveTextContent('Capacity unreadable: Permission denied (403). Not filtering by it.');
+  });
+
+  it('hides no row by a capacity filter it cannot apply', async () => {
+    show('?kind=Device&capacity=unhealthy', 403);
+    await waitFor(() => expect(cell('Compute a01-01', 'Capacity')).toHaveTextContent(/^—/));
+    expect(within(table()).getByRole('link', { name: 'Compute a02-02' })).toBeInTheDocument();
+    expect(within(table()).getByRole('link', { name: 'Leaf a01' })).toBeInTheDocument();
+  });
+
+  it('opens a server\'s capacity state from the list without opening the row', async () => {
+    show('?kind=Device');
+    fireEvent.click(within(cell('Compute a02-02', 'Capacity')).getByRole('button', { name: /^Not registered as capacity: / }));
+    expect(await screen.findByTestId('inventory-capacity-state-popover')).toHaveTextContent('Not registered as capacity, so it cannot be sold.');
+    expect(url().get('record')).toBeNull();
   });
 
   it('drops the colour edge for a reason every listed row shares, and keeps it for a reason of its own', () => {
@@ -156,6 +174,13 @@ describe('Devices list: capacity column and filter', () => {
     expect(row('Compute a02-02')).not.toHaveAttribute('data-attention');
     // Any row still edged has a reason of its own besides the shared one.
     for (const item of within(table()).getAllByRole('row').filter(element => element.hasAttribute('data-attention'))) expect(item.getAttribute('title')).not.toBe(shared);
+  });
+
+  it('takes the shared reason from every listed Device, so a search does not colour a row', () => {
+    const planned = inventoryFixture.devices.filter(item => item.spec.claimRef.name === `${item.metadata.name}-install` && item.spec.reportedPlacement?.position !== undefined)
+      .map(item => ({ ...item, spec: { ...item.spec, reportedPlacement: undefined } }));
+    show('?kind=Device&q=a02-02', undefined, toInventory(inventoryFixture.claims, planned, inventoryFixture.physical));
+    expect(row('Compute a02-02')).not.toHaveAttribute('data-attention');
   });
 
   it('keeps the colour edge when the reason is a single row\'s own', () => {

@@ -144,10 +144,18 @@ describe('MachineOfferingList', () => {
     expect(within(tr).getByText('general-purpose-24c-128g')).toBeInTheDocument();
     expect(within(tr).getByText('Power on/off')).toBeInTheDocument();
     expect(within(tr).queryByText('standard-metal')).toBeNull();
-    // Free counts reserved servers too: no Machine holds them.
-    const pool = within(tr).getByRole('link', { name: 'central-metal: 1 available and 1 reserved of 8 in pool central-metal (fleet-provider)' });
-    expect(pool).toHaveTextContent('central-metal · 2 of 8 free');
+    // A reserved server is free only for its project, so it is counted apart, never as free.
+    const pool = within(tr).getByRole('link', { name: 'central-metal: 1 free, 1 reserved for one project, of 8 in central-metal (fleet-provider)' });
+    expect(pool).toHaveTextContent('central-metal · 1 free · 1 reserved of 8');
     expect(pool).toHaveAttribute('href', '/plugins/metal-datumapis-com?namespace=fleet-provider&pool=central-metal');
+  });
+
+  it('counts only servers whose hardware fits a profile the offering allows', () => {
+    const big = { ...PROFILES[1], name: 'compute-32c-256g' };
+    mockQuery(api.useMachineOfferings, { data: [{ ...OFFERINGS[0], allowedProfiles: ['compute-32c-256g'] }] });
+    mockQuery(api.useMachineProfiles, { data: [big] });
+    renderPage();
+    expect(within(offeringRow()).getByRole('link', { name: /^central-metal: / })).toHaveTextContent('central-metal · 0 free of 8');
   });
 
   it('reads ? for pool counts when capacity cannot be read, never 0', () => {
@@ -163,25 +171,34 @@ describe('MachineOfferingList', () => {
     expect(within(all).getByText('Standard metal')).toBeInTheDocument();
     expect(within(all).getByText('All')).toBeInTheDocument();
     expect(within(all).getByText('Published to 4 projects')).toBeInTheDocument();
-    // Status says Suspended; there is no separate state column repeating it.
-    expect(screen.queryByRole('columnheader', { name: 'State' })).toBeNull();
+    // The state staff set sits apart from the status Fleet reports.
+    expect(screen.getByRole('columnheader', { name: 'State' })).toBeInTheDocument();
+    expect(within(all).getByText('Active')).toBeInTheDocument();
 
     const project = assignmentRow(await screen.findByText('Example Org / Edge').then((el) => el.textContent!));
     expect(within(project).getByText('general-purpose-24c-128g')).toBeInTheDocument();
-    expect(within(project).getByText('Suspended')).toBeInTheDocument();
+    expect(within(project).getAllByText('Suspended')).toHaveLength(2);
     expect(within(project).queryByText('Revoked')).toBeNull();
     expect(within(project).queryByText(PROJECT)).toBeNull();
     expect(within(project).getByRole('button', { name: 'Resume Standard metal · Example Org / Edge' })).toBeInTheDocument();
   });
 
-  it('carries the status reason in the badge tooltip', async () => {
+  it('opens the status reason from the badge, by click or keyboard', async () => {
     renderPage();
-    const badge = within(assignmentRow('All consumer projects')).getByLabelText(/^Published to 4 projects: /);
-    fireEvent.focus(badge);
-    const tooltip = await screen.findByRole('tooltip');
-    expect(tooltip).toHaveTextContent('Every eligible project holds the granted class and profiles.');
+    const badge = within(assignmentRow('All consumer projects')).getByRole('button', { name: /^Published to 4 projects: / });
+    fireEvent.click(badge);
+    const popover = await screen.findByTestId('fleet-plugin-assignment-status-popover');
+    expect(popover).toHaveTextContent('Every eligible project holds the granted class and profiles.');
     // The condition as Fleet wrote it comes last.
-    expect(tooltip).toHaveTextContent(/Published True \(Published\)$/);
+    expect(popover).toHaveTextContent(/Published True \(Published\)$/);
+  });
+
+  it('reads an assignment naming unsupported profiles as published, with a warning naming them', async () => {
+    const partial = { ...ASSIGNMENTS[0], accepted: { state: 'False' as const, reason: 'ProfileNotOffered', message: 'The offering does not support: gpu-8x. Those profiles grant nothing.' } };
+    mockQuery(api.useOfferingAssignments, { data: [partial] });
+    renderPage();
+    const badge = within(assignmentRow('All consumer projects')).getByRole('button', { name: /^Published to 4 projects: .*Not offered, so they grant nothing: gpu-8x\.$/ });
+    expect(badge).toHaveAttribute('data-unsupported', 'gpu-8x');
   });
 
   it('shows the restricted state for assignments alone when they cannot be read', () => {
@@ -200,8 +217,8 @@ describe('MachineOfferingList', () => {
     fireEvent.change(form.querySelector('input[name="name"]') as HTMLInputElement, { target: { value: 'compute-metal' } });
     fireEvent.change(form.querySelector('input[name="displayName"]') as HTMLInputElement, { target: { value: 'Compute metal' } });
     fireEvent.click(within(form).getByText('compute-32c-256g'));
-    expect(selectOptions(within(form).getByRole('combobox')).map((option) => option.text)).toEqual(['central-metal · 2 of 8 free', 'edge-metal · 2 of 2 free']);
-    chooseOption(within(form).getByRole('combobox'), 'central-metal · 2 of 8 free');
+    expect(selectOptions(within(form).getByRole('combobox')).map((option) => option.text)).toEqual(['central-metal · 1 free · 1 reserved of 8', 'edge-metal · 1 free · 1 reserved of 2']);
+    chooseOption(within(form).getByRole('combobox'), 'central-metal · 1 free · 1 reserved of 8');
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
 
     expect(await written()).toEqual({
@@ -246,7 +263,7 @@ describe('MachineOfferingList', () => {
     expect(within(form).getByText('Choose at least one profile.')).toBeInTheDocument();
     fireEvent.click(within(form).getByText('compute-32c-256g'));
     await waitFor(() => expect(within(form).queryByText('Choose at least one profile.')).toBeNull());
-    chooseOption(within(form).getByRole('combobox'), 'central-metal · 2 of 8 free');
+    chooseOption(within(form).getByRole('combobox'), 'central-metal · 1 free · 1 reserved of 8');
     await waitFor(() => expect(within(form).queryByText('Choose a capacity pool.')).toBeNull());
     expect(writes()).toEqual([]);
   });
@@ -482,7 +499,7 @@ describe('MachineOfferingList', () => {
   it('offers no control to change an assignment\'s offering or audience', async () => {
     renderPage();
     const row = assignmentRow('All consumer projects');
-    expect(within(row).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual([
+    expect(within(row).getAllByRole('button').filter((b) => !b.classList.contains('fleet-state-trigger')).map((b) => b.getAttribute('aria-label'))).toEqual([
       'Change profiles for Standard metal · All consumer projects',
       'Suspend Standard metal · All consumer projects',
       'Delete Standard metal · All consumer projects',

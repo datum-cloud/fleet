@@ -15,31 +15,40 @@ describe('capacityState', () => {
       key: 'available',
       label: 'Available',
       tone: 'positive',
-      reason: 'Ready to allocate.',
+      reason: 'Free for any project with an offering for its pool.',
       raw: 'Prepared True (Commissioned) · Healthy True (EvidenceCurrent) · Available True (Available)',
     });
   });
 
   it('reads a reserved free server as reserved for its project, by label', () => {
     expect(state({ ...READY, reservedFor: 'example-project', available: T('Available') })).toMatchObject({
-      key: 'reserved', label: 'Reserved', tone: 'neutral', reason: 'Only Example Org / Example Project can allocate this server.',
+      key: 'reserved', label: 'Reserved', tone: 'neutral', reason: 'Only Example Org / Example Project can use this server.',
     });
     // Without a label function the project keeps its resource name.
-    expect(capacityState({ ...READY, reservedFor: 'example-project', available: T('Available') }).reason).toBe('Only example-project can allocate this server.');
+    expect(capacityState({ ...READY, reservedFor: 'example-project', available: T('Available') }).reason).toBe('Only example-project can use this server.');
+    // Another kind of consumer is named by kind, never mistaken for a project of the same name.
+    expect(state({ ...READY, reservedForRef: { kind: 'Namespace', name: 'example-project' }, available: T('Available') }).reason).toBe('Only Namespace example-project can use this server.');
   });
 
   it('reads a server held by a Machine as in use, never as a warning', () => {
-    const view = state({ ...READY, available: F('Held', 'the holder is Allocation'), machine: 'example-db', machineProject: 'example-project' });
-    expect(view).toMatchObject({ key: 'in-use', label: 'In use', tone: 'neutral', reason: 'Held by example-db in Example Org / Example Project.' });
+    const view = state({ ...READY, available: F('Held', 'the holder is Allocation'), machine: 'example-db', machinePhase: 'Active', machineProject: 'example-project' });
+    expect(view).toMatchObject({ key: 'in-use', label: 'In use', tone: 'neutral', reason: 'Used by example-db in Example Org / Example Project.' });
     expect(view.next).toBeUndefined();
+  });
+
+  it('reads each allocation phase as its own state: only Active is in use', () => {
+    const bound = { ...READY, available: F('Held', 'the holder is Allocation'), machine: 'example-db', machineProject: 'example-project' };
+    expect(state({ ...bound, machinePhase: 'Pending' })).toMatchObject({ key: 'busy', label: 'Allocating', reason: 'Being allocated to example-db in Example Org / Example Project.' });
+    expect(state({ ...bound, machinePhase: 'Releasing', available: F('Held', 'the holder is Release') })).toMatchObject({ key: 'releasing', label: 'Releasing', reason: 'Being wiped after example-db in Example Org / Example Project was deleted.' });
+    expect(state(bound)).toMatchObject({ key: 'unknown' });
   });
 
   it('keeps a held server in use when its evidence is stale, and says what to do', () => {
     // The combination reviewers saw: Healthy False with Available Held.
-    const view = state({ allocationPolicy: 'Enabled', prepared: T('Commissioned'), healthy: F('DiscoveryNotCurrent'), available: F('Held', 'the holder is Allocation'), machine: 'example-db', machineProject: 'example-project' });
+    const view = state({ allocationPolicy: 'Enabled', prepared: T('Commissioned'), healthy: F('DiscoveryNotCurrent'), available: F('Held', 'the holder is Allocation'), machine: 'example-db', machinePhase: 'Active', machineProject: 'example-project' });
     expect(view).toMatchObject({
       key: 'in-use', tone: 'neutral', next: 'Retry discovery',
-      reason: 'Held by example-db in Example Org / Example Project; the last inventory read from its management controller is missing or out of date.',
+      reason: 'Used by example-db in Example Org / Example Project; Fleet has no current hardware read from its management controller.',
       raw: 'Prepared True (Commissioned) · Healthy False (DiscoveryNotCurrent) · Available False (Held)',
     });
   });
@@ -50,7 +59,7 @@ describe('capacityState', () => {
   });
 
   it.each([
-    ['Release', 'busy', 'Releasing'],
+    ['Release', 'releasing', 'Releasing'],
     ['Service', 'busy', 'In service'],
     ['None', 'busy', 'Busy'],
     ['Retired', 'retired', 'Retired'],

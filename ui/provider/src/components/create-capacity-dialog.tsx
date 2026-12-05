@@ -17,6 +17,8 @@ import { collidingLabels, distinctLabel } from '../lib/display-names';
 import { FieldSelect } from './field-select';
 import { confirmInventoryDismissal, InventoryDraftGuard, InventoryForm, InventoryFormSurface } from './inventory-form-surface';
 import { InventorySessionBoundary } from './inventory-session-boundary';
+import { StatePopover } from './state-popover';
+import { Info } from 'lucide-react';
 import './capacity.css';
 
 /** A Device to preselect when the dialog opens, such as the one a Device page shows. */
@@ -30,7 +32,7 @@ export function CreateCapacityDialog({ onRegistered, initialDevice }: { onRegist
 // reason is its tooltip and accessible description.
 function UnavailableTrigger({ reason }: { reason: string }) {
   const id = useId();
-  return <div className="inventory-management-controls" title={reason}><Button type="primary" size="small" disabled aria-describedby={id}>Register capacity</Button><span id={id} className="inventory-visually-hidden">{reason}</span></div>;
+  return <div className="inventory-management-controls"><Button type="primary" size="small" disabled aria-describedby={id}>Register capacity</Button><span id={id} className="inventory-visually-hidden">{reason}</span><StatePopover label={<Info size={14} aria-hidden="true" />} labelText="Why unavailable" reason={reason} testId="fleet-plugin-unavailable-reason" /></div>;
 }
 
 /** The pool picker's value for a pool typed in. Pool names never contain a space. */
@@ -141,7 +143,7 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
   const selectedLabel = selected && choices?.find(choice => choice.device.metadata.uid === selectedUID)?.label;
   return <>
     <InventoryDraftGuard dirty={open && dirty} pending={pending} uncertain={unknown} />
-    <InventoryFormSurface open={open} title="Register capacity" status={status} hint={hint} onDismiss={dismiss} trigger={<Button type="primary" size="small" disabled={!available} aria-describedby={hint?.id} onClick={() => {
+    <InventoryFormSurface open={open} title="Register capacity" status={status} hint={hint} hintPopover onDismiss={dismiss} trigger={<Button type="primary" size="small" disabled={!available} aria-describedby={hint?.id} onClick={() => {
       scope.startLifecycle(); operation.current = scope.begin(parent); operationID.current = crypto.randomUUID();
       preselected.current = false;
       setSelected(undefined); setSearch(''); setPoolChoice(''); setNewPool(''); setUnknown(false); setMessage(''); setOpen(true);

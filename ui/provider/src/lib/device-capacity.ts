@@ -15,6 +15,7 @@ import { ineligibleReason, isServer } from './capacity-registration';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { useInventoryRead } from './inventory-read';
 import { allocationRecords, withBinding } from './reservation';
+import { discoveryProblem } from './device-discovery';
 import { readFailure } from './failure';
 
 export { isServer, readFailure };
@@ -28,24 +29,30 @@ export interface Usage {
   key: UsageKey;
   label: string;
   tone: BadgeType;
-  /** The tooltip: why, the next step, and the conditions as Fleet wrote them. */
+  /** Why, in one plain sentence. */
   reason?: string;
+  /** What staff do about it. */
+  next?: string;
+  /** The conditions as Fleet wrote them: secondary detail. */
+  raw?: string;
   /** The shared state, when the server is capacity. */
   state?: CapacityStateView;
-}
-
-/** The state's reason, next step and raw conditions in one line, for a plain tooltip. */
-export function stateTooltip(state: CapacityStateView): string {
-  return [state.reason, state.next && `Next: ${state.next}`, state.raw].filter(Boolean).join(' · ');
 }
 
 /** A capacity's state on the inventory pages: capacityState(), the Capacity tab's own wording. */
 export function capacityUsage(capacity: MachineCapacity, context: CapacityStateContext = {}): Usage {
   const state = capacityState(capacity, context);
-  return { key: state.key, label: state.label, tone: CAPACITY_TONE_BADGE[state.tone], reason: stateTooltip(state), state };
+  return { key: state.key, label: state.label, tone: CAPACITY_TONE_BADGE[state.tone], reason: state.reason, next: state.next, raw: state.raw, state };
 }
 
-export const NOT_CAPACITY: Usage = { key: 'not-capacity', label: 'Not capacity', tone: 'muted', reason: 'No MachineCapacity names this Device' };
+export const NOT_CAPACITY: Usage = { key: 'not-capacity', label: 'Not registered as capacity', tone: 'muted', reason: 'Not registered as capacity, so it cannot be sold.' };
+
+/** A server that is not capacity, with what stands between it and registration. */
+export function notCapacity(steps: RegistrationStep[]): Usage {
+  return steps.length
+    ? { ...NOT_CAPACITY, reason: `Not registered as capacity, so it cannot be sold. Before it can be registered: ${steps.map(step => step.todo.toLowerCase()).join('; ')}.`, next: steps[0].todo }
+    : { ...NOT_CAPACITY, next: 'Register capacity' };
+}
 
 /** Usage the list filter asks for: every server, one capacity state, or not capacity. */
 export type UsageFilter = 'servers' | UsageKey;
@@ -164,16 +171,35 @@ export type DeviceUsage =
   | { kind: 'capacity'; capacity: MachineCapacity; usage: Usage }
   | { kind: 'none'; usage: Usage; steps: RegistrationStep[] };
 
+/** The models of the listed Devices that have a management controller: a Device of one of them is a server too. */
+const serverModels = new WeakMap<Device[], Set<string>>();
+const modelKey = (device: Device) => device.spec.deviceTypeRef?.name ? `type:${device.spec.deviceTypeRef.name}` : `model:${device.spec.identity.manufacturer ?? ''}/${device.spec.identity.model ?? ''}`;
+function sameModelAsServer(device: Device, listed: Device[]): boolean {
+  let models = serverModels.get(listed);
+  if (!models) {
+    models = new Set(listed.filter(other => isServer(other)).map(modelKey));
+    serverModels.set(listed, models);
+  }
+  return !!(device.spec.deviceTypeRef?.name || device.spec.identity.model) && models.has(modelKey(device));
+}
+
+const NO_BMC: RegistrationStep = { todo: 'Record its BMC endpoint', reason: 'Fleet commissions a server and checks its health through its management controller.' };
+
 export function deviceUsage(device: Device, read: Pick<DeviceCapacityRead, 'byDevice' | 'error' | 'pending'>, listed: Device[] = [], context: CapacityStateContext = {}): DeviceUsage | undefined {
   const capacities = device.metadata.namespace === INVENTORY_NAMESPACE ? read.byDevice?.get(device.metadata.name) ?? [] : [];
-  if (!isServer(device, capacities.length > 0)) return undefined;
+  // A Device of a server's model without a management controller recorded is a server that cannot be registered yet.
+  const noBmc = !isServer(device, capacities.length > 0) && sameModelAsServer(device, listed);
+  if (!isServer(device, capacities.length > 0) && !noBmc) return undefined;
   if (read.error) return { kind: 'unreadable', ...readFailure(read.error) };
   if (!read.byDevice) return { kind: 'pending' };
-  if (!capacities.length) return { kind: 'none', usage: NOT_CAPACITY, steps: registrationSteps(device, listed) };
+  if (!capacities.length) {
+    const steps = noBmc ? [NO_BMC, ...registrationSteps(device, listed)] : registrationSteps(device, listed);
+    return { kind: 'none', usage: notCapacity(steps), steps };
+  }
   const [capacity] = capacities;
   // Admission allows one capacity per Device; more than one is a record problem, not a state.
   if (capacities.length > 1) return { kind: 'capacity', capacity, usage: { key: 'unknown', label: CAPACITY_STATE_LABEL.unknown, tone: 'warning', reason: `${capacities.length} MachineCapacities name this Device: ${capacities.map(item => item.name).join(', ')}` } };
-  return { kind: 'capacity', capacity, usage: capacityUsage(capacity, context) };
+  return { kind: 'capacity', capacity, usage: capacityUsage(capacity, { ...context, discovery: context.discovery ?? discoveryProblem(device) }) };
 }
 
 /** The usage the list's badge and filter use: undefined for a non-server, or while unread. */

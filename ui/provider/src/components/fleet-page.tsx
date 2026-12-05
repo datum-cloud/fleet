@@ -19,10 +19,12 @@ function count(query: Pick<UseQueryResult<unknown[] | undefined>, 'data' | 'erro
   return query.data ? String(query.data.length) : undefined;
 }
 
-// Capacity, Machines, Profiles and Offerings read every list, which React
-// Query shares with the page itself.
-function useLiveCounts(): Count[] {
-  return [count(useMachineCapacities()), machinesCount(useConsumerMachines()), count(useMachineProfiles()), count(useMachineOfferings())];
+// Capacity, Profiles and Offerings read their lists, which React Query
+// shares with the page itself. The Machines count costs one read per
+// consumer project, so only the Machines tab reads it; other tabs show it
+// from the cache, or not at all.
+function useLiveCounts(onMachines: boolean): Count[] {
+  return [count(useMachineCapacities()), machinesCount(useConsumerMachines(onMachines)), count(useMachineProfiles()), count(useMachineOfferings())];
 }
 
 // Inventory pages only read what is already cached, so opening Inventory
@@ -36,7 +38,7 @@ function useCachedCounts(): Count[] {
   return [count(capacities), machinesCount(machines), count(profiles), count(offerings)];
 }
 
-function LiveTabs(props: TabProps) { return <FleetTabs {...props} counts={useLiveCounts()} />; }
+function LiveTabs(props: TabProps) { return <FleetTabs {...props} counts={useLiveCounts(props.active === props.tabs[1].href)} />; }
 function CachedTabs(props: TabProps) { return <FleetTabs {...props} counts={useCachedCounts()} />; }
 function PassiveTabs(props: TabProps) { return useContext(QueryClientContext) ? <CachedTabs {...props} /> : <FleetTabs {...props} counts={[]} />; }
 

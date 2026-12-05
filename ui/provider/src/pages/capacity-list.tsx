@@ -1,16 +1,19 @@
 import { CreateCapacityDialog } from '../components/create-capacity-dialog';
 import { DeleteDialog } from '../components/delete-dialog';
 import { FleetPage } from '../components/fleet-page';
-import { CapacitySummary, CapacityTable, CapacityToolbar, filterCapacities, type CapacityFilters, type CapacityTableRow, type ReservationMode } from '../components/capacity-table';
+import { CapacitySummary, CapacityTable, CapacityToolbar, filterCapacities, noDeviceLinkReason, type CapacityFilters, type CapacityTableRow, type ReservationMode } from '../components/capacity-table';
+import { ResultNote, useResult } from '../components/result-note';
 import { ReserveCapacityDialog } from '../components/reserve-capacity-dialog';
 import { ErrorOrRestrictedState, LoadingState } from '../components/states';
-import { PLUGIN_ID, PROVIDER_PROJECT, useDeleteMachineCapacity, useMachineCapacities } from '../lib/api';
+import { PROVIDER_PROJECT, useDeleteMachineCapacity, useMachineCapacities, useMachineOfferings, useOfferingAssignments } from '../lib/api';
 import { capacityState } from '../lib/capacity-state';
+import { discoveryProblem } from '../lib/device-discovery';
 import { capacityLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
-import { allocationRecords, reservationActions, useCapacityDevices, useProjectLabels, withBinding } from '../lib/reservation';
+import { useMachineAllocations } from '../lib/machines';
+import { projectHasOfferingFor } from '../lib/offerings';
+import { capacityActions, useCapacityDevices, useProjectLabels, withBinding } from '../lib/reservation';
 import { EmptyContent } from '@datum-cloud/datum-ui/empty-content';
-import { useQuery } from '@tanstack/react-query';
 import { useCallback, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
 
@@ -42,27 +45,39 @@ export default function CapacityList() {
   const capacities = namespace ? all?.filter((c) => c.namespace === namespace) : all;
   const [deleting, setDeleting] = useState<CapacityTableRow>();
   const [reserving, setReserving] = useState<{ capacity: CapacityTableRow; mode: ReservationMode }>();
+  const { result, show, clear: clearResult } = useResult();
   // The Machine bound to each server comes from the provider's allocations.
-  const allocations = useQuery({ queryKey: [PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT], queryFn: allocationRecords, enabled: !!capacities?.length, refetchInterval: 10_000, retry: false });
+  const allocations = useMachineAllocations(!!capacities?.length);
+  const offerings = useMachineOfferings();
+  const assignments = useOfferingAssignments();
   const bound = useMemo(() => capacities?.map((capacity) => withBinding(capacity, allocations.data)), [capacities, allocations.data]);
   // Rows are named by their Device and projects by their organization; until
   // those reads answer, or when they fail, rows keep resource names.
-  const devices = useCapacityDevices(!!capacities?.some((capacity) => capacity.device && capacity.namespace === INVENTORY_NAMESPACE));
+  const devicesRead = useCapacityDevices(!!capacities?.some((capacity) => capacity.device && capacity.namespace === INVENTORY_NAMESPACE));
+  const devices = devicesRead.devices;
   const projectLabel = useProjectLabels(bound?.flatMap((capacity) => [capacity.reservedFor, capacity.machineProject]) ?? []);
   const rows = useMemo(
     () =>
       bound?.map((capacity): CapacityTableRow => {
-        const state = capacityState(capacity, { projectLabel });
+        const device = capacity.namespace === INVENTORY_NAMESPACE && capacity.device ? devices.get(capacity.device) : undefined;
+        const state = capacityState(capacity, { projectLabel, discovery: device && discoveryProblem(device) });
+        const noLink = noDeviceLinkReason(capacity, devicesRead.loaded ? !!device : undefined);
         return {
           ...capacity,
-          label: capacityLabel(capacity, capacity.namespace === INVENTORY_NAMESPACE && capacity.device ? devices.get(capacity.device) : undefined),
+          label: capacityLabel(capacity, device),
           reservedForLabel: capacity.reservedFor && projectLabel(capacity.reservedFor),
           machineProjectLabel: capacity.machineProject && projectLabel(capacity.machineProject),
           state,
-          reservation: reservationActions(capacity, state),
+          actions: capacityActions(capacity, state),
+          stranded: !!capacity.reservedFor && projectHasOfferingFor(capacity, capacity.reservedFor, offerings.data, assignments.data) === false,
+          deviceLink: noLink ? { linked: false, reason: noLink } : { linked: true },
         };
       }),
-    [bound, devices, projectLabel]
+    [bound, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data]
+  );
+  const sold = useCallback(
+    (pool: string) => (offerings.data ? offerings.data.some((offering) => offering.capacityPool === pool) : undefined),
+    [offerings.data]
   );
   const shown = useMemo(() => rows && filterCapacities(rows, filters), [rows, filters.search, filters.project, filters.pool, filters.state]);
   const isEmpty = !isLoading && !error && (capacities?.length ?? 0) === 0;
@@ -70,16 +85,20 @@ export default function CapacityList() {
   const startDelete = useCallback(
     (capacity: CapacityTableRow) => {
       deletion.reset();
+      clearResult();
       setDeleting(capacity);
     },
-    [deletion.reset]
+    [deletion.reset, clearResult]
   );
-  const startReserve = useCallback((capacity: CapacityTableRow, mode: ReservationMode) => setReserving({ capacity, mode }), []);
+  const startReserve = useCallback((capacity: CapacityTableRow, mode: ReservationMode) => {
+    clearResult();
+    setReserving({ capacity, mode });
+  }, [clearResult]);
   const clear = () => setFilters({ search: '', project: '', pool: '', state: '', ...(namespace && { namespace: '' }) } as Partial<CapacityFilters>);
   const filtered = FILTER_KEYS.some((key) => params.get(key)) || !!namespace;
 
   return (
-    <FleetPage live testId="fleet-plugin-capacity-list" actions={<CreateCapacityDialog onRegistered={() => void refetch()} />}>
+    <FleetPage live testId="fleet-plugin-capacity-list" actions={<CreateCapacityDialog onRegistered={() => { show('Registered. The server is not for sale until allocation is enabled.'); void refetch(); }} />}>
       {isLoading && <LoadingState />}
 
       {!isLoading && error && (
@@ -89,6 +108,8 @@ export default function CapacityList() {
           onRetry={() => void refetch()}
         />
       )}
+
+      <ResultNote result={result} onDismiss={clearResult} />
 
       {isEmpty && (
         <div data-testid="fleet-plugin-capacity-empty">
@@ -102,23 +123,23 @@ export default function CapacityList() {
 
       {!isLoading && !error && rows && rows.length > 0 && shown && (
         <>
-          <CapacitySummary rows={rows} onPick={setFilters} />
+          <CapacitySummary rows={rows} onPick={setFilters} sold={sold} />
           <CapacityToolbar rows={rows} filters={filters} projectLabel={projectLabel} onChange={setFilters} onClear={filtered ? clear : undefined} />
-          <CapacityTable capacities={shown} onDelete={startDelete} onReserve={startReserve} />
+          <CapacityTable capacities={shown} onDelete={startDelete} onReserve={startReserve} onClear={filtered ? clear : undefined} />
         </>
       )}
 
-      <ReserveCapacityDialog capacity={reserving?.capacity} mode={reserving?.mode} onClose={() => setReserving(undefined)} />
+      <ReserveCapacityDialog capacity={reserving?.capacity} mode={reserving?.mode} onClose={() => setReserving(undefined)} onDone={show} />
 
       <DeleteDialog
         name={deleting?.name}
         label={deleting?.label}
         resource="machine capacity"
-        warning={`Deletion in ${deleting?.namespace ?? 'its namespace'} is subject to server lifecycle fences. The production registration authority rejects deletion. Never use deletion to roll back an uncertain registration.`}
+        warning="The server stops being sellable; its Device stays in inventory."
         pending={deletion.isPending}
         error={deletion.error}
         onConfirm={() =>
-          deleting && deletion.mutate(deleting, { onSuccess: () => setDeleting(undefined) })
+          deleting && deletion.mutate(deleting, { onSuccess: () => { show(`Deleted the capacity for ${deleting.label}.`); setDeleting(undefined); } })
         }
         onOpenChange={(open) => !open && setDeleting(undefined)}
       />

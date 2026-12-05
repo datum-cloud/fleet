@@ -1,28 +1,36 @@
-// One staff-readable state per consumer Machine. A Machine's own conditions
-// say whether it is bound and ready; for a Machine that is not bound, the
-// provider's offerings, assignments, capacities and allocations say why,
-// using the same grant rules as Fleet's acquisition check
-// (internal/offering/grant.go). Where neither explains it, the Machine's own
-// condition reason is shown as it is, never a guess.
+// One staff-readable state per consumer Machine. The Machine's own
+// conditions come first: they say whether it is bound and ready, and why not.
+// The provider's offerings, assignments, profiles, capacities and allocations
+// only explain a reason the Machine gives in general terms (access not
+// granted, offering or profile not published yet, no conditions at all),
+// using the same grant rule as Fleet's publisher (internal/offering/grant.go,
+// internal/staging/publisher.go). They never replace a reason the Machine
+// states itself, and nothing is guessed while those reads are still loading.
 
 import { findCondition, type Condition } from '../../../shared/conditions';
 import type { Machine as RawMachine } from '../../../shared/fleet-api';
-import { selectsBeyondPool, type MachineCapacity, type MachineOffering, type OfferingAssignment } from '../types';
-import { capacityState } from './capacity-state';
-import type { AllocationRecord } from './reservation';
+import { selectsBeyondPool, type MachineCapacity, type MachineOffering, type MachineProfile, type OfferingAssignment } from '../types';
+import { projectRef, sameConsumer } from './capacity-state';
+import { INVENTORY_NAMESPACE } from './inventory-namespace';
+import { freeLabel, inOfferingPool, poolCounts, type PoolCounts } from './offerings';
+import { fitsAny } from './profile-fit';
+import { bindingPhase, type AllocationRecord } from './reservation';
 
 export type MachineStateKind =
   | 'Running'
   | 'Bound'
   | 'Preparing'
   | 'Releasing'
+  | 'ReleaseUnproven'
   | 'Waiting'
   | 'OfferingNotFound'
   | 'NoGrant'
   | 'Suspended'
+  | 'ProfileMissing'
   | 'ProfileNotOffered'
   | 'Rejected'
   | 'Blocked'
+  | 'Checking'
   | 'Pending';
 
 /** Filter labels: one per kind, without the server or counts a row adds. */
@@ -31,13 +39,16 @@ export const STATE_KIND_LABEL: Record<MachineStateKind, string> = {
   Bound: 'Bound',
   Preparing: 'Preparing',
   Releasing: 'Releasing',
+  ReleaseUnproven: 'Release not confirmed',
   Waiting: 'Waiting for capacity',
   OfferingNotFound: 'Offering not found',
   NoGrant: 'No offering assigned',
   Suspended: 'Offering suspended',
+  ProfileMissing: 'Profile does not exist',
   ProfileNotOffered: 'Profile not in offering',
   Rejected: 'Rejected',
   Blocked: 'Blocked',
+  Checking: 'Checking',
   Pending: 'Pending',
 };
 
@@ -46,17 +57,22 @@ export type StateAttention = 'conflict' | 'unavailable' | undefined;
 
 /** What staff can do about it, and where. */
 export type NextStep =
-  | { text: string; to: 'offerings' }
-  | { text: string; to: 'capacity'; pool?: string };
+  | { text: string; to: 'offerings'; offering?: string }
+  | { text: string; to: 'profiles' }
+  | { text: string; to: 'capacity'; pool?: string }
+  /** The Devices list narrowed to servers not registered as capacity. */
+  | { text: string; to: 'register' };
 
 export interface MachineState {
   kind: MachineStateKind;
-  /** The state in words: "Running on srv-01", "Waiting for capacity · 0 of 1 free". */
+  /** The state in words: "Running on srv-01", "Waiting for capacity · 0 free of 1". */
   label: string;
   /** The same without the server, for views that show the server beside it: "Running". */
   short: string;
   attention: StateAttention;
-  /** The raw conditions, one line each, for the tooltip. */
+  /** One plain sentence: why the Machine is in this state. */
+  reason: string;
+  /** The raw conditions, one line each, as secondary detail. */
   conditions: string[];
   next?: NextStep;
   /** The allocation binding this Machine, and the capacity it names. */
@@ -64,7 +80,7 @@ export interface MachineState {
   capacity?: MachineCapacity;
   offering?: MachineOffering;
   /** Free and total capacity in the offering's pool, as this project may use it. */
-  pool?: { free: number; total: number };
+  pool?: PoolCounts;
 }
 
 export interface MachineStateInput {
@@ -74,8 +90,12 @@ export interface MachineStateInput {
   /** Undefined when the list could not be read: that cause is then not checked. */
   assignments?: OfferingAssignment[];
   offerings?: MachineOffering[];
+  /** The provider's MachineProfiles. */
+  profiles?: MachineProfile[];
   capacities?: MachineCapacity[];
   allocations?: AllocationRecord[];
+  /** A provider read has not answered yet: nothing is guessed from the provider side. */
+  loading?: boolean;
   /** How a bound server is named; the capacity's name by default. */
   serverLabel?: (capacity: MachineCapacity | undefined, allocation: AllocationRecord) => string;
 }
@@ -93,6 +113,34 @@ export function conditionLine(c: Condition): string {
 }
 
 /**
+ * Plain words for the reasons Fleet writes on a Machine
+ * (internal/staging/handler.go, internal/requestedhardware, internal/allocation/network.go):
+ * a short label and one sentence. A reason without words is shown as words split from it.
+ */
+export const MACHINE_REASON: Record<string, { label: string; reason: string }> = {
+  AccessNotGranted: { label: 'Not granted', reason: 'No active assignment gives this project the offering or profile.' },
+  MachineClassPending: { label: 'Offering not published yet', reason: "The offering is not in the project's catalogue yet." },
+  MachineProfilePending: { label: 'Profile not published yet', reason: "The profile is not in the project's catalogue yet." },
+  SourceMachineProfilePending: { label: 'Profile not published yet', reason: "The provider's profile behind it is not published yet." },
+  PublicationPending: { label: 'Publishing', reason: "The offering is being published to the project." },
+  PublicationDrift: { label: 'Catalogue out of date', reason: "The project's copy of the offering differs from the provider's." },
+  UnresolvedPublication: { label: 'Catalogue unreadable', reason: "Fleet could not match the project's offering to the provider's." },
+  RequestedHardwareConflict: { label: 'Hardware request changed', reason: 'The hardware the Machine asks for changed after it was accepted.' },
+  InsufficientCapacity: { label: 'Waiting for capacity', reason: 'No free server fits the request.' },
+  CustodyLost: { label: 'Server custody lost', reason: 'Fleet no longer holds the server this Machine was given.' },
+  NetworkAttachmentUnsupported: { label: 'Network not supported', reason: "The server's site cannot attach the requested network." },
+  NetworkUseNotAuthorized: { label: 'Network not permitted', reason: 'The project may not use the requested network.' },
+  NetworkNotReady: { label: 'Network not ready', reason: 'The requested network is not ready.' },
+  NetworkPending: { label: 'Network pending', reason: 'The network attachment is being programmed.' },
+  AttachmentPointUnknown: { label: 'Network port unknown', reason: "Fleet does not know which switch port the server's interface uses." },
+  NetworkConfigurationChanged: { label: 'Network changed', reason: 'The network configuration changed and is being applied again.' },
+  ProfileDeleting: { label: 'Profile being deleted', reason: 'The profile the Machine asks for is being deleted.' },
+  ProfileInvalid: { label: 'Profile invalid', reason: 'The profile the Machine asks for does not name exact hardware.' },
+};
+
+const plain = (reason: string) => MACHINE_REASON[reason] ?? { label: reasonWords(reason), reason: `Fleet reports ${reasonWords(reason).toLowerCase()}.` };
+
+/**
  * The one current allocation binding this Machine: not Released, for this
  * project and this Machine by name, and for this incarnation when both carry
  * a UID. More than one is not a binding anyone can name.
@@ -100,10 +148,11 @@ export function conditionLine(c: Condition): string {
 export function machineAllocation(machine: RawMachine, project: string, allocations: AllocationRecord[] | undefined): AllocationRecord | undefined {
   const namespace = machine.metadata.namespace ?? 'default';
   const uid = machine.metadata.uid;
-  const matches = (allocations ?? []).filter(({ spec, metadata, status }) => {
+  const matches = (allocations ?? []).filter((record) => {
+    const { spec, metadata } = record;
     const pinned = metadata.labels?.[MACHINE_UID_LABEL];
     return (
-      status?.phase !== 'Released' && spec.consumerRef.name === project && spec.machineRef.name === machine.metadata.name &&
+      bindingPhase(record) !== 'Released' && sameConsumer(spec.consumerRef, projectRef(project)) && spec.machineRef.name === machine.metadata.name &&
       spec.machineRef.namespace === namespace && (!uid || !pinned || pinned === uid)
     );
   });
@@ -116,47 +165,90 @@ export function applicableAssignments(assignments: OfferingAssignment[], offerin
 }
 
 /**
- * What a project may acquire through an offering, as Fleet evaluates it:
- * Active assignments only; Selected grants the listed profiles the offering
- * still allows; AllSupported grants the offering's profiles and its custom
- * profiles when it permits them.
+ * What a project may acquire through an offering, as Fleet's publisher
+ * grants it. Grants add up: every applicable Active assignment contributes,
+ * a Suspended one contributes nothing and takes nothing away. Selected
+ * grants the listed profiles the offering still allows; AllSupported grants
+ * the offering's profiles and its custom profiles when it permits them; an
+ * assignment Fleet reads as granting nothing contributes nothing. When the
+ * provider's profiles are known, one that does not exist is not published.
  */
-export function grantFor(offering: MachineOffering, assignments: OfferingAssignment[], project: string): { profiles: Set<string>; custom: boolean } {
+export function grantFor(
+  offering: MachineOffering,
+  assignments: OfferingAssignment[],
+  project: string,
+  existing?: Set<string>
+): { profiles: Set<string>; custom: boolean; by: OfferingAssignment[] } {
   const profiles = new Set<string>();
+  const by: OfferingAssignment[] = [];
   let custom = false;
   for (const assignment of applicableAssignments(assignments, offering.name, project)) {
-    if (assignment.state !== 'Active') continue;
-    if (assignment.profiles.mode === 'Selected') {
-      for (const name of assignment.profiles.profiles) if (offering.allowedProfiles.includes(name)) profiles.add(name);
-    } else {
-      for (const name of offering.allowedProfiles) profiles.add(name);
-      custom ||= offering.customProfiles;
-    }
+    if (assignment.state !== 'Active' || assignment.grantsNothing) continue;
+    const granted = assignment.profiles.mode === 'Selected' ? assignment.profiles.profiles.filter((name) => offering.allowedProfiles.includes(name)) : offering.allowedProfiles;
+    const withCustom = assignment.profiles.mode === 'AllSupported' && offering.customProfiles;
+    for (const name of granted) profiles.add(name);
+    custom ||= withCustom;
+    if (granted.length || withCustom) by.push(assignment);
   }
-  return { profiles, custom };
+  if (existing) for (const name of [...profiles]) if (!existing.has(name)) profiles.delete(name);
+  return { profiles, custom, by };
 }
 
 /**
- * The offering's pool as one project sees it: capacity in the namespace and
- * pool the offering selects, and free when capacityState() reads it
- * Available, or Reserved for this project. Undefined when the offering selects more
- * than the pool label, which the capacity list cannot evaluate.
+ * The offering's pool as one project's request sees it, counted with
+ * capacityRefusal(): a server reserved for the project is free for it, and
+ * one that does not fit the Machine's profile is not. Undefined when the
+ * offering selects more than the pool label, which the capacity list cannot
+ * evaluate.
  */
-export function poolFor(offering: MachineOffering, capacities: MachineCapacity[], project: string): { free: number; total: number } | undefined {
-  if (!offering.capacityPool || selectsBeyondPool(offering)) return undefined;
-  const inPool = capacities.filter((c) => c.namespace === offering.capacityNamespace && c.pool === offering.capacityPool);
-  // Free in the Capacity tab's words: Available, or Reserved for this project.
-  const free = inPool.filter((c) => {
-    const { key } = capacityState(c);
-    return key === 'available' || (key === 'reserved' && c.reservedFor === project);
-  }).length;
-  return { free, total: inPool.length };
+export function poolFor(offering: MachineOffering, capacities: MachineCapacity[], project: string, fits?: (capacity: MachineCapacity) => boolean | undefined): PoolCounts | undefined {
+  if (!offering.capacityPool || !offering.capacityNamespace || selectsBeyondPool(offering)) return undefined;
+  return poolCounts(capacities.filter((c) => inOfferingPool(c, offering)), offering.capacityNamespace, offering.capacityPool, { project, fits });
 }
 
 const WAITING_REASONS = new Set(['InsufficientCapacity']);
+/** Reasons that say only that something is not published or granted: the provider side may say why. */
+const GENERAL_REASONS = new Set(['AccessNotGranted', 'MachineClassPending', 'MachineProfilePending', 'PublicationPending']);
+
+type Explained = Omit<MachineState, 'conditions' | 'allocation' | 'capacity' | 'offering' | 'short'> & { short?: string };
+
+/**
+ * Why the provider side keeps the Machine from its offering or profile, or
+ * undefined when every check passes or a read it needs is missing.
+ */
+function providerCause(input: MachineStateInput, offering: MachineOffering | undefined): Explained | undefined {
+  const { machine, project, assignments, offerings, profiles } = input;
+  const className = machine.spec.machineClassRef.name;
+  const profile = machine.spec.machineProfileRef.name;
+  if (offerings && !offering) {
+    return { kind: 'OfferingNotFound', label: 'Offering not found', attention: 'conflict', reason: `No offering is named ${className}.`, next: { text: 'Open Offerings', to: 'offerings' } };
+  }
+  if (!offering || !assignments) return undefined;
+  // An assignment Fleet reads as granting nothing (a bad mode or audience) counts as none.
+  const applicable = applicableAssignments(assignments, offering.name, project).filter((a) => !a.grantsNothing);
+  if (applicable.length === 0) {
+    return { kind: 'NoGrant', label: 'No offering assigned to this project', attention: 'conflict', reason: `${offering.label} is not assigned to this project or to all consumer projects.`, next: { text: `Assign ${offering.label}`, to: 'offerings', offering: offering.name } };
+  }
+  if (applicable.every((a) => a.state === 'Suspended')) {
+    return { kind: 'Suspended', label: 'Offering suspended', attention: 'conflict', reason: `Every assignment of ${offering.label} that applies to this project is suspended.`, next: { text: `Resume ${offering.label}`, to: 'offerings', offering: offering.name } };
+  }
+  const existing = profiles && new Set(profiles.map((p) => p.name));
+  const grant = grantFor(offering, assignments, project);
+  // A profile the offering does not name may be the customer's own; only a grant without custom profiles rules it out.
+  if (!grant.profiles.has(profile) && !grant.custom) {
+    if (existing && !existing.has(profile)) {
+      return { kind: 'ProfileMissing', label: 'Profile does not exist', attention: 'conflict', reason: `No MachineProfile is named ${profile}.`, next: { text: 'Open Profiles', to: 'profiles' } };
+    }
+    return { kind: 'ProfileNotOffered', label: 'Profile not in the offering', attention: 'conflict', reason: `The assignments of ${offering.label} for this project do not grant ${profile}.`, next: { text: `Offer ${profile} in ${offering.label}`, to: 'offerings', offering: offering.name } };
+  }
+  if (grant.profiles.has(profile) && existing && !existing.has(profile)) {
+    return { kind: 'ProfileMissing', label: 'Profile does not exist', attention: 'conflict', reason: `${offering.label} offers ${profile}, but no MachineProfile is named ${profile}, so it is not published.`, next: { text: 'Open Profiles', to: 'profiles' } };
+  }
+  return undefined;
+}
 
 export function machineState(input: MachineStateInput): MachineState {
-  const { machine, project, assignments, offerings, capacities, allocations } = input;
+  const { machine, project, offerings, capacities, allocations, profiles } = input;
   const conditions = machine.status?.conditions ?? [];
   const lines = conditions.map(conditionLine);
   const condition = (type: string) => findCondition(conditions, type);
@@ -168,52 +260,72 @@ export function machineState(input: MachineStateInput): MachineState {
   const offering = offerings?.find((o) => o.name === className);
   const base = { conditions: lines, allocation, capacity, offering };
   const on = (word: string) => (server ? `${word} ${server}` : undefined);
-  const result = (state: Omit<MachineState, keyof typeof base | 'short'> & { short?: string }): MachineState => ({ ...base, short: state.label, ...state });
-
-  if (machine.metadata.deletionTimestamp) {
-    return result({ kind: 'Releasing', label: on('Releasing') ?? 'Releasing', short: 'Releasing', attention: undefined });
-  }
+  const result = (state: Explained): MachineState => ({ ...base, short: state.label, ...state });
   const ready = condition('Ready');
   const bound = condition('Bound');
-  if (ready?.status === 'True') return result({ kind: 'Running', label: on('Running on') ?? 'Running', short: 'Running', attention: undefined });
+  const accepted = condition('Accepted');
+  const resolved = condition('RequestResolved');
+
+  if (machine.metadata.deletionTimestamp) {
+    if (ready?.reason === 'ReleaseUnproven') {
+      return result({
+        kind: 'ReleaseUnproven', label: on('Release not confirmed on') ?? 'Release not confirmed', short: 'Release not confirmed', attention: 'conflict',
+        reason: 'Fleet cannot show that nothing ran on the server while it was bound, so the server stays allocated until staff resolve it.',
+      });
+    }
+    return result({ kind: 'Releasing', label: on('Releasing') ?? 'Releasing', short: 'Releasing', attention: undefined, reason: 'Deleted; Fleet is releasing and wiping its server.' });
+  }
+  if (ready?.status === 'True') return result({ kind: 'Running', label: on('Running on') ?? 'Running', short: 'Running', attention: undefined, reason: 'Bound to its server and handed over.' });
   if (bound?.status === 'True') {
     // An allocation-only binding is complete without Ready: Fleet does not install it.
-    if (ready?.reason === 'AllocationOnly') return result({ kind: 'Bound', label: on('Bound to') ?? 'Bound', short: 'Bound', attention: undefined });
-    return result({ kind: 'Preparing', label: on('Preparing on') ?? 'Preparing', short: 'Preparing', attention: 'unavailable' });
+    if (ready?.reason === 'AllocationOnly') return result({ kind: 'Bound', label: on('Bound to') ?? 'Bound', short: 'Bound', attention: undefined, reason: 'The server is bound. Fleet does not power it, install it or attach its network.' });
+    const why = ready?.reason ? plain(ready.reason).reason : 'Fleet is preparing the server.';
+    return result({ kind: 'Preparing', label: on('Preparing on') ?? 'Preparing', short: 'Preparing', attention: 'unavailable', reason: why });
   }
-  if (allocation) return result({ kind: 'Preparing', label: on('Binding to') ?? 'Binding', short: 'Binding', attention: 'unavailable' });
+  if (allocation) return result({ kind: 'Preparing', label: on('Binding to') ?? 'Binding', short: 'Binding', attention: 'unavailable', reason: 'A server is chosen and Fleet is taking custody of it.' });
 
-  // Not bound: the provider side explains it when it can be read.
-  if (offerings && !offering) {
-    return result({ kind: 'OfferingNotFound', label: 'Offering not found', attention: 'conflict', next: { text: `No offering named ${className}`, to: 'offerings' } });
-  }
-  if (offering && assignments) {
-    const applicable = applicableAssignments(assignments, offering.name, project);
-    if (applicable.length === 0) {
-      return result({ kind: 'NoGrant', label: 'No offering assigned to this project', attention: 'conflict', next: { text: `Assign ${offering.label}`, to: 'offerings' } });
+  // The Machine's own reason first. The request names a profile that cannot be resolved:
+  if (resolved?.status === 'False' && resolved.reason) {
+    if (resolved.reason === 'ProfileNotFound') {
+      const cause = providerCause(input, offering);
+      if (cause?.kind === 'ProfileMissing' || cause?.kind === 'ProfileNotOffered') return result(cause);
+      const known = profiles?.some((p) => p.name === profile);
+      if (profiles && !known) return result({ kind: 'ProfileMissing', label: 'Profile does not exist', attention: 'conflict', reason: `No MachineProfile is named ${profile}.`, next: { text: 'Open Profiles', to: 'profiles' } });
+      return result({ kind: 'Blocked', label: 'Profile not published yet', attention: 'unavailable', reason: `${profile} is not in the project's catalogue yet.` });
     }
-    if (applicable.every((a) => a.state === 'Suspended')) {
-      return result({ kind: 'Suspended', label: 'Offering suspended', attention: 'conflict', next: { text: `Resume ${offering.label}`, to: 'offerings' } });
-    }
-    const grant = grantFor(offering, assignments, project);
-    // A profile the offering does not name may be the customer's own; only a grant without custom profiles rules it out.
-    if (!grant.profiles.has(profile) && !grant.custom) {
-      return result({ kind: 'ProfileNotOffered', label: 'Profile not in the offering', attention: 'conflict', next: { text: `Offer ${profile} in ${offering.label}`, to: 'offerings' } });
-    }
+    const words = plain(resolved.reason);
+    return result({ kind: 'Rejected', label: words.label, attention: 'conflict', reason: words.reason, next: { text: 'Open Profiles', to: 'profiles' } });
   }
 
-  const accepted = condition('Accepted');
-  const waiting = (bound?.status === 'False' && !!bound.reason && WAITING_REASONS.has(bound.reason)) || (accepted?.status === 'True' && !bound?.reason);
+  const reason = accepted?.status === 'False' ? accepted.reason : bound?.status === 'False' ? bound.reason : undefined;
+  const waiting = (!!reason && WAITING_REASONS.has(reason)) || (accepted?.status === 'True' && !bound?.reason);
   if (waiting) {
-    const pool = offering && capacities ? poolFor(offering, capacities, project) : undefined;
-    const counts = pool ? (pool.total === 0 ? ' · no servers in pool' : ` · ${pool.free} of ${pool.total} free`) : '';
-    const next: NextStep | undefined = pool && pool.free === 0 ? { text: `Add capacity to ${offering!.capacityPool}`, to: 'capacity', pool: offering!.capacityPool } : undefined;
-    return result({ kind: 'Waiting', label: `Waiting for capacity${counts}`, attention: 'unavailable', pool, next });
+    const fits = (c: MachineCapacity) => fitsAny([profile], profiles && new Map(profiles.map((p) => [p.name, p.spec])), c.hardware);
+    const pool = offering && capacities ? poolFor(offering, capacities, project, fits) : undefined;
+    const counts = pool ? (pool.total === 0 ? ' · no servers in pool' : ` · ${freeLabel(pool)}`) : '';
+    let next: NextStep | undefined;
+    if (pool && pool.free === 0) {
+      if (pool.total > 0) next = { text: `See servers in ${offering!.capacityPool}`, to: 'capacity', pool: offering!.capacityPool };
+      // Registration writes capacity in the inventory namespace only; elsewhere nothing here can add a server.
+      else if (offering!.capacityNamespace === INVENTORY_NAMESPACE) next = { text: 'Register a server', to: 'register' };
+    }
+    const why = pool?.total === 0 ? `No server is registered in ${offering!.capacityPool}.` : pool && pool.reserved && !pool.free ? `Every otherwise free server in ${offering!.capacityPool} is reserved for another project.` : 'No free server fits the request.';
+    return result({ kind: 'Waiting', label: `Waiting for capacity${counts}`, attention: 'unavailable', reason: why, pool, next });
+  }
+
+  // A general reason, or none at all: the provider side may say why, once its reads have answered.
+  if (!reason || GENERAL_REASONS.has(reason)) {
+    if (input.loading && !reason) return result({ kind: 'Checking', label: 'Checking', attention: undefined, reason: 'Reading offerings and assignments.' });
+    const cause = input.loading ? undefined : providerCause(input, offering);
+    if (cause) return result(cause);
   }
   if (accepted?.status === 'False') {
-    return result({ kind: 'Rejected', label: accepted.reason ? reasonWords(accepted.reason) : 'Rejected', attention: 'conflict' });
+    const words = accepted.reason ? plain(accepted.reason) : { label: 'Rejected', reason: 'Fleet rejected the request.' };
+    return result({ kind: 'Rejected', label: words.label, attention: 'conflict', reason: words.reason });
   }
-  const reason = bound?.reason ?? accepted?.reason;
-  if (reason) return result({ kind: 'Blocked', label: reasonWords(reason), attention: 'unavailable' });
-  return result({ kind: 'Pending', label: 'Pending', attention: undefined });
+  if (reason) {
+    const words = plain(reason);
+    return result({ kind: 'Blocked', label: words.label, attention: 'unavailable', reason: words.reason });
+  }
+  return result({ kind: 'Pending', label: 'Pending', attention: undefined, reason: 'Fleet has not reported on this Machine yet.' });
 }

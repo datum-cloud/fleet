@@ -11,10 +11,12 @@ import {
   useDeleteOfferingAssignment,
   useMachineCapacities,
   useMachineOfferings,
+  useMachineProfiles,
   useOfferingAssignments,
 } from '../lib/api';
 import { sortAssignments } from '../lib/offerings';
-import { useProjectLabels } from '../lib/reservation';
+import { useMachineAllocations } from '../lib/machines';
+import { useProjectLabels, withBinding } from '../lib/reservation';
 import { EmptyContent } from '@datum-cloud/datum-ui/empty-content';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { useCallback, useMemo, useState } from 'react';
@@ -23,7 +25,14 @@ export default function MachineOfferingList() {
   const { data: offerings, isLoading, error, refetch } = useMachineOfferings();
   const assignments = useOfferingAssignments();
   const capacity = useMachineCapacities();
-  const capacities = capacity.error ? 'unknown' : capacity.data;
+  // Counted with the Machine each allocation names, as the Capacity tab counts them.
+  const allocations = useMachineAllocations(!!capacity.data?.length);
+  const profileList = useMachineProfiles();
+  const capacities = useMemo(
+    () => (capacity.error ? ('unknown' as const) : capacity.data?.map((c) => withBinding(c, allocations.data))),
+    [capacity.error, capacity.data, allocations.data]
+  );
+  const profiles = useMemo(() => profileList.data && new Map(profileList.data.map((p) => [p.name, p.spec])), [profileList.data]);
 
   const shown = useMemo(() => shownOfferings(offerings ?? []), [offerings]);
   const byName = useMemo(() => new Map(shown.map((o) => [o.name, o])), [shown]);
@@ -82,7 +91,7 @@ export default function MachineOfferingList() {
       )}
 
       {loaded && (
-        <OfferingTable offerings={shown} capacities={capacities} onAssign={setAssigning} onEdit={setEditing} onDelete={startDeleteOffering} />
+        <OfferingTable offerings={shown} capacities={capacities} profiles={profiles} onAssign={setAssigning} onEdit={setEditing} onDelete={startDeleteOffering} />
       )}
 
       {showAssignments && (

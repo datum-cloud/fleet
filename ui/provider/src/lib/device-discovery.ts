@@ -40,6 +40,35 @@ export function conditionChips(device: Device): ConditionChip[] {
   });
 }
 
+/** Why discovery of a Device fails, in plain words, with what staff do about it. */
+export interface DiscoveryProblem {
+  label: string;
+  /** One plain sentence. */
+  reason: string;
+  next: string;
+}
+
+/**
+ * The first failing discovery condition in discovery order, as one cause.
+ * The Device page's header chip and a server's capacity state both name a
+ * failed discovery with this, so every screen says the same thing.
+ */
+export function discoveryProblem(device: Device): DiscoveryProblem | undefined {
+  const failed = DISCOVERY_CONDITIONS.find(({ type }) => find(device, type)?.status === 'False');
+  if (!failed) return undefined;
+  const reason = find(device, failed.type)?.reason;
+  switch (failed.type) {
+    case 'Reachable': return { label: 'BMC unreachable', reason: "Fleet cannot reach the server's management controller.", next: 'Check the BMC address and its network' };
+    case 'Authenticated':
+      if (reason === 'PinNotApproved') return { label: 'BMC key not approved', reason: "The management controller's TLS key has not been approved.", next: 'Approve the BMC key' };
+      if (reason === 'PinMismatch') return { label: 'BMC key changed', reason: "The management controller's TLS key no longer matches the approved key.", next: 'Check the server, then approve its new key' };
+      return { label: 'BMC auth failed', reason: 'Fleet could not sign in to the management controller.', next: 'Check the BMC credentials' };
+    case 'Discovered': return { label: 'BMC not read', reason: 'Fleet signed in but could not read the hardware inventory.', next: 'Retry discovery' };
+    case 'IdentityMatched': return { label: 'Identity mismatch', reason: 'The hardware reports a different serial, model or system UUID than its record.', next: 'Correct the record or check the hardware' };
+    default: return { label: 'BMC key shared', reason: 'Another Device reports the same management controller key.', next: 'Resolve the duplicate BMC key' };
+  }
+}
+
 /**
  * The one header chip: the first failing condition in discovery order, else
  * the first unknown one, else "BMC ✓". Undefined before discovery has run.
@@ -48,15 +77,8 @@ export function bmcChip(device: Device): { label: string; tone: Tone; reason: st
   if (!discovered(device)) return undefined;
   const chips = conditionChips(device);
   const failed = chips.find(chip => chip.tone === 'danger');
-  if (failed) {
-    const reason = find(device, failed.type)?.reason;
-    const label = failed.type === 'Reachable' ? 'BMC unreachable'
-      : failed.type === 'Authenticated' ? reason === 'PinNotApproved' ? 'BMC key not approved' : reason === 'PinMismatch' ? 'BMC key changed' : 'BMC auth failed'
-        : failed.type === 'Discovered' ? 'BMC not read'
-          : failed.type === 'IdentityMatched' ? 'Identity mismatch'
-            : 'BMC key shared';
-    return { label, tone: 'danger', reason: failed.reason };
-  }
+  const problem = discoveryProblem(device);
+  if (failed && problem) return { label: problem.label, tone: 'danger', reason: `${problem.reason} Next: ${problem.next}.\n${failed.reason}` };
   const unknown = chips.find(chip => chip.tone === 'warning');
   if (unknown) return { label: 'BMC ?', tone: 'warning', reason: unknown.reason };
   return { label: 'BMC ✓', tone: undefined, reason: chips.map(chip => chip.reason).join('\n') };

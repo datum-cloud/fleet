@@ -1,9 +1,9 @@
 import type { Device, ObjectMeta } from '../../../shared/fleet-api';
 import { PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, listAllProvider, platformFetch, proxyFetch, type ApiError } from './api';
 import { displayLabel, type Named } from './display-names';
-import type { CapacityStateView } from './capacity-state';
+import { projectRef, sameConsumer, type BindingPhase, type CapacityStateView } from './capacity-state';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
-import type { MachineCapacity } from '../types';
+import { toMachineCapacity, type MachineCapacity, type RawMachineCapacity } from '../types';
 import { useMemo } from 'react';
 import { useMutation, useQueries, useQuery, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
 
@@ -95,12 +95,12 @@ async function capacityDevices(): Promise<Device[]> {
 }
 
 /**
- * The inventory Devices by record name, to name the capacity they back. One
- * list read, cached and not polled: display names rarely change. Until it
- * loads, or when it cannot be read, the map is empty and capacity keeps its
- * resource name.
+ * The inventory Devices by record name, to name the capacity they back and
+ * to say why discovery of one fails. One list read, cached and not polled.
+ * Until it loads, or when it cannot be read, the map is empty, `loaded` is
+ * false, and capacity keeps its resource name.
  */
-export function useCapacityDevices(enabled: boolean): Map<string, Device> {
+export function useCapacityDevices(enabled: boolean): { devices: Map<string, Device>; loaded: boolean } {
   const devices = useQuery({
     queryKey: [PLUGIN_ID, 'capacity-devices', PROVIDER_PROJECT, INVENTORY_NAMESPACE],
     queryFn: capacityDevices,
@@ -110,7 +110,8 @@ export function useCapacityDevices(enabled: boolean): Map<string, Device> {
     retry: false,
   });
   const data = devices.data;
-  return useMemo(() => new Map((data ?? []).map((device) => [device.metadata.name, device])), [data]);
+  const map = useMemo(() => new Map((data ?? []).map((device) => [device.metadata.name, device])), [data]);
+  return { devices: map, loaded: !!data };
 }
 
 export interface AllocationRecord {
@@ -128,72 +129,117 @@ export async function allocationRecords(): Promise<AllocationRecord[]> {
   return USE_FIXTURES ? structuredClone((await import('./machine-fixtures')).FIXTURE_ALLOCATIONS) : listAllProvider<AllocationRecord>(`${METAL_API}/machineallocations`);
 }
 
+/** An allocation's phase as the UI reads it: none written yet is Pending; Released is history; anything else is not known. */
+export function bindingPhase(record: Pick<AllocationRecord, 'status'>): BindingPhase | 'Released' | undefined {
+  const phase = record.status?.phase ?? '';
+  if (phase === '' || phase === 'Pending') return 'Pending';
+  if (phase === 'Active' || phase === 'Releasing' || phase === 'Released') return phase;
+  return undefined;
+}
+
 /**
- * Joins the Machine an allocation binds to its capacity. Released allocations
- * are history, and an allocation for an earlier Device under the same name
- * does not bind this one. Without records the binding is unknown, never idle.
+ * Joins the Machine an allocation names to its capacity, with the
+ * allocation's phase. Released allocations are history, and an allocation for
+ * an earlier Device under the same name does not name this one. Without
+ * records the binding is unknown, never idle.
  */
 export function withBinding(capacity: MachineCapacity, records?: AllocationRecord[]): MachineCapacity {
   if (!records) return { ...capacity, bindingUnknown: true };
   const bound = records.filter(
-    ({ spec, metadata, status }) =>
-      status?.phase !== 'Released' && spec.machineCapacityRef.name === capacity.name && spec.machineCapacityRef.namespace === capacity.namespace &&
-      spec.deviceRef.name === capacity.device && (!capacity.deviceUID || metadata.labels?.[DEVICE_UID_LABEL] === capacity.deviceUID)
+    (record) =>
+      bindingPhase(record) !== 'Released' && record.spec.machineCapacityRef.name === capacity.name && record.spec.machineCapacityRef.namespace === capacity.namespace &&
+      record.spec.deviceRef.name === capacity.device && (!capacity.deviceUID || record.metadata.labels?.[DEVICE_UID_LABEL] === capacity.deviceUID)
   );
   if (bound.length !== 1) return bound.length ? { ...capacity, bindingUnknown: true } : capacity;
   const { consumerRef, machineRef } = bound[0].spec;
-  return { ...capacity, machine: machineRef.name, machineNamespace: machineRef.namespace, machineProject: consumerRef.name };
+  const phase = bindingPhase(bound[0]);
+  return {
+    ...capacity,
+    machine: machineRef.name,
+    machineNamespace: machineRef.namespace,
+    // Only a Project consumer has a project view; a Namespace consumer is named by its reference.
+    machineProject: sameConsumer(consumerRef, projectRef(consumerRef.name)) ? consumerRef.name : undefined,
+    machineConsumer: consumerRef,
+    ...(phase && phase !== 'Released' && { machinePhase: phase }),
+  };
+}
+
+/** One row action: absent when it never applies; with a reason when it does not apply now. */
+export interface ActionState {
+  /** Why it cannot be done now: the menu lists it disabled, with this under it. */
+  reason?: string;
 }
 
 /**
- * What the row menu offers for a server's reservation. A server that is
- * unhealthy, not ready, retired or of unknown state cannot be reserved, nor
- * one whose Machine cannot be named. A server in use can be reserved only for
- * the project whose Machine uses it, and a reservation cannot move to another
- * project while a Machine uses the server. Releasing a reservation is always
- * offered: it narrows nothing.
+ * What the Capacity row menu offers. Reserve only a server that is
+ * Available; Change and Release only a reserved one, and Change only while
+ * no Machine uses it. Deleting a server a Machine uses, or one Fleet is
+ * still allocating or wiping, is refused with the reason. Capacity
+ * registered from inventory is kept, so it offers no deletion.
  */
-export interface ReservationActions {
-  reserve: boolean;
-  change: boolean;
-  release: boolean;
-  /** The only project the server can be reserved for, when a Machine uses it. */
-  only?: string;
-  /** Why reserving or changing is not offered. */
-  blocked?: string;
+export interface CapacityActions {
+  reserve?: ActionState;
+  change?: ActionState;
+  release?: ActionState;
+  delete?: ActionState;
 }
 
-const NOT_RESERVABLE = new Set(['unhealthy', 'not-ready', 'retired', 'unknown']);
+const BUSY_FOR_DELETE = new Set(['in-use', 'busy', 'releasing']);
 
-export function reservationActions(capacity: Pick<MachineCapacity, 'reservedFor' | 'machine' | 'machineProject'>, state: Pick<CapacityStateView, 'key' | 'label' | 'reason'>): ReservationActions {
-  const inUse = state.key === 'in-use';
-  const blocked = NOT_RESERVABLE.has(state.key)
-    ? `${state.label}: ${state.reason}`
-    : inUse && !capacity.machineProject ? 'In use by a Machine that could not be read.' : undefined;
-  if (capacity.reservedFor) {
-    return { reserve: false, change: !blocked && !inUse, release: true, ...(blocked ? { blocked } : inUse && { blocked: `In use by ${capacity.machine}.` }) };
+export function capacityActions(
+  capacity: Pick<MachineCapacity, 'reservedFor' | 'reservedForRef' | 'machine' | 'bindingUnknown' | 'registrationProtected'>,
+  state: Pick<CapacityStateView, 'key' | 'label' | 'reason'>
+): CapacityActions {
+  const why = `${state.label}: ${state.reason}`;
+  const reserved = !!(capacity.reservedFor || capacity.reservedForRef);
+  const actions: CapacityActions = reserved
+    ? { change: state.key === 'reserved' ? {} : { reason: why }, release: {} }
+    : { reserve: state.key === 'available' ? {} : { reason: why } };
+  if (!capacity.registrationProtected) {
+    // Busy states block deletion here; Fleet's own lifecycle fences still guard a delete the list could not see coming.
+    actions.delete = BUSY_FOR_DELETE.has(state.key) ? { reason: `${why} Delete it once no Machine uses it.` } : {};
   }
-  return { reserve: !blocked, change: false, release: false, ...(inUse && capacity.machineProject && { only: capacity.machineProject }), ...(blocked && { blocked }) };
+  return actions;
 }
 
-/** Reserves the capacity for one project, or clears the reservation. */
-export async function reserveCapacity({ capacity, project }: { capacity: Pick<MachineCapacity, 'name' | 'namespace'>; project?: string }): Promise<void> {
-  if (USE_FIXTURES) throw new Error('Fixture capacity cannot be reserved.');
-  await proxyFetch<unknown>(
-    PROVIDER_PROJECT,
-    `${METAL_API}/namespaces/${encodeURIComponent(capacity.namespace ?? '')}/machinecapacities/${encodeURIComponent(capacity.name)}`,
-    {
-      method: 'PATCH',
-      contentType: 'application/merge-patch+json',
-      body: { spec: { reservedFor: project ? { apiGroup: PROJECT_GROUP, kind: 'Project', name: project } : null } },
-    }
-  );
+/** A capacity as written now: its reservation and the version to guard a write with. */
+export async function fetchCapacity(capacity: { namespace?: string; name: string }): Promise<MachineCapacity> {
+  if (USE_FIXTURES) {
+    const found = (await import('./fixtures')).fixtureCapacities.get(capacity.namespace ?? '', capacity.name);
+    return toMachineCapacity(found);
+  }
+  return toMachineCapacity(await proxyFetch<RawMachineCapacity>(PROVIDER_PROJECT, capacityPath(capacity)));
 }
 
+const capacityPath = (capacity: { namespace?: string; name: string }) =>
+  `${METAL_API}/namespaces/${encodeURIComponent(capacity.namespace ?? '')}/machinecapacities/${encodeURIComponent(capacity.name)}`;
+
+/**
+ * Reserves the capacity for one project, or clears the reservation, guarded
+ * by the version read: when someone else changed the capacity first, the API
+ * answers 409 and nothing is written.
+ */
+export async function reserveCapacity({ capacity, project }: { capacity: Pick<MachineCapacity, 'name' | 'namespace' | 'resourceVersion'>; project?: string }): Promise<void> {
+  const patch = {
+    metadata: { resourceVersion: capacity.resourceVersion },
+    spec: { reservedFor: project ? projectRef(project) : null },
+  };
+  if (USE_FIXTURES) {
+    (await import('./fixtures')).fixtureCapacities.patch(capacity.namespace ?? '', capacity.name, patch);
+    return;
+  }
+  await proxyFetch<unknown>(PROVIDER_PROJECT, capacityPath(capacity), { method: 'PATCH', contentType: 'application/merge-patch+json', body: patch });
+}
+
+/** Every write refreshes the capacity list and the capacity the dialog read, also after a conflict. */
 export function useReserveCapacity(): UseMutationResult<void, ApiError, Parameters<typeof reserveCapacity>[0]> {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: reserveCapacity,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT] }),
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT] }),
+        queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machinecapacity'] }),
+      ]),
   });
 }

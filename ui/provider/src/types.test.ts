@@ -41,7 +41,18 @@ describe('toMachineCapacity', () => {
       prepared: { state: 'True', reason: 'Commissioned', message: 'the server passed commissioning under the current plan' },
       healthy: { state: 'True', reason: 'EvidenceCurrent', message: 'commissioning and discovery evidence are current' },
       available: { state: 'True', reason: 'Available', message: 'the server can be allocated' },
+      deviceUID: undefined,
+      resourceVersion: '1',
+      hardware: { cpu: { architecture: 'amd64', sockets: 2, cores: 24, threads: 48 }, memory: { capacity: '128Gi' } },
     });
+  });
+
+  it('reads only a Project reservation as a project, and keeps any other reference typed', () => {
+    const raw = FIXTURE_CAPACITIES[0];
+    const namespaceRef = { kind: 'Namespace', name: 'example-project-alpha' };
+    const capacity = toMachineCapacity({ ...raw, spec: { ...raw.spec, reservedFor: namespaceRef } });
+    expect(capacity.reservedFor).toBeUndefined();
+    expect(capacity.reservedForRef).toEqual(namespaceRef);
   });
 
   it('treats absent conditions as Unknown', () => {
@@ -65,7 +76,7 @@ describe('fixture capacity', () => {
   it('shows every state the Capacity tab names but retired, which only a retired Device reaches', () => {
     const allocations = FIXTURE_ALLOCATIONS as AllocationRecord[];
     const keys = FIXTURE_CAPACITIES.map((c) => capacityState(withBinding(toMachineCapacity(c), allocations)).key);
-    expect(new Set(keys)).toEqual(new Set(['available', 'in-use', 'unknown', 'reserved', 'unhealthy', 'not-ready', 'disabled', 'busy']));
+    expect(new Set(keys)).toEqual(new Set(['available', 'in-use', 'unknown', 'reserved', 'unhealthy', 'not-ready', 'disabled', 'releasing']));
   });
 });
 
@@ -90,6 +101,7 @@ describe('toMachineProfile', () => {
       disks: 0,
       interfaces: 0,
       createdAt: '2026-11-05T12:00:00Z',
+      spec: { cpu: { architecture: 'amd64', cores: 24 }, memory: { capacity: '128Gi' } },
     });
   });
 

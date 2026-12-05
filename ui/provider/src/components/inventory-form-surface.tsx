@@ -1,3 +1,5 @@
+import { Info } from 'lucide-react';
+import { StatePopover } from './state-popover';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Dialog } from '@datum-cloud/datum-ui/dialog';
 import { useContext, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -33,7 +35,7 @@ export function InventoryDraftGuard(props: { dirty: boolean; pending: boolean; u
   return router ? <RoutedDraftGuard {...props} /> : null;
 }
 
-export function InventoryFormSurface({ open, task = false, title, description, trigger, status, hint, onDismiss, children }: {
+export function InventoryFormSurface({ open, task = false, title, description, trigger, status, hint, hintPopover = false, onDismiss, children }: {
   open: boolean; task?: boolean; title: string; description?: string; trigger?: ReactNode; status: ReactNode;
   /**
    * Why the trigger is unavailable, as its tooltip rather than a sentence on
@@ -41,12 +43,18 @@ export function InventoryFormSurface({ open, task = false, title, description, t
    * the words stay in the accessible text.
    */
   hint?: { id: string; text: string };
+  /** Show the hint as a button beside the trigger that opens it, reachable by touch and keyboard, instead of a tooltip. */
+  hintPopover?: boolean;
   onDismiss: () => void; children: ReactNode;
 }) {
   if (task) return <>{status}{open && children}</>;
   return <Dialog open={open} onOpenChange={next => { if (!next) onDismiss(); }}>
     {/* The tooltip sits on the wrapper: a disabled button does not receive the pointer. */}
-    <div className="inventory-management-controls" title={hint?.text}><Dialog.Trigger asChild>{trigger}</Dialog.Trigger>{hint && <span id={hint.id} className="inventory-visually-hidden">{hint.text}</span>}</div>
+    <div className="inventory-management-controls" title={hintPopover ? undefined : hint?.text}>
+      <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>
+      {hint && <span id={hint.id} className="inventory-visually-hidden">{hint.text}</span>}
+      {hint && hintPopover && <StatePopover label={<Info size={14} aria-hidden="true" />} labelText="Why unavailable" reason={hint.text} testId="fleet-plugin-unavailable-reason" />}
+    </div>
     {!open && status}
     <Dialog.Content className="inventory-dialog">
       <Dialog.Header title={title} description={description} />

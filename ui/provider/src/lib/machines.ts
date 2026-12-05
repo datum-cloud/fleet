@@ -5,14 +5,14 @@
 // metal.datumapis.com/machines.list in that project. A project whose read
 // fails is kept as unreadable with its status, and never fails the others.
 
-import type { Machine as RawMachine } from '../../../shared/fleet-api';
-import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, listAllPages, useMachineCapacities, useMachineOfferings, useOfferingAssignments } from './api';
+import type { Device, Machine as RawMachine } from '../../../shared/fleet-api';
+import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, listAllPages, useMachineCapacities, useMachineOfferings, useMachineProfiles, useOfferingAssignments } from './api';
 import { capacityLabel } from './display-names';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { machineState, type MachineState } from './machine-state';
 import { allocationRecords, customerProjects, useCapacityDevices, useProjectLabels, type AllocationRecord } from './reservation';
 import type { MachineCapacity, MachineOffering, OfferingAssignment } from '../types';
-import { useQuery, type UseQueryResult } from '@tanstack/react-query';
+import { skipToken, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
 const USE_FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
@@ -48,20 +48,53 @@ export async function consumerProjects(): Promise<string[]> {
  */
 export async function fetchConsumerMachines(): Promise<ProjectMachines[]> {
   const projects = await consumerProjects();
-  return Promise.all(
-    projects.map(async (project): Promise<ProjectMachines> => {
-      try {
-        return { project, machines: await fetchProjectMachines(project) };
-      } catch (error) {
-        if (error instanceof ApiError && error.status === 401) throw error;
-        return { project, error: { status: error instanceof ApiError ? error.status : 0 } };
-      }
-    })
-  );
+  return mapLimited(projects, CONSUMER_READS, async (project): Promise<ProjectMachines> => {
+    try {
+      return { project, machines: await fetchProjectMachines(project) };
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) throw error;
+      return { project, error: { status: error instanceof ApiError ? error.status : 0 } };
+    }
+  });
 }
 
-export function useConsumerMachines(): UseQueryResult<ProjectMachines[], ApiError> {
-  return useQuery({ queryKey: CONSUMER_MACHINES_KEY, queryFn: fetchConsumerMachines, refetchInterval: MACHINES_REFETCH_MS, retry: false });
+/** At most this many consumer projects are read at once. */
+export const CONSUMER_READS = 6;
+
+/** Maps in order with at most `limit` calls in flight; the first rejection rejects the whole. */
+export async function mapLimited<T, R>(items: T[], limit: number, map: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await map(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
+/**
+ * When the bound Device's BMC read saw the power state the Machine shows: the
+ * projector's discovery source (internal/manager/power.go). Undefined when the
+ * read saw another state or none, as when a power operation proved it later.
+ */
+export function powerObservedAt(device: Device | undefined, state: string | undefined): string | undefined {
+  const inventory = device?.status?.discovery?.inventory;
+  const uuid = device?.spec.identity.systemUUID?.toLowerCase();
+  if (!inventory || !state || !uuid) return undefined;
+  const system = inventory.systems?.find((item) => item.uuid?.toLowerCase() === uuid);
+  return system?.powerState === state ? inventory.observedAt : undefined;
+}
+
+/**
+ * Every consumer project's Machines. Only the Machines tab reads them
+ * (`read`); elsewhere this answers from the cache alone, so other tabs never
+ * fan out one read per consumer project.
+ */
+export function useConsumerMachines(read = true): UseQueryResult<ProjectMachines[], ApiError> {
+  return useQuery({ queryKey: CONSUMER_MACHINES_KEY, queryFn: read ? fetchConsumerMachines : skipToken, refetchInterval: read ? MACHINES_REFETCH_MS : false, retry: false });
 }
 
 /** The provider's MachineAllocations, shared with the Capacity tab's query. */
@@ -100,12 +133,16 @@ export interface MachineRow {
   createdAt?: string;
   /** The project's Machines could not be read. */
   unreadable?: { status: number };
+  /** When the BMC read saw the Machine's power state, if it is the source. */
+  powerObservedAt?: string;
 }
 
 export interface MachinesView {
   isLoading: boolean;
-  /** The consumer projects themselves could not be listed. */
+  /** The consumer projects themselves could not be listed, and there is nothing older to show. */
   error: ApiError | null;
+  /** The last refresh failed; the rows are the last good read, from this time. */
+  stale?: { error: ApiError; since: number };
   refetch: () => void;
   rows: MachineRow[];
   projects: ProjectMachines[];
@@ -125,7 +162,8 @@ export function useMachinesView(): MachinesView {
   const capacities = useMachineCapacities();
   const offerings = useMachineOfferings();
   const assignments = useOfferingAssignments();
-  const devices = useCapacityDevices(!!capacities.data?.some((c) => c.device && c.namespace === INVENTORY_NAMESPACE));
+  const profiles = useMachineProfiles();
+  const { devices } = useCapacityDevices(!!capacities.data?.some((c) => c.device && c.namespace === INVENTORY_NAMESPACE));
   const projects = machines.data;
   const projectLabel = useProjectLabels(projects?.map((p) => p.project) ?? []);
 
@@ -153,8 +191,10 @@ export function useMachinesView(): MachinesView {
           project: p.project,
           assignments: assignments.data,
           offerings: offerings.data,
+          profiles: profiles.data,
           capacities: capacities.data,
           allocations: allocations.data,
+          loading: offerings.isPending || assignments.isPending || profiles.isPending || capacities.isPending || allocations.isPending,
           serverLabel: (capacity, allocation) => serverFor(capacity, allocation).label,
         });
         const namespace = machine.metadata.namespace ?? 'default';
@@ -172,14 +212,17 @@ export function useMachinesView(): MachinesView {
           offeringLabel: state.offering?.label ?? offering,
           profile: machine.spec.machineProfileRef.name,
           createdAt: machine.metadata.creationTimestamp,
+          powerObservedAt: powerObservedAt(state.capacity?.device && state.capacity.namespace === INVENTORY_NAMESPACE ? devices.get(state.capacity.device) : undefined, machine.status?.power?.state),
         };
       });
     });
-  }, [projects, projectLabel, assignments.data, offerings.data, capacities.data, allocations.data, serverFor]);
+  }, [projects, projectLabel, assignments.data, offerings.data, profiles.data, capacities.data, allocations.data, offerings.isPending, assignments.isPending, profiles.isPending, capacities.isPending, allocations.isPending, devices, serverFor]);
 
   return {
     isLoading: machines.isLoading,
-    error: machines.error,
+    // TanStack keeps the last good data when a refetch fails: show it, marked stale.
+    error: projects ? null : machines.error,
+    stale: projects && machines.error ? { error: machines.error, since: machines.dataUpdatedAt } : undefined,
     refetch: () => void machines.refetch(),
     rows,
     projects: projects ?? [],

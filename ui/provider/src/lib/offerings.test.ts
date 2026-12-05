@@ -19,6 +19,7 @@ import {
   statePatch,
   toRawAssignment,
   toRawMachineOffering,
+  unsupportedProfiles,
 } from './offerings';
 import { toMachineCapacity, toMachineOffering, toOfferingAssignment, type OfferingAssignment } from '../types';
 import { describe, expect, it } from 'vitest';
@@ -109,12 +110,21 @@ describe('assignmentStatus', () => {
   it.each([
     ['OfferingNotFound', 'Not published: offering missing'],
     ['InvalidMode', 'Not published: invalid profile choice'],
-    ['ProfileNotOffered', 'Not published: profiles not offered'],
   ])('puts a rejection first, in words, with its message and condition (%s)', (reason, label) => {
     const status = assignmentStatus(
       assignment({ accepted: { state: 'False', reason, message: 'Fleet message.' }, published: { state: 'False', reason: 'PublicationPending' } })
     );
     expect(status).toEqual({ type: 'danger', label, reason: 'Fleet message.', raw: `Accepted False (${reason})` });
+  });
+
+  it('reads some unsupported profiles as published, with a warning naming them', () => {
+    const status = assignmentStatus(
+      assignment({ accepted: { state: 'False', reason: 'ProfileNotOffered', message: 'The offering does not support: gpu-8x, huge-1t. Those profiles grant nothing.' } })
+    );
+    expect(status).toMatchObject({ type: 'warning', label: 'Published to 3 projects', unsupported: ['gpu-8x', 'huge-1t'] });
+    expect(status.reason).toMatch(/Not offered, so they grant nothing: gpu-8x, huge-1t\.$/);
+    expect(status.raw).toContain('Accepted False (ProfileNotOffered)');
+    expect(unsupportedProfiles('Something else.')).toEqual([]);
   });
 
   it('reads a suspended assignment as Suspended, and any other revocation as not published', () => {
@@ -147,13 +157,19 @@ describe('assignmentStatus', () => {
 });
 
 describe('poolCounts', () => {
-  it('counts free servers in the pool, reserved ones included, from the shared state vocabulary', () => {
+  it('counts the servers a request may take: free for anyone, and reserved for the project asking', () => {
     const capacities = FIXTURE_CAPACITIES.map(toMachineCapacity);
     const counts = poolCounts(capacities, 'fleet-provider', 'central-metal');
-    expect(counts).toEqual({ total: 8, available: 1, reserved: 1 });
-    expect(freeLabel(counts)).toBe('2 of 8 free');
-    expect(freeLabel(poolCounts(capacities, 'fleet-provider', 'edge-metal'))).toBe('2 of 2 free');
-    expect(freeLabel(poolCounts(capacities, 'other', 'central-metal'))).toBe('0 of 0 free');
+    expect(counts).toEqual({ total: 8, free: 1, reserved: 1 });
+    expect(freeLabel(counts)).toBe('1 free · 1 reserved of 8');
+    expect(poolCounts(capacities, 'fleet-provider', 'central-metal', { project: 'example-project-bravo' })).toEqual({ total: 8, free: 2, reserved: 0 });
+    expect(freeLabel(poolCounts(capacities, 'fleet-provider', 'edge-metal'))).toBe('1 free · 1 reserved of 2');
+    expect(freeLabel(poolCounts(capacities, 'other', 'central-metal'))).toBe('0 free of 0');
+  });
+
+  it('does not count a server whose hardware does not fit', () => {
+    const capacities = FIXTURE_CAPACITIES.map(toMachineCapacity);
+    expect(poolCounts(capacities, 'fleet-provider', 'central-metal', { fits: () => false })).toEqual({ total: 8, free: 0, reserved: 0 });
   });
 });
 

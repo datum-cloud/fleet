@@ -2,7 +2,8 @@
 // every write, key and link uses resource names.
 
 import type { BadgeType } from '../components/status-badge';
-import { capacityState } from './capacity-state';
+import { capacityRefusal } from './capacity-state';
+import { fitsAny } from './profile-fit';
 import {
   CAPACITY_POOL_LABEL,
   DISPLAY_NAME_ANNOTATION,
@@ -11,6 +12,7 @@ import {
   type AssignmentState,
   type MachineCapacity,
   type MachineOffering,
+  type MachineProfile,
   type OfferingAssignment,
   type ProfileRestriction,
   type RawMachineOffering,
@@ -52,6 +54,18 @@ export interface AssignmentStatus {
   reason?: string;
   /** The deciding condition as Fleet wrote it, last in the tooltip. */
   raw?: string;
+  /** Profiles the assignment names that the offering does not support: they grant nothing, the rest still publish. */
+  unsupported?: string[];
+}
+
+/**
+ * The profiles of an Accepted=False ProfileNotOffered message, as the status
+ * reconciler writes it: "The offering does not support: a, b. Those profiles
+ * grant nothing." (internal/staging/assignments.go). Empty when it does not parse.
+ */
+export function unsupportedProfiles(message: string | undefined): string[] {
+  const match = message?.match(/^The offering does not support: (.+)\. Those profiles grant nothing\.$/);
+  return match ? match[1].split(', ').filter(Boolean) : [];
 }
 
 const projectCount = (count: number) => `${count} project${count === 1 ? '' : 's'}`;
@@ -84,7 +98,29 @@ export function assignmentStatus(assignment: OfferingAssignment): AssignmentStat
   if (generation !== undefined && observedGeneration !== undefined && observedGeneration < generation) {
     return { type: 'muted', label: 'Updating', reason: "Fleet hasn't checked the latest change yet." };
   }
-  if (accepted.state === 'False') return { type: 'danger', label: not(accepted), reason: why(accepted), raw: raw('Accepted', accepted) };
+  // Some named profiles are not offered: they grant nothing, but the others still
+  // publish, so the delivery below decides the badge and the gap is a warning.
+  const partial = accepted.state === 'False' && accepted.reason === 'ProfileNotOffered';
+  if (accepted.state === 'False' && !partial) return { type: 'danger', label: not(accepted), reason: why(accepted), raw: raw('Accepted', accepted) };
+  const status = delivered(assignment, why, raw, not);
+  if (!partial) return status;
+  const unsupported = unsupportedProfiles(accepted.message);
+  return {
+    ...status,
+    type: status.type === 'success' ? 'warning' : status.type,
+    unsupported,
+    reason: [status.reason, unsupported.length ? `Not offered, so they grant nothing: ${unsupported.join(', ')}.` : why(accepted)].filter(Boolean).join(' '),
+    raw: [status.raw, raw('Accepted', accepted)].filter(Boolean).join('\n'),
+  };
+}
+
+function delivered(
+  assignment: OfferingAssignment,
+  why: (c: { message?: string; reason?: string }) => string | undefined,
+  raw: (type: string, c: { state: string; reason?: string }) => string,
+  not: (c: { reason?: string }) => string
+): AssignmentStatus {
+  const { revoked, published, delivery } = assignment;
   if (revoked.state === 'True') {
     if (revoked.reason === 'Suspended') return { type: 'muted', label: 'Suspended', reason: why(revoked), raw: raw('Revoked', revoked) };
     return { type: 'warning', label: not(revoked), reason: why(revoked), raw: raw('Revoked', revoked) };
@@ -230,30 +266,52 @@ export function sortAssignments(
   );
 }
 
-/** Servers in one pool: how many there are and how many no Machine holds. */
+/** Servers in one pool for one request: how many there are, how many the allocator could give it, and how many only a reservation keeps from it. */
 export interface PoolCounts {
   total: number;
-  /** Available to any granted project. */
-  available: number;
-  /** Free, but only for the project each is reserved for. */
+  /** The allocator could give these to the request now. */
+  free: number;
+  /** Otherwise free, but reserved for another consumer. */
   reserved: number;
 }
 
-export function poolCounts(capacities: MachineCapacity[], namespace: string, pool: string): PoolCounts {
-  const counts = { total: 0, available: 0, reserved: 0 };
+/** Whether the capacity is in the namespace and pool an offering's selector names. */
+export function inOfferingPool(capacity: Pick<MachineCapacity, 'namespace' | 'pool'>, offering: Pick<MachineOffering, 'capacityNamespace' | 'capacityPool'>): boolean {
+  return !!offering.capacityPool && capacity.namespace === offering.capacityNamespace && capacity.pool === offering.capacityPool;
+}
+
+/**
+ * Counts one pool with capacityRefusal(), the one rule every tab uses. With
+ * a project, a server reserved for it is free; without one, every reserved
+ * server counts as reserved. `fits` says whether a server fits the profiles
+ * asked for, or undefined when that cannot be told.
+ */
+export function poolCounts(
+  capacities: MachineCapacity[],
+  namespace: string,
+  pool: string,
+  request: { project?: string; fits?: (capacity: MachineCapacity) => boolean | undefined } = {}
+): PoolCounts {
+  const counts = { total: 0, free: 0, reserved: 0 };
   for (const capacity of capacities) {
     if (capacity.namespace !== namespace || capacity.pool !== pool) continue;
     counts.total += 1;
-    const { key } = capacityState(capacity);
-    if (key === 'available') counts.available += 1;
-    if (key === 'reserved') counts.reserved += 1;
+    const fits = request.fits?.(capacity);
+    const refusal = capacityRefusal(capacity, { project: request.project, fits });
+    if (!refusal) counts.free += 1;
+    else if (refusal === 'reserved' && fits !== false) counts.reserved += 1;
   }
   return counts;
 }
 
-/** "1 of 2 free": free counts reserved servers too, since no Machine holds them. */
+/** "1 free of 8", or "1 free · 1 reserved of 8": a reserved server is never counted free. */
 export function freeLabel(counts: PoolCounts): string {
-  return `${counts.available + counts.reserved} of ${counts.total} free`;
+  return counts.reserved ? `${counts.free} free · ${counts.reserved} reserved of ${counts.total}` : `${counts.free} free of ${counts.total}`;
+}
+
+/** Whether a server fits one of the offering's profiles; undefined when custom profiles or an unread profile make that unknowable. */
+export function offeringFit(offering: Pick<MachineOffering, 'allowedProfiles' | 'customProfiles'>, profiles: Map<string, MachineProfile['spec']> | undefined) {
+  return (capacity: Pick<MachineCapacity, 'hardware'>) => (offering.customProfiles ? undefined : fitsAny(offering.allowedProfiles, profiles, capacity.hardware));
 }
 
 /**
@@ -271,7 +329,7 @@ export function projectHasOfferingFor(
   if (!offerings || !assignments) return undefined;
   if (!capacity.pool) return false;
   const selling = offerings.filter((o) => o.capacityNamespace === capacity.namespace && o.capacityPool === capacity.pool);
-  const granted = selling.some((o) => assignments.some((a) => a.offering === o.name && a.state === 'Active' && (a.audience.kind === 'all' || a.audience.project === project)));
+  const granted = selling.some((o) => assignments.some((a) => a.offering === o.name && a.state === 'Active' && !a.grantsNothing && (a.audience.kind === 'all' || a.audience.project === project)));
   if (granted) return true;
   return selling.some(selectsBeyondPool) ? undefined : false;
 }

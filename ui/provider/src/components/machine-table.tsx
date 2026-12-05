@@ -1,9 +1,11 @@
+import { Button } from '@datum-cloud/datum-ui/button';
 import { FieldSelect } from './field-select';
 import { ApiError } from '../lib/api';
 import { readFailure } from '../lib/failure';
-import { STATE_KIND_LABEL, type MachineState, type MachineStateKind } from '../lib/machine-state';
+import { STATE_KIND_LABEL, type MachineState, type MachineStateKind, type NextStep } from '../lib/machine-state';
+import { StatePopover } from './state-popover';
 import { shortAge, type MachineRow, type ServerRef } from '../lib/machines';
-import { deviceHref, machineHref, machinesHref, projectHref } from '../lib/links';
+import { capacityHref, deviceHref, machineHref, machinesHref, offeringHref, profilesHref, projectHref, unregisteredServersHref } from '../lib/links';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { DataTable, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
@@ -31,26 +33,46 @@ export function TipLines({ lines }: { lines: string[] }) {
   return <span className="fleet-machines-tip">{lines.map((line, i) => <span key={i}>{line}</span>)}</span>;
 }
 
-/** The state in staff words, without the server the view shows beside it; the raw conditions are the tooltip. */
+/** Where a Machine's next step is done. */
+export function nextHref(base: string, next: NextStep): string {
+  switch (next.to) {
+    case 'offerings': return offeringHref(base, next.offering);
+    case 'profiles': return profilesHref(base);
+    case 'capacity': return capacityHref(base, next.pool);
+    case 'register': return unregisteredServersHref(base);
+  }
+}
+
+/**
+ * The state in staff words, without the server the view shows beside it. It
+ * opens the reason in a sentence, the next step as a link, and the raw
+ * conditions last.
+ */
 export function MachineStateText({ state }: { state: MachineState }) {
-  const raw = state.conditions.length ? state.conditions : ['No conditions reported'];
+  const base = usePluginBase();
   return (
-    <Tooltip message={<TipLines lines={raw} />}>
-      <span className="fleet-state" data-attention={state.attention} data-kind={state.kind} aria-label={`${state.short}: ${raw.join('; ')}`} data-testid="fleet-plugin-machine-state">
-        {state.short}
-      </span>
-    </Tooltip>
+    <StatePopover
+      label={state.short}
+      attention={state.attention}
+      reason={state.reason}
+      next={state.next ? { text: state.next.text, to: nextHref(base, state.next) } : undefined}
+      detail={state.conditions.length ? state.conditions : ['No conditions reported']}
+      testId="fleet-plugin-machine-state"
+      data={{ kind: state.kind }}
+    />
   );
 }
 
 export function UnreadableText({ error }: { error: { status: number } }) {
   const { reason } = readFailure(new ApiError(error.status, ''));
   return (
-    <Tooltip message={reason}>
-      <span className="fleet-state" data-attention="unavailable" aria-label={`Unreadable: ${reason}`} data-testid="fleet-plugin-machine-state">
-        Unreadable
-      </span>
-    </Tooltip>
+    <StatePopover
+      label="Unreadable"
+      attention="unavailable"
+      reason={`This project's Machines could not be read: ${reason}.`}
+      testId="fleet-plugin-machine-state"
+      data={{ kind: UNREADABLE }}
+    />
   );
 }
 
@@ -158,7 +180,8 @@ export function MachineTable({ rows, projects, project, projectLabel }: { rows: 
   const shown = useMemo(() => (state ? rows.filter((row) => stateKey(row) === state) : rows), [rows, state]);
   const definitions = useMemo(() => columns(base, !project), [base, project]);
   const kinds = useMemo(() => [...new Set(rows.map(stateKey))].sort(), [rows]);
-  const label = (kind: string) => (kind === UNREADABLE ? UNREADABLE : STATE_KIND_LABEL[kind as MachineStateKind]);
+  const label = (kind: string): string | undefined => (kind === UNREADABLE ? UNREADABLE : STATE_KIND_LABEL[kind as MachineStateKind]);
+  const clearState = () => setParams((current) => { const next = new URLSearchParams(current); next.delete('state'); return next; });
   const projectOptions = useMemo(
     () => projects.map((name) => ({ value: name, label: projectLabel(name) })).sort((a, b) => a.label.localeCompare(b.label)),
     [projects, projectLabel]
@@ -179,7 +202,7 @@ export function MachineTable({ rows, projects, project, projectLabel }: { rows: 
           aria-label="State"
           value={state}
           none="All states"
-          options={kinds.map((kind) => ({ value: kind, label: label(kind) }))}
+          options={[...kinds, ...(state && !kinds.includes(state) ? [state] : [])].map((kind) => ({ value: kind, label: label(kind) ?? kind }))}
           onValueChange={(value) =>
             setParams((current) => {
               const next = new URLSearchParams(current);
@@ -191,7 +214,18 @@ export function MachineTable({ rows, projects, project, projectLabel }: { rows: 
         />
       </div>
       <div className="fleet-table overflow-hidden rounded-lg border" data-testid="fleet-plugin-machine-table">
-        <DataTable.Content emptyMessage={<Text as="p" textColor="muted" className="py-8 text-center">No Machines</Text>} />
+        <DataTable.Content
+          emptyMessage={
+            state ? (
+              <div className="flex flex-col items-center gap-2 py-8" data-testid="fleet-plugin-machine-no-match">
+                <Text as="p" textColor="muted">No Machines are {(label(state) ?? state).toLowerCase()}.</Text>
+                <Button type="secondary" theme="outline" size="small" htmlType="button" onClick={clearState}>Clear filter</Button>
+              </div>
+            ) : (
+              <Text as="p" textColor="muted" className="py-8 text-center">No Machines</Text>
+            )
+          }
+        />
       </div>
     </DataTable.Client>
   );

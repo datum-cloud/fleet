@@ -20,3 +20,12 @@ export const deviceHref = (base: string, namespace: string, name: string) =>
 
 /** The staff portal's own page for a customer project, outside the plugin's base path. */
 export const customerProjectHref = (project: string) => `/customers/projects/${encodeURIComponent(project)}`;
+
+/** The Offerings tab, optionally narrowed to one offering and its assignments. */
+export const offeringHref = (base: string, offering?: string) => (offering ? `${base}/offerings?offering=${encodeURIComponent(offering)}` : `${base}/offerings`);
+
+/** The Profiles tab. */
+export const profilesHref = (base: string) => `${base}/profiles`;
+
+/** The Devices list narrowed to servers not registered as capacity, where each can be registered. */
+export const unregisteredServersHref = (base: string) => `${base}/inventory?kind=Device&capacity=not-capacity`;

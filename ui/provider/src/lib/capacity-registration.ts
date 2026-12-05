@@ -29,6 +29,19 @@ function aliases(device: Device): string[] {
   return result;
 }
 
+// The Devices that carry each hardware alias, built once per listed array, so
+// checking every Device of a list against the others is linear, not quadratic.
+const aliasIndexes = new WeakMap<Device[], Map<string, Set<string | undefined>>>();
+function aliasIndex(listed: Device[]): Map<string, Set<string | undefined>> {
+  let index = aliasIndexes.get(listed);
+  if (!index) {
+    index = new Map();
+    for (const other of listed) for (const alias of aliases(other)) index.set(alias, (index.get(alias) ?? new Set()).add(other.metadata.uid));
+    aliasIndexes.set(listed, index);
+  }
+  return index;
+}
+
 // ineligibleReason explains why a Device cannot be registered. Only an Active
 // Device can be. Passing the listed Devices also marks every Device that
 // shares a hardware alias with another one, including a Retired one, as
@@ -39,8 +52,8 @@ export function ineligibleReason(device: Device, listed: Device[] = []): string 
   if (lifecycle !== 'Active') return `Device is ${lifecycle}; only an Active Device can be registered`;
   if (device.spec.identity.unidentified || !device.spec.identity.serial?.trim() || !device.spec.identity.systemUUID) return 'Both serial and system UUID are required; partial identity is ambiguous';
   if (['unknown', 'none', 'n/a', 'default string', 'to be filled by o.e.m.'].includes(device.spec.identity.serial.trim().toLowerCase()) || ['00000000-0000-0000-0000-000000000000', 'ffffffff-ffff-ffff-ffff-ffffffffffff'].includes(device.spec.identity.systemUUID)) return 'Placeholder identity is ineligible';
-  const own = aliases(device);
-  if (listed.some(other => other.metadata.uid !== device.metadata.uid && aliases(other).some(alias => own.includes(alias)))) return 'Conflicting: another Device shares this hardware identity; resolve the duplicate first';
+  const index = aliasIndex(listed);
+  if (aliases(device).some(alias => [...(index.get(alias) ?? [])].some(uid => uid !== device.metadata.uid))) return 'Conflicting: another Device shares this hardware identity; resolve the duplicate first';
   return undefined;
 }
 

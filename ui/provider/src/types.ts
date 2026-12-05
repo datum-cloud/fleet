@@ -4,8 +4,10 @@
 import { findCondition, type Condition } from '../../shared/conditions';
 import { formatConstraint, summarizeProfile, type ProfileSummary } from '../../shared/profile-summary';
 import { displayLabel } from './lib/display-names';
+import { projectRef, sameConsumer, type BindingPhase, type ConsumerRef } from './lib/capacity-state';
 import type {
   AssignmentState,
+  Hardware,
   LabelSelector,
   List,
   MachineCapacity as RawMachineCapacity,
@@ -40,16 +42,25 @@ export interface MachineCapacity {
   allocationPolicy: string;
   /** The Device incarnation the capacity was registered for. */
   deviceUID?: string;
-  /** The project the capacity is reserved for. */
+  /** The project the capacity is reserved for, when the reservation names a Project. */
   reservedFor?: string;
-  /** The bound Machine's name and namespace, and its project. */
+  /** The reservation as written: a Project or a Namespace. */
+  reservedForRef?: ConsumerRef;
+  /** The version read, so a write can be refused when someone else changed it first. */
+  resourceVersion?: string;
+  deleting?: boolean;
+  /** The bound Machine's name and namespace, its project, the consumer the allocation names, and the allocation's phase. */
   machine?: string;
   machineNamespace?: string;
   machineProject?: string;
+  machineConsumer?: ConsumerRef;
+  machinePhase?: BindingPhase;
   /** Allocations could not be read, or more than one names this server. */
   bindingUnknown?: boolean;
   cpu?: string;
   memory?: string;
+  /** The observed hardware, which a profile must fit. */
+  hardware?: Hardware;
   prepared: ConditionSummary;
   healthy: ConditionSummary;
   available: ConditionSummary;
@@ -87,9 +98,15 @@ export function toMachineCapacity(raw: RawMachineCapacity): MachineCapacity {
     pool: raw.metadata.labels?.[CAPACITY_POOL_LABEL],
     allocationPolicy: raw.spec.allocationPolicy ?? 'Disabled',
     deviceUID: raw.metadata.annotations?.['fleet.datumapis.com/registration-device-uid'],
-    reservedFor: raw.spec.reservedFor?.name,
+    ...(raw.spec.reservedFor && {
+      reservedForRef: raw.spec.reservedFor,
+      ...(sameConsumer(raw.spec.reservedFor, projectRef(raw.spec.reservedFor.name)) && { reservedFor: raw.spec.reservedFor.name }),
+    }),
+    resourceVersion: raw.metadata.resourceVersion,
+    ...(raw.metadata.deletionTimestamp && { deleting: true }),
     cpu: cpuSummary(hw?.cpu),
     memory: hw?.memory?.capacity,
+    hardware: hw,
     prepared: summarize(conditions, 'Prepared'),
     healthy: summarize(conditions, 'Healthy'),
     available: summarize(conditions, 'Available'),
@@ -102,6 +119,8 @@ export { formatConstraint };
 
 export interface MachineProfile extends ProfileSummary {
   name: string;
+  /** The profile as written, which capacity hardware must fit. */
+  spec: RawMachineProfile['spec'];
   createdAt?: string;
 }
 
@@ -109,6 +128,7 @@ export function toMachineProfile(raw: RawMachineProfile): MachineProfile {
   return {
     name: raw.metadata.name,
     ...summarizeProfile(raw.spec),
+    spec: raw.spec,
     createdAt: raw.metadata.creationTimestamp,
   };
 }
@@ -175,6 +195,13 @@ export interface OfferingAssignment {
   audience: Audience;
   profiles: ProfileRestriction;
   state: AssignmentState;
+  /**
+   * Fleet's grant rule finds nothing to grant whatever the offering says
+   * (internal/offering/grant.go): an unknown state or profile mode, an
+   * AllSupported restriction that also lists profiles, or an audience that
+   * names nobody.
+   */
+  grantsNothing?: boolean;
   generation?: number;
   observedGeneration?: number;
   delivery?: { eligible: number; published: number };
@@ -193,6 +220,13 @@ export function toOfferingAssignment(raw: RawMachineOfferingAssignment): Offerin
   const { spec, status, metadata } = raw;
   const conditions = status?.conditions ?? [];
   const project = spec.audience?.projectRef?.name;
+  const mode = spec.profiles?.mode || 'AllSupported';
+  const audienceValid = project ? !spec.audience.entitledProjects : !!spec.audience?.entitledProjects?.enabled;
+  const grantsNothing =
+    (spec.state !== 'Active' && spec.state !== 'Suspended') ||
+    (mode !== 'AllSupported' && mode !== 'Selected') ||
+    (mode === 'AllSupported' && (spec.profiles?.allowedProfiles?.length ?? 0) > 0) ||
+    !audienceValid;
   return {
     name: metadata.name,
     offering: spec.machineOfferingRef.name,
@@ -202,6 +236,7 @@ export function toOfferingAssignment(raw: RawMachineOfferingAssignment): Offerin
         ? { mode: 'Selected', profiles: (spec.profiles.allowedProfiles ?? []).map((p) => p.name) }
         : { mode: 'AllSupported' },
     state: spec.state === 'Suspended' ? 'Suspended' : 'Active',
+    ...(grantsNothing && { grantsNothing: true }),
     generation: metadata.generation,
     observedGeneration: status?.observedGeneration,
     delivery: status?.delivery && { eligible: status.delivery.eligibleProjects, published: status.delivery.publishedProjects },

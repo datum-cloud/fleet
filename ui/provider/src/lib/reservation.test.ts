@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { activeCustomers, projectLabel, reservationActions, reserveCapacity, withBinding } from './reservation';
+import { activeCustomers, bindingPhase, capacityActions, projectLabel, reserveCapacity, withBinding } from './reservation';
+import { fixtureCapacities } from './fixtures';
+import { ApiError } from './api';
 import { capacityState } from './capacity-state';
 import { PROVIDER_PROJECT } from './api';
 import { FIXTURE_CAPACITIES } from './fixtures';
@@ -68,51 +70,79 @@ describe('capacity reservation view', () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
-  it('reserves with a typed project reference and clears with null', async () => {
+  it('reserves with a typed project reference and the version read, and clears with null', async () => {
     const fetch = vi.fn(async () => new Response(JSON.stringify({ data: {} }), { status: 200 }));
     vi.stubGlobal('fetch', fetch);
-    await reserveCapacity({ capacity: { name: 'capacity-a', namespace: 'default' }, project: 'customer' });
-    await reserveCapacity({ capacity: { name: 'capacity-a', namespace: 'default' } });
+    await reserveCapacity({ capacity: { name: 'capacity-a', namespace: 'default', resourceVersion: '41' }, project: 'customer' });
+    await reserveCapacity({ capacity: { name: 'capacity-a', namespace: 'default', resourceVersion: '42' } });
     const [[url, reserve], [, clear]] = fetch.mock.calls as unknown as [string, RequestInit][];
     expect(url).toMatch(/\/namespaces\/default\/machinecapacities\/capacity-a$/);
     expect(reserve).toMatchObject({ method: 'PATCH', headers: { 'Content-Type': 'application/merge-patch+json' } });
-    expect(JSON.parse(reserve.body as string)).toEqual({ spec: { reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'customer' } } });
-    expect(JSON.parse(clear.body as string)).toEqual({ spec: { reservedFor: null } });
+    expect(JSON.parse(reserve.body as string)).toEqual({ metadata: { resourceVersion: '41' }, spec: { reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'customer' } } });
+    expect(JSON.parse(clear.body as string)).toEqual({ metadata: { resourceVersion: '42' }, spec: { reservedFor: null } });
+  });
+
+  it('refuses a fixture write made against an older version with 409', () => {
+    const [raw] = FIXTURE_CAPACITIES;
+    const current = fixtureCapacities.get(raw.metadata.namespace!, raw.metadata.name);
+    expect(() => fixtureCapacities.patch(raw.metadata.namespace!, raw.metadata.name, { metadata: { resourceVersion: 'stale' }, spec: { reservedFor: null } }))
+      .toThrow(expect.objectContaining({ status: 409 }) as unknown as ApiError);
+    expect(fixtureCapacities.get(raw.metadata.namespace!, raw.metadata.name).metadata.resourceVersion).toBe(current.metadata.resourceVersion);
+  });
+
+  it('reads the allocation phase: empty is Pending, Released is history, an unknown phase is unknown', () => {
+    const phased = (phase?: string) => ({ ...allocation, status: phase === undefined ? undefined : { phase } });
+    expect(bindingPhase(phased(undefined))).toBe('Pending');
+    expect(bindingPhase(phased(''))).toBe('Pending');
+    expect(bindingPhase(phased('Releasing'))).toBe('Releasing');
+    expect(bindingPhase(phased('Bound'))).toBeUndefined();
+    expect(withBinding(capacity, [phased('Releasing')])).toMatchObject({ machine: 'database', machinePhase: 'Releasing' });
+    expect(withBinding(capacity, [phased(undefined)])).toMatchObject({ machinePhase: 'Pending' });
+  });
+
+  it('names the consumer by kind and group, not by name alone', () => {
+    const namespaceConsumer = { ...allocation, spec: { ...allocation.spec, consumerRef: { kind: 'Namespace', name: 'customer' } } };
+    expect(withBinding(capacity, [namespaceConsumer])).toMatchObject({ machine: 'database', machineProject: undefined, machineConsumer: { kind: 'Namespace', name: 'customer' } });
   });
 });
 
-describe('reservationActions', () => {
+describe('capacityActions', () => {
   const T = (reason: string) => ({ state: 'True' as const, reason });
   const F = (reason: string, message?: string) => ({ state: 'False' as const, reason, message });
   const ready = { allocationPolicy: 'Enabled', prepared: T('Commissioned'), healthy: T('EvidenceCurrent'), available: T('Available') };
   const held = { ...ready, available: F('Held', 'the holder is Allocation') };
-  const actions = (capacity: Parameters<typeof capacityState>[0] & { reservedFor?: string; machine?: string; machineProject?: string }) => reservationActions(capacity, capacityState(capacity));
+  type Input = Parameters<typeof capacityState>[0] & { reservedFor?: string; machine?: string; machineProject?: string; registrationProtected?: boolean };
+  const actions = (capacity: Input) => capacityActions(capacity, capacityState(capacity));
 
-  it('offers Reserve on a free or disabled server, for any project', () => {
-    expect(actions(ready)).toEqual({ reserve: true, change: false, release: false });
-    expect(actions({ ...ready, available: F('AllocationDisabled') })).toEqual({ reserve: true, change: false, release: false });
+  it('offers Reserve only on an available server', () => {
+    expect(actions(ready)).toEqual({ reserve: {}, delete: {} });
+    expect(actions({ ...ready, allocationPolicy: 'Disabled' }).reserve?.reason).toMatch(/^Disabled: /);
   });
 
   it.each([
     ['unhealthy', { ...ready, healthy: F('DiscoveryNotCurrent'), available: F('NotHealthy') }, /^Unhealthy: /],
     ['not ready', { ...ready, prepared: F('NotCommissioned'), healthy: F('NotPrepared'), available: F('NotHealthy') }, /^Not ready: /],
     ['retired', { ...ready, available: F('DeviceNotActive') }, /^Not active: /],
-    ['unknown', { allocationPolicy: 'Disabled' }, /^Unknown: /],
-  ])('does not offer Reserve on a server that is %s, and says why', (_, capacity, why) => {
-    const result = actions(capacity);
-    expect(result).toMatchObject({ reserve: false, change: false, release: false });
-    expect(result.blocked).toMatch(why);
+  ])('lists Reserve disabled on a server that is %s, with the reason', (_, capacity, why) => {
+    expect(actions(capacity).reserve?.reason).toMatch(why);
   });
 
-  it('reserves a server in use only for the project whose Machine uses it', () => {
-    expect(actions({ ...held, machine: 'example-db', machineProject: 'example-project-a' })).toEqual({ reserve: true, change: false, release: false, only: 'example-project-a' });
-    // An allocation whose Machine cannot be named blocks reserving.
-    expect(actions(held)).toMatchObject({ reserve: false, blocked: 'In use by a Machine that could not be read.' });
+  it('disables Reserve and Delete while a Machine holds the server', () => {
+    const result = actions({ ...held, machine: 'example-db', machinePhase: 'Active', machineProject: 'example-project-a' });
+    expect(result.reserve?.reason).toMatch(/^In use: /);
+    expect(result.delete?.reason).toMatch(/Delete it once no Machine uses it\.$/);
+    expect(actions({ ...held, machine: 'example-db', machinePhase: 'Releasing' }).delete?.reason).toMatch(/^Releasing: /);
   });
 
-  it('offers Change and Release on a reserved server, and only Release while a Machine uses it', () => {
-    expect(actions({ ...ready, reservedFor: 'example-project-b' })).toEqual({ reserve: false, change: true, release: true });
-    expect(actions({ ...held, reservedFor: 'example-project-b', machine: 'example-db', machineProject: 'example-project-a' })).toEqual({ reserve: false, change: false, release: true, blocked: 'In use by example-db.' });
-    expect(actions({ ...ready, healthy: F('IdentityChanged'), available: F('NotHealthy'), reservedFor: 'example-project-b' })).toMatchObject({ reserve: false, change: false, release: true });
+  it('offers Change only on a reserved, usable server and Release on any reserved one', () => {
+    expect(actions({ ...ready, reservedFor: 'example-project-b' })).toEqual({ change: {}, release: {}, delete: {} });
+    const busy = actions({ ...held, reservedFor: 'example-project-b', machine: 'example-db', machinePhase: 'Active', machineProject: 'example-project-b' });
+    expect(busy.change?.reason).toBeTruthy();
+    expect(busy.release).toEqual({});
+    expect(busy.reserve).toBeUndefined();
+  });
+
+  it('never lists Delete for a server registration protects', () => {
+    expect(actions({ ...ready, registrationProtected: true }).delete).toBeUndefined();
   });
 });

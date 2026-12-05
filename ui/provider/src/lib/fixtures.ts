@@ -39,7 +39,7 @@ const NOT_HEALTHY = c('Available', 'False', 'NotHealthy', 'the server is not hea
 const held = (holder: string) => c('Available', 'False', 'Held', `the holder is ${holder}`);
 
 function capacity(name: string, device: string, labels: Record<string, string>, capacitySpec: RawMachineCapacity['spec'], conditions?: ReturnType<typeof c>[]): RawMachineCapacity {
-  return { metadata: { name, namespace: NAMESPACE, labels }, spec: capacitySpec, ...(conditions && { status: { hardware: HARDWARE, conditions } }) };
+  return { metadata: { name, namespace: NAMESPACE, labels, resourceVersion: '1' }, spec: capacitySpec, ...(conditions && { status: { hardware: HARDWARE, conditions } }) };
 }
 
 // The consumer projects (machine-fixtures.ts) the capacity below is reserved
@@ -55,7 +55,7 @@ export const FIXTURE_CAPACITIES: RawMachineCapacity[] = [
   capacity('central1-baremetal-01', 'synthetic-device-central-01', LABELS, spec('synthetic-device-central-01', 'Enabled'), [PREPARED, HEALTHY, AVAILABLE]),
   // In use by example-project-bravo's app-01.
   capacity('central1-baremetal-02', 'synthetic-device-central-02', LABELS, spec('synthetic-device-central-02', 'Enabled'), [PREPARED, HEALTHY, held('Allocation')]),
-  { metadata: { name: 'central1-baremetal-03', namespace: NAMESPACE, labels: LABELS }, spec: spec('synthetic-device-central-03', 'Disabled') },
+  { metadata: { name: 'central1-baremetal-03', namespace: NAMESPACE, labels: LABELS, resourceVersion: '1' }, spec: spec('synthetic-device-central-03', 'Disabled') },
   capacity('central1-baremetal-04', 'synthetic-device-central-04', LABELS, spec('synthetic-device-central-04', 'Enabled', BRAVO), [PREPARED, HEALTHY, AVAILABLE]),
   capacity('central1-baremetal-05', 'synthetic-device-central-05', LABELS, spec('synthetic-device-central-05', 'Enabled'), [PREPARED, c('Healthy', 'False', 'DiscoveryNotCurrent', 'discovery evidence is missing or old'), NOT_HEALTHY]),
   capacity('central1-baremetal-06', 'synthetic-device-central-06', LABELS, spec('synthetic-device-central-06', 'Disabled'), [c('Prepared', 'False', 'NotCommissioned', 'no commissioning has succeeded'), c('Healthy', 'False', 'NotPrepared', 'the server is not prepared'), NOT_HEALTHY]),
@@ -74,7 +74,7 @@ export const FIXTURE_CAPACITIES: RawMachineCapacity[] = [
 // patch panels are not servers.
 const INVENTORY_POOL = { [POOL]: 'example-dc1-metal' };
 const inventoryCapacity = (device: string, conditions: ReturnType<typeof c>[], reservedFor?: string): RawMachineCapacity => ({
-  metadata: { name: `device-synthetic-${device}`, namespace: 'default', labels: INVENTORY_POOL, annotations: { 'fleet.datumapis.com/registration-device-uid': `synthetic-${device}` } },
+  metadata: { name: `device-synthetic-${device}`, namespace: 'default', labels: INVENTORY_POOL, resourceVersion: '1', annotations: { 'fleet.datumapis.com/registration-device-uid': `synthetic-${device}` } },
   spec: spec(device, 'Enabled', reservedFor),
   status: { hardware: HARDWARE, conditions },
 });
@@ -88,10 +88,26 @@ export const FIXTURE_INVENTORY_CAPACITIES: RawMachineCapacity[] = [
 
 // Created capacity is kept in memory until the page reloads. A new record
 // has no status: only Fleet's discovery reports hardware and conditions.
-const capacities = [...FIXTURE_CAPACITIES, ...FIXTURE_INVENTORY_CAPACITIES];
+const capacities = [...FIXTURE_CAPACITIES, ...FIXTURE_INVENTORY_CAPACITIES].map((record) => structuredClone(record));
+const capacityIndex = (namespace: string, name: string) => {
+  const index = capacities.findIndex((m) => m.metadata.name === name && m.metadata.namespace === namespace);
+  if (index === -1) throw new ApiError(404, `machinecapacities "${name}" not found`);
+  return index;
+};
 
 export const fixtureCapacities = {
   list: (): RawMachineCapacity[] => [...capacities],
+  get: (namespace: string, name: string): RawMachineCapacity => structuredClone(capacities[capacityIndex(namespace, name)]),
+  /** A merge patch guarded by metadata.resourceVersion, as the API applies it. */
+  patch: (namespace: string, name: string, patch: { metadata?: { resourceVersion?: string }; spec?: object }): RawMachineCapacity => {
+    const index = capacityIndex(namespace, name);
+    const current = capacities[index];
+    const expected = patch.metadata?.resourceVersion;
+    if (expected && expected !== current.metadata.resourceVersion) throw new ApiError(409, 'the object has been modified');
+    const patched = mergePatch(current, patch) as RawMachineCapacity;
+    capacities[index] = { ...patched, metadata: { ...patched.metadata, resourceVersion: String(Number(current.metadata.resourceVersion ?? '1') + 1) } };
+    return capacities[index];
+  },
   create: (capacity: RawMachineCapacity): RawMachineCapacity => {
     const { name, namespace } = capacity.metadata;
     if (capacities.some((m) => m.metadata.name === name && m.metadata.namespace === namespace)) {

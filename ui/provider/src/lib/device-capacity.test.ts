@@ -23,7 +23,8 @@ describe('capacityUsage: the Capacity tab\'s words', () => {
   it.each([
     ['available', capacity(), 'Available', 'success'],
     ['in use by an allocation hold', capacity({ available: { state: 'False', reason: 'Held', message: 'the holder is Allocation' } }), 'In use', 'muted'],
-    ['in use by a bound Machine', capacity({ machine: 'web-01' }), 'In use', 'muted'],
+    ['in use by a bound Machine', capacity({ machine: 'web-01', machinePhase: 'Active' }), 'In use', 'muted'],
+    ['releasing after its Machine', capacity({ machine: 'web-01', machinePhase: 'Releasing' }), 'Releasing', 'muted'],
     ['reserved', capacity({ reservedFor: 'example-project-bravo' }), 'Reserved', 'muted'],
     ['unhealthy wins over a reservation', capacity({ reservedFor: 'example-project-bravo', healthy: { state: 'False', reason: 'DiscoveryNotCurrent' } }), 'Unhealthy', 'danger'],
     ['disabled', capacity({ allocationPolicy: 'Disabled' }), 'Disabled', 'muted'],
@@ -37,11 +38,11 @@ describe('capacityUsage: the Capacity tab\'s words', () => {
     const input = capacity({ healthy: { state: 'False', reason: 'DiscoveryNotCurrent' } });
     const state = capacityState(input);
     expect(capacityUsage(input)).toMatchObject({ key: state.key, label: state.label, state });
-    expect(capacityUsage(input).reason).toBe(`${state.reason} · Next: ${state.next} · ${state.raw}`);
+    expect(capacityUsage(input)).toMatchObject({ reason: state.reason, next: state.next, raw: state.raw });
   });
 
   it('names projects by their labels when given them', () => {
-    expect(capacityUsage(capacity({ machine: 'web-01', machineProject: 'example-project-alpha' }), { projectLabel: () => 'Example Org / Alpha' }).reason).toMatch(/^Held by web-01 in Example Org \/ Alpha\./);
+    expect(capacityUsage(capacity({ machine: 'web-01', machinePhase: 'Active', machineProject: 'example-project-alpha' }), { projectLabel: () => 'Example Org / Alpha' }).reason).toMatch(/^Used by web-01 in Example Org \/ Alpha\./);
   });
 });
 
@@ -89,7 +90,7 @@ describe('deviceUsage on the preview fixtures', () => {
     expect(usageOf(usage(FIXTURE_NAMES.availableServer))?.label).toBe('Available');
     expect(usageOf(usage(FIXTURE_NAMES.reservedServer))?.label).toBe('Reserved');
     expect(usageOf(usage(FIXTURE_NAMES.unhealthyServer))?.label).toBe('Unhealthy');
-    expect(usage(FIXTURE_NAMES.registrableServer)).toEqual({ kind: 'none', usage: NOT_CAPACITY, steps: [] });
+    expect(usage(FIXTURE_NAMES.registrableServer)).toEqual({ kind: 'none', usage: { ...NOT_CAPACITY, next: 'Register capacity' }, steps: [] });
     expect(usage(FIXTURE_NAMES.unidentifiedServer)).toMatchObject({ kind: 'none', steps: [{ todo: 'Record the serial number' }, { todo: 'Record the system UUID' }] });
     expect(usage(FIXTURE_NAMES.leaf)).toBeUndefined();
   });
@@ -124,7 +125,7 @@ describe('deviceUsage on the preview fixtures', () => {
 
 describe('filters, offerings and failures', () => {
   it('offers the Capacity tab\'s states, in its order, between every server and not capacity', () => {
-    expect(USAGE_FILTERS.map(filter => filter.label)).toEqual(['All servers', ...CAPACITY_STATE_ORDER.map(key => CAPACITY_STATE_LABEL[key]), 'Not capacity']);
+    expect(USAGE_FILTERS.map(filter => filter.label)).toEqual(['All servers', ...CAPACITY_STATE_ORDER.map(key => CAPACITY_STATE_LABEL[key]), 'Not registered as capacity']);
   });
 
   it('matches servers and the Capacity tab\'s states', () => {
@@ -154,10 +155,10 @@ describe('filters, offerings and failures', () => {
 
 describe('list cells', () => {
   it('shows capacity as a badge, and unreadable capacity as a muted dash with the reason', () => {
-    expect(capacityCell(usage(FIXTURE_NAMES.unhealthyServer))).toMatchObject({ text: 'Unhealthy', badge: 'danger' });
-    expect(capacityCell(usage(FIXTURE_NAMES.registrableServer))).toMatchObject({ text: 'Not capacity', badge: 'muted' });
+    expect(capacityCell(usage(FIXTURE_NAMES.unhealthyServer))).toMatchObject({ text: 'Unhealthy', badge: 'danger', explain: { reason: expect.any(String) } });
+    expect(capacityCell(usage(FIXTURE_NAMES.registrableServer))).toMatchObject({ text: 'Not registered as capacity', badge: 'muted', explain: { reason: 'Not registered as capacity, so it cannot be sold.', next: 'Register capacity' } });
     expect(capacityCell({ kind: 'unreadable', denied: true, reason: 'Permission denied (403)' })).toEqual({ text: '—', muted: true, title: 'Capacity unreadable · Permission denied (403)' });
-    expect(capacityCell({ kind: 'pending' })).toBeUndefined();
+    expect(capacityCell({ kind: 'pending' })).toEqual({ text: 'Checking', muted: true, title: 'Capacity is still loading.', pending: true });
     expect(capacityCell(undefined)).toBeUndefined();
   });
 

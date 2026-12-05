@@ -4,17 +4,17 @@
 // Register capacity, or lists what is missing to register it. Devices that are
 // not servers show nothing. See "Device page: capacity" in
 // docs/development/staff-inventory-ui.md.
-import { CircleDashed } from 'lucide-react';
+import { CircleDashed, Info } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Link, useLocation } from 'react-router';
 import type { Device } from '../../../shared/fleet-api';
 import { deviceUsage, offeringsFor, useDeviceCapacity, type DeviceCapacityRead, type Usage } from '../lib/device-capacity';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
-import { capacityHref, machineHref, projectHref } from '../lib/links';
+import { capacityHref, machineHref, offeringHref, projectHref } from '../lib/links';
 import { useProjectLabels } from '../lib/reservation';
 import { selectsBeyondPool, type MachineCapacity } from '../types';
 import { CreateCapacityDialog } from './create-capacity-dialog';
-import { CapacityStateBadge, StatusBadge } from './status-badge';
+import { CapacityStateBadge, StatePopover } from './state-popover';
 
 /** The plugin's mount path, `/plugins/<slug>`, from the current address. */
 export function pluginBase(pathname: string): string {
@@ -25,15 +25,20 @@ function Fact({ label, hidden, children }: { label: string; hidden?: boolean; ch
   return <div><dt className={hidden ? 'inventory-visually-hidden' : undefined}>{label}</dt><dd>{children}</dd></div>;
 }
 
-/** A word with its reason as the tooltip and accessible text. */
+/** A muted word whose reason opens from a button beside it, by tap, click or keyboard. */
 function Reasoned({ text, reason, className }: { text: ReactNode; reason?: string; className?: string }) {
-  return <span className={className} title={reason}>{text}{reason && <span className="inventory-visually-hidden">. {reason}</span>}</span>;
+  if (!reason) return <span className={className}>{text}</span>;
+  return <span className={className}>{text}<StatePopover label={<Info size={13} aria-hidden="true" />} labelText="Why" reason={reason} /></span>;
 }
 
-/** The Capacity tab's own state badge for capacity; "Not capacity" and unreadable records are plain. */
+/** The Capacity tab's own state badge for capacity; a server not registered as capacity gets a badge of its own. */
 export function UsageBadge({ usage }: { usage: Usage }) {
   if (usage.state) return <span className="inventory-usage-badge"><CapacityStateBadge state={usage.state} /></span>;
-  return <Reasoned className="inventory-usage-badge" text={<StatusBadge type={usage.tone}>{usage.label}</StatusBadge>} reason={usage.reason} />;
+  return (
+    <span className="inventory-usage-badge">
+      <StatePopover label={usage.label} badge={usage.tone} reason={usage.reason ?? usage.label} next={usage.next ? { text: usage.next } : undefined} testId="fleet-plugin-usage-state" data={{ state: usage.key }} />
+    </span>
+  );
 }
 
 function CapacityFacts({ capacity, read, base }: { capacity: MachineCapacity; read: DeviceCapacityRead; base: string }) {
@@ -42,21 +47,23 @@ function CapacityFacts({ capacity, read, base }: { capacity: MachineCapacity; re
   const machineProject = capacity.machineProject && capacity.machineProject !== capacity.reservedFor ? label(capacity.machineProject) : undefined;
   return <>
     <Fact label="Pool">{capacity.pool
-      ? <Link to={capacityHref(base, capacity.pool)} title={`${capacity.namespace ?? ''}/${capacity.pool}`}>{capacity.pool}</Link>
+      ? <Link to={capacityHref(base, capacity.pool)}>{capacity.pool}</Link>
       : <Reasoned className="inventory-muted" text="—" reason="No capacity pool label: no offering can sell it" />}</Fact>
     {capacity.reservedFor && <Fact label="Reserved for">
-      <Link to={projectHref(base, capacity.reservedFor)} title={capacity.reservedFor}>{label(capacity.reservedFor)}</Link>
+      <Link to={projectHref(base, capacity.reservedFor)}>{label(capacity.reservedFor)}</Link>
     </Fact>}
     {capacity.bindingUnknown
       ? <Fact label="Machine"><Reasoned className="inventory-muted" text="Unknown" reason="Allocations could not be read, or more than one names this server" /></Fact>
       : capacity.machine && <Fact label="Machine">
-        <Link to={machineHref(base, capacity.machineProject ?? '', capacity.machineNamespace ?? '', capacity.machine)} title={`${capacity.machineNamespace ? `${capacity.machineNamespace}/` : ''}${capacity.machine}${capacity.machineProject ? ` · project ${capacity.machineProject}` : ''}`}>{capacity.machine}</Link>
-        {machineProject && <span className="inventory-muted"> · {machineProject}</span>}
+        {capacity.machineProject
+          ? <Link to={machineHref(base, capacity.machineProject, capacity.machineNamespace ?? '', capacity.machine)}>{capacity.machine}</Link>
+          : <span>{capacity.machine}</span>}
+        {machineProject && <> · <Link to={projectHref(base, capacity.machineProject!)}>{machineProject}</Link></>}
       </Fact>}
     {read.offeringsError
       ? <Fact label="Offerings"><Reasoned className="inventory-muted" text="Unreadable" reason={`Offerings: ${read.offeringsError.status === 403 ? 'permission denied' : 'read failed'} (${read.offeringsError.status})`} /></Fact>
       : offerings && capacity.pool && <Fact label="Offerings">{offerings.length
-        ? offerings.map((offering, index) => <span key={offering.name}>{index > 0 && ', '}<span title={selectsBeyondPool(offering) ? `${offering.name} · its selector also narrows by other labels` : offering.name}>{offering.label}</span></span>)
+        ? offerings.map((offering, index) => <span key={offering.name}>{index > 0 && ', '}<Link to={offeringHref(base, offering.name)} aria-label={selectsBeyondPool(offering) ? `${offering.label}: its selector also narrows by other labels` : offering.label}>{offering.label}</Link></span>)
         : <Reasoned className="inventory-muted" text="None" reason={`No offering selects pool ${capacity.pool}`} />}</Fact>}
   </>;
 }
@@ -85,7 +92,7 @@ export function DeviceUsage({ device, devices }: { device: Device; devices: Devi
       {entry.steps.length === 0
         ? <Fact label="Register" hidden><span className="inventory-usage-action"><CreateCapacityDialog initialDevice={{ namespace: device.metadata.namespace ?? INVENTORY_NAMESPACE, name: device.metadata.name }} onRegistered={read.refetch} /></span></Fact>
         : <Fact label="To register" hidden><ul className="inventory-usage-steps" aria-label="To register">
-          {entry.steps.map(step => <li key={step.todo} title={step.reason}><CircleDashed size={12} aria-hidden="true" />{step.todo}<span className="inventory-visually-hidden">. {step.reason}</span></li>)}
+          {entry.steps.map(step => <li key={step.todo}><CircleDashed size={12} aria-hidden="true" /><StatePopover label={step.todo} attention="unavailable" reason={step.reason} /></li>)}
         </ul></Fact>}
     </>}
   </dl>;

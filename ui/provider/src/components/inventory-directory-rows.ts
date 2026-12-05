@@ -20,7 +20,11 @@ import type { BadgeType } from './status-badge';
 import type { DeviceUsage } from '../lib/device-capacity';
 
 export type Attention = 'conflict' | 'unavailable';
-export interface Cell { text: string; to?: string; title?: string; attention?: Attention; numeric?: boolean; muted?: boolean; badge?: BadgeType }
+/** A state the cell explains on tap, click or Enter: the reason, the next step and the raw conditions. */
+export interface CellExplain { reason: string; next?: string; detail?: string[] }
+export interface Cell { text: string; to?: string; title?: string; attention?: Attention; numeric?: boolean; muted?: boolean; badge?: BadgeType; explain?: CellExplain;
+  /** Shown while a read answers; it alone does not bring an optional column into view. */
+  pending?: boolean }
 export interface DirectoryRow {
   cells: Record<string, Cell | undefined>;
   /** A short muted word after the name, such as a non-Active lifecycle. */
@@ -77,9 +81,11 @@ export function powerFeedCell(device: Device, inventory: Inventory): Cell | unde
 
 /** The Capacity cell: a state badge for a server, empty for anything else and while capacity is read. */
 export function capacityCell(usage: DeviceUsage | undefined): Cell | undefined {
-  if (!usage || usage.kind === 'pending') return undefined;
+  if (!usage) return undefined;
+  if (usage.kind === 'pending') return { text: 'Checking', muted: true, title: 'Capacity is still loading.', pending: true };
   if (usage.kind === 'unreadable') return unrecorded(`Capacity unreadable · ${usage.reason}`);
-  return { text: usage.usage.label, title: usage.usage.reason, badge: usage.usage.tone };
+  const { label, reason, next, raw, tone } = usage.usage;
+  return { text: label, title: reason, badge: tone, explain: { reason: reason ?? label, next, detail: raw ? [raw] : undefined } };
 }
 
 export function directoryRows(entries: Entry[], inventory: Inventory, telemetry: TelemetryContextValue, usage?: (device: Device) => DeviceUsage | undefined): Map<Entry, DirectoryRow> {

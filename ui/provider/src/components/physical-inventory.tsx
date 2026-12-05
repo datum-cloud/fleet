@@ -24,6 +24,8 @@ import { DevicePlacementEdit } from './device-placement-edit';
 import { DevicePowerControl, usePowerTabCount } from './device-power';
 import type { ManagedKind, ManagedRecord } from '../lib/inventory-management';
 import { InventoryReadAccessContext, readFailureIssues, redactInventory } from '../lib/inventory-read-access';
+import { readFailure } from '../lib/failure';
+import { StatePopover } from './state-popover';
 import { inventoryHref } from './inventory-location';
 import { RackDetail, RackSummary } from './rack-detail';
 import { devicePlacement, placementFacility, reportedPlacementLabel } from '../lib/device-placement';
@@ -176,15 +178,19 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   const projectLabel = useProjectLabels([...(capacity.byDevice?.values() ?? [])].flat().flatMap(item => [item.reservedFor, item.machineProject]));
   const usage = (device: RawDevice) => section.kind === 'Device' ? deviceUsage(device, capacity, listedDevices, { projectLabel }) : undefined;
   const rows = directoryRows(records, inventory, telemetry, usage);
-  const columns = directoryColumns(section.kind, inventory).filter(column => !column.optional || records.some(entry => rows.get(entry)?.cells[column.head]));
+  const columns = directoryColumns(section.kind, inventory).filter(column => !column.optional || records.some(entry => { const cell = rows.get(entry)?.cells[column.head]; return cell && !cell.pending; }));
   const searchText = (entry: RecordEntry) => {
     const device = entry.kind === 'Device' ? entry.record as RawDevice : undefined;
     return [recordName(entry), entry.record.metadata.name, rowText(rows.get(entry)!), device?.spec.identity.systemUUID, device?.spec.identity.unidentifiedReason, ...(rows.get(entry)!.cells['A end']?.title?.split('\n') ?? []), ...(rows.get(entry)!.cells['B end']?.title?.split('\n') ?? [])].filter(Boolean).join(' ').toLowerCase();
   };
   const order = (entry: RecordEntry) => rows.get(entry)!.order ?? [];
+  // The capacity filter hides rows only once capacity is read: while it loads or
+  // when it is unreadable every row would otherwise vanish for a reason no row shows.
+  const capacityBlocked = capacity.error ? `Capacity unreadable: ${readFailure(capacity.error).reason}. Not filtering by it.` : capacity.pending ? 'Capacity is still loading.' : undefined;
+  const capacityApplies = !!capacityFilter && !capacityBlocked;
   const matching = records
     .filter(entry => (!locationFilter || locationKey(entry) === locationFilter) && (!modelFilter || modelKey(entry) === modelFilter))
-    .filter(entry => !capacityFilter || entry.kind !== 'Device' || matchesUsage(usageOf(usage(entry.record as RawDevice)), capacityFilter))
+    .filter(entry => !capacityApplies || entry.kind !== 'Device' || matchesUsage(usageOf(usage(entry.record as RawDevice)), capacityFilter))
     .filter((entry) =>
       searchText(entry).includes(search.trim().toLowerCase()),
     )
@@ -198,12 +204,14 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
       return recordName(left).localeCompare(recordName(right)) ||
         slotKey(left.record.metadata.namespace, left.record.metadata.name).localeCompare(slotKey(right.record.metadata.namespace, right.record.metadata.name));
     });
-  const filtered = !!(search.trim() || locationFilter || modelFilter || (section.kind === 'Device' && capacityFilter));
+  const filtered = !!(search.trim() || locationFilter || modelFilter || (section.kind === 'Device' && capacityApplies));
   const clearFilters = () => setParams(previous => { const next = new URLSearchParams(previous); for (const key of FILTER_KEYS) next.delete(key); return next; }, { replace: true });
   // A reason every listed row shares (data no record has yet) is not a per-row signal: it stays in the
   // row tooltip, but only rows with a reason of their own, or a disagreement, carry the colour edge.
-  const shared = section.kind === 'Device' && matching.length > 1
-    ? matching.map(entry => rows.get(entry)!.reasons).reduce((common, reasons) => common.filter(reason => reasons.includes(reason)))
+  // Taken over every Device the tab lists, not only the filtered ones, so a filter cannot change a row's colour.
+  const listed = section.kind === 'Device' ? records.filter(entry => entry.kind === 'Device') : [];
+  const shared = listed.length > 1
+    ? listed.map(entry => rows.get(entry)!.reasons).reduce((common, reasons) => common.filter(reason => reasons.includes(reason)))
     : [];
   const attentionOf = (row: DirectoryRow) => row.attention === 'unavailable' && row.reasons.every(reason => shared.includes(reason)) ? undefined : row.attention;
   // Counts reach the kind tabs only from here, after the session boundary has resolved.
@@ -277,7 +285,7 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   const rowOf = (entry: RecordEntry) => rowsByKey.get(entryKey(entry))!;
   // The list's columns come from the directory rows: the name links to the
   // record; other cells may link, carry a tooltip, or be marked for attention.
-  const cellText = (cell: Cell | undefined) => !cell ? null : cell.badge ? <><StatusBadge type={cell.badge}>{cell.text}</StatusBadge>{cell.title && <span className="inventory-visually-hidden"> · {cell.title.split('\n')[0]}</span>}</>
+  const cellText = (cell: Cell | undefined) => !cell ? null : cell.explain ? <span onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}><StatePopover label={cell.text} badge={cell.badge} reason={cell.explain.reason} next={cell.explain.next ? { text: cell.explain.next } : undefined} detail={cell.explain.detail} testId="inventory-capacity-state" /></span> : cell.badge ? <><StatusBadge type={cell.badge}>{cell.text}</StatusBadge>{cell.title && <span className="inventory-visually-hidden"> · {cell.title.split('\n')[0]}</span>}</>
     : cell.muted ? <span className="inventory-muted">{cell.text}<span className="inventory-visually-hidden">{cell.title ?? 'Not recorded'}</span></span> : cell.text === '?' ? <><span aria-hidden="true">?</span><span className="inventory-visually-hidden">{cell.title ?? 'Unknown'}</span></> : <>{cell.to ? <Link to={cell.to} onClick={event => event.stopPropagation()}>{cell.text}</Link> : cell.text}{cell.attention && cell.title && <span className="inventory-visually-hidden"> · {cell.title.split('\n')[0]}</span>}</>;
   const listColumns: InventoryListColumn<RecordEntry>[] = [
     { id: 'name', header: 'Name', sort: entry => recordName(entry), cell: entry => { const row = rowOf(entry); return <span title={[recordName(entry), ...row.reasons].join('\n')}>
@@ -320,7 +328,7 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
           ) : (
             <>
               <InventoryDirectoryHeading section={section} />
-              <InventoryToolbar key={section.kind} section={section} search={search} onSearch={value => setFilter('q', value)} location={locationFilter} onLocation={inventory.issues?.Facility ? undefined : setLocationFilter} facilities={inventory.physical.filter(record => record.kind === 'Facility').map(record => ({ value: slotKey(record.metadata.namespace, record.metadata.name), label: record.spec.displayName || record.metadata.name }))} model={modelFilter} onModel={setModelFilter} models={filterOptions} capacity={capacityFilter} onCapacity={capacity.error ? undefined : setCapacityFilter} capacities={USAGE_FILTERS} onClear={clearFilters} onRetry={onRetry} management={management} />
+              <InventoryToolbar key={section.kind} section={section} search={search} onSearch={value => setFilter('q', value)} location={locationFilter} onLocation={inventory.issues?.Facility ? undefined : setLocationFilter} facilities={inventory.physical.filter(record => record.kind === 'Facility').map(record => ({ value: slotKey(record.metadata.namespace, record.metadata.name), label: record.spec.displayName || record.metadata.name }))} model={modelFilter} onModel={setModelFilter} models={filterOptions} capacity={capacityFilter} onCapacity={setCapacityFilter} capacities={USAGE_FILTERS} capacityBlocked={capacityBlocked} onClear={clearFilters} onRetry={onRetry} management={management} />
               {matching.length ? (
                 <InventoryListTable key={`table-${section.kind}`} label={section.title} rows={matching} total={records.length} columns={listColumns} resource={section.title.toLowerCase()}
                   rowKey={entry => slotKey(entry.record.metadata.namespace, entry.record.metadata.name)}

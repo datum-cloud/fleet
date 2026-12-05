@@ -1,10 +1,30 @@
 // One vocabulary for a server's state, shared by every view that shows
 // capacity. It reads the Prepared, Healthy and Available conditions Fleet's
-// capacity projector writes (internal/custody/capacity.go), plus the Machine
-// bound to the server when the caller knows it. Keep this file free of
-// imports so any view can use it.
+// capacity projector writes (internal/custody/capacity.go), plus the
+// MachineAllocation that names the server when the caller has read them.
+// Whether a server is free is decided once, here (capacityRefusal), so the
+// Capacity, Offerings and Machines tabs count the same servers. Keep this
+// file free of imports so any view can use it.
 
-export type CapacityStateKey = 'available' | 'reserved' | 'in-use' | 'busy' | 'disabled' | 'retired' | 'not-ready' | 'unhealthy' | 'unknown';
+export type CapacityStateKey = 'available' | 'reserved' | 'in-use' | 'releasing' | 'busy' | 'disabled' | 'retired' | 'not-ready' | 'unhealthy' | 'unknown';
+
+/** The consumer a reservation or an allocation names: a Project, or a Namespace. */
+export interface ConsumerRef {
+  apiGroup?: string;
+  kind: string;
+  name: string;
+}
+
+export const PROJECT_GROUP = 'resourcemanager.miloapis.com';
+
+/** The reference a consumer project is written as. */
+export const projectRef = (name: string): ConsumerRef => ({ apiGroup: PROJECT_GROUP, kind: 'Project', name });
+
+/** Whether two references name the same consumer: group, kind and name, as the allocator compares them. */
+export const sameConsumer = (a: ConsumerRef, b: ConsumerRef) => (a.apiGroup ?? '') === (b.apiGroup ?? '') && a.kind === b.kind && a.name === b.name;
+
+/** A MachineAllocation's phase. The allocator creates one with no phase: that reads as Pending. */
+export type BindingPhase = 'Pending' | 'Active' | 'Releasing';
 
 /** Drives colour. A server in use by a customer is neutral, never a warning. */
 export type CapacityTone = 'positive' | 'neutral' | 'attention' | 'fault';
@@ -18,11 +38,16 @@ export interface CapacityConditionInput {
 /** What capacityState reads. The provider's MachineCapacity view model satisfies it. */
 export interface CapacityStateInput {
   allocationPolicy?: string;
-  /** The project the server is reserved for, by resource name. */
+  /** The project the server is reserved for, by resource name, when the reservation names a Project. */
   reservedFor?: string;
-  /** The Machine an allocation binds to the server, and the Machine's project. */
+  /** The reservation as written; it may name a Namespace. */
+  reservedForRef?: ConsumerRef;
+  /** The Machine an allocation names on the server, the Machine's project and the allocation's phase. */
   machine?: string;
   machineProject?: string;
+  machinePhase?: BindingPhase;
+  /** The capacity record is being deleted. */
+  deleting?: boolean;
   /** Allocations could not be read, or more than one names this server. */
   bindingUnknown?: boolean;
   prepared?: CapacityConditionInput;
@@ -30,9 +55,18 @@ export interface CapacityStateInput {
   available?: CapacityConditionInput;
 }
 
+/** What the server's Device says about a failed discovery, from discoveryProblem() in device-discovery.ts. */
+export interface DiscoveryCause {
+  label: string;
+  reason: string;
+  next?: string;
+}
+
 export interface CapacityStateContext {
   /** A project's display label ("Organization / Project") by resource name. */
   projectLabel?: (project: string) => string;
+  /** Why discovery of the server's Device fails, when its Device record was read. */
+  discovery?: DiscoveryCause;
 }
 
 export interface CapacityStateView {
@@ -53,6 +87,7 @@ export const CAPACITY_STATE_LABEL: Record<CapacityStateKey, string> = {
   available: 'Available',
   reserved: 'Reserved',
   'in-use': 'In use',
+  releasing: 'Releasing',
   busy: 'Busy',
   disabled: 'Disabled',
   retired: 'Retired',
@@ -62,12 +97,13 @@ export const CAPACITY_STATE_LABEL: Record<CapacityStateKey, string> = {
 };
 
 /** States in the order a person scans for them: problems first, then what can be sold. */
-export const CAPACITY_STATE_ORDER: CapacityStateKey[] = ['unhealthy', 'not-ready', 'unknown', 'available', 'reserved', 'in-use', 'busy', 'disabled', 'retired'];
+export const CAPACITY_STATE_ORDER: CapacityStateKey[] = ['unhealthy', 'not-ready', 'unknown', 'available', 'reserved', 'in-use', 'releasing', 'busy', 'disabled', 'retired'];
 
 const TONE: Record<CapacityStateKey, CapacityTone> = {
   available: 'positive',
   reserved: 'neutral',
   'in-use': 'neutral',
+  releasing: 'neutral',
   busy: 'neutral',
   disabled: 'neutral',
   retired: 'neutral',
@@ -91,7 +127,7 @@ const PREPARED: Record<string, Finding> = {
 
 // Healthy=False reasons. NotPrepared repeats Prepared, which explains it.
 const HEALTHY: Record<string, Finding> = {
-  DiscoveryNotCurrent: { key: 'unhealthy', reason: 'The last inventory read from its management controller is missing or out of date.', next: 'Retry discovery' },
+  DiscoveryNotCurrent: { key: 'unhealthy', reason: 'Fleet has no current hardware read from its management controller.', next: 'Retry discovery' },
   IdentityChanged: { key: 'unhealthy', reason: 'Its serial number, system UUID or management key no longer matches what commissioning recorded.', next: 'Check the hardware, then commission again' },
 };
 
@@ -108,7 +144,7 @@ const AVAILABLE: Record<string, Finding> = {
 // What holds a server whose Available reason is Held. The projector writes
 // "the holder is <type>"; None means an operation is running without a holder.
 const HOLDER: Record<string, Finding> = {
-  Release: { key: 'busy', label: 'Releasing', reason: 'Being cleaned after its Machine was released.' },
+  Release: { key: 'releasing', reason: 'Being wiped after its Machine was released.' },
   Service: { key: 'busy', label: 'In service', reason: 'Held for staff work.' },
   Retired: { key: 'retired', reason: 'The server is retired.' },
   None: { key: 'busy', reason: 'An operation is running on it.' },
@@ -126,15 +162,61 @@ function rawConditions(capacity: CapacityStateInput): string {
   return [one('Prepared', capacity.prepared), one('Healthy', capacity.healthy), one('Available', capacity.available)].join(' · ');
 }
 
+/**
+ * What holds the server, from the Available message the projector writes
+ * ("the holder is <type>", pinned by TestCapacityHeldMessageNamesHolder in
+ * internal/custody). Used only when no allocation record says it.
+ */
 function holderOf(available?: CapacityConditionInput): string | undefined {
-  return available?.message?.match(/holder is (\w+)/)?.[1];
+  return available?.message?.match(/^the holder is (\w+)$/)?.[1];
 }
 
-const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
+/** Why a server cannot be given to a request, or undefined when it can. */
+export type CapacityRefusal = 'bound' | 'deleting' | 'disabled' | 'not-available' | 'reserved' | 'profile';
 
-// A problem the server's evidence shows, from Prepared and then Healthy.
-function evidenceProblem(capacity: CapacityStateInput): Finding | undefined {
+export interface CapacityRequest {
+  /** The consumer project asking. Without one, any reservation refuses. */
+  project?: string;
+  /** Whether the server's hardware fits what is asked for; undefined when that cannot be told. */
+  fits?: boolean;
+}
+
+/** Whether the capacity is reserved for the project, comparing group, kind and name. */
+export function isReservedFor(capacity: Pick<CapacityStateInput, 'reservedFor' | 'reservedForRef'>, project: string): boolean {
+  const ref = capacity.reservedForRef ?? (capacity.reservedFor ? projectRef(capacity.reservedFor) : undefined);
+  return !!ref && sameConsumer(ref, projectRef(project));
+}
+
+/**
+ * Whether Fleet's allocator could give this server to the request, in its
+ * order (internal/allocation/allocator.go, candidate): not named by a live
+ * allocation, not being deleted, allocation Enabled, Available True (which
+ * the projector sets only when the server is commissioned, healthy, unheld,
+ * its Device Active, and its cleaning policy resolved), reserved for nobody
+ * else, and, when the caller can tell, hardware that fits the profile. Pool
+ * and offering selection are the caller's: it passes only capacity in the
+ * pool. A drive the cleaning policy does not cover is not visible here.
+ */
+export function capacityRefusal(capacity: CapacityStateInput, request: CapacityRequest = {}): CapacityRefusal | undefined {
+  if (capacity.machine || capacity.machinePhase) return 'bound';
+  if (capacity.deleting) return 'deleting';
+  if (capacity.allocationPolicy !== 'Enabled') return 'disabled';
+  if (capacity.available?.state !== 'True') return 'not-available';
+  if ((capacity.reservedForRef || capacity.reservedFor) && !(request.project && isReservedFor(capacity, request.project))) return 'reserved';
+  if (request.fits === false) return 'profile';
+  return undefined;
+}
+
+// "The server…" → "the server…"; an acronym ("BMC…") and a name ("Fleet…") keep their case.
+const lowerFirst = (text: string) => (/^[A-Z][a-z]/.test(text) && !/^Fleet\b/.test(text) ? text.charAt(0).toLowerCase() + text.slice(1) : text);
+
+// A problem the server's evidence shows, from Prepared and then Healthy. Stale
+// discovery names its cause when the Device says it, as its Device page does.
+function evidenceProblem(capacity: CapacityStateInput, discovery?: DiscoveryCause): Finding | undefined {
   const { prepared, healthy } = capacity;
+  if (prepared?.state !== 'False' && healthy?.state === 'False' && healthy.reason === 'DiscoveryNotCurrent' && discovery) {
+    return { key: 'unhealthy', reason: discovery.reason, ...(discovery.next && { next: discovery.next }) };
+  }
   if (prepared?.state === 'False') {
     return PREPARED[prepared.reason ?? ''] ?? { key: 'not-ready', reason: `Fleet reports the server is not prepared${prepared.reason ? ` (${prepared.reason})` : ''}.` };
   }
@@ -145,12 +227,13 @@ function evidenceProblem(capacity: CapacityStateInput): Finding | undefined {
 }
 
 /**
- * The server's state in plain words. A Machine bound to the server, or a
- * Held condition naming an allocation, reads In use even when its evidence
- * has gone stale; the stale evidence is the reason's second half and the
- * next step. Otherwise the conditions are read in the order Fleet derives
- * them, so the first unmet one explains the state. Nothing unreported reads
- * as available.
+ * The server's state in plain words. A server an allocation names reads by
+ * the allocation's phase (Active: In use; Releasing: Releasing; Pending:
+ * Allocating), even when its evidence has gone stale; the stale evidence is
+ * the reason's second half and the next step. Without allocation records the
+ * Held condition's holder says it. Otherwise the conditions are read in the
+ * order Fleet derives them, so the first unmet one explains the state.
+ * Nothing unreported reads as available.
  */
 export function capacityState(capacity: CapacityStateInput, context: CapacityStateContext = {}): CapacityStateView {
   const raw = rawConditions(capacity);
@@ -165,13 +248,17 @@ export function capacityState(capacity: CapacityStateInput, context: CapacitySta
   });
   const { prepared, healthy, available } = capacity;
   const holder = available?.state === 'False' && available.reason === 'Held' ? holderOf(available) : undefined;
-  const problem = evidenceProblem(capacity);
+  const problem = evidenceProblem(capacity, context.discovery);
+  const withProblem = (finding: Finding): CapacityStateView =>
+    view(problem ? { ...finding, reason: `${finding.reason.replace(/\.$/, '')}; ${lowerFirst(problem.reason)}`, next: problem.next } : finding);
+  const by = capacity.machine ? `${capacity.machine}${capacity.machineProject ? ` in ${project(capacity.machineProject)}` : ''}` : undefined;
 
-  if (capacity.machine || holder === 'Allocation') {
-    const who = capacity.machine
-      ? `Held by ${capacity.machine}${capacity.machineProject ? ` in ${project(capacity.machineProject)}` : ''}`
-      : capacity.bindingUnknown ? 'Allocated to a Machine; allocations could not be read' : 'Allocated to a Machine';
-    return view({ key: 'in-use', reason: problem ? `${who}; ${lowerFirst(problem.reason)}` : `${who}.`, next: problem?.next });
+  if (by && capacity.machinePhase === 'Releasing') return withProblem({ key: 'releasing', reason: `Being wiped after ${by} was deleted.` });
+  if (by && capacity.machinePhase === 'Pending') return withProblem({ key: 'busy', label: 'Allocating', reason: `Being allocated to ${by}.` });
+  if (by && capacity.machinePhase === 'Active') return withProblem({ key: 'in-use', reason: `Used by ${by}.` });
+  if (by) return withProblem({ key: 'unknown', reason: `An allocation for ${by} names this server; its phase is not reported.` });
+  if (holder === 'Allocation') {
+    return withProblem({ key: 'in-use', reason: capacity.bindingUnknown ? 'Allocated to a Machine; allocations could not be read.' : 'Allocated to a Machine.' });
   }
 
   const reported = [prepared, healthy, available].some((c) => c && (c.state !== 'Unknown' || c.reason));
@@ -180,9 +267,15 @@ export function capacityState(capacity: CapacityStateInput, context: CapacitySta
   if (prepared?.state !== 'True' || healthy?.state !== 'True') return view({ key: 'unknown', reason: 'Fleet has not finished checking this server.' });
 
   if (available?.state === 'True') {
-    if (capacity.allocationPolicy !== undefined && capacity.allocationPolicy !== 'Enabled') return view(AVAILABLE.AllocationDisabled);
-    if (capacity.reservedFor) return view({ key: 'reserved', reason: `Only ${project(capacity.reservedFor)} can allocate this server.` });
-    return view({ key: 'available', reason: 'Ready to allocate.' });
+    const refusal = capacityRefusal(capacity);
+    if (refusal === 'disabled') return view(AVAILABLE.AllocationDisabled);
+    if (refusal === 'deleting') return view({ key: 'retired', label: 'Deleting', reason: 'The capacity record is being deleted.' });
+    if (refusal === 'reserved') {
+      const ref = capacity.reservedForRef;
+      const who = capacity.reservedFor ? project(capacity.reservedFor) : ref ? `${ref.kind} ${ref.name}` : 'one consumer';
+      return view({ key: 'reserved', reason: `Only ${who} can use this server.` });
+    }
+    return view({ key: 'available', reason: 'Free for any project with an offering for its pool.' });
   }
   const reason = available?.reason ?? '';
   if (reason === 'Held') return view(HOLDER[holder ?? ''] ?? { key: 'busy', reason: 'Held by another operation.' });

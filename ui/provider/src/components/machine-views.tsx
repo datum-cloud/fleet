@@ -1,10 +1,12 @@
-import { MachineStateText, MachineTable, ProjectLink, ServerLink, UnreadableText, usePluginBase } from './machine-table';
-import { CapacityStateBadge, StatusBadge } from './status-badge';
-import { capacityState, type CapacityStateView } from '../lib/capacity-state';
-import { capacityHref, customerProjectHref, machineHref, machinesHref } from '../lib/links';
-import { applicableAssignments, type NextStep } from '../lib/machine-state';
+import { MachineStateText, MachineTable, nextHref, ProjectLink, ServerLink, UnreadableText, usePluginBase } from './machine-table';
+import { AssignmentStatusBadge } from './assignment-table';
+import { StrandedMark } from './capacity-table';
+import { CapacityStateBadge, StatePopover } from './state-popover';
+import { capacityState, isReservedFor, projectRef, sameConsumer, type CapacityStateView } from '../lib/capacity-state';
+import { capacityHref, customerProjectHref, machineHref, machinesHref, offeringHref } from '../lib/links';
+import { applicableAssignments, grantFor, MACHINE_REASON, reasonWords, type NextStep } from '../lib/machine-state';
 import { shortAge, type MachineRow, type MachinesView, type ServerRef } from '../lib/machines';
-import { profileRestrictionLabel } from '../lib/offerings';
+import { assignmentStatus, projectHasOfferingFor } from '../lib/offerings';
 import { withBinding } from '../lib/reservation';
 import type { MachineCapacity } from '../types';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@datum-cloud/datum-ui/table';
@@ -33,7 +35,7 @@ function Crumbs({ children }: { children: ReactNode[] }) {
 }
 
 function NextLink({ next, base }: { next: NextStep; base: string }) {
-  const to = next.to === 'offerings' ? `${base}/offerings` : capacityHref(base, next.pool);
+  const to = nextHref(base, next);
   return <Link className="fleet-link fleet-machines-next" to={to} data-testid="fleet-plugin-machine-next">{next.text}</Link>;
 }
 
@@ -57,12 +59,17 @@ function Power({ row }: { row: MachineRow }) {
   if (!observed) return null;
   const intent = row.machine?.spec.powerState;
   const differs = intent !== undefined && intent !== observed;
+  const at = row.powerObservedAt;
   return (
     <Fact label="Power">
-      <span aria-label={differs ? `${observed}, requested ${intent}` : observed}>
-        {observed}
-        {differs && <span className="fleet-state" data-attention="unavailable"> → {intent}</span>}
-      </span>
+      <StatePopover
+        label={<>{observed}{differs && <span className="fleet-state" data-attention="unavailable"> → {intent}</span>}{at && <span className="fleet-muted"> · {shortAge(at)} ago</span>}</>}
+        labelText={differs ? `${observed}, requested ${intent}` : observed}
+        reason={at ? `Read from the server's BMC ${shortAge(at)} ago.` : observed === 'Unknown' ? 'Fleet cannot tell the power state now.' : 'Proven by the last power operation on the server.'}
+        reasonText={at ? `observed ${shortAge(at)} ago` : undefined}
+        detail={at ? [at] : undefined}
+        testId="fleet-plugin-machine-power"
+      />
     </Fact>
   );
 }
@@ -86,7 +93,13 @@ function Conditions({ row }: { row: MachineRow }) {
                   <TableCell>{c.type}</TableCell>
                   <TableCell><span className="fleet-machines-mark" data-status={c.status}>{c.status}</span></TableCell>
                   <TableCell>
-                    <Tooltip message={c.message} hidden={!c.message}><span>{c.reason ?? '—'}</span></Tooltip>
+                    {c.reason ? (
+                      <StatePopover
+                        label={MACHINE_REASON[c.reason]?.label ?? reasonWords(c.reason)}
+                        reason={MACHINE_REASON[c.reason]?.reason ?? c.message ?? reasonWords(c.reason)}
+                        detail={[`${c.reason}${c.message ? `: ${c.message}` : ''}`]}
+                      />
+                    ) : '—'}
                   </TableCell>
                   <TableCell><When iso={c.lastTransitionTime} /></TableCell>
                 </TableRow>
@@ -135,7 +148,7 @@ export function MachineDetail({ view, project, namespace, name }: { view: Machin
         <Fact label="Project"><ProjectLink project={project} label={label} base={base} /></Fact>
         <Fact label="Offering">
           <Tooltip message={row.offering} hidden={row.offering === row.offeringLabel}>
-            <Link className="fleet-link" to={`${base}/offerings`}>{row.offeringLabel}</Link>
+            <Link className="fleet-link" to={offeringHref(base, row.offering)}>{row.offeringLabel}</Link>
           </Tooltip>
         </Fact>
         <Fact label="Profile">{row.profile}</Fact>
@@ -155,6 +168,8 @@ export function MachineDetail({ view, project, namespace, name }: { view: Machin
 interface HeldServer {
   key: string;
   server: ServerRef;
+  /** Reserved for the project, which has no Active offering for its pool. */
+  stranded?: boolean;
   /** The Capacity tab's state, with the Machine bound to the server. */
   state?: CapacityStateView;
   machine?: { namespace: string; name: string };
@@ -165,28 +180,40 @@ function heldServers(view: MachinesView, project: string): HeldServer[] {
   const byKey = new Map<string, HeldServer>();
   const stateOf = (capacity?: MachineCapacity) => capacity && capacityState(withBinding(capacity, view.allocations), { projectLabel: view.projectLabel });
   for (const capacity of view.capacities ?? []) {
-    if (capacity.reservedFor !== project) continue;
+    if (!isReservedFor(capacity, project)) continue;
     const key = `${capacity.namespace ?? ''}/${capacity.name}`;
-    byKey.set(key, { key, server: view.serverFor(capacity), state: stateOf(capacity) });
+    byKey.set(key, { key, server: view.serverFor(capacity), state: stateOf(capacity), stranded: projectHasOfferingFor(capacity, project, view.offerings, view.assignments) === false });
   }
   for (const allocation of view.allocations ?? []) {
-    if (allocation.status?.phase === 'Released' || allocation.spec.consumerRef.name !== project) continue;
+    if (allocation.status?.phase === 'Released' || !sameConsumer(allocation.spec.consumerRef, projectRef(project))) continue;
     const ref = allocation.spec.machineCapacityRef;
     const key = `${ref.namespace}/${ref.name}`;
     const capacity = view.capacities?.find((c) => c.name === ref.name && c.namespace === ref.namespace);
     const existing = byKey.get(key);
-    byKey.set(key, { key, server: existing?.server ?? view.serverFor(capacity, allocation), state: existing?.state ?? stateOf(capacity), machine: allocation.spec.machineRef });
+    byKey.set(key, { ...existing, key, server: existing?.server ?? view.serverFor(capacity, allocation), state: existing?.state ?? stateOf(capacity), machine: allocation.spec.machineRef });
   }
   return [...byKey.values()].sort((a, b) => a.server.label.localeCompare(b.server.label));
 }
 
+/**
+ * One row per offering that applies to the project, with what it grants
+ * now: assignments add up, so a Suspended direct assignment takes nothing
+ * away while an all-projects one is Active.
+ */
 function ProjectOfferings({ view, project }: { view: MachinesView; project: string }) {
+  const base = usePluginBase();
   const rows = useMemo(() => {
     const offerings = new Map((view.offerings ?? []).map((o) => [o.name, o]));
     const names = [...new Set((view.assignments ?? []).map((a) => a.offering))];
     return names
-      .flatMap((name) => applicableAssignments(view.assignments ?? [], name, project).map((assignment) => ({ assignment, offering: offerings.get(name) })))
-      .sort((a, b) => (a.offering?.label ?? a.assignment.offering).localeCompare(b.offering?.label ?? b.assignment.offering));
+      .map((name) => {
+        const offering = offerings.get(name);
+        const applicable = applicableAssignments(view.assignments ?? [], name, project);
+        const grant = offering && grantFor(offering, view.assignments ?? [], project);
+        return { name, offering, applicable, grant };
+      })
+      .filter((row) => row.applicable.length > 0)
+      .sort((a, b) => (a.offering?.label ?? a.name).localeCompare(b.offering?.label ?? b.name));
   }, [view.assignments, view.offerings, project]);
   if (!view.assignments) return <Text as="p" textColor="muted">—</Text>;
   if (rows.length === 0) return <Text as="p" textColor="muted" data-testid="fleet-plugin-project-no-offerings">None</Text>;
@@ -194,30 +221,53 @@ function ProjectOfferings({ view, project }: { view: MachinesView; project: stri
     <div className="fleet-machines-dense">
       <Table aria-label="Offerings" data-testid="fleet-plugin-project-offerings">
         <TableHeader>
-          <TableRow><TableHead>Offering</TableHead><TableHead>Granted to</TableHead><TableHead>State</TableHead><TableHead>Profiles</TableHead></TableRow>
+          <TableRow><TableHead>Offering</TableHead><TableHead>Grants</TableHead><TableHead>Assignments</TableHead></TableRow>
         </TableHeader>
         <TableBody>
-          {rows.map(({ assignment, offering }) => (
-            <TableRow key={assignment.name}>
-              <TableCell>
-                <Tooltip message={assignment.name}><span>{offering?.label ?? assignment.offering}</span></Tooltip>
-              </TableCell>
-              <TableCell>{assignment.audience.kind === 'all' ? 'All consumer projects' : 'This project'}</TableCell>
-              <TableCell><StatusBadge type={assignment.state === 'Active' ? 'success' : 'muted'}>{assignment.state}</StatusBadge></TableCell>
-              <TableCell>
-                {assignment.profiles.mode === 'AllSupported' && offering ? (
-                  <Tooltip message="All the offering's profiles"><span>{offering.allowedProfiles.join(', ') || '—'}</span></Tooltip>
-                ) : (
-                  profileRestrictionLabel(assignment.profiles)
-                )}
-              </TableCell>
-            </TableRow>
-          ))}
+          {rows.map(({ name, offering, applicable, grant }) => {
+            const profiles = grant ? [...grant.profiles].sort() : [];
+            const granted = profiles.length > 0 || !!grant?.custom;
+            const suspended = applicable.filter((a) => a.state === 'Suspended');
+            const union = granted && suspended.length > 0;
+            return (
+              <TableRow key={name}>
+                <TableCell>
+                  <Link className="fleet-link" to={offeringHref(base, name)}>{offering?.label ?? name}</Link>
+                </TableCell>
+                <TableCell>
+                  <StatePopover
+                    label={granted ? [...profiles, ...(grant?.custom ? ['custom profiles'] : [])].join(', ') : 'Nothing'}
+                    attention={granted ? undefined : 'unavailable'}
+                    reason={
+                      !offering ? `No offering is named ${name}.`
+                        : !granted ? 'No Active assignment grants a profile, so the project cannot create Machines from it.'
+                          : union ? `Granted by ${grant!.by.map(scope).join(' and ')}. A Suspended assignment adds nothing and takes nothing away, so the grant stands.`
+                            : `Granted by ${grant!.by.map(scope).join(' and ')}.`
+                    }
+                    testId="fleet-plugin-project-grant"
+                    data={{ union: union ? 'true' : undefined }}
+                  />
+                </TableCell>
+                <TableCell>
+                  <span className="fleet-assignment-list">
+                    {applicable.map((a) => (
+                      <span key={a.name} className="fleet-assignment-item">
+                        <span className="fleet-muted">{scope(a)} · {a.state}</span>{' '}
+                        <AssignmentStatusBadge status={assignmentStatus(a)} testId="fleet-plugin-project-assignment-status" />
+                      </span>
+                    ))}
+                  </span>
+                </TableCell>
+              </TableRow>
+            );
+          })}
         </TableBody>
       </Table>
     </div>
   );
 }
+
+const scope = (a: { audience: { kind: string } }) => (a.audience.kind === 'all' ? 'all consumer projects' : 'this project');
 
 function ProjectServers({ view, project }: { view: MachinesView; project: string }) {
   const base = usePluginBase();
@@ -230,9 +280,14 @@ function ProjectServers({ view, project }: { view: MachinesView; project: string
           <TableRow><TableHead>Server</TableHead><TableHead>State</TableHead><TableHead>Machine</TableHead><TableHead>Pool</TableHead></TableRow>
         </TableHeader>
         <TableBody>
-          {servers.map(({ key, server, state, machine }) => (
+          {servers.map(({ key, server, state, machine, stranded }) => (
             <TableRow key={key}>
-              <TableCell><ServerLink server={server} base={base} /></TableCell>
+              <TableCell>
+                <span className="fleet-name-cell">
+                  <ServerLink server={server} base={base} />
+                  {stranded && <StrandedMark project={view.projectLabel(project)} pool={server.capacity?.pool} />}
+                </span>
+              </TableCell>
               <TableCell>{state ? <CapacityStateBadge state={state} /> : '—'}</TableCell>
               <TableCell>
                 {machine ? <Link className="fleet-link" to={machineHref(base, project, machine.namespace, machine.name)}>{machine.name}</Link> : '—'}

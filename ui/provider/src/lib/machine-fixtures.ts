@@ -5,7 +5,8 @@
 // derives: two running Machines (one on a preview-inventory server, so its
 // Device page shows it), one waiting for capacity, one in a project no
 // assignment grants its offering to, one whose offering is suspended, one
-// asking for a profile the offering lacks, and one unreadable project.
+// asking for a profile that does not exist, one deleted whose release Fleet
+// could not confirm (its allocation Releasing), and one unreadable project.
 
 import { ApiError } from './api';
 import type { AllocationRecord } from './reservation';
@@ -26,9 +27,9 @@ export const fixtureProjectLabel = (name: string) => PROJECT_LABELS[name] ?? nam
 
 const condition = (type: string, status: Condition['status'], reason: string, message: string, lastTransitionTime: string): Condition => ({ type, status, reason, message, lastTransitionTime, observedGeneration: 1 });
 
-function machine(name: string, machineClass: string, profile: string, createdAt: string, conditions: Condition[], extra: Partial<NonNullable<RawMachine['status']>> = {}): RawMachine {
+function machine(name: string, machineClass: string, profile: string, createdAt: string, conditions: Condition[], extra: Partial<NonNullable<RawMachine['status']>> = {}, deletedAt?: string): RawMachine {
   return {
-    metadata: { name, namespace: 'default', generation: 1, creationTimestamp: createdAt },
+    metadata: { name, namespace: 'default', generation: 1, creationTimestamp: createdAt, ...(deletedAt && { deletionTimestamp: deletedAt }) },
     spec: { machineClassRef: { name: machineClass }, machineProfileRef: { name: profile }, locationRef: { name: 'example-location' }, powerState: 'On' },
     status: { phase: 'Pending', conditions, ...extra },
   };
@@ -44,6 +45,12 @@ const MACHINES: Record<string, RawMachine[]> = {
       condition('Bound', 'True', 'MachineAllocationActive', "Device custody names this Machine's allocation.", '2026-11-20T09:00:05Z'),
       condition('Ready', 'True', 'SyntheticHandoffReady', 'The server is handed over.', '2026-11-20T09:20:00Z'),
     ], { phase: 'Ready', power: { state: 'On' } }),
+    machine('old-01', 'standard-metal', 'general-purpose-24c-128g', '2026-11-10T09:00:00Z', [
+      accepted('2026-11-10T09:00:02Z'),
+      condition('RequestResolved', 'True', 'Resolved', 'The profile resolved to exact hardware.', '2026-11-10T09:00:02Z'),
+      condition('Bound', 'True', 'MachineAllocationActive', "Device custody names this Machine's allocation.", '2026-11-10T09:00:05Z'),
+      condition('Ready', 'False', 'ReleaseUnproven', 'Fleet cannot show that nothing ran on this server while it was bound, so it stays allocated until staff resolve it.', '2026-12-03T17:00:00Z'),
+    ], { phase: 'Ready', power: { state: 'Off' } }, '2026-12-03T16:59:00Z'),
     machine('batch-01', 'gpu-metal', 'general-purpose-24c-128g', '2026-12-01T14:00:00Z', [
       accepted('2026-12-01T14:00:01Z'),
       condition('Bound', 'False', 'InsufficientCapacity', 'No matching machine is currently available.', '2026-12-01T14:00:01Z'),
@@ -60,6 +67,7 @@ const MACHINES: Record<string, RawMachine[]> = {
       condition('Accepted', 'False', 'AccessNotGranted', 'No active assignment grants this class to the project.', '2026-12-02T08:30:01Z'),
     ]),
     machine('cache-01', 'standard-metal', 'memory-heavy-48c-512g', '2026-12-03T11:00:00Z', [
+      condition('RequestResolved', 'False', 'ProfileNotFound', 'MachineProfile "memory-heavy-48c-512g" was not found.', '2026-12-03T11:00:01Z'),
       condition('Bound', 'False', 'MachineProfilePending', 'machineprofiles "memory-heavy-48c-512g" not found', '2026-12-03T11:00:01Z'),
     ]),
   ],
@@ -77,7 +85,7 @@ export function fixtureProjectMachines(project: string): RawMachine[] {
 }
 
 // deviceUID is the Device incarnation label Fleet stamps when the capacity records one (its registration annotation).
-const allocation = (machine: string, project: string, capacity: { namespace: string; name: string }, device: string, createdAt: string, deviceUID?: string): AllocationRecord => ({
+const allocation = (machine: string, project: string, capacity: { namespace: string; name: string }, device: string, createdAt: string, deviceUID?: string, phase = 'Active'): AllocationRecord => ({
   metadata: { name: `allocation-${machine}`, creationTimestamp: createdAt, ...(deviceUID && { labels: { 'fleet.datumapis.com/device-uid': deviceUID } }) },
   spec: {
     consumerRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: project },
@@ -85,11 +93,17 @@ const allocation = (machine: string, project: string, capacity: { namespace: str
     deviceRef: { name: device },
     machineRef: { namespace: 'default', name: machine },
   },
-  status: { phase: 'Bound' },
+  status: { phase },
 });
 
-/** The provider's MachineAllocations: one per running Machine, naming the capacity in fixtures.ts that the Capacity tab shows in use. */
+/**
+ * The provider's MachineAllocations, in its phases (Pending, Active,
+ * Releasing, Released): one Active per running Machine, naming the capacity
+ * in fixtures.ts that the Capacity tab shows in use, and one Releasing for
+ * the deleted old-01, on the server the Capacity tab shows being wiped.
+ */
 export const FIXTURE_ALLOCATIONS: AllocationRecord[] = [
   allocation('web-01', 'example-project-alpha', { namespace: 'default', name: 'device-synthetic-example-srv-a01-01' }, 'example-srv-a01-01', '2026-11-20T09:00:04Z', 'synthetic-example-srv-a01-01'),
   allocation('app-01', 'example-project-bravo', { namespace: 'fleet-provider', name: 'central1-baremetal-02' }, 'synthetic-device-central-02', '2026-11-24T10:00:03Z'),
+  allocation('old-01', 'example-project-alpha', { namespace: 'fleet-provider', name: 'central1-baremetal-08' }, 'synthetic-device-central-08', '2026-11-10T09:00:04Z', undefined, 'Releasing'),
 ];
