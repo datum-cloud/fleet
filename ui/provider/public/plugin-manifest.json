@@ -78,6 +78,8 @@
       "properties": {
         "id": "metal-project-machines",
         "path": "",
+        "label": "Machines",
+        "icon": "server",
         "component": { "$codeRef": "ProjectMachines" }
       }
     },

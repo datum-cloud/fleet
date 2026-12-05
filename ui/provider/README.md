@@ -90,7 +90,8 @@ Operations in the navigation. The page has these tabs:
 - **On a customer project's page** the plugin adds two `portal.page/project`
   pages, mounted at `/customers/projects/<project>/plugins/<slug>/`: the
   project view above (index path `""`, `ProjectMachines`) and one Machine
-  (`<namespace>/<machine>`, `ProjectMachineDetail`). The project comes from the
+  (`<namespace>/<machine>`, `ProjectMachineDetail`). The index page's `label`
+  and `icon` name its entry in the project's sidebar. The project comes from the
   route; the host shows its header, so there are no Bare Metal tabs, project
   title or project filter. They read only that project's Machines; Machine
   rows open the project-scoped detail, while servers, pools and offerings link

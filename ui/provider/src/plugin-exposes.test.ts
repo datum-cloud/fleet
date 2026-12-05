@@ -25,7 +25,7 @@ describe('plugin container', () => {
   it("mounts the Machines pages on a customer project's page", () => {
     const pages = manifest.extensions.filter((extension) => extension.type === 'portal.page/project').map((extension) => extension.properties);
     expect(pages).toEqual([
-      { id: 'metal-project-machines', path: '', component: { $codeRef: 'ProjectMachines' } },
+      { id: 'metal-project-machines', path: '', label: 'Machines', icon: 'server', component: { $codeRef: 'ProjectMachines' } },
       { id: 'metal-project-machine-detail', path: ':namespace/:machineName', component: { $codeRef: 'ProjectMachineDetail' } },
     ]);
     expect(exposed.ProjectMachines).toBe('./src/pages/project-machines.tsx');
