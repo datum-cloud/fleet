@@ -16,7 +16,7 @@ import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { useInventoryRead } from './inventory-read';
 import { allocationRecords, withBinding } from './reservation';
 import { inOfferingPool } from './offerings';
-import { discoveryProblem } from './device-discovery';
+import { discoveryCause } from './device-discovery';
 import { readFailure } from './failure';
 
 export { isServer, readFailure };
@@ -46,7 +46,8 @@ export function capacityUsage(capacity: MachineCapacity, context: CapacityStateC
   return { key: state.key, label: state.label, tone: CAPACITY_TONE_BADGE[state.tone], reason: state.reason, next: state.next, raw: state.raw, state };
 }
 
-export const NOT_CAPACITY: Usage = { key: 'not-capacity', label: 'Not registered as capacity', tone: 'muted', reason: 'Not registered as capacity, so it cannot be sold.' };
+/** The badge is short, as it repeats down the Devices list; its popover says it in full, with why. */
+export const NOT_CAPACITY: Usage = { key: 'not-capacity', label: 'Not capacity', tone: 'muted', reason: 'Not registered as capacity, so it cannot be sold.' };
 
 /** A server that is not capacity, with what stands between it and registration. */
 export function notCapacity(steps: RegistrationStep[]): Usage {
@@ -61,7 +62,7 @@ export type UsageFilter = 'servers' | UsageKey;
 export const USAGE_FILTERS: { value: UsageFilter; label: string }[] = [
   { value: 'servers', label: 'All servers' },
   ...CAPACITY_STATE_ORDER.map(key => ({ value: key, label: CAPACITY_STATE_LABEL[key] })),
-  { value: 'not-capacity', label: NOT_CAPACITY.label },
+  { value: 'not-capacity', label: 'Not registered as capacity' },
 ];
 
 export function matchesUsage(usage: Usage | undefined, filter: string): boolean {
@@ -200,7 +201,7 @@ export function deviceUsage(device: Device, read: Pick<DeviceCapacityRead, 'byDe
   const [capacity] = capacities;
   // Admission allows one capacity per Device; more than one is a record problem, not a state.
   if (capacities.length > 1) return { kind: 'capacity', capacity, usage: { key: 'unknown', label: CAPACITY_STATE_LABEL.unknown, tone: 'warning', reason: `${capacities.length} MachineCapacities name this Device: ${capacities.map(item => item.name).join(', ')}` } };
-  return { kind: 'capacity', capacity, usage: capacityUsage(capacity, { ...context, discovery: context.discovery ?? discoveryProblem(device) }) };
+  return { kind: 'capacity', capacity, usage: capacityUsage(capacity, { ...context, discovery: context.discovery ?? discoveryCause(device) }) };
 }
 
 /** The usage the list's badge and filter use: undefined for a non-server, or while unread. */

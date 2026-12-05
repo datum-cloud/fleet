@@ -21,7 +21,11 @@ import type { DeviceUsage } from '../lib/device-capacity';
 
 export type Attention = 'conflict' | 'unavailable';
 /** A state the cell explains on tap, click or Enter: the reason, the next step and the raw conditions. */
-export interface CellExplain { reason: string; next?: string; detail?: string[] }
+export interface CellExplain { reason: string; next?: string; detail?: string[];
+  /** The next step is done on this Device's page: on its Hardware & management tab when `tab` says so. */
+  nextOn?: { namespace: string; name: string; tab?: 'hardware' };
+  /** A held server whose evidence has a problem: a warning mark after the badge. */
+  warning?: boolean }
 export interface Cell { text: string; to?: string; title?: string; attention?: Attention; numeric?: boolean; muted?: boolean; badge?: BadgeType; explain?: CellExplain;
   /** Shown while a read answers; it alone does not bring an optional column into view. */
   pending?: boolean }
@@ -79,13 +83,18 @@ export function powerFeedCell(device: Device, inventory: Inventory): Cell | unde
   return { text: [...feeds, ...(unknownPsus.length ? ['—'] : [])].join(' + '), title: [classified && FEED_CLASS_WORDS[classified.class], ...unknownPsus].filter(Boolean).join('\n') || undefined };
 }
 
-/** The Capacity cell: a state badge for a server, empty for anything else and while capacity is read. */
-export function capacityCell(usage: DeviceUsage | undefined): Cell | undefined {
+/**
+ * The Capacity cell: a state badge for a server, empty for anything else and
+ * while capacity is read. A next step is done on the Device's own page: a
+ * capacity state's on its Hardware & management tab, registration on the page.
+ */
+export function capacityCell(usage: DeviceUsage | undefined, device?: { namespace: string; name: string }): Cell | undefined {
   if (!usage) return undefined;
   if (usage.kind === 'pending') return { text: 'Checking', muted: true, title: 'Capacity is still loading.', pending: true };
   if (usage.kind === 'unreadable') return unrecorded(`Capacity unreadable · ${usage.reason}`);
-  const { label, reason, next, raw, tone } = usage.usage;
-  return { text: label, title: reason, badge: tone, explain: { reason: reason ?? label, next, detail: raw ? [raw] : undefined } };
+  const { label, reason, next, raw, tone, state } = usage.usage;
+  const nextOn = next && device ? { ...device, ...(state && { tab: 'hardware' as const }) } : undefined;
+  return { text: label, title: reason, badge: tone, explain: { reason: reason ?? label, next, detail: raw ? [raw] : undefined, ...(nextOn && { nextOn }), ...(state?.warning && { warning: true }) } };
 }
 
 export function directoryRows(entries: Entry[], inventory: Inventory, telemetry: TelemetryContextValue, usage?: (device: Device) => DeviceUsage | undefined): Map<Entry, DirectoryRow> {
@@ -173,7 +182,7 @@ export function directoryRows(entries: Entry[], inventory: Inventory, telemetry:
         row.cells.Serial = device.spec.identity.serial ? { text: device.spec.identity.serial, numeric: true } : device.spec.identity.unidentified ? { text: 'None', title: device.spec.identity.unidentifiedReason ?? 'No hardware identity' } : undefined;
         row.cells['Asset tag'] = device.spec.assetTag ? { text: device.spec.assetTag, numeric: true } : undefined;
         row.cells['Power feed'] = powerFeedCell(device, inventory);
-        row.cells.Capacity = capacityCell(usage?.(device));
+        row.cells.Capacity = capacityCell(usage?.(device), { namespace: device.metadata.namespace ?? 'default', name: device.metadata.name });
         if (device.spec.lifecycle && device.spec.lifecycle !== 'Active') row.note = { text: device.spec.lifecycle, title: `Lifecycle: ${device.spec.lifecycle}` };
         const placement = projected?.placement;
         // Location order, as in the elevation: facility, rack, then top of rack first; unplaced last.

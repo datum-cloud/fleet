@@ -124,12 +124,13 @@ function delivered(
 ): AssignmentStatus {
   const { revoked, published, delivery } = assignment;
   if (revoked.state === 'True') {
-    if (revoked.reason === 'Suspended') return { type: 'muted', label: 'Suspended', reason: why(revoked), raw: raw('Revoked', revoked) };
+    // Plain words for what a suspension does; the condition as Fleet wrote it is the raw line.
+    if (revoked.reason === 'Suspended') return { type: 'muted', label: 'Suspended', reason: 'No new Machines; running ones keep going.', raw: raw('Revoked', revoked) };
     return { type: 'warning', label: not(revoked), reason: why(revoked), raw: raw('Revoked', revoked) };
   }
   if (published.state === 'True') {
     const label = !delivery ? 'Published' : delivery.published === delivery.eligible ? `Published to ${projectCount(delivery.eligible)}` : `Published to ${delivery.published} of ${projectCount(delivery.eligible)}`;
-    return { type: 'success', label, reason: why(published), raw: raw('Published', published) };
+    return { type: 'success', label, reason: delivery ? `Live in ${projectCount(delivery.published)}.` : why(published), raw: raw('Published', published) };
   }
   if (published.state === 'False') {
     const detail = { reason: why(published), raw: raw('Published', published) };

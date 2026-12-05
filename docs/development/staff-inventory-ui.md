@@ -1045,7 +1045,9 @@ provider project, same queries and 10-second refresh), matched to the Device by
   (`capacityState`): Available, Reserved, Allocating, In use, Releasing, Busy
   (or In service), Disabled, Retired, Not ready, Unhealthy or Unknown. The
   badge is a button that opens a popover, by tap, click or keyboard, with the
-  reason, the next step and the conditions as Fleet wrote them, with projects
+  reason, the next step (a hardware step links to the Hardware tab) and,
+  behind a closed Details disclosure, the conditions as Fleet wrote them
+  without lines that repeat the reason, with projects
   by their "organization / project" labels. The same server reads the same
   words here and on the Capacity tab.
 - **Pool, Reserved for, Machine, Offerings.** The pool links to the Capacity
@@ -1053,8 +1055,8 @@ provider project, same queries and 10-second refresh), matched to the Device by
   Machines views, and each offering links to that offering. Offerings are those whose capacity selector names the
   capacity's namespace and pool; one whose selector narrows further says so in
   its tooltip.
-- **Not registered as capacity.** A server no MachineCapacity names reads
-  "Not registered as capacity".
+- **Not capacity.** A server no MachineCapacity names reads "Not capacity";
+  the Capacity filter's option for it is "Not registered as capacity".
   When the registration form's own check (`ineligibleReason`) passes, the strip
   offers **Register capacity**, which opens the registration form with this
   Device preselected from the form's own fresh read. Otherwise it lists what to
@@ -1580,8 +1582,14 @@ state come first. State comes from `capacityState()` in
 | Available | Available=True, and nothing above applies |
 | Busy, In service, Unhealthy, Not ready, Retired | Available=False by its reason or holder |
 
-The state opens a popover with the reason, the next step and the raw
-conditions; the accessible name carries the reason. The name links to the
+The state opens a popover with the reason, the next step and, behind a closed
+Details disclosure, the raw conditions that do not repeat the reason; the
+accessible name carries the reason. An In use server whose capacity reports a
+fault keeps "In use" with a warning mark, and its reason is the cause read
+the way the Device page reads it (identity check, BMC read age against the
+2 h limit, recorded key). A next step links to the Device's Hardware tab. On
+a phone the pinned name column wraps instead of truncating, and the row menu
+stays beside the name. Disabled menu items show only the blocking clause. The name links to the
 Device when the capacity is in the inventory namespace (`default`); otherwise
 an info button says why it is not a link. `?namespace=…&pool=…` filters the
 list to one pool, with a "Show all" link.

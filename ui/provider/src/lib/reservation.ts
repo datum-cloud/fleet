@@ -184,20 +184,23 @@ export interface CapacityActions {
   delete?: ActionState;
 }
 
-const BUSY_FOR_DELETE = new Set(['in-use', 'busy', 'releasing']);
+// Why a busy server cannot be deleted, in a clause: the menu shows it under the disabled item.
+const BUSY_FOR_DELETE: Partial<Record<CapacityStateView['key'], string>> = { 'in-use': 'A Machine uses it', busy: 'Fleet is working on it', releasing: 'Being wiped' };
 
 export function capacityActions(
   capacity: Pick<MachineCapacity, 'reservedFor' | 'reservedForRef' | 'machine' | 'bindingUnknown' | 'registrationProtected'>,
   state: Pick<CapacityStateView, 'key' | 'label' | 'reason'>
 ): CapacityActions {
-  const why = `${state.label}: ${state.reason}`;
+  // Only the clause that blocks the action: the state's own reason is in its popover.
+  const why = state.label;
   const reserved = !!(capacity.reservedFor || capacity.reservedForRef);
   const actions: CapacityActions = reserved
     ? { change: state.key === 'reserved' ? {} : { reason: why }, release: {} }
     : { reserve: state.key === 'available' ? {} : { reason: why } };
   if (!capacity.registrationProtected) {
     // Busy states block deletion here; Fleet's own lifecycle fences still guard a delete the list could not see coming.
-    actions.delete = BUSY_FOR_DELETE.has(state.key) ? { reason: `${why} Delete it once no Machine uses it.` } : {};
+    const busy = BUSY_FOR_DELETE[state.key];
+    actions.delete = busy ? { reason: state.label === 'Allocating' ? 'Being allocated' : busy } : {};
   }
   return actions;
 }

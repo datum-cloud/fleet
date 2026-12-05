@@ -761,7 +761,8 @@
 .fleet-inventory .inventory-list-table th:first-child,.fleet-inventory .inventory-list-table td:first-child { position:sticky; left:0; z-index:1; background:var(--card); }
 /* The Devices list's header cells are sticky to the top with their own colour; the name header keeps both. */
 .fleet-inventory .inventory-list-table th:first-child { z-index:11; background:var(--table-header-background, var(--card)); }
+/* On a phone the pinned name wraps instead of truncating, so every name reads in full. */
 @media (max-width:640px) {
   .fleet-table th:first-child,.fleet-table td:first-child,.fleet-machines-dense th:first-child,.fleet-machines-dense td:first-child,
-  .fleet-inventory .inventory-list-table th:first-child,.fleet-inventory .inventory-list-table td:first-child { max-width:44vw; overflow:hidden; text-overflow:ellipsis; box-shadow:inset -1px 0 var(--border); }
+  .fleet-inventory .inventory-list-table th:first-child,.fleet-inventory .inventory-list-table td:first-child { max-width:44vw; white-space:normal; overflow-wrap:anywhere; box-shadow:inset -1px 0 var(--border); }
 }

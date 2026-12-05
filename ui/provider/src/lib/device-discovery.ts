@@ -70,10 +70,62 @@ export function discoveryProblem(device: Device): DiscoveryProblem | undefined {
 }
 
 /**
- * The one header chip: the first failing condition in discovery order, else
- * the first unknown one, else "BMC ✓". Undefined before discovery has run.
+ * How old discovery may be for Fleet to count it current: custody's
+ * DefaultDiscoveryMaxAge (internal/custody/coordinator.go), twice BMC
+ * discovery's default interval. A deployment may configure another age.
  */
-export function bmcChip(device: Device): { label: string; tone: Tone; reason: string } | undefined {
+export const DISCOVERY_MAX_AGE_MS = 2 * 3_600_000;
+
+const ageWords = (ms: number) => ms < 3_600_000 ? `${Math.max(1, Math.round(ms / 60_000))} min` : ms < 2 * 86_400_000 ? `${Math.floor(ms / 3_600_000)} h` : `${Math.floor(ms / 86_400_000)} d`;
+
+/**
+ * Why discovery that did not fail is still not current, by the rule Fleet's
+ * capacity projector applies (DiscoveryCurrent in
+ * internal/custody/coordinator.go): identity matched at the current
+ * generation, a hardware read within DISCOVERY_MAX_AGE_MS, and the BMC key
+ * recorded at the current endpoint. Undefined when it is current.
+ */
+export function discoveryStale(device: Device, now = Date.now()): DiscoveryProblem | undefined {
+  if (!device.spec.bmc?.endpoint || !device.spec.identity.systemUUID) {
+    return { label: 'BMC not recorded', reason: 'The Device records no BMC endpoint or system UUID.', next: 'Record its BMC endpoint and system UUID' };
+  }
+  const matched = find(device, 'IdentityMatched');
+  const generation = device.metadata.generation;
+  if (matched?.status !== 'True' || (generation !== undefined && matched.observedGeneration !== undefined && matched.observedGeneration !== generation)) {
+    return { label: 'Identity not checked', reason: 'Discovery has not matched the hardware to this version of the record.', next: 'Retry discovery' };
+  }
+  const read = device.status?.discovery?.inventory;
+  const at = Date.parse(read?.observedAt ?? '');
+  if (!read || !Number.isFinite(at)) return { label: 'BMC not read', reason: 'Fleet has no hardware read from the management controller.', next: 'Retry discovery' };
+  if (now - at > DISCOVERY_MAX_AGE_MS) {
+    return { label: `BMC read ${ageWords(now - at)} ago`, reason: `The last hardware read was ${ageWords(now - at)} ago; Fleet needs one from the last ${ageWords(DISCOVERY_MAX_AGE_MS)}.`, next: 'Retry discovery' };
+  }
+  const tls = device.status?.discovery?.tls;
+  if (!tls?.publicKeySHA256 || tls.endpoint !== device.spec.bmc.endpoint) {
+    return { label: 'BMC key not recorded', reason: 'Discovery has not recorded the BMC key at the current endpoint.', next: 'Retry discovery' };
+  }
+  return undefined;
+}
+
+/**
+ * Why a server's discovery evidence is not current, read from its Device as
+ * the Device page reads it: the failing condition, else why the evidence is
+ * stale. When the Device shows current evidence, Fleet's capacity check has
+ * not caught up with it yet, which nothing on the server fixes.
+ */
+export function discoveryCause(device: Device, now = Date.now()): { label: string; reason: string; next?: string } {
+  const problem = discoveryProblem(device) ?? discoveryStale(device, now);
+  if (problem) return problem;
+  const at = Date.parse(device.status?.discovery?.inventory?.observedAt ?? '');
+  return { label: 'Check pending', reason: `The Device's hardware read is current (${ageWords(Math.max(0, now - at))} ago), but Fleet's capacity check still reports it old.` };
+}
+
+/**
+ * The one header chip: the first failing condition in discovery order, else
+ * the first unknown one, else stale evidence by Fleet's rule, else "BMC ✓".
+ * Undefined before discovery has run.
+ */
+export function bmcChip(device: Device, now = Date.now()): { label: string; tone: Tone; reason: string } | undefined {
   if (!discovered(device)) return undefined;
   const chips = conditionChips(device);
   const failed = chips.find(chip => chip.tone === 'danger');
@@ -81,6 +133,8 @@ export function bmcChip(device: Device): { label: string; tone: Tone; reason: st
   if (failed && problem) return { label: problem.label, tone: 'danger', reason: `${problem.reason} Next: ${problem.next}.\n${failed.reason}` };
   const unknown = chips.find(chip => chip.tone === 'warning');
   if (unknown) return { label: 'BMC ?', tone: 'warning', reason: unknown.reason };
+  const stale = discoveryStale(device, now);
+  if (stale) return { label: stale.label, tone: 'warning', reason: `${stale.reason} Next: ${stale.next}.` };
   return { label: 'BMC ✓', tone: undefined, reason: chips.map(chip => chip.reason).join('\n') };
 }
 

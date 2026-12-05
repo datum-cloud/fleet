@@ -14,6 +14,7 @@ import { capacityHref, machineHref, offeringHref, projectHref } from '../lib/lin
 import { useProjectLabels } from '../lib/reservation';
 import { selectsBeyondPool, type MachineCapacity } from '../types';
 import { CreateCapacityDialog } from './create-capacity-dialog';
+import { useTabHref } from './inventory-record-layout';
 import { CapacityStateBadge, StatePopover } from './state-popover';
 
 /** The plugin's mount path, `/plugins/<slug>`, from the current address. */
@@ -31,9 +32,14 @@ function Reasoned({ text, reason, className }: { text: ReactNode; reason?: strin
   return <span className={className}>{text}<StatePopover label={<Info size={13} aria-hidden="true" />} labelText="Why" reason={reason} /></span>;
 }
 
-/** The Capacity tab's own state badge for capacity; a server not registered as capacity gets a badge of its own. */
+/**
+ * The Capacity tab's own state badge for capacity, whose next step opens this
+ * page's Hardware & management tab; a server not registered as capacity gets
+ * a badge of its own.
+ */
 export function UsageBadge({ usage }: { usage: Usage }) {
-  if (usage.state) return <span className="inventory-usage-badge"><CapacityStateBadge state={usage.state} /></span>;
+  const tabHref = useTabHref();
+  if (usage.state) return <span className="inventory-usage-badge"><CapacityStateBadge state={usage.state} nextTo={usage.state.next ? tabHref('hardware') : undefined} /></span>;
   return (
     <span className="inventory-usage-badge">
       <StatePopover label={usage.label} badge={usage.tone} reason={usage.reason ?? usage.label} next={usage.next ? { text: usage.next } : undefined} testId="fleet-plugin-usage-state" data={{ state: usage.key }} />

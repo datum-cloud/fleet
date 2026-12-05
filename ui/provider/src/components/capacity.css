@@ -41,6 +41,10 @@
 .fleet-state-popover { display:flex; flex-direction:column; gap:6px; max-width:min(340px, calc(100vw - 24px)); font-size:13px; }
 .fleet-state-popover p { margin:0; }
 .fleet-state-popover .fleet-state-next { font-weight:500; }
+.fleet-state-warning { flex:none; margin-left:4px; color:var(--warning, #b45309); }
+.fleet-state-details > summary { cursor:pointer; font-size:12px; color:var(--muted-foreground); width:fit-content; padding:3px 0; }
+.fleet-state-details > summary:focus-visible { outline:2px solid var(--ring); outline-offset:2px; border-radius:2px; }
+@media (pointer:coarse), (max-width:640px) { .fleet-state-details > summary { padding:13px 0; } }
 .fleet-state-popover ul.fleet-state-raw { margin:2px 0 0; padding:0; list-style:none; display:flex; flex-direction:column; gap:1px; overflow-wrap:anywhere; }
 /* Touch: every control that opens something is at least 44 px tall. */
 @media (pointer:coarse), (max-width:640px) {
@@ -59,7 +63,7 @@
 .fleet-row-menu-item.fleet-row-menu-item[data-disabled] { opacity:1; color:var(--muted-foreground); }
 @media (pointer:coarse), (max-width:640px) { .fleet-row-menu-item { min-height:44px; justify-content:center; } }
 .fleet-name-cell { display:flex; align-items:center; justify-content:space-between; gap:6px; min-width:0; }
-.fleet-name-cell > :first-child { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.fleet-name-cell > :first-child { min-width:0; overflow-wrap:anywhere; }
 .fleet-no-link { display:inline-flex; align-items:center; margin-left:4px; color:var(--muted-foreground); vertical-align:middle; }
 .fleet-result { display:flex; align-items:center; gap:8px; margin:0; padding:6px 10px; border:1px solid var(--border); border-radius:6px; font-size:13px; width:fit-content; max-width:100%; }
 .fleet-result[data-tone="failure"] { border-color:var(--destructive); color:var(--destructive); }

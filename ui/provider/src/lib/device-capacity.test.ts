@@ -156,7 +156,12 @@ describe('filters, offerings and failures', () => {
 describe('list cells', () => {
   it('shows capacity as a badge, and unreadable capacity as a muted dash with the reason', () => {
     expect(capacityCell(usage(FIXTURE_NAMES.unhealthyServer))).toMatchObject({ text: 'Unhealthy', badge: 'danger', explain: { reason: expect.any(String) } });
-    expect(capacityCell(usage(FIXTURE_NAMES.registrableServer))).toMatchObject({ text: 'Not registered as capacity', badge: 'muted', explain: { reason: 'Not registered as capacity, so it cannot be sold.', next: 'Register capacity' } });
+    // The repeated badge is short; its popover says it in full.
+    expect(capacityCell(usage(FIXTURE_NAMES.registrableServer))).toMatchObject({ text: 'Not capacity', badge: 'muted', explain: { reason: 'Not registered as capacity, so it cannot be sold.', next: 'Register capacity' } });
+    // A next step is done on the Device's page: a capacity state's on its Hardware & management tab.
+    const device = { namespace: 'default', name: FIXTURE_NAMES.unhealthyServer };
+    expect(capacityCell(usage(FIXTURE_NAMES.unhealthyServer), device)?.explain?.nextOn).toEqual({ ...device, tab: 'hardware' });
+    expect(capacityCell(usage(FIXTURE_NAMES.registrableServer), { namespace: 'default', name: FIXTURE_NAMES.registrableServer })?.explain?.nextOn).toEqual({ namespace: 'default', name: FIXTURE_NAMES.registrableServer });
     expect(capacityCell({ kind: 'unreadable', denied: true, reason: 'Permission denied (403)' })).toEqual({ text: '—', muted: true, title: 'Capacity unreadable · Permission denied (403)' });
     expect(capacityCell({ kind: 'pending' })).toEqual({ text: 'Checking', muted: true, title: 'Capacity is still loading.', pending: true });
     expect(capacityCell(undefined)).toBeUndefined();

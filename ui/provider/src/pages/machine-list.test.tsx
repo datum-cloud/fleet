@@ -180,11 +180,14 @@ describe('MachineList', () => {
     expect(within(web).getByTestId('fleet-plugin-machine-state')).toHaveAccessibleName('Running: Bound to its server and handed over.');
     expect(table).not.toHaveTextContent('SyntheticHandoffReady');
     fireEvent.click(within(web).getByTestId('fleet-plugin-machine-state'));
-    expect(await screen.findByTestId('fleet-plugin-machine-state-popover')).toHaveTextContent('Ready True · SyntheticHandoffReady');
+    const popover = await screen.findByTestId('fleet-plugin-machine-state-popover');
+    // Plain names first; the conditions are folded behind a closed Details.
+    expect(popover).toHaveTextContent('Ready: True · SyntheticHandoffReady');
+    expect(popover.querySelector('details')).not.toHaveAttribute('open');
 
     expect(within(machineRow(table, 'batch-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Waiting for capacity · no servers in pool');
     expect(within(machineRow(table, 'db-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('No offering assigned to this project');
-    expect(within(machineRow(table, 'cache-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Profile does not exist');
+    expect(within(machineRow(table, 'cache-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Profile not found');
     expect(within(machineRow(table, 'render-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Offering suspended');
     expect(within(machineRow(table, 'old-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Release not confirmed');
 
@@ -193,6 +196,13 @@ describe('MachineList', () => {
     expect(within(delta).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Unreadable');
     expect(within(delta).getByTestId('fleet-plugin-machine-state')).toHaveAccessibleName(/Permission denied \(403\)/);
     expect(within(delta).getByTestId('fleet-plugin-machine-state')).not.toHaveAccessibleName(/forbidden/);
+  });
+
+  it('puts State right after Machine, so a phone reads it without scrolling', async () => {
+    renderPage();
+    const table = await screen.findByTestId('fleet-plugin-machine-table');
+    const headers = within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim());
+    expect(headers.slice(0, 3)).toEqual([expect.stringMatching(/^Machine/), expect.stringMatching(/^State/), expect.stringMatching(/^Project/)]);
   });
 
   it('searches by Machine, project and organization', async () => {
@@ -262,16 +272,17 @@ describe('Machine detail', () => {
     expect(within(facts).getByRole('link', { name: 'Example DC1 metal' })).toHaveAttribute('href', `${BASE}/offerings?offering=example-dc1-metal`);
     await waitFor(() => expect(within(facts).getByRole('link', { name: 'Example Org / Alpha' })).toHaveAttribute('href', `${MACHINES}?project=example-project-alpha`));
     const conditions = within(detail).getByTestId('fleet-plugin-machine-conditions');
-    expect(within(conditions).getAllByRole('row').map((r) => r.querySelector('td')?.textContent).filter(Boolean)).toEqual(['Ready', 'Bound', 'Accepted', 'RequestResolved']);
+    // Plain names; the types as Fleet wrote them are in each reason's Details.
+    expect(within(conditions).getAllByRole('row').map((r) => r.querySelector('td')?.textContent).filter(Boolean)).toEqual(['Ready', 'Bound to a server', 'Accepted', 'Request resolved']);
   });
 
   it('says what to do next for a Machine waiting on an empty pool', async () => {
     renderPage(`${MACHINES}?project=example-project-alpha&namespace=default&machine=batch-01`);
     const detail = await screen.findByTestId('fleet-plugin-machine-detail');
     await waitFor(() => expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Waiting for capacity · no servers in pool'));
-    expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveAccessibleName('Waiting for capacity · no servers in pool: No server is registered in gpu-metal.');
-    // Registration writes capacity in the inventory namespace only, so nothing here adds a server to this pool.
-    expect(within(detail).queryByTestId('fleet-plugin-machine-next')).toBeNull();
+    expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveAccessibleName('Waiting for capacity · no servers in pool: No server is registered in gpu-metal. Next: Servers not registered as capacity');
+    // The next step goes somewhere real: the Devices list narrowed to servers not registered as capacity.
+    expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveAttribute('href', `${BASE}/inventory?kind=Device&capacity=not-capacity`);
     expect(within(detail).queryByText('Power')).toBeNull();
   });
 
@@ -287,9 +298,14 @@ describe('Machine detail', () => {
     const detail = await screen.findByTestId('fleet-plugin-machine-detail');
     await waitFor(() => expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveTextContent('Open Profiles'));
     expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveAttribute('href', `${BASE}/profiles`);
-    // Conditions read in plain words first, as Fleet wrote them second.
+    // The conditions agree with the state: the profile is not found, never "not published yet".
+    expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^Profile not found$/);
     const conditions = within(detail).getByTestId('fleet-plugin-machine-conditions');
-    expect(within(conditions).getByRole('button', { name: /^Profile not published yet: / })).toBeInTheDocument();
+    const [reason] = within(conditions).getAllByRole('button', { name: /^Profile not found: / });
+    expect(detail).not.toHaveTextContent('not published yet');
+    fireEvent.click(reason);
+    // The raw type and reason are only in Details.
+    expect(await screen.findByRole('dialog', { name: 'Profile not found' })).toHaveTextContent(/^No MachineProfile is named memory-heavy-48c-512g\.Details(RequestResolved False · ProfileNotFound|Bound False · MachineProfilePending)/);
   });
 
   it('reads a deleted Machine whose release is unproven as release not confirmed', async () => {
@@ -297,6 +313,18 @@ describe('Machine detail', () => {
     const detail = await screen.findByTestId('fleet-plugin-machine-detail');
     await waitFor(() => expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^Release not confirmed$/));
     expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveAttribute('data-kind', 'ReleaseUnproven');
+    // The next step opens the server it holds.
+    expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveTextContent('Open central1-baremetal-08');
+    expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveAttribute('href', `${BASE}?pool=central-metal`);
+    // A power transition with no observed time says so.
+    const power = within(detail).getByTestId('fleet-plugin-machine-power');
+    expect(power).toHaveTextContent(/^Off → On$/);
+    expect(power).toHaveAccessibleName('Off, requested On: Off, time not reported; On requested.');
+    // The Ready reason's popover does not repeat its own sentence as a raw line.
+    const conditions = within(detail).getByTestId('fleet-plugin-machine-conditions');
+    fireEvent.click(within(conditions).getByRole('button', { name: /^Release unproven: / }));
+    const reason = await screen.findByRole('dialog', { name: 'Release unproven' });
+    expect(within(reason).getByRole('list', { name: 'As Fleet reports it' })).toHaveTextContent(/^Ready False · ReleaseUnproven$/);
   });
 
   it('says a Machine is not found, or that its project is unreadable', async () => {
@@ -338,9 +366,12 @@ describe('Project view', () => {
   it('shows a suspended grant and an unreadable project without failing the page', async () => {
     const { unmount } = renderPage(`${MACHINES}?project=example-project-charlie`);
     const offerings = await screen.findByTestId('fleet-plugin-project-offerings');
-    await waitFor(() => expect(offerings).toHaveTextContent('this project · Suspended'));
+    await waitFor(() => expect(offerings).toHaveTextContent('this project Suspended'));
     const gpu = within(offerings).getByRole('link', { name: 'GPU metal' }).closest('tr')!;
-    expect(within(gpu).getByTestId('fleet-plugin-project-grant')).toHaveTextContent('Nothing');
+    // Nothing granted reads "—", with the reason in its popover; "Suspended" is said once.
+    expect(within(gpu).getByTestId('fleet-plugin-project-grant')).toHaveTextContent(/^—$/);
+    expect(within(gpu).getByTestId('fleet-plugin-project-grant')).toHaveAccessibleName(/^Nothing granted: No Active assignment grants a profile/);
+    expect(gpu.textContent?.match(/Suspended/gi)).toHaveLength(1);
     expect(screen.getByTestId('fleet-plugin-project-no-servers')).toHaveTextContent('None');
     unmount();
     renderPage(`${MACHINES}?project=example-project-delta`);
@@ -360,8 +391,13 @@ describe('Project view grants', () => {
     renderPage(`${MACHINES}?project=example-project-alpha`);
     const offerings = await screen.findByTestId('fleet-plugin-project-offerings');
     const grant = await within(offerings).findByTestId('fleet-plugin-project-grant');
-    expect(grant).toHaveAttribute('data-union', 'true');
-    expect(grant).toHaveAccessibleName(/Granted by all consumer projects\. A Suspended assignment adds nothing and takes nothing away, so the grant stands\.$/);
+    await waitFor(() => expect(grant).toHaveAccessibleName(/Granted by all consumer projects\.$/));
+    // The explanation is on the Suspended badge's own popover, and "Suspended" shows once in the row.
+    const row = grant.closest('tr')!;
+    expect(row.textContent?.match(/Suspended/gi)).toHaveLength(1);
+    const suspended = within(row).getByRole('button', { name: /^Suspended: / });
+    expect(suspended).toHaveAccessibleName('Suspended: Suspended. It adds nothing and takes nothing away: Standard metal stays granted by all consumer projects.');
+    expect(suspended.closest('[data-union]')).toHaveAttribute('data-union', 'true');
   });
 });
 

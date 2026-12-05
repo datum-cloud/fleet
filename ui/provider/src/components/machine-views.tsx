@@ -4,7 +4,7 @@ import { StrandedMark } from './capacity-table';
 import { CapacityStateBadge, StatePopover } from './state-popover';
 import { capacityState, isReservedFor, projectRef, sameConsumer, type CapacityStateView } from '../lib/capacity-state';
 import { capacityHref, customerProjectHref, machineHref, machinesHref, offeringHref } from '../lib/links';
-import { applicableAssignments, grantFor, MACHINE_REASON, reasonWords, type NextStep } from '../lib/machine-state';
+import { applicableAssignments, conditionLabel, grantFor, MACHINE_REASON, reasonWords, type MachineState, type NextStep } from '../lib/machine-state';
 import { shortAge, type MachineRow, type MachinesView, type ServerRef } from '../lib/machines';
 import { assignmentStatus, projectHasOfferingFor } from '../lib/offerings';
 import type { MachineCapacity } from '../types';
@@ -59,13 +59,16 @@ function Power({ row }: { row: MachineRow }) {
   const intent = row.machine?.spec.powerState;
   const differs = intent !== undefined && intent !== observed;
   const at = row.powerObservedAt;
+  const seen = at ? `read from the server's BMC ${shortAge(at)} ago` : undefined;
+  const reason = differs
+    ? `${observed}, ${seen ?? 'time not reported'}; ${intent} requested.`
+    : at ? `Read from the server's BMC ${shortAge(at)} ago.` : observed === 'Unknown' ? 'Fleet cannot tell the power state now.' : 'Proven by the last power operation on the server; time not reported.';
   return (
     <Fact label="Power">
       <StatePopover
         label={<>{observed}{differs && <span className="fleet-state" data-attention="unavailable"> → {intent}</span>}{at && <span className="fleet-muted"> · {shortAge(at)} ago</span>}</>}
         labelText={differs ? `${observed}, requested ${intent}` : observed}
-        reason={at ? `Read from the server's BMC ${shortAge(at)} ago.` : observed === 'Unknown' ? 'Fleet cannot tell the power state now.' : 'Proven by the last power operation on the server.'}
-        reasonText={at ? `observed ${shortAge(at)} ago` : undefined}
+        reason={reason}
         detail={at ? [at] : undefined}
         testId="fleet-plugin-machine-power"
       />
@@ -73,6 +76,17 @@ function Power({ row }: { row: MachineRow }) {
   );
 }
 
+// Reasons that say a profile is not there yet; when Fleet's own reads show it does not exist at all, they say so.
+const PROFILE_PENDING = new Set(['MachineProfilePending', 'SourceMachineProfilePending', 'ProfileNotFound']);
+
+/** A condition's reason in plain words, agreeing with the Machine's state. */
+export function conditionWords(c: { reason?: string; message?: string }, state?: Pick<MachineState, 'kind' | 'reason'>): { label: string; reason: string } {
+  const reason = c.reason ?? '';
+  if (state?.kind === 'ProfileMissing' && PROFILE_PENDING.has(reason)) return { label: 'Profile not found', reason: state.reason };
+  return MACHINE_REASON[reason] ?? { label: reasonWords(reason), reason: c.message || reasonWords(reason) };
+}
+
+// Plain names lead; the type, status and reason as Fleet wrote them are in each reason's Details.
 function Conditions({ row }: { row: MachineRow }) {
   const conditions = [...(row.machine?.status?.conditions ?? [])].sort((a, b) => (b.lastTransitionTime ?? '').localeCompare(a.lastTransitionTime ?? ''));
   return (
@@ -87,22 +101,25 @@ function Conditions({ row }: { row: MachineRow }) {
               <TableRow><TableHead>Condition</TableHead><TableHead>Status</TableHead><TableHead>Reason</TableHead><TableHead>Changed</TableHead></TableRow>
             </TableHeader>
             <TableBody>
-              {conditions.map((c) => (
-                <TableRow key={c.type}>
-                  <TableCell>{c.type}</TableCell>
-                  <TableCell><span className="fleet-machines-mark" data-status={c.status}>{c.status}</span></TableCell>
-                  <TableCell>
-                    {c.reason ? (
-                      <StatePopover
-                        label={MACHINE_REASON[c.reason]?.label ?? reasonWords(c.reason)}
-                        reason={MACHINE_REASON[c.reason]?.reason ?? c.message ?? reasonWords(c.reason)}
-                        detail={[`${c.reason}${c.message ? `: ${c.message}` : ''}`]}
-                      />
-                    ) : '—'}
-                  </TableCell>
-                  <TableCell><When iso={c.lastTransitionTime} /></TableCell>
-                </TableRow>
-              ))}
+              {conditions.map((c) => {
+                const words = conditionWords(c, row.state);
+                return (
+                  <TableRow key={c.type}>
+                    <TableCell>{conditionLabel(c.type)}</TableCell>
+                    <TableCell><span className="fleet-machines-mark" data-status={c.status}>{c.status}</span></TableCell>
+                    <TableCell>
+                      {c.reason ? (
+                        <StatePopover
+                          label={words.label}
+                          reason={words.reason}
+                          detail={[`${c.type} ${c.status} · ${c.reason}${c.message && c.message !== words.reason ? `: ${c.message}` : ''}`]}
+                        />
+                      ) : '—'}
+                    </TableCell>
+                    <TableCell><When iso={c.lastTransitionTime} /></TableCell>
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
         </div>
@@ -216,7 +233,17 @@ function ProjectOfferings({ view, project }: { view: MachinesView; project: stri
       .sort((a, b) => (a.offering?.label ?? a.name).localeCompare(b.offering?.label ?? b.name));
   }, [view.assignments, view.offerings, project]);
   if (!view.assignments) return <Text as="p" textColor="muted">—</Text>;
-  if (rows.length === 0) return <Text as="p" textColor="muted" data-testid="fleet-plugin-project-no-offerings">None</Text>;
+  if (rows.length === 0) {
+    return (
+      <StatePopover
+        label="—"
+        labelText="No offerings"
+        reason="No assignment gives this project an offering, directly or for all consumer projects."
+        next={{ text: 'Open Offerings', to: offeringHref(base) }}
+        testId="fleet-plugin-project-no-offerings"
+      />
+    );
+  }
   return (
     <div className="fleet-machines-dense">
       <Table aria-label="Offerings" data-testid="fleet-plugin-project-offerings">
@@ -227,8 +254,7 @@ function ProjectOfferings({ view, project }: { view: MachinesView; project: stri
           {rows.map(({ name, offering, applicable, grant }) => {
             const profiles = grant ? [...grant.profiles].sort() : [];
             const granted = profiles.length > 0 || !!grant?.custom;
-            const suspended = applicable.filter((a) => a.state === 'Suspended');
-            const union = granted && suspended.length > 0;
+            const standing = granted ? grant!.by.map(scope).join(' and ') : undefined;
             return (
               <TableRow key={name}>
                 <TableCell>
@@ -236,26 +262,33 @@ function ProjectOfferings({ view, project }: { view: MachinesView; project: stri
                 </TableCell>
                 <TableCell>
                   <StatePopover
-                    label={granted ? [...profiles, ...(grant?.custom ? ['custom profiles'] : [])].join(', ') : 'Nothing'}
+                    label={granted ? [...profiles, ...(grant?.custom ? ['custom profiles'] : [])].join(', ') : '—'}
+                    labelText={granted ? undefined : 'Nothing granted'}
                     attention={granted ? undefined : 'unavailable'}
                     reason={
                       !offering ? `No offering is named ${name}.`
                         : !granted ? 'No Active assignment grants a profile, so the project cannot create Machines from it.'
-                          : union ? `Granted by ${grant!.by.map(scope).join(' and ')}. A Suspended assignment adds nothing and takes nothing away, so the grant stands.`
-                            : `Granted by ${grant!.by.map(scope).join(' and ')}.`
+                          : `Granted by ${standing}.`
                     }
                     testId="fleet-plugin-project-grant"
-                    data={{ union: union ? 'true' : undefined }}
                   />
                 </TableCell>
                 <TableCell>
                   <span className="fleet-assignment-list">
-                    {applicable.map((a) => (
-                      <span key={a.name} className="fleet-assignment-item">
-                        <span className="fleet-muted">{scope(a)} · {a.state}</span>{' '}
-                        <AssignmentStatusBadge status={assignmentStatus(a)} testId="fleet-plugin-project-assignment-status" />
-                      </span>
-                    ))}
+                    {applicable.map((a) => {
+                      // A Suspended assignment shows one Suspended badge, whose popover says what it does here:
+                      // beside a grant that stands, it adds nothing and takes nothing away.
+                      const covered = a.state === 'Suspended' && granted;
+                      const status = a.state === 'Suspended'
+                        ? { ...assignmentStatus(a), type: 'muted' as const, label: 'Suspended', reason: covered ? `Suspended. It adds nothing and takes nothing away: ${offering?.label ?? name} stays granted by ${standing}.` : 'Suspended. No new Machines; running ones keep going.' }
+                        : assignmentStatus(a);
+                      return (
+                        <span key={a.name} className="fleet-assignment-item" data-union={covered ? 'true' : undefined}>
+                          <span className="fleet-muted">{scope(a)}</span>{' '}
+                          <AssignmentStatusBadge status={status} testId="fleet-plugin-project-assignment-status" />
+                        </span>
+                      );
+                    })}
                   </span>
                 </TableCell>
               </TableRow>

@@ -116,22 +116,24 @@ describe('capacityActions', () => {
 
   it('offers Reserve only on an available server', () => {
     expect(actions(ready)).toEqual({ reserve: {}, delete: {} });
-    expect(actions({ ...ready, allocationPolicy: 'Disabled' }).reserve?.reason).toMatch(/^Disabled: /);
+    // Only the blocking clause: the state's reason is in its own popover.
+    expect(actions({ ...ready, allocationPolicy: 'Disabled' }).reserve?.reason).toBe('Disabled');
   });
 
   it.each([
-    ['unhealthy', { ...ready, healthy: F('DiscoveryNotCurrent'), available: F('NotHealthy') }, /^Unhealthy: /],
-    ['not ready', { ...ready, prepared: F('NotCommissioned'), healthy: F('NotPrepared'), available: F('NotHealthy') }, /^Not ready: /],
-    ['retired', { ...ready, available: F('DeviceNotActive') }, /^Not active: /],
-  ])('lists Reserve disabled on a server that is %s, with the reason', (_, capacity, why) => {
-    expect(actions(capacity).reserve?.reason).toMatch(why);
+    ['unhealthy', { ...ready, healthy: F('DiscoveryNotCurrent'), available: F('NotHealthy') }, 'Unhealthy'],
+    ['not ready', { ...ready, prepared: F('NotCommissioned'), healthy: F('NotPrepared'), available: F('NotHealthy') }, 'Not ready'],
+    ['retired', { ...ready, available: F('DeviceNotActive') }, 'Not active'],
+  ])('lists Reserve disabled on a server that is %s, with the blocking clause only', (_, capacity, why) => {
+    expect(actions(capacity).reserve?.reason).toBe(why);
   });
 
   it('disables Reserve and Delete while a Machine holds the server', () => {
     const result = actions({ ...held, machine: 'example-db', machinePhase: 'Active', machineProject: 'example-project-a' });
-    expect(result.reserve?.reason).toMatch(/^In use: /);
-    expect(result.delete?.reason).toMatch(/Delete it once no Machine uses it\.$/);
-    expect(actions({ ...held, machine: 'example-db', machinePhase: 'Releasing' }).delete?.reason).toMatch(/^Releasing: /);
+    expect(result.reserve?.reason).toBe('In use');
+    expect(result.delete?.reason).toBe('A Machine uses it');
+    expect(actions({ ...held, machine: 'example-db', machinePhase: 'Releasing' }).delete?.reason).toBe('Being wiped');
+    expect(actions({ ...held, machine: 'example-db', machinePhase: 'Pending' }).delete?.reason).toBe('Being allocated');
   });
 
   it('offers Change only on a reserved, usable server and Release on any reserved one', () => {

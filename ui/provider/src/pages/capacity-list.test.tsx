@@ -371,7 +371,8 @@ describe('CapacityList', () => {
     expect(trigger).toHaveAttribute('aria-haspopup', 'menu');
     const menu = await openMenu('central1-baremetal-02');
     const del = within(menu).getByRole('menuitem', { name: /^Delete…/ });
-    expect(del).toHaveTextContent('In use: Allocated to a Machine; allocations could not be read. Delete it once no Machine uses it.');
+    // Only the clause that blocks it, not the whole state reason.
+    expect(del).toHaveTextContent(/^Delete…A Machine uses it$/);
     fireEvent.click(del);
     expect(screen.queryByTestId('fleet-plugin-delete-form')).toBeNull();
     expect(remove).not.toHaveBeenCalled();
@@ -460,11 +461,34 @@ describe('CapacityList names', () => {
     expect(reads.filter((url) => url.endsWith(`/projects/${PROJECT}`))).toHaveLength(1);
   });
 
+  it('shows a server in use with stale evidence as In use with a warning, the cause its Device gives, and the next step on the Device page', async () => {
+    respond({ allocations: [allocation] });
+    mockResult({ data: [{ ...registered, reservedFor: undefined, healthy: { state: 'False', reason: 'DiscoveryNotCurrent' }, available: { state: 'False', reason: 'Held', message: 'the holder is Allocation' } }] });
+    renderPage();
+    const table = screen.getByTestId('fleet-plugin-capacity-table');
+    await within(table).findByRole('link', { name: 'Example server 01' });
+    const state = within(row(table, 'Example server 01')).getByTestId('fleet-plugin-capacity-state');
+    await waitFor(() => expect(state).toHaveAccessibleName(/^In use: Used by example-db in Example Org \/ Edge; the Device records no BMC endpoint or system UUID\. Next: Record its BMC endpoint and system UUID$/));
+    expect(state).toHaveTextContent(/^In use$/);
+    expect(within(state).getByTestId('fleet-plugin-capacity-state-warning')).toBeInTheDocument();
+    fireEvent.click(state);
+    const next = within(await screen.findByTestId('fleet-plugin-capacity-state-popover')).getByRole('link', { name: 'Record its BMC endpoint and system UUID' });
+    expect(next).toHaveAttribute('href', `/plugins/metal-datumapis-com/inventory?kind=Device&record=${DEVICE}&namespace=default&tab=hardware`);
+  });
+
   it('says why a capacity name is not a link', async () => {
     mockResult({ data: [{ ...base, name: 'unbacked', device: undefined }] });
     renderPage();
     fireEvent.click(within(row(screen.getByTestId('fleet-plugin-capacity-table'), 'unbacked')).getByRole('button', { name: /^No Device page: / }));
     expect(await screen.findByTestId('fleet-plugin-capacity-no-device-popover')).toHaveTextContent('The capacity names no Device.');
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  });
+
+  it('says plainly that capacity outside the inventory has no Device page', async () => {
+    mockResult({ data: [{ ...base, name: 'elsewhere' }] });
+    renderPage();
+    fireEvent.click(within(row(screen.getByTestId('fleet-plugin-capacity-table'), 'elsewhere')).getByRole('button', { name: /^No Device page: / }));
+    expect(await screen.findByTestId('fleet-plugin-capacity-no-device-popover')).toHaveTextContent(/^Not in the site inventory\.$/);
   });
 
   it('names a bound Machine, with its project only when the reservation does not already say it', async () => {

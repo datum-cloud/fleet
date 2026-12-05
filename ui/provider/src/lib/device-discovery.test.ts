@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Device, ObservedSystem } from '../../../shared/fleet-api';
-import { bmcChip, comparedSystem, conditionChips, identityRows, keyApproval, linkState, powerWord, shortFingerprint, specNamesFor, staleReason, tlsExpiry, unobservedMacs } from './device-discovery';
+import { bmcChip, comparedSystem, discoveryCause, discoveryStale, conditionChips, identityRows, keyApproval, linkState, powerWord, shortFingerprint, specNamesFor, staleReason, tlsExpiry, unobservedMacs } from './device-discovery';
 
 const NOW = Date.parse('2026-06-01T00:00:00Z');
 const DAY = 86_400_000;
@@ -14,6 +14,8 @@ function device(status?: Device['status'], spec: Partial<Device['spec']> = {}): 
 }
 const system: ObservedSystem = { id: 'System.1', uuid: '00000000-0000-4000-8000-000000000001', model: 'Vendor X1', serialNumber: 'SYNTH-1', powerState: 'On' };
 const inventory = (systems = [system]) => ({ discovery: { inventory: { observedAt: '2026-06-01T00:00:00Z', endpoint: 'https://192.0.2.1', systems } } });
+/** A complete discovery read at a time, from the BMC endpoint the spec records. */
+const current = (observedAt = '2026-05-31T23:30:00Z') => ({ discovery: { inventory: { observedAt, endpoint: 'https://192.0.2.1', systems: [system] }, tls: { observedAt, endpoint: 'https://192.0.2.1', publicKeySHA256: 'ab'.repeat(32) } } });
 const cond = (type: string, status: 'True' | 'False' | 'Unknown', reason: string, message = `${reason} message`) => ({ type, status, reason, message });
 
 describe('condition chips', () => {
@@ -30,7 +32,34 @@ describe('condition chips', () => {
     expect(bmcChip(device({ conditions: [cond('Reachable', 'True', 'ServiceRootRead'), cond('Authenticated', 'False', 'PinNotApproved')] }))).toMatchObject({ label: 'BMC key not approved', tone: 'danger' });
     expect(bmcChip(device({ conditions: [cond('Reachable', 'True', 'ServiceRootRead')] }))).toMatchObject({ label: 'BMC ?', tone: 'warning' });
     const ok = ['Reachable', 'Authenticated', 'Discovered', 'IdentityMatched', 'PublicKeyUnique'].map(type => cond(type, 'True', 'Fine'));
-    expect(bmcChip(device({ conditions: ok }))).toMatchObject({ label: 'BMC ✓', tone: undefined });
+    expect(bmcChip(device({ conditions: ok, ...current() }), NOW)).toMatchObject({ label: 'BMC ✓', tone: undefined });
+    // Every condition True is not enough: Fleet's capacity check also needs a recent read, as the chip says.
+    expect(bmcChip(device({ conditions: ok, ...current('2026-05-31T21:00:00Z') }), NOW)).toMatchObject({ label: 'BMC read 3 h ago', tone: 'warning' });
+    expect(bmcChip(device({ conditions: ok }), NOW)).toMatchObject({ label: 'BMC not read', tone: 'warning' });
+  });
+});
+
+describe('discovery currency, by the rule Fleet applies to capacity', () => {
+  const ok = ['Reachable', 'Authenticated', 'Discovered', 'IdentityMatched', 'PublicKeyUnique'].map(type => cond(type, 'True', 'Fine'));
+  it('is current with a matched identity, a read in the last two hours and the key at the current endpoint', () => {
+    expect(discoveryStale(device({ conditions: ok, ...current() }), NOW)).toBeUndefined();
+  });
+
+  it('names why it is not current', () => {
+    expect(discoveryStale(device({ conditions: ok, ...current('2026-05-31T21:00:00Z') }), NOW)).toEqual({ label: 'BMC read 3 h ago', reason: 'The last hardware read was 3 h ago; Fleet needs one from the last 2 h.', next: 'Retry discovery' });
+    const moved = current();
+    moved.discovery.tls.endpoint = 'https://192.0.2.9';
+    expect(discoveryStale(device({ conditions: ok, ...moved }), NOW)?.reason).toBe('Discovery has not recorded the BMC key at the current endpoint.');
+    const old = { ...cond('IdentityMatched', 'True', 'Matched'), observedGeneration: 1 };
+    expect(discoveryStale({ ...device({ conditions: [old], ...current() }), metadata: { name: 'example-host', generation: 2 } }, NOW)?.label).toBe('Identity not checked');
+  });
+
+  it('says the failure first, then the staleness, then that the Device is current and Fleet has not caught up', () => {
+    expect(discoveryCause(device({ conditions: [cond('Reachable', 'False', 'ConnectFailed')] }), NOW).label).toBe('BMC unreachable');
+    expect(discoveryCause(device({ conditions: ok, ...current('2026-05-31T21:00:00Z') }), NOW).next).toBe('Retry discovery');
+    const caughtUp = discoveryCause(device({ conditions: ok, ...current('2026-05-31T23:58:00Z') }), NOW);
+    expect(caughtUp.reason).toBe("The Device's hardware read is current (2 min ago), but Fleet's capacity check still reports it old.");
+    expect(caughtUp.next).toBeUndefined();
   });
 });
 

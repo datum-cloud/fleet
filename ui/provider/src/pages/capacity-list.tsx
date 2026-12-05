@@ -7,7 +7,7 @@ import { ReserveCapacityDialog } from '../components/reserve-capacity-dialog';
 import { ErrorOrRestrictedState, LoadingState } from '../components/states';
 import { PROVIDER_PROJECT, useDeleteMachineCapacity, useMachineCapacities, useMachineOfferings, useOfferingAssignments } from '../lib/api';
 import { capacityState } from '../lib/capacity-state';
-import { discoveryProblem } from '../lib/device-discovery';
+import { discoveryCause } from '../lib/device-discovery';
 import { capacityLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { useMachineAllocations } from '../lib/machines';
@@ -60,7 +60,7 @@ export default function CapacityList() {
     () =>
       bound?.map((capacity): CapacityTableRow => {
         const device = capacity.namespace === INVENTORY_NAMESPACE && capacity.device ? devices.get(capacity.device) : undefined;
-        const state = capacityState(capacity, { projectLabel, discovery: device && discoveryProblem(device) });
+        const state = capacityState(capacity, { projectLabel, discovery: device && discoveryCause(device) });
         const noLink = noDeviceLinkReason(capacity, devicesRead.loaded ? !!device : undefined);
         return {
           ...capacity,

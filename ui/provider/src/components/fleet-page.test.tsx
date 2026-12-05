@@ -40,3 +40,26 @@ it('renders the tabs without counts outside a QueryClient', () => {
   expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Capacity', 'Machines', 'Profiles', 'Offerings', 'Inventory', 'Catalog']);
   expect(fetcher).not.toHaveBeenCalled();
 });
+
+it('keeps the Machines count once read, the same on every tab, without a read of its own', async () => {
+  vi.useFakeTimers();
+  try {
+    const client = new QueryClient();
+    client.setQueryData([PLUGIN_ID, 'consumer-machines'], [{ project: 'a', machines: [{}, {}, {}] }]);
+    const { unmount } = renderInventory(client);
+    expect(screen.getByRole('tab', { name: /^Machines/ })).toHaveTextContent('Machines3');
+    unmount();
+    // Long after every tab has left it, the cache still holds it: never collected between tabs.
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    renderLive(client);
+    expect(screen.getByRole('tab', { name: /^Machines/ })).toHaveTextContent('Machines3');
+    expect(fetcher.mock.calls.some(([url]) => String(url).includes('/machines?'))).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+function renderLive(client: QueryClient) {
+  vi.stubGlobal('fetch', fetcher);
+  return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/plugins/metal-datumapis-com/profiles']}><Routes><Route path="/plugins/:slug/profiles" element={<FleetPage live testId="profiles"><p>Profiles</p></FleetPage>} /></Routes></MemoryRouter></QueryClientProvider>);
+}

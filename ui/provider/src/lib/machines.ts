@@ -101,11 +101,16 @@ export function powerObservedAt(device: Device | undefined, state: string | unde
 /**
  * Every consumer project's Machines. Only the Machines tab reads them
  * (`read`); elsewhere this answers from the cache alone, so other tabs never
- * fan out one read per consumer project.
+ * fan out one read per consumer project. The last read is kept for the
+ * session (CONSUMER_MACHINES_GC), so every tab shows the same count once the
+ * Machines tab has read it, and none before.
  */
 export function useConsumerMachines(read = true): UseQueryResult<ProjectMachines[], ApiError> {
-  return useQuery({ queryKey: CONSUMER_MACHINES_KEY, queryFn: read ? fetchConsumerMachines : skipToken, refetchInterval: read ? MACHINES_REFETCH_MS : false, retry: false });
+  return useQuery({ queryKey: CONSUMER_MACHINES_KEY, queryFn: read ? fetchConsumerMachines : skipToken, refetchInterval: read ? MACHINES_REFETCH_MS : false, retry: false, gcTime: CONSUMER_MACHINES_GC });
 }
+
+/** The consumer Machines stay cached while the page is open, never collected between tabs. */
+export const CONSUMER_MACHINES_GC = Infinity;
 
 /** The provider's MachineAllocations, shared with the Capacity tab's query. */
 export function useMachineAllocations(enabled = true): UseQueryResult<AllocationRecord[], ApiError> {

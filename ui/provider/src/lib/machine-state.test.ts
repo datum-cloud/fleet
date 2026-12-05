@@ -62,7 +62,8 @@ describe('machineState', () => {
     expect(s).toMatchObject({ kind: 'Running', label: 'Running on Server c-1', short: 'Running', attention: undefined });
     expect(s.capacity?.name).toBe('c-1');
     expect(s.allocation?.metadata.name).toBe('alloc-c-1');
-    expect(s.conditions).toEqual(['Bound True · MachineAllocationActive', 'Ready True · Handoff']);
+    // Plain names first, then the condition as Fleet wrote it.
+    expect(s.conditions).toEqual(['Bound to a server: True · MachineAllocationActive', 'Ready: True · Handoff']);
   });
 
   it('reads an allocation-only binding as bound, and an unready one as preparing', () => {
@@ -80,6 +81,10 @@ describe('machineState', () => {
   it('reads a deleted Machine whose release Fleet could not prove as release not confirmed', () => {
     const unproven = machine([c('Bound', 'True', 'MachineAllocationActive'), c('Ready', 'False', 'ReleaseUnproven')], { deleting: true });
     expect(state(unproven, { allocations: [allocation({ phase: 'Releasing' })] })).toMatchObject({ kind: 'ReleaseUnproven', short: 'Release not confirmed', attention: 'conflict', label: 'Release not confirmed on c-1' });
+    // The next step opens the server: its pool here, its Device page when it is in the inventory.
+    expect(state(unproven, { allocations: [allocation({ phase: 'Releasing' })] }).next).toEqual({ text: 'Open c-1', to: 'capacity', pool: 'pool-a' });
+    const inInventory = { ...allocation({ phase: 'Releasing' }), spec: { ...allocation().spec, machineCapacityRef: { namespace: 'default', name: 'c-1' } } };
+    expect(state(unproven, { allocations: [inInventory] }).next).toEqual({ text: 'Open c-1', to: 'device', name: 'dev-c-1' });
   });
 
   it('counts free capacity in the offering pool as this project may use it', () => {
@@ -96,8 +101,8 @@ describe('machineState', () => {
     const none = state(machine(waiting), { capacities: capacities.slice(0, 2) });
     expect(none).toMatchObject({ label: 'Waiting for capacity · 0 free · 1 reserved of 2', next: { text: 'See servers in pool-a', to: 'capacity', pool: 'pool-a' } });
     expect(none.reason).toBe('Every otherwise free server in pool-a is reserved for another project.');
-    // An empty pool outside the inventory namespace has no step here: registration cannot add to it.
-    expect(state(machine(waiting), { capacities: [] })).toMatchObject({ label: 'Waiting for capacity · no servers in pool', next: undefined });
+    // An empty pool outside the inventory namespace still leads to the servers not registered as capacity.
+    expect(state(machine(waiting), { capacities: [] })).toMatchObject({ label: 'Waiting for capacity · no servers in pool', next: { text: 'Servers not registered as capacity', to: 'register' } });
     expect(state(machine(waiting), { capacities: [], offerings: [offering({ capacityNamespace: 'default' })] }).next).toEqual({ text: 'Register a server', to: 'register' });
   });
 
@@ -194,7 +199,7 @@ describe('machineState', () => {
   it('tells a profile that does not exist from one the offering does not grant', () => {
     const unresolved = machine([c('RequestResolved', 'False', 'ProfileNotFound')], { profile: 'big' });
     const profiles = [{ name: 'gp', cpu: '', memory: '', disks: 0, interfaces: 0, spec: { cpu: { architecture: 'amd64', cores: 1 }, memory: { capacity: '1Gi' } } }];
-    expect(state(unresolved, { profiles })).toMatchObject({ kind: 'ProfileMissing', label: 'Profile does not exist', next: { to: 'profiles' } });
+    expect(state(unresolved, { profiles })).toMatchObject({ kind: 'ProfileMissing', label: 'Profile not found', next: { to: 'profiles' } });
     expect(state(unresolved, { profiles: [...profiles, { ...profiles[0], name: 'big' }] })).toMatchObject({ kind: 'ProfileNotOffered', next: { to: 'offerings', offering: 'standard' } });
     // Granted by the offering but deleted from the provider: it is not published.
     expect(state(machine([c('Accepted', 'False', 'AccessNotGranted')]), { profiles: [] })).toMatchObject({ kind: 'ProfileMissing' });
@@ -259,7 +264,7 @@ describe('the fixture Machines', () => {
       'batch-01: Waiting for capacity · no servers in pool',
       'app-01: Running on central1-baremetal-02',
       'db-01: No offering assigned to this project',
-      'cache-01: Profile does not exist',
+      'cache-01: Profile not found',
       'render-01: Offering suspended',
     ]);
     expect(() => fixtureProjectMachines('example-project-delta')).toThrow(/forbidden/);

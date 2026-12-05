@@ -15,7 +15,11 @@ Operations in the navigation. The page has these tabs:
   `Healthy` and `Available` conditions and the phase of the MachineAllocation
   bound to it; only an Active allocation reads In use. The state is a button
   that opens a popover, by tap, click or keyboard, with the reason in plain
-  words, the next step and the raw conditions. The summary's counts per pool
+  words, the next step and the raw conditions behind a Details disclosure,
+  closed by default. An In use server with a fault keeps "In use" with a
+  warning mark and the fault, read as the Device page reads it; a next step
+  about the hardware links to the Device's Hardware tab. On a phone, names wrap
+  rather than truncate. The summary's counts per pool
   add up to its total and mark a pool no offering sells. A verified host session can
   register an existing `default` Device as `device-<Device UID>` capacity.
   The dialog lists only servers (Devices with a BMC endpoint) that no
@@ -65,7 +69,8 @@ Operations in the navigation. The page has these tabs:
   profile the grant does not cover, or waiting with the free and total
   capacity in the offering's pool, counted by the same rule the Offerings tab
   uses. Nothing is guessed while those reads load. Each state opens a popover
-  with the reason, next step and raw conditions. Search covers Machine,
+  with the reason, next step and raw conditions (behind Details). State is the
+  column after Machine. Search covers Machine,
   project and organization; filters pick a project and a state, and a state
   with no Machines offers to clear the filter. `?project=<name>` is a
   project's view: its offerings and assignment states, the servers reserved

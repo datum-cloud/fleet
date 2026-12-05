@@ -1,5 +1,5 @@
 import { PLUGIN_ID, PROVIDER_PROJECT, useMachineCapacities, useMachineOfferings, useMachineProfiles } from '../lib/api';
-import { CONSUMER_MACHINES_KEY, machinesCount, useConsumerMachines, type ProjectMachines } from '../lib/machines';
+import { CONSUMER_MACHINES_GC, CONSUMER_MACHINES_KEY, machinesCount, useConsumerMachines, type ProjectMachines } from '../lib/machines';
 import { machinesHref } from '../lib/links';
 import { Tabs, TabsLinkTrigger, TabsList } from '@datum-cloud/datum-ui/tabs';
 import { QueryClientContext, skipToken, useQuery, type UseQueryResult } from '@tanstack/react-query';
@@ -21,8 +21,9 @@ function count(query: Pick<UseQueryResult<unknown[] | undefined>, 'data' | 'erro
 
 // Capacity, Profiles and Offerings read their lists, which React Query
 // shares with the page itself. The Machines count costs one read per
-// consumer project, so only the Machines tab reads it; other tabs show it
-// from the cache, or not at all.
+// consumer project, so only the Machines tab reads it; every tab, Inventory
+// too, shows the same cached count, kept for the session, and none before
+// the Machines tab has read it.
 function useLiveCounts(onMachines: boolean): Count[] {
   return [count(useMachineCapacities()), machinesCount(useConsumerMachines(onMachines)), count(useMachineProfiles()), count(useMachineOfferings())];
 }
@@ -34,7 +35,7 @@ function useCachedCounts(): Count[] {
   const capacities = useQuery<unknown[]>({ queryKey: [PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT], queryFn: skipToken });
   const profiles = useQuery<unknown[]>({ queryKey: [PLUGIN_ID, 'machineprofiles', PROVIDER_PROJECT], queryFn: skipToken });
   const offerings = useQuery<unknown[]>({ queryKey: [PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT], queryFn: skipToken });
-  const machines = useQuery<ProjectMachines[]>({ queryKey: CONSUMER_MACHINES_KEY, queryFn: skipToken });
+  const machines = useQuery<ProjectMachines[]>({ queryKey: CONSUMER_MACHINES_KEY, queryFn: skipToken, gcTime: CONSUMER_MACHINES_GC });
   return [count(capacities), machinesCount(machines), count(profiles), count(offerings)];
 }
 

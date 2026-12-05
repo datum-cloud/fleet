@@ -40,6 +40,7 @@ export function nextHref(base: string, next: NextStep): string {
     case 'profiles': return profilesHref(base);
     case 'capacity': return capacityHref(base, next.pool);
     case 'register': return unregisteredServersHref(base);
+    case 'device': return deviceHref(base, INVENTORY_NAMESPACE, next.name);
   }
 }
 
@@ -117,17 +118,17 @@ function columns(base: string, showProject: boolean): MachineColumn[] {
           <Muted>—</Muted>
         ),
     },
-    showProject && {
-      id: 'project',
-      accessorFn: (row) => row.projectLabel,
-      header: 'Project',
-      cell: ({ row: { original: row } }) => <ProjectLink project={row.project} label={row.projectLabel} base={base} />,
-    },
     {
       id: 'state',
       accessorFn: (row) => row.state?.short ?? UNREADABLE,
       header: 'State',
       cell: ({ row: { original: row } }) => (row.unreadable ? <UnreadableText error={row.unreadable} /> : row.state && <MachineStateText state={row.state} />),
+    },
+    showProject && {
+      id: 'project',
+      accessorFn: (row) => row.projectLabel,
+      header: 'Project',
+      cell: ({ row: { original: row } }) => <ProjectLink project={row.project} label={row.projectLabel} base={base} />,
     },
     {
       id: 'server',

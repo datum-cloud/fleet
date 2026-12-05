@@ -34,9 +34,9 @@ import { deviceCatalog } from '../lib/hardware-catalog';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { InventoryDirectoryHeading, InventoryToolbar } from './inventory-directory-heading';
 import { InventoryPageTitle, inventoryDirectoryPath, inventoryReturnSearch } from './inventory-page-title';
-import { directoryColumns, directoryRows, rowText, type Cell, type DirectoryRow } from './inventory-directory-rows';
+import { directoryColumns, directoryRows, rowText, type Cell, type CellExplain, type DirectoryRow } from './inventory-directory-rows';
 import { InventoryListTable, type InventoryListColumn } from './inventory-list-table';
-import { IssueBanners, RecordFooter, RecordSummary, RecordTabs, SummaryParts } from './inventory-record-layout';
+import { IssueBanners, RECORD_TAB_PARAM, RecordFooter, RecordSummary, RecordTabs, SummaryParts } from './inventory-record-layout';
 import { cableDetail, claimDetail, deviceDetail, deviceTypeDetail, facilityDetail, powerFeedDetail, type DetailHelpers, type DetailView } from './inventory-record-detail';
 import { useTelemetry } from './power-telemetry';
 import { StatusBadge } from './status-badge';
@@ -285,7 +285,9 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   const rowOf = (entry: RecordEntry) => rowsByKey.get(entryKey(entry))!;
   // The list's columns come from the directory rows: the name links to the
   // record; other cells may link, carry a tooltip, or be marked for attention.
-  const cellText = (cell: Cell | undefined) => !cell ? null : cell.explain ? <span onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}><StatePopover label={cell.text} badge={cell.badge} reason={cell.explain.reason} next={cell.explain.next ? { text: cell.explain.next } : undefined} detail={cell.explain.detail} testId="inventory-capacity-state" /></span> : cell.badge ? <><StatusBadge type={cell.badge}>{cell.text}</StatusBadge>{cell.title && <span className="inventory-visually-hidden"> · {cell.title.split('\n')[0]}</span>}</>
+  // A capacity state's next step is done on the Device's Hardware & management tab.
+  const nextOnHref = (on: CellExplain['nextOn']) => !on ? undefined : `${href('Device', on.namespace, on.name)}${on.tab ? `&${RECORD_TAB_PARAM}=${on.tab}` : ''}`;
+  const cellText = (cell: Cell | undefined) => !cell ? null : cell.explain ? <span onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}><StatePopover label={cell.text} badge={cell.badge} reason={cell.explain.reason} next={cell.explain.next ? { text: cell.explain.next, to: nextOnHref(cell.explain.nextOn) } : undefined} detail={cell.explain.detail} warning={cell.explain.warning} testId="inventory-capacity-state" /></span> : cell.badge ? <><StatusBadge type={cell.badge}>{cell.text}</StatusBadge>{cell.title && <span className="inventory-visually-hidden"> · {cell.title.split('\n')[0]}</span>}</>
     : cell.muted ? <span className="inventory-muted">{cell.text}<span className="inventory-visually-hidden">{cell.title ?? 'Not recorded'}</span></span> : cell.text === '?' ? <><span aria-hidden="true">?</span><span className="inventory-visually-hidden">{cell.title ?? 'Unknown'}</span></> : <>{cell.to ? <Link to={cell.to} onClick={event => event.stopPropagation()}>{cell.text}</Link> : cell.text}{cell.attention && cell.title && <span className="inventory-visually-hidden"> · {cell.title.split('\n')[0]}</span>}</>;
   const listColumns: InventoryListColumn<RecordEntry>[] = [
     { id: 'name', header: 'Name', sort: entry => recordName(entry), cell: entry => { const row = rowOf(entry); return <span title={[recordName(entry), ...row.reasons].join('\n')}>

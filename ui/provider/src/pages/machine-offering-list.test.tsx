@@ -215,9 +215,11 @@ describe('MachineOfferingList', () => {
     const badge = within(assignmentRow('All consumer projects')).getByRole('button', { name: /^Published to 4 projects: / });
     fireEvent.click(badge);
     const popover = await screen.findByTestId('fleet-plugin-assignment-status-popover');
-    expect(popover).toHaveTextContent('Every eligible project holds the granted class and profiles.');
-    // The condition as Fleet wrote it comes last.
+    expect(popover).toHaveTextContent('Live in 4 projects.');
+    // The condition as Fleet wrote it comes last, folded behind a closed Details.
     expect(popover).toHaveTextContent(/Published True \(Published\)$/);
+    expect(popover.querySelector('details')).not.toHaveAttribute('open');
+    expect(within(popover).getByText('Details').tagName).toBe('SUMMARY');
   });
 
   it('reads an assignment naming unsupported profiles as published, with a warning naming them', async () => {

@@ -4,7 +4,7 @@ import { CapacityStateBadge, StatePopover } from './state-popover';
 import { CAPACITY_STATE_LABEL, CAPACITY_STATE_ORDER, type CapacityStateKey, type CapacityStateView } from '../lib/capacity-state';
 import { collidingLabels, distinctLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
-import { deviceHref, machineHref, offeringHref, offeringsForPoolHref, projectHref } from '../lib/links';
+import { deviceHardwareHref, deviceHref, machineHref, offeringHref, offeringsForPoolHref, projectHref } from '../lib/links';
 import type { CapacityActions } from '../lib/reservation';
 import type { CapacityRow } from '../types';
 import { Button } from '@datum-cloud/datum-ui/button';
@@ -53,7 +53,7 @@ function Muted({ children }: { children: React.ReactNode }) {
 /** Why a capacity's name does not link to a Device page, or undefined when it does. */
 export function noDeviceLinkReason(capacity: Pick<CapacityRow, 'device' | 'namespace'>, deviceKnown: boolean | undefined): string | undefined {
   if (!capacity.device) return 'The capacity names no Device.';
-  if (capacity.namespace !== INVENTORY_NAMESPACE) return `Its Device record would be in namespace ${capacity.namespace ?? '?'}, outside the inventory.`;
+  if (capacity.namespace !== INVENTORY_NAMESPACE) return 'Not in the site inventory.';
   if (deviceKnown === false) return `No Device named ${capacity.device} is in the inventory.`;
   return undefined;
 }
@@ -128,11 +128,13 @@ function MachineCell({ capacity }: { capacity: CapacityRow }) {
   );
 }
 
-// The state; a next step about the server's own evidence is done on its Device page, so it links there.
+// The state; every next step is an action on the server, done from its
+// Device page's Hardware & management tab, so it links there whenever the
+// server has a Device page.
 function StateCell({ row }: { row: ShownRow }) {
   const { slug } = useParams();
-  const onDevice = row.state.next && row.device && !(row.deviceLink && !row.deviceLink.linked) && row.namespace === INVENTORY_NAMESPACE && ['unhealthy', 'not-ready'].includes(row.state.key);
-  return <CapacityStateBadge state={row.state} nextTo={onDevice ? deviceHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!) : undefined} />;
+  const onDevice = row.state.next && row.device && !(row.deviceLink && !row.deviceLink.linked) && row.namespace === INVENTORY_NAMESPACE;
+  return <CapacityStateBadge state={row.state} nextTo={onDevice ? deviceHardwareHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!) : undefined} />;
 }
 
 /** The warning a reserved server carries when its project cannot use it: no Active offering sells its pool to the project. */

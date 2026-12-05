@@ -48,7 +48,9 @@ describe('Device page: capacity strip', () => {
     expect(strip()).toHaveAttribute('aria-label', 'Capacity');
     expect(fact('Capacity')).toHaveTextContent(/^In use/);
     expect(fact('Capacity').querySelector('[data-state]')).toHaveAttribute('data-state', 'in-use');
-    expect(fact('Capacity').querySelector('[data-state]')!.getAttribute('aria-label')).toMatch(/^In use: Used by web-01 in example-project-alpha; .+\. Next: .+$/);
+    // In use, with a warning mark and the cause read from this Device, as its header reads it: here the Device is current.
+    expect(fact('Capacity').querySelector('[data-state]')!.getAttribute('aria-label')).toBe("In use: Used by web-01 in example-project-alpha; the Device's hardware read is current (2 min ago), but Fleet's capacity check still reports it old.");
+    expect(within(fact('Capacity')).getByTestId('fleet-plugin-capacity-state-warning')).toBeInTheDocument();
     expect(within(fact('Pool')).getByRole('link', { name: 'example-dc1-metal' })).toHaveAttribute('href', '/plugins/metal?pool=example-dc1-metal');
     expect(within(fact('Machine')).getByRole('link', { name: 'web-01' })).toHaveAttribute('href', '/plugins/metal/machines?project=example-project-alpha&namespace=default&machine=web-01');
     expect(fact('Machine')).toHaveTextContent('web-01 · example-project-alpha');
@@ -70,14 +72,14 @@ describe('Device page: capacity strip', () => {
 
   it('offers registration, preselected, for a server that is not capacity and can be registered', async () => {
     show(record(FIXTURE_NAMES.registrableServer));
-    expect(fact('Capacity')).toHaveTextContent(/^Not registered as capacity/);
+    expect(fact('Capacity')).toHaveTextContent(/^Not capacity/);
     expect(await within(strip()).findByRole('button', { name: 'Register capacity' })).toBeInTheDocument();
     expect(within(strip()).queryByRole('list', { name: 'To register' })).toBeNull();
   });
 
   it('lists what is missing as things to do, each opening the form check, and no Register button', async () => {
     show(record(FIXTURE_NAMES.unidentifiedServer));
-    expect(fact('Capacity')).toHaveTextContent(/^Not registered as capacity/);
+    expect(fact('Capacity')).toHaveTextContent(/^Not capacity/);
     const steps = within(strip()).getByRole('list', { name: 'To register' });
     expect(within(steps).getAllByRole('listitem').map(item => item.textContent)).toEqual(['Record the serial number', 'Record the system UUID']);
     const first = within(steps).getByRole('button', { name: /^Record the serial number: / });
@@ -114,7 +116,7 @@ describe('Devices list: capacity column and filter', () => {
     expect(within(table()).getAllByRole('columnheader').map(item => item.textContent)).toEqual(['Name', 'Rack', 'U', 'Face', 'Model', 'Capacity', 'Serial', 'Asset tag', 'Power feed']);
     expect(cell('Compute a01-01', 'Capacity')).toHaveTextContent(/^In use/);
     expect(cell('Compute a01-05', 'Capacity')).toHaveTextContent(/^Unhealthy/);
-    expect(cell('Compute a02-02', 'Capacity')).toHaveTextContent(/^Not registered as capacity/);
+    expect(cell('Compute a02-02', 'Capacity')).toHaveTextContent(/^Not capacity/);
     expect(cell('Leaf a01', 'Capacity')).toHaveTextContent('');
   });
 
@@ -157,9 +159,23 @@ describe('Devices list: capacity column and filter', () => {
     expect(within(table()).getByRole('link', { name: 'Leaf a01' })).toBeInTheDocument();
   });
 
+  it('links a capacity state\'s next step to the Device\'s Hardware & management tab, from the list and from the Device page', async () => {
+    const { unmount } = show('?kind=Device');
+    fireEvent.click(within(cell('Compute a01-05', 'Capacity')).getByRole('button', { name: /^Unhealthy: / }));
+    const fromList = within(await screen.findByTestId('inventory-capacity-state-popover')).getByRole('link', { name: 'Approve the BMC key' });
+    const listed = new URL(fromList.getAttribute('href')!, 'https://inventory.test').searchParams;
+    expect([listed.get('record'), listed.get('tab')]).toEqual([FIXTURE_NAMES.unhealthyServer, 'hardware']);
+    unmount();
+    show(record(FIXTURE_NAMES.unhealthyServer));
+    fireEvent.click(within(fact('Capacity')).getByRole('button', { name: /^Unhealthy: / }));
+    const fromPage = within(await screen.findByTestId('fleet-plugin-capacity-state-popover')).getByRole('link', { name: 'Approve the BMC key' });
+    const page = new URL(fromPage.getAttribute('href')!, 'https://inventory.test').searchParams;
+    expect([page.get('record'), page.get('tab')]).toEqual([FIXTURE_NAMES.unhealthyServer, 'hardware']);
+  });
+
   it('opens a server\'s capacity state from the list without opening the row', async () => {
     show('?kind=Device');
-    fireEvent.click(within(cell('Compute a02-02', 'Capacity')).getByRole('button', { name: /^Not registered as capacity: / }));
+    fireEvent.click(within(cell('Compute a02-02', 'Capacity')).getByRole('button', { name: /^Not capacity: Not registered as capacity, so it cannot be sold\./ }));
     expect(await screen.findByTestId('inventory-capacity-state-popover')).toHaveTextContent('Not registered as capacity, so it cannot be sold.');
     expect(url().get('record')).toBeNull();
   });

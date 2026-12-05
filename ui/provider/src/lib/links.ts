@@ -18,6 +18,9 @@ export const capacityHref = (base: string, pool?: string) => (pool ? `${base}?po
 export const deviceHref = (base: string, namespace: string, name: string) =>
   `${base}/inventory?kind=Device&record=${encodeURIComponent(name)}&namespace=${encodeURIComponent(namespace)}`;
 
+/** A Device's inventory record opened on its Hardware & management tab, where its discovery and commissioning are. */
+export const deviceHardwareHref = (base: string, namespace: string, name: string) => `${deviceHref(base, namespace, name)}&tab=hardware`;
+
 /** The staff portal's own page for a customer project, outside the plugin's base path. */
 export const customerProjectHref = (project: string) => `/customers/projects/${encodeURIComponent(project)}`;
 

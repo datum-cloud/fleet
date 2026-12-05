@@ -55,7 +55,7 @@ export interface CapacityStateInput {
   available?: CapacityConditionInput;
 }
 
-/** What the server's Device says about a failed discovery, from discoveryProblem() in device-discovery.ts. */
+/** What the server's Device says about its discovery, from discoveryCause() in device-discovery.ts. */
 export interface DiscoveryCause {
   label: string;
   reason: string;
@@ -78,6 +78,8 @@ export interface CapacityStateView {
   reason: string;
   /** What staff can do about it, when there is something to do. */
   next?: string;
+  /** A held server whose evidence has a problem: the badge keeps its state and carries a warning mark. */
+  warning?: boolean;
   /** The conditions as Fleet wrote them, for people who need them. */
   raw: string;
 }
@@ -215,7 +217,9 @@ export function capacityRefusal(capacity: CapacityStateInput, request: CapacityR
 const lowerFirst = (text: string) => (/^[A-Z][a-z]/.test(text) && !/^Fleet\b/.test(text) ? text.charAt(0).toLowerCase() + text.slice(1) : text);
 
 // A problem the server's evidence shows, from Prepared and then Healthy. Stale
-// discovery names its cause when the Device says it, as its Device page does.
+// discovery names its cause from the Device when it was read, as its Device
+// page does (discoveryCause): a failed condition, an old read, or a Device
+// already current that Fleet's check has not caught up with.
 function evidenceProblem(capacity: CapacityStateInput, discovery?: DiscoveryCause): Finding | undefined {
   const { prepared, healthy } = capacity;
   if (prepared?.state !== 'False' && healthy?.state === 'False' && healthy.reason === 'DiscoveryNotCurrent' && discovery) {
@@ -253,8 +257,9 @@ export function capacityState(capacity: CapacityStateInput, context: CapacitySta
   const { prepared, healthy, available } = capacity;
   const holder = available?.state === 'False' && available.reason === 'Held' ? holderOf(available) : undefined;
   const problem = evidenceProblem(capacity, context.discovery);
+  // A held server keeps its state; its evidence problem is a warning mark, the reason's second half and the next step.
   const withProblem = (finding: Finding): CapacityStateView =>
-    view(problem ? { ...finding, reason: `${finding.reason.replace(/\.$/, '')}; ${lowerFirst(problem.reason)}`, next: problem.next } : finding);
+    problem ? { ...view({ ...finding, reason: `${finding.reason.replace(/\.$/, '')}; ${lowerFirst(problem.reason)}`, next: problem.next }), warning: true } : view(finding);
   const by = capacity.machine ? `${capacity.machine}${capacity.machineProject ? ` in ${project(capacity.machineProject)}` : ''}` : undefined;
 
   if (by && capacity.machinePhase === 'Releasing') return withProblem({ key: 'releasing', reason: `Being wiped after ${by} was deleted.` });

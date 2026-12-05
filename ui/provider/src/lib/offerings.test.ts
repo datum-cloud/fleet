@@ -89,7 +89,7 @@ describe('assignmentStatus', () => {
     expect(assignmentStatus(assignment())).toEqual({
       type: 'success',
       label: 'Published to 3 projects',
-      reason: 'Every eligible project holds the granted class and profiles.',
+      reason: 'Live in 3 projects.',
       raw: 'Published True (Published)',
     });
     expect(assignmentStatus(assignment({ delivery: { eligible: 1, published: 1 } })).label).toBe('Published to 1 project');
@@ -129,7 +129,7 @@ describe('assignmentStatus', () => {
 
   it('reads a suspended assignment as Suspended, and any other revocation as not published', () => {
     const suspended = assignmentStatus(assignment({ state: 'Suspended', revoked: { state: 'True', reason: 'Suspended', message: 'The assignment is suspended.' } }));
-    expect(suspended).toEqual({ type: 'muted', label: 'Suspended', reason: 'The assignment is suspended.', raw: 'Revoked True (Suspended)' });
+    expect(suspended).toEqual({ type: 'muted', label: 'Suspended', reason: 'No new Machines; running ones keep going.', raw: 'Revoked True (Suspended)' });
     const empty = assignmentStatus(assignment({ revoked: { state: 'True', reason: 'NoPermittedProfiles' } }));
     expect(empty).toEqual({ type: 'warning', label: 'Not published: no offered profiles', reason: 'NoPermittedProfiles', raw: 'Revoked True (NoPermittedProfiles)' });
   });

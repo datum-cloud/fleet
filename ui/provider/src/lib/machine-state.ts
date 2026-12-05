@@ -44,7 +44,7 @@ export const STATE_KIND_LABEL: Record<MachineStateKind, string> = {
   OfferingNotFound: 'Offering not found',
   NoGrant: 'No offering assigned',
   Suspended: 'Offering suspended',
-  ProfileMissing: 'Profile does not exist',
+  ProfileMissing: 'Profile not found',
   ProfileNotOffered: 'Profile not in offering',
   Rejected: 'Rejected',
   Blocked: 'Blocked',
@@ -61,7 +61,9 @@ export type NextStep =
   | { text: string; to: 'profiles' }
   | { text: string; to: 'capacity'; pool?: string }
   /** The Devices list narrowed to servers not registered as capacity. */
-  | { text: string; to: 'register' };
+  | { text: string; to: 'register' }
+  /** A server's Device page, in the inventory namespace. */
+  | { text: string; to: 'device'; name: string };
 
 export interface MachineState {
   kind: MachineStateKind;
@@ -111,8 +113,19 @@ export function reasonWords(reason: string): string {
   return words.map((word, i) => (/^[A-Z0-9]{2,}$/.test(word) ? word : i === 0 ? word : word.toLowerCase())).join(' ');
 }
 
+/** Plain names for the Machine's condition types; any other type is split into words. */
+export const CONDITION_LABEL: Record<string, string> = {
+  Accepted: 'Accepted',
+  RequestResolved: 'Request resolved',
+  Bound: 'Bound to a server',
+  Ready: 'Ready',
+};
+
+export const conditionLabel = (type: string) => CONDITION_LABEL[type] ?? reasonWords(type);
+
+/** One condition, plain name first, then its status, reason and message as Fleet wrote them. */
 export function conditionLine(c: Condition): string {
-  return `${c.type} ${c.status}${c.reason ? ` · ${c.reason}` : ''}${c.message ? `: ${c.message}` : ''}`;
+  return `${conditionLabel(c.type)}: ${c.status}${c.reason ? ` · ${c.reason}` : ''}${c.message ? ` · ${c.message}` : ''}`;
 }
 
 /**
@@ -239,14 +252,25 @@ function providerCause(input: MachineStateInput, offering: MachineOffering | und
   // A profile the offering does not name may be the customer's own; only a grant without custom profiles rules it out.
   if (!grant.profiles.has(profile) && !grant.custom) {
     if (existing && !existing.has(profile)) {
-      return { kind: 'ProfileMissing', label: 'Profile does not exist', attention: 'conflict', reason: `No MachineProfile is named ${profile}.`, next: { text: 'Open Profiles', to: 'profiles' } };
+      return { kind: 'ProfileMissing', label: 'Profile not found', attention: 'conflict', reason: `No MachineProfile is named ${profile}.`, next: { text: 'Open Profiles', to: 'profiles' } };
     }
     return { kind: 'ProfileNotOffered', label: 'Profile not in the offering', attention: 'conflict', reason: `The assignments of ${offering.label} for this project do not grant ${profile}.`, next: { text: `Offer ${profile} in ${offering.label}`, to: 'offerings', offering: offering.name } };
   }
   if (grant.profiles.has(profile) && existing && !existing.has(profile)) {
-    return { kind: 'ProfileMissing', label: 'Profile does not exist', attention: 'conflict', reason: `${offering.label} offers ${profile}, but no MachineProfile is named ${profile}, so it is not published.`, next: { text: 'Open Profiles', to: 'profiles' } };
+    return { kind: 'ProfileMissing', label: 'Profile not found', attention: 'conflict', reason: `${offering.label} offers ${profile}, but no MachineProfile is named ${profile}, so it is not published.`, next: { text: 'Open Profiles', to: 'profiles' } };
   }
   return undefined;
+}
+
+/**
+ * Where staff look at the server a Machine holds: its Device page when its
+ * capacity is in the inventory namespace, else its pool on the Capacity tab.
+ */
+function serverStep(allocation: AllocationRecord | undefined, capacity: MachineCapacity | undefined, server: string | undefined): NextStep | undefined {
+  if (!allocation) return undefined;
+  const text = `Open ${server ?? 'the server'}`;
+  if (allocation.spec.machineCapacityRef.namespace === INVENTORY_NAMESPACE && allocation.spec.deviceRef.name) return { text, to: 'device', name: allocation.spec.deviceRef.name };
+  return { text, to: 'capacity', pool: capacity?.pool };
 }
 
 export function machineState(input: MachineStateInput): MachineState {
@@ -273,6 +297,7 @@ export function machineState(input: MachineStateInput): MachineState {
       return result({
         kind: 'ReleaseUnproven', label: on('Release not confirmed on') ?? 'Release not confirmed', short: 'Release not confirmed', attention: 'conflict',
         reason: 'Fleet cannot show that nothing ran on the server while it was bound, so the server stays allocated until staff resolve it.',
+        next: serverStep(allocation, capacity, server),
       });
     }
     return result({ kind: 'Releasing', label: on('Releasing') ?? 'Releasing', short: 'Releasing', attention: undefined, reason: 'Deleted; Fleet is releasing and wiping its server.' });
@@ -292,7 +317,7 @@ export function machineState(input: MachineStateInput): MachineState {
       const cause = providerCause(input, offering);
       if (cause?.kind === 'ProfileMissing' || cause?.kind === 'ProfileNotOffered') return result(cause);
       const known = profiles?.some((p) => p.name === profile);
-      if (profiles && !known) return result({ kind: 'ProfileMissing', label: 'Profile does not exist', attention: 'conflict', reason: `No MachineProfile is named ${profile}.`, next: { text: 'Open Profiles', to: 'profiles' } });
+      if (profiles && !known) return result({ kind: 'ProfileMissing', label: 'Profile not found', attention: 'conflict', reason: `No MachineProfile is named ${profile}.`, next: { text: 'Open Profiles', to: 'profiles' } });
       return result({ kind: 'Blocked', label: 'Profile not published yet', attention: 'unavailable', reason: `${profile} is not in the project's catalogue yet.` });
     }
     const words = plain(resolved.reason);
@@ -308,8 +333,8 @@ export function machineState(input: MachineStateInput): MachineState {
     let next: NextStep | undefined;
     if (pool && pool.free === 0 && !pool.unknown) {
       if (pool.total > 0) next = { text: `See servers in ${offering!.capacityPool}`, to: 'capacity', pool: offering!.capacityPool };
-      // Registration writes capacity in the inventory namespace only; elsewhere nothing here can add a server.
-      else if (offering!.capacityNamespace === INVENTORY_NAMESPACE) next = { text: 'Register a server', to: 'register' };
+      // Registration writes capacity in the inventory namespace only; elsewhere the unregistered servers are still where to look.
+      else next = { text: offering!.capacityNamespace === INVENTORY_NAMESPACE ? 'Register a server' : 'Servers not registered as capacity', to: 'register' };
     }
     const why = pool?.total === 0 ? `No server is registered in ${offering!.capacityPool}.`
       : pool && pool.unknown && !pool.free ? `Free servers in ${offering!.capacityPool} cannot be counted: allocations could not be read (${input.bindingError ?? 'more than one names a server'}).`
