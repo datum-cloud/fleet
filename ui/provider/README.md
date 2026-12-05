@@ -33,10 +33,11 @@ Operations in the navigation. The page has these tabs:
   duplicates. Unknown completion blocks retries in the form and never deletes
   capacity to roll back. See the [registration contract](../../docs/development/inventory-capacity-registration.md).
   Each row's menu (a real menu: arrow keys, Escape) lists **Reserve** for an
-  Available server, **Change reservation** and **Release reservation** for a
-  reserved one, and Delete; an action that does not apply now is listed
+  Available server, **Edit reservation** and **Release reservation** for any
+  reserved one (also while a Machine runs on it), and Delete; an action that
+  does not apply now is listed
   disabled with its reason under it, and Delete is disabled while a Machine
-  holds, allocates or releases the server. Reserve and Change make the
+  holds, allocates or releases the server. Reserve and a move in Edit make the
   chosen project able to use the server in one step: when no reserved-only
   MachineOffering (`spec.capacity.reservedOnly: true`) selects the server,
   they first create `<pool>-reserved` for its pool with the provider profiles
@@ -64,9 +65,28 @@ Operations in the navigation. The page has these tabs:
   class <offering>.", with what it adds besides the reservation in one muted
   line, and the page "Reserved <server> for <project> and created Machine
   <name>." When the Machine cannot be created the reservation stays and the
-  line says why, with **Create Machine** to try again. Change and Release
-  create and delete no Machines; Release says the project loses access and
-  running Machines keep running. A write that stops after the offering says
+  line says why, with **Create Machine** to try again. Every dialog carries
+  one choice, "When the reservation ends": **Keep the Machine running** (a
+  new reservation's default) or **Take the server back**, written as
+  `spec.reservationReleasePolicy` (`Retain` or `Reclaim`; absent reads as
+  `Retain`) in the same guarded merge patch as the reservation, never a second
+  write. Edit and Release start from the stored choice. Edit pre-fills the
+  holder; saving with the same project writes the choice alone, and Save stays
+  off while nothing changed. A release or a move adds one line about the
+  Machine on the server, by name: "<Machine> keeps running on this server.",
+  "<Machine> loses this server and is not bound again." (only a Machine of the
+  holder bound through a reserved-only offering is taken back), or "Nothing
+  runs on this server." When it takes the server back the confirm button is
+  destructive and reads **Release and take back** or **Move and take back**.
+  A move whose server is then free (nothing bound, or taken back) creates the
+  new project's Machine like Reserve, waiting within the same 30 seconds for
+  the old allocation to be Released; if it is not, the line says "the server
+  was not free in time: Machine <name> still holds it" with **Create
+  Machine**. Release creates and deletes no Machines. A reserved row whose
+  choice is Take the server back carries a small mark after its project, with
+  the reason in a popover. While Fleet takes a server back its state reads
+  Releasing ("Being taken back from <Machine>…"); a refused take-back keeps In
+  use with a warning mark and says so. A write that stops after the offering says
   so in one line and is safe to retry. A reserved server its project cannot
   use (no Active assignment of an ordinary offering, no reserved-only
   offering with a fitting profile) shows **Make usable**, which writes that
@@ -89,7 +109,8 @@ Operations in the navigation. The page has these tabs:
   bound or not: its project ("organization / project"), one state in staff
   words, the bound server (linked to its Device), its offering, profile and
   age. The state comes from the Machine's own conditions first (including
-  `ReleaseUnproven`, "Release not confirmed", and `RequestResolved`), and only
+  `ReleaseUnproven`, "Release not confirmed", `ReclaimedByProvider`,
+  "Reclaimed" with Fleet's message and no next step, and `RequestResolved`), and only
   for an unbound Machine whose own reasons say nothing more, from the provider
   side: no offering of that name, no assignment granting it to the project
   (or, for a reserved-only offering, no server reserved for it), every
@@ -106,7 +127,9 @@ Operations in the navigation. The page has these tabs:
   offering, which needs no assignment), and one Machines table with a row
   per Machine and server pair: a Machine bound to a server is one row, a
   server reserved for the project with no Machine has the Machine side empty
-  (Create Machine or Make usable in its place) and the server's Capacity
+  (Create Machine or Make usable in its place; a Reclaimed Machine never
+  binds again, so it does not count, and the new Machine takes the suffixed
+  name when the Reclaimed one holds the plain one) and the server's Capacity
   state, and a Machine with no server has the server side empty. Search and
   the state filter cover those server rows too; an icon in its header opens the project's own Bare Metal page
   (below). Adding `&namespace=&machine=` opens one
@@ -266,7 +289,9 @@ fixture build replaces every API read with synthetic data:
   third, `example-dc1-metal`, sells four capacities that back preview
   inventory servers (in use, available, reserved, unhealthy). A fourth,
   `central-metal-reserved`, is reserved-only: `example-project-bravo` holds it
-  through its reserved server. `edge-metal` has no offering: one free server,
+  through its reserved servers. `central1-baremetal-09` is reserved with Take
+  the server back and in use; `-10` lost its reservation but its take-back
+  was refused; `-11` is being taken back. `edge-metal` has no offering: one free server,
   one reserved for `example-project-alpha` (Make usable), and one no profile
   fits. Reserving writes the offering and the reservation to memory, so the
   project view shows the new class as Fleet would grant it.
@@ -275,7 +300,9 @@ fixture build replaces every API read with synthetic data:
   (one on a preview-inventory server, so its Device page names it), a deleted
   one whose release is not confirmed on a Releasing allocation, one waiting
   for capacity, one without a grant, one asking for a profile that does not
-  exist, one whose offering is suspended, and one project that answers 403. The
+  exist, one whose offering is suspended, four on reserved servers (bound,
+  bound with a refused take-back, Reclaimed while being taken back, and
+  Reclaimed), and one project that answers 403. The
   Reserve picker lists the same projects, and every tab reads the same
   reservations and allocations.
 - `useInventory` returns the preview dataset in `src/lib/inventory-fixtures.ts`:

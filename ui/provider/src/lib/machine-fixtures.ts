@@ -7,6 +7,10 @@
 // assignment grants its offering to, one whose offering is suspended, one
 // asking for a profile that does not exist, one deleted whose release Fleet
 // could not confirm (its allocation Releasing), and one unreadable project.
+// Four show a reservation's release choice: reserved-01 runs on a server
+// taken back when its reservation ends, reserved-02 still holds a server
+// Fleet was refused taking back, reserved-03 is being taken back from, and
+// reserved-04 was taken back from.
 
 import { ApiError } from './api';
 import type { ProjectLocation } from './machines';
@@ -37,6 +41,12 @@ function machine(name: string, machineClass: string, profile: string, createdAt:
 }
 
 const accepted = (at: string) => condition('Accepted', 'True', 'MachineAccepted', 'The request is valid and granted.', at);
+const RESERVED = 'central-metal-reserved';
+const PROFILE = 'general-purpose-24c-128g';
+const allocationOnly = (at: string) => condition('Ready', 'False', 'AllocationOnly', 'The server is bound; Fleet does not install it.', at);
+const TAKING_BACK = "The provider is taking this Machine's server back because its reservation was removed; this Machine will not be bound again.";
+const TAKEN_BACK = "The provider took this Machine's server back when its reservation was removed; this Machine will not be bound again.";
+const reclaimed = (message: string, at: string) => [accepted('2026-11-25T09:00:01Z'), condition('Bound', 'False', 'ReclaimedByProvider', message, at), condition('Ready', 'False', 'ReclaimedByProvider', message, at)];
 
 const MACHINES: Record<string, RawMachine[]> = {
   'example-project-alpha': [
@@ -56,6 +66,11 @@ const MACHINES: Record<string, RawMachine[]> = {
       accepted('2026-12-01T14:00:01Z'),
       condition('Bound', 'False', 'InsufficientCapacity', 'No matching machine is currently available.', '2026-12-01T14:00:01Z'),
     ]),
+    machine('reserved-02', RESERVED, PROFILE, '2026-11-26T09:00:00Z', [
+      accepted('2026-11-26T09:00:01Z'),
+      condition('Bound', 'True', 'MachineAllocationActive', "Device custody names this Machine's allocation.", '2026-11-26T09:00:04Z'),
+      allocationOnly('2026-11-26T09:00:04Z'),
+    ]),
   ],
   'example-project-bravo': [
     machine('app-01', 'standard-metal', 'general-purpose-24c-128g', '2026-11-24T10:00:00Z', [
@@ -71,11 +86,18 @@ const MACHINES: Record<string, RawMachine[]> = {
       condition('RequestResolved', 'False', 'ProfileNotFound', 'MachineProfile "memory-heavy-48c-512g" was not found.', '2026-12-03T11:00:01Z'),
       condition('Bound', 'False', 'MachineProfilePending', 'machineprofiles "memory-heavy-48c-512g" not found', '2026-12-03T11:00:01Z'),
     ]),
+    machine('reserved-01', RESERVED, PROFILE, '2026-11-27T09:00:00Z', [
+      accepted('2026-11-27T09:00:01Z'),
+      condition('Bound', 'True', 'MachineAllocationActive', "Device custody names this Machine's allocation.", '2026-11-27T09:00:04Z'),
+      allocationOnly('2026-11-27T09:00:04Z'),
+    ]),
   ],
   'example-project-charlie': [
     machine('render-01', 'gpu-metal', 'general-purpose-24c-128g', '2026-11-28T16:45:00Z', [
       condition('Accepted', 'False', 'AccessNotGranted', 'No active assignment grants this class to the project.', '2026-11-28T16:45:01Z'),
     ]),
+    machine('reserved-03', RESERVED, PROFILE, '2026-11-25T09:00:00Z', reclaimed(TAKING_BACK, '2026-12-04T10:00:00Z')),
+    machine('reserved-04', RESERVED, PROFILE, '2026-11-21T09:00:00Z', reclaimed(TAKEN_BACK, '2026-12-02T10:00:00Z')),
   ],
 };
 
@@ -106,25 +128,35 @@ export function fixtureProjectLocations(project: string): ProjectLocation[] {
 }
 
 // deviceUID is the Device incarnation label Fleet stamps when the capacity records one (its registration annotation).
-const allocation = (machine: string, project: string, capacity: { namespace: string; name: string }, device: string, createdAt: string, deviceUID?: string, phase = 'Active'): AllocationRecord => ({
+const allocation = (machine: string, project: string, capacity: { namespace: string; name: string }, device: string, createdAt: string, deviceUID?: string, phase = 'Active', reclaimed?: Pick<Condition, 'status' | 'reason'>): AllocationRecord => ({
   metadata: { name: `allocation-${machine}`, creationTimestamp: createdAt, ...(deviceUID && { labels: { 'fleet.datumapis.com/device-uid': deviceUID } }) },
   spec: {
     consumerRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: project },
     machineCapacityRef: capacity,
     deviceRef: { name: device },
     machineRef: { namespace: 'default', name: machine },
+    ...(machine.startsWith('reserved-') && { reservedOnly: true }),
   },
-  status: { phase },
+  status: { phase, ...(reclaimed && { conditions: [{ type: 'Reclaimed', ...reclaimed }] }) },
 });
+
+const PROVIDER = 'fleet-provider';
 
 /**
  * The provider's MachineAllocations, in its phases (Pending, Active,
  * Releasing, Released): one Active per running Machine, naming the capacity
  * in fixtures.ts that the Capacity tab shows in use, and one Releasing for
  * the deleted old-01, on the server the Capacity tab shows being wiped.
+ * The reserved-only ones show the take-back: Active for reserved-01, Active
+ * with the take-back refused for reserved-02, Releasing while reserved-03's
+ * server is taken back, and Released for reserved-04.
  */
 export const FIXTURE_ALLOCATIONS: AllocationRecord[] = [
   allocation('web-01', 'example-project-alpha', { namespace: 'default', name: 'device-synthetic-example-srv-a01-01' }, 'example-srv-a01-01', '2026-11-20T09:00:04Z', 'synthetic-example-srv-a01-01'),
   allocation('app-01', 'example-project-bravo', { namespace: 'fleet-provider', name: 'central1-baremetal-02' }, 'synthetic-device-central-02', '2026-11-24T10:00:03Z'),
   allocation('old-01', 'example-project-alpha', { namespace: 'fleet-provider', name: 'central1-baremetal-08' }, 'synthetic-device-central-08', '2026-11-10T09:00:04Z', undefined, 'Releasing'),
+  allocation('reserved-01', 'example-project-bravo', { namespace: PROVIDER, name: 'central1-baremetal-09' }, 'synthetic-device-central-09', '2026-11-27T09:00:03Z'),
+  allocation('reserved-02', 'example-project-alpha', { namespace: PROVIDER, name: 'central1-baremetal-10' }, 'synthetic-device-central-10', '2026-11-26T09:00:03Z', undefined, 'Active', { status: 'False', reason: 'ReleaseUnproven' }),
+  allocation('reserved-03', 'example-project-charlie', { namespace: PROVIDER, name: 'central1-baremetal-11' }, 'synthetic-device-central-11', '2026-11-25T09:00:03Z', undefined, 'Releasing', { status: 'True', reason: 'ReservationReleased' }),
+  allocation('reserved-04', 'example-project-charlie', { namespace: PROVIDER, name: 'central1-baremetal-01' }, 'synthetic-device-central-01', '2026-11-21T09:00:03Z', undefined, 'Released', { status: 'True', reason: 'ReservationReleased' }),
 ];

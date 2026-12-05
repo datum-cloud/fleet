@@ -70,16 +70,28 @@ describe('capacity reservation view', () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
-  it('reserves with a typed project reference and the version read, and clears with null', async () => {
+  it('reserves with a typed project reference and the version read, and clears with null, the release choice in the same patch', async () => {
     const fetch = vi.fn(async () => new Response(JSON.stringify({ data: {} }), { status: 200 }));
     vi.stubGlobal('fetch', fetch);
-    await reserveCapacity({ capacity: { name: 'capacity-a', namespace: 'default', resourceVersion: '41' }, project: 'customer' });
-    await reserveCapacity({ capacity: { name: 'capacity-a', namespace: 'default', resourceVersion: '42' } });
-    const [[url, reserve], [, clear]] = fetch.mock.calls as unknown as [string, RequestInit][];
+    await reserveCapacity({ capacity: { name: 'capacity-a', namespace: 'default', resourceVersion: '41' }, project: 'customer', reclaim: false });
+    await reserveCapacity({ capacity: { name: 'capacity-a', namespace: 'default', resourceVersion: '42' }, reclaim: true });
+    await reserveCapacity({ capacity: { name: 'capacity-a', namespace: 'default', resourceVersion: '43' }, reclaim: true, policyOnly: true });
+    const [[url, reserve], [, clear], [, policy]] = fetch.mock.calls as unknown as [string, RequestInit][];
     expect(url).toMatch(/\/namespaces\/default\/machinecapacities\/capacity-a$/);
+    expect(fetch).toHaveBeenCalledTimes(3);
     expect(reserve).toMatchObject({ method: 'PATCH', headers: { 'Content-Type': 'application/merge-patch+json' } });
-    expect(JSON.parse(reserve.body as string)).toEqual({ metadata: { resourceVersion: '41' }, spec: { reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'customer' } } });
-    expect(JSON.parse(clear.body as string)).toEqual({ metadata: { resourceVersion: '42' }, spec: { reservedFor: null } });
+    expect(JSON.parse(reserve.body as string)).toEqual({ metadata: { resourceVersion: '41' }, spec: { reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'customer' }, reservationReleasePolicy: 'Retain' } });
+    expect(JSON.parse(clear.body as string)).toEqual({ metadata: { resourceVersion: '42' }, spec: { reservedFor: null, reservationReleasePolicy: 'Reclaim' } });
+    // The choice alone leaves the reservation untouched.
+    expect(JSON.parse(policy.body as string)).toEqual({ metadata: { resourceVersion: '43' }, spec: { reservationReleasePolicy: 'Reclaim' } });
+  });
+
+  it('reads the allocation\'s Reclaimed condition and whether it was made through a reserved-only offering', () => {
+    const reclaimed = (status: string, reason: string) => ({ ...allocation, spec: { ...allocation.spec, reservedOnly: true }, status: { phase: 'Active', conditions: [{ type: 'Reclaimed', status, reason }] } });
+    expect(withBinding(capacity, [reclaimed('True', 'ReservationReleased')])).toMatchObject({ machine: 'database', machineReservedOnly: true, machineReclaim: 'releasing' });
+    expect(withBinding(capacity, [reclaimed('False', 'ReleaseUnproven')])).toMatchObject({ machineReclaim: 'refused' });
+    expect(withBinding(capacity, [allocation])).not.toHaveProperty('machineReclaim');
+    expect(withBinding(capacity, [allocation])).not.toHaveProperty('machineReservedOnly');
   });
 
   it('refuses a fixture write made against an older version with 409', () => {
@@ -136,10 +148,10 @@ describe('capacityActions', () => {
     expect(actions({ ...held, machine: 'example-db', machinePhase: 'Pending' }).delete?.reason).toBe('Being allocated');
   });
 
-  it('offers Change only on a reserved, usable server and Release on any reserved one', () => {
+  it('offers Edit and Release on any reserved server, also while a Machine uses it', () => {
     expect(actions({ ...ready, reservedFor: 'example-project-b' })).toEqual({ change: {}, release: {}, delete: {} });
     const busy = actions({ ...held, reservedFor: 'example-project-b', machine: 'example-db', machinePhase: 'Active', machineProject: 'example-project-b' });
-    expect(busy.change?.reason).toBeTruthy();
+    expect(busy.change).toEqual({});
     expect(busy.release).toEqual({});
     expect(busy.reserve).toBeUndefined();
   });
@@ -159,14 +171,14 @@ describe('reserveWithOffering', () => {
   it('writes the offering, then the reservation', async () => {
     fetcher.mockReset().mockResolvedValue(Response.json({ data: {} }));
     vi.stubGlobal('fetch', fetcher);
-    expect(await reserveWithOffering({ capacity, project: 'proj-a', step })).toEqual({ name: 'pool-a-reserved', created: true });
+    expect(await reserveWithOffering({ capacity, project: 'proj-a', reclaim: false, step })).toEqual({ name: 'pool-a-reserved', created: true });
     expect(methods()).toEqual(['POST', 'PATCH']);
   });
 
   it('writes no reservation when the offering fails, and says the offering stage failed', async () => {
     fetcher.mockReset().mockResolvedValue(Response.json({ error: 'forbidden' }, { status: 403 }));
     vi.stubGlobal('fetch', fetcher);
-    const error = await reserveWithOffering({ capacity, project: 'proj-a', step }).catch((e: unknown) => e);
+    const error = await reserveWithOffering({ capacity, project: 'proj-a', reclaim: false, step }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ReservationError);
     expect(error).toMatchObject({ stage: 'offering', offering: undefined, conflict: false });
     expect(methods()).toEqual(['POST']);
@@ -175,15 +187,23 @@ describe('reserveWithOffering', () => {
   it('names the offering it created when the reservation then fails, and reads a 409 as a conflict', async () => {
     fetcher.mockReset().mockImplementation(async (_input, init) => (init?.method === 'POST' ? Response.json({ data: {} }) : Response.json({ error: 'modified' }, { status: 409 })));
     vi.stubGlobal('fetch', fetcher);
-    const error = await reserveWithOffering({ capacity, project: 'proj-a', step }).catch((e: unknown) => e);
+    const error = await reserveWithOffering({ capacity, project: 'proj-a', reclaim: false, step }).catch((e: unknown) => e);
     expect(error).toMatchObject({ stage: 'reservation', offering: { name: 'pool-a-reserved', created: true }, conflict: true });
   });
 
   it('writes only the reservation on release, or when the offering is ready', async () => {
     fetcher.mockReset().mockResolvedValue(Response.json({ data: {} }));
     vi.stubGlobal('fetch', fetcher);
-    expect(await reserveWithOffering({ capacity, step })).toBeUndefined();
+    expect(await reserveWithOffering({ capacity, reclaim: true, step })).toBeUndefined();
     expect(methods()).toEqual(['PATCH']);
-    expect(JSON.parse(String(fetcher.mock.calls[0][1]!.body))).toEqual({ metadata: { resourceVersion: '7' }, spec: { reservedFor: null } });
+    expect(JSON.parse(String(fetcher.mock.calls[0][1]!.body))).toEqual({ metadata: { resourceVersion: '7' }, spec: { reservedFor: null, reservationReleasePolicy: 'Reclaim' } });
+  });
+
+  it('writes no offering for a change of the release choice alone', async () => {
+    fetcher.mockReset().mockResolvedValue(Response.json({ data: {} }));
+    vi.stubGlobal('fetch', fetcher);
+    expect(await reserveWithOffering({ capacity, project: 'proj-a', reclaim: false, policyOnly: true, step })).toBeUndefined();
+    expect(methods()).toEqual(['PATCH']);
+    expect(JSON.parse(String(fetcher.mock.calls[0][1]!.body))).toEqual({ metadata: { resourceVersion: '7' }, spec: { reservationReleasePolicy: 'Retain' } });
   });
 });

@@ -1601,7 +1601,7 @@ dialog and says in one line that the server is not for sale until allocation
 is enabled. See
 [inventory-backed capacity registration](inventory-capacity-registration.md#ui).
 
-**Reserve for a project** is one step. Reserve and Change reservation first
+**Reserve for a project** is one step. Reserve and a move in Edit reservation first
 make sure a reserved-only offering sells the server, then write
 `spec.reservedFor` with the version read when the dialog opened:
 
@@ -1621,9 +1621,48 @@ Profiles. The dialog says in one line what it does ("Only Alpha can use this
 server. Creates a Machine on it with class edge-metal-reserved.") and, muted,
 what it will write. When the offering is written and the reservation is not,
 the dialog stays open, says so in one line, and Save retries the reservation
-alone. A version conflict keeps the changed-since-opened behaviour. Change
-and Release write only the reservation, create and delete no Machines, and
-Release says the project loses access while running Machines keep running.
+alone. A version conflict keeps the changed-since-opened behaviour. Release
+writes only the reservation and creates and deletes no Machines.
+
+**What happens to the Machine when the reservation ends.** Reserve, Edit
+reservation and Release carry one choice, "When the reservation ends": Keep
+the Machine running or Take the server back. It is
+`spec.reservationReleasePolicy` (`Retain`, the API default and the reading of
+an absent value, or `Reclaim`; see
+[reclaim on reservation removal](device-custody.md#reclaim-on-reservation-removal)).
+
+- A new reservation starts from Keep; Edit and Release start from the stored
+  value. The choice goes out in the same merge patch as the reservation,
+  guarded by the same `resourceVersion`, so Fleet never reads the reservation
+  gone under a stale choice.
+- Edit (formerly Change) is offered on every reserved server, also while a
+  Machine runs on it. It pre-fills the holder; with the holder kept it writes
+  the choice alone, and Save stays off until something changed.
+- A release or a move says what happens to the Machine on the server, by
+  name: it keeps running, it loses the server and is not bound again, or
+  nothing runs there. Only a Machine of the holder bound through a
+  reserved-only offering (the allocation's `reservedOnly`) is taken back, as
+  Fleet's rule says. When the write takes a server back, the confirm button
+  uses the destructive style and reads "Release and take back" or "Move and
+  take back".
+- A move that leaves the server free for the new project (nothing bound, or
+  taken back) creates the new project's Machine like Reserve. The step treats
+  a Machine of another project still bound to the server as holding it and
+  rereads within the same 30-second wait until the old allocation is
+  Released; otherwise the result line says "the server was not free in time:
+  Machine <name> still holds it" with Create Machine. A move that leaves the
+  Machine running creates none.
+- A reserved Capacity row whose choice is Take the server back carries a small
+  mark after its project with the reason in a popover; Keep is unmarked.
+- An allocation with `Reclaimed` True reads Releasing, "Being taken back from
+  <Machine> because its reservation was removed." `Reclaimed` False with
+  `ReleaseUnproven` keeps the phase's state (In use) with a warning mark and
+  adds "Taking it back was refused: Fleet cannot show that nothing ran on it."
+- A Machine whose Bound or Ready reason is `ReclaimedByProvider` reads
+  Reclaimed, with Fleet's message, on the Machines tab, the project table and
+  its page, and has no next step. It never binds again, so it does not count
+  as the server's Machine for Create Machine, and the new Machine takes the
+  suffixed name when the Reclaimed one holds the plain name.
 
 **Reserve creates the Machine.** A customer who sees a reserved server but no
 Machine reads the reservation as failed, so a new reservation continues, as

@@ -9,20 +9,25 @@ import type { RawMachineCapacity, RawMachineOffering, RawMachineOfferingAssignme
 // capacity projector writes (internal/custody/capacity.go), so every state
 // the Capacity tab names appears: free, in use (one with stale evidence),
 // reserved, unhealthy, not commissioned, disabled, releasing, and one just
-// enrolled with nothing observed.
+// enrolled with nothing observed. Three show the release choice: one
+// reserved with "take the server back" and in use through it, one whose
+// reservation was removed but whose take-back Fleet refused, and one being
+// taken back.
 
 const NAMESPACE = 'fleet-provider';
 const POOL = 'fleet.datumapis.com/capacity-pool';
 const LABELS = { [POOL]: 'central-metal' };
 const EDGE = { [POOL]: 'edge-metal' };
 
-function spec(device: string, allocationPolicy: RawMachineCapacity['spec']['allocationPolicy'], reservedFor?: string): RawMachineCapacity['spec'] {
+function spec(device: string, allocationPolicy: RawMachineCapacity['spec']['allocationPolicy'], reservedFor?: string, reclaim = false): RawMachineCapacity['spec'] {
   return {
     deviceRef: { name: device },
     allocationPolicy,
     cleaningPolicyRef: { name: 'synthetic-tenant-reuse-v1' },
     reclaimPolicy: 'Retain',
     ...(reservedFor && { reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: reservedFor } }),
+    // The API defaults it to Retain, so every record reads back with one.
+    reservationReleasePolicy: reclaim ? 'Reclaim' : 'Retain',
   };
 }
 
@@ -71,6 +76,12 @@ export const FIXTURE_CAPACITIES: RawMachineCapacity[] = [
   // Reserved for example-project-alpha, but no offering sells edge-metal: its row offers Make usable.
   capacity('edge1-baremetal-02', 'synthetic-device-edge-02', EDGE, spec('synthetic-device-edge-02', 'Enabled', ALPHA), [PREPARED, HEALTHY, AVAILABLE]),
   capacity('edge1-baremetal-03', 'synthetic-device-edge-03', EDGE, spec('synthetic-device-edge-03', 'Enabled'), [PREPARED, HEALTHY, AVAILABLE], LARGE_HARDWARE),
+  // Reserved for example-project-bravo, taken back when the reservation ends; its reserved-01 runs on it.
+  capacity('central1-baremetal-09', 'synthetic-device-central-09', LABELS, spec('synthetic-device-central-09', 'Enabled', BRAVO, true), [PREPARED, HEALTHY, held('Allocation')]),
+  // Its reservation for example-project-alpha was removed; Fleet was refused taking it back from reserved-02.
+  capacity('central1-baremetal-10', 'synthetic-device-central-10', LABELS, spec('synthetic-device-central-10', 'Enabled', undefined, true), [PREPARED, HEALTHY, held('Allocation')]),
+  // Being taken back from example-project-charlie's reserved-03.
+  capacity('central1-baremetal-11', 'synthetic-device-central-11', LABELS, spec('synthetic-device-central-11', 'Enabled', undefined, true), [PREPARED, HEALTHY, held('Release')]),
 ];
 
 // Capacity for servers in the preview inventory (inventory-fixtures.ts), in

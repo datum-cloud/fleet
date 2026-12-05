@@ -16,7 +16,7 @@ import { Label } from '@datum-cloud/datum-ui/label';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import type { ColumnDef } from '@tanstack/react-table';
-import { Info, Search } from 'lucide-react';
+import { Info, Search, Undo2 } from 'lucide-react';
 import { useMemo } from 'react';
 import { Link, useParams } from 'react-router';
 import './capacity.css';
@@ -143,17 +143,27 @@ function StateCell({ row }: { row: ShownRow }) {
   return <CapacityStateBadge state={row.state} nextTo={onDevice ? deviceHardwareHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!) : undefined} />;
 }
 
+/** Why a reserved row carries the take-back mark: its release choice is not the default. */
+export const RECLAIM_MARK = 'When this reservation is released or moved, the server is taken back from the Machine using it.';
+
+// A reserved server whose reservation takes the server back when it ends; keeping the Machine running is the default and unmarked.
+function ReclaimMark({ row }: { row: CapacityTableRow }) {
+  if (!row.reclaimOnRelease) return null;
+  return <StatePopover label={<Undo2 size={13} aria-hidden="true" />} labelText="Taken back when the reservation ends" reason={RECLAIM_MARK} testId="fleet-plugin-capacity-reclaim" data={{ mark: 'reclaim' }} />;
+}
+
 // The project's label (organization / project); its resource name is the tooltip.
 function ProjectCell({ row, onResult, onCreateMachine }: { row: CapacityTableRow; onResult?: (result: string) => void; onCreateMachine?: CreateMachine }) {
   const { slug } = useParams();
   const project = row.reservedFor;
   const label = row.reservedForLabel;
-  if (!project) return row.reservedForRef ? <Muted>{`${row.reservedForRef.kind} ${row.reservedForRef.name}`}</Muted> : <Muted>—</Muted>;
+  if (!project) return row.reservedForRef ? <span><Muted>{`${row.reservedForRef.kind} ${row.reservedForRef.name}`}</Muted><ReclaimMark row={row} /></span> : <Muted>—</Muted>;
   return (
     <span>
       <Tooltip message={project} hidden={(label ?? project) === project}>
         <Link className="fleet-link" to={projectHref(`/plugins/${slug}`, project)}>{label ?? project}</Link>
       </Tooltip>
+      <ReclaimMark row={row} />
       {row.fix && <MakeUsable fix={row.fix} project={label ?? project} capacity={row} onDone={onResult} onUsable={row.usableTarget && onCreateMachine && (() => onCreateMachine(row.usableTarget!, true))} />}
     </span>
   );
@@ -184,7 +194,7 @@ export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTa
   const entries: RowAction[] = [];
   if (onCreateMachine && machineTarget) entries.push({ key: 'create-machine', label: 'Create Machine…', onSelect: () => onCreateMachine(machineTarget) });
   if (onReserve && actions.reserve) entries.push({ key: 'reserve', label: 'Reserve…', disabledReason: actions.reserve.reason, onSelect: () => onReserve(row, 'reserve') });
-  if (onReserve && actions.change) entries.push({ key: 'change', label: 'Change reservation…', disabledReason: actions.change.reason, onSelect: () => onReserve(row, 'change') });
+  if (onReserve && actions.change) entries.push({ key: 'change', label: 'Edit reservation…', disabledReason: actions.change.reason, onSelect: () => onReserve(row, 'change') });
   if (onReserve && actions.release) entries.push({ key: 'release', label: 'Release reservation…', disabledReason: actions.release.reason, onSelect: () => onReserve(row, 'release') });
   if (actions.delete) entries.push({ key: 'delete', label: 'Delete…', destructive: true, disabledReason: actions.delete.reason, onSelect: () => onDelete(row) });
   return entries;

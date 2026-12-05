@@ -20,6 +20,7 @@ import { readFailure, writeFailure } from './failure';
 import { capacityLabel } from './display-names';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { ALLOCATIONS_KEY, CONSUMER_MACHINES_KEY, PROJECT_MACHINES_KEY, RESERVED_MACHINES_KEY, createProjectMachine, fetchProjectLocations, fetchProjectMachines, type ProjectLocation } from './machines';
+import { isReclaimed } from './machine-state';
 import { inOfferingPool } from './offerings';
 import { allocationRecords, bindingPhase, capacityDevices, withBinding, type AllocationRecord } from './reservation';
 import { fittingProfiles, nameSafe, reservedOfferingStep, shortHash, type ReservedOfferingStep } from './reserved-offering';
@@ -74,12 +75,19 @@ export interface ExistingMachine {
   bound: boolean;
 }
 
+/** Whether the Machine bound to the server belongs to another consumer than the project, as after a move. */
+export function heldElsewhere(capacity: Pick<MachineCapacity, 'machine' | 'machineConsumer'>, project: string): boolean {
+  return !!capacity.machine && !!capacity.machineConsumer && !sameConsumer(capacity.machineConsumer, projectRef(project));
+}
+
 /**
- * The Machine a reserved server already has: the one an allocation binds to
- * it, or one in the project that waits on the reserved-only class. Waiting
- * Machines of the class take the project's free reserved servers it
- * selects in turn, so this server has one only while they are at least as
- * many as those servers. `capacities` are joined to their allocations.
+ * The Machine a reserved server already has: the one of the project an
+ * allocation binds to it, or one in the project that waits on the
+ * reserved-only class. Waiting Machines of the class take the project's free
+ * reserved servers it selects in turn, so this server has one only while
+ * they are at least as many as those servers. A Machine the provider took
+ * a server back from never binds again, so it waits for nothing.
+ * `capacities` are joined to their allocations.
  */
 export function existingMachine({
   capacity,
@@ -89,21 +97,21 @@ export function existingMachine({
   capacities,
   allocations,
 }: {
-  capacity: Pick<MachineCapacity, 'name' | 'namespace' | 'machine' | 'machineNamespace'>;
+  capacity: Pick<MachineCapacity, 'name' | 'namespace' | 'machine' | 'machineNamespace' | 'machineConsumer'>;
   project: string;
   offering: Pick<MachineOffering, 'name' | 'capacityNamespace' | 'capacityPool' | 'selector'>;
   machines: RawMachine[];
   capacities: MachineCapacity[];
   allocations: AllocationRecord[];
 }): ExistingMachine | undefined {
-  if (capacity.machine) return { name: capacity.machine, namespace: capacity.machineNamespace ?? MACHINE_NAMESPACE, bound: true };
+  if (capacity.machine && !heldElsewhere(capacity, project)) return { name: capacity.machine, namespace: capacity.machineNamespace ?? MACHINE_NAMESPACE, bound: true };
   const allocated = new Set(
     allocations
       .filter((record) => bindingPhase(record) !== 'Released' && sameConsumer(record.spec.consumerRef, projectRef(project)))
       .map((record) => `${record.spec.machineRef.namespace}/${record.spec.machineRef.name}`)
   );
   const waiting = machines
-    .filter((m) => !m.metadata.deletionTimestamp && m.spec.machineClassRef.name === offering.name && !allocated.has(`${m.metadata.namespace ?? MACHINE_NAMESPACE}/${m.metadata.name}`))
+    .filter((m) => !m.metadata.deletionTimestamp && !isReclaimed(m) && m.spec.machineClassRef.name === offering.name && !allocated.has(`${m.metadata.namespace ?? MACHINE_NAMESPACE}/${m.metadata.name}`))
     .sort((a, b) => (a.metadata.creationTimestamp ?? '').localeCompare(b.metadata.creationTimestamp ?? '') || a.metadata.name.localeCompare(b.metadata.name));
   if (!waiting.length) return undefined;
   const free = capacities.filter((c) => isReservedFor(c, project) && !c.machine && !c.bindingUnknown && !c.deleting && inOfferingPool(c, offering));
@@ -155,7 +163,7 @@ export function machineFailure(error: unknown): string {
   return error instanceof MachineStepError ? error.reason : writeFailure(error).reason;
 }
 
-/** How long the step waits for the class to reach the project, and how often it looks. */
+/** How long the step waits for the class to reach the project and for the server to be free, together, and how often it looks. */
 export const PUBLICATION_WAIT = { timeoutMs: 30_000, intervalMs: 2_000 };
 
 /** Raised when the step was stopped, as when its page went away: nothing was written after it. */
@@ -264,7 +272,9 @@ async function readState(target: MachineTarget) {
  * Creates the reservation's Machine, unless one is already there: bound to
  * the server, or waiting in the project for it (existingMachine). The state
  * is read first; then the Location and the wait for the class; then the
- * state is read again and checked once more right before the create. A
+ * state is read again, until a Machine of another project no longer holds
+ * the server, within the same bounded wait, and checked once more right
+ * before the create. A
  * Machine with the chosen name is never taken for this server's: the name
  * moves to its suffixed form. A 409 reads the state again, so a Machine a
  * concurrent flow just created for this server counts as already there.
@@ -272,6 +282,8 @@ async function readState(target: MachineTarget) {
  */
 export async function createReservedMachine(target: MachineTarget, location?: string, signal?: AbortSignal): Promise<MachineOutcome> {
   const { project, offering } = target;
+  // One bounded wait for both: the class reaching the project, then the server leaving the Machine it was moved from.
+  const deadline = Date.now() + PUBLICATION_WAIT.timeoutMs;
   const [first, raw] = await Promise.all([readState(target), read('The offering', () => fetchMachineOffering(offering))]);
   const shape = toMachineOffering(raw);
   const already = (state: Awaited<ReturnType<typeof readState>>) =>
@@ -283,6 +295,12 @@ export async function createReservedMachine(target: MachineTarget, location?: st
   await waitForPublication(offering, project, PUBLICATION_WAIT, signal);
   stopIfAborted(signal);
   let state = await readState(target);
+  // After a move that takes the server back, its old Machine holds it until Fleet has released it.
+  while (heldElsewhere(state.server, project)) {
+    if (Date.now() + PUBLICATION_WAIT.intervalMs > deadline) throw new MachineStepError(`the server was not free in time: Machine ${state.server.machine} still holds it`);
+    await sleep(PUBLICATION_WAIT.intervalMs, signal);
+    state = await readState(target);
+  }
   const names = [base, suffixedName(base, target.capacity)];
   for (const name of names) {
     stopIfAborted(signal);

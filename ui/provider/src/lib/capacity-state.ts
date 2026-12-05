@@ -26,6 +26,13 @@ export const sameConsumer = (a: ConsumerRef, b: ConsumerRef) => (a.apiGroup ?? '
 /** A MachineAllocation's phase. The allocator creates one with no phase: that reads as Pending. */
 export type BindingPhase = 'Pending' | 'Active' | 'Releasing';
 
+/**
+ * The allocation's Reclaimed condition, written when its reservation was
+ * removed under the Reclaim policy: True while Fleet takes the server back,
+ * False with ReleaseUnproven when that release was refused.
+ */
+export type MachineReclaim = 'releasing' | 'refused';
+
 /** Drives colour. A server in use by a customer is neutral, never a warning. */
 export type CapacityTone = 'positive' | 'neutral' | 'attention' | 'fault';
 
@@ -46,6 +53,8 @@ export interface CapacityStateInput {
   machine?: string;
   machineProject?: string;
   machinePhase?: BindingPhase;
+  /** Fleet is taking the server back from that Machine, or was refused. */
+  machineReclaim?: MachineReclaim;
   /** The capacity record is being deleted. */
   deleting?: boolean;
   /** Allocations could not be read, or more than one names this server. */
@@ -213,6 +222,9 @@ export function capacityRefusal(capacity: CapacityStateInput, request: CapacityR
   return undefined;
 }
 
+/** What a capacity's state adds when Fleet was refused taking the server back. */
+export const RECLAIM_REFUSED = 'Taking it back was refused: Fleet cannot show that nothing ran on it.';
+
 // "The server…" → "the server…"; an acronym ("BMC…") and a name ("Fleet…") keep their case.
 const lowerFirst = (text: string) => (/^[A-Z][a-z]/.test(text) && !/^Fleet\b/.test(text) ? text.charAt(0).toLowerCase() + text.slice(1) : text);
 
@@ -262,9 +274,13 @@ export function capacityState(capacity: CapacityStateInput, context: CapacitySta
     problem ? { ...view({ ...finding, reason: `${finding.reason.replace(/\.$/, '')}; ${lowerFirst(problem.reason)}`, next: problem.next }), warning: true } : view(finding);
   const by = capacity.machine ? `${capacity.machine}${capacity.machineProject ? ` in ${project(capacity.machineProject)}` : ''}` : undefined;
 
-  if (by && capacity.machinePhase === 'Releasing') return withProblem({ key: 'releasing', reason: `Being wiped after ${by} was deleted.` });
+  // A reclaim under way reads as releasing; a refused one keeps the phase's state with a warning mark and says so.
+  if (by && capacity.machineReclaim === 'releasing') return withProblem({ key: 'releasing', reason: `Being taken back from ${by} because its reservation was removed.` });
+  const refused = (state: CapacityStateView): CapacityStateView =>
+    capacity.machineReclaim === 'refused' ? { ...state, reason: `${state.reason} ${RECLAIM_REFUSED}`, warning: true } : state;
+  if (by && capacity.machinePhase === 'Releasing') return refused(withProblem({ key: 'releasing', reason: `Being wiped after ${by} was deleted.` }));
   if (by && capacity.machinePhase === 'Pending') return withProblem({ key: 'busy', label: 'Allocating', reason: `Being allocated to ${by}.` });
-  if (by && capacity.machinePhase === 'Active') return withProblem({ key: 'in-use', reason: `Used by ${by}.` });
+  if (by && capacity.machinePhase === 'Active') return refused(withProblem({ key: 'in-use', reason: `Used by ${by}.` }));
   if (by) return withProblem({ key: 'unknown', reason: `An allocation for ${by} names this server; its phase is not reported.` });
   if (holder === 'Allocation') {
     return withProblem({ key: 'in-use', reason: capacity.bindingUnknown ? 'Allocated to a Machine; allocations could not be read.' : 'Allocated to a Machine.' });

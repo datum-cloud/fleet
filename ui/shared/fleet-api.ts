@@ -183,6 +183,9 @@ export interface MachineProfile {
 
 export type AllocationPolicy = 'Enabled' | 'Disabled';
 
+/** What happens to a Machine bound through a reserved-only offering when the reservation is removed or moved. */
+export type ReservationReleasePolicy = 'Retain' | 'Reclaim';
+
 export interface MachineCapacity {
   metadata: ObjectMeta;
   spec: {
@@ -194,6 +197,8 @@ export interface MachineCapacity {
     reclaimPolicy: 'Retain';
     /** The one consumer whose Machines may be allocated this server. */
     reservedFor?: { apiGroup?: string; kind: string; name: string };
+    /** Defaults to Retain: the bound Machine keeps the server. Reclaim releases it from the Machine once the reservation no longer names its project. */
+    reservationReleasePolicy?: ReservationReleasePolicy;
   };
   status?: {
     hardware?: Hardware;

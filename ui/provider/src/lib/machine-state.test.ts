@@ -3,7 +3,7 @@ import type { Condition } from '../../../shared/conditions';
 import type { Machine as RawMachine } from '../../../shared/fleet-api';
 import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_INVENTORY_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from './fixtures';
 import { FIXTURE_ALLOCATIONS, FIXTURE_CONSUMER_PROJECTS, fixtureProjectMachines } from './machine-fixtures';
-import { grantFor, machineAllocation, machineState, poolFor, reasonWords, type MachineStateInput } from './machine-state';
+import { grantFor, isReclaimed, machineAllocation, machineState, poolFor, reasonWords, type MachineStateInput } from './machine-state';
 import { withBinding, type AllocationRecord } from './reservation';
 import { offeringPoolCounts } from './offerings';
 import { toMachineCapacity, toMachineOffering, toMachineProfile, toOfferingAssignment, type MachineCapacity, type MachineOffering, type OfferingAssignment } from '../types';
@@ -72,6 +72,21 @@ describe('machineState', () => {
     expect(state(machine([...bound, c('Ready', 'False', 'InstallPending')]), { allocations: [allocation()] })).toMatchObject({ kind: 'Preparing', label: 'Preparing on c-1', attention: 'unavailable' });
     expect(state(machine(waiting), { allocations: [allocation()] })).toMatchObject({ kind: 'Preparing', label: 'Binding to c-1', short: 'Binding' });
     expect(state(machine(waiting))).toMatchObject({ short: 'Waiting for capacity · 0 free of 1' });
+  });
+
+  it('reads a Machine whose server the provider took back as Reclaimed, with Fleet\'s message and no step to bind it again', () => {
+    const taking = "The provider is taking this Machine's server back because its reservation was removed; this Machine will not be bound again.";
+    const reclaimed = [c('Accepted', 'True', 'MachineAccepted'), c('Bound', 'False', 'ReclaimedByProvider', taking), c('Ready', 'False', 'ReclaimedByProvider', taking)];
+    // While the release runs its allocation is still there: the state stays Reclaimed, never Binding.
+    const s = state(machine(reclaimed), { allocations: [allocation({ phase: 'Releasing' })] });
+    expect(s).toMatchObject({ kind: 'Reclaimed', label: 'Reclaimed', short: 'Reclaimed', attention: undefined, reason: taking });
+    expect(s.next).toBeUndefined();
+    // Once released, with a server reserved for the project and no allocation, it does not read as waiting either.
+    const done = state(machine([c('Bound', 'False', 'ReclaimedByProvider'), c('Ready', 'False', 'ReclaimedByProvider')]), { capacities: [capacity('c-1', 'True', { reservedFor: PROJECT })] });
+    expect(done).toMatchObject({ kind: 'Reclaimed', reason: "The provider took this Machine's server back when its reservation was removed; this Machine will not be bound again." });
+    expect(done.next).toBeUndefined();
+    expect(isReclaimed(machine(reclaimed))).toBe(true);
+    expect(isReclaimed(machine(waiting))).toBe(false);
   });
 
   it('reads a deleted Machine as releasing, before anything else', () => {
@@ -262,10 +277,14 @@ describe('the fixture Machines', () => {
       'web-01: Running on device-synthetic-example-srv-a01-01',
       'old-01: Release not confirmed on central1-baremetal-08',
       'batch-01: Waiting for capacity · no servers in pool',
+      'reserved-02: Bound to central1-baremetal-10',
       'app-01: Running on central1-baremetal-02',
       'db-01: No offering assigned to this project',
       'cache-01: Profile not found',
+      'reserved-01: Bound to central1-baremetal-09',
       'render-01: Offering suspended',
+      'reserved-03: Reclaimed',
+      'reserved-04: Reclaimed',
     ]);
     expect(() => fixtureProjectMachines('example-project-delta')).toThrow(/forbidden/);
   });

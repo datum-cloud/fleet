@@ -22,6 +22,7 @@ export type MachineStateKind =
   | 'Preparing'
   | 'Releasing'
   | 'ReleaseUnproven'
+  | 'Reclaimed'
   | 'Waiting'
   | 'OfferingNotFound'
   | 'NoGrant'
@@ -40,6 +41,7 @@ export const STATE_KIND_LABEL: Record<MachineStateKind, string> = {
   Preparing: 'Preparing',
   Releasing: 'Releasing',
   ReleaseUnproven: 'Release not confirmed',
+  Reclaimed: 'Reclaimed',
   Waiting: 'Waiting for capacity',
   OfferingNotFound: 'Offering not found',
   NoGrant: 'No offering assigned',
@@ -152,7 +154,20 @@ export const MACHINE_REASON: Record<string, { label: string; reason: string }> =
   NetworkConfigurationChanged: { label: 'Network changed', reason: 'The network configuration changed and is being applied again.' },
   ProfileDeleting: { label: 'Profile being deleted', reason: 'The profile the Machine asks for is being deleted.' },
   ProfileInvalid: { label: 'Profile invalid', reason: 'The profile the Machine asks for does not name exact hardware.' },
+  ReclaimedByProvider: { label: 'Reclaimed', reason: "The provider took this Machine's server back when its reservation was removed; this Machine will not be bound again." },
 };
+
+/** The reason Fleet writes on Bound and Ready once the provider takes a Machine's server back. */
+export const RECLAIMED_REASON = 'ReclaimedByProvider';
+
+/** The Machine's Bound or Ready condition that says its server was taken back, if one does. */
+function reclaimedCondition(machine: Pick<RawMachine, 'status'>): Condition | undefined {
+  const conditions = machine.status?.conditions ?? [];
+  return ['Bound', 'Ready'].map((type) => findCondition(conditions, type)).find((c) => c?.status === 'False' && c.reason === RECLAIMED_REASON);
+}
+
+/** Whether the provider took this Machine's server back. Such a Machine is never bound again, so it waits for no server. */
+export const isReclaimed = (machine: Pick<RawMachine, 'status'>): boolean => !!reclaimedCondition(machine);
 
 const plain = (reason: string) => MACHINE_REASON[reason] ?? { label: reasonWords(reason), reason: `Fleet reports ${reasonWords(reason).toLowerCase()}.` };
 
@@ -317,6 +332,9 @@ export function machineState(input: MachineStateInput): MachineState {
     }
     return result({ kind: 'Releasing', label: on('Releasing') ?? 'Releasing', short: 'Releasing', attention: undefined, reason: 'Deleted; Fleet is releasing and wiping its server.' });
   }
+  // Final: the Machine is never bound again, so no step offers to bind it.
+  const reclaimed = reclaimedCondition(machine);
+  if (reclaimed) return result({ kind: 'Reclaimed', label: 'Reclaimed', attention: undefined, reason: reclaimed.message || MACHINE_REASON[RECLAIMED_REASON].reason });
   if (ready?.status === 'True') return result({ kind: 'Running', label: on('Running on') ?? 'Running', short: 'Running', attention: undefined, reason: 'Bound to its server and handed over.' });
   if (bound?.status === 'True') {
     // An allocation-only binding is complete without Ready: Fleet does not install it.

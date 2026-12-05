@@ -62,6 +62,10 @@ export const PAGES: CapturePage[] = [
   // Release: what the project loses.
   { name: 'capacity-release', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-04"]', 'role=menuitem[name=/^Release reservation…/]'], viewports: ['desktop-light'] },
   // Machines across consumer projects: every state the tab derives, one project's view, a bound and a waiting Machine.
+  // A reservation that takes the server back when it ends, with its Machine running: Release names the Machine and turns destructive; Edit pre-fills the choice.
+  { name: 'capacity-release-take-back', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-09"]', 'role=menuitem[name=/^Release reservation…/]'], viewports: ['desktop-light', 'phone'] },
+  { name: 'capacity-edit-reservation', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-09"]', 'role=menuitem[name=/^Edit reservation…/]'], viewports: ['desktop-light', 'phone'] },
+  { name: 'machine-detail-reclaimed', path: '/plugins/metal-datumapis-com/machines?project=example-project-charlie&namespace=default&machine=reserved-04', ready: '[data-testid="fleet-plugin-machine-conditions"]', viewports: ['desktop-light', 'phone'] },
   { name: 'machine-list', path: '/plugins/metal-datumapis-com/machines', ready: '[data-testid="fleet-plugin-machine-table"] table' },
   { name: 'machine-project', path: '/plugins/metal-datumapis-com/machines?project=example-project-alpha', ready: '[data-testid="fleet-plugin-project-view"] [data-testid="fleet-plugin-machine-table"] table' },
   { name: 'machine-detail-bound', path: '/plugins/metal-datumapis-com/machines?project=example-project-alpha&namespace=default&machine=web-01', ready: '[data-testid="fleet-plugin-machine-conditions"]' },

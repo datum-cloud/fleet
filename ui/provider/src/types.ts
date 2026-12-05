@@ -4,7 +4,7 @@
 import { findCondition, type Condition } from '../../shared/conditions';
 import { formatConstraint, summarizeProfile, type ProfileSummary } from '../../shared/profile-summary';
 import { displayLabel } from './lib/display-names';
-import { projectRef, sameConsumer, type BindingPhase, type ConsumerRef } from './lib/capacity-state';
+import { projectRef, sameConsumer, type BindingPhase, type ConsumerRef, type MachineReclaim } from './lib/capacity-state';
 import type {
   AssignmentState,
   Hardware,
@@ -62,6 +62,8 @@ export interface MachineCapacity {
   reservedFor?: string;
   /** The reservation as written: a Project or a Namespace. */
   reservedForRef?: ConsumerRef;
+  /** `spec.reservationReleasePolicy` is Reclaim: removing or moving the reservation takes the server back from the Machine bound through it. Absent reads as Retain. */
+  reclaimOnRelease?: boolean;
   /** The version read, so a write can be refused when someone else changed it first. */
   resourceVersion?: string;
   deleting?: boolean;
@@ -71,6 +73,10 @@ export interface MachineCapacity {
   machineProject?: string;
   machineConsumer?: ConsumerRef;
   machinePhase?: BindingPhase;
+  /** The allocation was made through a reserved-only offering, so the release policy applies to it. */
+  machineReservedOnly?: boolean;
+  /** The allocation's Reclaimed condition: True while Fleet takes the server back, False when the release was refused. */
+  machineReclaim?: MachineReclaim;
   /** Allocations could not be read, or more than one names this server. */
   bindingUnknown?: boolean;
   cpu?: string;
@@ -119,6 +125,7 @@ export function toMachineCapacity(raw: RawMachineCapacity): MachineCapacity {
       reservedForRef: raw.spec.reservedFor,
       ...(sameConsumer(raw.spec.reservedFor, projectRef(raw.spec.reservedFor.name)) && { reservedFor: raw.spec.reservedFor.name }),
     }),
+    ...(raw.spec.reservationReleasePolicy === 'Reclaim' && { reclaimOnRelease: true }),
     resourceVersion: raw.metadata.resourceVersion,
     ...(raw.metadata.deletionTimestamp && { deleting: true }),
     cpu: cpuSummary(hw?.cpu),

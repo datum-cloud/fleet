@@ -3,7 +3,7 @@ import { ApiError } from '../lib/api';
 import { ReservationError } from '../lib/reservation';
 import type { ReservedOfferingStep } from '../lib/reserved-offering';
 import type { MachineOffering } from '../types';
-import { releaseEffect, reservationEffect, reservationFailure, reservationPlan, reservationResult, stepBlock } from './reserve-capacity-dialog';
+import { boundMachine, releaseChoiceResult, releaseConsequence, releaseEffect, reservationEffect, reservationFailure, reservationPlan, reservationResult, stepBlock, submitLabel, takesBack } from './reserve-capacity-dialog';
 
 const read = (reservedFor?: string, resourceVersion: string | undefined = '7') => ({ pending: false, data: { reservedFor, resourceVersion } });
 
@@ -21,12 +21,12 @@ describe('reservationPlan', () => {
     expect(reservationPlan('release', { reservedFor: 'a' }, read('a'))).toEqual({ mode: 'release', moved: undefined });
   });
 
-  it('turns Reserve into Change, naming the holder, when the server was reserved meanwhile', () => {
+  it('turns Reserve into Edit, naming the holder, when the server was reserved meanwhile', () => {
     expect(reservationPlan('reserve', {}, read('b'), (p) => `Org / ${p}`)).toEqual({ mode: 'change', moved: 'Changed since you opened it: now reserved for Org / b.' });
     expect(reservationPlan('change', { reservedFor: 'a' }, read('b')).moved).toBe('Changed since you opened it: now reserved for b.');
   });
 
-  it('turns Change into Reserve, and Release into nothing to write, when the reservation went away', () => {
+  it('turns Edit into Reserve, and Release into nothing to write, when the reservation went away', () => {
     expect(reservationPlan('change', { reservedFor: 'a' }, read())).toEqual({ mode: 'reserve', moved: 'Changed since you opened it: no longer reserved.' });
     expect(reservationPlan('release', { reservedFor: 'a' }, read())).toEqual({ mode: 'release', moved: 'Changed since you opened it: no longer reserved.', blocked: 'Not reserved.' });
   });
@@ -41,16 +41,47 @@ describe('what the dialog says', () => {
     expect(reservationEffect('Org / Alpha', 'edge-metal-reserved')).toBe('Only Org / Alpha can use this server. It can create a Machine with class edge-metal-reserved straight away.');
     expect(reservationEffect(undefined, 'edge-metal-reserved')).toBe('Only the project you choose can use this server. It can create a Machine with class edge-metal-reserved straight away.');
     expect(reservationEffect('Org / Alpha', undefined)).toBe('Only Org / Alpha can use this server.');
-    // A new reservation also creates the project's Machine; a moved one does not.
+    // A new reservation, or a move that leaves the server free, also creates the project's Machine.
     expect(reservationEffect('Org / Alpha', 'edge-metal-reserved', true)).toBe('Only Org / Alpha can use this server. Creates a Machine on it with class edge-metal-reserved.');
-    expect(releaseEffect('Org / Alpha')).toBe('Org / Alpha loses access to this server. Machines already running on it keep running.');
-    expect(releaseEffect(undefined)).toBe('The project loses access to this server. Machines already running on it keep running.');
+    // What happens to a Machine on the server is the consequence line's.
+    expect(releaseEffect('Org / Alpha')).toBe('Org / Alpha loses access to this server.');
+    expect(releaseEffect(undefined)).toBe('The project loses access to this server.');
+  });
+
+  it('says by name what removing or moving the reservation does to the bound Machine, and only reaches one the reservation bound', () => {
+    const holder = { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'example-project-a' };
+    const through = boundMachine({ machine: 'web-01', machineConsumer: holder, machineReservedOnly: true }, holder);
+    const ordinary = boundMachine({ machine: 'web-01', machineConsumer: holder }, holder);
+    const elsewhere = boundMachine({ machine: 'web-01', machineConsumer: { ...holder, name: 'example-project-b' }, machineReservedOnly: true }, holder);
+    expect(through).toEqual({ kind: 'machine', name: 'web-01', throughReservation: true });
+    expect(ordinary).toEqual({ kind: 'machine', name: 'web-01', throughReservation: false });
+    expect(elsewhere).toEqual({ kind: 'machine', name: 'web-01', throughReservation: false });
+    expect(releaseConsequence(through, true)).toBe('web-01 loses this server and is not bound again.');
+    expect(releaseConsequence(through, false)).toBe('web-01 keeps running on this server.');
+    expect(releaseConsequence(ordinary, true)).toBe('web-01 keeps running on this server.');
+    expect(releaseConsequence(elsewhere, true)).toBe('web-01 keeps running on this server.');
+    expect(releaseConsequence(boundMachine({}, holder), true)).toBe('Nothing runs on this server.');
+    expect(releaseConsequence(boundMachine({ bindingUnknown: true }, holder), true)).toBe('Whether a Machine runs on this server could not be read.');
+    expect(takesBack(through, true)).toBe(true);
+    expect([takesBack(through, false), takesBack(ordinary, true), takesBack({ kind: 'none' }, true), takesBack({ kind: 'unknown' }, true)]).toEqual([false, false, false, false]);
+  });
+
+  it('names taking the server back on the confirm button, and nothing else', () => {
+    expect(submitLabel('reserve', false)).toBe('Reserve');
+    expect(submitLabel('release', false)).toBe('Release');
+    expect(submitLabel('release', true)).toBe('Release and take back');
+    expect(submitLabel('change', false)).toBe('Save');
+    expect(submitLabel('change', true)).toBe('Move and take back');
   });
 
   it('names the class in the result line', () => {
     expect(reservationResult('reserve', 'srv-1', 'Org / Alpha', 'edge-metal-reserved')).toBe('Reserved srv-1 for Org / Alpha. It can create a Machine with class edge-metal-reserved.');
     expect(reservationResult('change', 'srv-1', 'Org / Alpha', 'edge-metal-reserved')).toBe('srv-1 is now reserved for Org / Alpha. It can create a Machine with class edge-metal-reserved.');
     expect(reservationResult('release', 'srv-1', undefined)).toBe('Released the reservation of srv-1.');
+    expect(reservationResult('release', 'srv-1', undefined, undefined, 'web-01')).toBe('Released the reservation of srv-1; taking it back from web-01.');
+    expect(reservationResult('change', 'srv-1', 'Org / Alpha', 'edge-metal-reserved', 'web-01')).toBe('srv-1 is now reserved for Org / Alpha; taking it back from web-01.');
+    expect(releaseChoiceResult('srv-1', true)).toBe('srv-1 is taken back when its reservation ends.');
+    expect(releaseChoiceResult('srv-1', false)).toBe('Machines on srv-1 keep running when its reservation ends.');
   });
 
   it('blocks on unreadable offerings or profiles, an offering step that cannot be written, and while reading', () => {

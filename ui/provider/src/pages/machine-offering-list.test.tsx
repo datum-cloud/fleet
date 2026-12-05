@@ -147,8 +147,8 @@ describe('MachineOfferingList', () => {
     expect(within(tr).getByText('Power on/off')).toBeInTheDocument();
     expect(within(tr).queryByText('standard-metal')).toBeNull();
     // A reserved server is free only for its project, so it is counted apart, never as free.
-    const pool = within(tr).getByRole('link', { name: 'central-metal: 1 free, 1 reserved for one project, of 8 in central-metal (fleet-provider)' });
-    expect(pool).toHaveTextContent('central-metal · 1 free · 1 reserved of 8');
+    const pool = within(tr).getByRole('link', { name: 'central-metal: 1 free, 1 reserved for one project, of 11 in central-metal (fleet-provider)' });
+    expect(pool).toHaveTextContent('central-metal · 1 free · 1 reserved of 11');
     expect(pool).toHaveAttribute('href', '/plugins/metal-datumapis-com?namespace=fleet-provider&pool=central-metal');
   });
 
@@ -157,7 +157,7 @@ describe('MachineOfferingList', () => {
     mockQuery(api.useMachineOfferings, { data: [{ ...OFFERINGS[0], allowedProfiles: ['compute-32c-256g'] }] });
     mockQuery(api.useMachineProfiles, { data: [big] });
     renderPage();
-    expect(await within(offeringRow()).findByRole('link', { name: /^central-metal: 0 free/ })).toHaveTextContent('central-metal · 0 free of 8');
+    expect(await within(offeringRow()).findByRole('link', { name: /^central-metal: 0 free/ })).toHaveTextContent('central-metal · 0 free of 11');
   });
 
   it('reads ? free with the reason when allocations cannot be read, never counting servers free', async () => {
@@ -166,7 +166,7 @@ describe('MachineOfferingList', () => {
     fetcher.mockImplementation(async (input, init) => (String(input).includes('/machineallocations?') ? Response.json({ error: 'forbidden' }, { status: 403 }) : base(input, init)));
     renderPage();
     const pool = await screen.findByRole('link', { name: /^central-metal: Free servers cannot be counted: allocations could not be read \(Permission denied \(403\)\)/ });
-    expect(pool).toHaveTextContent('central-metal · ? free · 1 reserved of 8');
+    expect(pool).toHaveTextContent('central-metal · ? free · 1 reserved of 11');
   });
 
   it('counts only the servers an offering selector selects, beyond the pool label', async () => {
@@ -249,8 +249,8 @@ describe('MachineOfferingList', () => {
     fireEvent.change(form.querySelector('input[name="name"]') as HTMLInputElement, { target: { value: 'compute-metal' } });
     fireEvent.change(form.querySelector('input[name="displayName"]') as HTMLInputElement, { target: { value: 'Compute metal' } });
     fireEvent.click(within(form).getByText('compute-32c-256g'));
-    expect(selectOptions(within(form).getByRole('combobox')).map((option) => option.text)).toEqual(['central-metal · 1 free · 1 reserved of 8', 'edge-metal · 2 free · 1 reserved of 3']);
-    chooseOption(within(form).getByRole('combobox'), 'central-metal · 1 free · 1 reserved of 8');
+    expect(selectOptions(within(form).getByRole('combobox')).map((option) => option.text)).toEqual(['central-metal · 1 free · 1 reserved of 11', 'edge-metal · 2 free · 1 reserved of 3']);
+    chooseOption(within(form).getByRole('combobox'), 'central-metal · 1 free · 1 reserved of 11');
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
 
     expect(await written()).toEqual({
@@ -295,7 +295,7 @@ describe('MachineOfferingList', () => {
     expect(within(form).getByText('Choose at least one profile.')).toBeInTheDocument();
     fireEvent.click(within(form).getByText('compute-32c-256g'));
     await waitFor(() => expect(within(form).queryByText('Choose at least one profile.')).toBeNull());
-    chooseOption(within(form).getByRole('combobox'), 'central-metal · 1 free · 1 reserved of 8');
+    chooseOption(within(form).getByRole('combobox'), 'central-metal · 1 free · 1 reserved of 11');
     await waitFor(() => expect(within(form).queryByText('Choose a capacity pool.')).toBeNull());
     expect(writes()).toEqual([]);
   });
@@ -570,15 +570,15 @@ describe('reserved-only offerings', () => {
 
   it('marks a reserved-only offering, lists who holds it through reservations, and counts reserved servers instead of free ones', async () => {
     mockQuery(api.useMachineOfferings, { data: [...OFFERINGS, RESERVED] });
-    // central1-baremetal-04 is reserved for example-project-bravo in the fixture; reserve 01 for PROJECT too.
+    // central1-baremetal-04 and -09 are reserved for example-project-bravo in the fixture; reserve 01 for PROJECT too.
     mockQuery(api.useMachineCapacities, { data: reservedFor('central1-baremetal-01', PROJECT) });
     renderPage();
-    await waitFor(() => expect(within(offeringRow('central-metal-reserved')).getByRole('link', { name: /^central-metal: / })).toHaveTextContent('central-metal · 2 reserved'));
+    await waitFor(() => expect(within(offeringRow('central-metal-reserved')).getByRole('link', { name: /^central-metal: / })).toHaveTextContent('central-metal · 3 reserved'));
     const row = offeringRow('central-metal-reserved');
     expect(within(offeringRow()).queryByTestId('fleet-plugin-offering-reserved-only')).toBeNull();
     const mark = within(row).getByTestId('fleet-plugin-offering-reserved-only');
     expect(mark).toHaveTextContent('Reserved only');
-    expect(within(row).getByRole('link', { name: /^central-metal: / })).toHaveAccessibleName('central-metal: 2 of the servers in central-metal (fleet-provider) reserved for 2 projects');
+    expect(within(row).getByRole('link', { name: /^central-metal: / })).toHaveAccessibleName('central-metal: 3 of the servers in central-metal (fleet-provider) reserved for 2 projects');
     fireEvent.click(mark);
     const popover = await screen.findByTestId('fleet-plugin-offering-reserved-only-popover');
     expect(popover).toHaveTextContent('Only projects with a server in central-metal reserved for them can use it, with no assignment. Customers create Machines with class central-metal-reserved.');
@@ -586,6 +586,7 @@ describe('reserved-only offerings', () => {
     await waitFor(() => expect(within(holders).getByRole('link', { name: 'Example Org / Edge' })).toHaveAttribute('href', `/plugins/metal-datumapis-com/machines?project=${PROJECT}`));
     expect(within(holders).getByRole('link', { name: 'example-project-bravo' })).toHaveAttribute('href', '/plugins/metal-datumapis-com/machines?project=example-project-bravo');
     expect(holders).toHaveTextContent('· 1 server');
+    expect(holders).toHaveTextContent('· 2 servers');
   });
 
   it('says no server is reserved yet', async () => {
@@ -607,7 +608,7 @@ describe('reserved-only offerings', () => {
     expect(within(form).getByTestId('fleet-plugin-offering-reserved-only-help')).toHaveAccessibleName(/^About reserved servers only: A project gets it, with no assignment, while a server in the pool is reserved for it/);
     fireEvent.change(form.querySelector('input[name="name"]') as HTMLInputElement, { target: { value: 'pool-reserved' } });
     fireEvent.click(within(form).getByText('compute-32c-256g'));
-    chooseOption(within(form).getByRole('combobox'), 'central-metal · 1 free · 1 reserved of 8');
+    chooseOption(within(form).getByRole('combobox'), 'central-metal · 1 free · 1 reserved of 11');
     fireEvent.click(within(form).getByText('Reserved servers only'));
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
     const write = await written();

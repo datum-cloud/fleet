@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MachineStepAborted, existingMachine, machineFailedAfterReserve, machineName, machineResult, machineTarget, MachineStepError, PUBLICATION_WAIT, stepProfile, suffixedName, usableLocations, waitForPublication } from './reserved-machine';
+import { MachineStepAborted, existingMachine, heldElsewhere, machineFailedAfterReserve, machineName, machineResult, machineTarget, MachineStepError, PUBLICATION_WAIT, stepProfile, suffixedName, usableLocations, waitForPublication } from './reserved-machine';
 import { ApiError } from './api';
 import { FIXTURE_CAPACITIES, fixtureProfiles } from './fixtures';
 import type { AllocationRecord } from './reservation';
@@ -60,6 +60,25 @@ describe('existingMachine', () => {
     const one = server('s1');
     const machines = [machine('other', 'standard-metal'), machine('gone', RESERVED, { deletionTimestamp: '2026-12-02T00:00:00Z' }), machine('elsewhere')];
     expect(existingMachine({ ...base, capacity: one, machines, capacities: [one], allocations: [allocation('elsewhere')] })).toBeUndefined();
+  });
+
+  it('never counts a Machine the provider took a server back from: it will not bind again', () => {
+    const one = server('s1');
+    const message = "The provider took this Machine's server back when its reservation was removed; this Machine will not be bound again.";
+    const taken = { ...machine('example-server-01'), status: { conditions: [{ type: 'Bound', status: 'False' as const, reason: 'ReclaimedByProvider', message }, { type: 'Ready', status: 'False' as const, reason: 'ReclaimedByProvider', message }] } };
+    expect(existingMachine({ ...base, capacity: one, machines: [taken], capacities: [one] })).toBeUndefined();
+    // A Machine still waiting beside it is counted as before.
+    expect(existingMachine({ ...base, capacity: one, machines: [taken, machine('waiting')], capacities: [one] })).toEqual({ name: 'waiting', namespace: 'default', bound: false });
+  });
+
+  it('does not take the Machine of the project a reservation moved from for this project\'s', () => {
+    const consumer = (name: string) => ({ apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name });
+    const moved = server('s1', { machine: 'web-01', machineNamespace: 'default', machineConsumer: consumer('example-project-bravo') });
+    expect(heldElsewhere(moved, PROJECT)).toBe(true);
+    expect(existingMachine({ ...base, capacity: moved, machines: [], capacities: [moved] })).toBeUndefined();
+    const own = { ...moved, machineConsumer: consumer(PROJECT) };
+    expect(heldElsewhere(own, PROJECT)).toBe(false);
+    expect(existingMachine({ ...base, capacity: own, machines: [], capacities: [own] })).toEqual({ name: 'web-01', namespace: 'default', bound: true });
   });
 });
 

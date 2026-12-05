@@ -163,16 +163,16 @@ describe('poolCounts', () => {
   it('counts the servers a request may take: free for anyone, and reserved for the project asking', () => {
     const capacities = FIXTURE_CAPACITIES.map(toMachineCapacity);
     const counts = poolCounts(capacities, 'fleet-provider', 'central-metal');
-    expect(counts).toEqual({ total: 8, free: 1, reserved: 1, unknown: 0 });
-    expect(freeLabel(counts)).toBe('1 free · 1 reserved of 8');
-    expect(poolCounts(capacities, 'fleet-provider', 'central-metal', { project: 'example-project-bravo' })).toEqual({ total: 8, free: 2, reserved: 0, unknown: 0 });
+    expect(counts).toEqual({ total: 11, free: 1, reserved: 1, unknown: 0 });
+    expect(freeLabel(counts)).toBe('1 free · 1 reserved of 11');
+    expect(poolCounts(capacities, 'fleet-provider', 'central-metal', { project: 'example-project-bravo' })).toEqual({ total: 11, free: 2, reserved: 0, unknown: 0 });
     expect(freeLabel(poolCounts(capacities, 'fleet-provider', 'edge-metal'))).toBe('2 free · 1 reserved of 3');
     expect(freeLabel(poolCounts(capacities, 'other', 'central-metal'))).toBe('0 free of 0');
   });
 
   it('does not count a server whose hardware does not fit', () => {
     const capacities = FIXTURE_CAPACITIES.map(toMachineCapacity);
-    expect(poolCounts(capacities, 'fleet-provider', 'central-metal', { fits: () => false })).toEqual({ total: 8, free: 0, reserved: 0, unknown: 0 });
+    expect(poolCounts(capacities, 'fleet-provider', 'central-metal', { fits: () => false })).toEqual({ total: 11, free: 0, reserved: 0, unknown: 0 });
   });
 });
 
@@ -298,7 +298,7 @@ describe('reserved-only grants and counts', () => {
   });
 
   it('says which projects hold it through reservations', () => {
-    expect(reservationHolders(reserved, capacities)).toEqual([{ project: 'example-project-bravo', servers: 1 }]);
+    expect(reservationHolders(reserved, capacities)).toEqual([{ project: 'example-project-bravo', servers: 2 }]);
     expect(reservationHolders(offerings[0], capacities)).toEqual([]);
     expect(holdsByReservation(reserved, 'example-project-bravo', capacities)).toBe(true);
     expect(holdsByReservation(reserved, 'example-project-alpha', capacities)).toBe(false);
@@ -307,9 +307,9 @@ describe('reserved-only grants and counts', () => {
   });
 
   it("counts only the project's reserved servers as its pool, and none free without a project", () => {
-    expect(freeLabel(offeringPoolCounts(reserved, capacities, { project: 'example-project-bravo' })!)).toBe('1 free of 1');
+    expect(freeLabel(offeringPoolCounts(reserved, capacities, { project: 'example-project-bravo' })!)).toBe('1 free of 2');
     expect(offeringPoolCounts(reserved, capacities, { project: 'example-project-alpha' })).toEqual({ total: 0, free: 0, reserved: 0, unknown: 0 });
-    expect(offeringPoolCounts(reserved, capacities)).toEqual({ total: 1, free: 0, reserved: 1, unknown: 0 });
+    expect(offeringPoolCounts(reserved, capacities)).toEqual({ total: 2, free: 0, reserved: 1, unknown: 0 });
     expect(poolCounts(capacities, 'fleet-provider', 'central-metal', { reservedOnly: true, project: 'example-project-bravo' }).free).toBe(1);
   });
 });

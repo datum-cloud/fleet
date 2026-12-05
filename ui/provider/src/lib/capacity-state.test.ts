@@ -45,6 +45,16 @@ describe('capacityState', () => {
     expect(state(bound)).toMatchObject({ key: 'unknown' });
   });
 
+  it('says in one line when the server is being taken back from its Machine, or taking it back was refused', () => {
+    const bound = { ...READY, available: F('Held', 'the holder is Allocation'), machine: 'example-db', machineProject: 'example-project' };
+    expect(state({ ...bound, machinePhase: 'Active', machineReclaim: 'releasing' })).toMatchObject({ key: 'releasing', label: 'Releasing', reason: 'Being taken back from example-db in Example Org / Example Project because its reservation was removed.' });
+    expect(state({ ...bound, machinePhase: 'Releasing', machineReclaim: 'releasing' })).toMatchObject({ key: 'releasing', reason: 'Being taken back from example-db in Example Org / Example Project because its reservation was removed.' });
+    // Refused: the allocation stays Active, so the server stays in use, with a warning mark and the refusal.
+    const refused = state({ ...bound, machinePhase: 'Active', machineReclaim: 'refused' });
+    expect(refused).toMatchObject({ key: 'in-use', label: 'In use', tone: 'neutral', warning: true, reason: 'Used by example-db in Example Org / Example Project. Taking it back was refused: Fleet cannot show that nothing ran on it.' });
+    expect(state({ ...bound, machinePhase: 'Active' }).warning).toBeUndefined();
+  });
+
   it('keeps a held server in use when its evidence is stale, and says what to do', () => {
     // The combination reviewers saw: Healthy False with Available Held.
     const view = state({ allocationPolicy: 'Enabled', prepared: T('Commissioned'), healthy: F('DiscoveryNotCurrent'), available: F('Held', 'the holder is Allocation'), machine: 'example-db', machinePhase: 'Active', machineProject: 'example-project' });
