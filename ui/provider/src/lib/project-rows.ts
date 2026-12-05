@@ -84,6 +84,8 @@ export function projectRows(view: MachinesView, project: string): ProjectRow[] {
     });
     if (row) {
       row.held = held;
+      // Paired by name alone, the Machine's state names no allocation and so no server.
+      row.server ??= held.server;
       continue;
     }
     rows.push({ key: `${project}/server/${held.key}`, project, projectLabel: label, server: held.server, held });

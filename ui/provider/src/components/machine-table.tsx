@@ -209,7 +209,7 @@ const SERVER_STATE = 'server:';
 export function stateKey(row: ProjectRow): string {
   if (row.unreadable) return UNREADABLE;
   if (row.state) return row.state.kind;
-  return `${SERVER_STATE}${row.held?.state?.label ?? '—'}`;
+  return row.held?.state ? `${SERVER_STATE}${row.held.state.label}` : '';
 }
 
 /**
@@ -228,8 +228,11 @@ export function MachineTable({ rows, projects, project, projectLabel, action }: 
   const state = params.get('state') ?? '';
   const shown = useMemo(() => (state ? rows.filter((row) => stateKey(row) === state) : rows), [rows, state]);
   const definitions = useMemo(() => columns(base, !project, href, action), [base, project, href, action]);
-  const kinds = useMemo(() => [...new Set(rows.map(stateKey))].sort(), [rows]);
+  const kinds = useMemo(() => [...new Set(rows.map(stateKey))].filter(Boolean).sort(), [rows]);
   const label = (kind: string): string | undefined => (kind === UNREADABLE ? UNREADABLE : kind.startsWith(SERVER_STATE) ? kind.slice(SERVER_STATE.length) : STATE_KIND_LABEL[kind as MachineStateKind]);
+  // Server states sit in their own group, so a label both kinds use reads apart.
+  const choices = [...kinds, ...(state && !kinds.includes(state) ? [state] : [])];
+  const option = (kind: string) => ({ value: kind, label: label(kind) ?? kind });
   const clearState = () => setParams((current) => { const next = new URLSearchParams(current); next.delete('state'); return next; });
   const projectOptions = useMemo(
     () => projects.map((name) => ({ value: name, label: projectLabel(name) })).sort((a, b) => a.label.localeCompare(b.label)),
@@ -251,7 +254,8 @@ export function MachineTable({ rows, projects, project, projectLabel, action }: 
           aria-label="State"
           value={state}
           none="All states"
-          options={[...kinds, ...(state && !kinds.includes(state) ? [state] : [])].map((kind) => ({ value: kind, label: label(kind) ?? kind }))}
+          options={choices.filter((kind) => !kind.startsWith(SERVER_STATE)).map(option)}
+          groups={[{ label: 'Servers', options: choices.filter((kind) => kind.startsWith(SERVER_STATE)).map(option) }]}
           onValueChange={(value) =>
             setParams((current) => {
               const next = new URLSearchParams(current);

@@ -4,6 +4,7 @@ import { CreateMachineDialog } from './create-machine-dialog';
 import { MakeUsable } from './make-usable';
 import { ResultNote, useResult } from './result-note';
 import { StatePopover } from './state-popover';
+import { ErrorOrRestrictedState, LoadingState } from './states';
 import { capacityHref, machinesHref, offeringHref, projectMachinesHref } from '../lib/links';
 import { applicableAssignments, conditionLabel, grantFor, MACHINE_REASON, reasonWords, type MachineState, type NextStep } from '../lib/machine-state';
 import { readFailure } from '../lib/failure';
@@ -315,6 +316,12 @@ function ProjectMachineTable({ view, project }: { view: MachinesView; project: s
       ) : null,
     [clear, show, label]
   );
+  // With nothing to list, the held servers may be missing only because the allocations are not read yet.
+  if (rows.length === 0 && !view.allocations) {
+    return view.allocationsError
+      ? <ErrorOrRestrictedState error={view.allocationsError} restrictedMessage={readFailure(view.allocationsError).reason} onRetry={view.refetchAllocations} />
+      : <LoadingState />;
+  }
   return (
     <>
       <ResultNote result={result} onDismiss={clear} />

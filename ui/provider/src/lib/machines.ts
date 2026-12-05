@@ -251,6 +251,9 @@ export interface MachinesView {
   /** Joined to their allocations (withBinding); undefined until both are read. */
   capacities?: MachineCapacity[];
   allocations?: AllocationRecord[];
+  /** The allocations could not be read. */
+  allocationsError?: ApiError | null;
+  refetchAllocations: () => void;
   /** A server by its capacity, or by the allocation naming it when the capacity is not listed. */
   serverFor: (capacity: MachineCapacity | undefined, allocation?: AllocationRecord) => ServerRef;
 }
@@ -347,6 +350,8 @@ export function useMachinesView(project?: string): MachinesView {
     profiles: profiles.data,
     capacities: bound,
     allocations: allocations.data,
+    allocationsError: allocations.error,
+    refetchAllocations: () => void allocations.refetch(),
     serverFor,
   };
 }

@@ -7,7 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { openSelect } from '../test/field-select';
+import { closeSelect, openSelect } from '../test/field-select';
 
 const SLUG = 'metal-datumapis-com';
 const SECTION = `/plugins/${SLUG}`;
@@ -331,9 +331,63 @@ describe('Project page: one row per Machine and server', () => {
     await waitFor(() => expect(rows(table).every((row) => within(row).queryByTestId('fleet-plugin-capacity-state')?.textContent === 'Reserved')).toBe(true));
     expect(rows(table).map((row) => row.querySelector('td:nth-child(3)')?.textContent)).toContain('central1-baremetal-04');
     expect(within(table).queryByTestId('fleet-plugin-machine-link')).toBeNull();
+    // Server states are grouped apart from the Machines' own.
+    expect(within(within(openSelect(screen.getByRole('combobox', { name: 'State' }))).getByRole('group')).getByRole('option', { name: 'Reserved' })).toBeInTheDocument();
+    closeSelect();
     // Machines still filter by their own state.
     fireEvent.click(within(openSelect(screen.getByRole('combobox', { name: 'State' }))).getByRole('option', { name: 'Running' }));
     await waitFor(() => expect(within(table).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent)).toEqual(['app-01']));
     expect(rows(table)).toHaveLength(1);
+  });
+
+  it('shows the server of a Machine its allocation names only by name', async () => {
+    const ALPHA = 'example-project-alpha';
+    respond();
+    const original = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (input, init) => {
+      const url = String(input);
+      // The allocation is pinned to an earlier Machine of the same name.
+      if (url.includes(`/projects/${ALPHA}/control-plane/apis/metal.datumapis.com/v1alpha1/machines?`)) {
+        return Response.json({ data: { items: fixtureProjectMachines(ALPHA).map((m) => (m.metadata.name === 'web-01' ? { ...m, metadata: { ...m.metadata, uid: 'example-uid-new' } } : m)) } });
+      }
+      if (url.includes('/machineallocations?')) {
+        return Response.json({ data: { items: FIXTURE_ALLOCATIONS.map((a) => (a.spec.machineRef.name === 'web-01' ? { ...a, metadata: { ...a.metadata, labels: { ...a.metadata.labels, 'fleet.datumapis.com/machine-uid': 'example-uid-old' } } } : a)) } });
+      }
+      return original(input, init);
+    });
+    renderPage(page(ALPHA));
+    const table = await screen.findByTestId('fleet-plugin-machine-table');
+    const web = (await within(table).findByRole('link', { name: 'web-01' })).closest('tr')!;
+    await waitFor(() => expect(within(web).getByRole('link', { name: 'Compute a01-01' })).toBeInTheDocument());
+    expect(within(table).getAllByText('Compute a01-01')).toHaveLength(1);
+    fireEvent.change(screen.getByPlaceholderText('Search Machines'), { target: { value: 'Compute a01-01' } });
+    await waitFor(() => expect(rows(table)).toHaveLength(1));
+  });
+
+  it('shows a project with nothing listed as loading or unreadable while its allocations are', async () => {
+    const CHARLIE = 'example-project-charlie';
+    let allocations: 'pending' | 'denied' = 'pending';
+    respond();
+    const original = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes(`/projects/${CHARLIE}/control-plane/apis/metal.datumapis.com/v1alpha1/machines?`)) return Response.json({ data: { items: [] } });
+      if (url.includes('/machineallocations?')) {
+        if (allocations === 'pending') return new Promise<Response>(() => {});
+        return Response.json({ error: 'machineallocations is forbidden for example-staff' }, { status: 403 });
+      }
+      return original(input, init);
+    });
+    const { unmount } = renderPage(page(CHARLIE));
+    const view = await screen.findByTestId('fleet-plugin-project-view');
+    expect(await within(view).findByTestId('fleet-plugin-loading')).toBeInTheDocument();
+    expect(view).not.toHaveTextContent('No Machines');
+    unmount();
+    allocations = 'denied';
+    renderPage(page(CHARLIE));
+    const denied = await screen.findByTestId('fleet-plugin-project-view');
+    expect(await within(denied).findByTestId('fleet-plugin-restricted')).toHaveTextContent('Permission denied (403)');
+    expect(denied).not.toHaveTextContent('No Machines');
+    expect(document.body.textContent).not.toMatch(/forbidden/i);
   });
 });
