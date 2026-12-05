@@ -10,10 +10,13 @@ Operations in the navigation. The page has these tabs:
   provider's MachineCapacities in every namespace. A per-pool summary sits
   above search and project, pool and state filters, held in the URL as `q`,
   `project`, `pool`, `state` and `namespace`. Each row shows one state
-  (Available, Reserved, In use, Busy, Disabled, Retired, Not ready, Unhealthy
-  or Unknown) derived from its `Prepared`, `Healthy` and `Available`
-  conditions; the tooltip gives the reason, the next step and the raw
-  conditions. A verified host session can
+  (Available, Reserved, Allocating, In use, Releasing, Busy, Disabled,
+  Retired, Not ready, Unhealthy or Unknown) derived from its `Prepared`,
+  `Healthy` and `Available` conditions and the phase of the MachineAllocation
+  bound to it; only an Active allocation reads In use. The state is a button
+  that opens a popover, by tap, click or keyboard, with the reason in plain
+  words, the next step and the raw conditions. The summary's counts per pool
+  add up to its total and mark a pool no offering sells. A verified host session can
   register an existing `default` Device as `device-<Device UID>` capacity.
   The dialog lists only servers (Devices with a BMC endpoint) that no
   capacity names yet, registrable ones first, searchable by name, site and
@@ -26,19 +29,23 @@ Operations in the navigation. The page has these tabs:
   backs at most one capacity. The server enforces permissions and checks live Devices for
   duplicates. Unknown completion blocks retries in the form and never deletes
   capacity to roll back. See the [registration contract](../../docs/development/inventory-capacity-registration.md).
-  Each row's menu offers **Reserve**, **Change reservation** or **Release
-  reservation** where they apply, which write `spec.reservedFor` or clear it,
-  and Delete. A server a Machine uses can be reserved only for that Machine's
-  project; unhealthy, not ready, retired and unknown servers cannot be
-  reserved. The dialog says what a reservation does (only that project can be
-  given the server; it still needs an offering for the pool), and flags a
-  chosen project that no Active assignment of an offering for the server's
-  pool covers, linking to Offerings; it reads offerings and assignments for
-  that. The table shows the project
+  Each row's menu (a real menu: arrow keys, Escape) lists **Reserve** for an
+  Available server, **Change reservation** and **Release reservation** for a
+  reserved one, and Delete; an action that does not apply now is listed
+  disabled with its reason under it, and Delete is disabled while a Machine
+  holds, allocates or releases the server. Reserve and Change write
+  `spec.reservedFor` guarded by the `resourceVersion` the dialog read when it
+  opened; a 409 says "Changed by someone else. Reloaded." and rereads. The
+  dialog says what a reservation does and flags a chosen project that no
+  Active assignment of an offering for the server's pool covers, linking to
+  that offering. A reserved server no Active offering serves for its project
+  is marked stranded. Every write says what it did in one line above the
+  table; failures stay in the dialog. The table shows the project
   each capacity is reserved for and the Machine bound to it, read from the
   provider's MachineAllocations; a staff member who cannot list them sees `?`.
   A row is named by its Device's display name and links to the Device; projects
-  read "organization / project". Resource names are the tooltips, and every
+  read "organization / project"; a name with no Device says why it is not a
+  link. Resource names are the tooltips, and every
   write and link uses them; rows that share a name show their resource name
   after it. One cached Device list and one cached read per
   project and organization supply the names; a failed read keeps the resource
@@ -47,29 +54,36 @@ Operations in the navigation. The page has these tabs:
 - **Machines** (`machines`) lists every Machine in every consumer project,
   bound or not: its project ("organization / project"), one state in staff
   words, the bound server (linked to its Device), its offering, profile and
-  age. The state comes from the Machine's conditions and, for an unbound
-  Machine, from the provider side: no offering of that name, no assignment
-  granting it to the project, every applicable assignment suspended, a
+  age. The state comes from the Machine's own conditions first (including
+  `ReleaseUnproven`, "Release not confirmed", and `RequestResolved`), and only
+  for an unbound Machine whose own reasons say nothing more, from the provider
+  side: no offering of that name, no assignment granting it to the project,
+  every applicable assignment suspended, a profile that does not exist, a
   profile the grant does not cover, or waiting with the free and total
-  capacity in the offering's pool (Available and not reserved for another
-  project). Otherwise the Machine's own condition reason shows. The raw
-  conditions are the tooltip. Search covers Machine, project and
-  organization; filters pick a project and a state. `?project=<name>` is a
+  capacity in the offering's pool, counted by the same rule the Offerings tab
+  uses. Nothing is guessed while those reads load. Each state opens a popover
+  with the reason, next step and raw conditions. Search covers Machine,
+  project and organization; filters pick a project and a state, and a state
+  with no Machines offers to clear the filter. `?project=<name>` is a
   project's view: its offerings and assignment states, the servers reserved
   for or held by it (each in the Capacity tab's state words), and its
   Machines; an icon in its header opens the staff portal's own page for the
   project (`/customers/projects/<name>`). Adding `&namespace=&machine=` opens one
   Machine: state and the next step, project, offering, profile, server,
-  capacity pool, allocation, power, and its conditions with times. Capacity
+  capacity pool, allocation, power with when it was observed, and its
+  conditions with times. The project view says when a direct suspended
+  assignment is overridden by an Active one to all projects. Capacity
   rows link their Machine and reserved project here. Consumer projects are
   the ones the Reserve picker lists; each project's Machines are read through
-  the same per-project proxy path, every 30 seconds, and a project whose read
-  fails shows as Unreadable with the status in its tooltip.
+  the same per-project proxy path, at most six at a time, every 30 seconds
+  while the Machines tab is open (other tabs show only the cached count). A
+  project whose read fails shows as Unreadable; a failed refresh keeps the
+  last good list, marked "Not current" with a Refresh button.
 - **Profiles** (`profiles`) lists MachineProfiles and creates new ones. A
   profile can't be changed after it is created, so there is no edit.
 - **Offerings** (`offerings`) lists the provider's MachineOfferings
   (`provider.metal.datumapis.com`) by display name: the pool that serves each,
-  as "n of m free" (available plus reserved), its profiles and what consumers
+  as "n free · r reserved of m", its profiles and what consumers
   may do (power, console), or nothing. Create
   and Edit set the display name, profiles, pool and power control; custom
   profiles and console access stay off on create and are left as they are on
@@ -78,9 +92,12 @@ Operations in the navigation. The page has these tabs:
   it (All consumer projects, or "organization / project"), its profiles (All,
   or the selected ones), and one plain status badge from its `Accepted`,
   `Revoked` and `Published` conditions, `spec.state` and delivery counts,
-  with the reason and raw condition as the tooltip. **Assign** on an offering picks all consumers or a project from
+  opening a popover with the reason and raw condition; an assignment accepted
+  for only some of its profiles reads published and names the unsupported
+  ones. `?offering=<name>` shows one offering. **Assign** on an offering picks all consumers or a project from
   the Reserve dialog's picker, and all or some of the offering's profiles.
-  Rows change profiles, suspend or resume (`spec.state`), or delete; the
+  Rows change profiles, suspend or resume (`spec.state`, with the effect in
+  one sentence), or delete; the
   offering and audience are immutable, so nothing edits them. An assignment
   whose offering is gone stays listed under its offering's resource name.
   Deleting an offering deletes its assignments first, read fresh, and stops
@@ -104,7 +121,8 @@ Operations in the navigation. The page has these tabs:
   [connection view](../../docs/development/staff-inventory-ui.md#device-connection-view-implemented).
   A server's Device page and the Devices list show its capacity: state, pool,
   reserved project, bound Machine and offerings, or what it needs to be
-  registered, with a Capacity filter (`capacity=`); see
+  registered, with a Capacity filter (`capacity=`), disabled with its reason
+  when capacity cannot be read, so no rows are hidden; see
   [Device page: capacity](../../docs/development/staff-inventory-ui.md#device-page-capacity-implemented-in-the-ui).
   Missing claims do not hide hardware, and historical
   registrations do not establish an active device. Authorized manual management uses
@@ -139,8 +157,10 @@ server's capacity; without them the inventory still renders and capacity reads
 "Unreadable". Capacity registration additionally requires current named Device read
 permission and list access to MachineCapacities, Sites, Racks and
 DeviceClaims in `default`; without the capacity list it is blocked, and
-without the others servers show no site. Fixture builds cannot register capacity. Errors show inside the create dialog,
-because staff-portal does not share its toast module with plugins.
+without the others servers show no site. Fixture builds cannot register capacity. Errors show inside each dialog and
+successes in one line on the page, because staff-portal does not share its
+toast module with plugins. Every list is read page by page to the end, and
+server error text is never shown; the status says what failed.
 
 This started as the MVP from [#17](https://github.com/datum-cloud/fleet/issues/17).
 It is deployed by `config/components/provider-ui-plugin` and registered through
@@ -181,10 +201,11 @@ fixture build replaces every API read with synthetic data:
   third, `example-dc1-metal`, sells four capacities that back preview
   inventory servers (in use, available, reserved, unhealthy).
 - The Machines tab reads `src/lib/machine-fixtures.ts`: four consumer
-  projects with two running Machines bound through MachineAllocations (one on
-  a preview-inventory server, so its Device page names it), one waiting for
-  capacity, one without a grant, one asking for a profile its offering lacks,
-  one whose offering is suspended, and one project that answers 403. The
+  projects with two running Machines bound through Active MachineAllocations
+  (one on a preview-inventory server, so its Device page names it), a deleted
+  one whose release is not confirmed on a Releasing allocation, one waiting
+  for capacity, one without a grant, one asking for a profile that does not
+  exist, one whose offering is suspended, and one project that answers 403. The
   Reserve picker lists the same projects, and every tab reads the same
   reservations and allocations.
 - `useInventory` returns the preview dataset in `src/lib/inventory-fixtures.ts`:

@@ -1042,16 +1042,19 @@ provider project, same queries and 10-second refresh), matched to the Device by
   neither and show no capacity strip. The registration form's server picker,
   this strip and the Devices list use the same test.
 - **Capacity.** The Capacity tab's own state badge, from the same function
-  (`capacityState`): Available, Reserved, In use, Busy (or Releasing, In
-  service), Disabled, Retired, Not ready, Unhealthy or Unknown. The tooltip
-  gives the reason, the next step and the conditions as Fleet wrote them, with
-  projects by their "organization / project" labels.
+  (`capacityState`): Available, Reserved, Allocating, In use, Releasing, Busy
+  (or In service), Disabled, Retired, Not ready, Unhealthy or Unknown. The
+  badge is a button that opens a popover, by tap, click or keyboard, with the
+  reason, the next step and the conditions as Fleet wrote them, with projects
+  by their "organization / project" labels. The same server reads the same
+  words here and on the Capacity tab.
 - **Pool, Reserved for, Machine, Offerings.** The pool links to the Capacity
   tab narrowed to it; the reserved project and the bound Machine link to the
-  Machines views. Offerings are those whose capacity selector names the
+  Machines views, and each offering links to that offering. Offerings are those whose capacity selector names the
   capacity's namespace and pool; one whose selector narrows further says so in
   its tooltip.
-- **Not capacity.** A server no MachineCapacity names reads "Not capacity".
+- **Not registered as capacity.** A server no MachineCapacity names reads
+  "Not registered as capacity".
   When the registration form's own check (`ineligibleReason`) passes, the strip
   offers **Register capacity**, which opens the registration form with this
   Device preselected from the form's own fresh read. Otherwise it lists what to
@@ -1062,10 +1065,14 @@ provider project, same queries and 10-second refresh), matched to the Device by
   page still renders and the strip reads "Unreadable" with "Permission denied"
   or "Read failed" and the status as the tooltip.
 
-The Devices list adds a **Capacity** column with the same badge for servers,
-empty for other Devices, and a muted dash with the reason when capacity is
-unreadable. The Filter adds **Capacity**: all servers, each state the Capacity
-tab names, in its order, and Not capacity; it is kept in the URL as `capacity=` like the other filters. The
+The Devices list adds a **Capacity** column with the same badge and popover
+for servers, empty for other Devices, and a muted dash with the reason when
+capacity is unreadable. The Filter adds **Capacity**: all servers, each state
+the Capacity tab names, in its order, and Not registered as capacity; it is
+kept in the URL as `capacity=` like the other filters. While capacity cannot be
+read the filter is disabled with the reason beside it and hides no rows, and a
+reason shared by every listed Device is worked out from the whole list, not
+the filtered one. The
 **Power feed** column (formerly "Power") shows the feeds the PSUs reach; a PSU
 whose feed is not recorded is a muted dash with each PSU's reason as the
 tooltip, not a `?`. A row's amber edge is kept only for a reason the row does
@@ -1557,34 +1564,40 @@ below the tabs.
   its frame and the page does not; the leading columns are the ones operators
   scan for.
 
-**Capacity** columns are Name | State | Device | Pool | Allocation | CPU |
-Memory. State is one word from `capacityState()` in `types.ts`:
+**Capacity** columns are Name | State | Reserved for | Machine | Pool | CPU |
+Memory; the row menu sits beside the name, so at phone width name, menu and
+state come first. State comes from `capacityState()` in
+`lib/capacity-state.ts`, the bound MachineAllocation first:
 
-| State | When | Colour |
-| --- | --- | --- |
-| Unhealthy | Healthy=False, even on Disabled capacity | Red |
-| Disabled | `allocationPolicy: Disabled` | None |
-| Allocated | Available=False with reason `Allocated` | None |
-| Unavailable | Available=False for any other reason | Amber |
-| Available | Available, Prepared and Healthy are all True | None |
-| ? | Anything else, including absent conditions | Amber |
+| State | When |
+| --- | --- |
+| Releasing | The bound allocation's phase is Releasing |
+| Allocating | Its phase is Pending (or empty) |
+| In use | Its phase is Active, or Available=False held by an allocation |
+| Unknown | Conditions absent or not yet True, or an unreported phase |
+| Disabled, Deleting | Available=True but `allocationPolicy` is not Enabled, or the record is being deleted |
+| Reserved | Available=True with `spec.reservedFor` set |
+| Available | Available=True, and nothing above applies |
+| Busy, In service, Unhealthy, Not ready, Retired | Available=False by its reason or holder |
 
-The tooltip and accessible name list each condition with its reason. Device is
-the capacity's `spec.deviceRef`, linked to the inventory record when the
-capacity is in the inventory namespace (`default`); elsewhere it is named
-without a link. `?namespace=…&pool=…` filters the list to one pool, with a
-"Show all" link.
+The state opens a popover with the reason, the next step and the raw
+conditions; the accessible name carries the reason. The name links to the
+Device when the capacity is in the inventory namespace (`default`); otherwise
+an info button says why it is not a link. `?namespace=…&pool=…` filters the
+list to one pool, with a "Show all" link.
 
-Register capacity is disabled when the session or permission is missing, and
-the reason is the button's tooltip and accessible description, not page text.
-A confirmed registration closes the dialog and leaves no message: the new row
-is the confirmation. See
+Register capacity is disabled when the session or permission is missing; an
+info button beside it opens the reason. A confirmed registration closes the
+dialog and says in one line that the server is not for sale until allocation
+is enabled. See
 [inventory-backed capacity registration](inventory-capacity-registration.md#ui).
 
 **Offerings** columns are Name | Capacity | Profiles | Access. Capacity is the
-pool the offering selects as `central-metal · 1/3` (available / in pool),
+pool the offering selects as `central-metal · 1 free · 1 reserved of 8`,
+counted by the rule the Machines tab's Waiting state uses (`poolCounts`),
 linked to Capacity filtered to that pool. The count is amber when nothing in
-the pool is available, and "?" when capacity cannot be read. The create and
+the pool is free, and "?" when capacity cannot be read. `?offering=<name>`
+shows one offering with a "Show all" button. The create and
 edit forms pick the pool from the pools that MachineCapacities carry, each with
 its count, and derive the namespace from that choice; with no readable pool, an
 offering cannot be created. An edit keeps the selector unless the pool
@@ -1593,21 +1606,24 @@ changes, and then replaces it with exactly the pool label.
 **Assignments** sit below the offerings, one row per MachineOfferingAssignment:
 Offering | Project | Profiles | State | Status. Project is "All consumer
 projects" or the "organization / project" label, with the project name as the
-tooltip. Profiles is "All" or the selected names. Status is one badge whose
-tooltip is the condition's message:
+tooltip. Profiles is "All" or the selected names. Status is one badge that
+opens a popover with the condition's message:
 
 | Badge | When |
 | --- | --- |
 | Not evaluated | No status yet |
 | Updating | `observedGeneration` is behind the spec |
-| Rejected (red) | `Accepted=False` |
+| Rejected (red) | `Accepted=False`, except `ProfileNotOffered` for only some profiles |
+| Published, with a warning | `Accepted=False ProfileNotOffered` for some profiles; names them |
 | Revoked | `Revoked=True`; grey when suspended, amber otherwise |
 | Published · n/m (green) | `Published=True`, with published / eligible projects |
 | Pending · n/m (amber), Conflict · n/m (red), No projects | `Published=False` by reason |
 | Unknown | `Published` is Unknown or absent |
 
-Assign, Profiles and Suspend or Resume open dialogs; a failed write stays in
-the dialog with its error. A new assignment is named
+Assign, Profiles and Suspend or Resume open dialogs; the Suspend and Resume
+dialog states its effect in one sentence. A failed write stays in the dialog
+with its error, and a finished one says what it did in one line above the
+tables. A new assignment is named
 `<offering>.all-consumers` or `<offering>.project.<project>`, and the picker
 leaves out audiences that already hold the offering. The offering and audience
 are immutable and have no edit control. See [provider offerings](provider-offerings.md).
