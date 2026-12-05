@@ -80,11 +80,11 @@ function mockQuery(hook: unknown, result: { data?: unknown; isLoading?: boolean;
   vi.mocked(hook as () => unknown).mockReturnValue({ data: undefined, isLoading: false, error: null, refetch: vi.fn(), ...result } as never);
 }
 
-function renderPage() {
+function renderPage(entry = '/plugins/metal-datumapis-com/offerings') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={['/plugins/metal-datumapis-com/offerings']}>
+      <MemoryRouter initialEntries={[entry]}>
         <Routes>
           <Route path="/plugins/:slug/offerings" element={<MachineOfferingList />} />
         </Routes>
@@ -459,7 +459,8 @@ describe('MachineOfferingList', () => {
   it('suspends an active assignment with a merge patch of its state', async () => {
     renderPage();
     fireEvent.click(screen.getByRole('button', { name: 'Suspend Standard metal · All consumer projects' }));
-    await screen.findByTestId('fleet-plugin-assignment-state-form');
+    const form = await screen.findByTestId('fleet-plugin-assignment-state-form');
+    expect(within(form).getByTestId('fleet-plugin-assignment-state-effect')).toHaveTextContent('Bound Machines keep running; consumer projects can no longer create new ones from this offering.');
     fireEvent.click(screen.getByRole('button', { name: 'Suspend' }));
     expect(await written()).toEqual({
       method: 'PATCH',
@@ -467,14 +468,35 @@ describe('MachineOfferingList', () => {
       contentType: 'application/merge-patch+json',
       body: { spec: { state: 'Suspended' } },
     });
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Suspended Standard metal · All consumer projects.');
+  });
+
+  it('opens one offering from a link, with its assignments, and shows all again', async () => {
+    mockQuery(api.useMachineOfferings, { data: [...OFFERINGS, { ...OFFERINGS[0], name: 'other-metal', label: 'Other metal', displayName: 'Other metal' }] });
+    renderPage('/plugins/metal-datumapis-com/offerings?offering=standard-metal');
+    const table = screen.getByTestId('fleet-plugin-offering-table');
+    expect(within(table).getByText('Standard metal')).toBeInTheDocument();
+    expect(within(table).queryByText('Other metal')).toBeNull();
+    const note = screen.getByTestId('fleet-plugin-offering-filter');
+    expect(note).toHaveTextContent('Showing Standard metal only.');
+    fireEvent.click(within(note).getByRole('button', { name: 'Show all' }));
+    await waitFor(() => expect(within(screen.getByTestId('fleet-plugin-offering-table')).getByText('Other metal')).toBeInTheDocument());
+    expect(screen.queryByTestId('fleet-plugin-offering-filter')).toBeNull();
+  });
+
+  it('says when a linked offering does not exist', () => {
+    renderPage('/plugins/metal-datumapis-com/offerings?offering=missing');
+    expect(screen.getByTestId('fleet-plugin-offering-filter')).toHaveTextContent('No offering is named missing.');
   });
 
   it('resumes a suspended assignment', async () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Resume Standard metal · Example Org / Edge' }));
     await screen.findByTestId('fleet-plugin-assignment-state-form');
+    expect(screen.getByTestId('fleet-plugin-assignment-state-effect')).toHaveTextContent('The project can create Machines from this offering again.');
     fireEvent.click(screen.getByRole('button', { name: 'Resume' }));
     expect((await written()).body).toEqual({ spec: { state: 'Active' } });
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Resumed Standard metal · Example Org / Edge.');
   });
 
   it('shows a failed write inside the dialog', async () => {

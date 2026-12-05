@@ -63,3 +63,4 @@
 .fleet-result[data-tone="failure"] { border-color:var(--destructive); color:var(--destructive); }
 .fleet-result button { background:none; border:0; padding:0 2px; color:var(--muted-foreground); cursor:pointer; min-width:24px; min-height:24px; }
 .fleet-pool-warning { display:inline-flex; vertical-align:middle; margin-left:4px; }
+.fleet-filter-note { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:0.875rem; }

@@ -4,6 +4,7 @@ import { DeleteDialog } from '../components/delete-dialog';
 import { FleetPage } from '../components/fleet-page';
 import { CreateOfferingDialog, EditOfferingDialog } from '../components/offering-dialog';
 import { OfferingTable, shownOfferings, type ShownOffering } from '../components/offering-table';
+import { ResultNote, useResult } from '../components/result-note';
 import { ErrorOrRestrictedState, LoadingState } from '../components/states';
 import {
   PROVIDER_PROJECT,
@@ -17,7 +18,9 @@ import {
 import { sortAssignments } from '../lib/offerings';
 import { useMachineAllocations } from '../lib/machines';
 import { useProjectLabels, withBinding } from '../lib/reservation';
+import { Button } from '@datum-cloud/datum-ui/button';
 import { EmptyContent } from '@datum-cloud/datum-ui/empty-content';
+import { useSearchParams } from 'react-router';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { useCallback, useMemo, useState } from 'react';
 
@@ -34,13 +37,20 @@ export default function MachineOfferingList() {
   );
   const profiles = useMemo(() => profileList.data && new Map(profileList.data.map((p) => [p.name, p.spec])), [profileList.data]);
 
-  const shown = useMemo(() => shownOfferings(offerings ?? []), [offerings]);
-  const byName = useMemo(() => new Map(shown.map((o) => [o.name, o])), [shown]);
+  // ?offering= narrows the page to one offering and its assignments: links from other tabs open it.
+  const [params, setParams] = useSearchParams();
+  const only = params.get('offering') ?? '';
+  const showAll = () => setParams((previous) => { const next = new URLSearchParams(previous); next.delete('offering'); return next; }, { replace: true });
+  const all = useMemo(() => shownOfferings(offerings ?? []), [offerings]);
+  const shown = useMemo(() => (only ? all.filter((o) => o.name === only) : all), [all, only]);
+  const { result, show, clear } = useResult();
+  const byName = useMemo(() => new Map(all.map((o) => [o.name, o])), [all]);
   const projectLabel = useProjectLabels((assignments.data ?? []).map((a) => (a.audience.kind === 'project' ? a.audience.project : undefined)));
   const rows = useMemo(() => {
     const offeringLabel = (name: string) => byName.get(name)?.shown ?? name;
-    return assignmentRows(sortAssignments(assignments.data ?? [], offeringLabel, projectLabel), offeringLabel, projectLabel);
-  }, [assignments.data, byName, projectLabel]);
+    const listed = (assignments.data ?? []).filter((a) => !only || a.offering === only);
+    return assignmentRows(sortAssignments(listed, offeringLabel, projectLabel), offeringLabel, projectLabel);
+  }, [assignments.data, byName, projectLabel, only]);
 
   const [editing, setEditing] = useState<ShownOffering>();
   const [assigning, setAssigning] = useState<ShownOffering>();
@@ -65,7 +75,8 @@ export default function MachineOfferingList() {
     [assignmentDeletion.reset]
   );
 
-  const isEmpty = !isLoading && !error && shown.length === 0;
+  const isEmpty = !isLoading && !error && all.length === 0;
+  const missing = !isLoading && !error && all.length > 0 && shown.length === 0;
   const loaded = !isLoading && !error && shown.length > 0;
   // Assignments stay listed when their offering is gone, or when offerings
   // can't be read, so they can still be seen and deleted.
@@ -73,7 +84,7 @@ export default function MachineOfferingList() {
   const deletingCount = deletingOffering ? (assignments.data ?? []).filter((a) => a.offering === deletingOffering.name).length : 0;
 
   return (
-    <FleetPage live testId="fleet-plugin-offering-list" actions={<CreateOfferingDialog capacities={capacities} />}>
+    <FleetPage live testId="fleet-plugin-offering-list" actions={<CreateOfferingDialog capacities={capacities} onDone={show} />}>
       {isLoading && <LoadingState />}
 
       {!isLoading && error && (
@@ -82,6 +93,15 @@ export default function MachineOfferingList() {
           restrictedMessage={`You don't have permission to view MachineOfferings in ${PROVIDER_PROJECT}.`}
           onRetry={() => void refetch()}
         />
+      )}
+
+      <ResultNote result={result} onDismiss={clear} />
+
+      {only && !isLoading && !error && (
+        <p className="fleet-filter-note" data-testid="fleet-plugin-offering-filter">
+          <Text as="span" textColor="muted">{missing ? `No offering is named ${only}.` : `Showing ${byName.get(only)?.shown ?? only} only.`}</Text>{' '}
+          <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" onClick={showAll}>Show all</Button>
+        </p>
       )}
 
       {isEmpty && (
@@ -118,14 +138,15 @@ export default function MachineOfferingList() {
         </section>
       )}
 
-      <EditOfferingDialog offering={editing} capacities={capacities} onClose={() => setEditing(undefined)} />
-      <AddAssignmentDialog offering={assigning} assignments={assignments.data ?? []} onClose={() => setAssigning(undefined)} />
+      <EditOfferingDialog offering={editing} capacities={capacities} onClose={() => setEditing(undefined)} onDone={show} />
+      <AddAssignmentDialog offering={assigning} assignments={assignments.data ?? []} onClose={() => setAssigning(undefined)} onDone={show} />
       <AssignmentProfilesDialog
         assignment={changingProfiles}
         supported={(changingProfiles && byName.get(changingProfiles.offering)?.allowedProfiles) ?? []}
         onClose={() => setChangingProfiles(undefined)}
+        onDone={show}
       />
-      <AssignmentStateDialog assignment={changingState} onClose={() => setChangingState(undefined)} />
+      <AssignmentStateDialog assignment={changingState} onClose={() => setChangingState(undefined)} onDone={show} />
 
       <DeleteDialog
         name={deletingOffering?.name}
@@ -135,7 +156,9 @@ export default function MachineOfferingList() {
         pending={offeringDeletion.isPending}
         error={offeringDeletion.error}
         onConfirm={async () => {
-          if (deletingOffering) await offeringDeletion.mutateAsync(deletingOffering.name);
+          if (!deletingOffering) return;
+          await offeringDeletion.mutateAsync(deletingOffering.name);
+          show(`Deleted ${deletingOffering.shown}.`);
         }}
         onOpenChange={(open) => !open && setDeletingOffering(undefined)}
       />
@@ -145,7 +168,9 @@ export default function MachineOfferingList() {
         pending={assignmentDeletion.isPending}
         error={assignmentDeletion.error}
         onConfirm={async () => {
-          if (deletingAssignment) await assignmentDeletion.mutateAsync(deletingAssignment.name);
+          if (!deletingAssignment) return;
+          await assignmentDeletion.mutateAsync(deletingAssignment.name);
+          show(`Deleted the assignment ${deletingAssignment.shown}.`);
         }}
         onOpenChange={(open) => !open && setDeletingAssignment(undefined)}
       />

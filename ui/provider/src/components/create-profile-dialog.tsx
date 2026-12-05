@@ -1,5 +1,6 @@
 import { useCreateMachineProfile } from '../lib/api';
 import { writeFailure } from '../lib/failure';
+import { keepOpen } from './offering-dialog';
 import type { RawMachineProfile } from '../types';
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
 import { Button } from '@datum-cloud/datum-ui/button';
@@ -63,7 +64,7 @@ export function toRawMachineProfile(values: ProfileFormValues): RawMachineProfil
 // so a plugin's toast would never reach the host's Toaster. Width and padding
 // use the classes staff-portal's own dialog-form uses; a plugin has no CSS
 // build, so classes the host never uses (sm:max-w-xl) silently do nothing.
-export function CreateProfileDialog() {
+export function CreateProfileDialog({ onDone }: { onDone?: (result: string) => void } = {}) {
   const [open, setOpen] = useState(false);
   const mutation = useCreateMachineProfile();
 
@@ -92,9 +93,11 @@ export function CreateProfileDialog() {
           description="Hardware requirements an offering can include. A profile can't be changed after it is created."
           schema={profileFormSchema}
           defaultValues={{ architecture: 'amd64' }}
-          onSubmit={(values) =>
-            mutation.mutate(toRawMachineProfile(values), { onSuccess: () => setOpen(false) })
-          }
+          onSubmit={async (values) => {
+            await mutation.mutateAsync(toRawMachineProfile(values));
+            onDone?.(`Created profile ${values.name}.`);
+          }}
+          onError={keepOpen}
           loading={mutation.isPending}
           submitText="Create"
           submitTextLoading="Creating..."

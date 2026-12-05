@@ -60,6 +60,7 @@ function mockList(result: { data?: unknown; isLoading?: boolean; error?: unknown
 function mockCreate(result: { error?: unknown; isPending?: boolean } = {}) {
   useCreateMock.mockReturnValue({
     mutate,
+    mutateAsync: async (...args: unknown[]) => mutate(...args),
     reset: vi.fn(),
     error: null,
     isPending: false,
@@ -148,6 +149,9 @@ describe('MachineProfileList', () => {
         memory: { capacity: '256Gi' },
       },
     });
+    // The dialog closes and the page says what was done.
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Created profile compute-32c-256g.');
+    expect(screen.queryByTestId('fleet-plugin-create-profile-form')).toBeNull();
   });
 
   it('shows a failed create inside the dialog', async () => {

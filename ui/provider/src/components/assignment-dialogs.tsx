@@ -84,10 +84,13 @@ export function AddAssignmentDialog({
   offering,
   assignments,
   onClose,
+  onDone,
 }: {
   offering: ShownOffering | undefined;
   assignments: OfferingAssignment[];
   onClose: () => void;
+  /** Called with what the write did, once it is done. */
+  onDone?: (result: string) => void;
 }) {
   const projects = useQuery({ queryKey: [PLUGIN_ID, 'metal-customers', PROVIDER_PROJECT], queryFn: customerProjects, enabled: !!offering, retry: false });
   // Projects are listed once their labels answer, so names do not change under the pointer.
@@ -110,7 +113,10 @@ export function AddAssignmentDialog({
         schema={addAssignmentSchema}
         defaultValues={{ mode: 'AllSupported' }}
         onSubmit={async (values) => {
-          if (offering) await mutation.mutateAsync(toRawAssignment(offering.name, audienceFromValue(values.audience), restriction(values.mode, values.profiles)));
+          if (!offering) return;
+          const audience = audienceFromValue(values.audience);
+          await mutation.mutateAsync(toRawAssignment(offering.name, audience, restriction(values.mode, values.profiles)));
+          onDone?.(`Assigned ${offering.shown} to ${audience.kind === 'all' ? ALL_CONSUMERS_LABEL.toLowerCase() : label(audience.project)}.`);
         }}
         onError={keepOpen}
         loading={mutation.isPending}
@@ -142,11 +148,13 @@ export function AssignmentProfilesDialog({
   assignment,
   supported,
   onClose,
+  onDone,
 }: {
   assignment: AssignmentRow | undefined;
   /** The offering's profiles; empty when the offering is missing. */
   supported: string[];
   onClose: () => void;
+  onDone?: (result: string) => void;
 }) {
   const mutation = usePatchOfferingAssignment();
   const selected = assignment?.profiles.mode === 'Selected' ? assignment.profiles.profiles : [];
@@ -165,7 +173,9 @@ export function AssignmentProfilesDialog({
         schema={profilesSchema}
         defaultValues={{ mode: assignment?.profiles.mode ?? 'AllSupported' }}
         onSubmit={async (values) => {
-          if (assignment) await mutation.mutateAsync({ name: assignment.name, patch: profilesPatch(restriction(values.mode, values.profiles)) });
+          if (!assignment) return;
+          await mutation.mutateAsync({ name: assignment.name, patch: profilesPatch(restriction(values.mode, values.profiles)) });
+          onDone?.(`Changed the profiles of ${assignment.shown}.`);
         }}
         onError={keepOpen}
         loading={mutation.isPending}
@@ -182,8 +192,16 @@ export function AssignmentProfilesDialog({
   );
 }
 
+/** What suspending or resuming does, in one sentence. */
+export function stateEffect(next: 'Active' | 'Suspended', all: boolean): string {
+  const who = all ? 'Consumer projects' : 'The project';
+  return next === 'Suspended'
+    ? `Bound Machines keep running; ${who.toLowerCase()} can no longer create new ones from this offering.`
+    : `${who} can create Machines from this offering again.`;
+}
+
 /** Suspends an Active assignment or resumes a Suspended one. Existing machines are unaffected either way. */
-export function AssignmentStateDialog({ assignment, onClose }: { assignment: AssignmentRow | undefined; onClose: () => void }) {
+export function AssignmentStateDialog({ assignment, onClose, onDone }: { assignment: AssignmentRow | undefined; onClose: () => void; onDone?: (result: string) => void }) {
   const mutation = usePatchOfferingAssignment();
   const next = assignment?.state === 'Suspended' ? 'Active' : 'Suspended';
   const verb = next === 'Active' ? 'Resume' : 'Suspend';
@@ -200,7 +218,9 @@ export function AssignmentStateDialog({ assignment, onClose }: { assignment: Ass
         title={`${verb} ${assignment?.offeringLabel ?? ''} for ${assignment?.audienceText ?? ''}?`}
         schema={z.object({})}
         onSubmit={async () => {
-          if (assignment) await mutation.mutateAsync({ name: assignment.name, patch: statePatch(next) });
+          if (!assignment) return;
+          await mutation.mutateAsync({ name: assignment.name, patch: statePatch(next) });
+          onDone?.(`${next === 'Active' ? 'Resumed' : 'Suspended'} ${assignment.shown}.`);
         }}
         onError={keepOpen}
         loading={mutation.isPending}
@@ -210,6 +230,7 @@ export function AssignmentStateDialog({ assignment, onClose }: { assignment: Ass
         className={DIALOG_CLASS}>
         <div className="space-y-4 px-5" data-testid="fleet-plugin-assignment-state-form">
           <ErrorAlert error={mutation.error} />
+          {assignment && <Text as="p" data-testid="fleet-plugin-assignment-state-effect">{stateEffect(next, assignment.audience.kind === 'all')}</Text>}
         </div>
       </Form.Dialog>
     </ConformAdapter>

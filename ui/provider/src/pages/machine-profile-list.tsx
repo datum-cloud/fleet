@@ -2,6 +2,7 @@ import { CreateProfileDialog } from '../components/create-profile-dialog';
 import { DeleteDialog } from '../components/delete-dialog';
 import { FleetPage } from '../components/fleet-page';
 import { ProfileTable } from '../components/profile-table';
+import { ResultNote, useResult } from '../components/result-note';
 import { ErrorOrRestrictedState, LoadingState } from '../components/states';
 import {
   PROVIDER_PROJECT,
@@ -18,6 +19,7 @@ export default function MachineProfileList() {
   const isEmpty = !isLoading && !error && (profiles?.length ?? 0) === 0;
   const { data: offerings } = useMachineOfferings();
   const [deleting, setDeleting] = useState<MachineProfile>();
+  const { result, show, clear } = useResult();
   const deletion = useDeleteMachineProfile();
   const startDelete = useCallback(
     (profile: MachineProfile) => {
@@ -32,7 +34,7 @@ export default function MachineProfileList() {
     .map((o) => o.label);
 
   return (
-    <FleetPage live testId="fleet-plugin-profile-list" actions={<CreateProfileDialog />}>
+    <FleetPage live testId="fleet-plugin-profile-list" actions={<CreateProfileDialog onDone={show} />}>
       {isLoading && <LoadingState />}
 
       {!isLoading && error && (
@@ -42,6 +44,8 @@ export default function MachineProfileList() {
           onRetry={() => void refetch()}
         />
       )}
+
+      <ResultNote result={result} onDismiss={clear} />
 
       {isEmpty && (
         <div data-testid="fleet-plugin-profile-empty">
@@ -69,7 +73,7 @@ export default function MachineProfileList() {
         error={deletion.error}
         onConfirm={() =>
           deleting &&
-          deletion.mutate(deleting.name, { onSuccess: () => setDeleting(undefined) })
+          deletion.mutate(deleting.name, { onSuccess: () => { show(`Deleted profile ${deleting.name}.`); setDeleting(undefined); } })
         }
         onOpenChange={(open) => !open && setDeleting(undefined)}
       />

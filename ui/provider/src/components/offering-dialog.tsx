@@ -178,7 +178,7 @@ export const keepOpen = () => {};
 
 // Errors render in the dialog because staff-portal does not share its toast
 // module with plugins.
-export function CreateOfferingDialog({ capacities }: { capacities: OfferingCapacities }) {
+export function CreateOfferingDialog({ capacities, onDone }: { capacities: OfferingCapacities; onDone?: (result: string) => void }) {
   const [open, setOpen] = useState(false);
   const mutation = useCreateMachineOffering();
 
@@ -206,7 +206,10 @@ export function CreateOfferingDialog({ capacities }: { capacities: OfferingCapac
           title="Create an offering"
           schema={createOfferingSchema}
           defaultValues={{ powerControl: true }}
-          onSubmit={async (values) => void (await mutation.mutateAsync(toRawMachineOffering(values)))}
+          onSubmit={async (values) => {
+            await mutation.mutateAsync(toRawMachineOffering(values));
+            onDone?.(`Created ${values.displayName || values.name}. Assign it to a project to sell it.`);
+          }}
           onError={keepOpen}
           loading={mutation.isPending}
           submitText="Create"
@@ -224,10 +227,12 @@ export function EditOfferingDialog({
   offering,
   capacities,
   onClose,
+  onDone,
 }: {
   offering: MachineOffering | undefined;
   capacities: OfferingCapacities;
   onClose: () => void;
+  onDone?: (result: string) => void;
 }) {
   const mutation = usePatchMachineOffering();
   const close = () => {
@@ -245,7 +250,9 @@ export function EditOfferingDialog({
         schema={editOfferingSchema}
         defaultValues={offering && { displayName: offering.displayName, capacity: currentCapacity(offering), powerControl: offering.powerControl }}
         onSubmit={async (values) => {
-          if (offering) await mutation.mutateAsync({ name: offering.name, patch: offeringPatch(offering, values) });
+          if (!offering) return;
+          await mutation.mutateAsync({ name: offering.name, patch: offeringPatch(offering, values) });
+          onDone?.(`Saved ${values.displayName || offering.label}.`);
         }}
         onError={keepOpen}
         loading={mutation.isPending}
