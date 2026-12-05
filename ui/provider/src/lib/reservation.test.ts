@@ -123,7 +123,7 @@ describe('capacityActions', () => {
   const F = (reason: string, message?: string) => ({ state: 'False' as const, reason, message });
   const ready = { allocationPolicy: 'Enabled', prepared: T('Commissioned'), healthy: T('EvidenceCurrent'), available: T('Available') };
   const held = { ...ready, available: F('Held', 'the holder is Allocation') };
-  type Input = Parameters<typeof capacityState>[0] & { reservedFor?: string; machine?: string; machineProject?: string; registrationProtected?: boolean };
+  type Input = Parameters<typeof capacityState>[0] & { reservedFor?: string; machine?: string; machineProject?: string; registrationProtected?: boolean; machineReservedOnly?: boolean; reclaimOnRelease?: boolean };
   const actions = (capacity: Input) => capacityActions(capacity, capacityState(capacity));
 
   it('offers Reserve only on an available server', () => {
@@ -146,6 +146,18 @@ describe('capacityActions', () => {
     expect(result.delete?.reason).toBe('A Machine uses it');
     expect(actions({ ...held, machine: 'example-db', machinePhase: 'Releasing' }).delete?.reason).toBe('Being wiped');
     expect(actions({ ...held, machine: 'example-db', machinePhase: 'Pending' }).delete?.reason).toBe('Being allocated');
+  });
+
+  it('offers Take server back only on an unreserved server still running an Active Machine a reservation bound', () => {
+    const left = { ...held, machine: 'example-db', machinePhase: 'Active' as const, machineProject: 'example-project-a', machineReservedOnly: true };
+    expect(actions(left).takeBack).toEqual({});
+    expect(actions({ ...left, reservedFor: 'example-project-a' }).takeBack).toBeUndefined();
+    expect(actions({ ...left, machineReservedOnly: false }).takeBack).toBeUndefined();
+    expect(actions({ ...left, machinePhase: 'Pending' }).takeBack).toBeUndefined();
+    expect(actions({ ...left, machinePhase: 'Releasing' }).takeBack).toBeUndefined();
+    expect(actions({ ...left, bindingUnknown: true }).takeBack).toBeUndefined();
+    // Already set to take back: Fleet is on it, there is nothing to write.
+    expect(actions({ ...left, reclaimOnRelease: true }).takeBack).toBeUndefined();
   });
 
   it('offers Edit and Release on any reserved server, also while a Machine uses it', () => {

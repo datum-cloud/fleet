@@ -82,6 +82,8 @@ export const FIXTURE_CAPACITIES: RawMachineCapacity[] = [
   capacity('central1-baremetal-10', 'synthetic-device-central-10', LABELS, spec('synthetic-device-central-10', 'Enabled', undefined, true), [PREPARED, HEALTHY, held('Allocation')]),
   // Being taken back from example-project-charlie's reserved-03.
   capacity('central1-baremetal-11', 'synthetic-device-central-11', LABELS, spec('synthetic-device-central-11', 'Enabled', undefined, true), [PREPARED, HEALTHY, held('Release')]),
+  // Released earlier keeping the Machine running: unreserved, still running example-project-alpha's reserved-05; its row offers Take server back.
+  capacity('central1-baremetal-12', 'synthetic-device-central-12', LABELS, spec('synthetic-device-central-12', 'Enabled'), [PREPARED, HEALTHY, held('Allocation')]),
 ];
 
 // Capacity for servers in the preview inventory (inventory-fixtures.ts), in

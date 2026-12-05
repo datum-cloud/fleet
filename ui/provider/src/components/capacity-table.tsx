@@ -45,7 +45,8 @@ interface ShownRow extends CapacityTableRow {
 
 type CapacityColumn = ColumnDef<DataTableFeatures, ShownRow, unknown>;
 
-export type ReservationMode = 'reserve' | 'change' | 'release';
+/** What the reservation dialog writes: a reservation, a change of it, its release, or the release choice alone to take back a server left unreserved. */
+export type ReservationMode = 'reserve' | 'change' | 'release' | 'take-back';
 
 function Muted({ children }: { children: React.ReactNode }) {
   return <Text textColor="muted">{children}</Text>;
@@ -196,6 +197,7 @@ export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTa
   if (onReserve && actions.reserve) entries.push({ key: 'reserve', label: 'Reserve…', disabledReason: actions.reserve.reason, onSelect: () => onReserve(row, 'reserve') });
   if (onReserve && actions.change) entries.push({ key: 'change', label: 'Edit reservation…', disabledReason: actions.change.reason, onSelect: () => onReserve(row, 'change') });
   if (onReserve && actions.release) entries.push({ key: 'release', label: 'Release reservation…', disabledReason: actions.release.reason, onSelect: () => onReserve(row, 'release') });
+  if (onReserve && actions.takeBack) entries.push({ key: 'take-back', label: 'Take server back…', destructive: true, onSelect: () => onReserve(row, 'take-back') });
   if (actions.delete) entries.push({ key: 'delete', label: 'Delete…', destructive: true, disabledReason: actions.delete.reason, onSelect: () => onDelete(row) });
   return entries;
 }

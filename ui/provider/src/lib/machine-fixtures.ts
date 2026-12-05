@@ -10,7 +10,8 @@
 // Four show a reservation's release choice: reserved-01 runs on a server
 // taken back when its reservation ends, reserved-02 still holds a server
 // Fleet was refused taking back, reserved-03 is being taken back from, and
-// reserved-04 was taken back from.
+// reserved-04 was taken back from. reserved-05 kept its server when the
+// reservation was released, so the server can be taken back from it.
 
 import { ApiError } from './api';
 import type { ProjectLocation } from './machines';
@@ -70,6 +71,11 @@ const MACHINES: Record<string, RawMachine[]> = {
       accepted('2026-11-26T09:00:01Z'),
       condition('Bound', 'True', 'MachineAllocationActive', "Device custody names this Machine's allocation.", '2026-11-26T09:00:04Z'),
       allocationOnly('2026-11-26T09:00:04Z'),
+    ]),
+    machine('reserved-05', RESERVED, PROFILE, '2026-11-23T09:00:00Z', [
+      accepted('2026-11-23T09:00:01Z'),
+      condition('Bound', 'True', 'MachineAllocationActive', "Device custody names this Machine's allocation.", '2026-11-23T09:00:04Z'),
+      allocationOnly('2026-11-23T09:00:04Z'),
     ]),
   ],
   'example-project-bravo': [
@@ -158,5 +164,6 @@ export const FIXTURE_ALLOCATIONS: AllocationRecord[] = [
   allocation('reserved-01', 'example-project-bravo', { namespace: PROVIDER, name: 'central1-baremetal-09' }, 'synthetic-device-central-09', '2026-11-27T09:00:03Z'),
   allocation('reserved-02', 'example-project-alpha', { namespace: PROVIDER, name: 'central1-baremetal-10' }, 'synthetic-device-central-10', '2026-11-26T09:00:03Z', undefined, 'Active', { status: 'False', reason: 'ReleaseUnproven' }),
   allocation('reserved-03', 'example-project-charlie', { namespace: PROVIDER, name: 'central1-baremetal-11' }, 'synthetic-device-central-11', '2026-11-25T09:00:03Z', undefined, 'Releasing', { status: 'True', reason: 'ReservationReleased' }),
+  allocation('reserved-05', 'example-project-alpha', { namespace: PROVIDER, name: 'central1-baremetal-12' }, 'synthetic-device-central-12', '2026-11-23T09:00:03Z'),
   allocation('reserved-04', 'example-project-charlie', { namespace: PROVIDER, name: 'central1-baremetal-01' }, 'synthetic-device-central-01', '2026-11-21T09:00:03Z', undefined, 'Released', { status: 'True', reason: 'ReservationReleased' }),
 ];

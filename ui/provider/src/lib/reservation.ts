@@ -198,6 +198,8 @@ export interface CapacityActions {
   reserve?: ActionState;
   change?: ActionState;
   release?: ActionState;
+  /** An unreserved server still running a Machine a reservation bound, left by a release that kept it running. */
+  takeBack?: ActionState;
   delete?: ActionState;
 }
 
@@ -205,7 +207,7 @@ export interface CapacityActions {
 const BUSY_FOR_DELETE: Partial<Record<CapacityStateView['key'], string>> = { 'in-use': 'A Machine uses it', busy: 'Fleet is working on it', releasing: 'Being wiped' };
 
 export function capacityActions(
-  capacity: Pick<MachineCapacity, 'reservedFor' | 'reservedForRef' | 'machine' | 'bindingUnknown' | 'registrationProtected'>,
+  capacity: Pick<MachineCapacity, 'reservedFor' | 'reservedForRef' | 'machine' | 'bindingUnknown' | 'registrationProtected' | 'machinePhase' | 'machineReservedOnly' | 'reclaimOnRelease'>,
   state: Pick<CapacityStateView, 'key' | 'label' | 'reason'>
 ): CapacityActions {
   // Only the clause that blocks the action: the state's own reason is in its popover.
@@ -214,6 +216,8 @@ export function capacityActions(
   const actions: CapacityActions = reserved
     ? { change: {}, release: {} }
     : { reserve: state.key === 'available' ? {} : { reason: why } };
+  // Setting take-back on an unreserved server makes Fleet take it back from such a Machine at once.
+  if (!reserved && !capacity.bindingUnknown && capacity.machine && capacity.machinePhase === 'Active' && capacity.machineReservedOnly && !capacity.reclaimOnRelease) actions.takeBack = {};
   if (!capacity.registrationProtected) {
     // Busy states block deletion here; Fleet's own lifecycle fences still guard a delete the list could not see coming.
     const busy = BUSY_FOR_DELETE[state.key];

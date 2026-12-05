@@ -163,16 +163,16 @@ describe('poolCounts', () => {
   it('counts the servers a request may take: free for anyone, and reserved for the project asking', () => {
     const capacities = FIXTURE_CAPACITIES.map(toMachineCapacity);
     const counts = poolCounts(capacities, 'fleet-provider', 'central-metal');
-    expect(counts).toEqual({ total: 11, free: 1, reserved: 1, unknown: 0 });
-    expect(freeLabel(counts)).toBe('1 free · 1 reserved of 11');
-    expect(poolCounts(capacities, 'fleet-provider', 'central-metal', { project: 'example-project-bravo' })).toEqual({ total: 11, free: 2, reserved: 0, unknown: 0 });
+    expect(counts).toEqual({ total: 12, free: 1, reserved: 1, unknown: 0 });
+    expect(freeLabel(counts)).toBe('1 free · 1 reserved of 12');
+    expect(poolCounts(capacities, 'fleet-provider', 'central-metal', { project: 'example-project-bravo' })).toEqual({ total: 12, free: 2, reserved: 0, unknown: 0 });
     expect(freeLabel(poolCounts(capacities, 'fleet-provider', 'edge-metal'))).toBe('2 free · 1 reserved of 3');
     expect(freeLabel(poolCounts(capacities, 'other', 'central-metal'))).toBe('0 free of 0');
   });
 
   it('does not count a server whose hardware does not fit', () => {
     const capacities = FIXTURE_CAPACITIES.map(toMachineCapacity);
-    expect(poolCounts(capacities, 'fleet-provider', 'central-metal', { fits: () => false })).toEqual({ total: 11, free: 0, reserved: 0, unknown: 0 });
+    expect(poolCounts(capacities, 'fleet-provider', 'central-metal', { fits: () => false })).toEqual({ total: 12, free: 0, reserved: 0, unknown: 0 });
   });
 });
 

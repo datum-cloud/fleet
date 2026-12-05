@@ -85,7 +85,7 @@ describe('fetchConsumerMachines', () => {
   it('reads each consumer project through its own control plane, and keeps a denied project as unreadable', async () => {
     const projects = await fetchConsumerMachines();
     expect(projects.map((p) => [p.project, p.machines?.length ?? p.error?.status])).toEqual([
-      ['example-project-alpha', 4],
+      ['example-project-alpha', 5],
       ['example-project-bravo', 4],
       ['example-project-charlie', 3],
       ['example-project-delta', 403],
@@ -93,7 +93,7 @@ describe('fetchConsumerMachines', () => {
     const reads = fetcher.mock.calls.map(([url]) => String(url)).filter((url) => url.includes('/machines?'));
     expect(reads).toContain('/api/internal/apis/resourcemanager.miloapis.com/v1alpha1/projects/example-project-alpha/control-plane/apis/metal.datumapis.com/v1alpha1/machines?limit=100');
     for (const [, init] of fetcher.mock.calls) expect(init?.method ?? 'GET').toBe('GET');
-    expect(machinesCount({ data: projects, error: null })).toBe('11+');
+    expect(machinesCount({ data: projects, error: null })).toBe('12+');
   });
 
   it('fails as a whole only when the consumer projects cannot be listed, or the session expired', async () => {
@@ -112,7 +112,7 @@ describe('fetchConsumerMachines', () => {
       return Response.json({ data: page === 1 ? { items: fixtureProjectMachines('example-project-alpha').slice(0, 1), metadata: { continue: 'next' } } : { items: fixtureProjectMachines('example-project-alpha').slice(1) } });
     });
     const [alpha] = await fetchConsumerMachines();
-    expect(alpha.machines?.map((m) => m.metadata.name)).toEqual(['web-01', 'old-01', 'batch-01', 'reserved-02']);
+    expect(alpha.machines?.map((m) => m.metadata.name)).toEqual(['web-01', 'old-01', 'batch-01', 'reserved-02', 'reserved-05']);
     expect(String(fetcher.mock.calls.at(-1)![0])).toContain('&continue=next');
   });
 
@@ -160,15 +160,15 @@ describe('MachineList', () => {
     const tab = screen.getByRole('tab', { name: /^Machines/ });
     expect(tab).toHaveAttribute('data-state', 'active');
     expect(screen.getAllByRole('tab').map((t) => t.textContent?.replace(/\d|\+|\?/g, ''))).toEqual(['Capacity', 'Machines', 'Profiles', 'Offerings', 'Inventory', 'Catalog']);
-    await waitFor(() => expect(tab).toHaveTextContent('Machines11+'));
+    await waitFor(() => expect(tab).toHaveTextContent('Machines12+'));
   });
 
   it('lists Machines alone, without the servers reserved for projects', async () => {
     renderPage();
     const table = await screen.findByTestId('fleet-plugin-machine-table');
-    await waitFor(() => expect(within(table).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent).sort()).toEqual(['app-01', 'batch-01', 'cache-01', 'db-01', 'old-01', 'render-01', 'reserved-01', 'reserved-02', 'reserved-03', 'reserved-04', 'web-01']));
+    await waitFor(() => expect(within(table).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent).sort()).toEqual(['app-01', 'batch-01', 'cache-01', 'db-01', 'old-01', 'render-01', 'reserved-01', 'reserved-02', 'reserved-03', 'reserved-04', 'reserved-05', 'web-01']));
     // The unreadable project's row besides the Machines; no reserved server is a row.
-    expect(within(table).getAllByRole('row')).toHaveLength(13);
+    expect(within(table).getAllByRole('row')).toHaveLength(14);
     expect(table).not.toHaveTextContent('central1-baremetal-04');
     expect(table).not.toHaveTextContent('edge1-baremetal-02');
     expect(within(table).queryByTestId('fleet-plugin-capacity-state')).toBeNull();
@@ -395,8 +395,8 @@ describe('Project view', () => {
       expect.stringMatching(/^Machine/), expect.stringMatching(/^State/), expect.stringMatching(/^Server/), expect.stringMatching(/^Offering/), expect.stringMatching(/^Profile/), expect.stringMatching(/^Age/),
     ]);
     // Machines and the server reserved for the project with none, ordered by Machine or server name.
-    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(6));
-    expect(within(table).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent)).toEqual(['batch-01', 'old-01', 'reserved-02', 'web-01']);
+    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(7));
+    expect(within(table).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent)).toEqual(['batch-01', 'old-01', 'reserved-02', 'reserved-05', 'web-01']);
     // A Machine and its server (here on a shared offering) are one row, with the Machine's state alone.
     const web = machineRow(table, 'web-01');
     await waitFor(() => expect(within(web).getByRole('link', { name: 'Compute a01-01' })).toBeInTheDocument());

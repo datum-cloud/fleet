@@ -1674,6 +1674,20 @@ an absent value, or `Reclaim`; see
   Machine running creates none.
 - A reserved Capacity row whose choice is Take the server back carries a small
   mark after its project with the reason in a popover; Keep is unmarked.
+- A release that kept the Machine running leaves the server unreserved with
+  that reserved-only Machine still Active on it. Fleet takes it back as soon
+  as the choice is set to take back on the unreserved capacity, so that row
+  (and only that one, and only while the stored choice is Keep) offers
+  "Take server back…". It opens the reservation dialog in its own mode: no
+  project or choice, the consequence line naming the Machine and its project
+  from the live reads, and a destructive "Take back" that writes the choice
+  alone with the `resourceVersion` guard, with the same 409 reread. When the
+  live reads show no Active reserved-only Machine, or the server reserved
+  meanwhile, it says nothing would be taken back and stays off. The result is
+  "<server> is being taken back from <Machine>."
+- After a take-back the server stays unreserved with take-back stored. Reserve
+  still starts from Keep for the new reservation and writes the choice
+  explicitly in the same patch, so nothing is inherited silently.
 - An allocation with `Reclaimed` True reads Releasing, "Being taken back from
   <Machine> because its reservation was removed." `Reclaimed` False with
   `ReleaseUnproven` keeps the phase's state (In use) with a warning mark and

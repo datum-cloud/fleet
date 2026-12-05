@@ -96,7 +96,13 @@ Operations in the navigation. The page has these tabs:
   new project's Machine like Reserve, waiting within the same 30 seconds for
   the old allocation to be Released; if it is not, the line says "the server
   was not free in time: Machine <name> still holds it" with **Create
-  Machine**. Release creates and deletes no Machines. A reserved row whose
+  Machine**. Release creates and deletes no Machines. An unreserved server
+  still running an Active Machine a reservation bound (released earlier
+  keeping it running) offers **Take server back…**: the same dialog with no
+  choice, the consequence line and a destructive **Take back**, writing only
+  the choice set to take back under the version guard; when the live reads
+  show nothing to take back it says so and stays off. Reserve always starts
+  from Keep and writes it, whatever an unreserved server has stored. A reserved row whose
   choice is Take the server back carries a small mark after its project, with
   the reason in a popover. While Fleet takes a server back its state reads
   Releasing ("Being taken back from <Machine>…"); a refused take-back keeps In
@@ -305,7 +311,8 @@ fixture build replaces every API read with synthetic data:
   `central-metal-reserved`, is reserved-only: `example-project-bravo` holds it
   through its reserved servers. `central1-baremetal-09` is reserved with Take
   the server back and in use; `-10` lost its reservation but its take-back
-  was refused; `-11` is being taken back. `edge-metal` has no offering: one free server,
+  was refused; `-11` is being taken back; `-12` was released keeping
+  `reserved-05` running, so it offers Take server back. `edge-metal` has no offering: one free server,
   one reserved for `example-project-alpha` (Make usable), and one no profile
   fits. Reserving writes the offering and the reservation to memory, so the
   project view shows the new class as Fleet would grant it.

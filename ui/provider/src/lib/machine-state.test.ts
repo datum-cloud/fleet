@@ -278,6 +278,7 @@ describe('the fixture Machines', () => {
       'old-01: Release not confirmed on central1-baremetal-08',
       'batch-01: Waiting for capacity · no servers in pool',
       'reserved-02: Bound to central1-baremetal-10',
+      'reserved-05: Bound to central1-baremetal-12',
       'app-01: Running on central1-baremetal-02',
       'db-01: No offering assigned to this project',
       'cache-01: Profile not found',

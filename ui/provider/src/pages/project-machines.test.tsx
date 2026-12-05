@@ -92,7 +92,7 @@ describe('ProjectMachines', () => {
     const view = await screen.findByTestId('fleet-plugin-project-view');
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Bare Metal');
     const table = within(view).getByTestId('fleet-plugin-machine-table');
-    await waitFor(() => expect(within(table).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent)).toEqual(['batch-01', 'old-01', 'reserved-02', 'web-01']));
+    await waitFor(() => expect(within(table).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent)).toEqual(['batch-01', 'old-01', 'reserved-02', 'reserved-05', 'web-01']));
     // The host shows the project: no tabs, crumbs, project title, customer-page link or project filter.
     expect(screen.queryByRole('tablist')).toBeNull();
     expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).toBeNull();
