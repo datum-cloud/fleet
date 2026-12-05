@@ -1,13 +1,14 @@
 import { MachineStateText, MachineTable, nextHref, ProjectLink, ProjectScope, ServerLink, UnreadableText, useMachineHref, usePluginBase } from './machine-table';
 import { AssignmentStatusBadge } from './assignment-table';
-import { StrandedMark } from './capacity-table';
+import { MakeUsable, type ReservationFix } from './make-usable';
 import { CapacityStateBadge, StatePopover } from './state-popover';
 import { capacityState, isReservedFor, projectRef, sameConsumer, type CapacityStateView } from '../lib/capacity-state';
 import { capacityHref, machinesHref, offeringHref, projectMachinesHref } from '../lib/links';
 import { applicableAssignments, conditionLabel, grantFor, MACHINE_REASON, reasonWords, type MachineState, type NextStep } from '../lib/machine-state';
 import { readFailure } from '../lib/failure';
 import { shortAge, type MachineRow, type MachinesView, type ServerRef } from '../lib/machines';
-import { assignmentStatus, projectHasOfferingFor } from '../lib/offerings';
+import { assignmentStatus, holdsByReservation } from '../lib/offerings';
+import { reservationFix } from '../lib/reserved-offering';
 import type { MachineCapacity } from '../types';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@datum-cloud/datum-ui/table';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
@@ -190,8 +191,8 @@ export function MachineDetail({ view, project, namespace, name }: { view: Machin
 interface HeldServer {
   key: string;
   server: ServerRef;
-  /** Reserved for the project, which has no Active offering for its pool. */
-  stranded?: boolean;
+  /** Reserved for the project, which cannot use it: what would let it, or why nothing would. */
+  fix?: ReservationFix;
   /** The Capacity tab's state, with the Machine bound to the server. */
   state?: CapacityStateView;
   machine?: { namespace: string; name: string };
@@ -205,7 +206,7 @@ function heldServers(view: MachinesView, project: string): HeldServer[] {
   for (const capacity of view.capacities ?? []) {
     if (!isReservedFor(capacity, project)) continue;
     const key = `${capacity.namespace ?? ''}/${capacity.name}`;
-    byKey.set(key, { key, server: view.serverFor(capacity), state: stateOf(capacity), stranded: projectHasOfferingFor(capacity, project, view.offerings, view.assignments) === false });
+    byKey.set(key, { key, server: view.serverFor(capacity), state: stateOf(capacity), fix: reservationFix(capacity, project, view.offerings, view.assignments, view.profiles) });
   }
   for (const allocation of view.allocations ?? []) {
     if (allocation.status?.phase === 'Released' || !sameConsumer(allocation.spec.consumerRef, projectRef(project))) continue;
@@ -221,30 +222,33 @@ function heldServers(view: MachinesView, project: string): HeldServer[] {
 /**
  * One row per offering that applies to the project, with what it grants
  * now: assignments add up, so a Suspended direct assignment takes nothing
- * away while an all-projects one is Active.
+ * away while an all-projects one is Active. A reserved-only offering applies
+ * while a server it selects is reserved for the project, with or without an
+ * assignment. Class is the name the customer creates a Machine with.
  */
 function ProjectOfferings({ view, project }: { view: MachinesView; project: string }) {
   const base = usePluginBase();
   const rows = useMemo(() => {
     const offerings = new Map((view.offerings ?? []).map((o) => [o.name, o]));
-    const names = [...new Set((view.assignments ?? []).map((a) => a.offering))];
+    const held = (view.offerings ?? []).filter((o) => holdsByReservation(o, project, view.capacities)).map((o) => o.name);
+    const names = [...new Set([...(view.assignments ?? []).map((a) => a.offering), ...held])];
     return names
       .map((name) => {
         const offering = offerings.get(name);
         const applicable = applicableAssignments(view.assignments ?? [], name, project);
-        const grant = offering && grantFor(offering, view.assignments ?? [], project);
+        const grant = offering && grantFor(offering, view.assignments ?? [], project, undefined, view.capacities);
         return { name, offering, applicable, grant };
       })
-      .filter((row) => row.applicable.length > 0)
+      .filter((row) => row.applicable.length > 0 || row.grant?.reserved)
       .sort((a, b) => (a.offering?.label ?? a.name).localeCompare(b.offering?.label ?? b.name));
-  }, [view.assignments, view.offerings, project]);
+  }, [view.assignments, view.offerings, view.capacities, project]);
   if (!view.assignments) return <Text as="p" textColor="muted">—</Text>;
   if (rows.length === 0) {
     return (
       <StatePopover
         label="—"
         labelText="No offerings"
-        reason="No assignment gives this project an offering, directly or for all consumer projects."
+        reason="No assignment gives this project an offering, directly or for all consumer projects, and no reserved-only offering selects a server reserved for it."
         next={{ text: 'Open Offerings', to: offeringHref(base) }}
         testId="fleet-plugin-project-no-offerings"
       />
@@ -254,17 +258,23 @@ function ProjectOfferings({ view, project }: { view: MachinesView; project: stri
     <div className="fleet-machines-dense">
       <Table aria-label="Offerings" data-testid="fleet-plugin-project-offerings">
         <TableHeader>
-          <TableRow><TableHead>Offering</TableHead><TableHead>Grants</TableHead><TableHead>Assignments</TableHead></TableRow>
+          <TableRow><TableHead>Offering</TableHead><TableHead>Class</TableHead><TableHead>Grants</TableHead><TableHead>Assignments</TableHead></TableRow>
         </TableHeader>
         <TableBody>
           {rows.map(({ name, offering, applicable, grant }) => {
             const profiles = grant ? [...grant.profiles].sort() : [];
             const granted = profiles.length > 0 || !!grant?.custom;
-            const standing = granted ? grant!.by.map(scope).join(' and ') : undefined;
+            const sources = [...(grant?.reserved ? ['a reservation'] : []), ...(grant?.by ?? []).map(scope)];
+            const standing = granted ? sources.join(' and ') : undefined;
             return (
-              <TableRow key={name}>
+              <TableRow key={name} data-reserved={grant?.reserved ? 'true' : undefined}>
                 <TableCell>
                   <Link className="fleet-link" to={offeringHref(base, name)}>{offering?.label ?? name}</Link>
+                </TableCell>
+                <TableCell>
+                  <Tooltip message="The class the customer names when creating a Machine">
+                    <span className="font-mono text-xs" data-testid="fleet-plugin-project-class">{name}</span>
+                  </Tooltip>
                 </TableCell>
                 <TableCell>
                   <StatePopover
@@ -281,6 +291,15 @@ function ProjectOfferings({ view, project }: { view: MachinesView; project: stri
                 </TableCell>
                 <TableCell>
                   <span className="fleet-assignment-list">
+                    {grant?.reserved && (
+                      <span className="fleet-assignment-item">
+                        <StatePopover
+                          label="Reserved server"
+                          reason={`Held while a server in ${offering?.capacityPool ?? 'its pool'} is reserved for this project, with no assignment. Releasing the last one removes it; Machines already running keep running.`}
+                          testId="fleet-plugin-project-reserved-grant"
+                        />
+                      </span>
+                    )}
                     {applicable.map((a) => {
                       // A Suspended assignment shows one Suspended badge, whose popover says what it does here:
                       // beside a grant that stands, it adds nothing and takes nothing away.
@@ -320,12 +339,12 @@ function ProjectServers({ view, project }: { view: MachinesView; project: string
           <TableRow><TableHead>Server</TableHead><TableHead>State</TableHead><TableHead>Machine</TableHead><TableHead>Pool</TableHead></TableRow>
         </TableHeader>
         <TableBody>
-          {servers.map(({ key, server, state, machine, stranded }) => (
+          {servers.map(({ key, server, state, machine, fix }) => (
             <TableRow key={key}>
               <TableCell>
                 <span className="fleet-name-cell">
                   <ServerLink server={server} base={base} />
-                  {stranded && <StrandedMark project={view.projectLabel(project)} pool={server.capacity?.pool} />}
+                  {fix && server.capacity && <MakeUsable fix={fix} project={view.projectLabel(project)} capacity={server.capacity} />}
                 </span>
               </TableCell>
               <TableCell>{state ? <CapacityStateBadge state={state} /> : '—'}</TableCell>

@@ -249,7 +249,7 @@ describe('MachineOfferingList', () => {
     fireEvent.change(form.querySelector('input[name="name"]') as HTMLInputElement, { target: { value: 'compute-metal' } });
     fireEvent.change(form.querySelector('input[name="displayName"]') as HTMLInputElement, { target: { value: 'Compute metal' } });
     fireEvent.click(within(form).getByText('compute-32c-256g'));
-    expect(selectOptions(within(form).getByRole('combobox')).map((option) => option.text)).toEqual(['central-metal · 1 free · 1 reserved of 8', 'edge-metal · 1 free · 1 reserved of 2']);
+    expect(selectOptions(within(form).getByRole('combobox')).map((option) => option.text)).toEqual(['central-metal · 1 free · 1 reserved of 8', 'edge-metal · 2 free · 1 reserved of 3']);
     chooseOption(within(form).getByRole('combobox'), 'central-metal · 1 free · 1 reserved of 8');
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
 
@@ -561,5 +561,79 @@ describe('MachineOfferingList', () => {
     fireEvent.click(within(row).getByRole('button', { name: /^Change profiles/ }));
     const form = await screen.findByTestId('fleet-plugin-assignment-profiles-form');
     expect(form.querySelector('[name="audience"]')).toBeNull();
+  });
+});
+
+describe('reserved-only offerings', () => {
+  const RESERVED = toMachineOffering(FIXTURE_OFFERINGS.find((o) => o.metadata.name === 'central-metal-reserved')!);
+  const reservedFor = (name: string, project: string) => CAPACITIES.map((c) => (c.name === name ? { ...c, reservedFor: project } : c));
+
+  it('marks a reserved-only offering, lists who holds it through reservations, and counts reserved servers instead of free ones', async () => {
+    mockQuery(api.useMachineOfferings, { data: [...OFFERINGS, RESERVED] });
+    // central1-baremetal-04 is reserved for example-project-bravo in the fixture; reserve 01 for PROJECT too.
+    mockQuery(api.useMachineCapacities, { data: reservedFor('central1-baremetal-01', PROJECT) });
+    renderPage();
+    await waitFor(() => expect(within(offeringRow('central-metal-reserved')).getByRole('link', { name: /^central-metal: / })).toHaveTextContent('central-metal · 2 reserved'));
+    const row = offeringRow('central-metal-reserved');
+    expect(within(offeringRow()).queryByTestId('fleet-plugin-offering-reserved-only')).toBeNull();
+    const mark = within(row).getByTestId('fleet-plugin-offering-reserved-only');
+    expect(mark).toHaveTextContent('Reserved only');
+    expect(within(row).getByRole('link', { name: /^central-metal: / })).toHaveAccessibleName('central-metal: 2 of the servers in central-metal (fleet-provider) reserved for 2 projects');
+    fireEvent.click(mark);
+    const popover = await screen.findByTestId('fleet-plugin-offering-reserved-only-popover');
+    expect(popover).toHaveTextContent('Only projects with a server in central-metal reserved for them can use it, with no assignment. Customers create Machines with class central-metal-reserved.');
+    const holders = within(popover).getByRole('list', { name: 'Held by' });
+    await waitFor(() => expect(within(holders).getByRole('link', { name: 'Example Org / Edge' })).toHaveAttribute('href', `/plugins/metal-datumapis-com/machines?project=${PROJECT}`));
+    expect(within(holders).getByRole('link', { name: 'example-project-bravo' })).toHaveAttribute('href', '/plugins/metal-datumapis-com/machines?project=example-project-bravo');
+    expect(holders).toHaveTextContent('· 1 server');
+  });
+
+  it('says no server is reserved yet', async () => {
+    mockQuery(api.useMachineOfferings, { data: [RESERVED] });
+    mockQuery(api.useMachineCapacities, { data: CAPACITIES.map((c) => ({ ...c, reservedFor: undefined, reservedForRef: undefined })) });
+    renderPage();
+    // Capacity is counted once the allocations answer; the popover opens on the settled row.
+    await waitFor(() => expect(within(offeringRow('central-metal-reserved')).getByRole('link', { name: /^central-metal: / })).toHaveTextContent('central-metal · 0 reserved'));
+    fireEvent.click(within(offeringRow('central-metal-reserved')).getByTestId('fleet-plugin-offering-reserved-only'));
+    expect(await screen.findByTestId('fleet-plugin-offering-holders')).toHaveTextContent('No server is reserved yet.');
+  });
+
+  it('creates a reserved-only offering from the checkbox, which explains itself', async () => {
+    mockQuery(api.useMachineOfferings, { data: [] });
+    renderPage();
+    await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).includes('/machineallocations?'))).toBe(true));
+    fireEvent.click(screen.getByRole('button', { name: /Create offering/ }));
+    const form = await screen.findByTestId('fleet-plugin-offering-form');
+    expect(within(form).getByTestId('fleet-plugin-offering-reserved-only-help')).toHaveAccessibleName(/^About reserved servers only: A project gets it, with no assignment, while a server in the pool is reserved for it/);
+    fireEvent.change(form.querySelector('input[name="name"]') as HTMLInputElement, { target: { value: 'pool-reserved' } });
+    fireEvent.click(within(form).getByText('compute-32c-256g'));
+    chooseOption(within(form).getByRole('combobox'), 'central-metal · 1 free · 1 reserved of 8');
+    fireEvent.click(within(form).getByText('Reserved servers only'));
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    const write = await written();
+    expect(write.body.spec.capacity).toEqual({ machineCapacities: { namespace: 'fleet-provider', selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'central-metal' } } }, reservedOnly: true });
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Created pool-reserved. Reserve a server in its pool for a project to sell it.');
+  });
+
+  it('turns reserved-only off in Edit by removing the field', async () => {
+    mockQuery(api.useMachineOfferings, { data: [RESERVED] });
+    renderPage();
+    fireEvent.click(within(offeringRow('central-metal-reserved')).getByRole('button', { name: 'Edit central-metal-reserved' }));
+    const form = await screen.findByTestId('fleet-plugin-offering-form');
+    fireEvent.click(within(form).getByText('general-purpose-24c-128g'));
+    fireEvent.click(within(form).getByText('general-purpose-24c-128g'));
+    fireEvent.click(within(form).getByText('Reserved servers only'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const write = await written();
+    expect(write.method).toBe('PATCH');
+    expect(write.body.spec.capacity).toEqual({ reservedOnly: null });
+  });
+
+  it('keeps Assign, saying in a popover that it is not needed', async () => {
+    mockQuery(api.useMachineOfferings, { data: [RESERVED] });
+    renderPage();
+    fireEvent.click(within(offeringRow('central-metal-reserved')).getByRole('button', { name: 'Assign central-metal-reserved' }));
+    const form = await screen.findByTestId('fleet-plugin-assignment-form');
+    expect(within(form).getByTestId('fleet-plugin-assignment-not-needed')).toHaveAccessibleName(/^Reserved only: not needed: A project with a server in central-metal reserved for it holds central-metal-reserved without an assignment\./);
   });
 });

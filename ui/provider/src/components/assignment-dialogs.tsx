@@ -1,6 +1,7 @@
 import type { AssignmentRow } from './assignment-table';
 import { writeFailure } from '../lib/failure';
 import { ControlledFormSelect } from './form-select';
+import { StatePopover } from './state-popover';
 import { keepOpen, RevalidateAfterSubmit } from './offering-dialog';
 import type { ShownOffering } from './offering-table';
 import { PLUGIN_ID, PROVIDER_PROJECT, useCreateOfferingAssignment, usePatchOfferingAssignment } from '../lib/api';
@@ -129,6 +130,13 @@ export function AddAssignmentDialog({
         <div className="space-y-4 px-5" data-testid="fleet-plugin-assignment-form">
           <RevalidateAfterSubmit />
           <ErrorAlert error={mutation.error ?? projects.error} />
+          {offering?.reservedOnly && (
+            <StatePopover
+              label="Reserved only: not needed"
+              reason={`A project with a server in ${offering.capacityPool ?? 'its pool'} reserved for it holds ${offering.shown} without an assignment. An assignment adds nothing more: it still serves only servers reserved for the project.`}
+              testId="fleet-plugin-assignment-not-needed"
+            />
+          )}
           <Form.Field name="audience" label="Project" required>
             <ControlledFormSelect placeholder={loading ? 'Loading…' : 'Choose who gets it'}>
               {!taken.has(ALL_CONSUMERS) && <Form.SelectItem value={ALL_CONSUMERS}>{ALL_CONSUMERS_LABEL}</Form.SelectItem>}

@@ -9,7 +9,10 @@ import {
   audienceLabel,
   audienceValue,
   freeLabel,
+  holdsByReservation,
+  offeringPoolCounts,
   poolCounts,
+  reservationHolders,
   offeringPatch,
   offeringProfilesLabel,
   profileRestrictionLabel,
@@ -163,7 +166,7 @@ describe('poolCounts', () => {
     expect(counts).toEqual({ total: 8, free: 1, reserved: 1, unknown: 0 });
     expect(freeLabel(counts)).toBe('1 free · 1 reserved of 8');
     expect(poolCounts(capacities, 'fleet-provider', 'central-metal', { project: 'example-project-bravo' })).toEqual({ total: 8, free: 2, reserved: 0, unknown: 0 });
-    expect(freeLabel(poolCounts(capacities, 'fleet-provider', 'edge-metal'))).toBe('1 free · 1 reserved of 2');
+    expect(freeLabel(poolCounts(capacities, 'fleet-provider', 'edge-metal'))).toBe('2 free · 1 reserved of 3');
     expect(freeLabel(poolCounts(capacities, 'other', 'central-metal'))).toBe('0 free of 0');
   });
 
@@ -246,6 +249,68 @@ describe('offering writes', () => {
     expect(offeringPatch(wider, { displayName: 'Standard metal', allowedProfiles: ['x'], capacity: 'edge/edge-metal' }).spec.capacity).toEqual({
       machineCapacities: { namespace: 'edge', selector: { matchLabels: { [POOL]: 'edge-metal', rack: null }, matchExpressions: null } },
     });
+  });
+});
+
+describe('reserved-only offering writes', () => {
+  const offering = toMachineOffering(FIXTURE_OFFERINGS[0]);
+
+  it('creates a reserved-only offering when asked, and an ordinary one otherwise', () => {
+    expect(toRawMachineOffering({ name: 'c', allowedProfiles: ['a'], capacity: 'default/pool', reservedOnly: true }).spec.capacity).toEqual({
+      machineCapacities: { namespace: 'default', selector: { matchLabels: { [POOL]: 'pool' } } },
+      reservedOnly: true,
+    });
+    expect(toRawMachineOffering({ name: 'c', allowedProfiles: ['a'], capacity: 'default/pool', reservedOnly: false }).spec.capacity).not.toHaveProperty('reservedOnly');
+  });
+
+  it('reads reservedOnly only when it is true', () => {
+    expect(toMachineOffering(FIXTURE_OFFERINGS.find((o) => o.metadata.name === 'central-metal-reserved')!).reservedOnly).toBe(true);
+    expect(offering.reservedOnly).toBeUndefined();
+  });
+
+  it('patches reservedOnly only when it changes, removing it when turned off, and keeps the selector', () => {
+    const values = { displayName: 'Standard metal', allowedProfiles: ['x'], capacity: 'fleet-provider/central-metal' };
+    expect(offeringPatch(offering, { ...values, reservedOnly: true }).spec.capacity).toEqual({ reservedOnly: true });
+    expect(offeringPatch({ ...offering, reservedOnly: true }, { ...values, reservedOnly: false }).spec.capacity).toEqual({ reservedOnly: null });
+    expect(offeringPatch({ ...offering, reservedOnly: true }, { ...values, reservedOnly: true }).spec).not.toHaveProperty('capacity');
+    expect(offeringPatch(offering, { ...values, capacity: 'edge/edge-metal', reservedOnly: true }).spec.capacity).toEqual({
+      machineCapacities: { namespace: 'edge', selector: { matchLabels: { [POOL]: 'edge-metal' }, matchExpressions: null } },
+      reservedOnly: true,
+    });
+  });
+});
+
+describe('reserved-only grants and counts', () => {
+  const capacities = FIXTURE_CAPACITIES.map(toMachineCapacity);
+  const reserved = toMachineOffering(FIXTURE_OFFERINGS.find((o) => o.metadata.name === 'central-metal-reserved')!);
+  const offerings = FIXTURE_OFFERINGS.map(toMachineOffering);
+  const central04 = capacities.find((c) => c.name === 'central1-baremetal-04')!;
+  const central01 = capacities.find((c) => c.name === 'central1-baremetal-01')!;
+
+  it('grants a project a server reserved for it, with no assignment, and nothing else', () => {
+    // Without the ordinary offering's assignment, only the reserved-only one sells central-metal.
+    expect(projectHasOfferingFor(central04, 'example-project-bravo', offerings, [])).toBe(true);
+    expect(projectHasOfferingFor(central04, 'example-project-alpha', offerings, [])).toBe(false);
+    expect(projectHasOfferingFor(central01, 'example-project-bravo', offerings, [])).toBe(false);
+    // An assignment of a reserved-only offering does not open an unreserved server.
+    const assigned = [assignment({ offering: 'central-metal-reserved', audience: { kind: 'project', project: 'example-project-alpha' } })];
+    expect(projectHasOfferingFor(central01, 'example-project-alpha', [reserved], assigned)).toBe(false);
+  });
+
+  it('says which projects hold it through reservations', () => {
+    expect(reservationHolders(reserved, capacities)).toEqual([{ project: 'example-project-bravo', servers: 1 }]);
+    expect(reservationHolders(offerings[0], capacities)).toEqual([]);
+    expect(holdsByReservation(reserved, 'example-project-bravo', capacities)).toBe(true);
+    expect(holdsByReservation(reserved, 'example-project-alpha', capacities)).toBe(false);
+    expect(holdsByReservation(reserved, 'example-project-bravo', undefined)).toBeUndefined();
+    expect(holdsByReservation(offerings[0], 'example-project-bravo', undefined)).toBe(false);
+  });
+
+  it("counts only the project's reserved servers as its pool, and none free without a project", () => {
+    expect(freeLabel(offeringPoolCounts(reserved, capacities, { project: 'example-project-bravo' })!)).toBe('1 free of 1');
+    expect(offeringPoolCounts(reserved, capacities, { project: 'example-project-alpha' })).toEqual({ total: 0, free: 0, reserved: 0, unknown: 0 });
+    expect(offeringPoolCounts(reserved, capacities)).toEqual({ total: 1, free: 0, reserved: 1, unknown: 0 });
+    expect(poolCounts(capacities, 'fleet-provider', 'central-metal', { reservedOnly: true, project: 'example-project-bravo' }).free).toBe(1);
   });
 });
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { activeCustomers, bindingPhase, capacityActions, projectLabel, reserveCapacity, withBinding } from './reservation';
+import { activeCustomers, bindingPhase, capacityActions, projectLabel, ReservationError, reserveCapacity, reserveWithOffering, withBinding } from './reservation';
 import { fixtureCapacities } from './fixtures';
 import { ApiError } from './api';
 import { capacityState } from './capacity-state';
@@ -146,5 +146,44 @@ describe('capacityActions', () => {
 
   it('never lists Delete for a server registration protects', () => {
     expect(actions({ ...ready, registrationProtected: true }).delete).toBeUndefined();
+  });
+});
+
+describe('reserveWithOffering', () => {
+  const fetcher = vi.fn<typeof fetch>();
+  const capacity = { name: 'srv-1', namespace: 'ns', resourceVersion: '7', pool: 'pool-a', labels: { 'fleet.datumapis.com/capacity-pool': 'pool-a' } };
+  const step = { kind: 'create' as const, name: 'pool-a-reserved', profiles: ['gp'], raw: { metadata: { name: 'pool-a-reserved' }, spec: {} } as never };
+  afterEach(() => vi.unstubAllGlobals());
+  const methods = () => fetcher.mock.calls.map(([, init]) => init?.method);
+
+  it('writes the offering, then the reservation', async () => {
+    fetcher.mockReset().mockResolvedValue(Response.json({ data: {} }));
+    vi.stubGlobal('fetch', fetcher);
+    expect(await reserveWithOffering({ capacity, project: 'proj-a', step })).toEqual({ name: 'pool-a-reserved', created: true });
+    expect(methods()).toEqual(['POST', 'PATCH']);
+  });
+
+  it('writes no reservation when the offering fails, and says the offering stage failed', async () => {
+    fetcher.mockReset().mockResolvedValue(Response.json({ error: 'forbidden' }, { status: 403 }));
+    vi.stubGlobal('fetch', fetcher);
+    const error = await reserveWithOffering({ capacity, project: 'proj-a', step }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ReservationError);
+    expect(error).toMatchObject({ stage: 'offering', offering: undefined, conflict: false });
+    expect(methods()).toEqual(['POST']);
+  });
+
+  it('names the offering it created when the reservation then fails, and reads a 409 as a conflict', async () => {
+    fetcher.mockReset().mockImplementation(async (_input, init) => (init?.method === 'POST' ? Response.json({ data: {} }) : Response.json({ error: 'modified' }, { status: 409 })));
+    vi.stubGlobal('fetch', fetcher);
+    const error = await reserveWithOffering({ capacity, project: 'proj-a', step }).catch((e: unknown) => e);
+    expect(error).toMatchObject({ stage: 'reservation', offering: { name: 'pool-a-reserved', created: true }, conflict: true });
+  });
+
+  it('writes only the reservation on release, or when the offering is ready', async () => {
+    fetcher.mockReset().mockResolvedValue(Response.json({ data: {} }));
+    vi.stubGlobal('fetch', fetcher);
+    expect(await reserveWithOffering({ capacity, step })).toBeUndefined();
+    expect(methods()).toEqual(['PATCH']);
+    expect(JSON.parse(String(fetcher.mock.calls[0][1]!.body))).toEqual({ metadata: { resourceVersion: '7' }, spec: { reservedFor: null } });
   });
 });

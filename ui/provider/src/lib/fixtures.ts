@@ -38,8 +38,14 @@ const HEALTHY = c('Healthy', 'True', 'EvidenceCurrent', 'commissioning and disco
 const NOT_HEALTHY = c('Available', 'False', 'NotHealthy', 'the server is not healthy');
 const held = (holder: string) => c('Available', 'False', 'Held', `the holder is ${holder}`);
 
-function capacity(name: string, device: string, labels: Record<string, string>, capacitySpec: RawMachineCapacity['spec'], conditions?: ReturnType<typeof c>[]): RawMachineCapacity {
-  return { metadata: { name, namespace: NAMESPACE, labels, resourceVersion: '1' }, spec: capacitySpec, ...(conditions && { status: { hardware: HARDWARE, conditions } }) };
+// A server no provider profile fits: Reserve says so and links to Profiles.
+const LARGE_HARDWARE = {
+  cpu: { architecture: 'amd64', sockets: 2, cores: 64, threads: 128 },
+  memory: { capacity: '512Gi' },
+};
+
+function capacity(name: string, device: string, labels: Record<string, string>, capacitySpec: RawMachineCapacity['spec'], conditions?: ReturnType<typeof c>[], hardware = HARDWARE): RawMachineCapacity {
+  return { metadata: { name, namespace: NAMESPACE, labels, resourceVersion: '1' }, spec: capacitySpec, ...(conditions && { status: { hardware, conditions } }) };
 }
 
 // The consumer projects (machine-fixtures.ts) the capacity below is reserved
@@ -62,7 +68,9 @@ export const FIXTURE_CAPACITIES: RawMachineCapacity[] = [
   capacity('central1-baremetal-07', 'synthetic-device-central-07', LABELS, spec('synthetic-device-central-07', 'Disabled'), [PREPARED, HEALTHY, c('Available', 'False', 'AllocationDisabled', 'the allocation policy is not enabled')]),
   capacity('central1-baremetal-08', 'synthetic-device-central-08', LABELS, spec('synthetic-device-central-08', 'Enabled'), [PREPARED, HEALTHY, held('Release')]),
   capacity('edge1-baremetal-01', 'synthetic-device-edge-01', EDGE, spec('synthetic-device-edge-01', 'Enabled'), [PREPARED, HEALTHY, AVAILABLE]),
+  // Reserved for example-project-alpha, but no offering sells edge-metal: its row offers Make usable.
   capacity('edge1-baremetal-02', 'synthetic-device-edge-02', EDGE, spec('synthetic-device-edge-02', 'Enabled', ALPHA), [PREPARED, HEALTHY, AVAILABLE]),
+  capacity('edge1-baremetal-03', 'synthetic-device-edge-03', EDGE, spec('synthetic-device-edge-03', 'Enabled'), [PREPARED, HEALTHY, AVAILABLE], LARGE_HARDWARE),
 ];
 
 // Capacity for servers in the preview inventory (inventory-fixtures.ts), in
@@ -211,6 +219,19 @@ const offerings: RawMachineOffering[] = [
       },
     },
   },
+  // Sold only with a reservation: example-project-bravo holds it through
+  // central1-baremetal-04, with no assignment. Reserving another server in
+  // central-metal grants it to that server's project the same way, as Fleet
+  // does; the UI reads the grant from the capacity list, so the fixture's
+  // writes show it with no more simulation.
+  {
+    metadata: { name: 'central-metal-reserved', resourceVersion: '1', creationTimestamp: '2026-11-15T12:00:00Z' },
+    spec: {
+      profilePolicy: { allowedProfiles: [{ name: 'general-purpose-24c-128g' }], customProfiles: { enabled: false } },
+      access: { consoleModes: [], powerControl: true },
+      capacity: { machineCapacities: { namespace: 'fleet-provider', selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'central-metal' } } }, reservedOnly: true },
+    },
+  },
   // The product the preview inventory's servers are sold as, granted to
   // every consumer project.
   {
@@ -317,6 +338,7 @@ function store<T extends { metadata: { name: string; resourceVersion?: string; g
   };
   return {
     list: (): T[] => [...records],
+    get: (name: string): T => structuredClone(records[find(name)]),
     create: (record: T): T => {
       if (records.some((r) => r.metadata.name === record.metadata.name)) {
         throw new ApiError(409, `${resource} "${record.metadata.name}" already exists`);

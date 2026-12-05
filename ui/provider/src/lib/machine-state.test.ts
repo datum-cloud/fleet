@@ -270,3 +270,50 @@ describe('the fixture Machines', () => {
     expect(() => fixtureProjectMachines('example-project-delta')).toThrow(/forbidden/);
   });
 });
+
+describe('reserved-only offerings', () => {
+  const reservedOnly = offering({ name: 'standard', reservedOnly: true });
+  const mine = capacity('c-1', 'True', { reservedFor: PROJECT });
+  const theirs = capacity('c-2', 'True', { reservedFor: 'example-project-b' });
+  const free = capacity('c-3', 'True');
+
+  it('grants every profile to a project a server it selects is reserved for, with no assignment', () => {
+    const grant = grantFor(reservedOnly, [], PROJECT, undefined, [mine, theirs, free]);
+    expect([...grant.profiles]).toEqual(['gp']);
+    expect(grant.reserved).toBe(true);
+    expect(grant.by).toEqual([]);
+    expect(grantFor(reservedOnly, [], PROJECT, undefined, [theirs, free]).reserved).toBe(false);
+    expect(grantFor(reservedOnly, [], PROJECT, undefined, undefined).reserved).toBeUndefined();
+    expect(grantFor(offering(), [], PROJECT, undefined, [mine])).not.toHaveProperty('reserved');
+  });
+
+  it('reads no missing grant for a Machine whose project holds the offering through a reservation', () => {
+    const s = state(machine(unpublished), { offerings: [reservedOnly], assignments: [], capacities: [mine] });
+    expect(s.kind).not.toBe('NoGrant');
+    expect(s.kind).toBe('Blocked');
+  });
+
+  it('says no server is reserved for the project, and points to the pool, when it holds none', () => {
+    const s = state(machine(unpublished), { offerings: [reservedOnly], assignments: [], capacities: [theirs, free] });
+    expect(s).toMatchObject({ kind: 'NoGrant', label: 'No server reserved for this project', next: { to: 'capacity', pool: 'pool-a' } });
+    expect(s.reason).toBe('Standard is sold only with a reservation, and no server in pool-a is reserved for this project.');
+  });
+
+  it('guesses nothing while capacity is unread', () => {
+    expect(state(machine(unpublished), { offerings: [reservedOnly], assignments: [], capacities: undefined }).kind).toBe('Blocked');
+  });
+
+  it('stands even when every assignment is suspended', () => {
+    const s = state(machine(unpublished), { offerings: [reservedOnly], assignments: [assignment({ state: 'Suspended' })], capacities: [mine] });
+    expect(s.kind).not.toBe('Suspended');
+  });
+
+  it("counts only the project's reserved servers while it waits", () => {
+    const s = state(machine(waiting), { offerings: [reservedOnly], assignments: [], capacities: [mine, theirs, free] });
+    expect(s.label).toBe('Waiting for capacity · 1 free of 1');
+    const none = state(machine(waiting), { offerings: [reservedOnly], assignments: [], capacities: [theirs, free] });
+    expect(none.label).toBe('Waiting for capacity · none reserved');
+    expect(none.reason).toBe('No server in pool-a is reserved for this project.');
+    expect(none.next).toEqual({ text: 'See servers in pool-a', to: 'capacity', pool: 'pool-a' });
+  });
+});

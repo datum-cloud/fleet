@@ -12,7 +12,7 @@ import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { machineState, type MachineState } from './machine-state';
 import { allocationRecords, customerProjects, useCapacityDevices, useProjectLabels, withBinding, type AllocationRecord } from './reservation';
 import { readFailure } from './failure';
-import type { MachineCapacity, MachineOffering, OfferingAssignment } from '../types';
+import type { MachineCapacity, MachineOffering, MachineProfile, OfferingAssignment } from '../types';
 import { skipToken, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
@@ -188,6 +188,8 @@ export interface MachinesView {
   projectLabel: (name: string) => string;
   offerings?: MachineOffering[];
   assignments?: OfferingAssignment[];
+  /** The provider's MachineProfiles, which a reserved server must fit. */
+  profiles?: MachineProfile[];
   /** Joined to their allocations (withBinding); undefined until both are read. */
   capacities?: MachineCapacity[];
   allocations?: AllocationRecord[];
@@ -284,6 +286,7 @@ export function useMachinesView(project?: string): MachinesView {
     projectLabel,
     offerings: offerings.data,
     assignments: assignments.data,
+    profiles: profiles.data,
     capacities: bound,
     allocations: allocations.data,
     serverFor,

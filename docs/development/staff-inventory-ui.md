@@ -1054,7 +1054,8 @@ provider project, same queries and 10-second refresh), matched to the Device by
   tab narrowed to it; the reserved project and the bound Machine link to the
   Machines views, and each offering links to that offering. Offerings are those whose capacity selector names the
   capacity's namespace and pool; one whose selector narrows further says so in
-  its tooltip.
+  its tooltip. A reserved-only offering is listed only while the server is
+  reserved, since it sells nothing else.
 - **Not capacity.** A server no MachineCapacity names reads "Not capacity";
   the Capacity filter's option for it is "Not registered as capacity".
   When the registration form's own check (`ineligibleReason`) passes, the strip
@@ -1600,7 +1601,42 @@ dialog and says in one line that the server is not for sale until allocation
 is enabled. See
 [inventory-backed capacity registration](inventory-capacity-registration.md#ui).
 
-**Offerings** columns are Name | Capacity | Profiles | Access. Capacity is the
+**Reserve for a project** is one step. Reserve and Change reservation first
+make sure a reserved-only offering sells the server, then write
+`spec.reservedFor` with the version read when the dialog opened:
+
+- A reserved-only offering that selects the server and supports a profile its
+  hardware fits is used as it is.
+- One that selects it but supports no fitting profile gets those profiles
+  (the full list is written, guarded by its version).
+- Otherwise the dialog creates `<pool>-reserved` (a hashed tag when that name
+  is too long or taken) selecting exactly the pool label, with
+  `capacity.reservedOnly: true`, every provider profile the hardware fits,
+  power control on, no console and no custom profiles.
+
+An offering of that name that already exists counts as created only when it
+is reserved-only and selects the server. A server with no pool, unread
+hardware, or no fitting profile cannot be reserved; the last case links to
+Profiles. The dialog says in one line what the project can do ("Only Alpha
+can use this server. It can create a Machine with class edge-metal-reserved
+straight away.") and, muted, what it will write. When the offering is written
+and the reservation is not, the dialog stays open, says so in one line, and
+Save retries the reservation alone. A version conflict keeps the
+changed-since-opened behaviour. Release writes only the reservation and says
+the project loses access while running Machines keep running.
+
+A server reserved for a project that cannot use it (no reserved-only offering
+with a fitting profile and no Active assignment of an ordinary offering that
+sells it to the project) shows **Make usable** beside the project, in the
+Capacity table and the project's held servers. It writes the same offering
+step without a confirmation, since the offering grants only the reservation
+holder; its tooltip says what it writes. When no write would help, a "Not
+usable" popover gives the reason instead.
+
+**Offerings** columns are Name | Capacity | Profiles | Access. A reserved-only
+offering carries a "Reserved only" mark beside its name whose popover lists
+the projects that hold it, derived from the reserved capacities it selects,
+and its Capacity cell reads `pool · n reserved`. Otherwise Capacity is the
 pool the offering selects as `central-metal · 1 free · 1 reserved of 8`,
 counted by the rule the Machines tab's Waiting state uses
 (`offeringPoolCounts`: the offering's whole label selector, each server joined
@@ -1612,7 +1648,9 @@ shows one offering with a "Show all" button. The create and
 edit forms pick the pool from the pools that MachineCapacities carry, each with
 its count, and derive the namespace from that choice; with no readable pool, an
 offering cannot be created. An edit keeps the selector unless the pool
-changes, and then replaces it with exactly the pool label.
+changes, and then replaces it with exactly the pool label. Both forms have a
+"Reserved servers only" checkbox that sets or removes
+`capacity.reservedOnly`.
 
 **Assignments** sit below the offerings, one row per MachineOfferingAssignment:
 Offering | Project | Profiles | State | Status. Project is "All consumer
@@ -1637,7 +1675,10 @@ with its error, and a finished one says what it did in one line above the
 tables. A new assignment is named
 `<offering>.all-consumers` or `<offering>.project.<project>`, and the picker
 leaves out audiences that already hold the offering. The offering and audience
-are immutable and have no edit control. See [provider offerings](provider-offerings.md).
+are immutable and have no edit control. Assigning a reserved-only offering is
+allowed; the dialog notes that it is not needed. Every check of whether a
+project holds an offering, on the Machines views as well, counts the grant a
+reservation implies. See [provider offerings](provider-offerings.md).
 
 Assignments are listed whenever any exist, including ones whose offering is
 gone (named by its resource name) and when offerings cannot be read. Deleting

@@ -1,8 +1,9 @@
 import type { Device, ObjectMeta } from '../../../shared/fleet-api';
-import { PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, listAllProvider, platformFetch, proxyFetch, type ApiError } from './api';
+import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, listAllProvider, platformFetch, proxyFetch } from './api';
 import { displayLabel, type Named } from './display-names';
 import { projectRef, sameConsumer, type BindingPhase, type CapacityStateView } from './capacity-state';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
+import { ensureReservedOffering, type EnsuredOffering, type ReservedOfferingStep } from './reserved-offering';
 import { toMachineCapacity, type MachineCapacity, type RawMachineCapacity } from '../types';
 import { useMemo } from 'react';
 import { useMutation, useQueries, useQuery, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
@@ -234,15 +235,85 @@ export async function reserveCapacity({ capacity, project }: { capacity: Pick<Ma
   await proxyFetch<unknown>(PROVIDER_PROJECT, capacityPath(capacity), { method: 'PATCH', contentType: 'application/merge-patch+json', body: patch });
 }
 
-/** Every write refreshes the capacity list and the capacity the dialog read, also after a conflict. */
-export function useReserveCapacity(): UseMutationResult<void, ApiError, Parameters<typeof reserveCapacity>[0]> {
+/**
+ * A reservation write that stopped part way. `stage` says which write
+ * failed: the offering's, when nothing was reserved, or the reservation's,
+ * after `offering` (when set) was already created or given profiles, which
+ * grants nothing by itself, so trying again is safe.
+ */
+export class ReservationError extends Error {
+  stage: 'offering' | 'reservation';
+  /** The offering write that succeeded before the reservation failed. */
+  offering?: EnsuredOffering;
+  /** The API's answer, as the write raised it. */
+  cause: unknown;
+
+  constructor(stage: 'offering' | 'reservation', cause: unknown, offering?: EnsuredOffering) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'ReservationError';
+    this.stage = stage;
+    this.cause = cause;
+    this.offering = offering;
+  }
+
+  /** The API refused the reservation because someone else changed the capacity first. */
+  get conflict(): boolean {
+    return this.stage === 'reservation' && this.cause instanceof ApiError && this.cause.status === 409;
+  }
+}
+
+export interface ReservationRequest {
+  capacity: Pick<MachineCapacity, 'name' | 'namespace' | 'resourceVersion' | 'pool' | 'labels'>;
+  /** The project to reserve for; none releases. */
+  project?: string;
+  /** For a reservation: the offering step that lets the project use the server. */
+  step?: ReservedOfferingStep;
+}
+
+/**
+ * Makes sure of the reserved-only offering, then writes the reservation, in
+ * that order: the offering grants nothing until the reservation exists, so a
+ * failure between the two leaves a state that is safe to try again. A
+ * release writes the reservation alone.
+ */
+export async function reserveWithOffering({ capacity, project, step }: ReservationRequest): Promise<EnsuredOffering | undefined> {
+  let offering: EnsuredOffering | undefined;
+  if (project && step) {
+    try {
+      offering = await ensureReservedOffering(step, capacity);
+    } catch (error) {
+      throw new ReservationError('offering', error);
+    }
+  }
+  try {
+    await reserveCapacity({ capacity, project });
+  } catch (error) {
+    throw new ReservationError('reservation', error, offering?.created || offering?.added?.length ? offering : undefined);
+  }
+  return offering;
+}
+
+const OFFERINGS = [PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT];
+
+/** Every write refreshes the capacity list, the capacity the dialog read and the offerings, also after a failure. */
+export function useReserveCapacity(): UseMutationResult<EnsuredOffering | undefined, ReservationError, ReservationRequest> {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: reserveCapacity,
+    mutationFn: reserveWithOffering,
     onSettled: () =>
       Promise.all([
         queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT] }),
         queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machinecapacity'] }),
+        queryClient.invalidateQueries({ queryKey: OFFERINGS }),
       ]),
+  });
+}
+
+/** Writes an offering step alone, for a server already reserved; the offerings refresh after it, also after a failure. */
+export function useEnsureReservedOffering(): UseMutationResult<EnsuredOffering | undefined, ApiError, { step: ReservedOfferingStep; capacity: Pick<MachineCapacity, 'namespace' | 'pool' | 'labels'> }> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ step, capacity }) => ensureReservedOffering(step, capacity),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: OFFERINGS }),
   });
 }

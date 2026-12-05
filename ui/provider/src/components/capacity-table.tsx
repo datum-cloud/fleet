@@ -1,10 +1,11 @@
 import { FieldSelect } from './field-select';
+import { MakeUsable, type ReservationFix } from './make-usable';
 import { RowMenu, type RowAction } from './row-menu';
 import { CapacityStateBadge, StatePopover } from './state-popover';
 import { CAPACITY_STATE_LABEL, CAPACITY_STATE_ORDER, type CapacityStateKey, type CapacityStateView } from '../lib/capacity-state';
 import { collidingLabels, distinctLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
-import { deviceHardwareHref, deviceHref, machineHref, offeringHref, offeringsForPoolHref, projectHref } from '../lib/links';
+import { deviceHardwareHref, deviceHref, machineHref, projectHref } from '../lib/links';
 import type { CapacityActions } from '../lib/reservation';
 import type { CapacityRow } from '../types';
 import { Button } from '@datum-cloud/datum-ui/button';
@@ -14,7 +15,7 @@ import { Label } from '@datum-cloud/datum-ui/label';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import type { ColumnDef } from '@tanstack/react-table';
-import { Info, Search, TriangleAlert } from 'lucide-react';
+import { Info, Search } from 'lucide-react';
 import { useMemo } from 'react';
 import { Link, useParams } from 'react-router';
 import './capacity.css';
@@ -23,8 +24,8 @@ import './capacity.css';
 export interface CapacityTableRow extends CapacityRow {
   state: CapacityStateView;
   actions: CapacityActions;
-  /** Reserved for a project with no Active offering for the server's pool: no Machine can use it. */
-  stranded?: boolean;
+  /** Reserved for a project that cannot use it: what would let it, or why nothing the UI writes would. */
+  fix?: ReservationFix;
   /** The Device page the name links to, or why there is none. */
   deviceLink?: { linked: true } | { linked: false; reason: string };
 }
@@ -137,25 +138,8 @@ function StateCell({ row }: { row: ShownRow }) {
   return <CapacityStateBadge state={row.state} nextTo={onDevice ? deviceHardwareHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!) : undefined} />;
 }
 
-/** The warning a reserved server carries when its project cannot use it: no Active offering sells its pool to the project. */
-export function StrandedMark({ project, pool }: { project: string; pool?: string }) {
-  const { slug } = useParams();
-  return (
-    <span className="fleet-pool-warning">
-      <StatePopover
-        label={<TriangleAlert size={14} aria-hidden="true" />}
-        labelText="No offering"
-        attention="unavailable"
-        reason={`${project} has no active offering for ${pool ?? 'this pool'}, so no Machine can use this server.`}
-        next={{ text: 'Open Offerings', to: pool ? offeringsForPoolHref(`/plugins/${slug}`, pool) : offeringHref(`/plugins/${slug}`) }}
-        testId="fleet-plugin-stranded"
-      />
-    </span>
-  );
-}
-
 // The project's label (organization / project); its resource name is the tooltip.
-function ProjectCell({ row }: { row: CapacityTableRow }) {
+function ProjectCell({ row, onResult }: { row: CapacityTableRow; onResult?: (result: string) => void }) {
   const { slug } = useParams();
   const project = row.reservedFor;
   const label = row.reservedForLabel;
@@ -165,13 +149,13 @@ function ProjectCell({ row }: { row: CapacityTableRow }) {
       <Tooltip message={project} hidden={(label ?? project) === project}>
         <Link className="fleet-link" to={projectHref(`/plugins/${slug}`, project)}>{label ?? project}</Link>
       </Tooltip>
-      {row.stranded && <StrandedMark project={label ?? project} pool={row.pool} />}
+      {row.fix && <MakeUsable fix={row.fix} project={label ?? project} capacity={row} onDone={onResult} />}
     </span>
   );
 }
 
 // Name, State and Project lead so they stay in view on a phone; the row menu sits in the name cell.
-const columnsFor = (actionsOf: (row: ShownRow) => RowAction[]): CapacityColumn[] => [
+const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (result: string) => void): CapacityColumn[] => [
   {
     id: 'name',
     accessorKey: 'label',
@@ -179,7 +163,7 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[]): CapacityColumn[]
     cell: ({ row }) => <NameCell capacity={row.original} actions={actionsOf(row.original)} />,
   },
   { id: 'state', header: 'State', cell: ({ row }) => <StateCell row={row.original} /> },
-  { id: 'reservedFor', header: 'Reserved for', cell: ({ row }) => <ProjectCell row={row.original} /> },
+  { id: 'reservedFor', header: 'Reserved for', cell: ({ row }) => <ProjectCell row={row.original} onResult={onResult} /> },
   { id: 'machine', header: 'Machine', cell: ({ row }) => <MachineCell capacity={row.original} /> },
   { id: 'pool', header: 'Pool', cell: ({ row }) => <Muted>{row.original.pool ?? '—'}</Muted> },
   { id: 'cpu', header: 'CPU', cell: ({ row }) => <Muted>{row.original.cpu ?? '—'}</Muted> },
@@ -202,10 +186,13 @@ export function CapacityTable({
   onDelete,
   onReserve,
   onClear,
+  onResult,
 }: {
   capacities: CapacityTableRow[];
   onDelete: (capacity: CapacityTableRow) => void;
   onReserve?: (capacity: CapacityTableRow, mode: ReservationMode) => void;
+  /** Says what a row's own action (Make usable) did. */
+  onResult?: (result: string) => void;
   /** Clears the filters; offered when they leave nothing to show. */
   onClear?: () => void;
 }) {
@@ -213,7 +200,7 @@ export function CapacityTable({
     const colliding = collidingLabels(capacities.map((capacity) => capacity.label));
     return capacities.map((capacity) => ({ ...capacity, shown: distinctLabel(capacity.label, capacity.name, colliding) }));
   }, [capacities]);
-  const withActions = useMemo<CapacityColumn[]>(() => columnsFor((row) => capacityMenu(row, onReserve, onDelete)), [onDelete, onReserve]);
+  const withActions = useMemo<CapacityColumn[]>(() => columnsFor((row) => capacityMenu(row, onReserve, onDelete), onResult), [onDelete, onReserve, onResult]);
 
   return (
     <DataTable.Client

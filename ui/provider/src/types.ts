@@ -11,12 +11,24 @@ import type {
   LabelSelector,
   List,
   MachineCapacity as RawMachineCapacity,
-  MachineOffering as RawMachineOffering,
+  MachineOffering as SharedMachineOffering,
   MachineOfferingAssignment as RawMachineOfferingAssignment,
   MachineProfile as RawMachineProfile,
 } from '../../shared/fleet-api';
 
-export type { AssignmentState, Condition, RawMachineCapacity, RawMachineOffering, RawMachineOfferingAssignment, RawMachineProfile };
+/**
+ * A MachineOffering as written, with `spec.capacity.reservedOnly`: when true,
+ * a Machine of the offering takes only servers reserved for its own project,
+ * and every project with a server reserved for it among the offering's
+ * capacity holds the offering without an assignment.
+ */
+export type RawMachineOffering = Omit<SharedMachineOffering, 'spec'> & {
+  spec: Omit<SharedMachineOffering['spec'], 'capacity'> & {
+    capacity: SharedMachineOffering['spec']['capacity'] & { reservedOnly?: boolean };
+  };
+};
+
+export type { AssignmentState, Condition, RawMachineCapacity, RawMachineOfferingAssignment, RawMachineProfile };
 export type RawMachineOfferingList = List<RawMachineOffering>;
 export type RawMachineOfferingAssignmentList = List<RawMachineOfferingAssignment>;
 export type RawMachineCapacityList = List<RawMachineCapacity>;
@@ -156,6 +168,8 @@ export interface MachineOffering {
   capacityPool?: string;
   /** The selector as written, which may say more than the pool label. */
   selector?: LabelSelector;
+  /** Sold only to the projects a server it selects is reserved for, with no assignment needed. */
+  reservedOnly?: boolean;
   createdAt?: string;
 }
 
@@ -173,6 +187,7 @@ export function toMachineOffering(raw: RawMachineOffering): MachineOffering {
     capacityNamespace: capacities?.namespace,
     capacityPool: capacities?.selector?.matchLabels?.[CAPACITY_POOL_LABEL],
     selector: capacities?.selector,
+    ...(raw.spec?.capacity?.reservedOnly === true && { reservedOnly: true }),
     createdAt: raw.metadata.creationTimestamp,
   };
 }

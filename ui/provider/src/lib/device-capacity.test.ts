@@ -146,6 +146,13 @@ describe('filters, offerings and failures', () => {
     expect(offeringsFor({ namespace: 'default' }, offerings)).toEqual([]);
   });
 
+  it('lists a reserved-only offering only while the server is reserved, as it sells the server to that project alone', () => {
+    const offerings = FIXTURE_OFFERINGS.map(toMachineOffering);
+    const central = { namespace: 'fleet-provider', pool: 'central-metal' };
+    expect(offeringsFor(central, offerings).map(item => item.name)).toEqual(['standard-metal']);
+    expect(offeringsFor({ ...central, reservedFor: 'example-project-bravo' }, offerings).map(item => item.name)).toEqual(['standard-metal', 'central-metal-reserved']);
+  });
+
   it('says denied versus failed and never repeats the server message', () => {
     expect(readFailure(new ApiError(401, 'secret'))).toEqual({ denied: true, reason: 'Permission denied (401)' });
     expect(readFailure(new ApiError(502, 'secret'))).toEqual({ denied: false, reason: 'Read failed (502)' });

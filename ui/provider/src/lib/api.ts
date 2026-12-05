@@ -217,6 +217,12 @@ export function useMachineOfferings(): UseQueryResult<MachineOffering[], ApiErro
   return useQuery({ queryKey: OFFERINGS_KEY, queryFn: fetchMachineOfferings, refetchInterval: REFETCH_INTERVAL_MS, retry: false });
 }
 
+/** One offering as written now. */
+export async function fetchMachineOffering(name: string): Promise<RawMachineOffering> {
+  if (USE_FIXTURES) return fixtureOfferings.get(name);
+  return proxyFetch<RawMachineOffering>(PROVIDER_PROJECT, `${PROVIDER_API}/machineofferings/${encodeURIComponent(name)}`);
+}
+
 export async function createMachineOffering(offering: RawMachineOffering): Promise<RawMachineOffering> {
   if (USE_FIXTURES) return fixtureOfferings.create(offering);
   return proxyFetch<RawMachineOffering>(PROVIDER_PROJECT, `${PROVIDER_API}/machineofferings`, {

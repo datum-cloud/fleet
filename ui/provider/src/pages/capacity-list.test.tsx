@@ -1,8 +1,8 @@
 import CapacityList from './capacity-list';
 import * as api from '../lib/api';
 import { ApiError } from '../lib/api';
-import { FIXTURE_CAPACITIES, FIXTURE_OFFERINGS } from '../lib/fixtures';
-import { toMachineCapacity, toMachineOffering } from '../types';
+import { FIXTURE_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from '../lib/fixtures';
+import { toMachineCapacity, toMachineOffering, toMachineProfile } from '../types';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
@@ -119,7 +119,7 @@ describe('CapacityList', () => {
   it('counts each list on its tab, with ? for an unreadable one and none while loading', () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
     renderPage();
-    expect(screen.getByRole('tab', { name: /^Capacity/ })).toHaveTextContent('Capacity10');
+    expect(screen.getByRole('tab', { name: /^Capacity/ })).toHaveTextContent('Capacity11');
     expect(screen.getByRole('tab', { name: /^Profiles/ })).toHaveTextContent('Profiles1');
     expect(screen.getByRole('tab', { name: /^Offerings/ })).toHaveTextContent('Offerings?');
     expect(screen.getByRole('tab', { name: /^Inventory/ })).toHaveTextContent(/^Inventory$/);
@@ -139,16 +139,16 @@ describe('CapacityList', () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
     renderPage();
     const table = screen.getByTestId('fleet-plugin-capacity-table');
-    expect(within(table).getAllByRole('row')).toHaveLength(11);
+    expect(within(table).getAllByRole('row')).toHaveLength(12);
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: 'edge1' } });
-    expect(within(table).getAllByRole('row')).toHaveLength(3);
+    expect(within(table).getAllByRole('row')).toHaveLength(4);
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: '' } });
     chooseValue(screen.getByRole('combobox', { name: 'Filter by state' }), 'unhealthy');
     expect(within(table).getAllByRole('row')).toHaveLength(2);
     expect(within(table).getByText('central1-baremetal-05')).toBeInTheDocument();
     chooseValue(screen.getByRole('combobox', { name: 'Filter by state' }), '');
     chooseValue(screen.getByRole('combobox', { name: 'Filter by pool' }), 'edge-metal');
-    expect(within(table).getAllByRole('row')).toHaveLength(3);
+    expect(within(table).getAllByRole('row')).toHaveLength(4);
     // Allocations are unreadable here, so a project matches by its reservations.
     chooseValue(screen.getByRole('combobox', { name: 'Filter by pool' }), '');
     expect(selectOptions(screen.getByRole('combobox', { name: 'Filter by project' })).map((o) => o.value)).toEqual(['', 'example-project-alpha', 'example-project-bravo']);
@@ -156,7 +156,7 @@ describe('CapacityList', () => {
     expect(within(table).getAllByRole('row')).toHaveLength(2);
     expect(within(table).getByText('central1-baremetal-04')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
-    expect(within(table).getAllByRole('row')).toHaveLength(11);
+    expect(within(table).getAllByRole('row')).toHaveLength(12);
   });
 
   it('summarises each pool in counts that add up to its servers, with one control per pool', () => {
@@ -166,7 +166,7 @@ describe('CapacityList', () => {
     const line = (pool: string) => within(summary).getAllByRole('listitem').find((item) => item.textContent?.startsWith(pool))!;
     // The fixture Machines are not bound in tests, so allocation holds read as in use from the conditions.
     expect(line('central-metal')).toHaveTextContent('central-metal8 servers1 available1 reserved1 in use1 releasing1 unhealthy1 not ready1 unknown1 disabled');
-    expect(line('edge-metal')).toHaveTextContent('edge-metal2 servers1 available1 reserved');
+    expect(line('edge-metal')).toHaveTextContent('edge-metal3 servers2 available1 reserved');
     for (const item of within(summary).getAllByRole('listitem')) {
       const counts = [...item.querySelectorAll('[data-state]')].filter((part) => part.getAttribute('data-state') !== 'unsold').map((part) => Number.parseInt(part.textContent ?? '', 10));
       const total = Number.parseInt(item.querySelector('.fleet-capacity-summary-count')!.textContent ?? '', 10);
@@ -416,11 +416,14 @@ describe('CapacityList names', () => {
     spec: { ...FIXTURE_CAPACITIES[0].spec, deviceRef: { name: DEVICE }, ...(reservedFor && { reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: reservedFor } }) },
   });
 
-  function respond({ devices = 'ok', allocations = [], extraDevices = [], assignments, current = live(), patch }: { devices?: 'ok' | 'denied'; allocations?: unknown[]; extraDevices?: unknown[]; assignments?: unknown[]; current?: unknown; patch?: () => Response } = {}) {
+  function respond({ devices = 'ok', allocations = [], extraDevices = [], assignments, current = live(), patch, create, offering }: { devices?: 'ok' | 'denied'; allocations?: unknown[]; extraDevices?: unknown[]; assignments?: unknown[]; current?: unknown; patch?: () => Response; create?: () => Response; offering?: unknown } = {}) {
     fetcher.mockImplementation(async (input, init) => {
       const url = String(input);
       const data = (body: unknown) => Response.json({ data: body });
+      if (init?.method === 'POST') return create ? create() : data(JSON.parse(String(init.body)));
+      if (init?.method === 'PATCH' && url.includes('/machineofferings/')) return data({});
       if (init?.method === 'PATCH') return patch ? patch() : data({});
+      if (/\/machineofferings\/[^/?]+$/.test(url)) return offering ? data(offering) : Response.json({ error: 'not found' }, { status: 404 });
       if (/\/machinecapacities\/[^/?]+$/.test(url)) return data(current);
       if (url.includes('/devices?')) {
         if (devices === 'denied') return Response.json({ error: 'forbidden' }, { status: 403 });
@@ -437,10 +440,22 @@ describe('CapacityList names', () => {
     });
   }
 
+  /** The provider's one profile, which the fixture hardware (24 cores, 128Gi) fits. */
+  const PROFILES = fixtureProfiles.list().map(toMachineProfile);
+  /** The reserved-only offering Reserve creates for the registered server's pool. */
+  const RESERVED = 'central-metal-reserved';
+  const reservedOffering = (overrides: Partial<ReturnType<typeof toMachineOffering>> = {}) => ({
+    ...toMachineOffering({ metadata: { name: RESERVED, resourceVersion: '3' }, spec: { profilePolicy: { allowedProfiles: [{ name: PROFILES[0].name }] }, capacity: { machineCapacities: { namespace: 'default', selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'central-metal' } } }, reservedOnly: true } } }),
+    ...overrides,
+  });
+  const writes = (method: string) => fetcher.mock.calls.filter(([, init]) => init?.method === method);
+
   beforeEach(() => {
     fetcher.mockReset();
     vi.stubGlobal('fetch', fetcher);
     respond();
+    vi.mocked(api.useMachineOfferings).mockReturnValue({ data: [], error: null, isPending: false } as never);
+    vi.mocked(api.useMachineProfiles).mockReturnValue({ data: PROFILES, error: null, isPending: false } as never);
   });
   afterEach(() => vi.unstubAllGlobals());
 
@@ -514,7 +529,7 @@ describe('CapacityList names', () => {
     expect(within(table).getByRole('link', { name: CAPACITY })).toBeInTheDocument();
   });
 
-  it('titles the Reserve dialog by the label, says what reserving does, and writes resource names', async () => {
+  it('titles the Reserve dialog by the label, creates the reserved-only offering, then writes the reservation by resource names', async () => {
     mockResult({ data: [{ ...registered, reservedFor: undefined }] });
     renderPage();
     await screen.findByRole('link', { name: 'Example server 01' });
@@ -526,16 +541,165 @@ describe('CapacityList names', () => {
     const trigger = within(dialog).getByRole('combobox');
     // Projects are listed only once their labels and the live capacity have answered.
     await waitFor(() => expect(trigger).not.toBeDisabled());
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).toHaveTextContent(`Only the project you choose can use this server. It can create a Machine with class ${RESERVED} straight away.`);
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-writes')).toHaveTextContent(`Adds offering ${RESERVED} with general-purpose-24c-128g.`);
     expect(within(openSelect(trigger)).getAllByRole('option').map((option) => option.textContent)).toEqual(['Example Org / Edge']);
     fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).toHaveTextContent('Only Example Org / Edge can use the server. It takes the server when it creates a Machine from an offering for this pool.');
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).toHaveTextContent(`Only Example Org / Edge can use this server. It can create a Machine with class ${RESERVED} straight away.`);
+    expect(within(dialog).queryByTestId('fleet-plugin-reserve-no-offering')).toBeNull();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Reserve' }));
-    await waitFor(() => expect(fetcher.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(true));
-    const [url, init] = fetcher.mock.calls.find(([, init]) => init?.method === 'PATCH')!;
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent(`Reserved Example server 01 for Example Org / Edge. It can create a Machine with class ${RESERVED}.`);
+    // The offering first, then the reservation.
+    const order = fetcher.mock.calls.filter(([, init]) => init?.method === 'POST' || init?.method === 'PATCH').map(([, init]) => init!.method);
+    expect(order).toEqual(['POST', 'PATCH']);
+    const [offeringUrl, offeringInit] = writes('POST')[0];
+    expect(String(offeringUrl)).toMatch(/\/apis\/provider\.metal\.datumapis\.com\/v1alpha1\/machineofferings$/);
+    expect(JSON.parse(String(offeringInit!.body))).toEqual({
+      apiVersion: 'provider.metal.datumapis.com/v1alpha1',
+      kind: 'MachineOffering',
+      metadata: { name: RESERVED },
+      spec: {
+        profilePolicy: { allowedProfiles: [{ name: 'general-purpose-24c-128g' }], customProfiles: { enabled: false } },
+        access: { consoleModes: [], powerControl: true },
+        capacity: { machineCapacities: { namespace: 'default', selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'central-metal' } } }, reservedOnly: true },
+      },
+    });
+    const [url, init] = writes('PATCH')[0];
     expect(String(url)).toMatch(new RegExp(`/namespaces/default/machinecapacities/${CAPACITY}$`));
     // Guarded by the version the dialog read when it opened.
     expect(JSON.parse(String(init!.body))).toEqual({ metadata: { resourceVersion: '7' }, spec: { reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: PROJECT } } });
-    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Reserved Example server 01 for Example Org / Edge.');
+  });
+
+  it('writes only the reservation when a reserved-only offering already sells the server', async () => {
+    vi.mocked(api.useMachineOfferings).mockReturnValue({ data: [reservedOffering()], error: null, isPending: false } as never);
+    mockResult({ data: [{ ...registered, reservedFor: undefined }] });
+    renderPage();
+    await screen.findByRole('link', { name: 'Example server 01' });
+    await rowAction('Example server 01', 'Reserve…');
+    const dialog = await screen.findByRole('dialog');
+    const trigger = within(dialog).getByRole('combobox');
+    await waitFor(() => expect(trigger).not.toBeDisabled());
+    expect(within(dialog).queryByTestId('fleet-plugin-reserve-writes')).toBeNull();
+    openSelect(trigger);
+    fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reserve' }));
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent(`class ${RESERVED}.`);
+    expect(writes('POST')).toHaveLength(0);
+    expect(writes('PATCH')).toHaveLength(1);
+  });
+
+  it('adds the profiles the server fits to a reserved-only offering that lacks them, guarded by its version', async () => {
+    vi.mocked(api.useMachineOfferings).mockReturnValue({ data: [reservedOffering({ allowedProfiles: ['example-other-profile'] })], error: null, isPending: false } as never);
+    mockResult({ data: [{ ...registered, reservedFor: undefined }] });
+    renderPage();
+    await screen.findByRole('link', { name: 'Example server 01' });
+    await rowAction('Example server 01', 'Reserve…');
+    const dialog = await screen.findByRole('dialog');
+    const trigger = within(dialog).getByRole('combobox');
+    await waitFor(() => expect(trigger).not.toBeDisabled());
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-writes')).toHaveTextContent(`Adds general-purpose-24c-128g to ${RESERVED}.`);
+    openSelect(trigger);
+    fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reserve' }));
+    await screen.findByTestId('fleet-plugin-result');
+    const [offeringUrl, offeringInit] = writes('PATCH')[0];
+    expect(String(offeringUrl)).toMatch(new RegExp(`/machineofferings/${RESERVED}$`));
+    expect(JSON.parse(String(offeringInit!.body))).toEqual({ metadata: { resourceVersion: '3' }, spec: { profilePolicy: { allowedProfiles: [{ name: 'example-other-profile' }, { name: 'general-purpose-24c-128g' }] } } });
+    expect(writes('PATCH')).toHaveLength(2);
+  });
+
+  it('blocks Reserve when the server fits no profile, with a link to Profiles', async () => {
+    vi.mocked(api.useMachineProfiles).mockReturnValue({ data: [{ ...PROFILES[0], name: 'example-large', spec: { cpu: { architecture: 'amd64', cores: 96 }, memory: { capacity: '1Ti' } } }], error: null, isPending: false } as never);
+    mockResult({ data: [{ ...registered, reservedFor: undefined }] });
+    renderPage();
+    await screen.findByRole('link', { name: 'Example server 01' });
+    await rowAction('Example server 01', 'Reserve…');
+    const dialog = await screen.findByRole('dialog');
+    const blocked = await within(dialog).findByTestId('fleet-plugin-reserve-blocked');
+    expect(blocked).toHaveTextContent('The server fits no profile, so no Machine could use it.');
+    expect(within(blocked).getByRole('link', { name: 'Add a profile' })).toHaveAttribute('href', '/plugins/metal-datumapis-com/profiles');
+    expect(within(dialog).getByRole('button', { name: 'Reserve' })).toBeDisabled();
+    expect(within(dialog).getByRole('combobox')).toBeDisabled();
+    expect(within(dialog).queryByTestId('fleet-plugin-reserve-effect')).toBeNull();
+  });
+
+  it('blocks Reserve while offerings cannot be read, saying so', async () => {
+    vi.mocked(api.useMachineOfferings).mockReturnValue({ data: undefined, error: new ApiError(403, 'forbidden'), isPending: false } as never);
+    mockResult({ data: [{ ...registered, reservedFor: undefined }] });
+    renderPage();
+    await screen.findByRole('link', { name: 'Example server 01' });
+    await rowAction('Example server 01', 'Reserve…');
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByTestId('fleet-plugin-reserve-blocked')).toHaveTextContent('Offerings could not be read: Permission denied (403).');
+    expect(within(dialog).getByRole('button', { name: 'Reserve' })).toBeDisabled();
+  });
+
+  it('reserves nothing when the offering cannot be created, and says so in one line', async () => {
+    respond({ create: () => Response.json({ error: 'forbidden' }, { status: 403 }) });
+    mockResult({ data: [{ ...registered, reservedFor: undefined }] });
+    renderPage();
+    await screen.findByRole('link', { name: 'Example server 01' });
+    await rowAction('Example server 01', 'Reserve…');
+    const dialog = await screen.findByRole('dialog');
+    const trigger = within(dialog).getByRole('combobox');
+    await waitFor(() => expect(trigger).not.toBeDisabled());
+    openSelect(trigger);
+    fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reserve' }));
+    expect(await within(dialog).findByTestId('fleet-plugin-reserve-blocked')).toHaveTextContent(`Could not create offering ${RESERVED}: Permission denied (403). Nothing was reserved.`);
+    expect(writes('PATCH')).toHaveLength(0);
+    expect(screen.queryByTestId('fleet-plugin-result')).toBeNull();
+  });
+
+  it('says the offering was created when the reservation then fails, and a retry writes the reservation', async () => {
+    let failReservation = true;
+    let created = false;
+    respond({
+      create: () => {
+        if (created) return Response.json({ error: 'already exists' }, { status: 409 });
+        created = true;
+        return Response.json({ data: {} });
+      },
+      offering: { metadata: { name: RESERVED, resourceVersion: '1' }, spec: { profilePolicy: { allowedProfiles: [{ name: PROFILES[0].name }] }, capacity: { machineCapacities: { namespace: 'default', selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'central-metal' } } }, reservedOnly: true } } },
+      patch: () => (failReservation ? Response.json({ error: 'unavailable' }, { status: 503 }) : Response.json({ data: {} })),
+    });
+    mockResult({ data: [{ ...registered, reservedFor: undefined }] });
+    renderPage();
+    await screen.findByRole('link', { name: 'Example server 01' });
+    await rowAction('Example server 01', 'Reserve…');
+    const dialog = await screen.findByRole('dialog');
+    const trigger = within(dialog).getByRole('combobox');
+    await waitFor(() => expect(trigger).not.toBeDisabled());
+    openSelect(trigger);
+    fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reserve' }));
+    expect(await within(dialog).findByTestId('fleet-plugin-reserve-blocked')).toHaveTextContent(`Created offering ${RESERVED}, but the reservation was not saved: Failed (503). Try again.`);
+    expect(screen.queryByTestId('fleet-plugin-result')).toBeNull();
+    // The offering list here does not refresh, so the retry creates again: "already exists" for this same offering is success.
+    failReservation = false;
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reserve' }));
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent(`Reserved Example server 01 for Example Org / Edge. It can create a Machine with class ${RESERVED}.`);
+    expect(writes('POST')).toHaveLength(2);
+    expect(writes('PATCH')).toHaveLength(2);
+  });
+
+  it('refuses an offering of the same name that is not reserved-only for the pool', async () => {
+    respond({
+      create: () => Response.json({ error: 'already exists' }, { status: 409 }),
+      offering: { metadata: { name: RESERVED }, spec: { profilePolicy: { allowedProfiles: [] }, capacity: { machineCapacities: { namespace: 'default', selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'central-metal' } } } } } },
+    });
+    mockResult({ data: [{ ...registered, reservedFor: undefined }] });
+    renderPage();
+    await screen.findByRole('link', { name: 'Example server 01' });
+    await rowAction('Example server 01', 'Reserve…');
+    const dialog = await screen.findByRole('dialog');
+    const trigger = within(dialog).getByRole('combobox');
+    await waitFor(() => expect(trigger).not.toBeDisabled());
+    openSelect(trigger);
+    fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reserve' }));
+    expect(await within(dialog).findByTestId('fleet-plugin-reserve-blocked')).toHaveTextContent(`Could not create offering ${RESERVED}: Conflict (409): it exists already or changed meanwhile. Nothing was reserved.`);
+    expect(writes('PATCH')).toHaveLength(0);
   });
 
   it('opens the Reserve dialog on its choice, with no unnamed control', async () => {
@@ -639,6 +803,7 @@ describe('CapacityList names', () => {
     respond({ get current() { return live(version === '8' ? 'project-other' : undefined, version); }, patch: () => { version = '8'; return Response.json({ error: 'the object has been modified' }, { status: 409 }); } } as never);
     fetcher.mockImplementation(async (input, init) => {
       const url = String(input);
+      if (init?.method === 'POST') return Response.json({ data: {} });
       if (init?.method === 'PATCH') { version = '8'; return Response.json({ error: 'the object has been modified' }, { status: 409 }); }
       if (/\/machinecapacities\/[^/?]+$/.test(url)) return Response.json({ data: live(version === '8' ? 'project-other' : undefined, version) });
       if (url.includes('/devices?')) return Response.json({ data: { items: [deviceRecord(DEVICE, UID)] } });
@@ -656,60 +821,10 @@ describe('CapacityList names', () => {
     fireEvent.click(screen.getByRole('option', { name: PROJECT }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Reserve' }));
     expect(await within(dialog).findByTestId('fleet-plugin-reserve-changed')).toHaveTextContent('Changed by someone else. Reloaded.');
+    // The offering written before the refused reservation is said once; it grants nothing by itself.
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-blocked')).toHaveTextContent(`Created offering ${RESERVED}; the reservation was not saved.`);
     expect(await within(dialog).findByTestId('fleet-plugin-reserve-current')).toHaveTextContent('Reserved for project-other');
     expect(screen.queryByTestId('fleet-plugin-result')).toBeNull();
-  });
-
-  it('says what a reservation does before a project is chosen, and flags a project no offering for the pool is assigned to', async () => {
-    const offering = toMachineOffering({ ...FIXTURE_OFFERINGS[0], metadata: { ...FIXTURE_OFFERINGS[0].metadata, name: 'example-offering' }, spec: { ...FIXTURE_OFFERINGS[0].spec, capacity: { machineCapacities: { namespace: 'default', selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'central-metal' } } } } } });
-    vi.mocked(api.useMachineOfferings).mockReturnValue({ data: [offering], error: null } as never);
-    // Assigned only to another project.
-    const other = { metadata: { name: 'example-offering.project.other', generation: 1 }, spec: { machineOfferingRef: { name: 'example-offering' }, audience: { projectRef: { name: 'project-other' } }, state: 'Active' } };
-    respond({ assignments: [other] });
-    mockResult({ data: [{ ...registered, reservedFor: undefined }] });
-    const { unmount } = renderPage();
-    await screen.findByRole('link', { name: 'Example server 01' });
-    await rowAction('Example server 01', 'Reserve…');
-    let dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).toHaveTextContent('Only this project can use the server. It takes the server when it creates a Machine from an offering for this pool.');
-    expect(within(dialog).queryByTestId('fleet-plugin-reserve-no-offering')).toBeNull();
-    const trigger = within(dialog).getByRole('combobox');
-    await waitFor(() => expect(trigger).not.toBeDisabled());
-    openSelect(trigger);
-    fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
-    const warning = await within(dialog).findByTestId('fleet-plugin-reserve-no-offering');
-    expect(warning).toHaveTextContent('No active offering for central-metal is assigned to this project.');
-    expect(within(warning).getByRole('link', { name: 'Offerings' })).toHaveAttribute('href', '/plugins/metal-datumapis-com/offerings?offering=example-offering');
-    unmount();
-
-    // An Active assignment to every consumer covers the project: no warning.
-    respond({ assignments: [{ ...other, metadata: { name: 'example-offering.all-consumers', generation: 1 }, spec: { ...other.spec, audience: { entitledProjects: { enabled: true } } } }] });
-    renderPage();
-    await screen.findByRole('link', { name: 'Example server 01' });
-    await rowAction('Example server 01', 'Reserve…');
-    dialog = await screen.findByRole('dialog');
-    const again = within(dialog).getByRole('combobox');
-    await waitFor(() => expect(again).not.toBeDisabled());
-    openSelect(again);
-    fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
-    await waitFor(() => expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).toHaveTextContent(/^Only Example Org \/ Edge can use the server\./));
-    expect(within(dialog).queryByTestId('fleet-plugin-reserve-no-offering')).toBeNull();
-  });
-
-  it('opens the Offerings of the pool from the no-offering warning when no offering sells it', async () => {
-    vi.mocked(api.useMachineOfferings).mockReturnValue({ data: [], error: null } as never);
-    respond({ assignments: [] });
-    mockResult({ data: [{ ...registered, reservedFor: undefined }] });
-    renderPage();
-    await screen.findByRole('link', { name: 'Example server 01' });
-    await rowAction('Example server 01', 'Reserve…');
-    const dialog = await screen.findByRole('dialog');
-    const trigger = within(dialog).getByRole('combobox');
-    await waitFor(() => expect(trigger).not.toBeDisabled());
-    openSelect(trigger);
-    fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
-    const warning = await within(dialog).findByTestId('fleet-plugin-reserve-no-offering');
-    expect(within(warning).getByRole('link', { name: 'Offerings' })).toHaveAttribute('href', '/plugins/metal-datumapis-com/offerings?pool=central-metal');
   });
 
   it('releases a reservation explicitly', async () => {
@@ -721,7 +836,7 @@ describe('CapacityList names', () => {
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('Release reservation of Example server 01')).toBeInTheDocument();
     expect(within(dialog).getByText('Reserved for Example Org / Edge')).toBeInTheDocument();
-    expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).toHaveTextContent('Any project with an offering for this pool can use the server again.');
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).toHaveTextContent('Example Org / Edge loses access to this server. Machines already running on it keep running.');
     expect(within(dialog).queryByRole('combobox')).toBeNull();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Release' }));
     await waitFor(() => expect(fetcher.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(true));
@@ -746,14 +861,63 @@ describe('CapacityList names', () => {
     expect(await screen.findByRole('button', { name: /^Releasing: Being wiped after example-db in Example Org \/ Edge was deleted\.$/ })).toHaveAttribute('data-state', 'releasing');
   });
 
-  it('warns on a reservation for a project with no active offering for the pool', async () => {
+  it('offers Make usable on a reservation no offering lets its project use, and creates the reserved-only offering', async () => {
     const offering = toMachineOffering({ ...FIXTURE_OFFERINGS[0], metadata: { ...FIXTURE_OFFERINGS[0].metadata, name: 'example-offering' }, spec: { ...FIXTURE_OFFERINGS[0].spec, capacity: { machineCapacities: { namespace: 'default', selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'central-metal' } } } } } });
     vi.mocked(api.useMachineOfferings).mockReturnValue({ data: [offering], error: null } as never);
     respond({ assignments: [] });
     mockResult({ data: [registered] });
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: /^No offering: / }));
-    expect(await screen.findByTestId('fleet-plugin-stranded-popover')).toHaveTextContent('Example Org / Edge has no active offering for central-metal, so no Machine can use this server.');
+    const action = await screen.findByTestId('fleet-plugin-make-usable');
+    expect(action).toHaveTextContent('Make usable');
+    expect(screen.queryByTestId('fleet-plugin-stranded')).toBeNull();
+    fireEvent.click(action);
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent(`Example Org / Edge can create a Machine with class ${RESERVED}.`);
+    expect(JSON.parse(String(writes('POST')[0][1]!.body)).spec.capacity.reservedOnly).toBe(true);
+    // The reservation is already written: nothing else changes.
+    expect(writes('PATCH')).toHaveLength(0);
+  });
+
+  it('says why Make usable failed, and keeps it to try again', async () => {
+    respond({ assignments: [], create: () => Response.json({ error: 'forbidden' }, { status: 403 }) });
+    mockResult({ data: [registered] });
+    renderPage();
+    fireEvent.click(await screen.findByTestId('fleet-plugin-make-usable'));
+    const failed = await screen.findByTestId('fleet-plugin-make-usable-failed');
+    expect(failed).toHaveAccessibleName(`Not made usable: Could not create offering ${RESERVED}: Permission denied (403).`);
+    expect(screen.getByTestId('fleet-plugin-make-usable')).not.toBeDisabled();
+    expect(screen.queryByTestId('fleet-plugin-result')).toBeNull();
+  });
+
+  it('shows no action on a reservation an assignment already serves or a reserved-only offering covers', async () => {
+    const offering = toMachineOffering({ ...FIXTURE_OFFERINGS[0], metadata: { ...FIXTURE_OFFERINGS[0].metadata, name: 'example-offering' }, spec: { ...FIXTURE_OFFERINGS[0].spec, capacity: { machineCapacities: { namespace: 'default', selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'central-metal' } } } } } });
+    vi.mocked(api.useMachineOfferings).mockReturnValue({ data: [offering], error: null } as never);
+    respond({ assignments: [{ metadata: { name: 'example-offering.all-consumers', generation: 1 }, spec: { machineOfferingRef: { name: 'example-offering' }, audience: { entitledProjects: { enabled: true } }, state: 'Active' } }] });
+    mockResult({ data: [registered] });
+    const { unmount } = renderPage();
+    await screen.findByText('Example Org / Edge');
+    await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).includes('/machineofferingassignments?'))).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByTestId('fleet-plugin-make-usable')).toBeNull();
+    unmount();
+    vi.mocked(api.useMachineOfferings).mockReturnValue({ data: [reservedOffering()], error: null } as never);
+    respond({ assignments: [] });
+    renderPage();
+    await screen.findByText('Example Org / Edge');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByTestId('fleet-plugin-make-usable')).toBeNull();
+    expect(screen.queryByTestId('fleet-plugin-stranded')).toBeNull();
+  });
+
+  it('warns, with the reason and a link to Profiles, on a reservation nothing the UI writes would make usable', async () => {
+    vi.mocked(api.useMachineProfiles).mockReturnValue({ data: [{ ...PROFILES[0], name: 'example-large', spec: { cpu: { architecture: 'amd64', cores: 96 }, memory: { capacity: '1Ti' } } }], error: null, isPending: false } as never);
+    respond({ assignments: [] });
+    mockResult({ data: [registered] });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /^Not usable: / }));
+    const popover = await screen.findByTestId('fleet-plugin-stranded-popover');
+    expect(popover).toHaveTextContent('Example Org / Edge cannot use this server. The server fits no profile, so no Machine could use it.');
+    expect(within(popover).getByRole('link', { name: 'Add a profile' })).toHaveAttribute('href', '/plugins/metal-datumapis-com/profiles');
+    expect(screen.queryByTestId('fleet-plugin-make-usable')).toBeNull();
   });
 
   it('finds rows by the names they show', async () => {

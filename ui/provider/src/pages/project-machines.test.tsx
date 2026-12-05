@@ -179,3 +179,13 @@ describe('ProjectMachineDetail', () => {
     expect(document.body.textContent).not.toMatch(/forbidden/i);
   });
 });
+
+describe('Project page: reserved-only offerings', () => {
+  it('shows the reserved-only class the project holds through a reservation', async () => {
+    renderPage(page('example-project-bravo'));
+    const offerings = await screen.findByTestId('fleet-plugin-project-offerings');
+    const link = await within(offerings).findByRole('link', { name: 'central-metal-reserved' });
+    expect(within(link.closest('tr')!).getByTestId('fleet-plugin-project-class')).toHaveTextContent('central-metal-reserved');
+    expect(within(link.closest('tr')!).getByTestId('fleet-plugin-project-reserved-grant')).toBeInTheDocument();
+  });
+});

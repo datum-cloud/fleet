@@ -412,3 +412,42 @@ describe('Capacity links', () => {
     );
   });
 });
+
+describe('Project view: reserved-only offerings', () => {
+  it('lists a reserved-only offering the project holds through a reservation, with the class the customer names', async () => {
+    renderPage(`${MACHINES}?project=example-project-bravo`);
+    const offerings = await screen.findByTestId('fleet-plugin-project-offerings');
+    const row = await within(offerings).findByRole('link', { name: 'central-metal-reserved' }).then((link) => link.closest('tr')!);
+    expect(row).toHaveAttribute('data-reserved', 'true');
+    expect(within(row).getByTestId('fleet-plugin-project-class')).toHaveTextContent('central-metal-reserved');
+    expect(within(row).getByTestId('fleet-plugin-project-grant')).toHaveAccessibleName('general-purpose-24c-128g: Granted by a reservation.');
+    expect(within(row).getByTestId('fleet-plugin-project-reserved-grant')).toHaveAccessibleName(/^Reserved server: Held while a server in central-metal is reserved for this project, with no assignment\./);
+    // Every row names its class.
+    expect(within(offerings).getAllByTestId('fleet-plugin-project-class').map((c) => c.textContent)).toEqual(['central-metal-reserved', 'example-dc1-metal', 'standard-metal']);
+  });
+
+  it('makes a reserved server usable from the project view, and the project then holds the new class', async () => {
+    const created: unknown[] = [];
+    respond();
+    const original = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith('/machineofferings')) {
+        created.push(JSON.parse(String(init.body)));
+        return Response.json({ data: {} });
+      }
+      if (url.includes('/machineofferings?')) return Response.json({ data: { items: [...FIXTURE_OFFERINGS, ...created] } });
+      return original(input, init);
+    });
+    renderPage(`${MACHINES}?project=example-project-alpha`);
+    const servers = await screen.findByTestId('fleet-plugin-project-servers');
+    const action = await within(servers).findByTestId('fleet-plugin-make-usable');
+    expect(action.closest('tr')).toHaveTextContent('edge1-baremetal-02');
+    fireEvent.click(action);
+    const offerings = screen.getByTestId('fleet-plugin-project-offerings');
+    await waitFor(() => expect(within(offerings).getByRole('link', { name: 'edge-metal-reserved' })).toBeInTheDocument());
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({ metadata: { name: 'edge-metal-reserved' }, spec: { capacity: { reservedOnly: true, machineCapacities: { namespace: 'fleet-provider', selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'edge-metal' } } } } } });
+    await waitFor(() => expect(within(servers).queryByTestId('fleet-plugin-make-usable')).toBeNull());
+  });
+});

@@ -2,7 +2,7 @@
 // every write, key and link uses resource names.
 
 import type { BadgeType } from '../components/status-badge';
-import { capacityRefusal } from './capacity-state';
+import { capacityRefusal, isReservedFor } from './capacity-state';
 import { fitsAny } from './profile-fit';
 import {
   CAPACITY_POOL_LABEL,
@@ -195,6 +195,8 @@ export interface OfferingFormValues {
   /** "<namespace>/<pool>", chosen from the pools that MachineCapacities carry. */
   capacity: string;
   powerControl?: boolean;
+  /** Sold only to the projects a server in the pool is reserved for. */
+  reservedOnly?: boolean;
 }
 
 function capacitySelector(capacity: string) {
@@ -216,6 +218,7 @@ export function toRawMachineOffering(values: OfferingFormValues & { name: string
       access: { consoleModes: [], powerControl: !!values.powerControl },
       capacity: {
         machineCapacities: { namespace, selector: { matchLabels: { [CAPACITY_POOL_LABEL]: pool } } },
+        ...(values.reservedOnly && { reservedOnly: true }),
       },
     },
   };
@@ -238,16 +241,18 @@ export function offeringPatch(offering: MachineOffering, values: OfferingFormVal
     profilePolicy: { allowedProfiles: values.allowedProfiles.map((name) => ({ name })) },
     access: { powerControl: !!values.powerControl },
   };
+  const capacity: Record<string, unknown> = {};
   if (values.capacity !== currentCapacity(offering)) {
     const { namespace, pool } = capacitySelector(values.capacity);
     const cleared = Object.fromEntries(Object.keys(offering.selector?.matchLabels ?? {}).map((key) => [key, null]));
-    spec.capacity = {
-      machineCapacities: {
-        namespace,
-        selector: { matchLabels: { ...cleared, [CAPACITY_POOL_LABEL]: pool }, matchExpressions: null },
-      },
+    capacity.machineCapacities = {
+      namespace,
+      selector: { matchLabels: { ...cleared, [CAPACITY_POOL_LABEL]: pool }, matchExpressions: null },
     };
   }
+  // Absent means false, so turning it off removes the field.
+  if (!!values.reservedOnly !== !!offering.reservedOnly) capacity.reservedOnly = values.reservedOnly ? true : null;
+  if (Object.keys(capacity).length) spec.capacity = capacity;
   return {
     metadata: {
       resourceVersion: offering.resourceVersion,
@@ -294,21 +299,29 @@ export function inOfferingPool(
   return selectorMatches(offering.selector ?? { matchLabels: { [CAPACITY_POOL_LABEL]: offering.capacityPool } }, labels);
 }
 
+/** What a count is for: one project's request, the profiles it must fit, and whether only reserved servers serve it. */
+export interface PoolRequest {
+  project?: string;
+  fits?: (capacity: MachineCapacity) => boolean | undefined;
+  /**
+   * A reserved-only offering: a server serves a project only when it is
+   * reserved for that project. With a project, only its reserved servers are
+   * counted; without one, only reserved servers, none of them free.
+   */
+  reservedOnly?: boolean;
+}
+
 /**
  * Counts one pool with capacityRefusal(), the one rule every tab uses. With
  * a project, a server reserved for it is free; without one, every reserved
  * server counts as reserved. `fits` says whether a server fits the profiles
  * asked for, or undefined when that cannot be told.
  */
-export function poolCounts(
-  capacities: MachineCapacity[],
-  namespace: string,
-  pool: string,
-  request: { project?: string; fits?: (capacity: MachineCapacity) => boolean | undefined } = {}
-): PoolCounts {
+export function poolCounts(capacities: MachineCapacity[], namespace: string, pool: string, request: PoolRequest = {}): PoolCounts {
   const counts = { total: 0, free: 0, reserved: 0, unknown: 0 };
   for (const capacity of capacities) {
     if (capacity.namespace !== namespace || capacity.pool !== pool) continue;
+    if (request.reservedOnly && !(request.project ? isReservedFor(capacity, request.project) : capacity.reservedFor || capacity.reservedForRef)) continue;
     counts.total += 1;
     const fits = request.fits?.(capacity);
     const refusal = capacityRefusal(capacity, { project: request.project, fits });
@@ -325,12 +338,44 @@ export function poolCounts(
  * servers. Undefined when the offering names no pool.
  */
 export function offeringPoolCounts(
-  offering: Pick<MachineOffering, 'capacityNamespace' | 'capacityPool' | 'selector'>,
+  offering: Pick<MachineOffering, 'capacityNamespace' | 'capacityPool' | 'selector' | 'reservedOnly'>,
   capacities: MachineCapacity[],
-  request: { project?: string; fits?: (capacity: MachineCapacity) => boolean | undefined } = {}
+  request: Omit<PoolRequest, 'reservedOnly'> = {}
 ): PoolCounts | undefined {
   if (!offering.capacityPool || !offering.capacityNamespace) return undefined;
-  return poolCounts(capacities.filter((c) => inOfferingPool(c, offering)), offering.capacityNamespace, offering.capacityPool, request);
+  return poolCounts(capacities.filter((c) => inOfferingPool(c, offering)), offering.capacityNamespace, offering.capacityPool, { ...request, reservedOnly: offering.reservedOnly });
+}
+
+/**
+ * The projects that hold a reserved-only offering through reservations: each
+ * project a server its selector selects is reserved for, sorted, with how
+ * many of its servers are reserved for it. Empty for an ordinary offering.
+ */
+export function reservationHolders(
+  offering: Pick<MachineOffering, 'capacityNamespace' | 'capacityPool' | 'selector' | 'reservedOnly'>,
+  capacities: MachineCapacity[]
+): { project: string; servers: number }[] {
+  if (!offering.reservedOnly) return [];
+  const servers = new Map<string, number>();
+  for (const capacity of capacities) {
+    if (capacity.reservedFor && inOfferingPool(capacity, offering)) servers.set(capacity.reservedFor, (servers.get(capacity.reservedFor) ?? 0) + 1);
+  }
+  return [...servers].map(([project, count]) => ({ project, servers: count })).sort((a, b) => a.project.localeCompare(b.project));
+}
+
+/**
+ * Whether a project holds a reserved-only offering through reservations: a
+ * server the offering's selector selects is reserved for it. Undefined when
+ * capacity is unread; false for an ordinary offering.
+ */
+export function holdsByReservation(
+  offering: Pick<MachineOffering, 'capacityNamespace' | 'capacityPool' | 'selector' | 'reservedOnly'>,
+  project: string,
+  capacities: MachineCapacity[] | undefined
+): boolean | undefined {
+  if (!offering.reservedOnly) return false;
+  if (!capacities) return undefined;
+  return capacities.some((capacity) => isReservedFor(capacity, project) && inOfferingPool(capacity, offering));
 }
 
 /**
@@ -349,14 +394,16 @@ export function offeringFit(offering: Pick<MachineOffering, 'allowedProfiles' | 
 }
 
 /**
- * Whether a project holds an Active assignment of an offering that sells
- * this capacity, by the offering's whole selector, as Fleet grants
- * acquisition. Undefined when that cannot be told: offerings or assignments
- * unread, or a capacity without its labels and an offering of its pool whose
- * selector narrows by more than the pool label.
+ * Whether a project may take this capacity through an offering that sells
+ * it, by the offering's whole selector, as Fleet grants acquisition: an
+ * ordinary offering needs an Active assignment that reaches the project; a
+ * reserved-only offering needs none, and serves the project only a server
+ * reserved for it. Undefined when that cannot be told: offerings or
+ * assignments unread, or a capacity without its labels and an offering of
+ * its pool whose selector narrows by more than the pool label.
  */
 export function projectHasOfferingFor(
-  capacity: Pick<MachineCapacity, 'namespace' | 'pool' | 'labels'>,
+  capacity: Pick<MachineCapacity, 'namespace' | 'pool' | 'labels' | 'reservedFor' | 'reservedForRef'>,
   project: string,
   offerings: MachineOffering[] | undefined,
   assignments: OfferingAssignment[] | undefined
@@ -364,7 +411,8 @@ export function projectHasOfferingFor(
   if (!offerings || !assignments) return undefined;
   if (!capacity.pool) return false;
   const selling = offerings.filter((o) => inOfferingPool(capacity, o));
-  const granted = selling.some((o) => assignments.some((a) => a.offering === o.name && a.state === 'Active' && !a.grantsNothing && (a.audience.kind === 'all' || a.audience.project === project)));
+  const assigned = (o: MachineOffering) => assignments.some((a) => a.offering === o.name && a.state === 'Active' && !a.grantsNothing && (a.audience.kind === 'all' || a.audience.project === project));
+  const granted = selling.some((o) => (o.reservedOnly ? isReservedFor(capacity, project) : assigned(o)));
   if (granted) return true;
   // Without its labels, a capacity cannot be matched against a selector that narrows beyond the pool.
   const unmatched = !capacity.labels && offerings.some((o) => o.capacityNamespace === capacity.namespace && o.capacityPool === capacity.pool && selectsBeyondPool(o));

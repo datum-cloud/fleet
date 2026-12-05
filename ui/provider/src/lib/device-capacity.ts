@@ -134,10 +134,15 @@ export function capacitiesByDevice(capacities: MachineCapacity[], allocations?: 
   return index;
 }
 
-/** The offerings whose capacity selector selects this capacity: its namespace and every label requirement. */
-export function offeringsFor(capacity: Pick<MachineCapacity, 'namespace' | 'pool' | 'labels'>, offerings: MachineOffering[]): MachineOffering[] {
+/**
+ * The offerings that sell this capacity: their capacity selector selects it
+ * (its namespace and every label requirement), and a reserved-only one only
+ * while the server is reserved, as it sells the server to that project alone.
+ */
+export function offeringsFor(capacity: Pick<MachineCapacity, 'namespace' | 'pool' | 'labels' | 'reservedFor' | 'reservedForRef'>, offerings: MachineOffering[]): MachineOffering[] {
   if (!capacity.pool) return [];
-  return offerings.filter(offering => inOfferingPool(capacity, offering));
+  const reserved = !!(capacity.reservedFor || capacity.reservedForRef);
+  return offerings.filter(offering => inOfferingPool(capacity, offering) && (!offering.reservedOnly || reserved));
 }
 
 /**

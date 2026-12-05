@@ -12,7 +12,7 @@ import type { Machine as RawMachine } from '../../../shared/fleet-api';
 import { type MachineCapacity, type MachineOffering, type MachineProfile, type OfferingAssignment } from '../types';
 import { projectRef, sameConsumer } from './capacity-state';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
-import { freeLabel, offeringPoolCounts, type PoolCounts } from './offerings';
+import { freeLabel, holdsByReservation, offeringPoolCounts, type PoolCounts } from './offerings';
 import { fitsAny } from './profile-fit';
 import { bindingPhase, type AllocationRecord } from './reservation';
 
@@ -186,18 +186,27 @@ export function applicableAssignments(assignments: OfferingAssignment[], offerin
  * a Suspended one contributes nothing and takes nothing away. Selected
  * grants the listed profiles the offering still allows; AllSupported grants
  * the offering's profiles and its custom profiles when it permits them; an
- * assignment Fleet reads as granting nothing contributes nothing. When the
+ * assignment Fleet reads as granting nothing contributes nothing. A
+ * reserved-only offering is held, as AllSupported, by every project a server
+ * its selector selects is reserved for (`reservations`, the capacity list):
+ * `reserved` says so, and is undefined when capacity is unread. When the
  * provider's profiles are known, one that does not exist is not published.
  */
 export function grantFor(
   offering: MachineOffering,
   assignments: OfferingAssignment[],
   project: string,
-  existing?: Set<string>
-): { profiles: Set<string>; custom: boolean; by: OfferingAssignment[] } {
+  existing?: Set<string>,
+  reservations?: MachineCapacity[]
+): { profiles: Set<string>; custom: boolean; by: OfferingAssignment[]; reserved?: boolean } {
   const profiles = new Set<string>();
   const by: OfferingAssignment[] = [];
   let custom = false;
+  const reserved = holdsByReservation(offering, project, reservations);
+  if (reserved) {
+    for (const name of offering.allowedProfiles) profiles.add(name);
+    custom = offering.customProfiles;
+  }
   for (const assignment of applicableAssignments(assignments, offering.name, project)) {
     if (assignment.state !== 'Active' || assignment.grantsNothing) continue;
     const granted = assignment.profiles.mode === 'Selected' ? assignment.profiles.profiles.filter((name) => offering.allowedProfiles.includes(name)) : offering.allowedProfiles;
@@ -207,7 +216,7 @@ export function grantFor(
     if (granted.length || withCustom) by.push(assignment);
   }
   if (existing) for (const name of [...profiles]) if (!existing.has(name)) profiles.delete(name);
-  return { profiles, custom, by };
+  return { profiles, custom, by, ...(offering.reservedOnly && { reserved }) };
 }
 
 /**
@@ -239,22 +248,28 @@ function providerCause(input: MachineStateInput, offering: MachineOffering | und
     return { kind: 'OfferingNotFound', label: 'Offering not found', attention: 'conflict', reason: `No offering is named ${className}.`, next: { text: 'Open Offerings', to: 'offerings' } };
   }
   if (!offering || !assignments) return undefined;
+  // A reserved-only offering needs no assignment: a server reserved for the project grants it.
+  const reserved = holdsByReservation(offering, project, input.capacities);
+  if (reserved === undefined && offering.reservedOnly) return undefined;
   // An assignment Fleet reads as granting nothing (a bad mode or audience) counts as none.
   const applicable = applicableAssignments(assignments, offering.name, project).filter((a) => !a.grantsNothing);
-  if (applicable.length === 0) {
+  if (applicable.length === 0 && !reserved) {
+    if (offering.reservedOnly) {
+      return { kind: 'NoGrant', label: 'No server reserved for this project', attention: 'conflict', reason: `${offering.label} is sold only with a reservation, and no server in ${offering.capacityPool ?? 'its pool'} is reserved for this project.`, next: { text: `Reserve a server in ${offering.capacityPool ?? 'its pool'}`, to: 'capacity', pool: offering.capacityPool } };
+    }
     return { kind: 'NoGrant', label: 'No offering assigned to this project', attention: 'conflict', reason: `${offering.label} is not assigned to this project or to all consumer projects.`, next: { text: `Assign ${offering.label}`, to: 'offerings', offering: offering.name } };
   }
-  if (applicable.every((a) => a.state === 'Suspended')) {
+  if (!reserved && applicable.every((a) => a.state === 'Suspended')) {
     return { kind: 'Suspended', label: 'Offering suspended', attention: 'conflict', reason: `Every assignment of ${offering.label} that applies to this project is suspended.`, next: { text: `Resume ${offering.label}`, to: 'offerings', offering: offering.name } };
   }
   const existing = profiles && new Set(profiles.map((p) => p.name));
-  const grant = grantFor(offering, assignments, project);
+  const grant = grantFor(offering, assignments, project, undefined, input.capacities);
   // A profile the offering does not name may be the customer's own; only a grant without custom profiles rules it out.
   if (!grant.profiles.has(profile) && !grant.custom) {
     if (existing && !existing.has(profile)) {
       return { kind: 'ProfileMissing', label: 'Profile not found', attention: 'conflict', reason: `No MachineProfile is named ${profile}.`, next: { text: 'Open Profiles', to: 'profiles' } };
     }
-    return { kind: 'ProfileNotOffered', label: 'Profile not in the offering', attention: 'conflict', reason: `The assignments of ${offering.label} for this project do not grant ${profile}.`, next: { text: `Offer ${profile} in ${offering.label}`, to: 'offerings', offering: offering.name } };
+    return { kind: 'ProfileNotOffered', label: 'Profile not in the offering', attention: 'conflict', reason: grant.reserved ? `${offering.label} does not offer ${profile}.` : `The assignments of ${offering.label} for this project do not grant ${profile}.`, next: { text: `Offer ${profile} in ${offering.label}`, to: 'offerings', offering: offering.name } };
   }
   if (grant.profiles.has(profile) && existing && !existing.has(profile)) {
     return { kind: 'ProfileMissing', label: 'Profile not found', attention: 'conflict', reason: `${offering.label} offers ${profile}, but no MachineProfile is named ${profile}, so it is not published.`, next: { text: 'Open Profiles', to: 'profiles' } };
@@ -329,14 +344,15 @@ export function machineState(input: MachineStateInput): MachineState {
   if (waiting) {
     const fits = (c: MachineCapacity) => fitsAny([profile], profiles && new Map(profiles.map((p) => [p.name, p.spec])), c.hardware);
     const pool = offering && capacities ? poolFor(offering, capacities, project, fits) : undefined;
-    const counts = pool ? (pool.total === 0 ? ' · no servers in pool' : ` · ${freeLabel(pool)}`) : '';
+    const counts = pool ? (pool.total === 0 ? (offering?.reservedOnly ? ' · none reserved' : ' · no servers in pool') : ` · ${freeLabel(pool)}`) : '';
     let next: NextStep | undefined;
     if (pool && pool.free === 0 && !pool.unknown) {
-      if (pool.total > 0) next = { text: `See servers in ${offering!.capacityPool}`, to: 'capacity', pool: offering!.capacityPool };
+      if (pool.total > 0 || offering!.reservedOnly) next = { text: `See servers in ${offering!.capacityPool}`, to: 'capacity', pool: offering!.capacityPool };
       // Registration writes capacity in the inventory namespace only; elsewhere the unregistered servers are still where to look.
       else next = { text: offering!.capacityNamespace === INVENTORY_NAMESPACE ? 'Register a server' : 'Servers not registered as capacity', to: 'register' };
     }
-    const why = pool?.total === 0 ? `No server is registered in ${offering!.capacityPool}.`
+    const why = pool?.total === 0 && offering?.reservedOnly ? `No server in ${offering.capacityPool} is reserved for this project.`
+      : pool?.total === 0 ? `No server is registered in ${offering!.capacityPool}.`
       : pool && pool.unknown && !pool.free ? `Free servers in ${offering!.capacityPool} cannot be counted: allocations could not be read (${input.bindingError ?? 'more than one names a server'}).`
         : pool && pool.reserved && !pool.free ? `Every otherwise free server in ${offering!.capacityPool} is reserved for another project.` : 'No free server fits the request.';
     return result({ kind: 'Waiting', label: `Waiting for capacity${counts}`, attention: 'unavailable', reason: why, pool, next });

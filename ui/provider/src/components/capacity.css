@@ -71,3 +71,10 @@
 .fleet-pool-warning { display:inline-flex; vertical-align:middle; margin-left:4px; }
 .fleet-filter-note { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:0.875rem; }
 .fleet-name-cell > span > .fleet-state-trigger { margin-left:4px; }
+/* A reserved server its project cannot use: one action that makes it usable (make-usable.tsx). */
+.fleet-make-usable { display:inline-flex; align-items:center; gap:4px; margin-left:8px; vertical-align:middle; white-space:nowrap; }
+/* A reserved-only offering's name and its marker (offering-table.tsx). */
+.fleet-offering-name { display:inline-flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.fleet-offering-holders { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:2px; }
+@media (pointer:coarse) { .fleet-make-usable button { min-height:44px; } }
+.fleet-checkbox-row { display:flex; align-items:center; gap:6px; }

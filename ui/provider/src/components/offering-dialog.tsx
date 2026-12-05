@@ -4,6 +4,7 @@ import { useCreateMachineOffering, useMachineProfiles, usePatchMachineOffering }
 import { currentCapacity, freeLabel, offeringPatch, poolCounts, toRawMachineOffering, type PoolCounts } from '../lib/offerings';
 import type { MachineOffering, MachineProfile } from '../types';
 import { ControlledFormSelect } from './form-select';
+import { StatePopover } from './state-popover';
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Checkbox } from '@datum-cloud/datum-ui/checkbox';
@@ -12,7 +13,7 @@ import { ConformAdapter } from '@datum-cloud/datum-ui/form/adapters/conform';
 import { Icon } from '@datum-cloud/datum-ui/icons';
 import { Label } from '@datum-cloud/datum-ui/label';
 import { Text } from '@datum-cloud/datum-ui/typography';
-import { PlusIcon } from 'lucide-react';
+import { Info, PlusIcon } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 
@@ -32,6 +33,7 @@ export const editOfferingSchema = z.object({
     .string({ error: 'Choose a capacity pool.' })
     .regex(/^[^/]+\/[^/]+$/, 'Choose a capacity pool.'),
   powerControl: z.boolean().optional(),
+  reservedOnly: z.boolean().optional(),
 });
 
 export const createOfferingSchema = editOfferingSchema.extend({
@@ -164,6 +166,17 @@ function OfferingFields({ offering, capacities, error }: { offering?: MachineOff
       <Form.Field name="powerControl">
         <Form.Checkbox label="Let consumers turn machines on and off" />
       </Form.Field>
+      <div className="fleet-checkbox-row">
+        <Form.Field name="reservedOnly">
+          <Form.Checkbox label="Reserved servers only" />
+        </Form.Field>
+        <StatePopover
+          label={<Info size={13} aria-hidden="true" />}
+          labelText="About reserved servers only"
+          reason="A project gets it, with no assignment, while a server in the pool is reserved for it, and can use only those servers."
+          testId="fleet-plugin-offering-reserved-only-help"
+        />
+      </div>
     </div>
   );
 }
@@ -211,7 +224,7 @@ export function CreateOfferingDialog({ capacities, onDone }: { capacities: Offer
           defaultValues={{ powerControl: true }}
           onSubmit={async (values) => {
             await mutation.mutateAsync(toRawMachineOffering(values));
-            onDone?.(`Created ${values.displayName || values.name}. Assign it to a project to sell it.`);
+            onDone?.(values.reservedOnly ? `Created ${values.displayName || values.name}. Reserve a server in its pool for a project to sell it.` : `Created ${values.displayName || values.name}. Assign it to a project to sell it.`);
           }}
           onError={keepOpen}
           loading={mutation.isPending}
@@ -253,7 +266,7 @@ export function EditOfferingDialog({
         onOpenChange={(open) => !open && close()}
         title={`Edit ${offering?.label ?? ''}`}
         schema={editOfferingSchema}
-        defaultValues={offering && { displayName: offering.displayName, capacity: currentCapacity(offering), powerControl: offering.powerControl }}
+        defaultValues={offering && { displayName: offering.displayName, capacity: currentCapacity(offering), powerControl: offering.powerControl, reservedOnly: !!offering.reservedOnly }}
         onSubmit={async (values) => {
           if (!offering) return;
           await mutation.mutateAsync({ name: offering.name, patch: offeringPatch(offering, values) });

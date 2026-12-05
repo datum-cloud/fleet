@@ -1,15 +1,19 @@
 import { Button } from '@datum-cloud/datum-ui/button';
 import { DeleteButton } from './delete-dialog';
 import { SEARCH_MIN_ROWS } from './fleet-page';
+import { StatePopover } from './state-popover';
 import { collidingLabels, distinctLabel } from '../lib/display-names';
-import { accessLabel, freeLabel, offeringFit, offeringPoolCounts, offeringProfilesLabel } from '../lib/offerings';
+import { projectHref } from '../lib/links';
+import { accessLabel, freeLabel, offeringFit, offeringPoolCounts, offeringProfilesLabel, reservationHolders } from '../lib/offerings';
+import { useProjectLabels } from '../lib/reservation';
 import { selectsBeyondPool, type MachineCapacity, type MachineOffering, type MachineProfile } from '../types';
 import { DataTable, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import type { ColumnDef } from '@tanstack/react-table';
-import { useMemo } from 'react';
+import { createContext, useContext, useMemo } from 'react';
 import { Link, useParams } from 'react-router';
+import './capacity.css';
 
 /** An offering as the table shows it: its label, with the resource name after it when another offering reads the same. */
 export interface ShownOffering extends MachineOffering {
@@ -30,12 +34,53 @@ export function shownOfferings(offerings: MachineOffering[]): ShownOffering[] {
   return offerings.map((o) => ({ ...o, shown: distinctLabel(o.label, o.name, colliding) }));
 }
 
-// The label, with the resource name as the tooltip when they differ.
-function NameCell({ offering }: { offering: ShownOffering }) {
+// The label, with the resource name as the tooltip when they differ. A
+// reserved-only offering carries a marker whose popover says what that
+// means and lists the projects that hold it through reservations.
+// Project labels arrive after the table renders; a context keeps the cells, and an open popover, in place when they do.
+const ProjectLabels = createContext<(name: string) => string>((name) => name);
+
+function NameCell({ offering, capacities }: { offering: ShownOffering; capacities: OfferingCapacities }) {
+  const projectLabel = useContext(ProjectLabels);
   return (
-    <Tooltip message={offering.name} hidden={offering.label === offering.name}>
-      <span><Text weight="medium">{offering.shown}</Text></span>
-    </Tooltip>
+    <span className="fleet-offering-name">
+      <Tooltip message={offering.name} hidden={offering.label === offering.name}>
+        <span><Text weight="medium">{offering.shown}</Text></span>
+      </Tooltip>
+      {offering.reservedOnly && <ReservedOnlyMark offering={offering} capacities={capacities} projectLabel={projectLabel} />}
+    </span>
+  );
+}
+
+/** The "Reserved only" marker: what it means, and who holds the offering now, each linked to its project view. */
+export function ReservedOnlyMark({ offering, capacities, projectLabel }: { offering: MachineOffering; capacities: OfferingCapacities; projectLabel: (name: string) => string }) {
+  const { slug } = useParams();
+  const holders = Array.isArray(capacities) ? reservationHolders(offering, capacities) : undefined;
+  const reason = `Only projects with a server in ${offering.capacityPool ?? 'its pool'} reserved for them can use it, with no assignment. Customers create Machines with class ${offering.name}.`;
+  return (
+    <StatePopover
+      label="Reserved only"
+      reason={reason}
+      extra={
+        <div data-testid="fleet-plugin-offering-holders">
+          {!holders ? (
+            <Text as="p" textColor="muted">{capacities === 'unknown' ? 'Capacity could not be read.' : 'Reading capacity…'}</Text>
+          ) : holders.length === 0 ? (
+            <Text as="p" textColor="muted">No server is reserved yet.</Text>
+          ) : (
+            <ul className="fleet-offering-holders" aria-label="Held by">
+              {holders.map(({ project, servers }) => (
+                <li key={project}>
+                  <Link className="fleet-link" to={projectHref(`/plugins/${slug}`, project)}>{projectLabel(project)}</Link>
+                  <Text textColor="muted"> · {servers} {servers === 1 ? 'server' : 'servers'}</Text>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      }
+      testId="fleet-plugin-offering-reserved-only"
+    />
   );
 }
 
@@ -58,6 +103,7 @@ function PoolCell({ offering, capacities, profiles, bindingError }: { offering: 
       <Muted>—</Muted>
     );
   }
+  if (offering.reservedOnly) return <ReservedPoolCell offering={offering} pool={pool} namespace={namespace} capacities={capacities} />;
   // The offering's whole selector picks the servers, as the Machines tab counts them.
   const counts = Array.isArray(capacities) ? offeringPoolCounts(offering, capacities, { fits: offeringFit(offering, profiles) }) : undefined;
   const text = capacities === 'unknown' ? '?' : counts ? freeLabel(counts) : undefined;
@@ -77,6 +123,25 @@ function PoolCell({ offering, capacities, profiles, bindingError }: { offering: 
   );
 }
 
+// A reserved-only offering sells no server freely: its pool with how many
+// servers are reserved and for how many projects.
+function ReservedPoolCell({ offering, pool, namespace, capacities }: { offering: MachineOffering; pool: string; namespace: string; capacities: OfferingCapacities }) {
+  const { slug } = useParams();
+  const holders = Array.isArray(capacities) ? reservationHolders(offering, capacities) : undefined;
+  const servers = holders?.reduce((sum, holder) => sum + holder.servers, 0);
+  const text = capacities === 'unknown' ? '?' : holders ? `${servers} reserved` : undefined;
+  const title = capacities === 'unknown'
+    ? `Capacity in ${namespace} could not be read`
+    : holders ? `${servers} of the servers in ${pool} (${namespace}) reserved for ${holders.length} ${holders.length === 1 ? 'project' : 'projects'}` : undefined;
+  return (
+    <Tooltip message={title} hidden={!title}>
+      <Link className="fleet-link" to={`/plugins/${slug}?${new URLSearchParams({ namespace, pool })}`} aria-label={title ? `${pool}: ${title}` : pool}>
+        {pool}{text && <> · <span className="fleet-state" data-attention={capacities === 'unknown' ? 'unavailable' : undefined}>{text}</span></>}
+      </Link>
+    </Tooltip>
+  );
+}
+
 function matchesSearch(offering: ShownOffering, search: string): boolean {
   const needle = search.trim().toLowerCase();
   if (!needle) return true;
@@ -88,7 +153,7 @@ function matchesSearch(offering: ShownOffering, search: string): boolean {
 }
 
 const columnsFor = (capacities: OfferingCapacities, profiles: ProfileSpecs, bindingError?: string): OfferingColumn[] => [
-  { id: 'name', accessorKey: 'shown', header: 'Name', cell: ({ row }) => <NameCell offering={row.original} /> },
+  { id: 'name', accessorKey: 'shown', header: 'Name', cell: ({ row }) => <NameCell offering={row.original} capacities={capacities} /> },
   { id: 'capacity', header: 'Capacity', cell: ({ row }) => <PoolCell offering={row.original} capacities={capacities} profiles={profiles} bindingError={bindingError} /> },
   { id: 'profiles', header: 'Profiles', cell: ({ row }) => <Muted>{offeringProfilesLabel(row.original)}</Muted> },
   { id: 'access', header: 'Access', cell: ({ row }) => <Muted>{accessLabel(row.original)}</Muted> },
@@ -112,6 +177,10 @@ export function OfferingTable({
   onEdit: (offering: ShownOffering) => void;
   onDelete: (offering: ShownOffering) => void;
 }) {
+  // Labels for the projects that hold reserved-only offerings, read once each.
+  const projectLabel = useProjectLabels(
+    offerings.some((o) => o.reservedOnly) && Array.isArray(capacities) ? offerings.flatMap((o) => reservationHolders(o, capacities).map((h) => h.project)) : []
+  );
   const columns = useMemo<OfferingColumn[]>(
     () => [
       ...columnsFor(capacities, profiles, bindingError),
@@ -135,6 +204,7 @@ export function OfferingTable({
   );
 
   return (
+    <ProjectLabels.Provider value={projectLabel}>
     <DataTable.Client
       data={offerings}
       columns={columns}
@@ -153,5 +223,6 @@ export function OfferingTable({
         />
       </div>
     </DataTable.Client>
+    </ProjectLabels.Provider>
   );
 }

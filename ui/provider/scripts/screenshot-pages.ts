@@ -54,9 +54,13 @@ export const PAGES: CapturePage[] = [
   { name: 'catalog-list', path: '/plugins/metal-datumapis-com/catalog', ready: '[data-testid="fleet-plugin-catalog"] table' },
   { name: 'capacity-list', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table' },
   { name: 'capacity-pool', path: '/plugins/metal-datumapis-com?namespace=fleet-provider&pool=central-metal', ready: '[data-testid="fleet-plugin-capacity-filter"]', viewports: ['desktop-light'] },
-  // The Reserve dialog: what a reservation does before a project is chosen, then a project no offering for the pool is assigned to.
+  // The Reserve dialog: what a reservation does before a project is chosen, then in a pool no offering sells, where Reserve also adds the reserved-only offering.
   { name: 'capacity-reserve', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-01"]', 'role=menuitem[name=/^Reserve…/]'], viewports: ['desktop-light', 'phone', 'phone-dark'] },
   { name: 'capacity-reserve-no-offering', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for edge1-baremetal-01"]', 'role=menuitem[name=/^Reserve…/]', '[data-testid="fleet-plugin-reserve-capacity-form"] [role="combobox"]', 'role=option[name="Example Org / Alpha"]'], viewports: ['desktop-light', 'phone'] },
+  // A server no profile fits: Reserve is blocked, with the way to Profiles.
+  { name: 'capacity-reserve-no-fit', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for edge1-baremetal-03"]', 'role=menuitem[name=/^Reserve…/]'], viewports: ['desktop-light', 'phone'] },
+  // Release: what the project loses.
+  { name: 'capacity-release', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-04"]', 'role=menuitem[name=/^Release reservation…/]'], viewports: ['desktop-light'] },
   // Machines across consumer projects: every state the tab derives, one project's view, a bound and a waiting Machine.
   { name: 'machine-list', path: '/plugins/metal-datumapis-com/machines', ready: '[data-testid="fleet-plugin-machine-table"] table' },
   { name: 'machine-project', path: '/plugins/metal-datumapis-com/machines?project=example-project-alpha', ready: '[data-testid="fleet-plugin-project-view"] [data-testid="fleet-plugin-machine-table"] table' },
@@ -69,6 +73,10 @@ export const PAGES: CapturePage[] = [
   { name: 'project-not-consumer', path: '/customers/projects/example-project-echo/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-project-not-consumer"]', viewports: ['desktop-light'] },
   { name: 'profile-list', path: '/plugins/metal-datumapis-com/profiles', ready: '[data-testid="fleet-plugin-profile-table"] table' },
   { name: 'offering-list', path: '/plugins/metal-datumapis-com/offerings', ready: '[data-testid="fleet-plugin-assignment-table"] table' },
+  // A reserved-only offering's marker, opened: what it means and who holds it through reservations.
+  { name: 'offering-reserved-only', path: '/plugins/metal-datumapis-com/offerings', ready: '[data-testid="fleet-plugin-offering-reserved-only"]', click: '[data-testid="fleet-plugin-offering-reserved-only"]', viewports: ['desktop-light', 'phone'] },
+  // A project holding a reserved-only offering through a reservation: its class, and how it holds it.
+  { name: 'machine-project-reserved', path: '/plugins/metal-datumapis-com/machines?project=example-project-bravo', ready: '[data-testid="fleet-plugin-project-offerings"] [data-reserved]', viewports: ['desktop-light', 'phone'] },
   { name: 'rack-elevation', path: record('Rack', 'example-rack-a01'), ready: '.inventory-rack-layout' },
   { name: 'rack-overlap', path: record('Rack', 'example-rack-a02'), ready: '.inventory-rack-layout' },
   { name: 'rack-page-elevation', path: record('Rack', 'example-rack-a01'), ready: '.inventory-rack-stage' },

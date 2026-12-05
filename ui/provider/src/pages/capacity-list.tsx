@@ -5,13 +5,13 @@ import { CapacitySummary, CapacityTable, CapacityToolbar, filterCapacities, noDe
 import { ResultNote, useResult } from '../components/result-note';
 import { ReserveCapacityDialog } from '../components/reserve-capacity-dialog';
 import { ErrorOrRestrictedState, LoadingState } from '../components/states';
-import { PROVIDER_PROJECT, useDeleteMachineCapacity, useMachineCapacities, useMachineOfferings, useOfferingAssignments } from '../lib/api';
+import { PROVIDER_PROJECT, useDeleteMachineCapacity, useMachineCapacities, useMachineOfferings, useMachineProfiles, useOfferingAssignments } from '../lib/api';
 import { capacityState } from '../lib/capacity-state';
 import { discoveryCause } from '../lib/device-discovery';
 import { capacityLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { useMachineAllocations } from '../lib/machines';
-import { projectHasOfferingFor } from '../lib/offerings';
+import { reservationFix } from '../lib/reserved-offering';
 import { capacityActions, useCapacityDevices, useProjectLabels, withBinding } from '../lib/reservation';
 import { EmptyContent } from '@datum-cloud/datum-ui/empty-content';
 import { useCallback, useMemo, useState } from 'react';
@@ -50,6 +50,7 @@ export default function CapacityList() {
   const allocations = useMachineAllocations(!!capacities?.length);
   const offerings = useMachineOfferings();
   const assignments = useOfferingAssignments();
+  const profiles = useMachineProfiles();
   const bound = useMemo(() => capacities?.map((capacity) => withBinding(capacity, allocations.data)), [capacities, allocations.data]);
   // Rows are named by their Device and projects by their organization; until
   // those reads answer, or when they fail, rows keep resource names.
@@ -69,11 +70,11 @@ export default function CapacityList() {
           machineProjectLabel: capacity.machineProject && projectLabel(capacity.machineProject),
           state,
           actions: capacityActions(capacity, state),
-          stranded: !!capacity.reservedFor && projectHasOfferingFor(capacity, capacity.reservedFor, offerings.data, assignments.data) === false,
+          fix: capacity.reservedFor ? reservationFix(capacity, capacity.reservedFor, offerings.data, assignments.data, profiles.data) : undefined,
           deviceLink: noLink ? { linked: false, reason: noLink } : { linked: true },
         };
       }),
-    [bound, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data]
+    [bound, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data, profiles.data]
   );
   const sold = useCallback(
     (pool: string) => (offerings.data ? offerings.data.some((offering) => offering.capacityPool === pool) : undefined),
@@ -125,7 +126,7 @@ export default function CapacityList() {
         <>
           <CapacitySummary rows={rows} onPick={setFilters} sold={sold} />
           <CapacityToolbar rows={rows} filters={filters} projectLabel={projectLabel} onChange={setFilters} onClear={filtered ? clear : undefined} />
-          <CapacityTable capacities={shown} onDelete={startDelete} onReserve={startReserve} onClear={filtered ? clear : undefined} />
+          <CapacityTable capacities={shown} onDelete={startDelete} onReserve={startReserve} onClear={filtered ? clear : undefined} onResult={show} />
         </>
       )}
 

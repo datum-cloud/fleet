@@ -37,17 +37,28 @@ Operations in the navigation. The page has these tabs:
   Available server, **Change reservation** and **Release reservation** for a
   reserved one, and Delete; an action that does not apply now is listed
   disabled with its reason under it, and Delete is disabled while a Machine
-  holds, allocates or releases the server. Reserve and Change write
-  `spec.reservedFor` guarded by the `resourceVersion` the dialog read when it
-  opened; Save stays off until that read answers with a version, and the
-  dialog closes only after a write. When the read shows another reservation
-  than the row did, Reserve becomes Change and names the holder. A 409 says
-  "Changed by someone else. Reloaded." and rereads. The
-  dialog says what a reservation does and flags a chosen project that no
-  Active assignment of an offering for the server's pool covers, linking to
-  that offering, or to the pool's offerings. A reserved server no Active offering serves for its project
-  is marked stranded. Every write says what it did in one line above the
-  table; failures stay in the dialog. The table shows the project
+  holds, allocates or releases the server. Reserve and Change make the
+  chosen project able to use the server in one step: when no reserved-only
+  MachineOffering (`spec.capacity.reservedOnly: true`) selects the server,
+  they first create `<pool>-reserved` for its pool with the provider profiles
+  its hardware fits (power control on, no console, no custom profiles), or add
+  those profiles to the reserved-only offering that lacks them; then they
+  write `spec.reservedFor` guarded by the `resourceVersion` the dialog read
+  when it opened. "Already exists" for that same reserved-only offering counts
+  as created. A server that fits no profile blocks Reserve with a link to
+  Profiles; unreadable offerings or profiles block it too. Save stays off
+  until the reads answer, and the dialog closes only after a write. When the
+  read shows another reservation than the row did, Reserve becomes Change and
+  names the holder. A 409 says "Changed by someone else. Reloaded." and
+  rereads. The dialog says "Only <project> can use this server. It can create
+  a Machine with class <offering> straight away.", with what it adds besides
+  the reservation in one muted line; Release says the project loses access
+  and running Machines keep running. A write that stops after the offering
+  says so in one line and is safe to retry. A reserved server its project
+  cannot use (no Active assignment of an ordinary offering, no reserved-only
+  offering with a fitting profile) shows **Make usable**, which writes that
+  offering; when nothing would help, a warning says why. Every write says
+  what it did in one line above the table; failures stay in the dialog. The table shows the project
   each capacity is reserved for and the Machine bound to it, read from the
   provider's MachineAllocations; a staff member who cannot list them sees `?`.
   A row is named by its Device's display name and links to the Device; projects
@@ -64,8 +75,9 @@ Operations in the navigation. The page has these tabs:
   age. The state comes from the Machine's own conditions first (including
   `ReleaseUnproven`, "Release not confirmed", and `RequestResolved`), and only
   for an unbound Machine whose own reasons say nothing more, from the provider
-  side: no offering of that name, no assignment granting it to the project,
-  every applicable assignment suspended, a profile that does not exist, a
+  side: no offering of that name, no assignment granting it to the project
+  (or, for a reserved-only offering, no server reserved for it), every
+  applicable assignment suspended, a profile that does not exist, a
   profile the grant does not cover, or waiting with the free and total
   capacity in the offering's pool, counted by the same rule the Offerings tab
   uses. Nothing is guessed while those reads load. Each state opens a popover
@@ -73,7 +85,9 @@ Operations in the navigation. The page has these tabs:
   column after Machine. Search covers Machine,
   project and organization; filters pick a project and a state, and a state
   with no Machines offers to clear the filter. `?project=<name>` is a
-  project's view: its offerings and assignment states, the servers reserved
+  project's view: its offerings with the class name the customer uses and
+  how each is held (assignments, or a reservation for a reserved-only
+  offering, which needs no assignment), the servers reserved
   for or held by it (each in the Capacity tab's state words), and its
   Machines; an icon in its header opens the project's own Bare Metal page
   (below). Adding `&namespace=&machine=` opens one
@@ -102,8 +116,11 @@ Operations in the navigation. The page has these tabs:
 - **Offerings** (`offerings`) lists the provider's MachineOfferings
   (`provider.metal.datumapis.com`) by display name: the pool that serves each,
   as "n free · r reserved of m", its profiles and what consumers
-  may do (power, console), or nothing. Create
-  and Edit set the display name, profiles, pool and power control; custom
+  may do (power, console), or nothing. A reserved-only offering is marked
+  **Reserved only**, counts its pool as "n reserved", and its marker lists the
+  projects that hold it through reservations, each linking to its project
+  view. Create and Edit set the display name, profiles, pool, power control
+  and **Reserved servers only**; custom
   profiles and console access stay off on create and are left as they are on
   edit. An edit is a merge patch guarded by the version read. Below them,
   **Assignments** lists every MachineOfferingAssignment: the offering, who has
@@ -113,7 +130,8 @@ Operations in the navigation. The page has these tabs:
   opening a popover with the reason and raw condition; an assignment accepted
   for only some of its profiles reads published and names the unsupported
   ones. `?offering=<name>` shows one offering, `?pool=<pool>` the offerings of one pool. **Assign** on an offering picks all consumers or a project from
-  the Reserve dialog's picker, and all or some of the offering's profiles.
+  the Reserve dialog's picker, and all or some of the offering's profiles; on
+  a reserved-only offering it notes that an assignment is not needed.
   Rows change profiles, suspend or resume (`spec.state`, with the effect in
   one sentence), or delete; the
   offering and audience are immutable, so nothing edits them. An assignment
@@ -160,8 +178,11 @@ and profiles needs a Bare Metal role with `machinecapacities.create` and
 `list`, `create`, `patch` and `delete` on
 `provider.metal.datumapis.com/machineofferings` and
 `machineofferingassignments` there; `metal.datumapis.com-provider` grants all
-of them. The Capacity page shows the Machine bound to each server from
-`machineallocations`, which the same role reads. The Machines tab lists
+of them. Reserve and Make usable also need `list`, `get`, `create` and
+`patch` on `machineofferings` and `list` on `machineprofiles`, since they
+write the reserved-only offering; the same role grants them. The Capacity
+page shows the Machine bound to each server from `machineallocations`, which
+the same role reads. The Machines tab lists
 consumer projects with `services.miloapis.com/serviceconsumers.list` in the
 provider project, names projects as the Capacity tab does, and needs
 `metal.datumapis.com/machines.list` in each consumer project, which
@@ -219,7 +240,12 @@ fixture build replaces every API read with synthetic data:
   or change stay in memory until the page reloads. A second offering, `gpu-metal`, has an
   empty pool and is granted to one project and suspended for another; a
   third, `example-dc1-metal`, sells four capacities that back preview
-  inventory servers (in use, available, reserved, unhealthy).
+  inventory servers (in use, available, reserved, unhealthy). A fourth,
+  `central-metal-reserved`, is reserved-only: `example-project-bravo` holds it
+  through its reserved server. `edge-metal` has no offering: one free server,
+  one reserved for `example-project-alpha` (Make usable), and one no profile
+  fits. Reserving writes the offering and the reservation to memory, so the
+  project view shows the new class as Fleet would grant it.
 - The Machines tab reads `src/lib/machine-fixtures.ts`: four consumer
   projects with two running Machines bound through Active MachineAllocations
   (one on a preview-inventory server, so its Device page names it), a deleted

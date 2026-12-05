@@ -4,11 +4,11 @@ import { ControlledFormSelect } from './form-select';
 import { keepOpen, RevalidateAfterSubmit } from './offering-dialog';
 import { CapacityStateBadge } from './state-popover';
 import { CAPACITY_TONE_BADGE, StatusBadge } from './status-badge';
-import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, useMachineOfferings, useOfferingAssignments } from '../lib/api';
+import { PLUGIN_ID, PROVIDER_PROJECT, useMachineOfferings, useMachineProfiles } from '../lib/api';
 import { projectRef, sameConsumer, type ConsumerRef } from '../lib/capacity-state';
-import { offeringHref, offeringsForPoolHref } from '../lib/links';
-import { inOfferingPool, projectHasOfferingFor } from '../lib/offerings';
-import { customerProjects, fetchCapacity, useProjectLabelState, useReserveCapacity } from '../lib/reservation';
+import { profilesHref } from '../lib/links';
+import { reservedOfferingStep, stepOffering, stepWrites, type ReservedOfferingStep } from '../lib/reserved-offering';
+import { customerProjects, fetchCapacity, ReservationError, useProjectLabelState, useReserveCapacity } from '../lib/reservation';
 import type { MachineCapacity } from '../types';
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
 import { Dialog } from '@datum-cloud/datum-ui/dialog';
@@ -16,7 +16,6 @@ import { Form } from '@datum-cloud/datum-ui/form';
 import { ConformAdapter } from '@datum-cloud/datum-ui/form/adapters/conform';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { useQuery } from '@tanstack/react-query';
-import { TriangleAlert } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { z } from 'zod';
@@ -28,49 +27,68 @@ const releaseSchema = z.object({ project: z.string().optional() });
 /** What the dialog shows after a write the API refused because someone else changed the capacity first. */
 export const CHANGED = 'Changed by someone else. Reloaded.';
 
-// What a reservation does, true to Fleet's allocator: only the chosen project
-// can be given the server, and it is given it when that project creates a
-// Machine from an offering that sells the server's pool. The sentence holds
-// whether or not the project has such an offering; when it has none, an
-// amber line says so, with the Offerings tab narrowed to the pool one click
-// away (the offering itself when exactly one sells the pool).
-function Effect({ mode, capacity, label }: { mode: ReservationMode; capacity: CapacityTableRow; label: (name: string) => string }) {
+/** What a reservation lets the project do, in the operator's words. */
+export function reservationEffect(project: string | undefined, offering: string | undefined): string {
+  const who = project ?? 'the project you choose';
+  const only = `Only ${who} can use this server.`;
+  return offering ? `${only} It can create a Machine with class ${offering} straight away.` : only;
+}
+
+/** What a release takes away. Bound Machines keep their server. */
+export function releaseEffect(holder: string | undefined): string {
+  return `${holder ?? 'The project'} loses access to this server. Machines already running on it keep running.`;
+}
+
+// What a reservation does, true to Fleet's allocator and the reserved-only
+// offering rule: only the chosen project can be given the server, and the
+// offering the dialog makes sure of lets it create a Machine on it at once.
+// Release says what the holder loses. What the write adds besides the
+// reservation is one muted line.
+function Effect({ mode, step, holder, label }: { mode: ReservationMode; step: ReservedOfferingStep; holder?: string; label: (name: string) => string }) {
   const project = Form.useWatch<string>('project');
-  const { slug } = useParams();
-  const offerings = useMachineOfferings();
-  const assignments = useOfferingAssignments();
   if (mode === 'release') {
-    return <Text as="p" className="fleet-register-effect" data-testid="fleet-plugin-reserve-effect">Any project with an offering for this pool can use the server again.</Text>;
+    return <Text as="p" className="fleet-register-effect" data-testid="fleet-plugin-reserve-effect">{releaseEffect(holder && label(holder))}</Text>;
   }
-  const who = project ? `Only ${label(project)}` : 'Only this project';
-  const covered = project ? projectHasOfferingFor(capacity, project, offerings.data, assignments.data) : undefined;
-  // The one offering that sells the server, when there is one, opens directly; otherwise its pool's offerings.
-  const selling = offerings.data?.filter((o) => inOfferingPool(capacity, o));
-  const base = `/plugins/${slug}`;
-  const to = selling?.length === 1 ? offeringHref(base, selling[0].name) : capacity.pool ? offeringsForPoolHref(base, capacity.pool) : offeringHref(base);
+  const writes = stepWrites(step);
   return (
     <>
       <Text as="p" className="fleet-register-effect" data-testid="fleet-plugin-reserve-effect">
-        {who} can use the server. It takes the server when it creates a Machine from an offering for this pool.
+        {reservationEffect(project ? label(project) : undefined, stepOffering(step))}
       </Text>
-      {covered === false && (
-        <p className="fleet-reserve-warning" data-testid="fleet-plugin-reserve-no-offering">
-          <TriangleAlert size={14} aria-hidden="true" />
-          No active offering for {capacity.pool ?? 'this server'} is assigned to this project.{' '}
-          <Link className="fleet-link" to={to}>Offerings</Link>
-        </p>
-      )}
+      {writes && <Text as="p" textColor="muted" className="fleet-register-effect" data-testid="fleet-plugin-reserve-writes">{writes}</Text>}
     </>
   );
+}
+
+/** Why a reservation write failed, in one line that says what was and was not written. */
+export function reservationFailure(error: ReservationError, step: ReservedOfferingStep): string | undefined {
+  const reason = writeFailure(error.cause).reason;
+  if (error.stage === 'offering') {
+    if (step.kind === 'add-profiles') return `Could not add ${step.profiles.join(', ')} to ${step.offering.name}: ${reason}. Nothing was reserved.`;
+    return `Could not create offering ${stepOffering(step) ?? ''}: ${reason}. Nothing was reserved.`;
+  }
+  const done = error.offering && (error.offering.created ? `Created offering ${error.offering.name}` : `Added ${error.offering.added?.join(', ')} to ${error.offering.name}`);
+  if (error.conflict) return done ? `${done}; the reservation was not saved.` : undefined;
+  return done ? `${done}, but the reservation was not saved: ${reason}. Try again.` : reason;
 }
 
 const TITLE: Record<ReservationMode, string> = { reserve: 'Reserve', change: 'Change reservation of', release: 'Release reservation of' };
 const SUBMIT: Record<ReservationMode, string> = { reserve: 'Reserve', change: 'Save', release: 'Release' };
 
 /** What the page says once the write is done. */
-export function reservationResult(mode: ReservationMode, server: string, project: string | undefined): string {
+export function reservationResult(mode: ReservationMode, server: string, project: string | undefined, offering?: string): string {
   if (mode === 'release') return `Released the reservation of ${server}.`;
-  return mode === 'change' ? `${server} is now reserved for ${project}.` : `Reserved ${server} for ${project}.`;
+  const done = mode === 'change' ? `${server} is now reserved for ${project}.` : `Reserved ${server} for ${project}.`;
+  return offering ? `${done} It can create a Machine with class ${offering}.` : done;
+}
+
+/** Why the offering step keeps a reservation from being written, or undefined when it does not. */
+export function stepBlock(step: ReservedOfferingStep, reads: { offerings?: unknown; profiles?: unknown }): { reason: string; profiles?: boolean } | undefined {
+  if (reads.offerings) return { reason: `Offerings could not be read: ${readFailure(reads.offerings).reason}.` };
+  if (reads.profiles) return { reason: `Profiles could not be read: ${readFailure(reads.profiles).reason}.` };
+  if (step.kind === 'unknown') return { reason: 'Reading offerings…' };
+  if (step.kind === 'blocked') return { reason: step.reason, profiles: step.profiles };
+  return undefined;
 }
 
 type Reservation = Pick<MachineCapacity, 'reservedFor' | 'reservedForRef'>;
@@ -153,6 +171,15 @@ export function ReserveCapacityDialog({
   const choosing = mode !== 'release';
   const names = (projects.data ?? []).filter((name) => mode !== 'change' || name !== reservedFor);
   const reservation = useReserveCapacity();
+  const offerings = useMachineOfferings();
+  const profiles = useMachineProfiles();
+  const { slug } = useParams();
+  // The offering step reads the server as the live read saw it: its pool, labels and hardware.
+  const server = live.data ?? capacity;
+  const step = server ? reservedOfferingStep(server, offerings.data, profiles.data) : ({ kind: 'unknown' } as const);
+  const offeringBlock = choosing ? stepBlock(step, { offerings: offerings.error, profiles: profiles.error }) : undefined;
+  // Offerings and profiles have not answered yet: Save waits, and says nothing more.
+  const offeringsReading = choosing && step.kind === 'unknown' && !offerings.error && !profiles.error;
   const [changed, setChanged] = useState(false);
   const close = () => {
     reservation.reset();
@@ -160,27 +187,30 @@ export function ReserveCapacityDialog({
     onClose();
   };
   const listing = choosing && (projects.isPending || labels.pending);
-  const blocked = plan.blocked ?? (choosing && projects.error ? readFailure(projects.error).reason : undefined);
+  // What stops the choice; while offerings and profiles are read a project can already be chosen, but not saved.
+  const blocked = plan.blocked ?? (choosing && projects.error ? readFailure(projects.error).reason : undefined) ?? (offeringsReading ? undefined : offeringBlock?.reason);
+  const unsaveable = blocked ?? offeringBlock?.reason;
   // Throws rather than return without a write, so the dialog never closes as if it saved.
   const save = async (project?: string) => {
-    if (!capacity || !live.data?.resourceVersion || blocked) throw new Error(blocked ?? 'The server could not be read.');
+    if (!capacity || !live.data?.resourceVersion || unsaveable) throw new Error(unsaveable ?? 'The server could not be read.');
     setChanged(false);
+    let offering: string | undefined;
     try {
-      await reservation.mutateAsync({ capacity: { ...capacity, resourceVersion: live.data.resourceVersion }, project });
+      offering = (await reservation.mutateAsync({ capacity: { ...capacity, ...live.data, resourceVersion: live.data.resourceVersion }, project, step: choosing ? step : undefined }))?.name;
     } catch (error) {
-      if (error instanceof ApiError && error.status === 409) {
+      if (error instanceof ReservationError && error.conflict) {
         setChanged(true);
         void live.refetch();
       }
       throw error;
     }
-    onDone?.(reservationResult(mode, capacity.label, project && labels.label(project)));
+    onDone?.(reservationResult(mode, capacity.label, project && labels.label(project), offering));
     close();
   };
-  const failure = reservation.error && !changed ? writeFailure(reservation.error).reason : undefined;
+  const failure = reservation.error ? reservationFailure(reservation.error, step) : undefined;
   // The read's own failure is the alert; Save names nothing more.
   const readError = live.error ?? (choosing ? projects.error : null);
-  const notice = !readError && !live.isPending && plan.blocked;
+  const notice = !readError && !live.isPending && blocked;
   return (
     <ConformAdapter>
       <Dialog open={!!capacity} onOpenChange={(open) => !open && !reservation.isPending && close()}>
@@ -211,7 +241,10 @@ export function ReserveCapacityDialog({
                 )}
                 {(failure || readError || notice) && (
                   <Alert variant="destructive" data-testid="fleet-plugin-reserve-blocked">
-                    <AlertDescription>{failure ?? (readError ? readFailure(readError).reason : notice)}</AlertDescription>
+                    <AlertDescription>
+                      {failure ?? (readError ? readFailure(readError).reason : notice)}
+                      {!failure && !readError && !plan.blocked && offeringBlock?.profiles && <> <Link className="fleet-link" to={profilesHref(`/plugins/${slug}`)}>Add a profile</Link></>}
+                    </AlertDescription>
                   </Alert>
                 )}
                 {choosing && (
@@ -238,15 +271,15 @@ export function ReserveCapacityDialog({
                     {reservedFor && <Text textColor="muted" data-testid="fleet-plugin-reserve-current">Reserved for {labels.label(reservedFor)}</Text>}
                   </div>
                 )}
-                {capacity && <Effect mode={mode} capacity={capacity} label={labels.label} />}
+                {capacity && !(offeringBlock && !offeringsReading) && <Effect mode={mode} step={step} holder={reservedFor} label={labels.label} />}
               </div>
             </Dialog.Body>
             <Dialog.Footer className="border-t">
               <Form.Button type="quaternary" theme="outline" onClick={close} disableOnSubmit>
                 Cancel
               </Form.Button>
-              <Form.Submit type={mode === 'release' ? 'danger' : 'primary'} disabled={!!blocked || listing || reservation.isPending} loading={reservation.isPending}>
-                {live.isPending ? 'Reading…' : reservation.isPending ? 'Saving...' : SUBMIT[mode]}
+              <Form.Submit type={mode === 'release' ? 'danger' : 'primary'} disabled={!!unsaveable || listing || reservation.isPending} loading={reservation.isPending}>
+                {live.isPending || offeringsReading ? 'Reading…' : reservation.isPending ? 'Saving...' : SUBMIT[mode]}
               </Form.Submit>
             </Dialog.Footer>
           </Form.Root>
