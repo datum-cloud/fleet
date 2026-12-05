@@ -1,6 +1,7 @@
 import {
   formatConstraint,
   selectsBeyondPool,
+  selectorMatches,
   toMachineCapacity,
   toMachineOffering,
   toMachineProfile,
@@ -35,6 +36,7 @@ describe('toMachineCapacity', () => {
       namespace: 'fleet-provider',
       device: 'synthetic-device-central-01',
       pool: 'central-metal',
+      labels: { 'fleet.datumapis.com/capacity-pool': 'central-metal' },
       allocationPolicy: 'Enabled',
       cpu: '24 cores / 48 threads · amd64',
       memory: '128Gi',
@@ -162,6 +164,20 @@ describe('toMachineOffering', () => {
     expect(selectsBeyondPool({ selector: undefined })).toBe(false);
     expect(selectsBeyondPool({ selector: { matchLabels: { ...pool, rack: 'a' } } })).toBe(true);
     expect(selectsBeyondPool({ selector: { matchExpressions: [{ key: 'gpu', operator: 'Exists' }] } })).toBe(true);
+  });
+
+  it('matches labels against a whole selector: matchLabels and each matchExpressions operator', () => {
+    const pool = { 'fleet.datumapis.com/capacity-pool': 'p' };
+    const labels = { ...pool, rack: 'r1' };
+    expect(selectorMatches({ matchLabels: pool }, labels)).toBe(true);
+    expect(selectorMatches({ matchLabels: { ...pool, rack: 'r2' } }, labels)).toBe(false);
+    expect(selectorMatches({ matchExpressions: [{ key: 'rack', operator: 'In', values: ['r1', 'r3'] }] }, labels)).toBe(true);
+    expect(selectorMatches({ matchExpressions: [{ key: 'rack', operator: 'NotIn', values: ['r1'] }] }, labels)).toBe(false);
+    expect(selectorMatches({ matchExpressions: [{ key: 'gpu', operator: 'NotIn', values: ['a'] }] }, labels)).toBe(true);
+    expect(selectorMatches({ matchExpressions: [{ key: 'rack', operator: 'Exists' }] }, labels)).toBe(true);
+    expect(selectorMatches({ matchExpressions: [{ key: 'rack', operator: 'DoesNotExist' }] }, labels)).toBe(false);
+    expect(selectorMatches({ matchExpressions: [{ key: 'rack', operator: 'Gt', values: ['0'] }] }, labels)).toBe(false);
+    expect(selectorMatches(undefined, labels)).toBe(true);
   });
 });
 

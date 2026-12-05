@@ -16,6 +16,7 @@ import {
   useOfferingAssignments,
 } from '../lib/api';
 import { sortAssignments } from '../lib/offerings';
+import { readFailure } from '../lib/failure';
 import { useMachineAllocations } from '../lib/machines';
 import { useProjectLabels, withBinding } from '../lib/reservation';
 import { Button } from '@datum-cloud/datum-ui/button';
@@ -111,7 +112,7 @@ export default function MachineOfferingList() {
       )}
 
       {loaded && (
-        <OfferingTable offerings={shown} capacities={capacities} profiles={profiles} onAssign={setAssigning} onEdit={setEditing} onDelete={startDeleteOffering} />
+        <OfferingTable offerings={shown} capacities={allocations.isPending && capacity.data?.length ? undefined : capacities} profiles={profiles} bindingError={allocations.error ? readFailure(allocations.error).reason : undefined} onAssign={setAssigning} onEdit={setEditing} onDelete={startDeleteOffering} />
       )}
 
       {showAssignments && (

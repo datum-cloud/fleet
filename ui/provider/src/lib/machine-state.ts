@@ -9,10 +9,10 @@
 
 import { findCondition, type Condition } from '../../../shared/conditions';
 import type { Machine as RawMachine } from '../../../shared/fleet-api';
-import { selectsBeyondPool, type MachineCapacity, type MachineOffering, type MachineProfile, type OfferingAssignment } from '../types';
+import { type MachineCapacity, type MachineOffering, type MachineProfile, type OfferingAssignment } from '../types';
 import { projectRef, sameConsumer } from './capacity-state';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
-import { freeLabel, inOfferingPool, poolCounts, type PoolCounts } from './offerings';
+import { freeLabel, offeringPoolCounts, type PoolCounts } from './offerings';
 import { fitsAny } from './profile-fit';
 import { bindingPhase, type AllocationRecord } from './reservation';
 
@@ -92,8 +92,11 @@ export interface MachineStateInput {
   offerings?: MachineOffering[];
   /** The provider's MachineProfiles. */
   profiles?: MachineProfile[];
+  /** Joined to their allocations with withBinding(), as the Capacity tab shows them. */
   capacities?: MachineCapacity[];
   allocations?: AllocationRecord[];
+  /** Why the allocations could not be read, when they could not: free servers are then not counted. */
+  bindingError?: string;
   /** A provider read has not answered yet: nothing is guessed from the provider side. */
   loading?: boolean;
   /** How a bound server is named; the capacity's name by default. */
@@ -195,15 +198,14 @@ export function grantFor(
 }
 
 /**
- * The offering's pool as one project's request sees it, counted with
- * capacityRefusal(): a server reserved for the project is free for it, and
- * one that does not fit the Machine's profile is not. Undefined when the
- * offering selects more than the pool label, which the capacity list cannot
- * evaluate.
+ * The offering's servers as one project's request sees them, counted with
+ * capacityRefusal() over the offering's whole selector, as the Offerings tab
+ * counts them: a server reserved for the project is free for it, and one that
+ * does not fit the Machine's profile is not. Pass capacities joined to their
+ * allocations (withBinding), or a server being allocated counts as free.
  */
 export function poolFor(offering: MachineOffering, capacities: MachineCapacity[], project: string, fits?: (capacity: MachineCapacity) => boolean | undefined): PoolCounts | undefined {
-  if (!offering.capacityPool || !offering.capacityNamespace || selectsBeyondPool(offering)) return undefined;
-  return poolCounts(capacities.filter((c) => inOfferingPool(c, offering)), offering.capacityNamespace, offering.capacityPool, { project, fits });
+  return offeringPoolCounts(offering, capacities, { project, fits });
 }
 
 const WAITING_REASONS = new Set(['InsufficientCapacity']);
@@ -304,12 +306,14 @@ export function machineState(input: MachineStateInput): MachineState {
     const pool = offering && capacities ? poolFor(offering, capacities, project, fits) : undefined;
     const counts = pool ? (pool.total === 0 ? ' · no servers in pool' : ` · ${freeLabel(pool)}`) : '';
     let next: NextStep | undefined;
-    if (pool && pool.free === 0) {
+    if (pool && pool.free === 0 && !pool.unknown) {
       if (pool.total > 0) next = { text: `See servers in ${offering!.capacityPool}`, to: 'capacity', pool: offering!.capacityPool };
       // Registration writes capacity in the inventory namespace only; elsewhere nothing here can add a server.
       else if (offering!.capacityNamespace === INVENTORY_NAMESPACE) next = { text: 'Register a server', to: 'register' };
     }
-    const why = pool?.total === 0 ? `No server is registered in ${offering!.capacityPool}.` : pool && pool.reserved && !pool.free ? `Every otherwise free server in ${offering!.capacityPool} is reserved for another project.` : 'No free server fits the request.';
+    const why = pool?.total === 0 ? `No server is registered in ${offering!.capacityPool}.`
+      : pool && pool.unknown && !pool.free ? `Free servers in ${offering!.capacityPool} cannot be counted: allocations could not be read (${input.bindingError ?? 'more than one names a server'}).`
+        : pool && pool.reserved && !pool.free ? `Every otherwise free server in ${offering!.capacityPool} is reserved for another project.` : 'No free server fits the request.';
     return result({ kind: 'Waiting', label: `Waiting for capacity${counts}`, attention: 'unavailable', reason: why, pool, next });
   }
 

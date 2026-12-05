@@ -15,6 +15,7 @@ import { ineligibleReason, isServer } from './capacity-registration';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { useInventoryRead } from './inventory-read';
 import { allocationRecords, withBinding } from './reservation';
+import { inOfferingPool } from './offerings';
 import { discoveryProblem } from './device-discovery';
 import { readFailure } from './failure';
 
@@ -132,10 +133,10 @@ export function capacitiesByDevice(capacities: MachineCapacity[], allocations?: 
   return index;
 }
 
-/** The offerings whose capacity selector names this capacity's namespace and pool. */
-export function offeringsFor(capacity: Pick<MachineCapacity, 'namespace' | 'pool'>, offerings: MachineOffering[]): MachineOffering[] {
+/** The offerings whose capacity selector selects this capacity: its namespace and every label requirement. */
+export function offeringsFor(capacity: Pick<MachineCapacity, 'namespace' | 'pool' | 'labels'>, offerings: MachineOffering[]): MachineOffering[] {
   if (!capacity.pool) return [];
-  return offerings.filter(offering => offering.capacityNamespace === capacity.namespace && offering.capacityPool === capacity.pool);
+  return offerings.filter(offering => inOfferingPool(capacity, offering));
 }
 
 /**

@@ -4,7 +4,8 @@ import type { Machine as RawMachine } from '../../../shared/fleet-api';
 import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_INVENTORY_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from './fixtures';
 import { FIXTURE_ALLOCATIONS, FIXTURE_CONSUMER_PROJECTS, fixtureProjectMachines } from './machine-fixtures';
 import { grantFor, machineAllocation, machineState, poolFor, reasonWords, type MachineStateInput } from './machine-state';
-import type { AllocationRecord } from './reservation';
+import { withBinding, type AllocationRecord } from './reservation';
+import { offeringPoolCounts } from './offerings';
 import { toMachineCapacity, toMachineOffering, toMachineProfile, toOfferingAssignment, type MachineCapacity, type MachineOffering, type OfferingAssignment } from '../types';
 
 const PROJECT = 'example-project-a';
@@ -103,14 +104,31 @@ describe('machineState', () => {
   it('does not count a free server whose hardware does not fit the profile', () => {
     const profiles = [{ name: 'gp', cpu: '', memory: '', disks: 0, interfaces: 0, spec: { cpu: { architecture: 'amd64', cores: 64 }, memory: { capacity: '512Gi' } } }];
     const small = capacity('c-2', 'True', { hardware: { cpu: { architecture: 'amd64', cores: 24 }, memory: { capacity: '128Gi' } } });
-    expect(state(machine(waiting), { capacities: [small], profiles }).pool).toEqual({ total: 1, free: 0, reserved: 0 });
-    expect(state(machine(waiting), { capacities: [small] }).pool).toEqual({ total: 1, free: 1, reserved: 0 });
+    expect(state(machine(waiting), { capacities: [small], profiles }).pool).toEqual({ total: 1, free: 0, reserved: 0, unknown: 0 });
+    expect(state(machine(waiting), { capacities: [small] }).pool).toEqual({ total: 1, free: 1, reserved: 0, unknown: 0 });
   });
 
-  it('does not count a pool when the offering selects more than the pool label', () => {
-    const narrow = offering({ selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'pool-a', rack: 'r1' } } });
-    expect(state(machine(waiting), { offerings: [narrow] }).label).toBe('Waiting for capacity');
-    expect(poolFor(narrow, [capacity('c-1', 'True')], PROJECT)).toBeUndefined();
+  it('counts only the servers the offering selector selects, beyond the pool label, as Offerings does', () => {
+    const narrow = offering({ selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'pool-a' }, matchExpressions: [{ key: 'rack', operator: 'In', values: ['r1'] }] } });
+    const inRack = capacity('c-1', 'True', { labels: { 'fleet.datumapis.com/capacity-pool': 'pool-a', rack: 'r1' } });
+    const elsewhere = capacity('c-2', 'True', { labels: { 'fleet.datumapis.com/capacity-pool': 'pool-a', rack: 'r2' } });
+    expect(poolFor(narrow, [inRack, elsewhere], PROJECT)).toEqual({ total: 1, free: 1, reserved: 0, unknown: 0 });
+    expect(poolFor(narrow, [inRack, elsewhere], PROJECT)).toEqual(offeringPoolCounts(narrow, [inRack, elsewhere], { project: PROJECT }));
+    expect(state(machine(waiting), { offerings: [narrow], capacities: [elsewhere] }).label).toBe('Waiting for capacity · no servers in pool');
+  });
+
+  it('never counts a server free while its allocation binding is unknown, and says why', () => {
+    const unread = withBinding(capacity('c-1', 'True'), undefined);
+    const s = state(machine(waiting), { capacities: [unread], bindingError: 'Permission denied (403)' });
+    expect(s).toMatchObject({ kind: 'Waiting', label: 'Waiting for capacity · ? free of 1', pool: { free: 0, unknown: 1 } });
+    expect(s.reason).toBe('Free servers in pool-a cannot be counted: allocations could not be read (Permission denied (403)).');
+    expect(s.next).toBeUndefined();
+  });
+
+  it('counts a server named by a Pending allocation as taken, as the Capacity tab shows it Allocating', () => {
+    const pending = { ...allocation({ phase: '', machine: 'other', capacity: 'c-1' }) };
+    const bound = withBinding(capacity('c-1', 'True'), [pending]);
+    expect(state(machine(waiting), { capacities: [bound] }).pool).toEqual({ total: 1, free: 0, reserved: 0, unknown: 0 });
   });
 
   it('treats an accepted Machine with no Bound reason yet as waiting', () => {

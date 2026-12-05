@@ -7,7 +7,6 @@ import { capacityHref, customerProjectHref, machineHref, machinesHref, offeringH
 import { applicableAssignments, grantFor, MACHINE_REASON, reasonWords, type NextStep } from '../lib/machine-state';
 import { shortAge, type MachineRow, type MachinesView, type ServerRef } from '../lib/machines';
 import { assignmentStatus, projectHasOfferingFor } from '../lib/offerings';
-import { withBinding } from '../lib/reservation';
 import type { MachineCapacity } from '../types';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@datum-cloud/datum-ui/table';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
@@ -178,7 +177,8 @@ interface HeldServer {
 /** The servers reserved for the project or bound to its Machines. */
 function heldServers(view: MachinesView, project: string): HeldServer[] {
   const byKey = new Map<string, HeldServer>();
-  const stateOf = (capacity?: MachineCapacity) => capacity && capacityState(withBinding(capacity, view.allocations), { projectLabel: view.projectLabel });
+  // view.capacities are already joined to their allocations.
+  const stateOf = (capacity?: MachineCapacity) => capacity && capacityState(capacity, { projectLabel: view.projectLabel });
   for (const capacity of view.capacities ?? []) {
     if (!isReservedFor(capacity, project)) continue;
     const key = `${capacity.namespace ?? ''}/${capacity.name}`;

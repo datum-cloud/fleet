@@ -7,6 +7,7 @@ import { fitsAny } from './profile-fit';
 import {
   CAPACITY_POOL_LABEL,
   DISPLAY_NAME_ANNOTATION,
+  selectorMatches,
   selectsBeyondPool,
   type Audience,
   type AssignmentState,
@@ -273,11 +274,22 @@ export interface PoolCounts {
   free: number;
   /** Otherwise free, but reserved for another consumer. */
   reserved: number;
+  /** Otherwise free, but allocations could not be read: a Pending one may name them. */
+  unknown: number;
 }
 
-/** Whether the capacity is in the namespace and pool an offering's selector names. */
-export function inOfferingPool(capacity: Pick<MachineCapacity, 'namespace' | 'pool'>, offering: Pick<MachineOffering, 'capacityNamespace' | 'capacityPool'>): boolean {
-  return !!offering.capacityPool && capacity.namespace === offering.capacityNamespace && capacity.pool === offering.capacityPool;
+/**
+ * Whether the capacity is one an offering's selector selects: its namespace,
+ * and every label requirement of the selector, not only the pool label. A
+ * capacity without its labels read is matched on its pool label alone.
+ */
+export function inOfferingPool(
+  capacity: Pick<MachineCapacity, 'namespace' | 'pool' | 'labels'>,
+  offering: Pick<MachineOffering, 'capacityNamespace' | 'capacityPool' | 'selector'>
+): boolean {
+  if (!offering.capacityPool || capacity.namespace !== offering.capacityNamespace) return false;
+  const labels = capacity.labels ?? (capacity.pool ? { [CAPACITY_POOL_LABEL]: capacity.pool } : {});
+  return selectorMatches(offering.selector ?? { matchLabels: { [CAPACITY_POOL_LABEL]: offering.capacityPool } }, labels);
 }
 
 /**
@@ -292,7 +304,7 @@ export function poolCounts(
   pool: string,
   request: { project?: string; fits?: (capacity: MachineCapacity) => boolean | undefined } = {}
 ): PoolCounts {
-  const counts = { total: 0, free: 0, reserved: 0 };
+  const counts = { total: 0, free: 0, reserved: 0, unknown: 0 };
   for (const capacity of capacities) {
     if (capacity.namespace !== namespace || capacity.pool !== pool) continue;
     counts.total += 1;
@@ -300,13 +312,33 @@ export function poolCounts(
     const refusal = capacityRefusal(capacity, { project: request.project, fits });
     if (!refusal) counts.free += 1;
     else if (refusal === 'reserved' && fits !== false) counts.reserved += 1;
+    else if (refusal === 'binding-unknown') counts.unknown += 1;
   }
   return counts;
 }
 
-/** "1 free of 8", or "1 free · 1 reserved of 8": a reserved server is never counted free. */
+/**
+ * The servers an offering sells, counted for one request: the capacity its
+ * whole selector selects, so the Offerings and Machines tabs count the same
+ * servers. Undefined when the offering names no pool.
+ */
+export function offeringPoolCounts(
+  offering: Pick<MachineOffering, 'capacityNamespace' | 'capacityPool' | 'selector'>,
+  capacities: MachineCapacity[],
+  request: { project?: string; fits?: (capacity: MachineCapacity) => boolean | undefined } = {}
+): PoolCounts | undefined {
+  if (!offering.capacityPool || !offering.capacityNamespace) return undefined;
+  return poolCounts(capacities.filter((c) => inOfferingPool(c, offering)), offering.capacityNamespace, offering.capacityPool, request);
+}
+
+/**
+ * "1 free of 8", or "1 free · 1 reserved of 8": a reserved server is never
+ * counted free. "? free of 8" when a server could be free but allocations
+ * could not be read.
+ */
 export function freeLabel(counts: PoolCounts): string {
-  return counts.reserved ? `${counts.free} free · ${counts.reserved} reserved of ${counts.total}` : `${counts.free} free of ${counts.total}`;
+  const free = counts.unknown ? '?' : String(counts.free);
+  return counts.reserved ? `${free} free · ${counts.reserved} reserved of ${counts.total}` : `${free} free of ${counts.total}`;
 }
 
 /** Whether a server fits one of the offering's profiles; undefined when custom profiles or an unread profile make that unknowable. */
@@ -316,20 +348,23 @@ export function offeringFit(offering: Pick<MachineOffering, 'allowedProfiles' | 
 
 /**
  * Whether a project holds an Active assignment of an offering that sells
- * this capacity's namespace and pool, as Fleet grants acquisition. Undefined
- * when that cannot be told: offerings or assignments unread, or an offering
- * of the pool whose selector narrows by more than the pool label.
+ * this capacity, by the offering's whole selector, as Fleet grants
+ * acquisition. Undefined when that cannot be told: offerings or assignments
+ * unread, or a capacity without its labels and an offering of its pool whose
+ * selector narrows by more than the pool label.
  */
 export function projectHasOfferingFor(
-  capacity: Pick<MachineCapacity, 'namespace' | 'pool'>,
+  capacity: Pick<MachineCapacity, 'namespace' | 'pool' | 'labels'>,
   project: string,
   offerings: MachineOffering[] | undefined,
   assignments: OfferingAssignment[] | undefined
 ): boolean | undefined {
   if (!offerings || !assignments) return undefined;
   if (!capacity.pool) return false;
-  const selling = offerings.filter((o) => o.capacityNamespace === capacity.namespace && o.capacityPool === capacity.pool);
+  const selling = offerings.filter((o) => inOfferingPool(capacity, o));
   const granted = selling.some((o) => assignments.some((a) => a.offering === o.name && a.state === 'Active' && !a.grantsNothing && (a.audience.kind === 'all' || a.audience.project === project)));
   if (granted) return true;
-  return selling.some(selectsBeyondPool) ? undefined : false;
+  // Without its labels, a capacity cannot be matched against a selector that narrows beyond the pool.
+  const unmatched = !capacity.labels && offerings.some((o) => o.capacityNamespace === capacity.namespace && o.capacityPool === capacity.pool && selectsBeyondPool(o));
+  return unmatched ? undefined : false;
 }

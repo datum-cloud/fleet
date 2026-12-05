@@ -2,7 +2,7 @@ import { Button } from '@datum-cloud/datum-ui/button';
 import { DeleteButton } from './delete-dialog';
 import { SEARCH_MIN_ROWS } from './fleet-page';
 import { collidingLabels, distinctLabel } from '../lib/display-names';
-import { accessLabel, freeLabel, offeringFit, offeringProfilesLabel, poolCounts } from '../lib/offerings';
+import { accessLabel, freeLabel, offeringFit, offeringPoolCounts, offeringProfilesLabel } from '../lib/offerings';
 import { selectsBeyondPool, type MachineCapacity, type MachineOffering, type MachineProfile } from '../types';
 import { DataTable, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
@@ -46,7 +46,7 @@ export type ProfileSpecs = Map<string, MachineProfile['spec']> | undefined;
 // capacity, counted by the allocator's rule for the offering's profiles,
 // linked to the Capacity tab filtered to that pool. Amber when nothing in
 // the pool is free, "?" when capacity cannot be read.
-function PoolCell({ offering, capacities, profiles }: { offering: MachineOffering; capacities: OfferingCapacities; profiles: ProfileSpecs }) {
+function PoolCell({ offering, capacities, profiles, bindingError }: { offering: MachineOffering; capacities: OfferingCapacities; profiles: ProfileSpecs; bindingError?: string }) {
   const { slug } = useParams();
   const { capacityNamespace: namespace, capacityPool: pool } = offering;
   if (!pool || !namespace) {
@@ -58,12 +58,16 @@ function PoolCell({ offering, capacities, profiles }: { offering: MachineOfferin
       <Muted>—</Muted>
     );
   }
-  const counts = Array.isArray(capacities) ? poolCounts(capacities, namespace, pool, { fits: offeringFit(offering, profiles) }) : undefined;
+  // The offering's whole selector picks the servers, as the Machines tab counts them.
+  const counts = Array.isArray(capacities) ? offeringPoolCounts(offering, capacities, { fits: offeringFit(offering, profiles) }) : undefined;
   const text = capacities === 'unknown' ? '?' : counts ? freeLabel(counts) : undefined;
+  const narrowed = selectsBeyondPool(offering) ? ' that its selector selects' : '';
   const title = capacities === 'unknown'
     ? `Capacity in ${namespace} could not be read`
-    : counts ? `${counts.free} free, ${counts.reserved} reserved for one project, of ${counts.total} in ${pool} (${namespace})` : undefined;
-  const attention = capacities === 'unknown' || (counts && counts.free === 0) ? 'unavailable' : undefined;
+    : counts?.unknown && !counts.free
+      ? `Free servers cannot be counted: allocations could not be read (${bindingError ?? 'more than one names a server'}). ${counts.total} in ${pool}${narrowed}.`
+      : counts ? `${counts.free} free, ${counts.reserved} reserved for one project, of ${counts.total} in ${pool}${narrowed} (${namespace})` : undefined;
+  const attention = capacities === 'unknown' || (counts && (counts.free === 0 || counts.unknown > 0)) ? 'unavailable' : undefined;
   return (
     <Tooltip message={title} hidden={!title}>
       <Link className="fleet-link" to={`/plugins/${slug}?${new URLSearchParams({ namespace, pool })}`} aria-label={title ? `${pool}: ${title}` : pool}>
@@ -83,9 +87,9 @@ function matchesSearch(offering: ShownOffering, search: string): boolean {
     .includes(needle);
 }
 
-const columnsFor = (capacities: OfferingCapacities, profiles: ProfileSpecs): OfferingColumn[] => [
+const columnsFor = (capacities: OfferingCapacities, profiles: ProfileSpecs, bindingError?: string): OfferingColumn[] => [
   { id: 'name', accessorKey: 'shown', header: 'Name', cell: ({ row }) => <NameCell offering={row.original} /> },
-  { id: 'capacity', header: 'Capacity', cell: ({ row }) => <PoolCell offering={row.original} capacities={capacities} profiles={profiles} /> },
+  { id: 'capacity', header: 'Capacity', cell: ({ row }) => <PoolCell offering={row.original} capacities={capacities} profiles={profiles} bindingError={bindingError} /> },
   { id: 'profiles', header: 'Profiles', cell: ({ row }) => <Muted>{offeringProfilesLabel(row.original)}</Muted> },
   { id: 'access', header: 'Access', cell: ({ row }) => <Muted>{accessLabel(row.original)}</Muted> },
 ];
@@ -94,6 +98,7 @@ export function OfferingTable({
   offerings,
   capacities,
   profiles,
+  bindingError,
   onAssign,
   onEdit,
   onDelete,
@@ -101,13 +106,15 @@ export function OfferingTable({
   offerings: ShownOffering[];
   capacities: OfferingCapacities;
   profiles?: ProfileSpecs;
+  /** Why allocations could not be read, when they could not. */
+  bindingError?: string;
   onAssign: (offering: ShownOffering) => void;
   onEdit: (offering: ShownOffering) => void;
   onDelete: (offering: ShownOffering) => void;
 }) {
   const columns = useMemo<OfferingColumn[]>(
     () => [
-      ...columnsFor(capacities, profiles),
+      ...columnsFor(capacities, profiles, bindingError),
       {
         id: 'actions',
         header: '',
@@ -124,7 +131,7 @@ export function OfferingTable({
         ),
       },
     ],
-    [capacities, profiles, onAssign, onEdit, onDelete]
+    [capacities, profiles, bindingError, onAssign, onEdit, onDelete]
   );
 
   return (

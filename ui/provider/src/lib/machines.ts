@@ -10,7 +10,8 @@ import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, listAllPages, useMachineCapaciti
 import { capacityLabel } from './display-names';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { machineState, type MachineState } from './machine-state';
-import { allocationRecords, customerProjects, useCapacityDevices, useProjectLabels, type AllocationRecord } from './reservation';
+import { allocationRecords, customerProjects, useCapacityDevices, useProjectLabels, withBinding, type AllocationRecord } from './reservation';
+import { readFailure } from './failure';
 import type { MachineCapacity, MachineOffering, OfferingAssignment } from '../types';
 import { skipToken, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { useMemo } from 'react';
@@ -61,14 +62,23 @@ export async function fetchConsumerMachines(): Promise<ProjectMachines[]> {
 /** At most this many consumer projects are read at once. */
 export const CONSUMER_READS = 6;
 
-/** Maps in order with at most `limit` calls in flight; the first rejection rejects the whole. */
+/**
+ * Maps in order with at most `limit` calls in flight. The first rejection
+ * rejects the whole and stops the workers: no item after it is started.
+ */
 export async function mapLimited<T, R>(items: T[], limit: number, map: (item: T) => Promise<R>): Promise<R[]> {
   const results = new Array<R>(items.length);
   let next = 0;
+  let failed = false;
   const worker = async () => {
-    while (next < items.length) {
+    while (!failed && next < items.length) {
       const index = next++;
-      results[index] = await map(items[index]);
+      try {
+        results[index] = await map(items[index]);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
@@ -149,6 +159,7 @@ export interface MachinesView {
   projectLabel: (name: string) => string;
   offerings?: MachineOffering[];
   assignments?: OfferingAssignment[];
+  /** Joined to their allocations (withBinding); undefined until both are read. */
   capacities?: MachineCapacity[];
   allocations?: AllocationRecord[];
   /** A server by its capacity, or by the allocation naming it when the capacity is not listed. */
@@ -166,6 +177,14 @@ export function useMachinesView(): MachinesView {
   const { devices } = useCapacityDevices(!!capacities.data?.some((c) => c.device && c.namespace === INVENTORY_NAMESPACE));
   const projects = machines.data;
   const projectLabel = useProjectLabels(projects?.map((p) => p.project) ?? []);
+  // Joined to their allocations as the Capacity and Offerings tabs join them,
+  // so a server being allocated is not free here either. Not before the
+  // allocations answer: until then nothing is counted.
+  const bound = useMemo(
+    () => (allocations.isPending ? undefined : capacities.data?.map((capacity) => withBinding(capacity, allocations.data))),
+    [capacities.data, allocations.data, allocations.isPending]
+  );
+  const bindingError = allocations.error ? readFailure(allocations.error).reason : undefined;
 
   const serverFor = useMemo(
     () =>
@@ -192,8 +211,9 @@ export function useMachinesView(): MachinesView {
           assignments: assignments.data,
           offerings: offerings.data,
           profiles: profiles.data,
-          capacities: capacities.data,
+          capacities: bound,
           allocations: allocations.data,
+          bindingError,
           loading: offerings.isPending || assignments.isPending || profiles.isPending || capacities.isPending || allocations.isPending,
           serverLabel: (capacity, allocation) => serverFor(capacity, allocation).label,
         });
@@ -216,7 +236,7 @@ export function useMachinesView(): MachinesView {
         };
       });
     });
-  }, [projects, projectLabel, assignments.data, offerings.data, profiles.data, capacities.data, allocations.data, offerings.isPending, assignments.isPending, profiles.isPending, capacities.isPending, allocations.isPending, devices, serverFor]);
+  }, [projects, projectLabel, assignments.data, offerings.data, profiles.data, bound, bindingError, allocations.data, offerings.isPending, assignments.isPending, profiles.isPending, capacities.isPending, allocations.isPending, devices, serverFor]);
 
   return {
     isLoading: machines.isLoading,
@@ -229,7 +249,7 @@ export function useMachinesView(): MachinesView {
     projectLabel,
     offerings: offerings.data,
     assignments: assignments.data,
-    capacities: capacities.data,
+    capacities: bound,
     allocations: allocations.data,
     serverFor,
   };

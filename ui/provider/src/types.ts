@@ -39,6 +39,8 @@ export interface MachineCapacity {
   /** The backing Device's record name, in the capacity's namespace. */
   device?: string;
   pool?: string;
+  /** The capacity's labels, which an offering's selector is matched against. */
+  labels?: Record<string, string>;
   allocationPolicy: string;
   /** The Device incarnation the capacity was registered for. */
   deviceUID?: string;
@@ -96,6 +98,7 @@ export function toMachineCapacity(raw: RawMachineCapacity): MachineCapacity {
     namespace: raw.metadata.namespace,
     device: raw.spec.deviceRef?.name || undefined,
     pool: raw.metadata.labels?.[CAPACITY_POOL_LABEL],
+    labels: raw.metadata.labels ?? {},
     allocationPolicy: raw.spec.allocationPolicy ?? 'Disabled',
     deviceUID: raw.metadata.annotations?.['fleet.datumapis.com/registration-device-uid'],
     ...(raw.spec.reservedFor && {
@@ -178,6 +181,27 @@ export function toMachineOffering(raw: RawMachineOffering): MachineOffering {
 export function selectsBeyondPool(offering: Pick<MachineOffering, 'selector'>): boolean {
   const { matchLabels = {}, matchExpressions = [] } = offering.selector ?? {};
   return matchExpressions.length > 0 || Object.keys(matchLabels).some((key) => key !== CAPACITY_POOL_LABEL);
+}
+
+/**
+ * Whether labels satisfy a Kubernetes label selector: every matchLabels pair
+ * and every matchExpressions requirement (In, NotIn, Exists, DoesNotExist).
+ * An operator this does not know matches nothing, as the API server would
+ * refuse it.
+ */
+export function selectorMatches(selector: LabelSelector | undefined, labels: Record<string, string>): boolean {
+  const { matchLabels = {}, matchExpressions = [] } = selector ?? {};
+  if (Object.entries(matchLabels).some(([key, value]) => labels[key] !== value)) return false;
+  return matchExpressions.every(({ key, operator, values = [] }) => {
+    const has = Object.prototype.hasOwnProperty.call(labels, key);
+    switch (operator) {
+      case 'In': return has && values.includes(labels[key]);
+      case 'NotIn': return !has || !values.includes(labels[key]);
+      case 'Exists': return has;
+      case 'DoesNotExist': return !has;
+      default: return false;
+    }
+  });
 }
 
 // ---- MachineOfferingAssignment ----

@@ -59,6 +59,7 @@ function respond({ failDelete }: { failDelete?: string } = {}) {
     if (init?.method && init.method !== 'GET') return data({});
     if (url.includes('/machineofferingassignments?')) return data({ items: LISTED });
     if (url.includes('/serviceconsumers?')) return data({ items: [consumer(PROJECT), consumer(OTHER)] });
+    if (url.includes('/machineallocations?')) return data({ items: [] });
     if (url.endsWith(`/projects/${PROJECT}`)) return data({ metadata: { name: PROJECT, annotations: { 'kubernetes.io/display-name': 'Edge' } }, spec: { ownerRef: { kind: 'Organization', name: 'org-1' } } });
     if (url.endsWith('/organizations/org-1')) return data({ metadata: { name: 'org-1', annotations: { 'kubernetes.io/display-name': 'Example Org' } } });
     return Response.json({ error: 'forbidden' }, { status: 403 });
@@ -138,8 +139,9 @@ describe('MachineOfferingList', () => {
     expect(screen.getByTestId('fleet-plugin-offering-empty')).toBeInTheDocument();
   });
 
-  it('lists offerings by display name with capacity, profiles and access', () => {
+  it('lists offerings by display name with capacity, profiles and access', async () => {
     renderPage();
+    await screen.findByRole('link', { name: /^central-metal: 1 free/ });
     const tr = offeringRow();
     expect(within(tr).getByText('general-purpose-24c-128g')).toBeInTheDocument();
     expect(within(tr).getByText('Power on/off')).toBeInTheDocument();
@@ -150,12 +152,29 @@ describe('MachineOfferingList', () => {
     expect(pool).toHaveAttribute('href', '/plugins/metal-datumapis-com?namespace=fleet-provider&pool=central-metal');
   });
 
-  it('counts only servers whose hardware fits a profile the offering allows', () => {
+  it('counts only servers whose hardware fits a profile the offering allows', async () => {
     const big = { ...PROFILES[1], name: 'compute-32c-256g' };
     mockQuery(api.useMachineOfferings, { data: [{ ...OFFERINGS[0], allowedProfiles: ['compute-32c-256g'] }] });
     mockQuery(api.useMachineProfiles, { data: [big] });
     renderPage();
-    expect(within(offeringRow()).getByRole('link', { name: /^central-metal: / })).toHaveTextContent('central-metal · 0 free of 8');
+    expect(await within(offeringRow()).findByRole('link', { name: /^central-metal: 0 free/ })).toHaveTextContent('central-metal · 0 free of 8');
+  });
+
+  it('reads ? free with the reason when allocations cannot be read, never counting servers free', async () => {
+    respond();
+    const base = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (input, init) => (String(input).includes('/machineallocations?') ? Response.json({ error: 'forbidden' }, { status: 403 }) : base(input, init)));
+    renderPage();
+    const pool = await screen.findByRole('link', { name: /^central-metal: Free servers cannot be counted: allocations could not be read \(Permission denied \(403\)\)/ });
+    expect(pool).toHaveTextContent('central-metal · ? free · 1 reserved of 8');
+  });
+
+  it('counts only the servers an offering selector selects, beyond the pool label', async () => {
+    const narrow = { ...OFFERINGS[0], selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'central-metal', rack: 'r1' } } };
+    mockQuery(api.useMachineOfferings, { data: [narrow] });
+    mockQuery(api.useMachineCapacities, { data: CAPACITIES.map((c) => (c.name === 'central1-baremetal-01' ? { ...c, labels: { ...c.labels, rack: 'r1' } } : c)) });
+    renderPage();
+    expect(await within(offeringRow()).findByRole('link', { name: /^central-metal: 1 free, 0 reserved for one project, of 1 in central-metal that its selector selects/ })).toHaveTextContent('central-metal · 1 free of 1');
   });
 
   it('reads ? for pool counts when capacity cannot be read, never 0', () => {
@@ -212,6 +231,9 @@ describe('MachineOfferingList', () => {
   it('creates an offering from the chosen profiles and pool', async () => {
     mockQuery(api.useMachineOfferings, { data: [] });
     renderPage();
+    // Counted once the allocations answer: never free while they are unread.
+    await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).includes('/machineallocations?'))).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 0));
     fireEvent.click(screen.getByRole('button', { name: /Create offering/ }));
     const form = await screen.findByTestId('fleet-plugin-offering-form');
     fireEvent.change(form.querySelector('input[name="name"]') as HTMLInputElement, { target: { value: 'compute-metal' } });

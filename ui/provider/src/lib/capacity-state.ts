@@ -172,7 +172,7 @@ function holderOf(available?: CapacityConditionInput): string | undefined {
 }
 
 /** Why a server cannot be given to a request, or undefined when it can. */
-export type CapacityRefusal = 'bound' | 'deleting' | 'disabled' | 'not-available' | 'reserved' | 'profile';
+export type CapacityRefusal = 'bound' | 'deleting' | 'disabled' | 'not-available' | 'reserved' | 'profile' | 'binding-unknown';
 
 export interface CapacityRequest {
   /** The consumer project asking. Without one, any reservation refuses. */
@@ -196,6 +196,9 @@ export function isReservedFor(capacity: Pick<CapacityStateInput, 'reservedFor' |
  * else, and, when the caller can tell, hardware that fits the profile. Pool
  * and offering selection are the caller's: it passes only capacity in the
  * pool. A drive the cleaning policy does not cover is not visible here.
+ * A server that passes every check while its allocations could not be read
+ * is refused as 'binding-unknown': a Pending allocation may name it, so it
+ * is never counted free.
  */
 export function capacityRefusal(capacity: CapacityStateInput, request: CapacityRequest = {}): CapacityRefusal | undefined {
   if (capacity.machine || capacity.machinePhase) return 'bound';
@@ -204,6 +207,7 @@ export function capacityRefusal(capacity: CapacityStateInput, request: CapacityR
   if (capacity.available?.state !== 'True') return 'not-available';
   if ((capacity.reservedForRef || capacity.reservedFor) && !(request.project && isReservedFor(capacity, request.project))) return 'reserved';
   if (request.fits === false) return 'profile';
+  if (capacity.bindingUnknown) return 'binding-unknown';
   return undefined;
 }
 

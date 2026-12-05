@@ -3,7 +3,7 @@ import CapacityList from './capacity-list';
 import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_INVENTORY_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from '../lib/fixtures';
 import { inventoryFixture } from '../lib/inventory-fixtures';
 import { FIXTURE_ALLOCATIONS, FIXTURE_CONSUMER_PROJECTS, fixtureProjectLabel, fixtureProjectMachines } from '../lib/machine-fixtures';
-import { fetchConsumerMachines, machinesCount } from '../lib/machines';
+import { fetchConsumerMachines, machinesCount, mapLimited } from '../lib/machines';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
@@ -132,6 +132,25 @@ describe('fetchConsumerMachines', () => {
     const read = await fetchConsumerMachines();
     expect(read.map((p) => p.project).sort()).toEqual([...projects].sort());
     expect(most).toBe(6);
+  });
+});
+
+describe('mapLimited', () => {
+  it('stops starting items once one rejects', async () => {
+    const started: number[] = [];
+    const read = mapLimited([0, 1, 2, 3, 4, 5], 2, async (item) => {
+      started.push(item);
+      await new Promise((resolve) => setTimeout(resolve, item === 0 ? 1 : 5));
+      if (item === 0) throw new Error('expired');
+      return item;
+    });
+    await expect(read).rejects.toThrow('expired');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(started).toEqual([0, 1]);
+  });
+
+  it('keeps the input order', async () => {
+    expect(await mapLimited([3, 1, 2], 2, async (item) => { await new Promise((resolve) => setTimeout(resolve, item)); return item * 10; })).toEqual([30, 10, 20]);
   });
 });
 
