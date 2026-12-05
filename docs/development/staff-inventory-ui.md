@@ -1631,16 +1631,22 @@ the signed-in staff member, into the customer project:
 
 - It waits, at most 30 seconds, for the offering's `status.reservations` to
   show the class published in the project.
-- It creates one Machine in namespace `default`, named from the server's
-  display name as a DNS label, with the reserved-only class, the first
+- It creates one Machine in namespace `default`, named as a DNS label from
+  the server's records alone (its Device's display name, else the capacity's
+  name) so that two flows for one server choose the same name and the API's
+  409 stops the second, with the reserved-only class, the first
   profile the offering allows that the server fits, and a Location. Fleet's
   allocator does not pick servers by location, so any Location of the project
   serves: its only usable one (not deleting, not Ready False), or the one the
-  operator chooses in a select shown only when there are several.
+  operator chooses in a select shown only when there are several; Reserve
+  waits for that read before it can be saved.
 - A Machine bound to the server, or unbound Machines of the class at least as
   many as the project's free reserved servers in the pool, counts as already
-  there. A Machine of the same name and class counts as created; one of
-  another class moves the name to a five-character suffix.
+  there. This is checked before the wait, again right before the create, and
+  again after a 409. A Machine that merely has the chosen name is never
+  taken for this server's: the name moves to a five-character suffix from the
+  server's resource name. Leaving the page during the wait stops the step
+  before any write.
 
 The result line says "Reserved <server> for <project> and created Machine
 <name>." If the Machine cannot be created (denied, class not published in

@@ -3,7 +3,7 @@ import { keepOpen } from './offering-dialog';
 import { displayLabel } from '../lib/display-names';
 import { useProjectLocations, type ProjectLocation } from '../lib/machines';
 import { useProjectLabels } from '../lib/reservation';
-import { machineFailure, machineResult, useCreateReservedMachine, usableLocations, type MachineTarget } from '../lib/reserved-machine';
+import { machineFailure, machineResult, noLocation, useCreateReservedMachine, usableLocations, type MachineTarget } from '../lib/reserved-machine';
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
 import { Dialog } from '@datum-cloud/datum-ui/dialog';
 import { Form } from '@datum-cloud/datum-ui/form';
@@ -25,14 +25,15 @@ function locationSchema(needed: { current: boolean }) {
  * The project's Locations a new Machine may name, and the one to use without
  * asking: the only one, or none while they are read or when there are several.
  */
-export function useMachineLocations(project: string | undefined): { usable: ProjectLocation[]; only?: string; choose: boolean; none: boolean; settled: boolean } {
+export function useMachineLocations(project: string | undefined): { usable: ProjectLocation[]; only?: string; choose: boolean; none?: string; settled: boolean } {
   const read = useProjectLocations(project);
   const usable = useMemo(() => usableLocations(read.data ?? []), [read.data]);
   return {
     usable,
     only: usable.length === 1 ? usable[0].metadata.name : undefined,
     choose: usable.length > 1,
-    none: !!read.data && usable.length === 0,
+    /** Why none can be used: the project has none, or none is ready. */
+    none: read.data && usable.length === 0 ? noLocation(read.data) : undefined,
     settled: !!project && !read.isPending,
   };
 }
@@ -77,8 +78,11 @@ export function CreateMachineDialog({
   const needed = useRef(false);
   needed.current = locations.choose;
   const schema = useMemo(() => locationSchema(needed), []);
+  // Make usable continues here on its own once the Location needs no choice; once per opening.
+  const started = useRef<string | undefined>(undefined);
   const close = () => {
     create.reset();
+    started.current = undefined;
     onClose();
   };
   const run = async (location?: string) => {
@@ -87,15 +91,13 @@ export function CreateMachineDialog({
     onDone?.(machineResult(outcome, target.label, projectLabel, false));
     close();
   };
-  // Make usable continues here on its own once the Location needs no choice.
-  const started = useRef<string | undefined>(undefined);
   const key = target && `${target.project}/${target.capacity.namespace}/${target.capacity.name}`;
   useEffect(() => {
     if (!auto || !key || started.current === key || !locations.settled || locations.choose || locations.none) return;
     started.current = key;
     run().catch(keepOpen);
   });
-  const blocked = locations.none ? 'The project has no Location.' : undefined;
+  const blocked = locations.none ? `${locations.none[0].toUpperCase()}${locations.none.slice(1)}.` : undefined;
   const failure = create.error ? `Could not create the Machine: ${machineFailure(create.error)}.` : blocked;
   return (
     <ConformAdapter>

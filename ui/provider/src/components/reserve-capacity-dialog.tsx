@@ -204,6 +204,8 @@ export function ReserveCapacityDialog({
   const schema = useMemo(() => chooseSchema(locationNeeded), []);
   const machine = useCreateReservedMachine();
   const writing = reservation.isPending || machine.isPending;
+  // Save waits for the chosen project's Locations, so a project with several always shows the choice first.
+  const locationsReading = mode === 'reserve' && !!chosen && !places.settled;
   const close = () => {
     reservation.reset();
     machine.reset();
@@ -237,12 +239,16 @@ export function ReserveCapacityDialog({
       // The reservation stands whatever happens next: a failed Machine is said, never rolled back.
       const profile = stepProfile(step, profiles.data, written.hardware);
       const target: MachineTarget = { project, capacity: { name: written.name, namespace: written.namespace, pool: written.pool, labels: written.labels }, label: capacity.label, offering, profile: profile ?? '' };
+      let said: string;
+      let retry: MachineTarget | undefined;
       try {
         if (!profile) throw new MachineStepError('no profile the offering allows fits the server');
-        onDone?.(machineResult(await machine.mutateAsync({ target, location: location || places.only }), capacity.label, who, true));
+        said = machineResult(await machine.mutateAsync({ target, location: location || places.only }), capacity.label, who, true);
       } catch (error) {
-        onDone?.(machineFailedAfterReserve(capacity.label, who, error), profile ? target : undefined);
+        said = machineFailedAfterReserve(capacity.label, who, error);
+        retry = profile ? target : undefined;
       }
+      onDone?.(said, retry);
     } else {
       onDone?.(reservationResult(mode, capacity.label, who, offering));
     }
@@ -321,7 +327,7 @@ export function ReserveCapacityDialog({
               <Form.Button type="quaternary" theme="outline" onClick={close} disableOnSubmit>
                 Cancel
               </Form.Button>
-              <Form.Submit type={mode === 'release' ? 'danger' : 'primary'} disabled={!!unsaveable || listing || writing} loading={writing}>
+              <Form.Submit type={mode === 'release' ? 'danger' : 'primary'} disabled={!!unsaveable || listing || writing || locationsReading} loading={writing}>
                 {live.isPending || offeringsReading ? 'Reading…' : machine.isPending ? 'Creating Machine…' : reservation.isPending ? 'Saving...' : SUBMIT[mode]}
               </Form.Submit>
             </Dialog.Footer>

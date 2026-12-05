@@ -17,12 +17,15 @@ import type { Machine as RawMachine } from '../../../shared/fleet-api';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchMachineCapacities, fetchMachineOffering } from './api';
 import { isReservedFor, projectRef, sameConsumer } from './capacity-state';
 import { readFailure, writeFailure } from './failure';
-import { ALLOCATIONS_KEY, CONSUMER_MACHINES_KEY, PROJECT_MACHINES_KEY, createProjectMachine, fetchProjectLocations, fetchProjectMachine, fetchProjectMachines, type ProjectLocation } from './machines';
+import { capacityLabel } from './display-names';
+import { INVENTORY_NAMESPACE } from './inventory-namespace';
+import { ALLOCATIONS_KEY, CONSUMER_MACHINES_KEY, PROJECT_MACHINES_KEY, RESERVED_MACHINES_KEY, createProjectMachine, fetchProjectLocations, fetchProjectMachines, type ProjectLocation } from './machines';
 import { inOfferingPool } from './offerings';
-import { allocationRecords, bindingPhase, withBinding, type AllocationRecord } from './reservation';
+import { allocationRecords, bindingPhase, capacityDevices, withBinding, type AllocationRecord } from './reservation';
 import { fittingProfiles, nameSafe, reservedOfferingStep, shortHash, type ReservedOfferingStep } from './reserved-offering';
 import { toMachineOffering, type MachineCapacity, type MachineOffering, type MachineProfile } from '../types';
 import { useMutation, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
+import { useEffect, useRef } from 'react';
 
 const USE_FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
 
@@ -35,7 +38,7 @@ const NAME_LIMIT = 63;
 export interface MachineTarget {
   project: string;
   capacity: Pick<MachineCapacity, 'name' | 'namespace' | 'pool' | 'labels'>;
-  /** The server's display name, which names the Machine. */
+  /** The server's display name, for what the page says. The Machine's name comes from the server's records (serverName). */
   label: string;
   /** The reserved-only offering, whose name is the customer's class. */
   offering: string;
@@ -155,21 +158,49 @@ export function machineFailure(error: unknown): string {
 /** How long the step waits for the class to reach the project, and how often it looks. */
 export const PUBLICATION_WAIT = { timeoutMs: 30_000, intervalMs: 2_000 };
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Raised when the step was stopped, as when its page went away: nothing was written after it. */
+export class MachineStepAborted extends MachineStepError {
+  constructor() {
+    super('stopped');
+    this.name = 'MachineStepAborted';
+  }
+}
+
+function stopIfAborted(signal?: AbortSignal) {
+  if (signal?.aborted) throw new MachineStepAborted();
+}
+
+/** Resolves after `ms`, or rejects at once when `signal` aborts. */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new MachineStepAborted());
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', stop);
+      resolve();
+    }, ms);
+    function stop() {
+      clearTimeout(timer);
+      reject(new MachineStepAborted());
+    }
+    signal?.addEventListener('abort', stop, { once: true });
+  });
+}
 
 /**
  * Waits until the offering's status says its class is published in the
- * project, reading the offering at most timeout / interval + 1 times.
+ * project, reading the offering at most timeout / interval + 1 times, and
+ * stops as soon as `signal` aborts.
  */
-export async function waitForPublication(offering: string, project: string, wait = PUBLICATION_WAIT): Promise<void> {
+export async function waitForPublication(offering: string, project: string, wait = PUBLICATION_WAIT, signal?: AbortSignal): Promise<void> {
   // Fixture offerings carry no status; the preview takes publication as done.
   if (USE_FIXTURES) return;
   const deadline = Date.now() + wait.timeoutMs;
   for (;;) {
+    stopIfAborted(signal);
     const raw = await read('The offering', () => fetchMachineOffering(offering));
     if (raw.status?.reservations?.some((grant) => grant.project === project && grant.published === 'True')) return;
     if (Date.now() + wait.intervalMs > deadline) throw new MachineStepError(`class ${offering} was not published to the project in time`);
-    await sleep(wait.intervalMs);
+    await sleep(wait.intervalMs, signal);
   }
 }
 
@@ -181,12 +212,18 @@ async function read<T>(what: string, fetcher: () => Promise<T>): Promise<T> {
   }
 }
 
+/** Why no Location can be used without a choice: none at all, or none ready. */
+export function noLocation(locations: ProjectLocation[]): string {
+  return locations.some((l) => !l.metadata.deletionTimestamp) ? 'no Location of the project is ready' : 'the project has no Location';
+}
+
 /** The Location a new Machine names: the one chosen, or the project's only usable one. */
 export async function resolveLocation(project: string, chosen?: string): Promise<string> {
   if (chosen) return chosen;
-  const locations = usableLocations(await read("The project's Locations", () => fetchProjectLocations(project)));
+  const all = await read("The project's Locations", () => fetchProjectLocations(project));
+  const locations = usableLocations(all);
   if (locations.length === 1) return locations[0].metadata.name;
-  throw new MachineStepError(locations.length ? 'choose a Location' : 'the project has no Location');
+  throw new MachineStepError(locations.length ? 'choose a Location' : noLocation(all));
 }
 
 /** What the step did: created the Machine, or found one already there. */
@@ -196,37 +233,62 @@ export interface MachineOutcome {
 }
 
 /**
- * Creates the reservation's Machine, unless one is already there. The
- * project's Machines, the allocations, the servers and the offering are read
- * fresh first; then the Location, the wait for the class, and the create. A
- * Machine of the chosen name that asks for this class counts as already
- * created; one of another class moves the name to its suffixed form.
+ * The name the server's Machine takes, from the server's records alone, so
+ * that two flows for the same server always choose the same one and the
+ * API's 409 keeps the second from creating another: the Device's display
+ * name (read for a server in the inventory), else the capacity's name, as
+ * capacityLabel reads them.
  */
-export async function createReservedMachine(target: MachineTarget, location?: string): Promise<MachineOutcome> {
-  const { project, offering } = target;
-  const [machines, allocations, capacities, raw] = await Promise.all([
+async function serverName(server: MachineCapacity): Promise<string> {
+  if (server.namespace !== INVENTORY_NAMESPACE || !server.device) return machineName(capacityLabel(server));
+  const devices = await read('Devices', capacityDevices);
+  return machineName(capacityLabel(server, devices.find((d) => d.metadata.name === server.device)));
+}
+
+/** The project's Machines, allocations and servers as they are now, and this server among them. */
+async function readState(target: MachineTarget) {
+  const { project } = target;
+  const [machines, allocations, capacities] = await Promise.all([
     read("The project's Machines", () => fetchProjectMachines(project)),
     read('Allocations', allocationRecords),
     read('Servers', fetchMachineCapacities),
-    read('The offering', () => fetchMachineOffering(offering)),
   ]);
   const bound = capacities.map((c) => withBinding(c, allocations));
   const server = bound.find((c) => c.name === target.capacity.name && c.namespace === target.capacity.namespace);
   if (!server || !isReservedFor(server, project)) throw new MachineStepError('the server is no longer reserved for the project');
   if (server.bindingUnknown) throw new MachineStepError('allocations name the server more than once');
-  const existing = existingMachine({ capacity: server, project, offering: toMachineOffering(raw), machines, capacities: bound, allocations });
-  if (existing) return { name: existing.name, created: false };
+  return { machines, allocations, capacities: bound, server };
+}
+
+/**
+ * Creates the reservation's Machine, unless one is already there: bound to
+ * the server, or waiting in the project for it (existingMachine). The state
+ * is read first; then the Location and the wait for the class; then the
+ * state is read again and checked once more right before the create. A
+ * Machine with the chosen name is never taken for this server's: the name
+ * moves to its suffixed form. A 409 reads the state again, so a Machine a
+ * concurrent flow just created for this server counts as already there.
+ * `signal` stops the step before any write.
+ */
+export async function createReservedMachine(target: MachineTarget, location?: string, signal?: AbortSignal): Promise<MachineOutcome> {
+  const { project, offering } = target;
+  const [first, raw] = await Promise.all([readState(target), read('The offering', () => fetchMachineOffering(offering))]);
+  const shape = toMachineOffering(raw);
+  const already = (state: Awaited<ReturnType<typeof readState>>) =>
+    existingMachine({ capacity: state.server, project, offering: shape, machines: state.machines, capacities: state.capacities, allocations: state.allocations });
+  const found = already(first);
+  if (found) return { name: found.name, created: false };
+  const base = await serverName(first.server);
   const locationRef = await resolveLocation(project, location);
-  await waitForPublication(offering, project);
-  const base = machineName(target.label);
+  await waitForPublication(offering, project, PUBLICATION_WAIT, signal);
+  stopIfAborted(signal);
+  let state = await readState(target);
   const names = [base, suffixedName(base, target.capacity)];
-  const ours = (machine: RawMachine) => machine.spec.machineClassRef.name === offering;
   for (const name of names) {
-    const same = machines.find((m) => m.metadata.name === name && (m.metadata.namespace ?? MACHINE_NAMESPACE) === MACHINE_NAMESPACE);
-    if (same) {
-      if (ours(same)) return { name, created: false };
-      continue;
-    }
+    stopIfAborted(signal);
+    const waiting = already(state);
+    if (waiting) return { name: waiting.name, created: false };
+    if (state.machines.some((m) => m.metadata.name === name && (m.metadata.namespace ?? MACHINE_NAMESPACE) === MACHINE_NAMESPACE)) continue;
     try {
       await createProjectMachine(project, {
         metadata: { name, namespace: MACHINE_NAMESPACE },
@@ -235,21 +297,29 @@ export async function createReservedMachine(target: MachineTarget, location?: st
       return { name, created: true };
     } catch (error) {
       if (!(error instanceof ApiError && error.status === 409)) throw new MachineStepError(writeFailure(error).reason, error);
-      const found = await read(`Machine ${name}`, () => fetchProjectMachine(project, MACHINE_NAMESPACE, name));
-      if (ours(found)) return { name, created: false };
+      state = await readState(target);
     }
   }
+  const waiting = already(state);
+  if (waiting) return { name: waiting.name, created: false };
   throw new MachineStepError(`Machines named ${names.join(' and ')} already exist`);
 }
 
 /** Runs the step; the Machines, allocations and offerings refresh after it, also after a failure. */
 export function useCreateReservedMachine(): UseMutationResult<MachineOutcome, unknown, { target: MachineTarget; location?: string }> {
   const queryClient = useQueryClient();
+  // One controller per mounted component: leaving the page stops a step that is still waiting.
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => {
+    controller.current = new AbortController();
+    return () => controller.current?.abort();
+  }, []);
   return useMutation({
-    mutationFn: ({ target, location }) => createReservedMachine(target, location),
+    mutationFn: ({ target, location }) => createReservedMachine(target, location, controller.current?.signal),
     onSettled: () =>
       Promise.all([
         queryClient.invalidateQueries({ queryKey: PROJECT_MACHINES_KEY }),
+        queryClient.invalidateQueries({ queryKey: RESERVED_MACHINES_KEY }),
         queryClient.invalidateQueries({ queryKey: CONSUMER_MACHINES_KEY }),
         queryClient.invalidateQueries({ queryKey: ALLOCATIONS_KEY }),
         queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT] }),

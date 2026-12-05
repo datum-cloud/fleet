@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existingMachine, machineFailedAfterReserve, machineName, machineResult, machineTarget, MachineStepError, PUBLICATION_WAIT, stepProfile, suffixedName, usableLocations, waitForPublication } from './reserved-machine';
+import { MachineStepAborted, existingMachine, machineFailedAfterReserve, machineName, machineResult, machineTarget, MachineStepError, PUBLICATION_WAIT, stepProfile, suffixedName, usableLocations, waitForPublication } from './reserved-machine';
 import { ApiError } from './api';
 import { FIXTURE_CAPACITIES, fixtureProfiles } from './fixtures';
 import type { AllocationRecord } from './reservation';
@@ -115,6 +115,18 @@ describe('waitForPublication', () => {
     await expect(waitForPublication(RESERVED, PROJECT, { timeoutMs: 40, intervalMs: 10 })).rejects.toThrow(`class ${RESERVED} was not published to the project in time`);
     expect(fetcher.mock.calls.length).toBeLessThanOrEqual(5);
     expect(PUBLICATION_WAIT.timeoutMs / PUBLICATION_WAIT.intervalMs).toBeLessThanOrEqual(30);
+  });
+
+  it('stops when its signal aborts, during the wait or before it', async () => {
+    fetcher.mockImplementation(async () => published('False'));
+    const controller = new AbortController();
+    const waiting = waitForPublication(RESERVED, PROJECT, { timeoutMs: 10_000, intervalMs: 1_000 }, controller.signal);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    controller.abort();
+    await expect(waiting).rejects.toBeInstanceOf(MachineStepAborted);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await expect(waitForPublication(RESERVED, PROJECT, { timeoutMs: 100, intervalMs: 10 }, controller.signal)).rejects.toBeInstanceOf(MachineStepAborted);
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
   it('says a refused read in the read-failure words', async () => {

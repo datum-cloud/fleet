@@ -91,7 +91,7 @@ export function useProjectLabels(names: (string | undefined)[]): (name: string) 
   return useProjectLabelState(names).label;
 }
 
-async function capacityDevices(): Promise<Device[]> {
+export async function capacityDevices(): Promise<Device[]> {
   return USE_FIXTURES ? (await import('./inventory-fixtures')).inventoryFixture.devices : fetchInventoryCollection<Device>('devices');
 }
 

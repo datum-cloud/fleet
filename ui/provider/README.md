@@ -52,11 +52,14 @@ Operations in the navigation. The page has these tabs:
   rereads. Reserve then creates the project's Machine on the server, as the
   signed-in staff member: it waits (at most 30 seconds) for the offering's
   `status.reservations` to show the class published in the project, and
-  creates `default/<server name>` with the reserved-only class, a profile the
+  creates a Machine in `default` with the reserved-only class, a profile the
   server fits and the project's Location; a project with several Locations
-  gets a Location select in the dialog. A Machine already bound to the
-  server, or one of the class already waiting in the project, is not
-  duplicated; a name taken by another class gets a short suffix. The dialog
+  gets a Location select in the dialog, and Save waits for that read. The
+  name comes from the server's records alone (its Device's display name,
+  else the capacity's name), so two flows for one server pick the same name.
+  The project's Machines are read again right before the create; a Machine
+  already bound to the server, or one of the class already waiting in the
+  project, is not duplicated, and a name already taken gets a short suffix. The dialog
   says "Only <project> can use this server. Creates a Machine on it with
   class <offering>.", with what it adds besides the reservation in one muted
   line, and the page "Reserved <server> for <project> and created Machine
@@ -196,7 +199,8 @@ of them. Reserve and Make usable also need `list`, `get`, `create` and
 write the reserved-only offering; the same role grants them. Creating the
 reservation's Machine needs `metal.datumapis.com/machines.list` and
 `machines.create` and `locations.miloapis.com/locations.list` in the
-customer project; without them the reservation stays and the result line
+customer project, and for an inventory server the Devices list its name is
+read from; without them the reservation stays and the result line
 says "Permission denied (403)". The Capacity
 page shows the Machine bound to each server from `machineallocations`, which
 the same role reads. The Machines tab lists

@@ -385,7 +385,7 @@ describe('CapacityList names', () => {
   /** The capacity as the dialog reads it again: a raw record at a version. */
   const live = (reservedFor?: string, resourceVersion = '7') => ({
     ...FIXTURE_CAPACITIES[0],
-    metadata: { ...FIXTURE_CAPACITIES[0].metadata, name: CAPACITY, namespace: 'default', resourceVersion },
+    metadata: { ...FIXTURE_CAPACITIES[0].metadata, name: CAPACITY, namespace: 'default', resourceVersion, annotations: { 'fleet.datumapis.com/registration-device-uid': UID } },
     spec: { ...FIXTURE_CAPACITIES[0].spec, deviceRef: { name: DEVICE }, ...(reservedFor && { reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: reservedFor } }) },
   });
 
@@ -551,7 +551,7 @@ describe('CapacityList names', () => {
     expect(within(dialog).queryByTestId('fleet-plugin-reserve-no-offering')).toBeNull();
     // One Location: nothing to choose.
     expect(within(dialog).queryByText('Location')).toBeNull();
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Reserve' }));
+    await pressReserve(dialog);
     const result = await screen.findByTestId('fleet-plugin-result');
     expect(result).toHaveTextContent(/^Reserved Example server 01 for Example Org \/ Edge and created Machine example-server-01\.$/);
     expect(result).not.toHaveAttribute('data-tone');
@@ -596,7 +596,7 @@ describe('CapacityList names', () => {
     expect(within(dialog).queryByTestId('fleet-plugin-reserve-writes')).toBeNull();
     openSelect(trigger);
     fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Reserve' }));
+    await pressReserve(dialog);
     expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('and created Machine example-server-01.');
     // No offering write: the reservation, then the Machine.
     expect(writes('POST')).toEqual(machineWrites());
@@ -616,7 +616,7 @@ describe('CapacityList names', () => {
     expect(within(dialog).getByTestId('fleet-plugin-reserve-writes')).toHaveTextContent(`Adds general-purpose-24c-128g to ${RESERVED}.`);
     openSelect(trigger);
     fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Reserve' }));
+    await pressReserve(dialog);
     await screen.findByTestId('fleet-plugin-result');
     const [offeringUrl, offeringInit] = writes('PATCH')[0];
     expect(String(offeringUrl)).toMatch(new RegExp(`/machineofferings/${RESERVED}$`));
@@ -661,7 +661,7 @@ describe('CapacityList names', () => {
     await waitFor(() => expect(trigger).not.toBeDisabled());
     openSelect(trigger);
     fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Reserve' }));
+    await pressReserve(dialog);
     expect(await within(dialog).findByTestId('fleet-plugin-reserve-blocked')).toHaveTextContent(`Could not create offering ${RESERVED}: Permission denied (403). Nothing was reserved.`);
     expect(writes('PATCH')).toHaveLength(0);
     expect(screen.queryByTestId('fleet-plugin-result')).toBeNull();
@@ -688,12 +688,12 @@ describe('CapacityList names', () => {
     await waitFor(() => expect(trigger).not.toBeDisabled());
     openSelect(trigger);
     fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Reserve' }));
+    await pressReserve(dialog);
     expect(await within(dialog).findByTestId('fleet-plugin-reserve-blocked')).toHaveTextContent(`Created offering ${RESERVED}, but the reservation was not saved: Failed (503). Try again.`);
     expect(screen.queryByTestId('fleet-plugin-result')).toBeNull();
     // The offering list here does not refresh, so the retry creates again: "already exists" for this same offering is success.
     failReservation = false;
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Reserve' }));
+    await pressReserve(dialog);
     expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Reserved Example server 01 for Example Org / Edge and created Machine example-server-01.');
     expect(writes('POST')).toHaveLength(3);
     expect(machineWrites()).toHaveLength(1);
@@ -714,7 +714,7 @@ describe('CapacityList names', () => {
     await waitFor(() => expect(trigger).not.toBeDisabled());
     openSelect(trigger);
     fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Reserve' }));
+    await pressReserve(dialog);
     expect(await within(dialog).findByTestId('fleet-plugin-reserve-blocked')).toHaveTextContent(`Could not create offering ${RESERVED}: Conflict (409): it exists already or changed meanwhile. Nothing was reserved.`);
     expect(writes('PATCH')).toHaveLength(0);
   });
@@ -810,7 +810,7 @@ describe('CapacityList names', () => {
     await rowAction('Example server 01', 'Reserve…');
     const dialog = await screen.findByRole('dialog');
     await waitFor(() => expect(within(dialog).getByRole('combobox')).not.toBeDisabled());
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Reserve' }));
+    await pressReserve(dialog);
     expect(await within(dialog).findByText('Choose a project.')).toBeInTheDocument();
     expect(fetcher.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false);
   });
@@ -836,7 +836,7 @@ describe('CapacityList names', () => {
     await waitFor(() => expect(trigger).not.toBeDisabled());
     openSelect(trigger);
     fireEvent.click(screen.getByRole('option', { name: PROJECT }));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Reserve' }));
+    await pressReserve(dialog);
     expect(await within(dialog).findByTestId('fleet-plugin-reserve-changed')).toHaveTextContent('Changed by someone else. Reloaded.');
     // The offering written before the refused reservation is said once; it grants nothing by itself.
     expect(within(dialog).getByTestId('fleet-plugin-reserve-blocked')).toHaveTextContent(`Created offering ${RESERVED}; the reservation was not saved.`);
@@ -941,6 +941,13 @@ describe('CapacityList names', () => {
     expect(screen.queryByTestId('fleet-plugin-make-usable')).toBeNull();
   });
 
+  /** Presses Reserve once it can be used: after the chosen project's Locations are read. */
+  async function pressReserve(dialog: HTMLElement) {
+    const button = within(dialog).getByRole('button', { name: 'Reserve' });
+    await waitFor(() => expect(button).not.toBeDisabled());
+    fireEvent.click(button);
+  }
+
   /** Opens Reserve on the registered server, chooses the project and waits for the dialog to be ready. */
   async function chooseProject(): Promise<HTMLElement> {
     mockResult({ data: [{ ...registered, reservedFor: undefined }] });
@@ -963,21 +970,23 @@ describe('CapacityList names', () => {
 
   it('keeps the reservation when the class is not published in time, and offers Create Machine', async () => {
     respond({ offering: publishedOffering('False') });
-    fireEvent.click(within(await chooseProject()).getByRole('button', { name: 'Reserve' }));
+    await pressReserve(await chooseProject());
     const result = await screen.findByTestId('fleet-plugin-result');
     expect(result).toHaveTextContent(`Reserved Example server 01 for Example Org / Edge, but no Machine was created: class ${RESERVED} was not published to the project in time.`);
     expect(result).toHaveAttribute('data-tone', 'failure');
     expect(within(result).getByRole('button', { name: 'Create Machine' })).toBeInTheDocument();
     expect(writes('PATCH')).toHaveLength(1);
     expect(machineWrites()).toHaveLength(0);
-    // The offering was read a bounded number of times: timeout / interval + 1.
-    expect(fetcher.mock.calls.filter(([url, init]) => !init?.method && String(url).endsWith(`/machineofferings/${RESERVED}`)).length).toBeLessThanOrEqual(5);
+    // The offering was read a bounded number of times: once with the Machines, then at most timeout / interval + 1 while waiting.
+    const offeringReads = fetcher.mock.calls.filter(([url, init]) => init?.method === 'GET' && String(url).endsWith(`/machineofferings/${RESERVED}`)).length;
+    expect(offeringReads).toBeGreaterThan(1);
+    expect(offeringReads).toBeLessThanOrEqual(5);
   });
 
   it('says a refused Machine in one line, keeps the reservation, and Create Machine tries again', async () => {
     let denied = true;
     respond({ machine: () => (denied ? Response.json({ error: 'machines is forbidden' }, { status: 403 }) : Response.json({ data: {} })) });
-    fireEvent.click(within(await chooseProject()).getByRole('button', { name: 'Reserve' }));
+    await pressReserve(await chooseProject());
     const result = await screen.findByTestId('fleet-plugin-result');
     expect(result).toHaveTextContent(/^Reserved Example server 01 for Example Org \/ Edge, but no Machine was created: Permission denied \(403\)\.Create Machine/);
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -1015,25 +1024,85 @@ describe('CapacityList names', () => {
 
   it('creates no second Machine when one of the class already waits in the project, and names around another of the same name', async () => {
     respond({ machines: [projectMachine('example-server-01', RESERVED)] });
-    fireEvent.click(within(await chooseProject()).getByRole('button', { name: 'Reserve' }));
+    await pressReserve(await chooseProject());
     expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent(/^Reserved Example server 01 for Example Org \/ Edge; Machine example-server-01 was already there\.$/);
     expect(machineWrites()).toHaveLength(0);
   });
 
   it('takes the suffixed name when a Machine of another class has the plain one', async () => {
     respond({ machines: [projectMachine('example-server-01', 'standard-metal')] });
-    fireEvent.click(within(await chooseProject()).getByRole('button', { name: 'Reserve' }));
+    await pressReserve(await chooseProject());
     expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent(/and created Machine example-server-01-[0-9a-f]{5}\.$/);
     expect(machineBody().metadata.name).toMatch(/^example-server-01-[0-9a-f]{5}$/);
   });
 
   it('counts a Machine of the same name that a race created first as already there', async () => {
-    respond({ machine: () => Response.json({ error: 'already exists' }, { status: 409 }) });
-    const original = fetcher.getMockImplementation()!;
-    fetcher.mockImplementation(async (input, init) => (/\/namespaces\/default\/machines\/example-server-01$/.test(String(input)) ? Response.json({ data: projectMachine('example-server-01', RESERVED) }) : original(input, init)));
-    fireEvent.click(within(await chooseProject()).getByRole('button', { name: 'Reserve' }));
+    // Another flow creates the Machine for this server between our reads and our create.
+    const machines: unknown[] = [];
+    respond({ machines, machine: () => { machines.push(projectMachine('example-server-01', RESERVED)); return Response.json({ error: 'already exists' }, { status: 409 }); } });
+    await pressReserve(await chooseProject());
     expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Machine example-server-01 was already there.');
     expect(machineWrites()).toHaveLength(1);
+  });
+
+  it('reads the Machines again after the wait, and creates none when one appeared meanwhile', async () => {
+    const machines: unknown[] = [];
+    respond({ machines });
+    const original = fetcher.getMockImplementation()!;
+    let reads = 0;
+    fetcher.mockImplementation(async (input, init) => {
+      if (init?.method === 'GET' && String(input).endsWith(`/machineofferings/${RESERVED}`)) {
+        reads += 1;
+        // Not yet published at the wait's first read; meanwhile the customer creates a Machine of the class.
+        if (reads === 2) {
+          machines.push(projectMachine('example-customer', RESERVED));
+          return Response.json({ data: publishedOffering('False') });
+        }
+      }
+      return original(input, init);
+    });
+    await pressReserve(await chooseProject());
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Machine example-customer was already there.');
+    expect(machineWrites()).toHaveLength(0);
+  });
+
+  it('never takes a same-name Machine of the class that is bound to another server: the name gets its suffix', async () => {
+    const other = { ...allocation, metadata: { name: 'allocation-other' }, spec: { ...allocation.spec, machineRef: { namespace: 'default', name: 'example-server-01' }, machineCapacityRef: { namespace: 'default', name: 'example-other-capacity' }, deviceRef: { name: 'example-other-device' } } };
+    respond({ allocations: [other], machines: [projectMachine('example-server-01', RESERVED)] });
+    await pressReserve(await chooseProject());
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent(/and created Machine example-server-01-[0-9a-f]{5}\.$/);
+    expect(machineWrites()).toHaveLength(1);
+  });
+
+  it('reports a Machine whose create timed out but was made as already there on retry, and creates no second one', async () => {
+    const machines: unknown[] = [];
+    let first = true;
+    respond({
+      machines,
+      machine: () => {
+        if (!first) return Response.json({ data: {} });
+        first = false;
+        // The create reached the API, but its answer did not.
+        machines.push(projectMachine('example-server-01', RESERVED));
+        return Response.json({ error: 'timeout' }, { status: 504 });
+      },
+    });
+    await pressReserve(await chooseProject());
+    const result = await screen.findByTestId('fleet-plugin-result');
+    expect(result).toHaveTextContent('but no Machine was created: Failed (504).');
+    fireEvent.click(within(result).getByRole('button', { name: 'Create Machine' }));
+    const dialog = await screen.findByRole('dialog');
+    const create = await within(dialog).findByRole('button', { name: 'Create' });
+    await waitFor(() => expect(create).not.toBeDisabled());
+    fireEvent.click(create);
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent(/^Machine example-server-01 was already there for Example server 01 in Example Org \/ Edge\.$/);
+    expect(machineWrites()).toHaveLength(1);
+  });
+
+  it('says none is ready when the project has a Location that is not', async () => {
+    respond({ locations: [{ ...location('example-location'), status: { conditions: [{ type: 'Ready', status: 'False' }] } }] });
+    await pressReserve(await chooseProject());
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('but no Machine was created: no Location of the project is ready.');
   });
 
   it('asks for a Location only when the project has several, and creates the Machine there', async () => {
@@ -1045,19 +1114,19 @@ describe('CapacityList names', () => {
     // A Location that is not ready is not offered.
     expect(within(openSelect(select)).getAllByRole('option').map((option) => option.textContent)).toEqual(['Example A', 'Example B']);
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Reserve' }));
+    await pressReserve(dialog);
     expect(await within(dialog).findByText('Choose a Location.')).toBeInTheDocument();
     expect(writes('PATCH')).toHaveLength(0);
     openSelect(select);
     fireEvent.click(screen.getByRole('option', { name: 'Example B' }));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Reserve' }));
+    await pressReserve(dialog);
     expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('and created Machine example-server-01.');
     expect(machineBody().spec.locationRef).toEqual({ name: 'example-location-b' });
   });
 
   it('says so when the project has no Location, keeping the reservation', async () => {
     respond({ locations: [] });
-    fireEvent.click(within(await chooseProject()).getByRole('button', { name: 'Reserve' }));
+    await pressReserve(await chooseProject());
     expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Reserved Example server 01 for Example Org / Edge, but no Machine was created: the project has no Location.');
     expect(writes('PATCH')).toHaveLength(1);
   });
