@@ -1635,8 +1635,9 @@ binding; there are no stacked caveats and no row facts repeated.
   reservation after the write does not name), they offer two choices, the design
   system's radio group drawn as cards, its states restated in the plugin's
   own CSS (`.fleet-choice`) as for the switch, each with
-  its sentence: "Keep the Machine running" (the default, also when take back
-  is stored) and "Take the server back" (destructive). Keep says "<Machine>
+  its sentence: "Keep the Machine running" and "Take the server back"
+  (destructive), starting from the stored choice: take back when it is
+  stored (the operator chose it when reserving), keep otherwise. Keep says "<Machine>
   keeps running; the server comes back once it is released." or, for a move,
   "…; <project> gets the server once <Machine> is released.", and a move that
   keeps the Machine running creates no Machine for the new project. Take back

@@ -1309,11 +1309,14 @@ describe('CapacityList names', () => {
     expect(patchBodies()).toEqual([{ metadata: { resourceVersion: '7' }, spec: { reservedFor: null, reservationReleasePolicy: 'Retain' } }]);
   });
 
-  it('starts a release from keeping the Machine running even when take-back is stored, and takes it back only when chosen', async () => {
+  it('starts a release from the stored choice: take back pre-selected when it is stored, with a destructive button', async () => {
     respond({ current: stored(PROJECT, 'Reclaim'), allocations: [throughReservation()] });
     mockResult({ data: [{ ...inUse, reclaimOnRelease: true }] });
     const dialog = await openReservation('Release reservation…');
-    expect(keepChoice(dialog)).toBeChecked();
+    expect(takeChoice(dialog)).toBeChecked();
+    expect(keepChoice(dialog)).not.toBeChecked();
+    // Keeping it running is still one click away.
+    fireEvent.click(keepChoice(dialog));
     expect(within(dialog).getByRole('button', { name: 'Release' })).not.toHaveClass('bg-btn-danger');
     fireEvent.click(takeChoice(dialog));
     const confirm = within(dialog).getByRole('button', { name: 'Release and take back' });
@@ -1368,7 +1371,8 @@ describe('CapacityList names', () => {
     const dialog = await openReservation('Edit reservation…');
     expect(within(dialog).getByRole('switch', { name: TAKE_BACK_SWITCH })).toBeChecked();
     await moveTo(dialog, 'Example Org / Next');
-    fireEvent.click(takeChoice(dialog));
+    // Take back is stored, so the move starts from it.
+    expect(takeChoice(dialog)).toBeChecked();
     const confirm = within(dialog).getByRole('button', { name: 'Move and take back' });
     expect(confirm).toHaveClass('bg-btn-danger');
     await waitFor(() => expect(confirm).not.toBeDisabled());
@@ -1527,7 +1531,9 @@ describe('CapacityList names', () => {
     answer(Response.json({ data: { items: [throughReservation()] } }));
     expect(await within(dialog).findByTestId('fleet-plugin-reserve-end-choice')).toBeInTheDocument();
     expect(within(dialog).queryByTestId('fleet-plugin-reserve-binding-error')).toBeNull();
-    // Writing keeps the Machine running unless take back is chosen.
+    // Once read, the stored take back is pre-selected; keeping the Machine running is chosen here.
+    expect(takeChoice(dialog)).toBeChecked();
+    fireEvent.click(keepChoice(dialog));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Release' }));
     await screen.findByTestId('fleet-plugin-result');
     expect(patchBodies()).toEqual([{ metadata: { resourceVersion: '7' }, spec: { reservedFor: null, reservationReleasePolicy: 'Retain' } }]);
@@ -1874,7 +1880,7 @@ describe('CapacityList names', () => {
     expect(row(table, 'Example server 01')).toContainElement(marks[0]);
     expect(marks[0]).toHaveAccessibleName(/^Taken back when the reservation ends: /);
     fireEvent.click(marks[0]);
-    expect(await screen.findByTestId('fleet-plugin-capacity-reclaim-popover')).toHaveTextContent('Set to take the server back from its Machine when the reservation ends.');
+    expect(await screen.findByTestId('fleet-plugin-capacity-reclaim-popover')).toHaveTextContent('When this reservation is released or moved, the server is taken back from the Machine using it.');
     // No column of its own.
     expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual(['Name', 'State', 'Reserved for', 'Machine', 'Pool', 'CPU', 'Memory'].map((name) => expect.stringMatching(new RegExp(`^${name}`))));
   });

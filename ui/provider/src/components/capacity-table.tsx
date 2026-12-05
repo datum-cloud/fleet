@@ -145,7 +145,7 @@ function StateCell({ row }: { row: ShownRow }) {
 }
 
 /** Why a reserved row carries the take-back mark: its release choice is not the default. */
-export const RECLAIM_MARK = 'Set to take the server back from its Machine when the reservation ends.';
+export const RECLAIM_MARK = 'When this reservation is released or moved, the server is taken back from the Machine using it.';
 
 // A reserved server whose reservation takes the server back when it ends; keeping the Machine running is the default and unmarked.
 function ReclaimMark({ row }: { row: CapacityTableRow }) {

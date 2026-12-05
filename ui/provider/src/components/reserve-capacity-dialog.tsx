@@ -363,8 +363,10 @@ export function ReserveCapacityDialog({
   const forLater = mode === 'reserve' || (mode === 'change' && !moving);
   const stored = !!(live.data ?? capacity)?.reclaimOnRelease;
   const [choice, setChoice] = useState<boolean>();
-  // A release or a move decides now, between two choices, starting from keeping the Machine running.
-  const [takeNow, setTakeNow] = useState(false);
+  // A release or a move decides now, between two choices, starting from the stored choice: the operator chose
+  // take back when reserving, so it stays chosen; otherwise keeping the Machine running.
+  const [takeChosen, setTakeNow] = useState<boolean>();
+  const takeNow = takeChosen ?? stored;
   const holder = live.data ? holderRef(live.data) : capacity && holderRef(capacity);
   // The reservation as the write leaves it: the project chosen, the holder kept, or none.
   const holderAfter = mode === 'release' ? undefined : moving || mode === 'reserve' ? (chosen ? projectRef(chosen) : undefined) : holder;
@@ -421,7 +423,7 @@ export function ReserveCapacityDialog({
     setSaving(undefined);
     setChanged(false);
     setChoice(undefined);
-    setTakeNow(false);
+    setTakeNow(undefined);
     onClose();
   };
   const listing = choosing && (projects.isPending || labels.pending);

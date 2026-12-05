@@ -73,10 +73,12 @@ Operations in the navigation. The page has these tabs:
   stays and the line says why, with **Create Machine** to try again. While a
   Machine runs on the server that taking it back would reach, Release and a
   move in Edit offer two choices instead of a sentence, each with its own:
-  **Keep the Machine running** (the default, "<Machine> keeps running; the
+  **Keep the Machine running** (the default unless take back is stored,
+  "<Machine> keeps running; the
   server comes back once it is released." or "…; <project> gets the server
   once <Machine> is released.", and the move creates no Machine) or **Take
-  the server back** ("<Machine> in <project> loses this server now."), whose
+  the server back** ("<Machine> in <project> loses this server now.",
+  pre-selected when the stored choice is take back), whose
   button turns destructive: "Release and take back" or "Move and take back";
   otherwise "Release" or "Move". Reserve and an Edit that keeps the project
   carry instead one switch, **Take the server back when the reservation
