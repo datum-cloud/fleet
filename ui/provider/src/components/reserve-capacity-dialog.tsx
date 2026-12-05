@@ -127,6 +127,8 @@ export function ReserveCapacityDialog({
   return (
     <ConformAdapter>
       <Form.Dialog
+        // Cancel and Escape close it; the header X has no accessible name and would take first focus.
+        showHeaderClose={false}
         key={`${capacity?.namespace}/${capacity?.name}/${mode}`}
         open={!!capacity}
         onOpenChange={(open) => !open && close()}
@@ -152,12 +154,6 @@ export function ReserveCapacityDialog({
               <AlertDescription>{failure ?? readFailure(readError).reason}</AlertDescription>
             </Alert>
           )}
-          {capacity && (
-            <div className="flex flex-wrap items-center gap-2">
-              <CapacityStateBadge state={capacity.state} />
-              {reservedFor && <Text textColor="muted" data-testid="fleet-plugin-reserve-current">Reserved for {labels.label(reservedFor)}</Text>}
-            </div>
-          )}
           {choosing && (
             <Form.Field name="project" label="Project" required>
               <Form.Select placeholder={loading ? 'Loading…' : 'Choose a project'} disabled={loading || !names.length}>
@@ -169,6 +165,13 @@ export function ReserveCapacityDialog({
                   ))}
               </Form.Select>
             </Form.Field>
+          )}
+          {/* After the choice, so the dialog opens on it rather than on this badge. */}
+          {capacity && (
+            <div className="flex flex-wrap items-center gap-2">
+              <CapacityStateBadge state={capacity.state} />
+              {reservedFor && <Text textColor="muted" data-testid="fleet-plugin-reserve-current">Reserved for {labels.label(reservedFor)}</Text>}
+            </div>
           )}
           {capacity && <Effect mode={mode} capacity={capacity} label={labels.label} />}
         </div>

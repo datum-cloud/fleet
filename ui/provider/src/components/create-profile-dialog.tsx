@@ -87,6 +87,8 @@ export function CreateProfileDialog({ onDone }: { onDone?: (result: string) => v
       </Button>
       <ConformAdapter>
         <Form.Dialog
+          // Cancel and Escape close it; the header X has no accessible name and would take first focus.
+          showHeaderClose={false}
           open={open}
           onOpenChange={setOpenAndReset}
           title="Create a machine profile"

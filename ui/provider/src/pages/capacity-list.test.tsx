@@ -514,6 +514,19 @@ describe('CapacityList names', () => {
     expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Reserved Example server 01 for Example Org / Edge.');
   });
 
+  it('opens the Reserve dialog on its choice, with no unnamed control', async () => {
+    mockResult({ data: [{ ...registered, reservedFor: undefined }] });
+    renderPage();
+    await screen.findByRole('link', { name: 'Example server 01' });
+    await rowAction('Example server 01', 'Reserve…');
+    const dialog = await screen.findByRole('dialog');
+    // First focus lands on a named control in the dialog, never on a bare close icon.
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    expect(document.activeElement).toHaveAccessibleName();
+    expect(within(dialog).queryByRole('button', { name: 'Close' })).toBeNull();
+    for (const button of within(dialog).getAllByRole('button')) expect(button).toHaveAccessibleName();
+  });
+
   it('asks again for a project when Reserve is pressed without one', async () => {
     mockResult({ data: [{ ...registered, reservedFor: undefined }] });
     renderPage();

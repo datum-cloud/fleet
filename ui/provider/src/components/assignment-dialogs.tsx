@@ -106,6 +106,8 @@ export function AddAssignmentDialog({
   return (
     <ConformAdapter>
       <Form.Dialog
+        // Cancel and Escape close it; the header X has no accessible name and would take first focus.
+        showHeaderClose={false}
         key={offering?.name}
         open={!!offering}
         onOpenChange={(open) => !open && close()}
@@ -165,6 +167,8 @@ export function AssignmentProfilesDialog({
   return (
     <ConformAdapter>
       <Form.Dialog
+        // Cancel and Escape close it; the header X has no accessible name and would take first focus.
+        showHeaderClose={false}
         key={`${assignment?.name}/${assignment?.generation}`}
         open={!!assignment}
         onOpenChange={(open) => !open && close()}
@@ -212,6 +216,8 @@ export function AssignmentStateDialog({ assignment, onClose, onDone }: { assignm
   return (
     <ConformAdapter>
       <Form.Dialog
+        // Cancel and Escape close it; the header X has no accessible name and would take first focus.
+        showHeaderClose={false}
         key={assignment?.name}
         open={!!assignment}
         onOpenChange={(open) => !open && close()}

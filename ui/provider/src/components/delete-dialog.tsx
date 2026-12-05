@@ -62,6 +62,8 @@ export function DeleteDialog({
   return (
     <ConformAdapter>
       <Form.Dialog
+        // Cancel and Escape close it; the header X has no accessible name and would take first focus.
+        showHeaderClose={false}
         // Remount per record so the typed name doesn't carry over.
         key={name}
         open={!!name}

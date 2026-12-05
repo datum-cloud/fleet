@@ -201,6 +201,8 @@ export function CreateOfferingDialog({ capacities, onDone }: { capacities: Offer
       </Button>
       <ConformAdapter>
         <Form.Dialog
+          // Cancel and Escape close it; the header X has no accessible name and would take first focus.
+          showHeaderClose={false}
           open={open}
           onOpenChange={setOpenAndReset}
           title="Create an offering"
@@ -242,6 +244,8 @@ export function EditOfferingDialog({
   return (
     <ConformAdapter>
       <Form.Dialog
+        // Cancel and Escape close it; the header X has no accessible name and would take first focus.
+        showHeaderClose={false}
         // Remount per offering and version so defaults never carry over.
         key={`${offering?.name}/${offering?.resourceVersion}`}
         open={!!offering}
