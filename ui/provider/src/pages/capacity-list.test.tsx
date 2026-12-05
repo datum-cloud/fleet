@@ -498,7 +498,7 @@ describe('CapacityList names', () => {
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('Reserve Example server 01')).toBeInTheDocument();
     // The server's state shows in the dialog.
-    expect(within(dialog).getByRole('button', { name: /^Available: / })).toBeInTheDocument();
+    expect(await within(dialog).findByRole('button', { name: /^Available: / })).toBeInTheDocument();
     const trigger = within(dialog).getByRole('combobox');
     // Projects are listed only once their labels and the live capacity have answered.
     await waitFor(() => expect(trigger).not.toBeDisabled());
@@ -525,6 +525,75 @@ describe('CapacityList names', () => {
     expect(document.activeElement).toHaveAccessibleName();
     expect(within(dialog).queryByRole('button', { name: 'Close' })).toBeNull();
     for (const button of within(dialog).getAllByRole('button')) expect(button).toHaveAccessibleName();
+  });
+
+  it('puts first focus on the Project field once it can be used, never on the state badge', async () => {
+    mockResult({ data: [{ ...registered, reservedFor: undefined }] });
+    renderPage();
+    await screen.findByRole('link', { name: 'Example server 01' });
+    await rowAction('Example server 01', 'Reserve…');
+    const dialog = await screen.findByRole('dialog');
+    const trigger = within(dialog).getByRole('combobox');
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it('keeps Save off while the server is read again, and when that read fails, and never closes without a write', async () => {
+    let answer: (response: Response) => void = () => {};
+    const base = () => fetcher.getMockImplementation()!;
+    respond();
+    const others = base();
+    fetcher.mockImplementation(async (input, init) => (/\/machinecapacities\/[^/?]+$/.test(String(input)) && init?.method !== 'PATCH' ? new Promise<Response>((resolve) => { answer = resolve; }) : others(input, init)));
+    mockResult({ data: [{ ...registered, reservedFor: undefined }] });
+    renderPage();
+    await screen.findByRole('link', { name: 'Example server 01' });
+    await rowAction('Example server 01', 'Reserve…');
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('button', { name: 'Reading…' })).toBeDisabled();
+    answer(Response.json({ error: 'forbidden' }, { status: 403 }));
+    expect(await within(dialog).findByTestId('fleet-plugin-reserve-blocked')).toHaveTextContent('Permission denied (403)');
+    const save = within(dialog).getByRole('button', { name: 'Reserve' });
+    expect(save).toBeDisabled();
+    fireEvent.submit(save.closest('form')!);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(fetcher.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false);
+    expect(screen.queryByTestId('fleet-plugin-result')).toBeNull();
+  });
+
+  it('refuses to write when the server is read without a version', async () => {
+    respond({ current: { ...live(), metadata: { ...live().metadata, resourceVersion: undefined } } });
+    mockResult({ data: [{ ...registered, reservedFor: undefined }] });
+    renderPage();
+    await screen.findByRole('link', { name: 'Example server 01' });
+    await rowAction('Example server 01', 'Reserve…');
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByTestId('fleet-plugin-reserve-blocked')).toHaveTextContent('The server was read without a version, so a write cannot be guarded.');
+    expect(within(dialog).getByRole('button', { name: 'Reserve' })).toBeDisabled();
+  });
+
+  it('turns Reserve into Change, showing the holder, when someone reserved the server since the row was read', async () => {
+    respond({ current: live('project-other', '9') });
+    mockResult({ data: [{ ...registered, reservedFor: undefined }] });
+    renderPage();
+    await screen.findByRole('link', { name: 'Example server 01' });
+    await rowAction('Example server 01', 'Reserve…');
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('Change reservation of Example server 01')).toBeInTheDocument();
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-moved')).toHaveTextContent('Changed since you opened it: now reserved for project-other.');
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-current')).toHaveTextContent('Reserved for project-other');
+    const trigger = within(dialog).getByRole('combobox');
+    await waitFor(() => expect(trigger).not.toBeDisabled());
+    // Nothing is chosen for the person: Save asks for a project first.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(await within(dialog).findByText('Choose a project.')).toBeInTheDocument();
+    expect(fetcher.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false);
+    openSelect(trigger);
+    fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(fetcher.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(true));
+    const [, init] = fetcher.mock.calls.find(([, init]) => init?.method === 'PATCH')!;
+    expect(JSON.parse(String(init!.body)).metadata).toEqual({ resourceVersion: '9' });
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Example server 01 is now reserved for Example Org / Edge.');
   });
 
   it('asks again for a project when Reserve is pressed without one', async () => {
@@ -599,6 +668,22 @@ describe('CapacityList names', () => {
     fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
     await waitFor(() => expect(within(dialog).getByTestId('fleet-plugin-reserve-effect')).toHaveTextContent(/^Only Example Org \/ Edge can use the server\./));
     expect(within(dialog).queryByTestId('fleet-plugin-reserve-no-offering')).toBeNull();
+  });
+
+  it('opens the Offerings of the pool from the no-offering warning when no offering sells it', async () => {
+    vi.mocked(api.useMachineOfferings).mockReturnValue({ data: [], error: null } as never);
+    respond({ assignments: [] });
+    mockResult({ data: [{ ...registered, reservedFor: undefined }] });
+    renderPage();
+    await screen.findByRole('link', { name: 'Example server 01' });
+    await rowAction('Example server 01', 'Reserve…');
+    const dialog = await screen.findByRole('dialog');
+    const trigger = within(dialog).getByRole('combobox');
+    await waitFor(() => expect(trigger).not.toBeDisabled());
+    openSelect(trigger);
+    fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
+    const warning = await within(dialog).findByTestId('fleet-plugin-reserve-no-offering');
+    expect(within(warning).getByRole('link', { name: 'Offerings' })).toHaveAttribute('href', '/plugins/metal-datumapis-com/offerings?pool=central-metal');
   });
 
   it('releases a reservation explicitly', async () => {

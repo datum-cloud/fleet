@@ -24,6 +24,9 @@ export const customerProjectHref = (project: string) => `/customers/projects/${e
 /** The Offerings tab, optionally narrowed to one offering and its assignments. */
 export const offeringHref = (base: string, offering?: string) => (offering ? `${base}/offerings?offering=${encodeURIComponent(offering)}` : `${base}/offerings`);
 
+/** The Offerings tab narrowed to the offerings that sell one capacity pool. */
+export const offeringsForPoolHref = (base: string, pool: string) => `${base}/offerings?pool=${encodeURIComponent(pool)}`;
+
 /** The Profiles tab. */
 export const profilesHref = (base: string) => `${base}/profiles`;
 

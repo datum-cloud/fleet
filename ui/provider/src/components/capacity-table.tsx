@@ -4,7 +4,7 @@ import { CapacityStateBadge, StatePopover } from './state-popover';
 import { CAPACITY_STATE_LABEL, CAPACITY_STATE_ORDER, type CapacityStateKey, type CapacityStateView } from '../lib/capacity-state';
 import { collidingLabels, distinctLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
-import { deviceHref, machineHref, offeringHref, projectHref } from '../lib/links';
+import { deviceHref, machineHref, offeringHref, offeringsForPoolHref, projectHref } from '../lib/links';
 import type { CapacityActions } from '../lib/reservation';
 import type { CapacityRow } from '../types';
 import { Button } from '@datum-cloud/datum-ui/button';
@@ -145,7 +145,7 @@ export function StrandedMark({ project, pool }: { project: string; pool?: string
         labelText="No offering"
         attention="unavailable"
         reason={`${project} has no active offering for ${pool ?? 'this pool'}, so no Machine can use this server.`}
-        next={{ text: 'Open Offerings', to: offeringHref(`/plugins/${slug}`) }}
+        next={{ text: 'Open Offerings', to: pool ? offeringsForPoolHref(`/plugins/${slug}`, pool) : offeringHref(`/plugins/${slug}`) }}
         testId="fleet-plugin-stranded"
       />
     </span>

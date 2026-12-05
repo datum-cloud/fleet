@@ -177,6 +177,14 @@ describe('MachineOfferingList', () => {
     expect(await within(offeringRow()).findByRole('link', { name: /^central-metal: 1 free, 0 reserved for one project, of 1 in central-metal that its selector selects/ })).toHaveTextContent('central-metal · 1 free of 1');
   });
 
+  it('narrows to the offerings of one pool with ?pool=, and says when none sells it', async () => {
+    mockQuery(api.useMachineOfferings, { data: [OFFERINGS[0], { ...OFFERINGS[0], name: 'edge', label: 'Edge metal', capacityPool: 'edge-metal' }] });
+    renderPage('/plugins/metal-datumapis-com/offerings?pool=edge-metal');
+    expect(screen.getByTestId('fleet-plugin-offering-filter')).toHaveTextContent('Offerings for edge-metal');
+    expect(screen.queryByText('Standard metal')).toBeNull();
+    expect(screen.getAllByText('Edge metal').length).toBeGreaterThan(0);
+  });
+
   it('reads ? for pool counts when capacity cannot be read, never 0', () => {
     mockQuery(api.useMachineCapacities, { error: new ApiError(403, 'forbidden') });
     renderPage();

@@ -35,10 +35,13 @@ Operations in the navigation. The page has these tabs:
   disabled with its reason under it, and Delete is disabled while a Machine
   holds, allocates or releases the server. Reserve and Change write
   `spec.reservedFor` guarded by the `resourceVersion` the dialog read when it
-  opened; a 409 says "Changed by someone else. Reloaded." and rereads. The
+  opened; Save stays off until that read answers with a version, and the
+  dialog closes only after a write. When the read shows another reservation
+  than the row did, Reserve becomes Change and names the holder. A 409 says
+  "Changed by someone else. Reloaded." and rereads. The
   dialog says what a reservation does and flags a chosen project that no
   Active assignment of an offering for the server's pool covers, linking to
-  that offering. A reserved server no Active offering serves for its project
+  that offering, or to the pool's offerings. A reserved server no Active offering serves for its project
   is marked stranded. Every write says what it did in one line above the
   table; failures stay in the dialog. The table shows the project
   each capacity is reserved for and the Machine bound to it, read from the
@@ -94,7 +97,7 @@ Operations in the navigation. The page has these tabs:
   `Revoked` and `Published` conditions, `spec.state` and delivery counts,
   opening a popover with the reason and raw condition; an assignment accepted
   for only some of its profiles reads published and names the unsupported
-  ones. `?offering=<name>` shows one offering. **Assign** on an offering picks all consumers or a project from
+  ones. `?offering=<name>` shows one offering, `?pool=<pool>` the offerings of one pool. **Assign** on an offering picks all consumers or a project from
   the Reserve dialog's picker, and all or some of the offering's profiles.
   Rows change profiles, suspend or resume (`spec.state`, with the effect in
   one sentence), or delete; the
