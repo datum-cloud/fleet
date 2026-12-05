@@ -8,7 +8,7 @@ import { CreateMachineDialog } from './create-machine-dialog';
 import { ReserveCapacityDialog } from './reserve-capacity-dialog';
 import type { Result } from './result-note';
 import { RowMenu } from './row-menu';
-import { capacityState } from '../lib/capacity-state';
+import { capacityState, isReservedFor } from '../lib/capacity-state';
 import { capacityActions } from '../lib/reservation';
 import type { MachineTarget } from '../lib/reserved-machine';
 import type { MachineCapacity } from '../types';
@@ -74,6 +74,31 @@ export function serverRow(capacity: MachineCapacity, label: string, projectLabel
     actions: capacityActions(capacity, state),
     machineTarget,
   };
+}
+
+/** The Machine a project's row or page stands for, as far as the menu needs it. */
+export interface MenuMachine {
+  namespace: string;
+  name: string;
+  /** Deleted: its server is on its way back. */
+  deleting?: boolean;
+  /** Taken back by the provider: it never binds again. */
+  reclaimed?: boolean;
+}
+
+/**
+ * Whether a project's row or Machine page offers the server's menu: only for
+ * a server whose reservation the project holds, or one reserved for nobody
+ * that this row's own Machine is bound to. Never while that Machine is
+ * deleted or taken back, or while the server's binding is releasing or
+ * unread: the server is on its way back, or whose it is cannot be told.
+ */
+export function offersServerMenu(capacity: MachineCapacity, project: string, machine?: MenuMachine): boolean {
+  if (machine?.deleting || machine?.reclaimed) return false;
+  if (capacity.bindingUnknown || capacity.machinePhase === 'Releasing' || capacity.machineReclaim === 'releasing') return false;
+  if (isReservedFor(capacity, project)) return true;
+  if (capacity.reservedFor || capacity.reservedForRef) return false;
+  return !!machine && capacity.machine === machine.name && capacity.machineNamespace === machine.namespace && capacity.machineProject === project;
 }
 
 /** The Servers table's row menu for one server, outside the Servers tab: the same entries, without Delete. */

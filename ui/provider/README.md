@@ -182,16 +182,19 @@ Machine reads **In use**; API phase names stay in popovers.
   binds again, so it does not count, and the new Machine takes the next free
   of the plain name, the suffixed name and up to four counted ones after it) and the server's Capacity
   state, and a Machine with no server has the server side empty. A row on a
-  server carries the Servers table's row menu beside the server (Create
-  Machine, Reserve, Edit reservation, Release reservation, Take server back;
-  no Delete), with the same dialogs; a Machine with no server, or one taken
-  back, has none. After a write the project's Machines and the allocations
+  server the project holds (reserved for it, or reserved for nobody and bound
+  to the row's own Machine) carries the Servers table's row menu beside the
+  server (Create Machine, Reserve, Edit reservation, Release reservation, Take
+  server back; no Delete), with the same dialogs. A Machine with no server,
+  deleted, taken back, on a server whose allocation is releasing, or on a
+  server now reserved for another project has none. After a write the project's Machines and the allocations
   are read again. At 480px and below the table keeps Machine, State and
   Server. Search and
   the state filter cover those server rows too; an icon in its header opens the project's own Bare Metal page
   (below). Adding `&namespace=&machine=` opens one
   Machine: state and the next step, with the server's row menu at the end of
-  the title while the Machine is on a server (not once taken back); project,
+  the title while the Machine is on a server its project holds, by the same
+  rule; project,
   offering, profile, server, pool and power with when it was observed; then
   a **Conditions** disclosure, closed by default, with the allocation's name
   and the conditions with times. A write from the menu reads the Machines

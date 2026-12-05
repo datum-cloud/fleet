@@ -482,3 +482,126 @@ describe('Project page and Machine page: the Servers table\'s row menu', () => {
     await waitFor(() => expect(allocationReads()).toBeGreaterThan(allocationsBefore));
   });
 });
+
+describe('Server menu: only for a server the project holds', () => {
+  const ALPHA = 'example-project-alpha';
+  const BRAVO = 'example-project-bravo';
+  const CHARLIE = 'example-project-charlie';
+  const projectRef = (name: string) => ({ apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name });
+  type Raw = (typeof FIXTURE_CAPACITIES)[number];
+
+  /** The fixture answers, with capacities reserved as given and extra Machines and allocations. */
+  function respondWith({ reserved = {}, machines = {}, allocations = [] }: { reserved?: Record<string, string>; machines?: Record<string, unknown[]>; allocations?: unknown[] }) {
+    respond();
+    const original = fetcher.getMockImplementation()!;
+    const capacities = [...FIXTURE_CAPACITIES, ...FIXTURE_INVENTORY_CAPACITIES].map((c): Raw => (reserved[c.metadata.name] ? { ...c, spec: { ...c.spec, reservedFor: projectRef(reserved[c.metadata.name]) } } : c));
+    fetcher.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/machinecapacities?')) return Response.json({ data: { items: capacities } });
+      if (url.includes('/machineallocations?')) return Response.json({ data: { items: [...FIXTURE_ALLOCATIONS, ...allocations] } });
+      const read = url.match(/\/projects\/([^/]+)\/control-plane\/apis\/metal\.datumapis\.com\/v1alpha1\/machines\?/);
+      if (read && machines[read[1]]) return Response.json({ data: { items: [...fixtureProjectMachines(read[1]), ...machines[read[1]]] } });
+      return original(input, init);
+    });
+  }
+
+  const boundMachine = (name: string) => ({
+    metadata: { name, namespace: 'default', creationTimestamp: '2026-12-04T00:00:00Z' },
+    spec: { machineClassRef: { name: 'standard-metal' }, machineProfileRef: { name: 'general-purpose-24c-128g' }, locationRef: { name: 'example-location' } },
+    status: { conditions: [{ type: 'Bound', status: 'True', reason: 'MachineAllocationActive', message: 'Bound.', lastTransitionTime: '2026-12-04T00:00:05Z' }] },
+  });
+  const activeAllocation = (machine: string, project: string, server: string) => ({
+    metadata: { name: `allocation-${project}-${machine}`, creationTimestamp: '2026-12-04T00:00:04Z' },
+    spec: { consumerRef: projectRef(project), machineCapacityRef: { namespace: 'fleet-provider', name: server }, deviceRef: { name: `synthetic-device-central-${server.slice(-2)}` }, machineRef: { namespace: 'default', name: machine } },
+    status: { phase: 'Active' },
+  });
+
+  const table = () => screen.findByTestId('fleet-plugin-machine-table');
+  const machineRow = async (name: string) => (await within(await table()).findByRole('link', { name })).closest('tr') as HTMLElement;
+  const serverRow = async (name: string) => (await within(await table()).findByText(name)).closest('tr') as HTMLElement;
+  const settled = () => waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).includes('/machineallocations?'))).toBe(true));
+
+  it("offers the reservation's menu on the holder's page only, never on the page of another project's Machine still bound to the server", async () => {
+    // Bravo's app-01 keeps running on central1-baremetal-02, now reserved for Alpha.
+    respondWith({ reserved: { 'central1-baremetal-02': ALPHA } });
+    const bravo = renderPage(page(BRAVO));
+    const app = await machineRow('app-01');
+    await waitFor(() => expect(app).toHaveTextContent('central1-baremetal-02'));
+    await settled();
+    expect(within(app).queryByTestId('fleet-plugin-row-menu')).toBeNull();
+    bravo.unmount();
+
+    const detail = renderPage(`${page(BRAVO)}/default/app-01`);
+    const machine = await screen.findByTestId('fleet-plugin-machine-detail');
+    await waitFor(() => expect(machine).toHaveTextContent('central1-baremetal-02'));
+    expect(within(machine).queryByTestId('fleet-plugin-machine-server-menu')).toBeNull();
+    detail.unmount();
+
+    renderPage(page(ALPHA));
+    const held = await serverRow('central1-baremetal-02');
+    expect(await within(held).findByRole('button', { name: 'Actions for central1-baremetal-02' })).toBeInTheDocument();
+  });
+
+  it('offers the menu of an unreserved server on its own Machine, on the row and the Machine page', async () => {
+    respondWith({});
+    renderPage(`${page(BRAVO)}/default/app-01`);
+    const header = await screen.findByTestId('fleet-plugin-machine-server-menu');
+    expect(within(header).getByRole('button', { name: 'Actions for central1-baremetal-02' })).toBeInTheDocument();
+  });
+
+  it('offers no menu while the Machine is deleted and its allocation Releasing, nor once it is Released or taken back', async () => {
+    // Charlie holds central1-baremetal-01 now; reserved-04's Released allocation on it names no server for reserved-04.
+    respondWith({ reserved: { 'central1-baremetal-01': CHARLIE } });
+    const alpha = renderPage(page(ALPHA));
+    const old = await machineRow('old-01');
+    await waitFor(() => expect(old).toHaveTextContent('central1-baremetal-08'));
+    await settled();
+    expect(within(old).queryByTestId('fleet-plugin-row-menu')).toBeNull();
+    alpha.unmount();
+
+    const deleted = renderPage(`${page(ALPHA)}/default/old-01`);
+    const detail = await screen.findByTestId('fleet-plugin-machine-detail');
+    await waitFor(() => expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Release not confirmed'));
+    expect(within(detail).queryByTestId('fleet-plugin-machine-server-menu')).toBeNull();
+    deleted.unmount();
+
+    const charlie = renderPage(page(CHARLIE));
+    // Taken back: reserved-03 on its Releasing allocation, reserved-04 on its Released one.
+    for (const name of ['reserved-03', 'reserved-04']) {
+      const row = await machineRow(name);
+      await waitFor(() => expect(within(row).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Taken back'));
+      expect(within(row).queryByTestId('fleet-plugin-row-menu')).toBeNull();
+    }
+    // The server Charlie holds is its own row, with the menu.
+    expect(await within(await serverRow('central1-baremetal-01')).findByRole('button', { name: 'Actions for central1-baremetal-01' })).toBeInTheDocument();
+    charlie.unmount();
+
+    for (const name of ['reserved-03', 'reserved-04']) {
+      const page_ = renderPage(`${page(CHARLIE)}/default/${name}`);
+      const taken = await screen.findByTestId('fleet-plugin-machine-detail');
+      await waitFor(() => expect(within(taken).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Taken back'));
+      expect(within(taken).queryByTestId('fleet-plugin-machine-server-menu')).toBeNull();
+      page_.unmount();
+    }
+  });
+
+  it('resolves Machines of the same name in two projects to their own servers and menus', async () => {
+    respondWith({
+      machines: { [ALPHA]: [boundMachine('twin-01')], [BRAVO]: [boundMachine('twin-01')] },
+      allocations: [activeAllocation('twin-01', ALPHA, 'central1-baremetal-05'), activeAllocation('twin-01', BRAVO, 'central1-baremetal-07')],
+    });
+    for (const [project, own, other] of [[ALPHA, 'central1-baremetal-05', 'central1-baremetal-07'], [BRAVO, 'central1-baremetal-07', 'central1-baremetal-05']]) {
+      const list = renderPage(page(project));
+      const twin = await machineRow('twin-01');
+      await waitFor(() => expect(twin).toHaveTextContent(own));
+      expect(twin).not.toHaveTextContent(other);
+      expect(await within(twin).findByRole('button', { name: `Actions for ${own}` })).toBeInTheDocument();
+      list.unmount();
+      const detail = renderPage(`${page(project)}/default/twin-01`);
+      const header = await screen.findByTestId('fleet-plugin-machine-server-menu');
+      expect(within(header).getByRole('button', { name: `Actions for ${own}` })).toBeInTheDocument();
+      expect(screen.getByTestId('fleet-plugin-machine-detail')).not.toHaveTextContent(other);
+      detail.unmount();
+    }
+  });
+});

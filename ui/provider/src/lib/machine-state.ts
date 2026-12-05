@@ -160,9 +160,14 @@ export const MACHINE_REASON: Record<string, { label: string; reason: string }> =
 /** The reason Fleet writes on Bound and Ready once the provider takes a Machine's server back. */
 export const RECLAIMED_REASON = 'ReclaimedByProvider';
 
-/** The Machine's Bound or Ready condition that says its server was taken back, if one does: any status but True. */
+/**
+ * The Machine's Bound or Ready condition that says its server was taken back,
+ * if one does: any status but True. A Machine bound again (Bound True) is not
+ * taken back, whatever a stale Ready still says.
+ */
 function reclaimedCondition(machine: Pick<RawMachine, 'status'>): Condition | undefined {
   const conditions = machine.status?.conditions ?? [];
+  if (findCondition(conditions, 'Bound')?.status === 'True') return undefined;
   return ['Bound', 'Ready'].map((type) => findCondition(conditions, type)).find((c) => c && c.status !== 'True' && c.reason === RECLAIMED_REASON);
 }
 

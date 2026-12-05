@@ -91,6 +91,10 @@ describe('machineState', () => {
     const unknown = state(machine([c('Accepted', 'True', 'MachineAccepted'), c('Bound', 'Unknown', 'ReclaimedByProvider')]), { capacities: [capacity('c-1', 'True', { reservedFor: PROJECT })] });
     expect(unknown).toMatchObject({ kind: 'Reclaimed', label: 'Taken back' });
     expect(unknown.label).not.toMatch(/Waiting/);
+    // Bound again: a stale Ready that still says ReclaimedByProvider does not mask it.
+    const again = machine([c('Accepted', 'True', 'MachineAccepted'), c('Bound', 'True', 'MachineAllocationActive'), c('Ready', 'False', 'ReclaimedByProvider', taking)]);
+    expect(isReclaimed(again)).toBe(false);
+    expect(state(again, { allocations: [allocation({ phase: 'Active' })] }).kind).not.toBe('Reclaimed');
   });
 
   it('reads a deleted Machine as releasing, before anything else', () => {

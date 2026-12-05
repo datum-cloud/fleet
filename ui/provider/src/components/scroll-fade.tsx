@@ -26,12 +26,25 @@ export function useScrollFade(frame: RefObject<HTMLElement | null>): void {
     // Scroll does not bubble; capture it from the container inside the frame.
     element.addEventListener('scroll', update, true);
     const resize = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(update);
+    // The table may appear later or be swapped (loading, empty, rows): observe whichever is there now.
+    let table: Element | null = null;
+    const watch = () => {
+      const current = element.querySelector(`${SCROLLER} > table`);
+      if (current !== table) {
+        if (table) resize?.unobserve(table);
+        if (current) resize?.observe(current);
+        table = current;
+      }
+      update();
+    };
     resize?.observe(element);
-    const table = element.querySelector(`${SCROLLER} > table`);
-    if (table) resize?.observe(table);
+    watch();
+    const mutations = typeof MutationObserver === 'undefined' ? undefined : new MutationObserver(watch);
+    mutations?.observe(element, { childList: true, subtree: true });
     return () => {
       element.removeEventListener('scroll', update, true);
       resize?.disconnect();
+      mutations?.disconnect();
     };
   }, [frame]);
 }

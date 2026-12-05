@@ -1,5 +1,5 @@
 import { MachineStateText, MachineTable, nextHref, ProjectLink, ProjectScope, ServerLink, UnreadableText, usePluginBase } from './machine-table';
-import { ServerMenu, serverRow, useServerActions } from './server-actions';
+import { offersServerMenu, ServerMenu, serverRow, useServerActions } from './server-actions';
 import { ScrollFrame } from './scroll-fade';
 import { MakeUsable } from './make-usable';
 import { ResultNote, useResult } from './result-note';
@@ -176,7 +176,7 @@ export function MachineDetail({ view, project, namespace, name }: { view: Machin
           <h2 id="fleet-machine-title">{name}</h2>
           <span className="fleet-machines-state"><MachineStateText state={state} /></span>
           {state.next && <NextLink next={state.next} base={base} />}
-          {row.server?.capacity && state.kind !== 'Reclaimed' && (
+          {row.server?.capacity && offersServerMenu(row.server.capacity, project, { namespace, name, deleting: !!machine.metadata.deletionTimestamp, reclaimed: state.kind === 'Reclaimed' }) && (
             <span className="fleet-machines-menu" data-testid="fleet-plugin-machine-server-menu">
               <ServerMenu row={serverRow(row.server.capacity, row.server.label, view.projectLabel)} actions={server} />
             </span>
@@ -229,16 +229,20 @@ function ProjectMachineTable({ view, project }: { view: MachinesView; project: s
       ) : null,
     [clear, show, label, startCreate]
   );
-  // A row on a server reserved for the project or bound to its Machine has the Servers table's menu; a Machine
-  // with no server, or one the provider took back, has none.
+  // A row on a server reserved for the project, or reserved for nobody and bound to the row's own Machine, has the
+  // Servers table's menu (offersServerMenu); a Machine with no server, deleted or taken back has none.
   const { projectLabel } = view;
   const menu = useCallback(
     (row: ProjectRow) => {
       const capacity = row.held?.server.capacity;
-      if (!row.held || !capacity || row.state?.kind === 'Reclaimed') return null;
+      if (!row.held || !capacity) return null;
+      const machine = row.name && row.namespace
+        ? { namespace: row.namespace, name: row.name, deleting: !!row.machine?.metadata.deletionTimestamp, reclaimed: row.state?.kind === 'Reclaimed' }
+        : row.held.machine;
+      if (!offersServerMenu(capacity, project, machine)) return null;
       return <ServerMenu row={serverRow(capacity, row.held.server.label, projectLabel, row.name ? undefined : row.held.create)} actions={{ startReserve, startCreate }} />;
     },
-    [projectLabel, startReserve, startCreate]
+    [project, projectLabel, startReserve, startCreate]
   );
   // With nothing to list, the held servers may be missing only because the allocations are not read yet.
   if (rows.length === 0 && !view.allocations) {

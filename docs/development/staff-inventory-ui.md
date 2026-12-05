@@ -1761,7 +1761,8 @@ binding; there are no stacked caveats and no row facts repeated.
   but True) reads **Taken back**, with Fleet's message in its popover, on the
   Machines tab, the project table and its page, and has no next step; it is
   never "Waiting for a server", and its row and page carry no reservation
-  menu. It never binds again, so it does not count as the server's Machine
+  menu. A Machine bound again (Bound True) is not taken back, whatever a stale
+  Ready still says. It never binds again, so it does not count as the server's Machine
   for Create Machine. Each such Machine keeps
   its name, so the new Machine takes the first free of the plain name, the
   suffixed name and the suffixed name with `-2` to `-5`.
@@ -1799,9 +1800,13 @@ bound or waiting; Make usable
 continues into it on its own.
 
 **One menu wherever a server shows.** A row of a project's Machines table
-that maps to a server (reserved for the project or bound to its Machine)
-carries the Servers table's row menu beside the server, and a Machine's page
-carries it at the end of its title while the Machine is on a server: the same
+on a server the project holds carries the Servers table's row menu beside the
+server, and a Machine's page carries it at the end of its title by the same
+rule (`offersServerMenu`): the server is reserved for this project, or
+reserved for nobody and bound to this row's own Machine. A Machine of another
+project still running on a server now reserved elsewhere never offers that
+reservation's actions, and nothing is offered while the Machine is deleted,
+taken back, or its server's allocation is releasing or unread. The menu has the same
 `capacityMenu()` entries and the same Reserve/Edit/Release/Take back and
 Create Machine dialogs (`server-actions.tsx`, which the Servers tab uses
 too), without Delete. A Machine with no server, or one taken back, has no

@@ -300,6 +300,9 @@ describe('Machine detail', () => {
     expect(disclosure).not.toHaveAttribute('open');
     expect(disclosure.querySelector('summary')).toHaveTextContent(/^Conditions$/);
     expect(within(disclosure).getByTestId('fleet-plugin-machine-allocation')).toHaveTextContent(/^allocation-web-01$/);
+    // Shown once on the page, and only inside the disclosure.
+    expect(within(detail).getAllByText('allocation-web-01')).toHaveLength(1);
+    expect(disclosure).toContainElement(within(detail).getByText('allocation-web-01'));
     expect(disclosure).toContainElement(within(detail).getByTestId('fleet-plugin-machine-conditions'));
     expect(within(facts).getByTestId('fleet-plugin-machine-power')).toHaveTextContent(/^On/);
     expect(within(facts).getByRole('link', { name: 'example-dc1-metal' })).toHaveAttribute('href', `${BASE}?pool=example-dc1-metal`);

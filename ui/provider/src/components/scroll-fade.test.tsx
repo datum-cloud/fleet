@@ -1,5 +1,6 @@
 import { markScrollEdge, ScrollFrame } from './scroll-fade';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { useState } from 'react';
 import { describe, expect, it } from 'vitest';
 
 /** A table container measured as a browser would lay it out. */
@@ -26,5 +27,21 @@ describe('table scroll fade', () => {
     measure(scroller, { scrollWidth: 390, clientWidth: 390 });
     markScrollEdge(frame);
     expect(frame).not.toHaveAttribute('data-scroll-more');
+  });
+
+  it('measures a table that appears after the frame mounts, as when rows replace a loading state', async () => {
+    let show: () => void = () => {};
+    function Later() {
+      const [rows, setRows] = useState(false);
+      show = () => setRows(true);
+      return <div data-slot="table-container" data-testid="scroller">{rows ? <table><tbody><tr><td>row</td></tr></tbody></table> : <p>Loading</p>}</div>;
+    }
+    // The frame's owner does not re-render: only its child does, so only the frame's observer can see the table arrive.
+    render(<ScrollFrame className="fleet-table" data-testid="frame"><Later /></ScrollFrame>);
+    const frame = screen.getByTestId('frame');
+    measure(screen.getByTestId('scroller'), { scrollWidth: 800, clientWidth: 390 });
+    expect(frame).not.toHaveAttribute('data-scroll-more');
+    await act(async () => show());
+    expect(frame).toHaveAttribute('data-scroll-more');
   });
 });
