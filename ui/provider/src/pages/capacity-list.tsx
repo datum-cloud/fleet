@@ -76,10 +76,6 @@ export default function CapacityList() {
       }),
     [bound, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data, profiles.data]
   );
-  const sold = useCallback(
-    (pool: string) => (offerings.data ? offerings.data.some((offering) => offering.capacityPool === pool) : undefined),
-    [offerings.data]
-  );
   const shown = useMemo(() => rows && filterCapacities(rows, filters), [rows, filters.search, filters.project, filters.pool, filters.state]);
   const isEmpty = !isLoading && !error && (capacities?.length ?? 0) === 0;
   const deletion = useDeleteMachineCapacity();
@@ -124,7 +120,7 @@ export default function CapacityList() {
 
       {!isLoading && !error && rows && rows.length > 0 && shown && (
         <>
-          <CapacitySummary rows={rows} onPick={setFilters} sold={sold} />
+          <CapacitySummary rows={rows} state={filters.state} onPick={setFilters} />
           <CapacityToolbar rows={rows} filters={filters} projectLabel={projectLabel} onChange={setFilters} onClear={filtered ? clear : undefined} />
           <CapacityTable capacities={shown} onDelete={startDelete} onReserve={startReserve} onClear={filtered ? clear : undefined} onResult={show} />
         </>

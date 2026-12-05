@@ -159,32 +159,20 @@ describe('CapacityList', () => {
     expect(within(table).getAllByRole('row')).toHaveLength(12);
   });
 
-  it('summarises each pool in counts that add up to its servers, with one control per pool', () => {
+  it('summarises every server in one line of counts that add up, each narrowing the table to its state', () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
     renderPage();
     const summary = screen.getByTestId('fleet-plugin-capacity-summary');
-    const line = (pool: string) => within(summary).getAllByRole('listitem').find((item) => item.textContent?.startsWith(pool))!;
     // The fixture Machines are not bound in tests, so allocation holds read as in use from the conditions.
-    expect(line('central-metal')).toHaveTextContent('central-metal8 servers1 available1 reserved1 in use1 releasing1 unhealthy1 not ready1 unknown1 disabled');
-    expect(line('edge-metal')).toHaveTextContent('edge-metal3 servers2 available1 reserved');
-    for (const item of within(summary).getAllByRole('listitem')) {
-      const counts = [...item.querySelectorAll('[data-state]')].filter((part) => part.getAttribute('data-state') !== 'unsold').map((part) => Number.parseInt(part.textContent ?? '', 10));
-      const total = Number.parseInt(item.querySelector('.fleet-capacity-summary-count')!.textContent ?? '', 10);
-      expect(counts.reduce((sum, count) => sum + count, 0)).toBe(total);
-      expect(within(item).getAllByRole('button')).toHaveLength(1);
-    }
-    fireEvent.click(within(line('central-metal')).getByRole('button', { name: 'central-metal' }));
-    expect(within(screen.getByTestId('fleet-plugin-capacity-table')).getAllByRole('row')).toHaveLength(9);
-  });
-
-  it('marks a pool no offering sells', () => {
-    mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
-    vi.mocked(api.useMachineOfferings).mockReturnValue({ data: FIXTURE_OFFERINGS.map(toMachineOffering).filter((o) => o.capacityPool !== 'edge-metal'), error: null } as never);
-    renderPage();
-    const summary = screen.getByTestId('fleet-plugin-capacity-summary');
-    const line = (pool: string) => within(summary).getAllByRole('listitem').find((item) => item.textContent?.startsWith(pool))!;
-    expect(line('edge-metal')).toHaveTextContent(/no offering$/);
-    expect(line('central-metal')).not.toHaveTextContent('no offering');
+    expect(summary).toHaveTextContent(/^11 servers3 available2 reserved1 in use1 releasing1 unhealthy1 not ready1 unknown1 disabled$/);
+    const counts = [...summary.querySelectorAll('[data-state]')].map((part) => Number.parseInt(part.textContent ?? '', 10));
+    expect(counts.reduce((sum, count) => sum + count, 0)).toBe(11);
+    const table = screen.getByTestId('fleet-plugin-capacity-table');
+    fireEvent.click(within(summary).getByRole('button', { name: '3 available' }));
+    expect(within(table).getAllByRole('row')).toHaveLength(4);
+    expect(within(summary).getByRole('button', { name: '3 available' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(within(summary).getByRole('button', { name: '11 servers' }));
+    expect(within(table).getAllByRole('row')).toHaveLength(12);
   });
 
   it('shows the loading state while fetching', () => {

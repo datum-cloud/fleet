@@ -289,59 +289,36 @@ export function CapacityToolbar({
   );
 }
 
-export interface PoolSummary {
-  pool: string;
-  total: number;
-  counts: Partial<Record<CapacityStateKey, number>>;
-}
-
-/** Servers per pool, counted by state. Capacity without a pool is summarised as "No pool". */
-export function summarizePools(rows: CapacityTableRow[]): PoolSummary[] {
-  const pools = new Map<string, PoolSummary>();
-  for (const row of rows) {
-    const pool = row.pool ?? '';
-    const summary = pools.get(pool) ?? { pool, total: 0, counts: {} };
-    summary.total += 1;
-    summary.counts[row.state.key] = (summary.counts[row.state.key] ?? 0) + 1;
-    pools.set(pool, summary);
-  }
-  return [...pools.values()].sort((a, b) => (a.pool || '~').localeCompare(b.pool || '~'));
-}
-
-/** The words a pool line counts each state with, in the order a person scans for them. */
+/** The words the summary counts each state with, in the order a person scans for them. */
 const SUMMARY_WORD: Record<CapacityStateKey, string> = {
   available: 'available', reserved: 'reserved', 'in-use': 'in use', releasing: 'releasing', busy: 'busy', unhealthy: 'unhealthy',
   'not-ready': 'not ready', unknown: 'unknown', disabled: 'disabled', retired: 'retired',
 };
 const SUMMARY_ORDER: CapacityStateKey[] = ['available', 'reserved', 'in-use', 'releasing', 'busy', 'unhealthy', 'not-ready', 'unknown', 'disabled', 'retired'];
 
+/** Servers counted by state, across every pool. */
+export function summarizeStates(rows: CapacityTableRow[]): Partial<Record<CapacityStateKey, number>> {
+  const counts: Partial<Record<CapacityStateKey, number>> = {};
+  for (const row of rows) counts[row.state.key] = (counts[row.state.key] ?? 0) + 1;
+  return counts;
+}
+
 /**
- * One line per pool: its servers, then every state any of them is in, so
- * the counts add up to the total; "no offering" when no offering sells the
- * pool. The pool is the line's one control, which narrows the table to it;
- * the State filter narrows further. Capacity and Devices carry no site, so
- * the summary is per pool.
+ * One line for the whole page: the servers, then every state any of them is
+ * in, so the counts add up to the total. Each count narrows the table to
+ * its state, and the total clears that.
  */
-export function CapacitySummary({ rows, onPick, sold }: { rows: CapacityTableRow[]; onPick: (next: Partial<CapacityFilters>) => void; sold?: (pool: string) => boolean | undefined }) {
-  const summaries = summarizePools(rows);
+export function CapacitySummary({ rows, state, onPick }: { rows: CapacityTableRow[]; state?: string; onPick: (next: Partial<CapacityFilters>) => void }) {
+  const counts = summarizeStates(rows);
+  const pick = (key: string) => (
+    <Button type="quaternary" theme="borderless" size="link" htmlType="button" className="fleet-capacity-summary-count" data-state={key || undefined} aria-pressed={state === key} onClick={() => onPick({ state: key })}>
+      {key ? `${counts[key as CapacityStateKey]} ${SUMMARY_WORD[key as CapacityStateKey]}` : `${rows.length} ${rows.length === 1 ? 'server' : 'servers'}`}
+    </Button>
+  );
   return (
-    <ul className="fleet-capacity-summary" aria-label="Servers by pool" data-testid="fleet-plugin-capacity-summary">
-      {summaries.map(({ pool, total, counts }) => {
-        const parts = SUMMARY_ORDER.filter((key) => counts[key]).map((key) => `${counts[key]} ${SUMMARY_WORD[key]}`);
-        const unsold = pool && sold?.(pool) === false;
-        return (
-          <li key={pool || '-'}>
-            <Button type="quaternary" theme="borderless" size="link" htmlType="button" className="fleet-capacity-summary-pool" onClick={() => onPick({ pool, state: '' })}>
-              {pool || 'No pool'}
-            </Button>
-            <span className="fleet-capacity-summary-count">{total} {total === 1 ? 'server' : 'servers'}</span>
-            {parts.map((part, index) => (
-              <span key={part} className="fleet-capacity-summary-count" data-state={SUMMARY_ORDER.filter((key) => counts[key])[index]}>{part}</span>
-            ))}
-            {unsold && <span className="fleet-capacity-summary-count" data-state="unsold">no offering</span>}
-          </li>
-        );
-      })}
+    <ul className="fleet-capacity-summary" aria-label="Servers by state" data-testid="fleet-plugin-capacity-summary">
+      <li>{pick('')}</li>
+      {SUMMARY_ORDER.filter((key) => counts[key]).map((key) => <li key={key}>{pick(key)}</li>)}
     </ul>
   );
 }
