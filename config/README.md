@@ -451,7 +451,10 @@ permission on it.
 - `MachineOffering` is the provider-side definition of a class: its profile
   policy (allowed profiles, and whether consumers may bring custom profiles),
   its management access, and the capacity selector Fleet allocates from. The
-  selector is never published.
+  selector is never published. `capacity.reservedOnly: true` sells only
+  servers reserved for the requesting project, and grants the offering to
+  every project holding a reservation in its pool without an assignment; the
+  status lists those projects and whether each catalog holds the class.
 - `MachineOfferingAssignment` grants one offering to an audience: every engaged
   consumer (`audience.entitledProjects.enabled: true`) or one named project
   (`audience.projectRef.name`). `profiles.mode: AllSupported` (the default)
@@ -465,8 +468,9 @@ permission on it.
 Bind the provider's people to `metal.datumapis.com-provider` (full access) or
 `metal.datumapis.com-provider-viewer` (read only) in the provider project. The
 manager's identity needs `metal.datumapis.com-controller` in the provider
-project too: the publisher reads offerings, assignments and profiles there and
-writes assignment status, and it writes MachineClasses in consumer projects.
+project too: the publisher reads offerings, assignments, profiles and capacity
+reservations there and writes assignment and offering status, and it writes
+MachineClasses in consumer projects.
 
 No project identity is configuration. When a project engages, the manager reads
 its Project through the root Milo credential, rejects missing, deleting, or

@@ -149,12 +149,49 @@ func TestAssignmentSchema(t *testing.T) {
 	}
 }
 
+// The offering status lists each reservation grant once, with a known
+// publication state and reason.
+func TestOfferingStatusSchema(t *testing.T) {
+	crd := loadCRDs(t)["machineofferings.provider.metal.datumapis.com"]
+	version := crd.Spec.Versions[0]
+	if version.Subresources == nil || version.Subresources.Status == nil {
+		t.Fatal("offering status is not a subresource, so a spec writer could write it")
+	}
+	offering := func(reservations ...any) map[string]any {
+		return map[string]any{"apiVersion": "provider.metal.datumapis.com/v1alpha1", "kind": "MachineOffering", "metadata": map[string]any{"name": "standard"},
+			"spec":   map[string]any{"profilePolicy": map[string]any{}, "capacity": map[string]any{"machineCapacities": map[string]any{"namespace": "fleet-provider"}, "reservedOnly": true}},
+			"status": map[string]any{"observedGeneration": int64(1), "reservations": reservations}}
+	}
+	grant := func(project, published, reason string) map[string]any {
+		return map[string]any{"project": project, "published": published, "reason": reason}
+	}
+	for _, test := range []struct {
+		name    string
+		object  map[string]any
+		allowed bool
+	}{
+		{"published and pending", offering(grant("consumer-a", "True", "Published"), grant("consumer-b", "False", "PublicationPending")), true},
+		{"not engaged and unknown", offering(grant("consumer-a", "False", "NotEngaged"), grant("consumer-b", "Unknown", "DeliveryUnknown")), true},
+		{"a project twice", offering(grant("consumer-a", "True", "Published"), grant("consumer-a", "False", "PublicationPending")), false},
+		{"an unknown reason", offering(grant("consumer-a", "True", "Granted")), false},
+		{"an unknown state", offering(grant("consumer-a", "Yes", "Published")), false},
+		{"no project", offering(grant("", "True", "Published")), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if errs := validateObject(t, crd, test.object, nil); (len(errs) == 0) != test.allowed {
+				t.Fatalf("allowed = %v, errors: %v", len(errs) == 0, errs)
+			}
+		})
+	}
+}
+
 func TestOfferingSchema(t *testing.T) {
 	crd := loadCRDs(t)["machineofferings.provider.metal.datumapis.com"]
 	offering := func(spec map[string]any) map[string]any {
 		return map[string]any{"apiVersion": "provider.metal.datumapis.com/v1alpha1", "kind": "MachineOffering", "metadata": map[string]any{"name": "standard"}, "spec": spec}
 	}
 	capacity := map[string]any{"machineCapacities": map[string]any{"namespace": "fleet-provider", "selector": map[string]any{"matchLabels": map[string]any{"pool": "example"}}}}
+	reservedOnly := map[string]any{"machineCapacities": capacity["machineCapacities"], "reservedOnly": true}
 	policy := map[string]any{"allowedProfiles": []any{map[string]any{"name": "small"}}, "customProfiles": map[string]any{"enabled": true}}
 	for _, test := range []struct {
 		name    string
@@ -162,6 +199,8 @@ func TestOfferingSchema(t *testing.T) {
 		allowed bool
 	}{
 		{"complete", map[string]any{"profilePolicy": policy, "access": map[string]any{"powerControl": true, "consoleModes": []any{"Serial"}}, "capacity": capacity}, true},
+		{"reserved only", map[string]any{"profilePolicy": policy, "capacity": reservedOnly}, true},
+		{"reserved only is a boolean", map[string]any{"profilePolicy": policy, "capacity": map[string]any{"machineCapacities": capacity["machineCapacities"], "reservedOnly": "yes"}}, false},
 		{"without capacity", map[string]any{"profilePolicy": policy}, false},
 		{"without a capacity namespace", map[string]any{"profilePolicy": policy, "capacity": map[string]any{"machineCapacities": map[string]any{}}}, false},
 		{"duplicate profiles", map[string]any{"profilePolicy": map[string]any{"allowedProfiles": []any{map[string]any{"name": "small"}, map[string]any{"name": "small"}}}, "capacity": capacity}, false},
@@ -268,6 +307,21 @@ func TestProviderGroupPermissions(t *testing.T) {
 	}
 	if !slices.Contains(all["metal.datumapis.com-controller"], group+"machineofferingassignments.updateStatus") {
 		t.Error("Fleet cannot write assignment status")
+	}
+	if slices.Contains(all["metal.datumapis.com-provider"], group+"machineofferings.updateStatus") {
+		t.Error("a provider person can write offering status")
+	}
+	if !slices.Contains(all["metal.datumapis.com-controller"], group+"machineofferings.updateStatus") {
+		t.Error("Fleet cannot write offering status")
+	}
+	// Publication follows reservations, so whoever publishes must read and
+	// watch the provider's capacity.
+	for _, name := range []string{"metal.datumapis.com-controller", "metal.datumapis.com-publisher"} {
+		for _, verb := range []string{"list", "get", "watch"} {
+			if !slices.Contains(all[name], "metal.datumapis.com/machinecapacities."+verb) {
+				t.Errorf("%s cannot %s machinecapacities", name, verb)
+			}
+		}
 	}
 	if slices.Contains(all["metal.datumapis.com-provider"], "metal.datumapis.com/machineclasses.create") {
 		t.Error("a provider person can define a MachineClass directly")

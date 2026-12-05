@@ -274,12 +274,15 @@ simulator site. No run at a site exercises it yet.
 - **Reservation.** `MachineCapacity.spec.reservedFor` is a typed consumer
   reference, `{apiGroup, kind, name}`. The provider sets and clears it. The
   allocator offers reserved capacity only to the consumer it names, and
-  offers a consumer its own reserved capacity before shared capacity. The
+  offers a consumer its own reserved capacity before shared capacity. A
+  reserved-only offering offers only the consumer's own reserved capacity. The
   registration webhook admits a reservation change on registered capacity,
   `Enabled` or `Disabled`.
 - **A reservation never moves a held server.** An allocation that has
   selected capacity reads the capacity again before it claims custody, and is
-  withdrawn if the capacity is now reserved for another consumer. A
+  withdrawn if the capacity is now reserved for another consumer, or, for an
+  allocation-only allocation or one made through a reserved-only offering,
+  no longer reserved for its own consumer. A
   reservation written after the claim leaves the server with the allocation
   that holds it, and takes effect when that allocation is released. Release
   does not change the reservation.

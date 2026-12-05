@@ -1,5 +1,6 @@
 # Provider product definitions. Only the provider project holds them;
-# consumer roles grant nothing in provider.metal.datumapis.com.
+# consumer roles grant nothing in provider.metal.datumapis.com. The provider
+# writes the spec; only the Fleet controller writes status.
 apiVersion: iam.miloapis.com/v1alpha1
 kind: ProtectedResource
 metadata:
@@ -10,7 +11,7 @@ spec:
   kind: MachineOffering
   plural: machineofferings
   singular: machineoffering
-  permissions: [list, get, watch, create, update, patch, delete]
+  permissions: [list, get, watch, create, update, patch, delete, updateStatus]
   parentResources:
     - apiGroup: resourcemanager.miloapis.com
       kind: Project

@@ -393,7 +393,9 @@ func (a *Allocator) withdraw(ctx context.Context, allocation *fleetv1.MachineAll
 // capacityUsable reports whether the allocation's capacity still exists,
 // enabled, not deleting and not reserved for another consumer, and its
 // Device is still the incarnation the allocation and the capacity's
-// registration name.
+// registration name. An allocation-only or reserved-only allocation also
+// needs the capacity still reserved for its consumer, so a reservation
+// cleared or moved before the claim withdraws it.
 func (a *Allocator) capacityUsable(ctx context.Context, allocation *fleetv1.MachineAllocation) (bool, error) {
 	reference := allocation.Spec.MachineCapacityRef
 	machine := &fleetv1.MachineCapacity{}
@@ -402,7 +404,7 @@ func (a *Allocator) capacityUsable(ctx context.Context, allocation *fleetv1.Mach
 	} else if err != nil {
 		return false, err
 	}
-	if machine.Spec.AllocationPolicy != "Enabled" || !machine.DeletionTimestamp.IsZero() || !reservedFor(machine, allocation.Spec.ConsumerRef, allocation.Spec.AllocationOnly) {
+	if machine.Spec.AllocationPolicy != "Enabled" || !machine.DeletionTimestamp.IsZero() || !reservedFor(machine, allocation.Spec.ConsumerRef, allocation.Spec.AllocationOnly || allocation.Spec.ReservedOnly) {
 		return false, nil
 	}
 	device := &inventory.Device{}
@@ -425,7 +427,8 @@ func registeredFor(machine *fleetv1.MachineCapacity, device *inventory.Device) b
 // reservedFor reports whether the capacity's reservation lets the consumer
 // take it. Unreserved capacity is shared, and reserved capacity goes only to
 // the consumer it names. With dedicated, the capacity must be reserved for
-// the consumer: an allocation-only server is never shared.
+// the consumer: an allocation-only server, and capacity taken through a
+// reserved-only offering, is never shared.
 func reservedFor(machine *fleetv1.MachineCapacity, consumer fleetv1.TypedReference, dedicated bool) bool {
 	if reserved := machine.Spec.ReservedFor; reserved != nil {
 		return *reserved == consumer
@@ -452,8 +455,9 @@ func (a *Allocator) holds(ctx context.Context, allocation *fleetv1.MachineAlloca
 // profile and whose Device custody looks free, with the hardware its
 // commissioning inspected. Capacity reserved for the Machine's consumer
 // comes first, then shared capacity, each by name; capacity reserved for
-// another consumer is never offered. Custody decides; this only skips Devices that are
-// visibly taken. The cheap per-capacity reads, the Device's identity and its
+// another consumer is never offered, and a reserved-only offering offers
+// only capacity reserved for the Machine's consumer. Custody decides; this
+// only skips Devices that are visibly taken. The cheap per-capacity reads, the Device's identity and its
 // custody, come before the evaluation, which lists the provider project. A
 // capacity whose reads or evaluation fail is skipped; the error is returned
 // only when no capacity is offered.
@@ -462,6 +466,7 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 	if err != nil {
 		return nil, nil, fleetv1.Hardware{}, fmt.Errorf("invalid MachineOffering selector: %w", err)
 	}
+	reservedOnly := request.Offering.Spec.Capacity.ReservedOnly
 	var capacities fleetv1.MachineCapacityList
 	if err := a.Provider.List(ctx, &capacities, client.InNamespace(a.Namespace), client.MatchingLabelsSelector{Selector: selector}); err != nil {
 		return nil, nil, fleetv1.Hardware{}, err
@@ -491,7 +496,7 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 		if tried[capacity.Name] || capacity.Spec.AllocationPolicy != "Enabled" || !capacity.DeletionTimestamp.IsZero() || !selector.Matches(labels.Set(capacity.Labels)) {
 			continue
 		}
-		if !reservedFor(capacity, request.Machine.Consumer, a.allocationOnly(capacity.Spec.DeviceRef.Name)) {
+		if !reservedFor(capacity, request.Machine.Consumer, reservedOnly || a.allocationOnly(capacity.Spec.DeviceRef.Name)) {
 			continue
 		}
 		device := &inventory.Device{}
@@ -622,6 +627,9 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 			BootInterface:  bootInterface,
 			TargetDisks:    targetDisks,
 			AllocationOnly: allocationOnly,
+			// Recorded so that the claim checks the reservation again from
+			// the allocation alone, whatever the offering says by then.
+			ReservedOnly: request.Offering.Spec.Capacity.ReservedOnly,
 		},
 	}
 	if claim != "" {

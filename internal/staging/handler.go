@@ -36,8 +36,8 @@ import (
 // observation. It accepts only claims in one configured location whose power
 // is unset, so unmanaged, or Off, and network interfaces only when its
 // allocator has a network owner. A new allocation also needs current access:
-// an Active MachineOfferingAssignment that gives the project the Machine's
-// offering and profile.
+// an Active MachineOfferingAssignment, or for a reserved-only offering a
+// reservation, that gives the project the Machine's offering and profile.
 type Handler struct {
 	Public   client.Client
 	Provider client.Client
@@ -197,11 +197,14 @@ type acceptedRequest struct {
 // acquire checks a new acquisition. The class must be the publisher's view
 // of a current provider offering, and the profile either the publisher's
 // exact copy of a provider profile or the consumer's own custom profile.
-// Then a current Active assignment must give this project that offering and
-// that profile: Selected assignments grant only provider profiles they list
-// and the offering still supports; a custom profile needs an AllSupported
-// assignment of an offering that permits custom profiles. It returns nil
-// and the outcome to report when the Machine is not accepted now.
+// Then a current Active assignment, or for a reserved-only offering a
+// reservation for this project within the offering's selector, must give
+// this project that offering and that profile: Selected assignments grant
+// only provider profiles they list and the offering still supports; a
+// reservation grants every supported profile; a custom profile needs an
+// AllSupported assignment or a reservation, of an offering that permits
+// custom profiles. It returns nil and the outcome to report when the
+// Machine is not accepted now.
 func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*acceptedRequest, manager.Outcome) {
 	class := &fleetv1.MachineClass{}
 	if err := h.Public.Get(ctx, client.ObjectKey{Name: claim.Spec.MachineClassRef.Name}, class); err != nil {
@@ -233,7 +236,11 @@ func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*accepted
 	if err := h.Provider.List(ctx, &assignments); err != nil {
 		return nil, manager.Outcome{RetryError: err}
 	}
-	grant := offering.For(offered, assignments.Items, h.Project.RouteName)
+	reserved, err := offering.Reserved(ctx, h.Provider, offered, h.Project.RouteName)
+	if err != nil {
+		return nil, manager.Outcome{RetryError: err}
+	}
+	grant := offering.For(offered, assignments.Items, h.Project.RouteName, reserved)
 
 	profile := local
 	if claimsPublication(local) {
@@ -253,12 +260,12 @@ func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*accepted
 			return nil, h.rejected(ctx, claim, "PublicationDrift", "Published inputs no longer match the exact provider source lifetimes.")
 		}
 		if !grant.Profiles[profile.Name] {
-			return nil, h.rejected(ctx, claim, "AccessNotGranted", fmt.Sprintf("No Active assignment gives this project profile %q of offering %q.", profile.Name, offered.Name))
+			return nil, h.rejected(ctx, claim, "AccessNotGranted", fmt.Sprintf("No Active assignment or reservation gives this project profile %q of offering %q.", profile.Name, offered.Name))
 		}
 	} else if !grant.Custom {
 		// A copy of a published profile under a custom name is a custom
 		// profile, so it cannot bypass a Selected assignment.
-		return nil, h.rejected(ctx, claim, "AccessNotGranted", fmt.Sprintf("Custom profiles need an Active AllSupported assignment of offering %q, and an offering that permits them.", offered.Name))
+		return nil, h.rejected(ctx, claim, "AccessNotGranted", fmt.Sprintf("Custom profiles need an Active AllSupported assignment of offering %q, or a reservation when it is reserved-only, and an offering that permits them.", offered.Name))
 	}
 	// The local catalog must show the pair published for the current
 	// offering before it can be allocated.

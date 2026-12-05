@@ -32,11 +32,15 @@ spec:
     - metal.datumapis.com/machineimagepublications.get
     - metal.datumapis.com/machineimagepublications.create
     - metal.datumapis.com/machineimagepublications.delete
-    # The publisher reads the provider's offerings and assignments to decide
-    # what each consumer project's catalog holds. It never writes them.
+    # The publisher reads the provider's offerings, assignments and the
+    # reservations on its capacity to decide what each consumer project's
+    # catalog holds. It never writes them.
     - provider.metal.datumapis.com/machineofferings.list
     - provider.metal.datumapis.com/machineofferings.get
     - provider.metal.datumapis.com/machineofferings.watch
     - provider.metal.datumapis.com/machineofferingassignments.list
     - provider.metal.datumapis.com/machineofferingassignments.get
     - provider.metal.datumapis.com/machineofferingassignments.watch
+    - metal.datumapis.com/machinecapacities.list
+    - metal.datumapis.com/machinecapacities.get
+    - metal.datumapis.com/machinecapacities.watch

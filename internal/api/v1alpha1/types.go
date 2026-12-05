@@ -506,6 +506,10 @@ type MachineAllocationSpec struct {
 	// and releases it only while custody shows no operation was admitted
 	// since its claim.
 	AllocationOnly bool `json:"allocationOnly,omitempty"`
+	// ReservedOnly marks an allocation made through a reserved-only
+	// offering. Until it holds its Device, the capacity must stay reserved
+	// for its consumer, or the allocation is withdrawn.
+	ReservedOnly bool `json:"reservedOnly,omitempty"`
 }
 
 // Labels that pin the object incarnations a MachineAllocation was made for.

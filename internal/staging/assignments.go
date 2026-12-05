@@ -238,7 +238,7 @@ func (r AssignmentStatus) evaluate(ctx context.Context, assignment *providerv1.M
 	}
 	var unknown, conflicted, pending []string
 	for _, runtime := range audience {
-		result, err := r.delivered(ctx, runtime.Binding.Client, offered, contribution)
+		result, err := delivered(ctx, r.Provider, r.ProviderProject, runtime.Binding.Client, offered, contribution)
 		name := string(runtime.Binding.ClusterName)
 		switch {
 		case err != nil:
@@ -272,11 +272,11 @@ const (
 	deliveryConflict
 )
 
-// delivered checks one consumer project's catalog for what the assignment
+// delivered checks one consumer project's catalog for what a grant
 // contributes: the offering's class, owned by the publisher for this
 // offering incarnation, resolved and listing every contributed profile, and
 // each contributed profile's protected copy.
-func (r AssignmentStatus) delivered(ctx context.Context, consumer client.Client, offered *providerv1.MachineOffering, contribution offering.Grant) (deliveryResult, error) {
+func delivered(ctx context.Context, provider client.Client, providerProject controller.ProjectIdentity, consumer client.Client, offered *providerv1.MachineOffering, contribution offering.Grant) (deliveryResult, error) {
 	if consumer == nil {
 		return deliveryPending, manager.ErrEventWiringUnavailable
 	}
@@ -286,7 +286,7 @@ func (r AssignmentStatus) delivered(ctx context.Context, consumer client.Client,
 	} else if err != nil {
 		return deliveryPending, err
 	}
-	if !ownedCopy(class, r.ProviderProject, offered) {
+	if !ownedCopy(class, providerProject, offered) {
 		return deliveryConflict, nil
 	}
 	if !sourceResolved(class) || (contribution.Custom && !class.Status.ResolvedClass.ProfilePolicy.CustomProfiles.Enabled) {
@@ -299,7 +299,7 @@ func (r AssignmentStatus) delivered(ctx context.Context, consumer client.Client,
 	result := deliveryPublished
 	for _, name := range contribution.ProfileNames() {
 		source := &fleetv1.MachineProfile{}
-		if err := r.Provider.Get(ctx, client.ObjectKey{Name: name}, source); apierrors.IsNotFound(err) {
+		if err := provider.Get(ctx, client.ObjectKey{Name: name}, source); apierrors.IsNotFound(err) {
 			result = max(result, deliveryPending)
 			continue
 		} else if err != nil {
@@ -313,7 +313,7 @@ func (r AssignmentStatus) delivered(ctx context.Context, consumer client.Client,
 			return deliveryPending, err
 		}
 		switch {
-		case !ownedCopy(local, r.ProviderProject, source):
+		case !ownedCopy(local, providerProject, source):
 			result = deliveryConflict
 		case !profilePublished(local) || !listed[name]:
 			result = max(result, deliveryPending)

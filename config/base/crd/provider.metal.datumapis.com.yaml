@@ -15,6 +15,9 @@ spec:
   - name: v1alpha1
     served: true
     storage: true
+    subresources: {status: {}}
+    additionalPrinterColumns:
+    - {name: ReservedOnly, type: boolean, jsonPath: .spec.capacity.reservedOnly}
     schema:
       openAPIV3Schema:
         type: object
@@ -65,6 +68,29 @@ spec:
                     properties:
                       namespace: {type: string, minLength: 1, maxLength: 63}
                       selector: {type: object, x-kubernetes-preserve-unknown-fields: true}
+                  # Only capacity within the selector reserved for the
+                  # requesting project is taken, and a reservation alone
+                  # grants the offering to its project.
+                  reservedOnly: {type: boolean}
+          # Written only by Fleet's offering status reconciler.
+          status:
+            type: object
+            properties:
+              observedGeneration: {type: integer, format: int64}
+              reservations:
+                type: array
+                maxItems: 256
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys: [project]
+                x-kubernetes-validations:
+                - {rule: 'self.all(r, self.exists_one(q, q.project == r.project))', message: each project is listed once}
+                items:
+                  type: object
+                  required: [project, published, reason]
+                  properties:
+                    project: {type: string, minLength: 1, maxLength: 253}
+                    published: {type: string, enum: ['True', 'False', Unknown]}
+                    reason: {type: string, enum: [Published, PublicationPending, PublicationConflict, NotEngaged, DeliveryUnknown]}
 ---
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition

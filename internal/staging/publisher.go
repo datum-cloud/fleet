@@ -58,12 +58,12 @@ type PublisherOptions struct {
 	ProviderProject controller.ProjectIdentity
 }
 
-// SetupPublisher wires the assignment-driven publisher and the assignment
-// status reconciler. Both run only on watch events: consumer catalog objects
-// and Namespaces (which engagement replays, so a project that engages later
-// gets its catalog), and the provider's offerings, assignments and profiles.
-// There is no polling resync. The provider project is never written as a
-// consumer.
+// SetupPublisher wires the publisher and the assignment and offering status
+// reconcilers. All run only on watch events: consumer catalog objects and
+// Namespaces (which engagement replays, so a project that engages later gets
+// its catalog), the provider's offerings, assignments and profiles, and the
+// reservations on its MachineCapacities. There is no polling resync. The
+// provider project is never written as a consumer.
 func SetupPublisher(mgr mcmanager.Manager, projects *manager.Projects, provider ctrlcluster.Cluster, options PublisherOptions) error {
 	if mgr == nil || projects == nil || provider == nil || !options.ProviderProject.Valid() {
 		return fmt.Errorf("synthetic publisher requires an exact provider project")
@@ -76,6 +76,12 @@ func SetupPublisher(mgr mcmanager.Manager, projects *manager.Projects, provider 
 	providerEvents := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []mcreconcile.Request {
 		return providerPublicationRequests(projects, options.ProviderProject, object)
 	})
+	// An update maps both the old and the new capacity, so moving or
+	// clearing a reservation requests the catalog of the project that lost
+	// it and of the one that gained it.
+	reservationEvents := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []mcreconcile.Request {
+		return reservationPublicationRequests(projects, options.ProviderProject, object)
+	})
 	engage := []mcbuilder.WatchesOption{mcbuilder.WithEngageWithLocalCluster(false), mcbuilder.WithEngageWithProviderClusters(true)}
 	publication := mcbuilder.TypedControllerManagedBy[mcreconcile.Request](mgr).
 		Named("fleet-synthetic-publication").
@@ -84,11 +90,57 @@ func SetupPublisher(mgr mcmanager.Manager, projects *manager.Projects, provider 
 		Watches(&corev1.Namespace{}, consumerEvents, append(engage, mcbuilder.WithPredicates(namespaceReplay))...).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&providerv1.MachineOffering{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&providerv1.MachineOfferingAssignment{}), providerEvents)).
-		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineProfile{}), providerEvents))
+		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineProfile{}), providerEvents)).
+		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineCapacity{}), reservationEvents, reservationChange))
 	if err := publication.Complete(EngagedPublisher{Projects: projects, Provider: provider.GetClient(), Options: options}); err != nil {
 		return err
 	}
-	return setupAssignmentStatus(mgr, projects, provider, options.ProviderProject)
+	if err := setupAssignmentStatus(mgr, projects, provider, options.ProviderProject); err != nil {
+		return err
+	}
+	return setupOfferingStatus(mgr, projects, provider, options.ProviderProject)
+}
+
+// reservationChange admits the MachineCapacity events that can change what
+// a reservation grants: a reserved capacity created or deleted, and an
+// update of the reservation or of the labels an offering selects by. The
+// projector's frequent status writes change neither and are dropped.
+var reservationChange = predicate.Funcs{
+	CreateFunc: func(e event.CreateEvent) bool { return reservedCapacity(e.Object) },
+	DeleteFunc: func(e event.DeleteEvent) bool { return reservedCapacity(e.Object) },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		old, oldOK := e.ObjectOld.(*fleetv1.MachineCapacity)
+		updated, newOK := e.ObjectNew.(*fleetv1.MachineCapacity)
+		if !oldOK || !newOK {
+			return false
+		}
+		return !reflect.DeepEqual(old.Spec.ReservedFor, updated.Spec.ReservedFor) || ((old.Spec.ReservedFor != nil || updated.Spec.ReservedFor != nil) && !reflect.DeepEqual(old.Labels, updated.Labels))
+	},
+	GenericFunc: func(e event.GenericEvent) bool { return reservedCapacity(e.Object) },
+}
+
+func reservedCapacity(object client.Object) bool {
+	capacity, ok := object.(*fleetv1.MachineCapacity)
+	return ok && capacity.Spec.ReservedFor != nil
+}
+
+// reservationPublicationRequests maps a provider MachineCapacity to the
+// catalog of the engaged consumer project it is reserved for, if any. The
+// provider project is never requested.
+func reservationPublicationRequests(projects ProjectLookup, provider controller.ProjectIdentity, object client.Object) []mcreconcile.Request {
+	capacity, ok := object.(*fleetv1.MachineCapacity)
+	if !ok || projects == nil {
+		return nil
+	}
+	project := offering.ReservedProject(capacity)
+	if project == "" {
+		return nil
+	}
+	runtime := projects.Get(multicluster.ClusterName(project))
+	if runtime == nil || isProvider(provider, runtime.Binding.ClusterName, runtime.Binding.Project) {
+		return nil
+	}
+	return []mcreconcile.Request{catalogRequestFor(runtime.Binding.ClusterName)}
 }
 
 // namespaceReplay admits only Namespace creations. The Namespace watches exist
@@ -188,10 +240,11 @@ func (p EngagedPublisher) Reconcile(ctx context.Context, request mcreconcile.Req
 }
 
 // Publisher keeps one consumer project's catalog equal to what the
-// provider's Active assignments grant it: one MachineClass per granted
-// offering, named for the offering, and one protected copy of each granted
-// provider profile. Copies no remaining grant needs are deleted. It never
-// adopts, overwrites or deletes an object it does not own.
+// provider's Active assignments and, for reserved-only offerings, its
+// reservations grant it: one MachineClass per granted offering, named for
+// the offering, and one protected copy of each granted provider profile.
+// Copies no remaining grant needs are deleted. It never adopts, overwrites
+// or deletes an object it does not own.
 type Publisher struct {
 	Consumer        client.Client
 	Provider        client.Client
@@ -232,24 +285,37 @@ func (p *Publisher) Reconcile(ctx context.Context) error {
 	return p.prune(ctx, plans, sources)
 }
 
-// plan reads the provider's assignments and returns the offerings granted to
-// the project and the provider profiles those grants need copied. A profile
-// whose source does not exist is granted by nothing.
+// plan reads the provider's offerings, assignments and reservations and
+// returns the offerings granted to the project and the provider profiles
+// those grants need copied: those Active assignments give it, and each
+// reserved-only offering with capacity reserved for it within the
+// offering's selector. A profile whose source does not exist is granted by
+// nothing.
 func (p *Publisher) plan(ctx context.Context) (map[string]grantPlan, map[string]*fleetv1.MachineProfile, error) {
 	var assignments providerv1.MachineOfferingAssignmentList
 	if err := p.Provider.List(ctx, &assignments); err != nil {
 		return nil, nil, err
 	}
+	var offerings providerv1.MachineOfferingList
+	if err := p.Provider.List(ctx, &offerings); err != nil {
+		return nil, nil, err
+	}
+	assigned := map[string]bool{}
+	for _, name := range offering.Offerings(assignments.Items, p.Project.RouteName) {
+		assigned[name] = true
+	}
 	plans := map[string]grantPlan{}
 	sources := map[string]*fleetv1.MachineProfile{}
-	for _, name := range offering.Offerings(assignments.Items, p.Project.RouteName) {
-		offered := &providerv1.MachineOffering{}
-		if err := p.Provider.Get(ctx, client.ObjectKey{Name: name}, offered); apierrors.IsNotFound(err) {
-			continue
-		} else if err != nil {
+	for index := range offerings.Items {
+		offered := &offerings.Items[index]
+		reserved, err := offering.Reserved(ctx, p.Provider, offered, p.Project.RouteName)
+		if err != nil {
 			return nil, nil, err
 		}
-		grant := offering.For(offered, assignments.Items, p.Project.RouteName)
+		if !assigned[offered.Name] && !reserved {
+			continue
+		}
+		grant := offering.For(offered, assignments.Items, p.Project.RouteName, reserved)
 		for _, profile := range grant.ProfileNames() {
 			if _, found := sources[profile]; found {
 				continue
@@ -269,7 +335,7 @@ func (p *Publisher) plan(ctx context.Context) (map[string]grantPlan, map[string]
 			}
 		}
 		if !grant.Empty() {
-			plans[name] = grantPlan{offering: offered, grant: grant}
+			plans[offered.Name] = grantPlan{offering: offered, grant: grant}
 		}
 	}
 	return plans, sources, nil

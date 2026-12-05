@@ -24,7 +24,8 @@ var GroupVersion = schema.GroupVersion{Group: "provider.metal.datumapis.com", Ve
 type MachineOffering struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
-	Spec              MachineOfferingSpec `json:"spec"`
+	Spec              MachineOfferingSpec   `json:"spec"`
+	Status            MachineOfferingStatus `json:"status,omitempty"`
 }
 
 type MachineOfferingList struct {
@@ -48,6 +49,35 @@ type MachineOfferingSpec struct {
 // CapacityPolicy selects MachineCapacity in one provider namespace.
 type CapacityPolicy struct {
 	MachineCapacities MachineSelector `json:"machineCapacities"`
+	// ReservedOnly makes the offering sell only reserved servers. A project
+	// acquires through it only capacity within the selector reserved for
+	// that project, never shared capacity or another project's. A project
+	// with at least one such reservation is granted the offering, with every
+	// supported profile, without an assignment.
+	ReservedOnly bool `json:"reservedOnly,omitempty"`
+}
+
+// MachineOfferingStatus is written only by the offering status reconciler.
+type MachineOfferingStatus struct {
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// Reservations lists, by project name, the consumer projects a
+	// reserved-only offering is granted to because capacity within its
+	// selector is reserved for them, and whether each project's catalog
+	// holds the offering. It is empty for an ordinary offering.
+	Reservations []ReservationGrant `json:"reservations,omitempty"`
+}
+
+// ReservationGrant is one project a reserved-only offering is granted to
+// through its reservations.
+type ReservationGrant struct {
+	Project string `json:"project"`
+	// Published is True when the project's catalog holds the offering's
+	// class and every granted profile, False when it does not yet, and
+	// Unknown when the catalog could not be read.
+	Published metav1.ConditionStatus `json:"published"`
+	// Reason is one word for Published: Published, PublicationPending,
+	// PublicationConflict, NotEngaged or DeliveryUnknown.
+	Reason string `json:"reason"`
 }
 
 type MachineSelector struct {

@@ -578,6 +578,10 @@ spec:
                     capacityBytes: {type: integer, minimum: 0}
                     rule: {type: string, maxLength: 63}
               allocationOnly: {type: boolean}
+              # Made through a reserved-only offering: until the allocation
+              # holds its Device, the capacity must stay reserved for its
+              # consumer.
+              reservedOnly: {type: boolean}
               bootInterface: {type: string, minLength: 1, maxLength: 63}
               targetDisks:
                 type: array

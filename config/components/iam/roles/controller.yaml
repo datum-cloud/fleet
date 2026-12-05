@@ -37,3 +37,6 @@ spec:
     - metal.datumapis.com/machineimagepublications.watch
     # Only the assignment status reconciler writes assignment status.
     - provider.metal.datumapis.com/machineofferingassignments.updateStatus
+    # Only the offering status reconciler writes offering status: the
+    # projects a reserved-only offering reaches through reservations.
+    - provider.metal.datumapis.com/machineofferings.updateStatus
