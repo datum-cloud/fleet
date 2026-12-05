@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { discoveryProblem } from './device-discovery';
+import type { Device } from '../../../shared/fleet-api';
 import { capacityState, KNOWN_CAPACITY_REASONS, type CapacityConditionInput, type CapacityStateInput } from './capacity-state';
 
 const T = (reason: string): CapacityConditionInput => ({ state: 'True', reason });
@@ -131,5 +133,16 @@ describe('capacityState', () => {
     for (const [type, reason] of written) {
       expect(KNOWN_CAPACITY_REASONS[type as keyof typeof KNOWN_CAPACITY_REASONS], `${type} ${reason}`).toContain(reason);
     }
+  });
+
+  it('names a failed discovery in the Device page\'s own words', () => {
+    const device = { status: { conditions: [
+      { type: 'Reachable', status: 'True', reason: 'ServiceRootRead' },
+      { type: 'Authenticated', status: 'False', reason: 'PinNotApproved' },
+    ] } } as unknown as Device;
+    const cause = discoveryProblem(device);
+    const view = capacityState({ ...READY, healthy: F('DiscoveryNotCurrent'), available: F('NotHealthy') }, { discovery: cause });
+    expect(view).toMatchObject({ key: 'unhealthy', reason: "The management controller's TLS key has not been approved.", next: 'Approve the BMC key' });
+    expect(view.reason).toBe(cause?.reason);
   });
 });

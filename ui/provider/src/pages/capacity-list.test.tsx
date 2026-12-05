@@ -229,10 +229,10 @@ describe('CapacityList', () => {
     expect(state('central1-baremetal-02')).toHaveAttribute('data-tone', 'neutral');
     expect(state('central1-baremetal-03')).toHaveAttribute('aria-label', 'Unknown: Fleet has not checked this server yet.');
     expect(state('central1-baremetal-04')).toHaveAttribute('aria-label', 'Reserved: Only example-project-bravo can use this server.');
-    expect(state('central1-baremetal-05')).toHaveAttribute('aria-label', 'Unhealthy: Fleet has no current hardware read from its management controller.. Next: Retry discovery');
+    expect(state('central1-baremetal-05')).toHaveAttribute('aria-label', 'Unhealthy: Fleet has no current hardware read from its management controller. Next: Retry discovery');
     expect(state('central1-baremetal-05')).toHaveAttribute('data-tone', 'fault');
-    expect(state('central1-baremetal-06')).toHaveAttribute('aria-label', 'Not ready: The server has not passed commissioning.. Next: Commission the server');
-    expect(state('central1-baremetal-07')).toHaveAttribute('aria-label', 'Disabled: Allocation is turned off for this server.. Next: Enable allocation');
+    expect(state('central1-baremetal-06')).toHaveAttribute('aria-label', 'Not ready: The server has not passed commissioning. Next: Commission the server');
+    expect(state('central1-baremetal-07')).toHaveAttribute('aria-label', 'Disabled: Allocation is turned off for this server. Next: Enable allocation');
     expect(state('central1-baremetal-08')).toHaveAttribute('aria-label', 'Releasing: Being wiped after its Machine was released.');
     expect(within(row(table, 'central1-baremetal-03')).getAllByText('—').length).toBeGreaterThan(0); // nothing observed
     expect(within(table).queryByText(/Prepared|Healthy (True|False)/)).toBeNull();

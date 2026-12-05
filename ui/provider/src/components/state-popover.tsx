@@ -39,6 +39,12 @@ export interface StatePopoverProps {
   data?: Record<string, string | undefined>;
 }
 
+/** "Label: reason. Next: step", with one full stop between reason and step. */
+function accessibleName(name: string, why: string, next?: string): string {
+  const said = [name, why].filter(Boolean).join(': ');
+  return next ? `${said.replace(/\.$/, '')}. Next: ${next}` : said;
+}
+
 export function StatePopover({ label, labelText, badge, attention, reason, reasonText, next, detail, extra, testId, data = {} }: StatePopoverProps) {
   const name = labelText ?? (typeof label === 'string' ? label : '');
   const why = reasonText ?? (typeof reason === 'string' ? reason : '');
@@ -49,7 +55,7 @@ export function StatePopover({ label, labelText, badge, attention, reason, reaso
         <button
           type="button"
           className="fleet-state-trigger"
-          aria-label={[name, why].filter(Boolean).join(': ') + (next ? `. Next: ${next.text}` : '')}
+          aria-label={accessibleName(name, why, next?.text)}
           data-testid={testId}
           {...dataAttributes}>
           {badge ? <StatusBadge type={badge}>{label}</StatusBadge> : <span className="fleet-state" data-attention={attention}>{label}</span>}
