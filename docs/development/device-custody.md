@@ -200,7 +200,9 @@ provider project, and only the Metal provider writes it.
   `fleet.datumapis.com/consumer-uid` and
   `fleet.datumapis.com/device-uid` record the incarnations the allocation was
   made for. See [No object UIDs in spec](#no-object-uids-in-spec).
-- **Status.** A phase, `Active`, `Releasing` or `Released`, and the latest wipe.
+- **Status.** A phase, `Active`, `Releasing` or `Released`, the latest wipe,
+  and the `Reclaimed` condition when the provider reclaimed the server; see
+  [Reclaim on reservation removal](#reclaim-on-reservation-removal).
 - **Name.** `alloc-` and the first 16 hex characters of the SHA-256 of
   `<consumer UID>/<Machine UID>`. See [the decision](#cutover-decisions).
 - **Secrets.** None.
@@ -278,14 +280,18 @@ simulator site. No run at a site exercises it yet.
   reserved-only offering offers only the consumer's own reserved capacity. The
   registration webhook admits a reservation change on registered capacity,
   `Enabled` or `Disabled`.
-- **A reservation never moves a held server.** An allocation that has
+- **A reservation change before the claim.** An allocation that has
   selected capacity reads the capacity again before it claims custody, and is
   withdrawn if the capacity is now reserved for another consumer, or, for an
   allocation-only allocation or one made through a reserved-only offering,
-  no longer reserved for its own consumer. A
-  reservation written after the claim leaves the server with the allocation
-  that holds it, and takes effect when that allocation is released. Release
-  does not change the reservation.
+  no longer reserved for its own consumer.
+- **A reservation change after the claim.** By default a reservation
+  written after the claim leaves the server with the allocation that holds
+  it, and takes effect when that allocation is released. Release does not
+  change the reservation. `MachineCapacity.spec.reservationReleasePolicy`
+  (`Retain`, the default, or `Reclaim`) changes this for an allocation made
+  through a reserved-only offering; see
+  [Reclaim on reservation removal](#reclaim-on-reservation-removal).
 - **Allocation-only binding.** The allocator can be told which Devices have
   no boot or install inputs. It binds such a Device only through a
   reservation, never as shared capacity, and marks the allocation
@@ -317,6 +323,54 @@ and commissioning only while a Device has no holder, so staff cannot run one
 on a bound server. An operation whose record was deleted is not seen. The
 allocator, not custody admission, refuses hardware work for an
 allocation-only allocation. See [Points for a person](#points-for-a-person).
+
+#### Reclaim on reservation removal
+
+**Implemented and verified** by tests against a real API server with the
+simulator site. Only synthetic staging runs the reclaimer.
+
+- **Policy.** `MachineCapacity.spec.reservationReleasePolicy` is `Retain`
+  (the default) or `Reclaim`. It sits beside `reservedFor`, so the provider
+  can change it on its own or in the same update that clears or moves the
+  reservation, and it is still read once the reservation is gone. The
+  registration webhook admits it as it admits a reservation change.
+- **Rule.** An `Active` allocation marked `reservedOnly`, whose capacity's
+  `reservedFor` no longer names the allocation's consumer and whose policy
+  is `Reclaim`, is released. Nothing is released under `Retain`, while the
+  reservation still names the consumer, or for an allocation not made
+  through a reserved-only offering. A reservation moved to another project
+  releases the first project's allocation; the server then goes to the new
+  project's Machines through the ordinary allocator.
+- **Reclaimer.** One controller in the manager, under its leader lease,
+  evaluates the rule. It watches the provider project's MachineAllocations,
+  MachineCapacity spec changes and DeviceCustody, and retries an unfinished
+  release with backoff. It reads only those provider objects, through to
+  the API server, so nothing a consumer writes can cause or block a reclaim.
+- **Release.** The reclaimer records the condition `Reclaimed` (`True`,
+  reason `ReservationReleased`) on the allocation, then runs the same
+  release as a deleted Machine: custody, the allocation's phase, the wipe or
+  the allocation-only proof, and the quota claim behave the same way. An
+  allocation-only release that is refused leaves the allocation `Active`
+  with `Reclaimed` `False`, reason `ReleaseUnproven`. Like any
+  allocation-only release, a reclaimed allocation-only server is not wiped:
+  once released it is Available again with whatever its disks hold, and the
+  next project it is reserved for can bind it.
+- **Put back in time.** If the reservation names the consumer again, or the
+  policy returns to `Retain`, before the release moved the allocation to
+  `Releasing`, the next evaluation removes the condition and the allocation
+  keeps the server. Once the allocation is `Releasing` the release finishes
+  whatever the reservation says, because custody release is one-way. The
+  reservation is left as the provider wrote it, so the project's next
+  Machine can bind the server.
+- **The customer's Machine.** Fleet does not delete it or write anything in
+  the customer project except the Machine status it already owns, and the
+  quota claim release that every release performs. The Machine reports
+  `Bound` and `Ready` `False` with reason `ReclaimedByProvider`, phase
+  `Pending` and no allocated hardware. The released allocation is named for
+  the Machine and is terminal, so the Machine is never bound again, even if
+  the server is reserved for its project again, and the reason stays: the
+  handler reads it from the allocation before it checks any grant. Deleting
+  the Machine then completes at once.
 
 ### Quota claim
 
@@ -1432,6 +1486,7 @@ Increment C's tests run with `task test:envtest`, and the smoke runs with
 | An allocation that never held its Device is deleted and the allocator selects again | `TestAnAllocationThatLostItsDeviceIsReplaced` |
 | The quota claim is named from the Machine and granted once; release is observed, not assumed | `TestTheQuotaClaimIsNamedFromTheMachineAndGrantedOnce`, `TestReleaseIsObservedNotAssumed` |
 | A reserved server goes only to its project, before and after a release; a reservation made after selection withdraws the allocation; an allocation-only server is bound only through its reservation and refuses installation; deleting its Machine returns the server and the quota with no wipe and no admission; the release is refused once an operation was admitted | `TestReservedCapacityGoesOnlyToItsProject`, `TestAReservationMadeAfterSelectionWithdrawsTheAllocation`, `TestAnAllocationOnlyServerIsBoundOnlyThroughItsReservation`, `TestReleasingAnAllocationOnlyMachineReturnsTheServerAndQuota`, `TestAnAllocationOnlyReleaseIsRefusedOnceAnOperationWasAdmitted`, `TestAReservedServerIsBoundAndGivenBackWithoutHardwareWork`, `TestAMachineWhoseServerRanAnOperationKeepsItAndSaysWhy` |
+| Removing or moving a reservation: kept by default; reclaimed under `Reclaim` when cleared, with the policy set in the same update, or moved, after which the new project binds the server; an ordinary-offering allocation untouched; a reservation put back before the release starts keeps the server; a started release finishes after a restart; an allocation-only reclaim wipes nothing; a refused reclaim says why; the reclaimed Machine reports `ReclaimedByProvider` and never binds again | `TestKeepRunningIsTheDefaultWhenAReservationIsRemoved`, `TestReclaimingInTheUpdateThatClearsTheReservationReleasesTheServer`, `TestReclaimingOnAMoveGivesTheServerToTheNewProject`, `TestAnAllocationNotMadeThroughAReservedOnlyOfferingIsNotReclaimed`, `TestAReservationPutBackBeforeTheReleaseStartsKeepsTheServer`, `TestAReclaimThatStartedFinishesAfterTheReservationIsPutBack`, `TestReclaimingAnAllocationOnlyServerWipesNothing`, `TestARefusedReclaimLeavesTheServerHeldAndSaysWhy`, `TestARemovedReservationUnderReclaimTakesTheServerFromTheMachine`, `TestARemovedReservationUnderRetainKeepsTheMachineBound` |
 | Federation: an assignment's round trip, only this cell's observation accepted, a cell runs only its own assignments | `TestAssignmentRoundTrip`, `TestReflectionIsRejectedUnlessItIsThisCellsObservation`, `TestTheCellRunsOnlyItsOwnAssignments` |
 | The local VM site: install then wipe, a wipe that powers off a running guest first and is not proven while the guest keeps running, a resumed boot observed and not repeated, the boot server serving only an open admission at the stored fence | `TestInstallThenWipe`, `TestAWipePowersOffARunningDomain`, `TestAWipeWithADomainThatKeepsRunningIsNotProven`, `TestAResumedBootIsObservedNotRepeated`, `TestTheBootServerServesOnlyAnOpenAdmissionAtTheStoredFence` |
 | The simulator site's token, enrollment and server bounds | `TestReadToken`, `TestReadEnrollmentRequiresCompleteTargets`, `TestNewServerHasFiniteResourceBounds` |

@@ -679,13 +679,15 @@ verified by tests against a real API server behind the packaged webhook
 
 The webhook admits an update of registered capacity that changes only
 `spec.allocationPolicy`, `spec.cleaningPolicyRef`, the
-`fleet.datumapis.com/capacity-pool` label and `spec.reservedFor`. Every other
-change, including the registration annotations and other labels, is denied.
+`fleet.datumapis.com/capacity-pool` label, `spec.reservedFor` and
+`spec.reservationReleasePolicy`. Every other change, including the
+registration annotations and other labels, is denied.
 
 - While the capacity is `Disabled`, the first three fields change freely.
 - While it is `Enabled`, the only permitted change to them is to `Disabled`.
-- `spec.reservedFor` changes in either state. It decides which consumer may
-  be allocated the server and changes nothing about the server. See
+- `spec.reservedFor` and `spec.reservationReleasePolicy` change in either
+  state, together or apart. They decide which consumer may hold the server
+  and change nothing about the server. See
   [Reserved capacity](device-custody.md#reserved-capacity-and-allocation-only-binding).
 - Moving to `Enabled` requires, at the time of the update: the caller's
   `update` permission on the capacity and `get` on its Device; the annotated

@@ -120,10 +120,16 @@ project is then all the project needs to create a Machine on it.
   longer reserved for its project, whether the reservation was cleared or
   moved. The record is on the allocation, so the check does not depend on
   the offering still existing or being unchanged.
-- **Bound Machines.** A reservation cleared after the claim leaves the
-  server with the Machine. The Machine keeps its accepted contract and is
-  released normally; the class is pruned, so the project makes no new
-  Machine through it.
+- **Bound Machines.** What a reservation cleared or moved after the claim
+  does is the capacity's `spec.reservationReleasePolicy`. Under `Retain`,
+  the default, the server stays with the Machine: it keeps its accepted
+  contract and is released normally, and the class is pruned, so the
+  project makes no new Machine through it. Under `Reclaim`, Fleet releases
+  the server from the provider's objects alone; the Machine stays, reports
+  `Bound` false with reason `ReclaimedByProvider` and is never bound again.
+  The policy can be set in the same update that clears or moves the
+  reservation. See
+  [Reclaim on reservation removal](device-custody.md#reclaim-on-reservation-removal).
 
 ## Offering status
 
@@ -163,8 +169,7 @@ Evidence that cannot be read is `Unknown`, never a guess.
   the next assignment, offering or profile event, nor offering status until
   the next offering, reservation or profile event.
 - A reservation cleared in the moment between an allocation's last check and
-  its custody claim still lets that claim complete; the server stays with
-  the Machine until it is released, as for any reservation written after a
-  claim.
+  its custody claim still lets that claim complete; the server then follows
+  the release policy, as for any reservation written after a claim.
 - Access is the synthetic service's own decision. Caller-preserving admission
   and Milo `use` permissions remain proposed.
