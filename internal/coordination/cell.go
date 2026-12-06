@@ -295,12 +295,38 @@ func (r *SiteReconciler) reconcileAssignment(ctx context.Context, handoff *Machi
 	case found:
 		observation.Result = &result
 	case !answered:
-		wait = r.start(ctx, handoff, assignment)
+		prior := earlierResult(handoff, r.Cell, assignment, observation.AssignmentDigest)
+		if prior == nil {
+			wait = r.start(ctx, handoff, assignment)
+			break
+		}
+		// An earlier site process reported this assignment's result and
+		// then lost its store. The result stands; running the assignment
+		// again could repeat its effects on the server.
+		stored, err := r.Runner.Results.Put(assignment.Device, *prior)
+		if err != nil {
+			return reconcile.Result{}, err
+		}
+		observation.Result = &stored
 	}
 	if err := r.publish(ctx, handoff, assignment.Device, observation); err != nil {
 		return reconcile.Result{}, err
 	}
 	return reconcile.Result{RequeueAfter: wait}, nil
+}
+
+// earlierResult is the result the handoff's status already carries for this
+// exact assignment, or nil.
+func earlierResult(handoff *MachineAllocationHandoff, cell string, assignment site.Assignment, digest string) *custody.SiteResult {
+	prior := handoff.Status.Observation
+	if prior == nil || prior.Result == nil || prior.Cell != cell || prior.AssignmentDigest != digest {
+		return nil
+	}
+	if prior.Result.Operation != assignment.Operation || prior.Result.Fence != assignment.Fence {
+		return nil
+	}
+	result := *prior.Result
+	return &result
 }
 
 func (r *SiteReconciler) reconcileReport(ctx context.Context, handoff *MachineAllocationHandoff) (reconcile.Result, error) {

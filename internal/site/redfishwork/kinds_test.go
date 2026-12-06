@@ -770,3 +770,21 @@ func TestANewerFenceDropsASupersededSeed(t *testing.T) {
 		t.Fatalf("a superseded admission kept %d bytes of seed: %v, %v", len(after.Seed), found, err)
 	}
 }
+
+// TestAStaffInstallationSendsNothing refuses a staff installation on either
+// delivery method: only the HTTPS install proves one.
+func TestAStaffInstallationSendsNothing(t *testing.T) {
+	for _, method := range []ops.DeliveryMethod{ops.DeliveryNetworkBoot, ops.DeliveryVirtualMedia} {
+		t.Run(string(method), func(t *testing.T) {
+			l := newLab(t)
+			r := runner(t, l)
+			spec := installSpec()
+			spec.Delivery.Method = method
+			spec.Authority = ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "install"}}
+			result, err := r.Run(context.Background(), assignment(l, "DeviceInstallation", "op-staff", 1, spec))
+			if err != nil || result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonTargetUnsupported || !strings.Contains(result.Message, "staff installation") || l.effectCount() != 0 {
+				t.Fatalf("result = %+v, %v, %d effects", result, err, l.effectCount())
+			}
+		})
+	}
+}

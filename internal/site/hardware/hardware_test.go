@@ -276,3 +276,43 @@ func TestRunnerBindsEachServer(t *testing.T) {
 		t.Fatal("an unenrolled Device ran")
 	}
 }
+
+// withInstall is a server's enrollment opted into HTTPS install from source.
+func withInstall(server, source string) string {
+	return strings.TrimSuffix(server, "}") + `,"httpsInstall":{"source":"` + source + `"}}`
+}
+
+func TestReadConfigHTTPSInstall(t *testing.T) {
+	dir := t.TempDir()
+	second := strings.NewReplacer("192.0.2.31", "192.0.2.32", "198.51.100.31", "198.51.100.32", systemUUID, "00000000-0000-4000-8000-000000000032").Replace(enrolled)
+	config, err := ReadConfig(writeFile(t, dir, "opted.json", `{"site":"example","devices":{"default/a":`+withInstall(enrolled, "203.0.113.22")+`,"default/b":`+second+`}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources := config.HTTPSInstallSources()
+	if len(sources) != 1 || sources["default/a"].String() != "203.0.113.22" {
+		t.Fatalf("sources = %v", sources)
+	}
+	if plain, err := ReadConfig(writeFile(t, dir, "plain.json", `{"site":"example","devices":{"default/a":`+enrolled+`}}`)); err != nil || len(plain.HTTPSInstallSources()) != 0 {
+		t.Fatalf("an enrollment without the opt-in = %v, %v", plain, err)
+	}
+	for name, body := range map[string]string{
+		"ipv6":          withInstall(enrolled, "2001:db8::22"),
+		"prefix":        withInstall(enrolled, "203.0.113.22/32"),
+		"leading-zero":  withInstall(enrolled, "203.0.113.022"),
+		"unspecified":   withInstall(enrolled, "0.0.0.0"),
+		"loopback":      withInstall(enrolled, "127.0.0.1"),
+		"empty":         withInstall(enrolled, ""),
+		"unknown-field": strings.TrimSuffix(enrolled, "}") + `,"httpsInstall":{"source":"203.0.113.22","trust":"Enrolled"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ReadConfig(writeFile(t, dir, name+".json", `{"site":"example","devices":{"default/a":`+body+`}}`)); err == nil {
+				t.Fatal("want the enrollment refused")
+			}
+		})
+	}
+	shared := `{"site":"example","devices":{"default/a":` + withInstall(enrolled, "203.0.113.22") + `,"default/b":` + withInstall(second, "203.0.113.22") + `}}`
+	if _, err := ReadConfig(writeFile(t, dir, "shared.json", shared)); err == nil {
+		t.Fatal("want two servers with one source refused")
+	}
+}

@@ -30,6 +30,27 @@ authentication. This module, loaded into the same Flask process, adds only:
     entry naming the client's User-Agent so a check can tell readers apart;
   * bounded, one-shot lab fault injection driven by a state file.
 
+With FLEET_LAB_FIRMWARE=uefi (the https-install acceptance mode) each target
+is instead a q35 machine on OVMF with Secure Boot off and its own VARS file,
+and the adapter serves what a UEFI HTTPS boot needs from a BMC:
+
+  * BootSourceOverrideMode UEFI with the targets None, Hdd and UefiHttp, an
+    HttpBootUri, BootOrder and BootNext, and an @odata.etag that every Boot
+    PATCH must name in If-Match (missing: 428, stale: 412);
+  * Boot.Certificates, the HTTPS boot trust store, with GET, POST (one PEM
+    certificate) and DELETE, passed to the firmware as an EFI signature list
+    on fw_cfg etc/edk2/https/cacerts when a UefiHttp Once boot starts;
+  * a read-only SecureBoot resource, Disabled unless a lab fault says Enabled;
+  * a UefiHttp Once power-on writes the URI into the target's VARS as a
+    one-time boot entry (virt-fw-vars --set-boot-uri, BootNext) and is then
+    consumed: Enabled turns Disabled while Target and HttpBootUri stay, as a
+    BMC leaves them;
+  * two emulated NVMe drives with fixed serials, the target and a decoy;
+  * one EthernetInterface carrying the target's MAC;
+  * libvirt's DHCP with each target's static reservation and no boot options.
+
+It serves no VirtualMedia in that mode and captures no console.
+
 It is never part of Fleet's production code. It is the only component in
 Redfish mode that talks to libvirt; provisioning workers have no libvirt
 socket and reach the lab hardware only through Redfish.
@@ -44,6 +65,8 @@ import ssl
 import json
 import os
 import re
+import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -51,6 +74,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import uuid
 
 UPSTREAM = os.environ.get('FLEET_BMC_UPSTREAM', '/opt/redfish-emulator')
 CONFIG_DIR = os.environ.get('FLEET_BMC_CONFIG', '/etc/fleet-bmc')
@@ -88,6 +112,25 @@ RUNTIME_ACCELERATOR = os.environ.get('FLEET_LAB_RUNTIME_ACCELERATOR', '/run/flee
 # synced: the network has no DHCP of its own, and the site's Kea, fed by
 # Fleet's reservation feed, is the only DHCP server on the bridge.
 LAB_DHCP = os.environ.get('FLEET_LAB_DHCP', 'static')
+# Lab firmware. bios: the SeaBIOS targets every other mode uses. uefi: OVMF
+# targets for the https-install acceptance mode.
+FIRMWARE = os.environ.get('FLEET_LAB_FIRMWARE', 'bios')
+# OVMF without Secure Boot. CODE is read by the hypervisor; the VARS template
+# is copied by the adapter into a per-target VARS file on the volume both
+# share.
+OVMF_CODE = os.environ.get('FLEET_LAB_OVMF_CODE', '/usr/share/OVMF/OVMF_CODE_4M.fd')
+OVMF_VARS = os.environ.get('FLEET_LAB_OVMF_VARS', '/usr/share/OVMF/OVMF_VARS_4M.fd')
+UEFI_DIR = os.environ.get('FLEET_BMC_UEFI', os.path.join(MEDIA_DIR, 'uefi'))
+VIRT_FW_VARS = os.environ.get('FLEET_VIRT_FW_VARS', '/opt/virt-firmware/bin/virt-fw-vars')
+UEFI_TARGETS = ('None', 'Hdd', 'UefiHttp')
+UEFI_DISK_BYTES = int(os.environ.get('FLEET_LAB_UEFI_DISK_BYTES', str(10 << 30)))
+DECOY_DISK_BYTES = int(os.environ.get('FLEET_LAB_DECOY_DISK_BYTES', str(1 << 30)))
+# The adapter does not parse the firmware's VARS, so it reports fixed boot
+# entries. The worker records BootOrder and BootNext and never compares them.
+UEFI_BOOT_ORDER = ['Boot0001', 'Boot0002', 'Boot0000']
+BOOT_CERTIFICATE_LIMIT = 8
+EFI_CERT_X509 = uuid.UUID('a5c059a1-94e4-4aa7-87b5-ab155c2bf072').bytes_le
+LAB_SIGNATURE_OWNER = uuid.UUID('6c6b8d3e-5f1a-4f0e-9d2c-466c65657442').bytes_le
 LOCK = threading.RLock()
 
 
@@ -175,7 +218,10 @@ def domain_xml(t, boot, media=None):
     # neither labels nor chowns the disk file: the lab's libvirt runs QEMU as
     # root with no security driver. libvirt 9.0 emits -boot strict=on and gives
     # the NIC boot index 1 for a network boot; the drive's boot index 2 keeps it
-    # bootable in both modes.
+    # bootable in both modes. QEMU creates a raw -device before the devices
+    # libvirt defines, so a raw device without an address takes the first free
+    # slot and the device libvirt pinned there cannot start: every raw device
+    # has a fixed address above the slots libvirt fills.
     return ("<domain type='" + ('kvm' if ACCEL == 'kvm' else 'qemu') + "' xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'><name>{domain}</name><uuid>{uuid}</uuid><memory unit='MiB'>2048</memory><vcpu>2</vcpu>"
             "<cpu><topology sockets='1' cores='2' threads='1'/></cpu><features><acpi/><apic/></features>"
             "<os><type arch='x86_64' machine='pc'>hvm</type><boot dev='{boot}'/></os>"
@@ -186,8 +232,75 @@ def domain_xml(t, boot, media=None):
             + media_xml(media or {}).replace('{', '{{').replace('}', '}}') +
             "</devices><qemu:commandline>"
             "<qemu:arg value='-drive'/><qemu:arg value='file={disk},if=none,id=lab-disk,format=raw,discard=unmap,detect-zeroes=unmap'/>"
-            "<qemu:arg value='-device'/><qemu:arg value='nvme,serial={diskSerial},drive=lab-disk,bootindex=2'/>"
+            "<qemu:arg value='-device'/><qemu:arg value='nvme,serial={diskSerial},drive=lab-disk,bootindex=2," + BIOS_NVME_ADDRESS + "'/>"
             "</qemu:commandline></domain>").format(boot=boot, **t)
+
+
+# The PCI addresses of the raw NVMe devices. libvirt fills the low slots: on
+# the pc machine the NIC and the balloon from slot 2, on q35 its PCIe root
+# ports from slot 1. q35 keeps slot 0x1f for its ICH9 functions.
+BIOS_NVME_ADDRESS = 'bus=pci.0,addr=0x1e'
+UEFI_NVME_ADDRESSES = ('bus=pcie.0,addr=0x10', 'bus=pcie.0,addr=0x11')
+
+
+def uefi_vars_path(t):
+    return os.path.join(UEFI_DIR, t['domain'] + '-VARS.fd')
+
+
+def uefi_cacerts_path(t):
+    return os.path.join(UEFI_DIR, t['domain'] + '-cacerts.esl')
+
+
+def uefi_domain_xml(t, cacerts=False, smbios_uuid=None):
+    """A q35 OVMF target without Secure Boot: its own VARS file, a virtio NIC
+    and two emulated NVMe drives, the target and the decoy. No boot order is
+    set, so the firmware follows the VARS file. The HTTPS boot trust store is
+    passed on fw_cfg only for a UefiHttp boot."""
+    args = ['-drive', 'file=%s,if=none,id=lab-disk,format=raw,discard=unmap,detect-zeroes=unmap' % t['uefiDisk'],
+            '-device', 'nvme,serial=%s,drive=lab-disk,%s' % (t['diskSerial'], UEFI_NVME_ADDRESSES[0]),
+            '-drive', 'file=%s,if=none,id=lab-decoy,format=raw' % t['decoyDisk'],
+            '-device', 'nvme,serial=%s,drive=lab-decoy,%s' % (t['decoySerial'], UEFI_NVME_ADDRESSES[1])]
+    if cacerts:
+        args += ['-fw_cfg', 'name=etc/edk2/https/cacerts,file=%s' % uefi_cacerts_path(t)]
+    if smbios_uuid:
+        args += ['-smbios', 'type=1,uuid=%s' % smbios_uuid]
+    return ("<domain type='" + ('kvm' if ACCEL == 'kvm' else 'qemu') + "' xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>"
+            "<name>%s</name><uuid>%s</uuid><memory unit='MiB'>2048</memory><vcpu>2</vcpu>"
+            "<cpu><topology sockets='1' cores='2' threads='1'/></cpu><features><acpi/><apic/></features>"
+            "<os><type arch='x86_64' machine='q35'>hvm</type><loader readonly='yes' type='pflash'>%s</loader><nvram>%s</nvram></os>"
+            "<on_poweroff>destroy</on_poweroff><on_reboot>restart</on_reboot><on_crash>destroy</on_crash>"
+            "<devices><emulator>/usr/bin/qemu-system-x86_64</emulator>"
+            "<interface type='network'><source network='" + NETWORK + "'/><mac address='%s'/><model type='virtio'/></interface>"
+            "</devices><qemu:commandline>%s</qemu:commandline></domain>") % (
+                t['domain'], t['uuid'], OVMF_CODE, uefi_vars_path(t), t['mac'], ''.join("<qemu:arg value='%s'/>" % a for a in args))
+
+
+def signature_list(ders):
+    """An EFI signature list holding each DER certificate as an X.509
+    signature, the form OVMF reads from etc/edk2/https/cacerts."""
+    out = b''
+    for der in ders:
+        size = 16 + len(der)
+        out += EFI_CERT_X509 + struct.pack('<III', 28 + size, 0, size) + LAB_SIGNATURE_OWNER + der
+    return out
+
+
+def one_pem_certificate(text):
+    """The DER bytes of exactly one PEM certificate, or ValueError."""
+    if not isinstance(text, str) or len(text) > 16384 or text.count('-----BEGIN CERTIFICATE-----') != 1:
+        raise ValueError('one PEM certificate is required')
+    der = ssl.PEM_cert_to_DER_cert(text.strip())
+    if not der:
+        raise ValueError('the certificate is empty')
+    return der
+
+
+def https_uri(value):
+    """Whether value is an HTTPS URI a firmware boot entry can carry."""
+    if not isinstance(value, str) or len(value) > 2048 or any(c <= ' ' or c > '~' for c in value):
+        return False
+    u = urllib.parse.urlsplit(value)
+    return u.scheme == 'https' and bool(u.hostname) and not u.username and not u.password and not u.fragment
 
 
 def network_xml(targets, boot_ip, dhcp=None):
@@ -199,6 +312,10 @@ def network_xml(targets, boot_ip, dhcp=None):
         raise ValueError('FLEET_LAB_DHCP must be static or synced')
     hosts = ''.join("<host mac='%s' ip='%s'/>" % (t['mac'], t['ip']) for t in targets.values())
     ips = sorted(t['ip'] for t in targets.values())
+    if FIRMWARE == 'uefi':
+        # Addresses only: a UEFI HTTPS boot takes its URI from the boot
+        # entry, never from DHCP.
+        return head + "<dhcp><range start='%s' end='%s'/>%s</dhcp></ip></network>" % (ips[0], ips[-1], hosts)
     return head + ("<dhcp><range start='%s' end='%s'/>%s"
                    "<bootp file='http://%s:8080/pxe/boot.ipxe'/></dhcp></ip></network>") % (ips[0], ips[-1], hosts, boot_ip)
 
@@ -212,12 +329,19 @@ class Lab:
         self.nvram = read_json(self.nvram_path, {})
         self.media_path = os.path.join(state, 'media.json')
         self.media = read_json(self.media_path, {})
+        self.certificates_path = os.path.join(state, 'boot-certificates.json')
+        self.certificates = read_json(self.certificates_path, {})
         for sid in targets:
+            if FIRMWARE == 'uefi':
+                self.nvram.setdefault(sid, {'BootSourceOverrideEnabled': 'Disabled', 'BootSourceOverrideTarget': 'None',
+                                            'BootSourceOverrideMode': 'UEFI', 'HttpBootUri': None, 'generation': 1})
+                self.certificates.setdefault(sid, {'next': 1, 'members': {}})
             self.nvram.setdefault(sid, {'BootSourceOverrideEnabled': 'Disabled', 'BootSourceOverrideTarget': 'None'})
             for dev, _ in MEDIA_DEVICES:
                 self.media.setdefault(sid, {}).setdefault(dev, {'Inserted': False, 'Image': None, 'file': None})
         atomic_write(self.nvram_path, self.nvram)
         atomic_write(self.media_path, self.media)
+        atomic_write(self.certificates_path, self.certificates)
         self.reset_path = os.path.join(state, 'last-reset.json')
         self.last_reset = read_json(self.reset_path, {})
         # A real BMC reports a reset time from its first read, so a restart
@@ -251,7 +375,9 @@ class Lab:
         try:
             uuid = virsh('domuuid', t['domain'])
         except LibvirtError:
-            virsh('define', '/dev/stdin', input=domain_xml(t, 'hd'))
+            if FIRMWARE == 'uefi':
+                self.ensure_vars(t)
+            virsh('define', '/dev/stdin', input=uefi_domain_xml(t) if FIRMWARE == 'uefi' else domain_xml(t, 'hd'))
             uuid = virsh('domuuid', t['domain'])
         if uuid != t['uuid']:
             raise LibvirtError('lab domain identity changed; refusing to control it')
@@ -342,7 +468,75 @@ class Lab:
         self.last_reset[sid] = now()
         atomic_write(self.reset_path, self.last_reset)
 
-    def power_on(self, sid, stamp=True):
+    def ensure_vars(self, t):
+        """The target's own VARS file, from the OVMF template, kept across
+        power cycles like a server's NVRAM."""
+        path = uefi_vars_path(t)
+        if not os.path.exists(path):
+            os.makedirs(UEFI_DIR, exist_ok=True)
+            shutil.copyfile(OVMF_VARS, path + '.tmp')
+            os.replace(path + '.tmp', path)
+        return path
+
+    def bump(self, sid):
+        """A new ETag for the System's boot settings. Called under LOCK."""
+        self.nvram[sid]['generation'] = self.nvram[sid].get('generation', 0) + 1
+
+    def save_certificates(self):
+        atomic_write(self.certificates_path, self.certificates)
+
+    def power_on_uefi(self, sid, stamp, faults):
+        """Start an OVMF target. A UefiHttp Once override writes its URI into
+        the VARS file as a one-time boot entry and passes the trust store;
+        a Hdd Once override boots the VARS file's own order. Either Once is
+        then consumed. A start that fails restores the VARS file and the
+        override."""
+        t = self.targets[sid]
+        override = dict(self.nvram[sid])
+        once = override['BootSourceOverrideEnabled'] == 'Once' and override['BootSourceOverrideTarget'] in ('Hdd', 'UefiHttp')
+        http = once and override['BootSourceOverrideTarget'] == 'UefiHttp'
+        path = self.ensure_vars(t)
+        backup = path + '.before-boot'
+        shutil.copyfile(path, backup)
+        withheld = smbios = None
+        try:
+            if http:
+                subprocess.run([VIRT_FW_VARS, '--inplace', path, '--set-boot-uri', override['HttpBootUri']], check=True, capture_output=True, timeout=60)
+                withheld = faults('withholdCACerts', lambda f: f.get('system') == sid)
+                ders = [] if withheld else [ssl.PEM_cert_to_DER_cert(pem) for pem in self.certificates[sid]['members'].values()]
+                with open(uefi_cacerts_path(t), 'wb') as f:
+                    f.write(signature_list(ders))
+            smbios = faults('smbiosUUID', lambda f: f.get('system') == sid)
+            if once:
+                # Consumed by this boot, persisted before start, like NVRAM.
+                # Target and HttpBootUri stay, as a BMC leaves them.
+                self.nvram[sid]['BootSourceOverrideEnabled'] = 'Disabled'
+                self.bump(sid)
+                self.save()
+            virsh('define', '/dev/stdin', input=uefi_domain_xml(t, cacerts=http, smbios_uuid=smbios and smbios['uuid']))
+            virsh('start', t['domain'])
+        except Exception:
+            # Nothing booted, so nothing consumed the override or the entry.
+            os.replace(backup, path)
+            self.nvram[sid] = dict(override, generation=self.nvram[sid].get('generation', 0) + 1)
+            self.save()
+            raise
+        os.remove(backup)
+        if stamp:
+            self.stamp_reset(sid)
+        boot = 'uefi-http' if http else 'uefi'
+        if withheld:
+            boot += ':withheld-cacerts'
+        if smbios:
+            boot += ':smbios-uuid'
+        return boot
+
+    def power_on(self, sid, stamp=True, faults=None):
+        # Before any override is consumed: a target never starts under
+        # another accelerator than the runtime's.
+        require_accelerator()
+        if FIRMWARE == 'uefi':
+            return self.power_on_uefi(sid, stamp, faults or (lambda kind, match: None))
         t, boot = self.targets[sid], 'hd'
         override = self.nvram[sid]
         if override['BootSourceOverrideEnabled'] == 'Once' and override['BootSourceOverrideTarget'] in ('Pxe', 'Hdd', 'Cd'):
@@ -351,7 +545,6 @@ class Lab:
             self.nvram[sid] = {'BootSourceOverrideEnabled': 'Disabled', 'BootSourceOverrideTarget': 'None'}
             self.save()
         try:
-            require_accelerator()
             virsh('define', '/dev/stdin', input=domain_xml(t, boot, self.media[sid]))
             virsh('start', t['domain'])
         except Exception:
@@ -497,10 +690,21 @@ def create_app(targets, state, credentials, boot_ip):
         m['Name'] = targets[sid]['name']
         m['Manufacturer'] = 'DMTF Redfish Interface Emulator (Fleet lab adapter)'
         m['Model'] = 'libvirt/QEMU lab target'
-        m['VirtualMedia'] = {'@odata.id': '/redfish/v1/Systems/%s/VirtualMedia' % sid}
-        m['Boot'] = dict(lab.nvram[sid], BootSourceOverrideMode='Legacy', **{
-            'BootSourceOverrideTarget@Redfish.AllowableValues': list(BOOT_TARGETS),
-            'BootSourceOverrideEnabled@Redfish.AllowableValues': list(BOOT_ENABLED)})
+        if FIRMWARE == 'uefi':
+            system = '/redfish/v1/Systems/' + sid
+            boot = {k: v for k, v in lab.nvram[sid].items() if k != 'generation'}
+            m['Boot'] = dict(boot, BootOrder=list(UEFI_BOOT_ORDER), BootNext='', Certificates={'@odata.id': system + '/Boot/Certificates'}, **{
+                'BootSourceOverrideTarget@Redfish.AllowableValues': list(UEFI_TARGETS),
+                'BootSourceOverrideEnabled@Redfish.AllowableValues': list(BOOT_ENABLED)})
+            m['@odata.etag'] = boot_etag(sid)
+            m['SecureBoot'] = {'@odata.id': system + '/SecureBoot'}
+            m['EthernetInterfaces'] = {'@odata.id': system + '/EthernetInterfaces'}
+            m.pop('VirtualMedia', None)
+        else:
+            m['VirtualMedia'] = {'@odata.id': '/redfish/v1/Systems/%s/VirtualMedia' % sid}
+            m['Boot'] = dict(lab.nvram[sid], BootSourceOverrideMode='Legacy', **{
+                'BootSourceOverrideTarget@Redfish.AllowableValues': list(BOOT_TARGETS),
+                'BootSourceOverrideEnabled@Redfish.AllowableValues': list(BOOT_ENABLED)})
         m['Storage'] = {'@odata.id': '/redfish/v1/Systems/%s/Storage' % sid}
         if power:
             m['PowerState'] = power
@@ -510,6 +714,9 @@ def create_app(targets, state, credentials, boot_ip):
             m.pop('LastResetTime', None)
         hidden = set(current.get('hideResetTypes', []))
         rai.members[sid]['Parameters'][0]['AllowableValues'] = [v for v in RESET_TYPES if v not in hidden]
+
+    def boot_etag(sid):
+        return 'W/"boot-%d"' % lab.nvram[sid].get('generation', 0)
 
     for sid in targets:
         if sid not in cs.members or sid not in rai.members:
@@ -573,13 +780,28 @@ def create_app(targets, state, credentials, boot_ip):
             request_context.principal, request_context.detail = 'rejected', {'fault': 'reject-auth'}
             return challenge()
         request_context.principal = 'authenticated'
-        s = re.fullmatch(r'/redfish/v1/Systems/([^/]+)/Storage(/1(/Drives/0)?)?', path)
+        s = re.fullmatch(r'/redfish/v1/Systems/([^/]+)/Storage(/1(/Drives/([01]))?)?', path)
         if s and s.group(1) in targets:
             if request.method != 'GET':
                 return error(405, 'lab Storage is read-only')
-            return storage(s.group(1), s.group(2), s.group(3))
+            if s.group(4) == '1' and FIRMWARE != 'uefi':
+                return error(404, 'no such drive')
+            return storage(s.group(1), s.group(2), s.group(4))
         if path in firmware_docs:
             return (firmware_docs[path], 200) if request.method == 'GET' else error(405, 'the lab firmware inventory is read-only')
+        if FIRMWARE == 'uefi':
+            u = re.fullmatch(r'/redfish/v1/Systems/([^/]+)/(Boot/Certificates(?:/([^/]+))?|SecureBoot|EthernetInterfaces(?:/(NIC1))?|VirtualMedia.*)', path)
+            if u and u.group(1) in targets:
+                sid, what = u.group(1), u.group(2)
+                if what.startswith('Boot/Certificates'):
+                    return boot_certificates(sid, u.group(3))
+                if request.method != 'GET':
+                    return error(405, 'method not allowed')
+                if what == 'SecureBoot':
+                    return secure_boot(sid), 200
+                if what.startswith('EthernetInterfaces'):
+                    return ethernet_interfaces(sid, u.group(4)), 200
+                return error(404, 'this lab BMC serves no virtual media in UEFI mode')
         v = re.fullmatch(r'/redfish/v1/Systems/([^/]+)/VirtualMedia(?:/([^/]+)(/Actions/VirtualMedia\.(InsertMedia|EjectMedia))?)?', path)
         if v and v.group(1) in targets:
             return virtual_media(v.group(1), v.group(2), v.group(4))
@@ -599,22 +821,27 @@ def create_app(targets, state, credentials, boot_ip):
             body = request.get_json(force=True, silent=True)
             if not isinstance(body, dict) or 'Boot' not in body:
                 return None  # upstream handles its own patchable properties
-            return patch_boot(sid, body)
+            return patch_boot_uefi(sid, body) if FIRMWARE == 'uefi' else patch_boot(sid, body)
         if sub == '/Actions/ComputerSystem.Reset' and request.method == 'POST':
             return reset(sid)
         return None
 
     def storage(sid, one, drive):
-        """The lab target's one emulated NVMe drive."""
+        """The lab target's emulated NVMe drives: its one disk, or in UEFI
+        mode the target disk and the decoy."""
         base = '/redfish/v1/Systems/%s/Storage' % sid
+        t = targets[sid]
         if drive:
-            t = targets[sid]
-            return {'@odata.id': base + '/1/Drives/0', '@odata.type': '#Drive.v1_17_0.Drive', 'Id': '0', 'Name': 'Lab disk',
-                    'SerialNumber': t['diskSerial'], 'Model': 'QEMU NVMe Ctrl', 'Revision': 'lab', 'Protocol': 'NVMe', 'MediaType': 'SSD',
-                    'CapacityBytes': LAB_DISK_BYTES}, 200
+            name, serial, size = 'Lab disk', t['diskSerial'], UEFI_DISK_BYTES if FIRMWARE == 'uefi' else LAB_DISK_BYTES
+            if drive == '1':
+                name, serial, size = 'Lab decoy disk', t['decoySerial'], DECOY_DISK_BYTES
+            return {'@odata.id': base + '/1/Drives/' + drive, '@odata.type': '#Drive.v1_17_0.Drive', 'Id': drive, 'Name': name,
+                    'SerialNumber': serial, 'Model': 'QEMU NVMe Ctrl', 'Revision': 'lab', 'Protocol': 'NVMe', 'MediaType': 'SSD',
+                    'CapacityBytes': size}, 200
         if one:
+            drives = ['0', '1'] if FIRMWARE == 'uefi' else ['0']
             return {'@odata.id': base + '/1', '@odata.type': '#Storage.v1_15_0.Storage', 'Id': '1', 'Name': 'Lab storage',
-                    'Drives': [{'@odata.id': base + '/1/Drives/0'}]}, 200
+                    'Drives': [{'@odata.id': base + '/1/Drives/' + d} for d in drives]}, 200
         return {'@odata.id': base, '@odata.type': '#StorageCollection.StorageCollection', 'Name': 'Storage',
                 'Members@odata.count': 1, 'Members': [{'@odata.id': base + '/1'}]}, 200
 
@@ -634,6 +861,98 @@ def create_app(targets, state, credentials, boot_ip):
             publish(sid)
         request_context.detail = {'boot': current}
         return cs.members[sid], 200
+
+    def patch_boot_uefi(sid, body):
+        """A Boot PATCH conditional on the ETag the client read. The URI is
+        audited by its digest only."""
+        boot = body['Boot']
+        patchable = {'BootSourceOverrideTarget', 'BootSourceOverrideEnabled', 'BootSourceOverrideMode', 'HttpBootUri'}
+        if set(body) != {'Boot'} or not isinstance(boot, dict) or not set(boot) <= patchable:
+            return error(400, 'only Boot source override properties and HttpBootUri are patchable with Boot')
+        match = request.headers.get('If-Match', '')
+        if not match:
+            return error(428, 'a Boot PATCH must name the ETag it read in If-Match')
+        with LOCK:
+            if match != boot_etag(sid):
+                request_context.detail = {'effect': 'none', 'precondition': 'failed'}
+                return error(412, 'the boot settings changed since they were read')
+            current = dict(lab.nvram[sid])
+            current.update(boot)
+            uri = current['HttpBootUri']
+            if (current['BootSourceOverrideMode'] != 'UEFI' or current['BootSourceOverrideTarget'] not in UEFI_TARGETS
+                    or current['BootSourceOverrideEnabled'] not in BOOT_ENABLED or (uri not in (None, '') and not https_uri(uri))
+                    or (current['BootSourceOverrideTarget'] == 'UefiHttp' and current['BootSourceOverrideEnabled'] == 'Once' and not uri)):
+                return error(400, 'unsupported boot override value')
+            if current['BootSourceOverrideTarget'] == 'None':
+                current['BootSourceOverrideEnabled'] = 'Disabled'
+            lab.nvram[sid] = current
+            lab.bump(sid)
+            lab.save()
+            publish(sid)
+        shown = {k: v for k, v in current.items() if k not in ('HttpBootUri', 'generation')}
+        shown['uriSHA256'] = hashlib.sha256(uri.encode()).hexdigest() if uri else uri
+        request_context.detail = {'boot': shown, 'effect': 'patched'}
+        return cs.members[sid], 200
+
+    def boot_certificates(sid, member):
+        """The System's HTTPS boot trust store."""
+        base = '/redfish/v1/Systems/%s/Boot/Certificates' % sid
+        store = lab.certificates[sid]
+        if member is None:
+            if request.method == 'GET':
+                ids = sorted(store['members'], key=int)
+                return {'@odata.id': base, '@odata.type': '#CertificateCollection.CertificateCollection', 'Name': 'HTTPS boot certificates',
+                        'Members@odata.count': len(ids), 'Members': [{'@odata.id': base + '/' + i} for i in ids]}, 200
+            if request.method != 'POST':
+                return error(405, 'method not allowed')
+            body = request.get_json(force=True, silent=True)
+            if not isinstance(body, dict) or set(body) - {'CertificateString', 'CertificateType'} or body.get('CertificateType', 'PEM') != 'PEM':
+                return error(400, 'a PEM CertificateString is required')
+            try:
+                der = one_pem_certificate(body.get('CertificateString'))
+            except ValueError:
+                return error(400, 'a PEM CertificateString is required')
+            with LOCK:
+                if len(store['members']) >= BOOT_CERTIFICATE_LIMIT:
+                    return error(400, 'the boot trust store is full')
+                cid = str(store['next'])
+                store['next'] += 1
+                store['members'][cid] = ssl.DER_cert_to_PEM_cert(der)
+                lab.save_certificates()
+            request_context.detail = {'certificateSHA256': hashlib.sha256(der).hexdigest(), 'effect': 'added'}
+            return certificate(sid, cid), 201, {'Location': base + '/' + cid}
+        if member not in store['members']:
+            return error(404, 'no such certificate')
+        if request.method == 'GET':
+            return certificate(sid, member), 200
+        if request.method != 'DELETE':
+            return error(405, 'method not allowed')
+        with LOCK:
+            pem = store['members'].pop(member, None)
+            lab.save_certificates()
+        request_context.detail = {'certificateSHA256': hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest() if pem else None, 'effect': 'removed'}
+        return '', 204
+
+    def certificate(sid, cid):
+        base = '/redfish/v1/Systems/%s/Boot/Certificates/%s' % (sid, cid)
+        return {'@odata.id': base, '@odata.type': '#Certificate.v1_8_0.Certificate', 'Id': cid, 'Name': 'HTTPS boot certificate ' + cid,
+                'CertificateString': lab.certificates[sid]['members'][cid], 'CertificateType': 'PEM'}
+
+    def secure_boot(sid):
+        enabled = sid in faults.read().get('secureBoot', [])
+        return {'@odata.id': '/redfish/v1/Systems/%s/SecureBoot' % sid, '@odata.type': '#SecureBoot.v1_1_0.SecureBoot', 'Id': 'SecureBoot',
+                'Name': 'UEFI Secure Boot', 'SecureBootEnable': enabled, 'SecureBootCurrentBoot': 'Enabled' if enabled else 'Disabled',
+                'SecureBootMode': 'UserMode' if enabled else 'SetupMode'}
+
+    def ethernet_interfaces(sid, member):
+        base = '/redfish/v1/Systems/%s/EthernetInterfaces' % sid
+        if member:
+            mac = targets[sid]['mac']
+            return {'@odata.id': base + '/NIC1', '@odata.type': '#EthernetInterface.v1_9_0.EthernetInterface', 'Id': 'NIC1', 'Name': 'Lab NIC',
+                    'MACAddress': mac, 'PermanentMACAddress': mac, 'LinkStatus': 'LinkUp', 'SpeedMbps': 1000,
+                    'Status': {'State': 'Enabled', 'Health': 'OK'}}
+        return {'@odata.id': base, '@odata.type': '#EthernetInterfaceCollection.EthernetInterfaceCollection', 'Name': 'Ethernet interfaces',
+                'Members@odata.count': 1, 'Members': [{'@odata.id': base + '/NIC1'}]}
 
     def media_resource(sid, dev):
         state = lab.media[sid][dev]
@@ -749,7 +1068,7 @@ def create_app(targets, state, credentials, boot_ip):
                 if kind in ('On', 'ForceRestart') and (kind == 'ForceRestart' or power == 'Off'):
                     # Answer at once; the target starts once its media are
                     # fetched, so a slow fetch never outlasts the request.
-                    effect = 'started:' + (lab.defer_power_on(sid) if lab.fetching(sid) else lab.power_on(sid))
+                    effect = 'started:' + (lab.defer_power_on(sid) if lab.fetching(sid) else lab.power_on(sid, faults=take))
                 publish(sid, lab.power(sid))
         except LibvirtError as e:
             return error(503, 'lab hardware unavailable: %s' % e)
@@ -819,6 +1138,12 @@ def fault_cli(args):
         faults.update(lambda v: v.setdefault('swapIdentity', {}).__setitem__(args[1], args[2]))
     elif args[:1] == ['hide-reset-time'] and len(args) == 2:
         faults.update(lambda v: v.setdefault('hideResetTime', []).append(args[1]))
+    elif args[:1] == ['secure-boot'] and len(args) == 2:
+        faults.update(lambda v: v.setdefault('secureBoot', []).append(args[1]))
+    elif args[:1] == ['withhold-cacerts'] and len(args) == 2:
+        faults.update(lambda v: v.setdefault('withholdCACerts', []).append({'system': args[1]}))
+    elif args[:1] == ['smbios-uuid'] and len(args) == 3:
+        faults.update(lambda v: v.setdefault('smbiosUUID', []).append({'system': args[1], 'uuid': str(uuid.UUID(args[2]))}))
     elif args == ['clear']:
         faults.update(lambda v: v.clear())
     elif args == ['show']:
@@ -826,7 +1151,7 @@ def fault_cli(args):
     else:
         raise SystemExit('usage: fault drop-response SYSTEM RESETTYPE SECONDS [SKIP] | drop-request SYSTEM RESETTYPE SECONDS [SKIP]'
                          ' | swap-identity SYSTEM UUID | hide-reset-time SYSTEM | drop-eject SYSTEM DEVICE SECONDS | corrupt-config SYSTEM | add-download SYSTEM'
-                         ' | reject-auth COUNT | hide-reset TYPE | clear | show')
+                         ' | reject-auth COUNT | hide-reset TYPE | secure-boot SYSTEM | withhold-cacerts SYSTEM | smbios-uuid SYSTEM UUID | clear | show')
     print(json.dumps(faults.read(), sort_keys=True))
 
 
@@ -837,6 +1162,14 @@ def main():
             raise SystemExit('FLEET_BOOT_IP must be the boot Service IPv4 address')
         if ACCEL not in ('kvm', 'tcg'):
             raise SystemExit('FLEET_LAB_ACCEL must be kvm or tcg')
+        if FIRMWARE not in ('bios', 'uefi'):
+            raise SystemExit('FLEET_LAB_FIRMWARE must be bios or uefi')
+        if FIRMWARE == 'uefi':
+            for need in (OVMF_VARS, VIRT_FW_VARS):
+                if not os.path.exists(need):
+                    raise SystemExit('UEFI mode needs %s; build the image with FLEET_LAB_FIRMWARE=uefi' % need)
+            if any(not t.get(k) for t in load_targets().values() for k in ('uefiDisk', 'decoyDisk', 'decoySerial')):
+                raise SystemExit('UEFI mode needs uefiDisk, decoyDisk and decoySerial for every target')
         tls = (os.path.join(TLS_DIR, 'tls.crt'), os.path.join(TLS_DIR, 'tls.key'))
         create_app(load_targets(), STATE, CREDENTIALS, boot_ip).run(host='0.0.0.0', port=PORT, threaded=True, ssl_context=tls)
     elif sys.argv[1:2] == ['fault']:
