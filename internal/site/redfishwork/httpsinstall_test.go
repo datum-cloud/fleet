@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/httpsboot"
@@ -280,6 +282,7 @@ func (r *installRun) runWith(ctx context.Context) (custody.SiteResult, error) {
 
 func (r *installRun) run(t *testing.T) (custody.SiteResult, ops.InstallationEvidence) {
 	t.Helper()
+	admitted := metav1.NewTime(time.Now().Add(-time.Second).Truncate(time.Second))
 	result, err := r.runWith(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -289,7 +292,8 @@ func (r *installRun) run(t *testing.T) (custody.SiteResult, ops.InstallationEvid
 		if err := json.Unmarshal(result.Evidence, &evidence); err != nil {
 			t.Fatal(err)
 		}
-		operation := &ops.DeviceInstallation{Spec: r.spec, Status: ops.OperationStatus{Snapshot: &r.work.Snapshot}}
+		finished := metav1.Now()
+		operation := &ops.DeviceInstallation{Spec: r.spec, Status: ops.OperationStatus{Snapshot: &r.work.Snapshot, AdmittedAt: &admitted, FinishedAt: &finished}}
 		kind := custody.DeviceInstallationKind()
 		canonical, err := kind.Evidence(operation, result.Evidence)
 		if err != nil {
