@@ -285,8 +285,19 @@ type BootCertificate struct {
 	SHA256 string `json:"sha256"`
 }
 
-// BootCertificates lists the System's Boot.Certificates with GETs only. A
-// member that is not one PEM certificate fails the whole read.
+// The bounds of one Boot.Certificates read.
+const (
+	maxBootCertificates     = 64
+	maxBootCertificatePages = 8
+)
+
+// BootCertificates lists the System's Boot.Certificates with GETs only,
+// following Members@odata.nextLink within the collection. A member that is
+// not exactly one PEM certificate, as a vendor's bundle may be, is left out:
+// it can never match a fingerprint, so it is never taken for a certificate
+// Fleet enrolled. A member that cannot be read, or a collection past its
+// bounds, fails the whole read, so a certificate the read did not reach is
+// never reported absent.
 func (c *Client) BootCertificates(ctx context.Context, sys System) ([]BootCertificate, error) {
 	api, err := c.connect(ctx)
 	if err != nil {
@@ -299,43 +310,48 @@ func (c *Client) BootCertificates(ctx context.Context, sys System) ([]BootCertif
 	if settings.certificates == "" {
 		return nil, fmt.Errorf("%w: Boot.Certificates", ErrUnsupported)
 	}
-	var collection struct {
-		Members []struct {
-			ID string `json:"@odata.id"`
-		} `json:"Members"`
-	}
-	if err := getJSON(api, settings.certificates, &collection); err != nil {
+	paths, more, err := walkMembers(api, settings.certificates, maxBootCertificates, maxBootCertificatePages)
+	switch {
+	case errors.Is(err, errOutsideCollection):
+		return nil, fmt.Errorf("%w: boot certificate outside the collection", ErrIdentity)
+	case err != nil:
 		return nil, err
-	}
-	if len(collection.Members) > 32 {
+	case more:
 		return nil, errors.New("redfish: boot certificate collection exceeds its bound")
 	}
 	var out []BootCertificate
-	for _, member := range collection.Members {
-		path, err := cleanPath(member.ID)
-		if err != nil || !strings.HasPrefix(path, settings.certificates+"/") {
-			return nil, fmt.Errorf("%w: boot certificate outside the collection", ErrIdentity)
-		}
+	for _, path := range paths {
 		var doc struct {
 			ID     string `json:"Id"`
 			String string `json:"CertificateString"`
-			Type   string `json:"CertificateType"`
 		}
 		if err := getJSON(api, path, &doc); err != nil {
 			return nil, err
 		}
-		block, rest := pem.Decode([]byte(doc.String))
-		if block == nil || block.Type != "CERTIFICATE" || strings.TrimSpace(string(rest)) != "" {
-			return nil, errors.New("redfish: boot certificate is not one PEM certificate")
+		if fingerprint, err := BootCertificateSHA256(doc.String); err == nil {
+			out = append(out, BootCertificate{ID: clipID(doc.ID), SHA256: fingerprint})
 		}
-		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
-			return nil, errors.New("redfish: boot certificate does not parse")
-		}
-		sum := sha256.Sum256(block.Bytes)
-		out = append(out, BootCertificate{ID: clipID(doc.ID), SHA256: hex.EncodeToString(sum[:])})
 	}
 	return out, nil
 }
+
+// BootCertificateSHA256 is the hex SHA-256 of the DER encoding of a body
+// that is exactly one PEM certificate.
+func BootCertificateSHA256(certificate string) (string, error) {
+	block, rest := pem.Decode([]byte(strings.TrimSpace(certificate)))
+	if block == nil || block.Type != "CERTIFICATE" || strings.TrimSpace(string(rest)) != "" {
+		return "", errors.New("redfish: a boot certificate is one PEM certificate")
+	}
+	if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+		return "", errors.New("redfish: boot certificate does not parse")
+	}
+	sum := sha256.Sum256(block.Bytes)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// ErrNotSent marks a failure of a write that is known to have sent no
+// write: the request was refused or failed before it was sent.
+var ErrNotSent = errors.New("redfish: the write was not sent")
 
 // BootCertificateOwner is the UEFI signature owner GUID Fleet sends when a
 // BMC will not enroll a boot certificate without one. It names Fleet as the
@@ -349,26 +365,24 @@ const BootCertificateOwner = "BD3E4FBD-506A-4E41-9DB1-1E20ED75F321"
 // HTTP 400 PropertyMissing for Oem/Ami/OwnerGuid, as AMI MegaRAC does, is
 // sent the same body once more with BootCertificateOwner; owner reports
 // that. No other answer is retried, and no certificate is replaced or
-// deleted. The caller reads the collection back.
+// deleted. A failure before the first POST wraps ErrNotSent. The caller
+// reads the collection back.
 func (c *Client) EnrollBootCertificate(ctx context.Context, sys System, certificate string) (owner bool, err error) {
 	certificate = strings.TrimSpace(certificate)
-	block, rest := pem.Decode([]byte(certificate))
-	if block == nil || block.Type != "CERTIFICATE" || strings.TrimSpace(string(rest)) != "" {
-		return false, errors.New("redfish: a boot certificate is one PEM certificate")
-	}
-	if _, err := x509.ParseCertificate(block.Bytes); err != nil {
-		return false, errors.New("redfish: boot certificate does not parse")
+	unsent := func(err error) error { return fmt.Errorf("%w: %w", ErrNotSent, err) }
+	if _, err := BootCertificateSHA256(certificate); err != nil {
+		return false, unsent(err)
 	}
 	api, err := c.connect(ctx)
 	if err != nil {
-		return false, err
+		return false, unsent(err)
 	}
 	settings, err := readBoot(api, sys)
 	if err != nil {
-		return false, err
+		return false, unsent(err)
 	}
 	if settings.certificates == "" {
-		return false, fmt.Errorf("%w: Boot.Certificates", ErrUnsupported)
+		return false, unsent(fmt.Errorf("%w: Boot.Certificates", ErrUnsupported))
 	}
 	body := map[string]any{"CertificateString": certificate + "\n", "CertificateType": "PEM"}
 	resp, err := api.Post(settings.certificates, body)

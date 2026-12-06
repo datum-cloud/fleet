@@ -224,6 +224,9 @@ func members(api *gofish.APIClient, collection string, limit int) ([]string, err
 	return out, err
 }
 
+// errOutsideCollection is a collection that links outside itself.
+var errOutsideCollection = errors.New("redfish: collection link outside the collection")
+
 // walkMembers reads at most pages pages and keeps at most limit members. more
 // reports whether the collection has members or pages past those bounds.
 func walkMembers(api *gofish.APIClient, collection string, limit, pages int) (out []string, more bool, err error) {
@@ -242,7 +245,7 @@ func walkMembers(api *gofish.APIClient, collection string, limit, pages int) (ou
 		}
 		path, query, _ := strings.Cut(next, "?")
 		if _, err := cleanPath(path); err != nil || (path != base && !strings.HasPrefix(path, base+"/")) {
-			return nil, false, errors.New("redfish: collection page outside the collection")
+			return nil, false, errOutsideCollection
 		}
 		if query != "" {
 			path += "?" + query
@@ -258,7 +261,7 @@ func walkMembers(api *gofish.APIClient, collection string, limit, pages int) (ou
 		for _, m := range doc.Members {
 			p, err := cleanPath(m.ID)
 			if err != nil || !strings.HasPrefix(p, base+"/") {
-				return nil, false, errors.New("redfish: collection member outside the collection")
+				return nil, false, errOutsideCollection
 			}
 			if len(out) < limit {
 				out = append(out, p)
