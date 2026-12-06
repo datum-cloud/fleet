@@ -162,8 +162,10 @@ ServiceAccount and RBAC of [`config/site/identity`](../../config/site/identity),
 and one Deployment `fleet-site` that runs `fleet-multiplane site` with
 `FLEET_SITE_PROVIDER=hardware`. It commissions each enrolled
 [running host](running-host-commissioning.md) over SSH, reads its server's
-BMC over Redfish, and runs Device power operations there. It serves no
-network boot and installs nothing.
+BMC over Redfish, and runs Device power operations there. When it is
+configured for it, it also runs a staff
+[HTTPS OS install](https-install.md) on Devices that opt in. Otherwise it
+serves no network boot and installs nothing.
 
 The published kustomize bundle carries it at `./site/hardware`, with the site
 image pinned to the bundle's own revision. Apply `./multiplane/coordination`
@@ -186,10 +188,17 @@ Git. The Pod does not start until all four exist.
 | Object | Key | Content |
 | --- | --- | --- |
 | ConfigMap `fleet-site-enrollment` | `site.json` | The site's enrollment, below |
-| ConfigMap `fleet-site-delivery` | `methods` | The delivery declaration. A hardware site offers none: `[]` |
+| ConfigMap `fleet-site-delivery` | `methods` | The delivery declaration. A hardware site offers none, `[]`, unless it runs the HTTPS install: `[{"method":"NetworkBoot"}]` |
 | | `dispatch` | `true` for the site to start delivered assignments; see [dispatch](#dispatch) |
 | Secret `fleet-site-bmc` | `<device>.username`, `<device>.password`, `<device>.tlsPublicKeySHA256` | Each Device's BMC credential and the key an operator approved, by Device name |
 | Secret `fleet-site-ssh` | `id` | The site's SSH private key |
+
+The HTTPS install adds two optional objects, which the Pod starts without:
+
+- the ConfigMap `fleet-site-https-boot`;
+- the Secret `fleet-site-https-boot-token`.
+
+[HTTPS OS install](https-install.md#configuring-a-site) lists their keys.
 
 The environment also patches the `--cell` argument, which the bundle ships
 as `replace-with-karmada-member`, to the cell's Karmada member name. The
@@ -247,7 +256,13 @@ The site refuses an enrollment in which:
 - two different BMCs share a gateway;
 - two systems of one BMC name different gateways, or only one names any;
 - any field is unknown. The site has no SSH relay for BMC connections, so an
-  enrollment that still carries `relay` is refused.
+  enrollment that still carries `relay` is refused;
+- an `httpsInstall.source` is not a canonical IPv4 address, is unspecified,
+  loopback or multicast, or is shared by two Devices.
+
+`httpsInstall` is optional. It is the Device's opt-in to the
+[HTTPS OS install](https-install.md): it names the address the server
+connects from while it installs.
 
 The forwarder itself, and whatever network path it uses, belong to the
 environment. This repository ships none.
@@ -280,10 +295,14 @@ Device power operation, or a person, turns it on. Commission only a server
 that is drained and that may go down, and keep the BMC path independent of
 the server: the site reads the BMC once more after the power-off.
 
-Offline checks: `./hack/validate-hardware-site-render.sh` and
-`go test -race ./internal/site/hardware ./internal/redfish`. They render the
-manifests and use synthetic BMC peers; they do not qualify a server or a
-cluster.
+Offline checks:
+
+- `./hack/validate-hardware-site-render.sh`;
+- `go test -race ./internal/site/hardware ./internal/redfish`;
+- `go test -race ./internal/site/redfishwork -run HTTPSInstall`.
+
+They render the manifests and use synthetic BMC peers and a fake boot
+endpoint. They do not qualify a server or a cluster.
 
 ## Authority and failure contract
 
