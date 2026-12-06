@@ -19,9 +19,9 @@ and what has been tested.
 | Site worker, its refusals and undo | Built; unit tested with a fake BMC and a fake boot endpoint, including `-race` |
 | Site configuration and per-Device opt-in | Built; unit tested; the hardware site render validates |
 | Boot endpoint window client (slice B) | Merged. The site uses the endpoint's evidence client |
-| Installer (slice C) | Merged; in the lab it boots over HTTPS and fetches its config, then cannot fetch the OS image (see [What has run](#what-has-run)) |
+| Installer (slice C) | Merged; in the lab it boots over HTTPS, fetches the pinned image from the public mirror and writes the target disk |
 | Lab BMC UEFI mode | Built; its self-tests pass in the UEFI image, and `virt-fw-vars --set-boot-uri` was run on Debian's `OVMF_VARS_4M.fd` |
-| Simulated acceptance (`https-install`) | Runs in CI; the positive install stops at the OS image download (see [What blocks the positive install](#what-blocks-the-positive-install)) |
+| Simulated acceptance (`https-install`) | Passes in CI: the positive install and all six negatives (see [What has run](#what-has-run)) |
 | Real hardware | Not run |
 
 ## The sequence
@@ -310,43 +310,19 @@ step can forge one. The endpoint's unit tests own that case.
 
 ### What has run
 
-The mode runs in CI (`multiplane-acceptance.yml`, `mode=https-install`). The
-positive install has not passed. It gets as far as this:
+The mode passes in CI (`multiplane-acceptance.yml`, `mode=https-install`):
+the positive install reaches `Succeeded` from the first-boot report, and
+all six negatives fail as the table above says, with no disk written.
 
-- The site, in hardware mode, admits the staff install, opens a window and
-  arms target A through the lab BMC: two boot PATCHes and one power-on.
-- OVMF fetches the loader over HTTPS from an endpoint that serves the leaf
-  certificate alone.
-- The loader fetches the marker, the next script, the kernel and the initrd
-  over HTTPS. The installer fetches its config and reports `started`.
-- The installer then reports `image-download-failed`. The site fails the
-  install before any disk is written; both disks are unchanged.
+The positive install's phases across two passing runs, from the window opening:
 
-Both lab BMC self-tests pass (`hack/redfish-lab/self-test.sh`). No negative
-has run, since each starts from a passing positive.
+| Phase | Elapsed | Limit |
+| --- | --- | --- |
+| Installer started | about 1 minute | 2-minute start window |
+| Image written | 3.5 to 4.5 minutes | 20-minute fetch window |
+| Installed OS boots from disk | 4.5 to 5.5 minutes | |
+| Report verified | 4.5 to 6 minutes | 60-minute report limit |
 
-### What blocks the positive install
-
-The installer cannot download the OS image in the lab, because two rules
-hold at once:
-
-- **The installer trusts only the system CA bundle for the image**
-  (`osinstall.ImageClient`). A mirror on the lab bridge with a certificate
-  from the lab root is refused by design, so `trustPEM` does not cover the
-  image.
-- **The site runtime drops everything a lab target forwards off the
-  bridge**, except to the boot Service (`FLEET-PXE` in
-  `hack/local-vm/site-runtime`). So the target cannot reach the public
-  mirror either.
-
-The `egress` phase checks this path before the install and names the
-`FLEET-PXE` chain when it is blocked. Either rule could change, but each is
-a guard:
-
-- Let the image trust a configured root, or build the lab installer with
-  the lab root in its CA bundle.
-- Admit only HTTPS to the image mirror from the bridge.
-
-The lab already has DNS for that second option: with
-`FLEET_LAB_TARGET_DNS=pod`, the bridge's dnsmasq forwards to the Pod's DNS
-server.
+The `evidence` phase records this timeline for each run in
+`evidence/https-install.json`, from the site journal and the endpoint's
+request log.
