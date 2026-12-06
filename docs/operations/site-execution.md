@@ -193,9 +193,10 @@ Git. The Pod does not start until all four exist.
 | Secret `fleet-site-bmc` | `<device>.username`, `<device>.password`, `<device>.tlsPublicKeySHA256` | Each Device's BMC credential and the key an operator approved, by Device name |
 | Secret `fleet-site-ssh` | `id` | The site's SSH private key |
 
-The HTTPS install adds two optional objects, which the Pod starts without:
+The HTTPS install adds three optional objects, which the Pod starts without:
 
-- the ConfigMap `fleet-site-https-boot`;
+- the ConfigMap `fleet-site-https-boot`, the install's settings only;
+- the ConfigMap `fleet-site-https-boot-root`, the boot root;
 - the Secret `fleet-site-https-boot-token`.
 
 [HTTPS OS install](https-install.md#configuring-a-site) lists their keys.
@@ -329,8 +330,11 @@ endpoint. They do not qualify a server or a cluster.
 ## Restart
 
 The site store lives in the site process's memory. A restarted site has no
-fences, journal or results. An assignment the coordinator still delivers,
-and has not marked answered, then runs again from its first step. Replacing
+fences, journal or results. If the handoff already carries the result an
+earlier process reported for an assignment, the restarted site adopts that
+result and does not run the assignment again. Any other assignment the
+coordinator still delivers, and has not marked answered, then runs again from
+its first step. Replacing
 the Pod also stops every guest and discards its disk, boot evidence and
 console log.
 

@@ -14,8 +14,11 @@
 #   FLEET_HTTPS_INSTALL_BOOT_INTERFACE the Device interface the boot MAC names
 #
 # Exit 3 means a piece the run needs is missing, named on stderr; nothing in
-# the lab was changed by the check that found it. Each other phase is bounded
-# and recorded by harness.py; the first failure stops the run.
+# the lab was changed by the check that found it. The endpoint's window
+# client and the installer are not all it waits for: the hardware-mode cell
+# site, the UEFI lab BMC in run.sh, the site runtime's firmware and tools,
+# and a provider identity are missing too. Each other phase is bounded and
+# recorded by harness.py; the first failure stops the run.
 set -euo pipefail
 umask 077
 state=${1:?private state directory}
@@ -28,6 +31,10 @@ missing=()
 grep -qs 'func (c \*EvidenceClient) OpenWindow(' internal/httpsboot/*.go || missing+=("slice B: EvidenceClient window methods")
 grep -qs 'installer-dir' cmd/fleet-boot-https/*.go || missing+=("slice B: fleet-boot-https -installer-dir")
 [[ -d cmd/fleet-install && -d build/installer ]] || missing+=("slice C: cmd/fleet-install and build/installer")
+grep -rqs 'fleet-site-https-boot' config/multiplane || missing+=("a config/multiplane overlay running the cell site in hardware mode with the fleet-site-https-boot, fleet-site-https-boot-root and fleet-site-https-boot-token objects")
+grep -qs 'FLEET_LAB_FIRMWARE=uefi' hack/multiplane/run.sh || missing+=("run.sh building and running the lab BMC with FLEET_LAB_FIRMWARE=uefi")
+grep -qs 'ovmf' hack/local-vm/Containerfile || missing+=("OVMF_CODE_4M.fd in the site runtime image (hack/local-vm/Containerfile)")
+grep -qs 'openssl' hack/local-vm/Containerfile || missing+=("openssl in the site runtime image (hack/local-vm/Containerfile)")
 for v in FLEET_HTTPS_INSTALL_IMAGE_URL FLEET_HTTPS_INSTALL_IMAGE_DIGEST FLEET_HTTPS_INSTALL_INSTALLER_DIR FLEET_HTTPS_INSTALL_BOOT_INTERFACE; do
   [[ -n ${!v:-} ]] || missing+=("$v")
 done

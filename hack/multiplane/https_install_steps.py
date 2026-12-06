@@ -152,8 +152,13 @@ def preflight(s):
         spec = json.loads(deploy.stdout) if deploy.returncode == 0 else {}
         containers = spec.get('spec', {}).get('template', {}).get('spec', {}).get('containers', [])
         sources = [e.get('configMapRef', {}).get('name') for c in containers for e in c.get('envFrom', [])]
-        need('fleet-site-https-boot' in sources, 'the cell site in hardware mode with the fleet-site-https-boot ConfigMap (config/multiplane overlay)')
-        need(rf.kubectl(s, '-n', rf.SITE, 'get', 'configmap', 'fleet-site-https-boot', check=False).returncode == 0, 'ConfigMap fleet-site-https-boot in the cell')
+        env = {e.get('name'): e.get('value') for c in containers for e in c.get('env', [])}
+        need(env.get('FLEET_SITE_PROVIDER') == 'hardware', 'the cell site in hardware mode (config/multiplane overlay)')
+        need('fleet-site-https-boot' in sources, 'the cell site taking its install settings from the fleet-site-https-boot ConfigMap')
+        for kind, name in (('configmap', 'fleet-site-https-boot'), ('configmap', 'fleet-site-https-boot-root'), ('secret', 'fleet-site-https-boot-token')):
+            need(rf.kubectl(s, '-n', rf.SITE, 'get', kind, name, check=False).returncode == 0, kind + ' ' + name + ' in the cell')
+        code = rf.runtime(s, 'sh', '-c', 'command -v openssl && command -v mkfs.ext4', check=False).returncode
+        need(code == 0, 'openssl and mkfs.ext4 in the site runtime (hack/local-vm/Containerfile)')
         firmware = rf.bmc(s, 'printenv', 'FLEET_LAB_FIRMWARE', check=False).stdout.strip()
         need(firmware == 'uefi', 'the lab BMC built and run with FLEET_LAB_FIRMWARE=uefi')
         code = rf.runtime(s, 'test', '-r', '/usr/share/OVMF/OVMF_CODE_4M.fd', check=False).returncode
