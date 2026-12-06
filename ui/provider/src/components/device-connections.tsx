@@ -11,6 +11,7 @@ import { useInventoryRead } from '../lib/inventory-read';
 import { inInventoryNamespace } from '../lib/inventory-namespace';
 import { deviceHistory, portHistory, portTraffic, readTraffic, recentPortSeries, trafficMinutes, type TrafficMinutes } from '../lib/network-traffic';
 import { PortHistory } from './port-history';
+import { FieldSelect } from './field-select';
 import { Link } from 'react-router';
 import type { ChassisFace, Device, PhysicalComponent, RackFace } from '../../../shared/fleet-api';
 import type { Inventory } from '../inventory';
@@ -244,9 +245,9 @@ function DeviceTraffic({ uid, ...props }: DeviceProps & { uid: string }) {
   const aggregate = query.isSuccess ? deviceHistory(query.data, uid, (props.device.spec.components ?? []).filter(component => component.type === 'NetworkPort').map(component => component.id), now, minutes) : undefined;
   const overview = <section aria-label="Device network traffic" className="inventory-component-panel p-3">
     <h4>Device network traffic</h4>
-    <label>Time range <select value={minutes} onChange={event => { const selected = trafficMinutes.find(value => String(value) === event.target.value); if (selected) setMinutes(selected); }}>
-      {trafficMinutes.map(value => <option key={value} value={value}>{value === 60 ? '1 hour' : value === 120 ? '2 hours' : `${value} minutes`}</option>)}
-    </select></label>
+    <div>Time range <FieldSelect aria-label="Time range" value={String(minutes)}
+      options={trafficMinutes.map(value => ({ value: String(value), label: value === 60 ? '1 hour' : value === 120 ? '2 hours' : `${value} minutes` }))}
+      onValueChange={next => { const selected = trafficMinutes.find(value => String(value) === next); if (selected) setMinutes(selected); }} /></div>
     {!aggregate ? <p>{errorText ?? 'Loading traffic…'}</p> : aggregate.identityUnconfirmed ? <p>Device identity unconfirmed</p> : !aggregate.reporting ? <p>Not reported</p> : <><p>{aggregate.verified} of {aggregate.recorded} network ports verified · {aggregate.verified < aggregate.recorded ? 'Partial coverage' : 'All recorded ports'}</p>
       {aggregate.reporting > aggregate.verified && <p>Some observed counters have no verified rate.</p>}
       <PortHistory now={now} samples={aggregate.samples} minutes={minutes} /></>}
