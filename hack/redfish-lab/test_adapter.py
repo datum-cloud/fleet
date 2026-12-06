@@ -23,7 +23,8 @@ WORK = pathlib.Path(tempfile.mkdtemp())
 (WORK / 'creds' / 'password').write_text('synthetic-test-password\n')
 (WORK / 'accelerator').write_text('tcg\n')
 os.environ.update(FLEET_VIRSH=str(HERE / 'fake_virsh.py'), FAKE_VIRSH_STATE=str(WORK / 'virsh.json'), FLEET_BMC_STATE=str(WORK / 'state'),
-                  FLEET_LAB_ACCEL='tcg', FLEET_LAB_RUNTIME_ACCELERATOR=str(WORK / 'accelerator'), FLEET_BMC_MEDIA=str(WORK / 'media'))
+                  FLEET_LAB_ACCEL='tcg', FLEET_LAB_RUNTIME_ACCELERATOR=str(WORK / 'accelerator'), FLEET_BMC_MEDIA=str(WORK / 'media'),
+                  FLEET_LAB_FIRMWARE='bios')
 sys.path.insert(0, str(HERE))
 import fleet_lab_adapter as adapter  # noqa: E402
 
