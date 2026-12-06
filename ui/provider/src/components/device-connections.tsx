@@ -245,15 +245,12 @@ function DeviceTraffic({ uid, ...props }: DeviceProps & { uid: string }) {
     return recent ? portTraffic(recent, uid, id, now) : 'Loading traffic…';
   };
   const aggregate = query.isSuccess ? deviceHistory(query.data, uid, (props.device.spec.components ?? []).filter(component => component.type === 'NetworkPort').map(component => component.id), now, minutes) : undefined;
-  // One line: the title, how many recorded ports back the chart (the reason
-  // is its tooltip), or why there is no chart, then the range.
+  // One line: the title, why there is no chart when there is none, then the range.
   const status = !aggregate ? errorText ?? 'Loading traffic…' : aggregate.identityUnconfirmed ? 'Device identity unconfirmed' : !aggregate.reporting ? 'Not reported' : undefined;
-  const coverage = aggregate && !status && [`${aggregate.verified} of ${aggregate.recorded} recorded network ports have a verified rate.`,
-    aggregate.reporting > aggregate.verified && `${aggregate.reporting - aggregate.verified} more report counters without one.`].filter(Boolean).join(' ');
   const overview = <section aria-label="Device network traffic" className="inventory-component-panel p-3">
     <div className="inventory-traffic-bar">
       <h4>Device network traffic</h4>
-      {aggregate && coverage ? <span className="inventory-muted" title={coverage}>{aggregate.verified}/{aggregate.recorded} ports<span className="inventory-visually-hidden">. {coverage}</span></span> : <span className="inventory-muted">{status}</span>}
+      {status && <span className="inventory-muted">{status}</span>}
       <FieldSelect aria-label="Time range" value={String(minutes)}
         options={trafficMinutes.map(value => ({ value: String(value), label: value === 60 ? '1 hour' : value === 120 ? '2 hours' : `${value} minutes` }))}
         onValueChange={next => { const selected = trafficMinutes.find(value => String(value) === next); if (selected) setMinutes(selected); }} />

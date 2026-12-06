@@ -89,7 +89,7 @@ it('shows scoped staff metrics on the measured component and its port card', asy
     expect(await within(table()).findByText(/RX 8 b\/s · TX 0 b\/s/)).toBeInTheDocument();
     expect(within(table()).queryByText('Not reported')).toBeNull();
     const overview = within(screen.getByRole('region', { name: 'Device network traffic' }));
-    expect(overview.getByText(/^1\/2 ports/)).toHaveAttribute('title', expect.stringContaining('1 of 2 recorded network ports have a verified rate.'));
+    expect(overview.queryByText(/\d ports/)).toBeNull();
     expect(overview.getByRole('img', { name: /^Traffic interval rates/ })).toBeInTheDocument();
     expect(fetchMetrics.mock.calls[0][0]).toBe('/api/metrics');
     expect(JSON.parse(fetchMetrics.mock.calls[0][1].body).query).toContain('resource_namespace="default",resource_name="leaf-01"');
