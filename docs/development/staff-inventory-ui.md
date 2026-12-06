@@ -1042,14 +1042,18 @@ provider project, same queries and 10-second refresh), matched to the Device by
   neither and show no capacity strip. The registration form's server picker,
   this strip and the Devices list use the same test.
 - **Capacity.** The Servers tab's own state badge, from the same function
-  (`capacityState`): Available, Reserved, Allocating, In use, Releasing, Busy
-  (or In service), Disabled, Retired, Not ready, Unhealthy or Unknown. The
+  (`capacityState`): Available, No Location, Reserved, Allocating, In use,
+  Releasing, Busy (or In service), Disabled, Retired, Not ready, Unhealthy or
+  Unknown. The
   badge is a button that opens a popover, by tap, click or keyboard, with the
   reason, the next step (a hardware step links to the Hardware tab) and,
   behind a closed Details disclosure, the conditions as Fleet wrote them
   without lines that repeat the reason, with projects
   by their "organization / project" labels. The same server reads the same
   words here and on the Servers tab.
+- **Location.** The server's `spec.locationRef`, with **Change** beside it
+  (the Servers tab's Set Location dialog). A server without one reads "None",
+  its reason in a popover, with **Set**: no new Machine is given it.
 - **Pool, Reserved for, Machine, Offerings.** The pool links to the Servers
   tab narrowed to it; the reserved project and the bound Machine link to the
   Machines views, and each offering links to that offering. Offerings are those whose capacity selector names the

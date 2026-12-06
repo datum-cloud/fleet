@@ -302,6 +302,8 @@ export function inOfferingPool(
 /** What a count is for: one project's request, the profiles it must fit, and whether only reserved servers serve it. */
 export interface PoolRequest {
   project?: string;
+  /** The Location a Machine names: only servers in it can be free for it. */
+  location?: string;
   fits?: (capacity: MachineCapacity) => boolean | undefined;
   /**
    * A reserved-only offering: a server serves a project only when it is
@@ -324,7 +326,7 @@ export function poolCounts(capacities: MachineCapacity[], namespace: string, poo
     if (request.reservedOnly && !(request.project ? isReservedFor(capacity, request.project) : capacity.reservedFor || capacity.reservedForRef)) continue;
     counts.total += 1;
     const fits = request.fits?.(capacity);
-    const refusal = capacityRefusal(capacity, { project: request.project, fits });
+    const refusal = capacityRefusal(capacity, { project: request.project, location: request.location, fits });
     if (!refusal) counts.free += 1;
     else if (refusal === 'reserved' && fits !== false) counts.reserved += 1;
     else if (refusal === 'binding-unknown') counts.unknown += 1;

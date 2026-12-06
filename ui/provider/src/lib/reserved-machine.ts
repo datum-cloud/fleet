@@ -2,16 +2,16 @@
 // leave the project with the server, not with a class it still has to use,
 // so after a reservation the UI creates one Machine in the customer project,
 // as the signed-in staff member: the reserved-only offering's class, a
-// profile the server fits, and a Location of the project. The allocator
+// profile the server fits, and the server's own Location. The allocator
 // gives a Machine of a reserved-only class only servers reserved for its
-// project, so that Machine binds to the reserved server. A failure keeps the
-// reservation; the same step runs again from "Create Machine".
+// project, and a new Machine only servers in its Location, so that Machine
+// binds to the reserved server. A failure keeps the reservation; the same
+// step runs again from "Create Machine".
 //
-// Location: Fleet's allocator does not choose servers by location
-// (internal/allocation, candidate), so the Location only has to be one the
-// project can place a Machine in. The project's own Locations are read; one
-// that is being deleted or reports Ready False is left out. One left is
-// used; with more, the operator chooses.
+// Location: the server's spec.locationRef names it; the Machine names the
+// project's Location of the same name. Nobody chooses it. A server without
+// one gets no Machine, and neither does a project without that Location
+// usable (being deleted, or Ready False): such a Machine could never bind.
 
 import type { Machine as RawMachine } from '../../../shared/fleet-api';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchMachineCapacities, fetchMachineOffering } from './api';
@@ -44,6 +44,8 @@ export interface MachineTarget {
   /** The reserved-only offering, whose name is the customer's class. */
   offering: string;
   profile: string;
+  /** The server's Location when the step was offered; the step names the one the server has when it runs. */
+  location: string;
 }
 
 /** How many tagged names a new Machine tries after the plain one: deterministic, and bounded. */
@@ -130,20 +132,20 @@ export function existingMachine({
 /**
  * What Create Machine targets on a reserved server, or undefined when it
  * does not apply: not reserved for a project, already bound, its binding
- * unknown, or no reserved-only offering with a profile it fits sells it
- * (Make usable comes first).
+ * unknown, no Location (Set Location comes first), or no reserved-only
+ * offering with a profile it fits sells it (Make usable comes first).
  */
 export function machineTarget(
   capacity: MachineCapacity & { label: string },
   offerings: MachineOffering[] | undefined,
   profiles: Pick<MachineProfile, 'name' | 'spec'>[] | undefined
 ): MachineTarget | undefined {
-  if (!capacity.reservedFor || capacity.machine || capacity.bindingUnknown || capacity.deleting) return undefined;
+  if (!capacity.reservedFor || !capacity.location || capacity.machine || capacity.bindingUnknown || capacity.deleting) return undefined;
   const step = reservedOfferingStep(capacity, offerings, profiles);
   if (step.kind !== 'ready') return undefined;
   const profile = stepProfile(step, profiles, capacity.hardware);
   if (!profile) return undefined;
-  return { project: capacity.reservedFor, capacity, label: capacity.label, offering: step.offering.name, profile };
+  return { project: capacity.reservedFor, capacity, label: capacity.label, offering: step.offering.name, profile, location: capacity.location };
 }
 
 /** The Locations a Machine may name: not being deleted, and not reporting Ready False. Sorted by name. */
@@ -228,18 +230,22 @@ async function read<T>(what: string, fetcher: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Why no Location can be used without a choice: none at all, or none ready. */
-export function noLocation(locations: ProjectLocation[]): string {
-  return locations.some((l) => !l.metadata.deletionTimestamp) ? 'no Location of the project is ready' : 'the project has no Location';
+/**
+ * Why a Machine in the server's Location could never bind in the project,
+ * in a clause, or undefined when the project's Location of that name is
+ * usable. `project` is how the clause names the project.
+ */
+export function locationProblem(location: string | undefined, locations: ProjectLocation[], project = 'the project'): string | undefined {
+  if (!location) return 'the server has no Location';
+  if (usableLocations(locations).some((l) => l.metadata.name === location)) return undefined;
+  return locations.some((l) => l.metadata.name === location && !l.metadata.deletionTimestamp) ? `Location ${location} of ${project} is not ready` : `${project} has no Location ${location}`;
 }
 
-/** The Location a new Machine names: the one chosen, or the project's only usable one. */
-export async function resolveLocation(project: string, chosen?: string): Promise<string> {
-  if (chosen) return chosen;
-  const all = await read("The project's Locations", () => fetchProjectLocations(project));
-  const locations = usableLocations(all);
-  if (locations.length === 1) return locations[0].metadata.name;
-  throw new MachineStepError(locations.length ? 'choose a Location' : noLocation(all));
+/** The server's Location as just read, once the project's Locations show it usable there. */
+async function projectLocation(project: string, server: Pick<MachineCapacity, 'location'>): Promise<string> {
+  const problem = locationProblem(server.location, server.location ? await read("The project's Locations", () => fetchProjectLocations(project)) : []);
+  if (problem || !server.location) throw new MachineStepError(problem ?? 'the server has no Location');
+  return server.location;
 }
 
 /** What the step did: created the Machine, or found one already there. */
@@ -279,7 +285,7 @@ async function readState(target: MachineTarget) {
 /**
  * Creates the reservation's Machine, unless one is already there: bound to
  * the server, or waiting in the project for it (existingMachine). The state
- * is read first; then the Location and the wait for the class; then the
+ * is read first; then the server's Location in the project and the wait for the class; then the
  * state is read again, until a Machine of another project no longer holds
  * the server, within the same bounded wait, and checked once more right
  * before the create. A
@@ -288,7 +294,7 @@ async function readState(target: MachineTarget) {
  * concurrent flow just created for this server counts as already there.
  * `signal` stops the step before any write.
  */
-export async function createReservedMachine(target: MachineTarget, location?: string, signal?: AbortSignal): Promise<MachineOutcome> {
+export async function createReservedMachine(target: MachineTarget, signal?: AbortSignal): Promise<MachineOutcome> {
   const { project, offering } = target;
   // One bounded wait for both: the class reaching the project, then the server leaving the Machine it was moved from.
   const deadline = Date.now() + PUBLICATION_WAIT.timeoutMs;
@@ -299,7 +305,7 @@ export async function createReservedMachine(target: MachineTarget, location?: st
   const found = already(first);
   if (found) return { name: found.name, created: false };
   const base = await serverName(first.server);
-  const locationRef = await resolveLocation(project, location);
+  const locationRef = await projectLocation(project, first.server);
   await waitForPublication(offering, project, PUBLICATION_WAIT, signal);
   stopIfAborted(signal);
   let state = await readState(target);
@@ -332,7 +338,7 @@ export async function createReservedMachine(target: MachineTarget, location?: st
 }
 
 /** Runs the step; the Machines, allocations and offerings refresh after it, also after a failure. */
-export function useCreateReservedMachine(): UseMutationResult<MachineOutcome, unknown, { target: MachineTarget; location?: string }> {
+export function useCreateReservedMachine(): UseMutationResult<MachineOutcome, unknown, { target: MachineTarget }> {
   const queryClient = useQueryClient();
   // One controller per mounted component: leaving the page stops a step that is still waiting.
   const controller = useRef<AbortController | null>(null);
@@ -341,7 +347,7 @@ export function useCreateReservedMachine(): UseMutationResult<MachineOutcome, un
     return () => controller.current?.abort();
   }, []);
   return useMutation({
-    mutationFn: ({ target, location }) => createReservedMachine(target, location, controller.current?.signal),
+    mutationFn: ({ target }) => createReservedMachine(target, controller.current?.signal),
     onSettled: () =>
       Promise.all([
         queryClient.invalidateQueries({ queryKey: PROJECT_MACHINES_KEY }),

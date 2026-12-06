@@ -33,9 +33,10 @@ import (
 // Handler is an event-driven synthetic provider and claim coordinator for
 // one engaged consumer project. It uses the real durable allocator but
 // substitutes an explicit synthetic admission decision and provider
-// observation. It accepts only claims in one configured location whose power
-// is unset, so unmanaged, or Off, and network interfaces only when its
-// allocator has a network owner. A new allocation also needs current access:
+// observation. It accepts only claims whose power is unset, so unmanaged,
+// or Off, and network interfaces only when its allocator has a network
+// owner. A new allocation is placed only on capacity in the Machine's
+// Location, and it also needs current access:
 // an Active MachineOfferingAssignment, or for a reserved-only offering a
 // reservation, that gives the project the Machine's offering and profile.
 type Handler struct {
@@ -45,12 +46,11 @@ type Handler struct {
 	Allocator       *allocation.Allocator
 	Project         controller.ProjectIdentity
 	ProviderProject controller.ProjectIdentity
-	Location        string
 	Now             func() time.Time
 }
 
 func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequest) manager.Outcome {
-	if h.Public == nil || h.Allocator == nil || !h.Project.Valid() || h.Location == "" || !request.Valid() || !request.SameProject(h.Project.AuthorityID, h.Project.UID) {
+	if h.Public == nil || h.Allocator == nil || !h.Project.Valid() || !request.Valid() || !request.SameProject(h.Project.AuthorityID, h.Project.UID) {
 		return manager.Outcome{RetryError: manager.ErrEventWiringUnavailable}
 	}
 	// The provider project is never served as a consumer.
@@ -72,8 +72,8 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	if claim.DeletionTimestamp != nil {
 		return h.release(ctx, claim.Namespace, claim.UID, &claim)
 	}
-	if claim.Spec.LocationRef.Name != h.Location || !poweredOff(claim.Spec.PowerState) || claim.Spec.InitialInstallationRef != nil {
-		return h.rejected(ctx, &claim, "UnsupportedSyntheticRequest", "Synthetic staging accepts claims without an initial installation whose power is unmanaged or Off.")
+	if !poweredOff(claim.Spec.PowerState) || claim.Spec.InitialInstallationRef != nil {
+		return h.rejected(ctx, &claim, "UnsupportedSyntheticRequest", "Synthetic staging accepts Machines without an initial installation whose power is unmanaged or Off.")
 	}
 
 	var namespace corev1.Namespace
@@ -90,7 +90,7 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	if existing != nil && allocation.Reclaimed(existing) {
 		return h.reclaimed(ctx, &claim, existing)
 	}
-	allocate := allocation.Request{Machine: h.machine(&claim), Authority: authority}
+	allocate := allocation.Request{Machine: h.machine(&claim), Location: claim.Spec.LocationRef.Name, Authority: authority}
 	if existing == nil {
 		// A new allocation is a new acquisition: it is checked against the
 		// catalog and the project's current grants. An existing allocation
@@ -128,7 +128,7 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	}
 	record, err := h.Allocator.Allocate(ctx, allocate)
 	if errors.Is(err, allocation.ErrInsufficientCapacity) {
-		return h.pending(ctx, &claim, "InsufficientCapacity", "No matching synthetic machine is currently available.", nil)
+		return h.pending(ctx, &claim, "InsufficientCapacity", fmt.Sprintf("No matching server is currently available in Location %q.", claim.Spec.LocationRef.Name), nil)
 	}
 	if errors.Is(err, allocation.ErrCustodyLost) {
 		return h.pending(ctx, &claim, "CustodyLost", "Device custody no longer names this Machine's allocation; an operator must resolve it.", nil)
@@ -164,7 +164,7 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		observed = *claim.Status.AllocatedHardware.ObservedAt
 	}
 	status := fleetv1.MachineStatus{
-		Phase: phase, Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: h.Location}},
+		Phase: phase, Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: claim.Spec.LocationRef.Name}},
 		AcceptedProfileRef: &fleetv1.LocalReference{Name: claim.Spec.MachineProfileRef.Name},
 		AllocatedHardware:  &fleetv1.AllocatedHardwareStatus{ObservedAt: &observed, Hardware: record.Spec.Hardware},
 		Network:            networkStatus,
@@ -311,7 +311,7 @@ func (h Handler) allocationOnly(ctx context.Context, claim *fleetv1.Machine, rec
 		observed = *claim.Status.AllocatedHardware.ObservedAt
 	}
 	status := fleetv1.MachineStatus{
-		Phase: "Pending", Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: h.Location}},
+		Phase: "Pending", Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: claim.Spec.LocationRef.Name}},
 		AcceptedProfileRef: &fleetv1.LocalReference{Name: claim.Spec.MachineProfileRef.Name},
 		AllocatedHardware:  &fleetv1.AllocatedHardwareStatus{ObservedAt: &observed, Hardware: record.Spec.Hardware},
 		Conditions: []metav1.Condition{
@@ -535,7 +535,7 @@ func timeless(status *fleetv1.NetworkStatus) *fleetv1.NetworkStatus {
 // ConsumerHandlers installs the synthetic staging handler for every engaged
 // consumer project, each bound to its own client and identity, and base
 // handlers for the provider project, which is never served as a consumer.
-// template supplies the coordinator, location, and provider; its Public
+// template supplies the coordinator and provider; its Public
 // client and Project are taken from each project's binding.
 func ConsumerHandlers(base manager.HandlerFactory, template Handler) manager.HandlerFactory {
 	return func(binding manager.ProjectBinding) (manager.Handlers, error) {

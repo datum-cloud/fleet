@@ -40,10 +40,12 @@ import (
 )
 
 const (
-	namespace     = "fleet-provider"
-	providerUser  = "system:serviceaccount:fleet-system:metal-provider"
-	releaseUser   = "system:serviceaccount:fleet-system:release-controller"
-	siteName      = "site-example-a"
+	namespace    = "fleet-provider"
+	providerUser = "system:serviceaccount:fleet-system:metal-provider"
+	releaseUser  = "system:serviceaccount:fleet-system:release-controller"
+	siteName     = "site-example-a"
+	// locationName is the Location every fixture capacity and Machine is in.
+	locationName  = "us-central-1"
 	siteToken     = "synthetic-site-token"
 	keyDigest     = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	imageName     = "debian-12"
@@ -215,7 +217,7 @@ func (e *env) server(n int) *inventory.Device {
 		Hardware: &ops.InspectedHardware{BootMode: fleetv1.FirmwareUEFI, CPU: ops.InspectedCPU{Architecture: "amd64", Cores: 2}, Memory: "2Gi", Disks: []ops.InspectedDisk{{Name: "disk-0", Capacity: "2Gi"}}, Interfaces: []ops.InspectedInterface{{Name: "primary", MACAddress: mac}}}}
 	e.loop.Courier.Sites.Devices[name] = siteName
 	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "capacity-" + name, Namespace: namespace, Labels: map[string]string{"pool": "example"}},
-		Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: name}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
+		Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: name}, LocationRef: &fleetv1.LocalReference{Name: locationName}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
 	e.create(capacity)
 	if err := fixture.Discover(e.ctx, e.admin, fixture.Enrollment{namespace + "/" + name: e.enrollment[namespace+"/"+name]}, time.Now()); err != nil {
 		e.t.Fatal(err)
@@ -271,7 +273,7 @@ func machine(n int) Machine {
 }
 
 func (e *env) request(n int) Request {
-	return Request{Machine: machine(n), Class: e.class, Offering: e.offering, Profile: e.profile, Authority: fleetv1.AllocationAuthority{Principal: "fixture", Decision: fmt.Sprintf("fixture-%d", n)}}
+	return Request{Machine: machine(n), Class: e.class, Offering: e.offering, Profile: e.profile, Location: locationName, Authority: fleetv1.AllocationAuthority{Principal: "fixture", Decision: fmt.Sprintf("fixture-%d", n)}}
 }
 
 func (e *env) installation(n int, name, predecessor string) *fleetv1.Installation {

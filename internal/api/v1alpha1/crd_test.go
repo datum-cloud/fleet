@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	extensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -67,6 +68,12 @@ func TestAllocationCRDContract(t *testing.T) {
 	}
 	if len(capacitySpec.XValidations) == 0 || capacitySpec.XValidations[0].Rule != "self.deviceRef == oldSelf.deviceRef" {
 		t.Fatal("MachineCapacity.spec.deviceRef is not immutable")
+	}
+	if location, found := capacitySpec.Properties["locationRef"]; !found || len(location.Required) != 1 || location.Required[0] != "name" {
+		t.Fatal("MachineCapacity.spec.locationRef does not name a Location")
+	}
+	if slices.Contains(capacitySpec.Required, "locationRef") {
+		t.Fatal("MachineCapacity.spec.locationRef is required; the provider sets it")
 	}
 
 	machine := crds["machines.metal.datumapis.com"]

@@ -15,7 +15,7 @@ const read = { byDevice: capacitiesByDevice(FIXTURE_INVENTORY_CAPACITIES.map(toM
 const usage = (name: string) => deviceUsage(named(name), read, devices);
 
 const capacity = (patch: Partial<MachineCapacity> = {}): MachineCapacity => ({
-  name: 'c', namespace: 'default', device: 'd', allocationPolicy: 'Enabled',
+  name: 'c', namespace: 'default', device: 'd', allocationPolicy: 'Enabled', location: 'example-location',
   prepared: { state: 'True' }, healthy: { state: 'True' }, available: { state: 'True' }, ...patch,
 });
 

@@ -12,16 +12,21 @@ import type { RawMachineCapacity, RawMachineOffering, RawMachineOfferingAssignme
 // enrolled with nothing observed. Three show the release choice: one
 // reserved with "take the server back" and in use through it, one whose
 // reservation was removed but whose take-back Fleet refused, and one being
-// taken back.
+// taken back. Servers are in example-location, which every fixture project
+// has (machine-fixtures.ts), except one in example-location-2, which only
+// example-project-charlie has, and one with no Location, which no Machine
+// can be given.
 
 const NAMESPACE = 'fleet-provider';
+const LOCATION = 'example-location';
 const POOL = 'fleet.datumapis.com/capacity-pool';
 const LABELS = { [POOL]: 'central-metal' };
 const EDGE = { [POOL]: 'edge-metal' };
 
-function spec(device: string, allocationPolicy: RawMachineCapacity['spec']['allocationPolicy'], reservedFor?: string, reclaim = false): RawMachineCapacity['spec'] {
+function spec(device: string, allocationPolicy: RawMachineCapacity['spec']['allocationPolicy'], reservedFor?: string, reclaim = false, location: string | null = LOCATION): RawMachineCapacity['spec'] {
   return {
     deviceRef: { name: device },
+    ...(location && { locationRef: { name: location } }),
     allocationPolicy,
     cleaningPolicyRef: { name: 'synthetic-tenant-reuse-v1' },
     reclaimPolicy: 'Retain',
@@ -84,6 +89,10 @@ export const FIXTURE_CAPACITIES: RawMachineCapacity[] = [
   capacity('central1-baremetal-11', 'synthetic-device-central-11', LABELS, spec('synthetic-device-central-11', 'Enabled', undefined, true), [PREPARED, HEALTHY, held('Release')]),
   // Released earlier keeping the Machine running: unreserved, still running example-project-alpha's reserved-05; its row offers Take server back.
   capacity('central1-baremetal-12', 'synthetic-device-central-12', LABELS, spec('synthetic-device-central-12', 'Enabled'), [PREPARED, HEALTHY, held('Allocation')]),
+  // Registered without a Location: no Machine can be given it until one is set.
+  capacity('central1-baremetal-13', 'synthetic-device-central-13', LABELS, spec('synthetic-device-central-13', 'Enabled', undefined, false, null), [PREPARED, HEALTHY, AVAILABLE]),
+  // In a Location only example-project-charlie has: reserving it for another project cannot give that project a Machine.
+  capacity('central1-baremetal-14', 'synthetic-device-central-14', LABELS, spec('synthetic-device-central-14', 'Enabled', undefined, false, 'example-location-2'), [PREPARED, HEALTHY, AVAILABLE]),
 ];
 
 // Capacity for servers in the preview inventory (inventory-fixtures.ts), in

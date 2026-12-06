@@ -58,6 +58,27 @@ describe('Device page: capacity strip', () => {
     expect(within(strip()).queryByText('Reserved for')).toBeNull();
   });
 
+  it('shows the Location as a fact, changed in place from the same dialog as Set Location', async () => {
+    show(record(FIXTURE_NAMES.availableServer));
+    expect(fact('Location')).toHaveTextContent(/^example-location/);
+    fireEvent.click(within(fact('Location')).getByRole('button', { name: 'Change Location' }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent(/Change Location of/);
+  });
+
+  it('shows a server without a Location as None, with the reason and Set', () => {
+    const unplaced = FIXTURE_INVENTORY_CAPACITIES.map(toMachineCapacity).map((capacity) => ({ ...capacity, location: undefined }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    client.setQueryData([PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT], unplaced);
+    client.setQueryData([PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT], FIXTURE_ALLOCATIONS);
+    client.setQueryData([PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT], [toMachineOffering(FIXTURE_INVENTORY_OFFERING)]);
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'Not found' }, { status: 404 })));
+    render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[`${BASE}${record(FIXTURE_NAMES.availableServer)}`]}><PhysicalInventory inventory={fixtureInventory()} /></MemoryRouter></QueryClientProvider>);
+    expect(fact('Capacity')).toHaveTextContent(/^No Location/);
+    expect(fact('Location')).toHaveTextContent(/^None/);
+    expect(within(fact('Location')).getByRole('button', { name: /No Location: no Machine can be given this server/ })).toBeInTheDocument();
+    expect(within(fact('Location')).getByRole('button', { name: 'Set Location' })).toBeInTheDocument();
+  });
+
   it('shows who a reserved server is for, linking to the project', () => {
     show(record(FIXTURE_NAMES.reservedServer));
     expect(fact('Capacity')).toHaveTextContent(/^Reserved/);

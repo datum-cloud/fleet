@@ -5,7 +5,8 @@
 // not servers show nothing. See "Device page: capacity" in
 // docs/development/staff-inventory-ui.md.
 import { CircleDashed, Info } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { Button } from '@datum-cloud/datum-ui/button';
 import { Link, useLocation } from 'react-router';
 import type { Device } from '../../../shared/fleet-api';
 import { deviceUsage, offeringsFor, useDeviceCapacity, type DeviceCapacityRead, type Usage } from '../lib/device-capacity';
@@ -14,6 +15,8 @@ import { capacityHref, machineHref, offeringHref, projectHref } from '../lib/lin
 import { useProjectLabels } from '../lib/reservation';
 import { selectsBeyondPool, type MachineCapacity } from '../types';
 import { CreateCapacityDialog } from './create-capacity-dialog';
+import { SetLocationDialog } from './set-location-dialog';
+import { displayLabel } from '../lib/display-names';
 import { useTabHref } from './inventory-record-layout';
 import { CapacityStateBadge, StatePopover } from './state-popover';
 
@@ -47,7 +50,20 @@ export function UsageBadge({ usage }: { usage: Usage }) {
   );
 }
 
-function CapacityFacts({ capacity, read, base }: { capacity: MachineCapacity; read: DeviceCapacityRead; base: string }) {
+// The server's Location, set or changed in place: a Machine is given only a server in its own Location.
+function LocationFact({ capacity, server, onWritten }: { capacity: MachineCapacity; server: string; onWritten: () => void }) {
+  const [open, setOpen] = useState(false);
+  const verb = capacity.location ? 'Change' : 'Set';
+  return <Fact label="Location">
+    {capacity.location
+      ? <span>{capacity.location}</span>
+      : <Reasoned className="inventory-muted" text="None" reason="No Location: no Machine can be given this server" />}
+    {!capacity.deleting && <> <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" aria-label={`${verb} Location`} data-testid="fleet-plugin-device-location-edit" onClick={() => setOpen(true)}>{verb}</Button></>}
+    <SetLocationDialog capacity={open ? { ...capacity, label: server } : undefined} onClose={() => setOpen(false)} onDone={onWritten} />
+  </Fact>;
+}
+
+function CapacityFacts({ capacity, read, base, server }: { capacity: MachineCapacity; read: DeviceCapacityRead; base: string; server: string }) {
   const label = useProjectLabels([capacity.reservedFor, capacity.machineProject]);
   const offerings = read.offerings && offeringsFor(capacity, read.offerings);
   const machineProject = capacity.machineProject && capacity.machineProject !== capacity.reservedFor ? label(capacity.machineProject) : undefined;
@@ -55,6 +71,7 @@ function CapacityFacts({ capacity, read, base }: { capacity: MachineCapacity; re
     <Fact label="Pool">{capacity.pool
       ? <Link to={capacityHref(base, capacity.pool)}>{capacity.pool}</Link>
       : <Reasoned className="inventory-muted" text="—" reason="No capacity pool label: no offering can sell it" />}</Fact>
+    <LocationFact capacity={capacity} server={server} onWritten={read.refetch} />
     {capacity.reservedFor && <Fact label="Reserved for">
       <Link to={projectHref(base, capacity.reservedFor)}>{label(capacity.reservedFor)}</Link>
     </Fact>}
@@ -91,7 +108,7 @@ export function DeviceUsage({ device, devices }: { device: Device; devices: Devi
     {entry.kind === 'unreadable' && <Fact label="Capacity"><Reasoned className="inventory-muted" text="Unreadable" reason={entry.reason} /></Fact>}
     {entry.kind === 'capacity' && <>
       <Fact label="Capacity"><UsageBadge usage={entry.usage} /></Fact>
-      <CapacityFacts capacity={entry.capacity} read={read} base={base} />
+      <CapacityFacts capacity={entry.capacity} read={read} base={base} server={displayLabel(device)} />
     </>}
     {entry.kind === 'none' && <>
       <Fact label="Capacity"><UsageBadge usage={entry.usage} /></Fact>

@@ -416,7 +416,7 @@ func (r Runner) prepareClaim(ctx context.Context, namespaceName string) (claim, 
 }
 
 func (r Runner) request(c claim, class *fleetv1.MachineClass, offered *providerv1.MachineOffering, profile *fleetv1.MachineProfile) allocation.Request {
-	return allocation.Request{Machine: c.machine, Class: class, Offering: offered, Profile: profile, Authority: fleetv1.AllocationAuthority{Principal: "standalone-fixture", Decision: "standalone-claim:" + c.machine.Namespace + "/" + c.machine.Name}}
+	return allocation.Request{Machine: c.machine, Class: class, Offering: offered, Profile: profile, Location: c.claim.Spec.LocationRef.Name, Authority: fleetv1.AllocationAuthority{Principal: "standalone-fixture", Decision: "standalone-claim:" + c.machine.Namespace + "/" + c.machine.Name}}
 }
 
 // withRequestedHardware applies the same resolve-once contract as the

@@ -164,6 +164,7 @@ spec:
     subresources: {status: {}}
     additionalPrinterColumns:
     - {name: Policy, type: string, jsonPath: .spec.allocationPolicy}
+    - {name: Location, type: string, jsonPath: .spec.locationRef.name}
     - {name: Reserved, type: string, jsonPath: .spec.reservedFor.name}
     schema:
       openAPIV3Schema:
@@ -192,6 +193,14 @@ spec:
                 required: [name]
                 properties: {name: {type: string}}
               reclaimPolicy: {type: string, enum: [Retain]}
+              # The Location the server is in, by the name a Machine uses in
+              # its spec.locationRef. A new allocation selects only capacity
+              # in the Machine's Location; capacity without one is never
+              # allocated.
+              locationRef:
+                type: object
+                required: [name]
+                properties: {name: {type: string, minLength: 1, maxLength: 253}}
               # Dedicates the server to one consumer: only that consumer's
               # Machines are allocated it.
               reservedFor:

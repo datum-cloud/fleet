@@ -1,6 +1,6 @@
 import { readFailure, writeFailure } from '../lib/failure';
 import type { CapacityTableRow, ReservationMode } from './capacity-table';
-import { LocationField, useMachineLocations } from './create-machine-dialog';
+import { useServerLocation } from './create-machine-dialog';
 import { ControlledFormSelect } from './form-select';
 import { keepOpen, RevalidateAfterSubmit } from './offering-dialog';
 import { PLUGIN_ID, PROVIDER_PROJECT, useMachineOfferings, useMachineProfiles } from '../lib/api';
@@ -26,18 +26,12 @@ import { z } from 'zod';
 import './capacity.css';
 
 const CHOOSE = 'Choose a project.';
-const CHOOSE_LOCATION = 'Choose a Location.';
-/**
- * A project is required for a new reservation (Edit may keep the holder and
- * change only the release choice); a Location only while `rules.current`
- * says the chosen project has several.
- */
-const chooseSchema = (rules: { current: { project: boolean; location: boolean } }) =>
-  z.object({ project: z.string({ error: CHOOSE }).optional(), location: z.string().optional() }).superRefine((values, context) => {
+/** A project is required for a new reservation; Edit may keep the holder and change only the release choice. */
+const chooseSchema = (rules: { current: { project: boolean } }) =>
+  z.object({ project: z.string({ error: CHOOSE }).optional() }).superRefine((values, context) => {
     if (rules.current.project && !values.project) context.addIssue({ code: 'custom', path: ['project'], message: CHOOSE });
-    if (rules.current.location && !values.location) context.addIssue({ code: 'custom', path: ['location'], message: CHOOSE_LOCATION });
   });
-const releaseSchema = z.object({ project: z.string().optional(), location: z.string().optional() });
+const releaseSchema = z.object({ project: z.string().optional() });
 
 /** What the dialog shows after a write the API refused because someone else changed the capacity first. */
 export const CHANGED = 'Changed by someone else. Reloaded.';
@@ -277,9 +271,10 @@ export function reservationPlan(
 /**
  * Reserves one server for a project, moves its reservation, or releases it.
  * A new reservation then creates the project's Machine on the server
- * (createReservedMachine), asking for a Location only when the project has
- * several; when that step fails the reservation stays, and the page says so
- * with Create Machine to try again.
+ * (createReservedMachine), in the server's Location; when the project cannot
+ * use that Location the dialog says so and writes nothing, and when the step
+ * fails the reservation stays, and the page says so with Create Machine to
+ * try again.
  * The capacity is read again when the dialog opens, and Save stays off until
  * that read answers with a version; the write is guarded by it. When the
  * read shows a reservation other than the row's, the dialog says so and
@@ -420,18 +415,18 @@ export function ReserveCapacityDialog({
   // Offerings and profiles have not answered yet: Save waits, and says nothing more.
   const offeringsReading = needsOffering && step.kind === 'unknown' && !offerings.error && !profiles.error;
   const [changed, setChanged] = useState(false);
-  const [location, setLocation] = useState<string>();
-  // The project chosen, whose Locations a new Machine may name.
-  const places = useMachineLocations(createsMachine ? chosen || undefined : undefined);
-  const rules = useRef({ project: false, location: false });
-  rules.current = { project: mode === 'reserve', location: createsMachine && places.choose };
+  // The Machine names the server's Location: the chosen project must have it usable, or the Machine could never bind.
+  const place = useServerLocation(createsMachine ? chosen || undefined : undefined, server?.location, chosenLabel);
+  const locationBlock = createsMachine && chosen ? place.problem : undefined;
+  const rules = useRef({ project: false });
+  rules.current = { project: mode === 'reserve' };
   const schema = useMemo(() => chooseSchema(rules), []);
   const machine = useCreateReservedMachine();
   const writing = reservation.isPending || machine.isPending;
-  // Save waits for the chosen project's Locations, so a project with several always shows the choice first.
-  const locationsReading = createsMachine && !!chosen && !places.settled;
-  // Required fields: Reserve names a project, and a Location while the project has several.
-  const missing = (mode === 'reserve' && !chosen) || (createsMachine && places.choose && !location);
+  // Save waits for the chosen project's Locations.
+  const locationsReading = createsMachine && !!chosen && !place.settled;
+  // Reserve names a project.
+  const missing = mode === 'reserve' && !chosen;
   const close = () => {
     reservation.reset();
     machine.reset();
@@ -444,12 +439,14 @@ export function ReserveCapacityDialog({
   const listing = choosing && (projects.isPending || labels.pending);
   const readBlock = plan.blocked ?? (choosing && projects.error ? readFailure(projects.error).reason : undefined);
   // What stops the write; while offerings and profiles are read a project can already be chosen, but not saved.
-  const blocked = readBlock ?? (offeringsReading ? undefined : offeringBlock?.reason);
-  const unsaveable = readBlock ?? offeringBlock?.reason;
+  const stepBlocked = readBlock ?? (offeringsReading ? undefined : offeringBlock?.reason);
+  // A project without the server's Location blocks the write, but another project can still be chosen.
+  const blocked = stepBlocked ?? locationBlock;
+  const unsaveable = readBlock ?? offeringBlock?.reason ?? locationBlock;
   // A new reservation cannot be chosen while the offering step blocks it; Edit can still change the release choice.
-  const selectBlocked = mode === 'reserve' ? blocked : readBlock;
+  const selectBlocked = mode === 'reserve' ? stepBlocked : readBlock;
   // Throws rather than return without a write, so the dialog never closes as if it saved.
-  const save = async (project?: string, location?: string) => {
+  const save = async (project?: string) => {
     if (!capacity || !live.data?.resourceVersion || unsaveable) throw new Error(unsaveable ?? 'The server could not be read.');
     setChanged(false);
     let offering: string | undefined;
@@ -480,12 +477,12 @@ export function ReserveCapacityDialog({
     } else if (createsMachine && project && who && offering) {
       // The reservation stands whatever happens next: a failed Machine is said, never rolled back.
       const profile = stepProfile(step, profiles.data, written.hardware);
-      const target: MachineTarget = { project, capacity: { name: written.name, namespace: written.namespace, pool: written.pool, labels: written.labels }, label: capacity.label, offering, profile: profile ?? '' };
+      const target: MachineTarget = { project, capacity: { name: written.name, namespace: written.namespace, pool: written.pool, labels: written.labels }, label: capacity.label, offering, profile: profile ?? '', location: written.location ?? '' };
       let said: string;
       let retry: MachineTarget | undefined;
       try {
         if (!profile) throw new MachineStepError('no profile the offering allows fits the server');
-        said = machineResult(await machine.mutateAsync({ target, location: location || places.only }), capacity.label, who, true);
+        said = machineResult(await machine.mutateAsync({ target }), capacity.label, who, true);
       } catch (error) {
         said = machineFailedAfterReserve(capacity.label, who, error);
         retry = profile ? target : undefined;
@@ -508,9 +505,9 @@ export function ReserveCapacityDialog({
             // A change of mode or holder, from the live read, starts the choice again.
             key={`${capacity?.namespace}/${capacity?.name}/${mode}/${formHolder.current ?? ''}`}
             schema={choosing ? schema : releaseSchema}
-            defaultValues={{ project: mode === 'change' ? formHolder.current ?? '' : '', location: '' }}
+            defaultValues={{ project: mode === 'change' ? formHolder.current ?? '' : '' }}
             mode="onSubmit"
-            onSubmit={(values: { project?: string; location?: string }) => save(choosing ? values.project || undefined : undefined, values.location)}
+            onSubmit={(values: { project?: string }) => save(choosing ? values.project || undefined : undefined)}
             onError={keepOpen}
             isSubmitting={writing}
             className="space-y-0">
@@ -519,7 +516,6 @@ export function ReserveCapacityDialog({
               <div className="space-y-4 px-5" data-testid="fleet-plugin-reserve-capacity-form">
                 {choosing && <RevalidateAfterSubmit />}
                 {choosing && <Watch name="project" onChange={setChosen} />}
-                {choosing && <Watch name="location" onChange={setLocation} />}
                 {changed && (
                   <Alert variant="warning" data-testid="fleet-plugin-reserve-changed">
                     <AlertDescription>{CHANGED}</AlertDescription>
@@ -557,7 +553,6 @@ export function ReserveCapacityDialog({
                     </ProjectChoice>
                   </Form.Field>
                 )}
-                {createsMachine && places.choose && <LocationField locations={places.usable} />}
                 {bindingError && (
                   <Alert variant="destructive" data-testid="fleet-plugin-reserve-binding-error">
                     <AlertDescription>
@@ -571,7 +566,7 @@ export function ReserveCapacityDialog({
                 {capacity && choiceNow && <EndChoice reclaim={takeNow} onChange={setTakeNow} keep={say(false, machineOutcome(bound, { reclaim: false, holder: holderAfter }))!} take={say(true, 'taken')!} disabled={writing} />}
                 {capacity && forLater && <ReleaseSwitch reclaim={reclaim} onChange={setChoice} disabled={writing || !!readBlock || live.isPending} />}
                 {/* What the write does, from the live reads, in one sentence; hidden while the offering step blocks a reservation. */}
-                {capacity && sentence && !(offeringBlock && !offeringsReading) && <Text as="p" className="fleet-register-effect" data-testid="fleet-plugin-reserve-consequence">{sentence}</Text>}
+                {capacity && sentence && !(offeringBlock && !offeringsReading) && !locationBlock && <Text as="p" className="fleet-register-effect" data-testid="fleet-plugin-reserve-consequence">{sentence}</Text>}
               </div>
             </Dialog.Body>
             <Dialog.Footer className="border-t">

@@ -48,9 +48,9 @@ func TestTheAllocatorNeverSelectsAServerWithoutAHardwareID(t *testing.T) {
 			state := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: device.Name, Namespace: namespace, Labels: map[string]string{ops.LabelDeviceUID: uid(1)}},
 				Spec: ops.DeviceCustodySpec{DeviceRef: ops.DeviceReference{Name: device.Name}, Holder: ops.Holder{Type: ops.HolderNone}}}
 			capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "capacity-" + device.Name, Namespace: namespace, Labels: map[string]string{"pool": "example"}},
-				Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: device.Name}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
+				Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: device.Name}, LocationRef: &fleetv1.LocalReference{Name: locationName}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
 			allocator := &Allocator{Provider: fake.NewClientBuilder().WithScheme(scheme).WithObjects(device, state, capacity).Build(), Namespace: namespace, Capacity: offersAll{}}
-			selected, _, _, err := allocator.candidate(context.Background(), Request{Class: exampleClass(offering), Offering: offering, Profile: profile}, map[string]bool{})
+			selected, _, _, err := allocator.candidate(context.Background(), Request{Class: exampleClass(offering), Offering: offering, Profile: profile, Location: locationName}, map[string]bool{})
 			switch {
 			case test.eligible && (err != nil || selected == nil || selected.Name != capacity.Name):
 				t.Fatalf("the identified server was not selected: %v", err)

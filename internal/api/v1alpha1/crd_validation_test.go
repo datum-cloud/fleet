@@ -355,6 +355,50 @@ func TestCapacityIsReservedForASupportedTenant(t *testing.T) {
 	}
 }
 
+// TestCapacityNamesItsLocation: a capacity's Location is optional, names a
+// Location by a non-empty name, and can be set, changed and cleared.
+func TestCapacityNamesItsLocation(t *testing.T) {
+	crd := loadCRDs(t)["machinecapacities.metal.datumapis.com"]
+	capacity := func(location any) map[string]any {
+		spec := map[string]any{"deviceRef": map[string]any{"name": "device"}, "allocationPolicy": "Disabled", "cleaningPolicyRef": map[string]any{"name": ""}, "reclaimPolicy": "Retain"}
+		if location != nil {
+			spec["locationRef"] = location
+		}
+		return map[string]any{"apiVersion": "metal.datumapis.com/v1alpha1", "kind": "MachineCapacity", "metadata": map[string]any{"name": "record", "namespace": "default"}, "spec": spec}
+	}
+	for _, test := range []struct {
+		name     string
+		location any
+		allowed  bool
+	}{
+		{"unset", nil, true},
+		{"a Location", map[string]any{"name": "us-central-1"}, true},
+		{"an empty name", map[string]any{"name": ""}, false},
+		{"no name", map[string]any{}, false},
+		{"a bare string", "us-central-1", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if errs := validateObject(t, crd, capacity(test.location), nil); (len(errs) == 0) != test.allowed {
+				t.Fatalf("allowed = %v, errors: %v", len(errs) == 0, errs)
+			}
+		})
+	}
+	for _, test := range []struct {
+		name     string
+		from, to any
+	}{
+		{"set", nil, map[string]any{"name": "us-central-1"}},
+		{"changed", map[string]any{"name": "us-central-1"}, map[string]any{"name": "us-east-1"}},
+		{"cleared", map[string]any{"name": "us-east-1"}, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if errs := validateObject(t, crd, capacity(test.to), capacity(test.from)); len(errs) != 0 {
+				t.Fatalf("a Location that is %s was refused: %v", test.name, errs)
+			}
+		})
+	}
+}
+
 // TestCapacityReservationReleasePolicyIsRetainOrReclaim: the reservation
 // release policy is optional, Retain by default, and only Retain or Reclaim.
 // It is valid with or without a reservation, so it can be set in the update

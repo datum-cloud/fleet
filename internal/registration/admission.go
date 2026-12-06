@@ -282,10 +282,11 @@ func (handler *Handler) evaluateUpdate(ctx context.Context, name string, request
 
 // onlyStageTwoFields reports whether an update changes nothing but the
 // allocation policy, the cleaning policy reference, the pool label, the
-// reservation and the reservation release policy.
+// Location, the reservation and the reservation release policy.
 func onlyStageTwoFields(previous, next metal.MachineCapacity) bool {
 	strip := func(capacity metal.MachineCapacity) metal.MachineCapacity {
 		capacity.Spec.AllocationPolicy, capacity.Spec.CleaningPolicyRef, capacity.Spec.ReservedFor, capacity.Spec.ReservationReleasePolicy = "", metal.LocalReference{}, nil, ""
+		capacity.Spec.LocationRef = nil
 		capacity.Status = metal.MachineCapacityStatus{}
 		labels := map[string]string{}
 		for key, value := range capacity.Labels {

@@ -9,12 +9,13 @@ import { Link, useParams } from 'react-router';
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { Device } from '../../../shared/fleet-api';
 import {
-  capacityNameFor, isServer, POOL_MESSAGE, POOL_PATTERN, registerCapacity, registrationCapacities, registrationChoices, registrationDevices, registrationPermission,
+  capacityNameFor, isServer, POOL_MESSAGE, POOL_PATTERN, registerCapacity, registrationCapacities, registrationChoices, registrationDevices, registrationLocations, registrationPermission,
   registrationPools, registrationSiteRecords, RegistrationUnknown, searchChoices, type RegistrationChoice,
 } from '../lib/capacity-registration';
 import { InventoryOperationContext, InventoryOperationReadyContext, InventoryOperationScope, type InventoryOperation } from '../lib/inventory-operation';
 import { useInventoryRead } from '../lib/inventory-read';
-import { collidingLabels, distinctLabel } from '../lib/display-names';
+import { collidingLabels, displayLabel, distinctLabel } from '../lib/display-names';
+import type { ProjectLocation } from '../lib/machines';
 import { FieldSelect } from './field-select';
 import { confirmInventoryDismissal, InventoryDraftGuard, InventoryForm, InventoryFormSurface } from './inventory-form-surface';
 import { InventorySessionBoundary } from './inventory-session-boundary';
@@ -57,6 +58,22 @@ function EmptyLine({ empty, onReadAgain }: { empty: RegistrationEmpty; onReadAga
       : empty.kind === 'no-servers' ? <>No servers yet. Add one with its BMC address in {inventory}.</>
         : <>Every server is registered. Add new ones in {inventory}.</>}
   </p>;
+}
+
+/** Why no server can be registered now: the provider's Locations are unread, or none is usable. Undefined while they are read or one is usable. */
+export function locationsEmpty(error: unknown, locations: ProjectLocation[] | undefined): RegistrationEmpty | undefined {
+  if (error) return { kind: 'unread', text: `Locations could not be read: ${readFailure(error).reason}.` };
+  if (locations && !locations.length) return { kind: 'unread', text: 'No Location is ready to place servers in.' };
+  return undefined;
+}
+
+/**
+ * The Location a new server is registered in: the only usable one without
+ * asking, else the one chosen.
+ */
+export function registrationLocation(locations: ProjectLocation[] | undefined, chosen: string): string {
+  if (locations?.length === 1) return locations[0].metadata.name;
+  return locations?.some(location => location.metadata.name === chosen) ? chosen : '';
 }
 
 /** The pool picker's value for a pool typed in. Pool names never contain a space. */
@@ -108,6 +125,7 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
   const [search, setSearch] = useState('');
   const [poolChoice, setPoolChoice] = useState('');
   const [newPool, setNewPool] = useState('');
+  const [locationChoice, setLocationChoice] = useState('');
   const [pending, setPending] = useState(false);
   const [unknown, setUnknown] = useState(false);
   const [message, setMessage] = useState('');
@@ -122,6 +140,10 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
   // Sites only label and search the list; without them it still works.
   const readSites = useInventoryRead(registrationSiteRecords);
   const sites = useQuery({ queryKey: ['capacity-registration-sites'], queryFn: readSites, enabled: reading, retry: false, refetchOnWindowFocus: false });
+  // Every server is registered in a Location: the only usable one silently, or one chosen when there are several.
+  const readLocations = useInventoryRead(registrationLocations);
+  const locations = useQuery({ queryKey: ['capacity-registration-locations'], queryFn: readLocations, enabled: reading, retry: false, refetchOnWindowFocus: false });
+  const location = registrationLocation(locations.data, locationChoice);
   const choices = useMemo(() => devices.data && capacities.data ? registrationChoices(devices.data, capacities.data, sites.data) : undefined, [devices.data, capacities.data, sites.data]);
   const pools = useMemo(() => registrationPools(capacities.data ?? []), [capacities.data]);
   useLayoutEffect(() => { scope.startLifecycle(); return () => scope.invalidate(); }, [scope]);
@@ -148,11 +170,11 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
   };
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!available || pending || unknown || !selected || !poolValid || !operation.current) return;
+    if (!available || pending || unknown || !selected || !poolValid || !location || !operation.current) return;
     setPending(true); setMessage('');
     try {
       // The new row in the table is the confirmation; no message outlives the dialog.
-      await registerCapacity(selected, operationID.current, operation.current, pool);
+      await registerCapacity(selected, operationID.current, operation.current, { pool, location });
       setSelected(undefined); setOpen(false); onRegistered?.();
     } catch (error) {
       setUnknown(error instanceof RegistrationUnknown);
@@ -161,10 +183,11 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
   }
   const status = message ? <p role="alert">{message}</p> : null;
   const hint = available ? undefined : { id: hintID, text: permission.isPending ? 'Checking registration permission…' : permission.error ? 'Registration unavailable: authorization could not be checked.' : 'Registration denied or unavailable for this session.' };
-  const loading = devices.isPending || capacities.isPending;
-  const empty = registrationEmpty({ devicesError: devices.error, capacitiesError: capacities.error, devices: devices.data, choices });
+  const loading = devices.isPending || capacities.isPending || locations.isPending;
+  const empty = registrationEmpty({ devicesError: devices.error, capacitiesError: capacities.error, devices: devices.data, choices }) ?? locationsEmpty(locations.error, locations.data);
   const blocked = empty?.kind === 'unread';
-  const readAgain = () => { if (devices.error) void devices.refetch(); if (capacities.error) void capacities.refetch(); };
+  const readAgain = () => { if (devices.error) void devices.refetch(); if (capacities.error) void capacities.refetch(); if (locations.error || locations.data?.length === 0) void locations.refetch(); };
+  const locationLabel = (name: string) => { const found = locations.data?.find(item => item.metadata.name === name); return found ? displayLabel(found) : name; };
   const selectedUID = selected?.metadata.uid;
   const selectedLabel = selected && choices?.find(choice => choice.device.metadata.uid === selectedUID)?.label;
   return <>
@@ -172,7 +195,7 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
     <InventoryFormSurface open={open} title="Register server" status={status} hint={hint} hintPopover onDismiss={dismiss} trigger={<Button type="primary" size="small" disabled={!available} aria-describedby={hint?.id} onClick={() => {
       scope.startLifecycle(); operation.current = scope.begin(parent); operationID.current = crypto.randomUUID();
       preselected.current = false;
-      setSelected(undefined); setSearch(''); setPoolChoice(''); setNewPool(''); setUnknown(false); setMessage(''); setOpen(true);
+      setSelected(undefined); setSearch(''); setPoolChoice(''); setNewPool(''); setLocationChoice(''); setUnknown(false); setMessage(''); setOpen(true);
     }}>Register server</Button>}>
       <InventoryForm onSubmit={event => void submit(event)} message={message}>
         <fieldset disabled={pending || unknown || !available}>
@@ -183,11 +206,12 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
             <Label>Pool<FieldSelect required value={poolChoice} onValueChange={setPoolChoice} placeholder="Choose a pool" options={[...pools.map(value => ({ value, label: value })), { value: NEW_POOL, label: 'New pool…' }]} /></Label>
             {poolChoice === NEW_POOL && <Label>New pool name<Input required value={newPool} maxLength={63} aria-invalid={!!newPool && !poolValid} onChange={event => setNewPool(event.target.value)} placeholder="e.g. general-metal" /></Label>}
             {poolChoice === NEW_POOL && !!newPool && !poolValid && <p className="fleet-device-picker-missing" role="status">{POOL_MESSAGE}</p>}
+            {(locations.data?.length ?? 0) > 1 && <Label>Location<FieldSelect required value={locationChoice} onValueChange={setLocationChoice} placeholder="Choose a Location" options={locations.data!.map(item => ({ value: item.metadata.name, label: displayLabel(item), hint: displayLabel(item) === item.metadata.name ? undefined : item.metadata.name }))} /></Label>}
           </div>}
-          {selected && poolValid && <p className="fleet-register-effect" data-testid="fleet-plugin-register-effect" title={`Creates MachineCapacity ${capacityNameFor(selected)}, Disabled, for Device ${selected.metadata.name}.`}>
+          {selected && poolValid && <p className="fleet-register-effect" data-testid="fleet-plugin-register-effect" title={`Creates MachineCapacity ${capacityNameFor(selected)}, Disabled, for Device ${selected.metadata.name}${location ? `, in Location ${locationLabel(location)}` : ''}.`}>
             Adds {selectedLabel ?? selected.metadata.name} to {pool}, not for sale until allocation is enabled. Nothing on the server changes.
           </p>}
-          <Button htmlType="submit" disabled={!selected || !poolValid || !!blocked || pending || unknown}>Register</Button>
+          <Button htmlType="submit" disabled={!selected || !poolValid || !location || !!blocked || pending || unknown}>Register</Button>
         </fieldset>
         <Button htmlType="button" onClick={dismiss} disabled={pending}>Close</Button>
       </InventoryForm>

@@ -13,7 +13,7 @@
 // reserved-04 was taken back from. reserved-05 kept its server when the
 // reservation was released, so the server can be taken back from it.
 
-import { ApiError } from './api';
+import { ApiError, PROVIDER_PROJECT } from './api';
 import type { ProjectLocation } from './machines';
 import type { AllocationRecord } from './reservation';
 import type { Machine as RawMachine } from '../../../shared/fleet-api';
@@ -65,7 +65,7 @@ const MACHINES: Record<string, RawMachine[]> = {
     ], { phase: 'Ready', power: { state: 'Off' } }, '2026-12-03T16:59:00Z'),
     machine('batch-01', 'gpu-metal', 'general-purpose-24c-128g', '2026-12-01T14:00:00Z', [
       accepted('2026-12-01T14:00:01Z'),
-      condition('Bound', 'False', 'InsufficientCapacity', 'No matching machine is currently available.', '2026-12-01T14:00:01Z'),
+      condition('Bound', 'False', 'InsufficientCapacity', 'No matching server is currently available in Location "example-location".', '2026-12-01T14:00:01Z'),
     ]),
     machine('reserved-02', RESERVED, PROFILE, '2026-11-26T09:00:00Z', [
       accepted('2026-11-26T09:00:01Z'),
@@ -127,9 +127,12 @@ const location = (name: string, display: string): ProjectLocation => ({
   status: { conditions: [{ type: 'Ready', status: 'True', reason: 'Ready' }] },
 });
 
-/** Each fixture project has one Location, except Charlie, which has two, so the dialogs ask which. */
+/**
+ * Each fixture project has example-location; Charlie, and the provider
+ * project, where servers are registered, also have example-location-2.
+ */
 export function fixtureProjectLocations(project: string): ProjectLocation[] {
-  if (project === 'example-project-charlie') return [location('example-location', 'Example Location'), location('example-location-2', 'Second Example Location')];
+  if (project === 'example-project-charlie' || project === PROVIDER_PROJECT) return [location('example-location', 'Example Location'), location('example-location-2', 'Second Example Location')];
   return [location('example-location', 'Example Location')];
 }
 

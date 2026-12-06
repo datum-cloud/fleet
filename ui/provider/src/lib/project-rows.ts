@@ -53,7 +53,7 @@ export function heldServers(view: MachinesView, project: string): HeldServer[] {
       state: stateOf(capacity),
       fix,
       create: target && (read?.error || (offering && !waiting)) ? target : undefined,
-      afterFix: fixOffering && fixProfile ? { project, capacity, label: server.label, offering: fixOffering, profile: fixProfile } : undefined,
+      afterFix: capacity.location && fixOffering && fixProfile ? { project, capacity, label: server.label, offering: fixOffering, profile: fixProfile, location: capacity.location } : undefined,
     });
   }
   for (const allocation of view.allocations ?? []) {

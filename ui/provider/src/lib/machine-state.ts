@@ -246,8 +246,8 @@ export function grantFor(
  * does not fit the Machine's profile is not. Pass capacities joined to their
  * allocations (withBinding), or a server being allocated counts as free.
  */
-export function poolFor(offering: MachineOffering, capacities: MachineCapacity[], project: string, fits?: (capacity: MachineCapacity) => boolean | undefined): PoolCounts | undefined {
-  return offeringPoolCounts(offering, capacities, { project, fits });
+export function poolFor(offering: MachineOffering, capacities: MachineCapacity[], project: string, fits?: (capacity: MachineCapacity) => boolean | undefined, location?: string): PoolCounts | undefined {
+  return offeringPoolCounts(offering, capacities, { project, fits, location });
 }
 
 const WAITING_REASONS = new Set(['InsufficientCapacity']);
@@ -366,7 +366,10 @@ export function machineState(input: MachineStateInput): MachineState {
   const waiting = (!!reason && WAITING_REASONS.has(reason)) || (accepted?.status === 'True' && !bound?.reason);
   if (waiting) {
     const fits = (c: MachineCapacity) => fitsAny([profile], profiles && new Map(profiles.map((p) => [p.name, p.spec])), c.hardware);
-    const pool = offering && capacities ? poolFor(offering, capacities, project, fits) : undefined;
+    // Only servers in the Machine's Location can be given it.
+    const pool = offering && capacities ? poolFor(offering, capacities, project, fits, machine.spec.locationRef?.name) : undefined;
+    // Fleet's own sentence, which names the Location, when none of the counts below says more.
+    const said = reason ? (accepted?.status === 'False' ? accepted : bound)?.message : undefined;
     const counts = pool ? (pool.total === 0 ? (offering?.reservedOnly ? ' · none reserved' : ' · no servers in pool') : ` · ${freeLabel(pool)}`) : '';
     let next: NextStep | undefined;
     if (pool && pool.free === 0 && !pool.unknown) {
@@ -377,7 +380,7 @@ export function machineState(input: MachineStateInput): MachineState {
     const why = pool?.total === 0 && offering?.reservedOnly ? `No server in ${offering.capacityPool} is reserved for this project.`
       : pool?.total === 0 ? `No server is registered in ${offering!.capacityPool}.`
       : pool && pool.unknown && !pool.free ? `Free servers in ${offering!.capacityPool} cannot be counted: allocations could not be read (${input.bindingError ?? 'more than one names a server'}).`
-        : pool && pool.reserved && !pool.free ? `Every otherwise free server in ${offering!.capacityPool} is reserved for another project.` : 'No free server fits the request.';
+        : pool && pool.reserved && !pool.free ? `Every otherwise free server in ${offering!.capacityPool} is reserved for another project.` : said || 'No free server fits the request.';
     return result({ kind: 'Waiting', label: `Waiting for a server${counts}`, attention: 'unavailable', reason: why, pool, next });
   }
 

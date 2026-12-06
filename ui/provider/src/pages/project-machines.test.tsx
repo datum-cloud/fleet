@@ -254,19 +254,27 @@ describe('Project page: Create Machine', () => {
     expect(within(row).queryByTestId('fleet-plugin-create-machine')).toBeNull();
   });
 
-  it('asks which Location when the project has several', async () => {
-    respondBravo({ locations: ['example-location-a', 'example-location-b'] });
+  it("creates the Machine in the server's Location with no Location choice, even when the project has several", async () => {
+    respondBravo({ locations: ['example-location-2', 'example-location'] });
     renderPage(page(BRAVO));
     fireEvent.click(await within(await serverRow('central1-baremetal-04')).findByTestId('fleet-plugin-create-machine'));
     const dialog = await screen.findByRole('dialog');
     const create = await within(dialog).findByRole('button', { name: 'Create' });
-    fireEvent.click(create);
-    expect(await within(dialog).findByText('Choose a Location.')).toBeInTheDocument();
-    expect(machineWrites()).toHaveLength(0);
-    fireEvent.click(within(openSelect(within(dialog).getByRole('combobox'))).getByRole('option', { name: 'Display example-location-b' }));
+    await waitFor(() => expect(create).not.toBeDisabled());
+    expect(within(dialog).queryByRole('combobox')).toBeNull();
     fireEvent.click(create);
     await screen.findByTestId('fleet-plugin-result');
-    expect(JSON.parse(String(machineWrites()[0][1]!.body)).spec.locationRef).toEqual({ name: 'example-location-b' });
+    expect(JSON.parse(String(machineWrites()[0][1]!.body)).spec.locationRef).toEqual({ name: 'example-location' });
+  });
+
+  it("says so, and creates nothing, when the project lacks the server's Location", async () => {
+    respondBravo({ locations: ['example-location-2'] });
+    renderPage(page(BRAVO));
+    fireEvent.click(await within(await serverRow('central1-baremetal-04')).findByTestId('fleet-plugin-create-machine'));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByTestId('fleet-plugin-create-machine-failed')).toHaveTextContent('Example Org / Bravo has no Location example-location.');
+    expect(within(dialog).getByRole('button', { name: 'Create' })).toBeDisabled();
+    expect(machineWrites()).toHaveLength(0);
   });
 });
 
