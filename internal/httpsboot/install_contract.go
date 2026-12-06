@@ -1,0 +1,767 @@
+package httpsboot
+
+// This file is the frozen contract of the HTTPS OS install between the boot
+// endpoint, the site worker, the installer and the installed OS. It holds
+// types, paths, limits and validators only, and no behavior: the endpoint,
+// the worker and the installer each build on it without reading the others.
+// docs/development/https-install-contract.md explains each decision.
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// Boot-port routes. Each is served only to the window's source address.
+const (
+	// NextPrefix is followed by a MAC in iPXE's hexhyp form. The loader
+	// chains to it after the marker; the endpoint answers with NextScript
+	// for a MAC in an open window, and 404 otherwise.
+	NextPrefix = "/boot/v1/next/"
+	// WindowPrefix is followed by <capability>/<file>, one of the Window*
+	// files below.
+	WindowPrefix = "/boot/v1/w/"
+	// ReportPrefix is followed by the window key. The installed OS posts its
+	// InstallReport there.
+	ReportPrefix = "/boot/v1/report/"
+)
+
+// Files under WindowPrefix/<capability>/.
+const (
+	WindowKernel = "vmlinuz"
+	WindowInitrd = "installer.cpio.gz"
+	// WindowConfig is served once; afterwards it answers 410 Gone.
+	WindowConfig = "config.json"
+	// WindowStatusFile takes the installer's POSTed InstallerStatus.
+	WindowStatusFile = "status"
+)
+
+// Evidence-port routes, behind the evidence bearer token.
+const (
+	// EvidenceWindowsPrefix is followed by the window key. PUT opens the
+	// window with an OpenRequest and GET returns its WindowStatus.
+	EvidenceWindowsPrefix = "/evidence/v1/windows/"
+	// EvidenceWindowCloseSuffix follows EvidenceWindowsPrefix<key>. POST
+	// closes the window; closing a closed or unknown window succeeds.
+	EvidenceWindowCloseSuffix = "/close"
+)
+
+// Kernel command line keys the next script sets and the installer's /init
+// reads.
+const (
+	CmdlineConfig = "fleet.config"
+	CmdlineMAC    = "fleet.mac"
+)
+
+// InstallConfigVersion is the only InstallConfig version.
+const InstallConfigVersion = "fleet.datumapis.com/install-config/v1"
+
+// Size limits. A body over its limit is refused, never truncated.
+const (
+	MaxInstallConfigBytes   = 8 << 10
+	MaxInstallReportBytes   = 4 << 10
+	MaxInstallerStatusBytes = 256
+	MaxOpenRequestBytes     = 16 << 10
+	MaxWindowStatusBytes    = 16 << 10
+	// MaxWindowMACs bounds the MACs one window serves.
+	MaxWindowMACs = 8
+	// DefaultMaxWindows is the endpoint's default bound on open windows.
+	DefaultMaxWindows = 4
+)
+
+// Timing.
+const (
+	// InstallFetchWindow is how long after install-arm firmware, iPXE and
+	// the installer may fetch from the window.
+	InstallFetchWindow = 20 * time.Minute
+	// ReportRetryInterval and ReportRetryLimit bound the installed OS's
+	// first-boot report retries.
+	ReportRetryInterval = 15 * time.Second
+	ReportRetryLimit    = 30 * time.Minute
+	// WindowPollInterval is how often the worker reads WindowStatus.
+	WindowPollInterval = 5 * time.Second
+	// DefaultMinDiskBytes is the smallest target disk the worker renders.
+	DefaultMinDiskBytes int64 = 8 << 30
+)
+
+// Installer states, in the order the installer posts them. The last one
+// posted wins. An empty state in WindowStatus means none was posted.
+const (
+	InstallerStarted = "started"
+	InstallerWritten = "written"
+	InstallerFailed  = "failed"
+)
+
+// Report outcomes the endpoint answers in {"report":"<outcome>"}.
+const (
+	ReportAccepted       = "accepted"
+	ReportRepeated       = "repeated"
+	ReportDuplicate      = "duplicate"
+	ReportRejectedSource = "rejected-source"
+	ReportRejectedToken  = "rejected-token"
+	ReportRejectedWindow = "rejected-window"
+)
+
+// BootModeUEFI is the only boot mode an install proves.
+const BootModeUEFI = "UEFI"
+
+// OSDownloadName is the name of the one download an install lists: the OS
+// image the installer writes.
+const OSDownloadName = "os"
+
+// TargetDiskPrefix prefixes the one target disk an install names.
+const TargetDiskPrefix = "serial:"
+
+var (
+	hex64       = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	hex16       = regexp.MustCompile(`^[0-9a-f]{16}$`)
+	sha256Value = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	diskSerial  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,56}$`)
+	colonMAC    = regexp.MustCompile(`^[0-9a-f]{2}(:[0-9a-f]{2}){5}$`)
+	statusCode  = regexp.MustCompile(`^[a-z-]{1,32}$`)
+	systemUUID  = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	deviceName  = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/[a-z0-9]([-.a-z0-9]{0,251}[a-z0-9])?$`)
+)
+
+// Errors a WindowAPI returns. Each means the endpoint refused before any
+// window state changed, so the worker refuses without touching the BMC.
+var (
+	// ErrWindowConflict is HTTP 409: another window holds the key, the
+	// source or the Device, the installer digest differs, or the endpoint
+	// has no room.
+	ErrWindowConflict = errors.New("httpsboot: the endpoint refused the window (conflict)")
+	// ErrWindowDenied is HTTP 401 or 403: the token or source is refused.
+	ErrWindowDenied = errors.New("httpsboot: the endpoint refused the window (denied)")
+	// ErrWindowInvalid is HTTP 400: the request does not validate.
+	ErrWindowInvalid = errors.New("httpsboot: the endpoint refused the window (invalid)")
+)
+
+// WindowAPI is the worker's view of the endpoint's evidence port. The
+// endpoint's EvidenceClient implements it; worker tests fake it.
+type WindowAPI interface {
+	// OpenWindow PUTs request at EvidenceWindowsPrefix+key and returns the
+	// window's status. Repeating the identical request returns the same
+	// window. key must be WindowKey(request.Operation).
+	OpenWindow(ctx context.Context, key string, request OpenRequest) (WindowStatus, error)
+	// Window GETs the window's status. found is false on 404.
+	Window(ctx context.Context, key string) (status WindowStatus, found bool, err error)
+	// CloseWindow POSTs the close. It succeeds for a closed or unknown
+	// window.
+	CloseWindow(ctx context.Context, key string) error
+}
+
+// OpenRequest is the worker's request to open one operation's window.
+type OpenRequest struct {
+	// Device is the Device as "<namespace>/<name>".
+	Device string `json:"device"`
+	// Operation is custody.OperationKey for the admitted operation and its
+	// fence. The window key is WindowKey(Operation).
+	Operation string `json:"operation"`
+	Fence     int64  `json:"fence"`
+	// Source is the only IPv4 address the window serves and takes reports
+	// from: the Device's enrolled httpsInstall source.
+	Source string `json:"source"`
+	// MACs are the boot NIC MACs in lowercase colon form, 1 to
+	// MaxWindowMACs, that NextPrefix answers for.
+	MACs []string `json:"macs"`
+	// InstallerDigest is sha256:<hex> of the installer's SHA256SUMS. The
+	// endpoint refuses a window whose digest is not the one it serves.
+	InstallerDigest string `json:"installerDigest"`
+	// FetchExpires ends fetches from the window, and ReportExpires the
+	// first-boot report. FetchExpires is not after ReportExpires.
+	FetchExpires  time.Time `json:"fetchExpires"`
+	ReportExpires time.Time `json:"reportExpires"`
+	// Config is the installer's config without Status: the endpoint mints
+	// the capability and sets Status from it when it serves WindowConfig.
+	// The endpoint keeps sha256 of Config.Report.Token to check reports.
+	Config InstallConfig `json:"config"`
+}
+
+// InstallConfig is the installer's config.json.
+type InstallConfig struct {
+	Version string `json:"version"`
+	// Operation is the window key.
+	Operation string `json:"operation"`
+	// SystemUUID is the admission snapshot's UUID, lowercase. The installer
+	// refuses unless DMI product_uuid matches it.
+	SystemUUID string           `json:"systemUUID"`
+	TargetDisk TargetDiskConfig `json:"targetDisk"`
+	Image      ImageConfig      `json:"image"`
+	Status     *StatusConfig    `json:"status,omitempty"`
+	Report     ReportConfig     `json:"report"`
+	// TrustPEM is the boot root, one PEM certificate. The installer and the
+	// installed OS trust only it for the endpoint.
+	TrustPEM string `json:"trustPEM"`
+}
+
+// TargetDiskConfig names the one disk the installer writes.
+type TargetDiskConfig struct {
+	Serial   string `json:"serial"`
+	MinBytes int64  `json:"minBytes"`
+}
+
+// ImageConfig is the OS image: an https URL and its sha256.
+type ImageConfig struct {
+	URL    string `json:"url"`
+	Digest string `json:"digest"`
+}
+
+// StatusConfig is where the installer posts InstallerStatus.
+type StatusConfig struct {
+	URL string `json:"url"`
+}
+
+// ReportConfig is where, and with what token, the installed OS posts its
+// InstallReport.
+type ReportConfig struct {
+	URL   string `json:"url"`
+	Token string `json:"token"`
+}
+
+// InstallerStatus is the body the installer POSTs to its status URL. Code
+// is required for failed and optional otherwise.
+type InstallerStatus struct {
+	State string `json:"state"`
+	Code  string `json:"code,omitempty"`
+}
+
+// InstallReport is the body the installed OS POSTs at first boot.
+type InstallReport struct {
+	Token          string `json:"token"`
+	SystemUUID     string `json:"systemUUID"`
+	RootDiskSerial string `json:"rootDiskSerial"`
+	ImageDigest    string `json:"imageDigest"`
+	BootMode       string `json:"bootMode"`
+	BootID         string `json:"bootID"`
+}
+
+// ReceivedReport is the first InstallReport the endpoint accepted, without
+// its token.
+type ReceivedReport struct {
+	SystemUUID     string    `json:"systemUUID"`
+	RootDiskSerial string    `json:"rootDiskSerial"`
+	ImageDigest    string    `json:"imageDigest"`
+	BootMode       string    `json:"bootMode"`
+	BootID         string    `json:"bootID"`
+	ReceivedAt     time.Time `json:"receivedAt"`
+	// From is the source address the endpoint saw.
+	From string `json:"from"`
+}
+
+// Served records which window files were delivered completely.
+type Served struct {
+	Script  bool `json:"script"`
+	Vmlinuz bool `json:"vmlinuz"`
+	Initrd  bool `json:"initrd"`
+	Config  bool `json:"config"`
+}
+
+// WindowStatus is the endpoint's answer about one window. It never carries
+// the capability, the token or the config.
+type WindowStatus struct {
+	// Instance changes on every endpoint start. A different instance than
+	// the one the window was opened on means the window's state was lost.
+	Instance   string          `json:"instance"`
+	Operation  string          `json:"operation"`
+	Fence      int64           `json:"fence"`
+	FetchOpen  bool            `json:"fetchOpen"`
+	ReportOpen bool            `json:"reportOpen"`
+	Closed     bool            `json:"closed"`
+	Served     Served          `json:"served"`
+	Installer  InstallerStatus `json:"installer"`
+	Report     *ReceivedReport `json:"report,omitempty"`
+	// Duplicates counts different reports carrying the window's token.
+	// Rejected counts reports refused for source, token or window.
+	Duplicates int `json:"duplicates"`
+	Rejected   int `json:"rejected"`
+}
+
+// ReportExpectation is what an install's first-boot report must say.
+type ReportExpectation struct {
+	SystemUUID     string
+	RootDiskSerial string
+	ImageDigest    string
+}
+
+// WindowKey is the window key for a custody operation key: the first 16 hex
+// characters of its SHA-256.
+func WindowKey(operationKey string) string {
+	sum := sha256.Sum256([]byte(operationKey))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// ValidWindowKey reports whether key has WindowKey's form.
+func ValidWindowKey(key string) bool { return hex16.MatchString(key) }
+
+// NewSecret returns 32 random bytes, hex encoded: a capability or a report
+// token.
+func NewSecret() (string, error) {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// ValidSecret reports whether value has NewSecret's form.
+func ValidSecret(value string) bool { return hex64.MatchString(value) }
+
+// SecretSHA256 is the lowercase hex SHA-256 of a secret, as the endpoint
+// keeps it.
+func SecretSHA256(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+// TargetDisk is the targetDisks entry for a disk serial.
+func TargetDisk(serial string) string { return TargetDiskPrefix + serial }
+
+// ParseTargetDisk returns the serial of a "serial:<serial>" target disk.
+// The serial is 1 to 56 characters of [A-Za-z0-9._-], compared exactly.
+func ParseTargetDisk(value string) (string, error) {
+	serial, ok := strings.CutPrefix(value, TargetDiskPrefix)
+	if !ok || !diskSerial.MatchString(serial) {
+		return "", fmt.Errorf("httpsboot: target disk %q is not serial:<serial> with a serial of [A-Za-z0-9._-]{1,56}", value)
+	}
+	return serial, nil
+}
+
+// ParseOSImage splits an os download reference, https://<host>/<path>@sha256:<hex>,
+// into the image URL and its digest.
+func ParseOSImage(reference string) (imageURL, digest string, err error) {
+	imageURL, hexDigest, ok := strings.Cut(reference, "@sha256:")
+	if !ok || !hex64.MatchString(hexDigest) {
+		return "", "", errors.New("httpsboot: the os image reference does not end in @sha256:<hex>")
+	}
+	if err := validImageURL(imageURL); err != nil {
+		return "", "", err
+	}
+	return imageURL, "sha256:" + hexDigest, nil
+}
+
+func validImageURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		u.Path == "" || u.Path == "/" || strings.ContainsAny(raw, "@ \t\r\n") {
+		return errors.New("httpsboot: the os image URL must be https://<host>/<path> with no user, query or fragment")
+	}
+	return nil
+}
+
+// CanonicalMAC returns a MAC in lowercase colon form. It accepts colon or
+// hyphen separators in either case.
+func CanonicalMAC(value string) (string, error) {
+	mac := strings.ToLower(strings.ReplaceAll(value, "-", ":"))
+	if !colonMAC.MatchString(mac) {
+		return "", fmt.Errorf("httpsboot: %q is not a MAC address", value)
+	}
+	return mac, nil
+}
+
+// HexHypMAC is a MAC in iPXE's ${netX/mac:hexhyp} form.
+func HexHypMAC(mac string) string { return strings.ReplaceAll(mac, ":", "-") }
+
+func validIPv4(value string) (netip.Addr, error) {
+	addr, err := netip.ParseAddr(value)
+	if err != nil || !addr.Is4() || addr.String() != value || addr.IsUnspecified() || addr.IsLoopback() {
+		return netip.Addr{}, fmt.Errorf("httpsboot: %q is not one IPv4 address", value)
+	}
+	return addr, nil
+}
+
+// NextPath is the next-script route for a colon-form MAC.
+func NextPath(mac string) string { return NextPrefix + HexHypMAC(mac) }
+
+// ParseNextPath returns the colon-form MAC of a next-script route.
+func ParseNextPath(path string) (string, bool) {
+	rest, ok := strings.CutPrefix(path, NextPrefix)
+	if !ok || !markerMAC.MatchString(rest) {
+		return "", false
+	}
+	return strings.ReplaceAll(rest, "-", ":"), true
+}
+
+// WindowPath is the route of one window file.
+func WindowPath(capability, file string) string {
+	return WindowPrefix + capability + "/" + file
+}
+
+// ParseWindowPath returns the capability and file of a window route. The
+// file is one of the Window* names.
+func ParseWindowPath(path string) (capability, file string, ok bool) {
+	rest, found := strings.CutPrefix(path, WindowPrefix)
+	if !found {
+		return "", "", false
+	}
+	capability, file, found = strings.Cut(rest, "/")
+	if !found || !ValidSecret(capability) {
+		return "", "", false
+	}
+	switch file {
+	case WindowKernel, WindowInitrd, WindowConfig, WindowStatusFile:
+		return capability, file, true
+	}
+	return "", "", false
+}
+
+// ReportPath is the report route of a window.
+func ReportPath(key string) string { return ReportPrefix + key }
+
+// ParseReportPath returns the window key of a report route.
+func ParseReportPath(path string) (string, bool) {
+	key, ok := strings.CutPrefix(path, ReportPrefix)
+	return key, ok && ValidWindowKey(key)
+}
+
+// EvidenceWindowPath is the evidence route of a window.
+func EvidenceWindowPath(key string) string { return EvidenceWindowsPrefix + key }
+
+// EvidenceWindowClosePath is the evidence route that closes a window.
+func EvidenceWindowClosePath(key string) string {
+	return EvidenceWindowsPrefix + key + EvidenceWindowCloseSuffix
+}
+
+// ParseEvidenceWindowPath returns the window key of an evidence window
+// route, and whether it is the close route.
+func ParseEvidenceWindowPath(path string) (key string, closing bool, ok bool) {
+	rest, found := strings.CutPrefix(path, EvidenceWindowsPrefix)
+	if !found {
+		return "", false, false
+	}
+	key, closing = strings.CutSuffix(rest, EvidenceWindowCloseSuffix)
+	return key, closing, ValidWindowKey(key)
+}
+
+func endpointURL(addr netip.Addr, path string) string {
+	return "https://" + addr.String() + path
+}
+
+// StatusURL is the installer's status URL.
+func StatusURL(addr netip.Addr, capability string) string {
+	return endpointURL(addr, WindowPath(capability, WindowStatusFile))
+}
+
+// ReportURL is the installed OS's report URL.
+func ReportURL(addr netip.Addr, key string) string {
+	return endpointURL(addr, ReportPath(key))
+}
+
+// NextScript is the iPXE script the endpoint answers on NextPath for a MAC
+// in an open window. mac is in colon form.
+func NextScript(addr netip.Addr, capability, mac string) []byte {
+	file := func(name string) string { return endpointURL(addr, WindowPath(capability, name)) }
+	return []byte("#!ipxe\n" +
+		"kernel --timeout 120000 " + file(WindowKernel) + " initrd=" + WindowInitrd + " " + CmdlineConfig + "=" + file(WindowConfig) + " " + CmdlineMAC + "=" + mac + " console=tty0 quiet loglevel=3\n" +
+		"initrd --timeout 900000 " + file(WindowInitrd) + "\n" +
+		"boot\n")
+}
+
+// ParseCmdline returns the config URL and the colon-form boot MAC from a
+// kernel command line. Each key must appear exactly once.
+func ParseCmdline(cmdline string) (configURL, mac string, err error) {
+	var configs, macs []string
+	for _, field := range strings.Fields(cmdline) {
+		if value, ok := strings.CutPrefix(field, CmdlineConfig+"="); ok {
+			configs = append(configs, value)
+		}
+		if value, ok := strings.CutPrefix(field, CmdlineMAC+"="); ok {
+			macs = append(macs, value)
+		}
+	}
+	if len(configs) != 1 || len(macs) != 1 {
+		return "", "", errors.New("httpsboot: the command line needs fleet.config and fleet.mac exactly once")
+	}
+	if mac, err = CanonicalMAC(macs[0]); err != nil {
+		return "", "", err
+	}
+	if _, file, err := parseEndpointURL(configs[0]); err != nil || file != WindowConfig {
+		return "", "", errors.New("httpsboot: fleet.config is not a window config URL")
+	}
+	return configs[0], mac, nil
+}
+
+// parseEndpointURL accepts https://<IPv4><window path> and returns the
+// capability and file.
+func parseEndpointURL(raw string) (string, string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Port() != "" {
+		return "", "", errors.New("httpsboot: not an endpoint URL")
+	}
+	if _, err := validIPv4(u.Host); err != nil {
+		return "", "", err
+	}
+	capability, file, ok := ParseWindowPath(u.Path)
+	if !ok {
+		return "", "", errors.New("httpsboot: not a window URL")
+	}
+	return capability, file, nil
+}
+
+// decodeStrict decodes exactly one JSON value of at most limit bytes,
+// rejecting unknown fields and trailing data.
+func decodeStrict(r io.Reader, limit int, out any) error {
+	data, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	if err != nil {
+		return errors.New("httpsboot: the body is unreadable")
+	}
+	if len(data) > limit {
+		return fmt.Errorf("httpsboot: the body is over %d bytes", limit)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(out); err != nil {
+		return fmt.Errorf("httpsboot: the body does not match the contract: %w", err)
+	}
+	if decoder.More() {
+		return errors.New("httpsboot: the body has trailing data")
+	}
+	return nil
+}
+
+// DecodeInstallConfig strictly decodes and validates a served config.json.
+func DecodeInstallConfig(r io.Reader) (InstallConfig, error) {
+	var config InstallConfig
+	if err := decodeStrict(r, MaxInstallConfigBytes, &config); err != nil {
+		return InstallConfig{}, err
+	}
+	return config, config.Validate()
+}
+
+// DecodeInstallReport strictly decodes and validates a first-boot report.
+func DecodeInstallReport(r io.Reader) (InstallReport, error) {
+	var report InstallReport
+	if err := decodeStrict(r, MaxInstallReportBytes, &report); err != nil {
+		return InstallReport{}, err
+	}
+	return report, report.Validate()
+}
+
+// DecodeInstallerStatus strictly decodes and validates an installer status.
+func DecodeInstallerStatus(r io.Reader) (InstallerStatus, error) {
+	var status InstallerStatus
+	if err := decodeStrict(r, MaxInstallerStatusBytes, &status); err != nil {
+		return InstallerStatus{}, err
+	}
+	return status, status.Validate()
+}
+
+// DecodeOpenRequest strictly decodes an open request and validates it for
+// the key in its route.
+func DecodeOpenRequest(r io.Reader, key string) (OpenRequest, error) {
+	var request OpenRequest
+	if err := decodeStrict(r, MaxOpenRequestBytes, &request); err != nil {
+		return OpenRequest{}, err
+	}
+	return request, request.Validate(key)
+}
+
+// DecodeWindowStatus strictly decodes a window status.
+func DecodeWindowStatus(r io.Reader) (WindowStatus, error) {
+	var status WindowStatus
+	if err := decodeStrict(r, MaxWindowStatusBytes, &status); err != nil {
+		return WindowStatus{}, err
+	}
+	if status.Instance == "" || status.Operation == "" {
+		return WindowStatus{}, errors.New("httpsboot: the window status names no instance or operation")
+	}
+	return status, nil
+}
+
+func validDigest(value string) bool { return sha256Value.MatchString(value) }
+
+// validRoot accepts exactly one PEM CA certificate.
+func validRoot(rootPEM string) error {
+	_, err := Root([]byte(rootPEM))
+	return err
+}
+
+func (c InstallConfig) validate(served bool) error {
+	switch {
+	case c.Version != InstallConfigVersion:
+		return errors.New("httpsboot: the install config version is not " + InstallConfigVersion)
+	case !ValidWindowKey(c.Operation):
+		return errors.New("httpsboot: the install config operation is not a window key")
+	case !systemUUID.MatchString(c.SystemUUID):
+		return errors.New("httpsboot: the install config system UUID is not a lowercase UUID")
+	case !diskSerial.MatchString(c.TargetDisk.Serial):
+		return errors.New("httpsboot: the install config target disk serial is not [A-Za-z0-9._-]{1,56}")
+	case c.TargetDisk.MinBytes <= 0:
+		return errors.New("httpsboot: the install config target disk has no minimum size")
+	case !validDigest(c.Image.Digest):
+		return errors.New("httpsboot: the install config image digest is not sha256:<hex>")
+	case !ValidSecret(c.Report.Token):
+		return errors.New("httpsboot: the install config report token is not 64 lowercase hex characters")
+	}
+	if err := validImageURL(c.Image.URL); err != nil {
+		return err
+	}
+	report, err := url.Parse(c.Report.URL)
+	if err != nil || report.Scheme != "https" || report.Port() != "" || report.RawQuery != "" || report.Fragment != "" || report.User != nil {
+		return errors.New("httpsboot: the install config report URL is not https://<IPv4>" + ReportPrefix + "<key>")
+	}
+	addr, err := validIPv4(report.Host)
+	if err != nil || report.String() != ReportURL(addr, c.Operation) {
+		return errors.New("httpsboot: the install config report URL is not https://<IPv4>" + ReportPrefix + "<operation>")
+	}
+	if served {
+		if c.Status == nil {
+			return errors.New("httpsboot: the served install config has no status URL")
+		}
+		u, err := url.Parse(c.Status.URL)
+		if err != nil || u.Host != addr.String() {
+			return errors.New("httpsboot: the install config status URL is not on the report's endpoint")
+		}
+		if _, file, err := parseEndpointURL(c.Status.URL); err != nil || file != WindowStatusFile {
+			return errors.New("httpsboot: the install config status URL is not a window status URL")
+		}
+	} else if c.Status != nil {
+		return errors.New("httpsboot: the worker's install config carries no status URL; the endpoint sets it")
+	}
+	if err := validRoot(c.TrustPEM); err != nil {
+		return err
+	}
+	data, err := json.Marshal(c)
+	if err != nil || len(data) > MaxInstallConfigBytes {
+		return fmt.Errorf("httpsboot: the install config is over %d bytes", MaxInstallConfigBytes)
+	}
+	return nil
+}
+
+// Validate checks a config as the installer receives it, with Status set.
+func (c InstallConfig) Validate() error { return c.validate(true) }
+
+// ValidateRendered checks a config as the worker renders it, without
+// Status. The served form, with the longest status URL, must still fit.
+func (c InstallConfig) ValidateRendered() error {
+	if err := c.validate(false); err != nil {
+		return err
+	}
+	widest := c.WithStatus(netip.AddrFrom4([4]byte{255, 255, 255, 255}), strings.Repeat("0", 64))
+	if data, _ := json.Marshal(widest); len(data) > MaxInstallConfigBytes {
+		return fmt.Errorf("httpsboot: the served install config would be over %d bytes", MaxInstallConfigBytes)
+	}
+	return nil
+}
+
+// WithStatus returns the config the endpoint serves: c with the status URL
+// for the window's capability.
+func (c InstallConfig) WithStatus(addr netip.Addr, capability string) InstallConfig {
+	c.Status = &StatusConfig{URL: StatusURL(addr, capability)}
+	return c
+}
+
+// Validate checks an open request against the key in its route.
+func (r OpenRequest) Validate(key string) error {
+	switch {
+	case !ValidWindowKey(key) || WindowKey(r.Operation) != key:
+		return errors.New("httpsboot: the window key is not WindowKey(operation)")
+	case !deviceName.MatchString(r.Device):
+		return errors.New("httpsboot: the window device is not <namespace>/<name>")
+	case r.Fence < 1:
+		return errors.New("httpsboot: the window fence is not positive")
+	case len(r.MACs) == 0 || len(r.MACs) > MaxWindowMACs:
+		return fmt.Errorf("httpsboot: a window serves 1 to %d MACs", MaxWindowMACs)
+	case !validDigest(r.InstallerDigest):
+		return errors.New("httpsboot: the window installer digest is not sha256:<hex>")
+	case r.FetchExpires.IsZero() || r.ReportExpires.IsZero() || r.FetchExpires.After(r.ReportExpires):
+		return errors.New("httpsboot: the window's fetch must end no later than its report window")
+	case r.Config.Operation != key:
+		return errors.New("httpsboot: the window config names another operation")
+	}
+	if _, err := validIPv4(r.Source); err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, mac := range r.MACs {
+		if !colonMAC.MatchString(mac) || seen[mac] {
+			return errors.New("httpsboot: window MACs are distinct lowercase colon-form MACs")
+		}
+		seen[mac] = true
+	}
+	return r.Config.ValidateRendered()
+}
+
+// Validate checks an installer status.
+func (s InstallerStatus) Validate() error {
+	switch s.State {
+	case InstallerStarted, InstallerWritten:
+		if s.Code != "" && !statusCode.MatchString(s.Code) {
+			return errors.New("httpsboot: an installer status code is [a-z-]{1,32}")
+		}
+	case InstallerFailed:
+		if !statusCode.MatchString(s.Code) {
+			return errors.New("httpsboot: a failed installer status names a [a-z-]{1,32} code")
+		}
+	default:
+		return errors.New("httpsboot: an installer status is started, written or failed")
+	}
+	return nil
+}
+
+// Validate checks a first-boot report's form. It does not check the token
+// against a window or the content against an expectation.
+func (r InstallReport) Validate() error {
+	switch {
+	case !ValidSecret(r.Token):
+		return errors.New("httpsboot: the report token is not 64 lowercase hex characters")
+	case !systemUUID.MatchString(r.SystemUUID):
+		return errors.New("httpsboot: the reported system UUID is not a lowercase UUID")
+	case !diskSerial.MatchString(r.RootDiskSerial):
+		return errors.New("httpsboot: the reported root disk serial is not [A-Za-z0-9._-]{1,56}")
+	case !validDigest(r.ImageDigest):
+		return errors.New("httpsboot: the reported image digest is not sha256:<hex>")
+	case r.BootMode != BootModeUEFI && r.BootMode != "BIOS":
+		return errors.New("httpsboot: the reported boot mode is not UEFI or BIOS")
+	case !systemUUID.MatchString(r.BootID):
+		return errors.New("httpsboot: the reported boot ID is not a lowercase UUID")
+	}
+	return nil
+}
+
+// Received is the report as the endpoint records it, without the token.
+func (r InstallReport) Received(from netip.Addr, at time.Time) ReceivedReport {
+	return ReceivedReport{SystemUUID: r.SystemUUID, RootDiskSerial: r.RootDiskSerial, ImageDigest: r.ImageDigest, BootMode: r.BootMode, BootID: r.BootID,
+		ReceivedAt: at.UTC(), From: from.String()}
+}
+
+// Repeats reports whether r carries the same content as the accepted
+// report, so the endpoint answers it ReportRepeated rather than
+// ReportDuplicate.
+func (r InstallReport) Repeats(accepted ReceivedReport) bool {
+	return r.SystemUUID == accepted.SystemUUID && r.RootDiskSerial == accepted.RootDiskSerial && r.ImageDigest == accepted.ImageDigest &&
+		r.BootMode == accepted.BootMode && r.BootID == accepted.BootID
+}
+
+// VerifyReport is the worker's check that the window holds the one report
+// the install expects, from the window's source, and no other.
+func (s WindowStatus) VerifyReport(want ReportExpectation, source string) error {
+	report := s.Report
+	switch {
+	case report == nil:
+		return errors.New("httpsboot: the window holds no first-boot report")
+	case s.Duplicates != 0:
+		return errors.New("httpsboot: the window took a different second report, so two installs reported")
+	case report.From != source:
+		return errors.New("httpsboot: the report came from another source")
+	case !strings.EqualFold(report.SystemUUID, want.SystemUUID):
+		return errors.New("httpsboot: the reported system UUID is not the admitted one")
+	case report.RootDiskSerial != want.RootDiskSerial:
+		return errors.New("httpsboot: the reported root disk is not the target disk")
+	case report.ImageDigest != want.ImageDigest:
+		return errors.New("httpsboot: the reported image is not the admitted one")
+	case report.BootMode != BootModeUEFI:
+		return errors.New("httpsboot: the installed OS did not boot in UEFI mode")
+	}
+	return nil
+}

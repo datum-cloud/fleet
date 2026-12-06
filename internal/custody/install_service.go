@@ -1,0 +1,189 @@
+package custody
+
+import (
+	"errors"
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
+
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/httpsboot"
+)
+
+// ServiceInstallationDeadline is how long a staff installation may run: the
+// HTTPS boot, the install, the disk boot and the first-boot report.
+const ServiceInstallationDeadline = 60 * time.Minute
+
+// ReasonServiceInstallInputs means a staff installation's inputs are not
+// the one shape a staff installation may take: no bootstrap data, network
+// boot with no boot network, a UEFI image, one pinned https os download and
+// one target disk named by serial.
+const ReasonServiceInstallInputs = "ServiceInstallInputs"
+
+// maxFirstBootField bounds each string a first-boot report records.
+const maxFirstBootField = 128
+
+func serviceInstallation(installation *ops.DeviceInstallation) bool {
+	return installation.Spec.Authority.ServiceRequest != nil
+}
+
+// installationDeadline is a staff installation's fixed deadline, or the
+// delivery method's.
+func installationDeadline(operation ops.Operation) time.Duration {
+	installation := operation.(*ops.DeviceInstallation)
+	if serviceInstallation(installation) {
+		return ServiceInstallationDeadline
+	}
+	return DeliveryDeadline(installation.Spec.Delivery)
+}
+
+// installationReasons are the reasons a DeviceInstallation declares. Staff
+// installations add their own, and the coordinator also raises
+// TargetDisksUnknown for them, so it is declared from both.
+func installationReasons() []Reason {
+	reasons := []Reason{{Name: ReasonBootstrapUnavailable, RaisedBy: RaisedByCoordinator}, {Name: ReasonImageIncompatible, RaisedBy: RaisedByWorker}, {Name: ReasonBootstrapUnsupported, RaisedBy: RaisedByBoth},
+		{Name: ReasonServiceInstallInputs, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeviceNotActive, RaisedBy: RaisedByCoordinator}}
+	reasons = append(reasons, networkBootReasons...)
+	for _, reason := range workerReasons {
+		if reason.Name == ReasonTargetDisks {
+			reason.RaisedBy = RaisedByBoth
+		}
+		reasons = append(reasons, reason)
+	}
+	return append(reasons, deliveryReasons...)
+}
+
+// ServiceInstallSerial returns the serial of a staff installation's one
+// target disk.
+func ServiceInstallSerial(spec ops.DeviceInstallationSpec) (string, error) {
+	if len(spec.TargetDisks) != 1 {
+		return "", errors.New("a staff installation names exactly one target disk")
+	}
+	return httpsboot.ParseTargetDisk(spec.TargetDisks[0])
+}
+
+// ServiceInstallImage returns the URL and digest of a staff installation's
+// one os download.
+func ServiceInstallImage(spec ops.DeviceInstallationSpec) (imageURL, digest string, err error) {
+	if len(spec.Image.Downloads) != 1 || spec.Image.Downloads[0].Name != httpsboot.OSDownloadName {
+		return "", "", errors.New("a staff installation lists exactly one download, named " + httpsboot.OSDownloadName)
+	}
+	return httpsboot.ParseOSImage(spec.Image.Downloads[0].Reference)
+}
+
+// checkServiceInstallation admits a staff installation only in its one
+// shape, on an Active Device, with a target disk discovery can tell apart
+// from every other drive. It runs before the checks every installation has.
+func checkServiceInstallation(admission *Admission) *Refusal {
+	spec := admission.Operation.(*ops.DeviceInstallation).Spec
+	if lifecycle := inventory.LifecycleOf(admission.Device); lifecycle != inventory.DeviceActive {
+		return refuse(ReasonDeviceNotActive, "the Device is %s", lifecycle)
+	}
+	switch {
+	case spec.Bootstrap != nil:
+		return refuse(ReasonServiceInstallInputs, "a staff installation carries no bootstrap data")
+	case spec.Delivery != (ops.DeliveryInput{Method: ops.DeliveryNetworkBoot}):
+		return refuse(ReasonServiceInstallInputs, "a staff installation is delivered by network boot only")
+	case spec.BootNetwork != nil:
+		return refuse(ReasonServiceInstallInputs, "a staff installation carries no boot network: the site's DHCP is not synchronized")
+	case !slices.Equal(spec.Image.FirmwareModes, []string{httpsboot.BootModeUEFI}):
+		return refuse(ReasonServiceInstallInputs, "a staff installation's image lists exactly the UEFI firmware mode")
+	}
+	if _, _, err := ServiceInstallImage(spec); err != nil {
+		return refuse(ReasonServiceInstallInputs, "%v", err)
+	}
+	serial, err := ServiceInstallSerial(spec)
+	if err != nil {
+		return refuse(ReasonServiceInstallInputs, "%v", err)
+	}
+	return checkTargetSerial(admission.Device, serial)
+}
+
+// checkTargetSerial requires discovery's System to report exactly one drive
+// with the serial, not in a RAID volume. A System whose Storage the BMC did
+// not report is unknown, so the operator's serial stands and the installer's
+// on-host match is the guard.
+func checkTargetSerial(device *inventory.Device, serial string) *Refusal {
+	system := discoveredSystem(device)
+	if system == nil {
+		return refuse(ReasonTargetDisks, "discovery has not read the system with the recorded UUID, so the target disk cannot be checked")
+	}
+	if system.Storage == nil {
+		return nil
+	}
+	var matched []inventory.ObservedDrive
+	for _, drive := range system.Storage.Drives {
+		if strings.TrimSpace(drive.SerialNumber) == serial {
+			matched = append(matched, drive)
+		}
+	}
+	switch {
+	case len(matched) == 0:
+		return refuse(ReasonTargetDisks, "discovery reports no drive with serial %s", serial)
+	case len(matched) > 1:
+		return refuse(ReasonTargetDisks, "discovery reports %d drives with serial %s", len(matched), serial)
+	case matched[0].InVolume:
+		return refuse(ReasonTargetDisks, "drive %s backs a RAID volume, so the host does not address it", serial)
+	}
+	return nil
+}
+
+// validateFirstBoot bounds a first-boot report's fields. It holds for every
+// phase's evidence; proveInstallation checks the content.
+func validateFirstBoot(first *ops.FirstBootEvidence) error {
+	if first == nil {
+		return nil
+	}
+	for _, field := range []string{first.SystemUUID, first.RootDiskSerial, first.ImageDigest, first.BootMode, first.From} {
+		if field == "" || len(field) > maxFirstBootField {
+			return errors.New("a first-boot report records each field in at most 128 bytes")
+		}
+	}
+	if first.ReportedAt.IsZero() {
+		return errors.New("a first-boot report records when it was received")
+	}
+	if address, err := netip.ParseAddr(first.From); err != nil || address.String() != first.From {
+		return errors.New("a first-boot report records the address it came from")
+	}
+	return nil
+}
+
+// proveInstallation is the proof a staff installation succeeded: the
+// installed OS reported from its first boot, from the admitted server, off
+// the target disk, running the admitted image in UEFI mode. A provider
+// installation's proof is unchanged.
+func proveInstallation(operation ops.Operation, evidence *ops.InstallationEvidence) error {
+	installation := operation.(*ops.DeviceInstallation)
+	if !serviceInstallation(installation) {
+		return nil
+	}
+	first := evidence.FirstBoot
+	if first == nil {
+		return errors.New("a staff installation succeeds only with the installed OS's first-boot report")
+	}
+	snapshot := installation.Status.Snapshot
+	if snapshot == nil {
+		return errors.New("the admission snapshot is not recorded, so the report cannot be checked")
+	}
+	serial, err := ServiceInstallSerial(installation.Spec)
+	if err != nil {
+		return err
+	}
+	_, digest, err := ServiceInstallImage(installation.Spec)
+	if err != nil {
+		return err
+	}
+	switch {
+	case !strings.EqualFold(first.SystemUUID, snapshot.SystemUUID):
+		return errors.New("the first-boot report names another system UUID than the admission snapshot")
+	case first.RootDiskSerial != serial:
+		return errors.New("the installed OS booted from another disk than the target disk")
+	case first.ImageDigest != digest:
+		return errors.New("the installed OS reports another image than the admitted one")
+	case first.BootMode != httpsboot.BootModeUEFI:
+		return errors.New("the installed OS did not boot in UEFI mode")
+	}
+	return nil
+}

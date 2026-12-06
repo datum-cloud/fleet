@@ -1,0 +1,419 @@
+package custody
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+const osDigestHex = "1111111111111111111111111111111111111111111111111111111111111111"
+
+func osReference() string {
+	return "https://cloud.debian.org/images/cloud/bookworm/20260101-0000/debian-12-generic-amd64-20260101-0000.raw@sha256:" + osDigestHex
+}
+
+// serviceInstallSpec is the one shape a staff installation takes, for the
+// Device's harness drive.
+func serviceInstallSpec(device *inventory.Device) ops.DeviceInstallationSpec {
+	return ops.DeviceInstallationSpec{
+		OperationEnvelope: envelope(device, staffUser, service("install the first OS")),
+		Image: ops.ImageInput{Name: "fleet-installer", Digest: imageDigest, FirmwareModes: []string{"UEFI"},
+			Downloads: []ops.DownloadInput{{Name: "os", Reference: osReference()}}},
+		BootInterface: "primary",
+		TargetDisks:   []string{"serial:EXAMPLE-SN-" + device.Name},
+		Delivery:      ops.DeliveryInput{Method: ops.DeliveryNetworkBoot},
+	}
+}
+
+func (e *env) serviceInstallation(device *inventory.Device, mutate func(*ops.DeviceInstallationSpec)) *ops.DeviceInstallation {
+	e.t.Helper()
+	spec := serviceInstallSpec(device)
+	if mutate != nil {
+		mutate(&spec)
+	}
+	operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{GenerateName: device.Name + "-install-", Namespace: "default"}, Spec: spec}
+	e.create(operation)
+	return operation
+}
+
+// firstBoot is the evidence the worker returns for a report that matches
+// the admission.
+func firstBoot(status ops.OperationStatus, device *inventory.Device) ops.InstallationEvidence {
+	at := metav1.NewTime(time.Now().UTC().Truncate(time.Second))
+	return ops.InstallationEvidence{
+		Steps: []ops.StepEvidence{{Name: "install-window", CompletedAt: at}, {Name: "install-report-verified", CompletedAt: at}},
+		FirstBoot: &ops.FirstBootEvidence{SystemUUID: strings.ToLower(status.Snapshot.SystemUUID), RootDiskSerial: "EXAMPLE-SN-" + device.Name,
+			ImageDigest: "sha256:" + osDigestHex, BootMode: "UEFI", ReportedAt: at, From: "192.0.2.22"},
+	}
+}
+
+func encode(t *testing.T, value any) string {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestServiceInstallation(t *testing.T) {
+	e := startEnv(t)
+	n := 3000
+	fresh := func() *inventory.Device {
+		n++
+		return e.verified(fmt.Sprintf("server-example-%04d", n), uid(n), fmt.Sprintf("%064x", n))
+	}
+
+	t.Run("staff install a free Device by service request under a generated name", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		operation := e.serviceInstallation(device, nil)
+		e.settle(device.Name)
+		status := e.requirePhase(operation, ops.PhaseAdmitted, "")
+		if got := status.Deadline.Sub(status.AdmittedAt.Time); got != ServiceInstallationDeadline {
+			t.Fatalf("deadline = %s, want %s", got, ServiceInstallationDeadline)
+		}
+		if holder := e.custody(device.Name).Spec.Holder; holder.Type != ops.HolderService {
+			t.Fatalf("holder = %+v, want Service", holder)
+		}
+	})
+
+	t.Run("a staff install of an allocated or releasing Device is refused", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-busy"); err != nil {
+			t.Fatal(err)
+		}
+		fence := e.custody(device.Name).Spec.Fence
+		held := e.serviceInstallation(device, nil)
+		e.settle(device.Name)
+		e.requirePhase(held, ops.PhaseFailed, ReasonHolderMismatch)
+		if err := e.coord.BeginRelease(e.ctx, device.Name, "alloc-busy"); err != nil {
+			t.Fatal(err)
+		}
+		releasing := e.serviceInstallation(device, nil)
+		e.settle(device.Name)
+		e.requirePhase(releasing, ops.PhaseFailed, ReasonHolderMismatch)
+		e.requireUntouched(device.Name, fence)
+	})
+
+	t.Run("a staff install needs a generated name", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		fence := e.custody(device.Name).Spec.Fence
+		operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: device.Name + "-install-fixed", Namespace: "default"}, Spec: serviceInstallSpec(device)}
+		e.create(operation)
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhaseFailed, ReasonNameMismatch)
+		e.requireUntouched(device.Name, fence)
+	})
+
+	t.Run("staff cannot install under an allocation, and the provider cannot by service request", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		fence := e.custody(device.Name).Spec.Fence
+		staff := e.serviceInstallation(device, func(spec *ops.DeviceInstallationSpec) { spec.Authority = allocated("alloc-x") })
+		provider := e.serviceInstallation(device, func(spec *ops.DeviceInstallationSpec) { spec.Creator = ops.Creator{Username: providerUser} })
+		e.settle(device.Name)
+		e.requirePhase(staff, ops.PhaseFailed, ReasonCreatorNotPermitted)
+		e.requirePhase(provider, ops.PhaseFailed, ReasonCreatorNotPermitted)
+		e.requireUntouched(device.Name, fence)
+	})
+
+	t.Run("an input outside the staff shape is refused before custody changes", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		fence := e.custody(device.Name).Spec.Fence
+		operation := e.serviceInstallation(device, func(spec *ops.DeviceInstallationSpec) { spec.Image.FirmwareModes = []string{"UEFI", "BIOS"} })
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhaseFailed, ReasonServiceInstallInputs)
+		e.requireUntouched(device.Name, fence)
+	})
+
+	t.Run("a retired Device is refused", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		fence := e.custody(device.Name).Spec.Fence
+		device = e.read(device.Name)
+		device.Spec.Lifecycle = inventory.DeviceDecommissioning
+		if err := e.admin.Update(e.ctx, device); err != nil {
+			t.Fatal(err)
+		}
+		e.discover(device, fmt.Sprintf("%064x", n), e.clock.Now())
+		operation := e.serviceInstallation(device, nil)
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhaseFailed, ReasonDeviceNotActive)
+		e.requireUntouched(device.Name, fence)
+	})
+
+	t.Run("a serial two drives report is ambiguous", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		fence := e.custody(device.Name).Spec.Fence
+		device = e.read(device.Name)
+		storage := device.Status.Discovery.Inventory.Systems[0].Storage
+		storage.Drives = append(storage.Drives, storage.Drives[0])
+		storage.Drives[1].ID = "Storage/1/Drives/1"
+		if err := e.admin.Status().Update(e.ctx, device); err != nil {
+			t.Fatal(err)
+		}
+		operation := e.serviceInstallation(device, nil)
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhaseFailed, ReasonTargetDisks)
+		e.requireUntouched(device.Name, fence)
+	})
+
+	t.Run("a serial discovery does not report is refused", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		operation := e.serviceInstallation(device, func(spec *ops.DeviceInstallationSpec) { spec.TargetDisks = []string{"serial:NOT-THERE"} })
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhaseFailed, ReasonTargetDisks)
+	})
+
+	t.Run("without discovered storage the operator's serial stands", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		device = e.read(device.Name)
+		device.Status.Discovery.Inventory.Systems[0].Storage = nil
+		if err := e.admin.Status().Update(e.ctx, device); err != nil {
+			t.Fatal(err)
+		}
+		operation := e.serviceInstallation(device, func(spec *ops.DeviceInstallationSpec) { spec.TargetDisks = []string{"serial:FROM-LSBLK-01"} })
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhaseAdmitted, "")
+	})
+
+	t.Run("only the installed OS's matching report proves the success", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			mutate func(*ops.InstallationEvidence)
+			phase  ops.Phase
+			reason string
+		}{
+			"matching report":     {func(*ops.InstallationEvidence) {}, ops.PhaseSucceeded, ""},
+			"no report":           {func(ev *ops.InstallationEvidence) { ev.FirstBoot = nil }, ops.PhaseFailed, ReasonInvalidEvidence},
+			"another server":      {func(ev *ops.InstallationEvidence) { ev.FirstBoot.SystemUUID = uid(1) }, ops.PhaseFailed, ReasonInvalidEvidence},
+			"another disk":        {func(ev *ops.InstallationEvidence) { ev.FirstBoot.RootDiskSerial = "DECOY" }, ops.PhaseFailed, ReasonInvalidEvidence},
+			"another image":       {func(ev *ops.InstallationEvidence) { ev.FirstBoot.ImageDigest = imageDigest }, ops.PhaseFailed, ReasonInvalidEvidence},
+			"BIOS boot":           {func(ev *ops.InstallationEvidence) { ev.FirstBoot.BootMode = "BIOS" }, ops.PhaseFailed, ReasonInvalidEvidence},
+			"no source recorded":  {func(ev *ops.InstallationEvidence) { ev.FirstBoot.From = "" }, ops.PhaseFailed, ReasonInvalidEvidence},
+			"more than 8 steps":   {func(ev *ops.InstallationEvidence) { ev.Steps = slices.Repeat(ev.Steps, 5) }, ops.PhaseFailed, ReasonInvalidEvidence},
+			"bootstrap evidenced": {func(ev *ops.InstallationEvidence) { ev.InstallerVerifiedBootstrap = imageDigest }, ops.PhaseFailed, ReasonInvalidEvidence},
+		} {
+			t.Run(name, func(t *testing.T) {
+				e := e.sub(t)
+				device := fresh()
+				operation := e.serviceInstallation(device, nil)
+				e.settle(device.Name)
+				status := e.requirePhase(operation, ops.PhaseAdmitted, "")
+				evidence := firstBoot(status, device)
+				tc.mutate(&evidence)
+				if err := e.result(device.Name, ops.PhaseSucceeded, encode(t, evidence)); err != nil {
+					t.Fatal(err)
+				}
+				e.settle(device.Name)
+				e.requirePhase(operation, tc.phase, tc.reason)
+				if holder := e.custody(device.Name).Spec.Holder; holder.Type != ops.HolderNone {
+					t.Fatalf("holder after the install = %+v, want None", holder)
+				}
+			})
+		}
+	})
+
+	t.Run("a provider install still succeeds on its worker's evidence, and not without any", func(t *testing.T) {
+		e := e.sub(t)
+		for index, tc := range []struct {
+			evidence string
+			phase    ops.Phase
+			reason   string
+		}{
+			{`{"steps":[{"name":"write-image","completedAt":"2026-01-01T00:00:00Z"}]}`, ops.PhaseSucceeded, ""},
+			{"", ops.PhaseFailed, ReasonInvalidEvidence},
+		} {
+			device := fresh()
+			allocation := fmt.Sprintf("alloc-provider-%d", index)
+			if err := e.coord.Claim(e.ctx, device.Name, device.UID, allocation); err != nil {
+				t.Fatal(err)
+			}
+			operation := e.installation(device, allocation, fmt.Sprintf("request-%d", index))
+			e.settle(device.Name)
+			status := e.requirePhase(operation, ops.PhaseAdmitted, "")
+			if got := status.Deadline.Sub(status.AdmittedAt.Time); got != InstallationDeadline {
+				t.Fatalf("provider deadline = %s, want %s", got, InstallationDeadline)
+			}
+			if err := e.result(device.Name, ops.PhaseSucceeded, tc.evidence); err != nil {
+				t.Fatal(err)
+			}
+			e.settle(device.Name)
+			e.requirePhase(operation, tc.phase, tc.reason)
+		}
+	})
+}
+
+func TestCheckTargetSerial(t *testing.T) {
+	drive := func(id, serial string, inVolume bool) inventory.ObservedDrive {
+		return inventory.ObservedDrive{ID: id, SerialNumber: serial, InVolume: inVolume}
+	}
+	device := func(storage *inventory.ObservedStorage, systemUUID string) *inventory.Device {
+		return &inventory.Device{
+			Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: uid(7)}},
+			Status: inventory.DeviceStatus{Discovery: &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{
+				Systems: []inventory.ObservedSystem{{ID: "System-1", UUID: systemUUID, Storage: storage}}}}},
+		}
+	}
+	for name, tc := range map[string]struct {
+		device *inventory.Device
+		admit  bool
+	}{
+		"exactly one drive":             {device(&inventory.ObservedStorage{Drives: []inventory.ObservedDrive{drive("0", "SN-A", false), drive("1", "SN-B", false)}}, uid(7)), true},
+		"padded serial":                 {device(&inventory.ObservedStorage{Drives: []inventory.ObservedDrive{drive("0", "  SN-A  ", false)}}, uid(7)), true},
+		"system UUID in upper case":     {device(&inventory.ObservedStorage{Drives: []inventory.ObservedDrive{drive("0", "SN-A", false)}}, strings.ToUpper(uid(7))), true},
+		"storage not reported":          {device(nil, uid(7)), true},
+		"no such drive":                 {device(&inventory.ObservedStorage{Drives: []inventory.ObservedDrive{drive("0", "SN-B", false)}}, uid(7)), false},
+		"empty storage":                 {device(&inventory.ObservedStorage{}, uid(7)), false},
+		"two drives with the serial":    {device(&inventory.ObservedStorage{Drives: []inventory.ObservedDrive{drive("0", "SN-A", false), drive("1", "SN-A", false)}}, uid(7)), false},
+		"one in a RAID volume, one not": {device(&inventory.ObservedStorage{Drives: []inventory.ObservedDrive{drive("0", "SN-A", true), drive("1", "SN-A", false)}}, uid(7)), false},
+		"drive in a RAID volume":        {device(&inventory.ObservedStorage{Drives: []inventory.ObservedDrive{drive("0", "SN-A", true)}}, uid(7)), false},
+		"case differs":                  {device(&inventory.ObservedStorage{Drives: []inventory.ObservedDrive{drive("0", "sn-a", false)}}, uid(7)), false},
+		"system not discovered":         {device(nil, uid(8)), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			refusal := checkTargetSerial(tc.device, "SN-A")
+			if (refusal == nil) != tc.admit {
+				t.Fatalf("refusal = %v, want admitted %v", refusal, tc.admit)
+			}
+			if refusal != nil && refusal.Reason != ReasonTargetDisks {
+				t.Fatalf("reason = %s", refusal.Reason)
+			}
+		})
+	}
+}
+
+func TestCheckServiceInstallationShape(t *testing.T) {
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-shape"}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: uid(9)}}}
+	device.Status.Discovery = &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{Systems: []inventory.ObservedSystem{{ID: "System-1", UUID: uid(9), Storage: harnessStorage(device)}}}}
+	for name, tc := range map[string]struct {
+		mutate func(*ops.DeviceInstallationSpec)
+		reason string
+	}{
+		"the one shape":    {func(*ops.DeviceInstallationSpec) {}, ""},
+		"bootstrap data":   {func(s *ops.DeviceInstallationSpec) { s.Bootstrap = &ops.SealedInput{Ref: "seed", Digest: imageDigest} }, ReasonServiceInstallInputs},
+		"virtual media":    {func(s *ops.DeviceInstallationSpec) { s.Delivery = ops.DeliveryInput{Method: ops.DeliveryVirtualMedia} }, ReasonServiceInstallInputs},
+		"a boot network":   {func(s *ops.DeviceInstallationSpec) { s.BootNetwork = &ops.BootNetworkInput{Address: "192.0.2.5"} }, ReasonServiceInstallInputs},
+		"no firmware mode": {func(s *ops.DeviceInstallationSpec) { s.Image.FirmwareModes = nil }, ReasonServiceInstallInputs},
+		"BIOS":             {func(s *ops.DeviceInstallationSpec) { s.Image.FirmwareModes = []string{"BIOS"} }, ReasonServiceInstallInputs},
+		"no download":      {func(s *ops.DeviceInstallationSpec) { s.Image.Downloads = nil }, ReasonServiceInstallInputs},
+		"two downloads": {func(s *ops.DeviceInstallationSpec) {
+			s.Image.Downloads = append(s.Image.Downloads, s.Image.Downloads[0])
+		}, ReasonServiceInstallInputs},
+		"another download name": {func(s *ops.DeviceInstallationSpec) { s.Image.Downloads[0].Name = "image" }, ReasonServiceInstallInputs},
+		"an http image": {func(s *ops.DeviceInstallationSpec) {
+			s.Image.Downloads[0].Reference = strings.Replace(osReference(), "https:", "http:", 1)
+		}, ReasonServiceInstallInputs},
+		"an OCI image": {func(s *ops.DeviceInstallationSpec) {
+			s.Image.Downloads[0].Reference = "ghcr.io/example/os@sha256:" + osDigestHex
+		}, ReasonServiceInstallInputs},
+		"two target disks":  {func(s *ops.DeviceInstallationSpec) { s.TargetDisks = append(s.TargetDisks, "serial:OTHER") }, ReasonServiceInstallInputs},
+		"a disk by name":    {func(s *ops.DeviceInstallationSpec) { s.TargetDisks = []string{"disk-0"} }, ReasonServiceInstallInputs},
+		"an unknown serial": {func(s *ops.DeviceInstallationSpec) { s.TargetDisks = []string{"serial:OTHER"} }, ReasonTargetDisks},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := serviceInstallSpec(device)
+			tc.mutate(&spec)
+			refusal := checkServiceInstallation(&Admission{Operation: &ops.DeviceInstallation{Spec: spec}, Device: device})
+			got := ""
+			if refusal != nil {
+				got = refusal.Reason
+			}
+			if got != tc.reason {
+				t.Fatalf("reason = %q (%v), want %q", got, refusal, tc.reason)
+			}
+		})
+	}
+	t.Run("a Device that is not Active", func(t *testing.T) {
+		retired := copyOf(device)
+		retired.Spec.Lifecycle = inventory.DeviceRetired
+		refusal := checkServiceInstallation(&Admission{Operation: &ops.DeviceInstallation{Spec: serviceInstallSpec(device)}, Device: retired})
+		if refusal == nil || refusal.Reason != ReasonDeviceNotActive {
+			t.Fatalf("refusal = %v", refusal)
+		}
+	})
+}
+
+func TestInstallationRowsAndDeclarations(t *testing.T) {
+	registry, err := DefaultRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kind := registry.Kind("DeviceInstallation")
+	if !kind.EvidenceRequired || kind.ProvesSuccess == nil {
+		t.Fatal("an installation requires evidence and proves its success")
+	}
+	var staff []Rule
+	for _, rule := range registry.Rules() {
+		if rule.Kind == "DeviceInstallation" && rule.Creator == CreatorStaff {
+			staff = append(staff, rule)
+		}
+	}
+	if len(staff) != 1 || staff[0].Authority != AuthorityService || !slices.Equal(staff[0].Holders, []ops.HolderType{ops.HolderNone}) || staff[0].Naming != GeneratedName || staff[0].Queue {
+		t.Fatalf("staff installation rows = %+v", staff)
+	}
+	for _, reason := range []string{ReasonServiceInstallInputs, ReasonDeviceNotActive, ReasonTargetDisks} {
+		if !registry.Declared("DeviceInstallation", reason, RaisedByCoordinator) {
+			t.Errorf("%s is not declared from the coordinator", reason)
+		}
+	}
+	if !registry.Declared("DeviceInstallation", ReasonTargetDisks, RaisedByWorker) || !registry.Declared("DeviceWipe", ReasonTargetDisks, RaisedByWorker) {
+		t.Error("workers still raise TargetDisksUnknown")
+	}
+	if registry.Declared("DeviceWipe", ReasonServiceInstallInputs, RaisedByCoordinator) {
+		t.Error("a wipe declares no staff installation reason")
+	}
+}
+
+func TestInstallationEvidenceBounds(t *testing.T) {
+	kind := DeviceInstallationKind()
+	provider := &ops.DeviceInstallation{Spec: ops.DeviceInstallationSpec{OperationEnvelope: ops.OperationEnvelope{Authority: allocated("alloc-a")}}}
+	for name, tc := range map[string]struct {
+		raw string
+		ok  bool
+	}{
+		"a lab worker's steps":                      {`{"steps":[{"name":"write-image","completedAt":"2026-01-01T00:00:00Z"}]}`, true},
+		"empty evidence":                            {`{}`, true},
+		"an unknown field":                          {`{"steps":[],"extra":true}`, false},
+		"a first-boot report with an unknown field": {`{"firstBoot":{"systemUUID":"a","rootDiskSerial":"b","imageDigest":"c","bootMode":"UEFI","reportedAt":"2026-01-01T00:00:00Z","from":"192.0.2.1","token":"x"}}`, false},
+		"a first-boot report from no address":       {`{"firstBoot":{"systemUUID":"a","rootDiskSerial":"b","imageDigest":"c","bootMode":"UEFI","reportedAt":"2026-01-01T00:00:00Z","from":"nowhere"}}`, false},
+		"an oversized first-boot field":             {`{"firstBoot":{"systemUUID":"` + strings.Repeat("a", 129) + `","rootDiskSerial":"b","imageDigest":"c","bootMode":"UEFI","reportedAt":"2026-01-01T00:00:00Z","from":"192.0.2.1"}}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := kind.Evidence(provider, []byte(tc.raw))
+			if (err == nil) != tc.ok {
+				t.Fatalf("err = %v, want ok %v", err, tc.ok)
+			}
+		})
+	}
+	t.Run("a provider install needs no first-boot report", func(t *testing.T) {
+		if err := kind.ProvesSuccess(provider, []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("a staff install without an admission snapshot proves nothing", func(t *testing.T) {
+		device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-nosnap"}}
+		staff := &ops.DeviceInstallation{Spec: serviceInstallSpec(device)}
+		evidence := firstBoot(ops.OperationStatus{Snapshot: &ops.DeviceSnapshot{SystemUUID: uid(3)}}, device)
+		if err := kind.ProvesSuccess(staff, []byte(encode(t, evidence))); err == nil {
+			t.Fatal("a staff install without a snapshot proved its success")
+		}
+		staff.Status.Snapshot = &ops.DeviceSnapshot{SystemUUID: strings.ToUpper(uid(3))}
+		if err := kind.ProvesSuccess(staff, []byte(encode(t, evidence))); err != nil {
+			t.Fatalf("a matching report did not prove the success: %v", err)
+		}
+	})
+}

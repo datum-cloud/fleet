@@ -397,6 +397,25 @@ type InstallationEvidence struct {
 	// the installer read back from the target disk, never a hash of the data
 	// alone. Success rests on the installer's check, not on the installed OS.
 	InstallerVerifiedBootstrap string `json:"installerVerifiedBootstrap,omitempty"`
+	// FirstBoot is the report the installed OS posted from its first boot,
+	// as the boot endpoint received it and the worker checked it. A staff
+	// installation succeeds only with it.
+	FirstBoot *FirstBootEvidence `json:"firstBoot,omitempty"`
+}
+
+// FirstBootEvidence is what the freshly installed OS measured about itself
+// and reported at first boot.
+type FirstBootEvidence struct {
+	SystemUUID     string `json:"systemUUID"`
+	RootDiskSerial string `json:"rootDiskSerial"`
+	// ImageDigest is the image digest the installer verified and recorded
+	// for the OS to report, as sha256:<hex>.
+	ImageDigest string `json:"imageDigest"`
+	// BootMode is UEFI or BIOS, as the running OS saw it.
+	BootMode   string      `json:"bootMode"`
+	ReportedAt metav1.Time `json:"reportedAt"`
+	// From is the source address the boot endpoint received the report from.
+	From string `json:"from"`
 }
 
 // StepEvidence records one journaled step. It never carries a BMC response.

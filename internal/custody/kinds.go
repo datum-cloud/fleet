@@ -174,13 +174,16 @@ func DeviceInstallationKind() Kind {
 		Name: func(operation ops.Operation) string {
 			return InstallationName(allocationName(operation), operation.GetLabels()[ops.LabelInstallationUID])
 		},
-		Deadline: InstallationDeadline,
-		DeadlineFor: func(operation ops.Operation) time.Duration {
-			return DeliveryDeadline(operation.(*ops.DeviceInstallation).Spec.Delivery)
-		},
+		Deadline:      InstallationDeadline,
+		DeadlineFor:   installationDeadline,
 		BootInterface: func(operation ops.Operation) string { return operation.(*ops.DeviceInstallation).Spec.BootInterface },
 		Check: func(ctx context.Context, admission *Admission) *Refusal {
 			installation := admission.Operation.(*ops.DeviceInstallation)
+			if serviceInstallation(installation) {
+				if refusal := checkServiceInstallation(admission); refusal != nil {
+					return refusal
+				}
+			}
 			// The sealed payload must exist and match at this custody update.
 			if reference := installation.Spec.Bootstrap; reference != nil {
 				if installation.Spec.Delivery.Method == ops.DeliveryVirtualMedia {
@@ -213,7 +216,7 @@ func DeviceInstallationKind() Kind {
 		SnapshotExtra: func(admission *Admission) map[string]string {
 			return map[string]string{ExtraDeliveryMethod: string(admission.Operation.(*ops.DeviceInstallation).Spec.Delivery.Method)}
 		},
-		Reasons: append(append(append([]Reason{{Name: ReasonBootstrapUnavailable, RaisedBy: RaisedByCoordinator}, {Name: ReasonImageIncompatible, RaisedBy: RaisedByWorker}, {Name: ReasonBootstrapUnsupported, RaisedBy: RaisedByBoth}}, networkBootReasons...), workerReasons...), deliveryReasons...),
+		Reasons: installationReasons(),
 		Evidence: StrictEvidence(evidenceLimit, func(operation ops.Operation, evidence *ops.InstallationEvidence) error {
 			// A success must prove the installer verified exactly the admitted
 			// bootstrap data on the target disk, and nothing when there was none.
@@ -224,8 +227,15 @@ func DeviceInstallationKind() Kind {
 			if evidence.InstallerVerifiedBootstrap != want {
 				return errors.New("the evidence does not prove the installer verified the admitted bootstrap data on disk")
 			}
+			if err := validateFirstBoot(evidence.FirstBoot); err != nil {
+				return err
+			}
 			return validateSteps(evidence.Steps)
 		}),
+		// Every site's installation worker returns evidence with its
+		// success, so a success without any proves nothing.
+		EvidenceRequired: true,
+		ProvesSuccess:    TypedProof(proveInstallation),
 	}
 }
 
@@ -331,11 +341,13 @@ func DefaultRegistry() (*Registry, error) {
 	return registry, nil
 }
 
-// DefaultRules is the operations table of #174 for installation and wipe.
-// PowerRules holds the power rows.
+// DefaultRules is the operations table of #174 for installation and wipe,
+// plus the staff installation row: staff install a free Device by service
+// request, under a generated name. PowerRules holds the power rows.
 func DefaultRules() []Rule {
 	return []Rule{
 		{Kind: "DeviceInstallation", Creator: CreatorMetalProvider, Authority: AuthorityAllocation, Holders: []ops.HolderType{ops.HolderAllocation}, Queue: true},
+		{Kind: "DeviceInstallation", Creator: CreatorStaff, Authority: AuthorityService, Holders: []ops.HolderType{ops.HolderNone}, Naming: GeneratedName},
 		{Kind: "DeviceWipe", Creator: CreatorReleaseController, Authority: AuthorityAllocation, Holders: []ops.HolderType{ops.HolderRelease}, Queue: true},
 	}
 }
