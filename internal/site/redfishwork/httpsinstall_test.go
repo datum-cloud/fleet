@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/httpsboot"
@@ -353,7 +355,8 @@ func (r *installRun) run(t *testing.T) (custody.SiteResult, ops.InstallationEvid
 		if err := json.Unmarshal(result.Evidence, &evidence); err != nil {
 			t.Fatal(err)
 		}
-		operation := &ops.DeviceInstallation{Spec: r.spec, Status: ops.OperationStatus{Snapshot: &r.work.Snapshot}}
+		admitted, finished := metav1.NewTime(r.work.AdmittedAt.Truncate(time.Second)), metav1.Now()
+		operation := &ops.DeviceInstallation{Spec: r.spec, Status: ops.OperationStatus{Snapshot: &r.work.Snapshot, AdmittedAt: &admitted, FinishedAt: &finished}}
 		kind := custody.DeviceInstallationKind()
 		canonical, err := kind.Evidence(operation, result.Evidence)
 		if err != nil {
@@ -1109,5 +1112,31 @@ func TestHTTPSInstallEndpointWithInstallsOff(t *testing.T) {
 	}
 	if patches, resets := r.bootRequests(); len(patches) != 0 || len(resets) != 0 {
 		t.Fatal("an effect was sent")
+	}
+}
+
+// TestHTTPSInstallIgnoresRejectedReports is an endpoint that counted refused
+// report posts. Anyone who reaches the endpoint can move that count, so it
+// neither fails nor proves an install.
+func TestHTTPSInstallIgnoresRejectedReports(t *testing.T) {
+	for _, scenario := range []string{"valid", "mismatched"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := newInstallRun(t)
+			report := firstBootReport(nil)
+			if scenario == "mismatched" {
+				report = firstBootReport(func(report *httpsboot.ReceivedReport) { report.RootDiskSerial = "NVME-DECOY-02" })
+			}
+			r.bmc.disk = func(l *installLab) {
+				l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) { s.Rejected = 7 })
+				report(l)
+			}
+			result, _ := r.run(t)
+			if scenario == "valid" && result.Phase != ops.PhaseSucceeded {
+				t.Fatalf("%+v", result)
+			}
+			if scenario == "mismatched" && (result.Phase != ops.PhaseFailed || result.Message != "the first-boot report does not prove the install: the reported root disk is not the target disk") {
+				t.Fatalf("%+v", result)
+			}
+		})
 	}
 }
