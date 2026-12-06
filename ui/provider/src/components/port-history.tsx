@@ -81,11 +81,5 @@ export function PortHistory({ samples, now, minutes = 10 }: { samples: ReturnTyp
     <figcaption><strong>Traffic history</strong> · Last {label}</figcaption>
     {(['rx', 'tx'] as const).map(direction => <TrafficSeries key={direction} direction={direction} samples={samples}
       points={points} now={now} minutes={minutes} label={label} limit={limit} peak={peaks[direction]} />)}
-    <details><summary>Verified intervals</summary>
-      <p>Times are UTC. Unlisted periods have no verified rate.</p>
-      <ul>{samples.map(sample => <li key={sample.end}>
-        {utc(sample.start)}–{utc(sample.end)}: RX {formatRate(sample.rx)}, TX {formatRate(sample.tx)}
-      </li>)}</ul>
-    </details>
   </figure>;
 }
