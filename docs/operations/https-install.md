@@ -21,7 +21,7 @@ and what has been tested.
 | Boot endpoint window client (slice B) | Merged. The site uses the endpoint's evidence client |
 | Installer (slice C) | Merged; in the lab it boots over HTTPS and fetches its config, then cannot fetch the OS image (see [What has run](#what-has-run)) |
 | Lab BMC UEFI mode | Built; its self-tests pass in the UEFI image, and `virt-fw-vars --set-boot-uri` was run on Debian's `OVMF_VARS_4M.fd` |
-| Simulated acceptance (`https-install`) | Written; never run end to end. It stops with exit 3 and names what is missing |
+| Simulated acceptance (`https-install`) | Runs in CI; the positive install stops at the OS image download (see [What blocks the positive install](#what-blocks-the-positive-install)) |
 | Real hardware | Not run |
 
 ## The sequence
@@ -297,34 +297,43 @@ step can forge one. The endpoint's unit tests own that case.
 
 ### What has run
 
-Only these parts have run:
+The mode runs in CI (`multiplane-acceptance.yml`, `mode=https-install`). The
+positive install has not passed. It gets as far as this:
 
-- Both lab BMC self-tests passed, in an image built with
-  `FLEET_LAB_FIRMWARE=uefi`.
-- The default lab BMC image still builds, and its self-test still passes.
-- The acceptance script ran without a topology. It exited 3 and listed what
-  is missing.
+- The site, in hardware mode, admits the staff install, opens a window and
+  arms target A through the lab BMC: two boot PATCHes and one power-on.
+- OVMF fetches the loader over HTTPS from an endpoint that serves the leaf
+  certificate alone.
+- The loader fetches the marker, the next script, the kernel and the initrd
+  over HTTPS. The installer fetches its config and reports `started`.
+- The installer then reports `image-download-failed`. The site fails the
+  install before any disk is written; both disks are unchanged.
 
-The end-to-end run has not happened, and this mode is not in `run.sh` or
-required CI.
+Both lab BMC self-tests pass (`hack/redfish-lab/self-test.sh`). No negative
+has run, since each starts from a passing positive.
 
-### Missing pieces
+### What blocks the positive install
 
-Before this mode can run, these must exist. None of them is on this branch:
+The installer cannot download the OS image in the lab, because two rules
+hold at once:
 
-- **Hardware-mode cell site.** A `config/multiplane` overlay that runs the
-  cell's site in hardware mode, with the lab enrollment, these objects
-  pointing at `https://192.168.77.1`, and target A's
-  `httpsInstall.source` set to `192.168.77.10`:
-  - `fleet-site-https-boot` (ConfigMap);
-  - `fleet-site-https-boot-root` (ConfigMap);
-  - `fleet-site-https-boot-token` (Secret).
-- **UEFI lab BMC in `run.sh`.** `run.sh` builds the lab BMC image with
-  `--build-arg FLEET_LAB_FIRMWARE=uefi` and runs it with that variable set.
-- **Site runtime image.** It carries `OVMF_CODE_4M.fd`, `mkfs.ext4` and
-  `openssl`.
-- **Provider identity.** One that may create a staff `DeviceInstallation`.
-  The multiplane staff identity is forbidden to.
+- **The installer trusts only the system CA bundle for the image**
+  (`osinstall.ImageClient`). A mirror on the lab bridge with a certificate
+  from the lab root is refused by design, so `trustPEM` does not cover the
+  image.
+- **The site runtime drops everything a lab target forwards off the
+  bridge**, except to the boot Service (`FLEET-PXE` in
+  `hack/local-vm/site-runtime`). So the target cannot reach the public
+  mirror either.
 
-The acceptance script and its preflight check each of these and name every
-one that is missing.
+The `egress` phase checks this path before the install and names the
+`FLEET-PXE` chain when it is blocked. Either rule could change, but each is
+a guard:
+
+- Let the image trust a configured root, or build the lab installer with
+  the lab root in its CA bundle.
+- Admit only HTTPS to the image mirror from the bridge.
+
+The lab already has DNS for that second option: with
+`FLEET_LAB_TARGET_DNS=pod`, the bridge's dnsmasq forwards to the Pod's DNS
+server.
