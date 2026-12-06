@@ -21,6 +21,10 @@ type Target struct {
 	BootMACAddress     string   `json:"bootMACAddress"`
 	BMCPublicKeySHA256 string   `json:"bmcPublicKeySHA256"`
 	Disks              []string `json:"disks"`
+	// DiskSerials, when set, are the serial numbers discovery reports for
+	// Disks, in order, for a lab target whose emulated drives carry fixed
+	// serials. Unset, each serial is derived from the Device and the disk.
+	DiskSerials []string `json:"diskSerials,omitempty"`
 	// Hardware is what a simulated commissioning inspects. A target without
 	// it cannot be commissioned.
 	Hardware *ops.InspectedHardware `json:"hardware,omitempty"`

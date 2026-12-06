@@ -123,8 +123,17 @@ OVMF_VARS = os.environ.get('FLEET_LAB_OVMF_VARS', '/usr/share/OVMF/OVMF_VARS_4M.
 UEFI_DIR = os.environ.get('FLEET_BMC_UEFI', os.path.join(MEDIA_DIR, 'uefi'))
 VIRT_FW_VARS = os.environ.get('FLEET_VIRT_FW_VARS', '/opt/virt-firmware/bin/virt-fw-vars')
 UEFI_TARGETS = ('None', 'Hdd', 'UefiHttp')
+# The upstream DNS server for a UEFI target, so the installer can fetch the
+# OS image from its public mirror through the bridge's NAT. libvirt's
+# dnsmasq answers on the bridge address, hands that out with each lease and
+# forwards to this server. pod: the first nameserver of this Pod's
+# resolv.conf. Unset: the bridge serves no DNS.
+TARGET_DNS = os.environ.get('FLEET_LAB_TARGET_DNS', '')
 UEFI_DISK_BYTES = int(os.environ.get('FLEET_LAB_UEFI_DISK_BYTES', str(10 << 30)))
 DECOY_DISK_BYTES = int(os.environ.get('FLEET_LAB_DECOY_DISK_BYTES', str(1 << 30)))
+# The installer verifies the 3 GiB OS image in RAM before writing it, so a
+# UEFI target needs the image plus its own working memory.
+UEFI_MEMORY_MIB = int(os.environ.get('FLEET_LAB_UEFI_MEMORY_MIB', '5120'))
 # The adapter does not parse the firmware's VARS, so it reports fixed boot
 # entries. The worker records BootOrder and BootNext and never compares them.
 UEFI_BOOT_ORDER = ['Boot0001', 'Boot0002', 'Boot0000']
@@ -265,14 +274,15 @@ def uefi_domain_xml(t, cacerts=False, smbios_uuid=None):
     if smbios_uuid:
         args += ['-smbios', 'type=1,uuid=%s' % smbios_uuid]
     return ("<domain type='" + ('kvm' if ACCEL == 'kvm' else 'qemu') + "' xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>"
-            "<name>%s</name><uuid>%s</uuid><memory unit='MiB'>2048</memory><vcpu>2</vcpu>"
+            "<name>%s</name><uuid>%s</uuid><memory unit='MiB'>" + str(UEFI_MEMORY_MIB) + "</memory><vcpu>2</vcpu>"
             "<cpu><topology sockets='1' cores='2' threads='1'/></cpu><features><acpi/><apic/></features>"
             "<os><type arch='x86_64' machine='q35'>hvm</type><loader readonly='yes' type='pflash'>%s</loader><nvram>%s</nvram></os>"
             "<on_poweroff>destroy</on_poweroff><on_reboot>restart</on_reboot><on_crash>destroy</on_crash>"
             "<devices><emulator>/usr/bin/qemu-system-x86_64</emulator>"
             "<interface type='network'><source network='" + NETWORK + "'/><mac address='%s'/><model type='virtio'/></interface>"
+            "<serial type='file'><source path='%s' append='on'/><target port='0'/></serial>"
             "</devices><qemu:commandline>%s</qemu:commandline></domain>") % (
-                t['domain'], t['uuid'], OVMF_CODE, uefi_vars_path(t), t['mac'], ''.join("<qemu:arg value='%s'/>" % a for a in args))
+                t['domain'], t['uuid'], OVMF_CODE, uefi_vars_path(t), t['mac'], t['console'], ''.join("<qemu:arg value='%s'/>" % a for a in args))
 
 
 def signature_list(ders):
@@ -303,8 +313,21 @@ def https_uri(value):
     return u.scheme == 'https' and bool(u.hostname) and not u.username and not u.password and not u.fragment
 
 
-def network_xml(targets, boot_ip, dhcp=None):
-    head = ("<network><name>" + NETWORK + "</name><forward mode='nat'/><bridge name='fleetpxe0' stp='off' delay='0'/><dns enable='no'/>"
+def target_dns(resolv='/etc/resolv.conf'):
+    if TARGET_DNS != 'pod':
+        return TARGET_DNS
+    with open(resolv) as f:
+        for line in f:
+            fields = line.split()
+            if len(fields) >= 2 and fields[0] == 'nameserver':
+                return str(ipaddress.IPv4Address(fields[1]))
+    raise ValueError(resolv + ' names no IPv4 nameserver')
+
+
+def network_xml(targets, boot_ip, dhcp=None, dns=None):
+    dns = target_dns() if dns is None and FIRMWARE == 'uefi' else dns
+    resolver = ("<dns><forwarder addr='%s'/></dns>" % ipaddress.IPv4Address(dns)) if dns else "<dns enable='no'/>"
+    head = ("<network><name>" + NETWORK + "</name><forward mode='nat'/><bridge name='fleetpxe0' stp='off' delay='0'/>" + resolver +
             "<ip address='192.168.77.1' netmask='255.255.255.0'>")
     if (dhcp or LAB_DHCP) == 'synced':
         return head + "</ip></network>"

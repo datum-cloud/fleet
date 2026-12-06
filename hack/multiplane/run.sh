@@ -11,8 +11,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 umask 077
-usage() { echo 'usage: hack/multiplane/run.sh [--redfish [--synced-dhcp | --virtual-media]] [--suite acceptance|flux-qualification] [--resume STATE|PREFIX [--from PHASE]] [--preflight-only] [--bootstrap] [--keep] [--leave-running] [--skip-readiness-tests]' >&2; exit 64; }
-preflight_only=0 bootstrap=() keep=0 leave=0 skip_tests=() provider=libvirt lab_dhcp=static media=0 suite=acceptance resume='' from='' fresh_only=0 pending=''
+usage() { echo 'usage: hack/multiplane/run.sh [--redfish [--synced-dhcp | --virtual-media | --https-install]] [--suite acceptance|flux-qualification] [--resume STATE|PREFIX [--from PHASE]] [--preflight-only] [--bootstrap] [--keep] [--leave-running] [--skip-readiness-tests]' >&2; exit 64; }
+preflight_only=0 bootstrap=() keep=0 leave=0 skip_tests=() provider=libvirt lab_dhcp=static media=0 https_install=0 suite=acceptance resume='' from='' fresh_only=0 pending=''
 for arg in "$@"; do
  if [[ -n $pending ]]; then
   case $pending in
@@ -45,6 +45,10 @@ for arg in "$@"; do
   # Virtual media: the Redfish lab's suite that installs over Redfish
   # VirtualMedia and the site's media service (docs/operations/redfish-lab.md).
   --virtual-media) media=1 fresh_only=1 ;;
+  # HTTPS OS install: the Redfish lab with UEFI targets and its cell site in
+  # hardware mode runs a staff install over UEFI HTTPS boot
+  # (docs/operations/https-install.md).
+  --https-install) https_install=1 fresh_only=1 ;;
   *) usage ;;
  esac
 done
@@ -52,9 +56,10 @@ done
 [[ -z $from || -n $resume ]] || usage
 # A resumed run keeps the retained run's own suite and provider.
 [[ -z $resume || ( $fresh_only == 0 && $preflight_only == 0 ) ]] || usage
-[[ $suite == acceptance || ($media == 0 && $lab_dhcp == static && ${FLEET_MULTIPLANE_GROUP:-all} == all) ]] || usage
+[[ $suite == acceptance || ($media == 0 && $https_install == 0 && $lab_dhcp == static && ${FLEET_MULTIPLANE_GROUP:-all} == all) ]] || usage
 [[ $lab_dhcp == static || $provider == redfish ]] || usage
 [[ $media == 0 || ($provider == redfish && $lab_dhcp == static) ]] || usage
+[[ $https_install == 0 || ($provider == redfish && $lab_dhcp == static && $media == 0) ]] || usage
 # IPAM runs with synchronized DHCP, for boot addresses, and in the virtual
 # media suite, for each install's report address.
 lab_ipam=0
@@ -73,6 +78,7 @@ if [[ -n $resume ]]; then
  plan=$("${harness[@]}" resume-plan --target "$resume" ${from:+--from "$from"})
  state=$(sed -n 1p <<<"$plan") from=$(sed -n 2p <<<"$plan")
  provider=$(cat "$state/site-provider") suite=$(cat "$state/suite" 2>/dev/null || echo acceptance)
+ https_install=$(cat "$state/https-install-mode" 2>/dev/null || echo 0)
 else
  state=$(mktemp -d "${FLEET_MULTIPLANE_STATE_ROOT:-/tmp}/fleet-multiplane.XXXXXX")
  mkdir -m 0700 "$state/evidence"
@@ -80,8 +86,13 @@ else
  printf '%s\n' "$suite" > "$state/suite"
  printf '%s\n' "$lab_dhcp" > "$state/lab-dhcp"
  printf '%s\n' "$media" > "$state/media"
+ printf "%s\n" "$https_install" > "$state/https-install-mode"
 fi
-export FLEET_SITE_PROVIDER=$provider
+export FLEET_SITE_PROVIDER=$provider FLEET_LAB_HTTPS_INSTALL=$https_install
+# The https-install mode's lab: UEFI targets on OVMF, and a site image that
+# carries OVMF for the hypervisor.
+site_target=site bmc_firmware=bios
+[[ $https_install == 0 ]] || site_target=site-uefi bmc_firmware=uefi
 printf 'Private run state: %s\nShareable evidence: %s/evidence\nSite provider: %s\nSuite: %s\nScenario group: %s\nLab DHCP: %s\n' "$state" "$state" "$provider" "$suite" "$FLEET_MULTIPLANE_GROUP" "$lab_dhcp"
 [[ -z $resume ]] || printf 'Resumed from phase %s. A resumed run is never an acceptance pass.\n' "$from"
 
@@ -168,7 +179,7 @@ flux=(python3 hack/multiplane/flux.py)
 # The site binary is built into its own directory: it is the only build context
 # input besides hack/local-vm, so no private state can enter the image.
 ph build 600 sh -c 'mkdir -m 0700 "$1/site-bin" && go build -o "$1/fleet-multiplane-host" ./cmd/fleet-multiplane && CGO_ENABLED=0 GOOS=linux GOARCH="$FLEET_MULTIPLANE_ARCH" go build -o "$1/site-bin/fleet-multiplane" ./cmd/fleet-multiplane && CGO_ENABLED=0 GOOS=linux GOARCH="$FLEET_MULTIPLANE_ARCH" go build -o "$1/site-bin/fleet-dhcp-sync" ./cmd/fleet-dhcp-sync && cp "$1/site-bin/fleet-multiplane" "$1/fleet-multiplane"' sh "$state"
-ph site-image 2400 docker build --target site --build-context "fleetbin=$state/site-bin" -t "$prefix-site-image" -f hack/local-vm/Containerfile hack/local-vm
+ph site-image 2400 docker build --target "$site_target" --build-context "fleetbin=$state/site-bin" -t "$prefix-site-image" -f hack/local-vm/Containerfile hack/local-vm
 ph site-image-verify 120 sh -c '
  sum=$(shasum -a 256 "$2/site-bin/fleet-multiplane" | cut -d" " -f1)
  sync=$(shasum -a 256 "$2/site-bin/fleet-dhcp-sync" | cut -d" " -f1)
@@ -179,8 +190,9 @@ if [[ $provider == redfish ]]; then
  # The unmodified upstream emulator, verified before extraction, plus the
  # lab-only adapter; its self-test runs the real emulator with a fake virsh.
  ph bmc-upstream 300 sh -c 'bash hack/redfish-lab/upstream.sh "$1/redfish-upstream" > "$1/evidence/redfish-upstream.json" && echo "bmc-upstream: DMTF Redfish-Interface-Emulator 1.2.2 archive verified"' sh "$state"
- ph bmc-image 1800 docker build --build-context "upstream=$state/redfish-upstream/src/Redfish-Interface-Emulator-1.2.2" -t "$prefix-bmc-image" -f hack/redfish-lab/Containerfile hack/redfish-lab
+ ph bmc-image 1800 docker build --build-arg "FLEET_LAB_FIRMWARE=$bmc_firmware" --build-context "upstream=$state/redfish-upstream/src/Redfish-Interface-Emulator-1.2.2" -t "$prefix-bmc-image" -f hack/redfish-lab/Containerfile hack/redfish-lab
  ph bmc-self-test 300 sh -c 'docker run --rm --network none --entrypoint python3 "$1-bmc-image" /opt/fleet-lab/test_adapter.py >/dev/null 2>&1 && echo "bmc-self-test: upstream emulator and lab adapter self-test passed"' sh "$prefix"
+ [[ $https_install == 0 ]] || ph bmc-self-test-uefi 300 bash -c 'docker run --rm --network none --entrypoint python3 "$1-bmc-image" /opt/fleet-lab/test_adapter_uefi.py 2>&1 | grep -E "^(test_|FAIL|ERROR|AssertionError|Ran |OK)" ; exit "${PIPESTATUS[0]}"' sh "$prefix"
 fi
 ph flux-tools 300 "${flux[@]}" tools "$state"
 docker network inspect kind >/dev/null 2>&1 || docker network create kind >/dev/null
@@ -211,6 +223,9 @@ ph federation-enrollment 600 python3 hack/multiplane/roles.py "$state"
 # Redfish mode enrolls the per-Device BMC credentials and the lab BMC's TLS
 # key first: fixture discovery reports that key's digest.
 [[ $provider != redfish ]] || ph redfish-enroll 120 python3 hack/multiplane/redfish_steps.py enroll "$state"
+# The https-install mode's boot root, loader, installer and site settings,
+# before the site that mounts them is published.
+[[ $https_install == 0 ]] || ph https-install-prepare 3600 bash hack/multiplane/https-install-prepare.sh "$state"
 python3 - "$state" "$provider" "$lab_ipam" <<'PY'
 import json,pathlib,sys
 s=pathlib.Path(sys.argv[1]).resolve()
@@ -236,6 +251,8 @@ if [[ $suite == flux-qualification ]]; then
  bash hack/multiplane/flux-qualification.sh "$state" & wait $!
 elif [[ $media == 1 ]]; then
  bash hack/multiplane/acceptance-media.sh "$state" & wait $!
+elif [[ $https_install == 1 ]]; then
+ bash hack/multiplane/acceptance-https-install.sh "$state" & wait $!
 elif [[ $provider == redfish ]]; then
  bash hack/multiplane/acceptance-redfish.sh "$state" & wait $!
 else

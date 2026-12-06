@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"go.datum.net/fleet/internal/site"
 	"go.datum.net/fleet/internal/site/powerwork"
 	"go.datum.net/fleet/internal/site/redfishwork"
 )
@@ -92,6 +93,16 @@ func TestTheDHCPFeedStartsOnlyWhereTheEnrollmentDeclaresNetworkBoot(t *testing.T
 	} {
 		if _, err := feedEnrollment(syntheticEnrollment(synced), []byte(declaration)); err != nil {
 			t.Errorf("%s: the feed did not start: %v", name, err)
+		}
+	}
+}
+
+func TestAHardwareSiteServesTheLabProbeOnlyWhenAsked(t *testing.T) {
+	store := site.NewStore(nil)
+	results := site.NewResults(store)
+	for enabled, want := range map[bool]int{false: 0, true: 1} {
+		if got := len(hardwareLabProbe(enabled, store, results)); got != want {
+			t.Errorf("--lab-store-probe=%t serves %d probes, want %d", enabled, got, want)
 		}
 	}
 }

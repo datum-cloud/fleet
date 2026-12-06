@@ -73,8 +73,12 @@ docker exec "$prefix-cell-control-plane" mkdir -p "/etc/containerd/certs.d/$pref
 printf '[host."http://%s-registry:5000"]\n  capabilities = ["pull", "resolve"]\n' "$prefix" |
  docker exec -i "$prefix-cell-control-plane" tee "/etc/containerd/certs.d/$prefix-registry:5000/hosts.toml" >/dev/null
 # The cell node hosts the cell API, Flux and the site, including the 3 GiB
-# VM runtime container that runs the TCG guest.
-docker update --memory 4400m --memory-swap 4400m --cpus 2 "$prefix-cell-control-plane" >/dev/null
+# VM runtime container that runs the TCG guest. The https-install mode's
+# UEFI target holds the 3 GiB OS image in its 5 GiB of RAM, so the node
+# gets that much more.
+cell_memory=4400m
+[[ ${FLEET_LAB_HTTPS_INSTALL:-0} != 1 ]] || cell_memory=10000m
+docker update --memory "$cell_memory" --memory-swap "$cell_memory" --cpus 2 "$prefix-cell-control-plane" >/dev/null
 python3 hack/multiplane/sysctl.py "$state" set
 
 python3 - "$state" "$prefix" "$reg_port" "$api_port" <<'PY'

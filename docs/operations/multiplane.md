@@ -179,6 +179,9 @@ that was interrupted, proves nothing.
 The full run uses three kind nodes (platform, hub, cell), a registry, Flux on
 each node, three small Milo/etcd pairs and Karmada. Node caps are
 2300 MiB (platform), 2600 MiB (hub), 4400 MiB (cell) and 512 MiB (registry).
+The `https-install` mode raises the cell to 10000 MiB, since its UEFI
+target holds the 3 GiB OS image in 5 GiB of RAM; at 4400 MiB the kernel
+killed the target mid-download. That mode needs a runner of about 16 GiB.
 The registry's cap also counts the page cache of the image layers it writes;
 at 128 MiB the kernel killed it during a fast runner's site image push. They
 total about 9.6 GiB and deliberately overcommit the 8 GiB VM, because

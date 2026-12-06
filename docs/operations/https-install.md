@@ -19,9 +19,9 @@ and what has been tested.
 | Site worker, its refusals and undo | Built; unit tested with a fake BMC and a fake boot endpoint, including `-race` |
 | Site configuration and per-Device opt-in | Built; unit tested; the hardware site render validates |
 | Boot endpoint window client (slice B) | Merged. The site uses the endpoint's evidence client |
-| Installer (slice C) | Merged |
+| Installer (slice C) | Merged; in the lab it boots over HTTPS, fetches the pinned image from the public mirror and writes the target disk |
 | Lab BMC UEFI mode | Built; its self-tests pass in the UEFI image, and `virt-fw-vars --set-boot-uri` was run on Debian's `OVMF_VARS_4M.fd` |
-| Simulated acceptance (`https-install`) | Written; never run end to end. It stops with exit 3 and names what is missing |
+| Simulated acceptance (`https-install`) | Passes in CI: the positive install and all six negatives (see [What has run](#what-has-run)) |
 | Real hardware | Not run |
 
 ## The sequence
@@ -238,20 +238,42 @@ CI runs them:
 
 ## Simulated acceptance: `https-install`
 
-`hack/multiplane/acceptance-https-install.sh STATE` runs on a Redfish-mode
-multiplane topology. One staff `DeviceInstallation` installs the pinned
-Debian image on lab target A, a q35 OVMF machine with a target disk and a
-decoy disk, then the negatives run.
+One staff `DeviceInstallation` installs the pinned Debian image on lab
+target A, a q35 OVMF machine with a target disk and a decoy disk, then the
+negatives run. Run it in CI or locally:
+
+```sh
+gh workflow run multiplane-acceptance.yml --ref <branch> -f mode=https-install
+task multiplane:https-install-acceptance
+```
+
+`run.sh --redfish --https-install` brings up the Redfish-mode topology with:
+
+- the cell site in hardware mode, from `config/site/redfish/https-install`;
+- the UEFI lab BMC and a site runtime with OVMF;
+- a provider identity, `install-staff`, that may create a
+  `DeviceInstallation`.
+
+Before the site is published, `hack/multiplane/https-install-prepare.sh`
+builds this run's lab root, endpoint, loader and installer. It also creates
+the site's enrollment, BMC and SSH credentials, install settings and
+evidence token in the cell. `FLEET_HTTPS_INSTALL_NEGATIVES` narrows the
+negatives; it defaults to all six. A failed phase writes the lab's logs to
+`evidence/https-install`, with long tokens masked in the printed tails.
 
 | Phase | Proves |
 | --- | --- |
 | `install`, `verify` | `Succeeded` only from the report; `firstBoot.rootDiskSerial` is the target; the decoy's digest is unchanged; the override is cleared; two boot PATCHes and two power-ons, no other reset; no window record left |
-| `neg-already-on` | Server On: `Failed`, nothing sent |
-| `neg-not-enrolled` | Root not in `Boot.Certificates`: `Failed`, nothing sent |
-| `neg-firmware-trust` | BMC lists the root but the firmware is not given it: no delivery, `Failed`, both disks unchanged |
-| `neg-wrong-uuid` | Guest SMBIOS UUID differs: the installer refuses, `Failed`, both disks unchanged |
-| `neg-site-restart` | Site Pod deleted after power-on: never `Succeeded`, one arm |
-| `neg-endpoint-restart` | Endpoint restarted after power-on: `Failed` |
+| `neg-already-on` | Server On: `Failed` because the server is not powered off; nothing sent |
+| `neg-not-enrolled` | Root not in `Boot.Certificates`: `Failed` because the certificates do not hold the boot root; nothing sent |
+| `neg-firmware-trust` | BMC lists the root but the firmware is not given it: the endpoint serves no loader, and the install fails when the 20-minute fetch window expires with its config not received; both disks unchanged |
+| `neg-wrong-uuid` | Guest SMBIOS UUID differs: `Failed` with the installer's `system-uuid-mismatch`; both disks unchanged |
+| `neg-endpoint-restart` | Endpoint restarted once the installer has posted `started`: `Failed` because the endpoint lost the window |
+| `neg-site-restart` | Site container restarted once the installer has posted `started`, its store empty: `Failed` with the outcome unknown, one arm. The lab stops the container alone, since its Pod also holds the target VM and the endpoint |
+
+Each negative must fail for its own cause: the phase checks the worker's failure message, not only `Failed`, since about fifteen refusals share the `TargetUnsupported` reason. In the two restart negatives the installer keeps running after the site fails the install, so it writes the target, has `written` refused, disarms the disk and halts. The lab does not power the target off until it has settled on its own, then requires the target disk's digest to have changed and a Debian root to be readable on it. It reads that root with `debugfs` and requires both `/etc/fleet/report.json` and the first-boot report unit link to be absent. Only an explicit missing-path response proves absence; copy failures, read errors and ambiguous output fail the check. The decoy must be unchanged and the override cleared. The endpoint must log exactly one target request after the fault: the refused `written` status, logged as `other`. Any further request, including a refused report logged as `other`, fails the check. The restart negatives do not assert window closure from the site's store, because restarting the site empties that store.
+
+Before each negative, target A is powered off and its disk is emptied again, so every negative starts from the same blank target as the positive install. Otherwise firmware would boot the installed OS, which writes its own disk. A negative counts only the BMC requests made between its fault and the install's end.
 
 The lab pieces:
 
@@ -263,9 +285,36 @@ The lab pieces:
   - `SecureBoot`;
   - two NVMe drives with fixed serials;
   - libvirt DHCP with no boot options.
-- **PKI and services.** `hack/https-install-lab/` generates a lab root, then
-  runs the endpoint and an HTTPS mirror of the pinned image on the lab
-  bridge, `192.168.77.1`, inside the site runtime.
+- **PKI and endpoint.** `hack/https-install-lab/` generates an RSA lab root
+  and runs the endpoint on the lab bridge, `192.168.77.1`, inside the site
+  runtime. The endpoint serves the leaf certificate alone, as staging does.
+- **OS image.** The installer trusts only the system CA bundle for the
+  image, as on a real server, so it fetches the pinned image from
+  `cloud.debian.org` itself. A mirror signed by the lab root is refused,
+  by design.
+- **Image egress.** The site runtime drops everything a target forwards off
+  the bridge except to the boot Service. With the `fleet-lab-image-egress`
+  ConfigMap, which the prepare script creates from the pin, it also admits
+  TCP 443 to any public address. It drops every private, shared, loopback,
+  link-local and multicast range first. The mirror's redirector picks a
+  backend per request, so an address list resolved once does not hold for
+  every download. `FLEET_LAB_IMAGE_EGRESS=pinned` admits only the
+  addresses the mirror and its redirects resolve to when the runtime
+  starts, and logs them in the run's evidence.
+- **Target DNS.** Targets resolve names through the bridge's dnsmasq,
+  which forwards every query to the Pod's DNS server
+  (`FLEET_LAB_TARGET_DNS=pod`). DNS is not filtered: a target can resolve
+  cluster Service names. It cannot connect to the private addresses they
+  resolve to.
+- **Egress check.** Before the install, the `egress` phase fetches the
+  image from a bridge address. It also proves the bridge still drops plain
+  HTTP to the mirror and HTTPS to the cluster API and cluster DNS Service
+  addresses. In pinned mode it also proves HTTPS to any other public
+  address is dropped.
+- **Store probe.** The negatives read the site store through a loopback
+  probe that only the `--lab-store-probe` flag turns on. It is a flag, not
+  an environment variable, so no ConfigMap loaded with `envFrom` can turn
+  it on at a real site.
 
 A report from another source carrying the right token is not run here. The
 lab's view of the site store never includes the report token, so no lab
@@ -273,34 +322,44 @@ step can forge one. The endpoint's unit tests own that case.
 
 ### What has run
 
-Only these parts have run:
+The mode passes in CI (`multiplane-acceptance.yml`, `mode=https-install`).
+The positive install reaches `Succeeded` from the first-boot report. Each
+negative fails with its own message:
 
-- Both lab BMC self-tests passed, in an image built with
-  `FLEET_LAB_FIRMWARE=uefi`.
-- The default lab BMC image still builds, and its self-test still passes.
-- The acceptance script ran without a topology. It exited 3 and listed what
-  is missing.
+| Negative | Message | Target disk |
+| --- | --- | --- |
+| `neg-already-on` | the server is not powered off | unchanged |
+| `neg-not-enrolled` | the firmware boot certificates do not hold the boot root | unchanged |
+| `neg-wrong-uuid` | the installer failed before writing the disk: `system-uuid-mismatch` | unchanged |
+| `neg-firmware-trust` | the fetch window ended with no installer running: its config was not received | unchanged; no loader served; failed 20 to 25 minutes after admission |
+| `neg-endpoint-restart` | the boot endpoint restarted or lost the install window; the outcome is unknown | **written**, then disarmed |
+| `neg-site-restart` | the boot endpoint already holds this operation's install window; the outcome is unknown | **written**, then disarmed |
 
-The end-to-end run has not happened, and this mode is not in `run.sh` or
-required CI.
+In both restart negatives the installer keeps going after the site has failed the install:
 
-### Missing pieces
+1. It downloads the image and writes the target disk.
+2. It posts `written`, which the endpoint refuses because the window is gone.
+3. It removes the first-boot report's config and unit link from the installed root, then halts.
 
-Before this mode can run, these must exist. None of them is on this branch:
+The server stays powered on, halted, and nothing powers it off. The decoy is unchanged, the boot override is cleared, no further target request arrives after the refused `written` status. Window closure is not independently verified in these negatives. On real hardware, plan for a server left on with a written but disarmed disk after either restart. The lab does not check the firmware boot entries the installer removes.
 
-- **Hardware-mode cell site.** A `config/multiplane` overlay that runs the
-  cell's site in hardware mode, with the lab enrollment, these objects
-  pointing at `https://192.168.77.1`, and target A's
-  `httpsInstall.source` set to `192.168.77.10`:
-  - `fleet-site-https-boot` (ConfigMap);
-  - `fleet-site-https-boot-root` (ConfigMap);
-  - `fleet-site-https-boot-token` (Secret).
-- **UEFI lab BMC in `run.sh`.** `run.sh` builds the lab BMC image with
-  `--build-arg FLEET_LAB_FIRMWARE=uefi` and runs it with that variable set.
-- **Site runtime image.** It carries `OVMF_CODE_4M.fd`, `mkfs.ext4` and
-  `openssl`.
-- **Provider identity.** One that may create a staff `DeviceInstallation`.
-  The multiplane staff identity is forbidden to.
+The restart negatives fault about 60 seconds after admission. A site process that comes back more than 2 minutes after admission (`HTTPSInstallStartBy`) refuses the install as stale before the worker runs, so nothing closes the window or clears the boot override. The lab has not exercised that case.
 
-The acceptance script and its preflight check each of these and name every
-one that is missing.
+The positive install's phases, from the window opening, in three runs:
+
+| Phase | Elapsed |
+| --- | --- |
+| Installer started | 54 to 59 seconds |
+| Image written | 3.4 to 4.5 minutes |
+| Installed OS boots from disk | 4.4 to 5.5 minutes |
+| Report verified | 4.7 to 5.7 minutes |
+
+The bounds the worker enforces:
+
+- An install that has journaled nothing must start within 2 minutes of admission (`HTTPSInstallStartBy`). The worker opened the window within seconds.
+- The 20-minute fetch window fails an install only if its installer never started.
+- The report window, and the whole install, end 60 minutes after admission.
+
+The `evidence` phase records this timeline and each negative's message in
+`evidence/https-install.json`, from the site journal and the endpoint's
+request log.

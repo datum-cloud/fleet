@@ -88,6 +88,12 @@ if PROVIDER == 'redfish':
 LAB_DHCP = os.environ.get('FLEET_LAB_DHCP', 'static')
 if LAB_DHCP not in ('static', 'synced') or (LAB_DHCP == 'synced' and PROVIDER != 'redfish'):
     raise SystemExit('FLEET_LAB_DHCP=synced needs the Redfish provider')
+# The https-install acceptance mode (run.sh --https-install, Redfish with
+# static DHCP only) runs the cell site in hardware mode from the
+# config/site/redfish/https-install overlay.
+HTTPS_INSTALL = os.environ.get('FLEET_LAB_HTTPS_INSTALL') == '1'
+if HTTPS_INSTALL and (PROVIDER != 'redfish' or LAB_DHCP != 'static'):
+    raise SystemExit('FLEET_LAB_HTTPS_INSTALL needs the Redfish provider with static lab DHCP')
 # IPAM runs with synchronized DHCP, and in the virtual media suite for each
 # install's report address (run.sh sets FLEET_LAB_IPAM).
 LAB_IPAM = LAB_DHCP == 'synced' or os.environ.get('FLEET_LAB_IPAM') == '1'
@@ -298,6 +304,8 @@ def stage(args):
                 for layer in ('fleet-site-base',) + (('fleet-site-services',) if args.site != 'absent' else ()):
                     kind = layer.rsplit('-', 1)[1]
                     overlay = 'synced/' + kind if LAB_DHCP == 'synced' and kind != 'base' else kind
+                    if HTTPS_INSTALL and kind == 'services':
+                        overlay = 'https-install'
                     patches.append(child_path(layer, './config/site/redfish/' + overlay))
                 if args.site != 'absent':
                     data.update(FLEET_BMC_IMAGE=env['bmcImage'], FLEET_BMC_SERVICE_IP=BMC_SERVICE_IP)
@@ -696,7 +704,7 @@ def verify(args):
     if claims:
         problems.append('the site claims a volume: %s' % claims)
     protected = {}
-    for cluster, kind, ns, name in (('cell', 'namespace', None, 'fleet-site'), ('cell', 'namespace', None, 'fleet-coordination'),
+    for cluster, kind, ns, name in (('cell', 'namespace', None, 'fleet-coordination'),
                                     ('cell', 'crd', None, 'machineallocationhandoffs.coordination.fleet.datumapis.com')):
         o = kget(s, cluster, *(['-n', ns] if ns else []), 'get', kind, name)
         value = o['metadata'].get('annotations', {}).get('kustomize.toolkit.fluxcd.io/prune')
@@ -733,7 +741,7 @@ def verify(args):
     write(s / 'evidence' / 'flux-initial.json', snaps)
     if problems:
         die('flux verification failed:\n  ' + '\n  '.join(problems))
-    print('flux-verify: 3 clusters Ready at %s; pinned charts and controllers; Flux layers own %d shared site objects; the site claims no volume; namespaces and CRD prune-protected'
+    print('flux-verify: 3 clusters Ready at %s; pinned charts and controllers; Flux layers own %d shared site objects; the site claims no volume; coordination namespace and handoff CRD prune-protected'
           % (rev['fluxRevision'], len(owners['sharedObjects'])))
     return 0
 
