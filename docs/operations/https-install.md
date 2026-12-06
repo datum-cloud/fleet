@@ -82,8 +82,8 @@ reason, when any of these holds:
 ### Failure, undo and restart
 
 On any failure after the window opens, the site closes the window. If it
-armed the override and has not restored it, it clears the override only if
-the settings are still the ones it set. A URI the BMC stored with a different
+armed the override and the restore is not done, it sends the restore again,
+which clears the override only if the settings are still the ones it set. A URI the BMC stored with a different
 case or an explicit default port still counts as its own. **It never changes
 power.** If the override or the window cannot be shown cleared and closed,
 the `Failed` message says so.
@@ -101,11 +101,17 @@ The worker fails when:
 - the report does not match;
 - the deadline passes, 60 minutes for a staff install.
 
-The site and the endpoint clocks must agree. The worker compares the time
-the endpoint stamped on the report with the time the site sent the disk
-power on. An endpoint clock that lags the site's by more than the time the
-installed OS takes to boot and report fails a good install with "the boot
-endpoint took a first-boot report before the installed OS booted".
+Once the first-boot report is verified, the install succeeds. If the window
+then will not close after three tries, the evidence records
+`install-close failed; the window expires on its own` and the install still
+succeeds.
+
+The worker does not compare the endpoint's clock with the site's to order the
+report after the disk boot. A report taken before the disk power on fails the
+window check the site makes just before sending it. The endpoint's report
+time must fall within the 60-minute report deadline, with 1 minute of clock
+skew allowed, the same skew custody allows. A report stamped later fails with
+"the first-boot report was received after the report window's deadline".
 
 The site store lives in memory. After a site restart the journal is gone:
 

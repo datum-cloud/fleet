@@ -57,6 +57,8 @@ type fakeEndpoint struct {
 	afterOpen func()
 	// windowErr is what a window read answers instead of the window.
 	windowErr error
+	// closeFailures is how many closes fail before one applies.
+	closeFailures int
 }
 
 func newFakeEndpoint() *fakeEndpoint {
@@ -132,6 +134,10 @@ func (e *fakeEndpoint) CloseWindow(_ context.Context, key string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.closes++
+	if e.closeFailures > 0 {
+		e.closeFailures--
+		return errors.New("connection reset")
+	}
 	if status, ok := e.windows[key]; ok {
 		status.Closed, status.FetchOpen, status.ReportOpen = true, false, false
 	}
@@ -192,6 +198,13 @@ type installLab struct {
 	offUntil time.Time
 	// powerState, when set, replaces the PowerState the System reports.
 	powerState *string
+	// restoreFault fails the restore once, after it is journaled: "read"
+	// times out its read, "patch" times out its PATCH unapplied,
+	// "patch-applied" applies the PATCH and loses the response, and "stop"
+	// stops the worker from outside at its read.
+	restoreFault string
+	stop         func()
+	restoring    func() bool
 	// etag moves the System's ETag: "header" serves it only as the ETag
 	// header, "weak" serves a weak ETag that, like a strict BMC, never
 	// matches an If-Match.
@@ -202,6 +215,28 @@ const systemPath = "/redfish/v1/Systems/A"
 
 func (l *installLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimSuffix(r.URL.Path, "/")
+	if fault := l.restoreFault; fault != "" && path == systemPath && l.restoring() {
+		switch {
+		case r.Method == http.MethodGet && (fault == "read" || fault == "stop"):
+			l.restoreFault = ""
+			if fault == "stop" {
+				l.stop()
+				l.diagBMC.ServeHTTP(w, r)
+				return
+			}
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		case r.Method == http.MethodPatch && fault == "patch":
+			l.restoreFault = ""
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		case r.Method == http.MethodPatch && fault == "patch-applied":
+			l.restoreFault = ""
+			l.diagBMC.ServeHTTP(httptest.NewRecorder(), r)
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		}
+	}
 	switch {
 	case r.Method == http.MethodGet && path == systemPath && (l.powerLag > 0 || l.etag != "" || l.powerState != nil):
 		l.serveSystem(w, r)
@@ -352,7 +387,17 @@ func newInstallRun(t *testing.T) *installRun {
 	work := assignment(diag.lab, "DeviceInstallation", "staff", 1, spec)
 	work.Snapshot.Extra = map[string]string{custody.ExtraDeliveryMethod: string(ops.DeliveryNetworkBoot)}
 	bmc.key = httpsboot.WindowKey(work.Key())
-	return &installRun{bmc: bmc, endpoint: endpoint, runner: r, worker: worker, spec: spec, work: work}
+	run := &installRun{bmc: bmc, endpoint: endpoint, runner: r, worker: worker, spec: spec, work: work}
+	bmc.restoring = func() bool {
+		entries, _ := run.runner.Store.Journal(device)
+		for _, entry := range entries {
+			if entry.Step == stepInstallRestore && entry.State == site.StepIntended {
+				return true
+			}
+		}
+		return false
+	}
+	return run
 }
 
 func (r *installRun) reassign(t *testing.T, spec ops.DeviceInstallationSpec) {
@@ -692,7 +737,7 @@ func TestHTTPSInstallFailuresUndoWithoutPower(t *testing.T) {
 			case "restore-rejected":
 				r.bmc.rejectRestore = true
 				wantResets, wantRestored = []string{"On"}, false
-				wantMessage = "the boot settings restore is unverified: the BMC rejected the restore; the override may still be armed"
+				wantMessage = "the boot settings restore is unverified: the BMC rejected the restore; the boot override could not be shown cleared and may still be armed"
 			case "no-report":
 				r.bmc.disk = func(l *installLab) {
 					l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) { s.ReportOpen = false })
@@ -1205,23 +1250,98 @@ func TestHTTPSInstallResumedDiskPowerOnNeedsThePowerOn(t *testing.T) {
 	}
 }
 
-// TestHTTPSInstallRefusesAReportReceivedBeforeTheDiskPowerOn is a report
-// that reached the endpoint after the last window check but before the disk
-// power on was sent.
-func TestHTTPSInstallRefusesAReportReceivedBeforeTheDiskPowerOn(t *testing.T) {
-	r := newInstallRun(t)
-	powerOns := 0
-	r.bmc.onPower = func() {
-		if powerOns++; powerOns == 2 {
-			report := goodReport()
-			report.ReceivedAt = time.Now().Add(-time.Minute)
-			r.endpoint.change(r.bmc.key, func(s *httpsboot.WindowStatus) { s.Report = &report })
+// TestHTTPSInstallReportClockChecks compares the endpoint's report time only
+// with the report deadline, allowing custody's clock skew: an endpoint clock
+// behind the site's passes, and a report stamped past the deadline fails.
+func TestHTTPSInstallReportClockChecks(t *testing.T) {
+	t.Run("endpoint-clock-behind", func(t *testing.T) {
+		r := newInstallRun(t)
+		r.bmc.disk = firstBootReport(func(report *httpsboot.ReceivedReport) { report.ReceivedAt = r.work.AdmittedAt.Truncate(time.Second) })
+		if result, _ := r.run(t); result.Phase != ops.PhaseSucceeded {
+			t.Fatalf("%+v", result)
 		}
+	})
+	t.Run("past-the-deadline", func(t *testing.T) {
+		r := newInstallRun(t)
+		r.bmc.disk = firstBootReport(func(report *httpsboot.ReceivedReport) {
+			report.ReceivedAt = time.Now().Add(custody.ServiceInstallationDeadline + custody.FirstBootClockSkew + time.Minute)
+		})
+		result, _ := r.run(t)
+		if result.Phase != ops.PhaseFailed || result.Message != "the first-boot report was received after the report window's deadline" {
+			t.Fatalf("%+v", result)
+		}
+	})
+}
+
+// TestHTTPSInstallRetriesAFailedRestore is a restore whose read or PATCH
+// timed out, or whose PATCH applied with its response lost: the undo sends
+// the guarded clear again, so the override never stays armed.
+func TestHTTPSInstallRetriesAFailedRestore(t *testing.T) {
+	for _, fault := range []string{"read", "patch", "patch-applied"} {
+		t.Run(fault, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.bmc.restoreFault = fault
+			result, _ := r.run(t)
+			if r.bmc.restoreFault != "" {
+				t.Fatal("the restore never met its fault")
+			}
+			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed ||
+				result.Message != "the boot settings restore is unverified: the restore was sent and its outcome is unknown" {
+				t.Fatalf("%+v", result)
+			}
+			if !r.restored() {
+				t.Fatal("the override was left armed")
+			}
+			if _, resets := r.bootRequests(); !slices.Equal(resets, []string{"On"}) {
+				t.Fatalf("resets %v", resets)
+			}
+		})
 	}
-	r.bmc.disk = nil
+}
+
+// TestHTTPSInstallResumesAJournaledRestore is a worker stopped after its
+// restore was journaled and before it was sent: the resumed worker sends the
+// guarded clear and finishes the install.
+func TestHTTPSInstallResumesAJournaledRestore(t *testing.T) {
+	r := newInstallRun(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	r.bmc.restoreFault, r.bmc.stop = "stop", cancel
+	if _, err := r.runWith(ctx); err == nil {
+		t.Fatal("a stopped worker stored a result")
+	}
+	if r.restored() {
+		t.Fatal("the restore applied before the stop")
+	}
 	result, _ := r.run(t)
-	if result.Phase != ops.PhaseFailed || result.Message != "the boot endpoint took a first-boot report before the installed OS booted, so no report can prove the install" {
-		t.Fatalf("%+v", result)
+	if result.Phase != ops.PhaseSucceeded || !r.restored() {
+		t.Fatalf("%+v, restored %v", result, r.restored())
+	}
+}
+
+// TestHTTPSInstallVerifiedSurvivesAFailedClose is a verified install whose
+// window will not close: it retries the close and still succeeds, naming the
+// failed close in its evidence when every attempt fails.
+func TestHTTPSInstallVerifiedSurvivesAFailedClose(t *testing.T) {
+	for failures, want := range map[int]string{1: stepInstallClose, closeAttempts: closeFailedStep} {
+		t.Run(want, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.bmc.disk = func(l *installLab) {
+				firstBootReport(nil)(l)
+				l.endpoint.mu.Lock()
+				l.endpoint.closeFailures = failures
+				l.endpoint.mu.Unlock()
+			}
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded {
+				t.Fatalf("%+v", result)
+			}
+			if !slices.ContainsFunc(evidence.Steps, func(step ops.StepEvidence) bool { return step.Name == want }) {
+				t.Fatalf("steps %+v", evidence.Steps)
+			}
+			if records, _ := r.runner.Store.Records(installWindowRecord); len(records) != 0 {
+				t.Fatal("the report token outlived the install")
+			}
+		})
 	}
 }
 
