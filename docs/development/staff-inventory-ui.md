@@ -2116,3 +2116,7 @@ layout and scrollable Datum tables; visual layout remains unverified in a browse
 
 Consumer/shared API code is unchanged by this provider-only presentation
 change.
+
+## Observed network port traffic
+
+The provider plugin reads the staff portal's same-origin `POST /api/metrics` for a readable Device with recorded network ports. Its component table and port details show switch-side RX/TX bits per second, never inferred peer traffic or link status. One query per Device refreshes every minute; the UI computes counter deltas over up to five minutes, allowing for resets. A reading older than five minutes is stale; if no samples remain in the ten-minute lookback it is not reported. Samples must match a unique Device info source and current UID at their observation times. The inventory read gate is not server-side metrics RBAC: the host authorizes staff access. Fixture mode does not call the live endpoint. This is plugin behavior, not evidence that any portal deployment has picked up the build.

@@ -1,5 +1,5 @@
 import { createEvent, fireEvent, render, screen, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, useLocation } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { CableEndpoint, Device, PhysicalComponent, PhysicalRecord } from '../../../shared/fleet-api';
@@ -50,6 +50,31 @@ const tile = (name: RegExp) => within(grid()).getByRole('button', { name });
 const card = () => screen.getByRole('dialog');
 const table = () => screen.getByRole('table', { name: /^Components/ });
 const tableRows = () => within(table()).getAllByRole('row').slice(1);
+
+it('shows scoped staff metrics on the measured component and its port card', async () => {
+  const target = { ...leaf, metadata: { ...leaf.metadata, uid: 'synthetic-switch' } };
+  const now = Math.floor(Date.now() / 1000);
+  const series = (family: string, labels: Record<string, string>, values: string[]) => ({
+    metric: { __name__: `fleet_network_${family}`, site: 'example', cluster: 'staging-example', device: 'example-switch', ...labels },
+    values: [[now - 60, values[0]], [now, values[1]]],
+  });
+  const fetchMetrics = vi.fn().mockResolvedValue(Response.json({ data: { status: 'success', data: { resultType: 'matrix', result: [
+    series('receive_bytes_total', { component_id: 'swp1' }, ['100', '160']),
+    series('transmit_bytes_total', { component_id: 'swp1' }, ['100', '100']),
+    series('device_info', { device_uid: target.metadata.uid }, ['1', '1']),
+  ] } } }));
+  vi.stubGlobal('fetch', fetchMetrics);
+  const client = new QueryClient();
+  try {
+    render(<QueryClientProvider client={client}><MemoryRouter><DeviceConnections device={target} inventory={data(undefined, [target])} href={inventoryHref} /></MemoryRouter></QueryClientProvider>);
+    expect(await within(table()).findByText(/RX 8 b\/s · TX 0 b\/s/)).toBeInTheDocument();
+    expect(within(table()).getByText('Not reported')).toBeInTheDocument();
+    expect(fetchMetrics.mock.calls[0][0]).toBe('/api/metrics');
+    expect(JSON.parse(fetchMetrics.mock.calls[0][1].body).query).toContain('resource_namespace="default",resource_name="leaf-01"');
+    fireEvent.click(tile(/swp1/i));
+    expect(within(card()).getByText(/RX 8 b\/s · TX 0 b\/s/)).toBeInTheDocument();
+  } finally { client.clear(); vi.unstubAllGlobals(); }
+});
 const cells = (row: HTMLElement) => within(row).getAllByRole('cell');
 const accessibleNames = (root: HTMLElement) => [...root.querySelectorAll('[aria-label]')].map(item => item.getAttribute('aria-label')).join('\n');
 // Tooltips are visible on hover, so they follow the same rules as text.

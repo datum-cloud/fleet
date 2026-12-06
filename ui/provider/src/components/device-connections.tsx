@@ -6,6 +6,10 @@
 // docs/development/staff-inventory-ui.md.
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@datum-cloud/datum-ui/table';
 import { useId, useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useInventoryRead } from '../lib/inventory-read';
+import { inInventoryNamespace } from '../lib/inventory-namespace';
+import { portTraffic, readTraffic } from '../lib/network-traffic';
 import { Link } from 'react-router';
 import type { ChassisFace, Device, PhysicalComponent, RackFace } from '../../../shared/fleet-api';
 import type { Inventory } from '../inventory';
@@ -153,7 +157,9 @@ function StateCell({ row }: { row: ComponentRow }) {
  * tooltips (and accessible text), not columns. With Cables denied, only the
  * components are listed: no state and no peer.
  */
-function ComponentTable({ rows, cablesDenied, namespace, href, names, highlight, describedBy }: { rows: ComponentRow[]; cablesDenied: boolean; namespace?: string; href: Href; names: ViewNames; highlight: ComponentHighlight; describedBy: string }) {
+type Traffic = (component: string) => string | undefined;
+
+function ComponentTable({ rows, cablesDenied, namespace, href, names, highlight, describedBy, traffic }: { rows: ComponentRow[]; cablesDenied: boolean; namespace?: string; href: Href; names: ViewNames; highlight: ComponentHighlight; describedBy: string; traffic?: Traffic }) {
   const serials = rows.some(row => row.serial);
   const tags = rows.some(row => row.assetTag);
   const macs = rows.some(row => row.mac);
@@ -169,6 +175,7 @@ function ComponentTable({ rows, cablesDenied, namespace, href, names, highlight,
             {!cablesDenied && <><TableHead>State</TableHead><TableHead>Connected to</TableHead></>}
             {macs && <TableHead>MAC address</TableHead>}
             {serials && <TableHead>Serial</TableHead>}
+            {traffic && <TableHead>Port traffic</TableHead>}
             {tags && <TableHead>Asset tag</TableHead>}
           </TableRow>
         </TableHeader>
@@ -199,6 +206,7 @@ function ComponentTable({ rows, cablesDenied, namespace, href, names, highlight,
               </>}
               {macs && <TableCell className="inventory-numeric">{row.macNote ? <span data-tone="warning" title={row.macNote}>{row.mac}<span className="inventory-visually-hidden">. Check: {row.macNote}</span></span> : row.mac}</TableCell>}
               {serials && <TableCell className="inventory-numeric">{row.serial}</TableCell>}
+              {traffic && <TableCell>{row.type === 'NetworkPort' && !row.unmatched ? traffic(row.id) : undefined}</TableCell>}
               {tags && <TableCell className="inventory-numeric">{row.assetTag}</TableCell>}
             </TableRow>
           ))}
@@ -208,7 +216,30 @@ function ComponentTable({ rows, cablesDenied, namespace, href, names, highlight,
   );
 }
 
-export function DeviceConnections({ device, inventory, href }: { device: Device; inventory: Inventory; href: Href }) {
+type DeviceProps = { device: Device; inventory: Inventory; href: Href };
+
+export function DeviceConnections(props: DeviceProps) {
+  const { device, inventory } = props;
+  const readable = !inventory.issues?.Device && (inventory.unboundDevices.includes(device) || inventory.slots.some(slot => slot.devices.includes(device)));
+  if (import.meta.env.VITE_FLEET_FIXTURES !== 'true' && readable && inInventoryNamespace(device) && device.metadata.uid && device.spec.components?.some(component => component.type === 'NetworkPort')) {
+    return <DeviceTraffic {...props} uid={device.metadata.uid} />;
+  }
+  return <ConnectionsView {...props} />;
+}
+
+function DeviceTraffic({ uid, ...props }: DeviceProps & { uid: string }) {
+  const { name, namespace } = props.device.metadata;
+  const read = useInventoryRead(() => readTraffic(namespace!, name, AbortSignal.timeout(15000)));
+  const query = useQuery({ queryKey: ['fleet-port-traffic', namespace, name, uid], queryFn: read, refetchInterval: 60000, retry: false });
+  const traffic: Traffic = id => {
+    if (!props.device.spec.components?.some(component => component.type === 'NetworkPort' && component.id === id)) return undefined;
+    if (query.isError) return query.error.message === 'Not available to you' ? query.error.message : 'Metrics unavailable';
+    return query.data ? portTraffic(query.data, uid, id, Date.now() / 1000) : 'Loading traffic…';
+  };
+  return <ConnectionsView {...props} traffic={traffic} />;
+}
+
+function ConnectionsView({ device, inventory, href, traffic }: DeviceProps & { traffic?: Traffic }) {
   const headingID = useId();
   const summaryID = useId();
   const join = useMemo(() => deviceConnections(device, inventory), [device, inventory]);
@@ -228,7 +259,11 @@ export function DeviceConnections({ device, inventory, href }: { device: Device;
   const title = deviceTitle(device);
   const [highlighted, setHighlighted] = useState<string>();
   const highlight = useMemo<ComponentHighlight>(() => ({ id: highlighted, set: setHighlighted, clear: id => setHighlighted(value => value === id ? undefined : value) }), [highlighted]);
-  const telemetry = usePortTelemetry({ kind: 'Device', namespace: device.metadata.namespace, name: device.metadata.name, label: title }, { cablesDenied });
+  const powerTelemetry = usePortTelemetry({ kind: 'Device', namespace: device.metadata.namespace, name: device.metadata.name, label: title }, { cablesDenied });
+  const telemetry: typeof powerTelemetry = tile => {
+    const words = tile.type === 'NetworkPort' ? traffic?.(tile.componentID) : undefined;
+    return words ? { words, section: <p><strong>Port traffic</strong> · {words}</p>, source: 'Observed at this network port' } : powerTelemetry(tile);
+  };
 
   const picture = drawn
     ? <FaceplateDrawing drawing={drawing} namespace={namespace} href={href} telemetry={telemetry} dense highlight={highlight} />
@@ -248,7 +283,7 @@ export function DeviceConnections({ device, inventory, href }: { device: Device;
           <div className="inventory-component-bar">
             <p id={summaryID} className="inventory-connection-summary">{summary}</p>
           </div>
-          <ComponentTable rows={rows} cablesDenied={cablesDenied} namespace={namespace} href={href} names={names} highlight={highlight} describedBy={summaryID} />
+          <ComponentTable rows={rows} cablesDenied={cablesDenied} namespace={namespace} href={href} names={names} highlight={highlight} describedBy={summaryID} traffic={traffic} />
         </div>
       ) : <p className="inventory-muted">No typed components or Cable terminations are recorded for this Device.</p>}
     </section>
