@@ -33,13 +33,13 @@ it sends anything.
 
 | # | Step | Effect |
 | --- | --- | --- |
-| 1 | `install-record` | Reads only. Records the boot settings, the MACs the window will serve and the endpoint's instance |
-| 2 | `install-window` | Opens the install window at the boot endpoint with a fresh report token |
-| 3 | `install-arm` | One ETag-guarded PATCH: `Once`, `UefiHttp`, `UEFI`, `HttpBootUri` set to the boot URL |
+| 1 | `install-record` | Reads only. Records the boot settings to restore and the MACs the window will serve |
+| 2 | `install-window` | Opens the install window at the boot endpoint with a fresh report token, and keeps the endpoint instance that answered in the window record |
+| 3 | `install-arm` | One ETag-guarded PATCH: `Once`, `UefiHttp`, `UEFI`, `HttpBootUri` set to the boot URL. Its journal entry pins the endpoint instance |
 | 4 | `install-power-on` | `Reset On`, read back for up to 10 seconds, then waits for the installer to report `written` and the server to power off |
 | 5 | `install-restore` | One ETag-guarded PATCH clearing the override and the URI, then reads it cleared twice over a minute |
-| 6 | `disk-power-on` | `Reset On`. The firmware boots the boot entry the installer wrote |
-| 7 | `install-report-verified` | Waits for the first-boot report and verifies it against the admitted inputs |
+| 6 | `disk-power-on` | `Reset On`. The firmware boots the boot entry the installer wrote. A resumed worker counts it sent only if the server is on |
+| 7 | `install-report-verified` | Waits for the first-boot report, received after the disk power on, and verifies it against the admitted inputs |
 | 8 | `install-close` | Closes the window. The site store keeps no token after this |
 
 The server ends powered on, running the installed OS. The evidence also
@@ -76,8 +76,8 @@ reason, when any of these holds:
   the arm;
 - the BMC reports no ETag, or refuses the conditional arm although nothing
   changed, as a BMC with a weak ETag does;
-- the worker starts more than 5 minutes, the staff expiry, after admission
-  with nothing journaled (`Stale`).
+- the worker starts more than 2 minutes, the install's start window, after
+  admission with nothing journaled (`Stale`).
 
 ### Failure, undo and restart
 
@@ -109,15 +109,14 @@ The site store lives in memory. After a site restart the journal is gone:
   unproven. An earlier process may have begun the install. The rerun closes
   the window and clears an override that is still the install's, and never
   powers the server on.
-- If neither survives, a start more than 5 minutes after admission is
+- If neither survives, a start more than 2 minutes after admission is
   refused as `Stale`.
 
-One case remains: the site and the endpoint both restart within 5 minutes of
-admission, after the installer powered the server off and the restore
-cleared the override, before the result was published. The rerun then finds
-a server that looks untouched and installs again. On real hardware the
-install cannot reach the restore within 5 minutes. A site store that
-survives a restart would close this.
+One case remains. If the site and the endpoint both restart inside the
+2-minute start window, after the installer finished and the restore ran, the
+rerun finds a server that looks untouched and installs again. This is not
+expected on real hardware, where writing the image takes longer than 2
+minutes. A site store that survives a restart would close it.
 
 The site Deployment uses `Recreate`, so any change to it restarts the site
 and drops its journal. Roll it while no install runs.
@@ -219,12 +218,11 @@ cover:
   window passing with the config not received or consumed, the endpoint
   restarting, each report mismatch and the deadline.
 
-The lab BMC's UEFI mode has its own self-test:
+The lab BMC's self-tests, BIOS and UEFI mode, run without the BMC image, and
+CI runs them:
 
 ```sh
-docker build --build-arg FLEET_LAB_FIRMWARE=uefi \
-  --build-context upstream=<emulator> -f hack/redfish-lab/Containerfile hack/redfish-lab
-docker run --rm --network none --entrypoint python3 <image> /opt/fleet-lab/test_adapter_uefi.py
+./hack/redfish-lab/self-test.sh
 ```
 
 ## Simulated acceptance: `https-install`
