@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -50,8 +53,12 @@ type fakeEndpoint struct {
 	// dropOpen applies the open and then answers with an error, as a lost
 	// response would.
 	dropOpen bool
-	// afterOpen runs after an open the endpoint applied.
+	// afterOpen runs after an open the endpoint applied, answered or not.
 	afterOpen func()
+	// windowErr is what a window read answers instead of the window.
+	windowErr error
+	// closeFailures is how many closes fail before one applies.
+	closeFailures int
 }
 
 func newFakeEndpoint() *fakeEndpoint {
@@ -68,38 +75,38 @@ func (e *fakeEndpoint) LoaderDigest(context.Context) (string, error) {
 }
 
 func (e *fakeEndpoint) OpenWindow(ctx context.Context, key string, request httpsboot.OpenRequest) (httpsboot.WindowStatus, error) {
-	status, err := e.open(key, request)
-	if err == nil && e.afterOpen != nil {
+	status, applied, err := e.open(key, request)
+	if applied && e.afterOpen != nil {
 		e.afterOpen()
 	}
 	return status, err
 }
 
-func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboot.WindowStatus, error) {
+func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboot.WindowStatus, bool, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.opens++
 	if e.openErr != nil {
-		return httpsboot.WindowStatus{}, e.openErr
+		return httpsboot.WindowStatus{}, false, e.openErr
 	}
 	if err := request.Validate(key); err != nil {
-		return httpsboot.WindowStatus{}, httpsboot.ErrWindowInvalid
+		return httpsboot.WindowStatus{}, false, httpsboot.ErrWindowInvalid
 	}
 	if request.InstallerDigest != e.installer {
-		return httpsboot.WindowStatus{}, httpsboot.ErrWindowConflict
+		return httpsboot.WindowStatus{}, false, httpsboot.ErrWindowConflict
 	}
 	if existing, ok := e.requests[key]; ok {
 		if existing.Config.Report.Token != request.Config.Report.Token || existing.Fence != request.Fence {
-			return httpsboot.WindowStatus{}, httpsboot.ErrWindowConflict
+			return httpsboot.WindowStatus{}, false, httpsboot.ErrWindowConflict
 		}
-		return *e.windows[key], nil
+		return *e.windows[key], true, nil
 	}
 	e.requests[key] = request
 	e.windows[key] = &httpsboot.WindowStatus{Instance: e.instance, Operation: request.Operation, Fence: request.Fence, FetchOpen: true, ReportOpen: true}
 	if e.dropOpen {
-		return httpsboot.WindowStatus{}, errors.New("connection reset")
+		return httpsboot.WindowStatus{}, true, errors.New("connection reset")
 	}
-	return *e.windows[key], nil
+	return *e.windows[key], true, nil
 }
 
 func (e *fakeEndpoint) Window(_ context.Context, key string) (httpsboot.WindowStatus, bool, error) {
@@ -107,6 +114,9 @@ func (e *fakeEndpoint) Window(_ context.Context, key string) (httpsboot.WindowSt
 	defer e.mu.Unlock()
 	if e.unreachable {
 		return httpsboot.WindowStatus{}, false, errors.New("unreachable")
+	}
+	if e.windowErr != nil {
+		return httpsboot.WindowStatus{}, false, e.windowErr
 	}
 	status, ok := e.windows[key]
 	if !ok {
@@ -124,6 +134,10 @@ func (e *fakeEndpoint) CloseWindow(_ context.Context, key string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.closes++
+	if e.closeFailures > 0 {
+		e.closeFailures--
+		return errors.New("connection reset")
+	}
 	if status, ok := e.windows[key]; ok {
 		status.Closed, status.FetchOpen, status.ReportOpen = true, false, false
 	}
@@ -143,6 +157,17 @@ func (e *fakeEndpoint) restart() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.instance, e.windows, e.requests = e.instance+"-restarted", map[string]*httpsboot.WindowStatus{}, map[string]httpsboot.OpenRequest{}
+}
+
+// reinstance gives the endpoint a new instance that still answers for its
+// windows, as a tampered or misbehaving endpoint might.
+func (e *fakeEndpoint) reinstance() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.instance += "-other"
+	for _, status := range e.windows {
+		status.Instance = e.instance
+	}
 }
 
 func (e *fakeEndpoint) counts() (opens, closes int) {
@@ -171,6 +196,15 @@ type installLab struct {
 	// power on, as some BMCs do.
 	powerLag time.Duration
 	offUntil time.Time
+	// powerState, when set, replaces the PowerState the System reports.
+	powerState *string
+	// restoreFault fails the restore once, after it is journaled: "read"
+	// times out its read, "patch" times out its PATCH unapplied,
+	// "patch-applied" applies the PATCH and loses the response, and "stop"
+	// stops the worker from outside at its read.
+	restoreFault string
+	stop         func()
+	restoring    func() bool
 	// etag moves the System's ETag: "header" serves it only as the ETag
 	// header, "weak" serves a weak ETag that, like a strict BMC, never
 	// matches an If-Match.
@@ -181,8 +215,30 @@ const systemPath = "/redfish/v1/Systems/A"
 
 func (l *installLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimSuffix(r.URL.Path, "/")
+	if fault := l.restoreFault; fault != "" && path == systemPath && l.restoring() {
+		switch {
+		case r.Method == http.MethodGet && (fault == "read" || fault == "stop"):
+			l.restoreFault = ""
+			if fault == "stop" {
+				l.stop()
+				l.diagBMC.ServeHTTP(w, r)
+				return
+			}
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		case r.Method == http.MethodPatch && fault == "patch":
+			l.restoreFault = ""
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		case r.Method == http.MethodPatch && fault == "patch-applied":
+			l.restoreFault = ""
+			l.diagBMC.ServeHTTP(httptest.NewRecorder(), r)
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		}
+	}
 	switch {
-	case r.Method == http.MethodGet && path == systemPath && (l.powerLag > 0 || l.etag != ""):
+	case r.Method == http.MethodGet && path == systemPath && (l.powerLag > 0 || l.etag != "" || l.powerState != nil):
 		l.serveSystem(w, r)
 		return
 	case r.Method == http.MethodPatch && path == systemPath && l.etag == "weak":
@@ -236,6 +292,9 @@ func (l *installLab) serveSystem(w http.ResponseWriter, r *http.Request) {
 	l.diagBMC.mu.Lock()
 	if time.Now().Before(l.offUntil) {
 		doc["PowerState"] = "Off"
+	}
+	if l.powerState != nil {
+		doc["PowerState"] = *l.powerState
 	}
 	l.diagBMC.mu.Unlock()
 	if tag, ok := doc["@odata.etag"].(string); ok {
@@ -328,7 +387,17 @@ func newInstallRun(t *testing.T) *installRun {
 	work := assignment(diag.lab, "DeviceInstallation", "staff", 1, spec)
 	work.Snapshot.Extra = map[string]string{custody.ExtraDeliveryMethod: string(ops.DeliveryNetworkBoot)}
 	bmc.key = httpsboot.WindowKey(work.Key())
-	return &installRun{bmc: bmc, endpoint: endpoint, runner: r, worker: worker, spec: spec, work: work}
+	run := &installRun{bmc: bmc, endpoint: endpoint, runner: r, worker: worker, spec: spec, work: work}
+	bmc.restoring = func() bool {
+		entries, _ := run.runner.Store.Journal(device)
+		for _, entry := range entries {
+			if entry.Step == stepInstallRestore && entry.State == site.StepIntended {
+				return true
+			}
+		}
+		return false
+	}
+	return run
 }
 
 func (r *installRun) reassign(t *testing.T, spec ops.DeviceInstallationSpec) {
@@ -668,7 +737,7 @@ func TestHTTPSInstallFailuresUndoWithoutPower(t *testing.T) {
 			case "restore-rejected":
 				r.bmc.rejectRestore = true
 				wantResets, wantRestored = []string{"On"}, false
-				wantMessage = "the boot settings restore is unverified: the BMC rejected the restore; the override may still be armed"
+				wantMessage = "the boot settings restore is unverified: the BMC rejected the restore; the boot override could not be shown cleared and may still be armed"
 			case "no-report":
 				r.bmc.disk = func(l *installLab) {
 					l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) { s.ReportOpen = false })
@@ -778,11 +847,11 @@ func (r *installRun) armed() bool {
 	return r.bmc.enabled == "Once" && r.bmc.target == "UefiHttp"
 }
 
-// TestHTTPSInstallRefusesAFreshStartAfterTheStaffExpiry is a site stopped
+// TestHTTPSInstallRefusesAFreshStartAfterTheStartWindow is a site stopped
 // after the restore, with the server off and its boot settings cleared, whose
 // process and boot endpoint then both restart. Neither the journal nor the
 // window survives, so only the late start shows the install may have run.
-func TestHTTPSInstallRefusesAFreshStartAfterTheStaffExpiry(t *testing.T) {
+func TestHTTPSInstallRefusesAFreshStartAfterTheStartWindow(t *testing.T) {
 	r := newInstallRun(t)
 	r.work.Deadline = time.Now().Add(time.Hour)
 	r.stopAfterPatch(t, "Disabled")
@@ -793,7 +862,7 @@ func TestHTTPSInstallRefusesAFreshStartAfterTheStaffExpiry(t *testing.T) {
 	opensBefore, _ := r.endpoint.counts()
 	r.endpoint.restart()
 	r.restartSite()
-	r.runner.Now = func() time.Time { return r.work.AdmittedAt.Add(custody.DefaultStaffExpiry + time.Second) }
+	r.runner.Now = func() time.Time { return r.work.AdmittedAt.Add(HTTPSInstallStartBy + time.Second) }
 	result, _ := r.run(t)
 	if result.Phase != ops.PhaseFailed || result.Reason != site.ReasonStale {
 		t.Fatalf("%+v", result)
@@ -1105,7 +1174,7 @@ func TestHTTPSInstallWindowBounds(t *testing.T) {
 // install windows: the open is refused before any effect.
 func TestHTTPSInstallEndpointWithInstallsOff(t *testing.T) {
 	r := newInstallRun(t)
-	r.endpoint.openErr = errors.Join(errors.New("open"), errors.New(errInstallsOffText))
+	r.endpoint.openErr = installsOffError(t)
 	result, _ := r.run(t)
 	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonMediaWindowRefused || result.Message != "the boot endpoint serves no install windows" {
 		t.Fatalf("%+v", result)
@@ -1139,4 +1208,226 @@ func TestHTTPSInstallIgnoresRejectedReports(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestHTTPSInstallResumedDiskPowerOnNeedsThePowerOn is a worker stopped while
+// its disk power on was in flight, with a report already at the endpoint and
+// the server not reported On. Only a reported On proves the disk boot; an
+// empty or Unknown state proves nothing.
+func TestHTTPSInstallResumedDiskPowerOnNeedsThePowerOn(t *testing.T) {
+	for _, state := range []string{"Off", "", "Unknown"} {
+		t.Run("state="+state, func(t *testing.T) {
+			r := newInstallRun(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			powerOns := 0
+			r.bmc.onPower = func() {
+				if powerOns++; powerOns == 2 {
+					cancel()
+				}
+			}
+			r.bmc.disk = nil
+			if _, err := r.runWith(ctx); err == nil {
+				t.Fatal("a stopped worker stored a result")
+			}
+			r.bmc.onPower = nil
+			r.bmc.powerOff()
+			firstBootReport(nil)(r.bmc)
+			reported := state
+			r.bmc.diagBMC.mu.Lock()
+			r.bmc.powerState = &reported
+			r.bmc.diagBMC.mu.Unlock()
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || !strings.HasPrefix(result.Message, "the power on was sent and was not observed") {
+				t.Fatalf("%+v", result)
+			}
+			if _, resets := r.bootRequests(); !slices.Equal(resets, []string{"On", "On"}) {
+				t.Fatalf("resets %v", resets)
+			}
+			if status, _ := r.endpoint.window(r.bmc.key); !status.Closed {
+				t.Fatal("the window was left open")
+			}
+		})
+	}
+}
+
+// TestHTTPSInstallReportClockChecks compares the endpoint's report time only
+// with the report deadline, allowing custody's clock skew: an endpoint clock
+// behind the site's passes, and a report stamped past the deadline fails.
+func TestHTTPSInstallReportClockChecks(t *testing.T) {
+	t.Run("endpoint-clock-behind", func(t *testing.T) {
+		r := newInstallRun(t)
+		r.bmc.disk = firstBootReport(func(report *httpsboot.ReceivedReport) { report.ReceivedAt = r.work.AdmittedAt.Truncate(time.Second) })
+		if result, _ := r.run(t); result.Phase != ops.PhaseSucceeded {
+			t.Fatalf("%+v", result)
+		}
+	})
+	t.Run("past-the-deadline", func(t *testing.T) {
+		r := newInstallRun(t)
+		r.bmc.disk = firstBootReport(func(report *httpsboot.ReceivedReport) {
+			report.ReceivedAt = time.Now().Add(custody.ServiceInstallationDeadline + custody.FirstBootClockSkew + time.Minute)
+		})
+		result, _ := r.run(t)
+		if result.Phase != ops.PhaseFailed || result.Message != "the first-boot report was received after the report window's deadline" {
+			t.Fatalf("%+v", result)
+		}
+	})
+}
+
+// TestHTTPSInstallRetriesAFailedRestore is a restore whose read or PATCH
+// timed out, or whose PATCH applied with its response lost: the undo sends
+// the guarded clear again, so the override never stays armed.
+func TestHTTPSInstallRetriesAFailedRestore(t *testing.T) {
+	for _, fault := range []string{"read", "patch", "patch-applied"} {
+		t.Run(fault, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.bmc.restoreFault = fault
+			result, _ := r.run(t)
+			if r.bmc.restoreFault != "" {
+				t.Fatal("the restore never met its fault")
+			}
+			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed ||
+				result.Message != "the boot settings restore is unverified: the restore was sent and its outcome is unknown" {
+				t.Fatalf("%+v", result)
+			}
+			if !r.restored() {
+				t.Fatal("the override was left armed")
+			}
+			if _, resets := r.bootRequests(); !slices.Equal(resets, []string{"On"}) {
+				t.Fatalf("resets %v", resets)
+			}
+		})
+	}
+}
+
+// TestHTTPSInstallResumesAJournaledRestore is a worker stopped after its
+// restore was journaled and before it was sent: the resumed worker sends the
+// guarded clear and finishes the install.
+func TestHTTPSInstallResumesAJournaledRestore(t *testing.T) {
+	r := newInstallRun(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	r.bmc.restoreFault, r.bmc.stop = "stop", cancel
+	if _, err := r.runWith(ctx); err == nil {
+		t.Fatal("a stopped worker stored a result")
+	}
+	if r.restored() {
+		t.Fatal("the restore applied before the stop")
+	}
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || !r.restored() {
+		t.Fatalf("%+v, restored %v", result, r.restored())
+	}
+}
+
+// TestHTTPSInstallVerifiedSurvivesAFailedClose is a verified install whose
+// window will not close: it retries the close and still succeeds, naming the
+// failed close in its evidence when every attempt fails.
+func TestHTTPSInstallVerifiedSurvivesAFailedClose(t *testing.T) {
+	for failures, want := range map[int]string{1: stepInstallClose, closeAttempts: closeFailedStep} {
+		t.Run(want, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.bmc.disk = func(l *installLab) {
+				firstBootReport(nil)(l)
+				l.endpoint.mu.Lock()
+				l.endpoint.closeFailures = failures
+				l.endpoint.mu.Unlock()
+			}
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded {
+				t.Fatalf("%+v", result)
+			}
+			if !slices.ContainsFunc(evidence.Steps, func(step ops.StepEvidence) bool { return step.Name == want }) {
+				t.Fatalf("steps %+v", evidence.Steps)
+			}
+			if records, _ := r.runner.Store.Records(installWindowRecord); len(records) != 0 {
+				t.Fatal("the report token outlived the install")
+			}
+		})
+	}
+}
+
+// TestHTTPSInstallResumedWindowReadErrorUndoes is a worker stopped while its
+// window open was in flight. On resume the endpoint answers the window read
+// with a refusal, which says nothing about the open, so the run is unproven
+// and closes the window that may be open.
+func TestHTTPSInstallResumedWindowReadErrorUndoes(t *testing.T) {
+	for name, readErr := range map[string]error{
+		"denied":       httpsboot.ErrWindowDenied,
+		"installs-off": installsOffError(t),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			r.endpoint.dropOpen, r.endpoint.afterOpen = true, cancel
+			if _, err := r.runWith(ctx); err == nil {
+				t.Fatal("a stopped worker stored a result")
+			}
+			r.endpoint.dropOpen, r.endpoint.afterOpen, r.endpoint.windowErr = false, nil, readErr
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed {
+				t.Fatalf("%+v", result)
+			}
+			r.endpoint.windowErr = nil
+			if status, found := r.endpoint.window(r.bmc.key); !found || !status.Closed {
+				t.Fatal("the window that may be open was left open")
+			}
+			if patches, resets := r.bootRequests(); len(patches) != 0 || len(resets) != 0 {
+				t.Fatal("an effect was sent")
+			}
+		})
+	}
+}
+
+// TestHTTPSInstallChecksTheWindowBeforeTheDiskPowerOn tampers with the
+// window after the installer finished: a closed report window, or an
+// endpoint instance that changed but still answers for the window, stops the
+// disk power on.
+func TestHTTPSInstallChecksTheWindowBeforeTheDiskPowerOn(t *testing.T) {
+	for scenario, want := range map[string]string{
+		"report-window-ended": "the install window's report window ended before disk-power-on; it was not sent",
+		"instance-changed":    "the boot endpoint restarted or lost the install window; the install's outcome is unknown",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.Settle = 100 * time.Millisecond
+			r.bmc.afterPatch = func(_ *diagBMC, enabled string) {
+				if enabled != "Disabled" {
+					return
+				}
+				if scenario == "instance-changed" {
+					go r.endpoint.reinstance()
+					return
+				}
+				go r.endpoint.change(r.bmc.key, func(s *httpsboot.WindowStatus) { s.ReportOpen = false })
+			}
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || result.Message != want {
+				t.Fatalf("%+v", result)
+			}
+			if _, resets := r.bootRequests(); !slices.Equal(resets, []string{"On"}) {
+				t.Fatalf("resets %v", resets)
+			}
+		})
+	}
+}
+
+// installsOffError is what the boot endpoint's evidence client returns when
+// the endpoint answers 501 because installs are off.
+func installsOffError(t *testing.T) error {
+	t.Helper()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotImplemented) }))
+	t.Cleanup(server.Close)
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte(strings.Repeat("t", httpsboot.MinTokenLength)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	client, err := httpsboot.NewEvidenceClient(server.URL, netip.MustParseAddr("127.0.0.1"), root, token, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = client.Window(context.Background(), "0123456789abcdef")
+	if !errors.Is(err, httpsboot.ErrInstallsOff) {
+		t.Fatalf("the client answered %v", err)
+	}
+	return err
 }

@@ -107,6 +107,11 @@ func TestHardwareHTTPSInstallConfig(t *testing.T) {
 		t.Fatalf("no HTTPS environment = %+v, %v", install, err)
 	}
 	good := installEnv(t)
+	if install, err := hardwareHTTPSInstall(lookup(good)); err != nil || install == nil {
+		t.Fatalf("with the evidence client = %+v, %v", install, err)
+	} else if _, ok := install.Endpoint.(*httpsboot.EvidenceClient); !ok {
+		t.Fatalf("the site's endpoint is %T, not the evidence client", install.Endpoint)
+	}
 	withWindowClient(t)
 	install, err := hardwareHTTPSInstall(lookup(good))
 	if err != nil || install == nil || install.BootURL.URL != good["FLEET_HTTPS_BOOT_URL"] || install.InstallerDigest != good["FLEET_HTTPS_INSTALL_INSTALLER_DIGEST"] ||

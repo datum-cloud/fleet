@@ -101,8 +101,12 @@ func checkEvidenceToken(path string) error {
 	return nil
 }
 
-// newInstallEndpoint is the boot endpoint's evidence client, pinned to the
-// boot root and the boot address and authenticated by the token file.
+// newInstallEndpoint builds the boot endpoint's evidence client, pinned to
+// the boot root and the boot address and authenticated by the token file.
 var newInstallEndpoint = func(origin string, identity netip.Addr, rootPEM []byte, tokenFile string) (redfishwork.InstallEndpoint, error) {
-	return httpsboot.NewEvidenceClient(origin, identity, rootPEM, tokenFile, 15*time.Second)
+	client, err := httpsboot.NewEvidenceClient(origin, identity, rootPEM, tokenFile, 15*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	return client, nil
 }

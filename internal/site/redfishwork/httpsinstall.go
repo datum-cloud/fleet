@@ -87,13 +87,15 @@ var installEvidenceSteps = HTTPSInstallSteps[1:]
 // as not observed. Some BMCs report the new power state seconds late.
 const powerOnObserve = 10 * time.Second
 
-// StartBy refuses, as stale, a worker that has journaled nothing and starts
-// more than the staff expiry after admission. A staff operation waits at
-// most that long for admission, so a fresh start inside it is one staff just
-// asked for. A fresh start after it is a site that restarted and lost the
-// journal of an install it may have begun, and repeating that install is
-// never safe.
-func (HTTPSInstall) StartBy() time.Duration { return custody.DefaultStaffExpiry }
+// HTTPSInstallStartBy is how soon after admission an install that has
+// journaled nothing must start, the same bound power operations use. The
+// coordinator dispatches an admitted install at once, so a fresh start later
+// than this is a site process that restarted and may have lost the journal
+// of an install it began. Repeating that install is never safe, so the
+// worker refuses it as stale and a new admission is needed.
+const HTTPSInstallStartBy = 2 * time.Minute
+
+func (HTTPSInstall) StartBy() time.Duration { return HTTPSInstallStartBy }
 
 func (k HTTPSInstall) now() time.Time {
 	if k.Now != nil {
@@ -267,21 +269,47 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 		windowRefused = errors.As(err, &refusal)
 		return nil, err
 	}
+	var closeFailedAt time.Time
 	if !closed {
 		if err := k.install(ctx, work, plan, record, window); err != nil {
 			return nil, err
 		}
-		if err := work.Step(ctx, k.closeStep(plan)); err != nil {
-			return nil, unproven("the install window could not be closed", err)
+		// The install is verified from here on: a window that will not close
+		// expires on its own and does not make the install fail.
+		if err := k.closeVerified(ctx, work, plan); err != nil {
+			if ctx.Err() != nil && !site.DeadlinePassed(ctx) {
+				return nil, err
+			}
+			closeFailedAt = k.now()
 		}
 	}
 	if err := work.Store().DeleteRecord(work.Device, installWindowRecord, work.Key()); err != nil {
 		return nil, err
 	}
-	return k.evidence(work)
+	return k.evidence(work, closeFailedAt)
 }
 
-func (k HTTPSInstall) evidence(work *site.Work) (any, error) {
+// closeAttempts is how often a verified install tries to close its window.
+const closeAttempts = 3
+
+func (k HTTPSInstall) closeVerified(ctx context.Context, work *site.Work, plan installPlan) error {
+	var err error
+	for attempt := 1; attempt <= closeAttempts; attempt++ {
+		if err = work.Step(ctx, k.closeStep(plan)); err == nil || ctx.Err() != nil || attempt == closeAttempts {
+			return err
+		}
+		if err := sleep(ctx, k.poll()); err != nil {
+			return err
+		}
+	}
+	return err
+}
+
+// closeFailedStep is the evidence step of a verified install whose window
+// would not close.
+const closeFailedStep = "install-close failed; the window expires on its own"
+
+func (k HTTPSInstall) evidence(work *site.Work, closeFailedAt time.Time) (any, error) {
 	entry, verified, err := journalEntry(work, stepReportVerified)
 	if err != nil {
 		return nil, err
@@ -293,6 +321,10 @@ func (k HTTPSInstall) evidence(work *site.Work) (any, error) {
 	evidence := ops.InstallationEvidence{FirstBoot: &first}
 	for _, name := range installEvidenceSteps {
 		at, ok := work.JournaledAt(name)
+		if !ok && name == stepInstallClose && !closeFailedAt.IsZero() {
+			evidence.Steps = append(evidence.Steps, ops.StepEvidence{Name: closeFailedStep, CompletedAt: metaNow(closeFailedAt)})
+			continue
+		}
 		if !ok {
 			return nil, &site.Cause{Message: "the install journal is incomplete"}
 		}
@@ -488,7 +520,7 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 		Send: func(ctx context.Context) error {
 			status, err := k.Endpoint.OpenWindow(ctx, plan.key, window.Request)
 			if err != nil {
-				return err
+				return openError{err}
 			}
 			return keep(status)
 		},
@@ -499,20 +531,28 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 			}
 			return true, keep(status)
 		}})
-	var message string
-	switch {
-	case err == nil:
+	if err == nil {
 		if window.Instance == "" {
 			return window, false, &site.Cause{Message: "the install window's endpoint instance is not recorded"}
 		}
 		return window, false, nil
+	}
+	// Only the open's own answer shows the endpoint changed nothing. A read
+	// that fails while a resumed worker observes an earlier open proves
+	// nothing about that open.
+	var opened openError
+	if !errors.As(err, &opened) {
+		return window, false, unproven("the install window was requested and its outcome is unknown", err)
+	}
+	var message string
+	switch err := opened.err; {
 	case errors.Is(err, httpsboot.ErrWindowConflict):
 		message = "the boot endpoint refused the install window: another window holds the key, source or Device, it serves another installer, or it has no room"
 	case errors.Is(err, httpsboot.ErrWindowDenied):
 		message = "the boot endpoint refused the site's token or address for the install window"
 	case errors.Is(err, httpsboot.ErrWindowInvalid):
 		message = "the boot endpoint found the install window request invalid"
-	case installsOff(err):
+	case errors.Is(err, httpsboot.ErrInstallsOff):
 		message = "the boot endpoint serves no install windows"
 	default:
 		return window, false, unproven("the install window was requested and its outcome is unknown", err)
@@ -524,20 +564,11 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 	return window, false, &custody.Refusal{Reason: custody.ReasonMediaWindowRefused, Message: message}
 }
 
-// errInstallsOffText is the boot endpoint client's error for an endpoint
-// with installs off, which answers 501 to a window open before any effect.
-const errInstallsOffText = "httpsboot: the endpoint serves no install windows"
+// openError is the boot endpoint's answer to the window open itself.
+type openError struct{ err error }
 
-func installsOff(err error) bool {
-	switch wrapped := err.(type) {
-	case nil:
-		return false
-	case interface{ Unwrap() []error }:
-		return slices.ContainsFunc(wrapped.Unwrap(), installsOff)
-	default:
-		return err.Error() == errInstallsOffText || installsOff(errors.Unwrap(err))
-	}
-}
+func (e openError) Error() string { return e.err.Error() }
+func (e openError) Unwrap() error { return e.err }
 
 // install arms the one-time HTTPS boot, powers the server on into the
 // installer, waits for the disk written and the server off, restores the
@@ -684,8 +715,9 @@ type installPowerPayload struct {
 
 // powerOn confirms the window, sends one power on and reads it back for up
 // to powerOnObserve. After a lost response it is observed, never sent again:
-// power not off, a consumed override or a delivery from the window shows the
-// boot began.
+// power reported On, or for the installer a consumed override or a delivery
+// from the window, shows the boot began. An empty or Unknown power state
+// proves nothing.
 func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string, plan installPlan, window installWindow, restored redfish.BootSettings) error {
 	connection := conn(work)
 	payload := installPowerPayload{SentAt: k.now().UTC(), BootNext: restored.BootNext, BootOrder: restored.BootOrder}
@@ -700,7 +732,7 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 		return err
 	}
 	began := func(power redfish.Power) bool {
-		return power.State != "Off" || (name == stepInstallPowerOn && power.OverrideEnabled != "Once")
+		return power.State == "On" || (name == stepInstallPowerOn && power.OverrideEnabled != "Once")
 	}
 	err := work.Step(ctx, site.Step{Name: name, Payload: payload,
 		Send: func(ctx context.Context) error {
@@ -731,15 +763,12 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 			if err != nil {
 				return false, err
 			}
-			if power.State != "Off" {
+			if power.State == "On" {
 				return true, nil
 			}
 			status, found, err := k.Endpoint.Window(ctx, plan.key)
 			if err == nil && found && status.Instance == window.Instance {
 				if name == stepInstallPowerOn && (power.OverrideEnabled != "Once" || status.Served.Script || status.Installer.State != "") {
-					return true, nil
-				}
-				if name == stepDiskPowerOn && status.Report != nil {
 					return true, nil
 				}
 			}
@@ -836,7 +865,7 @@ func (k HTTPSInstall) restore(ctx context.Context, work *site.Work, record insta
 	var status redfish.Status
 	switch {
 	case errors.As(err, &status) && status.Code == http.StatusBadRequest:
-		return redfish.BootSettings{}, &site.Cause{Message: "the BMC rejected the restore; the override may still be armed", Err: err}
+		return redfish.BootSettings{}, &site.Cause{Message: "the BMC rejected the restore", Err: err}
 	case errors.Is(err, redfish.ErrBootChanged), errors.Is(err, redfish.ErrPrecondition):
 		return redfish.BootSettings{}, &site.Cause{Message: "someone else changed the boot settings after the arm; they were left in place and not restored", Err: err}
 	case errors.Is(err, redfish.ErrUnguarded):
@@ -863,10 +892,13 @@ func (k HTTPSInstall) restore(ctx context.Context, work *site.Work, record insta
 }
 
 // restoreStep clears the boot override and URI if they are still this
-// install's own. An empty style is taken from the BMC's model.
+// install's own. An empty style is taken from the BMC's model. It is sent
+// again after a restore that may not have applied: the PATCH is guarded by
+// the ETag of a read that still shows this install's own settings, and a
+// cleared read sends nothing.
 func (k HTTPSInstall) restoreStep(work *site.Work, style redfish.ClearStyle) site.Step {
 	connection, uri := conn(work), k.BootURL.URL
-	return site.Step{Name: stepInstallRestore, Payload: string(style),
+	return site.Step{Name: stepInstallRestore, Payload: string(style), Idempotent: true,
 		Send: func(ctx context.Context) error {
 			settings, err := connection.BMC.BootSettings(ctx, connection.System)
 			if err != nil {
@@ -933,7 +965,10 @@ func sameBootURI(stored, loader string) bool {
 
 // awaitReport waits for the installed OS's first-boot report and verifies it
 // against the admitted install: the server, the target disk, the image, UEFI,
-// from the Device's source and no second report.
+// from the Device's source, received by the report deadline, and no second
+// report. A report taken before the disk power on was sent already failed
+// the window check before it; the two clocks are compared only against the
+// deadline, with custody's first-boot clock skew allowed.
 func (k HTTPSInstall) awaitReport(ctx context.Context, work *site.Work, plan installPlan, window installWindow) (ops.FirstBootEvidence, error) {
 	for {
 		status, read, err := k.readWindow(ctx, work, plan, window)
@@ -942,6 +977,9 @@ func (k HTTPSInstall) awaitReport(ctx context.Context, work *site.Work, plan ins
 		}
 		if read {
 			if report := status.Report; report != nil {
+				if report.ReceivedAt.After(window.Request.ReportExpires.Add(custody.FirstBootClockSkew)) {
+					return ops.FirstBootEvidence{}, &site.Cause{Message: "the first-boot report was received after the report window's deadline"}
+				}
 				if err := status.VerifyReport(plan.expectation(), plan.source.String()); err != nil {
 					return ops.FirstBootEvidence{}, &site.Cause{Message: "the first-boot report does not prove the install: " + strings.TrimPrefix(err.Error(), "httpsboot: ")}
 				}
@@ -963,14 +1001,14 @@ func (k HTTPSInstall) closeStep(plan installPlan) site.Step {
 }
 
 // undo closes the window and, when clearBoot is set because the arm may have
-// applied, and the restore was never requested, clears a boot override that is still this install's. It
-// never changes power and never writes over settings someone else changed.
+// applied, sends the restore again unless it is done, which clears a boot
+// override that is still this install's. It never changes power and never writes over settings someone else changed.
 // It returns cause, saying so when the override or the window could not be
 // shown cleared and closed.
 func (k HTTPSInstall) undo(ctx context.Context, work *site.Work, plan installPlan, record installRecord, clearBoot bool, cause error) error {
 	var unproven []string
-	if _, restoring, _ := journalEntry(work, stepInstallRestore); clearBoot && !restoring {
-		if work.Step(ctx, k.restoreStep(work, record.Style)) != nil {
+	if clearBoot {
+		if err := work.Step(ctx, k.restoreStep(work, record.Style)); err != nil && !errors.Is(err, redfish.ErrBootChanged) {
 			unproven = append(unproven, "the boot override could not be shown cleared and may still be armed")
 		}
 	}
