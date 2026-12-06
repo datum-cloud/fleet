@@ -13,6 +13,7 @@ stage=$(grep -E '^FROM .* AS loader-build$' "$dockerfile")
 [[ $stage == 'FROM --platform=linux/amd64 docker.io/library/debian:'*'@sha256:'*' AS loader-build' ]] || fail "the loader stage is not pinned to linux/amd64 by digest: $stage"
 if grep -nE 'CROSS=|x86-64-linux-gnu|x86_64-linux-gnu-' "$dockerfile"; then fail "the loader build names a cross toolchain"; fi
 grep -q '^ && test "$(dpkg --print-architecture)" = amd64 \\$' "$dockerfile" || fail "the loader stage does not check its own architecture"
+grep -q 'TRUST=/work/root.pem CERT=/work/root.pem' "$dockerfile" || fail "the loader must embed the root it trusts, or a server sending only its leaf cannot be verified"
 
 pe() {
   local file=$1 machine=$2
