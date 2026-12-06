@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"regexp"
@@ -66,11 +67,38 @@ func hardwareHTTPSInstall(getenv func(string) string) (*redfishwork.HTTPSInstall
 	if err != nil {
 		return nil, err
 	}
+	if err := checkEvidenceToken(getenv("FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE")); err != nil {
+		return nil, err
+	}
 	endpoint, err := newInstallEndpoint(getenv("FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN"), bootURL.Addr, root, getenv("FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE"))
 	if err != nil {
 		return nil, err
 	}
 	return &redfishwork.HTTPSInstall{BootURL: bootURL, LoaderDigest: loader, InstallerDigest: installer, RootPEM: string(root), RootSHA256: fingerprint, Endpoint: endpoint}, nil
+}
+
+// evidenceTokenSecret and evidenceTokenKey are the Secret and key the
+// hardware site's Deployment mounts as the evidence token file.
+const (
+	evidenceTokenSecret = "fleet-site-https-boot-token"
+	evidenceTokenKey    = "token"
+	maxEvidenceToken    = 4096
+)
+
+// checkEvidenceToken reads the evidence token once at startup, so a site
+// whose optional token Secret is missing or wrong fails to start instead of
+// failing every install. The client reads the file again per request, so a
+// rotated token takes effect without a restart.
+func checkEvidenceToken(path string) error {
+	token, err := os.ReadFile(path)
+	if err != nil {
+		return errors.New("FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE is unreadable: create key " + evidenceTokenKey + " in Secret " + evidenceTokenSecret)
+	}
+	trimmed := strings.TrimSpace(string(token))
+	if len(trimmed) < httpsboot.MinTokenLength || len(trimmed) > maxEvidenceToken || strings.ContainsAny(trimmed, " \t\r\n") {
+		return fmt.Errorf("key %s of Secret %s must hold one evidence token of %d to %d non-space characters", evidenceTokenKey, evidenceTokenSecret, httpsboot.MinTokenLength, maxEvidenceToken)
+	}
+	return nil
 }
 
 // newInstallEndpoint is where the boot endpoint's window client plugs in:
