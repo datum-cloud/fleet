@@ -86,4 +86,9 @@ apply configmap fleet-site-https-boot \
   --from-literal=FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE=/var/run/fleet/https-boot/token \
   --from-literal=FLEET_HTTPS_INSTALL_INSTALLER_DIGEST="$(cat "$lab/installer/installer-digest")"
 apply configmap fleet-site-https-boot-root --from-file=root.pem="$lab/pki/root.pem"
+image_url=${FLEET_HTTPS_INSTALL_IMAGE_URL:-$(sed -n 's/^url=//p' build/installer/debian-image.pin)}
+apply configmap fleet-lab-image-egress \
+  --from-literal=FLEET_LAB_IMAGE_EGRESS_URL="$image_url" \
+  --from-literal=FLEET_LAB_IMAGE_EGRESS="${FLEET_LAB_IMAGE_EGRESS:-pinned}"
+echo "prepare: lab targets may reach the image mirror for $image_url over TCP 443 (${FLEET_LAB_IMAGE_EGRESS:-pinned})"
 echo "prepare: hardware enrollment, target A's BMC credential, the install settings and the evidence token created in the cell for $cell_name"

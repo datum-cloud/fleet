@@ -286,10 +286,21 @@ The lab pieces:
   runtime. The endpoint serves the leaf certificate alone, as staging does.
 - **OS image.** The installer trusts only the system CA bundle for the
   image, as on a real server, so it fetches the pinned image from
-  `cloud.debian.org` itself. With `FLEET_LAB_TARGET_DNS=pod`, the lab
-  bridge's dnsmasq answers DNS, forwarding to the Pod's DNS server, and
-  the bridge NATs the download out. The `egress` phase checks both from a
-  bridge address before the install. A mirror signed by the lab root is refused, by design.
+  `cloud.debian.org` itself. A mirror signed by the lab root is refused,
+  by design.
+- **Image egress.** The site runtime drops everything a target forwards off
+  the bridge except to the boot Service. With the `fleet-lab-image-egress`
+  ConfigMap, which the prepare script creates from the pin, it also admits
+  TCP 443 to the addresses the mirror and its redirects resolve to when
+  the runtime starts. Those addresses are logged in the run's evidence.
+  `FLEET_LAB_IMAGE_EGRESS=public443` admits TCP 443 to any public address
+  instead, for a mirror whose addresses change between lookups. Targets
+  resolve names through the bridge's dnsmasq, which forwards to the Pod's
+  DNS server (`FLEET_LAB_TARGET_DNS=pod`).
+- **Egress check.** Before the install, the `egress` phase fetches the
+  image from a bridge address. It also proves the bridge still drops plain
+  HTTP to the mirror, HTTPS to private addresses and, when pinned, HTTPS to
+  any other public address.
 
 A report from another source carrying the right token is not run here. The
 lab's view of the site store never includes the report token, so no lab

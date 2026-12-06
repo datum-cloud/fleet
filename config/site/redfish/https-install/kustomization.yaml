@@ -14,6 +14,7 @@
 #   ConfigMap fleet-site-https-boot           the install settings
 #   ConfigMap fleet-site-https-boot-root      root.pem, the lab boot root
 #   Secret    fleet-site-https-boot-token     token, the endpoint's evidence token
+#   ConfigMap fleet-lab-image-egress          the image URL lab targets may fetch
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -72,6 +73,12 @@ patches:
         value:
           requests: {cpu: 500m, memory: 2560Mi}
           limits: {memory: 8Gi}
+      # The pinned OS image's mirror, the one place lab targets may reach
+      # off the bridge (hack/local-vm/site-runtime).
+      - op: add
+        path: /spec/template/spec/containers/1/envFrom
+        value:
+          - configMapRef: {name: fleet-lab-image-egress, optional: true}
       # The targets' UEFI variable stores, which the BMC writes and the
       # hypervisor opens read-write.
       - op: add
