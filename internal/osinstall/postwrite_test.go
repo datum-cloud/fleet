@@ -1,0 +1,261 @@
+package osinstall
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"go.datum.net/fleet/internal/httpsboot"
+)
+
+func TestMemberSignaturesOnTheTargetWriteNothing(t *testing.T) {
+	types := []string{
+		"LVM2_member", "linux_raid_member", "zfs_member", "ceph_bluestore", "crypto_LUKS", "bcache",
+		"ddf_raid_member", "isw_raid_member", "lsi_mega_raid_member", "VMFS_volume_member", "drbd", "BitLocker",
+	}
+	for _, kind := range types {
+		for _, device := range []string{"nvme0n1", "nvme0n1p3"} {
+			t.Run(kind+" on "+device, func(t *testing.T) {
+				f := newFixture(t)
+				f.runner.blkid += fmt.Sprintf("\nDEVNAME=/dev/%s\nUUID=6b1e2f3a-1111-4222-8333-944455556666\nUUID_SUB=0c9f8e7d-1111-4222-8333-944455556666\nLABEL=host:0\nTYPE=%s\n", device, kind)
+				f.assertFailed(f.run(), CodeDiskMember)
+				f.assertNoWrite()
+				if MayHaveWritten(CodeDiskMember) {
+					t.Fatal("a member refusal is classed as after the write")
+				}
+			})
+		}
+	}
+}
+
+func TestMemberSignaturesElsewhereAndPlainFilesystemsOnTheTargetInstall(t *testing.T) {
+	f := newFixture(t)
+	f.runner.blkid += "\nDEVNAME=/dev/nvme1n1p1\nTYPE=LVM2_member\n" +
+		"\nDEVNAME=/dev/nvme0n1p2\nUUID=0d7c2a33-1111-4222-8333-944455556666\nTYPE=xfs\n" +
+		"\nDEVNAME=/dev/nvme0n1p3\nUUID=1e7c2a33-1111-4222-8333-944455556666\nTYPE=swap\n" +
+		"\nDEVNAME=/dev/nvme0n1p15\nUUID=ABCD-1234\nSEC_TYPE=msdos\nTYPE=vfat\n"
+	if err := f.run(); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+}
+
+func TestEveryCodeHasOneSideOfTheWrite(t *testing.T) {
+	for code := range mayHaveWritten {
+		if (httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: code}).Validate() != nil {
+			t.Errorf("code %q is not a valid status code", code)
+		}
+	}
+	if !MayHaveWritten("unknown-code") {
+		t.Error("an unknown code is classed as before the write")
+	}
+}
+
+// assertAfterWrite checks a failure that may follow the write: the code is
+// classed after the write, failed was posted with it, and the machine
+// stayed on.
+func (f *fixture) assertAfterWrite(err error, code string) {
+	f.t.Helper()
+	f.assertFailed(err, code)
+	if !MayHaveWritten(code) {
+		f.t.Fatalf("%s is classed as before the write", code)
+	}
+	if f.host.poweroff != 0 {
+		f.t.Fatal("powered off after a failure")
+	}
+}
+
+func (f *fixture) reportPresent() bool {
+	_, err := os.Lstat(filepath.Join(f.target, reportConfigPath))
+	_, linkErr := os.Lstat(filepath.Join(f.target, reportUnitLink))
+	return err == nil || linkErr == nil
+}
+
+func (f *fixture) wiped() bool {
+	zero := make([]byte, 1<<20)
+	root := f.host.target.data[4096*sectorBytes : 4096*sectorBytes+len(zero)]
+	esp := f.host.target.data[2048*sectorBytes : 4096*sectorBytes]
+	return bytes.Equal(root, zero) && bytes.Equal(esp, zero[:len(esp)])
+}
+
+func TestFailuresBeforeSeedingLeaveNoToken(t *testing.T) {
+	cases := []struct {
+		name  string
+		code  string
+		setup func(*fixture)
+	}{
+		{"write fails", CodeWrite, func(f *fixture) { f.host.target.writeErr = errors.New("I/O error") }},
+		{"read back differs", CodeReadback, func(f *fixture) { f.host.target.tamperAt = 4096*sectorBytes + 5000 }},
+		{"sgdisk fails", CodePartitionTable, func(f *fixture) { f.runner.failOn = "sgdisk" }},
+		{"partition never appears", CodePartitionTable, func(f *fixture) { delete(f.sys, "dev/nvme0n1p15") }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			c.setup(f)
+			f.assertAfterWrite(f.run(), c.code)
+			if f.reportPresent() {
+				t.Fatal("the report token is on the disk")
+			}
+		})
+	}
+}
+
+func TestTargetRenamedAfterWriteIsNotTouchedAgain(t *testing.T) {
+	f := newFixture(t)
+	f.host.target.onReread = func() { f.sys["sys/block/nvme0n1/dev"] = &fstest.MapFile{Data: []byte("259:7\n")} }
+	f.assertAfterWrite(f.run(), CodeDiskChangedWritten)
+	for _, call := range f.runner.calls {
+		if call[0] == "sgdisk" || call[0] == "mount" && call[2] != "tmpfs" {
+			t.Fatalf("ran %v on a disk that changed", call)
+		}
+	}
+	if len(f.host.opened) != 1 {
+		t.Fatalf("opened the target %d times", len(f.host.opened))
+	}
+}
+
+func TestFailuresAfterSeedingDisarmTheDisk(t *testing.T) {
+	isCall := func(prefix string) func([]string) bool {
+		return func(call []string) bool { return strings.HasPrefix(strings.Join(call, " "), prefix) }
+	}
+	cases := []struct {
+		name  string
+		code  string
+		wiped bool
+		setup func(*fixture)
+	}{
+		{"root does not mount", CodeSeed, true, func(f *fixture) { f.runner.fail = isCall("mount -t ext4") }},
+		{"root is not Debian", CodeSeed, true, func(f *fixture) { os.Remove(filepath.Join(f.target, "etc/debian_version")) }},
+		{"root does not unmount", CodeUnmount, false, func(f *fixture) { f.runner.fail = isCall("umount " + f.target) }},
+		{"ESP does not mount", CodeBootEntry, false, func(f *fixture) { f.runner.fail = isCall("mount -t vfat") }},
+		{"ESP has no loader", CodeBootEntry, false, func(f *fixture) { os.RemoveAll(filepath.Join(f.esp, "EFI")) }},
+		{"boot entry not created", CodeBootEntry, false, func(f *fixture) { f.runner.fail = isCall("efibootmgr --create") }},
+		{"BootNext not set", CodeBootEntry, false, func(f *fixture) { f.runner.fail = isCall("efibootmgr --bootnext") }},
+		{"ESP does not unmount", CodeUnmount, false, func(f *fixture) { f.runner.fail = isCall("umount " + f.esp) }},
+		{"disk renamed before the ESP is mounted", CodeDiskChangedWritten, false, func(f *fixture) {
+			f.runner.fail = func(call []string) bool {
+				if strings.Join(call, " ") == "umount "+f.target {
+					f.sys["sys/block/nvme0n1/dev"] = &fstest.MapFile{Data: []byte("259:7\n")}
+				}
+				return false
+			}
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			c.setup(f)
+			err := f.run()
+			f.runErr = fmt.Sprint(err)
+			f.assertAfterWrite(err, c.code)
+			if c.code == CodeDiskChangedWritten {
+				if f.wiped() || len(f.host.opened) != 1 || !strings.Contains(f.runErr, "could not be disarmed") {
+					t.Fatal("touched a disk that changed, or did not say it was left armed")
+				}
+				for _, call := range f.runner.calls {
+					if call[0] == "mount" && call[2] == "vfat" {
+						t.Fatalf("mounted the ESP of a disk that changed: %v", call)
+					}
+				}
+				return
+			}
+			if f.reportPresent() {
+				t.Fatal("the report token or its unit link is still on the disk")
+			}
+			if f.wiped() != c.wiped {
+				t.Fatalf("wiped %v; want %v\n%s", f.wiped(), c.wiped, f.log.String())
+			}
+		})
+	}
+}
+
+func TestWrittenIsRetriedThroughABlip(t *testing.T) {
+	f := newFixture(t)
+	f.statusAnswers = []int{204, 503, 503, 503, 503, 503, 503, 503, 503, 204}
+	if err := f.run(); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if f.host.poweroff != 1 || len(f.statuses) != 10 || !f.reportPresent() {
+		t.Fatalf("powered off %d times after %d posts, report present %v", f.host.poweroff, len(f.statuses), f.reportPresent())
+	}
+}
+
+func TestWrittenNotTakenDisarmsAndHalts(t *testing.T) {
+	cases := map[string][]int{
+		"endpoint unreachable":     {204, 503, 503, 503, 503, 503, 503, 503, 503, 503, 503, 503, 503, 503, 503},
+		"endpoint holds another":   {204, 409},
+		"report window closed now": {204, 403},
+	}
+	for name, answers := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.statusAnswers = answers
+			err := f.run()
+			if RefusalCode(err) != CodeWrittenUnreachable || !MayHaveWritten(CodeWrittenUnreachable) {
+				t.Fatalf("install returned %v", err)
+			}
+			if len(f.statuses) != len(answers) {
+				t.Fatalf("posted %d times; want %d", len(f.statuses), len(answers))
+			}
+			if f.host.poweroff != 0 || f.reportPresent() {
+				t.Fatalf("powered off %d times, report present %v", f.host.poweroff, f.reportPresent())
+			}
+		})
+	}
+}
+
+func TestOpenedDeviceMustBeTheCheckedOne(t *testing.T) {
+	cases := map[string]func(*fixture){
+		"other device number": func(f *fixture) { f.host.target.dev = "259:9" },
+		"other size":          func(f *fixture) { f.host.target.size = diskBytes + 512 },
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			setup(f)
+			f.assertFailed(f.run(), CodeDiskChanged)
+			if f.host.target.writes != 0 {
+				t.Fatalf("wrote %d times", f.host.target.writes)
+			}
+		})
+	}
+}
+
+func TestStatusOnAnotherEndpointIsRefused(t *testing.T) {
+	f := newFixture(t)
+	c := f.config
+	c.Status = &httpsboot.StatusConfig{URL: "https://192.0.2.11" + httpsboot.WindowPath(capability, httpsboot.WindowStatusFile)}
+	c.Report.URL = "https://192.0.2.11" + httpsboot.ReportPath(operation)
+	if err := c.Validate(); err != nil {
+		t.Fatalf("the config must pass the contract to reach the installer's own check: %v", err)
+	}
+	f.rawConfig, _ = json.Marshal(c)
+	err := f.run()
+	if !errors.Is(err, ErrNoStatus) || len(f.statuses) != 0 {
+		t.Fatalf("install returned %v after %d posts", err, len(f.statuses))
+	}
+	f.assertNoWrite()
+}
+
+func TestTrustRootMustBeTheBakedOne(t *testing.T) {
+	f := newFixture(t)
+	c := f.config
+	c.TrustPEM = string(newPKI(t, nil, nil).rootPEM)
+	f.rawConfig, _ = json.Marshal(c)
+	f.assertFailed(f.run(), CodeTrustMismatch)
+	f.assertNoWrite()
+}
+
+func TestImageFromACompressingMirrorKeepsItsLength(t *testing.T) {
+	f := newFixture(t)
+	f.imageGzip = true
+	if err := f.run(); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+}

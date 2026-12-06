@@ -24,7 +24,6 @@ type DialFunc func(ctx context.Context, network, address string) (net.Conn, erro
 
 const (
 	configAttempts = 10
-	statusAttempts = 5
 	retryPause     = 3 * time.Second
 )
 
@@ -64,7 +63,10 @@ func newClient(pool *x509.CertPool, dial DialFunc, timeout time.Duration) *http.
 			DialContext:         dial,
 			TLSClientConfig:     &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
 			TLSHandshakeTimeout: 30 * time.Second,
-			ForceAttemptHTTP2:   true,
+			// A mirror that gzips the image would drop Content-Length, and
+			// the digest is over the raw bytes.
+			DisableCompression: true,
+			ForceAttemptHTTP2:  true,
 		},
 		CheckRedirect: func(request *http.Request, via []*http.Request) error {
 			if request.URL.Scheme != "https" || len(via) >= 5 {
@@ -122,8 +124,32 @@ func (in *Installer) fetchConfig(ctx context.Context, client *http.Client, confi
 	return config, nil
 }
 
-// postStatus posts the installer's state, retrying a few times.
-func (in *Installer) postStatus(ctx context.Context, client *http.Client, config httpsboot.InstallConfig, status httpsboot.InstallerStatus) error {
+// retryPolicy is how often, and how far apart, a status is posted.
+type retryPolicy struct {
+	attempts int
+	pause    func(attempt int) time.Duration
+}
+
+var (
+	// shortRetry is for started and failed: five tries, 3s apart.
+	shortRetry = retryPolicy{attempts: 5, pause: func(int) time.Duration { return retryPause }}
+	// writtenRetry is for written, after the disk holds a finished
+	// install: backoff from 2s, capped at 30s, about 5 minutes in all, well
+	// inside the report window.
+	writtenRetry = retryPolicy{attempts: 14, pause: func(attempt int) time.Duration {
+		return min(2*time.Second<<(attempt-1), 30*time.Second)
+	}}
+)
+
+// errStatusRefused is a status the endpoint refused for good: a 4xx other
+// than 408 or 429. A 409 means it holds a different status for the
+// window; an identical repeat of a status it took is answered 2xx, so a
+// retry after a lost response never sees one.
+var errStatusRefused = errors.New("the endpoint refused the status")
+
+// postStatus posts the installer's state under policy. It retries only
+// when no answer arrived or the endpoint answered 408, 429 or 5xx.
+func (in *Installer) postStatus(ctx context.Context, client *http.Client, config httpsboot.InstallConfig, status httpsboot.InstallerStatus, policy retryPolicy) error {
 	if err := status.Validate(); err != nil {
 		return err
 	}
@@ -132,7 +158,7 @@ func (in *Installer) postStatus(ctx context.Context, client *http.Client, config
 		return err
 	}
 	var last error
-	for attempt := 1; attempt <= statusAttempts; attempt++ {
+	for attempt := 1; attempt <= policy.attempts; attempt++ {
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost, config.Status.URL, bytes.NewReader(body))
 		if err != nil {
 			return err
@@ -142,15 +168,19 @@ func (in *Installer) postStatus(ctx context.Context, client *http.Client, config
 		if err == nil {
 			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 			response.Body.Close()
-			if response.StatusCode >= 200 && response.StatusCode < 300 {
+			code := response.StatusCode
+			switch {
+			case code >= 200 && code < 300:
 				return nil
+			case code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests:
+				return fmt.Errorf("%w: %s", errStatusRefused, response.Status)
 			}
 			err = fmt.Errorf("the endpoint answered %s", response.Status)
 		}
 		last = err
 		in.logf("post status %s: %v", status.State, err)
-		if attempt < statusAttempts {
-			if err := in.sleep(ctx, retryPause); err != nil {
+		if attempt < policy.attempts {
+			if err := in.sleep(ctx, policy.pause(attempt)); err != nil {
 				return err
 			}
 		}

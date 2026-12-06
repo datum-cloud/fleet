@@ -62,6 +62,50 @@ func ownedBy(target disk, name string) bool {
 
 var partitionSuffix = regexp.MustCompile(`^[0-9]+$`)
 
+// memberTypes, with every TYPE ending in _member, are blkid TYPE values
+// that mark a device as a member of
+// something larger: a volume group, an array, a pool, an OSD, an encrypted
+// or cached volume. Erasing a member damages the whole it belongs to. A
+// plain filesystem or swap, such as a previous OS install the target is
+// meant to replace, is not a member.
+var memberTypes = map[string]bool{
+	"ceph_bluestore": true,
+	"crypto_luks":    true,
+	"bcache":         true,
+	"drbd":           true,
+	"vdo":            true,
+	"stratis":        true,
+	"bitlocker":      true,
+}
+
+// isMemberType holds for memberTypes and for every blkid TYPE ending in
+// _member: LVM2_member, linux_raid_member, zfs_member, VMFS_volume_member
+// and the firmware RAID types such as ddf_raid_member and
+// isw_raid_member.
+func isMemberType(kind string) bool {
+	kind = strings.ToLower(kind)
+	return memberTypes[kind] || strings.HasSuffix(kind, "_member")
+}
+
+// checkMembers refuses a target disk that blkid shows, on the whole disk
+// or any partition, as a member of a volume, array, pool or encrypted or
+// cached device. Nothing in the installer activates LVM, RAID or ZFS, so
+// such a disk looks idle to lsblk and opens exclusively; its signature is
+// the only thing that shows what erasing it would destroy.
+func checkMembers(devices []probedDevice, target disk) error {
+	for _, device := range devices {
+		if !ownedBy(target, device.Name) {
+			continue
+		}
+		for _, key := range []string{"TYPE", "SEC_TYPE"} {
+			if kind := device.Values[key]; isMemberType(kind) {
+				return refuse(CodeDiskMember, fmt.Errorf("%s is a %s; erasing it would damage the volume, array or pool it belongs to", device.Name, kind))
+			}
+		}
+	}
+	return nil
+}
+
 // checkCollisions refuses when any other block device carries an
 // identifier the image will put on the target: its root or ESP filesystem
 // UUID, a partition GUID or the disk GUID. The installed OS finds its root
@@ -70,6 +114,9 @@ func checkCollisions(ctx context.Context, run Runner, target disk, layout imageL
 	devices, err := probeOthers(ctx, run)
 	if err != nil {
 		return refuse(CodeDiskProbe, err)
+	}
+	if err := checkMembers(devices, target); err != nil {
+		return err
 	}
 	filesystems := map[string]string{strings.ToLower(layout.RootUUID): "root filesystem", strings.ToLower(layout.ESPSerial): "ESP filesystem"}
 	partitions := map[string]string{layout.Table.DiskGUID: "disk GUID"}

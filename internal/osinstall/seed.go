@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -66,6 +67,30 @@ func seedFiles(config httpsboot.InstallConfig, bootMAC string) ([]seedFile, erro
 	}, nil
 }
 
+// mountRoot mounts the installed root partition at TargetDir.
+func (in *Installer) mountRoot(ctx context.Context, target disk, image stagedImage) error {
+	if err := in.reverify(target); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(in.TargetDir, 0o700); err != nil {
+		return refuse(CodeSeed, err)
+	}
+	device := "/dev/" + target.PartitionName(image.Layout.Root.Number)
+	if _, err := in.Run.Run(ctx, "mount", "-t", "ext4", device, in.TargetDir); err != nil {
+		return refuse(CodeSeed, err)
+	}
+	in.rootMounted = true
+	return nil
+}
+
+func (in *Installer) unmountRoot(ctx context.Context) error {
+	if _, err := in.Run.Run(ctx, "umount", in.TargetDir); err != nil {
+		return refuse(CodeUnmount, err)
+	}
+	in.rootMounted = false
+	return nil
+}
+
 // seed mounts the installed root partition and adds the seed files and
 // the enabled report unit.
 func (in *Installer) seed(ctx context.Context, config httpsboot.InstallConfig, bootMAC string, target disk, image stagedImage) (err error) {
@@ -73,16 +98,12 @@ func (in *Installer) seed(ctx context.Context, config httpsboot.InstallConfig, b
 	if err != nil {
 		return refuse(CodeSeed, err)
 	}
-	device := "/dev/" + target.PartitionName(image.Layout.Root.Number)
-	if err := os.MkdirAll(in.TargetDir, 0o700); err != nil {
-		return refuse(CodeSeed, err)
-	}
-	if _, err := in.Run.Run(ctx, "mount", "-t", "ext4", device, in.TargetDir); err != nil {
-		return refuse(CodeSeed, err)
+	if err := in.mountRoot(ctx, target, image); err != nil {
+		return err
 	}
 	defer func() {
-		if _, unmountErr := in.Run.Run(ctx, "umount", in.TargetDir); unmountErr != nil && err == nil {
-			err = refuse(CodeUnmount, unmountErr)
+		if unmountErr := in.unmountRoot(ctx); unmountErr != nil && err == nil {
+			err = unmountErr
 		}
 	}()
 	root, err := os.OpenRoot(in.TargetDir)
@@ -91,7 +112,7 @@ func (in *Installer) seed(ctx context.Context, config httpsboot.InstallConfig, b
 	}
 	defer root.Close()
 	if _, err := root.Stat("etc/debian_version"); err != nil {
-		return refuse(CodeImageLayout, fmt.Errorf("the installed root has no /etc/debian_version: %w", err))
+		return refuse(CodeSeed, fmt.Errorf("the installed root has no /etc/debian_version: %w", err))
 	}
 	for _, f := range files {
 		if err := root.MkdirAll(path.Dir(f.name), 0o755); err != nil {
@@ -116,5 +137,60 @@ func (in *Installer) seed(ctx context.Context, config httpsboot.InstallConfig, b
 	if err := root.Symlink("/"+reportUnitPath, reportUnitLink); err != nil {
 		return refuse(CodeSeed, err)
 	}
+	return nil
+}
+
+// removeReport deletes the report config, which holds the token, and the
+// unit's enabling link from the mounted root, and confirms both are gone.
+func (in *Installer) removeReport() error {
+	root, err := os.OpenRoot(in.TargetDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if _, err := root.Stat("etc/debian_version"); err != nil {
+		return fmt.Errorf("the mounted root is not the installed Debian: %w", err)
+	}
+	for _, name := range []string{reportConfigPath, reportUnitLink} {
+		if err := root.Remove(name); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if _, err := root.Lstat(name); !os.IsNotExist(err) {
+			return fmt.Errorf("%s is still present: %v", name, err)
+		}
+	}
+	return nil
+}
+
+// disarm makes a disk the installer has started seeding unable to report
+// a first boot. It removes the token and the unit's link from the root
+// filesystem when the root is mounted or mounts, and otherwise, or if that
+// cannot be confirmed, wipes the start of the root and ESP partitions.
+func (in *Installer) disarm(ctx context.Context, target disk, image stagedImage) error {
+	removed := errors.New("the root is not mounted")
+	if !in.rootMounted {
+		if err := in.mountRoot(ctx, target, image); err != nil {
+			removed = err
+		}
+	}
+	if in.rootMounted {
+		removed = in.removeReport()
+		in.Host.Sync()
+		if err := in.unmountRoot(ctx); err != nil {
+			in.logf("disarm: %v", err)
+		}
+	}
+	if removed == nil {
+		in.logf("disarm: removed the report token from the installed root")
+		return nil
+	}
+	in.logf("disarm: could not remove the report token (%v); wiping the root and ESP partition starts", removed)
+	if err := in.reverify(target); err != nil {
+		return err
+	}
+	if err := in.wipeStarts(target, image); err != nil {
+		return fmt.Errorf("remove the token: %v; wipe the partitions: %w", removed, err)
+	}
+	in.logf("disarm: wiped the root and ESP partition starts")
 	return nil
 }

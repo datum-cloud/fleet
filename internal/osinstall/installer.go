@@ -11,6 +11,7 @@
 package osinstall
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -43,6 +44,15 @@ type Installer struct {
 	Log       io.Writer
 	// Sleep waits between retries; nil uses a timer.
 	Sleep func(context.Context, time.Duration) error
+
+	rootMounted bool
+	written     writtenDisk
+}
+
+// writtenDisk is the target and image once the image is on the disk.
+type writtenDisk struct {
+	target disk
+	image  stagedImage
 }
 
 func (in *Installer) logf(format string, args ...any) {
@@ -72,46 +82,68 @@ var ErrNoStatus = errors.New("no status URL")
 // Install runs the install the kernel command line names. On success it
 // posts written and powers the machine off. On a refusal after the config
 // is read it posts failed with the refusal's code and returns the refusal;
-// the caller halts.
+// the caller halts. A refusal after the disk may hold the report token is
+// posted only once the disk has been disarmed.
 func (in *Installer) Install(ctx context.Context, cmdline string) error {
 	configURL, bootMAC, err := httpsboot.ParseCmdline(cmdline)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNoStatus, err)
 	}
-	bootClient, err := EndpointClient(in.BootRoot, in.Dial)
+	client, err := EndpointClient(in.BootRoot, in.Dial)
 	if err != nil {
 		return fmt.Errorf("%w: the baked boot root: %w", ErrNoStatus, err)
 	}
-	config, err := in.fetchConfig(ctx, bootClient, configURL)
+	config, err := in.fetchConfig(ctx, client, configURL)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNoStatus, err)
 	}
-	statusClient, err := EndpointClient([]byte(config.TrustPEM), in.Dial)
-	if err != nil {
-		return fmt.Errorf("%w: the config's trust root: %w", ErrNoStatus, err)
-	}
 	in.logf("operation %s: started", config.Operation)
-	if err := in.postStatus(ctx, statusClient, config, httpsboot.InstallerStatus{State: httpsboot.InstallerStarted}); err != nil {
+	if err := in.postStatus(ctx, client, config, httpsboot.InstallerStatus{State: httpsboot.InstallerStarted}, shortRetry); err != nil {
 		return refuse(CodeStatusUnreachable, err)
 	}
 	if err := in.install(ctx, config, bootMAC); err != nil {
 		code := RefusalCode(err)
 		in.logf("operation %s: failed %s: %v", config.Operation, code, err)
-		if postErr := in.postStatus(ctx, statusClient, config, httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: code}); postErr != nil {
+		if postErr := in.postStatus(ctx, client, config, httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: code}, shortRetry); postErr != nil {
 			in.logf("post failed status: %v", postErr)
 		}
 		return err
 	}
-	if err := in.postStatus(ctx, statusClient, config, httpsboot.InstallerStatus{State: httpsboot.InstallerWritten}); err != nil {
-		return refuse(CodeStatusUnreachable, err)
+	if err := in.postStatus(ctx, client, config, httpsboot.InstallerStatus{State: httpsboot.InstallerWritten}, writtenRetry); err != nil {
+		in.logf("operation %s: written, but the endpoint did not take it: %v", config.Operation, err)
+		if disarmErr := in.disarm(ctx, in.written.target, in.written.image); disarmErr != nil {
+			in.logf("disarm failed: %v", disarmErr)
+		}
+		return refuse(CodeWrittenUnreachable, err)
 	}
 	in.logf("operation %s: written; powering off", config.Operation)
 	return in.Host.PowerOff()
 }
 
+// sameRoot refuses unless the config's trust root is the boot root baked
+// into the installer.
+func sameRoot(baked []byte, configured string) error {
+	want, err := httpsboot.Root(baked)
+	if err != nil {
+		return err
+	}
+	got, err := httpsboot.Root([]byte(configured))
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(want.Raw, got.Raw) {
+		return errors.New("the config's trustPEM is not the boot root baked into the installer")
+	}
+	return nil
+}
+
 // install runs the checks in order, then the writes. Nothing before
-// writeImage writes to any disk.
+// writeImage writes to any disk, and once seed may have put the report
+// token on the disk, any failure disarms the disk before it returns.
 func (in *Installer) install(ctx context.Context, config httpsboot.InstallConfig, bootMAC string) error {
+	if err := sameRoot(in.BootRoot, config.TrustPEM); err != nil {
+		return refuse(CodeTrustMismatch, err)
+	}
 	uuid, err := systemUUID(in.Sys)
 	if err != nil {
 		return refuse(CodeSystemUUID, err)
@@ -149,12 +181,22 @@ func (in *Installer) install(ctx context.Context, config httpsboot.InstallConfig
 	if err := in.writeImage(ctx, image, target, config.Image.Digest); err != nil {
 		return err
 	}
+	in.written = writtenDisk{target: target, image: image}
 	if err := in.seed(ctx, config, bootMAC, target, image); err != nil {
-		return err
+		return in.disarmAfter(ctx, err)
 	}
 	if err := in.createBootEntry(ctx, target, image, efiBefore); err != nil {
-		return err
+		return in.disarmAfter(ctx, err)
 	}
 	in.Host.Sync()
 	return nil
+}
+
+// disarmAfter disarms the written disk and returns cause, noting in it a
+// disarm that failed.
+func (in *Installer) disarmAfter(ctx context.Context, cause error) error {
+	if err := in.disarm(ctx, in.written.target, in.written.image); err != nil {
+		return refuse(RefusalCode(cause), fmt.Errorf("%w; and the disk could not be disarmed: %v", cause, err))
+	}
+	return cause
 }
