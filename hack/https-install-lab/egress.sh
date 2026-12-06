@@ -4,7 +4,8 @@
 # the bridge's DNS forwarder that the lab DHCP hands out, through the
 # bridge's NAT. The NAT is also checked alone, with the runtime's answer.
 # A throwaway network namespace stands in for the target; nothing else
-# changes.
+# changes. The bridge address's own masqueraded fetch is shown too, since
+# the runtime admits it while it drops forwarded traffic.
 #   egress.sh STATE URL
 set -euo pipefail
 # shellcheck source=hack/https-install-lab/common.sh
@@ -41,16 +42,10 @@ in_runtime sh -u -c '
   fetch "resolved by the bridge DNS, redirects followed" -L "$url" || failed=1
   [ "$failed" = 0 ] && exit 0
   echo "egress: a bridge address cannot fetch the image" >&2
-  for f in /proc/sys/net/ipv4/ip_forward /proc/sys/net/ipv4/conf/*/forwarding /proc/sys/net/ipv4/conf/*/rp_filter /proc/sys/net/bridge/bridge-nf-call-iptables; do
-    [ -r "$f" ] && echo "egress: $f $(cat "$f")"
-  done
-  iptables -S FORWARD | sed "s/^/egress: filter /"
-  iptables -L -v -n -x | grep -v "^$" | sed "s/^/egress: counters /"
-  iptables -t nat -L LIBVIRT_PRT -v -n -x | sed "s/^/egress: nat /"
-  iptables -t mangle -S | sed "s/^/egress: mangle /"
-  iptables -I FORWARD 1 -i fleetpxe0 -s 192.168.77.0/24 -j ACCEPT
-  iptables -I FORWARD 1 -o fleetpxe0 -d 192.168.77.0/24 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
-  fetch "with explicit FORWARD accepts, an experiment" --resolve "$host:443:$ip" "https://$host/" || true
-  iptables -t nat -L LIBVIRT_PRT -v -n -x | sed "s/^/egress: nat after /"
+  if iptables -t mangle -S FLEET-PXE 2>/dev/null | grep -q -- "-j DROP"; then
+    echo "egress: the runtime drops everything forwarded from the bridge except the boot Service (FLEET-PXE in hack/local-vm/site-runtime):" >&2
+    iptables -t mangle -S FLEET-PXE >&2
+  fi
+  iptables -t nat -L LIBVIRT_PRT -v -n -x >&2
   exit 1
 ' sh "$url"
