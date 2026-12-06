@@ -192,10 +192,11 @@ if kinds != ["DeviceCommissioning"]: raise SystemExit("expected the one delivere
   [[ $(wc -w <<<"$names") -eq 1 ]] || { echo 'more than one delivered assignment' >&2; exit 1; }
   printf '%s\n' "$names" > "$state/install-handoff"
   # With dispatch off the site reports the handoff and runs nothing: two
-  # report passes later it has journaled no step and published no result.
+  # report passes later it has journaled no install step and published no
+  # result. The commissioning's steps stay journaled on the same Device.
   sleep 25
   [[ -z $(local_phase) ]] || { echo 'cell result existed before dispatch' >&2; exit 1; }
-  [[ $(sitectl store --device "$device" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["journal"]))') == 0 ]] || { echo 'the site journaled a step before dispatch' >&2; exit 1; }
+  [[ $(sitectl store --device "$device" | python3 -c 'import json,sys; sys.path.insert(0, "hack/multiplane"); import harness; print(sum(not harness.is_commissioning(e["operation"]) for e in json.load(sys.stdin)["journal"]))') == 0 ]] || { echo 'the site journaled a step before dispatch' >&2; exit 1; }
   printf 'delivery: Karmada delivered exactly one retained assignment; the site ran nothing before dispatch\n'
   ;;
  partition)
