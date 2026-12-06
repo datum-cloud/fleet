@@ -73,6 +73,16 @@ it('shows scoped staff metrics on the measured component and its port card', asy
     expect(JSON.parse(fetchMetrics.mock.calls[0][1].body).query).toContain('resource_namespace="default",resource_name="leaf-01"');
     fireEvent.click(tile(/swp1/i));
     expect(within(card()).getByText(/RX 8 b\/s · TX 0 b\/s/)).toBeInTheDocument();
+    expect(within(card()).getByRole('img', { name: /^RX interval rates/ })).toBeInTheDocument();
+    expect(within(card()).getByRole('img', { name: /^TX interval rates/ })).toBeInTheDocument();
+    fireEvent.click(within(card()).getByText('Verified intervals'));
+    expect(within(card()).getByText(/\d\d:\d\d:\d\d–\d\d:\d\d:\d\d: RX 8 b\/s, TX 0 b\/s/)).toBeVisible();
+    fireEvent.keyDown(tile(/swp1/i), { key: 'Escape' });
+    fireEvent.click(tile(/swp2/i));
+    expect(within(card()).getByText(/No verified intervals/)).toBeInTheDocument();
+    expect(within(card()).queryByRole('img', { name: /interval rates/ })).toBeNull();
+    expect(within(card()).queryByText('Verified intervals')).toBeNull();
+    expect(fetchMetrics).toHaveBeenCalledTimes(1);
   } finally { client.clear(); vi.unstubAllGlobals(); }
 });
 const cells = (row: HTMLElement) => within(row).getAllByRole('cell');

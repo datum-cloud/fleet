@@ -9,7 +9,8 @@ import { useId, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useInventoryRead } from '../lib/inventory-read';
 import { inInventoryNamespace } from '../lib/inventory-namespace';
-import { portTraffic, readTraffic } from '../lib/network-traffic';
+import { portHistory, portTraffic, readTraffic } from '../lib/network-traffic';
+import { PortHistory } from './port-history';
 import { Link } from 'react-router';
 import type { ChassisFace, Device, PhysicalComponent, RackFace } from '../../../shared/fleet-api';
 import type { Inventory } from '../inventory';
@@ -236,10 +237,15 @@ function DeviceTraffic({ uid, ...props }: DeviceProps & { uid: string }) {
     if (query.isError) return query.error.message === 'Not available to you' ? query.error.message : 'Metrics unavailable';
     return query.data ? portTraffic(query.data, uid, id, Date.now() / 1000) : 'Loading traffic…';
   };
-  return <ConnectionsView {...props} traffic={traffic} />;
+  return <ConnectionsView {...props} traffic={traffic} history={query.isSuccess ? id => <DevicePortHistory series={query.data} uid={uid} port={id} /> : undefined} />;
 }
 
-function ConnectionsView({ device, inventory, href, traffic }: DeviceProps & { traffic?: Traffic }) {
+function DevicePortHistory({ series, uid, port }: { series: Awaited<ReturnType<typeof readTraffic>>; uid: string; port: string }) {
+  const now = Date.now() / 1000;
+  return <PortHistory now={now} samples={portHistory(series, uid, port, now)} />;
+}
+
+function ConnectionsView({ device, inventory, href, traffic, history }: DeviceProps & { traffic?: Traffic; history?: (id: string) => React.ReactNode }) {
   const headingID = useId();
   const summaryID = useId();
   const join = useMemo(() => deviceConnections(device, inventory), [device, inventory]);
@@ -262,7 +268,7 @@ function ConnectionsView({ device, inventory, href, traffic }: DeviceProps & { t
   const powerTelemetry = usePortTelemetry({ kind: 'Device', namespace: device.metadata.namespace, name: device.metadata.name, label: title }, { cablesDenied });
   const telemetry: typeof powerTelemetry = tile => {
     const words = tile.type === 'NetworkPort' ? traffic?.(tile.componentID) : undefined;
-    return words ? { words, section: <p><strong>Port traffic</strong> · {words}</p>, source: 'Observed at this network port' } : powerTelemetry(tile);
+    return words ? { words, section: <><p><strong>Port traffic</strong> · {words}</p>{history?.(tile.componentID)}</>, source: 'Observed at this network port' } : powerTelemetry(tile);
   };
 
   const picture = drawn
