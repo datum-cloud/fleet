@@ -268,7 +268,7 @@ negatives; it defaults to all six. A failed phase writes the lab's logs to
 | `neg-not-enrolled` | Root not in `Boot.Certificates`: `Failed`, nothing sent |
 | `neg-firmware-trust` | BMC lists the root but the firmware is not given it: no delivery, `Failed`, both disks unchanged |
 | `neg-wrong-uuid` | Guest SMBIOS UUID differs: the installer refuses, `Failed`, both disks unchanged |
-| `neg-site-restart` | Site Pod deleted after power-on: never `Succeeded`, one arm |
+| `neg-site-restart` | Site container restarted after power-on, its store empty: never `Succeeded`, one arm. The lab stops the container alone, since its Pod also holds the target VM and the endpoint |
 | `neg-endpoint-restart` | Endpoint restarted after power-on: `Failed` |
 
 The lab pieces:

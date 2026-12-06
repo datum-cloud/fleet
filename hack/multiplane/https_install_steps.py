@@ -298,14 +298,17 @@ def verify(s):
 
 def refused(s, label, prepare, undo, sent_nothing=True, disks_unchanged=True, timeout=75 * 60):
     """Run one negative: prepare the fault, create the install, require
-    Failed, then check what reached the BMC and the disks."""
-    before, mark = disks(s), len(rf.audit(s))
+    Failed, then check what reached the BMC and the disks. Only the BMC
+    requests between the fault and the install's end count, so the fault's
+    own setup and undo are not taken for the worker's."""
+    before = disks(s)
     prepare()
+    mark = len(rf.audit(s))
     try:
         o = await_end(s, staff_install(s, label), timeout)
+        entries = rf.audit(s)[mark:]
     finally:
         undo()
-    entries = rf.audit(s)[mark:]
     out = dict(summary(o), patches=len(boot_mutations(entries)), resets=[e.get('resetType') for e in resets(entries)])
     rf.write(lab(s) / ('%s.json' % label), out)
     if o['status'].get('phase') != 'Failed':
@@ -346,11 +349,25 @@ def await_step(s, step, timeout=900):
     rf.die('no installation journaled %s within %ds' % (step, timeout))
 
 
+def restart_site(s):
+    """Stop the site container alone; the kubelet starts it again with an
+    empty store. Deleting the Pod would also take the lab's runtime
+    container, and with it the target VM, the boot endpoint and the UEFI
+    variable stores, which a real site restart never touches."""
+    pods = json.loads(rf.kubectl(s, '-n', rf.SITE, 'get', 'pod', '-l', 'app.kubernetes.io/name=fleet-site', '-o', 'json').stdout)['items']
+    ids = [c['containerID'].split('://', 1)[1] for p in pods for c in p['status'].get('containerStatuses', []) if c['name'] == 'site' and c.get('containerID')]
+    if len(ids) != 1:
+        rf.die('neg-site-restart: found %d site containers, not one' % len(ids))
+    node = (s / 'prefix').read_text().strip() + '-cell-control-plane'
+    subprocess.run(['docker', 'exec', node, 'crictl', 'stop', ids[0]], check=True, timeout=120, stdout=subprocess.DEVNULL)
+    print('neg-site-restart: stopped the site container; the kubelet restarts it')
+
+
 def neg_site_restart(s):
     before, mark = disks(s), len(rf.audit(s))
     name = staff_install(s, 'neg-site-restart')
     await_step(s, 'install-power-on')
-    rf.kubectl(s, '-n', rf.SITE, 'delete', 'pod', '-l', 'app.kubernetes.io/name=fleet-site', '--wait=false')
+    restart_site(s)
     o = await_end(s, name, 75 * 60)
     entries = rf.audit(s)[mark:]
     arms = [e for e in boot_mutations(entries) if (e.get('boot') or {}).get('BootSourceOverrideTarget') == 'UefiHttp']
