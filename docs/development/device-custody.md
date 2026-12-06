@@ -268,6 +268,24 @@ update). A retry finds the same allocation by its name.
 - **Done.** Custody returns the Device to `None` only when no gate or
   operation remains. Then the allocation becomes `Released`.
 
+### Capacity Location
+
+**Implemented and verified** by allocator and synthetic handler tests.
+
+- `MachineCapacity.spec.locationRef` names the Location the server is in, by
+  the same name a Machine puts in `spec.locationRef`. The provider sets,
+  changes and clears it.
+- A new allocation selects only capacity whose Location matches the
+  Machine's. Capacity with no Location is never selected. There is no
+  default Location.
+- When no server in the Machine's Location can serve it, the Machine stays
+  `Pending` with reason `InsufficientCapacity`, and the message names the
+  Location.
+- A bound allocation keeps its server when the capacity's Location changes
+  or is cleared. The new Location applies only to later allocations.
+- A capacity change, its Location included, wakes the consumers' Machines,
+  so a pending Machine is retried when a server moves into its Location.
+
 ### Reserved capacity and allocation-only binding
 
 **Implemented and verified** by tests against a real API server with the

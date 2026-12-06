@@ -112,6 +112,29 @@ func TestOnlyTheStageTwoFieldsChange(t *testing.T) {
 			}
 		})
 	}
+	for _, state := range []func(*metal.MachineCapacity){func(*metal.MachineCapacity) {}, enable} {
+		t.Run("a Location", func(t *testing.T) {
+			handler, device := stageTwo(t)
+			located := func(location string) func(*metal.MachineCapacity) {
+				return func(c *metal.MachineCapacity) {
+					state(c)
+					c.Spec.LocationRef = &metal.LocalReference{Name: location}
+				}
+			}
+			for _, step := range []struct {
+				name     string
+				from, to func(*metal.MachineCapacity)
+			}{
+				{"setting", state, located("us-central-1")},
+				{"changing", located("us-central-1"), located("us-east-1")},
+				{"clearing", located("us-east-1"), state},
+			} {
+				if response := handler.Handle(context.Background(), update(t, device, step.from, step.to)); !response.Allowed {
+					t.Fatalf("%s the Location was denied: %+v", step.name, response.Result)
+				}
+			}
+		})
+	}
 	t.Run("an identical update of enabled capacity", func(t *testing.T) {
 		handler, device := stageTwo(t)
 		if response := handler.Handle(context.Background(), update(t, device, enable, enable)); !response.Allowed {

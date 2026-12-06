@@ -71,7 +71,7 @@ func TestStartupRefusals(t *testing.T) {
 	os.WriteFile(token, []byte(strings.Repeat("x", 40)), 0o600)
 	base := func(overrides ...string) []string {
 		args := map[string]string{"-loader": loader, "-loader-digest": digest, "-root": p.root, "-boot-address": "192.0.2.152", "-allow": "192.0.2.21",
-			"-tls-cert": p.cert, "-tls-key": p.key, "-listen": "127.0.0.1:0", "-evidence-listen": "127.0.0.1:0", "-evidence-token-file": token}
+			"-tls-cert": p.cert, "-tls-key": p.key, "-listen": "127.0.0.1:18443", "-evidence-listen": "127.0.0.1:19443", "-health-file": filepath.Join(dir, "missing", "state"), "-evidence-token-file": token}
 		for i := 0; i < len(overrides); i += 2 {
 			args[overrides[i]] = overrides[i+1]
 		}
@@ -81,6 +81,18 @@ func TestStartupRefusals(t *testing.T) {
 		}
 		return out
 	}
+	installer := filepath.Join(dir, "installer")
+	os.Mkdir(installer, 0o700)
+	os.WriteFile(filepath.Join(installer, "vmlinuz"), []byte("kernel"), 0o600)
+	os.WriteFile(filepath.Join(installer, "installer.cpio.gz"), []byte("initrd"), 0o600)
+	sums := hexSum("kernel") + "  vmlinuz\n" + hexSum("initrd") + "  installer.cpio.gz\n"
+	os.WriteFile(filepath.Join(installer, "SHA256SUMS"), []byte(sums), 0o600)
+	installerDigest := "sha256:" + hexSum(sums)
+	tampered := filepath.Join(dir, "tampered")
+	os.Mkdir(tampered, 0o700)
+	os.WriteFile(filepath.Join(tampered, "vmlinuz"), []byte("other kernel"), 0o600)
+	os.WriteFile(filepath.Join(tampered, "installer.cpio.gz"), []byte("initrd"), 0o600)
+	os.WriteFile(filepath.Join(tampered, "SHA256SUMS"), []byte(sums), 0o600)
 	short := filepath.Join(dir, "short")
 	os.WriteFile(short, []byte("short"), 0o600)
 	for name, args := range map[string][]string{
@@ -100,6 +112,31 @@ func TestStartupRefusals(t *testing.T) {
 			t.Errorf("%s: logged before refusing: %s", name, out.String())
 		}
 	}
+	for name, scenario := range map[string]struct {
+		args []string
+		want string
+	}{
+		"nothing but the health file":           {base(), "the health file is not writable"},
+		"installs, nothing but the health file": {base("-installer-dir", installer, "-installer-digest", installerDigest), "the health file is not writable"},
+		"installer digest":                      {base("-installer-dir", installer, "-installer-digest", "sha256:"+strings.Repeat("0", 64)), "SHA256SUMS does not have the pinned digest"},
+		"installer files":                       {base("-installer-dir", tampered, "-installer-digest", installerDigest), "vmlinuz does not match SHA256SUMS"},
+		"no installer":                          {base("-installer-dir", filepath.Join(dir, "missing"), "-installer-digest", installerDigest), "SHA256SUMS is unreadable"},
+		"max windows":                           {base("-installer-dir", installer, "-installer-digest", installerDigest, "-max-windows", "0"), "max windows is 1 to"},
+		"windows, no installs":                  {base("-max-windows", "2"), "-max-windows needs -installer-digest"},
+	} {
+		var out bytes.Buffer
+		if err := run(scenario.args, &out); err == nil || !strings.Contains(err.Error(), scenario.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if out.Len() != 0 {
+			t.Errorf("%s: logged before refusing: %s", name, out.String())
+		}
+	}
+}
+
+func hexSum(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
 }
 
 func TestWatchStopsOnAnExpiredPairAndProbeFails(t *testing.T) {

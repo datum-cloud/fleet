@@ -146,6 +146,38 @@ export function useDeleteMachineCapacity(): UseMutationResult<
   });
 }
 
+/**
+ * Sets the server's Location (`spec.locationRef`), guarded by the version
+ * read: when someone else changed the capacity first, the API answers 409
+ * and nothing is written. A server an allocation already holds keeps it.
+ */
+export async function setCapacityLocation({ capacity, location }: { capacity: Pick<MachineCapacity, 'name' | 'namespace' | 'resourceVersion'>; location: string }): Promise<void> {
+  const patch = { metadata: { resourceVersion: capacity.resourceVersion }, spec: { locationRef: { name: location } } };
+  if (USE_FIXTURES) {
+    fixtureCapacities.patch(capacity.namespace ?? '', capacity.name, patch);
+    return;
+  }
+  const namespace = encodeURIComponent(capacity.namespace ?? '');
+  await proxyFetch<unknown>(PROVIDER_PROJECT, `${METAL_API}/namespaces/${namespace}/machinecapacities/${encodeURIComponent(capacity.name)}`, {
+    method: 'PATCH',
+    contentType: 'application/merge-patch+json',
+    body: patch,
+  });
+}
+
+/** Writes a server's Location; the capacity list and the capacity a dialog read refresh after it, also after a failure. */
+export function useSetCapacityLocation(): UseMutationResult<void, ApiError, Parameters<typeof setCapacityLocation>[0]> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: setCapacityLocation,
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT] }),
+        queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machinecapacity'] }),
+      ]),
+  });
+}
+
 // MachineProfiles are cluster-scoped in the provider project's control plane.
 
 export async function fetchMachineProfiles(): Promise<MachineProfile[]> {

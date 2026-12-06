@@ -211,6 +211,12 @@ type MachineCapacitySpec struct {
 	// ReclaimPolicy is the asset's disposal policy, separate from consumer
 	// release. Retain is the only value.
 	ReclaimPolicy string `json:"reclaimPolicy"`
+	// LocationRef names the Location the server is in, by the same name a
+	// Machine puts in its spec.locationRef. The provider sets it. A new
+	// allocation selects only capacity in the Machine's Location, so
+	// capacity without one is never allocated. Changing it later does not
+	// move a server an allocation already holds.
+	LocationRef *LocalReference `json:"locationRef,omitempty"`
 	// ReservedFor dedicates the server to one consumer. Only that
 	// consumer's Machines are allocated it. The provider sets and clears
 	// it. A server an allocation already holds stays with it unless

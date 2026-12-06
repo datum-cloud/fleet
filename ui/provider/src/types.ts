@@ -10,7 +10,8 @@ import type {
   Hardware,
   LabelSelector,
   List,
-  MachineCapacity as RawMachineCapacity,
+  LocalReference,
+  MachineCapacity as SharedMachineCapacity,
   MachineOffering as SharedMachineOffering,
   MachineOfferingAssignment as RawMachineOfferingAssignment,
   MachineProfile as RawMachineProfile,
@@ -30,7 +31,17 @@ export type RawMachineOffering = Omit<SharedMachineOffering, 'spec'> & {
   status?: { observedGeneration?: number; reservations?: { project: string; published: ConditionState; reason?: string }[] };
 };
 
-export type { AssignmentState, Condition, RawMachineCapacity, RawMachineOfferingAssignment, RawMachineProfile };
+/**
+ * A MachineCapacity as written, with `spec.locationRef`: the Location the
+ * server is in, by the name a Machine puts in its own spec.locationRef. A new
+ * Machine is given only a server in its Location; a server without one is
+ * given to none.
+ */
+export type RawMachineCapacity = Omit<SharedMachineCapacity, 'spec'> & {
+  spec: SharedMachineCapacity['spec'] & { locationRef?: LocalReference };
+};
+
+export type { AssignmentState, Condition, RawMachineOfferingAssignment, RawMachineProfile };
 export type RawMachineOfferingList = List<RawMachineOffering>;
 export type RawMachineOfferingAssignmentList = List<RawMachineOfferingAssignment>;
 export type RawMachineCapacityList = List<RawMachineCapacity>;
@@ -55,6 +66,8 @@ export interface MachineCapacity {
   pool?: string;
   /** The capacity's labels, which an offering's selector is matched against. */
   labels?: Record<string, string>;
+  /** `spec.locationRef.name`: the Location the server is in. Unset, no new Machine is given it. */
+  location?: string;
   allocationPolicy: string;
   /** The Device incarnation the capacity was registered for. */
   deviceUID?: string;
@@ -121,6 +134,7 @@ export function toMachineCapacity(raw: RawMachineCapacity): MachineCapacity {
     device: raw.spec.deviceRef?.name || undefined,
     pool: raw.metadata.labels?.[CAPACITY_POOL_LABEL],
     labels: raw.metadata.labels ?? {},
+    ...(raw.spec.locationRef?.name && { location: raw.spec.locationRef.name }),
     allocationPolicy: raw.spec.allocationPolicy ?? 'Disabled',
     deviceUID: raw.metadata.annotations?.['fleet.datumapis.com/registration-device-uid'],
     ...(raw.spec.reservedFor && {

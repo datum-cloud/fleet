@@ -20,8 +20,8 @@ Machine reads **In use**; API phase names stay in popovers.
   first column headed Server. Search and project, pool
   and state filters are held in the URL as `q`,
   `project`, `pool`, `state` and `namespace`. Each row shows one state
-  (Available, Reserved, Allocating, In use, Releasing, Busy, Disabled,
-  Retired, Not ready, Unhealthy or Unknown) derived from its `Prepared`,
+  (Available, No Location, Reserved, Allocating, In use, Releasing, Busy,
+  Disabled, Retired, Not ready, Unhealthy or Unknown) derived from its `Prepared`,
   `Healthy` and `Available` conditions and the phase of the MachineAllocation
   bound to it; only an Active allocation reads In use. The state is a button
   that opens a popover, by tap, click or keyboard, with the reason in plain
@@ -34,7 +34,14 @@ Machine reads **In use**; API phase names stay in popovers.
   and Project (the reservation's project, or the project of the Machine using
   an unreserved server) share the screen's width and wrap, so nothing needs
   scrolling to read them; Machine, pool, CPU and memory, one line each, are a
-  swipe away. With no server
+  swipe away. A Location column (`spec.locationRef`) appears only when the
+  listed servers are in more than one Location, a server without one counting
+  as its own. A server without a Location is never given to a new Machine: it
+  reads **No Location** instead of Available, Reserve is unavailable, and its
+  menu offers **Set Location**, a dialog with the provider project's usable
+  Locations (one: a one-click confirm; several: one select; none: one blocked
+  line), written as a merge patch guarded by the `resourceVersion` read. The
+  Device page's Location fact opens the same dialog as Change. With no server
   registered yet the tab shows one line, "No servers registered yet", under
   the tab row whose **Register server** is the action. A table that scrolls
   sideways fades its right edge into the card colour only while columns are
@@ -49,7 +56,10 @@ Machine reads **In use**; API phase names stay in popovers.
   in Inventory." (Inventory links to adding a Device), or, when inventory or
   the registered servers cannot be read, the reason with **Read again**.
   Staff pick an existing pool or name a new
-  one, written as the `fleet.datumapis.com/capacity-pool` label.
+  one, written as the `fleet.datumapis.com/capacity-pool` label. Every server
+  is registered in a Location (`spec.locationRef`) of the provider project
+  that is not being deleted or Ready False: the only one silently, one select
+  when there are several, and with none, one line in place of the list.
   Selection retains the exact Device UID/resourceVersion; the named reference
   is immutable. Registration is Disabled/Retain with cleaning explicitly
   unconfigured, without class assignment, allocation, preparation or positive
@@ -79,16 +89,16 @@ Machine reads **In use**; API phase names stay in popovers.
   signed-in staff member: it waits (at most 30 seconds) for the offering's
   `status.reservations` to show the class published in the project, and
   creates a Machine in `default` with the reserved-only class, a profile the
-  server fits and the project's Location; a project with several Locations
-  gets a Location select in the dialog, and Save waits for that read. Reserve
-  stays off until a project (and that Location) is chosen. The
+  server fits and the server's own Location; nobody chooses one. Save waits
+  for the chosen project's Locations; when it has none of that name usable,
+  the dialog says so in one line and writes nothing. Reserve stays off until
+  a project is chosen. The
   name comes from the server's records alone (its Device's display name,
   else the capacity's name), so two flows for one server pick the same name.
   The project's Machines are read again right before the create; a Machine
   already bound to the server, or one of the class already waiting in the
   project, is not duplicated, and a name already taken gets a short suffix.
-  Each dialog is its title, the Project select (Reserve and Edit), a Location
-  select only when the project has several, the choice or switch where one
+  Each dialog is its title, the Project select (Reserve and Edit), the choice or switch where one
   applies, one sentence and the footer; it repeats neither the row's state
   badge nor its holder.
   Each dialog says what its write does in one sentence, from the live server
@@ -310,7 +320,9 @@ Machine reads **In use**; API phase names stay in popovers.
 
 The portal proxy forwards the staff member's own token, so creating capacity
 and profiles needs a Bare Metal role with `machinecapacities.create` and
-`machineprofiles.create` in the provider project, and Offerings needs
+`machineprofiles.create` in the provider project (Register server and Set
+Location also read `locations.miloapis.com/locations.list` there, and Set
+Location needs `machinecapacities.patch`), and Offerings needs
 `list`, `create`, `patch` and `delete` on
 `provider.metal.datumapis.com/machineofferings` and
 `machineofferingassignments` there; `metal.datumapis.com-provider` grants all

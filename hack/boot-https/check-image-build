@@ -4,7 +4,9 @@
 # one x86-64 loader in every platform. ROOT_PEM is a public root, the
 # committed one or a throwaway from fixture-root. The builds run on a
 # builder this script creates and removes, export to OUT_DIR only, and push
-# and tag nothing. Logs are OUT_DIR/build-N.log.
+# and tag nothing. Logs are OUT_DIR/build-N.log. Every loader must embed the
+# shipped script and carry iPXE's EFI image types, which the installer
+# kernel needs.
 set -euo pipefail
 root=${1:?usage: check-image-build ROOT_PEM BOOT_ADDRESS OUT_DIR}
 address=${2:?usage: check-image-build ROOT_PEM BOOT_ADDRESS OUT_DIR}
@@ -41,3 +43,9 @@ for n in 1 2; do
   tar -xOf "$out/image-$n.tar" index.json | grep -o '"digest":"sha256:[0-9a-f]\{64\}"' | head -n 1 | cut -d'"' -f4 > "$out/image-$n.digest"
 done
 "$repo/hack/boot-https/compare-image-builds" "$out"
+sed "s/@BOOT_ADDRESS@/$address/g" "$repo/build/boot-https/diag.ipxe.in" > "$context/diag.ipxe"
+for boot in "$out"/fs-*/*/boot; do
+  cmp -s "$boot/diag.ipxe" "$context/diag.ipxe" || fail "$boot/diag.ipxe is not the shipped script"
+  grep -qa EFIPE "$boot/ipxe.efi" || fail "$boot/ipxe.efi was built without EFI image support"
+done
+echo "OK: every loader embeds the shipped script and can start an EFI-stub kernel"

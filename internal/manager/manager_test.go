@@ -84,6 +84,17 @@ func TestPrimaryPredicateIgnoresStatusProjection(t *testing.T) {
 	if !DependencyPredicate().Update(event.UpdateEvent{ObjectOld: oldMachine, ObjectNew: newMachine}) {
 		t.Fatal("provider dependency status change was filtered")
 	}
+	// A capacity moved into, out of or between Locations wakes the pending
+	// Machines that may now be placed on it.
+	for _, location := range []*fleetv1.LocalReference{{Name: "us-central-1"}, nil} {
+		moved := oldMachine.DeepCopyObject().(*fleetv1.MachineCapacity)
+		moved.Spec.LocationRef = &fleetv1.LocalReference{Name: "us-east-1"}
+		previous := oldMachine.DeepCopyObject().(*fleetv1.MachineCapacity)
+		previous.Spec.LocationRef = location
+		if !DependencyPredicate().Update(event.UpdateEvent{ObjectOld: previous, ObjectNew: moved}) || !DependencyPredicate().Update(event.UpdateEvent{ObjectOld: moved, ObjectNew: previous}) {
+			t.Fatalf("a capacity Location change from %v was filtered", location)
+		}
+	}
 }
 
 func TestRouteRequestRequiresExactDependencyUID(t *testing.T) {

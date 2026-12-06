@@ -1,6 +1,7 @@
 package httpsboot
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -9,12 +10,14 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -99,30 +102,128 @@ func NewEvidenceClient(origin string, identity netip.Addr, rootPEM []byte, token
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
-func (c *EvidenceClient) get(ctx context.Context, path string, limit int64) ([]byte, error) {
+// send makes one authenticated request and returns the status code and at
+// most limit bytes of the body.
+func (c *EvidenceClient) send(ctx context.Context, method, path string, body []byte, limit int64) (int, []byte, error) {
 	token, err := os.ReadFile(c.tokenFile)
 	if err != nil {
-		return nil, errors.New("httpsboot: the evidence token is unreadable")
+		return 0, nil, errors.New("httpsboot: the evidence token is unreadable")
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.origin+path, nil)
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, c.origin+path, reader)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
 	response, err := c.client.Do(request)
 	if err != nil {
 		// The error can name the origin; it never carries the token.
-		return nil, errors.New("httpsboot: the evidence listener is unreachable or failed TLS verification")
+		return 0, nil, errors.New("httpsboot: the evidence listener is unreachable or failed TLS verification")
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, errors.New("httpsboot: the evidence listener answered HTTP " + response.Status)
-	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil || int64(len(data)) > limit {
-		return nil, errors.New("httpsboot: the evidence response is unreadable or too large")
+		return response.StatusCode, nil, errors.New("httpsboot: the evidence response is unreadable or too large")
+	}
+	return response.StatusCode, data, nil
+}
+
+func (c *EvidenceClient) get(ctx context.Context, path string, limit int64) ([]byte, error) {
+	code, data, err := c.send(ctx, http.MethodGet, path, nil, limit)
+	if err != nil {
+		return nil, err
+	}
+	if code != http.StatusOK {
+		return nil, errors.New("httpsboot: the evidence listener answered HTTP " + strconv.Itoa(code))
 	}
 	return data, nil
+}
+
+var _ WindowAPI = (*EvidenceClient)(nil)
+
+// windowError maps a refused window request to the contract's errors, and
+// 501 to ErrInstallsOff.
+func windowError(code int) error {
+	switch code {
+	case http.StatusConflict:
+		return ErrWindowConflict
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return ErrWindowDenied
+	case http.StatusBadRequest:
+		return ErrWindowInvalid
+	case http.StatusNotImplemented:
+		return ErrInstallsOff
+	}
+	return errors.New("httpsboot: the evidence listener answered HTTP " + strconv.Itoa(code))
+}
+
+// OpenWindow PUTs the request and returns the window's status. A request
+// that does not validate is refused before anything is sent.
+func (c *EvidenceClient) OpenWindow(ctx context.Context, key string, request OpenRequest) (WindowStatus, error) {
+	if err := request.Validate(key); err != nil {
+		return WindowStatus{}, fmt.Errorf("%w: %v", ErrWindowInvalid, err)
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		return WindowStatus{}, fmt.Errorf("%w: the request does not encode", ErrWindowInvalid)
+	}
+	code, data, err := c.send(ctx, http.MethodPut, EvidenceWindowPath(key), body, MaxWindowStatusBytes)
+	if err != nil {
+		return WindowStatus{}, err
+	}
+	if code != http.StatusOK {
+		return WindowStatus{}, windowError(code)
+	}
+	status, err := DecodeWindowStatus(bytes.NewReader(data))
+	if err != nil {
+		return WindowStatus{}, err
+	}
+	if status.Operation != request.Operation || status.Fence != request.Fence {
+		return WindowStatus{}, errors.New("httpsboot: the endpoint answered for another operation")
+	}
+	return status, nil
+}
+
+// Window reads a window's status; found is false when the endpoint has none.
+func (c *EvidenceClient) Window(ctx context.Context, key string) (WindowStatus, bool, error) {
+	if !ValidWindowKey(key) {
+		return WindowStatus{}, false, ErrWindowInvalid
+	}
+	code, data, err := c.send(ctx, http.MethodGet, EvidenceWindowPath(key), nil, MaxWindowStatusBytes)
+	switch {
+	case err != nil:
+		return WindowStatus{}, false, err
+	case code == http.StatusNotFound:
+		return WindowStatus{}, false, nil
+	case code != http.StatusOK:
+		return WindowStatus{}, false, windowError(code)
+	}
+	status, err := DecodeWindowStatus(bytes.NewReader(data))
+	if err != nil {
+		return WindowStatus{}, false, err
+	}
+	return status, true, nil
+}
+
+// CloseWindow closes a window; a closed or unknown one is already closed.
+func (c *EvidenceClient) CloseWindow(ctx context.Context, key string) error {
+	if !ValidWindowKey(key) {
+		return ErrWindowInvalid
+	}
+	code, _, err := c.send(ctx, http.MethodPost, EvidenceWindowClosePath(key), nil, 1<<10)
+	switch {
+	case err != nil:
+		return err
+	case code != http.StatusOK && code != http.StatusNoContent:
+		return windowError(code)
+	}
+	return nil
 }
 
 // Deliveries reads the boot service's records.

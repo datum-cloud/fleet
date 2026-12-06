@@ -185,7 +185,7 @@ func TestEngagedPublisherScopesWritesToTheVerifiedProject(t *testing.T) {
 func TestConsumerHandlersServeEveryConsumerButTheProvider(t *testing.T) {
 	isStaging := func(h manager.Handlers) (Handler, bool) { handler, ok := h.Machine.(Handler); return handler, ok }
 	c := consumerCatalog(t)
-	template := Handler{Allocator: &allocation.Allocator{Provider: c, Namespace: providerNamespace}, Provider: c, ProviderProject: catalogProvider, Location: "us-central-1"}
+	template := Handler{Allocator: &allocation.Allocator{Provider: c, Namespace: providerNamespace}, Provider: c, ProviderProject: catalogProvider}
 	factory := ConsumerHandlers(manager.DefaultHandlers, template)
 	for _, project := range []controller.ProjectIdentity{consumerA, consumerB} {
 		own := consumerCatalog(t)

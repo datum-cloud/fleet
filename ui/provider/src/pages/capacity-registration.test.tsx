@@ -10,9 +10,12 @@ const device: Device = { metadata: { name: 'server-a', namespace: 'default', uid
 const registeredCapacity = (name: string, uid: string, pool = 'general-metal'): MachineCapacity => ({ metadata: { name: `device-${uid}`, namespace: 'default', labels: { 'fleet.datumapis.com/capacity-pool': pool } }, spec: { deviceRef: { name }, allocationPolicy: 'Disabled', cleaningPolicyRef: { name: '' }, reclaimPolicy: 'Retain' } });
 const fetcher = vi.fn<typeof fetch>();
 
-interface World { devices?: Device[]; capacities?: MachineCapacity[]; sites?: PhysicalRecord[]; current?: Device; capacitiesDenied?: boolean }
+interface ProviderLocation { metadata: { name: string; annotations?: Record<string, string> }; status?: { conditions: { type: string; status: string }[] } }
+const place = (name: string, display?: string): ProviderLocation => ({ metadata: { name, ...(display && { annotations: { 'kubernetes.io/display-name': display } }) }, status: { conditions: [{ type: 'Ready', status: 'True' }] } });
 
-function serve({ devices = [device], capacities = [registeredCapacity('server-z', 'device-z')], sites = [], current, capacitiesDenied }: World = {}) {
+interface World { devices?: Device[]; capacities?: MachineCapacity[]; sites?: PhysicalRecord[]; current?: Device; capacitiesDenied?: boolean; locations?: ProviderLocation[] }
+
+function serve({ devices = [device], capacities = [registeredCapacity('server-z', 'device-z')], sites = [], current, capacitiesDenied, locations = [place('us-central-1')] }: World = {}) {
   fetcher.mockImplementation(async (input, init) => {
     const url = String(input);
     if (url.includes('selfsubjectaccessreviews')) return Response.json({ data: { status: { allowed: true } } });
@@ -20,6 +23,7 @@ function serve({ devices = [device], capacities = [registeredCapacity('server-z'
     if (url.includes('/devices?')) return Response.json({ data: { items: devices } });
     if (url.includes('/machinecapacities?')) return capacitiesDenied ? Response.json({ error: 'forbidden' }, { status: 403 }) : Response.json({ data: { items: capacities } });
     if (url.includes('/sites?')) return Response.json({ data: { items: sites } });
+    if (url.includes('/locations?')) return Response.json({ data: { items: locations } });
     if (url.includes('?')) return Response.json({ data: { items: [] } });
     const name = url.split('/').pop();
     return Response.json({ data: current ?? devices.find(item => item.metadata.name === name) ?? device });
@@ -288,4 +292,40 @@ it('adds the record name to servers that share a display name, and registers the
   await waitFor(() => expect(onRegistered).toHaveBeenCalledTimes(1));
   const [, init] = fetcher.mock.calls.find(([url, init]) => String(url).includes('machinecapacities') && init?.method === 'POST')!;
   expect(JSON.parse(String(init!.body)).spec.deviceRef).toEqual({ name: 'example-server-b' });
+});
+
+const posted = () => JSON.parse(String(fetcher.mock.calls.find(([url, init]) => String(url).includes('machinecapacities') && init?.method === 'POST')![1]!.body));
+
+it("registers into the provider's only usable Location without showing a Location field", async () => {
+  serve({ locations: [place('us-central-1'), { ...place('us-east-1'), status: { conditions: [{ type: 'Ready', status: 'False' }] } }] });
+  const onRegistered = vi.fn();
+  await openForm(onRegistered);
+  expect(screen.queryByLabelText('Location')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+  await waitFor(() => expect(onRegistered).toHaveBeenCalledTimes(1));
+  expect(posted().spec.locationRef).toEqual({ name: 'us-central-1' });
+});
+
+it('asks for the Location in one select when the provider has several, and registers there', async () => {
+  serve({ locations: [place('us-central-1', 'US Central 1'), place('us-east-1', 'US East 1')] });
+  const onRegistered = vi.fn();
+  await openForm(onRegistered);
+  const select = screen.getByLabelText('Location');
+  expect(selectOptions(select).map(option => option.text)).toEqual(['US Central 1', 'US East 1']);
+  expect(screen.getByRole('button', { name: 'Register' })).toBeDisabled();
+  chooseValue(select, 'us-east-1');
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Register' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+  await waitFor(() => expect(onRegistered).toHaveBeenCalledTimes(1));
+  expect(posted().spec.locationRef).toEqual({ name: 'us-east-1' });
+});
+
+it('blocks registration in one line when no Location is usable', async () => {
+  serve({ locations: [] });
+  renderDialog();
+  const trigger = await screen.findByRole('button', { name: 'Register server' });
+  await waitFor(() => expect(trigger).toBeEnabled()); fireEvent.click(trigger);
+  expect(await screen.findByTestId('fleet-plugin-register-empty')).toHaveTextContent('No Location is ready to place servers in.');
+  expect(screen.queryByTestId('fleet-plugin-register-devices')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Register' })).toBeDisabled();
 });

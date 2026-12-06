@@ -30,8 +30,8 @@ operation's `spec.creator` to be the caller that creates it: its username, and
 its UID only when its credential carries one.
 
 The scenario has one `us-central-1` Machine with 24 physical CPU cores and
-128Gi of memory, on one synthetic Device, `synthetic-device-central-01`. Both
-consumers request it. Project A allocates
+128Gi of memory, on one synthetic Device, `synthetic-device-central-01`, whose
+capacity names the `us-central-1` Location. Both consumers request it. Project A allocates
 first, so one `MachineAllocation` exists and custody names it. Project B waits
 with `InsufficientCapacity`. Power comes only from the manager's power
 projector, which reads custody and fixture discovery. Project A installs a

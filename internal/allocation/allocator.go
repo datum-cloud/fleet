@@ -148,9 +148,14 @@ type Request struct {
 	// for. All three are pinned on a new allocation. They may be nil only
 	// to resume an allocation that already exists: its accepted contract
 	// is retained and acquisition is not checked again.
-	Class     *fleetv1.MachineClass
-	Offering  *providerv1.MachineOffering
-	Profile   *fleetv1.MachineProfile
+	Class    *fleetv1.MachineClass
+	Offering *providerv1.MachineOffering
+	Profile  *fleetv1.MachineProfile
+	// Location is the name of the Location the Machine asked for, from its
+	// spec.locationRef. A new allocation selects only capacity whose
+	// spec.locationRef names it. Resuming an allocation ignores it: a held
+	// server stays with its Machine when its capacity's Location changes.
+	Location  string
 	Authority fleetv1.AllocationAuthority
 }
 
@@ -451,9 +456,10 @@ func (a *Allocator) holds(ctx context.Context, allocation *fleetv1.MachineAlloca
 	return holder.AllocationRef != nil && holder.AllocationRef.Name == allocation.Name
 }
 
-// candidate returns the first capacity that the projection offers for the
-// profile and whose Device custody looks free, with the hardware its
-// commissioning inspected. Capacity reserved for the Machine's consumer
+// candidate returns the first capacity in the Machine's Location that the
+// projection offers for the profile and whose Device custody looks free,
+// with the hardware its commissioning inspected. Capacity that names no
+// Location is never offered. Capacity reserved for the Machine's consumer
 // comes first, then shared capacity, each by name; capacity reserved for
 // another consumer is never offered, and a reserved-only offering offers
 // only capacity reserved for the Machine's consumer. Custody decides; this
@@ -494,6 +500,9 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 	for index := range capacities.Items {
 		capacity := &capacities.Items[index]
 		if tried[capacity.Name] || capacity.Spec.AllocationPolicy != "Enabled" || !capacity.DeletionTimestamp.IsZero() || !selector.Matches(labels.Set(capacity.Labels)) {
+			continue
+		}
+		if !inLocation(capacity, request.Location) {
 			continue
 		}
 		if !reservedFor(capacity, request.Machine.Consumer, reservedOnly || a.allocationOnly(capacity.Spec.DeviceRef.Name)) {
@@ -555,6 +564,12 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 		return nil, nil, fleetv1.Hardware{}, fmt.Errorf("%w; skipped: %w", ErrInsufficientCapacity, uncovered)
 	}
 	return nil, nil, fleetv1.Hardware{}, ErrInsufficientCapacity
+}
+
+// inLocation reports whether the capacity names the Location. Capacity that
+// names none is in no Location, and an empty name matches nothing.
+func inLocation(capacity *fleetv1.MachineCapacity, location string) bool {
+	return location != "" && capacity.Spec.LocationRef != nil && capacity.Spec.LocationRef.Name == location
 }
 
 // Free reports whether custody shows the Device free: for this Device

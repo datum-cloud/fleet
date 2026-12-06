@@ -39,7 +39,7 @@ RUN sed "s/@BOOT_ADDRESS@/${BOOT_ADDRESS}/g" /work/diag.ipxe.in > /work/diag.ipx
  && openssl x509 -in /work/root.pem -noout \
  && test "$(grep -c 'BEGIN CERTIFICATE' /work/root.pem)" = 1 \
  && ! grep -q 'PRIVATE KEY' /work/root.pem \
- && make -j"$(nproc)" bin-x86_64-efi/snponly.efi EMBED=/work/diag.ipxe TRUST=/work/root.pem \
+ && make -j"$(nproc)" bin-x86_64-efi/snponly.efi EMBED=/work/diag.ipxe TRUST=/work/root.pem CERT=/work/root.pem \
  && mkdir -p /out \
  && cp bin-x86_64-efi/snponly.efi /out/ipxe.efi \
  && cp /work/root.pem /out/root.pem \

@@ -4,6 +4,7 @@ import { capacityNameFor, deviceSite, isRegistered, isServer, registerCapacity, 
 import { InventoryOperationScope } from './inventory-operation';
 
 const device: Device = { metadata: { name: 'chosen-hardware', namespace: 'default', uid: 'device-1', resourceVersion: '7' }, spec: { claimRef: { name: 'installation' }, identity: { model: 'test', serial: 'serial-1', systemUUID: '11111111-1111-1111-1111-111111111111' } } };
+const PLACE = { location: 'us-central-1' };
 const transport = vi.fn<typeof fetch>();
 beforeEach(() => {
   transport.mockReset(); vi.stubGlobal('fetch', transport);
@@ -14,10 +15,10 @@ beforeEach(() => {
   });
 });
 
-it('uses the exact selected Device, the Device-derived name, Disabled/Retain and no synthetic policy', async () => {
-  const result = await registerCapacity(device, 'operation-1', new InventoryOperationScope().begin());
+it('uses the exact selected Device, the Device-derived name, Disabled/Retain, its Location and no synthetic policy', async () => {
+  const result = await registerCapacity(device, 'operation-1', new InventoryOperationScope().begin(), PLACE);
   expect(result.metadata.name).toBe('device-device-1');
-  expect(result.spec).toEqual({ deviceRef: { name: 'chosen-hardware' }, allocationPolicy: 'Disabled', reclaimPolicy: 'Retain', cleaningPolicyRef: { name: '' } });
+  expect(result.spec).toEqual({ deviceRef: { name: 'chosen-hardware' }, allocationPolicy: 'Disabled', reclaimPolicy: 'Retain', cleaningPolicyRef: { name: '' }, locationRef: { name: 'us-central-1' } });
   expect(result.metadata.annotations).toMatchObject({ [REGISTRATION_DEVICE_UID]: 'device-1', [REGISTRATION_DEVICE_VERSION]: '7' });
   expect(result.status).toBeUndefined();
   const writes = transport.mock.calls.filter(([url, init]) => String(url).includes('machinecapacities?') && init?.method === 'POST');
@@ -27,20 +28,20 @@ it('uses the exact selected Device, the Device-derived name, Disabled/Retain and
 
 it.each(['uid', 'resourceVersion'] as const)('rejects stale selected %s without refreshing or dispatching', async field => {
   transport.mockImplementation(async input => String(input).includes('selfsubjectaccessreviews') ? Response.json({ data: { status: { allowed: true } } }) : Response.json({ data: { ...device, metadata: { ...device.metadata, [field]: 'changed' } } }));
-  await expect(registerCapacity(device, 'operation', new InventoryOperationScope().begin())).rejects.toThrow('selected Device changed');
+  await expect(registerCapacity(device, 'operation', new InventoryOperationScope().begin(), PLACE)).rejects.toThrow('selected Device changed');
   expect(transport.mock.calls.some(([url]) => String(url).includes('machinecapacities?'))).toBe(false);
 });
 
 it('does not dispatch on permission revocation', async () => {
   transport.mockResolvedValue(Response.json({ data: { status: { allowed: false } } }));
-  await expect(registerCapacity(device, 'operation', new InventoryOperationScope().begin())).rejects.toThrow('permission is denied');
+  await expect(registerCapacity(device, 'operation', new InventoryOperationScope().begin(), PLACE)).rejects.toThrow('permission is denied');
   expect(transport).toHaveBeenCalledTimes(1);
 });
 
 it('fences a session change before dispatch', async () => {
   const scope = new InventoryOperationScope();
   transport.mockImplementation(async () => { scope.invalidate(); return Response.json({ data: { status: { allowed: true } } }); });
-  await expect(registerCapacity(device, 'operation', scope.begin())).rejects.toThrow('No write was dispatched');
+  await expect(registerCapacity(device, 'operation', scope.begin(), PLACE)).rejects.toThrow('No write was dispatched');
   expect(transport).toHaveBeenCalledTimes(1);
 });
 
@@ -54,7 +55,7 @@ it.each(['network', 'timeout', 'session', 'bad receipt'])('retains an unknown ou
     if (failure === 'session') scope.invalidate();
     return Response.json({ data: { metadata: {} } });
   });
-  await expect(registerCapacity(device, 'operation', scope.begin())).rejects.toBeInstanceOf(RegistrationUnknown);
+  await expect(registerCapacity(device, 'operation', scope.begin(), PLACE)).rejects.toBeInstanceOf(RegistrationUnknown);
   expect(transport.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
 });
 
@@ -80,21 +81,23 @@ it('registers only Active Devices and still counts Retired ones as conflicts', a
   expect(ineligibleReason({ ...device, spec: { ...device.spec, lifecycle: 'Retired' } })).toBe('Device is Retired; only an Active Device can be registered');
   const retiredTwin: Device = { metadata: { name: 'retired-twin', namespace: 'default', uid: 'device-9', resourceVersion: '1' }, spec: { claimRef: { name: 'installation' }, lifecycle: 'Retired', identity: { model: 'test', serial: 'SERIAL-1', systemUUID: '99999999-9999-9999-9999-999999999999' } } };
   expect(ineligibleReason(device, [device, retiredTwin])).toContain('Conflicting');
-  await expect(registerCapacity({ ...device, spec: { ...device.spec, lifecycle: 'Decommissioning' } }, 'operation', new InventoryOperationScope().begin())).rejects.toThrow('only an Active Device');
+  await expect(registerCapacity({ ...device, spec: { ...device.spec, lifecycle: 'Decommissioning' } }, 'operation', new InventoryOperationScope().begin(), PLACE)).rejects.toThrow('only an Active Device');
   expect(transport).not.toHaveBeenCalled();
 });
 
 it('labels the capacity with the chosen pool, checks the receipt carries it, and refuses an invalid pool', async () => {
-  const result = await registerCapacity(device, 'operation-1', new InventoryOperationScope().begin(), 'general-metal');
+  const result = await registerCapacity(device, 'operation-1', new InventoryOperationScope().begin(), { ...PLACE, pool: 'general-metal' });
   expect(result.metadata.labels).toEqual({ 'fleet.datumapis.com/capacity-pool': 'general-metal' });
-  await expect(registerCapacity(device, 'operation-2', new InventoryOperationScope().begin(), 'bad pool')).rejects.toThrow('Pool name');
+  await expect(registerCapacity(device, 'operation-2', new InventoryOperationScope().begin(), { ...PLACE, pool: 'bad pool' })).rejects.toThrow('Pool name');
+  // A Location is required; nothing is dispatched without one.
+  await expect(registerCapacity(device, 'operation-4', new InventoryOperationScope().begin(), { location: '' })).rejects.toThrow('Choose a Location.');
   // A receipt without the label is not the requested binding.
   transport.mockImplementation(async (input, init) => {
     if (String(input).includes('selfsubjectaccessreviews')) return Response.json({ data: { status: { allowed: true } } });
     if (init?.method === 'POST') { const body = JSON.parse(String(init.body)); return Response.json({ data: { ...body, metadata: { ...body.metadata, labels: {}, uid: 'capacity-1' } } }); }
     return Response.json({ data: device });
   });
-  await expect(registerCapacity(device, 'operation-3', new InventoryOperationScope().begin(), 'general-metal')).rejects.toBeInstanceOf(RegistrationUnknown);
+  await expect(registerCapacity(device, 'operation-3', new InventoryOperationScope().begin(), { ...PLACE, pool: 'general-metal' })).rejects.toBeInstanceOf(RegistrationUnknown);
 });
 
 describe('the register picker', () => {

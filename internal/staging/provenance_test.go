@@ -34,7 +34,7 @@ func acquireFor(t *testing.T, provider, consumer client.Client, project controll
 	if err := consumer.Create(ctx, claim); err != nil {
 		t.Fatal(err)
 	}
-	h := Handler{Public: consumer, Provider: provider, Allocator: &allocation.Allocator{Provider: provider, Namespace: "fleet-provider"}, Project: project, ProviderProject: catalogProvider, Location: "us-central-1"}
+	h := Handler{Public: consumer, Provider: provider, Allocator: &allocation.Allocator{Provider: provider, Namespace: "fleet-provider"}, Project: project, ProviderProject: catalogProvider}
 	accepted, _ := h.acquire(ctx, claim)
 	var got fleetv1.Machine
 	if err := consumer.Get(ctx, client.ObjectKeyFromObject(claim), &got); err != nil {

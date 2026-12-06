@@ -219,7 +219,7 @@ function ProjectMachineTable({ view, project }: { view: MachinesView; project: s
   const { result, show, clear } = useResult();
   const label = view.projectLabel(project);
   const actions = useServerActions({ show, clear, onWritten: () => refresh(view) });
-  const { startCreate, startReserve } = actions;
+  const { startCreate, startReserve, startSetLocation } = actions;
   const action = useCallback(
     ({ server, fix, create, afterFix }: HeldServer) =>
       create ? (
@@ -242,9 +242,9 @@ function ProjectMachineTable({ view, project }: { view: MachinesView; project: s
         ? { namespace: row.namespace, name: row.name, deleting: !!row.machine?.metadata.deletionTimestamp, reclaimed: row.state?.kind === 'Reclaimed' }
         : row.held.machine;
       if (!offersServerMenu(capacity, project, machine)) return null;
-      return <ServerMenu row={serverRow(capacity, row.held.server.label, projectLabel, row.name ? undefined : row.held.create)} actions={{ startReserve, startCreate }} />;
+      return <ServerMenu row={serverRow(capacity, row.held.server.label, projectLabel, row.name ? undefined : row.held.create)} actions={{ startReserve, startCreate, startSetLocation }} />;
     },
-    [project, projectLabel, startReserve, startCreate]
+    [project, projectLabel, startReserve, startCreate, startSetLocation]
   );
   // With nothing to list, the held servers may be missing only because the allocations are not read yet.
   if (rows.length === 0 && !view.allocations) {
