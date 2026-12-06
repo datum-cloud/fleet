@@ -7,15 +7,26 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 sed "s/@BOOT_ADDRESS@/$address/g" "$here/../../build/boot-https/diag.ipxe.in" > "$work/good.ipxe"
 "$lint" "$work/good.ipxe" "$address" >/dev/null || { echo "FAIL: the shipped script is refused" >&2; exit 1; }
+lines() { printf '%s\n' "$1"; }
+before() { awk -v at="$1" -v add="$2" '$0 == at { print add } { print }'; }
+after() { awk -v at="$1" -v add="$2" '{ print } $0 == at { print add }'; }
 refuse() {
   local name=$1 script=$2 addr=${3:-$address}
+  if [ "$script" = "$good" ] && [ "$addr" = "$address" ]; then
+    echo "FAIL: $name does not change the shipped script" >&2
+    exit 1
+  fi
   printf '%s\n' "$script" > "$work/$name.ipxe"
   if "$lint" "$work/$name.ipxe" "$addr" >/dev/null 2>&1; then
     echo "FAIL: $name was accepted" >&2
     exit 1
   fi
+  cases=$((cases + 1))
 }
 good=$(cat "$work/good.ipxe")
+next="chain --timeout 10000 https://$address/boot/v1/next/\${netX/mac:hexhyp} ||"
+grep -qxF "$next" "$work/good.ipxe" || { echo "FAIL: the shipped script does not chain to the next route" >&2; exit 1; }
+cases=0
 refuse chain "${good/imgfree ||/chain https://$address/boot/v1/ipxe.efi}"
 refuse kernel "${good/imgfree ||/kernel https://$address/vmlinuz}"
 refuse sanboot "${good/imgfree ||/sanboot --no-describe --drive 0x80}"
@@ -59,4 +70,23 @@ refuse sleep-zero-padded "${good/sleep 10 ||/sleep 010 ||}"
 refuse second-sleep "${good/imgfree ||/sleep 5 ||}"
 refuse second-imgfree "${good/sleep 10 ||/imgfree ||}"
 refuse early-exit "${good/|| goto out/|| exit 1}"
-echo "OK: lint-diag-script accepts the shipped script and refuses 42 unsafe variants"
+# shellcheck disable=SC2016
+refuse chain-loader "${good/boot\/v1\/next\/\$\{netX\/mac:hexhyp\}/boot/v1/ipxe.efi}"
+refuse chain-other-host "${good/https:\/\/$address\/boot\/v1\/next/https://203.0.113.11/boot/v1/next}"
+refuse chain-plain-http "${good/https:\/\/$address\/boot\/v1\/next/http://$address/boot/v1/next}"
+refuse chain-no-timeout "${good/chain --timeout 10000 /chain }"
+refuse chain-autofree "${good/chain --timeout 10000 /chain --autofree --timeout 10000 }"
+refuse chain-replace "${good/chain --timeout 10000 /chain --replace --timeout 10000 }"
+refuse no-chain "$(printf '%s\n' "$good" | grep -vxF "$next")"
+refuse second-chain "$(lines "$good" | before ':out' "$next")"
+refuse chain-after-label "$(lines "$good" | grep -vxF "$next" | after 'imgfree ||' "$next")"
+refuse chain-before-marker "$(lines "$good" | grep -vxF "$next" | after 'ifconf --configurator dhcp --timeout 20000 || goto out' "$next")"
+refuse chain-then-goto "${good/$next/${next% ||} \&\& goto out ||}"
+refuse chain-or-shell "${good/$next/$next shell}"
+refuse kernel-embedded "${good/chain --timeout 10000/kernel --timeout 10000}"
+refuse boot-embedded "${good/imgfree ran ||/boot ||}"
+refuse imgfree-other "${good/imgfree ran ||/imgfree other ||}"
+refuse imgfree-ran-twice "${good/imgfree ran ||/imgfree ran ||
+imgfree ran ||}"
+refuse imgfree-ran-after-chain "$(lines "$good" | grep -vxF 'imgfree ran ||' | before ':out' 'imgfree ran ||')"
+echo "OK: lint-diag-script accepts the shipped script and refuses $cases unsafe variants"
