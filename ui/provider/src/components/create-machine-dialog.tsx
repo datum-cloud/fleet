@@ -1,66 +1,46 @@
-import { ControlledFormSelect } from './form-select';
 import { keepOpen } from './offering-dialog';
-import { displayLabel } from '../lib/display-names';
-import { useProjectLocations, type ProjectLocation } from '../lib/machines';
+import { readFailure } from '../lib/failure';
+import { useProjectLocations } from '../lib/machines';
 import { useProjectLabels } from '../lib/reservation';
-import { machineFailure, machineResult, noLocation, useCreateReservedMachine, usableLocations, type MachineTarget } from '../lib/reserved-machine';
+import { locationProblem, machineFailure, machineResult, useCreateReservedMachine, type MachineTarget } from '../lib/reserved-machine';
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
 import { Dialog } from '@datum-cloud/datum-ui/dialog';
 import { Form } from '@datum-cloud/datum-ui/form';
 import { ConformAdapter } from '@datum-cloud/datum-ui/form/adapters/conform';
 import { Text } from '@datum-cloud/datum-ui/typography';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { z } from 'zod';
 import './capacity.css';
 
-const CHOOSE_LOCATION = 'Choose a Location.';
+const NOTHING = z.object({});
 
-/** A form schema whose Location is required only while `needed` says so. */
-function locationSchema(needed: { current: boolean }) {
-  return z.object({ location: z.string().optional() }).superRefine((values, context) => {
-    if (needed.current && !values.location) context.addIssue({ code: 'custom', path: ['location'], message: CHOOSE_LOCATION });
-  });
-}
+// A clause as a sentence; a project's name keeps its own case.
+const sentence = (clause: string) => `${clause.replace(/^the /, 'The ')}.`;
 
 /**
- * The project's Locations a new Machine may name, and the one to use without
- * asking: the only one, or none while they are read or when there are several.
+ * Whether a Machine in the server's Location can be created in the project:
+ * the project's Locations are read, and `problem` says in one sentence why
+ * such a Machine could never bind (no Location on the server, none of that
+ * name usable in the project, or the Locations unread). Nothing is read
+ * while `project` is undefined.
  */
-export function useMachineLocations(project: string | undefined): { usable: ProjectLocation[]; only?: string; choose: boolean; none?: string; settled: boolean } {
-  const read = useProjectLocations(project);
-  const usable = useMemo(() => usableLocations(read.data ?? []), [read.data]);
-  return {
-    usable,
-    only: usable.length === 1 ? usable[0].metadata.name : undefined,
-    choose: usable.length > 1,
-    /** Why none can be used: the project has none, or none is ready. */
-    none: read.data && usable.length === 0 ? noLocation(read.data) : undefined,
-    settled: !!project && !read.isPending,
-  };
-}
-
-/** One select of the project's Locations, by display name; shown only when there is a choice. */
-export function LocationField({ locations }: { locations: ProjectLocation[] }) {
-  return (
-    <Form.Field name="location" label="Location" required>
-      <ControlledFormSelect placeholder="Choose a Location">
-        {locations.map((location) => (
-          <Form.SelectItem key={location.metadata.name} value={location.metadata.name}>
-            {displayLabel(location)}
-          </Form.SelectItem>
-        ))}
-      </ControlledFormSelect>
-    </Form.Field>
-  );
+export function useServerLocation(project: string | undefined, location: string | undefined, projectLabel?: string): { settled: boolean; problem?: string } {
+  const read = useProjectLocations(project && location ? project : undefined);
+  if (!project) return { settled: false };
+  if (!location) return { settled: true, problem: sentence(locationProblem(undefined, [])!) };
+  if (read.isPending) return { settled: false };
+  if (read.error) return { settled: true, problem: `Locations of ${projectLabel ?? project} could not be read: ${readFailure(read.error).reason}.` };
+  const problem = locationProblem(location, read.data ?? [], projectLabel ?? project);
+  return { settled: true, problem: problem && sentence(problem) };
 }
 
 /**
  * Creates the Machine of a reserved server that has none, in its project,
- * with the reserved-only class and a profile the server fits. The project's
- * Locations are read when it opens; with several, the operator chooses one.
- * `auto` runs the step once on its own when nothing needs choosing, as after
- * Make usable. A failure stays in the dialog with its reason; nothing is
- * undone.
+ * with the reserved-only class, a profile the server fits, and the server's
+ * Location. The project's Locations are read when it opens; when the
+ * project cannot use that Location the dialog says so and creates nothing.
+ * `auto` runs the step once on its own, as after Make usable. A failure
+ * stays in the dialog with its reason; nothing is undone.
  */
 export function CreateMachineDialog({
   target,
@@ -73,38 +53,34 @@ export function CreateMachineDialog({
   onClose: () => void;
   onDone?: (result: string) => void;
 }) {
-  const locations = useMachineLocations(target?.project);
   const projectLabel = useProjectLabels([target?.project])(target?.project ?? '');
+  const location = useServerLocation(target?.project, target?.location, projectLabel);
   const create = useCreateReservedMachine();
-  const needed = useRef(false);
-  needed.current = locations.choose;
-  const schema = useMemo(() => locationSchema(needed), []);
-  // Make usable continues here on its own once the Location needs no choice; once per opening.
+  // Make usable continues here on its own once the Location is usable; once per opening.
   const started = useRef<string | undefined>(undefined);
   const close = () => {
     create.reset();
     started.current = undefined;
     onClose();
   };
-  const run = async (location?: string) => {
+  const run = async () => {
     if (!target) return;
-    const outcome = await create.mutateAsync({ target, location: location || locations.only });
+    const outcome = await create.mutateAsync({ target });
     onDone?.(machineResult(outcome, target.label, projectLabel, false));
     close();
   };
   const key = target && `${target.project}/${target.capacity.namespace}/${target.capacity.name}`;
   useEffect(() => {
-    if (!auto || !key || started.current === key || !locations.settled || locations.choose || locations.none) return;
+    if (!auto || !key || started.current === key || !location.settled || location.problem) return;
     started.current = key;
     run().catch(keepOpen);
   });
-  const blocked = locations.none ? `${locations.none[0].toUpperCase()}${locations.none.slice(1)}.` : undefined;
-  const failure = create.error ? `Could not create the Machine: ${machineFailure(create.error)}.` : blocked;
+  const failure = create.error ? `Could not create the Machine: ${machineFailure(create.error)}.` : location.problem;
   return (
     <ConformAdapter>
       <Dialog open={!!target} onOpenChange={(open) => !open && !create.isPending && close()}>
         <Dialog.Content className="fleet-dialog w-full focus:ring-0 focus:outline-none sm:max-w-lg">
-          <Form.Root key={key} schema={schema} defaultValues={{ location: '' }} mode="onSubmit" onSubmit={(values: { location?: string }) => run(values.location)} onError={keepOpen} isSubmitting={create.isPending} className="space-y-0">
+          <Form.Root key={key} schema={NOTHING} mode="onSubmit" onSubmit={() => run()} onError={keepOpen} isSubmitting={create.isPending} className="space-y-0">
             <Dialog.Header title={`Create Machine for ${target?.label ?? ''}`} className="border-b" />
             <Dialog.Body className="space-y-0">
               <div className="space-y-4 px-5" data-testid="fleet-plugin-create-machine-form">
@@ -113,10 +89,9 @@ export function CreateMachineDialog({
                     <AlertDescription>{failure}</AlertDescription>
                   </Alert>
                 )}
-                {locations.choose && <LocationField locations={locations.usable} />}
                 {target && (
                   <Text as="p" className="fleet-register-effect" data-testid="fleet-plugin-create-machine-effect">
-                    {`Creates a Machine in ${projectLabel} with class ${target.offering}.`}
+                    {`Creates a Machine in ${projectLabel} with class ${target.offering}, in ${target.location}.`}
                   </Text>
                 )}
               </div>
@@ -125,8 +100,8 @@ export function CreateMachineDialog({
               <Form.Button type="quaternary" theme="outline" onClick={close} disableOnSubmit>
                 Cancel
               </Form.Button>
-              <Form.Submit type="primary" disabled={!!blocked || !locations.settled || create.isPending} loading={create.isPending}>
-                {!locations.settled ? 'Reading…' : create.isPending ? 'Creating…' : 'Create'}
+              <Form.Submit type="primary" disabled={!!location.problem || !location.settled || create.isPending} loading={create.isPending}>
+                {!location.settled ? 'Reading…' : create.isPending ? 'Creating…' : 'Create'}
               </Form.Submit>
             </Dialog.Footer>
           </Form.Root>

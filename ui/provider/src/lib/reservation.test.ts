@@ -121,7 +121,7 @@ describe('capacity reservation view', () => {
 describe('capacityActions', () => {
   const T = (reason: string) => ({ state: 'True' as const, reason });
   const F = (reason: string, message?: string) => ({ state: 'False' as const, reason, message });
-  const ready = { allocationPolicy: 'Enabled', prepared: T('Commissioned'), healthy: T('EvidenceCurrent'), available: T('Available') };
+  const ready = { allocationPolicy: 'Enabled', location: 'example-location', prepared: T('Commissioned'), healthy: T('EvidenceCurrent'), available: T('Available') };
   const held = { ...ready, available: F('Held', 'the holder is Allocation') };
   type Input = Parameters<typeof capacityState>[0] & { reservedFor?: string; machine?: string; machineProject?: string; registrationProtected?: boolean; machineReservedOnly?: boolean; reclaimOnRelease?: boolean };
   const actions = (capacity: Input) => capacityActions(capacity, capacityState(capacity));
@@ -166,6 +166,14 @@ describe('capacityActions', () => {
     expect(busy.change).toEqual({});
     expect(busy.release).toEqual({});
     expect(busy.reserve).toBeUndefined();
+  });
+
+  it('offers Set Location on a server without one, whose Reserve says why it is unavailable', () => {
+    const unplaced = actions({ ...ready, location: undefined });
+    expect(unplaced.setLocation).toEqual({});
+    expect(unplaced.reserve?.reason).toBe('No Location');
+    expect(actions(ready).setLocation).toBeUndefined();
+    expect(actions({ ...ready, location: undefined, deleting: true }).setLocation).toBeUndefined();
   });
 
   it('never lists Delete for a server registration protects', () => {

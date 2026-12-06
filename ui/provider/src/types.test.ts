@@ -37,6 +37,7 @@ describe('toMachineCapacity', () => {
       device: 'synthetic-device-central-01',
       pool: 'central-metal',
       labels: { 'fleet.datumapis.com/capacity-pool': 'central-metal' },
+      location: 'example-location',
       allocationPolicy: 'Enabled',
       cpu: '24 cores / 48 threads · amd64',
       memory: '128Gi',
@@ -47,6 +48,13 @@ describe('toMachineCapacity', () => {
       resourceVersion: '1',
       hardware: { cpu: { architecture: 'amd64', sockets: 2, cores: 24, threads: 48 }, memory: { capacity: '128Gi' } },
     });
+  });
+
+  it('reads the Location the server is in, and none when spec.locationRef is unset', () => {
+    const raw = FIXTURE_CAPACITIES[0];
+    expect(toMachineCapacity({ ...raw, spec: { ...raw.spec, locationRef: { name: 'us-central-1' } } }).location).toBe('us-central-1');
+    const { locationRef: _, ...unset } = raw.spec;
+    expect(toMachineCapacity({ ...raw, spec: unset })).not.toHaveProperty('location');
   });
 
   it('reads only a Project reservation as a project, and keeps any other reference typed', () => {
@@ -78,7 +86,7 @@ describe('fixture capacity', () => {
   it('shows every state the Capacity tab names but retired, which only a retired Device reaches', () => {
     const allocations = FIXTURE_ALLOCATIONS as AllocationRecord[];
     const keys = FIXTURE_CAPACITIES.map((c) => capacityState(withBinding(toMachineCapacity(c), allocations)).key);
-    expect(new Set(keys)).toEqual(new Set(['available', 'in-use', 'unknown', 'reserved', 'unhealthy', 'not-ready', 'disabled', 'releasing']));
+    expect(new Set(keys)).toEqual(new Set(['available', 'no-location', 'in-use', 'unknown', 'reserved', 'unhealthy', 'not-ready', 'disabled', 'releasing']));
   });
 });
 

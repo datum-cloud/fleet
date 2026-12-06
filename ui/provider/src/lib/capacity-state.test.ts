@@ -6,7 +6,7 @@ import { capacityRefusal, capacityState, KNOWN_CAPACITY_REASONS, type CapacityCo
 
 const T = (reason: string): CapacityConditionInput => ({ state: 'True', reason });
 const F = (reason: string, message?: string): CapacityConditionInput => ({ state: 'False', reason, message });
-const READY = { allocationPolicy: 'Enabled', prepared: T('Commissioned'), healthy: T('EvidenceCurrent') };
+const READY = { allocationPolicy: 'Enabled', location: 'example-location', prepared: T('Commissioned'), healthy: T('EvidenceCurrent') };
 const labels = (name: string) => ({ 'example-project': 'Example Org / Example Project' })[name] ?? name;
 
 const state = (input: CapacityStateInput) => capacityState(input, { projectLabel: labels });
@@ -20,6 +20,18 @@ describe('capacityState', () => {
       reason: 'Free for any project with an offering for its pool.',
       raw: 'Prepared True (Commissioned) · Healthy True (EvidenceCurrent) · Available True (Available)',
     });
+  });
+
+  it('reads a free server with no Location as No Location, never available, and refuses it as Fleet does', () => {
+    const unplaced = { ...READY, location: undefined, available: T('Available') };
+    expect(state(unplaced)).toMatchObject({ key: 'no-location', label: 'No Location', tone: 'attention', reason: 'It has no Location, so no Machine can be given it.' });
+    // Reserved, it is still given to nobody.
+    expect(state({ ...unplaced, reservedFor: 'example-project' }).key).toBe('no-location');
+    // A server switched off for allocation says so first.
+    expect(state({ ...unplaced, allocationPolicy: 'Disabled' }).key).toBe('disabled');
+    expect(capacityRefusal(unplaced)).toBe('location');
+    expect(capacityRefusal({ ...READY, available: T('Available') }, { location: 'example-location-2' })).toBe('location');
+    expect(capacityRefusal({ ...READY, available: T('Available') }, { location: 'example-location' })).toBeUndefined();
   });
 
   it('reads a reserved free server as reserved for its project, by label', () => {

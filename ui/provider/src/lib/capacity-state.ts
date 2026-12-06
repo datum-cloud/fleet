@@ -6,7 +6,7 @@
 // Capacity, Offerings and Machines tabs count the same servers. Keep this
 // file free of imports so any view can use it.
 
-export type CapacityStateKey = 'available' | 'reserved' | 'in-use' | 'releasing' | 'busy' | 'disabled' | 'retired' | 'not-ready' | 'unhealthy' | 'unknown';
+export type CapacityStateKey = 'available' | 'no-location' | 'reserved' | 'in-use' | 'releasing' | 'busy' | 'disabled' | 'retired' | 'not-ready' | 'unhealthy' | 'unknown';
 
 /** The consumer a reservation or an allocation names: a Project, or a Namespace. */
 export interface ConsumerRef {
@@ -45,6 +45,8 @@ export interface CapacityConditionInput {
 /** What capacityState reads. The provider's MachineCapacity view model satisfies it. */
 export interface CapacityStateInput {
   allocationPolicy?: string;
+  /** The Location the server is in (`spec.locationRef.name`). Without one, Fleet gives the server to no new Machine. */
+  location?: string;
   /** The project the server is reserved for, by resource name, when the reservation names a Project. */
   reservedFor?: string;
   /** The reservation as written; it may name a Namespace. */
@@ -96,6 +98,7 @@ export interface CapacityStateView {
 /** The badge text of each state, as filters and summaries name them. */
 export const CAPACITY_STATE_LABEL: Record<CapacityStateKey, string> = {
   available: 'Available',
+  'no-location': 'No Location',
   reserved: 'Reserved',
   'in-use': 'In use',
   releasing: 'Releasing',
@@ -108,10 +111,11 @@ export const CAPACITY_STATE_LABEL: Record<CapacityStateKey, string> = {
 };
 
 /** States in the order a person scans for them: problems first, then what can be sold. */
-export const CAPACITY_STATE_ORDER: CapacityStateKey[] = ['unhealthy', 'not-ready', 'unknown', 'available', 'reserved', 'in-use', 'releasing', 'busy', 'disabled', 'retired'];
+export const CAPACITY_STATE_ORDER: CapacityStateKey[] = ['unhealthy', 'not-ready', 'no-location', 'unknown', 'available', 'reserved', 'in-use', 'releasing', 'busy', 'disabled', 'retired'];
 
 const TONE: Record<CapacityStateKey, CapacityTone> = {
   available: 'positive',
+  'no-location': 'attention',
   reserved: 'neutral',
   'in-use': 'neutral',
   releasing: 'neutral',
@@ -183,11 +187,13 @@ function holderOf(available?: CapacityConditionInput): string | undefined {
 }
 
 /** Why a server cannot be given to a request, or undefined when it can. */
-export type CapacityRefusal = 'bound' | 'deleting' | 'disabled' | 'not-available' | 'reserved' | 'profile' | 'binding-unknown';
+export type CapacityRefusal = 'bound' | 'deleting' | 'disabled' | 'location' | 'not-available' | 'reserved' | 'profile' | 'binding-unknown';
 
 export interface CapacityRequest {
   /** The consumer project asking. Without one, any reservation refuses. */
   project?: string;
+  /** The Location the request names; a server in another one is refused. */
+  location?: string;
   /** Whether the server's hardware fits what is asked for; undefined when that cannot be told. */
   fits?: boolean;
 }
@@ -201,7 +207,8 @@ export function isReservedFor(capacity: Pick<CapacityStateInput, 'reservedFor' |
 /**
  * Whether Fleet's allocator could give this server to the request, in its
  * order (internal/allocation/allocator.go, candidate): not named by a live
- * allocation, not being deleted, allocation Enabled, Available True (which
+ * allocation, not being deleted, allocation Enabled, in a Location (the
+ * request's, when it names one), Available True (which
  * the projector sets only when the server is commissioned, healthy, unheld,
  * its Device Active, and its cleaning policy resolved), reserved for nobody
  * else, and, when the caller can tell, hardware that fits the profile. Pool
@@ -215,6 +222,7 @@ export function capacityRefusal(capacity: CapacityStateInput, request: CapacityR
   if (capacity.machine || capacity.machinePhase) return 'bound';
   if (capacity.deleting) return 'deleting';
   if (capacity.allocationPolicy !== 'Enabled') return 'disabled';
+  if (!capacity.location || (request.location !== undefined && capacity.location !== request.location)) return 'location';
   if (capacity.available?.state !== 'True') return 'not-available';
   if ((capacity.reservedForRef || capacity.reservedFor) && !(request.project && isReservedFor(capacity, request.project))) return 'reserved';
   if (request.fits === false) return 'profile';
@@ -295,6 +303,7 @@ export function capacityState(capacity: CapacityStateInput, context: CapacitySta
     const refusal = capacityRefusal(capacity);
     if (refusal === 'disabled') return view(AVAILABLE.AllocationDisabled);
     if (refusal === 'deleting') return view({ key: 'retired', label: 'Deleting', reason: "The server's registration is being deleted." });
+    if (refusal === 'location') return view({ key: 'no-location', reason: 'It has no Location, so no Machine can be given it.' });
     if (refusal === 'reserved') {
       const ref = capacity.reservedForRef;
       const who = capacity.reservedFor ? project(capacity.reservedFor) : ref ? `${ref.kind} ${ref.name}` : 'one consumer';

@@ -1,8 +1,11 @@
-import type { Device, DeviceClaim, MachineCapacity, PhysicalRecord } from '../../../shared/fleet-api';
+import type { Device, DeviceClaim, PhysicalRecord } from '../../../shared/fleet-api';
+import type { RawMachineCapacity as MachineCapacity } from '../types';
 import { writeFailure } from './failure';
 import { ApiError, PROVIDER_PROJECT, fetchInventoryCollection, listAllProvider, proxyFetch } from './api';
 import { displayLabel } from './display-names';
 import type { InventoryOperation } from './inventory-operation';
+import { fetchProjectLocations, type ProjectLocation } from './machines';
+import { usableLocations } from './reserved-machine';
 
 export const REGISTRATION_DEVICE_UID = 'fleet.datumapis.com/registration-device-uid';
 export const REGISTRATION_DEVICE_VERSION = 'fleet.datumapis.com/registration-device-version';
@@ -76,6 +79,11 @@ const FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
 export async function registrationCapacities(): Promise<MachineCapacity[]> {
   if (FIXTURES) return [];
   return listAllProvider<MachineCapacity>(capacitiesPath);
+}
+
+/** The provider project's Locations a server can be registered in: not being deleted, and not reporting Ready False. */
+export async function registrationLocations(): Promise<ProjectLocation[]> {
+  return usableLocations(await fetchProjectLocations(PROVIDER_PROJECT));
 }
 
 /** The records that place a Device at a site: Sites, Racks and installation plans. */
@@ -189,10 +197,17 @@ export class RegistrationUnknown extends Error {
   }
 }
 
-export async function registerCapacity(selected: Device, operationID: string, operation: InventoryOperation, pool?: string): Promise<MachineCapacity> {
+/** Where the server is registered: its pool, and the Location it is in, which a Machine must name to be given it. */
+export interface RegistrationPlace {
+  pool?: string;
+  location: string;
+}
+
+export async function registerCapacity(selected: Device, operationID: string, operation: InventoryOperation, { pool, location }: RegistrationPlace): Promise<MachineCapacity> {
   operation.assertCurrent();
   const name = capacityNameFor(selected);
   if (!selected.metadata.uid || !operationID) throw new Error('The selected Device has no incarnation to register.');
+  if (!location) throw new Error('Choose a Location.');
   if (pool !== undefined && !POOL_PATTERN.test(pool)) throw new Error(`Pool name: ${POOL_MESSAGE}`);
   if (ineligibleReason(selected)) throw new Error(ineligibleReason(selected));
   if (!await registrationPermission()) throw new ApiError(403, 'Capacity registration permission is denied or unavailable.');
@@ -203,14 +218,14 @@ export async function registerCapacity(selected: Device, operationID: string, op
   const body: MachineCapacity & { apiVersion: string; kind: string } = {
     apiVersion: 'metal.datumapis.com/v1alpha1', kind: 'MachineCapacity',
     metadata: { name, namespace: 'default', ...(pool && { labels: { [CAPACITY_POOL_LABEL]: pool } }), annotations: { [REGISTRATION_DEVICE_UID]: selected.metadata.uid!, [REGISTRATION_DEVICE_VERSION]: selected.metadata.resourceVersion!, [REGISTRATION_OPERATION]: operationID } },
-    spec: { deviceRef: { name: selected.metadata.name }, allocationPolicy: 'Disabled', cleaningPolicyRef: { name: '' }, reclaimPolicy: 'Retain' },
+    spec: { deviceRef: { name: selected.metadata.name }, allocationPolicy: 'Disabled', cleaningPolicyRef: { name: '' }, reclaimPolicy: 'Retain', locationRef: { name: location } },
   };
   await operation.settle();
   operation.dispatch();
   try {
     const result = await proxyFetch<MachineCapacity>(PROVIDER_PROJECT, `${capacitiesPath}?fieldManager=fleet-capacity-registration&fieldValidation=Strict`, { method: 'POST', body });
     operation.assertCurrent();
-    if (!result.metadata.uid || result.metadata.name !== name || result.metadata.namespace !== 'default' || result.metadata.annotations?.[REGISTRATION_OPERATION] !== operationID || result.metadata.annotations?.[REGISTRATION_DEVICE_UID] !== selected.metadata.uid || result.metadata.annotations?.[REGISTRATION_DEVICE_VERSION] !== selected.metadata.resourceVersion || result.spec.deviceRef.name !== selected.metadata.name || result.spec.allocationPolicy !== 'Disabled' || result.spec.reclaimPolicy !== 'Retain' || result.spec.cleaningPolicyRef.name !== '' || (pool !== undefined && result.metadata.labels?.[CAPACITY_POOL_LABEL] !== pool)) throw new Error('The returned record does not match the exact requested binding.');
+    if (!result.metadata.uid || result.metadata.name !== name || result.metadata.namespace !== 'default' || result.metadata.annotations?.[REGISTRATION_OPERATION] !== operationID || result.metadata.annotations?.[REGISTRATION_DEVICE_UID] !== selected.metadata.uid || result.metadata.annotations?.[REGISTRATION_DEVICE_VERSION] !== selected.metadata.resourceVersion || result.spec.deviceRef.name !== selected.metadata.name || result.spec.allocationPolicy !== 'Disabled' || result.spec.reclaimPolicy !== 'Retain' || result.spec.cleaningPolicyRef.name !== '' || result.spec.locationRef?.name !== location || (pool !== undefined && result.metadata.labels?.[CAPACITY_POOL_LABEL] !== pool)) throw new Error('The returned record does not match the exact requested binding.');
     return result;
   } catch (error) {
     throw new RegistrationUnknown(name, operationID, error instanceof ApiError ? `The API answered ${writeFailure(error).reason}.` : error instanceof Error ? error.message : 'The API did not return a confirmed result.');

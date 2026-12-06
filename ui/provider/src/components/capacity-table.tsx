@@ -99,7 +99,7 @@ export function matchesCapacitySearch(capacity: CapacityTableRow, search: string
   const needle = search.trim().toLowerCase();
   if (!needle) return true;
   return [
-    capacity.label, capacity.name, capacity.device, capacity.pool, capacity.reservedForLabel, capacity.reservedFor,
+    capacity.label, capacity.name, capacity.device, capacity.pool, capacity.location, capacity.reservedForLabel, capacity.reservedFor,
     capacity.machine, capacity.machineProjectLabel, capacity.machineProject, capacity.state.label, capacity.state.reason,
   ]
     .filter(Boolean)
@@ -193,7 +193,17 @@ function ProjectCell({ row, onResult, onCreateMachine }: { row: CapacityTableRow
 /** Opens Create Machine for a target; `auto` runs it at once when nothing needs choosing. */
 export type CreateMachine = (target: MachineTarget, auto?: boolean) => void;
 
-const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (result: string) => void, onCreateMachine?: CreateMachine): CapacityColumn[] => [
+/** Opens Set Location for a server. */
+export type SetLocation = (row: CapacityTableRow) => void;
+
+/** Whether the listed servers are in more than one Location, a server without one counting as its own: only then is Location a column. */
+export function spansLocations(rows: Pick<CapacityTableRow, 'location'>[]): boolean {
+  return new Set(rows.map((row) => row.location ?? '')).size > 1;
+}
+
+const LOCATION_COLUMN: CapacityColumn = { id: 'location', header: 'Location', cell: ({ row }) => <Muted>{row.original.location ?? '—'}</Muted> };
+
+const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (result: string) => void, onCreateMachine?: CreateMachine, location = false): CapacityColumn[] => [
   {
     id: 'name',
     accessorKey: 'label',
@@ -204,14 +214,16 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
   { id: 'reservedFor', header: () => <><span className="fleet-wide-only">Reserved for</span><span className="fleet-phone-only">Project</span></>, cell: ({ row }) => <ProjectCell row={row.original} onResult={onResult} onCreateMachine={onCreateMachine} /> },
   { id: 'machine', header: 'Machine', cell: ({ row }) => <MachineCell capacity={row.original} /> },
   { id: 'pool', header: 'Pool', cell: ({ row }) => <Muted>{row.original.pool ?? '—'}</Muted> },
+  ...(location ? [LOCATION_COLUMN] : []),
   { id: 'cpu', header: 'CPU', cell: ({ row }) => <Muted>{row.original.cpu ?? '—'}</Muted> },
   { id: 'memory', header: 'Memory', cell: ({ row }) => <Muted>{row.original.memory ?? '—'}</Muted> },
 ];
 
 /** The row menu's entries, from the actions the row allows. */
-export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTableRow, mode: ReservationMode) => void) | undefined, onDelete: ((row: CapacityTableRow) => void) | undefined, onCreateMachine?: CreateMachine): RowAction[] {
+export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTableRow, mode: ReservationMode) => void) | undefined, onDelete: ((row: CapacityTableRow) => void) | undefined, onCreateMachine?: CreateMachine, onSetLocation?: SetLocation): RowAction[] {
   const { actions, machineTarget } = row;
   const entries: RowAction[] = [];
+  if (onSetLocation && actions.setLocation) entries.push({ key: 'set-location', label: 'Set Location…', onSelect: () => onSetLocation(row) });
   if (onCreateMachine && machineTarget) entries.push({ key: 'create-machine', label: 'Create Machine…', onSelect: () => onCreateMachine(machineTarget) });
   if (onReserve && actions.reserve) entries.push({ key: 'reserve', label: 'Reserve…', disabledReason: actions.reserve.reason, onSelect: () => onReserve(row, 'reserve') });
   if (onReserve && actions.change) entries.push({ key: 'change', label: 'Edit reservation…', disabledReason: actions.change.reason, onSelect: () => onReserve(row, 'change') });
@@ -228,6 +240,7 @@ export function CapacityTable({
   onClear,
   onResult,
   onCreateMachine,
+  onSetLocation,
 }: {
   capacities: CapacityTableRow[];
   onDelete: (capacity: CapacityTableRow) => void;
@@ -236,6 +249,8 @@ export function CapacityTable({
   onResult?: (result: string) => void;
   /** Opens Create Machine for a reserved server with none. */
   onCreateMachine?: CreateMachine;
+  /** Opens Set Location for a server without one. */
+  onSetLocation?: SetLocation;
   /** Clears the filters; offered when they leave nothing to show. */
   onClear?: () => void;
 }) {
@@ -243,7 +258,11 @@ export function CapacityTable({
     const colliding = collidingLabels(capacities.map((capacity) => capacity.label));
     return capacities.map((capacity) => ({ ...capacity, shown: distinctLabel(capacity.label, capacity.name, colliding) }));
   }, [capacities]);
-  const withActions = useMemo<CapacityColumn[]>(() => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine), onResult, onCreateMachine), [onDelete, onReserve, onResult, onCreateMachine]);
+  const location = spansLocations(capacities);
+  const withActions = useMemo<CapacityColumn[]>(
+    () => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation), onResult, onCreateMachine, location),
+    [onDelete, onReserve, onResult, onCreateMachine, onSetLocation, location]
+  );
   return (
     <DataTable.Client
       data={rows}

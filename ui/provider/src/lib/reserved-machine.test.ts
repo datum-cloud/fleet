@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MachineStepAborted, existingMachine, heldElsewhere, machineFailedAfterReserve, machineName, machineResult, machineTarget, MachineStepError, PUBLICATION_WAIT, stepProfile, suffixedName, usableLocations, waitForPublication } from './reserved-machine';
+import { MachineStepAborted, existingMachine, heldElsewhere, locationProblem, machineFailedAfterReserve, machineName, machineResult, machineTarget, MachineStepError, PUBLICATION_WAIT, stepProfile, suffixedName, usableLocations, waitForPublication } from './reserved-machine';
 import { ApiError } from './api';
 import { FIXTURE_CAPACITIES, fixtureProfiles } from './fixtures';
 import type { AllocationRecord } from './reservation';
@@ -87,7 +87,7 @@ describe('existingMachine', () => {
 
 describe('machineTarget and stepProfile', () => {
   it('targets a reserved, usable server with none bound, with a profile the offering allows that it fits', () => {
-    expect(machineTarget({ ...server('s1'), label: 'Server 1' }, [offering], PROFILES)).toEqual({ project: PROJECT, capacity: expect.objectContaining({ name: 's1' }), label: 'Server 1', offering: RESERVED, profile: PROFILES[0].name });
+    expect(machineTarget({ ...server('s1'), label: 'Server 1' }, [offering], PROFILES)).toEqual({ project: PROJECT, capacity: expect.objectContaining({ name: 's1' }), label: 'Server 1', offering: RESERVED, profile: PROFILES[0].name, location: 'example-location' });
   });
 
   it('targets nothing when the server is unreserved, bound, unknown or not yet usable', () => {
@@ -95,6 +95,8 @@ describe('machineTarget and stepProfile', () => {
     expect(machineTarget({ ...server('s1', { machine: 'web-01' }), label: 'x' }, [offering], PROFILES)).toBeUndefined();
     expect(machineTarget({ ...server('s1', { bindingUnknown: true }), label: 'x' }, [offering], PROFILES)).toBeUndefined();
     expect(machineTarget({ ...server('s1'), label: 'x' }, [], PROFILES)).toBeUndefined();
+    // Without a Location no Machine could ever be given the server: Set Location comes first.
+    expect(machineTarget({ ...server('s1', { location: undefined }), label: 'x' }, [offering], PROFILES)).toBeUndefined();
   });
 
   it('takes the profile from the step that makes the server usable', () => {
@@ -114,6 +116,17 @@ describe('usableLocations', () => {
       { metadata: { name: 'd', deletionTimestamp: '2026-12-01T00:00:00Z' } },
     ];
     expect(usableLocations(locations).map((l) => l.metadata.name)).toEqual(['a', 'b']);
+  });
+});
+
+describe('locationProblem', () => {
+  const ready = (name: string) => ({ metadata: { name }, status: { conditions: [{ type: 'Ready', status: 'True' as const }] } });
+  it("says why a Machine in the server's Location could never bind in the project, or nothing when it can", () => {
+    expect(locationProblem('us-central-1', [ready('us-central-1'), ready('us-east-1')])).toBeUndefined();
+    expect(locationProblem(undefined, [ready('us-central-1')])).toBe('the server has no Location');
+    expect(locationProblem('us-central-1', [ready('us-east-1')], 'Org / P')).toBe('Org / P has no Location us-central-1');
+    expect(locationProblem('us-central-1', [{ metadata: { name: 'us-central-1' }, status: { conditions: [{ type: 'Ready', status: 'False' as const }] } }])).toBe('Location us-central-1 of the project is not ready');
+    expect(locationProblem('us-central-1', [{ metadata: { name: 'us-central-1', deletionTimestamp: '2026-12-01T00:00:00Z' } }])).toBe('the project has no Location us-central-1');
   });
 });
 

@@ -30,7 +30,7 @@ const assignment = (over: Partial<OfferingAssignment> = {}): OfferingAssignment 
 });
 
 const capacity = (name: string, available: 'True' | 'False', over: Partial<MachineCapacity> = {}): MachineCapacity => ({
-  name, namespace: 'ns', pool: 'pool-a', device: `dev-${name}`, allocationPolicy: 'Enabled',
+  name, namespace: 'ns', pool: 'pool-a', device: `dev-${name}`, allocationPolicy: 'Enabled', location: 'loc',
   prepared: { state: 'True' }, healthy: { state: 'True' }, available: { state: available, reason: available === 'False' ? 'Allocated' : undefined }, ...over,
 });
 
@@ -108,6 +108,15 @@ describe('machineState', () => {
     expect(state(unproven, { allocations: [allocation({ phase: 'Releasing' })] }).next).toEqual({ text: 'Open c-1', to: 'capacity', pool: 'pool-a' });
     const inInventory = { ...allocation({ phase: 'Releasing' }), spec: { ...allocation().spec, machineCapacityRef: { namespace: 'default', name: 'c-1' } } };
     expect(state(unproven, { allocations: [inInventory] }).next).toEqual({ text: 'Open c-1', to: 'device', name: 'dev-c-1' });
+  });
+
+  it("counts only servers in the Machine's Location, and says Fleet's sentence, which names the Location, verbatim", () => {
+    const said = 'No matching server is currently available in Location "loc".';
+    const elsewhere = [capacity('c-1', 'True', { location: 'other-loc' }), capacity('c-2', 'True', { location: undefined })];
+    const s = state(machine([c('Accepted', 'True', 'MachineAccepted'), c('Bound', 'False', 'InsufficientCapacity', said)]), { capacities: elsewhere });
+    expect(s).toMatchObject({ kind: 'Waiting', label: 'Waiting for a server · 0 free of 2', reason: said });
+    // Without a message the UI's own words stand.
+    expect(state(machine([c('Bound', 'False', 'InsufficientCapacity')]), { capacities: elsewhere }).reason).toBe('No free server fits the request.');
   });
 
   it('counts free capacity in the offering pool as this project may use it', () => {

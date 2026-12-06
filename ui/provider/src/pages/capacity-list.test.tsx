@@ -127,7 +127,7 @@ describe('CapacityList', () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
     renderPage();
     const table = screen.getByTestId('fleet-plugin-capacity-table');
-    expect(within(table).getAllByRole('row')).toHaveLength(16);
+    expect(within(table).getAllByRole('row')).toHaveLength(18);
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: 'edge1' } });
     expect(within(table).getAllByRole('row')).toHaveLength(4);
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: '' } });
@@ -145,7 +145,7 @@ describe('CapacityList', () => {
     expect(within(table).getByText('central1-baremetal-04')).toBeInTheDocument();
     expect(within(table).getByText('central1-baremetal-09')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
-    expect(within(table).getAllByRole('row')).toHaveLength(16);
+    expect(within(table).getAllByRole('row')).toHaveLength(18);
   });
 
   it('shows the loading state while fetching', () => {
@@ -184,7 +184,8 @@ describe('CapacityList', () => {
     expect(within(table).queryByText('fleet-provider')).toBeNull();
     // The Device names the row, so it has no column of its own; allocation policy reads as a state, not a column.
     // Server, State and Reserved for lead: on a phone they fill the screen, the third headed Project, and the rest scroll; the row menu sits in the name cell.
-    expect(within(table).getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['Server', 'State', 'Reserved forProject', 'Machine', 'Pool', 'CPU', 'Memory']);
+    // The servers are in more than one Location (one in none), so Location is a column.
+    expect(within(table).getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['Server', 'State', 'Reserved forProject', 'Machine', 'Pool', 'Location', 'CPU', 'Memory']);
     expect(table).toHaveClass('fleet-phone-columns');
     const project = within(table).getAllByRole('columnheader')[2];
     expect(project.querySelector('.fleet-wide-only')).toHaveTextContent(/^Reserved for$/);
@@ -203,6 +204,9 @@ describe('CapacityList', () => {
     expect(state('central1-baremetal-06')).toHaveAttribute('aria-label', 'Not ready: The server has not passed commissioning. Next: Commission the server');
     expect(state('central1-baremetal-07')).toHaveAttribute('aria-label', 'Disabled: Allocation is turned off for this server. Next: Enable allocation');
     expect(state('central1-baremetal-08')).toHaveAttribute('aria-label', 'Releasing: Being wiped after its Machine was released.');
+    expect(state('central1-baremetal-13')).toHaveAttribute('aria-label', 'No Location: It has no Location, so no Machine can be given it.');
+    expect(state('central1-baremetal-13')).toHaveAttribute('data-tone', 'attention');
+    expect(within(row(table, 'central1-baremetal-14')).getByText('example-location-2')).toBeInTheDocument();
     expect(within(row(table, 'central1-baremetal-03')).getAllByText('—').length).toBeGreaterThan(0); // nothing observed
     expect(within(table).queryByText(/Prepared|Healthy (True|False)/)).toBeNull();
   });
@@ -395,7 +399,7 @@ describe('CapacityList names', () => {
     spec: { ...FIXTURE_CAPACITIES[0].spec, deviceRef: { name: DEVICE }, ...(reservedFor && { reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: reservedFor } }) },
   });
 
-  function respond({ devices = 'ok', allocations = [], extraDevices = [], assignments, current = live(), patch, create, offering = publishedOffering(), machines = [], locations = [location('example-location')], machine }: { devices?: 'ok' | 'denied'; allocations?: unknown[]; extraDevices?: unknown[]; assignments?: unknown[]; current?: unknown; patch?: () => Response; create?: () => Response; offering?: unknown; machines?: unknown[]; locations?: unknown[]; machine?: () => Response } = {}) {
+  function respond({ devices = 'ok', allocations = [], extraDevices = [], assignments, current = live(), patch, create, offering = publishedOffering(), machines = [], locations = [location('example-location')], providerLocations = [location('example-location')], machine }: { devices?: 'ok' | 'denied'; allocations?: unknown[]; extraDevices?: unknown[]; assignments?: unknown[]; current?: unknown; patch?: () => Response; create?: () => Response; offering?: unknown; machines?: unknown[]; locations?: unknown[]; providerLocations?: unknown[]; machine?: () => Response } = {}) {
     // The reservation the last accepted write set: a project, null once released, undefined while none was written.
     let written: string | null | undefined;
     fetcher.mockImplementation(async (input, init) => {
@@ -419,6 +423,7 @@ describe('CapacityList names', () => {
         if (url.includes(`/projects/${project}/control-plane/apis/metal.datumapis.com/v1alpha1/machines?`)) return data({ items: project === PROJECT ? machines : [] });
         if (url.includes(`/projects/${project}/control-plane/apis/locations.miloapis.com/v1alpha1/locations?`)) return data({ items: locations });
       }
+      if (url.includes('/projects/datum-cloud/control-plane/apis/locations.miloapis.com/v1alpha1/locations?')) return data({ items: providerLocations });
       if (url.includes('/devices?')) {
         if (devices === 'denied') return Response.json({ error: 'forbidden' }, { status: 403 });
         return data({ items: [deviceRecord(DEVICE, UID), ...extraDevices] });
@@ -990,6 +995,11 @@ describe('CapacityList names', () => {
     expect(screen.queryByTestId('fleet-plugin-make-usable')).toBeNull();
   });
 
+  const renderPageWith = (data: unknown[]) => {
+    mockResult({ data });
+    return renderPage();
+  };
+
   /** Presses Reserve once it can be used: after the chosen project's Locations are read. */
   async function pressReserve(dialog: HTMLElement) {
     const button = within(dialog).getByRole('button', { name: 'Reserve' });
@@ -1045,7 +1055,7 @@ describe('CapacityList names', () => {
     fireEvent.click(within(result).getByRole('button', { name: 'Create Machine' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('Create Machine for Example server 01')).toBeInTheDocument();
-    expect(within(dialog).getByTestId('fleet-plugin-create-machine-effect')).toHaveTextContent(`Creates a Machine in Example Org / Edge with class ${RESERVED}.`);
+    expect(within(dialog).getByTestId('fleet-plugin-create-machine-effect')).toHaveTextContent(`Creates a Machine in Example Org / Edge with class ${RESERVED}, in example-location.`);
     const create = await within(dialog).findByRole('button', { name: 'Create' });
     await waitFor(() => expect(create).not.toBeDisabled());
     fireEvent.click(create);
@@ -1148,36 +1158,105 @@ describe('CapacityList names', () => {
     expect(machineWrites()).toHaveLength(1);
   });
 
-  it('says none is ready when the project has a Location that is not', async () => {
+  /** The Reserve dialog once the chosen project's Locations are read: blocked, or ready to write. */
+  async function blocked(dialog: HTMLElement, text: RegExp) {
+    expect(await within(dialog).findByTestId('fleet-plugin-reserve-blocked')).toHaveTextContent(text);
+    expect(within(dialog).getByRole('button', { name: 'Reserve' })).toBeDisabled();
+    expect(within(dialog).queryByTestId('fleet-plugin-reserve-consequence')).toBeNull();
+    expect(writes('PATCH')).toHaveLength(0);
+    expect(machineWrites()).toHaveLength(0);
+  }
+
+  it("blocks Reserve, saying so, when the project's Location of the server's name is not ready", async () => {
     respond({ locations: [{ ...location('example-location'), status: { conditions: [{ type: 'Ready', status: 'False' }] } }] });
-    await pressReserve(await chooseProject());
-    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('but no Machine was created: no Location of the project is ready.');
+    await blocked(await chooseProject(), /^Location example-location of Example Org \/ Edge is not ready\.$/);
   });
 
-  it('asks for a Location only when the project has several, and creates the Machine there', async () => {
-    respond({ locations: [location('example-location-a', 'Example A'), location('example-location-b', 'Example B'), { ...location('example-location-c'), status: { conditions: [{ type: 'Ready', status: 'False' }] } }] });
+  it("reserves with no Location field and creates the Machine in the server's Location, even when the project has several", async () => {
+    respond({ locations: [location('example-location-a', 'Example A'), location('example-location', 'Example'), location('example-location-b', 'Example B')] });
     const dialog = await chooseProject();
-    const field = await within(dialog).findByText('Location');
-    const select = within(dialog).getAllByRole('combobox')[1];
-    expect(field).toBeInTheDocument();
-    // A Location that is not ready is not offered.
-    expect(within(openSelect(select)).getAllByRole('option').map((option) => option.textContent)).toEqual(['Example A', 'Example B']);
-    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
-    // Reserve stays off until a Location is chosen.
-    expect(within(dialog).getByRole('button', { name: 'Reserve' })).toBeDisabled();
-    expect(writes('PATCH')).toHaveLength(0);
-    openSelect(select);
-    fireEvent.click(screen.getByRole('option', { name: 'Example B' }));
+    expect(within(dialog).queryByText('Location')).toBeNull();
+    expect(within(dialog).getAllByRole('combobox')).toHaveLength(1);
     await pressReserve(dialog);
     expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('and created Machine example-server-01.');
-    expect(machineBody().spec.locationRef).toEqual({ name: 'example-location-b' });
+    expect(machineBody().spec.locationRef).toEqual({ name: 'example-location' });
   });
 
-  it('says so when the project has no Location, keeping the reservation', async () => {
-    respond({ locations: [] });
-    await pressReserve(await chooseProject());
-    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Reserved Example server 01 for Example Org / Edge, but no Machine was created: the project has no Location.');
-    expect(writes('PATCH')).toHaveLength(1);
+  it("blocks Reserve when the project has no Location of the server's name, and writes nothing", async () => {
+    respond({ locations: [location('example-location-b')] });
+    await blocked(await chooseProject(), /^Example Org \/ Edge has no Location example-location\.$/);
+  });
+
+  /** The registered server, unreserved and with no Location, as listed and as the dialog reads it again. */
+  const unplaced = () => {
+    const { locationRef: _, ...spec } = live().spec;
+    return { ...live(), spec };
+  };
+
+  it('shows a server without a Location as No Location, never Available, with Reserve unavailable and Set Location offered', async () => {
+    respond({ current: unplaced() });
+    mockResult({ data: [{ ...registered, reservedFor: undefined, location: undefined }] });
+    renderPage();
+    const state = await screen.findByTestId('fleet-plugin-capacity-state');
+    expect(state).toHaveTextContent(/^No Location$/);
+    expect(state).toHaveAttribute('data-tone', 'attention');
+    await waitFor(async () => expect(await menuActions('Example server 01')).toEqual(['Set Location…', 'Reserve… (disabled)', 'Delete…']));
+  });
+
+  it('sets the Location in one click when the provider has exactly one usable', async () => {
+    respond({ current: unplaced(), providerLocations: [location('example-location', 'Example'), { ...location('example-location-x'), status: { conditions: [{ type: 'Ready', status: 'False' }] } }] });
+    mockResult({ data: [{ ...registered, reservedFor: undefined, location: undefined }] });
+    renderPage();
+    await screen.findByRole('link', { name: 'Example server 01' });
+    await rowAction('Example server 01', 'Set Location…');
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Set Location of Example server 01')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('combobox')).toBeNull();
+    expect(await within(dialog).findByTestId('fleet-plugin-set-location-effect')).toHaveTextContent(/^Example$/);
+    const confirm = within(dialog).getByRole('button', { name: 'Set Location' });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Example server 01 is in Example.');
+    const [, init] = writes('PATCH')[0];
+    expect(JSON.parse(String(init!.body))).toEqual({ metadata: { resourceVersion: '7' }, spec: { locationRef: { name: 'example-location' } } });
+  });
+
+  it('asks which Location when the provider has several, and blocks in one line when it has none', async () => {
+    respond({ current: unplaced(), providerLocations: [location('example-location', 'Example'), location('example-location-2', 'Example 2')] });
+    mockResult({ data: [{ ...registered, reservedFor: undefined, location: undefined }] });
+    const first = renderPage();
+    await screen.findByRole('link', { name: 'Example server 01' });
+    await rowAction('Example server 01', 'Set Location…');
+    let dialog = await screen.findByRole('dialog');
+    const select = await within(dialog).findByRole('combobox');
+    expect(within(openSelect(select)).getAllByRole('option').map((option) => option.textContent)).toEqual(['Example', 'Example 2']);
+    fireEvent.click(screen.getByRole('option', { name: 'Example 2' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Set Location' }));
+    await screen.findByTestId('fleet-plugin-result');
+    expect(JSON.parse(String(writes('PATCH')[0][1]!.body)).spec.locationRef).toEqual({ name: 'example-location-2' });
+    first.unmount();
+
+    fetcher.mockClear();
+    respond({ current: unplaced(), providerLocations: [] });
+    renderPage();
+    await screen.findByRole('link', { name: 'Example server 01' });
+    await rowAction('Example server 01', 'Set Location…');
+    dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByTestId('fleet-plugin-set-location-blocked')).toHaveTextContent(/^No Location is ready to place servers in\.$/);
+    expect(within(dialog).getByRole('button', { name: 'Set Location' })).toBeDisabled();
+    expect(writes('PATCH')).toHaveLength(0);
+  });
+
+  it('adds a Location column only when the listed servers span more than one Location, a server without one counting as its own', async () => {
+    respond();
+    const columns = () => within(screen.getByTestId('fleet-plugin-capacity-table')).getAllByRole('columnheader').map((th) => th.textContent);
+    const first = renderPageWith([registered, { ...registered, name: 'example-capacity-b' }]);
+    await screen.findAllByRole('link', { name: /Example server 01/ });
+    expect(columns()).not.toContain('Location');
+    first.unmount();
+    renderPageWith([registered, { ...registered, name: 'example-capacity-b', location: undefined }]);
+    await screen.findAllByRole('link', { name: /Example server 01/ });
+    expect(columns()).toContain('Location');
   });
 
   it('offers Create Machine on a reserved server with no Machine, and hides it while one is bound or waiting', async () => {

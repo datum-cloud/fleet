@@ -11,8 +11,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const PROJECT = 'example-project-alpha';
 const RESERVED = 'central-metal-reserved';
 const fetcher = vi.fn<typeof fetch>();
+let locations: { metadata: { name: string } }[] = [];
 const capacity = { ...FIXTURE_CAPACITIES[0], spec: { ...FIXTURE_CAPACITIES[0].spec, reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: PROJECT } } };
-const target: MachineTarget = { project: PROJECT, capacity: { name: capacity.metadata.name, namespace: capacity.metadata.namespace, pool: 'central-metal' }, label: 'Server 1', offering: RESERVED, profile: 'general-purpose-24c-128g' };
+const target: MachineTarget = { project: PROJECT, capacity: { name: capacity.metadata.name, namespace: capacity.metadata.namespace, pool: 'central-metal' }, label: 'Server 1', offering: RESERVED, profile: 'general-purpose-24c-128g', location: 'example-location' };
 const consumer = (project: string) => ({
   metadata: { name: `metal-${project}`, generation: 1 },
   spec: { serviceRef: { name: 'metal' }, consumerProjectRef: { name: project } },
@@ -20,6 +21,7 @@ const consumer = (project: string) => ({
 });
 
 beforeEach(() => {
+  locations = [{ metadata: { name: 'example-location' } }, { metadata: { name: 'example-location-2' } }];
   fetcher.mockReset();
   vi.stubGlobal('fetch', fetcher);
   fetcher.mockImplementation(async (input, init) => {
@@ -30,7 +32,7 @@ beforeEach(() => {
     if (url.includes('/machines?')) return data({ items: [] });
     if (url.includes('/machineallocations?')) return data({ items: [] });
     if (url.includes('/machinecapacities?')) return data({ items: [capacity] });
-    if (url.includes('/locations?')) return data({ items: [{ metadata: { name: 'example-location' } }] });
+    if (url.includes('/locations?')) return data({ items: locations });
     if (url.endsWith(`/machineofferings/${RESERVED}`)) {
       return data({ metadata: { name: RESERVED }, spec: { profilePolicy: { allowedProfiles: [] }, capacity: { machineCapacities: { namespace: 'fleet-provider', selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'central-metal' } } }, reservedOnly: true } }, status: { reservations: [{ project: PROJECT, published: 'True' }] } });
     }
@@ -56,6 +58,31 @@ describe('CreateMachineDialog', () => {
     // The Machine is gone again (say the server was released and reserved anew): the next opening runs too.
     open({ ...target });
     await waitFor(() => expect(posts()).toHaveLength(2));
+  });
+});
+
+describe('CreateMachineDialog Location', () => {
+  const show = (next: MachineTarget) =>
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><CreateMachineDialog target={next} onClose={() => {}} /></MemoryRouter></QueryClientProvider>);
+
+  it("creates the Machine in the server's Location, offering no Location choice even when the project has several", async () => {
+    show(target);
+    const create = await screen.findByRole('button', { name: 'Create' });
+    expect(screen.queryByText('Location', { selector: 'label' })).toBeNull();
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.getByTestId('fleet-plugin-create-machine-effect')).toHaveTextContent('in example-location.');
+    await waitFor(() => expect(create).toBeEnabled());
+    create.click();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(JSON.parse(String(posts()[0][1]!.body)).spec.locationRef).toEqual({ name: 'example-location' });
+  });
+
+  it('says so, and creates nothing, when the project has no Location of that name', async () => {
+    locations = [{ metadata: { name: 'example-location-2' } }];
+    show(target);
+    expect(await screen.findByTestId('fleet-plugin-create-machine-failed')).toHaveTextContent(`${PROJECT} has no Location example-location.`);
+    expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled();
+    expect(posts()).toHaveLength(0);
   });
 });
 
