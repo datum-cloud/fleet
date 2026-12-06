@@ -27,7 +27,8 @@ function reading(series: Series[], uid: string, port: string, now: number) {
   const sources = series.filter(entry => entry.metric.__name__ === identity);
   if (sources.length !== 1 || sources[0].metric.device_uid !== uid) return 'Device identity unconfirmed';
   const info = sources[0];
-  const verified = new Set(info.values.filter(([, value]) => value === '1').map(([time]) => time));
+  const verified = new Map<number, boolean>();
+  for (const [time, value] of info.values) verified.set(time, value === '1' && verified.get(time) !== false);
   const rates: number[] = [];
   let oldest = now;
   for (const family of [receive, transmit]) {
@@ -35,10 +36,10 @@ function reading(series: Series[], uid: string, port: string, now: number) {
     if (matches.length > 1) return 'Multiple sources';
     if (!matches.length) return 'Incomplete reading';
     const entry = matches[0];
-    if (!entry.metric.cluster || !entry.metric.site || ['cluster', 'site', 'device'].some(key => entry.metric[key] !== info.metric[key])) return 'Device identity unconfirmed';
+    if (['cluster', 'site', 'device'].some(key => !entry.metric[key] || entry.metric[key] !== info.metric[key])) return 'Device identity unconfirmed';
     const points = entry.values;
     const last = points.at(-1)?.[0];
-    if (last == null || last > now || !verified.has(last)) return 'Device identity unconfirmed';
+    if (last == null || last > now || !verified.get(last)) return 'Device identity unconfirmed';
     if (now - last > 300) return 'Stale reading';
     const window = points.filter(([time]) => time >= last - 300);
     if (window.length < 2) return 'Waiting for samples';
@@ -47,7 +48,7 @@ function reading(series: Series[], uid: string, port: string, now: number) {
     let previousTime = -Infinity;
     for (const [time, raw] of window) {
       const value = Number(raw);
-      if (!verified.has(time) || time < previousTime || !raw.trim() || !Number.isFinite(value) || value < 0) return 'Incomplete reading';
+      if (!verified.get(time) || time < previousTime || !raw.trim() || !Number.isFinite(value) || value < 0) return 'Incomplete reading';
       if (time === previousTime) {
         if (value !== previous) return 'Incomplete reading';
         continue;
@@ -73,7 +74,7 @@ export function portTraffic(series: Series[], uid: string, port: string, now: nu
 export function portHistory(series: Series[], uid: string, port: string, now: number) {
   const rows = series.filter(row => row.metric.__name__ === identity || row.metric.component_id === port);
   if (rows.some(row => row.values.some(([time], index) => index > 0 && time < row.values[index - 1][0]))) return [];
-  const times = [...new Set(rows.filter(row => row.metric.__name__ !== identity).flatMap(row => row.values.map(([time]) => time)))].filter(time => time >= now - 600 && time <= now).sort((left, right) => left - right);
+  const times = [...new Set(rows.flatMap(row => row.values.map(([time]) => time)))].filter(time => time >= now - 600 && time <= now).sort((left, right) => left - right);
   return times.flatMap((end, index) => {
     const start = times[index - 1];
     if (start === undefined || end - start > 120) return [];

@@ -22,6 +22,21 @@ describe('switch port traffic', () => {
     const rows = [rx, tx, info].map(row => ({ ...row, values: [...row.values, [400, row.values[1][1]]] as typeof row.values }));
     expect(portHistory(rows, 'example-uid', 'port-a', 410)).toHaveLength(1);
   });
+  it('breaks both adjacent intervals when only identity was observed', () => {
+    const rows = [rx, tx, info].map(row => ({ ...row, values: [[100, row.values[0][1]], ...(row === info ? [[160, '1']] : []), [220, row.values[1][1]]] as typeof row.values }));
+    expect(portHistory(rows, 'example-uid', 'port-a', 225)).toEqual([]);
+  });
+  it.each([['1', '0'], ['0', '1']])('rejects conflicting identity values %s then %s', (first, second) => {
+    const rows = [rx, tx, info].map(row => ({ ...row, values: [row.values[0], ...(row === info ? [[160, first], [160, second]] : [row.values[1]]), [220, row.values[1][1]]] as typeof row.values }));
+    expect(portHistory(rows, 'example-uid', 'port-a', 225)).toEqual([]);
+  });
+  it('requires the device source label even when all series omit it', () => {
+    const rows = [rx, tx, info].map(row => {
+      const { device: _device, ...metric } = row.metric;
+      return { ...row, metric };
+    });
+    expect(portHistory(rows, 'example-uid', 'port-a', 165)).toEqual([]);
+  });
   it('counts identical repeated observations once, never conflicting or single-time samples', () => {
     const repeated = { ...rx, values: rx.values.flatMap(point => [point, point]) };
     expect(read([repeated, tx, info])).toBe(read([rx, tx, info]));
