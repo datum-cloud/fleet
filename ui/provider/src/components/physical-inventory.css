@@ -292,15 +292,8 @@
 .inventory-traffic-history { margin:8px 0; font-size:12px; }
 .inventory-traffic-series { margin:14px 0; }
 .inventory-traffic-key { display:flex; flex-wrap:wrap; justify-content:space-between; gap:2px 8px; margin-bottom:6px; }
-.inventory-traffic-grid { display:grid; grid-template-columns:max-content minmax(0,1fr); column-gap:8px; }
-.inventory-traffic-grid svg { display:block; width:100%; height:96px; }
-.inventory-traffic-rates { display:grid; position:relative; height:96px; text-align:right; font-variant-numeric:tabular-nums; }
-.inventory-traffic-rates span { grid-area:1/1; position:relative; height:max-content; transform:translateY(-50%); }
-.inventory-traffic-rates span:first-child { top:4.54545%; }
-.inventory-traffic-rates span:nth-child(2) { top:50%; }
-.inventory-traffic-rates span:last-child { top:95.45455%; }
-.inventory-traffic-times { grid-column:2; position:relative; display:flex; justify-content:space-between; margin-top:4px; }
-.inventory-traffic-times span:nth-child(2) { position:absolute; left:50%; transform:translateX(-50%); }
+.inventory-traffic-history .inventory-traffic-chart { display:block; width:100%; min-width:0; height:132px; aspect-ratio:auto; }
+.inventory-traffic-history .inventory-traffic-tooltip { background:var(--popover); color:var(--popover-foreground); border:1px solid var(--border); border-radius:var(--radius); padding:4px 8px; font-size:12px; }
 .inventory-sparkline svg { display:block; width:100%; height:30px; }
 .inventory-sparkline polyline { stroke:var(--primary); stroke-width:1.5; }
 .inventory-sparkline[data-freshness="stale"] polyline { stroke:var(--muted-foreground); stroke-dasharray:3 3; }

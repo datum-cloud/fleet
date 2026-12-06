@@ -128,6 +128,9 @@ describe('federated page CSS', () => {
       expect(css, name).toMatch(/\.fleet-tab-nav \{[^}]*display:flex/);
     }
     expect(await cssOf('MachineOfferingList')).toMatch(/\.fleet-offering-actions > button \{[^}]*min-height:36px; min-width:36px/);
+    const inventoryCss = await cssOf('DeviceInventoryList');
+    expect(inventoryCss).toMatch(/\.inventory-traffic-chart \{[^}]*height:132px; aspect-ratio:auto/);
+    expect(inventoryCss).toMatch(/\.inventory-traffic-tooltip \{[^}]*background:var\(--popover\)/);
   }, 240_000);
 
   it('ships the phone columns, the scroll fade, the touch targets and the Machine page disclosure with the Servers and Machines pages', async () => {
