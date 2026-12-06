@@ -154,7 +154,7 @@ func newInstallFixture(t *testing.T, options ...func(*InstallOptions)) *installF
 	for _, option := range options {
 		option(&install)
 	}
-	f.server, err = NewServer(loader, loaderDigest, []netip.Addr{installSource, otherSource}, f.clock.Now, func(d Delivery) { f.logs.add(d) }, WithInstalls(install))
+	f.server, err = NewServer(loader, loaderDigest, f.clock.Now, func(d Delivery) { f.logs.add(d) }, WithInstalls(install))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,18 +162,18 @@ func newInstallFixture(t *testing.T, options ...func(*InstallOptions)) *installF
 	if f.evidence, err = f.server.EvidenceHandler([]byte(token)); err != nil {
 		t.Fatal(err)
 	}
-	if f.public, err = f.server.PublicHandler(f.evidence, []netip.Addr{workerSource}); err != nil {
+	if f.public, err = f.server.PublicHandler(f.evidence); err != nil {
 		t.Fatal(err)
 	}
 	return f
 }
 
-// request is a window request for operation from source for device.
-func (f *installFixture) request(operation, device string, source netip.Addr, macs ...string) OpenRequest {
+// request is a window request for operation for device.
+func (f *installFixture) request(operation, device string, macs ...string) OpenRequest {
 	f.t.Helper()
 	key := WindowKey(operation)
 	now := f.clock.Now()
-	return OpenRequest{Device: device, Operation: operation, Fence: 7, Source: source.String(), MACs: macs, InstallerDigest: f.digest,
+	return OpenRequest{Device: device, Operation: operation, Fence: 7, MACs: macs, InstallerDigest: f.digest,
 		FetchExpires: now.Add(InstallFetchWindow), ReportExpires: now.Add(time.Hour),
 		Config: InstallConfig{Version: InstallConfigVersion, Operation: key, SystemUUID: "f4ae43d8-9887-01df-d311-debf4ad6466b",
 			TargetDisk: TargetDiskConfig{Serial: "S5XXNA0R123456", MinBytes: DefaultMinDiskBytes},
@@ -184,7 +184,7 @@ func (f *installFixture) request(operation, device string, source netip.Addr, ma
 func reportToken(operation string) string { return sha256Hex([]byte("token " + operation)) }
 
 func (f *installFixture) defaultRequest() OpenRequest {
-	return f.request(contractOp, "default/server-example", installSource, installMACs...)
+	return f.request(contractOp, "default/server-example", installMACs...)
 }
 
 type response struct {
@@ -268,7 +268,7 @@ func TestInstallWindowLifecycle(t *testing.T) {
 		t.Fatalf("open: %d %s", opened.code, opened.body)
 	}
 	status, _ := f.status(key)
-	if status.Instance != f.server.Instance() || status.Operation != request.Operation || status.Fence != 7 || !status.FetchOpen || !status.ReportOpen || status.Closed {
+	if status.Instance != f.server.Instance() || status.Operation != request.Operation || status.Fence != 7 || !status.FetchOpen || !status.ReportOpen || status.Closed || status.Source != "" {
 		t.Fatalf("status after open %+v", status)
 	}
 
@@ -315,8 +315,8 @@ func TestInstallWindowLifecycle(t *testing.T) {
 		t.Fatalf("status %+v", status)
 	}
 	want := ReportExpectation{SystemUUID: "F4AE43D8-9887-01DF-D311-DEBF4AD6466B", RootDiskSerial: "S5XXNA0R123456", ImageDigest: contractDigest}
-	if err := status.VerifyReport(want, installSource.String()); err != nil {
-		t.Fatalf("the worker would refuse the report: %v", err)
+	if err := status.VerifyReport(want); err != nil || status.Source != installSource.String() {
+		t.Fatalf("the worker would refuse the report: %v, pinned to %q", err, status.Source)
 	}
 	if !status.Report.ReceivedAt.Equal(f.clock.Now()) {
 		t.Fatalf("received at %v", status.Report.ReceivedAt)
@@ -382,7 +382,6 @@ func TestNextRoutesOnlyAnOpenWindowsMACFromItsSource(t *testing.T) {
 	}{
 		"other MAC":       {NextPath("02:00:00:00:00:09"), installSource},
 		"uppercase MAC":   {NextPrefix + "02-00-00-00-00-0A", installSource},
-		"other source":    {NextPath(installMACs[0]), otherSource},
 		"colon form":      {NextPrefix + installMACs[0], installSource},
 		"trailing path":   {NextPath(installMACs[0]) + "/x", installSource},
 		"query":           {NextPath(installMACs[0]) + "?x=1", installSource},
@@ -396,11 +395,16 @@ func TestNextRoutesOnlyAnOpenWindowsMACFromItsSource(t *testing.T) {
 	if got := call(f.boot, http.MethodPost, NextPath(installMACs[0]), installSource, nil, false); got.code != http.StatusNotFound {
 		t.Fatalf("POST next: %d", got.code)
 	}
-	if got := call(f.boot, http.MethodGet, NextPath(installMACs[0]), netip.MustParseAddr("203.0.113.5"), nil, false); got.code != http.StatusForbidden {
-		t.Fatalf("a source outside the allowlist: %d", got.code)
+	if status, _ := f.status(WindowKey(request.Operation)); status.Source != "" {
+		t.Fatalf("a request that matched no MAC or capability pinned the window to %q", status.Source)
 	}
 	f.capability(installSource, installMACs[0])
-	if routes := f.routes(); routes[RouteNext] != 1 || routes[RouteOther] != 10 || routes[RouteDenied] != 1 {
+	for _, mac := range installMACs {
+		if got := call(f.boot, http.MethodGet, NextPath(mac), otherSource, nil, false); got.code != http.StatusNotFound || strings.Contains(got.body, "/w/") {
+			t.Fatalf("a second source after the pin: %d %q", got.code, got.body)
+		}
+	}
+	if routes := f.routes(); routes[RouteNext] != 1 || routes[RouteOther] != 11 {
 		t.Fatalf("routes %v", routes)
 	}
 }
@@ -465,6 +469,13 @@ func TestReportOutcomes(t *testing.T) {
 		t.Fatalf("a report with no window: %d", got.code)
 	}
 	f.open(request)
+	if got := f.report(key, installSource, installReport(request.Operation)); got.code != http.StatusForbidden || got.body != `{"report":"rejected-source"}` {
+		t.Fatalf("a report to a window no boot has pinned: %d %s", got.code, got.body)
+	}
+	if status, _ := f.status(key); status.Source != "" || status.Report != nil || status.Rejected != 1 {
+		t.Fatalf("a report pinned or used the window: %+v", status)
+	}
+	f.capability(installSource, installMACs[0])
 	wrongToken := installReport(request.Operation)
 	wrongToken.Token = strings.Repeat("f", 64)
 	different := installReport(request.Operation)
@@ -491,10 +502,10 @@ func TestReportOutcomes(t *testing.T) {
 		}
 	}
 	status, _ := f.status(key)
-	if status.Duplicates != 1 || status.Rejected != 4 || status.Report == nil || status.Report.RootDiskSerial != "S5XXNA0R123456" || status.Report.From != installSource.String() {
+	if status.Duplicates != 1 || status.Rejected != 5 || status.Report == nil || status.Report.RootDiskSerial != "S5XXNA0R123456" || status.Report.From != installSource.String() {
 		t.Fatalf("status %+v", status)
 	}
-	if err := status.VerifyReport(ReportExpectation{SystemUUID: "f4ae43d8-9887-01df-d311-debf4ad6466b", RootDiskSerial: "S5XXNA0R123456", ImageDigest: contractDigest}, installSource.String()); err == nil {
+	if err := status.VerifyReport(ReportExpectation{SystemUUID: "f4ae43d8-9887-01df-d311-debf4ad6466b", RootDiskSerial: "S5XXNA0R123456", ImageDigest: contractDigest}); err == nil {
 		t.Fatal("the worker would accept a window that took a duplicate")
 	}
 	oversized := bytes.Repeat([]byte(" "), MaxInstallReportBytes+1)
@@ -519,17 +530,17 @@ func TestOpenWindowRefusals(t *testing.T) {
 	if got := f.open(changed); got.code != http.StatusConflict {
 		t.Fatalf("a different request for the key: %d", got.code)
 	}
-	if got := f.open(f.request("op-other-device", "default/other", installSource, "02:00:00:00:00:03")); got.code != http.StatusConflict {
-		t.Fatalf("a second window for the source: %d", got.code)
+	if got := f.open(f.request("op-other-device", "default/other", "02:00:00:00:00:03", installMACs[1])); got.code != http.StatusConflict {
+		t.Fatalf("a second live window sharing a MAC: %d", got.code)
 	}
-	if got := f.open(f.request("op-same-device", "default/server-example", otherSource, "02:00:00:00:00:03")); got.code != http.StatusConflict {
+	if got := f.open(f.request("op-same-device", "default/server-example", "02:00:00:00:00:03")); got.code != http.StatusConflict {
 		t.Fatalf("a second window for the Device: %d", got.code)
 	}
-	tooMany := f.request("op-third", "default/third", otherSource, "02:00:00:00:00:04")
+	tooMany := f.request("op-third", "default/third", "02:00:00:00:00:04")
 	if got := f.open(tooMany); got.code != http.StatusOK {
 		t.Fatalf("a second window: %d %s", got.code, got.body)
 	}
-	if got := f.open(f.request("op-fourth", "default/fourth", otherSource, "02:00:00:00:00:05")); got.code != http.StatusConflict {
+	if got := f.open(f.request("op-fourth", "default/fourth", "02:00:00:00:00:05")); got.code != http.StatusConflict {
 		t.Fatalf("over max windows: %d", got.code)
 	}
 	f.close(WindowKey(tooMany.Operation))
@@ -539,8 +550,6 @@ func TestOpenWindowRefusals(t *testing.T) {
 		code   int
 	}{
 		"installer digest": {func(r *OpenRequest) { r.InstallerDigest = "sha256:" + strings.Repeat("9", 64) }, http.StatusConflict},
-		"unserved source":  {func(r *OpenRequest) { r.Source = "192.0.2.99" }, http.StatusConflict},
-		"evidence source":  {func(r *OpenRequest) { r.Source = workerSource.String() }, http.StatusConflict},
 		"other root":       {func(r *OpenRequest) { r.Config.TrustPEM = contractRoot(t) }, http.StatusBadRequest},
 		"other endpoint": {func(r *OpenRequest) {
 			r.Config.Report.URL = ReportURL(netip.MustParseAddr("192.0.2.153"), r.Config.Operation)
@@ -565,7 +574,7 @@ func TestOpenWindowRefusals(t *testing.T) {
 			r.ReportExpires = r.FetchExpires.Add(-time.Second)
 		}, http.StatusBadRequest},
 	} {
-		candidate := f.request("op-"+strings.ReplaceAll(name, " ", "-"), "default/candidate", otherSource, "02:00:00:00:00:06")
+		candidate := f.request("op-"+strings.ReplaceAll(name, " ", "-"), "default/candidate", "02:00:00:00:00:06")
 		scenario.mutate(&candidate)
 		if got := f.open(candidate); got.code != scenario.code {
 			t.Errorf("%s: %d %s", name, got.code, got.body)
@@ -578,6 +587,15 @@ func TestOpenWindowRefusals(t *testing.T) {
 	if got := call(f.evidence, http.MethodPut, EvidenceWindowPath(WindowKey(request.Operation)), workerSource, append(data[:len(data)-1], []byte(`,"extra":1}`)...), true); got.code != http.StatusBadRequest {
 		t.Fatalf("an unknown field: %d", got.code)
 	}
+	withSource := f.request("op-with-source", "default/with-source", "02:00:00:00:00:07")
+	sourced, _ := json.Marshal(withSource)
+	sourced = append(sourced[:len(sourced)-1], []byte(`,"source":"`+installSource.String()+`"}`)...)
+	if got := call(f.evidence, http.MethodPut, EvidenceWindowPath(WindowKey(withSource.Operation)), workerSource, sourced, true); got.code != http.StatusBadRequest {
+		t.Fatalf("a request that still names a source: %d", got.code)
+	}
+	if _, code := f.status(WindowKey(withSource.Operation)); code != http.StatusNotFound {
+		t.Fatalf("a request that names a source opened a window: %d", code)
+	}
 	if got := call(f.evidence, http.MethodPut, EvidenceWindowPath(WindowKey(request.Operation)), workerSource, data, false); got.code != http.StatusUnauthorized {
 		t.Fatalf("no bearer: %d", got.code)
 	}
@@ -589,8 +607,8 @@ func TestOpenWindowRefusals(t *testing.T) {
 	}
 
 	f.clock.Advance(time.Hour)
-	if got := f.open(f.request("op-after-expiry", "default/server-example", installSource, installMACs...)); got.code != http.StatusOK {
-		t.Fatalf("an expired window still held its source and Device: %d %s", got.code, got.body)
+	if got := f.open(f.request("op-after-expiry", "default/server-example", installMACs...)); got.code != http.StatusOK {
+		t.Fatalf("an expired window still held its MACs and Device: %d %s", got.code, got.body)
 	}
 	if got := f.open(request); got.code != http.StatusConflict {
 		t.Fatalf("an expired window reopened: %d", got.code)
@@ -600,7 +618,7 @@ func TestOpenWindowRefusals(t *testing.T) {
 func TestEndedWindowsAreBounded(t *testing.T) {
 	f := newInstallFixture(t)
 	for n := range retainedWindows + 5 {
-		request := f.request(fmt.Sprintf("op-%d", n), "default/server-example", installSource, installMACs...)
+		request := f.request(fmt.Sprintf("op-%d", n), "default/server-example", installMACs...)
 		if got := f.open(request); got.code != http.StatusOK {
 			t.Fatalf("open %d: %d %s", n, got.code, got.body)
 		}
@@ -647,7 +665,7 @@ func TestRestartChangesInstanceAndLosesWindows(t *testing.T) {
 	}
 	instances := map[string]bool{}
 	for range 100 {
-		server := newServer(t, installSource)
+		server := newServer(t)
 		if instances[server.Instance()] {
 			t.Fatal("two starts shared an instance")
 		}
@@ -655,36 +673,172 @@ func TestRestartChangesInstanceAndLosesWindows(t *testing.T) {
 	}
 }
 
-func TestBootAndEvidenceAllowlistsStayDisjoint(t *testing.T) {
+// The public port admits the window routes from any source and guards them
+// with the bearer token alone. A caller without it gets the same answer
+// whether or not the window exists, and changes nothing.
+func TestPublicWindowRoutesNeedOnlyTheToken(t *testing.T) {
 	f := newInstallFixture(t)
-	if _, err := f.server.PublicHandler(f.evidence, []netip.Addr{installSource}); err == nil {
-		t.Fatal("a boot source was also an evidence source")
-	}
 	request := f.defaultRequest()
 	data, _ := json.Marshal(request)
-	key := WindowKey(request.Operation)
-	if got := call(f.public, http.MethodPut, EvidenceWindowPath(key), installSource, data, true); got.code != http.StatusNotFound {
-		t.Fatalf("a boot source opened a window: %d", got.code)
+	key, unknown := WindowKey(request.Operation), WindowKey("never opened")
+	wrong := func(method, path string, from netip.Addr, body []byte, authorization string) response {
+		r := httptest.NewRequest(method, path, bytes.NewReader(body))
+		r.RemoteAddr = from.String() + ":40000"
+		if authorization != "" {
+			r.Header.Set("Authorization", authorization)
+		}
+		recorder := httptest.NewRecorder()
+		f.public.ServeHTTP(recorder, r)
+		return response{code: recorder.Code, body: recorder.Body.String()}
 	}
-	if got := call(f.public, http.MethodPut, EvidenceWindowPath(key), workerSource, data, true); got.code != http.StatusOK {
-		t.Fatalf("the worker could not open a window on the public port: %d %s", got.code, got.body)
-	}
-	if got := call(f.public, http.MethodGet, EvidenceWindowPath(key), workerSource, nil, false); got.code != http.StatusUnauthorized {
-		t.Fatalf("a window read without the bearer: %d", got.code)
-	}
-	if got := call(f.public, http.MethodGet, EvidenceWindowPath(key), installSource, nil, true); got.code != http.StatusNotFound {
-		t.Fatalf("a boot source read the window: %d", got.code)
-	}
-	for _, path := range []string{NextPath(installMACs[0]), ReportPath(key)} {
-		if got := call(f.public, http.MethodGet, path, workerSource, nil, true); got.code != http.StatusForbidden {
-			t.Fatalf("the worker reached the boot route %s: %d", path, got.code)
+	bearers := []string{"", "Bearer " + strings.Repeat("y", len(token)), "Bearer " + token + "x", "Bearer " + token[:len(token)-1], "bearer " + token, token}
+	for _, authorization := range bearers {
+		if got := wrong(http.MethodPut, EvidenceWindowPath(key), otherSource, data, authorization); got.code != http.StatusUnauthorized || got.body != "" {
+			t.Fatalf("an open with %q: %d %q", authorization, got.code, got.body)
 		}
 	}
-	if got := call(f.public, http.MethodPost, ReportPath(key), workerSource, nil, false); got.code != http.StatusForbidden {
-		t.Fatalf("the worker posted a report: %d", got.code)
+	if _, code := f.status(key); code != http.StatusNotFound {
+		t.Fatalf("an open without the token opened a window: %d", code)
+	}
+	if got := call(f.public, http.MethodPut, EvidenceWindowPath(key), otherSource, data, true); got.code != http.StatusOK {
+		t.Fatalf("a source nobody configured could not open a window with the token: %d %s", got.code, got.body)
+	}
+	oversized := bytes.Repeat([]byte("x"), MaxOpenRequestBytes+2)
+	for _, authorization := range bearers {
+		for _, attempt := range []struct {
+			method, path string
+			body         []byte
+		}{{http.MethodGet, EvidenceWindowPath(key), nil}, {http.MethodGet, EvidenceWindowPath(unknown), nil}, {http.MethodPut, EvidenceWindowPath(key), data},
+			{http.MethodPut, EvidenceWindowPath(unknown), oversized}, {http.MethodPost, EvidenceWindowClosePath(key), nil}, {http.MethodPost, EvidenceWindowClosePath(unknown), nil},
+			{http.MethodGet, EvidencePath, nil}} {
+			if got := wrong(attempt.method, attempt.path, installSource, attempt.body, authorization); got.code != http.StatusUnauthorized || got.body != "" {
+				t.Fatalf("%s %s with %q: %d %q", attempt.method, attempt.path, authorization, got.code, got.body)
+			}
+		}
+	}
+	status, code := f.status(key)
+	if code != http.StatusOK || status.Closed || !status.FetchOpen || status.Source != "" || status.Rejected != 0 {
+		t.Fatalf("requests without the token changed the window: %d %+v", code, status)
+	}
+	if got := call(f.public, http.MethodPut, EvidenceWindowPath(unknown), workerSource, oversized, true); got.code != http.StatusBadRequest {
+		t.Fatalf("an oversized open with the token: %d", got.code)
+	}
+	if got := call(f.public, http.MethodGet, NextPath(installMACs[0]), installSource, nil, false); got.code != http.StatusOK {
+		t.Fatalf("the public port lost the boot routes: %d", got.code)
 	}
 	if got := call(f.public, http.MethodPost, EvidenceWindowClosePath(key), workerSource, nil, true); got.code != http.StatusNoContent {
 		t.Fatalf("close on the public port: %d", got.code)
+	}
+	if strings.Contains(f.logs.String(), "evidence") {
+		t.Fatalf("evidence requests were recorded as deliveries: %s", f.logs.String())
+	}
+}
+
+// A window opens with no source and pins itself to the first source that
+// names one of its MACs. Every later route answers that source only.
+func TestWindowPinsToItsFirstSource(t *testing.T) {
+	f := newInstallFixture(t)
+	request := f.defaultRequest()
+	key := WindowKey(request.Operation)
+	f.open(request)
+	if status, _ := f.status(key); status.Source != "" {
+		t.Fatalf("a new window is pinned to %q", status.Source)
+	}
+	first := netip.MustParseAddr("203.0.113.77")
+	cap := f.capability(first, installMACs[1])
+	if status, _ := f.status(key); status.Source != first.String() || !status.Served.Script {
+		t.Fatalf("status after the first use %+v", status)
+	}
+	if !strings.Contains(f.events.String(), `"event":"window-pinned"`) || !strings.Contains(f.events.String(), `"source":"203.0.113.77"`) {
+		t.Fatalf("no pin event: %s", f.events.String())
+	}
+	for _, second := range []netip.Addr{installSource, otherSource} {
+		for _, mac := range installMACs {
+			if got := call(f.boot, http.MethodGet, NextPath(mac), second, nil, false); got.code != http.StatusNotFound || strings.Contains(got.body, cap) {
+				t.Fatalf("next for %s after the pin: %d", second, got.code)
+			}
+		}
+		for _, file := range []string{WindowKernel, WindowInitrd, WindowConfig} {
+			if got := call(f.boot, http.MethodGet, WindowPath(cap, file), second, nil, false); got.code != http.StatusNotFound {
+				t.Fatalf("%s for %s with the capability: %d", file, second, got.code)
+			}
+		}
+		if got := call(f.boot, http.MethodPost, WindowPath(cap, WindowStatusFile), second, []byte(`{"state":"written"}`), false); got.code != http.StatusNotFound {
+			t.Fatalf("installer status from %s: %d", second, got.code)
+		}
+		if got := f.report(key, second, installReport(request.Operation)); got.code != http.StatusForbidden || got.body != `{"report":"rejected-source"}` {
+			t.Fatalf("a report from %s with the token: %d %s", second, got.code, got.body)
+		}
+	}
+	if again := f.capability(first, installMACs[0]); again != cap {
+		t.Fatal("the pinned source got another capability")
+	}
+	if got := call(f.boot, http.MethodGet, WindowPath(cap, WindowConfig), first, nil, false); got.code != http.StatusOK {
+		t.Fatalf("the pinned source lost its config: %d", got.code)
+	}
+	if got := f.report(key, first, installReport(request.Operation)); got.code != http.StatusOK {
+		t.Fatalf("the pinned source's report: %d %s", got.code, got.body)
+	}
+	status, _ := f.status(key)
+	if status.Source != first.String() || status.Report == nil || status.Report.From != first.String() || status.Rejected != 2 || status.Installer.State != "" {
+		t.Fatalf("status %+v", status)
+	}
+	if strings.Count(f.events.String(), `"event":"window-pinned"`) != 1 {
+		t.Fatalf("the window was pinned more than once: %s", f.events.String())
+	}
+
+	// A new window for the Device starts unpinned: the pin is the window's.
+	f.close(key)
+	next := f.request("op-next", "default/server-example", installMACs...)
+	f.open(next)
+	if status, _ := f.status(WindowKey(next.Operation)); status.Source != "" {
+		t.Fatalf("a new window inherited the pin %q", status.Source)
+	}
+	f.capability(otherSource, installMACs[0])
+	if status, _ := f.status(WindowKey(next.Operation)); status.Source != otherSource.String() {
+		t.Fatalf("the new window pinned to %q", status.Source)
+	}
+}
+
+// Two sources that present the same MAC at once: exactly one is pinned and
+// gets the script, and the others are answered as if there were no window.
+func TestConcurrentFirstUsePinsOneSource(t *testing.T) {
+	for range 20 {
+		f := newInstallFixture(t)
+		request := f.defaultRequest()
+		key := WindowKey(request.Operation)
+		f.open(request)
+		const sources = 16
+		codes := make([]int, sources)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for n := range sources {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				from := netip.AddrFrom4([4]byte{203, 0, 113, byte(n + 1)})
+				codes[n] = call(f.boot, http.MethodGet, NextPath(installMACs[n%len(installMACs)]), from, nil, false).code
+			}()
+		}
+		close(start)
+		wg.Wait()
+		winner := -1
+		for n, code := range codes {
+			switch {
+			case code == http.StatusOK && winner < 0:
+				winner = n
+			case code != http.StatusNotFound:
+				t.Fatalf("source %d: %d, after source %d was pinned", n, code, winner)
+			}
+		}
+		status, _ := f.status(key)
+		if winner < 0 || status.Source != netip.AddrFrom4([4]byte{203, 0, 113, byte(winner + 1)}).String() {
+			t.Fatalf("winner %d, pinned to %q", winner, status.Source)
+		}
+		if strings.Count(f.events.String(), `"event":"window-pinned"`) != 1 {
+			t.Fatalf("pin events: %s", f.events.String())
+		}
 	}
 }
 
@@ -712,7 +866,7 @@ func TestDiagnosticUnchangedWithInstalls(t *testing.T) {
 	if routes := f.routes(); routes[RouteLoader] != 1 || routes[RouteMarker] != 1 || routes[RouteOther] != 2 || len(routes) != 3 {
 		t.Fatalf("routes %v", routes)
 	}
-	plain := newServer(t, installSource)
+	plain := newServer(t)
 	if got := call(plain.BootHandler(), http.MethodGet, NextPath(mac), installSource, nil, false); got.code != http.StatusNotFound {
 		t.Fatalf("next without installs: %d", got.code)
 	}
@@ -734,7 +888,7 @@ func TestWithInstallsRefusals(t *testing.T) {
 		"too many windows":  {BootAddress: installBoot, RootPEM: root, Installer: installer, MaxWindows: MaxWindowsLimit + 1},
 		"no windows":        {BootAddress: installBoot, RootPEM: root, Installer: installer},
 	} {
-		if _, err := NewServer(loader, loaderDigest, []netip.Addr{installSource}, nil, nil, WithInstalls(options)); err == nil {
+		if _, err := NewServer(loader, loaderDigest, nil, nil, WithInstalls(options)); err == nil {
 			t.Errorf("%s: started", name)
 		}
 	}
@@ -813,7 +967,7 @@ func TestEvidenceClientWindowMethods(t *testing.T) {
 	otherRoot.Config.TrustPEM = contractRoot(t)
 	otherRoot.Operation, otherRoot.Config.Operation = "op-other-root", WindowKey("op-other-root")
 	otherRoot.Config.Report.URL = ReportURL(installBoot, otherRoot.Config.Operation)
-	otherRoot.Source, otherRoot.Device = otherSource.String(), "default/other"
+	otherRoot.Device, otherRoot.MACs = "default/other", []string{"02:00:00:00:00:0b"}
 	if _, err := client.OpenWindow(ctx, WindowKey("op-other-root"), otherRoot); !errors.Is(err, ErrWindowInvalid) {
 		t.Fatalf("a config the endpoint refuses: %v", err)
 	}
@@ -959,6 +1113,7 @@ func TestReportRetryAfterRebootIsARepeat(t *testing.T) {
 	request := f.defaultRequest()
 	key := WindowKey(request.Operation)
 	f.open(request)
+	f.capability(installSource, installMACs[0])
 	first := installReport(request.Operation)
 	if got := f.report(key, installSource, first); got.code != 200 {
 		t.Fatalf("first: %d", got.code)
@@ -1060,14 +1215,14 @@ func TestEventsAreEmittedOutsideTheLock(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("an event was emitted while the window lock was held")
 	}
-	if reentered != 5 {
+	if reentered != 6 {
 		t.Fatalf("%d events", reentered)
 	}
 }
 
 func TestEvidenceClientReportsInstallsOff(t *testing.T) {
 	ca := newAuthority(t)
-	_, evidence := tlsBootService(t, newServer(t, loopback), ca.leaf(t, "127.0.0.1", time.Now().Add(-time.Hour), time.Now().Add(time.Hour)))
+	_, evidence := tlsBootService(t, newServer(t), ca.leaf(t, "127.0.0.1", time.Now().Add(-time.Hour), time.Now().Add(time.Hour)))
 	f := newInstallFixture(t)
 	client := evidenceClient(t, f, evidence.URL, ca.pem, tokenFile(t))
 	key := WindowKey(contractOp)

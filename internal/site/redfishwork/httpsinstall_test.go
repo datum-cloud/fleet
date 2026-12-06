@@ -103,7 +103,7 @@ func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboo
 		return *e.windows[key], true, nil
 	}
 	e.requests[key] = request
-	e.windows[key] = &httpsboot.WindowStatus{Instance: e.instance, Operation: request.Operation, Fence: request.Fence, FetchOpen: true, ReportOpen: true}
+	e.windows[key] = &httpsboot.WindowStatus{Instance: e.instance, Operation: request.Operation, Fence: request.Fence, Source: installSource.String(), FetchOpen: true, ReportOpen: true}
 	if e.dropOpen {
 		return httpsboot.WindowStatus{}, true, errors.New("connection reset")
 	}
@@ -382,7 +382,7 @@ func newInstallRun(t *testing.T) *installRun {
 	diag.lab.server.Config.Handler = bmc
 	r := runner(t, diag.lab)
 	worker := HTTPSInstall{BootURL: httpsboot.BootURL{URL: diagURL, Addr: netip.MustParseAddr("192.0.2.152")}, LoaderDigest: diagLoader, InstallerDigest: installInstaller,
-		RootPEM: diag.rootPEM, RootSHA256: rootFingerprint(t, diag.rootPEM), Endpoint: endpoint, Sources: map[string]netip.Addr{device: installSource},
+		RootPEM: diag.rootPEM, RootSHA256: rootFingerprint(t, diag.rootPEM), Endpoint: endpoint,
 		Poll: 5 * time.Millisecond, Settle: 20 * time.Millisecond, OffGrace: 200 * time.Millisecond}
 	spec := staffInstallSpec()
 	work := assignment(diag.lab, "DeviceInstallation", "staff", 1, spec)
@@ -514,7 +514,7 @@ func TestHTTPSInstallSucceedsOnTheInstalledOSReport(t *testing.T) {
 	request := r.endpoint.requests[r.bmc.key]
 	r.endpoint.mu.Unlock()
 	config := request.Config
-	if request.Source != installSource.String() || request.Device != device || request.Operation != r.work.Key() || request.InstallerDigest != installInstaller ||
+	if request.Device != device || request.Operation != r.work.Key() || request.InstallerDigest != installInstaller ||
 		config.Status != nil || config.SystemUUID != uuid || config.TargetDisk.Serial != installSerial || config.Image.URL != installImageURL ||
 		config.Report.URL != "https://192.0.2.152/boot/v1/report/"+r.bmc.key || !slices.Contains(request.MACs, mac) {
 		t.Fatalf("open request %+v", request)
@@ -532,7 +532,7 @@ func TestHTTPSInstallSucceedsOnTheInstalledOSReport(t *testing.T) {
 
 func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 	for _, scenario := range []string{"power-on-no-off", "no-power-state", "pending-override", "pending-uri", "secure-boot-on", "enroll-refused", "enroll-unoffered", "wrong-loader", "endpoint-unreachable",
-		"not-opted-in", "provider-installation", "another-installer", "no-uefi", "two-disks", "window-conflict", "window-denied", "window-invalid",
+		"provider-installation", "another-installer", "no-uefi", "two-disks", "window-conflict", "window-denied", "window-invalid",
 		"endpoint-installer-digest", "no-etag", "changed-before-arm", "arm-rejected"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newInstallRun(t)
@@ -562,8 +562,6 @@ func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 				r.endpoint.loader = "sha256:" + strings.Repeat("3", 64)
 			case "endpoint-unreachable":
 				r.endpoint.unreachable = true
-			case "not-opted-in":
-				r.worker.Sources = map[string]netip.Addr{"default/server-example-002": installSource}
 			case "provider-installation":
 				spec := staffInstallSpec()
 				spec.Authority.ServiceRequest = nil
@@ -785,7 +783,7 @@ func TestHTTPSInstallFailuresUndoWithoutPower(t *testing.T) {
 				wantMessage = "the first-boot report does not prove the install: the installed OS did not boot in UEFI mode"
 			case "other-source":
 				r.bmc.disk = firstBootReport(func(report *httpsboot.ReceivedReport) { report.From = "192.0.2.99" })
-				wantMessage = "the first-boot report does not prove the install: the report came from another source"
+				wantMessage = "the first-boot report does not prove the install: the report did not come from the window's pinned source"
 			case "duplicate":
 				r.bmc.disk = func(l *installLab) {
 					firstBootReport(nil)(l)

@@ -115,6 +115,10 @@ log = [
     '{"route":"other","source":"%s","at":"2026-12-06T12:03:00Z"}' % steps.TARGET['ip'],
     '{"route":"other","source":"192.0.2.99","at":"2026-12-06T12:04:00Z"}',
 ]
+pinned = '{"event":"window-pinned","window":"0123456789abcdef","source":"%s"}'
+check('a window pinned to target A passes', steps.pin_problem(['boot: listening', '{"event":"window-opened"}', pinned % steps.TARGET['ip']]) is None)
+check('no pinned window is a problem', steps.pin_problem(['{"event":"window-opened"}', '{"route":"next","source":"%s","at":"x"}' % steps.TARGET['ip']]) is not None)
+check('a window pinned elsewhere is a problem', steps.pin_problem([pinned % steps.TARGET['ip'], pinned % '192.0.2.99']) is not None)
 check('post-fault routes isolate the target and time', steps.post_fault_target_routes(log, fault) == ['other'])
 log.append('{"route":"other","source":"%s","at":"2026-12-06T12:05:00Z"}' % steps.TARGET['ip'])
 check('a refused report remains visible as other', steps.post_fault_target_routes(log, fault) == ['other', 'other'])

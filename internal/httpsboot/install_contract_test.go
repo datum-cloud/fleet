@@ -59,7 +59,7 @@ func renderedConfig(t *testing.T) InstallConfig {
 
 func openRequest(t *testing.T) OpenRequest {
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
-	return OpenRequest{Device: "default/server-example", Operation: contractOp, Fence: 7, Source: contractSource, MACs: []string{"02:00:00:00:00:01", "02:00:00:00:00:02"},
+	return OpenRequest{Device: "default/server-example", Operation: contractOp, Fence: 7, MACs: []string{"02:00:00:00:00:01", "02:00:00:00:00:02"},
 		InstallerDigest: contractDigest, FetchExpires: now.Add(InstallFetchWindow), ReportExpires: now.Add(time.Hour), Config: renderedConfig(t)}
 }
 
@@ -265,7 +265,6 @@ func TestOpenRequestValidate(t *testing.T) {
 		"nine MACs":                  func(r *OpenRequest) { r.MACs = strings.Split(strings.Repeat("02:00:00:00:00:01,", 9), ",")[:9] },
 		"a repeated MAC":             func(r *OpenRequest) { r.MACs = []string{"02:00:00:00:00:01", "02:00:00:00:00:01"} },
 		"a hyphen MAC":               func(r *OpenRequest) { r.MACs = []string{"02-00-00-00-00-01"} },
-		"an IPv6 source":             func(r *OpenRequest) { r.Source = "2001:db8::1" },
 		"no fence":                   func(r *OpenRequest) { r.Fence = 0 },
 		"a device without namespace": func(r *OpenRequest) { r.Device = "server-example" },
 		"fetch after report":         func(r *OpenRequest) { r.FetchExpires = r.ReportExpires.Add(time.Second) },
@@ -371,14 +370,14 @@ func TestInstallReportRoundTrip(t *testing.T) {
 
 func TestWindowStatusRoundTripAndVerify(t *testing.T) {
 	report := validReport().Received(netip.MustParseAddr(contractSource), time.Date(2026, 12, 5, 13, 0, 0, 0, time.UTC))
-	status := WindowStatus{Instance: "instance-a", Operation: contractOp, Fence: 7, FetchOpen: false, ReportOpen: true, Served: Served{Script: true, Vmlinuz: true, Initrd: true, Config: true},
+	status := WindowStatus{Instance: "instance-a", Operation: contractOp, Fence: 7, Source: contractSource, FetchOpen: false, ReportOpen: true, Served: Served{Script: true, Vmlinuz: true, Initrd: true, Config: true},
 		Installer: InstallerStatus{State: InstallerWritten}, Report: &report}
 	data, _ := json.Marshal(status)
 	decoded, err := DecodeWindowStatus(bytes.NewReader(data))
 	if err != nil || !reflect.DeepEqual(decoded, status) {
 		t.Fatalf("round trip = %+v %v", decoded, err)
 	}
-	for _, field := range []string{`"instance"`, `"fetchOpen"`, `"reportOpen"`, `"closed"`, `"served"`, `"script"`, `"vmlinuz"`, `"initrd"`, `"config"`, `"installer"`, `"report"`, `"duplicates"`, `"rejected"`} {
+	for _, field := range []string{`"instance"`, `"source"`, `"fetchOpen"`, `"reportOpen"`, `"closed"`, `"served"`, `"script"`, `"vmlinuz"`, `"initrd"`, `"config"`, `"installer"`, `"report"`, `"duplicates"`, `"rejected"`} {
 		if !strings.Contains(string(data), field) {
 			t.Errorf("the status JSON has no %s", field)
 		}
@@ -387,30 +386,31 @@ func TestWindowStatusRoundTripAndVerify(t *testing.T) {
 		t.Fatal("a status with an unknown field decoded")
 	}
 	want := ReportExpectation{SystemUUID: "F4AE43D8-9887-01DF-D311-DEBF4AD6466B", RootDiskSerial: "S5XXNA0R123456", ImageDigest: contractDigest}
-	if err := status.VerifyReport(want, contractSource); err != nil {
+	if err := status.VerifyReport(want); err != nil {
 		t.Fatal(err)
 	}
-	for name, change := range map[string]func(*WindowStatus, *ReportExpectation, *string){
-		"no report":      func(s *WindowStatus, _ *ReportExpectation, _ *string) { s.Report = nil },
-		"a duplicate":    func(s *WindowStatus, _ *ReportExpectation, _ *string) { s.Duplicates = 1 },
-		"another source": func(_ *WindowStatus, _ *ReportExpectation, source *string) { *source = "192.0.2.23" },
-		"another server": func(_ *WindowStatus, w *ReportExpectation, _ *string) {
+	for name, change := range map[string]func(*WindowStatus, *ReportExpectation){
+		"no report":      func(s *WindowStatus, _ *ReportExpectation) { s.Report = nil },
+		"a duplicate":    func(s *WindowStatus, _ *ReportExpectation) { s.Duplicates = 1 },
+		"another source": func(s *WindowStatus, _ *ReportExpectation) { s.Source = "192.0.2.23" },
+		"no pin":         func(s *WindowStatus, _ *ReportExpectation) { s.Source = "" },
+		"another server": func(_ *WindowStatus, w *ReportExpectation) {
 			w.SystemUUID = "00000000-0000-0000-0000-000000000000"
 		},
-		"another disk": func(_ *WindowStatus, w *ReportExpectation, _ *string) { w.RootDiskSerial = "DECOY" },
-		"another image": func(_ *WindowStatus, w *ReportExpectation, _ *string) {
+		"another disk": func(_ *WindowStatus, w *ReportExpectation) { w.RootDiskSerial = "DECOY" },
+		"another image": func(_ *WindowStatus, w *ReportExpectation) {
 			w.ImageDigest = "sha256:" + strings.Repeat("0", 64)
 		},
-		"BIOS": func(s *WindowStatus, _ *ReportExpectation, _ *string) {
+		"BIOS": func(s *WindowStatus, _ *ReportExpectation) {
 			copied := *s.Report
 			copied.BootMode = "BIOS"
 			s.Report = &copied
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s, w, source := status, want, contractSource
-			change(&s, &w, &source)
-			if err := s.VerifyReport(w, source); err == nil {
+			s, w := status, want
+			change(&s, &w)
+			if err := s.VerifyReport(w); err == nil {
 				t.Fatal("verified")
 			}
 		})
@@ -520,13 +520,6 @@ func TestTightenedValidators(t *testing.T) {
 				t.Fatal("validated")
 			}
 		})
-	}
-	request := openRequest(t)
-	for _, source := range []string{"255.255.255.255", "239.1.2.3"} {
-		request.Source = source
-		if err := request.Validate(WindowKey(contractOp)); err == nil {
-			t.Errorf("source %s accepted", source)
-		}
 	}
 }
 

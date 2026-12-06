@@ -43,7 +43,6 @@ const (
 	RouteLoaderHead = "loader-head"
 	RouteLoader     = "loader"
 	RouteMarker     = "marker"
-	RouteDenied     = "denied"
 	RouteOther      = "other"
 
 	maxRecords = 512
@@ -80,7 +79,6 @@ type Snapshot struct {
 type Server struct {
 	loader   []byte
 	digest   string
-	allowed  map[netip.Addr]bool
 	instance string
 	now      func() time.Time
 	log      func(Delivery)
@@ -96,22 +94,14 @@ type Server struct {
 type Option func(*Server) error
 
 // NewServer refuses a loader whose SHA-256 is not wantDigest
-// ("sha256:<hex>") and an empty source allowlist.
-func NewServer(loader []byte, wantDigest string, allowed []netip.Addr, now func() time.Time, log func(Delivery), options ...Option) (*Server, error) {
+// ("sha256:<hex>"). It takes no source list: the loader is public, and an
+// install window learns its one source from the first request that names
+// one of its MACs.
+func NewServer(loader []byte, wantDigest string, now func() time.Time, log func(Delivery), options ...Option) (*Server, error) {
 	sum := sha256.Sum256(loader)
 	digest := "sha256:" + hex.EncodeToString(sum[:])
 	if len(loader) == 0 || digest != wantDigest {
 		return nil, errors.New("httpsboot: the loader does not have the pinned digest")
-	}
-	if len(allowed) == 0 {
-		return nil, errors.New("httpsboot: no source address is allowed")
-	}
-	set := map[netip.Addr]bool{}
-	for _, addr := range allowed {
-		if !addr.Is4() {
-			return nil, errors.New("httpsboot: allowed sources are IPv4 addresses")
-		}
-		set[addr] = true
 	}
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
@@ -123,7 +113,7 @@ func NewServer(loader []byte, wantDigest string, allowed []netip.Addr, now func(
 	if log == nil {
 		log = func(Delivery) {}
 	}
-	s := &Server{loader: loader, digest: digest, allowed: set, instance: hex.EncodeToString(id[:]), now: now, log: log, next: 1}
+	s := &Server{loader: loader, digest: digest, instance: hex.EncodeToString(id[:]), now: now, log: log, next: 1}
 	for _, option := range options {
 		if err := option(s); err != nil {
 			return nil, err
@@ -166,17 +156,16 @@ func source(r *http.Request) (netip.Addr, bool) {
 	return addrPort.Addr().Unmap(), true
 }
 
-// BootHandler serves firmware and the loader. A source outside the
-// allowlist gets 403. HEAD and GET of the loader and GET of a well-formed
-// marker succeed; with installs on, so do the routes of an open window for
-// its own source. Anything else, including any query, is 404.
+// BootHandler serves firmware and the loader to any source. HEAD and GET of
+// the loader and GET of a well-formed marker succeed; with installs on, so
+// do the routes of an open window for the one source the window is pinned
+// to. Anything else, including any query, is 404.
 func (s *Server) BootHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		addr, ok := source(r)
-		if !ok || !s.allowed[addr] {
-			s.record(Delivery{Route: RouteDenied, Source: addr.String()})
+		if !ok {
 			w.Header().Set("Connection", "close")
-			w.WriteHeader(http.StatusForbidden)
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
@@ -211,42 +200,21 @@ func (s *Server) BootHandler() http.Handler {
 	})
 }
 
-// PublicHandler is the handler for the public TLS port. Boot sources get the
-// boot routes. Evidence sources, a separate allowlist that may not overlap the
-// boot one, get only the evidence and window routes, behind the bearer
-// token, and their requests are never recorded as deliveries. Every other
-// source gets 403. With no evidence source it is the boot handler.
-func (s *Server) PublicHandler(evidence http.Handler, evidenceSources []netip.Addr) (http.Handler, error) {
-	boot := s.BootHandler()
-	if len(evidenceSources) == 0 {
-		return boot, nil
-	}
+// PublicHandler is the handler for the public TLS port. The evidence and
+// window routes go to the evidence handler for any source, where the bearer
+// token alone guards them, and are never recorded as deliveries. Every
+// other path gets the boot routes.
+func (s *Server) PublicHandler(evidence http.Handler) (http.Handler, error) {
 	if evidence == nil {
-		return nil, errors.New("httpsboot: evidence sources need the evidence handler")
+		return nil, errors.New("httpsboot: the public port needs the evidence handler")
 	}
-	set := map[netip.Addr]bool{}
-	for _, addr := range evidenceSources {
-		if !addr.Is4() {
-			return nil, errors.New("httpsboot: evidence sources are IPv4 addresses")
-		}
-		if s.allowed[addr] {
-			return nil, errors.New("httpsboot: an evidence source is also a boot source")
-		}
-		set[addr] = true
-	}
+	boot := s.BootHandler()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		addr, ok := source(r)
-		if !ok || !set[addr] {
-			boot.ServeHTTP(w, r)
+		if r.URL.Path == EvidencePath || r.URL.Path == EvidenceLoaderPath || strings.HasPrefix(r.URL.Path, EvidenceWindowsPrefix) {
+			evidence.ServeHTTP(w, r)
 			return
 		}
-		if r.URL.Path != EvidencePath && r.URL.Path != EvidenceLoaderPath && !strings.HasPrefix(r.URL.Path, EvidenceWindowsPrefix) {
-			s.record(Delivery{Route: RouteDenied, Source: addr.String()})
-			w.Header().Set("Connection", "close")
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		evidence.ServeHTTP(w, r)
+		boot.ServeHTTP(w, r)
 	}), nil
 }
 
@@ -254,7 +222,8 @@ func (s *Server) PublicHandler(evidence http.Handler, evidenceSources []netip.Ad
 // on, the window routes to a caller with the bearer token. With installs
 // off the window routes answer 501, so a worker cannot read a misconfigured
 // endpoint as one without its window. It records nothing about its own
-// callers.
+// callers. A request without the token gets 401 before its path, method or
+// body is looked at, so it learns nothing about windows and changes none.
 func (s *Server) EvidenceHandler(token []byte) (http.Handler, error) {
 	if len(token) < MinTokenLength || strings.ContainsAny(string(token), " \t\r\n") {
 		return nil, fmt.Errorf("httpsboot: the evidence token must be at least %d non-space characters", MinTokenLength)

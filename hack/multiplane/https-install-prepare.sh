@@ -22,7 +22,7 @@ lab=$state/https-install bridge=192.168.77.1
 export DOCKER_CONTEXT=${FLEET_MULTIPLANE_DOCKER_CONTEXT:-colima-fleet-acceptance-tcg}
 device=fleet-provider/synthetic-device-central-01
 targets=hack/redfish-lab/targets.json
-read -r system serial target_ip < <(python3 -c 'import json,sys; t=json.load(open(sys.argv[1]))[0]; print(t["system"], t["diskSerial"], t["ip"])' "$targets")
+read -r system serial _ < <(python3 -c 'import json,sys; t=json.load(open(sys.argv[1]))[0]; print(t["system"], t["diskSerial"], t["ip"])' "$targets")
 mkdir -p "$lab/endpoint" "$lab/loader" "$lab/installer" "$lab/ssh" "$lab/bootroot"
 
 bash hack/https-install-lab/lab-pki.sh "$state"
@@ -65,13 +65,13 @@ PY
 echo "prepare: fixture discovery reports $device's target disk as $serial and its Redfish System as $system"
 
 cell_name="$(cat "$state/prefix")-cell"
-# The enrollment names no BMC and no host: the site takes target A's BMC
-# endpoint, System and BMC key from the admitted snapshot.
-python3 - "$lab/site.json" "$cell_name" "$device" "$target_ip" <<'PY'
+# The enrollment names no Device: the site takes target A's BMC endpoint,
+# System and BMC key from the admitted snapshot, and the endpoint learns the
+# address target A connects from.
+python3 - "$lab/site.json" "$cell_name" <<'PY'
 import json, pathlib, sys
-path, cell, device, ip = sys.argv[1:]
-pathlib.Path(path).write_text(json.dumps({'site': cell, 'devices': {device: {
-    'httpsInstall': {'source': ip}}}}, indent=2) + '\n')
+path, cell = sys.argv[1:]
+pathlib.Path(path).write_text(json.dumps({'site': cell, 'devices': {}}, indent=2) + '\n')
 PY
 name=${device#*/}
 apply() { k -n fleet-site create "$@" --dry-run=client -o yaml | k apply -f - >/dev/null; }

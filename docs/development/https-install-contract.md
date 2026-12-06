@@ -8,6 +8,10 @@ worker, the installer and the installed OS are frozen in
 `internal/httpsboot/install_contract.go`. No endpoint, worker, installer or
 site serves an install yet; those land in later slices built on this one.
 
+The frozen contract has changed once, on purpose: the window no longer
+carries a source address. [No source address lists](#no-source-address-lists)
+says what changed and why.
+
 ## What changes for staff
 
 A staff member creates one `DeviceInstallation` for a free physical server.
@@ -146,6 +150,114 @@ The evidence also keeps its existing bounds: at most 10 steps, no
 `installerVerifiedBootstrap`, 4 KiB in all, no unknown field. No CRD changes:
 the status `evidence` field already preserves unknown fields.
 
+## No source address lists
+
+This is a breaking change to the frozen window API. It removes every device
+and site address from configuration, so adding a server or a site needs no
+endpoint or enrollment edit.
+
+Before, the worker sent the server's address and the endpoint served the
+window to that address only:
+
+```json
+{
+  "device": "default/server-example",
+  "operation": "<operation key>",
+  "fence": 7,
+  "source": "203.0.113.22",
+  "macs": [
+    "02:00:00:00:00:01"
+  ],
+  "installerDigest": "sha256:<hex>",
+  "fetchExpires": "2026-12-05T12:15:00Z",
+  "reportExpires": "2026-12-05T13:00:00Z",
+  "config": {}
+}
+```
+
+Now `OpenRequest` has no `source`, and the endpoint learns it:
+
+```json
+{
+  "device": "default/server-example",
+  "operation": "<operation key>",
+  "fence": 7,
+  "macs": [
+    "02:00:00:00:00:01"
+  ],
+  "installerDigest": "sha256:<hex>",
+  "fetchExpires": "2026-12-05T12:15:00Z",
+  "reportExpires": "2026-12-05T13:00:00Z",
+  "config": {}
+}
+```
+
+- **A request that still names `source` is refused with 400.** The decoder
+  rejects unknown fields, and a worker that believes it chose the source must
+  not be answered as if it had. The site worker and the endpoint therefore
+  move together: an older worker cannot open a window on a newer endpoint.
+- **A window opens with no source and pins itself on first use.** The first
+  boot-port request that names one of the window's MACs
+  (`/boot/v1/next/<mac>`) while its fetch is open, or that carries its
+  capability, pins the window to that request's source address. The pin
+  never changes. Every later route for the window answers the pinned source
+  only: another source gets 404 on the next script, the window files and the
+  installer status, and `rejected-source` on the report, as before.
+- **Two sources that name the same MAC at once: exactly one is pinned.** The
+  match and the pin happen under one lock. The other source is answered as
+  if there were no window.
+- **A report never pins a window.** A report that reaches a window no boot
+  has pinned is `rejected-source`, whatever token it carries.
+- **Two live windows never share a MAC.** The open is refused with 409 if
+  another live window holds the Device or any of the MACs. This replaces the
+  one-window-per-source rule, and it is what makes a MAC name one window.
+  Two servers behind one address may now install at once.
+- **`WindowStatus` gains `source`,** the pinned address, empty until the pin.
+  `VerifyReport` takes no source argument: it requires the window to be
+  pinned and the report's `from` to equal the pin. The result evidence's
+  `firstBoot.from` is unchanged, so it still records where the server
+  booted from. `WindowStatus` is decoded strictly, so an older worker also
+  cannot read a newer endpoint's status.
+- **The endpoint's `-allow` and `-evidence-allow` flags are removed.** It
+  refuses to start with either. The loader was always public. The evidence
+  and window routes on the public port are admitted from any source and
+  guarded by the bearer token alone; a request without it gets 401 before
+  its path, method or body is read, so it cannot tell an open window from an
+  unknown one and cannot open, read or close one.
+- **The enrollment's `httpsInstall` field and the per-Device opt-in are
+  removed.** A site configured for HTTPS install installs any Device it
+  enrolls once staff create the installation. An enrollment that still
+  carries `httpsInstall` stops the site at start.
+
+### What this costs
+
+The pin is trust on first use, and the thing first use is matched on is a
+MAC in a URL path. A MAC is not a secret and proves nothing about the
+caller. Anyone who knows a boot MAC of a server with an open, unpinned
+window, and reaches the endpoint before that server's loader does, is pinned
+in its place. They then receive the capability and the single-use config,
+which carries the report token, and the real server gets 404 and installs
+nothing. With the token they can post a report the window accepts, so the
+installation can end `Succeeded` for a server that was never written. The
+configured source list used to prevent this for any caller outside the list.
+
+What still bounds it:
+
+- The window exists only for an admitted staff installation, for at most the
+  20 minute fetch window, and only one per Device.
+- The caller must know one of that server's boot NIC MACs.
+- The report must carry the admitted system UUID, target disk serial and
+  image digest, which the stolen config names, so this is not a defense
+  against a caller who holds the config.
+- The pinned source is in the window status, the endpoint's `window-pinned`
+  event and the result's `firstBoot.from`, so a pin to an address that is
+  not the server's is recorded.
+- The installer on the real server still refuses unless DMI's system UUID
+  matches, so a window pinned by the wrong real server writes nothing.
+
+Binding the window to something the server alone holds is not in this
+change.
+
 ## The frozen interfaces
 
 `internal/httpsboot/install_contract.go` holds types, routes, limits and
@@ -195,11 +307,12 @@ The smallest safe option was taken each time.
 4. **Close is `POST /evidence/v1/windows/<key>/close`**, as the media
    service's is, and succeeds for a closed or unknown window.
 5. **Window refusals map to three errors.** 409 is `ErrWindowConflict`
-   (another window for the key, source or Device; installer digest
-   mismatch; no room), 401 and 403 are `ErrWindowDenied`, and 400 is
+   (another window for the key, the Device or one of the MACs; installer
+   digest mismatch; no room), 401 and 403 are `ErrWindowDenied`, and 400 is
    `ErrWindowInvalid`. Each means no window state changed.
 6. **`WindowStatus` also names its `operation` and `fence`,** so a worker that
-   finds a window can tell whether it is its own.
+   finds a window can tell whether it is its own, and the `source` the window
+   is pinned to.
 7. **An installer status code is required only for `failed`.**
 8. **Serials are 1 to 56 characters of `[A-Za-z0-9._-]`, starting with a
    letter or digit, compared exactly.** So `.`, `..` and `-x` never reach a
@@ -214,8 +327,8 @@ The smallest safe option was taken each time.
     read system whose BMC reports no storage uses the operator's serial.
 11. **Custody's proof also checks the image digest and UEFI boot mode,** not
     only the UUID and serial the design named. The worker checks the same
-    in `VerifyReport`, plus that the report came from the window's source
-    and no duplicate arrived.
+    in `VerifyReport`, plus that the report came from the source the
+    window is pinned to and no duplicate arrived.
 12. **`TargetDisksUnknown` is declared from both the coordinator and the
     worker for installations.** Wipes still declare it from the worker only.
 13. **`EvidenceRequired` is set for every installation**, as the design
@@ -232,8 +345,7 @@ The smallest safe option was taken each time.
     with no leading zero, such as a lab mirror on `:8443`. Endpoint URLs
     (report, status, the command line's config URL) name no port, carry no
     percent encoding, and their host is a unicast IPv4 address: not
-    broadcast, multicast, loopback or unspecified. A window's source address
-    follows the same rule.
+    broadcast, multicast, loopback or unspecified.
 17. **`bootID` is informational.** `Repeats` compares the system UUID, root
     disk, image digest and boot mode. An OS whose first `200` was lost and
     that rebooted before retrying sends a new boot ID; that retry is the

@@ -24,7 +24,8 @@ settings by hand, as described under [after a failure](#after-a-failure).
 | `diag-restore` | One `PATCH`: `Disabled`, `None`, `UEFI` and the original URI form. Sent only if a fresh read still shows this diagnostic's own URI and override, with `If-Match` set to that read's ETag. Nothing is sent if nothing is pending. |
 
 The cycle passes only when the service saw the complete loader, then a marker
-for one of the Device's MACs, both from the allowed source, after the
+for one of the Device's MACs, both from the worker's
+`FLEET_HTTPS_BOOT_SOURCE`, after the
 recorded baseline and after the power-on. The marker proves the loader ran.
 It is not cryptographically bound to the loader, so anything at the Device's
 address during the window could send it.
@@ -210,18 +211,21 @@ root and the boot address, whatever host it dials.
 `fleet-boot-https` refuses to start unless the loader matches its digest and
 the serving certificate chains to the built-in root with an IP SAN for the
 boot address and is within its validity. It serves `HEAD` and `GET` of the
-loader and the marker to allowed sources, answers everything else 404 and
-other sources 403, and keeps the last 512 delivery records in memory. A
-restart loses them, and the worker then reports the evidence lost rather than
-absent.
+loader and the marker to any source, answers everything else 404, and keeps
+the last 512 delivery records in memory. It has no source address list:
+`-allow` is removed and the service refuses to start with it. The loader is
+public, and the worker counts only the records from its own
+`FLEET_HTTPS_BOOT_SOURCE`. Any address can add records, so a flood can push
+this boot's records out of the 512. A restart loses them too. Either way
+the worker reports the evidence lost rather than absent.
 
 The worker reads evidence from the evidence listener, which is meant to stay
 in-cluster. A worker outside the cluster can instead read it on the boot
-listener's public port: `-evidence-allow` names its source addresses. They
-must not overlap the boot sources, they get only the two evidence routes
-behind the bearer token, and their reads are never recorded as deliveries.
-The worker's evidence client offers ECDHE suites only, on either listener.
-With no `-evidence-allow`, evidence is not served on the public port.
+listener's public port, from any address. `-evidence-allow` is removed, and
+the service refuses to start with it. The bearer token alone guards the
+evidence routes there: a request without it gets 401 and nothing else, and
+evidence reads are never recorded as deliveries. The worker's evidence
+client offers ECDHE suites only, on either listener.
 
 ### Certificate rotation and expiry
 

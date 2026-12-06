@@ -163,9 +163,10 @@ and one Deployment `fleet-site` that runs `fleet-multiplane site` with
 `FLEET_SITE_PROVIDER=hardware`. It reads each server's BMC over Redfish
 and runs Device power operations there, on the target each admitted
 snapshot names. When it is configured for it, it also runs a staff
-[HTTPS OS install](https-install.md). Otherwise it serves no network boot
-and installs nothing. With an [enrollment](#enrollment), it also commissions
-each enrolled [running host](running-host-commissioning.md) over SSH.
+[HTTPS OS install](https-install.md) on any such Device. Otherwise it
+serves no network boot and installs nothing. With an
+[enrollment](#enrollment), it also commissions each enrolled
+[running host](running-host-commissioning.md) over SSH.
 
 The published kustomize bundle carries it at `./site/hardware`, with the site
 image pinned to the bundle's own revision. Apply `./multiplane/coordination`
@@ -320,12 +321,10 @@ The site refuses an enrollment in which:
 - two systems of one BMC name different gateways, or only one names any;
 - any field is unknown. The site has no SSH relay for BMC connections, so an
   enrollment that still carries `relay` is refused;
-- an `httpsInstall.source` is not a canonical IPv4 address, is unspecified,
-  loopback or multicast, or is shared by two Devices.
+- a Device carries `httpsInstall`. The field is removed: the
+  [HTTPS OS install](https-install.md) needs no per-Device opt-in and no
+  source address.
 
-`httpsInstall` is optional. It is the Device's opt-in to the
-[HTTPS OS install](https-install.md): it names the address the server
-connects from while it installs.
 The install enrolls the boot root in the server's `Boot.Certificates` and
 powers the server off itself, so the enrollment names neither.
 

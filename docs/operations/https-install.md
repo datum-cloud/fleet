@@ -9,6 +9,8 @@ the server, the disk, the image and UEFI boot.
 
 The admission rules, the window API, `config.json` and the first-boot report
 are frozen in the [HTTPS install contract](../development/https-install-contract.md).
+Neither the site nor the boot endpoint is configured with a server's or a
+site's address: see [The boot endpoint](#the-boot-endpoint).
 This guide covers the site side: what the worker does, what the site needs,
 and what has been tested.
 
@@ -17,8 +19,8 @@ and what has been tested.
 | Piece | State |
 | --- | --- |
 | Site worker, its refusals and undo | Built; unit tested with a fake BMC and a fake boot endpoint, including `-race` |
-| Site configuration and per-Device opt-in | Built; unit tested; the hardware site render validates |
-| Install targets from inventory, with no enrolled BMC | Built; unit tested with a synthetic BMC; the simulated acceptance enrolls no BMC |
+| Site configuration | Built; unit tested; the hardware site render validates |
+| Install targets from inventory, with no enrolled BMC | Built; unit tested with a synthetic BMC; the simulated acceptance enrolls no Device |
 | Site-wide BMC proxy | Built; unit tested with a synthetic HTTP `CONNECT` and SOCKS5 proxy. Not run against a real BMC network |
 | Boot endpoint window client (slice B) | Merged. The site uses the endpoint's evidence client |
 | Installer (slice C) | Merged; in the lab it boots over HTTPS, fetches the pinned image from the public mirror and writes the target disk |
@@ -83,8 +85,7 @@ than the one the arm journaled, or already holds a first-boot report.
 The site refuses the install, and the installation ends `Failed` with the
 reason, when any of these holds:
 
-- the site is not configured for HTTPS install, or the Device has no
-  `httpsInstall.source` in the enrollment;
+- the site is not configured for HTTPS install;
 - the Device has no enrolled BMC and the admitted snapshot lacks its BMC
   endpoint, system UUID, Redfish System ID or the BMC TLS key discovery
   recorded. The site reads no credential and opens no connection, and the
@@ -107,9 +108,10 @@ reason, when any of these holds:
   enroll the root by hand;
 - the boot endpoint is unreachable, fails TLS verification, or serves another
   loader;
-- the boot endpoint refuses the window (`MediaWindowRefused`). Its 409 also
-  covers an installer digest it does not serve, and its 501 an endpoint with
-  installs off;
+- the boot endpoint refuses the window (`MediaWindowRefused`). Its 409
+  covers a live window that already holds the Device or one of its boot
+  MACs, an installer digest it does not serve and an endpoint with no room,
+  and its 501 an endpoint with installs off;
 - the boot settings changed or the server powered on between the read and
   the arm;
 - the BMC reports no ETag, or refuses the conditional arm although nothing
@@ -204,7 +206,7 @@ a variable, so that ConfigMap holds the six settings and nothing else. The
 site reads the token once at start and refuses to start, naming the Secret
 and key, if it is missing or malformed.
 
-The site needs nothing that describes the server's BMC. It takes the BMC
+The site needs nothing that describes the server. It takes the BMC
 endpoint, the Redfish System, the system UUID and the BMC key from the
 admitted snapshot, which the coordinator fills from the Device and its
 discovery; see
@@ -214,18 +216,26 @@ The server needs one credential entry, its three keys in the Secret
 its own to the BMC network sets [one proxy](site-execution.md#reaching-bmcs)
 for all of its BMCs.
 
-Each Device still opts in through the enrollment. `source` is the IPv4
-address the server's firmware, installer and installed OS connect from. It
-is the address the endpoint pins the window to, so it must be unique per
-site:
+No enrollment names an install setting. A site with the settings above
+installs any Device whose snapshot names its BMC, once staff create the
+installation, and never names the address the server connects from. An
+enrollment that still carries the removed `httpsInstall` field stops the
+site at start with `the enrollment field httpsInstall is removed`. A Device
+the site also commissions over SSH keeps its enrollment entry:
 
 ```json
 {
   "site": "cell-example",
   "devices": {
     "inventory/server-example-031": {
-      "httpsInstall": {
-        "source": "203.0.113.22"
+      "bmc": {
+        "endpoint": "https://192.0.2.31:443",
+        "systemID": "Self",
+        "systemUUID": "00000000-0000-4000-8000-000000000031"
+      },
+      "ssh": {
+        "endpoint": "198.51.100.31:22",
+        "hostKey": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
       }
     }
   }
@@ -235,6 +245,60 @@ site:
 Before the first install on a server, turn Secure Boot off. The worker
 enrolls the boot root and powers the server off
 [itself](#preparing-the-server).
+
+## The boot endpoint
+
+`fleet-boot-https` takes no source address. `-allow` and `-evidence-allow`
+are removed, and it refuses to start with either.
+
+| Flag | Content |
+| --- | --- |
+| `-boot-address` | The IPv4 address firmware is armed with |
+| `-loader`, `-loader-digest` | The loader file and its pinned `sha256:<hex>` |
+| `-root` | The PEM root built into the loader |
+| `-tls-cert`, `-tls-key` | The serving pair, which must chain to the root and name the boot address |
+| `-listen`, `-evidence-listen` | The public boot listener and the evidence listener |
+| `-evidence-token-file` | The evidence bearer token |
+| `-installer-dir`, `-installer-digest` | The installer files and the pinned digest of their `SHA256SUMS`; installs are off without the digest |
+| `-max-windows` | The most install windows live at once |
+| `-health-file`, `-health-interval` | The serving certificate's health, for the readiness probe |
+
+The public port answers any address. The loader is public, and a source with
+no window gets 404 on every install route. The site worker may use either
+listener: the evidence and window routes are served on both, behind the
+bearer token.
+
+What protects an install, now that no address is configured:
+
+- **The window.** Install routes answer only while a staff installation's
+  window is open: one per Device, at most `-max-windows` live, a 20 minute
+  fetch window, and no two live windows share a MAC.
+- **The MAC list and the capability.** The next script is served only for a
+  MAC the window names. It carries a 256-bit capability, and the kernel, the
+  initrd, the single-use config and the installer status need it.
+- **Pin on first use.** The first source to name one of the window's MACs
+  is pinned. Every later request for that window, and the first-boot report,
+  must come from that address. The pinned address is in the window status,
+  the endpoint's `window-pinned` event and the result's `firstBoot.from`.
+- **The report token.** The first-boot report must carry the token the
+  config delivered, compared in constant time.
+- **The installer's system-UUID check.** The installer writes nothing unless
+  the machine's DMI UUID is the admitted one.
+- **The evidence bearer token.** Opening, reading and closing windows needs
+  it. A request without it gets 401 whether or not the window exists.
+- **The pinned installer and loader digests**, and TLS to a certificate
+  that chains to the root built into the loader.
+
+What does not protect it: a MAC is not a secret. It is a string in a URL
+path, and anyone can send it. A caller who knows a boot MAC of a server
+whose window is open and not yet pinned, and who reaches the endpoint before
+that server does, takes the pin. The real server then gets 404 and is not
+installed, and the caller holds the config and its report token, so it can
+post a report the installation accepts. A configured source list used to
+rule that out for outside callers. Check `firstBoot.from` on a result
+against the address you expect when it matters, and keep boot MACs out of
+public places. The [contract](../development/https-install-contract.md#what-this-costs)
+has the full account.
 
 ### The endpoint client
 
@@ -309,9 +373,9 @@ task multiplane:https-install-acceptance
 Before the site is published, `hack/multiplane/https-install-prepare.sh`
 builds this run's lab root, endpoint, loader and installer. It also creates
 the site's enrollment, BMC and SSH credentials, install settings and
-evidence token in the cell. The enrollment holds target A's
-`httpsInstall.source` and nothing else, so the site takes the lab BMC's
-endpoint, System and key from the admitted snapshot. `FLEET_HTTPS_INSTALL_NEGATIVES` narrows the
+evidence token in the cell. The enrollment holds no Device, so the site
+takes the lab BMC's endpoint, System and key from the admitted snapshot, and
+the endpoint learns the address target A connects from. `FLEET_HTTPS_INSTALL_NEGATIVES` narrows the
 negatives; it defaults to all four. A failed phase writes the lab's logs to
 `evidence/https-install`, with long tokens masked in the printed tails.
 
@@ -373,7 +437,12 @@ The lab pieces:
 
 A report from another source carrying the right token is not run here. The
 lab's view of the site store never includes the report token, so no lab
-step can forge one. The endpoint's unit tests own that case.
+step can forge one. The endpoint's unit tests own that case, and the race
+between two sources for one window's pin.
+
+The lab endpoint and the lab enrollment name no target address. `verify`
+fails unless the endpoint's log shows it pinned the window to target A's
+address, which it can only have learned from the first request.
 
 ### What has run
 
