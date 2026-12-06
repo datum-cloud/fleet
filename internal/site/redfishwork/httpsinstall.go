@@ -87,13 +87,15 @@ var installEvidenceSteps = HTTPSInstallSteps[1:]
 // as not observed. Some BMCs report the new power state seconds late.
 const powerOnObserve = 10 * time.Second
 
-// StartBy refuses, as stale, a worker that has journaled nothing and starts
-// more than the staff expiry after admission. A staff operation waits at
-// most that long for admission, so a fresh start inside it is one staff just
-// asked for. A fresh start after it is a site that restarted and lost the
-// journal of an install it may have begun, and repeating that install is
-// never safe.
-func (HTTPSInstall) StartBy() time.Duration { return custody.DefaultStaffExpiry }
+// HTTPSInstallStartBy is how soon after admission an install that has
+// journaled nothing must start, the same bound power operations use. The
+// coordinator dispatches an admitted install at once, so a fresh start later
+// than this is a site process that restarted and may have lost the journal
+// of an install it began. Repeating that install is never safe, so the
+// worker refuses it as stale and a new admission is needed.
+const HTTPSInstallStartBy = 2 * time.Minute
+
+func (HTTPSInstall) StartBy() time.Duration { return HTTPSInstallStartBy }
 
 func (k HTTPSInstall) now() time.Time {
 	if k.Now != nil {
@@ -488,7 +490,7 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 		Send: func(ctx context.Context) error {
 			status, err := k.Endpoint.OpenWindow(ctx, plan.key, window.Request)
 			if err != nil {
-				return err
+				return openError{err}
 			}
 			return keep(status)
 		},
@@ -499,13 +501,21 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 			}
 			return true, keep(status)
 		}})
-	var message string
-	switch {
-	case err == nil:
+	if err == nil {
 		if window.Instance == "" {
 			return window, false, &site.Cause{Message: "the install window's endpoint instance is not recorded"}
 		}
 		return window, false, nil
+	}
+	// Only the open's own answer shows the endpoint changed nothing. A read
+	// that fails while a resumed worker observes an earlier open proves
+	// nothing about that open.
+	var opened openError
+	if !errors.As(err, &opened) {
+		return window, false, unproven("the install window was requested and its outcome is unknown", err)
+	}
+	var message string
+	switch err := opened.err; {
 	case errors.Is(err, httpsboot.ErrWindowConflict):
 		message = "the boot endpoint refused the install window: another window holds the key, source or Device, it serves another installer, or it has no room"
 	case errors.Is(err, httpsboot.ErrWindowDenied):
@@ -523,6 +533,12 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 	}
 	return window, false, &custody.Refusal{Reason: custody.ReasonMediaWindowRefused, Message: message}
 }
+
+// openError is the boot endpoint's answer to the window open itself.
+type openError struct{ err error }
+
+func (e openError) Error() string { return e.err.Error() }
+func (e openError) Unwrap() error { return e.err }
 
 // errInstallsOffText is the boot endpoint client's error for an endpoint
 // with installs off, which answers 501 to a window open before any effect.
@@ -739,9 +755,6 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 				if name == stepInstallPowerOn && (power.OverrideEnabled != "Once" || status.Served.Script || status.Installer.State != "") {
 					return true, nil
 				}
-				if name == stepDiskPowerOn && status.Report != nil {
-					return true, nil
-				}
 			}
 			return false, nil
 		}})
@@ -933,8 +946,17 @@ func sameBootURI(stored, loader string) bool {
 
 // awaitReport waits for the installed OS's first-boot report and verifies it
 // against the admitted install: the server, the target disk, the image, UEFI,
-// from the Device's source and no second report.
+// from the Device's source, received after the disk power on, and no second
+// report.
 func (k HTTPSInstall) awaitReport(ctx context.Context, work *site.Work, plan installPlan, window installWindow) (ops.FirstBootEvidence, error) {
+	entry, _, err := journalEntry(work, stepDiskPowerOn)
+	if err != nil {
+		return ops.FirstBootEvidence{}, err
+	}
+	var disk installPowerPayload
+	if json.Unmarshal(entry.Payload, &disk) != nil || disk.SentAt.IsZero() {
+		return ops.FirstBootEvidence{}, &site.Cause{Message: "the install journal does not record when the disk was powered on"}
+	}
 	for {
 		status, read, err := k.readWindow(ctx, work, plan, window)
 		if err != nil {
@@ -942,6 +964,9 @@ func (k HTTPSInstall) awaitReport(ctx context.Context, work *site.Work, plan ins
 		}
 		if read {
 			if report := status.Report; report != nil {
+				if !report.ReceivedAt.After(disk.SentAt) {
+					return ops.FirstBootEvidence{}, &site.Cause{Message: "the boot endpoint took a first-boot report before the installed OS booted, so no report can prove the install"}
+				}
 				if err := status.VerifyReport(plan.expectation(), plan.source.String()); err != nil {
 					return ops.FirstBootEvidence{}, &site.Cause{Message: "the first-boot report does not prove the install: " + strings.TrimPrefix(err.Error(), "httpsboot: ")}
 				}

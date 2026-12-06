@@ -50,8 +50,10 @@ type fakeEndpoint struct {
 	// dropOpen applies the open and then answers with an error, as a lost
 	// response would.
 	dropOpen bool
-	// afterOpen runs after an open the endpoint applied.
+	// afterOpen runs after an open the endpoint applied, answered or not.
 	afterOpen func()
+	// windowErr is what a window read answers instead of the window.
+	windowErr error
 }
 
 func newFakeEndpoint() *fakeEndpoint {
@@ -68,38 +70,38 @@ func (e *fakeEndpoint) LoaderDigest(context.Context) (string, error) {
 }
 
 func (e *fakeEndpoint) OpenWindow(ctx context.Context, key string, request httpsboot.OpenRequest) (httpsboot.WindowStatus, error) {
-	status, err := e.open(key, request)
-	if err == nil && e.afterOpen != nil {
+	status, applied, err := e.open(key, request)
+	if applied && e.afterOpen != nil {
 		e.afterOpen()
 	}
 	return status, err
 }
 
-func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboot.WindowStatus, error) {
+func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboot.WindowStatus, bool, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.opens++
 	if e.openErr != nil {
-		return httpsboot.WindowStatus{}, e.openErr
+		return httpsboot.WindowStatus{}, false, e.openErr
 	}
 	if err := request.Validate(key); err != nil {
-		return httpsboot.WindowStatus{}, httpsboot.ErrWindowInvalid
+		return httpsboot.WindowStatus{}, false, httpsboot.ErrWindowInvalid
 	}
 	if request.InstallerDigest != e.installer {
-		return httpsboot.WindowStatus{}, httpsboot.ErrWindowConflict
+		return httpsboot.WindowStatus{}, false, httpsboot.ErrWindowConflict
 	}
 	if existing, ok := e.requests[key]; ok {
 		if existing.Config.Report.Token != request.Config.Report.Token || existing.Fence != request.Fence {
-			return httpsboot.WindowStatus{}, httpsboot.ErrWindowConflict
+			return httpsboot.WindowStatus{}, false, httpsboot.ErrWindowConflict
 		}
-		return *e.windows[key], nil
+		return *e.windows[key], true, nil
 	}
 	e.requests[key] = request
 	e.windows[key] = &httpsboot.WindowStatus{Instance: e.instance, Operation: request.Operation, Fence: request.Fence, FetchOpen: true, ReportOpen: true}
 	if e.dropOpen {
-		return httpsboot.WindowStatus{}, errors.New("connection reset")
+		return httpsboot.WindowStatus{}, true, errors.New("connection reset")
 	}
-	return *e.windows[key], nil
+	return *e.windows[key], true, nil
 }
 
 func (e *fakeEndpoint) Window(_ context.Context, key string) (httpsboot.WindowStatus, bool, error) {
@@ -107,6 +109,9 @@ func (e *fakeEndpoint) Window(_ context.Context, key string) (httpsboot.WindowSt
 	defer e.mu.Unlock()
 	if e.unreachable {
 		return httpsboot.WindowStatus{}, false, errors.New("unreachable")
+	}
+	if e.windowErr != nil {
+		return httpsboot.WindowStatus{}, false, e.windowErr
 	}
 	status, ok := e.windows[key]
 	if !ok {
@@ -143,6 +148,17 @@ func (e *fakeEndpoint) restart() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.instance, e.windows, e.requests = e.instance+"-restarted", map[string]*httpsboot.WindowStatus{}, map[string]httpsboot.OpenRequest{}
+}
+
+// reinstance gives the endpoint a new instance that still answers for its
+// windows, as a tampered or misbehaving endpoint might.
+func (e *fakeEndpoint) reinstance() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.instance += "-other"
+	for _, status := range e.windows {
+		status.Instance = e.instance
+	}
 }
 
 func (e *fakeEndpoint) counts() (opens, closes int) {
@@ -778,11 +794,11 @@ func (r *installRun) armed() bool {
 	return r.bmc.enabled == "Once" && r.bmc.target == "UefiHttp"
 }
 
-// TestHTTPSInstallRefusesAFreshStartAfterTheStaffExpiry is a site stopped
+// TestHTTPSInstallRefusesAFreshStartAfterTheStartWindow is a site stopped
 // after the restore, with the server off and its boot settings cleared, whose
 // process and boot endpoint then both restart. Neither the journal nor the
 // window survives, so only the late start shows the install may have run.
-func TestHTTPSInstallRefusesAFreshStartAfterTheStaffExpiry(t *testing.T) {
+func TestHTTPSInstallRefusesAFreshStartAfterTheStartWindow(t *testing.T) {
 	r := newInstallRun(t)
 	r.work.Deadline = time.Now().Add(time.Hour)
 	r.stopAfterPatch(t, "Disabled")
@@ -793,7 +809,7 @@ func TestHTTPSInstallRefusesAFreshStartAfterTheStaffExpiry(t *testing.T) {
 	opensBefore, _ := r.endpoint.counts()
 	r.endpoint.restart()
 	r.restartSite()
-	r.runner.Now = func() time.Time { return r.work.AdmittedAt.Add(custody.DefaultStaffExpiry + time.Second) }
+	r.runner.Now = func() time.Time { return r.work.AdmittedAt.Add(HTTPSInstallStartBy + time.Second) }
 	result, _ := r.run(t)
 	if result.Phase != ops.PhaseFailed || result.Reason != site.ReasonStale {
 		t.Fatalf("%+v", result)
@@ -1105,7 +1121,7 @@ func TestHTTPSInstallWindowBounds(t *testing.T) {
 // install windows: the open is refused before any effect.
 func TestHTTPSInstallEndpointWithInstallsOff(t *testing.T) {
 	r := newInstallRun(t)
-	r.endpoint.openErr = errors.Join(errors.New("open"), errors.New(errInstallsOffText))
+	r.endpoint.openErr = errors.Join(errors.New("open"), errors.New("httpsboot: the endpoint serves no install windows"))
 	result, _ := r.run(t)
 	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonMediaWindowRefused || result.Message != "the boot endpoint serves no install windows" {
 		t.Fatalf("%+v", result)
@@ -1136,6 +1152,122 @@ func TestHTTPSInstallIgnoresRejectedReports(t *testing.T) {
 			}
 			if scenario == "mismatched" && (result.Phase != ops.PhaseFailed || result.Message != "the first-boot report does not prove the install: the reported root disk is not the target disk") {
 				t.Fatalf("%+v", result)
+			}
+		})
+	}
+}
+
+// TestHTTPSInstallResumedDiskPowerOnNeedsThePowerOn is a worker stopped while
+// its disk power on was in flight, with a report already at the endpoint and
+// the server still off. Only the server's power proves the disk boot.
+func TestHTTPSInstallResumedDiskPowerOnNeedsThePowerOn(t *testing.T) {
+	r := newInstallRun(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	powerOns := 0
+	r.bmc.onPower = func() {
+		if powerOns++; powerOns == 2 {
+			firstBootReport(nil)(r.bmc)
+			cancel()
+		}
+	}
+	r.bmc.disk = nil
+	if _, err := r.runWith(ctx); err == nil {
+		t.Fatal("a stopped worker stored a result")
+	}
+	r.bmc.onPower = nil
+	r.bmc.powerOff()
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || !strings.HasPrefix(result.Message, "the power on was sent and was not observed") {
+		t.Fatalf("%+v", result)
+	}
+	if _, resets := r.bootRequests(); !slices.Equal(resets, []string{"On", "On"}) {
+		t.Fatalf("resets %v", resets)
+	}
+	if status, _ := r.endpoint.window(r.bmc.key); !status.Closed {
+		t.Fatal("the window was left open")
+	}
+}
+
+// TestHTTPSInstallRefusesAReportReceivedBeforeTheDiskPowerOn is a report
+// that reached the endpoint after the last window check but before the disk
+// power on was sent.
+func TestHTTPSInstallRefusesAReportReceivedBeforeTheDiskPowerOn(t *testing.T) {
+	r := newInstallRun(t)
+	powerOns := 0
+	r.bmc.onPower = func() {
+		if powerOns++; powerOns == 2 {
+			report := goodReport()
+			report.ReceivedAt = time.Now().Add(-time.Minute)
+			r.endpoint.change(r.bmc.key, func(s *httpsboot.WindowStatus) { s.Report = &report })
+		}
+	}
+	r.bmc.disk = nil
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || result.Message != "the boot endpoint took a first-boot report before the installed OS booted, so no report can prove the install" {
+		t.Fatalf("%+v", result)
+	}
+}
+
+// TestHTTPSInstallResumedWindowReadErrorUndoes is a worker stopped while its
+// window open was in flight. On resume the endpoint answers the window read
+// with a refusal, which says nothing about the open, so the run is unproven
+// and closes the window that may be open.
+func TestHTTPSInstallResumedWindowReadErrorUndoes(t *testing.T) {
+	for name, readErr := range map[string]error{
+		"denied":       httpsboot.ErrWindowDenied,
+		"installs-off": errors.New("httpsboot: the endpoint serves no install windows"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			r.endpoint.dropOpen, r.endpoint.afterOpen = true, cancel
+			if _, err := r.runWith(ctx); err == nil {
+				t.Fatal("a stopped worker stored a result")
+			}
+			r.endpoint.dropOpen, r.endpoint.afterOpen, r.endpoint.windowErr = false, nil, readErr
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed {
+				t.Fatalf("%+v", result)
+			}
+			r.endpoint.windowErr = nil
+			if status, found := r.endpoint.window(r.bmc.key); !found || !status.Closed {
+				t.Fatal("the window that may be open was left open")
+			}
+			if patches, resets := r.bootRequests(); len(patches) != 0 || len(resets) != 0 {
+				t.Fatal("an effect was sent")
+			}
+		})
+	}
+}
+
+// TestHTTPSInstallChecksTheWindowBeforeTheDiskPowerOn tampers with the
+// window after the installer finished: a closed report window, or an
+// endpoint instance that changed but still answers for the window, stops the
+// disk power on.
+func TestHTTPSInstallChecksTheWindowBeforeTheDiskPowerOn(t *testing.T) {
+	for scenario, want := range map[string]string{
+		"report-window-ended": "the install window's report window ended before disk-power-on; it was not sent",
+		"instance-changed":    "the boot endpoint restarted or lost the install window; the install's outcome is unknown",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.Settle = 100 * time.Millisecond
+			r.bmc.afterPatch = func(_ *diagBMC, enabled string) {
+				if enabled != "Disabled" {
+					return
+				}
+				if scenario == "instance-changed" {
+					go r.endpoint.reinstance()
+					return
+				}
+				go r.endpoint.change(r.bmc.key, func(s *httpsboot.WindowStatus) { s.ReportOpen = false })
+			}
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || result.Message != want {
+				t.Fatalf("%+v", result)
+			}
+			if _, resets := r.bootRequests(); !slices.Equal(resets, []string{"On"}) {
+				t.Fatalf("resets %v", resets)
 			}
 		})
 	}
