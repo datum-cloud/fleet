@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"slices"
 	"strings"
@@ -47,6 +48,8 @@ type fakeEndpoint struct {
 	// dropOpen applies the open and then answers with an error, as a lost
 	// response would.
 	dropOpen bool
+	// afterOpen runs after an open the endpoint applied.
+	afterOpen func()
 }
 
 func newFakeEndpoint() *fakeEndpoint {
@@ -62,7 +65,15 @@ func (e *fakeEndpoint) LoaderDigest(context.Context) (string, error) {
 	return e.loader, nil
 }
 
-func (e *fakeEndpoint) OpenWindow(_ context.Context, key string, request httpsboot.OpenRequest) (httpsboot.WindowStatus, error) {
+func (e *fakeEndpoint) OpenWindow(ctx context.Context, key string, request httpsboot.OpenRequest) (httpsboot.WindowStatus, error) {
+	status, err := e.open(key, request)
+	if err == nil && e.afterOpen != nil {
+		e.afterOpen()
+	}
+	return status, err
+}
+
+func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboot.WindowStatus, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.opens++
@@ -154,10 +165,33 @@ type installLab struct {
 	disk      func(*installLab)
 	// onPower runs in the request, before the power-on response.
 	onPower func()
+	// powerLag has the System report power Off for this long after each
+	// power on, as some BMCs do.
+	powerLag time.Duration
+	offUntil time.Time
+	// etag moves the System's ETag: "header" serves it only as the ETag
+	// header, "weak" serves a weak ETag that, like a strict BMC, never
+	// matches an If-Match.
+	etag string
 }
 
+const systemPath = "/redfish/v1/Systems/A"
+
 func (l *installLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/Actions/ComputerSystem.Reset") {
+	path := strings.TrimSuffix(r.URL.Path, "/")
+	switch {
+	case r.Method == http.MethodGet && path == systemPath && (l.powerLag > 0 || l.etag != ""):
+		l.serveSystem(w, r)
+		return
+	case r.Method == http.MethodPatch && path == systemPath && l.etag == "weak":
+		var body struct{ Boot map[string]json.RawMessage }
+		json.NewDecoder(r.Body).Decode(&body)
+		l.diagBMC.mu.Lock()
+		l.patches = append(l.patches, body.Boot)
+		l.diagBMC.mu.Unlock()
+		w.WriteHeader(http.StatusPreconditionFailed)
+		return
+	case r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/Actions/ComputerSystem.Reset"):
 		l.diagBMC.ServeHTTP(w, r)
 		return
 	}
@@ -176,12 +210,42 @@ func (l *installLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if reset.ResetType != "On" {
 		return
 	}
+	if l.powerLag > 0 {
+		l.diagBMC.mu.Lock()
+		l.offUntil = time.Now().Add(l.powerLag)
+		l.diagBMC.mu.Unlock()
+	}
 	switch {
 	case armed && trusted && l.installer != nil:
 		go l.installer(l)
 	case !armed && l.disk != nil:
 		go l.disk(l)
 	}
+}
+
+func (l *installLab) serveSystem(w http.ResponseWriter, r *http.Request) {
+	recorder := httptest.NewRecorder()
+	l.diagBMC.ServeHTTP(recorder, r)
+	var doc map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &doc); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	l.diagBMC.mu.Lock()
+	if time.Now().Before(l.offUntil) {
+		doc["PowerState"] = "Off"
+	}
+	l.diagBMC.mu.Unlock()
+	if tag, ok := doc["@odata.etag"].(string); ok {
+		switch l.etag {
+		case "header":
+			delete(doc, "@odata.etag")
+			w.Header().Set("ETag", tag)
+		case "weak":
+			doc["@odata.etag"] = "W/" + tag
+		}
+	}
+	json.NewEncoder(w).Encode(doc)
 }
 
 func (l *installLab) powerOff() {
@@ -467,7 +531,9 @@ func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 
 // TestHTTPSInstallRerunAfterSiteRestartIsUnproven is a site process that
 // restarted mid-install: its in-memory journal is gone, but the endpoint
-// still holds the operation's window. The rerun sends nothing.
+// still holds the operation's window. The rerun is unproven: it never changes
+// power or opens a window, and it undoes, closing the window and clearing
+// the consumed override that is still the install's.
 func TestHTTPSInstallRerunAfterSiteRestartIsUnproven(t *testing.T) {
 	r := newInstallRun(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -490,10 +556,16 @@ func TestHTTPSInstallRerunAfterSiteRestartIsUnproven(t *testing.T) {
 	}
 	patches, resets := r.bootRequests()
 	opens, _ := r.endpoint.counts()
-	if len(patches) != len(patchesBefore) || len(resets) != len(resetsBefore) || opens != opensBefore {
-		t.Fatal("the rerun sent an effect")
+	if len(resets) != len(resetsBefore) || opens != opensBefore {
+		t.Fatal("the rerun changed power or opened a window")
 	}
-	if journal := r.journal(t); len(journal) != 0 {
+	if len(patches) != len(patchesBefore)+1 || string(patches[len(patches)-1]["BootSourceOverrideEnabled"]) != `"Disabled"` || !r.restored() {
+		t.Fatalf("the rerun did not clear the consumed override: %d patches, restored %v", len(patches), r.restored())
+	}
+	if status, _ := r.endpoint.window(r.bmc.key); !status.Closed {
+		t.Fatal("the rerun left the earlier window open")
+	}
+	if journal := r.journal(t); !slices.Equal(journal, []string{stepInstallRestore, stepInstallClose}) {
 		t.Fatalf("the rerun journaled %v", journal)
 	}
 }
@@ -547,7 +619,7 @@ func TestHTTPSInstallLostWindowOpenIsObserved(t *testing.T) {
 }
 
 func TestHTTPSInstallFailuresUndoWithoutPower(t *testing.T) {
-	for _, scenario := range []string{"installer-failed", "endpoint-restarted", "no-config-fetched", "off-before-written", "restore-taken-over", "restore-rejected",
+	for _, scenario := range []string{"installer-failed", "endpoint-restarted", "no-config-fetched", "config-consumed", "off-before-written", "restore-taken-over", "restore-rejected",
 		"no-report", "wrong-uuid", "wrong-disk", "wrong-image", "bios", "other-source", "duplicate", "deadline"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newInstallRun(t)
@@ -568,7 +640,13 @@ func TestHTTPSInstallFailuresUndoWithoutPower(t *testing.T) {
 			case "no-config-fetched":
 				r.worker.Now = fastClock()
 				r.bmc.installer = nil
-				wantResets, wantMessage = []string{"On"}, "no installer fetched its config within the fetch window; firmware may have refused the loader"
+				wantResets, wantMessage = []string{"On"}, "the fetch window ended with no installer running: its config was not received; firmware may have refused the loader"
+			case "config-consumed":
+				r.worker.Now = fastClock()
+				r.bmc.installer = func(l *installLab) {
+					l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) { s.Served.Script, s.Served.Config = true, true })
+				}
+				wantResets, wantMessage = []string{"On"}, "the fetch window ended with no installer running: its config was consumed, and a failed transfer or a dead installer never used it"
 			case "off-before-written":
 				r.bmc.installer = func(l *installLab) {
 					l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) { s.Served.Config = true })
@@ -664,5 +742,372 @@ func TestHTTPSInstallChecksTheSystem(t *testing.T) {
 	}
 	if _, resets := r.bootRequests(); len(resets) != 0 {
 		t.Fatal("an unconfigured site touched the BMC")
+	}
+}
+
+// restartSite drops the site's store, as a site process restart does.
+func (r *installRun) restartSite() {
+	r.runner.Store = site.NewStore(nil)
+	r.runner.Results = site.NewResults(r.runner.Store)
+	r.bmc.lab.store = r.runner.Store
+}
+
+// stopAfterPatch stops the worker from outside right after the BMC applied a
+// Boot PATCH that set BootSourceOverrideEnabled to enabled.
+func (r *installRun) stopAfterPatch(t *testing.T, enabled string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	var once sync.Once
+	r.bmc.afterPatch = func(_ *diagBMC, patched string) {
+		if patched == enabled {
+			once.Do(cancel)
+		}
+	}
+	if _, err := r.runWith(ctx); err == nil {
+		t.Fatal("a stopped worker stored a result")
+	}
+	r.bmc.afterPatch = nil
+}
+
+func (r *installRun) armed() bool {
+	r.bmc.diagBMC.mu.Lock()
+	defer r.bmc.diagBMC.mu.Unlock()
+	return r.bmc.enabled == "Once" && r.bmc.target == "UefiHttp"
+}
+
+// TestHTTPSInstallRefusesAFreshStartAfterTheStaffExpiry is a site stopped
+// after the restore, with the server off and its boot settings cleared, whose
+// process and boot endpoint then both restart. Neither the journal nor the
+// window survives, so only the late start shows the install may have run.
+func TestHTTPSInstallRefusesAFreshStartAfterTheStaffExpiry(t *testing.T) {
+	r := newInstallRun(t)
+	r.work.Deadline = time.Now().Add(time.Hour)
+	r.stopAfterPatch(t, "Disabled")
+	if !r.restored() || r.bmc.power() != "Off" {
+		t.Fatal("the first run did not stop after the restore with the server off")
+	}
+	patchesBefore, resetsBefore := r.bootRequests()
+	opensBefore, _ := r.endpoint.counts()
+	r.endpoint.restart()
+	r.restartSite()
+	r.runner.Now = func() time.Time { return r.work.AdmittedAt.Add(custody.DefaultStaffExpiry + time.Second) }
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || result.Reason != site.ReasonStale {
+		t.Fatalf("%+v", result)
+	}
+	patches, resets := r.bootRequests()
+	if opens, _ := r.endpoint.counts(); len(patches) != len(patchesBefore) || len(resets) != len(resetsBefore) || opens != opensBefore {
+		t.Fatal("a late fresh start sent an effect")
+	}
+}
+
+// TestHTTPSInstallResumeAfterEndpointRestartIsUnproven is a worker stopped
+// after its window opened, then resumed in the same site process after the
+// boot endpoint restarted. The journal pins the endpoint instance, so the
+// resumed worker never re-opens, arms or powers on against the new one.
+func TestHTTPSInstallResumeAfterEndpointRestartIsUnproven(t *testing.T) {
+	for _, stop := range []string{"after-window", "after-arm"} {
+		t.Run(stop, func(t *testing.T) {
+			r := newInstallRun(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			var once sync.Once
+			if stop == "after-window" {
+				r.endpoint.afterOpen = func() { once.Do(cancel) }
+			} else {
+				r.bmc.afterPatch = func(_ *diagBMC, enabled string) {
+					if enabled == "Once" {
+						once.Do(cancel)
+					}
+				}
+			}
+			if _, err := r.runWith(ctx); err == nil {
+				t.Fatal("a stopped worker stored a result")
+			}
+			r.endpoint.afterOpen, r.bmc.afterPatch = nil, nil
+			r.endpoint.restart()
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || result.Message != "the boot endpoint restarted or lost the install window; the install's outcome is unknown" {
+				t.Fatalf("%+v", result)
+			}
+			patches, resets := r.bootRequests()
+			opens, _ := r.endpoint.counts()
+			if len(resets) != 0 || opens != 1 {
+				t.Fatalf("resets %v, %d window opens", resets, opens)
+			}
+			wantPatches := map[string]int{"after-window": 0, "after-arm": 2}[stop]
+			if len(patches) != wantPatches || !r.restored() {
+				t.Fatalf("%d patches, restored %v", len(patches), r.restored())
+			}
+			if records, _ := r.runner.Store.Records(installWindowRecord); len(records) != 0 {
+				t.Fatal("the report token outlived the run")
+			}
+		})
+	}
+}
+
+// TestHTTPSInstallRerunUndoesAnEarlierProcessWindow is a site stopped right
+// after its arm applied and restarted while the endpoint kept the window: the
+// rerun closes the window and clears the armed override, and never powers on.
+func TestHTTPSInstallRerunUndoesAnEarlierProcessWindow(t *testing.T) {
+	r := newInstallRun(t)
+	r.stopAfterPatch(t, "Once")
+	if !r.armed() {
+		t.Fatal("the first run did not stop with the override armed")
+	}
+	r.restartSite()
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || !strings.Contains(result.Message, "already holds this operation's install window") {
+		t.Fatalf("%+v", result)
+	}
+	if r.armed() || !r.restored() {
+		t.Fatal("the rerun left the override armed")
+	}
+	if status, _ := r.endpoint.window(r.bmc.key); !status.Closed || status.FetchOpen {
+		t.Fatal("the rerun left the window open")
+	}
+	if _, resets := r.bootRequests(); len(resets) != 0 || r.bmc.power() != "Off" {
+		t.Fatalf("the rerun changed power: %v", resets)
+	}
+}
+
+// TestHTTPSInstallRefusesAReportBeforeTheDiskBoot is a holder of the
+// installer's config posting the first-boot report before the installed OS
+// could have booted: no report then proves the install.
+func TestHTTPSInstallRefusesAReportBeforeTheDiskBoot(t *testing.T) {
+	for _, when := range []string{"before-written", "never-written", "with-written", "during-restore"} {
+		t.Run(when, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.bmc.installer = func(l *installLab) {
+				switch when {
+				case "before-written":
+					firstBootReport(nil)(l)
+					installs(l)
+					return
+				case "never-written":
+					firstBootReport(nil)(l)
+					return
+				case "during-restore":
+					installs(l)
+					return
+				}
+				l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
+					s.Served = httpsboot.Served{Script: true, Vmlinuz: true, Initrd: true, Config: true}
+					s.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerWritten}
+					report := goodReport()
+					s.Report = &report
+				})
+				l.powerOff()
+			}
+			if when == "never-written" {
+				r.work.Deadline = time.Now().Add(3 * time.Second)
+			}
+			if when == "during-restore" {
+				r.worker.Settle = 200 * time.Millisecond
+				r.bmc.afterPatch = func(_ *diagBMC, enabled string) {
+					if enabled == "Disabled" {
+						go firstBootReport(nil)(r.bmc)
+					}
+				}
+			}
+			r.bmc.disk = nil
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed ||
+				result.Message != "the boot endpoint took a first-boot report before the installed OS booted, so no report can prove the install" {
+				t.Fatalf("%+v", result)
+			}
+			if _, resets := r.bootRequests(); !slices.Equal(resets, []string{"On"}) {
+				t.Fatalf("resets %v", resets)
+			}
+			if !r.restored() {
+				t.Fatal("the override was left armed")
+			}
+			if status, _ := r.endpoint.window(r.bmc.key); !status.Closed {
+				t.Fatal("the window was left open")
+			}
+		})
+	}
+}
+
+// TestHTTPSInstallClearsANormalisedBootURI is a BMC that stores the loader
+// URL with its default port spelled out. The arm cannot be read back as sent,
+// so the install is unproven, but the undo still clears the override.
+func TestHTTPSInstallClearsANormalisedBootURI(t *testing.T) {
+	for _, scenario := range []string{"cleared", "clear-rejected"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.bmc.afterPatch = func(d *diagBMC, enabled string) {
+				if enabled == "Once" {
+					d.uri = json.RawMessage(`"HTTPS://192.0.2.152:443/boot/v1/ipxe.efi"`)
+				}
+			}
+			r.bmc.rejectRestore = scenario == "clear-rejected"
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || !strings.HasPrefix(result.Message, "the HTTP boot arm was sent and its outcome is unknown") {
+				t.Fatalf("%+v", result)
+			}
+			if _, resets := r.bootRequests(); len(resets) != 0 {
+				t.Fatalf("resets %v", resets)
+			}
+			cleared := strings.HasSuffix(result.Message, "; the boot override could not be shown cleared and may still be armed")
+			if scenario == "cleared" && (!r.restored() || cleared) {
+				t.Fatalf("restored %v: %q", r.restored(), result.Message)
+			}
+			if scenario == "clear-rejected" && (!r.armed() || !cleared) {
+				t.Fatalf("armed %v: %q", r.armed(), result.Message)
+			}
+		})
+	}
+}
+
+func TestSameBootURI(t *testing.T) {
+	for stored, want := range map[string]bool{
+		diagURL: true,
+		"https://192.0.2.152:443/boot/v1/ipxe.efi":  true,
+		"HTTPS://192.0.2.152/boot/v1/ipxe.efi":      true,
+		"https://192.0.2.152:8443/boot/v1/ipxe.efi": false,
+		"http://192.0.2.152/boot/v1/ipxe.efi":       false,
+		"https://192.0.2.153/boot/v1/ipxe.efi":      false,
+		"https://192.0.2.152/boot/v1/other.efi":     false,
+		"https://192.0.2.152/boot/v1/ipxe.efi?a=b":  false,
+		"https://u@192.0.2.152/boot/v1/ipxe.efi":    false,
+		"":                                          false,
+	} {
+		if got := sameBootURI(stored, diagURL); got != want {
+			t.Errorf("sameBootURI(%q) = %v", stored, got)
+		}
+	}
+}
+
+// TestHTTPSInstallRefusesAServerPoweredOnBeforeTheArm is a server someone
+// powered on after the worker recorded it off: the arm is never applied.
+func TestHTTPSInstallRefusesAServerPoweredOnBeforeTheArm(t *testing.T) {
+	r := newInstallRun(t)
+	r.endpoint.afterOpen = func() {
+		r.bmc.lab.mu.Lock()
+		r.bmc.lab.power = "On"
+		r.bmc.lab.mu.Unlock()
+	}
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || result.Reason != ReasonUnsupportedTarget || result.Message != "the server powered on after the boot settings were recorded; nothing was sent" {
+		t.Fatalf("%+v", result)
+	}
+	if patches, resets := r.bootRequests(); len(patches) != 0 || len(resets) != 0 {
+		t.Fatalf("%d patches, resets %v", len(patches), resets)
+	}
+	if status, _ := r.endpoint.window(r.bmc.key); !status.Closed {
+		t.Fatal("the window was left open")
+	}
+}
+
+// TestHTTPSInstallWaitsForALatePowerState is a BMC that reports the new power
+// state a moment after it accepted the power on.
+func TestHTTPSInstallWaitsForALatePowerState(t *testing.T) {
+	r := newInstallRun(t)
+	r.bmc.powerLag = 40 * time.Millisecond
+	r.bmc.lateConsume = true
+	r.bmc.installer = func(l *installLab) {
+		time.Sleep(60 * time.Millisecond)
+		installs(l)
+	}
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("%+v", result)
+	}
+	if _, resets := r.bootRequests(); !slices.Equal(resets, []string{"On", "On"}) {
+		t.Fatalf("resets %v", resets)
+	}
+}
+
+func TestHTTPSInstallETags(t *testing.T) {
+	t.Run("header-only", func(t *testing.T) {
+		r := newInstallRun(t)
+		r.bmc.etag = "header"
+		if result, _ := r.run(t); result.Phase != ops.PhaseSucceeded {
+			t.Fatalf("%+v", result)
+		}
+	})
+	t.Run("weak", func(t *testing.T) {
+		r := newInstallRun(t)
+		r.bmc.etag = "weak"
+		result, _ := r.run(t)
+		if result.Phase != ops.PhaseFailed || result.Reason != ReasonUnsupportedTarget ||
+			result.Message != "the BMC refused the conditional arm although the boot settings had not changed, as with a weak ETag; it applied nothing" {
+			t.Fatalf("%+v", result)
+		}
+		if patches, resets := r.bootRequests(); len(patches) != 1 || len(resets) != 0 || !r.restored() {
+			t.Fatalf("%d patches, resets %v", len(patches), resets)
+		}
+		if status, _ := r.endpoint.window(r.bmc.key); !status.Closed {
+			t.Fatal("the window was left open")
+		}
+	})
+}
+
+// TestHTTPSInstallRecordsTheRestoredBootOrder is an installer that adds a
+// boot option and clears BootNext, as an OS installer does. The restore
+// leaves them, and the evidence names what it left.
+func TestHTTPSInstallRecordsTheRestoredBootOrder(t *testing.T) {
+	for _, scenario := range []string{"unchanged", "installer-reordered", "long-order"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := newInstallRun(t)
+			order := map[string][]string{"installer-reordered": {"Boot0004", "Boot0000", "Boot0001"},
+				"long-order": {"Boot0004", "Boot0000", "Boot0001", "Boot0002", "Boot0003", "Boot0005", "Boot0006"}}[scenario]
+			if order != nil {
+				r.bmc.installer = func(l *installLab) {
+					l.diagBMC.mu.Lock()
+					l.bootOrder, l.bootNext = order, ""
+					l.diagBMC.etag++
+					l.diagBMC.mu.Unlock()
+					installs(l)
+				}
+			}
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded || len(evidence.Steps) != 8 {
+				t.Fatalf("%+v %+v", result, evidence.Steps)
+			}
+			want := map[string]string{
+				"unchanged":           "boot-restored next=Boot0001 order=Boot0000,Boot0001,Boot0002",
+				"installer-reordered": "boot-restored next=none order=Boot0004,Boot0000,Boot0001",
+				"long-order":          "boot-restored next=none order=sha256:",
+			}[scenario]
+			if name := evidence.Steps[7].Name; !strings.HasPrefix(name, want) || len(name) > 63 {
+				t.Fatalf("restored boot step %q", name)
+			}
+		})
+	}
+	if name := restoredBootStep(strings.Repeat("x", 80), []string{"Boot0001", "../../etc"}); strings.Contains(name, "xxxx") || strings.Contains(name, "etc") {
+		t.Fatalf("a BMC value reached the evidence: %q", name)
+	}
+}
+
+// TestHTTPSInstallWindowBounds is an operation whose deadline is later than
+// the endpoint takes a report window: the request stays within its bounds.
+func TestHTTPSInstallWindowBounds(t *testing.T) {
+	r := newInstallRun(t)
+	r.work.Deadline = time.Now().Add(3 * time.Hour)
+	start := time.Now()
+	if result, _ := r.run(t); result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("%+v", result)
+	}
+	r.endpoint.mu.Lock()
+	request := r.endpoint.requests[r.bmc.key]
+	r.endpoint.mu.Unlock()
+	if request.FetchExpires.After(start.Add(httpsboot.InstallFetchWindow+time.Minute)) || request.ReportExpires.After(start.Add(custody.ServiceInstallationDeadline+time.Minute)) ||
+		request.ReportExpires.Before(request.FetchExpires) {
+		t.Fatalf("fetch %v, report %v", request.FetchExpires.Sub(start), request.ReportExpires.Sub(start))
+	}
+}
+
+// TestHTTPSInstallEndpointWithInstallsOff is an endpoint that serves no
+// install windows: the open is refused before any effect.
+func TestHTTPSInstallEndpointWithInstallsOff(t *testing.T) {
+	r := newInstallRun(t)
+	r.endpoint.openErr = errors.Join(errors.New("open"), errors.New(errInstallsOffText))
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonMediaWindowRefused || result.Message != "the boot endpoint serves no install windows" {
+		t.Fatalf("%+v", result)
+	}
+	if patches, resets := r.bootRequests(); len(patches) != 0 || len(resets) != 0 {
+		t.Fatal("an effect was sent")
 	}
 }
