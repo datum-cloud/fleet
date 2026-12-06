@@ -11,19 +11,88 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
+type QualifiedFailure uint8
+
+const (
+	QualifiedSelectionMismatch QualifiedFailure = iota + 1
+	QualifiedBusy
+	QualifiedPriorAuthBlock
+	QualifiedCurrentAuthBlock
+	QualifiedGuardChanged
+	QualifiedObservationFailed
+	QualifiedPhysicalIdentity
+	QualifiedAssociations
+	QualifiedSensorTuple
+	QualifiedFinalReadFailed
+	QualifiedDeadline
+	QualifiedCallerDenied
+)
+
+func (QualifiedFailure) Error() string { return "hardware collection unavailable" }
+
+func QualifiedFailureReason(err error) string {
+	switch err {
+	case QualifiedSelectionMismatch:
+		return "selection_mismatch"
+	case QualifiedBusy:
+		return "busy"
+	case QualifiedPriorAuthBlock:
+		return "prior_auth_block"
+	case QualifiedCurrentAuthBlock:
+		return "current_auth_block"
+	case QualifiedGuardChanged:
+		return "immutable_guard_changed"
+	case QualifiedObservationFailed:
+		return "observation_failed"
+	case QualifiedPhysicalIdentity:
+		return "physical_identity_mismatch"
+	case QualifiedAssociations:
+		return "association_mismatch"
+	case QualifiedSensorTuple:
+		return "sensor_tuple_mismatch"
+	case QualifiedFinalReadFailed:
+		return "final_identity_read_failed"
+	case QualifiedDeadline:
+		return "deadline_or_cancellation"
+	case QualifiedCallerDenied:
+		return "caller_denied"
+	default:
+		return "unknown"
+	}
+}
+
+func (collector *FleetCollector) qualifiedReadFailure(ctx context.Context, fallback QualifiedFailure) error {
+	collector.mu.Lock()
+	blocked := collector.authBlocked
+	collector.mu.Unlock()
+	if blocked {
+		return QualifiedCurrentAuthBlock
+	}
+	if ctx.Err() != nil {
+		return QualifiedDeadline
+	}
+	return fallback
+}
+
 func (collector *FleetCollector) CollectQualified(ctx context.Context, assignment qualification.Assignment, guard *qualification.Guard, maxAge time.Duration) ([]prometheus.Metric, error) {
 	select {
 	case collector.gate <- struct{}{}:
 		defer func() { <-collector.gate }()
 	default:
-		return nil, errFleetRead
+		return nil, QualifiedBusy
 	}
 	ctx, cancel := context.WithTimeout(ctx, collector.timeout)
 	defer cancel()
 	collector.mu.Lock()
 	blocked := collector.authBlocked
 	collector.mu.Unlock()
-	if blocked || guard.Check() != nil || maxAge <= 0 || maxAge > 10*time.Minute {
+	if blocked {
+		return nil, QualifiedPriorAuthBlock
+	}
+	if guard.Check() != nil {
+		return nil, QualifiedGuardChanged
+	}
+	if maxAge <= 0 || maxAge > 10*time.Minute {
 		return nil, errFleetRead
 	}
 	if assignment.Validate() != nil {
@@ -31,30 +100,39 @@ func (collector *FleetCollector) CollectQualified(ctx context.Context, assignmen
 		return nil, errFleetRead
 	}
 	if assignment.Endpoint != collector.target.Endpoint || assignment.SystemPath != collector.target.SystemPath || assignment.ChassisPath != collector.target.ChassisPath {
-		return nil, errFleetRead
+		return nil, QualifiedSelectionMismatch
 	}
 	batch, err := collector.observe(ctx)
-	if err != nil || batch.systems != 1 || !fleetUUIDMatches(batch.system.UUID, assignment.SystemUUID) {
-		return nil, errFleetRead
+	if err != nil {
+		return nil, collector.qualifiedReadFailure(ctx, QualifiedObservationFailed)
+	}
+	if batch.systems != 1 || !fleetUUIDMatches(batch.system.UUID, assignment.SystemUUID) {
+		return nil, QualifiedPhysicalIdentity
 	}
 	if !collector.associationsMatch(assignment, batch) {
-		return nil, errFleetRead
+		return nil, QualifiedAssociations
 	}
 	thermalURL, err := collector.resolve(collector.base, assignment.ThermalPath)
 	if err != nil || thermalURL.String() != batch.thermalURL {
-		return nil, errFleetRead
+		return nil, QualifiedAssociations
 	}
 	observations, err := collector.qualifiedObservations(assignment, batch)
 	if err != nil {
-		return nil, errFleetRead
+		return nil, QualifiedSensorTuple
 	}
 	var afterSystem fleetSystem
 	read := fleetRead{collector: collector, ctx: ctx, requests: batch.requests}
-	if _, err = read.get(collector.base, collector.target.SystemPath, &afterSystem); err != nil || !fleetUUIDMatches(afterSystem.UUID, assignment.SystemUUID) {
-		return nil, errFleetRead
+	if _, err = read.get(collector.base, collector.target.SystemPath, &afterSystem); err != nil {
+		return nil, collector.qualifiedReadFailure(ctx, QualifiedFinalReadFailed)
 	}
-	if guard.Check() != nil || ctx.Err() != nil {
-		return nil, errFleetRead
+	if !fleetUUIDMatches(afterSystem.UUID, assignment.SystemUUID) {
+		return nil, QualifiedPhysicalIdentity
+	}
+	if guard.Check() != nil {
+		return nil, QualifiedGuardChanged
+	}
+	if ctx.Err() != nil {
+		return nil, QualifiedDeadline
 	}
 	now := time.Now()
 	metrics := make([]prometheus.Metric, 0, len(observations))
@@ -72,8 +150,11 @@ func (collector *FleetCollector) CollectQualified(ctx context.Context, assignmen
 		}
 		metrics = append(metrics, prometheus.NewMetricWithTimestamp(observation.observedAt, <-output))
 	}
-	if ctx.Err() != nil || guard.Check() != nil {
-		return nil, errFleetRead
+	if ctx.Err() != nil {
+		return nil, QualifiedDeadline
+	}
+	if guard.Check() != nil {
+		return nil, QualifiedGuardChanged
 	}
 	return metrics, nil
 }
