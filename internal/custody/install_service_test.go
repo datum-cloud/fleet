@@ -91,7 +91,7 @@ func TestServiceInstallation(t *testing.T) {
 		// The snapshot names the whole Redfish target, so a site needs no
 		// enrollment to find the server.
 		snapshot := e.custody(device.Name).Spec.ActiveOperation.Snapshot
-		if snapshot.Extra[SnapshotSystemID] != "1" || snapshot.BMCEndpoint == "" || snapshot.SystemUUID == "" || snapshot.BMCPublicKeySHA256 == "" {
+		if snapshot.Extra[SnapshotSystemID] != "System-1" || snapshot.BMCEndpoint == "" || snapshot.SystemUUID == "" || snapshot.BMCPublicKeySHA256 == "" {
 			t.Fatalf("snapshot = %+v", snapshot)
 		}
 	})
