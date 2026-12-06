@@ -47,11 +47,16 @@ export function portTraffic(series: Series[], uid: string, port: string, now: nu
     let previousTime = -Infinity;
     for (const [time, raw] of window) {
       const value = Number(raw);
-      if (!verified.has(time) || time <= previousTime || !raw.trim() || !Number.isFinite(value) || value < 0) return 'Incomplete reading';
+      if (!verified.has(time) || time < previousTime || !raw.trim() || !Number.isFinite(value) || value < 0) return 'Incomplete reading';
+      if (time === previousTime) {
+        if (value !== previous) return 'Incomplete reading';
+        continue;
+      }
       if (previous !== undefined) bytes += value < previous ? value : value - previous;
       previous = value;
       previousTime = time;
     }
+    if (last === window[0][0]) return 'Waiting for samples';
     rates.push(formatRate(8 * bytes / (last - window[0][0])));
     oldest = Math.min(oldest, last);
   }

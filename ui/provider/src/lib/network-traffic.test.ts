@@ -11,6 +11,12 @@ const info = series('fleet_network_device_info', { device_uid: 'example-uid' }, 
 const read = (rows: typeof rx[], time = 165) => portTraffic(rows, 'example-uid', 'port-a', time);
 
 describe('switch port traffic', () => {
+  it('counts identical repeated observations once, never conflicting or single-time samples', () => {
+    const repeated = { ...rx, values: rx.values.flatMap(point => [point, point]) };
+    expect(read([repeated, tx, info])).toBe(read([rx, tx, info]));
+    expect(read([{ ...rx, values: [...rx.values, [160, '2201']] }, tx, info])).toBe('Incomplete reading');
+    expect(read([{ ...rx, values: [rx.values[1], rx.values[1]] }, tx, info])).toBe('Waiting for samples');
+  });
   it('shows observed bits per second, including reset to zero, and observation age', () => {
     expect(read([rx, tx, info])).toBe('RX 160 b/s · TX 0 b/s · 5s ago');
   });
