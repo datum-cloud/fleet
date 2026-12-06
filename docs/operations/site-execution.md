@@ -183,20 +183,20 @@ on port 8082, as [the site process](#the-site-process) describes.
 
 The bundle holds nothing that names hardware or holds a secret. The
 environment creates these in `fleet-site` and keeps their contents out of
-Git. The Pod does not start until the two required objects exist.
+Git. The Pod does not start until the three required objects exist.
 
 | Object | Key | Content |
 | --- | --- | --- |
 | ConfigMap `fleet-site-delivery` | `methods` | The delivery declaration. A hardware site offers none, `[]`, unless it runs the HTTPS install: `[{"method":"NetworkBoot"}]` |
 | | `dispatch` | `true` for the site to start delivered assignments; see [dispatch](#dispatch) |
-| Secret `fleet-site-bmc` | `<device>.username`, `<device>.password`, `<device>.tlsPublicKeySHA256` | Each Device's BMC credential and the key an operator approved, by Device name |
-| ConfigMap `fleet-site-enrollment`, optional | `site.json` | The site's [enrollment](#enrollment): the hosts it commissions over SSH and the BMCs behind a gateway of their own |
+| Secret `fleet-site-bmc` | `<namespace>_<device>.username`, `<namespace>_<device>.password`, `<namespace>_<device>.tlsPublicKeySHA256` | Each Device's BMC credential and the key an operator approved; see [credential names](#credential-names) |
+| ConfigMap `fleet-site-enrollment` | `site.json` | The site's [enrollment](#enrollment): the hosts it commissions over SSH and the BMCs behind a gateway of their own. A site with neither supplies `{"site":"<cell>","devices":{}}` |
 | Secret `fleet-site-ssh`, optional | `id` | The site's SSH private key, for the enrolled hosts |
 | ConfigMap `fleet-site-bmc-proxy`, optional | `url` | One [proxy](#reaching-bmcs) for every BMC connection |
 
-A site that only installs and powers servers needs no enrollment, no SSH key
-and no proxy. A new server then needs one thing at the site: its three keys
-in `fleet-site-bmc`. Its BMC endpoint, Redfish System and system UUID come
+A site that only installs and powers servers enrolls no Device and needs no
+SSH key and no proxy. A new server then needs one thing at the site: its
+three keys in `fleet-site-bmc`. Its BMC endpoint, Redfish System and system UUID come
 from the Device, and the BMC key from discovery, through the
 [admitted snapshot](#servers-with-no-enrollment).
 
@@ -220,6 +220,15 @@ so rotating a Secret, or adding a server's credential, needs no restart. A
 changed enrollment or proxy needs one, and so does creating either object
 after the Pod started.
 
+The Deployment passes `--config-file`, so the enrollment ConfigMap is
+required and the site refuses to start, naming the file, when it cannot read
+`site.json`. A missing, misnamed or deleted enrollment therefore never
+starts a site that has silently lost its gateway routes and its hosts.
+Running with no enrollment is a choice: an enrollment with no Device, or a
+site process started with no `--config-file`. Either way the site logs, at
+warn level, that it enrolls no Device, knows no BMC gateway route and
+commissions no running host.
+
 ### Servers with no enrollment
 
 For a Device with no enrolled BMC, the site runs `DeviceInstallation` and
@@ -238,9 +247,31 @@ one. It never connects to a BMC whose key discovery did not record. The
 operator-approved key in `fleet-site-bmc` must still equal the recorded
 key, and the BMC must present it.
 
-Credential files are named for the Device name alone, so the Devices a site
-serves need distinct names across namespaces. A credential is sent only over
-a connection to the BMC that holds the approved key.
+A credential is sent only over a connection to the BMC that holds the
+approved key.
+
+### Credential names
+
+The site looks for a Device's three files as
+`<namespace>_<device>.<key>` first. That name belongs to one Device: a
+namespace and a Device name hold no underscore. If none of the three exists
+it reads `<device>.<key>`, the older name. If any namespaced file exists the
+older name is not read, so an incomplete namespaced entry is a missing
+credential.
+
+**Hazard: the older name is shared by every Device of that name.** The site
+cannot see the Devices of other namespaces, so it does not detect two
+Devices that share a name. The enrollment refuses a Device name enrolled
+twice, but that covers only enrolled Devices. For a Device served from its
+snapshot, what stands between one Device's credential and another Device's
+BMC is the key comparison: the site refuses, before it opens a connection,
+when the approved key in the credential differs from the key discovery
+recorded for the Device being served. That protects only when the two BMCs
+hold different TLS keys. Two BMCs that share one key, as BMCs shipped with
+a common factory certificate do, are not told apart, and the username and
+password of one would be sent to the other. Use the namespaced names
+wherever two namespaces could hold a Device of the same name, and give each
+BMC its own key.
 
 Running-host commissioning has no snapshot target: it needs the enrolled
 host and its host key.
@@ -256,7 +287,11 @@ proxy carries bytes: TLS runs end to end with the BMC, and the site accepts
 only the key an operator approved, so a proxy that connects to the wrong
 server is refused before any credential is sent. If the proxy is down or
 refuses the tunnel the request fails, and the site does not dial the BMC
-directly. A value in any other form stops the site at start.
+directly. A value in any other form stops the site at start. A proxy that
+needs authentication is not supported: a URL with a username is refused at
+start, and a proxy that answers `407` is treated as unavailable. A request
+that is cancelled or runs out of time while the proxy is still answering the
+`CONNECT` is abandoned at once.
 
 An enrolled BMC with a `bmc.gateway` is dialed at its gateway and never
 through the proxy. The proxy and whatever network path it uses belong to the
@@ -265,9 +300,10 @@ BMC network.
 
 ### Enrollment
 
-The enrollment is optional, and so is every part of a Device's entry. Enroll
-a Device to commission its running host over SSH, or to reach its BMC
-through a gateway of its own.
+Every part of a Device's entry is optional, and an enrollment may hold no
+Device. Enroll a Device to commission its running host over SSH, or to reach
+its BMC through a gateway of its own. The hardware Deployment requires the
+file all the same; see [what the environment supplies](#what-the-environment-supplies).
 
 Synthetic values:
 
@@ -294,7 +330,8 @@ key is the fingerprint `ssh-keygen -lf` prints for the host's Ed25519 key, or
 for its ECDSA or RSA key if it has no Ed25519 key. An enrollment that pins
 another key type on a host that also has an Ed25519 key is refused until it
 pins the Ed25519 fingerprint. A Device name is enrolled once, whatever its
-namespace, because credential files are named for it alone.
+namespace, because its credential files may be [named](#credential-names)
+for it alone.
 
 A Device with no `ssh` is not commissioned. A Device with no `bmc` takes its
 target from the [admitted snapshot](#servers-with-no-enrollment). An `ssh`
