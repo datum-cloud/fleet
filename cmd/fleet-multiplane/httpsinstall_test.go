@@ -27,8 +27,8 @@ import (
 type windowClient struct{}
 
 func (windowClient) LoaderDigest(context.Context) (string, error) { return "", nil }
-func (windowClient) OpenWindow(context.Context, string, httpsboot.OpenRequest) (httpsboot.WindowStatus, error) {
-	return httpsboot.WindowStatus{}, nil
+func (windowClient) OpenWindow(context.Context, string, httpsboot.OpenRequest) (httpsboot.OpenedWindow, error) {
+	return httpsboot.OpenedWindow{}, nil
 }
 func (windowClient) Window(context.Context, string) (httpsboot.WindowStatus, bool, error) {
 	return httpsboot.WindowStatus{}, false, nil

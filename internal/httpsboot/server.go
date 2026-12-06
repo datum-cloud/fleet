@@ -95,8 +95,8 @@ type Option func(*Server) error
 
 // NewServer refuses a loader whose SHA-256 is not wantDigest
 // ("sha256:<hex>"). It takes no source list: the loader is public, and an
-// install window learns its one source from the first request that names
-// one of its MACs.
+// install window learns its one source from the first GET of its loader
+// URL, which carries the window's boot secret.
 func NewServer(loader []byte, wantDigest string, now func() time.Time, log func(Delivery), options ...Option) (*Server, error) {
 	sum := sha256.Sum256(loader)
 	digest := "sha256:" + hex.EncodeToString(sum[:])
@@ -456,16 +456,30 @@ func (r *Reloader) Chain() [][]byte {
 	return r.current.Certificate
 }
 
-// BootURL is the constant, credential-free URL a BMC is armed with.
+// BootURL is the endpoint's constant, credential-free loader URL: what the
+// boot diagnostic arms a BMC with and what anyone may fetch. An install arms
+// WindowURL instead.
 type BootURL struct {
 	URL  string
 	Addr netip.Addr
 }
 
+// WindowURL is the loader URL an install arms a BMC with for one window. It
+// carries the window's boot secret in its path, so it is a secret.
+func (b BootURL) WindowURL(secret string) string {
+	return "https://" + b.Addr.String() + BootSecretPath(secret)
+}
+
+// RedactedWindowURL is WindowURL without the secret, for journals and
+// evidence.
+func (b BootURL) RedactedWindowURL() string {
+	return "https://" + b.Addr.String() + RedactedBootSecretPath
+}
+
 // ParseBootURL accepts only https://<IPv4>/boot/v1/ipxe.efi, optionally
 // with port 443, and returns its canonical form. No user information, query,
-// fragment or other path: the BMC stores the URI, so it must carry nothing
-// secret, and firmware must reach exactly the loader route.
+// fragment or other path: it is the site's configuration, so it must carry
+// nothing secret, and it names exactly the public loader route.
 func ParseBootURL(raw string) (BootURL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" || u.Path != LoaderPath || u.RawPath != "" {

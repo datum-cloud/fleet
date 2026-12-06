@@ -35,18 +35,24 @@ const (
 	installBootID    = "11111111-2222-4333-8444-555555555555"
 )
 
-var installSource = netip.MustParseAddr("192.0.2.22")
+var (
+	installSource  = netip.MustParseAddr("192.0.2.22")
+	installBootURL = httpsboot.BootURL{URL: diagURL, Addr: netip.MustParseAddr("192.0.2.152")}
+)
 
 // fakeEndpoint is the central boot endpoint's evidence port: it keeps
 // windows as the real endpoint does and lets the test play the firmware,
 // the installer and the installed OS against them.
 type fakeEndpoint struct {
-	mu          sync.Mutex
-	instance    string
-	loader      string
-	installer   string
-	windows     map[string]*httpsboot.WindowStatus
-	requests    map[string]httpsboot.OpenRequest
+	mu        sync.Mutex
+	instance  string
+	loader    string
+	installer string
+	windows   map[string]*httpsboot.WindowStatus
+	requests  map[string]httpsboot.OpenRequest
+	secrets   map[string]string
+	// openSecret, when set, replaces the boot secret an open answers with.
+	openSecret  *string
 	opens       int
 	closes      int
 	openErr     error
@@ -58,12 +64,40 @@ type fakeEndpoint struct {
 	afterOpen func()
 	// windowErr is what a window read answers instead of the window.
 	windowErr error
+	// windowReads counts window reads; from the read after failWindowAfter
+	// of them, when it is set, every read fails.
+	windowReads     int
+	failWindowAfter int
 	// closeFailures is how many closes fail before one applies.
 	closeFailures int
 }
 
 func newFakeEndpoint() *fakeEndpoint {
-	return &fakeEndpoint{instance: "endpoint-a", loader: diagLoader, installer: installInstaller, windows: map[string]*httpsboot.WindowStatus{}, requests: map[string]httpsboot.OpenRequest{}}
+	return &fakeEndpoint{instance: "endpoint-a", loader: diagLoader, installer: installInstaller, windows: map[string]*httpsboot.WindowStatus{}, requests: map[string]httpsboot.OpenRequest{}, secrets: map[string]string{}}
+}
+
+// bootSecret is the boot secret the endpoint minted for a window.
+func (e *fakeEndpoint) bootSecret(key string) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.secrets[key]
+}
+
+// fetchLoader plays the server's firmware fetching uri: the endpoint pins
+// the window whose loader URL it is to from, as the real endpoint does, and
+// reports whether it served the loader.
+func (e *fakeEndpoint) fetchLoader(uri string, from netip.Addr) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for key, secret := range e.secrets {
+		status := e.windows[key]
+		if uri != installBootURL.WindowURL(secret) || status == nil || status.Closed || !status.FetchOpen || (status.Source != "" && status.Source != from.String()) {
+			continue
+		}
+		status.Source, status.Served.Loader = from.String(), true
+		return true
+	}
+	return false
 }
 
 func (e *fakeEndpoint) LoaderDigest(context.Context) (string, error) {
@@ -75,39 +109,50 @@ func (e *fakeEndpoint) LoaderDigest(context.Context) (string, error) {
 	return e.loader, nil
 }
 
-func (e *fakeEndpoint) OpenWindow(ctx context.Context, key string, request httpsboot.OpenRequest) (httpsboot.WindowStatus, error) {
-	status, applied, err := e.open(key, request)
+func (e *fakeEndpoint) OpenWindow(ctx context.Context, key string, request httpsboot.OpenRequest) (httpsboot.OpenedWindow, error) {
+	opened, applied, err := e.open(key, request)
 	if applied && e.afterOpen != nil {
 		e.afterOpen()
 	}
-	return status, err
+	return opened, err
 }
 
-func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboot.WindowStatus, bool, error) {
+func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboot.OpenedWindow, bool, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.opens++
 	if e.openErr != nil {
-		return httpsboot.WindowStatus{}, false, e.openErr
+		return httpsboot.OpenedWindow{}, false, e.openErr
 	}
 	if err := request.Validate(key); err != nil {
-		return httpsboot.WindowStatus{}, false, httpsboot.ErrWindowInvalid
+		return httpsboot.OpenedWindow{}, false, httpsboot.ErrWindowInvalid
 	}
 	if request.InstallerDigest != e.installer {
-		return httpsboot.WindowStatus{}, false, httpsboot.ErrWindowConflict
+		return httpsboot.OpenedWindow{}, false, httpsboot.ErrWindowConflict
+	}
+	answer := func() httpsboot.OpenedWindow {
+		opened := httpsboot.OpenedWindow{WindowStatus: *e.windows[key], BootSecret: e.secrets[key]}
+		if e.openSecret != nil {
+			opened.BootSecret = *e.openSecret
+		}
+		return opened
 	}
 	if existing, ok := e.requests[key]; ok {
 		if existing.Config.Report.Token != request.Config.Report.Token || existing.Fence != request.Fence {
-			return httpsboot.WindowStatus{}, false, httpsboot.ErrWindowConflict
+			return httpsboot.OpenedWindow{}, false, httpsboot.ErrWindowConflict
 		}
-		return *e.windows[key], true, nil
+		return answer(), true, nil
 	}
-	e.requests[key] = request
-	e.windows[key] = &httpsboot.WindowStatus{Instance: e.instance, Operation: request.Operation, Fence: request.Fence, Source: installSource.String(), FetchOpen: true, ReportOpen: true}
+	secret, err := httpsboot.NewSecret()
+	if err != nil {
+		return httpsboot.OpenedWindow{}, false, err
+	}
+	e.requests[key], e.secrets[key] = request, secret
+	e.windows[key] = &httpsboot.WindowStatus{Instance: e.instance, Operation: request.Operation, Fence: request.Fence, BootSecretSHA256: httpsboot.SecretSHA256(secret), FetchOpen: true, ReportOpen: true}
 	if e.dropOpen {
-		return httpsboot.WindowStatus{}, true, errors.New("connection reset")
+		return httpsboot.OpenedWindow{}, true, errors.New("connection reset")
 	}
-	return *e.windows[key], true, nil
+	return answer(), true, nil
 }
 
 func (e *fakeEndpoint) Window(_ context.Context, key string) (httpsboot.WindowStatus, bool, error) {
@@ -118,6 +163,9 @@ func (e *fakeEndpoint) Window(_ context.Context, key string) (httpsboot.WindowSt
 	}
 	if e.windowErr != nil {
 		return httpsboot.WindowStatus{}, false, e.windowErr
+	}
+	if e.windowReads++; e.failWindowAfter > 0 && e.windowReads > e.failWindowAfter {
+		return httpsboot.WindowStatus{}, false, errors.New("unreachable")
 	}
 	status, ok := e.windows[key]
 	if !ok {
@@ -157,7 +205,7 @@ func (e *fakeEndpoint) change(key string, change func(*httpsboot.WindowStatus)) 
 func (e *fakeEndpoint) restart() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.instance, e.windows, e.requests = e.instance+"-restarted", map[string]*httpsboot.WindowStatus{}, map[string]httpsboot.OpenRequest{}
+	e.instance, e.windows, e.requests, e.secrets = e.instance+"-restarted", map[string]*httpsboot.WindowStatus{}, map[string]httpsboot.OpenRequest{}, map[string]string{}
 }
 
 // reinstance gives the endpoint a new instance that still answers for its
@@ -182,9 +230,10 @@ func (e *fakeEndpoint) window(key string) (httpsboot.WindowStatus, bool) {
 	return status, found
 }
 
-// installLab is the server behind its BMC. Powered on with this install's
-// one-time HTTPS boot armed, it runs installer; powered on otherwise, it
-// boots its disk and runs disk.
+// installLab is the server behind its BMC. Powered on with a one-time HTTPS
+// boot armed, its firmware fetches the stored URI from the endpoint; when
+// that is this install's loader URL the endpoint pins the window and the lab
+// runs installer. Powered on otherwise, it boots its disk and runs disk.
 type installLab struct {
 	*diagBMC
 	endpoint  *fakeEndpoint
@@ -259,7 +308,9 @@ func (l *installLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var reset struct{ ResetType string }
 	json.Unmarshal(body, &reset)
 	l.diagBMC.mu.Lock()
-	armed := l.enabled == "Once" && l.target == "UefiHttp" && string(l.uri) == `"`+diagURL+`"`
+	var stored string
+	json.Unmarshal(l.uri, &stored)
+	armed := l.enabled == "Once" && l.target == "UefiHttp" && stored != ""
 	trusted := l.certificate
 	l.diagBMC.mu.Unlock()
 	if l.onPower != nil && reset.ResetType == "On" {
@@ -276,7 +327,9 @@ func (l *installLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case armed && trusted && l.installer != nil:
-		go l.installer(l)
+		if l.endpoint.fetchLoader(stored, installSource) {
+			go l.installer(l)
+		}
 	case !armed && l.disk != nil:
 		go l.disk(l)
 	}
@@ -327,7 +380,7 @@ func (l *installLab) power() string {
 func installs(l *installLab) {
 	time.Sleep(10 * time.Millisecond)
 	l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
-		s.Served = httpsboot.Served{Script: true, Vmlinuz: true, Initrd: true, Config: true}
+		s.Served = httpsboot.Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true}
 		s.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerStarted}
 	})
 	time.Sleep(10 * time.Millisecond)
@@ -381,7 +434,7 @@ func newInstallRun(t *testing.T) *installRun {
 	bmc := &installLab{diagBMC: diag, endpoint: endpoint, installer: installs, disk: firstBootReport(nil)}
 	diag.lab.server.Config.Handler = bmc
 	r := runner(t, diag.lab)
-	worker := HTTPSInstall{BootURL: httpsboot.BootURL{URL: diagURL, Addr: netip.MustParseAddr("192.0.2.152")}, LoaderDigest: diagLoader, InstallerDigest: installInstaller,
+	worker := HTTPSInstall{BootURL: installBootURL, LoaderDigest: diagLoader, InstallerDigest: installInstaller,
 		RootPEM: diag.rootPEM, RootSHA256: rootFingerprint(t, diag.rootPEM), Endpoint: endpoint,
 		Poll: 5 * time.Millisecond, Settle: 20 * time.Millisecond, OffGrace: 200 * time.Millisecond}
 	spec := staffInstallSpec()
@@ -500,8 +553,26 @@ func TestHTTPSInstallSucceedsOnTheInstalledOSReport(t *testing.T) {
 	if len(patches) != 2 || !slices.Equal(resets, []string{"On", "On"}) {
 		t.Fatalf("%d patches, resets %v", len(patches), resets)
 	}
-	if arm := patches[0]; string(arm["BootSourceOverrideTarget"]) != `"UefiHttp"` || string(arm["HttpBootUri"]) != `"`+diagURL+`"` || string(arm["BootSourceOverrideEnabled"]) != `"Once"` {
-		t.Fatalf("arm %v", arm)
+	secret := r.endpoint.bootSecret(r.bmc.key)
+	if arm := patches[0]; string(arm["BootSourceOverrideTarget"]) != `"UefiHttp"` || string(arm["HttpBootUri"]) != `"https://192.0.2.152/boot/v1/b/`+secret+`/ipxe.efi"` || string(arm["BootSourceOverrideEnabled"]) != `"Once"` {
+		t.Fatalf("the BMC was not armed with the window's loader URL: %v", arm)
+	}
+	if status, _ := r.endpoint.window(r.bmc.key); status.Source != installSource.String() || !status.Served.Loader {
+		t.Fatalf("the endpoint did not pin the window through the armed URL: %+v", status)
+	}
+	entries, _ := r.runner.Store.Journal(device)
+	journaled, _ := json.Marshal(entries)
+	var arm armPayload
+	for _, entry := range entries {
+		if entry.Step == stepInstallArm {
+			json.Unmarshal(entry.Payload, &arm)
+		}
+	}
+	if arm.URI != "https://192.0.2.152/boot/v1/b/[redacted]/ipxe.efi" || arm.BootSecretSHA256 != httpsboot.SecretSHA256(secret) || arm.Instance != "endpoint-a" {
+		t.Fatalf("the journaled arm %+v", arm)
+	}
+	if !httpsboot.ValidSecret(secret) || strings.Contains(string(journaled), secret) || strings.Contains(string(result.Evidence), secret) || strings.Contains(result.Message, secret) {
+		t.Fatalf("the journal or the result carries the boot secret: %s %s", journaled, result.Evidence)
 	}
 	if !r.restored() || r.bmc.power() != "On" {
 		t.Fatal("the server is not left on with its boot settings restored")
@@ -989,7 +1060,7 @@ func TestHTTPSInstallRefusesAReportBeforeTheDiskBoot(t *testing.T) {
 					return
 				}
 				l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
-					s.Served = httpsboot.Served{Script: true, Vmlinuz: true, Initrd: true, Config: true}
+					s.Served = httpsboot.Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true}
 					s.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerWritten}
 					report := goodReport()
 					s.Report = &report
@@ -1035,7 +1106,7 @@ func TestHTTPSInstallClearsANormalisedBootURI(t *testing.T) {
 			r := newInstallRun(t)
 			r.bmc.afterPatch = func(d *diagBMC, enabled string) {
 				if enabled == "Once" {
-					d.uri = json.RawMessage(`"HTTPS://192.0.2.152:443/boot/v1/ipxe.efi"`)
+					d.uri = json.RawMessage(strings.Replace(string(d.uri), "https://192.0.2.152/", "HTTPS://192.0.2.152:443/", 1))
 				}
 			}
 			r.bmc.rejectRestore = scenario == "clear-rejected"
@@ -1054,25 +1125,6 @@ func TestHTTPSInstallClearsANormalisedBootURI(t *testing.T) {
 				t.Fatalf("armed %v: %q", r.armed(), result.Message)
 			}
 		})
-	}
-}
-
-func TestSameBootURI(t *testing.T) {
-	for stored, want := range map[string]bool{
-		diagURL: true,
-		"https://192.0.2.152:443/boot/v1/ipxe.efi":  true,
-		"HTTPS://192.0.2.152/boot/v1/ipxe.efi":      true,
-		"https://192.0.2.152:8443/boot/v1/ipxe.efi": false,
-		"http://192.0.2.152/boot/v1/ipxe.efi":       false,
-		"https://192.0.2.153/boot/v1/ipxe.efi":      false,
-		"https://192.0.2.152/boot/v1/other.efi":     false,
-		"https://192.0.2.152/boot/v1/ipxe.efi?a=b":  false,
-		"https://u@192.0.2.152/boot/v1/ipxe.efi":    false,
-		"":                                          false,
-	} {
-		if got := sameBootURI(stored, diagURL); got != want {
-			t.Errorf("sameBootURI(%q) = %v", stored, got)
-		}
 	}
 }
 

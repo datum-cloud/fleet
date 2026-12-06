@@ -2,7 +2,10 @@
 # After a failed https-install phase: copy what the lab saw into
 # evidence/https-install, where the harness's secret scan reads it before
 # anything is uploaded, and print a short tail of each with every long
-# token-like string masked, since window capabilities travel in URLs.
+# token-like string masked. A window's boot secret and capability travel in
+# URLs, which firmware and iPXE print on the console, and the secret scan
+# does not know them: redact strips both from every copy before it is
+# written, so neither reaches the evidence directory.
 #   diagnose.sh STATE [NAME]   NAME defaults to https-install
 set -uo pipefail
 # shellcheck source=hack/https-install-lab/common.sh
@@ -12,10 +15,11 @@ name=${2:-https-install}
 out="$state/evidence/$name"
 mkdir -p "$out"
 mask() { sed -E 's/[A-Za-z0-9_=+/-]{32,}/<masked>/g'; }
+redact() { sed -E 's#(/boot/v1/[bw]/)[0-9A-Fa-f]{16,}#\1<masked>#g'; }
 grab() {
   local name=$1
   shift
-  "$@" > "$out/$name.log" 2>&1 || true
+  "$@" 2>&1 | redact > "$out/$name.log" || true
   printf '\n----- %s (last 40 lines) -----\n' "$name"
   tail -n 40 "$out/$name.log" | mask
 }
