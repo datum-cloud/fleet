@@ -860,6 +860,8 @@ def timeline(s, name):
         except ValueError:
             continue
         route = e.get('route')
+        if route == 'window-loader':
+            route = 'loader'
         if route == 'install-status':
             statuses.append(stamp(e['at']))
         elif route in ('loader', 'install-config', 'report') and route not in seen:
