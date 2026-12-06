@@ -75,4 +75,7 @@ func TestSimulatedDrivesAreStableAndDistinct(t *testing.T) {
 	if empty := Drives("default/server-c", Target{}); empty == nil || len(empty.Drives) != 0 {
 		t.Fatal("a target with no disks reports a verified empty list")
 	}
+	if fixed := Drives("default/server-a", Target{Disks: []string{"disk-0"}, DiskSerials: []string{"LAB-DISK-A"}}); fixed.Drives[0].SerialNumber != "LAB-DISK-A" {
+		t.Fatalf("a target with fixed serials reports them: %+v", fixed.Drives)
+	}
 }

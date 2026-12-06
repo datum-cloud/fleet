@@ -365,7 +365,7 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 			install.Sources = enrollment.HTTPSInstallSources()
 			runner.Kinds["DeviceInstallation"] = *install
 		}
-		return runner, nil, nil
+		return runner, hardwareLabProbe(os.Getenv, store, results), nil
 	}
 	runner := &site.Runner{Site: options.cell, Store: store, Results: results}
 	if !redfishMode() {
@@ -470,6 +470,21 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		})
 	}
 	return runner, servers, nil
+}
+
+// hardwareLabProbe is the loopback store probe of a hardware site the
+// simulated acceptance runs against its lab BMC. It serves only when
+// FLEET_LAB_STORE_PROBE is "loopback", and a hardware site has no boot
+// listener to probe.
+func hardwareLabProbe(getenv func(string) string, store *site.Store, results *site.Results) []func() error {
+	if getenv("FLEET_LAB_STORE_PROBE") != "loopback" {
+		return nil
+	}
+	return []func() error{func() error {
+		return serveProbe(store, results, func(string, []string) (string, error) {
+			return "", errors.New("a hardware site serves no network boot")
+		})
+	}}
 }
 
 // redfishKinds are the workers a Redfish site runs. Power runs only over
