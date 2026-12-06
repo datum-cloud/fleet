@@ -475,22 +475,26 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 	return runner, servers, nil
 }
 
-// hardwareEnrollment is a hardware site's enrollment. It is optional: with
-// no --config-file, or one that names a file the environment did not supply,
-// the site enrolls no Device and serves each one on the target its admitted
-// snapshot names. The SSH key is needed only to commission an enrolled host.
+// warn logs at warn level. The site command replaces it with its logger's.
+var warn = func(message string, keysAndValues ...any) { ctrl.Log.Info(message, keysAndValues...) }
+
+// hardwareEnrollment is a hardware site's enrollment. A site that is given
+// --config-file must be able to read it: a missing or unreadable file stops
+// the site, so a lost enrollment never passes for a site that enrolls
+// nothing. Running with no enrollment is chosen by giving no --config-file,
+// or a file that enrolls no Device, and is logged at warn level. The SSH key
+// is needed only to commission an enrolled host.
 func hardwareEnrollment(options siteOptions) (*hardware.Config, error) {
 	enrollment := hardware.NoEnrollment(options.cell)
 	if options.hardwareConfig != "" {
 		read, err := hardware.ReadConfig(options.hardwareConfig)
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-			ctrl.Log.Info("no enrollment file; the site serves Devices on the targets their admitted snapshots name", "file", options.hardwareConfig)
-		case err != nil:
-			return nil, err
-		default:
-			enrollment = read
+		if err != nil {
+			return nil, fmt.Errorf("the enrollment file %s named by --config-file: %w", options.hardwareConfig, err)
 		}
+		enrollment = read
+	}
+	if len(enrollment.Devices) == 0 {
+		warn("the site enrolls no Device: no BMC gateway route is known and no running host is commissioned; every Device is served on the target its admitted snapshot names", "file", options.hardwareConfig)
 	}
 	switch {
 	case enrollment.Site != options.cell:

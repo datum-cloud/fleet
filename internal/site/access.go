@@ -13,6 +13,10 @@ import (
 	"go.datum.net/fleet/internal/redfish"
 )
 
+// BMCRequestTimeout bounds one request of the pinned BMC client a site's
+// workers use.
+const BMCRequestTimeout = 30 * time.Second
+
 // Access is the framework's check that it is safe to reach a Device's
 // server, and the connection a kind then uses. It reads the credential, the
 // enrollment and the server's identity, and changes nothing. Adding an access
@@ -140,7 +144,7 @@ func (a RedfishAccess) Prepare(ctx context.Context, assignment Assignment) (any,
 	dial := a.Dial
 	if dial == nil {
 		dial = func(endpoint, username, password, pin string) (*redfish.Client, error) {
-			return redfish.NewPinnedClient(endpoint, username, password, pin, 30*time.Second)
+			return redfish.NewPinnedClient(endpoint, username, password, pin, BMCRequestTimeout)
 		}
 	}
 	client, err := dial(target.Endpoint, credential.Username, credential.Password, credential.Pin)

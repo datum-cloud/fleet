@@ -8,17 +8,22 @@
 # The environment supplies, outside this bundle:
 #   ConfigMap fleet-site-delivery    methods, the delivery declaration, and
 #                                    dispatch, whether assignments start
-#   Secret    fleet-site-bmc         three keys per Device name
-# and replaces the --cell value with the cell's Karmada member name. The Pod
-# stays ContainerCreating until both exist. Optionally it also supplies:
+#   Secret    fleet-site-bmc         three keys per Device, named
+#                                    <namespace>_<name>.<key>
 #   ConfigMap fleet-site-enrollment  site.json, the enrollment of the hosts
 #                                    the site commissions over SSH and of
-#                                    the BMCs behind a gateway of their own
+#                                    the BMCs behind a gateway of their own.
+#                                    A site that enrolls none says so:
+#                                    {"site":"<cell>","devices":{}}
+# and replaces the --cell value with the cell's Karmada member name. The Pod
+# stays ContainerCreating until all three exist, and the site refuses to
+# start without site.json: a missing enrollment never passes for an empty
+# one. Optionally it also supplies:
 #   Secret    fleet-site-ssh         id, the site's SSH private key, for
 #                                    the enrolled hosts
 #   ConfigMap fleet-site-bmc-proxy   url, one proxy for every BMC connection
-# The site reads all three at startup, so adding or changing one needs a
-# restart. See docs/operations/site-execution.md.
+# The site reads the enrollment and both of these at startup, so adding or
+# changing one needs a restart. See docs/operations/site-execution.md.
 #
 # A site that runs staff OS installs over HTTPS boot also gets, optionally:
 #   ConfigMap fleet-site-https-boot        only the install's settings, each
@@ -119,7 +124,6 @@ spec:
         - name: enrollment
           configMap:
             name: fleet-site-enrollment
-            optional: true
             items: [{key: site.json, path: site.json}]
         - name: delivery
           configMap: {name: fleet-site-delivery}

@@ -141,7 +141,8 @@ func ReadConfig(path string) (*Config, error) {
 		if !ok || len(validation.IsDNS1123Label(namespace)) != 0 || len(validation.IsDNS1123Subdomain(name)) != 0 {
 			return nil, fmt.Errorf("%s is not a namespace/name Device", device)
 		}
-		// Credential files are named for the Device name alone.
+		// An enrolled Device's credential files may be named for its name
+		// alone, so enrolled names are distinct across namespaces.
 		keys := []string{"n" + name}
 		if entry.SSH != (sshHost{}) {
 			if err := entry.SSH.validate(); err != nil {
@@ -243,35 +244,57 @@ func (k hostKinds) Run(ctx context.Context, work *site.Work) (any, error) {
 	return worker.Run(ctx, work)
 }
 
-// fileCredentials reads each Device's BMC credential from three files named
-// for the Device: "<name>.username", "<name>.password" and
-// "<name>.tlsPublicKeySHA256", the key an operator approved. They are read
-// on every use, so a mounted Secret's rotation needs no restart.
+// fileCredentials reads each Device's BMC credential from three files:
+// "<prefix>.username", "<prefix>.password" and "<prefix>.tlsPublicKeySHA256",
+// the key an operator approved. The prefix is "<namespace>_<name>", which
+// names one Device, or else "<name>", which two Devices of one name in
+// different namespaces would share. They are read on every use, so a mounted
+// Secret's rotation needs no restart.
 type fileCredentials struct{ Dir string }
 
 func (c fileCredentials) Lookup(_ context.Context, device string) (bmcdiscovery.Credential, bool, error) {
-	_, name, ok := strings.Cut(device, "/")
-	if !ok || len(validation.IsDNS1123Subdomain(name)) != 0 {
+	namespace, name, ok := strings.Cut(device, "/")
+	if !ok || len(validation.IsDNS1123Label(namespace)) != 0 || len(validation.IsDNS1123Subdomain(name)) != 0 {
 		return bmcdiscovery.Credential{}, false, errors.New("a Device is namespace/name")
 	}
+	// An underscore is in no Device name, so the namespaced prefix is never
+	// another Device's name. Any namespaced file makes it the Device's
+	// entry: an incomplete one is not completed from the shared name.
+	credential, present, err := c.read(namespace + "_" + name)
+	if present == 0 && err == nil {
+		credential, present, err = c.read(name)
+	}
+	return credential, present == len(credentialKeys) && err == nil, err
+}
+
+var credentialKeys = []string{"username", "password", "tlsPublicKeySHA256"}
+
+// read reads the credential files with one prefix and counts those that
+// exist.
+func (c fileCredentials) read(prefix string) (bmcdiscovery.Credential, int, error) {
 	var values [3]string
+	present := 0
 	sum := sha256.New()
-	for index, key := range []string{"username", "password", "tlsPublicKeySHA256"} {
-		value, err := readSecret(filepath.Join(c.Dir, name+"."+key))
+	for index, key := range credentialKeys {
+		value, err := readSecret(filepath.Join(c.Dir, prefix+"."+key))
 		if errors.Is(err, os.ErrNotExist) {
-			return bmcdiscovery.Credential{}, false, nil
+			continue
 		}
+		present++
 		if err != nil {
-			return bmcdiscovery.Credential{}, false, err
+			return bmcdiscovery.Credential{}, present, err
 		}
 		values[index] = value
 		fmt.Fprintf(sum, "%d:%s", len(value), value)
 	}
+	if present != len(credentialKeys) {
+		return bmcdiscovery.Credential{}, present, nil
+	}
 	pin, err := redfish.ParsePin(values[2])
 	if err != nil {
-		return bmcdiscovery.Credential{}, false, err
+		return bmcdiscovery.Credential{}, present, err
 	}
-	return bmcdiscovery.Credential{Username: values[0], Password: values[1], Pin: pin, Version: hex.EncodeToString(sum.Sum(nil))}, true, nil
+	return bmcdiscovery.Credential{Username: values[0], Password: values[1], Pin: pin, Version: hex.EncodeToString(sum.Sum(nil))}, present, nil
 }
 
 // readSecret reads one bounded, single-line secret file.

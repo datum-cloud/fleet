@@ -66,7 +66,7 @@ def source(path):
     volume = dict(volumes[mounts[path]["name"]])
     volume.pop("name")
     return volume
-assert source("/etc/fleet/site") == {"configMap": {"name": "fleet-site-enrollment", "optional": True, "items": [{"key": "site.json", "path": "site.json"}]}}, "the enrollment is optional: a site that only installs and powers has none"
+assert source("/etc/fleet/site") == {"configMap": {"name": "fleet-site-enrollment", "items": [{"key": "site.json", "path": "site.json"}]}}, "the enrollment is required, because --config-file names it: a site that only installs and powers supplies one that enrolls no Device"
 assert source("/etc/fleet-site-delivery") == {"configMap": {"name": "fleet-site-delivery"}}, "both delivery keys, in the directory the site watches"
 assert source("/var/run/fleet/bmc") == {"secret": {"secretName": "fleet-site-bmc", "defaultMode": 0o400}}
 assert source("/var/run/fleet/ssh") == {"secret": {"secretName": "fleet-site-ssh", "optional": True, "defaultMode": 0o400, "items": [{"key": "id", "path": "id"}]}}, "the SSH key is optional: only an enrolled host needs it"

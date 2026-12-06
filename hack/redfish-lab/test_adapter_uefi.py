@@ -187,11 +187,23 @@ class UEFITest(unittest.TestCase):
         r = self.app.post(collection, headers=AUTH, json=standard)
         info = r.json['error']['@Message.ExtendedInfo'][0]
         self.assertEqual((r.status_code, info['MessageId'], info['MessageArgs']), (400, 'Base.1.12.PropertyMissing', ['#/Oem/Ami/OwnerGuid']))
+        # The refusal is the body observed on the AMI BMC, byte for byte:
+        # the file shipped beside the adapter, which a Go test holds equal
+        # to the fixture the Go client's tests match against.
+        fixture = pathlib.Path(adapter.__file__).resolve().parent / 'ami-owner-guid-missing.json'
+        self.assertEqual(r.get_data(as_text=True), fixture.read_text().rstrip('\n'))
+        self.assertEqual((r.json['error']['code'], r.headers['Server'], r.mimetype), ('Base.1.12.PropertyMissing', 'AMI MegaRAC Redfish Service', 'application/json'))
         self.assertEqual(self.audit()[-1]['effect'], 'refused:owner-guid-missing')
         self.assertEqual(self.app.get(collection, headers=AUTH).json['Members'], [])
         r = self.app.post(collection, headers=AUTH, json=owned)
         self.assertEqual(r.status_code, 201)
+        # The accepted retry echoes the owner it was enrolled under, as the
+        # member read does, and the collection has no Actions.
+        self.assertEqual((r.json['CertificateType'], r.json['Oem']), ('PEM', {'Ami': {'OwnerGuid': 'BD3E4FBD-506A-4E41-9DB1-1E20ED75F321'}}))
+        listed = self.app.get(collection, headers=AUTH).json
+        self.assertEqual((listed['Members@odata.count'], 'Actions' in listed), (1, False))
         doc = self.app.get(r.headers['Location'], headers=AUTH).json
+        self.assertEqual(doc['Oem'], {'Ami': {'OwnerGuid': 'BD3E4FBD-506A-4E41-9DB1-1E20ED75F321'}})
         self.assertEqual(hashlib.sha256(ssl.PEM_cert_to_DER_cert(doc['CertificateString'])).hexdigest(), ROOT_SHA256)
         # The fault holds until cleared.
         self.assertEqual(self.app.post(collection, headers=AUTH, json=standard).status_code, 400)

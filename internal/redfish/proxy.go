@@ -15,7 +15,10 @@ import (
 // ProxyDial returns a Dial that reaches every BMC through one proxy:
 // http://host:port, which is asked to CONNECT, or socks5://host:port. The
 // proxy carries bytes only and is given no credential: TLS, and so the pin,
-// runs end to end with the BMC. An empty address returns nil, a direct dial.
+// runs end to end with the BMC. A proxy that needs authentication is not
+// supported: an address with user information is refused, and a proxy that
+// answers a CONNECT with 407 is reported unavailable. An empty address
+// returns nil, a direct dial.
 func ProxyDial(address string, timeout time.Duration) (Dial, error) {
 	if address == "" {
 		return nil, nil
@@ -48,7 +51,7 @@ func ProxyDial(address string, timeout time.Duration) (Dial, error) {
 			if err != nil {
 				return nil, unavailable
 			}
-			if err := connect(conn, target, timeout); err != nil {
+			if err := connect(ctx, conn, target, timeout); err != nil {
 				conn.Close()
 				return nil, unavailable
 			}
@@ -59,12 +62,17 @@ func ProxyDial(address string, timeout time.Duration) (Dial, error) {
 }
 
 // connect asks an HTTP proxy for a tunnel to target and returns once the
-// proxy granted it. The TLS client speaks first, so a proxy that sends
-// anything after its answer is refused.
-func connect(conn net.Conn, target string, timeout time.Duration) error {
+// proxy granted it, the timeout passed or ctx ended, whichever is first.
+// The TLS client speaks first, so a proxy that sends anything after its
+// answer is refused.
+func connect(ctx context.Context, conn net.Conn, target string, timeout time.Duration) error {
 	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return err
 	}
+	// A cancelled context expires the connection's deadline, which ends a
+	// read or write the proxy is holding open.
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
+	defer stop()
 	request := &http.Request{Method: http.MethodConnect, URL: &url.URL{Opaque: target}, Host: target, Header: http.Header{}}
 	if err := request.Write(conn); err != nil {
 		return err
@@ -77,6 +85,11 @@ func connect(conn net.Conn, target string, timeout time.Duration) error {
 	response.Body.Close()
 	if response.StatusCode != http.StatusOK || reader.Buffered() != 0 {
 		return errors.New("the proxy did not open the tunnel")
+	}
+	// Once stop reports the cancellation did not run, it never will, so
+	// the cleared deadline stays cleared.
+	if !stop() {
+		return ctx.Err()
 	}
 	return conn.SetDeadline(time.Time{})
 }

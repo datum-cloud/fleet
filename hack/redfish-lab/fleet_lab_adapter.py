@@ -42,7 +42,9 @@ and the adapter serves what a UEFI HTTPS boot needs from a BMC:
     on fw_cfg etc/edk2/https/cacerts when a UefiHttp Once boot starts. A
     POST may name an owner in Oem.Ami.OwnerGuid, and under the lab fault
     require-owner-guid it must, as an AMI MegaRAC BMC demands: without one
-    the BMC answers 400 Base.1.12.PropertyMissing for #/Oem/Ami/OwnerGuid;
+    the BMC answers 400 with the exact body that BMC sent, code
+    Base.1.12.PropertyMissing for #/Oem/Ami/OwnerGuid, and a certificate
+    enrolled with an owner echoes it in Oem.Ami.OwnerGuid;
   * a read-only SecureBoot resource, Disabled unless a lab fault says Enabled;
   * a UefiHttp Once power-on writes the URI into the target's VARS as a
     one-time boot entry (virt-fw-vars --set-boot-uri, BootNext) and is then
@@ -67,6 +69,7 @@ import ipaddress
 import ssl
 import json
 import os
+import pathlib
 import re
 import shutil
 import struct
@@ -681,6 +684,14 @@ def fetch(url, path):
     return n
 
 
+# The answer an MSI CX171-S4056's AMI MegaRAC BMC gave, with HTTP 400, to a
+# boot certificate POST that carried no owner GUID, byte for byte. The file
+# beside this adapter is a copy of the fixture the Go tests use in
+# internal/redfish/testdata, and a Go test fails when the two differ.
+AMI_SERVER = 'AMI MegaRAC Redfish Service'
+AMI_OWNER_GUID_MISSING = (pathlib.Path(__file__).resolve().parent / 'ami-owner-guid-missing.json').read_text().rstrip('\n')
+
+
 def owner_guid(body):
     """The Oem.Ami.OwnerGuid a certificate POST names, None when it names no
     Oem, or ValueError for any other Oem content."""
@@ -952,16 +963,15 @@ def create_app(targets, state, credentials, boot_ip):
                 return error(400, 'a PEM CertificateString and, if any, an Oem.Ami.OwnerGuid are required')
             if owner is None and sid in faults.read().get('requireOwnerGUID', []):
                 request_context.detail = {'certificateSHA256': hashlib.sha256(der).hexdigest(), 'effect': 'refused:owner-guid-missing'}
-                return {'error': {'code': 'Base.1.12.GeneralError', 'message': 'A general error has occurred. See ExtendedInfo for more information.',
-                                  '@Message.ExtendedInfo': [{'@odata.type': '#Message.v1_1_1.Message', 'MessageId': 'Base.1.12.PropertyMissing',
-                                                             'Message': 'The property #/Oem/Ami/OwnerGuid is a required property and must be included in the request.',
-                                                             'MessageArgs': ['#/Oem/Ami/OwnerGuid'], 'Severity': 'Warning'}]}}, 400
+                return AMI_OWNER_GUID_MISSING, 400, {'Content-Type': 'application/json', 'Server': AMI_SERVER}
             with LOCK:
                 if len(store['members']) >= BOOT_CERTIFICATE_LIMIT:
                     return error(400, 'the boot trust store is full')
                 cid = str(store['next'])
                 store['next'] += 1
                 store['members'][cid] = ssl.DER_cert_to_PEM_cert(der)
+                if owner:
+                    store.setdefault('owners', {})[cid] = owner.upper()
                 lab.save_certificates()
             request_context.detail = {'certificateSHA256': hashlib.sha256(der).hexdigest(), 'effect': 'added:owner-guid' if owner else 'added'}
             return certificate(sid, cid), 201, {'Location': base + '/' + cid}
@@ -973,14 +983,20 @@ def create_app(targets, state, credentials, boot_ip):
             return error(405, 'method not allowed')
         with LOCK:
             pem = store['members'].pop(member, None)
+            store.get('owners', {}).pop(member, None)
             lab.save_certificates()
         request_context.detail = {'certificateSHA256': hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest() if pem else None, 'effect': 'removed'}
         return '', 204
 
     def certificate(sid, cid):
         base = '/redfish/v1/Systems/%s/Boot/Certificates/%s' % (sid, cid)
-        return {'@odata.id': base, '@odata.type': '#Certificate.v1_8_0.Certificate', 'Id': cid, 'Name': 'HTTPS boot certificate ' + cid,
-                'CertificateString': lab.certificates[sid]['members'][cid], 'CertificateType': 'PEM'}
+        doc = {'@odata.id': base, '@odata.type': '#Certificate.v1_8_0.Certificate', 'Id': cid, 'Name': 'HTTPS boot certificate ' + cid,
+               'CertificateString': lab.certificates[sid]['members'][cid], 'CertificateType': 'PEM'}
+        # The AMI BMC echoes the owner a certificate was enrolled under.
+        owner = lab.certificates[sid].get('owners', {}).get(cid)
+        if owner:
+            doc['Oem'] = {'Ami': {'OwnerGuid': owner}}
+        return doc
 
     def secure_boot(sid):
         enabled = sid in faults.read().get('secureBoot', [])
