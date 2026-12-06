@@ -41,22 +41,27 @@ func TestInstallWritesSeedsAndBootsTheTargetOnly(t *testing.T) {
 	for _, call := range f.runner.calls {
 		sequence = append(sequence, strings.Join(call, " "))
 	}
-	wantSequence := []string{
-		"efibootmgr -v",
-		"lsblk --tree -J -o PATH,TYPE,MOUNTPOINTS /dev/nvme0n1",
-		"mount -t tmpfs -o size=" + fmt.Sprint(len(f.image)+1<<20) + ",mode=0700 tmpfs " + f.stage,
-		"blkid -c /dev/null -o export",
-		"lsblk --tree -J -o PATH,TYPE,MOUNTPOINTS /dev/nvme0n1",
+	var probes []string
+	for _, dev := range []string{"/dev/nvme0n1", "/dev/nvme0n1p1", "/dev/nvme0n1p15"} {
+		probes = append(probes, "wipefs --no-act --noheadings --output TYPE "+dev, "blkid -p -o export "+dev)
+	}
+	checkTarget := append([]string{"lsblk --tree -J -o PATH,TYPE,MOUNTPOINTS /dev/nvme0n1"}, probes...)
+	wantSequence := append([]string{"efibootmgr -v"}, checkTarget...)
+	wantSequence = append(wantSequence,
+		"mount -t tmpfs -o size="+fmt.Sprint(len(f.image)+1<<20)+",mode=0700 tmpfs "+f.stage,
+		"blkid -c /dev/null -o export")
+	wantSequence = append(wantSequence, checkTarget...)
+	wantSequence = append(wantSequence,
 		"sgdisk -e /dev/nvme0n1",
-		"mount -t ext4 /dev/nvme0n1p1 " + f.target,
-		"umount " + f.target,
-		"mount -t vfat -o ro /dev/nvme0n1p15 " + f.esp,
-		"umount " + f.esp,
-		"efibootmgr " + wantCreate,
+		"mount -t ext4 /dev/nvme0n1p1 "+f.target,
+		"umount "+f.target,
+		"mount -t vfat -o ro /dev/nvme0n1p15 "+f.esp,
+		"umount "+f.esp,
+		"efibootmgr "+wantCreate,
 		"efibootmgr -v",
 		"efibootmgr --bootnext 0004",
 		"efibootmgr -v",
-	}
+	)
 	if strings.Join(sequence, "\n") != strings.Join(wantSequence, "\n") {
 		t.Fatalf("commands:\n%s\nwant:\n%s", strings.Join(sequence, "\n"), strings.Join(wantSequence, "\n"))
 	}
@@ -178,7 +183,9 @@ func TestRefusalsWriteNothing(t *testing.T) {
 		{"disk GUID on another disk", CodePartUUIDCollision, func(f *fixture) {
 			f.runner.blkid += "\nDEVNAME=/dev/nvme1n1\nPTUUID=" + diskGUID + "\nPTTYPE=gpt\n"
 		}},
-		{"blkid fails", CodeDiskProbe, func(f *fixture) { f.runner.failOn = "blkid" }},
+		{"blkid scan fails", CodeDiskProbe, func(f *fixture) {
+			f.runner.fail = func(call []string) bool { return call[0] == "blkid" && call[1] == "-c" }
+		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

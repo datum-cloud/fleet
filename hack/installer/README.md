@@ -70,21 +70,36 @@ whose permanent MAC is `fleet.mac`, takes a DHCP lease, and runs
 5. Refuse unless exactly one NVMe namespace has the serial, it is writable,
    it has 512-byte logical blocks (a namespace formatted with 4K blocks is
    refused by design), `lsblk` shows nothing mounted, swapped or stacked on
-   it, and it holds at least `minBytes`.
+   it, no member signature is on it (step 7), and it holds at least
+   `minBytes`.
 6. Refuse unless the server has the image's size plus 512 MiB of available
    memory and the image fits the disk. Download the image into a tmpfs
    sized for it, from the public mirror with the system CA bundle and no
    transfer compression, and refuse unless its sha256 equals the digest.
-7. Refuse if blkid shows the target or one of its partitions as a member of
-   something larger (any `*_member` type such as `LVM2_member`,
-   `linux_raid_member`, `zfs_member`, `ddf_raid_member`, and
+7. Refuse if the target or one of its partitions is a member of something
+   larger (any `*_member` type such as `LVM2_member`, `linux_raid_member`,
+   `zfs_member`, `isw_raid_member`, `ddf_raid_member`, and
    `ceph_bluestore`, `crypto_LUKS`, `bcache`, `drbd`, `vdo`, `stratis`,
    `BitLocker`). Nothing in the installer activates LVM, RAID or ZFS, so
    lsblk alone would show such a disk idle. A plain filesystem or swap, such
    as a previous OS install, is overwritten.
-8. Refuse if any other block device carries the image's root or ESP
-   filesystem UUID, a partition GUID or the disk GUID. The image's fstab
-   and GRUB find root and ESP by partition GUID.
+
+   The whole disk and each partition sysfs lists are probed one by one
+   with `wipefs --no-act`, which lists every signature, and `blkid -p`. A
+   scan of all devices is not enough: blkid's scan skips a whole disk that
+   has partitions, so it never sees metadata kept at the end of such a
+   disk (md 0.90 and 1.0, Intel and DDF firmware RAID). `blkid -p` exits 2
+   both for no signature and for a device it cannot open, so 2 counts as
+   clean only when the device node exists, wipefs read it, and blkid
+   printed nothing. Exit 8 (signatures that contradict each other) refuses
+   with `target-signature-ambiguous`; any other failure, or exit 0 with no
+   values, refuses with `target-signature-unreadable`.
+8. Refuse if a partition on another disk carries the image's root or ESP
+   filesystem UUID or one of its partition GUIDs. The image's fstab and
+   GRUB find root and ESP by partition GUID. The image's disk GUID is
+   caught only on another disk with no partitions: blkid's scan prints no
+   whole-disk record for a partitioned disk, so a partitioned disk with
+   the same disk GUID is not seen.
 9. Select the disk again and refuse if anything about it changed.
 
 Then it opens the disk exclusively and refuses unless the opened device
@@ -98,13 +113,32 @@ GRUB, then `\EFI\BOOT\BOOTX64.EFI`) first in BootOrder with BootNext, and
 checks both. It posts `written`, retrying with backoff for about five
 minutes, and powers off.
 
+The endpoint keeps `written` and `failed` final: an identical repeat is
+answered 204, any other post 409, and every post 409 once the installed
+OS has reported. So a `written` whose answer was lost is retried and
+taken; it never meets a 409 for the `written` the endpoint already holds.
+A 409 to `written` means the window already holds `failed`, which this
+run never posts before `written`, or the installed OS's report was
+accepted. The installer then leaves the disk as written, does not power
+off, and halts with `written-conflict`, which it never posts: a disk
+whose report was accepted holds a working install and is never disarmed.
+
 Any refusal posts `failed` with its code and halts with the reason on the
 console. Each code is either before the write or after it may have begun,
 never both. A failure once the report token may be on the disk first
 disarms the disk: it removes the token and the unit's link from the
 mounted root, and if that cannot be confirmed it zeroes the first MiB of
 the root and ESP partitions, so nothing on the disk can boot and report.
-It does the same when the endpoint never takes `written`.
+It does the same when the endpoint never takes `written` for any reason
+but a 409 (unreachable for five minutes, or the window closed), and halts
+with `written-unreachable`, which it never posts. A finished, correct
+install is disarmed then too. The endpoint never learned the disk was
+written, so the operation ends as a failure; a disk left armed could
+later boot and report into a window already judged failed, a success no
+one confirmed. Disarming fails closed: the server is reinstalled, and the
+endpoint never records a success it was not told about. No report can be accepted for that disk while the
+installer runs, since the token is only on that disk and the server is
+running the installer.
 
 ## The first-boot report
 

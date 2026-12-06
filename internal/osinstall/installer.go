@@ -110,6 +110,10 @@ func (in *Installer) Install(ctx context.Context, cmdline string) error {
 		return err
 	}
 	if err := in.postStatus(ctx, client, config, httpsboot.InstallerStatus{State: httpsboot.InstallerWritten}, writtenRetry); err != nil {
+		if errors.Is(err, errStatusConflict) {
+			in.logf("operation %s: written, but the endpoint already holds a final state or the installed OS's report; leaving the disk as written: %v", config.Operation, err)
+			return refuse(CodeWrittenConflict, err)
+		}
 		in.logf("operation %s: written, but the endpoint did not take it: %v", config.Operation, err)
 		if disarmErr := in.disarm(ctx, in.written.target, in.written.image); disarmErr != nil {
 			in.logf("disarm failed: %v", disarmErr)

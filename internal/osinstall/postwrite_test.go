@@ -76,11 +76,69 @@ func (f *fixture) reportPresent() bool {
 	return err == nil || linkErr == nil
 }
 
+// wiped reports whether the disk holds the image with exactly the root and
+// ESP starts zeroed, false when it holds the image untouched, and fails
+// the test when it holds anything else.
 func (f *fixture) wiped() bool {
-	zero := make([]byte, 1<<20)
-	root := f.host.target.data[4096*sectorBytes : 4096*sectorBytes+len(zero)]
-	esp := f.host.target.data[2048*sectorBytes : 4096*sectorBytes]
-	return bytes.Equal(root, zero) && bytes.Equal(esp, zero[:len(esp)])
+	f.t.Helper()
+	intact := make([]byte, diskBytes)
+	copy(intact, f.image)
+	wiped := bytes.Clone(intact)
+	clear(wiped[4096*sectorBytes : 4096*sectorBytes+1<<20])
+	clear(wiped[2048*sectorBytes : 4096*sectorBytes])
+	switch data := f.host.target.data; {
+	case bytes.Equal(data, wiped):
+		return true
+	case bytes.Equal(data, intact):
+		return false
+	default:
+		for i := range data {
+			if data[i] != intact[i] && data[i] != wiped[i] {
+				f.t.Fatalf("the disk differs at byte %d (sector %d) from both the image and the image with its partition starts wiped", i, i/sectorBytes)
+			}
+		}
+		f.t.Fatal("the disk wiped some but not all of the root and ESP starts")
+		return false
+	}
+}
+
+func TestWipeStartsZeroesExactlyThePartitionStarts(t *testing.T) {
+	cases := []struct {
+		name      string
+		root, esp gptPartition
+	}{
+		{"ESP smaller than a MiB, root larger", gptPartition{FirstLBA: 4096, LastLBA: 4096 + 2999}, gptPartition{FirstLBA: 2048, LastLBA: 2048 + 999}},
+		{"root smaller than a MiB, ESP larger", gptPartition{FirstLBA: 8192, LastLBA: 8192 + 99}, gptPartition{FirstLBA: 2048, LastLBA: 2048 + 4095}},
+		{"both exactly a MiB and adjacent", gptPartition{FirstLBA: 4096, LastLBA: 6143}, gptPartition{FirstLBA: 2048, LastLBA: 4095}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			before := make([]byte, 32<<20)
+			for i := range before {
+				before[i] = byte(0x5a ^ i ^ i>>9)
+			}
+			target := &memTarget{data: bytes.Clone(before), dev: "259:nvme0n1"}
+			in := &Installer{Host: &fakeHost{target: target}}
+			d := disk{Name: "nvme0n1", Dev: "259:nvme0n1", SizeBytes: int64(len(before))}
+			if err := in.wipeStarts(d, stagedImage{Layout: imageLayout{Root: c.root, ESP: c.esp}}); err != nil {
+				t.Fatal(err)
+			}
+			want := bytes.Clone(before)
+			for _, p := range []gptPartition{c.root, c.esp} {
+				start := int64(p.FirstLBA) * sectorBytes
+				end := min(start+1<<20, int64(p.LastLBA+1)*sectorBytes)
+				clear(want[start:end])
+			}
+			for i := range want {
+				if target.data[i] != want[i] {
+					t.Fatalf("byte %d (sector %d) is %#x; want %#x", i, i/sectorBytes, target.data[i], want[i])
+				}
+			}
+			if !target.synced || !target.flushed || !target.closed {
+				t.Fatalf("synced %v, flushed %v, closed %v", target.synced, target.flushed, target.closed)
+			}
+		})
+	}
 }
 
 func TestFailuresBeforeSeedingLeaveNoToken(t *testing.T) {
@@ -92,7 +150,9 @@ func TestFailuresBeforeSeedingLeaveNoToken(t *testing.T) {
 		{"write fails", CodeWrite, func(f *fixture) { f.host.target.writeErr = errors.New("I/O error") }},
 		{"read back differs", CodeReadback, func(f *fixture) { f.host.target.tamperAt = 4096*sectorBytes + 5000 }},
 		{"sgdisk fails", CodePartitionTable, func(f *fixture) { f.runner.failOn = "sgdisk" }},
-		{"partition never appears", CodePartitionTable, func(f *fixture) { delete(f.sys, "dev/nvme0n1p15") }},
+		{"partition never appears", CodePartitionTable, func(f *fixture) {
+			f.host.target.onReread = func() { delete(f.sys, "dev/nvme0n1p15") }
+		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -189,7 +249,6 @@ func TestWrittenIsRetriedThroughABlip(t *testing.T) {
 func TestWrittenNotTakenDisarmsAndHalts(t *testing.T) {
 	cases := map[string][]int{
 		"endpoint unreachable":     {204, 503, 503, 503, 503, 503, 503, 503, 503, 503, 503, 503, 503, 503, 503},
-		"endpoint holds another":   {204, 409},
 		"report window closed now": {204, 403},
 	}
 	for name, answers := range cases {
@@ -257,5 +316,50 @@ func TestImageFromACompressingMirrorKeepsItsLength(t *testing.T) {
 	f.imageGzip = true
 	if err := f.run(); err != nil {
 		t.Fatalf("install: %v", err)
+	}
+}
+
+func TestWrittenRepeatAfterALostAnswerIsTaken(t *testing.T) {
+	f := newFixture(t)
+	f.window = &windowModel{dropWritten: true}
+	if err := f.run(); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if fmt.Sprint(f.window.answers) != "[204 0 204]" {
+		t.Fatalf("the endpoint answered %v; want started 204, written recorded with no answer, written repeated 204", f.window.answers)
+	}
+	if f.host.poweroff != 1 || !f.reportPresent() || f.wiped() {
+		t.Fatalf("powered off %d times, report present %v, wiped %v", f.host.poweroff, f.reportPresent(), f.wiped())
+	}
+}
+
+func TestWrittenRefusedAfterAnAcceptedReportLeavesTheDiskAsWritten(t *testing.T) {
+	f := newFixture(t)
+	f.window = &windowModel{before: func(m *windowModel, status httpsboot.InstallerStatus) {
+		if status.State == httpsboot.InstallerWritten {
+			m.reported = true
+		}
+	}}
+	err := f.run()
+	if RefusalCode(err) != CodeWrittenConflict || !MayHaveWritten(CodeWrittenConflict) {
+		t.Fatalf("install returned %v", err)
+	}
+	if fmt.Sprint(f.window.answers) != "[204 409]" {
+		t.Fatalf("the endpoint answered %v; want one written post refused 409 and no retry", f.window.answers)
+	}
+	if !f.reportPresent() || f.wiped() || f.host.poweroff != 0 {
+		t.Fatalf("report present %v, wiped %v, powered off %d times; want the disk as written and the machine on", f.reportPresent(), f.wiped(), f.host.poweroff)
+	}
+	if len(f.host.opened) != 1 {
+		t.Fatalf("opened the target %d times; want only the write", len(f.host.opened))
+	}
+	mounts := 0
+	for _, call := range f.runner.calls {
+		if call[0] == "mount" && call[2] == "ext4" {
+			mounts++
+		}
+	}
+	if mounts != 1 {
+		t.Fatalf("mounted the installed root %d times; want only the seeding", mounts)
 	}
 }
