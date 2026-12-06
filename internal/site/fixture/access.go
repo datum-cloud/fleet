@@ -25,6 +25,9 @@ type Target struct {
 	// Disks, in order, for a lab target whose emulated drives carry fixed
 	// serials. Unset, each serial is derived from the Device and the disk.
 	DiskSerials []string `json:"diskSerials,omitempty"`
+	// SystemID, when set, is the Redfish System ID discovery reports, for a
+	// lab target a real BMC serves under that ID. Unset, it is "simulated".
+	SystemID string `json:"systemID,omitempty"`
 	// Hardware is what a simulated commissioning inspects. A target without
 	// it cannot be commissioned.
 	Hardware *ops.InspectedHardware `json:"hardware,omitempty"`

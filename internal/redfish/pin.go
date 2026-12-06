@@ -85,6 +85,8 @@ func ValidateTCPGateway(address string) error {
 	return nil
 }
 
+// NewPinnedClientVia is NewPinnedClient with the TCP connection opened to
+// gateway, a forwarder to the one BMC, when it is set.
 func NewPinnedClientVia(endpoint, user, password, pin string, timeout time.Duration, gateway string) (*Client, error) {
 	var dial Dial
 	if gateway != "" {
@@ -100,6 +102,13 @@ func NewPinnedClientVia(endpoint, user, password, pin string, timeout time.Durat
 			return conn, nil
 		}
 	}
+	return NewPinnedClientDial(endpoint, user, password, pin, timeout, dial)
+}
+
+// NewPinnedClientDial is NewPinnedClient with the TCP connection opened by
+// dial, or directly when dial is nil. TLS runs end to end over it, so only
+// the BMC holding the pinned key is accepted whatever dial reaches.
+func NewPinnedClientDial(endpoint, user, password, pin string, timeout time.Duration, dial Dial) (*Client, error) {
 	canonical, err := ParseEndpoint(endpoint)
 	if err != nil {
 		return nil, err

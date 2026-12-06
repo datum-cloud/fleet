@@ -52,8 +52,18 @@ func TestDiscoverPowerKeepsTheLastReadWhenPowerCannotBeRead(t *testing.T) {
 	if err := DiscoverPower(context.Background(), api, enrollment, earlier.Add(time.Minute), func(string) (string, []string, error) { return "Off", []string{"On"}, nil }); err != nil {
 		t.Fatal(err)
 	}
-	if system := read(); system.PowerState != "Off" || !slices.Equal(system.ResetTypes, []string{"On"}) {
+	if system := read(); system.PowerState != "Off" || !slices.Equal(system.ResetTypes, []string{"On"}) || system.ID != "simulated" {
 		t.Fatalf("after a read: %+v", system)
+	}
+	// A lab target a real BMC serves reports that BMC's System ID.
+	target := enrollment["fleet-provider/server-example-001"]
+	target.SystemID = "System-1"
+	enrollment["fleet-provider/server-example-001"] = target
+	if err := Discover(context.Background(), api, enrollment, earlier.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if system := read(); system.ID != "System-1" {
+		t.Fatalf("with a System ID: %+v", system)
 	}
 }
 

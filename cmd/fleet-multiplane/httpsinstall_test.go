@@ -183,3 +183,57 @@ func TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured(t *testing.T) {
 		t.Fatal("a hardware site took the diagnostic's source")
 	}
 }
+
+// TestAHardwareSiteNeedsNoEnrollment requires a hardware site with no
+// enrollment file, with one the environment did not supply, or with one
+// that enrolls no Device, to start and offer installs and power on the
+// targets admitted snapshots name, with no SSH key.
+func TestAHardwareSiteNeedsNoEnrollment(t *testing.T) {
+	t.Setenv("FLEET_SITE_PROVIDER", "hardware")
+	withWindowClient(t)
+	for key, value := range installEnv(t) {
+		t.Setenv(key, value)
+	}
+	dir := t.TempDir()
+	empty := filepath.Join(dir, "empty.json")
+	if err := os.WriteFile(empty, []byte(`{"site":"cell-example","devices":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, config := range map[string]string{"no flag": "", "absent file": filepath.Join(dir, "absent.json"), "no Device": empty} {
+		runner, _, err := siteRunner(nil, siteOptions{cell: "cell-example", hardwareConfig: config, credentialDir: dir}, site.NewStore(nil))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DeviceCommissioning", "DeviceInstallation", "DevicePowerOperation"}) {
+			t.Fatalf("%s: kinds = %v", name, kinds)
+		}
+		if access := runner.Access.(site.RedfishAccess); !slices.Equal(access.SnapshotKinds, []string{"DeviceInstallation", "DevicePowerOperation"}) {
+			t.Fatalf("%s: snapshot kinds = %v", name, access.SnapshotKinds)
+		}
+	}
+	// The credential directory stays required, an enrollment still names
+	// its cell, and an enrolled running host still needs the SSH key.
+	if _, _, err := siteRunner(nil, siteOptions{cell: "cell-example"}, site.NewStore(nil)); err == nil {
+		t.Fatal("a hardware site started with no credential directory")
+	}
+	if _, _, err := siteRunner(nil, siteOptions{cell: "cell-other", hardwareConfig: empty, credentialDir: dir}, site.NewStore(nil)); err == nil {
+		t.Fatal("a hardware site took another cell's enrollment")
+	}
+	host := filepath.Join(dir, "host.json")
+	const server = `{"bmc":{"endpoint":"https://192.0.2.31:443","systemID":"Self","systemUUID":"00000000-0000-4000-8000-000000000031"},"ssh":{"endpoint":"198.51.100.31:22","hostKey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}`
+	if err := os.WriteFile(host, []byte(`{"site":"cell-example","devices":{"default/server-example-031":`+server+`}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := siteRunner(nil, siteOptions{cell: "cell-example", hardwareConfig: host, credentialDir: dir}, site.NewStore(nil)); err == nil {
+		t.Fatal("a hardware site commissions a host with no SSH key")
+	}
+	// The site's BMC proxy is one address for every BMC.
+	t.Setenv("FLEET_BMC_PROXY", "socks5://192.0.2.9:1080")
+	if _, _, err := siteRunner(nil, siteOptions{cell: "cell-example", credentialDir: dir}, site.NewStore(nil)); err != nil {
+		t.Fatalf("a site with a BMC proxy: %v", err)
+	}
+	t.Setenv("FLEET_BMC_PROXY", "192.0.2.9:1080")
+	if _, _, err := siteRunner(nil, siteOptions{cell: "cell-example", credentialDir: dir}, site.NewStore(nil)); err == nil {
+		t.Fatal("a hardware site took a BMC proxy with no scheme")
+	}
+}

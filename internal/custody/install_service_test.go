@@ -88,6 +88,12 @@ func TestServiceInstallation(t *testing.T) {
 		if holder := e.custody(device.Name).Spec.Holder; holder.Type != ops.HolderService {
 			t.Fatalf("holder = %+v, want Service", holder)
 		}
+		// The snapshot names the whole Redfish target, so a site needs no
+		// enrollment to find the server.
+		snapshot := e.custody(device.Name).Spec.ActiveOperation.Snapshot
+		if snapshot.Extra[SnapshotSystemID] != "1" || snapshot.BMCEndpoint == "" || snapshot.SystemUUID == "" || snapshot.BMCPublicKeySHA256 == "" {
+			t.Fatalf("snapshot = %+v", snapshot)
+		}
 	})
 
 	t.Run("a staff install of an allocated or releasing Device is refused", func(t *testing.T) {

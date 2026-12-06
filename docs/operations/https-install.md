@@ -18,6 +18,8 @@ and what has been tested.
 | --- | --- |
 | Site worker, its refusals and undo | Built; unit tested with a fake BMC and a fake boot endpoint, including `-race` |
 | Site configuration and per-Device opt-in | Built; unit tested; the hardware site render validates |
+| Install targets from inventory, with no enrolled BMC | Built; unit tested with a synthetic BMC; the simulated acceptance enrolls no BMC |
+| Site-wide BMC proxy | Built; unit tested with a synthetic HTTP `CONNECT` and SOCKS5 proxy. Not run against a real BMC network |
 | Boot endpoint window client (slice B) | Merged. The site uses the endpoint's evidence client |
 | Installer (slice C) | Merged; in the lab it boots over HTTPS, fetches the pinned image from the public mirror and writes the target disk |
 | Lab BMC UEFI mode | Built; its self-tests pass in the UEFI image, and `virt-fw-vars --set-boot-uri` was run on Debian's `OVMF_VARS_4M.fd` |
@@ -57,6 +59,12 @@ reason, when any of these holds:
 
 - the site is not configured for HTTPS install, or the Device has no
   `httpsInstall.source` in the enrollment;
+- the Device has no enrolled BMC and the admitted snapshot lacks its BMC
+  endpoint, system UUID, Redfish System ID or the BMC TLS key discovery
+  recorded. The site reads no credential and opens no connection, and the
+  message names the missing one;
+- the Device has no credential entry in `fleet-site-bmc`, or the approved
+  key there differs from the recorded key;
 - the installation is not a staff (`serviceRequest`) install;
 - the spec is not network boot only, names a boot network, carries bootstrap
   data, lists a firmware mode other than `UEFI`, or names other than one
@@ -160,24 +168,26 @@ a variable, so that ConfigMap holds the six settings and nothing else. The
 site reads the token once at start and refuses to start, naming the Secret
 and key, if it is missing or malformed.
 
-Each Device opts in through the enrollment. `source` is the IPv4 address the
-server's firmware, installer and installed OS connect from. It is the address
-the endpoint pins the window to, so it must be unique per site:
+The site needs nothing that describes the server's BMC. It takes the BMC
+endpoint, the Redfish System, the system UUID and the BMC key from the
+admitted snapshot, which the coordinator fills from the Device and its
+discovery; see
+[servers with no enrollment](site-execution.md#servers-with-no-enrollment).
+The server needs one credential entry, its three keys in the Secret
+`fleet-site-bmc`, and no SSH endpoint or host key. A site with no route of
+its own to the BMC network sets [one proxy](site-execution.md#reaching-bmcs)
+for all of its BMCs.
+
+Each Device still opts in through the enrollment. `source` is the IPv4
+address the server's firmware, installer and installed OS connect from. It
+is the address the endpoint pins the window to, so it must be unique per
+site:
 
 ```json
 {
   "site": "cell-example",
   "devices": {
     "inventory/server-example-031": {
-      "bmc": {
-        "endpoint": "https://192.0.2.31:443",
-        "systemID": "Self",
-        "systemUUID": "00000000-0000-4000-8000-000000000031"
-      },
-      "ssh": {
-        "endpoint": "198.51.100.31:22",
-        "hostKey": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-      },
       "httpsInstall": {
         "source": "203.0.113.22"
       }
@@ -257,7 +267,9 @@ task multiplane:https-install-acceptance
 Before the site is published, `hack/multiplane/https-install-prepare.sh`
 builds this run's lab root, endpoint, loader and installer. It also creates
 the site's enrollment, BMC and SSH credentials, install settings and
-evidence token in the cell. `FLEET_HTTPS_INSTALL_NEGATIVES` narrows the
+evidence token in the cell. The enrollment holds target A's
+`httpsInstall.source` and nothing else, so the site takes the lab BMC's
+endpoint, System and key from the admitted snapshot. `FLEET_HTTPS_INSTALL_NEGATIVES` narrows the
 negatives; it defaults to all six. A failed phase writes the lab's logs to
 `evidence/https-install`, with long tokens masked in the printed tails.
 

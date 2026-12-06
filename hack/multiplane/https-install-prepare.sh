@@ -5,7 +5,8 @@
 # root, the endpoint's evidence token, and the cell objects the hardware-mode
 # site mounts (config/site/redfish/https-install). Fixture discovery is also
 # told the serial number of target A's emulated target disk, so admission
-# checks the disk the installer will find.
+# checks the disk the installer will find, and target A's Redfish System ID,
+# so the admitted snapshot names the System the lab BMC serves.
 #
 #   https-install-prepare.sh STATE
 #
@@ -21,7 +22,7 @@ lab=$state/https-install bridge=192.168.77.1
 export DOCKER_CONTEXT=${FLEET_MULTIPLANE_DOCKER_CONTEXT:-colima-fleet-acceptance-tcg}
 device=fleet-provider/synthetic-device-central-01
 targets=hack/redfish-lab/targets.json
-read -r system uuid serial target_ip < <(python3 -c 'import json,sys; t=json.load(open(sys.argv[1]))[0]; print(t["system"], t["uuid"], t["diskSerial"], t["ip"])' "$targets")
+read -r system serial target_ip < <(python3 -c 'import json,sys; t=json.load(open(sys.argv[1]))[0]; print(t["system"], t["diskSerial"], t["ip"])' "$targets")
 mkdir -p "$lab/endpoint" "$lab/loader" "$lab/installer" "$lab/ssh" "$lab/bootroot"
 
 bash hack/https-install-lab/lab-pki.sh "$state"
@@ -48,28 +49,28 @@ echo "prepare: installer $(cat "$lab/installer/installer-digest") trusts the lab
 
 [[ -f $lab/evidence.token ]] || openssl rand -hex 32 > "$lab/evidence.token"
 [[ -f $lab/ssh/id ]] || ssh-keygen -q -t ed25519 -N '' -C fleet-https-install-lab -f "$lab/ssh/id"
-host_key=$(ssh-keygen -l -E sha256 -f "$lab/ssh/id.pub" | awk '{print $2}')
 
-python3 - "$state/redfish/fixture-enrollment.json" "$device" "$serial" <<'PY'
+python3 - "$state/redfish/fixture-enrollment.json" "$device" "$serial" "$system" <<'PY'
 import hashlib, json, pathlib, sys
-path, device, serial = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+path, device, serial, system = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
 enrollment = json.loads(path.read_text())
 target = enrollment[device]
+target['systemID'] = system
 # Every other disk keeps the serial fixture discovery derives for it
 # (internal/site/fixture.Drives), so no two disks share a serial.
 target['diskSerials'] = [serial] + ['SIM-%02d-%s' % (i, hashlib.sha256((device + '/' + d).encode()).hexdigest()[:12].upper())
                                     for i, d in enumerate(target['disks']) if i]
 path.write_text(json.dumps(enrollment, indent=2, sort_keys=True) + '\n')
 PY
-echo "prepare: fixture discovery reports $device's target disk as $serial"
+echo "prepare: fixture discovery reports $device's target disk as $serial and its Redfish System as $system"
 
 cell_name="$(cat "$state/prefix")-cell"
-python3 - "$lab/site.json" "$cell_name" "$device" "$system" "$uuid" "$target_ip" "$host_key" <<'PY'
+# The enrollment names no BMC and no host: the site takes target A's BMC
+# endpoint, System and BMC key from the admitted snapshot.
+python3 - "$lab/site.json" "$cell_name" "$device" "$target_ip" <<'PY'
 import json, pathlib, sys
-path, cell, device, system, uuid, ip, host_key = sys.argv[1:]
+path, cell, device, ip = sys.argv[1:]
 pathlib.Path(path).write_text(json.dumps({'site': cell, 'devices': {device: {
-    'bmc': {'endpoint': 'https://10.96.0.81:8443', 'systemID': system, 'systemUUID': uuid},
-    'ssh': {'endpoint': ip + ':22', 'hostKey': host_key},
     'httpsInstall': {'source': ip}}}}, indent=2) + '\n')
 PY
 name=${device#*/}

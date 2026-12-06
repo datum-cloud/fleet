@@ -45,7 +45,10 @@ assert site["args"] == [
     "--metrics-bind-address=:8082",
     "--health-probe-bind-address=:8083",
 ], site["args"]
-assert site["env"] == [{"name": "FLEET_SITE_PROVIDER", "value": "hardware"}], site["env"]
+assert site["env"] == [
+    {"name": "FLEET_SITE_PROVIDER", "value": "hardware"},
+    {"name": "FLEET_BMC_PROXY", "valueFrom": {"configMapKeyRef": {"name": "fleet-site-bmc-proxy", "key": "url", "optional": True}}},
+], "the site names no Device and no BMC route but one optional proxy for all of them: %s" % site["env"]
 restricted = site["securityContext"]
 assert not restricted.get("privileged") and restricted["allowPrivilegeEscalation"] is False and restricted["readOnlyRootFilesystem"] is True, restricted
 assert restricted["capabilities"] == {"drop": ["ALL"]}, restricted
@@ -63,10 +66,10 @@ def source(path):
     volume = dict(volumes[mounts[path]["name"]])
     volume.pop("name")
     return volume
-assert source("/etc/fleet/site") == {"configMap": {"name": "fleet-site-enrollment", "items": [{"key": "site.json", "path": "site.json"}]}}
+assert source("/etc/fleet/site") == {"configMap": {"name": "fleet-site-enrollment", "optional": True, "items": [{"key": "site.json", "path": "site.json"}]}}, "the enrollment is optional: a site that only installs and powers has none"
 assert source("/etc/fleet-site-delivery") == {"configMap": {"name": "fleet-site-delivery"}}, "both delivery keys, in the directory the site watches"
 assert source("/var/run/fleet/bmc") == {"secret": {"secretName": "fleet-site-bmc", "defaultMode": 0o400}}
-assert source("/var/run/fleet/ssh") == {"secret": {"secretName": "fleet-site-ssh", "defaultMode": 0o400, "items": [{"key": "id", "path": "id"}]}}
+assert source("/var/run/fleet/ssh") == {"secret": {"secretName": "fleet-site-ssh", "optional": True, "defaultMode": 0o400, "items": [{"key": "id", "path": "id"}]}}, "the SSH key is optional: only an enrolled host needs it"
 assert site["envFrom"] == [{"configMapRef": {"name": "fleet-site-https-boot", "optional": True}}], "the HTTPS install settings come from one optional ConfigMap: %s" % site["envFrom"]
 assert source("/etc/fleet-https-boot") == {"configMap": {"name": "fleet-site-https-boot-root", "optional": True, "items": [{"key": "root.pem", "path": "root.pem"}]}}, "the boot root comes from its own optional ConfigMap, never the one envFrom imports"
 assert source("/var/run/fleet/https-boot") == {"secret": {"secretName": "fleet-site-https-boot-token", "optional": True, "defaultMode": 0o400, "items": [{"key": "token", "path": "token"}]}}

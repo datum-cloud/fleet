@@ -160,12 +160,12 @@ on physical hardware.
 `config/site/hardware` is the site of a physical cell: the namespace,
 ServiceAccount and RBAC of [`config/site/identity`](../../config/site/identity),
 and one Deployment `fleet-site` that runs `fleet-multiplane site` with
-`FLEET_SITE_PROVIDER=hardware`. It commissions each enrolled
-[running host](running-host-commissioning.md) over SSH, reads its server's
-BMC over Redfish, and runs Device power operations there. When it is
-configured for it, it also runs a staff
-[HTTPS OS install](https-install.md) on Devices that opt in. Otherwise it
-serves no network boot and installs nothing.
+`FLEET_SITE_PROVIDER=hardware`. It reads each server's BMC over Redfish
+and runs Device power operations there, on the target each admitted
+snapshot names. When it is configured for it, it also runs a staff
+[HTTPS OS install](https-install.md). Otherwise it serves no network boot
+and installs nothing. With an [enrollment](#enrollment), it also commissions
+each enrolled [running host](running-host-commissioning.md) over SSH.
 
 The published kustomize bundle carries it at `./site/hardware`, with the site
 image pinned to the bundle's own revision. Apply `./multiplane/coordination`
@@ -183,15 +183,22 @@ on port 8082, as [the site process](#the-site-process) describes.
 
 The bundle holds nothing that names hardware or holds a secret. The
 environment creates these in `fleet-site` and keeps their contents out of
-Git. The Pod does not start until all four exist.
+Git. The Pod does not start until the two required objects exist.
 
 | Object | Key | Content |
 | --- | --- | --- |
-| ConfigMap `fleet-site-enrollment` | `site.json` | The site's enrollment, below |
 | ConfigMap `fleet-site-delivery` | `methods` | The delivery declaration. A hardware site offers none, `[]`, unless it runs the HTTPS install: `[{"method":"NetworkBoot"}]` |
 | | `dispatch` | `true` for the site to start delivered assignments; see [dispatch](#dispatch) |
 | Secret `fleet-site-bmc` | `<device>.username`, `<device>.password`, `<device>.tlsPublicKeySHA256` | Each Device's BMC credential and the key an operator approved, by Device name |
-| Secret `fleet-site-ssh` | `id` | The site's SSH private key |
+| ConfigMap `fleet-site-enrollment`, optional | `site.json` | The site's [enrollment](#enrollment): the hosts it commissions over SSH and the BMCs behind a gateway of their own |
+| Secret `fleet-site-ssh`, optional | `id` | The site's SSH private key, for the enrolled hosts |
+| ConfigMap `fleet-site-bmc-proxy`, optional | `url` | One [proxy](#reaching-bmcs) for every BMC connection |
+
+A site that only installs and powers servers needs no enrollment, no SSH key
+and no proxy. A new server then needs one thing at the site: its three keys
+in `fleet-site-bmc`. Its BMC endpoint, Redfish System and system UUID come
+from the Device, and the BMC key from discovery, through the
+[admitted snapshot](#servers-with-no-enrollment).
 
 The HTTPS install adds three optional objects, which the Pod starts without:
 
@@ -202,16 +209,65 @@ The HTTPS install adds three optional objects, which the Pod starts without:
 [HTTPS OS install](https-install.md#configuring-a-site) lists their keys.
 
 The environment also patches the `--cell` argument, which the bundle ships
-as `replace-with-karmada-member`, to the cell's Karmada member name. The
+as `replace-with-karmada-member`, to the cell's Karmada member name. An
 enrollment's `site` must equal it, or the site refuses to start.
 
 The Secrets are mounted with mode `0400`. The Pod's `fsGroup` gives the
 files to gid 65532 and adds group read, so the site process reads them and
-no other user in the container can. The site reads the enrollment once, at
-start; it reads the credentials and the SSH key on every use, so rotating a
-Secret needs no restart. A changed enrollment needs one.
+no other user in the container can. The site reads the enrollment and the
+proxy once, at start; it reads the credentials and the SSH key on every use,
+so rotating a Secret, or adding a server's credential, needs no restart. A
+changed enrollment or proxy needs one, and so does creating either object
+after the Pod started.
+
+### Servers with no enrollment
+
+For a Device with no enrolled BMC, the site runs `DeviceInstallation` and
+`DevicePowerOperation` on the target the admitted snapshot names:
+
+| Target fact | Where the snapshot takes it from |
+| --- | --- |
+| BMC endpoint | `spec.bmc.endpoint` of the Device |
+| System UUID | `spec.identity.systemUUID` of the Device |
+| Redfish System ID | The system discovery read with that UUID, `status.discovery.inventory.systems[].id` |
+| BMC TLS key | `status.discovery.tls.publicKeySHA256` |
+
+The site refuses the operation, before it reads a credential or opens a
+connection, when the snapshot lacks any of the four. It names the missing
+one. It never connects to a BMC whose key discovery did not record. The
+operator-approved key in `fleet-site-bmc` must still equal the recorded
+key, and the BMC must present it.
+
+Credential files are named for the Device name alone, so the Devices a site
+serves need distinct names across namespaces. A credential is sent only over
+a connection to the BMC that holds the approved key.
+
+Running-host commissioning has no snapshot target: it needs the enrolled
+host and its host key.
+
+### Reaching BMCs
+
+A cell with no route of its own to the BMC network sets one proxy for every
+BMC connection: key `url` of the ConfigMap `fleet-site-bmc-proxy`, which the
+Deployment passes as `FLEET_BMC_PROXY`. It is `http://host:port`, a proxy the
+site asks to `CONNECT`, or `socks5://host:port`. It names no Device. The site
+gives the proxy no credential and sends it only the BMC's `IPv4:port`. The
+proxy carries bytes: TLS runs end to end with the BMC, and the site accepts
+only the key an operator approved, so a proxy that connects to the wrong
+server is refused before any credential is sent. If the proxy is down or
+refuses the tunnel the request fails, and the site does not dial the BMC
+directly. A value in any other form stops the site at start.
+
+An enrolled BMC with a `bmc.gateway` is dialed at its gateway and never
+through the proxy. The proxy and whatever network path it uses belong to the
+environment. This repository ships none. No proxy has run against a real
+BMC network.
 
 ### Enrollment
+
+The enrollment is optional, and so is every part of a Device's entry. Enroll
+a Device to commission its running host over SSH, or to reach its BMC
+through a gateway of its own.
 
 Synthetic values:
 
@@ -240,16 +296,22 @@ another key type on a host that also has an Ed25519 key is refused until it
 pins the Ed25519 fingerprint. A Device name is enrolled once, whatever its
 namespace, because credential files are named for it alone.
 
+A Device with no `ssh` is not commissioned. A Device with no `bmc` takes its
+target from the [admitted snapshot](#servers-with-no-enrollment). An `ssh`
+host needs its `bmc`, and a `bmc` names all three of its endpoint, System ID
+and system UUID.
+
 `bmc.gateway` is optional. It is the `host:port` of a TCP forwarder to that
-one BMC, for a cell with no route of its own to the BMC network. The site
+one BMC, the per-Device alternative to the site's [proxy](#reaching-bmcs).
+The site
 opens its Redfish connections to the gateway and nowhere else: if the
 gateway is down the request fails, and the site does not try the endpoint
 directly. The gateway carries bytes only. TLS runs end to end with the BMC,
 and the site accepts only the key an operator approved, so a gateway that
 forwards to the wrong server is refused before any credential is sent.
 `bmc.endpoint` stays the BMC's own recorded endpoint, which the site compares
-with each admitted snapshot. A Device with no gateway is dialed at its
-endpoint.
+with each admitted snapshot. A Device with no gateway is dialed through the
+site's proxy, or at its endpoint when the site has none.
 
 The site refuses an enrollment in which:
 
@@ -309,7 +371,7 @@ endpoint. They do not qualify a server or a cluster.
 
 - **Exact assignment before effect.** The site takes only assignments for
   its own cell whose name is derived from the assignment. The site framework
-  checks the inputs against the admitted digest, the enrollment against the
+  checks the inputs against the admitted digest, an enrolled BMC against the
   snapshot, the fence against the Device's stored fence, and, for Redfish,
   the Device's credential and TLS pin. Any failed check sends nothing.
 - **One worker per Device.** The site holds a run lock per Device. A newer

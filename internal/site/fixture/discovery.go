@@ -27,6 +27,13 @@ func Discover(ctx context.Context, api client.Client, enrollment Enrollment, now
 	return DiscoverPower(ctx, api, enrollment, now, nil)
 }
 
+func (t Target) systemID() string {
+	if t.SystemID != "" {
+		return t.SystemID
+	}
+	return "simulated"
+}
+
 // PowerObserver reports a synthetic Device's power state and the reset
 // types its site's power worker offers, as BMC discovery would read them.
 type PowerObserver func(device string) (state string, resetTypes []string, err error)
@@ -54,7 +61,7 @@ func DiscoverPower(ctx context.Context, api client.Client, enrollment Enrollment
 			LastAttemptEndpoint: endpoint,
 			TLS:                 &inventory.ObservedTLS{ObservedAt: observed, Endpoint: endpoint, PublicKeySHA256: target.BMCPublicKeySHA256},
 			Inventory: &inventory.ObservedInventory{ObservedAt: observed, Endpoint: endpoint, Systems: []inventory.ObservedSystem{{
-				ID: "simulated", UUID: target.SystemUUID, PowerState: "Off", Storage: Drives(key, target),
+				ID: target.systemID(), UUID: target.SystemUUID, PowerState: "Off", Storage: Drives(key, target),
 			}}},
 		}
 		if observe != nil {
