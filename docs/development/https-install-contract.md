@@ -70,16 +70,31 @@ A staff installation is refused, ending `Failed` with nothing sent, when:
 | Condition | Reason |
 |---|---|
 | No row: staff with `allocationRef`, or a service principal with `serviceRequest` | `CreatorNotPermitted` |
-| The server is allocated, releasing or already in service | `HolderMismatch` |
-| Created with a fixed `metadata.name` | `NameMismatch` |
+| The server is allocated, releasing, already in service, or retired (custody holder `Retired`) | `HolderMismatch` |
+| Custody's holder is `None` but an `Active` or `Releasing` allocation still names the Device, as after custody was lost and recreated | `HolderMismatch` |
+| Created with a fixed `metadata.name`, or with a fixed name beside `generateName` (the name does not start with `generateName`) | `NameMismatch` |
 | Another operation is running | `OperationInProgress` |
-| The Device is not `Active` | `DeviceNotActive` |
+| The Device is `Decommissioning` | `DeviceNotActive` |
 | Bootstrap data; a method other than plain `NetworkBoot`; a `bootNetwork`; `firmwareModes` other than exactly `[UEFI]`; downloads other than exactly one `os` at `https://…@sha256:<hex>`; `targetDisks` other than exactly one `serial:<serial>` | `ServiceInstallInputs` |
 | Discovery has not read the system with the Device's UUID; or discovery reports storage and no drive, more than one drive, or a RAID member with the serial | `TargetDisksUnknown` |
 | Every check an installation already has: delivery offered and qualified, boot interface with a MAC, current identity, unique BMC key | as before |
 
-When discovery reports no storage for the system, the operator's serial
-stands. The installer's on-host match of exactly one disk is then the guard.
+A read of the allocations that fails decides nothing: the installation stays
+`Pending` and is checked again until the staff expiry cancels it.
+
+### When the operator's serial is not checked
+
+Discovery records a System's storage as unknown (nil), rather than as a
+list, when:
+
+- the BMC links no Storage collection for the System;
+- the System reports more than 32 drives (`redfish.MaxInventoryDrives`);
+- a drive's ID cannot be recorded, so the list would be incomplete.
+
+Admission then accepts the operator's `serial:<serial>` without comparing it
+to any drive. Safety then rests on the installer alone: it writes only when
+exactly one block device on the host carries that serial, and it refuses a
+disk that is mounted or has holders.
 
 ## What proves success
 
@@ -108,7 +123,14 @@ A staff installation's `Succeeded` result ends `Failed` with
 - `systemUUID` equals the admission snapshot's, ignoring case;
 - `rootDiskSerial` equals the target serial exactly;
 - `imageDigest` equals the `os` download's digest;
-- `bootMode` is `UEFI`.
+- `bootMode` is `UEFI`;
+- `reportedAt` is no earlier than the admission and no later than one
+  minute (`FirstBootClockSkew`) after the coordinator accepts the result.
+
+The snapshot and admission time are custody's `activeOperation` copy, not
+the operation's `status`, which a status writer could change. Evidence of
+`{}` fails for lack of `firstBoot`, and evidence of `null` is refused for
+every kind that records evidence.
 
 The evidence also keeps its existing bounds: at most 8 steps, no
 `installerVerifiedBootstrap`, 4 KiB in all, no unknown field. No CRD changes:
@@ -131,7 +153,11 @@ without reading each other.
 | First-boot report | installed OS → endpoint → worker | `InstallReport`, `ReceivedReport`, `ReportPrefix`, `ReportURL`, `DecodeInstallReport`, `Received`, `Repeats`, `Report*` outcomes |
 | Worker's check | worker | `ReportExpectation`, `WindowStatus.VerifyReport` |
 | Spec fields | staff → custody, worker | `ParseTargetDisk`, `TargetDisk`, `ParseOSImage`, `OSDownloadName` |
-| Keys and secrets | all | `WindowKey`, `ValidWindowKey`, `NewSecret`, `ValidSecret`, `SecretSHA256`, `CanonicalMAC`, `HexHypMAC` |
+| Keys and secrets | all | `WindowKey`, `ValidWindowKey`, `NewSecret`, `ValidSecret`, `SecretSHA256`, `SecretMatches`, `CanonicalMAC`, `HexHypMAC` |
+
+`ReportConfig`, `InstallConfig` and `OpenRequest` print and log the report
+token as `[redacted]` under every `fmt` verb and through `slog`; JSON still
+carries it.
 
 Custody exports `ServiceInstallSerial` and `ServiceInstallImage`, which read
 the target serial and the image from an admitted spec, for the worker.
@@ -162,8 +188,10 @@ The smallest safe option was taken each time.
 6. **`WindowStatus` also names its `operation` and `fence`,** so a worker that
    finds a window can tell whether it is its own.
 7. **An installer status code is required only for `failed`.**
-8. **Serials are 1 to 56 characters of `[A-Za-z0-9._-]`, compared exactly.**
-   56 is what fits the 63-character `targetDisks` limit after `serial:`.
+8. **Serials are 1 to 56 characters of `[A-Za-z0-9._-]`, starting with a
+   letter or digit, compared exactly.** So `.`, `..` and `-x` never reach a
+   path or a command line. 56 is what fits the 63-character `targetDisks`
+   limit after `serial:`.
    Discovery serials are trimmed of padding before comparing; case is not
    folded.
 9. **A RAID member with the serial refuses, and so do two drives with it.**
@@ -185,28 +213,54 @@ The smallest safe option was taken each time.
 15. **The image URL must be https with a path and no user, query or
     fragment.** A mirror for the simulated mode is a different URL with the
     same digest and needs its own installation.
+16. **Every URL the contract checks is lowercase `https://` with no `?` or
+    `#` anywhere in the raw text.** Endpoint URLs (report, status, the
+    command line's config URL) also carry no percent encoding, and their
+    host is a unicast IPv4 address: not broadcast, multicast, loopback or
+    unspecified. A window's source address follows the same rule.
+17. **`bootID` is informational.** `Repeats` compares the system UUID, root
+    disk, image digest and boot mode. An OS whose first `200` was lost and
+    that rebooted before retrying sends a new boot ID; that retry is the
+    same install and answers `repeated`, not a `409` duplicate that would
+    fail a good install.
+18. **A staff install's name must start with its `generateName`.** The API
+    server keeps a fixed name sent beside `generateName`; this check, in the
+    staff installation's admission, refuses that object. Commissioning and
+    power rows are unchanged.
+19. **The proof sees custody's record.** The coordinator hands every kind's
+    proof a copy of the operation whose snapshot, admission time and
+    deadline come from custody's active operation and whose finish time is
+    the moment it accepts the result.
 
-## Open until the worker slice lands
+## Existing site workers
 
-The existing install workers (Redfish network boot and virtual media, the
-local VM site, the simulator) do not read an installation's authority. At a
-lab site that runs one, an admitted staff installation would run that site's
-ordinary install and then end `InvalidEvidence`, because none of them
-returns `firstBoot`. The staging hardware site registers no installation
-worker and answers `UnsupportedKind`. The worker slice must make every
-installation worker other than the HTTPS one refuse a `serviceRequest`
-installation before it sends anything.
+Until the worker slice lands, no site runs a staff installation. Each
+existing installation worker refuses the staff shape in its check, before
+anything is sent:
+
+- Redfish network boot refuses any pinned download, and its target check
+  accepts only the enrolled `disk-0`.
+- The local VM site installs only its own verified image, booted in BIOS
+  mode, so a UEFI-only image is refused.
+- The simulator refuses target disks other than its enrolled ones.
+
+The staging hardware site registers no installation worker and answers
+`UnsupportedKind`. The worker slice adds explicit refusals of a
+`serviceRequest` installation to these workers.
 
 ## Tests
 
 ```sh
-go test ./internal/httpsboot/ -run 'Window|Route|NextScript|ParseTargetDisk|ParseOSImage|InstallConfig|OpenRequest|InstallerStatus|InstallReport|Secrets|CanonicalMAC'
+go test ./internal/httpsboot/
 go test ./internal/custody/ -run 'CheckTargetSerial|CheckServiceInstallationShape|InstallationRowsAndDeclarations|InstallationEvidenceBounds'
 KUBEBUILDER_ASSETS="$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.2 use 1.37.0 -p path)" go test ./internal/custody/ -run TestServiceInstallation
 ```
 
 The envtest run covers admission from `None`, refusal from `Allocation` and
 `Release`, the generated-name rule, the creator and authority pairs, the
-input shape, a Device that is not `Active`, an ambiguous or unknown serial,
-the storage-unknown fallback, each proof mismatch ending `InvalidEvidence`,
-and a provider installation still succeeding on its worker's evidence.
+input shape, a decommissioning Device, an allocation still naming a free
+Device, a fixed name beside `generateName`, an ambiguous or unknown serial,
+the storage-unknown fallback, each proof mismatch ending `InvalidEvidence`
+(including a report stamped before admission or in the future, `{}`, `null`
+and a tampered status snapshot), and a provider installation still
+succeeding on its worker's evidence and failing on `null`.
