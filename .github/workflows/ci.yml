@@ -146,7 +146,7 @@ jobs:
     - run: ./hack/validate-doc-links.sh
     - run: ./hack/multiplane/test-harness.sh
     - run: ./hack/redfish-lab/self-test.sh
-    - run: shellcheck -S warning hack/multiplane/*.sh hack/local-vm/start-libvirt hack/local-vm/site-runtime
+    - run: shellcheck -S warning hack/multiplane/*.sh hack/local-vm/start-libvirt hack/local-vm/site-runtime hack/redfish-lab/self-test.sh
     - run: shellcheck -S warning hack/boot-https/*
     - run: ./hack/boot-https/test-lint-diag-script.sh
     - run: ./hack/boot-https/test-image-build-guards.sh

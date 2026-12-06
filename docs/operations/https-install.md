@@ -18,7 +18,7 @@ and what has been tested.
 | --- | --- |
 | Site worker, its refusals and undo | Built; unit tested with a fake BMC and a fake boot endpoint, including `-race` |
 | Site configuration and per-Device opt-in | Built; unit tested; the hardware site render validates |
-| Boot endpoint window client (slice B) | Not on this branch. A site configured for HTTPS install refuses to start until it is |
+| Boot endpoint window client (slice B) | Merged. The site uses the endpoint's evidence client |
 | Installer (slice C) | Not on this branch |
 | Lab BMC UEFI mode | Built; its self-tests pass in the UEFI image, and `virt-fw-vars --set-boot-uri` was run on Debian's `OVMF_VARS_4M.fd` |
 | Simulated acceptance (`https-install`) | Written; never run end to end. It stops with exit 3 and names what is missing |
@@ -101,6 +101,12 @@ The worker fails when:
 - the report does not match;
 - the deadline passes, 60 minutes for a staff install.
 
+The site and the endpoint clocks must agree. The worker compares the time
+the endpoint stamped on the report with the time the site sent the disk
+power on. An endpoint clock that lags the site's by more than the time the
+installed OS takes to boot and report fails a good install with "the boot
+endpoint took a first-boot report before the installed OS booted".
+
 The site store lives in memory. After a site restart the journal is gone:
 
 - If the handoff already carries this assignment's result, the site adopts
@@ -180,14 +186,13 @@ Before the first install on a server:
 2. Turn Secure Boot off.
 3. Power the server off.
 
-### The window client seam
+### The endpoint client
 
-`cmd/fleet-multiplane/httpsinstall.go` builds the endpoint client in one
-place, `newInstallEndpoint`. It builds the existing evidence client from the
-`FLEET_HTTPS_BOOT_*` settings and uses it once that client implements the
-window API. Slice B adds those methods, and no site change is needed then.
-Until it does, the seam returns an error, and a site configured for HTTPS
-install refuses to start rather than run without one.
+`newInstallEndpoint` in `cmd/fleet-multiplane/httpsinstall.go` builds the
+endpoint's evidence client from the `FLEET_HTTPS_BOOT_*` settings, pinned to
+the boot root and the boot address. An endpoint with installs off answers
+501, which the client maps to `ErrInstallsOff`; the worker refuses the
+install before any effect.
 
 ## Tested offline
 
@@ -277,8 +282,6 @@ required CI.
 
 Before this mode can run, these must exist. None of them is on this branch:
 
-- **Slice B:** the evidence client's window methods and the endpoint's
-  `-installer-dir`, `-installer-digest` and `-max-windows` flags.
 - **Slice C:** `cmd/fleet-install` and `build/installer`.
 - **Hardware-mode cell site.** A `config/multiplane` overlay that runs the
   cell's site in hardware mode, with the lab enrollment, these objects
