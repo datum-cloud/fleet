@@ -11,3 +11,9 @@ export function isPowerRead(url: string, init?: RequestInit) {
 export function isCapacityRead(url: string) {
   return /\/apis\/(provider\.)?metal\.datumapis\.com\//.test(url);
 }
+
+// The Device page's network traffic read: one metrics query per Device.
+// Tests that count inventory reads count it apart.
+export function isTrafficRead(url: string) {
+  return url === '/api/metrics';
+}

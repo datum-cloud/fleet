@@ -13,7 +13,6 @@ ASSIGNMENT = {
     "DEVICE": "sw-test-1",
     "ENDPOINT": "udp://192.0.2.10:161",
     "USERNAME": "reader",
-    "DEVICE_UID": "dev-0001",
     "REMOTE_WRITE": "http://192.0.2.20:9090/api/v1/write",
     "SITE": "site-a",
     "NAMESPACE": "ns-a",
@@ -31,7 +30,8 @@ class RenderTest(unittest.TestCase):
         for name in ("fleet.network.receive.bytes", "fleet.network.transmit.bytes"):
             self.assertIn("column_oids", metrics[name])
             self.assertNotIn("scalar_oids", metrics[name])
-        self.assertEqual(metrics["fleet.network.device.info"]["scalar_oids"], [{"oid": "1.3.6.1.2.1.1.3.0"}])
+        self.assertEqual(sorted(metrics), ["fleet.network.receive.bytes", "fleet.network.transmit.bytes"])
+        self.assertNotIn("processors", out)
 
     def test_rejects_key_mismatch_and_bad_values(self):
         for key in ASSIGNMENT:

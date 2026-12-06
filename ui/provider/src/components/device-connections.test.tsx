@@ -1,5 +1,5 @@
 import { createEvent, fireEvent, render, screen, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, useLocation } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { CableEndpoint, Device, PhysicalComponent, PhysicalRecord } from '../../../shared/fleet-api';
@@ -36,14 +36,19 @@ function Location() {
   return <output data-testid="location">{search}</output>;
 }
 
+// A Device with a network port reads traffic; here the read never answers.
 function show(target: Device, inventory: Inventory, search = '') {
+  vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
   return render(
-    <MemoryRouter initialEntries={[`/inventory${search}`]}>
-      <DeviceConnections device={target} inventory={inventory} href={inventoryHref} />
-      <Location />
-    </MemoryRouter>,
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={[`/inventory${search}`]}>
+        <DeviceConnections device={target} inventory={inventory} href={inventoryHref} />
+        <Location />
+      </MemoryRouter>
+    </QueryClientProvider>,
   );
 }
+afterEach(() => { vi.unstubAllGlobals(); });
 
 const grid = () => screen.getByRole('group', { name: /Port tiles/ });
 const tiles = () => within(grid()).getAllByRole('button').filter(item => item.hasAttribute('data-tile'));
@@ -52,63 +57,71 @@ const card = () => screen.getByRole('dialog');
 const table = () => screen.getByRole('table', { name: /^Components/ });
 const tableRows = () => within(table()).getAllByRole('row').slice(1);
 
-it.each(['denied', 'failure', 'empty', 'retired'] as const)('distinguishes %s in the traffic overview', async scenario => {
-  const target = { ...leaf, metadata: { ...leaf.metadata, uid: 'current' } };
+// The store's range answer: one rate series per interface and direction.
+const rates = (iface: string, direction: 'rx' | 'tx', points: [number, number][]) => ({
+  name: direction, labels: { interface: iface, direction, resource_name: 'leaf-01' }, data: points.map(([timestamp, value]) => ({ timestamp, value: String(value), formattedTime: '' })),
+});
+const metrics = (series: unknown[]) => Response.json({ requestId: 'synthetic', code: 200, path: '/api/metrics', data: { series, timeRange: {} } });
+const request = (call: unknown[]) => JSON.parse((call[1] as RequestInit).body as string);
+
+it.each(['denied', 'failure', 'empty', 'unmapped'] as const)('distinguishes %s in the traffic overview', async scenario => {
   const response = vi.fn(async () => {
     if (scenario === 'denied') return new Response(null, { status: 403 });
     if (scenario === 'failure') throw new Error('internal request details');
-    const result = scenario === 'empty' ? [] : [{ metric: { __name__: 'fleet_network_device_info', device_uid: 'retired' }, values: [[Math.floor(Date.now() / 1000), '1']] }];
-    return Response.json({ data: { status: 'success', data: { resultType: 'matrix', result } } });
+    return metrics(scenario === 'empty' ? [] : [rates('Vlan100', 'rx', [[Math.floor(Date.now() / 1000), 1]]), rates('Vlan100', 'tx', [[Math.floor(Date.now() / 1000), 1]])]);
   });
   vi.stubGlobal('fetch', response);
   const client = new QueryClient();
   try {
-    render(<QueryClientProvider client={client}><MemoryRouter><DeviceConnections device={target} inventory={data(undefined, [target])} href={inventoryHref} /></MemoryRouter></QueryClientProvider>);
+    render(<QueryClientProvider client={client}><MemoryRouter><DeviceConnections device={leaf} inventory={data(undefined, [leaf])} href={inventoryHref} /></MemoryRouter></QueryClientProvider>);
     const overview = within(screen.getByRole('region', { name: 'Device network traffic' }));
-    expect(await overview.findByText({ denied: 'Not available to you', failure: 'Metrics unavailable', empty: 'Not reported', retired: 'Device identity unconfirmed' }[scenario])).toBeInTheDocument();
-    expect(overview.queryByText(/\d ports/)).toBeNull();
+    expect(await overview.findByText({ denied: 'Not available to you', failure: 'Metrics unavailable', empty: 'Not reported', unmapped: 'Not reported' }[scenario])).toBeInTheDocument();
+    expect(overview.queryByRole('img')).toBeNull();
+    expect(within(table()).queryByText(/Not available to you|Metrics unavailable|Not reported|^RX /)).toBeNull();
   } finally { client.clear(); vi.unstubAllGlobals(); }
 });
 
-it('shows scoped staff metrics on the measured component and its port card', async () => {
-  // Importer ids are not interface names; counters match the component name.
+it('shows store rates on the matched components, their port cards and the device total', async () => {
+  // Importer ids are not interface names; series match the component name.
   const ports = [C('interface-templates-407', 'NetworkPort', 'Ethernet1/1'), C('interface-templates-408', 'NetworkPort', 'Ethernet1/2'),
-    C('interface-templates-409', 'NetworkPort', 'Ethernet1/3'), C('interface-templates-410', 'NetworkPort', 'Ethernet1/3')];
-  const target = { ...device('leaf-01', ports), metadata: { ...leaf.metadata, uid: 'synthetic-switch' } };
-  const now = Math.floor(Date.now() / 1000);
-  const series = (family: string, labels: Record<string, string>, values: string[]) => ({
-    metric: { __name__: `fleet_network_${family}`, site: 'example', cluster: 'staging-example', device: 'example-switch', ...labels },
-    values: [[now - 5460, values[0]], [now - 5400, family === 'receive_bytes_total' ? '700' : values[1]], [now - 60, values[0]], [now, values[1]]],
+    C('interface-templates-409', 'NetworkPort', 'Ethernet1/3'), C('interface-templates-410', 'NetworkPort', 'Ethernet1/3'), C('interface-templates-411', 'NetworkPort', 'Ethernet1/4')];
+  const target = device('leaf-01', ports);
+  const fetchMetrics = vi.fn().mockImplementation(async (_url: string, init: RequestInit) => {
+    const { timeRange: { start, end } } = JSON.parse(init.body as string);
+    const at = (values: number[]) => values.map((value, index): [number, number] => [end - 60 * (values.length - 1 - index), value]);
+    const wide = end - start > 3600;
+    return metrics([
+      rates('Ethernet1/1', 'rx', at([wide ? 80 : 8, 8, 8])), rates('Ethernet1/1', 'tx', at([0, 0, 0])),
+      rates('Ethernet1/4', 'rx', at([2, 2, 2])), rates('Ethernet1/4', 'tx', at([1, 1, 1])),
+      // An interface no port names, and a name two ports share: neither is shown or summed.
+      ...['Vlan100', 'Ethernet1/3'].flatMap(name => [rates(name, 'rx', at([90000, 90000, 90000])), rates(name, 'tx', at([90000, 90000, 90000]))]),
+    ]);
   });
-  const fetchMetrics = vi.fn().mockImplementation(async () => Response.json({ data: { status: 'success', data: { resultType: 'matrix', result: [
-    series('receive_bytes_total', { interface: 'Ethernet1/1' }, ['100', '160']),
-    series('transmit_bytes_total', { interface: 'Ethernet1/1' }, ['100', '100']),
-    // An interface no port names, and a name two ports share: neither is shown or summed.
-    ...['Vlan100', 'Ethernet1/3'].flatMap(name => [series('receive_bytes_total', { interface: name }, ['0', '90000']), series('transmit_bytes_total', { interface: name }, ['0', '90000'])]),
-    series('device_info', { device_uid: target.metadata.uid }, ['1', '1']),
-  ] } } }));
   vi.stubGlobal('fetch', fetchMetrics);
   const client = new QueryClient();
   try {
     render(<QueryClientProvider client={client}><MemoryRouter><DeviceConnections device={target} inventory={data(undefined, [target])} href={inventoryHref} /></MemoryRouter></QueryClientProvider>);
-    expect(await within(table()).findByText(/RX 8 b\/s · TX 0 b\/s/)).toBeInTheDocument();
-    expect(within(table()).getAllByText(/^RX /)).toHaveLength(1);
+    expect(await within(table()).findByText('RX 8 b/s · TX 0 b/s')).toBeInTheDocument();
+    expect(within(table()).getByText('RX 2 b/s · TX 1 b/s')).toBeInTheDocument();
+    expect(within(table()).getAllByText(/^RX /)).toHaveLength(2);
     expect(within(table()).queryByText('Not reported')).toBeNull();
-    const overview = within(screen.getByRole('region', { name: 'Device network traffic' }));
-    expect(overview.queryByText(/\d ports/)).toBeNull();
-    expect(overview.getByRole('img', { name: /^Traffic interval rates/ })).toBeInTheDocument();
+    expect(fetchMetrics).toHaveBeenCalledTimes(1);
     expect(fetchMetrics.mock.calls[0][0]).toBe('/api/metrics');
-    expect(JSON.parse(fetchMetrics.mock.calls[0][1].body).query).toContain('resource_namespace="default",resource_name="leaf-01"');
+    const first = request(fetchMetrics.mock.calls[0]);
+    expect(first).toMatchObject({ type: 'chart', step: '60s' });
+    expect(first.timeRange.end - first.timeRange.start).toBe(3600);
+    expect(first.query).toContain('rate(fleet_network_receive_bytes_total{resource_namespace="default",resource_name="leaf-01"}[3m]) * 8');
+    expect(first.query).toContain('rate(fleet_network_transmit_bytes_total{resource_namespace="default",resource_name="leaf-01"}[3m]) * 8');
+    const overview = within(screen.getByRole('region', { name: 'Device network traffic' }));
+    expect(overview.getByRole('img', { name: /^Traffic interval rates, last 60 minutes.*Scale: 10 b\/s each way/ })).toBeInTheDocument();
     const measuredPort = tile(/^Ethernet1\/1:/i);
     fireEvent.click(measuredPort);
     expect(within(card()).getByText(/RX 8 b\/s · TX 0 b\/s/)).toBeInTheDocument();
-    expect(within(card()).getByRole('img', { name: /^Traffic interval rates/ })).toBeInTheDocument();
-    expect(within(card()).queryByText('Verified intervals')).toBeNull();
+    expect(within(card()).getByRole('img', { name: /^Traffic interval rates, last 60 minutes.*Scale: 8 b\/s each way/ })).toBeInTheDocument();
     fireEvent.keyDown(measuredPort, { key: 'Escape' });
     fireEvent.click(tile(/^Ethernet1\/2:/i));
-    expect(within(card()).getByText(/No verified intervals/)).toBeInTheDocument();
+    expect(within(card()).getByText('Traffic history · No traffic in the last 1 h')).toBeInTheDocument();
     expect(within(card()).queryByRole('img', { name: /interval rates/ })).toBeNull();
-    expect(within(card()).queryByText('Verified intervals')).toBeNull();
     fireEvent.keyDown(tile(/^Ethernet1\/2:/i), { key: 'Escape' });
     const shared = within(grid()).getAllByRole('button', { name: /^Ethernet1\/3:/i });
     expect(shared).toHaveLength(2);
@@ -116,18 +129,15 @@ it('shows scoped staff metrics on the measured component and its port card', asy
     expect(within(card()).getByText(/Not reported/)).toBeInTheDocument();
     expect(within(card()).queryByRole('img', { name: /interval rates/ })).toBeNull();
     fireEvent.keyDown(shared[0], { key: 'Escape' });
-    expect(fetchMetrics).toHaveBeenCalledTimes(1);
+    fireEvent.click(measuredPort);
     const picker = overview.getByRole('combobox', { name: 'Time range' });
     expect(picker).toHaveTextContent('1 hour');
-    expect(overview.getByRole('img', { name: /Scale: 8 b\/s each way/ })).toBeInTheDocument();
-    expect(JSON.parse(fetchMetrics.mock.calls[0][1].body).query).toMatch(/\[60m\]$/);
     chooseValue(picker, '120');
-    expect(await overview.findByRole('img', { name: /^Traffic interval rates, last 120 minutes/ })).toBeInTheDocument();
-    expect(JSON.parse(fetchMetrics.mock.calls[1][1].body).query).toMatch(/\[120m\]$/);
-    expect(overview.getByRole('img', { name: /Scale: 80 b\/s each way/ })).toBeInTheDocument();
-    fireEvent.click(measuredPort);
-    expect(within(card()).getByRole('img', { name: /Scale: 8 b\/s each way/ })).toBeInTheDocument();
-    expect(within(card()).queryByText(/80 b\/s/)).toBeNull();
+    expect(await overview.findByRole('img', { name: /^Traffic interval rates, last 120 minutes.*Scale: 82 b\/s each way/ })).toBeInTheDocument();
+    expect(fetchMetrics).toHaveBeenCalledTimes(2);
+    const second = request(fetchMetrics.mock.calls[1]);
+    expect(second.timeRange.end - second.timeRange.start).toBe(7200);
+    expect(within(card()).getByRole('img', { name: /^Traffic interval rates, last 120 minutes.*Scale: 80 b\/s each way/ })).toBeInTheDocument();
   } finally { client.clear(); vi.unstubAllGlobals(); }
 });
 const cells = (row: HTMLElement) => within(row).getAllByRole('cell');
@@ -480,7 +490,7 @@ describe('component table', () => {
   it('lists every component once and every Cable that names the Device, unmatched lane ends last', () => {
     const inventory = data(undefined, [box, peers], records);
     show(box, inventory);
-    expect(headers()).toEqual(['Component', 'Type', 'Face', 'State', 'Connected to', 'Serial']);
+    expect(headers()).toEqual(['Component', 'Type', 'Face', 'State', 'Connected to', 'Serial', 'Port traffic']);
     const rows = tableRows();
     expect(rows.map(row => cells(row)[0].textContent)).toEqual([
       'PSU 1', 'Ethernet 0', 'Breakout 1', 'Serial console', 'Bay 1', 'USB 1', 'ghost',
@@ -512,11 +522,11 @@ describe('component table', () => {
 
   it('adds serial and asset tag columns only when some component records one', () => {
     const first = show(server, data());
-    expect(headers()).toEqual(['Component', 'Type', 'Face', 'State', 'Connected to']);
+    expect(headers()).toEqual(['Component', 'Type', 'Face', 'State', 'Connected to', 'Port traffic']);
     first.unmount();
     const tagged = device('server-01', [server.spec.components![0], { ...server.spec.components![1], assetTag: 'EX-TAG-2' }, ...server.spec.components!.slice(2)]);
     show(tagged, data(undefined, [tagged, leaf]));
-    expect(headers()).toEqual(['Component', 'Type', 'Face', 'State', 'Connected to', 'Asset tag']);
+    expect(headers()).toEqual(['Component', 'Type', 'Face', 'State', 'Connected to', 'Port traffic', 'Asset tag']);
     expect(cells(tableRows()[1]).at(-1)).toHaveTextContent('EX-TAG-2');
   });
 
@@ -532,7 +542,7 @@ describe('component table', () => {
     show(box, data({ Cable: { status: 403 } }, [box, peers], records));
     expect(screen.getByText(/Cable records are unavailable to you/)).toBeInTheDocument();
     expect(screen.getByRole('table', { name: 'Components' })).toBeInTheDocument();
-    expect(headers()).toEqual(['Component', 'Type', 'Face', 'Serial']);
+    expect(headers()).toEqual(['Component', 'Type', 'Face', 'Serial', 'Port traffic']);
     expect(tableRows()).toHaveLength(5);
     expect(screen.queryByText(/No cable recorded|Cable recorded|Unknown/)).toBeNull();
     // The picture still shows the recorded ports, every one unknown.
