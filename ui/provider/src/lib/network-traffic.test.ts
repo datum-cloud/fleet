@@ -49,16 +49,17 @@ describe('reading traffic rates', () => {
 
 describe('port and device traffic', () => {
   it('shows each direction\'s latest rate, and nothing without one', () => {
-    expect(portTraffic(port('Ethernet1/1', [1000, 2500], [0, 8]), 'Ethernet1/1')).toBe('RX 2.5 kb/s · TX 8 b/s');
-    expect(portTraffic(port('Ethernet1/1', [1, 2], [3, 4]), 'Ethernet1/2')).toBeUndefined();
-    expect(portTraffic([rate('Ethernet1/1', 'rx', [[60, 1]])], 'Ethernet1/1')).toBeUndefined();
+    expect(portTraffic(port('Ethernet1/1', [1000, 2500], [0, 8]), 'Ethernet1/1', 120)).toBe('RX 2.5 kb/s · TX 8 b/s');
+    expect(portTraffic(port('Ethernet1/1', [1000, 2500], [0, 8]), 'Ethernet1/1', 421)).toBeUndefined();
+    expect(portTraffic(port('Ethernet1/1', [1, 2], [3, 4]), 'Ethernet1/2', 120)).toBeUndefined();
+    expect(portTraffic([rate('Ethernet1/1', 'rx', [[60, 1]])], 'Ethernet1/1', 120)).toBeUndefined();
   });
   it('matches by interface name exactly', () => {
-    expect(portTraffic(port('ethernet1/1', [1, 2], [3, 4]), 'Ethernet1/1')).toBeUndefined();
+    expect(portTraffic(port('ethernet1/1', [1, 2], [3, 4]), 'Ethernet1/1', 120)).toBeUndefined();
   });
   it('takes the series with the most recent point when several carry one interface and direction', () => {
     const rows = [rate('Ethernet1/1', 'rx', [[60, 1], [180, 9]]), rate('Ethernet1/1', 'rx', [[60, 5], [120, 6]]), rate('Ethernet1/1', 'tx', [[120, 2], [180, 3]])];
-    expect(portTraffic(rows, 'Ethernet1/1')).toBe('RX 9 b/s · TX 3 b/s');
+    expect(portTraffic(rows, 'Ethernet1/1', 180)).toBe('RX 9 b/s · TX 3 b/s');
     expect(portHistory(rows, 'Ethernet1/1')).toEqual([{ start: 120, end: 180, rx: 9, tx: 3 }]);
   });
   it('plots one-minute steps and leaves a gap where a direction is missing', () => {

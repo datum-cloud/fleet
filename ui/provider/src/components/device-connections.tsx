@@ -244,7 +244,7 @@ function DeviceTraffic(props: DeviceProps) {
   const traffic: Traffic = id => {
     if (!series || !props.device.spec.components?.some(component => component.type === 'NetworkPort' && component.id === id)) return undefined;
     const iface = interfaces.get(id);
-    return (iface === undefined ? undefined : portTraffic(series, iface)) ?? 'Not reported';
+    return (iface === undefined ? undefined : portTraffic(series, iface, now)) ?? 'Not reported';
   };
   const aggregate = series && deviceHistory(series, [...interfaces.values()]);
   // One line: the title, why there is no chart when there is none, then the range.

@@ -72,11 +72,11 @@ function pick(series: TrafficSeries[], iface: string, direction: Direction) {
   return chosen;
 }
 
-/** RX and TX from each direction's latest point, or nothing when either is missing. */
-export function portTraffic(series: TrafficSeries[], iface: string): string | undefined {
+/** RX and TX from each direction's latest point, or nothing when either is missing or older than five minutes. */
+export function portTraffic(series: TrafficSeries[], iface: string, now: number): string | undefined {
   const rx = pick(series, iface, 'rx')?.at(-1);
   const tx = pick(series, iface, 'tx')?.at(-1);
-  return rx && tx ? `RX ${formatRate(rx[1])} · TX ${formatRate(tx[1])}` : undefined;
+  return rx && tx && Math.min(rx[0], tx[0]) >= now - 300 ? `RX ${formatRate(rx[1])} · TX ${formatRate(tx[1])}` : undefined;
 }
 
 function samples(rx: Map<number, number>, tx: Map<number, number>): TrafficSample[] {
