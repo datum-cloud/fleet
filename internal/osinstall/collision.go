@@ -1,9 +1,12 @@
 package osinstall
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"path"
 	"regexp"
 	"strings"
 )
@@ -25,6 +28,11 @@ func probeOthers(ctx context.Context, run Runner) ([]probedDevice, error) {
 		}
 		return nil, err
 	}
+	return parseExport(out)
+}
+
+// parseExport parses blkid -o export records.
+func parseExport(out []byte) ([]probedDevice, error) {
 	var devices []probedDevice
 	for _, record := range strings.Split(strings.TrimSpace(string(out)), "\n\n") {
 		if strings.TrimSpace(record) == "" {
@@ -99,11 +107,94 @@ func checkMembers(devices []probedDevice, target disk) error {
 		}
 		for _, key := range []string{"TYPE", "SEC_TYPE"} {
 			if kind := device.Values[key]; isMemberType(kind) {
-				return refuse(CodeDiskMember, fmt.Errorf("%s is a %s; erasing it would damage the volume, array or pool it belongs to", device.Name, kind))
+				return memberRefusal(device.Name, kind)
 			}
 		}
 	}
 	return nil
+}
+
+func memberRefusal(name, kind string) error {
+	return refuse(CodeDiskMember, fmt.Errorf("%s is a %s; erasing it would damage the volume, array or pool it belongs to", name, kind))
+}
+
+// targetDevices is the target and each partition sysfs lists for it.
+func targetDevices(sys fs.FS, target disk) ([]string, error) {
+	entries, err := fs.ReadDir(sys, path.Join("sys/block", target.Name))
+	if err != nil {
+		return nil, err
+	}
+	devices := []string{target.Name}
+	for _, entry := range entries {
+		if entry.IsDir() && ownedBy(target, entry.Name()) {
+			devices = append(devices, entry.Name())
+		}
+	}
+	return devices, nil
+}
+
+// probeSignatures refuses a target whose whole disk or any partition
+// carries a member signature, probing each device by name. blkid's scan of
+// every device skips a whole disk that has partitions, so it never sees
+// metadata kept at the end of such a disk, as md 0.90 and 1.0, Intel and
+// DDF firmware RAID keep it.
+//
+// wipefs lists every signature on a device and fails when it cannot open
+// one. blkid -p exits 2 both for a device with no signature and for one it
+// cannot stat, so its 2 counts as clean only once the device node exists
+// and wipefs has read it. Its 8 means signatures that contradict each
+// other.
+func probeSignatures(ctx context.Context, sys fs.FS, run Runner, target disk) error {
+	devices, err := targetDevices(sys, target)
+	if err != nil {
+		return refuse(CodeSignatureUnreadable, err)
+	}
+	for _, name := range devices {
+		if err := probeDevice(ctx, sys, run, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func probeDevice(ctx context.Context, sys fs.FS, run Runner, name string) error {
+	dev := "/dev/" + name
+	if _, err := fs.Stat(sys, "dev/"+name); err != nil {
+		return refuse(CodeSignatureUnreadable, fmt.Errorf("%s: %w", dev, err))
+	}
+	out, err := run.Run(ctx, "wipefs", "--no-act", "--noheadings", "--output", "TYPE", dev)
+	if err != nil {
+		return refuse(CodeSignatureUnreadable, err)
+	}
+	for _, kind := range strings.Fields(string(out)) {
+		if isMemberType(kind) {
+			return memberRefusal(name, kind)
+		}
+	}
+	out, err = run.Run(ctx, "blkid", "-p", "-o", "export", dev)
+	var exit *ExitError
+	switch {
+	case err == nil:
+		records, err := parseExport(out)
+		if err != nil {
+			return refuse(CodeSignatureUnreadable, err)
+		}
+		if len(records) != 1 || len(records[0].Values) == 0 {
+			return refuse(CodeSignatureUnreadable, fmt.Errorf("blkid -p %s exited 0 with %d records", dev, len(records)))
+		}
+		for _, key := range []string{"TYPE", "SEC_TYPE"} {
+			if kind := records[0].Values[key]; isMemberType(kind) {
+				return memberRefusal(name, kind)
+			}
+		}
+		return nil
+	case errors.As(err, &exit) && exit.Code == 2 && len(bytes.TrimSpace(out)) == 0 && strings.TrimSpace(exit.Stderr) == "":
+		return nil
+	case errors.As(err, &exit) && exit.Code == 8:
+		return refuse(CodeSignatureAmbiguous, fmt.Errorf("%s carries signatures that contradict each other: %w", dev, err))
+	default:
+		return refuse(CodeSignatureUnreadable, fmt.Errorf("blkid -p %s: %w", dev, err))
+	}
 }
 
 // checkCollisions refuses when any other block device carries an

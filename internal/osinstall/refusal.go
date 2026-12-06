@@ -7,29 +7,31 @@ import "errors"
 // before the target disk is written, the second only once writing may have
 // begun. MayHaveWritten tells them apart.
 const (
-	CodeStatusUnreachable = "status-unreachable"
-	CodeTrustMismatch     = "trust-root-mismatch"
-	CodeSystemUUID        = "system-uuid-unreadable"
-	CodeWrongServer       = "system-uuid-mismatch"
-	CodeNotUEFI           = "not-uefi"
-	CodeEFIVars           = "efi-vars-unavailable"
-	CodeDiskProbe         = "disk-probe-failed"
-	CodeDiskAbsent        = "target-disk-absent"
-	CodeDiskAmbiguous     = "target-disk-ambiguous"
-	CodeDiskReadOnly      = "target-disk-read-only"
-	CodeDiskSectorSize    = "target-disk-sector-size"
-	CodeDiskInUse         = "target-disk-in-use"
-	CodeDiskMember        = "target-disk-member"
-	CodeDiskTooSmall      = "target-disk-too-small"
-	CodeDiskChanged       = "target-disk-changed"
-	CodeMemory            = "insufficient-memory"
-	CodeImageSize         = "image-size-unknown"
-	CodeImageTooLarge     = "image-too-large"
-	CodeImageDownload     = "image-download-failed"
-	CodeImageDigest       = "image-digest-mismatch"
-	CodeImageLayout       = "image-layout"
-	CodeFSUUIDCollision   = "fs-uuid-collision"
-	CodePartUUIDCollision = "part-uuid-collision"
+	CodeStatusUnreachable   = "status-unreachable"
+	CodeTrustMismatch       = "trust-root-mismatch"
+	CodeSystemUUID          = "system-uuid-unreadable"
+	CodeWrongServer         = "system-uuid-mismatch"
+	CodeNotUEFI             = "not-uefi"
+	CodeEFIVars             = "efi-vars-unavailable"
+	CodeDiskProbe           = "disk-probe-failed"
+	CodeDiskAbsent          = "target-disk-absent"
+	CodeDiskAmbiguous       = "target-disk-ambiguous"
+	CodeDiskReadOnly        = "target-disk-read-only"
+	CodeDiskSectorSize      = "target-disk-sector-size"
+	CodeDiskInUse           = "target-disk-in-use"
+	CodeDiskMember          = "target-disk-member"
+	CodeSignatureAmbiguous  = "target-signature-ambiguous"
+	CodeSignatureUnreadable = "target-signature-unreadable"
+	CodeDiskTooSmall        = "target-disk-too-small"
+	CodeDiskChanged         = "target-disk-changed"
+	CodeMemory              = "insufficient-memory"
+	CodeImageSize           = "image-size-unknown"
+	CodeImageTooLarge       = "image-too-large"
+	CodeImageDownload       = "image-download-failed"
+	CodeImageDigest         = "image-digest-mismatch"
+	CodeImageLayout         = "image-layout"
+	CodeFSUUIDCollision     = "fs-uuid-collision"
+	CodePartUUIDCollision   = "part-uuid-collision"
 
 	CodeWrite              = "write-failed"
 	CodeReadback           = "readback-mismatch"
@@ -41,6 +43,7 @@ const (
 	// CodeWrittenUnreachable is never posted: the install was written and
 	// disarmed, but the endpoint did not take written.
 	CodeWrittenUnreachable = "written-unreachable"
+	CodeWrittenConflict    = "written-conflict"
 	// CodeInternal is an error that is not a Refusal. It counts as after
 	// the write, since nothing proves otherwise.
 	CodeInternal = "internal"
@@ -49,29 +52,31 @@ const (
 // mayHaveWritten maps every code to whether the target disk may have been
 // written when it is returned.
 var mayHaveWritten = map[string]bool{
-	CodeStatusUnreachable: false,
-	CodeTrustMismatch:     false,
-	CodeSystemUUID:        false,
-	CodeWrongServer:       false,
-	CodeNotUEFI:           false,
-	CodeEFIVars:           false,
-	CodeDiskProbe:         false,
-	CodeDiskAbsent:        false,
-	CodeDiskAmbiguous:     false,
-	CodeDiskReadOnly:      false,
-	CodeDiskSectorSize:    false,
-	CodeDiskInUse:         false,
-	CodeDiskMember:        false,
-	CodeDiskTooSmall:      false,
-	CodeDiskChanged:       false,
-	CodeMemory:            false,
-	CodeImageSize:         false,
-	CodeImageTooLarge:     false,
-	CodeImageDownload:     false,
-	CodeImageDigest:       false,
-	CodeImageLayout:       false,
-	CodeFSUUIDCollision:   false,
-	CodePartUUIDCollision: false,
+	CodeStatusUnreachable:   false,
+	CodeTrustMismatch:       false,
+	CodeSystemUUID:          false,
+	CodeWrongServer:         false,
+	CodeNotUEFI:             false,
+	CodeEFIVars:             false,
+	CodeDiskProbe:           false,
+	CodeDiskAbsent:          false,
+	CodeDiskAmbiguous:       false,
+	CodeDiskReadOnly:        false,
+	CodeDiskSectorSize:      false,
+	CodeDiskInUse:           false,
+	CodeDiskMember:          false,
+	CodeSignatureAmbiguous:  false,
+	CodeSignatureUnreadable: false,
+	CodeDiskTooSmall:        false,
+	CodeDiskChanged:         false,
+	CodeMemory:              false,
+	CodeImageSize:           false,
+	CodeImageTooLarge:       false,
+	CodeImageDownload:       false,
+	CodeImageDigest:         false,
+	CodeImageLayout:         false,
+	CodeFSUUIDCollision:     false,
+	CodePartUUIDCollision:   false,
 
 	CodeWrite:              true,
 	CodeReadback:           true,
@@ -81,6 +86,7 @@ var mayHaveWritten = map[string]bool{
 	CodeBootEntry:          true,
 	CodeUnmount:            true,
 	CodeWrittenUnreachable: true,
+	CodeWrittenConflict:    true,
 	CodeInternal:           true,
 }
 

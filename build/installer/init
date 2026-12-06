@@ -35,13 +35,14 @@ for pass in 1 2 3; do
   $bb xargs -r modprobe -abq < /run/modaliases || echo "fleet-install: some drivers failed to load (pass $pass)"
   $bb sleep 1
 done
-# Wait, at most 30 seconds, until the NVMe namespaces stop appearing for
-# three seconds, so fleet-install sees every disk on its first look.
+# Wait, at most 30 seconds, until at least one NVMe namespace is present
+# and none has appeared for three seconds, so fleet-install sees every disk
+# on its first look. With none present it waits the full 30 seconds.
 last=-1 steady=0
 for _ in $($bb seq 1 30); do
   count=$($bb ls -d /sys/block/nvme* 2>/dev/null | $bb wc -l)
   if [ "$count" = "$last" ]; then steady=$((steady + 1)); else steady=0 last=$count; fi
-  [ "$steady" -ge 3 ] && break
+  [ "$count" -gt 0 ] && [ "$steady" -ge 3 ] && break
   $bb sleep 1
 done
 echo "fleet-install: NVMe namespaces: $($bb ls /sys/block | $bb grep '^nvme' | $bb tr '\n' ' ')"

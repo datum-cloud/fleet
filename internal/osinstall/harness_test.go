@@ -110,6 +110,9 @@ func buildImage(t *testing.T) []byte {
 	t.Helper()
 	const sectors = 16384
 	image := make([]byte, sectors*sectorBytes)
+	for i := 34 * sectorBytes; i < len(image); i++ {
+		image[i] = byte(0xa5 ^ i/sectorBytes)
+	}
 	image[510], image[511] = 0x55, 0xaa
 	entries := make([]byte, 128*128)
 	entry := func(n int, kind, unique string, first, last uint64) {
@@ -247,10 +250,19 @@ type fakeRunner struct {
 	lsblk     map[string]string
 	lsblkFunc func(path string) (string, bool)
 	blkid     string
+	probe     map[string]probeAnswer
+	wipefs    map[string]string
 	efi       efiFake
 	failOn    string
 	fail      func(call []string) bool
 	efiCreate string
+}
+
+// probeAnswer is what blkid -p prints for one device and its exit code.
+type probeAnswer struct {
+	out    string
+	code   int
+	stderr string
 }
 
 type efiFake struct {
@@ -273,7 +285,19 @@ func (r *fakeRunner) Run(_ context.Context, name string, args ...string) ([]byte
 			return nil, &ExitError{Name: name, Code: 32}
 		}
 		return []byte(out), nil
+	case "wipefs":
+		return []byte(r.wipefs[args[len(args)-1]]), nil
 	case "blkid":
+		if args[0] == "-p" {
+			answer, ok := r.probe[args[len(args)-1]]
+			if !ok {
+				answer.code = 2
+			}
+			if answer.code != 0 {
+				return []byte(answer.out), &ExitError{Name: name, Code: answer.code, Stderr: answer.stderr}
+			}
+			return []byte(answer.out), nil
+		}
 		if r.blkid == "" {
 			return nil, &ExitError{Name: name, Code: 2}
 		}
@@ -351,6 +375,7 @@ func nvme(fsys fstest.MapFS, name, serial string, sectors int64, logical int) {
 	fsys[dir+"/queue/logical_block_size"] = &fstest.MapFile{Data: []byte(strconv.Itoa(logical) + "\n")}
 	fsys[dir+"/ro"] = &fstest.MapFile{Data: []byte("0\n")}
 	fsys[dir+"/dev"] = &fstest.MapFile{Data: []byte("259:" + name + "\n")}
+	fsys["dev/"+name] = &fstest.MapFile{}
 }
 
 // fixture is one install against fakes: an endpoint, an image mirror, a
@@ -359,6 +384,7 @@ type fixture struct {
 	imageGzip     bool
 	runErr        string
 	statusAnswers []int
+	window        *windowModel
 	t             *testing.T
 	endpoint      pki
 	mirror        pki
@@ -429,6 +455,14 @@ func newFixture(t *testing.T) *fixture {
 	f.runner.blkid = "DEVNAME=/dev/nvme1n1p1\nUUID=3f1c0e8e-1111-2222-3333-444455556666\nTYPE=xfs\nPARTUUID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n\n" +
 		"DEVNAME=/dev/nvme1n1\nPTUUID=11111111-2222-3333-4444-555555555555\nPTTYPE=gpt\n\n" +
 		"DEVNAME=/dev/nvme0n1p1\nUUID=" + rootFSUUID + "\nTYPE=ext4\nPARTUUID=" + rootGUID + "\n"
+	f.runner.probe = map[string]probeAnswer{
+		"/dev/nvme0n1":   {out: "DEVNAME=/dev/nvme0n1\nPTUUID=0f0e0d0c-1111-2222-3333-444455556666\nPTTYPE=gpt\n"},
+		"/dev/nvme0n1p1": {out: "DEVNAME=/dev/nvme0n1p1\nUUID=" + rootFSUUID + "\nTYPE=ext4\nUSAGE=filesystem\nPART_ENTRY_NUMBER=1\n"},
+	}
+	f.runner.wipefs = map[string]string{
+		"/dev/nvme0n1":   "gpt\ngpt\nPMBR\n",
+		"/dev/nvme0n1p1": "ext4\n",
+	}
 	f.host = &fakeHost{target: &memTarget{data: make([]byte, diskBytes), dev: "259:nvme0n1"}}
 	f.target = t.TempDir()
 	if err := os.MkdirAll(filepath.Join(f.target, "etc"), 0o755); err != nil {
@@ -470,6 +504,10 @@ func (f *fixture) serveEndpoint(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.statuses = append(f.statuses, status)
+		if f.window != nil {
+			f.window.answer(w, status)
+			return
+		}
 		if len(f.statusAnswers) > 0 {
 			code := f.statusAnswers[0]
 			f.statusAnswers = f.statusAnswers[1:]
@@ -569,4 +607,47 @@ func (f *fixture) assertFailed(err error, code string) {
 	if fmt.Sprint(f.statuses) != fmt.Sprint(want) {
 		f.t.Fatalf("statuses %v; want %v", f.statuses, want)
 	}
+}
+
+// windowModel answers status posts the way the endpoint's install window
+// does: written and failed are final, an identical repeat of one is 204,
+// any other post is 409, and every post is 409 once the installed OS has
+// reported.
+type windowModel struct {
+	state    httpsboot.InstallerStatus
+	reported bool
+	// before runs on each post before it is answered.
+	before func(*windowModel, httpsboot.InstallerStatus)
+	// dropWritten records the first written post, then closes the
+	// connection without answering it.
+	dropWritten bool
+	answers     []int
+}
+
+func (m *windowModel) answer(w http.ResponseWriter, status httpsboot.InstallerStatus) {
+	if m.before != nil {
+		m.before(m, status)
+	}
+	final := m.state.State == httpsboot.InstallerWritten || m.state.State == httpsboot.InstallerFailed
+	code := http.StatusNoContent
+	switch {
+	case m.reported:
+		code = http.StatusConflict
+	case final && status == m.state:
+	case final:
+		code = http.StatusConflict
+	default:
+		m.state = status
+	}
+	m.answers = append(m.answers, code)
+	if m.dropWritten && status.State == httpsboot.InstallerWritten {
+		m.dropWritten = false
+		m.answers[len(m.answers)-1] = 0
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			conn.Close()
+		}
+		return
+	}
+	w.WriteHeader(code)
 }

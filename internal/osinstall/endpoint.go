@@ -142,10 +142,10 @@ var (
 )
 
 // errStatusRefused is a status the endpoint refused for good: a 4xx other
-// than 408 or 429. A 409 means it holds a different status for the
-// window; an identical repeat of a status it took is answered 2xx, so a
-// retry after a lost response never sees one.
+// than 408 or 429.
 var errStatusRefused = errors.New("the endpoint refused the status")
+
+var errStatusConflict = errors.New("the endpoint holds a final state or an accepted report")
 
 // postStatus posts the installer's state under policy. It retries only
 // when no answer arrived or the endpoint answered 408, 429 or 5xx.
@@ -172,6 +172,8 @@ func (in *Installer) postStatus(ctx context.Context, client *http.Client, config
 			switch {
 			case code >= 200 && code < 300:
 				return nil
+			case code == http.StatusConflict:
+				return fmt.Errorf("%w: %w: %s", errStatusRefused, errStatusConflict, response.Status)
 			case code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests:
 				return fmt.Errorf("%w: %s", errStatusRefused, response.Status)
 			}

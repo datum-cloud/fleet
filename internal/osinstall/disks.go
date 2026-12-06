@@ -166,14 +166,17 @@ func validateInactiveDisk(ctx context.Context, run Runner, target disk) error {
 	return nil
 }
 
-// checkTarget selects the target and refuses one that is in use or smaller
-// than minBytes.
+// checkTarget selects the target and refuses one that is in use, carries a
+// member signature, or is smaller than minBytes.
 func checkTarget(ctx context.Context, sys fs.FS, run Runner, serial string, minBytes int64) (disk, error) {
 	target, err := selectTarget(sys, serial)
 	if err != nil {
 		return disk{}, err
 	}
 	if err := validateInactiveDisk(ctx, run, target); err != nil {
+		return disk{}, err
+	}
+	if err := probeSignatures(ctx, sys, run, target); err != nil {
 		return disk{}, err
 	}
 	if target.SizeBytes < minBytes {
