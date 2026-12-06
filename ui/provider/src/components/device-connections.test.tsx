@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { CableEndpoint, Device, PhysicalComponent, PhysicalRecord } from '../../../shared/fleet-api';
 import { toInventory, type Inventory } from '../inventory';
 import { DeviceConnections } from './device-connections';
+import { chooseValue } from '../test/field-select';
 import { inventoryHref } from './inventory-location';
 import { PhysicalInventory } from './physical-inventory';
 import { fixturePhysicalClaims, fixturePhysicalDevices, fixturePhysicalRecords } from '../lib/fixtures';
@@ -51,14 +52,32 @@ const card = () => screen.getByRole('dialog');
 const table = () => screen.getByRole('table', { name: /^Components/ });
 const tableRows = () => within(table()).getAllByRole('row').slice(1);
 
+it.each(['denied', 'failure', 'empty', 'retired'] as const)('distinguishes %s in the traffic overview', async scenario => {
+  const target = { ...leaf, metadata: { ...leaf.metadata, uid: 'current' } };
+  const response = vi.fn(async () => {
+    if (scenario === 'denied') return new Response(null, { status: 403 });
+    if (scenario === 'failure') throw new Error('internal request details');
+    const result = scenario === 'empty' ? [] : [{ metric: { __name__: 'fleet_network_device_info', device_uid: 'retired' }, values: [[Math.floor(Date.now() / 1000), '1']] }];
+    return Response.json({ data: { status: 'success', data: { resultType: 'matrix', result } } });
+  });
+  vi.stubGlobal('fetch', response);
+  const client = new QueryClient();
+  try {
+    render(<QueryClientProvider client={client}><MemoryRouter><DeviceConnections device={target} inventory={data(undefined, [target])} href={inventoryHref} /></MemoryRouter></QueryClientProvider>);
+    const overview = within(screen.getByRole('region', { name: 'Device network traffic' }));
+    expect(await overview.findByText({ denied: 'Not available to you', failure: 'Metrics unavailable', empty: 'Not reported', retired: 'Device identity unconfirmed' }[scenario])).toBeInTheDocument();
+    expect(overview.queryByText(/ports verified/)).toBeNull();
+  } finally { client.clear(); vi.unstubAllGlobals(); }
+});
+
 it('shows scoped staff metrics on the measured component and its port card', async () => {
   const target = { ...leaf, metadata: { ...leaf.metadata, uid: 'synthetic-switch' } };
   const now = Math.floor(Date.now() / 1000);
   const series = (family: string, labels: Record<string, string>, values: string[]) => ({
     metric: { __name__: `fleet_network_${family}`, site: 'example', cluster: 'staging-example', device: 'example-switch', ...labels },
-    values: [[now - 60, values[0]], [now, values[1]]],
+    values: [[now - 5460, values[0]], [now - 5400, family === 'receive_bytes_total' ? '700' : values[1]], [now - 60, values[0]], [now, values[1]]],
   });
-  const fetchMetrics = vi.fn().mockResolvedValue(Response.json({ data: { status: 'success', data: { resultType: 'matrix', result: [
+  const fetchMetrics = vi.fn().mockImplementation(async () => Response.json({ data: { status: 'success', data: { resultType: 'matrix', result: [
     series('receive_bytes_total', { component_id: 'swp1' }, ['100', '160']),
     series('transmit_bytes_total', { component_id: 'swp1' }, ['100', '100']),
     series('device_info', { device_uid: target.metadata.uid }, ['1', '1']),
@@ -69,10 +88,36 @@ it('shows scoped staff metrics on the measured component and its port card', asy
     render(<QueryClientProvider client={client}><MemoryRouter><DeviceConnections device={target} inventory={data(undefined, [target])} href={inventoryHref} /></MemoryRouter></QueryClientProvider>);
     expect(await within(table()).findByText(/RX 8 b\/s · TX 0 b\/s/)).toBeInTheDocument();
     expect(within(table()).getByText('Not reported')).toBeInTheDocument();
+    const overview = within(screen.getByRole('region', { name: 'Device network traffic' }));
+    expect(overview.getByText(/1 of 2 network ports verified · Partial coverage/)).toBeInTheDocument();
+    expect(overview.getByRole('img', { name: /^RX interval rates/ })).toBeInTheDocument();
+    expect(overview.getByRole('img', { name: /^TX interval rates/ })).toBeInTheDocument();
     expect(fetchMetrics.mock.calls[0][0]).toBe('/api/metrics');
     expect(JSON.parse(fetchMetrics.mock.calls[0][1].body).query).toContain('resource_namespace="default",resource_name="leaf-01"');
-    fireEvent.click(tile(/swp1/i));
+    const measuredPort = tile(/^swp1:/i);
+    fireEvent.click(measuredPort);
     expect(within(card()).getByText(/RX 8 b\/s · TX 0 b\/s/)).toBeInTheDocument();
+    expect(within(card()).getByRole('img', { name: /^RX interval rates/ })).toBeInTheDocument();
+    expect(within(card()).getByRole('img', { name: /^TX interval rates/ })).toBeInTheDocument();
+    fireEvent.click(within(card()).getByText('Verified intervals'));
+    expect(within(card()).getByText(/\d\d:\d\d:\d\d–\d\d:\d\d:\d\d: RX 8 b\/s, TX 0 b\/s/)).toBeVisible();
+    fireEvent.keyDown(measuredPort, { key: 'Escape' });
+    fireEvent.click(tile(/^swp2:/i));
+    expect(within(card()).getByText(/No verified intervals/)).toBeInTheDocument();
+    expect(within(card()).queryByRole('img', { name: /interval rates/ })).toBeNull();
+    expect(within(card()).queryByText('Verified intervals')).toBeNull();
+    expect(fetchMetrics).toHaveBeenCalledTimes(1);
+    const picker = overview.getByRole('combobox', { name: 'Time range' });
+    expect(picker).toHaveTextContent('1 hour');
+    expect(overview.getByText('RX · peak 8 b/s')).toBeInTheDocument();
+    expect(JSON.parse(fetchMetrics.mock.calls[0][1].body).query).toMatch(/\[60m\]$/);
+    chooseValue(picker, '120');
+    expect(await overview.findByRole('img', { name: /^RX interval rates, last 120 minutes/ })).toBeInTheDocument();
+    expect(JSON.parse(fetchMetrics.mock.calls[1][1].body).query).toMatch(/\[120m\]$/);
+    expect(overview.getByText('RX · peak 80 b/s')).toBeInTheDocument();
+    fireEvent.click(measuredPort);
+    expect(within(card()).getByText('RX · peak 8 b/s')).toBeInTheDocument();
+    expect(within(card()).queryByText(/80 b\/s/)).toBeNull();
   } finally { client.clear(); vi.unstubAllGlobals(); }
 });
 const cells = (row: HTMLElement) => within(row).getAllByRole('cell');

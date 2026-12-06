@@ -4,8 +4,19 @@ const identity = 'fleet_network_device_info';
 
 type Series = { metric: Record<string, string>; values: [number, string][] };
 
-export async function readTraffic(namespace: string, name: string, signal: AbortSignal): Promise<Series[]> {
-  const query = `{__name__=~"${receive}|${transmit}|${identity}",resource_namespace=${JSON.stringify(namespace)},resource_name=${JSON.stringify(name)}}[10m]`;
+export const trafficMinutes = [10, 30, 60, 120] as const;
+export type TrafficMinutes = typeof trafficMinutes[number];
+
+export function recentPortSeries(series: Series[], now: number) {
+  return series.map(row => ({ ...row, values: row.values.filter(([time]) => time >= now - 600) })).filter(row => row.values.length);
+}
+
+export function trafficWindow(series: Series[], now: number, minutes: TrafficMinutes) {
+  return series.map(row => ({ ...row, values: row.values.filter(([time]) => time >= now - minutes * 60 && time <= now) })).filter(row => row.values.length);
+}
+
+export async function readTraffic(namespace: string, name: string, signal: AbortSignal, minutes: TrafficMinutes = 10): Promise<Series[]> {
+  const query = `{__name__=~"${receive}|${transmit}|${identity}",resource_namespace=${JSON.stringify(namespace)},resource_name=${JSON.stringify(name)}}[${minutes}m]`;
   const response = await fetch('/api/metrics', { method: 'POST', credentials: 'same-origin', signal,
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'instant', query }) });
   if (!response.ok) throw new Error(response.status === 403 ? 'Not available to you' : 'Metrics unavailable');
@@ -15,30 +26,31 @@ export async function readTraffic(namespace: string, name: string, signal: Abort
   return payload.data.result;
 }
 
-function formatRate(bits: number) {
+export function formatRate(bits: number) {
   const units = ['b/s', 'kb/s', 'Mb/s', 'Gb/s', 'Tb/s'];
   const scale = Math.min(units.length - 1, Math.floor(Math.log10(Math.max(1, bits)) / 3));
   return `${Number((bits / 1000 ** scale).toFixed(1))} ${units[scale]}`;
 }
 
-export function portTraffic(series: Series[], uid: string, port: string, now: number): string {
+function reading(series: Series[], uid: string, port: string, now: number) {
   const counters = series.filter(entry => entry.metric.component_id === port && [receive, transmit].includes(entry.metric.__name__));
   if (!counters.length) return 'Not reported';
   const sources = series.filter(entry => entry.metric.__name__ === identity);
   if (sources.length !== 1 || sources[0].metric.device_uid !== uid) return 'Device identity unconfirmed';
   const info = sources[0];
-  const verified = new Set(info.values.filter(([, value]) => value === '1').map(([time]) => time));
-  const rates: string[] = [];
+  const verified = new Map<number, boolean>();
+  for (const [time, value] of info.values) verified.set(time, value === '1' && verified.get(time) !== false);
+  const rates: number[] = [];
   let oldest = now;
   for (const family of [receive, transmit]) {
     const matches = counters.filter(entry => entry.metric.__name__ === family);
     if (matches.length > 1) return 'Multiple sources';
     if (!matches.length) return 'Incomplete reading';
     const entry = matches[0];
-    if (!entry.metric.cluster || !entry.metric.site || ['cluster', 'site', 'device'].some(key => entry.metric[key] !== info.metric[key])) return 'Device identity unconfirmed';
+    if (['cluster', 'site', 'device'].some(key => !entry.metric[key] || entry.metric[key] !== info.metric[key])) return 'Device identity unconfirmed';
     const points = entry.values;
     const last = points.at(-1)?.[0];
-    if (last == null || last > now || !verified.has(last)) return 'Device identity unconfirmed';
+    if (last == null || last > now || !verified.get(last)) return 'Device identity unconfirmed';
     if (now - last > 300) return 'Stale reading';
     const window = points.filter(([time]) => time >= last - 300);
     if (window.length < 2) return 'Waiting for samples';
@@ -47,7 +59,7 @@ export function portTraffic(series: Series[], uid: string, port: string, now: nu
     let previousTime = -Infinity;
     for (const [time, raw] of window) {
       const value = Number(raw);
-      if (!verified.has(time) || time < previousTime || !raw.trim() || !Number.isFinite(value) || value < 0) return 'Incomplete reading';
+      if (!verified.get(time) || time < previousTime || !raw.trim() || !Number.isFinite(value) || value < 0) return 'Incomplete reading';
       if (time === previousTime) {
         if (value !== previous) return 'Incomplete reading';
         continue;
@@ -57,8 +69,64 @@ export function portTraffic(series: Series[], uid: string, port: string, now: nu
       previousTime = time;
     }
     if (last === window[0][0]) return 'Waiting for samples';
-    rates.push(formatRate(8 * bytes / (last - window[0][0])));
+    const rate = 8 * bytes / (last - window[0][0]);
+    if (!Number.isFinite(rate)) return 'Incomplete reading';
+    rates.push(rate);
     oldest = Math.min(oldest, last);
   }
-  return `RX ${rates[0]} · TX ${rates[1]} · ${Math.floor(now - oldest)}s ago`;
+  return { rx: rates[0], tx: rates[1], oldest };
+}
+
+export function portTraffic(series: Series[], uid: string, port: string, now: number): string {
+  const result = reading(series, uid, port, now);
+  return typeof result === 'string' ? result : `RX ${formatRate(result.rx)} · TX ${formatRate(result.tx)} · ${Math.floor(now - result.oldest)}s ago`;
+}
+
+export function portHistory(series: Series[], uid: string, port: string, now: number, minutes: TrafficMinutes = 10) {
+  const rows = series.filter(row => row.metric.__name__ === identity || row.metric.component_id === port);
+  if (rows.some(row => row.values.some(([time], index) => index > 0 && time < row.values[index - 1][0]))) return [];
+  const boundaries = new Set<number>();
+  const indexed = rows.map(row => {
+    const byTime = new Map<number, Series['values']>();
+    for (const point of row.values) {
+      const time = point[0];
+      if (time < now - minutes * 60 || time > now) continue;
+      boundaries.add(time);
+      const bucket = byTime.get(time);
+      if (bucket) bucket.push(point); else byTime.set(time, [point]);
+    }
+    return { metric: row.metric, byTime };
+  });
+  const times = [...boundaries].sort((left, right) => left - right);
+  return times.flatMap((end, index) => {
+    const start = times[index - 1];
+    if (start === undefined || end - start > 120) return [];
+    const interval = indexed.map(({ metric, byTime }) => ({ metric, values: [...(byTime.get(start) ?? []), ...(byTime.get(end) ?? [])] }));
+    const result = reading(interval, uid, port, end);
+    return typeof result === 'string' ? [] : [{ start, end, rx: result.rx, tx: result.tx }];
+  });
+}
+
+export function deviceHistory(series: Series[], uid: string, ports: string[], now: number, minutes: TrafficMinutes = 10) {
+  const recorded = new Set(ports);
+  const windowed = trafficWindow(series, now, minutes);
+  const reporting = new Set(windowed.filter(row => recorded.has(row.metric.component_id) && [receive, transmit].includes(row.metric.__name__)).map(row => row.metric.component_id));
+  const identities = windowed.filter(row => row.metric.__name__ === identity);
+  const identityUnconfirmed = (identities.length > 0 || reporting.size > 0) && (identities.length !== 1 || identities[0].metric.device_uid !== uid);
+  let verified = 0;
+  const totals = new Map<string, { start: number; end: number; rx: number; tx: number; count: number }>();
+  for (const port of reporting) {
+    const intervals = portHistory(windowed, uid, port, now, minutes);
+    if (intervals.length) verified++;
+    for (const interval of intervals) {
+      const key = `${interval.start}/${interval.end}`;
+      const sum = totals.get(key) ?? { start: interval.start, end: interval.end, rx: 0, tx: 0, count: 0 };
+      sum.rx += interval.rx;
+      sum.tx += interval.tx;
+      sum.count++;
+      totals.set(key, sum);
+    }
+  }
+  const samples = [...totals.values()].filter(sum => sum.count === reporting.size && Number.isFinite(sum.rx) && Number.isFinite(sum.tx)).sort((left, right) => left.start - right.start);
+  return { samples, verified, reporting: reporting.size, recorded: recorded.size, identityUnconfirmed };
 }
