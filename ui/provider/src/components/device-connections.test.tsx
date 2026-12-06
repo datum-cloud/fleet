@@ -74,9 +74,9 @@ it('shows scoped staff metrics on the measured component and its port card', asy
   const now = Math.floor(Date.now() / 1000);
   const series = (family: string, labels: Record<string, string>, values: string[]) => ({
     metric: { __name__: `fleet_network_${family}`, site: 'example', cluster: 'staging-example', device: 'example-switch', ...labels },
-    values: [[now - 60, values[0]], [now, values[1]]],
+    values: [[now - 5460, values[0]], [now - 5400, family === 'receive_bytes_total' ? '700' : values[1]], [now - 60, values[0]], [now, values[1]]],
   });
-  const fetchMetrics = vi.fn().mockResolvedValue(Response.json({ data: { status: 'success', data: { resultType: 'matrix', result: [
+  const fetchMetrics = vi.fn().mockImplementation(async () => Response.json({ data: { status: 'success', data: { resultType: 'matrix', result: [
     series('receive_bytes_total', { component_id: 'swp1' }, ['100', '160']),
     series('transmit_bytes_total', { component_id: 'swp1' }, ['100', '100']),
     series('device_info', { device_uid: target.metadata.uid }, ['1', '1']),
@@ -106,6 +106,17 @@ it('shows scoped staff metrics on the measured component and its port card', asy
     expect(within(card()).queryByRole('img', { name: /interval rates/ })).toBeNull();
     expect(within(card()).queryByText('Verified intervals')).toBeNull();
     expect(fetchMetrics).toHaveBeenCalledTimes(1);
+    const picker = overview.getByRole('combobox', { name: 'Time range' });
+    expect(picker).toHaveValue('60');
+    expect(overview.getByText('RX · peak 8 b/s')).toBeInTheDocument();
+    expect(JSON.parse(fetchMetrics.mock.calls[0][1].body).query).toMatch(/\[60m\]$/);
+    fireEvent.change(picker, { target: { value: '120' } });
+    expect(await overview.findByRole('img', { name: /^RX interval rates, last 120 minutes/ })).toBeInTheDocument();
+    expect(JSON.parse(fetchMetrics.mock.calls[1][1].body).query).toMatch(/\[120m\]$/);
+    expect(overview.getByText('RX · peak 80 b/s')).toBeInTheDocument();
+    fireEvent.click(measuredPort);
+    expect(within(card()).getByText('RX · peak 8 b/s')).toBeInTheDocument();
+    expect(within(card()).queryByText(/80 b\/s/)).toBeNull();
   } finally { client.clear(); vi.unstubAllGlobals(); }
 });
 const cells = (row: HTMLElement) => within(row).getAllByRole('cell');

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deviceHistory, portHistory, portTraffic } from './network-traffic';
+import { deviceHistory, portHistory, portTraffic, recentPortSeries } from './network-traffic';
 
 function series(name: string, labels: Record<string, string>, first: string, last: string) {
   return { metric: { __name__: name, site: 'example', cluster: 'example', device: 'switch', ...labels }, values: [[100, first], [160, last]] as [number, string][] };
@@ -11,6 +11,10 @@ const info = series('fleet_network_device_info', { device_uid: 'example-uid' }, 
 const read = (rows: typeof rx[], time = 165) => portTraffic(rows, 'example-uid', 'port-a', time);
 
 describe('switch port traffic', () => {
+  it('retains future observations so recent port summaries fail closed', () => {
+    const rows = [rx, tx, info].map(row => ({ ...row, values: [...row.values, [220, row.values[1][1]]] as typeof rx.values }));
+    expect(read(recentPortSeries(rows, 165))).toBe('Device identity unconfirmed');
+  });
   it('sums only aligned verified rates from recorded ports, exposing partial coverage', () => {
     const other = [rx, tx].map(row => ({ ...row, metric: { ...row.metric, component_id: 'port-b' } }));
     const rows = [rx, tx, info, ...other];

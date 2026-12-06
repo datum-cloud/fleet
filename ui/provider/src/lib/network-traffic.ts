@@ -4,8 +4,19 @@ const identity = 'fleet_network_device_info';
 
 type Series = { metric: Record<string, string>; values: [number, string][] };
 
-export async function readTraffic(namespace: string, name: string, signal: AbortSignal): Promise<Series[]> {
-  const query = `{__name__=~"${receive}|${transmit}|${identity}",resource_namespace=${JSON.stringify(namespace)},resource_name=${JSON.stringify(name)}}[10m]`;
+export const trafficMinutes = [10, 30, 60, 120] as const;
+export type TrafficMinutes = typeof trafficMinutes[number];
+
+export function recentPortSeries(series: Series[], now: number) {
+  return series.map(row => ({ ...row, values: row.values.filter(([time]) => time >= now - 600) })).filter(row => row.values.length);
+}
+
+export function trafficWindow(series: Series[], now: number, minutes: TrafficMinutes) {
+  return series.map(row => ({ ...row, values: row.values.filter(([time]) => time >= now - minutes * 60 && time <= now) })).filter(row => row.values.length);
+}
+
+export async function readTraffic(namespace: string, name: string, signal: AbortSignal, minutes: TrafficMinutes = 10): Promise<Series[]> {
+  const query = `{__name__=~"${receive}|${transmit}|${identity}",resource_namespace=${JSON.stringify(namespace)},resource_name=${JSON.stringify(name)}}[${minutes}m]`;
   const response = await fetch('/api/metrics', { method: 'POST', credentials: 'same-origin', signal,
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'instant', query }) });
   if (!response.ok) throw new Error(response.status === 403 ? 'Not available to you' : 'Metrics unavailable');
@@ -71,29 +82,41 @@ export function portTraffic(series: Series[], uid: string, port: string, now: nu
   return typeof result === 'string' ? result : `RX ${formatRate(result.rx)} · TX ${formatRate(result.tx)} · ${Math.floor(now - result.oldest)}s ago`;
 }
 
-export function portHistory(series: Series[], uid: string, port: string, now: number) {
+export function portHistory(series: Series[], uid: string, port: string, now: number, minutes: TrafficMinutes = 10) {
   const rows = series.filter(row => row.metric.__name__ === identity || row.metric.component_id === port);
   if (rows.some(row => row.values.some(([time], index) => index > 0 && time < row.values[index - 1][0]))) return [];
-  const times = [...new Set(rows.flatMap(row => row.values.map(([time]) => time)))].filter(time => time >= now - 600 && time <= now).sort((left, right) => left - right);
+  const boundaries = new Set<number>();
+  const indexed = rows.map(row => {
+    const byTime = new Map<number, Series['values']>();
+    for (const point of row.values) {
+      const time = point[0];
+      if (time < now - minutes * 60 || time > now) continue;
+      boundaries.add(time);
+      const bucket = byTime.get(time);
+      if (bucket) bucket.push(point); else byTime.set(time, [point]);
+    }
+    return { metric: row.metric, byTime };
+  });
+  const times = [...boundaries].sort((left, right) => left - right);
   return times.flatMap((end, index) => {
     const start = times[index - 1];
     if (start === undefined || end - start > 120) return [];
-    const interval = rows.map(row => ({ ...row, values: row.values.filter(([time]) => time === start || time === end) }));
+    const interval = indexed.map(({ metric, byTime }) => ({ metric, values: [...(byTime.get(start) ?? []), ...(byTime.get(end) ?? [])] }));
     const result = reading(interval, uid, port, end);
     return typeof result === 'string' ? [] : [{ start, end, rx: result.rx, tx: result.tx }];
   });
 }
 
-export function deviceHistory(series: Series[], uid: string, ports: string[], now: number) {
+export function deviceHistory(series: Series[], uid: string, ports: string[], now: number, minutes: TrafficMinutes = 10) {
   const recorded = new Set(ports);
-  const windowed = series.map(row => ({ ...row, values: row.values.filter(([time]) => time >= now - 600 && time <= now) })).filter(row => row.values.length);
+  const windowed = trafficWindow(series, now, minutes);
   const reporting = new Set(windowed.filter(row => recorded.has(row.metric.component_id) && [receive, transmit].includes(row.metric.__name__)).map(row => row.metric.component_id));
   const identities = windowed.filter(row => row.metric.__name__ === identity);
   const identityUnconfirmed = (identities.length > 0 || reporting.size > 0) && (identities.length !== 1 || identities[0].metric.device_uid !== uid);
   let verified = 0;
   const totals = new Map<string, { start: number; end: number; rx: number; tx: number; count: number }>();
   for (const port of reporting) {
-    const intervals = portHistory(windowed, uid, port, now);
+    const intervals = portHistory(windowed, uid, port, now, minutes);
     if (intervals.length) verified++;
     for (const interval of intervals) {
       const key = `${interval.start}/${interval.end}`;
