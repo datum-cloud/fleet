@@ -1,8 +1,10 @@
-// fleet-boot-https serves one pinned, non-installing UEFI loader to firmware
-// over HTTPS on an IP-literal boot address, and its delivery records to the
-// site worker over an authenticated in-cluster listener. It has no HTTP
-// listener and refuses to start unless the loader has its pinned digest and
-// the serving certificate chains to the root built into that loader.
+// fleet-boot-https serves one pinned UEFI loader to firmware over HTTPS on
+// an IP-literal boot address, and its delivery records to the site worker
+// over an authenticated listener. With -installer-digest it also serves the
+// install windows the worker opens. It has no HTTP listener and refuses to
+// start unless the loader has its pinned digest, the installer files match
+// theirs, and the serving certificate chains to the root built into that
+// loader.
 package main
 
 import (
@@ -18,6 +20,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -44,6 +47,8 @@ func main() {
 
 type config struct {
 	loader, digest, root, address, allow, evidenceAllow, cert, key, listen, evidenceListen, tokenFile, healthFile string
+	installerDir, installerDigest                                                                                 string
+	maxWindows                                                                                                    int
 	healthEvery                                                                                                   time.Duration
 }
 
@@ -62,6 +67,9 @@ func parseFlags(args []string) (config, error) {
 	fs.StringVar(&c.evidenceListen, "evidence-listen", ":9443", "evidence listener")
 	fs.StringVar(&c.tokenFile, "evidence-token-file", "/run/boot-evidence/token", "evidence bearer token file")
 	fs.StringVar(&c.healthFile, "health-file", "/run/health/state", "where the serving certificate's health is written for the probe")
+	fs.StringVar(&c.installerDir, "installer-dir", "/boot/installer", "the directory holding the installer's vmlinuz, installer.cpio.gz and SHA256SUMS")
+	fs.StringVar(&c.installerDigest, "installer-digest", "", "the installer SHA256SUMS's pinned digest, sha256:<hex>; installs are off without it")
+	fs.IntVar(&c.maxWindows, "max-windows", httpsboot.DefaultMaxWindows, "the most install windows open at once")
 	fs.DurationVar(&c.healthEvery, "health-interval", 10*time.Second, "how often the serving certificate is re-checked")
 	if err := fs.Parse(args); err != nil {
 		return c, err
@@ -118,7 +126,18 @@ func run(args []string, stdout io.Writer) error {
 		return errors.New("the evidence token is unreadable")
 	}
 	encoder := &lockedEncoder{encoder: json.NewEncoder(stdout)}
-	server, err := httpsboot.NewServer(loader, c.digest, allowed, nil, func(d httpsboot.Delivery) { encoder.Encode(d) })
+	var options []httpsboot.Option
+	if c.installerDigest != "" {
+		installer, err := httpsboot.LoadInstaller(c.installerDir, c.installerDigest)
+		if err != nil {
+			return err
+		}
+		options = append(options, httpsboot.WithInstalls(httpsboot.InstallOptions{BootAddress: address, RootPEM: root, Installer: installer, MaxWindows: c.maxWindows,
+			Event: func(event map[string]string) { encoder.Encode(event) }}))
+	} else if c.maxWindows != httpsboot.DefaultMaxWindows {
+		return errors.New("-max-windows needs -installer-digest")
+	}
+	server, err := httpsboot.NewServer(loader, c.digest, allowed, nil, func(d httpsboot.Delivery) { encoder.Encode(d) }, options...)
 	if err != nil {
 		return err
 	}
@@ -160,7 +179,12 @@ func run(args []string, stdout io.Writer) error {
 		bootListener.Close()
 		return err
 	}
-	encoder.Encode(map[string]string{"event": "serving", "loaderSHA256": c.digest, "rootSHA256": fingerprint, "bootAddress": address.String(), "instance": server.Snapshot().Instance, "notAfter": health.NotAfter.UTC().Format(time.RFC3339)})
+	serving := map[string]string{"event": "serving", "loaderSHA256": c.digest, "rootSHA256": fingerprint, "bootAddress": address.String(), "instance": server.Instance(), "notAfter": health.NotAfter.UTC().Format(time.RFC3339)}
+	if c.installerDigest != "" {
+		serving["installerSHA256SUMS"] = c.installerDigest
+		serving["maxWindows"] = strconv.Itoa(c.maxWindows)
+	}
+	encoder.Encode(serving)
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	errs := make(chan error, 3)
