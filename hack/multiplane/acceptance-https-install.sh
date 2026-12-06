@@ -83,4 +83,5 @@ for negative in $negatives; do
   hi "$negative" 4800
 done
 bash hack/https-install-lab/endpoint.sh stop "$state"
+hi evidence 300
 echo "https-install: passed"

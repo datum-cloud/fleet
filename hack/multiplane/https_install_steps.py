@@ -39,10 +39,12 @@ Written against the frozen contract (docs/development/https-install-contract.md)
 and never yet executed end to end; docs/operations/https-install.md says what
 ran.
 """
+import datetime
 import hashlib
 import json
 import os
 import pathlib
+import re
 import ssl
 import subprocess
 import sys
@@ -398,9 +400,74 @@ def neg_endpoint_restart(s):
     reset(s, 'ForceOff')
 
 
+NEGATIVES = ('neg-already-on', 'neg-not-enrolled', 'neg-firmware-trust', 'neg-wrong-uuid', 'neg-site-restart', 'neg-endpoint-restart')
+
+
+def stamp(value):
+    """An RFC 3339 time, its fraction cut to the microseconds Python reads."""
+    return datetime.datetime.fromisoformat(re.sub(r'(\.\d{6})\d+', r'\1', value).replace('Z', '+00:00'))
+
+
+def timeline(s, name):
+    """When the positive install crossed each step, from the operation's own
+    journal and the endpoint's request log captured right after verify."""
+    o = json.loads(provider(s, 'get', 'deviceinstallation', name, '-o', 'json').stdout)
+    steps = {st['name'].split()[0]: stamp(st['completedAt']) for st in o['status']['evidence']['steps']}
+    seen = {}
+    log = s / 'evidence' / 'https-install-positive' / 'endpoint.log'
+    statuses = []
+    for line in log.read_text().splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        route = e.get('route')
+        if route == 'install-status':
+            statuses.append(stamp(e['at']))
+        elif route in ('loader', 'install-config', 'report') and route not in seen:
+            seen[route] = stamp(e['at'])
+    if len(statuses) < 2 or not all(k in seen for k in ('loader', 'install-config', 'report')):
+        rf.die('the endpoint log does not show the positive install\'s loader, config, two statuses and report')
+    marks = [('window open', steps['install-window']), ('power on', steps['install-power-on']), ('loader fetched', seen['loader']),
+             ('installer started', statuses[0]), ('written', statuses[1]), ('override restored', steps['install-restore']),
+             ('disk boot', steps['disk-power-on']), ('report received', seen['report']), ('report verified', steps['install-report-verified'])]
+    start = marks[0][1]
+    return [{'step': label, 'at': at.isoformat(), 'secondsFromWindowOpen': round((at - start).total_seconds(), 1)} for label, at in marks]
+
+
+def evidence(s):
+    """Check every outcome the run recorded and write the allowlisted
+    summary that teardown requires."""
+    positive = json.loads((lab(s) / 'install.json').read_text())
+    if positive['phase'] != 'Succeeded':
+        rf.die('the positive install did not succeed')
+    negatives = {}
+    for label in NEGATIVES:
+        path = lab(s) / ('%s.json' % label)
+        if not path.exists():
+            rf.die('%s has no recorded outcome' % label)
+        got = json.loads(path.read_text())
+        if got['phase'] == 'Succeeded' or (label != 'neg-site-restart' and got['phase'] != 'Failed'):
+            rf.die('%s ended %s' % (label, got['phase']))
+        negatives[label] = {k: got.get(k) for k in ('phase', 'reason', 'patches', 'resets', 'arms')}
+    steps = timeline(s, positive['name'])
+    record = {'observedAt': rf.now(), 'device': DEVICE, 'positive': {k: positive[k] for k in ('phase', 'reason', 'firstBoot')}, 'timeline': steps, 'negatives': negatives}
+    rf.write(s / 'evidence' / 'https-install.json', record)
+    rf.write(s / 'evidence' / 'summary.json', {
+        'schemaVersion': 3, 'acceptance': 'evidence-verified', 'suite': 'https-install', 'observedAt': rf.now(), 'prefix': (s / 'prefix').read_text().strip(),
+        'qualification': {'nativeMiloProjectAPIs': True, 'siteProcessExecution': True, 'redfish': 'DMTF Redfish Interface Emulator 1.2.2 + lab-only adapter',
+                          'uefiHttpsBoot': True, 'firstBootReport': True, 'physicalHardware': False, 'physicalBMC': False,
+                          'vendorRedfishQualified': False, 'productionAuthority': False},
+        'scenarios': {'httpsInstall': 'https-install.json'}})
+    for m in steps:
+        print('evidence: %-18s +%6.1fs' % (m['step'], m['secondsFromWindowOpen']))
+    print('evidence: positive Succeeded; %s' % ', '.join('%s %s' % (k, v['phase']) for k, v in negatives.items()))
+
+
 STEPS = {'bridge': bridge, 'preflight': preflight, 'enroll-root': enroll_root, 'baseline': baseline, 'install': install, 'verify': verify,
          'neg-already-on': neg_already_on, 'neg-not-enrolled': neg_not_enrolled, 'neg-firmware-trust': neg_firmware_trust,
-         'neg-wrong-uuid': neg_wrong_uuid, 'neg-site-restart': neg_site_restart, 'neg-endpoint-restart': neg_endpoint_restart}
+         'neg-wrong-uuid': neg_wrong_uuid, 'neg-site-restart': neg_site_restart, 'neg-endpoint-restart': neg_endpoint_restart,
+         'evidence': evidence}
 
 
 def main():
