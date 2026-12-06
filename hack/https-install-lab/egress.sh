@@ -4,9 +4,11 @@
 # address, resolving with the bridge's DNS forwarder, over TCP 443 through
 # the bridge's NAT. Plain HTTP to the mirror, HTTPS to private addresses
 # and, when the mirror is pinned, HTTPS to any other public address must
-# all be dropped. A throwaway network namespace stands in for the target;
-# nothing else changes. The output, with the admitted addresses, goes to
-# the run's evidence.
+# all be dropped. DNS is not filtered: the bridge forwarder answers every
+# name cluster DNS answers, Service names included, but a target cannot
+# connect to the addresses they resolve to. A throwaway network namespace
+# stands in for the target; nothing else changes. The output, with the
+# admitted addresses, goes to the run's evidence.
 #   egress.sh STATE URL
 set -euo pipefail
 # shellcheck source=hack/https-install-lab/common.sh
@@ -51,8 +53,9 @@ in_runtime sh -u -c '
     fi
   }
   refused "plain HTTP to the mirror (TCP 80)" "http://$ip/"
-  refused "HTTPS to a private address, the cluster API Service" -k https://10.96.0.1/
-  refused "HTTPS to the cluster DNS Service" -k https://10.96.0.10/
+  refused "HTTPS to a private address: the cluster API Service" -k https://10.96.0.1/
+  refused "HTTPS to a private address: the cluster DNS Service" -k https://10.96.0.10/
+  echo "egress: not filtered: DNS through the bridge forwarder, which resolves cluster Service names too"
   grep -q "public443" /var/lib/fleet-lab/image-egress 2>/dev/null || refused "HTTPS to a public address that is not the mirror" -k https://1.1.1.1/
   [ "$failed" = 0 ] && exit 0
   echo "egress: the bridge does not hold the image-only egress it should" >&2

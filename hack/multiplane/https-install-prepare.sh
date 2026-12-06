@@ -51,11 +51,14 @@ echo "prepare: installer $(cat "$lab/installer/installer-digest") trusts the lab
 host_key=$(ssh-keygen -l -E sha256 -f "$lab/ssh/id.pub" | awk '{print $2}')
 
 python3 - "$state/redfish/fixture-enrollment.json" "$device" "$serial" <<'PY'
-import json, pathlib, sys
+import hashlib, json, pathlib, sys
 path, device, serial = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 enrollment = json.loads(path.read_text())
 target = enrollment[device]
-target['diskSerials'] = [serial] * len(target['disks'])
+# Every other disk keeps the serial fixture discovery derives for it
+# (internal/site/fixture.Drives), so no two disks share a serial.
+target['diskSerials'] = [serial] + ['SIM-%02d-%s' % (i, hashlib.sha256((device + '/' + d).encode()).hexdigest()[:12].upper())
+                                    for i, d in enumerate(target['disks']) if i]
 path.write_text(json.dumps(enrollment, indent=2, sort_keys=True) + '\n')
 PY
 echo "prepare: fixture discovery reports $device's target disk as $serial"
@@ -89,6 +92,6 @@ apply configmap fleet-site-https-boot-root --from-file=root.pem="$lab/pki/root.p
 image_url=${FLEET_HTTPS_INSTALL_IMAGE_URL:-$(sed -n 's/^url=//p' build/installer/debian-image.pin)}
 apply configmap fleet-lab-image-egress \
   --from-literal=FLEET_LAB_IMAGE_EGRESS_URL="$image_url" \
-  --from-literal=FLEET_LAB_IMAGE_EGRESS="${FLEET_LAB_IMAGE_EGRESS:-pinned}"
-echo "prepare: lab targets may reach the image mirror for $image_url over TCP 443 (${FLEET_LAB_IMAGE_EGRESS:-pinned})"
+  --from-literal=FLEET_LAB_IMAGE_EGRESS="${FLEET_LAB_IMAGE_EGRESS:-public443}"
+echo "prepare: lab targets may reach the image mirror for $image_url over TCP 443 (${FLEET_LAB_IMAGE_EGRESS:-public443})"
 echo "prepare: hardware enrollment, target A's BMC credential, the install settings and the evidence token created in the cell for $cell_name"

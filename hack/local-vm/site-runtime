@@ -2,25 +2,18 @@
 # VM runtime for the Kubernetes site: libvirtd only. Workers reach it through
 # the socket directory shared on the site volume; nothing listens on TCP.
 set -eu
-accel=${FLEET_LOCAL_VM_ACCEL:-}
-case "$accel" in
- tcg) ;;
- kvm) [ -c /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ] || { echo 'KVM device unavailable; no automatic software fallback' >&2; exit 1; } ;;
- *) echo 'site runtime requires FLEET_LOCAL_VM_ACCEL=tcg or kvm' >&2; exit 1 ;;
-esac
-boot_ip=${FLEET_BOOT_IP:?boot Service ClusterIP required}
-case "$boot_ip" in *[!0-9.]*|'') echo 'invalid boot Service IP' >&2; exit 1 ;; esac
-sock=/run/fleet-libvirt
 # The https-install acceptance: its installer downloads the pinned OS image
 # from the public mirror itself, as on a real server. With
 # FLEET_LAB_IMAGE_EGRESS_URL set, lab targets may open TCP 443 to that
-# mirror and nothing else off the bridge. pinned (the default) admits only
-# the addresses every host in the URL's redirect chain resolves to now,
-# logged to $egress_log; public443 admits TCP 443 to any public address, for
-# a mirror whose CDN answers differently from one lookup to the next. They
-# resolve names through the bridge's own DNS forwarder, which the LOCAL
-# rule below already admits.
-egress_log=/var/lib/fleet-lab/image-egress
+# mirror and nothing else off the bridge. public443 (the default) admits TCP
+# 443 to any public address and drops every private, shared, loopback,
+# link-local and multicast range first: the mirror's redirector picks a
+# backend per request, so no address list resolved once holds for every
+# download. pinned admits only the addresses every host in the URL's
+# redirect chain resolves to now. Both log what they admit to $egress_log.
+# Targets resolve names through the bridge's own DNS forwarder, which the
+# LOCAL rule below already admits.
+egress_log=${FLEET_LAB_IMAGE_EGRESS_LOG:-/var/lib/fleet-lab/image-egress}
 private_ranges='0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/3'
 public_ipv4() {
  echo "$1" | awk -F. 'NF != 4 { exit 1 } { for (i = 1; i <= 4; i++) if ($i !~ /^[0-9]+$/ || $i > 255) exit 1
@@ -38,7 +31,7 @@ lab_image_egress() {
  case "$url" in https://*) ;; *) echo 'FLEET_LAB_IMAGE_EGRESS_URL must be https' >&2; exit 1 ;; esac
  mkdir -p "$(dirname "$egress_log")"
  : > "$egress_log"
- case "${FLEET_LAB_IMAGE_EGRESS:-pinned}" in
+ case "${FLEET_LAB_IMAGE_EGRESS:-public443}" in
   public443)
    for r in $private_ranges; do iptables -t mangle -A FLEET-PXE -d "$r" -j DROP; done
    iptables -t mangle -A FLEET-PXE -p tcp --dport 443 -j RETURN
@@ -66,6 +59,17 @@ lab_image_egress() {
   *) echo 'FLEET_LAB_IMAGE_EGRESS must be pinned or public443' >&2; exit 1 ;;
  esac
 }
+# Tests source this file for the functions above and stop here.
+[ -z "${FLEET_SITE_RUNTIME_FUNCTIONS_ONLY:-}" ] || return 0
+accel=${FLEET_LOCAL_VM_ACCEL:-}
+case "$accel" in
+ tcg) ;;
+ kvm) [ -c /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ] || { echo 'KVM device unavailable; no automatic software fallback' >&2; exit 1; } ;;
+ *) echo 'site runtime requires FLEET_LOCAL_VM_ACCEL=tcg or kvm' >&2; exit 1 ;;
+esac
+boot_ip=${FLEET_BOOT_IP:?boot Service ClusterIP required}
+case "$boot_ip" in *[!0-9.]*|'') echo 'invalid boot Service IP' >&2; exit 1 ;; esac
+sock=/run/fleet-libvirt
 mkdir -p "$sock" /run/libvirt /var/lib/libvirt/images /var/log/libvirt/qemu
 # A previous runtime Pod's socket is stale; libvirtd recreates it.
 rm -f "$sock"/libvirt-sock "$sock"/libvirt-sock-ro "$sock"/libvirt-admin-sock
