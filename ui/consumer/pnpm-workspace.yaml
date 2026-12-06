@@ -26,7 +26,7 @@ permissions:
 # Carried over from package.json's npm overrides.
 overrides:
   '@module-federation/dts-plugin>adm-zip': 0.6.1
-  '@module-federation/dts-plugin>undici': 7.30.3
+  '@module-federation/dts-plugin>undici': 7.30.5
   # 6.3.1, which @babel/core pulls in, was published without provenance after
   # earlier semver releases had it, so trustPolicy rejects it. 6.3.2 has it.
   semver@6: ^6.3.2
