@@ -101,20 +101,12 @@ func checkEvidenceToken(path string) error {
 	return nil
 }
 
-// newInstallEndpoint is where the boot endpoint's window client plugs in:
-// the evidence client, pinned to the boot root and the boot address and
-// authenticated by the token file. It serves the install only once that
-// client also opens, reads and closes install windows; until then a site
-// configured for the install refuses to start.
+// newInstallEndpoint builds the boot endpoint's evidence client, pinned to
+// the boot root and the boot address and authenticated by the token file.
 var newInstallEndpoint = func(origin string, identity netip.Addr, rootPEM []byte, tokenFile string) (redfishwork.InstallEndpoint, error) {
 	client, err := httpsboot.NewEvidenceClient(origin, identity, rootPEM, tokenFile, 15*time.Second)
 	if err != nil {
 		return nil, err
 	}
-	var candidate any = client
-	endpoint, ok := candidate.(redfishwork.InstallEndpoint)
-	if !ok {
-		return nil, errors.New("this build's boot endpoint client cannot open install windows, so the site cannot serve the HTTPS install")
-	}
-	return endpoint, nil
+	return client, nil
 }

@@ -522,7 +522,7 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 		message = "the boot endpoint refused the site's token or address for the install window"
 	case errors.Is(err, httpsboot.ErrWindowInvalid):
 		message = "the boot endpoint found the install window request invalid"
-	case installsOff(err):
+	case errors.Is(err, httpsboot.ErrInstallsOff):
 		message = "the boot endpoint serves no install windows"
 	default:
 		return window, false, unproven("the install window was requested and its outcome is unknown", err)
@@ -539,21 +539,6 @@ type openError struct{ err error }
 
 func (e openError) Error() string { return e.err.Error() }
 func (e openError) Unwrap() error { return e.err }
-
-// errInstallsOffText is the boot endpoint client's error for an endpoint
-// with installs off, which answers 501 to a window open before any effect.
-const errInstallsOffText = "httpsboot: the endpoint serves no install windows"
-
-func installsOff(err error) bool {
-	switch wrapped := err.(type) {
-	case nil:
-		return false
-	case interface{ Unwrap() []error }:
-		return slices.ContainsFunc(wrapped.Unwrap(), installsOff)
-	default:
-		return err.Error() == errInstallsOffText || installsOff(errors.Unwrap(err))
-	}
-}
 
 // install arms the one-time HTTPS boot, powers the server on into the
 // installer, waits for the disk written and the server off, restores the
@@ -700,8 +685,9 @@ type installPowerPayload struct {
 
 // powerOn confirms the window, sends one power on and reads it back for up
 // to powerOnObserve. After a lost response it is observed, never sent again:
-// power not off, a consumed override or a delivery from the window shows the
-// boot began.
+// power reported On, or for the installer a consumed override or a delivery
+// from the window, shows the boot began. An empty or Unknown power state
+// proves nothing.
 func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string, plan installPlan, window installWindow, restored redfish.BootSettings) error {
 	connection := conn(work)
 	payload := installPowerPayload{SentAt: k.now().UTC(), BootNext: restored.BootNext, BootOrder: restored.BootOrder}
@@ -716,7 +702,7 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 		return err
 	}
 	began := func(power redfish.Power) bool {
-		return power.State != "Off" || (name == stepInstallPowerOn && power.OverrideEnabled != "Once")
+		return power.State == "On" || (name == stepInstallPowerOn && power.OverrideEnabled != "Once")
 	}
 	err := work.Step(ctx, site.Step{Name: name, Payload: payload,
 		Send: func(ctx context.Context) error {
@@ -747,7 +733,7 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 			if err != nil {
 				return false, err
 			}
-			if power.State != "Off" {
+			if power.State == "On" {
 				return true, nil
 			}
 			status, found, err := k.Endpoint.Window(ctx, plan.key)

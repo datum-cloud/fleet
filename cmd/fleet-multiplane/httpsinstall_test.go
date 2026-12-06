@@ -107,10 +107,10 @@ func TestHardwareHTTPSInstallConfig(t *testing.T) {
 		t.Fatalf("no HTTPS environment = %+v, %v", install, err)
 	}
 	good := installEnv(t)
-	// This build's evidence client opens no install windows, so a site
-	// configured for the install refuses to start.
-	if install, err := hardwareHTTPSInstall(lookup(good)); install != nil || err == nil || !strings.Contains(err.Error(), "cannot open install windows") {
-		t.Fatalf("without the window client = %+v, %v", install, err)
+	if install, err := hardwareHTTPSInstall(lookup(good)); err != nil || install == nil {
+		t.Fatalf("with the evidence client = %+v, %v", install, err)
+	} else if _, ok := install.Endpoint.(*httpsboot.EvidenceClient); !ok {
+		t.Fatalf("the site's endpoint is %T, not the evidence client", install.Endpoint)
 	}
 	withWindowClient(t)
 	install, err := hardwareHTTPSInstall(lookup(good))
