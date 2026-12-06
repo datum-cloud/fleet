@@ -12,7 +12,7 @@ const read = (rows: typeof rx[], time = 165) => portTraffic(rows, 'example-uid',
 
 describe('switch port traffic', () => {
   it('plots verified interval rates, counting repeated observations once and handling resets', () => {
-    const history = (rows: typeof rx[]) => portHistory(rows, 'example-uid', 'port-a', 165);
+    const history = (rows: Parameters<typeof portHistory>[0]) => portHistory(rows, 'example-uid', 'port-a', 165);
     expect(history([{ ...rx, values: rx.values.flatMap(point => [point, point]) }, tx, info])).toEqual([{ start: 100, end: 160, rx: 160, tx: 0 }]);
     expect(history([rx, tx, { ...info, metric: { ...info.metric, device_uid: 'old' } }])).toEqual([]);
     expect(history([rx, { ...tx, values: [tx.values[1]] }, info])).toEqual([]);
