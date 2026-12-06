@@ -339,14 +339,21 @@ def neg_wrong_uuid(s):
             lambda: reset(s, 'ForceOff'), sent_nothing=False)
 
 
-def await_step(s, step, timeout=900):
+def fences(s):
+    return {op.get('fence') for op in rf.installs(s, pending_ok=True)}
+
+
+def await_step(s, step, earlier, timeout=900):
+    """Wait until an installation the site journaled after earlier, a set
+    of fences, reaches step. An earlier install's journal already holds
+    every step, so it must not count."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         for op in rf.installs(s, pending_ok=True):
-            if rf.done(op, step):
+            if op.get('fence') not in earlier and rf.done(op, step):
                 return op
         time.sleep(5)
-    rf.die('no installation journaled %s within %ds' % (step, timeout))
+    rf.die('no new installation journaled %s within %ds' % (step, timeout))
 
 
 def restart_site(s):
@@ -360,13 +367,13 @@ def restart_site(s):
         rf.die('neg-site-restart: found %d site containers, not one' % len(ids))
     node = (s / 'prefix').read_text().strip() + '-cell-control-plane'
     subprocess.run(['docker', 'exec', node, 'crictl', 'stop', ids[0]], check=True, timeout=120, stdout=subprocess.DEVNULL)
-    print('neg-site-restart: stopped the site container; the kubelet restarts it')
+    print('neg-site-restart: stopped the site container; the kubelet restarts it', flush=True)
 
 
 def neg_site_restart(s):
-    before, mark = disks(s), len(rf.audit(s))
+    before, mark, earlier = disks(s), len(rf.audit(s)), fences(s)
     name = staff_install(s, 'neg-site-restart')
-    await_step(s, 'install-power-on')
+    await_step(s, 'install-power-on', earlier)
     restart_site(s)
     o = await_end(s, name, 75 * 60)
     entries = rf.audit(s)[mark:]
@@ -379,8 +386,9 @@ def neg_site_restart(s):
 
 
 def neg_endpoint_restart(s):
+    earlier = fences(s)
     name = staff_install(s, 'neg-endpoint-restart')
-    await_step(s, 'install-power-on')
+    await_step(s, 'install-power-on', earlier)
     subprocess.run(['bash', 'hack/https-install-lab/endpoint.sh', 'restart', str(s)], check=True, timeout=300)
     o = await_end(s, name, 75 * 60)
     rf.write(lab(s) / 'neg-endpoint-restart.json', summary(o))
