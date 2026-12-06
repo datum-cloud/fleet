@@ -75,20 +75,21 @@ type Device struct {
 }
 
 type DeviceSpec struct {
-	DeviceTypeRef       *LocalReference      `json:"deviceTypeRef,omitempty"`
-	ReportedPlacement   *ReportedPlacement   `json:"reportedPlacement,omitempty"`
-	DisplayName         string               `json:"displayName,omitempty"`
-	ModelShape          *ModelShape          `json:"modelShape,omitempty"`
-	AssetTag            string               `json:"assetTag,omitempty"`
-	ProviderHostRef     *ExternalReference   `json:"providerHostRef,omitempty"`
-	Components          []Component          `json:"components,omitempty"`
-	InternalMappings    []InternalMapping    `json:"internalMappings,omitempty"`
-	ServiceAssociations []ServiceAssociation `json:"serviceAssociations,omitempty"`
-	TopologyAuthority   string               `json:"topologyAuthority,omitempty"`
-	ClaimRef            LocalReference       `json:"claimRef"`
-	Identity            DeviceIdentity       `json:"identity"`
-	BMC                 *BMC                 `json:"bmc,omitempty"`
-	Interfaces          []Interface          `json:"interfaces,omitempty"`
+	DeviceTypeRef         *LocalReference      `json:"deviceTypeRef,omitempty"`
+	ReportedPlacement     *ReportedPlacement   `json:"reportedPlacement,omitempty"`
+	DisplayName           string               `json:"displayName,omitempty"`
+	ModelShape            *ModelShape          `json:"modelShape,omitempty"`
+	AssetTag              string               `json:"assetTag,omitempty"`
+	ProviderHostRef       *ExternalReference   `json:"providerHostRef,omitempty"`
+	Components            []Component          `json:"components,omitempty"`
+	NetworkTelemetryPorts []string             `json:"networkTelemetryPorts,omitempty"`
+	InternalMappings      []InternalMapping    `json:"internalMappings,omitempty"`
+	ServiceAssociations   []ServiceAssociation `json:"serviceAssociations,omitempty"`
+	TopologyAuthority     string               `json:"topologyAuthority,omitempty"`
+	ClaimRef              LocalReference       `json:"claimRef"`
+	Identity              DeviceIdentity       `json:"identity"`
+	BMC                   *BMC                 `json:"bmc,omitempty"`
+	Interfaces            []Interface          `json:"interfaces,omitempty"`
 	// UnmappedMACAddresses are MACs detected on the asset that the registrar
 	// could not attribute to a named interface.
 	UnmappedMACAddresses []string `json:"unmappedMACAddresses,omitempty"`
