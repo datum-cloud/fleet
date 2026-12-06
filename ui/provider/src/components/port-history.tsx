@@ -17,5 +17,11 @@ export function PortHistory({ samples, now }: { samples: ReturnType<typeof portH
       </svg>
     </div>)}
     <div className="flex justify-between"><span>10 min ago</span><span>Now</span></div>
+    <details><summary>Verified intervals</summary>
+      <p>Times are UTC. Unlisted periods have no verified rate.</p>
+      <ul>{samples.map(sample => <li key={sample.end}>
+        {new Date(sample.start * 1000).toISOString().slice(11, 19)}–{new Date(sample.end * 1000).toISOString().slice(11, 19)}: RX {formatRate(sample.rx)}, TX {formatRate(sample.tx)}
+      </li>)}</ul>
+    </details>
   </figure>;
 }
