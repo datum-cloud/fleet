@@ -180,7 +180,7 @@ func DeviceInstallationKind() Kind {
 		Check: func(ctx context.Context, admission *Admission) *Refusal {
 			installation := admission.Operation.(*ops.DeviceInstallation)
 			if serviceInstallation(installation) {
-				if refusal := checkServiceInstallation(admission); refusal != nil {
+				if refusal := checkServiceInstallation(ctx, admission); refusal != nil {
 					return refusal
 				}
 			}
