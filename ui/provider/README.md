@@ -589,8 +589,8 @@ explicitly synthetic identities and no verified state (see [Fixture mode](#fixtu
   bundled, so its peer packages are runtime dependencies here.
 - Both network traffic views bundle datum-ui's `chart` entry and its Recharts
   peer together. The remote ships its own chart dimensions and tooltip styles;
-  colors come from the portal theme. Both directions use the same numeric
-  time and rate domains. Step lines end at verified interval boundaries:
+  colors come from the portal theme. Both directions share one chart on the
+  same rate scale: receive above zero, transmit mirrored below. Step lines end at verified interval boundaries:
   missing periods stay blank, while a verified zero stays on the baseline.
 - Responses from staff-portal's `/api/internal` proxy are wrapped in an
   envelope; `proxyFetch` returns its `data`.

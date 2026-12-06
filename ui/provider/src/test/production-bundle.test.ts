@@ -129,7 +129,7 @@ describe('federated page CSS', () => {
     }
     expect(await cssOf('MachineOfferingList')).toMatch(/\.fleet-offering-actions > button \{[^}]*min-height:36px; min-width:36px/);
     const inventoryCss = await cssOf('DeviceInventoryList');
-    expect(inventoryCss).toMatch(/\.inventory-traffic-chart \{[^}]*height:132px; aspect-ratio:auto/);
+    expect(inventoryCss).toMatch(/\.inventory-traffic-chart \{[^}]*height:168px; aspect-ratio:auto/);
     expect(inventoryCss).toMatch(/\.inventory-traffic-tooltip \{[^}]*background:var\(--popover\)/);
   }, 240_000);
 
