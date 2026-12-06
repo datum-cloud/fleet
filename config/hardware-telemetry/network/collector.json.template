@@ -10,6 +10,11 @@
       "auth_password": "${env:PORT_AUTH}",
       "privacy_type": "AES",
       "privacy_password": "${env:PORT_PRIV}",
+      "attributes": {
+        "interface": {
+          "oid": "1.3.6.1.2.1.31.1.1.1.1"
+        }
+      },
       "metrics": {
         "fleet.network.receive.bytes": {
           "unit": "By",
@@ -18,9 +23,14 @@
             "aggregation": "cumulative",
             "monotonic": true
           },
-          "scalar_oids": [
+          "column_oids": [
             {
-              "oid": "1.3.6.1.2.1.31.1.1.1.6.@@IFINDEX@@"
+              "oid": "1.3.6.1.2.1.31.1.1.1.6",
+              "attributes": [
+                {
+                  "name": "interface"
+                }
+              ]
             }
           ]
         },
@@ -31,9 +41,25 @@
             "aggregation": "cumulative",
             "monotonic": true
           },
+          "column_oids": [
+            {
+              "oid": "1.3.6.1.2.1.31.1.1.1.10",
+              "attributes": [
+                {
+                  "name": "interface"
+                }
+              ]
+            }
+          ]
+        },
+        "fleet.network.device.info": {
+          "unit": "1",
+          "gauge": {
+            "value_type": "int"
+          },
           "scalar_oids": [
             {
-              "oid": "1.3.6.1.2.1.31.1.1.1.10.@@IFINDEX@@"
+              "oid": "1.3.6.1.2.1.1.3.0"
             }
           ]
         }
@@ -46,10 +72,12 @@
       "metric_statements": [
         {
           "context": "metric",
+          "conditions": [
+            "metric.name == \"fleet.network.device.info\""
+          ],
           "statements": [
-            "copy_metric(name=\"fleet.network.device.info\", description=\"Fleet Device identity\") where metric.name == \"fleet.network.receive.bytes\"",
-            "set(metric.unit, \"\") where metric.name == \"fleet.network.device.info\"",
-            "convert_sum_to_gauge() where metric.name == \"fleet.network.device.info\""
+            "set(metric.description, \"Fleet Device identity\")",
+            "set(metric.unit, \"\")"
           ]
         },
         {
@@ -61,16 +89,6 @@
             "set(datapoint.value_int, 1)",
             "set(datapoint.attributes[\"device_uid\"], \"@@DEVICE_UID@@\")"
           ]
-        },
-        {
-          "context": "datapoint",
-          "conditions": [
-            "metric.name == \"fleet.network.receive.bytes\" or metric.name == \"fleet.network.transmit.bytes\""
-          ],
-          "statements": [
-            "set(datapoint.attributes[\"component_id\"], \"@@COMPONENT@@\")",
-            "set(datapoint.attributes[\"interface\"], \"@@INTERFACE@@\")"
-          ]
         }
       ]
     }
@@ -81,6 +99,7 @@
       "target_info": {
         "enabled": false
       },
+      "disable_scope_info": true,
       "external_labels": {
         "site": "@@SITE@@",
         "device": "@@DEVICE@@",

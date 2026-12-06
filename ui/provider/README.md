@@ -592,6 +592,10 @@ explicitly synthetic identities and no verified state (see [Fixture mode](#fixtu
   colors come from the portal theme. Both directions share one chart on the
   same rate scale: receive above zero, transmit mirrored below. Step lines end at verified interval boundaries:
   missing periods stay blank, while a verified zero stays on the baseline.
+- Traffic counters belong to a network port when their `interface` label equals
+  the port's component name exactly. Interfaces no port names are ignored, and a
+  name two ports share is attributed to neither, in both the port and the Device
+  totals.
 - Responses from staff-portal's `/api/internal` proxy are wrapped in an
   envelope; `proxyFetch` returns its `data`.
 - `ui/shared/` holds code both plugins use. It must not import packages,

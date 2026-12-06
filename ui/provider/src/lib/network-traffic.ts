@@ -32,8 +32,20 @@ export function formatRate(bits: number) {
   return `${Number((bits / 1000 ** scale).toFixed(1))} ${units[scale]}`;
 }
 
-function reading(series: Series[], uid: string, port: string, now: number) {
-  const counters = series.filter(entry => entry.metric.component_id === port && [receive, transmit].includes(entry.metric.__name__));
+/**
+ * The interface name each NetworkPort component's counters carry: the
+ * collector labels a series `interface="<name the device reports>"`, which is
+ * the component's name, not its id. A name two ports share maps to neither.
+ */
+export function portInterfaces(components: { id: string; name: string; type: string }[]) {
+  const ports = components.filter(component => component.type === 'NetworkPort' && component.name);
+  const uses = new Map<string, number>();
+  for (const port of ports) uses.set(port.name, (uses.get(port.name) ?? 0) + 1);
+  return new Map(ports.filter(port => uses.get(port.name) === 1).map(port => [port.id, port.name]));
+}
+
+function reading(series: Series[], uid: string, iface: string, now: number) {
+  const counters = series.filter(entry => entry.metric.interface === iface && [receive, transmit].includes(entry.metric.__name__));
   if (!counters.length) return 'Not reported';
   const sources = series.filter(entry => entry.metric.__name__ === identity);
   if (sources.length !== 1 || sources[0].metric.device_uid !== uid) return 'Device identity unconfirmed';
@@ -77,13 +89,13 @@ function reading(series: Series[], uid: string, port: string, now: number) {
   return { rx: rates[0], tx: rates[1], oldest };
 }
 
-export function portTraffic(series: Series[], uid: string, port: string, now: number): string {
-  const result = reading(series, uid, port, now);
+export function portTraffic(series: Series[], uid: string, iface: string, now: number): string {
+  const result = reading(series, uid, iface, now);
   return typeof result === 'string' ? result : `RX ${formatRate(result.rx)} · TX ${formatRate(result.tx)} · ${Math.floor(now - result.oldest)}s ago`;
 }
 
-export function portHistory(series: Series[], uid: string, port: string, now: number, minutes: TrafficMinutes = 10) {
-  const rows = series.filter(row => row.metric.__name__ === identity || row.metric.component_id === port);
+export function portHistory(series: Series[], uid: string, iface: string, now: number, minutes: TrafficMinutes = 10) {
+  const rows = series.filter(row => row.metric.__name__ === identity || row.metric.interface === iface);
   if (rows.some(row => row.values.some(([time], index) => index > 0 && time < row.values[index - 1][0]))) return [];
   const boundaries = new Set<number>();
   const indexed = rows.map(row => {
@@ -102,21 +114,24 @@ export function portHistory(series: Series[], uid: string, port: string, now: nu
     const start = times[index - 1];
     if (start === undefined || end - start > 120) return [];
     const interval = indexed.map(({ metric, byTime }) => ({ metric, values: [...(byTime.get(start) ?? []), ...(byTime.get(end) ?? [])] }));
-    const result = reading(interval, uid, port, end);
+    const result = reading(interval, uid, iface, end);
     return typeof result === 'string' ? [] : [{ start, end, rx: result.rx, tx: result.tx }];
   });
 }
 
-export function deviceHistory(series: Series[], uid: string, ports: string[], now: number, minutes: TrafficMinutes = 10) {
-  const recorded = new Set(ports);
+// Sums the ports' interfaces only: series for interfaces no port names (VLAN,
+// port-channel, management, loopback) are not part of the total. A name listed
+// twice belongs to no single port, so it is left out.
+export function deviceHistory(series: Series[], uid: string, interfaces: string[], now: number, minutes: TrafficMinutes = 10) {
+  const recorded = new Set(interfaces.filter(iface => interfaces.indexOf(iface) === interfaces.lastIndexOf(iface)));
   const windowed = trafficWindow(series, now, minutes);
-  const reporting = new Set(windowed.filter(row => recorded.has(row.metric.component_id) && [receive, transmit].includes(row.metric.__name__)).map(row => row.metric.component_id));
+  const reporting = new Set(windowed.filter(row => recorded.has(row.metric.interface) && [receive, transmit].includes(row.metric.__name__)).map(row => row.metric.interface));
   const identities = windowed.filter(row => row.metric.__name__ === identity);
   const identityUnconfirmed = (identities.length > 0 || reporting.size > 0) && (identities.length !== 1 || identities[0].metric.device_uid !== uid);
   let verified = 0;
   const totals = new Map<string, { start: number; end: number; rx: number; tx: number; count: number }>();
-  for (const port of reporting) {
-    const intervals = portHistory(windowed, uid, port, now, minutes);
+  for (const iface of reporting) {
+    const intervals = portHistory(windowed, uid, iface, now, minutes);
     if (intervals.length) verified++;
     for (const interval of intervals) {
       const key = `${interval.start}/${interval.end}`;

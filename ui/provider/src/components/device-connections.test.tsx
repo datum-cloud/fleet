@@ -71,15 +71,20 @@ it.each(['denied', 'failure', 'empty', 'retired'] as const)('distinguishes %s in
 });
 
 it('shows scoped staff metrics on the measured component and its port card', async () => {
-  const target = { ...leaf, metadata: { ...leaf.metadata, uid: 'synthetic-switch' } };
+  // Importer ids are not interface names; counters match the component name.
+  const ports = [C('interface-templates-407', 'NetworkPort', 'Ethernet1/1'), C('interface-templates-408', 'NetworkPort', 'Ethernet1/2'),
+    C('interface-templates-409', 'NetworkPort', 'Ethernet1/3'), C('interface-templates-410', 'NetworkPort', 'Ethernet1/3')];
+  const target = { ...device('leaf-01', ports), metadata: { ...leaf.metadata, uid: 'synthetic-switch' } };
   const now = Math.floor(Date.now() / 1000);
   const series = (family: string, labels: Record<string, string>, values: string[]) => ({
     metric: { __name__: `fleet_network_${family}`, site: 'example', cluster: 'staging-example', device: 'example-switch', ...labels },
     values: [[now - 5460, values[0]], [now - 5400, family === 'receive_bytes_total' ? '700' : values[1]], [now - 60, values[0]], [now, values[1]]],
   });
   const fetchMetrics = vi.fn().mockImplementation(async () => Response.json({ data: { status: 'success', data: { resultType: 'matrix', result: [
-    series('receive_bytes_total', { component_id: 'swp1' }, ['100', '160']),
-    series('transmit_bytes_total', { component_id: 'swp1' }, ['100', '100']),
+    series('receive_bytes_total', { interface: 'Ethernet1/1' }, ['100', '160']),
+    series('transmit_bytes_total', { interface: 'Ethernet1/1' }, ['100', '100']),
+    // An interface no port names, and a name two ports share: neither is shown or summed.
+    ...['Vlan100', 'Ethernet1/3'].flatMap(name => [series('receive_bytes_total', { interface: name }, ['0', '90000']), series('transmit_bytes_total', { interface: name }, ['0', '90000'])]),
     series('device_info', { device_uid: target.metadata.uid }, ['1', '1']),
   ] } } }));
   vi.stubGlobal('fetch', fetchMetrics);
@@ -87,22 +92,30 @@ it('shows scoped staff metrics on the measured component and its port card', asy
   try {
     render(<QueryClientProvider client={client}><MemoryRouter><DeviceConnections device={target} inventory={data(undefined, [target])} href={inventoryHref} /></MemoryRouter></QueryClientProvider>);
     expect(await within(table()).findByText(/RX 8 b\/s · TX 0 b\/s/)).toBeInTheDocument();
+    expect(within(table()).getAllByText(/^RX /)).toHaveLength(1);
     expect(within(table()).queryByText('Not reported')).toBeNull();
     const overview = within(screen.getByRole('region', { name: 'Device network traffic' }));
     expect(overview.queryByText(/\d ports/)).toBeNull();
     expect(overview.getByRole('img', { name: /^Traffic interval rates/ })).toBeInTheDocument();
     expect(fetchMetrics.mock.calls[0][0]).toBe('/api/metrics');
     expect(JSON.parse(fetchMetrics.mock.calls[0][1].body).query).toContain('resource_namespace="default",resource_name="leaf-01"');
-    const measuredPort = tile(/^swp1:/i);
+    const measuredPort = tile(/^Ethernet1\/1:/i);
     fireEvent.click(measuredPort);
     expect(within(card()).getByText(/RX 8 b\/s · TX 0 b\/s/)).toBeInTheDocument();
     expect(within(card()).getByRole('img', { name: /^Traffic interval rates/ })).toBeInTheDocument();
     expect(within(card()).queryByText('Verified intervals')).toBeNull();
     fireEvent.keyDown(measuredPort, { key: 'Escape' });
-    fireEvent.click(tile(/^swp2:/i));
+    fireEvent.click(tile(/^Ethernet1\/2:/i));
     expect(within(card()).getByText(/No verified intervals/)).toBeInTheDocument();
     expect(within(card()).queryByRole('img', { name: /interval rates/ })).toBeNull();
     expect(within(card()).queryByText('Verified intervals')).toBeNull();
+    fireEvent.keyDown(tile(/^Ethernet1\/2:/i), { key: 'Escape' });
+    const shared = within(grid()).getAllByRole('button', { name: /^Ethernet1\/3:/i });
+    expect(shared).toHaveLength(2);
+    fireEvent.click(shared[0]);
+    expect(within(card()).getByText(/Not reported/)).toBeInTheDocument();
+    expect(within(card()).queryByRole('img', { name: /interval rates/ })).toBeNull();
+    fireEvent.keyDown(shared[0], { key: 'Escape' });
     expect(fetchMetrics).toHaveBeenCalledTimes(1);
     const picker = overview.getByRole('combobox', { name: 'Time range' });
     expect(picker).toHaveTextContent('1 hour');
