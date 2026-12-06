@@ -181,8 +181,8 @@ class UEFITest(unittest.TestCase):
         self.assertEqual((domain['machine'], domain['starts'][-1]), ('q35', 'uefi'))
         target = self.targets['System-1']
         self.assertEqual(domain['nvram'], adapter.uefi_vars_path(target))
-        self.assertIn('nvme,serial=FLEETLAB-DISK-A,drive=lab-disk', domain['args'])
-        self.assertIn('nvme,serial=FLEETLAB-DECOY-A,drive=lab-decoy', domain['args'])
+        self.assertIn('nvme,serial=FLEETLAB-DISK-A,drive=lab-disk,bus=pcie.0,addr=0x10', domain['args'])
+        self.assertIn('nvme,serial=FLEETLAB-DECOY-A,drive=lab-decoy,bus=pcie.0,addr=0x11', domain['args'])
         self.assertIn('name=etc/edk2/https/cacerts,file=%s' % adapter.uefi_cacerts_path(target), domain['args'])
         vars_file = pathlib.Path(adapter.uefi_vars_path(target)).read_bytes()
         self.assertTrue(vars_file.startswith(b'ovmf-vars-template'))

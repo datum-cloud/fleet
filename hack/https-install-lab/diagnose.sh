@@ -10,11 +10,11 @@ set -uo pipefail
 lab_state "${1:-}"
 out="$state/evidence/https-install"
 mkdir -p "$out"
-mask() { sed -E 's/[A-Za-z0-9_=+/-]{24,}/<masked>/g'; }
+mask() { sed -E 's/[A-Za-z0-9_=+/-]{32,}/<masked>/g'; }
 grab() {
   local name=$1
   shift
-  timeout 60 "$@" > "$out/$name.log" 2>&1 || true
+  "$@" > "$out/$name.log" 2>&1 || true
   printf '\n----- %s (last 40 lines) -----\n' "$name"
   tail -n 40 "$out/$name.log" | mask
 }

@@ -46,7 +46,7 @@ FETCH
   in_runtime sh -c 'echo "${3#sha256:}  $1/$2" | sha256sum -c - >/dev/null' sh "$dir" "$name" "$digest" || { echo "mirror: the image in the runtime is not $digest" >&2; exit 1; }
   in_runtime sh -c 'cat > "$1"' sh "$dir/mirror.crt" < "$lab/pki/mirror.crt"
   in_runtime sh -c 'umask 077; cat > "$1"' sh "$dir/mirror.key" < "$lab/pki/mirror.key"
-  in_runtime sh -c 'cd "$1" && nohup openssl s_server -quiet -WWW -accept "$2:$3" -cert mirror.crt -key mirror.key >/dev/null 2>&1 & echo $! > "$1/pid"' sh "$dir" "$bridge" "$port"
+  in_runtime sh -c 'cd "$1" || exit 1; nohup openssl s_server -quiet -WWW -accept "$2:$3" -cert mirror.crt -key mirror.key >/dev/null 2>&1 & echo $! > "$1/pid"' sh "$dir" "$bridge" "$port"
   printf 'https://%s:%s/%s\n' "$bridge" "$port" "$name" > "$lab/mirror-url"
   echo "mirror: serving $name, verified as $digest, at $(cat "$lab/mirror-url")"
   ;;

@@ -246,13 +246,15 @@ def uefi_cacerts_path(t):
 
 def uefi_domain_xml(t, cacerts=False, smbios_uuid=None):
     """A q35 OVMF target without Secure Boot: its own VARS file, a virtio NIC
-    and two emulated NVMe drives, the target and the decoy. No boot order is
+    and two emulated NVMe drives, the target and the decoy. QEMU creates the
+    drives before libvirt's devices, so each has a fixed slot well clear of
+    the ones libvirt assigns. No boot order is
     set, so the firmware follows the VARS file. The HTTPS boot trust store is
     passed on fw_cfg only for a UefiHttp boot."""
     args = ['-drive', 'file=%s,if=none,id=lab-disk,format=raw,discard=unmap,detect-zeroes=unmap' % t['uefiDisk'],
-            '-device', 'nvme,serial=%s,drive=lab-disk' % t['diskSerial'],
+            '-device', 'nvme,serial=%s,drive=lab-disk,bus=pcie.0,addr=0x10' % t['diskSerial'],
             '-drive', 'file=%s,if=none,id=lab-decoy,format=raw' % t['decoyDisk'],
-            '-device', 'nvme,serial=%s,drive=lab-decoy' % t['decoySerial']]
+            '-device', 'nvme,serial=%s,drive=lab-decoy,bus=pcie.0,addr=0x11' % t['decoySerial']]
     if cacerts:
         args += ['-fw_cfg', 'name=etc/edk2/https/cacerts,file=%s' % uefi_cacerts_path(t)]
     if smbios_uuid:

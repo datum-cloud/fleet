@@ -31,7 +31,7 @@ start() {
     in_runtime_copy "$dest" < "$lab/$f"
   done
   in_runtime chmod 0755 "$dir/fleet-boot-https"
-  in_runtime sh -c 'cd "$1" && nohup ./fleet-boot-https -loader ipxe.efi -loader-digest "$2" -root root.pem -boot-address "$3" -allow "$4" \
+  in_runtime sh -c 'cd "$1" || exit 1; nohup ./fleet-boot-https -loader ipxe.efi -loader-digest "$2" -root root.pem -boot-address "$3" -allow "$4" \
     -tls-cert endpoint.crt -tls-key endpoint.key -listen "$3:443" -evidence-listen "$3:9443" -evidence-token-file evidence.token \
     -health-file health/state -installer-dir installer -installer-digest "$5" -max-windows 4 >> endpoint.log 2>&1 & echo $! > pid' \
     sh "$dir" "$(cat "$lab/loader/loader-digest")" "$bridge" "$target_ip" "$(cat "$lab/installer/installer-digest")"
