@@ -4,7 +4,7 @@ import { PortHistory, trafficIntervalAt, trafficPoints } from './port-history';
 
 const samples = [{ start: 30, end: 60, rx: 0, tx: 2 }, { start: 60, end: 120, rx: 4, tx: 2 }, { start: 300, end: 360, rx: 1, tx: 0 }];
 
-it('keeps verified zeros and interval boundaries without padding the window or filling gaps', () => {
+it('keeps zeros and interval boundaries without padding the window or filling gaps', () => {
   expect(trafficPoints(samples)).toEqual([
     { time: 30, rx: 0, tx: 2 }, { time: 60, rx: 4, tx: 2 }, { time: 120, rx: 4, tx: 2 },
     { time: 210, rx: null, tx: null }, { time: 300, rx: 1, tx: 0 }, { time: 360, rx: 1, tx: 0 },

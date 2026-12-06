@@ -1,4 +1,4 @@
-"""Render a single-port collector fragment from a reviewed non-secret assignment."""
+"""Render a single-Device collector fragment from a reviewed non-secret assignment."""
 
 import json
 from pathlib import Path
@@ -14,8 +14,6 @@ def render(assignment):
     for value in assignment.values():
         if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9./:_-]+", value):
             raise ValueError("invalid assignment value")
-    if not re.fullmatch(r"[1-9][0-9]*", assignment["IFINDEX"]) or int(assignment["IFINDEX"]) > 2147483647:
-        raise ValueError("invalid IF-MIB interface index")
     return json.loads(re.sub(pattern, lambda match: assignment[match[1]], template))
 
 

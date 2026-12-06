@@ -590,8 +590,14 @@ explicitly synthetic identities and no verified state (see [Fixture mode](#fixtu
 - Both network traffic views bundle datum-ui's `chart` entry and its Recharts
   peer together. The remote ships its own chart dimensions and tooltip styles;
   colors come from the portal theme. Both directions share one chart on the
-  same rate scale: receive above zero, transmit mirrored below. Step lines end at verified interval boundaries:
-  missing periods stay blank, while a verified zero stays on the baseline.
+  same rate scale: receive above zero, transmit mirrored below. Each step
+  covers one minute; missing minutes stay blank, while a zero stays on the
+  baseline.
+- The metrics store computes the traffic rates in one range query per Device
+  and time range; the page shows them as reported. A rate series belongs to a
+  network port when its `interface` label equals the port's component name
+  exactly. Interfaces no port names are ignored, and a name two ports share is
+  attributed to neither, in both the port and the Device totals.
 - Responses from staff-portal's `/api/internal` proxy are wrapped in an
   envelope; `proxyFetch` returns its `data`.
 - `ui/shared/` holds code both plugins use. It must not import packages,

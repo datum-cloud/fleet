@@ -9,7 +9,7 @@ import { useId, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useInventoryRead } from '../lib/inventory-read';
 import { inInventoryNamespace } from '../lib/inventory-namespace';
-import { deviceHistory, portHistory, portTraffic, readTraffic, recentPortSeries, trafficMinutes, type TrafficMinutes } from '../lib/network-traffic';
+import { deviceHistory, portHistory, portInterfaces, portTraffic, readTraffic, trafficMinutes, type TrafficMinutes } from '../lib/network-traffic';
 import { PortHistory } from './port-history';
 import { FieldSelect } from './field-select';
 import { Link } from 'react-router';
@@ -225,28 +225,30 @@ type DeviceProps = { device: Device; inventory: Inventory; href: Href };
 export function DeviceConnections(props: DeviceProps) {
   const { device, inventory } = props;
   const readable = !inventory.issues?.Device && (inventory.unboundDevices.includes(device) || inventory.slots.some(slot => slot.devices.includes(device)));
-  if (import.meta.env.VITE_FLEET_FIXTURES !== 'true' && readable && inInventoryNamespace(device) && device.metadata.uid && device.spec.components?.some(component => component.type === 'NetworkPort')) {
-    return <DeviceTraffic {...props} uid={device.metadata.uid} />;
+  if (import.meta.env.VITE_FLEET_FIXTURES !== 'true' && readable && inInventoryNamespace(device) && device.spec.components?.some(component => component.type === 'NetworkPort')) {
+    return <DeviceTraffic {...props} />;
   }
   return <ConnectionsView {...props} />;
 }
 
-function DeviceTraffic({ uid, ...props }: DeviceProps & { uid: string }) {
+function DeviceTraffic(props: DeviceProps) {
   const { name, namespace } = props.device.metadata;
   const [minutes, setMinutes] = useState<TrafficMinutes>(60);
   const read = useInventoryRead(() => readTraffic(namespace!, name, AbortSignal.timeout(15000), minutes));
-  const query = useQuery({ queryKey: ['fleet-port-traffic', namespace, name, uid, minutes], queryFn: read, refetchInterval: 60000, retry: false });
+  const query = useQuery({ queryKey: ['fleet-port-traffic', namespace, name, minutes], queryFn: read, refetchInterval: 60000, retry: false });
   const now = Date.now() / 1000;
-  const recent = query.data && recentPortSeries(query.data, now);
+  const series = query.data;
   const errorText = query.isError ? (query.error.message === 'Not available to you' ? 'Not available to you' : 'Metrics unavailable') : undefined;
+  // Series are matched to a port by interface name; a name two ports share reads as not reported.
+  const interfaces = portInterfaces(props.device.spec.components ?? []);
   const traffic: Traffic = id => {
-    if (!props.device.spec.components?.some(component => component.type === 'NetworkPort' && component.id === id)) return undefined;
-    if (errorText) return errorText;
-    return recent ? portTraffic(recent, uid, id, now) : 'Loading traffic…';
+    if (!series || !props.device.spec.components?.some(component => component.type === 'NetworkPort' && component.id === id)) return undefined;
+    const iface = interfaces.get(id);
+    return (iface === undefined ? undefined : portTraffic(series, iface, now)) ?? 'Not reported';
   };
-  const aggregate = query.isSuccess ? deviceHistory(query.data, uid, (props.device.spec.components ?? []).filter(component => component.type === 'NetworkPort').map(component => component.id), now, minutes) : undefined;
+  const aggregate = series && deviceHistory(series, [...interfaces.values()]);
   // One line: the title, why there is no chart when there is none, then the range.
-  const status = !aggregate ? errorText ?? 'Loading traffic…' : aggregate.identityUnconfirmed ? 'Device identity unconfirmed' : !aggregate.reporting ? 'Not reported' : undefined;
+  const status = !aggregate ? errorText ?? 'Loading traffic…' : !aggregate.reporting ? 'Not reported' : undefined;
   const overview = <section aria-label="Device network traffic" className="inventory-component-panel p-3">
     <div className="inventory-traffic-bar">
       <h4>Device network traffic</h4>
@@ -257,12 +259,11 @@ function DeviceTraffic({ uid, ...props }: DeviceProps & { uid: string }) {
     </div>
     {aggregate && !status && <PortHistory now={now} samples={aggregate.samples} minutes={minutes} />}
   </section>;
-  return <ConnectionsView {...props} traffic={traffic} overview={overview} history={query.isSuccess && recent ? id => <DevicePortHistory series={recent} uid={uid} port={id} /> : undefined} />;
-}
-
-function DevicePortHistory({ series, uid, port }: { series: Awaited<ReturnType<typeof readTraffic>>; uid: string; port: string }) {
-  const now = Date.now() / 1000;
-  return <PortHistory now={now} samples={portHistory(series, uid, port, now)} />;
+  const history = series ? (id: string) => {
+    const iface = interfaces.get(id);
+    return <PortHistory now={now} minutes={minutes} samples={iface === undefined ? [] : portHistory(series, iface)} />;
+  } : undefined;
+  return <ConnectionsView {...props} traffic={traffic} overview={overview} history={history} />;
 }
 
 function ConnectionsView({ device, inventory, href, traffic, history, overview }: DeviceProps & { traffic?: Traffic; history?: (id: string) => React.ReactNode; overview?: React.ReactNode }) {

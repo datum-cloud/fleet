@@ -1,9 +1,9 @@
 import { ChartContainer, ChartTooltip, type ChartConfig } from '@datum-cloud/datum-ui/chart';
 import { useState } from 'react';
 import { CartesianGrid, Line, LineChart, XAxis, YAxis, useXAxisInverseScale } from 'recharts';
-import { formatRate, type portHistory, type TrafficMinutes } from '../lib/network-traffic';
+import { formatRate, type TrafficMinutes, type TrafficSample } from '../lib/network-traffic';
 
-type Samples = ReturnType<typeof portHistory>;
+type Samples = TrafficSample[];
 const config = {
   rx: { label: 'Receive', color: 'var(--chart-1)' },
   tx: { label: 'Transmit', color: 'var(--chart-2)' },
@@ -38,10 +38,10 @@ function IntervalTooltip({ samples, pointerX }: { samples: Samples; pointerX: nu
 
 // Receive is drawn above zero and transmit below it, mirrored on one scale.
 // The axis names each direction, so there is no separate key.
-export function PortHistory({ samples, now, minutes = 10 }: { samples: ReturnType<typeof portHistory>; now: number; minutes?: TrafficMinutes }) {
+export function PortHistory({ samples, now, minutes = 10 }: { samples: Samples; now: number; minutes?: TrafficMinutes }) {
   const [pointerX, setPointerX] = useState<number | null>(null);
   const label = minutes >= 60 ? `${minutes / 60} h` : `${minutes} min`;
-  if (!samples.length) return <p>Traffic history · No verified intervals in the last {label}</p>;
+  if (!samples.length) return <p>Traffic history · No traffic in the last {label}</p>;
   const limit = Math.max(1, ...samples.flatMap(sample => [sample.rx, sample.tx]));
   const points = trafficPoints(samples);
   const start = now - minutes * 60;
