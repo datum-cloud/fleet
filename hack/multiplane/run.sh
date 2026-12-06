@@ -192,7 +192,7 @@ if [[ $provider == redfish ]]; then
  ph bmc-upstream 300 sh -c 'bash hack/redfish-lab/upstream.sh "$1/redfish-upstream" > "$1/evidence/redfish-upstream.json" && echo "bmc-upstream: DMTF Redfish-Interface-Emulator 1.2.2 archive verified"' sh "$state"
  ph bmc-image 1800 docker build --build-arg "FLEET_LAB_FIRMWARE=$bmc_firmware" --build-context "upstream=$state/redfish-upstream/src/Redfish-Interface-Emulator-1.2.2" -t "$prefix-bmc-image" -f hack/redfish-lab/Containerfile hack/redfish-lab
  ph bmc-self-test 300 sh -c 'docker run --rm --network none --entrypoint python3 "$1-bmc-image" /opt/fleet-lab/test_adapter.py >/dev/null 2>&1 && echo "bmc-self-test: upstream emulator and lab adapter self-test passed"' sh "$prefix"
- [[ $https_install == 0 ]] || ph bmc-self-test-uefi 300 sh -c 'docker run --rm --network none --entrypoint python3 "$1-bmc-image" /opt/fleet-lab/test_adapter_uefi.py >/dev/null 2>&1 && echo "bmc-self-test-uefi: the UEFI lab adapter self-test passed"' sh "$prefix"
+ [[ $https_install == 0 ]] || ph bmc-self-test-uefi 300 bash -c 'docker run --rm --network none --entrypoint python3 "$1-bmc-image" /opt/fleet-lab/test_adapter_uefi.py 2>&1 | grep -E "^(test_|FAIL|ERROR|AssertionError|Ran |OK)" ; exit "${PIPESTATUS[0]}"' sh "$prefix"
 fi
 ph flux-tools 300 "${flux[@]}" tools "$state"
 docker network inspect kind >/dev/null 2>&1 || docker network create kind >/dev/null

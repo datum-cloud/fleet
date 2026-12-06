@@ -244,7 +244,7 @@ class UEFITest(unittest.TestCase):
         self.assertEqual(root.find('os/type').get('machine'), 'q35')
         self.assertEqual(root.find('os/loader').text, adapter.OVMF_CODE)
         self.assertIsNone(root.find('os/boot'))
-        self.assertIsNone(root.find('devices/serial'))
+        self.assertEqual(root.find('devices/serial/source').get('path'), target['console'])
         self.assertEqual(root.find('devices/interface/model').get('type'), 'virtio')
         self.assertNotIn('bootindex', xml)
         network = adapter.network_xml(self.targets, '10.96.0.80', 'static')
