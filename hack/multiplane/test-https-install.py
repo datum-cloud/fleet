@@ -69,10 +69,27 @@ for label in ('neg-site-restart', 'neg-endpoint-restart'):
     check('%s passes an unwritten target without a disarm' % label,
           steps.cause_problem(label, dict(good(label), targetWritten=False, disarmed=False)) is None)
 
-check('a disarm line matches', steps.DISARMED.search('[  250.1] fleet-install: disarm: removed the report token from the installed root') is not None)
-check('a halt matches', steps.INSTALLER_SETTLED.search('fleet-install: the install stopped; halted') is not None)
-check('routes skips non-JSON lines', steps.routes(['boot: listening', '{"route": "loader"}', '{"route": "report"}', '[1]']) == ['loader', 'report'])
-check('mask hides long tokens', '<masked>' in steps.mask('GET /install/' + 'a' * 40))
+check('routes skips non-JSON lines and events',
+      steps.routes(['boot: listening', '{"route": "loader", "at": "x"}', '{"event": "window-opened"}', '{"route": "report", "at": "y"}', '[1]']) == ['loader', 'report'])
+
+
+def gpt(parts):
+    """A protective MBR, a GPT header and 128-byte entries, as dd reads them."""
+    table = bytearray(34 * 512)
+    table[512:520] = b'EFI PART'
+    table[512 + 72:512 + 80] = (2).to_bytes(8, 'little')
+    table[512 + 80:512 + 84] = (128).to_bytes(4, 'little')
+    table[512 + 84:512 + 88] = (128).to_bytes(4, 'little')
+    for i, (first, last) in enumerate(parts):
+        e = 1024 + i * 128
+        table[e:e + 16] = b'\x01' * 16
+        table[e + 32:e + 40] = first.to_bytes(8, 'little')
+        table[e + 40:e + 48] = last.to_bytes(8, 'little')
+    return bytes(table)
+
+
+check('gpt reads each partition', steps.gpt_partitions(gpt([(262144, 4194270), (2048, 8191)])) == [(262144 * 512, 3932127 * 512), (2048 * 512, 6144 * 512)])
+check('gpt on a blank disk is empty', steps.gpt_partitions(bytes(34 * 512)) == [])
 
 if failures:
     raise SystemExit('https-install negatives:\n  ' + '\n  '.join(failures))

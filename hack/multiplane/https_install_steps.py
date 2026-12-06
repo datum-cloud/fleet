@@ -35,8 +35,8 @@ counts, never a token, capability, credential or request body.
                      started: Failed as the endpoint lost the window
   In both restart negatives nothing touches power until the target settles
   on its own; then the decoy must be unchanged, the override cleared, no
-  report taken and the window closed, and a written target must show the
-  installer's disarm on its console.
+  report taken and the window closed, and a written target's Debian root
+  must no longer hold the first-boot report's config or unit link.
 
 A report from another source carrying the right token (contract section 5)
 is not run here: the lab's view of the site store never carries the report
@@ -46,6 +46,7 @@ own that case.
 Written against the frozen contract (docs/development/https-install-contract.md);
 docs/operations/https-install.md says what ran.
 """
+import base64
 import datetime
 import hashlib
 import json
@@ -297,6 +298,8 @@ def verify(s):
     store, _ = harness.site_store(s)
     if store is None or store.get('kept', {}).get('httpsinstall', 0):
         problems.append('the site store still holds a window record, or could not be read')
+    if report_files(s, TARGET['uefiDisk']) is None:
+        problems.append('no Debian root found on the target disk, so the restart negatives could not read one either')
     op = [o for o in rf.installs(s) if o['steps']]
     if op and len(op[-1]['steps']) > 8:
         problems.append('more than 8 journaled steps')
@@ -359,12 +362,8 @@ def cause_problem(label, record):
             if record.get(key) != want:
                 return '%s: %s is %r, not %r' % (label, key, record.get(key), want)
         if record.get('targetWritten') and not record.get('disarmed'):
-            return '%s: the installer wrote the target and the console shows no disarm' % label
+            return '%s: the installer wrote the target and left its first-boot report armed: %s' % (label, record.get('reportFilesLeft'))
     return None
-
-
-def mask(text):
-    return re.sub(r'[A-Za-z0-9_=+/-]{32,}', '<masked>', text)
 
 
 def endpoint_lines(s):
@@ -372,28 +371,58 @@ def endpoint_lines(s):
     return r.stdout.splitlines() if r.returncode == 0 else []
 
 
-def routes(lines):
+def deliveries(lines):
+    """The endpoint's request records among its log lines: route, time
+    and source, never a URL."""
     out = []
     for line in lines:
         try:
             e = json.loads(line)
         except ValueError:
             continue
-        if isinstance(e, dict) and e.get('route'):
-            out.append(e['route'])
+        if isinstance(e, dict) and e.get('route') and e.get('at'):
+            out.append(e)
     return out
 
 
-def console_size(s):
-    r = rf.runtime(s, 'stat', '-c', '%s', TARGET['console'], check=False)
-    return int(r.stdout.strip() or 0) if r.returncode == 0 else 0
+def routes(lines):
+    return [e['route'] for e in deliveries(lines)]
 
 
-def console_since(s, offset):
-    if console_size(s) < offset:
-        offset = 0
-    r = rf.runtime(s, 'tail', '-c', '+%d' % (offset + 1), TARGET['console'], check=False)
-    return r.stdout.replace('\x1b', '') if r.returncode == 0 else ''
+def gpt_partitions(table):
+    """(first byte, length in bytes) of each partition in a GPT read from
+    the disk's first 34 sectors."""
+    if table[512:520] != b'EFI PART':
+        return []
+    start, count, size = (int.from_bytes(table[512 + o:512 + o + n], 'little') for o, n in ((72, 8), (80, 4), (84, 4)))
+    out = []
+    for i in range(count):
+        entry = table[start * 512 + i * size:start * 512 + (i + 1) * size]
+        if len(entry) < 48 or not any(entry[:16]):
+            continue
+        first, last = int.from_bytes(entry[32:40], 'little'), int.from_bytes(entry[40:48], 'little')
+        out.append((first * 512, (last - first + 1) * 512))
+    return out
+
+
+# The installed root's first-boot report: its config, which holds the
+# report token, and the unit link that runs it (internal/osinstall/seed.go).
+REPORT_FILES = ('/etc/fleet/report.json', '/etc/systemd/system/multi-user.target.wants/fleet-first-boot-report.service')
+
+
+def report_files(s, path):
+    """Which first-boot report files the target disk's installed Debian
+    root holds, read with debugfs from a copy of each partition, or None
+    when no partition holds a Debian root: never written, or wiped."""
+    table = base64.b64decode(rf.runtime(s, 'sh', '-c', 'dd if="$1" bs=512 count=34 status=none | base64 -w0', 'sh', path).stdout)
+    for offset, length in gpt_partitions(table):
+        r = rf.runtime(s, 'sh', '-c', '''t=$(mktemp); dd if="$1" of="$t" bs=4M iflag=skip_bytes,count_bytes skip="$2" count="$3" status=none
+shift 3; for f in /etc/debian_version "$@"; do if debugfs -c -R "stat $f" "$t" 2>/dev/null | grep -q "Inode:"; then echo "present $f"; else echo "absent $f"; fi; done; rm -f "$t"''',
+                       'sh', path, str(offset), str(length), *REPORT_FILES, check=False)
+        found = dict(reversed(line.split(' ', 1)) for line in r.stdout.splitlines() if ' ' in line)
+        if found.get('/etc/debian_version') == 'present':
+            return [f for f in REPORT_FILES if found.get(f) == 'present']
+    return None
 
 
 def refused(s, label, prepare, undo, sent_nothing=True, disks_unchanged=True, timeout=75 * 60):
@@ -487,22 +516,24 @@ def restart_site(s):
     print('neg-site-restart: stopped the site container; the kubelet restarts it', flush=True)
 
 
-INSTALLER_SETTLED = re.compile(r'fleet-install: .*halted|reboot: Power down')
-DISARMED = re.compile(r'disarm: (removed the report token from the installed root|wiped the root and ESP partition starts)')
-
-
-def await_target_settled(s, offset, timeout=30 * 60):
-    """Wait, without touching power, until the installer halted or the
-    target powered itself off. Returns (how, console since offset)."""
+def await_target_settled(s, log_mark, fault_at, timeout=30 * 60):
+    """Wait, without touching power, until the target powered itself off,
+    or the installer has made its last request after the fault (it posts
+    written once and halts with power on whatever the answer) and the
+    target disk has stopped changing. Returns how it settled."""
     deadline = time.monotonic() + timeout
+    after, last = stamp(fault_at), None
     while time.monotonic() < deadline:
-        text = console_since(s, offset)
         if system(s)['PowerState'] == 'Off':
-            return 'powered off', text
-        if INSTALLER_SETTLED.search(text):
-            return 'installer halted', text
-        time.sleep(15)
-    rf.die('the target neither powered off nor halted its installer within %ds' % timeout)
+            return 'powered off'
+        asked = [e for e in deliveries(endpoint_lines(s)[log_mark:]) if e.get('source') == TARGET['ip'] and stamp(e['at']) > after]
+        if asked:
+            digest = disks(s)['target']
+            if digest == last:
+                return 'installer stopped after its %s request at %s; power left on' % (asked[-1]['route'], asked[-1]['at'])
+            last = digest
+        time.sleep(30)
+    rf.die('the target neither powered off nor made a request after the fault and settled within %ds' % timeout)
 
 
 def restarted(s, label, fault):
@@ -511,36 +542,37 @@ def restarted(s, label, fault):
     site fails the install. Nothing powers the target off until it has
     settled on its own; then the decoy, the boot override, the endpoint's
     report route and the site's window record show what is left."""
-    before, mark, earlier, log_mark, offset = disks(s), len(rf.audit(s)), fences(s), len(endpoint_lines(s)), console_size(s)
+    before, mark, earlier, log_mark = disks(s), len(rf.audit(s)), fences(s), len(endpoint_lines(s))
     name = staff_install(s, label)
     await_step(s, 'install-power-on', earlier)
     await_started(s, log_mark)
     fault_at = rf.now()
     fault()
     o = await_end(s, name, 75 * 60)
-    how, text = await_target_settled(s, offset)
+    how = await_target_settled(s, log_mark, fault_at)
     entries = rf.audit(s)[mark:]
     arms = [e for e in boot_mutations(entries) if (e.get('boot') or {}).get('BootSourceOverrideTarget') == 'UefiHttp']
     now = disks(s)
     boot = system(s)['Boot']
     store, _ = harness.site_store(s)
     served = routes(endpoint_lines(s)[log_mark:])
-    installer = [mask(line.strip()) for line in text.splitlines() if 'fleet-install' in line or 'disarm:' in line or 'operation ' in line][-12:]
+    left = report_files(s, TARGET['uefiDisk'])
     out = dict(summary(o), faultAt=fault_at, arms=len(arms), settled=how, targetWritten=now['target'] != before['target'],
                decoyUnchanged=now['decoy'] == before['decoy'],
                overrideCleared=boot['BootSourceOverrideEnabled'] == 'Disabled' and boot.get('HttpBootUri') in (None, ''),
                reportRequests=served.count('report'), windowClosed=store is not None and not store.get('kept', {}).get('httpsinstall', 0),
-               disarmed=bool(DISARMED.search(text)), installerConsole=installer)
+               debianRoot=left is not None, reportFilesLeft=left or [], disarmed=not left,
+               targetRequests=[e['route'] for e in deliveries(endpoint_lines(s)[log_mark:]) if e.get('source') == TARGET['ip']])
     rf.write(lab(s) / ('%s.json' % label), out)
     problem = cause_problem(label, out)
     if problem:
         rf.die(problem)
     print('%s: Failed (%s): %s' % (label, out['reason'], out['message']))
     print('%s: fault at %s, admitted at %s' % (label, fault_at, out['admittedAt']))
-    print('%s: one arm; target %s, %s; decoy unchanged; override cleared; no report; window closed' % (
-        label, 'written then disarmed' if out['targetWritten'] else 'unwritten', how))
-    for line in installer:
-        print('%s: console: %s' % (label, line))
+    print('%s: target %s: %s' % (label, how, ' '.join(out['targetRequests'])))
+    print('%s: one arm; target %s; decoy unchanged; override cleared; no report; window closed' % (
+        label, ('written, Debian root present, report files left %s' % out['reportFilesLeft'] if out['debianRoot'] else 'written, no Debian root left')
+        if out['targetWritten'] else 'unwritten'))
     reset(s, 'ForceOff')
 
 
@@ -600,7 +632,7 @@ def evidence(s):
         if problem:
             rf.die(problem)
         negatives[label] = {k: got[k] for k in ('phase', 'reason', 'message', 'patches', 'resets', 'loaderRequests', 'arms', 'settled', 'targetWritten',
-                                                 'decoyUnchanged', 'overrideCleared', 'reportRequests', 'windowClosed', 'disarmed', 'installerConsole') if k in got}
+                                                 'decoyUnchanged', 'overrideCleared', 'reportRequests', 'windowClosed', 'debianRoot', 'reportFilesLeft', 'disarmed', 'targetRequests') if k in got}
         if got.get('faultAt') and got.get('admittedAt'):
             negatives[label]['faultSecondsAfterAdmission'] = round((stamp(got['faultAt']) - stamp(got['admittedAt'])).total_seconds(), 1)
         if label == 'neg-firmware-trust':
