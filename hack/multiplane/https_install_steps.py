@@ -7,6 +7,7 @@ cell's API, the lab BMC's Redfish API and audit, the lab disks' digests and
 the site store. Evidence records phases, reasons, step names, digests and
 counts, never a token, capability, credential or request body.
 
+  bridge             the lab network is up, so the endpoint can bind its address
   preflight          every piece the run needs is present, or exit 3 naming
                      each missing one; nothing is changed
   enroll-root        add the boot root to target A's Boot.Certificates
@@ -55,7 +56,9 @@ PROVIDER_NS = 'fleet-provider'
 DEVICE = 'synthetic-device-central-01'
 SYSTEM = 'System-1'
 TARGET = next(t for t in json.loads(pathlib.Path('hack/redfish-lab/targets.json').read_text()) if t['system'] == SYSTEM)
-PROVIDER = 'provider/bootstrap-project.json'
+# The staff member milo.py enrolls for this mode: unconfigured, so the
+# coordinator classes it as staff.
+PROVIDER = 'provider/install-staff-project.json'
 TERMINAL = ('Succeeded', 'Failed')
 # Exit code for a run that cannot start because a piece is missing.
 NOT_RUNNABLE = 3
@@ -128,6 +131,19 @@ def boot_mutations(entries):
 
 def resets(entries):
     return [e for e in rf.mutating(entries, SYSTEM) if e['path'].endswith('ComputerSystem.Reset')]
+
+
+def bridge(s):
+    """Read target A once through the BMC, which defines the lab network as
+    any first read does, and wait for its bridge address, where the boot
+    endpoint and the image mirror listen."""
+    system(s)
+    for _ in range(60):
+        if rf.runtime(s, 'sh', '-c', 'ip -4 addr show dev fleetpxe0 | grep -q "inet 192.168.77.1/"', check=False).returncode == 0:
+            print('bridge: the lab bridge holds 192.168.77.1')
+            return
+        time.sleep(5)
+    rf.die('the lab bridge never came up with 192.168.77.1')
 
 
 def preflight(s):
@@ -352,7 +368,7 @@ def neg_endpoint_restart(s):
     reset(s, 'ForceOff')
 
 
-STEPS = {'preflight': preflight, 'enroll-root': enroll_root, 'baseline': baseline, 'install': install, 'verify': verify,
+STEPS = {'bridge': bridge, 'preflight': preflight, 'enroll-root': enroll_root, 'baseline': baseline, 'install': install, 'verify': verify,
          'neg-already-on': neg_already_on, 'neg-not-enrolled': neg_not_enrolled, 'neg-firmware-trust': neg_firmware_trust,
          'neg-wrong-uuid': neg_wrong_uuid, 'neg-site-restart': neg_site_restart, 'neg-endpoint-restart': neg_endpoint_restart}
 

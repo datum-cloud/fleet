@@ -10,3 +10,6 @@ lab_state() {
 }
 k() { kubectl --kubeconfig "$cell" --request-timeout=30s "$@"; }
 in_runtime() { k -n fleet-site exec -i deploy/fleet-site -c libvirt -- "$@"; }
+# A copy of a large file into the runtime: unbounded, so a slow exec stream
+# is not cut at the request timeout.
+in_runtime_copy() { kubectl --kubeconfig "$cell" --request-timeout=0 -n fleet-site exec -i deploy/fleet-site -c libvirt -- sh -c 'umask 077; cat > "$1"' sh "$1"; }

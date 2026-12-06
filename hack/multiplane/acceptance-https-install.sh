@@ -1,58 +1,61 @@
 #!/usr/bin/env bash
-# The https-install acceptance mode: on a running Redfish-mode multiplane
-# topology, a staff member creates one DeviceInstallation for lab target A
-# and it must reach Succeeded only from the installed OS's first-boot
-# report, then the negatives. docs/operations/https-install.md says how to
-# bring the topology up, what each phase proves and what has run.
+# The https-install acceptance mode (run.sh --https-install): on the
+# Redfish-mode topology with its cell site in hardware mode, a staff member
+# creates one DeviceInstallation for lab target A and it must reach
+# Succeeded only from the installed OS's first-boot report, then the
+# negatives. hack/multiplane/https-install-prepare.sh built this run's boot
+# root, loader and installer and created the site's install settings before
+# the site was published. docs/operations/https-install.md says what each
+# phase proves and what has run.
 #
 #   acceptance-https-install.sh STATE
 #
-# Inputs (environment):
+# Inputs (environment), defaulted from build/installer/debian-image.pin:
 #   FLEET_HTTPS_INSTALL_IMAGE_URL      the pinned Debian generic raw image URL
 #   FLEET_HTTPS_INSTALL_IMAGE_DIGEST   its digest, sha256:<hex>
-#   FLEET_HTTPS_INSTALL_INSTALLER_DIR  vmlinuz, installer.cpio.gz, SHA256SUMS
 #   FLEET_HTTPS_INSTALL_BOOT_INTERFACE the Device interface the boot MAC names
 #
 # Exit 3 means a piece the run needs is missing, named on stderr; nothing in
 # the lab was changed by the check that found it. Each other phase is bounded
-# and recorded by harness.py; the first failure stops the run.
+# and recorded by harness.py; the first failure stops the run, after the
+# lab's diagnostics are written to evidence/https-install.
 set -euo pipefail
 umask 077
 state=${1:?private state directory}
 export DOCKER_CONTEXT=${FLEET_MULTIPLANE_DOCKER_CONTEXT:-colima-fleet-acceptance-tcg}
 lab="$state/https-install"
+pin=build/installer/debian-image.pin
+export FLEET_HTTPS_INSTALL_IMAGE_URL=${FLEET_HTTPS_INSTALL_IMAGE_URL:-$(sed -n 's/^url=//p' "$pin")}
+export FLEET_HTTPS_INSTALL_IMAGE_DIGEST=${FLEET_HTTPS_INSTALL_IMAGE_DIGEST:-sha256:$(sed -n 's/^sha256=//p' "$pin")}
+export FLEET_HTTPS_INSTALL_BOOT_INTERFACE=${FLEET_HTTPS_INSTALL_BOOT_INTERFACE:-primary}
 ph() { python3 hack/multiplane/harness.py phase --state "$state" --name "$1" --timeout "$2" --echo -- "${@:3}"; }
 hi() { ph "https-install-$1" "$2" python3 hack/multiplane/https_install_steps.py "$1" "$state"; }
+diagnose() {
+  local code=$?
+  [[ $code == 0 ]] || bash hack/https-install-lab/diagnose.sh "$state" || true
+  exit "$code"
+}
+trap diagnose EXIT
 
 missing=()
-grep -qs 'func (c \*EvidenceClient) OpenWindow(' internal/httpsboot/*.go || missing+=("slice B: EvidenceClient window methods")
-grep -qs 'installer-dir' cmd/fleet-boot-https/*.go || missing+=("slice B: fleet-boot-https -installer-dir")
-[[ -d cmd/fleet-install && -d build/installer ]] || missing+=("slice C: cmd/fleet-install and build/installer")
-for v in FLEET_HTTPS_INSTALL_IMAGE_URL FLEET_HTTPS_INSTALL_IMAGE_DIGEST FLEET_HTTPS_INSTALL_INSTALLER_DIR FLEET_HTTPS_INSTALL_BOOT_INTERFACE; do
+for v in FLEET_HTTPS_INSTALL_IMAGE_URL FLEET_HTTPS_INSTALL_IMAGE_DIGEST FLEET_HTTPS_INSTALL_BOOT_INTERFACE; do
   [[ -n ${!v:-} ]] || missing+=("$v")
 done
 [[ -f $state/cell-admin.yaml ]] || missing+=("a running Redfish-mode multiplane topology in $state")
+for f in endpoint/fleet-boot-https loader/ipxe.efi loader/loader-digest installer/installer-digest pki/root.pem evidence.token; do
+  [[ -f $lab/$f ]] || missing+=("$lab/$f (hack/multiplane/https-install-prepare.sh)")
+done
 if ((${#missing[@]})); then
   printf 'https-install: not runnable; missing:\n' >&2
   printf '  - %s\n' "${missing[@]}" >&2
   exit 3
 fi
 
-mkdir -p "$lab/endpoint" "$lab/loader" "$lab/installer"
-arch=$(kubectl --kubeconfig "$state/cell-admin.yaml" -n fleet-site exec deploy/fleet-site -c libvirt -- uname -m)
-case $arch in x86_64) goarch=amd64 ;; aarch64) goarch=arm64 ;; *) echo "unsupported runtime architecture $arch" >&2; exit 1 ;; esac
-
-ph https-install-pki 120 bash hack/https-install-lab/lab-pki.sh "$state"
-ph https-install-endpoint-build 600 env CGO_ENABLED=0 GOOS=linux GOARCH=$goarch go build -trimpath -o "$lab/endpoint/fleet-boot-https" ./cmd/fleet-boot-https
-ph https-install-loader 3600 bash hack/boot-https/build-loader "$lab/pki/root.pem" 192.168.77.1 "$lab/loader"
-cp "$lab/loader/build-1/ipxe.efi" "$lab/loader/ipxe.efi"
-sed -n 's/^loader_sha256=//p' "$lab/loader/PROVENANCE" > "$lab/loader/loader-digest"
-ph https-install-installer 120 sh -c 'cp "$1"/vmlinuz "$1"/installer.cpio.gz "$1"/SHA256SUMS "$2/" && printf "sha256:%s\n" "$(shasum -a 256 "$2/SHA256SUMS" | cut -d" " -f1)" > "$2/installer-digest"' sh "$FLEET_HTTPS_INSTALL_INSTALLER_DIR" "$lab/installer"
-[[ -f $lab/evidence-token ]] || openssl rand -hex 32 > "$lab/evidence-token"
-ph https-install-image 3900 bash hack/https-install-lab/fetch-image.sh "$lab/os.raw" "$FLEET_HTTPS_INSTALL_IMAGE_URL" "$FLEET_HTTPS_INSTALL_IMAGE_DIGEST"
+ph https-install-dispatch 900 sh -c 'python3 hack/multiplane/flux.py publish "$1" --revision "$(python3 -c "import json,sys; print(max(r[\"revision\"] for r in json.load(open(sys.argv[1]))) + 1)" "$1/flux-revisions.json")" --site dispatch --purpose "enable dispatch for the https-install acceptance" --cluster cell --cluster hub --cluster platform --timeout 600 >/dev/null && echo "https-install-dispatch: cell Flux enabled dispatch"' sh "$state"
+hi bridge 360
 ph https-install-disks 300 bash hack/https-install-lab/prepare-disks.sh "$state"
-ph https-install-endpoint 300 bash hack/https-install-lab/endpoint.sh start "$state"
-ph https-install-mirror 1800 bash hack/https-install-lab/mirror.sh start "$state" "$lab/os.raw"
+ph https-install-endpoint 600 bash hack/https-install-lab/endpoint.sh start "$state"
+ph https-install-mirror 3900 bash hack/https-install-lab/mirror.sh start "$state" "$FLEET_HTTPS_INSTALL_IMAGE_URL" "$FLEET_HTTPS_INSTALL_IMAGE_DIGEST"
 python3 - "$lab" "$FLEET_HTTPS_INSTALL_IMAGE_DIGEST" "$FLEET_HTTPS_INSTALL_BOOT_INTERFACE" <<'PY'
 import json, pathlib, sys
 lab, digest, interface = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
@@ -68,7 +71,8 @@ hi enroll-root 120
 hi baseline 600
 hi install 4800
 hi verify 600
-for negative in neg-already-on neg-not-enrolled neg-firmware-trust neg-wrong-uuid neg-site-restart neg-endpoint-restart; do
+negatives=${FLEET_HTTPS_INSTALL_NEGATIVES:-neg-already-on neg-not-enrolled neg-firmware-trust neg-wrong-uuid neg-site-restart neg-endpoint-restart}
+for negative in $negatives; do
   ph "https-install-baseline-$negative" 600 python3 hack/multiplane/https_install_steps.py baseline "$state"
   hi "$negative" 4800
 done

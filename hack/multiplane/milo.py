@@ -28,6 +28,8 @@ if not a.prefix.startswith('fleet-mp-'):raise SystemExit('task-owned fleet-mp- p
 os.environ['DOCKER_CONTEXT']=os.environ.get('FLEET_MULTIPLANE_DOCKER_CONTEXT','colima-fleet-acceptance-tcg')
 platform=root/'platform-admin.yaml'
 with_ipam=os.environ.get('FLEET_LAB_DHCP')=='synced' or os.environ.get('FLEET_LAB_IPAM')=='1'
+# The https-install mode's staff member, who creates staff installations.
+with_install_staff=os.environ.get('FLEET_LAB_HTTPS_INSTALL')=='1'
 ports=json.loads((root/'platform-ports.json').read_text())
 def run(*args,**kw):return subprocess.run(args,check=True,text=True,**kw)
 def kubectl(config,*args,**kw):return run('kubectl','--kubeconfig',str(config),'--request-timeout=15s',*args,**kw)
@@ -95,7 +97,7 @@ for role in roles:
   # IPAM delegates TokenReview and SubjectAccessReview to the provider API
   # as system:masters, as the platform's IPAM client identity does.
   # Only a run with IPAM, synchronized DHCP or virtual media, gets its token.
-  who=('bootstrap','management','customer')+(('coordinator','release','discovery','staff','projector','plan-author','operator','capacity-operator')+(('ipam',) if with_ipam else ()) if role=='provider' else ())
+  who=('bootstrap','management','customer')+(('coordinator','release','discovery','staff','projector','plan-author','operator','capacity-operator')+(('ipam',) if with_ipam else ())+(('install-staff',) if with_install_staff else ()) if role=='provider' else ())
   tokens={r:secrets.token_hex(32) for r in who}
   (d/'tokens.csv').write_text('\n'.join(f'{v},{k},{k},'+('system:masters' if k in ('bootstrap','ipam') else 'fleet-local') for k,v in tokens.items())+'\n')
   run('openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(d/'tls.key'),'-out',str(d/'tls.crt'),'-days','2','-subj','/CN=fleet-local','-addext',f'subjectAltName=DNS:milo-apiserver.{ns}.svc,IP:127.0.0.1',stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -216,6 +218,11 @@ for role in roles:
    # Staff create recoveries and read inventory and custody, nothing else.
    # The coordinator treats every unconfigured creator as staff.
    'staff':[{'apiGroups':['fleet.datumapis.com'],'resources':['devices','devicecustodies'],'verbs':['get','list','watch']}]}
+  # The https-install mode's staff member reads inventory and custody and
+  # creates staff installations. Unconfigured, the coordinator classes it
+  # as staff.
+  if with_install_staff:
+   components['install-staff']=components['staff']+[{'apiGroups':['fleet.datumapis.com'],'resources':['deviceinstallations'],'verbs':['get','list','watch','create']}]
   for who,component in components.items():
    apply(d/'bootstrap.json',{'apiVersion':'rbac.authorization.k8s.io/v1','kind':'ClusterRole','metadata':{'name':'fleet-'+who},'rules':component})
    apply(d/'bootstrap.json',{'apiVersion':'rbac.authorization.k8s.io/v1','kind':'ClusterRoleBinding','metadata':{'name':'fleet-'+who},'roleRef':{'apiGroup':'rbac.authorization.k8s.io','kind':'ClusterRole','name':'fleet-'+who},'subjects':[{'kind':'User','name':who}]})
