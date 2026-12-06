@@ -1,6 +1,7 @@
 package custody
 
 import (
+	"context"
 	"errors"
 	"net/netip"
 	"slices"
@@ -21,6 +22,10 @@ const ServiceInstallationDeadline = 60 * time.Minute
 // boot with no boot network, a UEFI image, one pinned https os download and
 // one target disk named by serial.
 const ReasonServiceInstallInputs = "ServiceInstallInputs"
+
+// FirstBootClockSkew is how far the boot endpoint's clock may run ahead of
+// the coordinator's when it stamps the first-boot report.
+const FirstBootClockSkew = time.Minute
 
 // maxFirstBootField bounds each string a first-boot report records.
 const maxFirstBootField = 128
@@ -74,12 +79,20 @@ func ServiceInstallImage(spec ops.DeviceInstallationSpec) (imageURL, digest stri
 }
 
 // checkServiceInstallation admits a staff installation only in its one
-// shape, on an Active Device, with a target disk discovery can tell apart
-// from every other drive. It runs before the checks every installation has.
-func checkServiceInstallation(admission *Admission) *Refusal {
-	spec := admission.Operation.(*ops.DeviceInstallation).Spec
+// shape, under the name the API server generated, on an Active Device no
+// allocation still names, with a target disk discovery can tell apart from
+// every other drive. It runs before the checks every installation has.
+func checkServiceInstallation(ctx context.Context, admission *Admission) *Refusal {
+	installation := admission.Operation.(*ops.DeviceInstallation)
+	spec := installation.Spec
+	if !apiServerGeneratedName(installation.Name, installation.GenerateName) {
+		return refuse(ReasonNameMismatch, "a staff installation's name must be generated from its generateName %q", installation.GenerateName)
+	}
 	if lifecycle := inventory.LifecycleOf(admission.Device); lifecycle != inventory.DeviceActive {
 		return refuse(ReasonDeviceNotActive, "the Device is %s", lifecycle)
+	}
+	if refusal := checkNoOccupant(ctx, admission); refusal != nil {
+		return refusal
 	}
 	switch {
 	case spec.Bootstrap != nil:
@@ -99,6 +112,27 @@ func checkServiceInstallation(admission *Admission) *Refusal {
 		return refuse(ReasonServiceInstallInputs, "%v", err)
 	}
 	return checkTargetSerial(admission.Device, serial)
+}
+
+// checkNoOccupant refuses while an Active or Releasing allocation still
+// names the Device, as a claim does: custody with no holder does not show the
+// server is free when custody was lost and recreated under a running
+// allocation. A read that fails decides nothing, and the staff installation
+// waits until it expires.
+func checkNoOccupant(ctx context.Context, admission *Admission) *Refusal {
+	if admission.Reader == nil {
+		return refuse(ReasonHolderMismatch, "the allocations naming the Device cannot be read")
+	}
+	occupant, err := Occupant(ctx, admission.Reader, admission.Device)
+	if err != nil {
+		refusal := refuse(ReasonHolderMismatch, "waiting: the allocations naming the Device could not be read: %v", err)
+		refusal.Retry = true
+		return refusal
+	}
+	if occupant != "" {
+		return refuse(ReasonHolderMismatch, "allocation %s still names the Device", occupant)
+	}
+	return nil
 }
 
 // checkTargetSerial requires discovery's System to report exactly one drive
@@ -163,9 +197,18 @@ func proveInstallation(operation ops.Operation, evidence *ops.InstallationEviden
 	if first == nil {
 		return errors.New("a staff installation succeeds only with the installed OS's first-boot report")
 	}
-	snapshot := installation.Status.Snapshot
-	if snapshot == nil {
-		return errors.New("the admission snapshot is not recorded, so the report cannot be checked")
+	// AcceptResult hands the proof custody's snapshot and admission time,
+	// and the time it accepts the result as the finish time.
+	status := installation.Status
+	snapshot := status.Snapshot
+	if snapshot == nil || status.AdmittedAt == nil || status.FinishedAt == nil {
+		return errors.New("the admission snapshot and times are not recorded, so the report cannot be checked")
+	}
+	switch reported := first.ReportedAt.Time; {
+	case reported.Before(status.AdmittedAt.Time):
+		return errors.New("the first-boot report is older than the installation's admission")
+	case reported.After(status.FinishedAt.Add(FirstBootClockSkew)):
+		return errors.New("the first-boot report is stamped later than the result that carries it")
 	}
 	serial, err := ServiceInstallSerial(installation.Spec)
 	if err != nil {
@@ -186,4 +229,34 @@ func proveInstallation(operation ops.Operation, evidence *ops.InstallationEviden
 		return errors.New("the installed OS did not boot in UEFI mode")
 	}
 	return nil
+}
+
+// The API server names a generateName create by truncating the prefix to
+// maxGeneratedPrefix bytes and appending generatedSuffixLength characters
+// from generatedNameAlphabet: k8s.io/apiserver@v0.37.3
+// pkg/storage/names/generate.go:44-53 and k8s.io/apimachinery@v0.37.3
+// pkg/util/rand/rand.go:83. A create that sets both a name and generateName
+// keeps the fixed name, which this refuses unless it happens to have the
+// same shape.
+const (
+	maxGeneratedPrefix    = 58
+	generatedSuffixLength = 5
+	generatedNameAlphabet = "bcdfghjklmnpqrstvwxz2456789"
+)
+
+func apiServerGeneratedName(name, generateName string) bool {
+	prefix := generateName
+	if len(prefix) > maxGeneratedPrefix {
+		prefix = prefix[:maxGeneratedPrefix]
+	}
+	suffix, ok := strings.CutPrefix(name, prefix)
+	if !ok || len(suffix) != generatedSuffixLength {
+		return false
+	}
+	for i := 0; i < len(suffix); i++ {
+		if strings.IndexByte(generatedNameAlphabet, suffix[i]) < 0 {
+			return false
+		}
+	}
+	return true
 }

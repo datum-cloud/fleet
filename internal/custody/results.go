@@ -14,6 +14,7 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -165,7 +166,7 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 			evidence = canonical
 		}
 		if result.Phase == ops.PhaseSucceeded && kind.ProvesSuccess != nil {
-			if err := kind.ProvesSuccess(operation, evidence); err != nil {
+			if err := kind.ProvesSuccess(c.asFinished(operation, *active), evidence); err != nil {
 				c.failActive(custody, *active, ReasonInvalidEvidence, "the evidence does not prove the success: "+err.Error())
 				return nil
 			}
@@ -180,6 +181,17 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 		return ErrStaleFence
 	}
 	return nil
+}
+
+// asFinished is the operation a proof of success checks: a copy whose
+// admission time, deadline and snapshot come from custody, the authoritative
+// record, rather than from status, and whose finish time is now.
+func (c *Coordinator) asFinished(operation ops.Operation, active ops.ActiveOperation) ops.Operation {
+	proof := operation.DeepCopyObject().(ops.Operation)
+	status := proof.OperationStatus()
+	admitted, deadline, finished, snapshot := active.AdmittedAt, active.Deadline, metav1.NewTime(c.now()), active.Snapshot
+	status.AdmittedAt, status.Deadline, status.FinishedAt, status.Snapshot = &admitted, &deadline, &finished, &snapshot
+	return proof
 }
 
 func progressRank(phase ops.Phase) int {

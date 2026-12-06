@@ -11,14 +11,17 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/netip"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -127,7 +130,7 @@ var (
 	hex64       = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	hex16       = regexp.MustCompile(`^[0-9a-f]{16}$`)
 	sha256Value = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	diskSerial  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,56}$`)
+	diskSerial  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,55}$`)
 	colonMAC    = regexp.MustCompile(`^[0-9a-f]{2}(:[0-9a-f]{2}){5}$`)
 	statusCode  = regexp.MustCompile(`^[a-z-]{1,32}$`)
 	systemUUID  = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -328,11 +331,12 @@ func SecretSHA256(value string) string {
 func TargetDisk(serial string) string { return TargetDiskPrefix + serial }
 
 // ParseTargetDisk returns the serial of a "serial:<serial>" target disk.
-// The serial is 1 to 56 characters of [A-Za-z0-9._-], compared exactly.
+// The serial is 1 to 56 characters of [A-Za-z0-9._-], starting with a
+// letter or digit, compared exactly.
 func ParseTargetDisk(value string) (string, error) {
 	serial, ok := strings.CutPrefix(value, TargetDiskPrefix)
 	if !ok || !diskSerial.MatchString(serial) {
-		return "", fmt.Errorf("httpsboot: target disk %q is not serial:<serial> with a serial of [A-Za-z0-9._-]{1,56}", value)
+		return "", fmt.Errorf("httpsboot: target disk %q is not serial:<serial> with a serial of [A-Za-z0-9][A-Za-z0-9._-]{0,55}", value)
 	}
 	return serial, nil
 }
@@ -350,11 +354,39 @@ func ParseOSImage(reference string) (imageURL, digest string, err error) {
 	return imageURL, "sha256:" + hexDigest, nil
 }
 
+// plainHTTPS reports whether raw starts with a lowercase https:// scheme and
+// is printable ASCII with no space, query or fragment, before any parsing.
+func plainHTTPS(raw string) bool {
+	if !strings.HasPrefix(raw, "https://") {
+		return false
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] <= ' ' || raw[i] >= 0x7f || raw[i] == '?' || raw[i] == '#' {
+			return false
+		}
+	}
+	return true
+}
+
+// validPort reports whether host carries no port, or a decimal port in
+// 1-65535 written without leading zeros.
+func validPort(u *url.URL) bool {
+	if strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	port := u.Port()
+	if port == "" {
+		return true
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535 && strconv.Itoa(n) == port
+}
+
 func validImageURL(raw string) error {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
-		u.Path == "" || u.Path == "/" || strings.ContainsAny(raw, "@ \t\r\n") {
-		return errors.New("httpsboot: the os image URL must be https://<host>/<path> with no user, query or fragment")
+	if !plainHTTPS(raw) || err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		u.Path == "" || u.Path == "/" || strings.ContainsAny(raw, "@ \t\r\n") || !validPort(u) {
+		return errors.New("httpsboot: the os image URL must be printable-ASCII https://<host>[:<port>]/<path> with no user, query or fragment")
 	}
 	return nil
 }
@@ -374,7 +406,7 @@ func HexHypMAC(mac string) string { return strings.ReplaceAll(mac, ":", "-") }
 
 func validIPv4(value string) (netip.Addr, error) {
 	addr, err := netip.ParseAddr(value)
-	if err != nil || !addr.Is4() || addr.String() != value || addr.IsUnspecified() || addr.IsLoopback() {
+	if err != nil || !addr.Is4() || addr.String() != value || addr.IsUnspecified() || addr.IsLoopback() || addr.IsMulticast() || addr == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
 		return netip.Addr{}, fmt.Errorf("httpsboot: %q is not one IPv4 address", value)
 	}
 	return addr, nil
@@ -492,10 +524,11 @@ func ParseCmdline(cmdline string) (configURL, mac string, err error) {
 }
 
 // parseEndpointURL accepts https://<IPv4><window path> and returns the
-// capability and file.
+// capability and file. The raw URL carries no query, fragment or percent
+// encoding.
 func parseEndpointURL(raw string) (string, string, error) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Port() != "" {
+	if !plainHTTPS(raw) || strings.Contains(raw, "%") || err != nil || u.RawPath != "" || u.ForceQuery || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Port() != "" {
 		return "", "", errors.New("httpsboot: not an endpoint URL")
 	}
 	if _, err := validIPv4(u.Host); err != nil {
@@ -607,7 +640,7 @@ func (c InstallConfig) validate(served bool) error {
 		return err
 	}
 	report, err := url.Parse(c.Report.URL)
-	if err != nil || report.Scheme != "https" || report.Port() != "" || report.RawQuery != "" || report.Fragment != "" || report.User != nil {
+	if !plainHTTPS(c.Report.URL) || strings.Contains(c.Report.URL, "%") || err != nil || report.Scheme != "https" || report.Port() != "" || report.RawQuery != "" || report.Fragment != "" || report.User != nil {
 		return errors.New("httpsboot: the install config report URL is not https://<IPv4>" + ReportPrefix + "<key>")
 	}
 	addr, err := validIPv4(report.Host)
@@ -737,10 +770,13 @@ func (r InstallReport) Received(from netip.Addr, at time.Time) ReceivedReport {
 
 // Repeats reports whether r carries the same content as the accepted
 // report, so the endpoint answers it ReportRepeated rather than
-// ReportDuplicate.
+// ReportDuplicate. The caller has already matched r's token to the window.
+// BootID is informational and not compared: an OS that rebooted after its
+// first answer was lost retries with a new boot ID, and that retry is the
+// same install reporting again.
 func (r InstallReport) Repeats(accepted ReceivedReport) bool {
 	return r.SystemUUID == accepted.SystemUUID && r.RootDiskSerial == accepted.RootDiskSerial && r.ImageDigest == accepted.ImageDigest &&
-		r.BootMode == accepted.BootMode && r.BootID == accepted.BootID
+		r.BootMode == accepted.BootMode
 }
 
 // VerifyReport is the worker's check that the window holds the one report
@@ -765,3 +801,84 @@ func (s WindowStatus) VerifyReport(want ReportExpectation, source string) error 
 	}
 	return nil
 }
+
+// SecretMatches reports, in constant time, whether secret hashes to
+// wantSHA256, the lowercase hex SHA-256 the endpoint keeps.
+func SecretMatches(secret, wantSHA256 string) bool {
+	return subtle.ConstantTimeCompare([]byte(SecretSHA256(secret)), []byte(wantSHA256)) == 1
+}
+
+// redactedToken stands in for a report token wherever a config, request or
+// report is printed or logged through fmt or slog. JSON marshaling is
+// unchanged and carries the token, so a wrapper, slice or map holding one of
+// these values must not be logged through a JSON handler: it marshals the
+// value as JSON and the token appears.
+const redactedToken = "[redacted]"
+
+func redact(token string) string {
+	if token == "" {
+		return ""
+	}
+	return redactedToken
+}
+
+type (
+	reportConfigPlain  ReportConfig
+	installConfigPlain InstallConfig
+	openRequestPlain   OpenRequest
+	installReportPlain InstallReport
+)
+
+func (c ReportConfig) redacted() ReportConfig {
+	c.Token = redact(c.Token)
+	return c
+}
+
+func (c InstallConfig) redacted() InstallConfig {
+	c.Report = c.Report.redacted()
+	return c
+}
+
+func (r OpenRequest) redacted() OpenRequest {
+	r.Config = r.Config.redacted()
+	return r
+}
+
+func (r InstallReport) redacted() InstallReport {
+	r.Token = redact(r.Token)
+	return r
+}
+
+// Format prints the config with its token redacted, for every verb.
+func (c ReportConfig) Format(f fmt.State, verb rune) {
+	fmt.Fprintf(f, fmt.FormatString(f, verb), reportConfigPlain(c.redacted()))
+}
+
+// Format prints the config with its report token redacted, for every verb.
+func (c InstallConfig) Format(f fmt.State, verb rune) {
+	fmt.Fprintf(f, fmt.FormatString(f, verb), installConfigPlain(c.redacted()))
+}
+
+// Format prints the request with its report token redacted, for every verb.
+func (r OpenRequest) Format(f fmt.State, verb rune) {
+	fmt.Fprintf(f, fmt.FormatString(f, verb), openRequestPlain(r.redacted()))
+}
+
+// LogValue logs the config with its token redacted.
+func (c ReportConfig) LogValue() slog.Value { return slog.AnyValue(reportConfigPlain(c.redacted())) }
+
+// LogValue logs the config with its report token redacted.
+func (c InstallConfig) LogValue() slog.Value {
+	return slog.AnyValue(installConfigPlain(c.redacted()))
+}
+
+// LogValue logs the request with its report token redacted.
+func (r OpenRequest) LogValue() slog.Value { return slog.AnyValue(openRequestPlain(r.redacted())) }
+
+// Format prints the report with its token redacted, for every verb.
+func (r InstallReport) Format(f fmt.State, verb rune) {
+	fmt.Fprintf(f, fmt.FormatString(f, verb), installReportPlain(r.redacted()))
+}
+
+// LogValue logs the report with its token redacted.
+func (r InstallReport) LogValue() slog.Value { return slog.AnyValue(installReportPlain(r.redacted())) }

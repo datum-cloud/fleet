@@ -1,7 +1,9 @@
 package custody
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,6 +13,9 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 const osDigestHex = "1111111111111111111111111111111111111111111111111111111111111111"
@@ -137,7 +142,7 @@ func TestServiceInstallation(t *testing.T) {
 		e.requireUntouched(device.Name, fence)
 	})
 
-	t.Run("a retired Device is refused", func(t *testing.T) {
+	t.Run("a decommissioning Device is refused", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh()
 		fence := e.custody(device.Name).Spec.Fence
@@ -150,6 +155,33 @@ func TestServiceInstallation(t *testing.T) {
 		operation := e.serviceInstallation(device, nil)
 		e.settle(device.Name)
 		e.requirePhase(operation, ops.PhaseFailed, ReasonDeviceNotActive)
+		e.requireUntouched(device.Name, fence)
+	})
+
+	t.Run("an allocation that still names a free Device blocks the install", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		// Custody lost its holder while an Active allocation still names the
+		// Device, the state a claim also refuses.
+		e.allocation(device, "alloc-occupant", "Active")
+		if holder := e.custody(device.Name).Spec.Holder; holder.Type != ops.HolderNone {
+			t.Fatalf("custody holder = %+v, want None", holder)
+		}
+		fence := e.custody(device.Name).Spec.Fence
+		operation := e.serviceInstallation(device, nil)
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhaseFailed, ReasonHolderMismatch)
+		e.requireUntouched(device.Name, fence)
+	})
+
+	t.Run("a fixed name set beside generateName is refused", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		fence := e.custody(device.Name).Spec.Fence
+		operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: "alloc-x-install-0123456789ab", GenerateName: device.Name + "-install-", Namespace: "default"}, Spec: serviceInstallSpec(device)}
+		e.create(operation)
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhaseFailed, ReasonNameMismatch)
 		e.requireUntouched(device.Name, fence)
 	})
 
@@ -206,6 +238,12 @@ func TestServiceInstallation(t *testing.T) {
 			"no source recorded":  {func(ev *ops.InstallationEvidence) { ev.FirstBoot.From = "" }, ops.PhaseFailed, ReasonInvalidEvidence},
 			"more than 8 steps":   {func(ev *ops.InstallationEvidence) { ev.Steps = slices.Repeat(ev.Steps, 5) }, ops.PhaseFailed, ReasonInvalidEvidence},
 			"bootstrap evidenced": {func(ev *ops.InstallationEvidence) { ev.InstallerVerifiedBootstrap = imageDigest }, ops.PhaseFailed, ReasonInvalidEvidence},
+			"reported in 2001": {func(ev *ops.InstallationEvidence) {
+				ev.FirstBoot.ReportedAt = metav1.NewTime(time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC))
+			}, ops.PhaseFailed, ReasonInvalidEvidence},
+			"reported an hour from now": {func(ev *ops.InstallationEvidence) {
+				ev.FirstBoot.ReportedAt = metav1.NewTime(time.Now().Add(time.Hour))
+			}, ops.PhaseFailed, ReasonInvalidEvidence},
 		} {
 			t.Run(name, func(t *testing.T) {
 				e := e.sub(t)
@@ -227,6 +265,40 @@ func TestServiceInstallation(t *testing.T) {
 		}
 	})
 
+	t.Run("a staff install's empty or null evidence proves nothing", func(t *testing.T) {
+		for _, raw := range []string{"{}", "null"} {
+			e := e.sub(t)
+			device := fresh()
+			operation := e.serviceInstallation(device, nil)
+			e.settle(device.Name)
+			e.requirePhase(operation, ops.PhaseAdmitted, "")
+			if err := e.result(device.Name, ops.PhaseSucceeded, raw); err != nil {
+				t.Fatal(err)
+			}
+			e.settle(device.Name)
+			e.requirePhase(operation, ops.PhaseFailed, ReasonInvalidEvidence)
+		}
+	})
+
+	t.Run("a tampered status snapshot cannot make another server's report pass", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		operation := e.serviceInstallation(device, nil)
+		e.settle(device.Name)
+		status := e.requirePhase(operation, ops.PhaseAdmitted, "")
+		evidence := firstBoot(status, device)
+		evidence.FirstBoot.SystemUUID = uid(1)
+		operation.Status.Snapshot.SystemUUID = uid(1)
+		if err := e.admin.Status().Update(e.ctx, operation); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.result(device.Name, ops.PhaseSucceeded, encode(t, evidence)); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhaseFailed, ReasonInvalidEvidence)
+	})
+
 	t.Run("a provider install still succeeds on its worker's evidence, and not without any", func(t *testing.T) {
 		e := e.sub(t)
 		for index, tc := range []struct {
@@ -236,6 +308,7 @@ func TestServiceInstallation(t *testing.T) {
 		}{
 			{`{"steps":[{"name":"write-image","completedAt":"2026-01-01T00:00:00Z"}]}`, ops.PhaseSucceeded, ""},
 			{"", ops.PhaseFailed, ReasonInvalidEvidence},
+			{"null", ops.PhaseFailed, ReasonInvalidEvidence},
 		} {
 			device := fresh()
 			allocation := fmt.Sprintf("alloc-provider-%d", index)
@@ -296,7 +369,14 @@ func TestCheckTargetSerial(t *testing.T) {
 	}
 }
 
+// generated is a staff installation as the API server stores it after a
+// create with generateName.
+func generated(spec ops.DeviceInstallationSpec) *ops.DeviceInstallation {
+	return &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{GenerateName: "server-shape-install-", Name: "server-shape-install-x7k2p", Namespace: "default"}, Spec: spec}
+}
+
 func TestCheckServiceInstallationShape(t *testing.T) {
+	reader := fake.NewClientBuilder().WithScheme(newScheme(t)).Build()
 	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-shape"}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: uid(9)}}}
 	device.Status.Discovery = &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{Systems: []inventory.ObservedSystem{{ID: "System-1", UUID: uid(9), Storage: harnessStorage(device)}}}}
 	for name, tc := range map[string]struct {
@@ -327,7 +407,7 @@ func TestCheckServiceInstallationShape(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			spec := serviceInstallSpec(device)
 			tc.mutate(&spec)
-			refusal := checkServiceInstallation(&Admission{Operation: &ops.DeviceInstallation{Spec: spec}, Device: device})
+			refusal := checkServiceInstallation(context.Background(), &Admission{Operation: generated(spec), Device: device, Reader: reader})
 			got := ""
 			if refusal != nil {
 				got = refusal.Reason
@@ -337,14 +417,75 @@ func TestCheckServiceInstallationShape(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a fixed name set beside generateName", func(t *testing.T) {
+		operation := generated(serviceInstallSpec(device))
+		operation.Name = "alloc-x-install-0123456789ab"
+		refusal := checkServiceInstallation(context.Background(), &Admission{Operation: operation, Device: device, Reader: reader})
+		if refusal == nil || refusal.Reason != ReasonNameMismatch {
+			t.Fatalf("refusal = %v", refusal)
+		}
+	})
+	t.Run("a fixed name that starts with generateName", func(t *testing.T) {
+		operation := generated(serviceInstallSpec(device))
+		operation.Name = operation.GenerateName + "abcde"
+		refusal := checkServiceInstallation(context.Background(), &Admission{Operation: operation, Device: device, Reader: reader})
+		if refusal == nil || refusal.Reason != ReasonNameMismatch {
+			t.Fatalf("refusal = %v", refusal)
+		}
+	})
+	t.Run("allocations that cannot be read", func(t *testing.T) {
+		refusal := checkServiceInstallation(context.Background(), &Admission{Operation: generated(serviceInstallSpec(device)), Device: device})
+		if refusal == nil || refusal.Reason != ReasonHolderMismatch {
+			t.Fatalf("refusal = %v", refusal)
+		}
+	})
+	t.Run("a list of allocations that fails", func(t *testing.T) {
+		failing := fake.NewClientBuilder().WithScheme(newScheme(t)).WithInterceptorFuncs(interceptor.Funcs{
+			List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+				return errors.New("etcdserver: request timed out")
+			},
+		}).Build()
+		refusal := checkServiceInstallation(context.Background(), &Admission{Operation: generated(serviceInstallSpec(device)), Device: device, Reader: failing})
+		if refusal == nil || refusal.Reason != ReasonHolderMismatch || !refusal.Retry {
+			t.Fatalf("refusal = %+v, want a retried %s", refusal, ReasonHolderMismatch)
+		}
+	})
 	t.Run("a Device that is not Active", func(t *testing.T) {
 		retired := copyOf(device)
 		retired.Spec.Lifecycle = inventory.DeviceRetired
-		refusal := checkServiceInstallation(&Admission{Operation: &ops.DeviceInstallation{Spec: serviceInstallSpec(device)}, Device: retired})
+		refusal := checkServiceInstallation(context.Background(), &Admission{Operation: generated(serviceInstallSpec(device)), Device: retired, Reader: reader})
 		if refusal == nil || refusal.Reason != ReasonDeviceNotActive {
 			t.Fatalf("refusal = %v", refusal)
 		}
 	})
+}
+
+func TestAPIServerGeneratedName(t *testing.T) {
+	long := strings.Repeat("a", 70)
+	for name, tc := range map[string]struct {
+		name, generateName string
+		want               bool
+	}{
+		"an API server name":          {"server-shape-install-x7k2p", "server-shape-install-", true},
+		"every alphabet character":    {"p-bcdfg", "p-", true},
+		"digits from the alphabet":    {"p-24567", "p-", true},
+		"a truncated long prefix":     {long[:58] + "z9z9z", long, true},
+		"the untruncated long prefix": {long + "z9z9z", long, false},
+		"a vowel":                     {"server-shape-install-abcde", "server-shape-install-", false},
+		"a zero":                      {"server-shape-install-x7k20", "server-shape-install-", false},
+		"an upper-case character":     {"server-shape-install-X7K2P", "server-shape-install-", false},
+		"four characters":             {"server-shape-install-x7k2", "server-shape-install-", false},
+		"six characters":              {"server-shape-install-x7k2pq", "server-shape-install-", false},
+		"a longer fixed name":         {"server-shape-install-0123456789ab", "server-shape-install-", false},
+		"another prefix":              {"alloc-x-install-x7k2p", "server-shape-install-", false},
+		"the prefix alone":            {"server-shape-install-", "server-shape-install-", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := apiServerGeneratedName(tc.name, tc.generateName); got != tc.want {
+				t.Fatalf("apiServerGeneratedName(%q, %q) = %t, want %t", tc.name, tc.generateName, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestInstallationRowsAndDeclarations(t *testing.T) {
@@ -412,8 +553,32 @@ func TestInstallationEvidenceBounds(t *testing.T) {
 			t.Fatal("a staff install without a snapshot proved its success")
 		}
 		staff.Status.Snapshot = &ops.DeviceSnapshot{SystemUUID: strings.ToUpper(uid(3))}
-		if err := kind.ProvesSuccess(staff, []byte(encode(t, evidence))); err != nil {
-			t.Fatalf("a matching report did not prove the success: %v", err)
+		if err := kind.ProvesSuccess(staff, []byte(encode(t, evidence))); err == nil {
+			t.Fatal("a staff install without admission and finish times proved its success")
+		}
+		reported := evidence.FirstBoot.ReportedAt.Time
+		for name, tc := range map[string]struct {
+			admitted, finished time.Time
+			ok                 bool
+		}{
+			"reported between admission and finish": {reported.Add(-time.Hour), reported.Add(time.Minute), true},
+			"reported at admission":                 {reported, reported, true},
+			"reported within the clock skew":        {reported.Add(-time.Hour), reported.Add(-FirstBootClockSkew), true},
+			"reported before admission":             {reported.Add(time.Second), reported.Add(time.Hour), false},
+			"reported past the clock skew":          {reported.Add(-time.Hour), reported.Add(-FirstBootClockSkew - time.Second), false},
+		} {
+			admitted, finished := metav1.NewTime(tc.admitted), metav1.NewTime(tc.finished)
+			staff.Status.AdmittedAt, staff.Status.FinishedAt = &admitted, &finished
+			if err := kind.ProvesSuccess(staff, []byte(encode(t, evidence))); (err == nil) != tc.ok {
+				t.Errorf("%s: err = %v, want ok %v", name, err, tc.ok)
+			}
+		}
+	})
+	t.Run("null evidence is refused for every installation", func(t *testing.T) {
+		for _, raw := range []string{"null", " null\n"} {
+			if _, err := kind.Evidence(provider, []byte(raw)); err == nil {
+				t.Errorf("%q accepted", raw)
+			}
 		}
 	})
 }
