@@ -1,0 +1,208 @@
+package osinstall
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"time"
+
+	"go.datum.net/fleet/internal/httpsboot"
+)
+
+// DialFunc dials a TCP address. Tests route the endpoint's address to a
+// local server with it.
+type DialFunc func(ctx context.Context, network, address string) (net.Conn, error)
+
+const (
+	configAttempts = 10
+	retryPause     = 3 * time.Second
+)
+
+// EndpointClient is an HTTPS client that trusts only rootPEM, the boot
+// root, and no system CA.
+func EndpointClient(rootPEM []byte, dial DialFunc) (*http.Client, error) {
+	pool, err := httpsboot.RootPool(rootPEM)
+	if err != nil {
+		return nil, err
+	}
+	return newClient(pool, dial, 2*time.Minute), nil
+}
+
+// ImageClient is an HTTPS client for the public OS image mirror. It trusts
+// the system CA bundle at caFile and follows only https redirects; the
+// image's digest, not the mirror, is what the installer accepts.
+func ImageClient(caFile string, dial DialFunc) (*http.Client, error) {
+	data, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(data) {
+		return nil, errors.New(caFile + " holds no certificate")
+	}
+	return newClient(pool, dial, 30*time.Minute), nil
+}
+
+func newClient(pool *x509.CertPool, dial DialFunc, timeout time.Duration) *http.Client {
+	if dial == nil {
+		dial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	}
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			Proxy:               nil,
+			DialContext:         dial,
+			TLSClientConfig:     &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+			TLSHandshakeTimeout: 30 * time.Second,
+			// A mirror that gzips the image would drop Content-Length, and
+			// the digest is over the raw bytes.
+			DisableCompression: true,
+			ForceAttemptHTTP2:  true,
+		},
+		CheckRedirect: func(request *http.Request, via []*http.Request) error {
+			if request.URL.Scheme != "https" || len(via) >= 5 {
+				return errors.New("only up to 5 https redirects are followed")
+			}
+			return nil
+		},
+	}
+}
+
+// fetchConfig reads the window's single-use config.json. It retries only
+// when no response arrived, since a served config answers 410 afterwards.
+// The config's status URL must be on the same endpoint and capability as
+// the config URL.
+func (in *Installer) fetchConfig(ctx context.Context, client *http.Client, configURL string) (httpsboot.InstallConfig, error) {
+	var response *http.Response
+	for attempt := 1; ; attempt++ {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, configURL, nil)
+		if err != nil {
+			return httpsboot.InstallConfig{}, err
+		}
+		response, err = client.Do(request)
+		if err == nil {
+			break
+		}
+		if attempt == configAttempts {
+			return httpsboot.InstallConfig{}, fmt.Errorf("fetch config: %w", err)
+		}
+		in.logf("fetch config: %v; retrying", err)
+		if err := in.sleep(ctx, retryPause); err != nil {
+			return httpsboot.InstallConfig{}, err
+		}
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return httpsboot.InstallConfig{}, fmt.Errorf("fetch config: the endpoint answered %s", response.Status)
+	}
+	config, err := httpsboot.DecodeInstallConfig(response.Body)
+	if err != nil {
+		return httpsboot.InstallConfig{}, err
+	}
+	configLocation, err := url.Parse(configURL)
+	if err != nil {
+		return httpsboot.InstallConfig{}, err
+	}
+	statusLocation, err := url.Parse(config.Status.URL)
+	if err != nil {
+		return httpsboot.InstallConfig{}, err
+	}
+	configCapability, _, okConfig := httpsboot.ParseWindowPath(configLocation.Path)
+	statusCapability, _, okStatus := httpsboot.ParseWindowPath(statusLocation.Path)
+	if !okConfig || !okStatus || configCapability != statusCapability || configLocation.Host != statusLocation.Host {
+		return httpsboot.InstallConfig{}, errors.New("the config's status URL is not this window's on this endpoint")
+	}
+	return config, nil
+}
+
+// retryPolicy is how often, and how far apart, a status is posted. Each
+// post gets at most perAttempt, and all of them together at most total.
+type retryPolicy struct {
+	attempts   int
+	pause      func(attempt int) time.Duration
+	perAttempt time.Duration
+	total      time.Duration
+}
+
+var (
+	// shortRetry is for started and failed: five tries of at most 15s,
+	// 3s apart, under 90s in all.
+	shortRetry = retryPolicy{attempts: 5, pause: func(int) time.Duration { return retryPause }, perAttempt: 15 * time.Second, total: 90 * time.Second}
+	// writtenRetry is for written, after the disk holds a finished
+	// install: tries of at most 15s with backoff from 2s, capped at 30s,
+	// and 5 minutes in all, well inside the report window.
+	writtenRetry = retryPolicy{attempts: 14, pause: func(attempt int) time.Duration {
+		return min(2*time.Second<<(attempt-1), 30*time.Second)
+	}, perAttempt: 15 * time.Second, total: 5 * time.Minute}
+)
+
+// errStatusRefused is a status the endpoint refused for good: a 4xx other
+// than 408 or 429.
+var errStatusRefused = errors.New("the endpoint refused the status")
+
+var errStatusConflict = errors.New("the endpoint holds a final state or an accepted report")
+
+// postStatus posts the installer's state under policy. It retries only
+// when no answer arrived or the endpoint answered 408, 429 or 5xx.
+func (in *Installer) postStatus(ctx context.Context, client *http.Client, config httpsboot.InstallConfig, status httpsboot.InstallerStatus, policy retryPolicy) error {
+	if err := status.Validate(); err != nil {
+		return err
+	}
+	body, err := json.Marshal(status)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, policy.total)
+	defer cancel()
+	var last error
+	for attempt := 1; attempt <= policy.attempts; attempt++ {
+		code, err := postOnce(ctx, client, config.Status.URL, body, policy.perAttempt)
+		if err == nil {
+			switch {
+			case code >= 200 && code < 300:
+				return nil
+			case code == http.StatusConflict:
+				return fmt.Errorf("%w: %w: %d %s", errStatusRefused, errStatusConflict, code, http.StatusText(code))
+			case code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests:
+				return fmt.Errorf("%w: %d %s", errStatusRefused, code, http.StatusText(code))
+			}
+			err = fmt.Errorf("the endpoint answered %d %s", code, http.StatusText(code))
+		}
+		last = err
+		in.logf("post status %s: %v", status.State, err)
+		if attempt < policy.attempts {
+			if err := in.sleep(ctx, policy.pause(attempt)); err != nil {
+				return fmt.Errorf("%w (last: %v)", err, last)
+			}
+		}
+	}
+	return last
+}
+
+// postOnce posts body to url within timeout and returns the answer's
+// status code.
+func postOnce(ctx context.Context, client *http.Client, url string, body []byte, timeout time.Duration) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		return 0, err
+	}
+	defer response.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+	return response.StatusCode, nil
+}

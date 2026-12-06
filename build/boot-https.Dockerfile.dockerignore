@@ -7,4 +7,6 @@
 !internal/**
 !build/boot-https/
 !build/boot-https/**
+!build/installer/
+!build/installer/**
 !hack/boot-https/lint-diag-script

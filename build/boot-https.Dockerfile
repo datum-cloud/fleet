@@ -50,6 +50,65 @@ RUN sed "s/@BOOT_ADDRESS@/${BOOT_ADDRESS}/g" /work/diag.ipxe.in > /work/diag.ipx
 FROM scratch AS loader
 COPY --from=loader-build /out/ /
 
+# The HTTPS OS installer: a Debian kernel and an initramfs that is a whole
+# small Debian root running fleet-install, published as /boot/installer/
+# {vmlinuz,installer.cpio.gz,SHA256SUMS}. Like the loader it is built for
+# linux/amd64 only, from the same pinned Debian snapshot, and every file in
+# the archive carries a fixed time, so rebuilds give the same SHA256SUMS.
+# The installer trusts the boot root baked in below to fetch its config.
+FROM --platform=$BUILDPLATFORM golang:1.26.4-alpine@sha256:3ad57304ad93bbec8548a0437ad9e06a455660655d9af011d58b993f6f615648 AS installer-go
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o /out/fleet-install ./cmd/fleet-install
+
+FROM --platform=linux/amd64 docker.io/library/debian:bookworm-20251117-slim@sha256:b4aa902587c2e61ce789849cb54c332b0400fe27b1ee33af4669e1f7e7c3e22f AS installer-root
+ARG INSTALLER_DEBIAN_SNAPSHOT=20251117T000000Z
+ENV LC_ALL=C TZ=UTC DEBIAN_FRONTEND=noninteractive
+RUN rm -f /etc/apt/sources.list.d/debian.sources \
+ && echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${INSTALLER_DEBIAN_SNAPSHOT} bookworm main" > /etc/apt/sources.list \
+ && apt-get -o Acquire::Retries=5 -o APT::Sandbox::User=root update \
+ && dpkg-divert --local --rename --add /usr/sbin/update-initramfs \
+ && ln -s /bin/true /usr/sbin/update-initramfs \
+ && apt-get -o APT::Sandbox::User=root install -y --no-install-recommends linux-image-amd64 kmod busybox-static ca-certificates efibootmgr gdisk util-linux mount \
+ && kernel=$(ls /lib/modules) && test "$(echo "$kernel" | wc -w)" = 1 \
+ && cd "/lib/modules/$kernel/kernel" \
+ && rm -rf drivers/gpu drivers/media drivers/staging drivers/iio drivers/bluetooth drivers/net/wireless sound net/wireless net/mac80211 net/bluetooth \
+ && depmod -a "$kernel" \
+ && rm -f /vmlinuz /vmlinuz.old /initrd.img /initrd.img.old \
+ && cp "/boot/vmlinuz-$kernel" /vmlinuz \
+ && dpkg-query -W -f '${Package}=${Version}\n' > /usr/share/fleet-install-packages \
+ && rm -rf /boot/* /var/lib/apt/lists/* /var/cache/apt/* /var/cache/debconf/*-old /var/cache/ldconfig/aux-cache /var/lib/dpkg/*-old \
+    /var/lib/initramfs-tools /var/log/* /usr/share/doc /usr/share/man /usr/share/info /usr/share/locale /usr/share/lintian
+COPY --chmod=755 build/installer/init /init
+COPY --chmod=755 build/installer/udhcpc /usr/share/fleet-install/udhcpc
+COPY --chmod=755 --from=installer-go /out/fleet-install /usr/local/sbin/fleet-install
+COPY --chmod=644 --from=bootroot root.pem /etc/fleet-install/boot-root.pem
+
+FROM --platform=linux/amd64 docker.io/library/debian:bookworm-20251117-slim@sha256:b4aa902587c2e61ce789849cb54c332b0400fe27b1ee33af4669e1f7e7c3e22f AS installer-build
+ARG INSTALLER_DEBIAN_SNAPSHOT=20251117T000000Z
+ARG INSTALLER_EPOCH=1772812135
+ENV LC_ALL=C TZ=UTC DEBIAN_FRONTEND=noninteractive
+RUN rm -f /etc/apt/sources.list.d/debian.sources \
+ && echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${INSTALLER_DEBIAN_SNAPSHOT} bookworm main" > /etc/apt/sources.list \
+ && apt-get -o Acquire::Retries=5 -o APT::Sandbox::User=root update \
+ && apt-get -o APT::Sandbox::User=root install -y --no-install-recommends cpio \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=installer-root / /rootfs/
+RUN mkdir -p /out && mv /rootfs/vmlinuz /out/vmlinuz \
+ && cd /rootfs && rm -rf dev/* proc/* sys/* run/* tmp/* etc/hostname etc/hosts etc/resolv.conf \
+ && : > etc/resolv.conf \
+ && test -x init && test -x usr/local/sbin/fleet-install && test -s etc/fleet-install/boot-root.pem \
+ && find . -exec touch -h -d "@${INSTALLER_EPOCH}" {} + \
+ && find . -mindepth 1 | sort | cpio --quiet --reproducible -o -H newc -R 0:0 | gzip -9 -n > /out/installer.cpio.gz \
+ && touch -d "@${INSTALLER_EPOCH}" /out/vmlinuz /out/installer.cpio.gz \
+ && cd /out && sha256sum installer.cpio.gz vmlinuz > SHA256SUMS && touch -d "@${INSTALLER_EPOCH}" SHA256SUMS
+
+FROM scratch AS installer
+COPY --from=installer-build /out/ /
+
 FROM --platform=$BUILDPLATFORM golang:1.26.4-alpine@sha256:3ad57304ad93bbec8548a0437ad9e06a455660655d9af011d58b993f6f615648 AS server-build
 ARG TARGETOS TARGETARCH
 WORKDIR /src
@@ -62,4 +121,5 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpat
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 COPY --from=server-build /out/fleet-boot-https /usr/local/bin/fleet-boot-https
 COPY --from=loader-build /out/ /boot/
+COPY --from=installer-build /out/ /boot/installer/
 ENTRYPOINT ["/usr/local/bin/fleet-boot-https"]
