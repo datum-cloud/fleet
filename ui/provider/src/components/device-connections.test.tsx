@@ -66,7 +66,7 @@ it.each(['denied', 'failure', 'empty', 'retired'] as const)('distinguishes %s in
     render(<QueryClientProvider client={client}><MemoryRouter><DeviceConnections device={target} inventory={data(undefined, [target])} href={inventoryHref} /></MemoryRouter></QueryClientProvider>);
     const overview = within(screen.getByRole('region', { name: 'Device network traffic' }));
     expect(await overview.findByText({ denied: 'Not available to you', failure: 'Metrics unavailable', empty: 'Not reported', retired: 'Device identity unconfirmed' }[scenario])).toBeInTheDocument();
-    expect(overview.queryByText(/ports verified/)).toBeNull();
+    expect(overview.queryByText(/\d ports/)).toBeNull();
   } finally { client.clear(); vi.unstubAllGlobals(); }
 });
 
@@ -87,9 +87,9 @@ it('shows scoped staff metrics on the measured component and its port card', asy
   try {
     render(<QueryClientProvider client={client}><MemoryRouter><DeviceConnections device={target} inventory={data(undefined, [target])} href={inventoryHref} /></MemoryRouter></QueryClientProvider>);
     expect(await within(table()).findByText(/RX 8 b\/s · TX 0 b\/s/)).toBeInTheDocument();
-    expect(within(table()).getByText('Not reported')).toBeInTheDocument();
+    expect(within(table()).queryByText('Not reported')).toBeNull();
     const overview = within(screen.getByRole('region', { name: 'Device network traffic' }));
-    expect(overview.getByText(/1 of 2 network ports verified · Partial coverage/)).toBeInTheDocument();
+    expect(overview.queryByText(/\d ports/)).toBeNull();
     expect(overview.getByRole('img', { name: /^Traffic interval rates/ })).toBeInTheDocument();
     expect(fetchMetrics.mock.calls[0][0]).toBe('/api/metrics');
     expect(JSON.parse(fetchMetrics.mock.calls[0][1].body).query).toContain('resource_namespace="default",resource_name="leaf-01"');
@@ -106,14 +106,14 @@ it('shows scoped staff metrics on the measured component and its port card', asy
     expect(fetchMetrics).toHaveBeenCalledTimes(1);
     const picker = overview.getByRole('combobox', { name: 'Time range' });
     expect(picker).toHaveTextContent('1 hour');
-    expect(overview.getByText('RX · peak 8 b/s')).toBeInTheDocument();
+    expect(overview.getByRole('img', { name: /Scale: 8 b\/s each way/ })).toBeInTheDocument();
     expect(JSON.parse(fetchMetrics.mock.calls[0][1].body).query).toMatch(/\[60m\]$/);
     chooseValue(picker, '120');
     expect(await overview.findByRole('img', { name: /^Traffic interval rates, last 120 minutes/ })).toBeInTheDocument();
     expect(JSON.parse(fetchMetrics.mock.calls[1][1].body).query).toMatch(/\[120m\]$/);
-    expect(overview.getByText('RX · peak 80 b/s')).toBeInTheDocument();
+    expect(overview.getByRole('img', { name: /Scale: 80 b\/s each way/ })).toBeInTheDocument();
     fireEvent.click(measuredPort);
-    expect(within(card()).getByText('RX · peak 8 b/s')).toBeInTheDocument();
+    expect(within(card()).getByRole('img', { name: /Scale: 8 b\/s each way/ })).toBeInTheDocument();
     expect(within(card()).queryByText(/80 b\/s/)).toBeNull();
   } finally { client.clear(); vi.unstubAllGlobals(); }
 });

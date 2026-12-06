@@ -37,23 +37,16 @@ function IntervalTooltip({ samples, pointerX }: { samples: Samples; pointerX: nu
 }
 
 // Receive is drawn above zero and transmit below it, mirrored on one scale.
+// The axis names each direction, so there is no separate key.
 export function PortHistory({ samples, now, minutes = 10 }: { samples: ReturnType<typeof portHistory>; now: number; minutes?: TrafficMinutes }) {
   const [pointerX, setPointerX] = useState<number | null>(null);
   const label = minutes >= 60 ? `${minutes / 60} h` : `${minutes} min`;
   if (!samples.length) return <p>Traffic history · No verified intervals in the last {label}</p>;
-  const peaks = { rx: 0, tx: 0 };
-  for (const sample of samples) {
-    peaks.rx = Math.max(peaks.rx, sample.rx);
-    peaks.tx = Math.max(peaks.tx, sample.tx);
-  }
-  const limit = Math.max(1, peaks.rx, peaks.tx);
+  const limit = Math.max(1, ...samples.flatMap(sample => [sample.rx, sample.tx]));
   const points = trafficPoints(samples);
   const start = now - minutes * 60;
   const middle = (start + now) / 2;
   return <figure className="inventory-traffic-history">
-    <figcaption><strong>Traffic history</strong> · Last {label}</figcaption>
-    <div className="inventory-traffic-key">{(['rx', 'tx'] as const).map(direction =>
-      <span key={direction} data-direction={direction}>{direction.toUpperCase()} · peak {formatRate(peaks[direction])}</span>)}</div>
     <ChartContainer config={config} className="inventory-traffic-chart" role="img"
       aria-label={`Traffic interval rates, last ${minutes} minutes. RX above zero, TX below. Scale: ${formatRate(limit)} each way.`}
       onPointerMove={event => setPointerX(event.clientX - event.currentTarget.getBoundingClientRect().left)}
@@ -63,7 +56,8 @@ export function PortHistory({ samples, now, minutes = 10 }: { samples: ReturnTyp
         <XAxis dataKey="time" type="number" scale="linear" domain={[start, now]} ticks={[start, middle, now]}
           interval="preserveStartEnd" tickFormatter={time => time === start ? `${label} ago` : time === now ? 'Now' : `${minutes / 2} min ago`}
           tick={{ fill: 'var(--muted-foreground)', fontSize: 11 }} tickLine={false} axisLine={false} />
-        <YAxis type="number" domain={[-limit, limit]} ticks={[-limit, 0, limit]} width={70} tickFormatter={rate => formatRate(Math.abs(rate))}
+        <YAxis type="number" domain={[-limit, limit]} ticks={[-limit, 0, limit]} width={88}
+          tickFormatter={rate => rate ? `${rate > 0 ? 'RX' : 'TX'} ${formatRate(Math.abs(rate))}` : '0'}
           tick={{ fill: 'var(--muted-foreground)', fontSize: 11 }} tickLine={false} axisLine={false} />
         <ChartTooltip cursor={false} isAnimationActive={false} filterNull={false}
           content={<IntervalTooltip samples={samples} pointerX={pointerX} />} />
