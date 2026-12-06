@@ -195,8 +195,9 @@ Git. The Pod does not start until the three required objects exist.
 | ConfigMap `fleet-site-bmc-proxy`, optional | `url` | One [proxy](#reaching-bmcs) for every BMC connection |
 
 A site that only installs and powers servers enrolls no Device and needs no
-SSH key and no proxy. A new server then needs one thing at the site: its
-three keys in `fleet-site-bmc`. Its BMC endpoint, Redfish System and system UUID come
+SSH key and no proxy. A new server then needs one thing at the site to be
+powered: its three keys in `fleet-site-bmc`. An install also needs the
+Device's `httpsInstall.source` opt-in in the enrollment. Its BMC endpoint, Redfish System and system UUID come
 from the Device, and the BMC key from discovery, through the
 [admitted snapshot](#servers-with-no-enrollment).
 
