@@ -4,20 +4,29 @@ export function PortHistory({ samples, now, minutes = 10 }: { samples: ReturnTyp
   const label = minutes >= 60 ? `${minutes / 60} h` : `${minutes} min`;
   if (!samples.length) return <p>Traffic history · No verified intervals in the last {label}</p>;
   const peak = samples.reduce((max, sample) => Math.max(max, sample.rx, sample.tx), 0);
-  const position = (time: number) => (1 + (time - now) / (minutes * 60)) * 240;
-  return <figure className="my-2 text-xs">
-    <figcaption><strong>Traffic history</strong> · Last {label} · Scale 0–{formatRate(Math.max(1, peak))}</figcaption>
-    {(['rx', 'tx'] as const).map(direction => <div key={direction}>
-      <span>{direction.toUpperCase()} · peak {formatRate(Math.max(...samples.map(sample => sample[direction])))}</span>
-      <svg viewBox="0 0 240 36" preserveAspectRatio="none" className="block w-full max-h-16" role="img" aria-label={`${direction.toUpperCase()} interval rates, last ${minutes} minutes. Scale: zero to ${formatRate(Math.max(1, peak))}.`}>
-        <path d="M0 34H240" stroke="currentColor" opacity="0.15" />
-        {samples.map(sample => {
-          const height = 34 - sample[direction] / Math.max(1, peak) * 32;
-          return <line key={sample.end} x1={position(sample.start)} x2={position(sample.end)} y1={height} y2={height} stroke="currentColor" strokeWidth="2"><title>{formatRate(sample[direction])}</title></line>;
-        })}
-      </svg>
-    </div>)}
-    <div className="flex justify-between"><span>{label} ago</span><span>Now</span></div>
+  const position = (time: number) => (time - (now - minutes * 60)) * 240 / (minutes * 60);
+  return <figure className="inventory-traffic-history">
+    <figcaption><strong>Traffic history</strong> · Last {label}</figcaption>
+    {(['rx', 'tx'] as const).map(direction => {
+      const limit = Math.max(1, peak);
+      const steps = samples.map((sample, index) => {
+        const level = 84 - sample[direction] / limit * 80;
+        const start = samples[index - 1]?.end === sample.start ? `V${level}` : `M${position(sample.start)} ${level}`;
+        return `${start}H${position(sample.end)}`;
+      }).join(' ');
+      return <div key={direction} className="inventory-traffic-series">
+        <div className="inventory-traffic-key"><strong>{direction === 'rx' ? 'Receive' : 'Transmit'}</strong>
+          <span>{direction.toUpperCase()} · peak {formatRate(Math.max(...samples.map(sample => sample[direction])))}</span></div>
+        <div className="inventory-traffic-grid">
+          <div aria-hidden="true" className="inventory-traffic-rates"><span>{formatRate(limit)}</span><span>{formatRate(limit / 2)}</span><span>0 b/s</span></div>
+          <svg viewBox="0 0 240 88" preserveAspectRatio="none" role="img" aria-label={`${direction.toUpperCase()} interval rates, last ${minutes} minutes. Scale: zero to ${formatRate(limit)}.`}>
+            <path d="M0 4H240 M0 44H240 M0 84H240" stroke="currentColor" opacity="0.2" vectorEffect="non-scaling-stroke" />
+            <path d={steps} fill="none" stroke={direction === 'rx' ? 'var(--primary, currentColor)' : 'currentColor'} strokeWidth="2" vectorEffect="non-scaling-stroke" />
+          </svg>
+          <div className="inventory-traffic-times"><span>{label} ago</span><span>{minutes / 2} min ago</span><span>Now</span></div>
+        </div>
+      </div>;
+    })}
     <details><summary>Verified intervals</summary>
       <p>Times are UTC. Unlisted periods have no verified rate.</p>
       <ul>{samples.map(sample => <li key={sample.end}>
