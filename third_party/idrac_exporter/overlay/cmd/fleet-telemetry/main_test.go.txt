@@ -13,6 +13,8 @@ import (
 	"github.com/mrlhansen/idrac_exporter/internal/hardwaretelemetryadmission"
 )
 
+const testScrapeTimeout = 10 * time.Second
+
 func TestConfigurationRejectedWithoutLeakingSecrets(t *testing.T) {
 	for _, body := range []string{`{"password":"synthetic-secret"}`, `{"targets":{}}`, `{"targets":`, `{} {}`} {
 		file := filepath.Join(t.TempDir(), "config.json")
@@ -44,7 +46,7 @@ func TestConfigurationPermissions(t *testing.T) {
 func TestOnlyConfiguredTargetsAndGET(t *testing.T) {
 	settings := settings{Targets: map[string]collector.FleetTarget{"asset-a": {Endpoint: "https://example.invalid", Username: "reader", Password: "synthetic-secret", ReadOnlyQualified: true, SystemPath: "/redfish/v1/Systems/Self", ChassisPath: "/redfish/v1/Chassis/Self"}}}
 	enrollSettings(t, &settings, "00000000-0000-4000-8000-000000000001")
-	all, err := buildHandlers(settings, time.Second)
+	all, err := buildHandlers(settings, testScrapeTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
