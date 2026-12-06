@@ -1,0 +1,95 @@
+package osinstall
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+// probedDevice is one blkid export record.
+type probedDevice struct {
+	Name   string
+	Values map[string]string
+}
+
+// probeOthers lists every block device blkid sees, bypassing its cache.
+// blkid exits 2 when it finds nothing.
+func probeOthers(ctx context.Context, run Runner) ([]probedDevice, error) {
+	out, err := run.Run(ctx, "blkid", "-c", "/dev/null", "-o", "export")
+	if err != nil {
+		var exit *ExitError
+		if errors.As(err, &exit) && exit.Code == 2 && len(strings.TrimSpace(string(out))) == 0 {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var devices []probedDevice
+	for _, record := range strings.Split(strings.TrimSpace(string(out)), "\n\n") {
+		if strings.TrimSpace(record) == "" {
+			continue
+		}
+		device := probedDevice{Values: map[string]string{}}
+		for _, line := range strings.Split(record, "\n") {
+			key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+			if !ok {
+				return nil, fmt.Errorf("blkid line %q is not KEY=value", line)
+			}
+			if key == "DEVNAME" {
+				device.Name = strings.TrimPrefix(value, "/dev/")
+				continue
+			}
+			device.Values[key] = value
+		}
+		if device.Name == "" {
+			return nil, errors.New("a blkid record has no DEVNAME")
+		}
+		devices = append(devices, device)
+	}
+	return devices, nil
+}
+
+// ownedBy reports whether a block device is the target or one of its
+// partitions.
+func ownedBy(target disk, name string) bool {
+	if name == target.Name {
+		return true
+	}
+	rest, ok := strings.CutPrefix(name, target.Name+"p")
+	return ok && partitionSuffix.MatchString(rest)
+}
+
+var partitionSuffix = regexp.MustCompile(`^[0-9]+$`)
+
+// checkCollisions refuses when any other block device carries an
+// identifier the image will put on the target: its root or ESP filesystem
+// UUID, a partition GUID or the disk GUID. The installed OS finds its root
+// and ESP by these, so a duplicate could boot or mount another disk.
+func checkCollisions(ctx context.Context, run Runner, target disk, layout imageLayout) error {
+	devices, err := probeOthers(ctx, run)
+	if err != nil {
+		return refuse(CodeDiskProbe, err)
+	}
+	filesystems := map[string]string{strings.ToLower(layout.RootUUID): "root filesystem", strings.ToLower(layout.ESPSerial): "ESP filesystem"}
+	partitions := map[string]string{layout.Table.DiskGUID: "disk GUID"}
+	for _, p := range layout.Table.Partitions {
+		partitions[p.Unique] = fmt.Sprintf("partition %d GUID", p.Number)
+	}
+	for _, device := range devices {
+		if ownedBy(target, device.Name) {
+			continue
+		}
+		for _, key := range []string{"UUID", "UUID_SUB"} {
+			if what, hit := filesystems[strings.ToLower(device.Values[key])]; hit {
+				return refuse(CodeFSUUIDCollision, fmt.Errorf("%s already carries the image's %s UUID %s", device.Name, what, device.Values[key]))
+			}
+		}
+		for _, key := range []string{"PARTUUID", "PTUUID"} {
+			if what, hit := partitions[strings.ToLower(device.Values[key])]; hit {
+				return refuse(CodePartUUIDCollision, fmt.Errorf("%s already carries the image's %s %s", device.Name, what, device.Values[key]))
+			}
+		}
+	}
+	return nil
+}
