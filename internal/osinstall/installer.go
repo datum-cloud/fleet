@@ -47,6 +47,8 @@ type Installer struct {
 
 	rootMounted bool
 	written     writtenDisk
+	efiBefore   efiState
+	bootTouched bool
 }
 
 // writtenDisk is the target and image once the image is on the disk.
@@ -117,6 +119,7 @@ func (in *Installer) Install(ctx context.Context, cmdline string) error {
 		in.logf("operation %s: written, but the endpoint did not take it: %v", config.Operation, err)
 		if disarmErr := in.disarm(ctx, in.written.target, in.written.image); disarmErr != nil {
 			in.logf("disarm failed: %v", disarmErr)
+			return refuse(CodeWrittenUnreachable, fmt.Errorf("%w; and disarming failed: %v", err, disarmErr))
 		}
 		return refuse(CodeWrittenUnreachable, err)
 	}
@@ -162,6 +165,7 @@ func (in *Installer) install(ctx context.Context, config httpsboot.InstallConfig
 	if err != nil {
 		return refuse(CodeEFIVars, err)
 	}
+	in.efiBefore = efiBefore
 	target, err := checkTarget(ctx, in.Sys, in.Run, config.TargetDisk.Serial, config.TargetDisk.MinBytes)
 	if err != nil {
 		return err
@@ -200,7 +204,7 @@ func (in *Installer) install(ctx context.Context, config httpsboot.InstallConfig
 // disarm that failed.
 func (in *Installer) disarmAfter(ctx context.Context, cause error) error {
 	if err := in.disarm(ctx, in.written.target, in.written.image); err != nil {
-		return refuse(RefusalCode(cause), fmt.Errorf("%w; and the disk could not be disarmed: %v", cause, err))
+		return refuse(RefusalCode(cause), fmt.Errorf("%w; and disarming failed: %v", cause, err))
 	}
 	return cause
 }

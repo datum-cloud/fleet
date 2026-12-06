@@ -94,12 +94,26 @@ whose permanent MAC is `fleet.mac`, takes a DHCP lease, and runs
    printed nothing. Exit 8 (signatures that contradict each other) refuses
    with `target-signature-ambiguous`; any other failure, or exit 0 with no
    values, refuses with `target-signature-unreadable`.
+
+   A btrfs or bcachefs filesystem spanning several devices is a plain
+   filesystem type to blkid, with the same `UUID` on every device (each
+   has its own `UUID_SUB`). So the target is also refused with
+   `target-disk-member` when a filesystem `UUID` on the whole disk or any
+   partition also appears on a device that is not the target or one of
+   its partitions. This runs before the download and again before the
+   write. A single-device btrfs on the target is overwritten.
 8. Refuse if a partition on another disk carries the image's root or ESP
    filesystem UUID or one of its partition GUIDs. The image's fstab and
    GRUB find root and ESP by partition GUID. The image's disk GUID is
    caught only on another disk with no partitions: blkid's scan prints no
    whole-disk record for a partitioned disk, so a partitioned disk with
    the same disk GUID is not seen.
+
+   The two checks split by where the shared identifier is. A filesystem
+   UUID on both the target and another device is `target-disk-member`,
+   even when it is the image's own UUID, as when both disks hold a copy of
+   this image. An image identifier on another device that the target does
+   not carry is `fs-uuid-collision` or `part-uuid-collision`.
 9. Select the disk again and refuse if anything about it changed.
 
 Then it opens the disk exclusively and refuses unless the opened device
@@ -110,8 +124,10 @@ partition (`sgdisk -e`, mounting the root, mounting the ESP), it checks
 sysfs still shows the same disk. It seeds NoCloud and the first-boot report
 on the root partition, creates a UEFI boot entry for the ESP's shim (then
 GRUB, then `\EFI\BOOT\BOOTX64.EFI`) first in BootOrder with BootNext, and
-checks both. It posts `written`, retrying with backoff for about five
-minutes, and powers off.
+checks both. It posts `written`, each try bounded to 15 seconds and
+retried with backoff from 2 to 30 seconds, for at most 5 minutes in all,
+and powers off. `started` and `failed` get five 15-second tries 3 seconds
+apart, at most 90 seconds.
 
 The endpoint keeps `written` and `failed` final: an identical repeat is
 answered 204, any other post 409, and every post 409 once the installed
@@ -126,19 +142,24 @@ whose report was accepted holds a working install and is never disarmed.
 Any refusal posts `failed` with its code and halts with the reason on the
 console. Each code is either before the write or after it may have begun,
 never both. A failure once the report token may be on the disk first
-disarms the disk: it removes the token and the unit's link from the
-mounted root, and if that cannot be confirmed it zeroes the first MiB of
-the root and ESP partitions, so nothing on the disk can boot and report.
-It does the same when the endpoint never takes `written` for any reason
-but a 409 (unreachable for five minutes, or the window closed), and halts
+disarms the disk. It deletes the boot entry it created and clears the
+BootNext it set, which needs no disk device. It then removes the token
+and the unit's link from the mounted root, and if that cannot be
+confirmed it zeroes the first MiB of the root and ESP partitions, so
+nothing on the disk can boot and report. If the disk steps cannot run, for
+example because the namespace re-enumerated after seeding, the halt
+message says the disk may still be armed, and whether its boot entry and
+BootNext were removed. It does the same when the endpoint never takes
+`written` for any reason but a 409 (no answer within 5 minutes, or the
+window closed), and halts
 with `written-unreachable`, which it never posts. A finished, correct
 install is disarmed then too. The endpoint never learned the disk was
 written, so the operation ends as a failure; a disk left armed could
 later boot and report into a window already judged failed, a success no
 one confirmed. Disarming fails closed: the server is reinstalled, and the
-endpoint never records a success it was not told about. No report can be accepted for that disk while the
-installer runs, since the token is only on that disk and the server is
-running the installer.
+endpoint never records a success it was not told about. No report can be
+accepted for that disk while the installer runs, since the token is only
+on that disk and the server is running the installer.
 
 ## The first-boot report
 
