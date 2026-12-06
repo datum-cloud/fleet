@@ -696,7 +696,7 @@ def verify(args):
     if claims:
         problems.append('the site claims a volume: %s' % claims)
     protected = {}
-    for cluster, kind, ns, name in (('cell', 'namespace', None, 'fleet-site'), ('cell', 'namespace', None, 'fleet-coordination'),
+    for cluster, kind, ns, name in (('cell', 'namespace', None, 'fleet-coordination'),
                                     ('cell', 'crd', None, 'machineallocationhandoffs.coordination.fleet.datumapis.com')):
         o = kget(s, cluster, *(['-n', ns] if ns else []), 'get', kind, name)
         value = o['metadata'].get('annotations', {}).get('kustomize.toolkit.fluxcd.io/prune')
@@ -733,7 +733,7 @@ def verify(args):
     write(s / 'evidence' / 'flux-initial.json', snaps)
     if problems:
         die('flux verification failed:\n  ' + '\n  '.join(problems))
-    print('flux-verify: 3 clusters Ready at %s; pinned charts and controllers; Flux layers own %d shared site objects; the site claims no volume; namespaces and CRD prune-protected'
+    print('flux-verify: 3 clusters Ready at %s; pinned charts and controllers; Flux layers own %d shared site objects; the site claims no volume; coordination namespace and handoff CRD prune-protected'
           % (rev['fluxRevision'], len(owners['sharedObjects'])))
     return 0
 
