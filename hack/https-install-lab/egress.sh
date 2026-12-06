@@ -41,14 +41,16 @@ in_runtime sh -u -c '
   fetch "resolved by the bridge DNS, redirects followed" -L "$url" || failed=1
   [ "$failed" = 0 ] && exit 0
   echo "egress: a bridge address cannot fetch the image" >&2
-  {
-    iptables -t nat -L -v -n
-    iptables -L -v -n
-    sysctl net.ipv4.ip_forward net.ipv4.conf.all.rp_filter net.ipv4.conf.fleetpxe0.rp_filter net.bridge.bridge-nf-call-iptables 2>&1
-    ip route
-    ip -o link show | sed "s/link\/ether.*//"
-    readlink -f "$(command -v iptables)"
-    nft list ruleset 2>&1 | head -n 80
-  } >&2
+  for f in /proc/sys/net/ipv4/ip_forward /proc/sys/net/ipv4/conf/*/forwarding /proc/sys/net/ipv4/conf/*/rp_filter /proc/sys/net/bridge/bridge-nf-call-iptables; do
+    [ -r "$f" ] && echo "egress: $f $(cat "$f")"
+  done
+  iptables -S FORWARD | sed "s/^/egress: filter /"
+  iptables -L -v -n -x | grep -v "^$" | sed "s/^/egress: counters /"
+  iptables -t nat -L LIBVIRT_PRT -v -n -x | sed "s/^/egress: nat /"
+  iptables -t mangle -S | sed "s/^/egress: mangle /"
+  iptables -I FORWARD 1 -i fleetpxe0 -s 192.168.77.0/24 -j ACCEPT
+  iptables -I FORWARD 1 -o fleetpxe0 -d 192.168.77.0/24 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+  fetch "with explicit FORWARD accepts, an experiment" --resolve "$host:443:$ip" "https://$host/" || true
+  iptables -t nat -L LIBVIRT_PRT -v -n -x | sed "s/^/egress: nat after /"
   exit 1
 ' sh "$url"
