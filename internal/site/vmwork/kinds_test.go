@@ -729,3 +729,15 @@ func TestANewInstallationBindsItsWorkersAccelerator(t *testing.T) {
 		}
 	}
 }
+
+// TestAStaffInstallationSendsNothing refuses a staff installation: only a
+// hardware site's HTTPS install proves one.
+func TestAStaffInstallationSendsNothing(t *testing.T) {
+	r := newRig(t)
+	spec := installSpec()
+	spec.Authority = ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "install"}}
+	result, err := r.runner.Run(context.Background(), r.assignment("DeviceInstallation", "00000000-0000-4000-8000-000000000210", 2, spec))
+	if err != nil || result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonTargetUnsupported || !strings.Contains(result.Message, "staff installation") || r.vm.creates != 0 {
+		t.Fatalf("result = %+v, %v, %d boots", result, err, r.vm.creates)
+	}
+}
