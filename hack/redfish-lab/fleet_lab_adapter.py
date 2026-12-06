@@ -485,7 +485,6 @@ class Lab:
         override = dict(self.nvram[sid])
         once = override['BootSourceOverrideEnabled'] == 'Once' and override['BootSourceOverrideTarget'] in ('Hdd', 'UefiHttp')
         http = once and override['BootSourceOverrideTarget'] == 'UefiHttp'
-        require_accelerator()
         path = self.ensure_vars(t)
         backup = path + '.before-boot'
         shutil.copyfile(path, backup)
@@ -523,6 +522,9 @@ class Lab:
         return boot
 
     def power_on(self, sid, stamp=True, faults=None):
+        # Before any override is consumed: a target never starts under
+        # another accelerator than the runtime's.
+        require_accelerator()
         if FIRMWARE == 'uefi':
             return self.power_on_uefi(sid, stamp, faults or (lambda kind, match: None))
         t, boot = self.targets[sid], 'hd'
@@ -533,7 +535,6 @@ class Lab:
             self.nvram[sid] = {'BootSourceOverrideEnabled': 'Disabled', 'BootSourceOverrideTarget': 'None'}
             self.save()
         try:
-            require_accelerator()
             virsh('define', '/dev/stdin', input=domain_xml(t, boot, self.media[sid]))
             virsh('start', t['domain'])
         except Exception:
