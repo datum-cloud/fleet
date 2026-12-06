@@ -52,7 +52,7 @@ if FLEET_LAB_IMAGE_EGRESS_URL=https://mirror.example/image FLEET_LAB_IMAGE_EGRES
 FLEET_LAB_IMAGE_EGRESS_URL=https://mirror.example/image run lab_image_egress || fail 'public443 (the default) failed'
 want='-t mangle -A FLEET-PXE -p tcp --dport 443 -j RETURN'
 [ "$(tail -n 1 "$work/trace")" = "$want" ] || fail "public443 must end with the TCP 443 rule, got: $(tail -n 1 "$work/trace")"
-for r in 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/3; do
+for r in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/3; do
   line=$(grep -n -- "-d $r -j DROP" "$work/trace" | cut -d: -f1) || true
   [ -n "$line" ] || { fail "public443 does not drop $r"; continue; }
   [ "$line" -lt "$(wc -l < "$work/trace")" ] || fail "public443 drops $r after admitting TCP 443"

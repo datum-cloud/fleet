@@ -19,8 +19,8 @@ def check(name, condition):
         failures.append(name)
 
 
-RESTART = {'arms': 1, 'decoyUnchanged': True, 'overrideCleared': True, 'reportRequests': 0, 'windowClosed': True,
-           'targetWritten': True, 'disarmed': True}
+RESTART = {'arms': 1, 'decoyUnchanged': True, 'overrideCleared': True, 'reportRequests': 0, 'postFaultTargetRoutes': ['other'],
+           'targetWritten': True, 'debianRoot': True, 'reportFilesLeft': [], 'disarmed': True}
 
 
 def good(label):
@@ -63,14 +63,31 @@ check('neg-firmware-trust rejects a failure long after the fetch window expired'
 check('neg-firmware-trust rejects missing times', steps.cause_problem('neg-firmware-trust', dict(trust, finishedAt=None)) is not None)
 
 for label in ('neg-site-restart', 'neg-endpoint-restart'):
-    for key, bad in (('arms', 2), ('decoyUnchanged', False), ('overrideCleared', False), ('reportRequests', 1), ('windowClosed', False)):
+    for key, bad in (('arms', 2), ('decoyUnchanged', False), ('overrideCleared', False), ('reportRequests', 1),
+                     ('targetWritten', False), ('debianRoot', False), ('reportFilesLeft', None),
+                     ('reportFilesLeft', [steps.REPORT_FILES[0]]), ('postFaultTargetRoutes', []),
+                     ('postFaultTargetRoutes', ['other', 'other']), ('postFaultTargetRoutes', ['other', 'report'])):
         check('%s rejects %s=%r' % (label, key, bad), steps.cause_problem(label, dict(good(label), **{key: bad})) is not None)
     check('%s rejects a written target without a disarm' % label, steps.cause_problem(label, dict(good(label), disarmed=False)) is not None)
-    check('%s passes an unwritten target without a disarm' % label,
-          steps.cause_problem(label, dict(good(label), targetWritten=False, disarmed=False)) is None)
+    check('%s rejects an unwritten target without a disarm' % label,
+          steps.cause_problem(label, dict(good(label), targetWritten=False, disarmed=False)) is not None)
+    for key in RESTART:
+        check('%s rejects missing %s' % (label, key),
+              steps.cause_problem(label, {k: v for k, v in good(label).items() if k != key}) is not None)
 
 check('routes skips non-JSON lines and events',
       steps.routes(['boot: listening', '{"route": "loader", "at": "x"}', '{"event": "window-opened"}', '{"route": "report", "at": "y"}', '[1]']) == ['loader', 'report'])
+
+
+fault = '2026-12-06T12:00:00Z'
+log = [
+    '{"route":"install-status","source":"%s","at":"2026-12-06T11:59:59Z"}' % steps.TARGET['ip'],
+    '{"route":"other","source":"%s","at":"2026-12-06T12:03:00Z"}' % steps.TARGET['ip'],
+    '{"route":"other","source":"192.0.2.99","at":"2026-12-06T12:04:00Z"}',
+]
+check('post-fault routes isolate the target and time', steps.post_fault_target_routes(log, fault) == ['other'])
+log.append('{"route":"other","source":"%s","at":"2026-12-06T12:05:00Z"}' % steps.TARGET['ip'])
+check('a refused report remains visible as other', steps.post_fault_target_routes(log, fault) == ['other', 'other'])
 
 
 def gpt(parts):

@@ -35,8 +35,8 @@ counts, never a token, capability, credential or request body.
                      started: Failed as the endpoint lost the window
   In both restart negatives nothing touches power until the target settles
   on its own; then the decoy must be unchanged, the override cleared, no
-  report taken and the window closed, and a written target's Debian root
-  must no longer hold the first-boot report's config or unit link.
+  report taken, and the target must be written with a readable Debian root
+  that no longer holds the first-boot report's config or unit link.
 
 A report from another source carrying the right token (contract section 5)
 is not run here: the lab's view of the site store never carries the report
@@ -358,10 +358,11 @@ def cause_problem(label, record):
         if took is None or not FETCH_WINDOW <= took <= FETCH_WINDOW + FETCH_WINDOW_SLACK:
             return 'neg-firmware-trust: failed %s s after admission, not when the %d s fetch window expired' % (took, FETCH_WINDOW)
     if label in ('neg-site-restart', 'neg-endpoint-restart'):
-        for key, want in (('arms', 1), ('decoyUnchanged', True), ('overrideCleared', True), ('reportRequests', 0), ('windowClosed', True)):
+        for key, want in (('arms', 1), ('decoyUnchanged', True), ('overrideCleared', True), ('reportRequests', 0),
+                          ('targetWritten', True), ('debianRoot', True), ('postFaultTargetRoutes', ['other'])):
             if record.get(key) != want:
                 return '%s: %s is %r, not %r' % (label, key, record.get(key), want)
-        if record.get('targetWritten') and not record.get('disarmed'):
+        if not record.get('disarmed') or record.get('reportFilesLeft') != []:
             return '%s: the installer wrote the target and left its first-boot report armed: %s' % (label, record.get('reportFilesLeft'))
     return None
 
@@ -383,6 +384,14 @@ def deliveries(lines):
         if isinstance(e, dict) and e.get('route') and e.get('at'):
             out.append(e)
     return out
+
+
+def post_fault_target_routes(lines, fault_at):
+    # The closed window logs the installer's refused written status as
+    # other. Any later request, including a refused first-boot report,
+    # must make the restart negative fail. Paths and tokens stay private.
+    return [e['route'] for e in deliveries(lines)
+            if e.get('source') == TARGET['ip'] and stamp(e['at']) > stamp(fault_at)]
 
 
 def routes(lines):
@@ -541,7 +550,7 @@ def restarted(s, label, fault):
     started, so the installer downloads and writes the target while the
     site fails the install. Nothing powers the target off until it has
     settled on its own; then the decoy, the boot override, the endpoint's
-    report route and the site's window record show what is left."""
+    request log and the installed root show what is left."""
     before, mark, earlier, log_mark = disks(s), len(rf.audit(s)), fences(s), len(endpoint_lines(s))
     name = staff_install(s, label)
     await_step(s, 'install-power-on', earlier)
@@ -554,14 +563,14 @@ def restarted(s, label, fault):
     arms = [e for e in boot_mutations(entries) if (e.get('boot') or {}).get('BootSourceOverrideTarget') == 'UefiHttp']
     now = disks(s)
     boot = system(s)['Boot']
-    store, _ = harness.site_store(s)
-    served = routes(endpoint_lines(s)[log_mark:])
+    lines = endpoint_lines(s)[log_mark:]
+    served = routes(lines)
     left = report_files(s, TARGET['uefiDisk'])
     out = dict(summary(o), faultAt=fault_at, arms=len(arms), settled=how, targetWritten=now['target'] != before['target'],
                decoyUnchanged=now['decoy'] == before['decoy'],
                overrideCleared=boot['BootSourceOverrideEnabled'] == 'Disabled' and boot.get('HttpBootUri') in (None, ''),
-               reportRequests=served.count('report'), windowClosed=store is not None and not store.get('kept', {}).get('httpsinstall', 0),
-               debianRoot=left is not None, reportFilesLeft=left or [], disarmed=not left,
+               reportRequests=served.count('report'), postFaultTargetRoutes=post_fault_target_routes(lines, fault_at),
+               debianRoot=left is not None, reportFilesLeft=left, disarmed=left == [],
                targetRequests=[e['route'] for e in deliveries(endpoint_lines(s)[log_mark:]) if e.get('source') == TARGET['ip']])
     rf.write(lab(s) / ('%s.json' % label), out)
     problem = cause_problem(label, out)
@@ -570,7 +579,7 @@ def restarted(s, label, fault):
     print('%s: Failed (%s): %s' % (label, out['reason'], out['message']))
     print('%s: fault at %s, admitted at %s' % (label, fault_at, out['admittedAt']))
     print('%s: target %s: %s' % (label, how, ' '.join(out['targetRequests'])))
-    print('%s: one arm; target %s; decoy unchanged; override cleared; no report; window closed' % (
+    print('%s: one arm; target %s; decoy unchanged; override cleared; no request after the refused written status' % (
         label, ('written, Debian root present, report files left %s' % out['reportFilesLeft'] if out['debianRoot'] else 'written, no Debian root left')
         if out['targetWritten'] else 'unwritten'))
     reset(s, 'ForceOff')
@@ -632,7 +641,7 @@ def evidence(s):
         if problem:
             rf.die(problem)
         negatives[label] = {k: got[k] for k in ('phase', 'reason', 'message', 'patches', 'resets', 'loaderRequests', 'arms', 'settled', 'targetWritten',
-                                                 'decoyUnchanged', 'overrideCleared', 'reportRequests', 'windowClosed', 'debianRoot', 'reportFilesLeft', 'disarmed', 'targetRequests') if k in got}
+                                                 'decoyUnchanged', 'overrideCleared', 'reportRequests', 'postFaultTargetRoutes', 'debianRoot', 'reportFilesLeft', 'disarmed', 'targetRequests') if k in got}
         if got.get('faultAt') and got.get('admittedAt'):
             negatives[label]['faultSecondsAfterAdmission'] = round((stamp(got['faultAt']) - stamp(got['admittedAt'])).total_seconds(), 1)
         if label == 'neg-firmware-trust':
