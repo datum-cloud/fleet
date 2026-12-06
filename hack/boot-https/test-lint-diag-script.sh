@@ -89,4 +89,5 @@ refuse imgfree-other "${good/imgfree ran ||/imgfree other ||}"
 refuse imgfree-ran-twice "${good/imgfree ran ||/imgfree ran ||
 imgfree ran ||}"
 refuse imgfree-ran-after-chain "$(lines "$good" | grep -vxF 'imgfree ran ||' | before ':out' 'imgfree ran ||')"
+refuse marker-not-gated "$(lines "$good" | sed 's/^\(imgfetch --name ran .*\) || goto out$/\1 ||/')"
 echo "OK: lint-diag-script accepts the shipped script and refuses $cases unsafe variants"
