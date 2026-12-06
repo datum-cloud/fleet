@@ -1,6 +1,7 @@
 package redfish
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -174,6 +175,9 @@ func TestAProxyThatRefusesReachesNoBMC(t *testing.T) {
 		"forbidden": func() (string, *proxies) {
 			return httpProxy(t, server.Listener.Addr().String(), http.StatusForbidden, "")
 		},
+		"needs-authentication": func() (string, *proxies) {
+			return httpProxy(t, server.Listener.Addr().String(), http.StatusProxyAuthRequired, "")
+		},
 		"talkative": func() (string, *proxies) {
 			return httpProxy(t, server.Listener.Addr().String(), http.StatusOK, "extra")
 		},
@@ -197,6 +201,50 @@ func TestAProxyThatRefusesReachesNoBMC(t *testing.T) {
 				t.Fatalf("the BMC served %v", bmc.requests)
 			}
 		})
+	}
+}
+
+// A proxy that accepts the connection and never answers the CONNECT is
+// abandoned when the caller's context ends, well before the dial timeout.
+func TestAProxyHandshakeEndsWithItsContext(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	held := make(chan net.Conn, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			held <- conn
+		}
+	}()
+	defer func() {
+		select {
+		case conn := <-held:
+			conn.Close()
+		default:
+		}
+	}()
+	dial, err := ProxyDial("http://"+listener.Addr().String(), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	started := time.Now()
+	conn, err := dial(ctx, "tcp", "192.0.2.31:443")
+	if err == nil {
+		conn.Close()
+		t.Fatal("a silent proxy opened a tunnel")
+	}
+	if waited := time.Since(started); waited > 10*time.Second {
+		t.Fatalf("the handshake outlived its context by %s", waited)
+	}
+	// A context that already ended sends the proxy nothing to wait on.
+	if conn, err := dial(ctx, "tcp", "192.0.2.31:443"); err == nil {
+		conn.Close()
+		t.Fatal("a cancelled context opened a tunnel")
 	}
 }
 

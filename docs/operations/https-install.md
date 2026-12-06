@@ -81,16 +81,30 @@ than the one the arm journaled, or already holds a first-boot report.
 ### Refused before anything is sent
 
 The site refuses the install, and the installation ends `Failed` with the
-reason, when any of these holds:
+reason, when any of the conditions below holds. Every one of them is refused
+before the site changes anything on the server. They differ in how far the
+site got toward the BMC.
 
-- the site is not configured for HTTPS install, or the Device has no
-  `httpsInstall.source` in the enrollment;
+Before the site reads a credential or opens a connection:
+
+- the site is not configured for HTTPS install;
 - the Device has no enrolled BMC and the admitted snapshot lacks its BMC
   endpoint, system UUID, Redfish System ID or the BMC TLS key discovery
-  recorded. The site reads no credential and opens no connection, and the
-  message names the missing one;
+  recorded. The message names the missing one.
+
+After the site read the Device's credential, and before it opens a
+connection:
+
 - the Device has no credential entry in `fleet-site-bmc`, or the approved
-  key there differs from the recorded key;
+  key there differs from the recorded key.
+
+After the site connected to the BMC. The site has by then verified the
+BMC's key, authenticated with the Device's credential and read the service
+root and the System. It has sent no write:
+
+- the BMC presents another key, in which case no credential was sent, cannot
+  be read, or reports another system UUID;
+- the Device has no `httpsInstall.source` in the enrollment;
 - the installation is not a staff (`serviceRequest`) install;
 - the spec is not network boot only, names a boot network, carries bootstrap
   data, lists a firmware mode other than `UEFI`, or names other than one
