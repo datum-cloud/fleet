@@ -221,7 +221,10 @@ def domain_xml(t, boot, media=None):
     # neither labels nor chowns the disk file: the lab's libvirt runs QEMU as
     # root with no security driver. libvirt 9.0 emits -boot strict=on and gives
     # the NIC boot index 1 for a network boot; the drive's boot index 2 keeps it
-    # bootable in both modes.
+    # bootable in both modes. QEMU creates a raw -device before the devices
+    # libvirt defines, so a raw device without an address takes the first free
+    # slot and the device libvirt pinned there cannot start: every raw device
+    # has a fixed address above the slots libvirt fills.
     return ("<domain type='" + ('kvm' if ACCEL == 'kvm' else 'qemu') + "' xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'><name>{domain}</name><uuid>{uuid}</uuid><memory unit='MiB'>2048</memory><vcpu>2</vcpu>"
             "<cpu><topology sockets='1' cores='2' threads='1'/></cpu><features><acpi/><apic/></features>"
             "<os><type arch='x86_64' machine='pc'>hvm</type><boot dev='{boot}'/></os>"
@@ -232,8 +235,15 @@ def domain_xml(t, boot, media=None):
             + media_xml(media or {}).replace('{', '{{').replace('}', '}}') +
             "</devices><qemu:commandline>"
             "<qemu:arg value='-drive'/><qemu:arg value='file={disk},if=none,id=lab-disk,format=raw,discard=unmap,detect-zeroes=unmap'/>"
-            "<qemu:arg value='-device'/><qemu:arg value='nvme,serial={diskSerial},drive=lab-disk,bootindex=2'/>"
+            "<qemu:arg value='-device'/><qemu:arg value='nvme,serial={diskSerial},drive=lab-disk,bootindex=2," + BIOS_NVME_ADDRESS + "'/>"
             "</qemu:commandline></domain>").format(boot=boot, **t)
+
+
+# The PCI addresses of the raw NVMe devices. libvirt fills the low slots: on
+# the pc machine the NIC and the balloon from slot 2, on q35 its PCIe root
+# ports from slot 1. q35 keeps slot 0x1f for its ICH9 functions.
+BIOS_NVME_ADDRESS = 'bus=pci.0,addr=0x1e'
+UEFI_NVME_ADDRESSES = ('bus=pcie.0,addr=0x10', 'bus=pcie.0,addr=0x11')
 
 
 def uefi_vars_path(t):
@@ -246,15 +256,13 @@ def uefi_cacerts_path(t):
 
 def uefi_domain_xml(t, cacerts=False, smbios_uuid=None):
     """A q35 OVMF target without Secure Boot: its own VARS file, a virtio NIC
-    and two emulated NVMe drives, the target and the decoy. QEMU creates the
-    drives before libvirt's devices, so each has a fixed slot well clear of
-    the ones libvirt assigns. No boot order is
+    and two emulated NVMe drives, the target and the decoy. No boot order is
     set, so the firmware follows the VARS file. The HTTPS boot trust store is
     passed on fw_cfg only for a UefiHttp boot."""
     args = ['-drive', 'file=%s,if=none,id=lab-disk,format=raw,discard=unmap,detect-zeroes=unmap' % t['uefiDisk'],
-            '-device', 'nvme,serial=%s,drive=lab-disk,bus=pcie.0,addr=0x10' % t['diskSerial'],
+            '-device', 'nvme,serial=%s,drive=lab-disk,%s' % (t['diskSerial'], UEFI_NVME_ADDRESSES[0]),
             '-drive', 'file=%s,if=none,id=lab-decoy,format=raw' % t['decoyDisk'],
-            '-device', 'nvme,serial=%s,drive=lab-decoy,bus=pcie.0,addr=0x11' % t['decoySerial']]
+            '-device', 'nvme,serial=%s,drive=lab-decoy,%s' % (t['decoySerial'], UEFI_NVME_ADDRESSES[1])]
     if cacerts:
         args += ['-fw_cfg', 'name=etc/edk2/https/cacerts,file=%s' % uefi_cacerts_path(t)]
     if smbios_uuid:

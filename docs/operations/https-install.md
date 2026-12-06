@@ -36,13 +36,19 @@ it sends anything.
 | 1 | `install-record` | Reads only. Records the boot settings, the MACs the window will serve and the endpoint's instance |
 | 2 | `install-window` | Opens the install window at the boot endpoint with a fresh report token |
 | 3 | `install-arm` | One ETag-guarded PATCH: `Once`, `UefiHttp`, `UEFI`, `HttpBootUri` set to the boot URL |
-| 4 | `install-power-on` | `Reset On`, then waits for the installer to report `written` and the server to power off |
+| 4 | `install-power-on` | `Reset On`, read back for up to 10 seconds, then waits for the installer to report `written` and the server to power off |
 | 5 | `install-restore` | One ETag-guarded PATCH clearing the override and the URI, then reads it cleared twice over a minute |
 | 6 | `disk-power-on` | `Reset On`. The firmware boots the boot entry the installer wrote |
 | 7 | `install-report-verified` | Waits for the first-boot report and verifies it against the admitted inputs |
 | 8 | `install-close` | Closes the window. The site store keeps no token after this |
 
-The server ends powered on, running the installed OS.
+The server ends powered on, running the installed OS. The evidence also
+names the `BootNext` and `BootOrder` the restore left, as `Boot####` names or
+a digest.
+
+Before the arm and before each power on, the worker reads the window again.
+It sends nothing if the window is gone, closed, on another endpoint instance
+than the one the arm journaled, or already holds a first-boot report.
 
 ### Refused before anything is sent
 
@@ -64,30 +70,57 @@ reason, when any of these holds:
 - the boot endpoint is unreachable, fails TLS verification, or serves another
   loader;
 - the boot endpoint refuses the window (`MediaWindowRefused`). Its 409 also
-  covers an installer digest it does not serve;
-- the boot settings changed between the read and the arm, or the BMC reports
-  no ETag.
+  covers an installer digest it does not serve, and its 501 an endpoint with
+  installs off;
+- the boot settings changed or the server powered on between the read and
+  the arm;
+- the BMC reports no ETag, or refuses the conditional arm although nothing
+  changed, as a BMC with a weak ETag does;
+- the worker starts more than 5 minutes, the staff expiry, after admission
+  with nothing journaled (`Stale`).
 
 ### Failure, undo and restart
 
 On any failure after the window opens, the site closes the window. If it
 armed the override and has not restored it, it clears the override only if
-the settings are still the ones it set. **It never changes power.**
+the settings are still the ones it set. A URI the BMC stored with a different
+case or an explicit default port still counts as its own. **It never changes
+power.** If the override or the window cannot be shown cleared and closed,
+the `Failed` message says so.
 
 The worker fails when:
 
 - the installer reports `failed:<code>`;
-- the config is not fetched within 20 minutes;
+- the fetch window, 20 minutes, ends with no installer running. The message
+  says whether the config was never received or was consumed by a transfer
+  that failed;
+- the endpoint takes a first-boot report before the disk boot;
 - the window closes;
 - the endpoint restarts and loses the window;
 - the server stays off without `written`;
 - the report does not match;
 - the deadline passes, 60 minutes for a staff install.
 
-The site store lives in memory. After a site restart the journal is gone. If
-the endpoint still holds a window for the operation, the rerun sends nothing
-and ends unproven: an earlier process may have begun the install, and the
-site cannot tell how far it got.
+The site store lives in memory. After a site restart the journal is gone:
+
+- If the handoff already carries this assignment's result, the site adopts
+  it and runs nothing.
+- If the endpoint still holds the operation's window, the rerun ends
+  unproven. An earlier process may have begun the install. The rerun closes
+  the window and clears an override that is still the install's, and never
+  powers the server on.
+- If neither survives, a start more than 5 minutes after admission is
+  refused as `Stale`.
+
+One case remains: the site and the endpoint both restart within 5 minutes of
+admission, after the installer powered the server off and the restore
+cleared the override, before the result was published. The rerun then finds
+a server that looks untouched and installs again. On real hardware the
+install cannot reach the restore within 5 minutes. A site store that
+survives a restart would close this.
+
+The site Deployment uses `Recreate`, so any change to it restarts the site
+and drops its journal. Roll it while no install runs.
 
 ## Configuring a site
 
@@ -102,18 +135,19 @@ offers no install. All of them are optional objects in the Deployment.
 | | `FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN` | The endpoint's evidence origin, e.g. `https://35.236.220.152:443` |
 | | `FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE` | `/var/run/fleet/https-boot/token` |
 | | `FLEET_HTTPS_INSTALL_INSTALLER_DIGEST` | `sha256:<installer SHA256SUMS>` |
-| | `root.pem` | The boot root, mounted at `/etc/fleet-https-boot/root.pem` |
-| Secret `fleet-site-https-boot-token` | `token` | The endpoint's evidence token, mounted at `/var/run/fleet/https-boot/token` with mode `0400` |
+| ConfigMap `fleet-site-https-boot-root` | `root.pem` | The boot root, mounted at `/etc/fleet-https-boot/root.pem` |
+| Secret `fleet-site-https-boot-token` | `token` | The endpoint's evidence token, 32 to 4096 non-space characters, mounted at `/var/run/fleet/https-boot/token` with mode `0400` |
 | ConfigMap `fleet-site-delivery` | `methods` | `[{"method":"NetworkBoot"}]` |
 
 The six `FLEET_HTTPS_*` keys are all or none. A partial set stops the site at
 start and names the missing keys. A hardware site also refuses
 `FLEET_HTTPS_BOOT_DEVICE`, `FLEET_HTTPS_BOOT_SOURCE` and
 `FLEET_HTTPS_BOOT_TRUST`, which belong to the
-[diagnostic](https-boot-diagnostic.md). `envFrom` also sees the `root.pem`
-key. Depending on the Kubernetes version, the kubelet either skips it with
-an `InvalidEnvironmentVariableNames` event or sets it as one more variable,
-which the site ignores. Either is expected.
+[diagnostic](https-boot-diagnostic.md), so a site that still sets any of them
+no longer starts. `envFrom` turns every key of `fleet-site-https-boot` into
+a variable, so that ConfigMap holds the six settings and nothing else. The
+site reads the token once at start and refuses to start, naming the Secret
+and key, if it is missing or malformed.
 
 Each Device opts in through the enrollment. `source` is the IPv4 address the
 server's firmware, installer and installed OS connect from. It is the address
@@ -167,15 +201,23 @@ go test ./internal/site/... ./cmd/fleet-multiplane
 The worker tests drive a fake Redfish BMC and a fake boot endpoint. They
 cover:
 
-- a full success, proven by custody's evidence checks;
+- a full success, proven by custody's evidence checks, including an
+  installer that reorders the boot entries and a BMC that serves its ETag
+  only as a header;
 - a refusal before effect for each precondition above, including a stale
-  ETag and a 412;
-- a rerun after a site restart, which ends unproven;
-- a lost power-on response that is observed;
+  ETag, a 412, a weak ETag, the server powered on before the arm and an
+  endpoint with installs off;
+- a rerun after a site restart, which ends unproven and undoes, and a late
+  fresh start, which is refused as stale;
+- a resume after an endpoint restart, which never re-arms or powers on;
+- a lost power-on response that is observed, and a power state reported
+  late;
 - a lost window-open response;
+- a first-boot report taken before the disk boot;
+- a BMC that normalises the stored URI;
 - failures with undo and no power change: an installer failure, the fetch
-  window passing, the endpoint restarting, each report mismatch and the
-  deadline.
+  window passing with the config not received or consumed, the endpoint
+  restarting, each report mismatch and the deadline.
 
 The lab BMC's UEFI mode has its own self-test:
 
@@ -245,10 +287,14 @@ Before this mode can run, these must exist. None of them is on this branch:
   pointing at `https://192.168.77.1`, and target A's
   `httpsInstall.source` set to `192.168.77.10`:
   - `fleet-site-https-boot` (ConfigMap);
+  - `fleet-site-https-boot-root` (ConfigMap);
   - `fleet-site-https-boot-token` (Secret).
 - **UEFI lab BMC in `run.sh`.** `run.sh` builds the lab BMC image with
   `--build-arg FLEET_LAB_FIRMWARE=uefi` and runs it with that variable set.
 - **Site runtime image.** It carries `OVMF_CODE_4M.fd`, `mkfs.ext4` and
   `openssl`.
+
+The acceptance script and its preflight check each of these and name every
+one that is missing, not only slices B and C.
 - **Provider identity.** One that may create a staff `DeviceInstallation`.
   The multiplane staff identity is forbidden to.

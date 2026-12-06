@@ -67,6 +67,9 @@ assert source("/etc/fleet/site") == {"configMap": {"name": "fleet-site-enrollmen
 assert source("/etc/fleet-site-delivery") == {"configMap": {"name": "fleet-site-delivery"}}, "both delivery keys, in the directory the site watches"
 assert source("/var/run/fleet/bmc") == {"secret": {"secretName": "fleet-site-bmc", "defaultMode": 0o400}}
 assert source("/var/run/fleet/ssh") == {"secret": {"secretName": "fleet-site-ssh", "defaultMode": 0o400, "items": [{"key": "id", "path": "id"}]}}
+assert site["envFrom"] == [{"configMapRef": {"name": "fleet-site-https-boot", "optional": True}}], "the HTTPS install settings come from one optional ConfigMap: %s" % site["envFrom"]
+assert source("/etc/fleet-https-boot") == {"configMap": {"name": "fleet-site-https-boot-root", "optional": True, "items": [{"key": "root.pem", "path": "root.pem"}]}}, "the boot root comes from its own optional ConfigMap, never the one envFrom imports"
+assert source("/var/run/fleet/https-boot") == {"secret": {"secretName": "fleet-site-https-boot-token", "optional": True, "defaultMode": 0o400, "items": [{"key": "token", "path": "token"}]}}
 token = source("/var/run/secrets/kubernetes.io/serviceaccount")["projected"]
 assert token["defaultMode"] == 0o400 and [next(iter(s)) for s in token["sources"]] == ["serviceAccountToken", "configMap", "downwardAPI"], token
 print("PASS hardware site render: %d objects, one unprivileged hardware-mode site process, no volume claim, configuration and credentials from the environment" % len(docs))

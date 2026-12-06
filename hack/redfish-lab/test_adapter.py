@@ -110,6 +110,11 @@ class AdapterTest(unittest.TestCase):
                 self.assertIn("<boot dev='%s'/>" % boot, xml)
             self.assertLessEqual(len(t['diskSerial']), 20)
 
+    def test_3a2_raw_devices_have_fixed_distinct_pci_addresses(self):
+        for t in adapter.load_targets().values():
+            for boot in ('network', 'hd'):
+                raw_device_addresses(self, adapter.domain_xml(t, boot))
+
     def test_3b_storage_reports_the_lab_disk(self):
         s = self.app.get('/redfish/v1/Systems/System-2', headers=AUTH).json
         collection = self.app.get(s['Storage']['@odata.id'], headers=AUTH).json
@@ -464,6 +469,26 @@ class AdapterTest(unittest.TestCase):
         finally:
             adapter.ACCEL = 'tcg'
             (WORK / 'accelerator').write_text('tcg\n')
+
+
+def raw_device_addresses(test, xml):
+    """Every raw -device argument names its bus and slot, and no two share
+    one: QEMU creates them before libvirt's devices, so one without an
+    address takes a slot libvirt already assigned."""
+    from xml.etree import ElementTree
+    args = [a.get('value') for a in ElementTree.fromstring(xml).iter('{http://libvirt.org/schemas/domain/qemu/1.0}arg')]
+    devices = [args[i + 1] for i, a in enumerate(args) if a == '-device']
+    test.assertTrue(devices)
+    addresses = []
+    for device in devices:
+        options = dict(o.split('=', 1) for o in device.split(',')[1:])
+        test.assertIn('bus', options, device)
+        test.assertIn('addr', options, device)
+        test.assertGreaterEqual(int(options['addr'], 16), 0x10, device)
+        test.assertNotEqual(int(options['addr'], 16), 0x1f, device)
+        addresses.append((options['bus'], int(options['addr'], 16)))
+    test.assertEqual(len(addresses), len(set(addresses)), addresses)
+    test.assertNotIn("<address type='pci'", xml)
 
 
 if __name__ == '__main__':

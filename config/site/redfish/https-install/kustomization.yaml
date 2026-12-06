@@ -11,7 +11,8 @@
 #   ConfigMap fleet-site-hardware-enrollment  site.json, the enrollment
 #   Secret    fleet-site-hardware-bmc         target A's BMC credential files
 #   Secret    fleet-site-hardware-ssh         id, an SSH key no lab host trusts
-#   ConfigMap fleet-site-https-boot           the install settings and root.pem
+#   ConfigMap fleet-site-https-boot           the install settings
+#   ConfigMap fleet-site-https-boot-root      root.pem, the lab boot root
 #   Secret    fleet-site-https-boot-token     token, the endpoint's evidence token
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
@@ -111,7 +112,7 @@ patches:
         value:
           name: https-boot-root
           configMap:
-            name: fleet-site-https-boot
+            name: fleet-site-https-boot-root
             optional: true
             items: [{key: root.pem, path: root.pem}]
       - op: add

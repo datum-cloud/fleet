@@ -84,6 +84,6 @@ apply configmap fleet-site-https-boot \
   --from-literal=FLEET_HTTPS_BOOT_ROOT_FILE=/etc/fleet-https-boot/root.pem \
   --from-literal=FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN="https://$bridge:9443" \
   --from-literal=FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE=/var/run/fleet/https-boot/token \
-  --from-literal=FLEET_HTTPS_INSTALL_INSTALLER_DIGEST="$(cat "$lab/installer/installer-digest")" \
-  --from-file=root.pem="$lab/pki/root.pem"
+  --from-literal=FLEET_HTTPS_INSTALL_INSTALLER_DIGEST="$(cat "$lab/installer/installer-digest")"
+apply configmap fleet-site-https-boot-root --from-file=root.pem="$lab/pki/root.pem"
 echo "prepare: hardware enrollment, target A's BMC credential, the install settings and the evidence token created in the cell for $cell_name"

@@ -16,9 +16,9 @@
 # all four exist. See docs/operations/site-execution.md.
 #
 # A site that runs staff OS installs over HTTPS boot also gets, optionally:
-#   ConfigMap fleet-site-https-boot        the install's settings as
-#                                          environment, and root.pem, the
-#                                          boot root
+#   ConfigMap fleet-site-https-boot        only the install's settings, each
+#                                          key one environment variable
+#   ConfigMap fleet-site-https-boot-root   root.pem, the boot root
 #   Secret    fleet-site-https-boot-token  token, the boot endpoint's
 #                                          evidence token
 # Without them the site runs exactly as before and installs nothing. See
@@ -69,7 +69,8 @@ spec:
           env:
             - {name: FLEET_SITE_PROVIDER, value: hardware}
           # The HTTPS install's settings. Absent, the site registers no
-          # installation worker.
+          # installation worker. Every key becomes a variable, so this
+          # ConfigMap holds nothing else.
           envFrom:
             - configMapRef: {name: fleet-site-https-boot, optional: true}
           ports:
@@ -122,7 +123,7 @@ spec:
             items: [{key: id, path: id}]
         - name: https-boot-root
           configMap:
-            name: fleet-site-https-boot
+            name: fleet-site-https-boot-root
             optional: true
             items: [{key: root.pem, path: root.pem}]
         - name: https-boot-token

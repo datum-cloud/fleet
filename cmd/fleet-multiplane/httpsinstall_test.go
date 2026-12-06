@@ -53,8 +53,36 @@ func installEnv(t *testing.T) map[string]string {
 		"FLEET_HTTPS_BOOT_LOADER_DIGEST":       "sha256:" + strings.Repeat("a", 64),
 		"FLEET_HTTPS_BOOT_ROOT_FILE":           syntheticRoot(t),
 		"FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN":     "https://192.0.2.152:443",
-		"FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE": "/var/run/fleet/https-boot/token",
+		"FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE": tokenFile(t, strings.Repeat("c", httpsboot.MinTokenLength)+"\n"),
 		"FLEET_HTTPS_INSTALL_INSTALLER_DIGEST": "sha256:" + strings.Repeat("b", 64),
+	}
+}
+
+func tokenFile(t *testing.T, token string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(path, []byte(token), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestHardwareHTTPSInstallChecksTheEvidenceToken(t *testing.T) {
+	withWindowClient(t)
+	for name, path := range map[string]string{
+		"missing":     filepath.Join(t.TempDir(), "absent"),
+		"empty":       tokenFile(t, ""),
+		"short":       tokenFile(t, "short-token"),
+		"two-tokens":  tokenFile(t, strings.Repeat("c", 40)+" "+strings.Repeat("d", 40)),
+		"oversized":   tokenFile(t, strings.Repeat("c", 5000)),
+		"a-directory": t.TempDir(),
+	} {
+		values := installEnv(t)
+		values["FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE"] = path
+		_, err := hardwareHTTPSInstall(lookup(values))
+		if err == nil || !strings.Contains(err.Error(), "Secret fleet-site-https-boot-token") || !strings.Contains(err.Error(), "token") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
