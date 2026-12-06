@@ -424,13 +424,19 @@ def report_files(s, path):
     root holds, read with debugfs from a copy of each partition, or None
     when no partition holds a Debian root: never written, or wiped."""
     table = base64.b64decode(rf.runtime(s, 'sh', '-c', 'dd if="$1" bs=512 count=34 status=none | base64 -w0', 'sh', path).stdout)
+    probe = pathlib.Path('hack/multiplane/https_install_disk.py').read_text()
     for offset, length in gpt_partitions(table):
-        r = rf.runtime(s, 'sh', '-c', '''t=$(mktemp); dd if="$1" of="$t" bs=4M iflag=skip_bytes,count_bytes skip="$2" count="$3" status=none
-shift 3; for f in /etc/debian_version "$@"; do if debugfs -c -R "stat $f" "$t" 2>/dev/null | grep -q "Inode:"; then echo "present $f"; else echo "absent $f"; fi; done; rm -f "$t"''',
-                       'sh', path, str(offset), str(length), *REPORT_FILES, check=False)
-        found = dict(reversed(line.split(' ', 1)) for line in r.stdout.splitlines() if ' ' in line)
-        if found.get('/etc/debian_version') == 'present':
-            return [f for f in REPORT_FILES if found.get(f) == 'present']
+        r = rf.runtime(s, 'python3', '-c', probe, path, str(offset), str(length), check=False)
+        if r.returncode:
+            rf.die('could not read the target partition; report-file absence is unproven')
+        try:
+            left = json.loads(r.stdout)
+        except ValueError:
+            rf.die('target partition probe returned unreadable evidence')
+        if left is not None:
+            if not isinstance(left, list) or any(f not in REPORT_FILES for f in left):
+                rf.die('target partition probe returned invalid report-file evidence')
+            return left
     return None
 
 
@@ -563,9 +569,9 @@ def restarted(s, label, fault):
     arms = [e for e in boot_mutations(entries) if (e.get('boot') or {}).get('BootSourceOverrideTarget') == 'UefiHttp']
     now = disks(s)
     boot = system(s)['Boot']
+    left = report_files(s, TARGET['uefiDisk'])
     lines = endpoint_lines(s)[log_mark:]
     served = routes(lines)
-    left = report_files(s, TARGET['uefiDisk'])
     out = dict(summary(o), faultAt=fault_at, arms=len(arms), settled=how, targetWritten=now['target'] != before['target'],
                decoyUnchanged=now['decoy'] == before['decoy'],
                overrideCleared=boot['BootSourceOverrideEnabled'] == 'Disabled' and boot.get('HttpBootUri') in (None, ''),

@@ -5,11 +5,15 @@ message but the wrong evidence, must not pass. Never contacts a cluster."""
 import os
 import pathlib
 import sys
+import subprocess
+import tempfile
+from unittest import mock
 
 root = pathlib.Path(sys.argv[1]).resolve()
 os.chdir(root)
 sys.path.insert(0, str(root / 'hack/multiplane'))
 import https_install_steps as steps  # noqa: E402
+import https_install_disk as disk  # noqa: E402
 
 failures = []
 
@@ -107,6 +111,67 @@ def gpt(parts):
 
 check('gpt reads each partition', steps.gpt_partitions(gpt([(262144, 4194270), (2048, 8191)])) == [(262144 * 512, 3932127 * 512), (2048 * 512, 6144 * 512)])
 check('gpt on a blank disk is empty', steps.gpt_partitions(bytes(34 * 512)) == [])
+
+# debugfs can exit zero on a lookup error. Only its exact missing-path
+# diagnostic proves absence; failed reads must never count as a disarm.
+path = steps.REPORT_FILES[0]
+banner = 'debugfs 1.47.2 (1-Jan-2025)\n'
+missing = path + ': File not found by ext2_lookup \n'
+check('disk probe checks the same report files', disk.REPORT_FILES == steps.REPORT_FILES)
+check('debugfs inode proves presence', disk.stat_present(subprocess.CompletedProcess([], 0, 'Inode: 12   Type: regular\n', banner), path) is True)
+check('debugfs missing-path proves absence', disk.stat_present(subprocess.CompletedProcess([], 0, '', banner + missing), path) is False)
+for name, result in (
+        ('lookup I/O error', subprocess.CompletedProcess([], 0, '', banner + path + ': Input/output error while looking up inode\n')),
+        ('no lookup output', subprocess.CompletedProcess([], 0, '', banner)),
+        ('failed command', subprocess.CompletedProcess([], 1, '', banner + missing)),
+        ('missing tool', subprocess.CompletedProcess([], 127, '', 'debugfs: not found')),
+        ('filesystem not open', subprocess.CompletedProcess([], 0, '', banner + 'stat: Filesystem not open\n')),
+        ('mixed error and absence', subprocess.CompletedProcess([], 0, '', banner + 'read failed\n' + missing)),
+        ('inode with error', subprocess.CompletedProcess([], 0, 'Inode: 12   Type: regular\n', banner + 'read failed\n'))):
+    try:
+        disk.stat_present(result, path)
+    except RuntimeError:
+        pass
+    else:
+        failures.append('debugfs accepted ' + name)
+
+# Exercise the partition reader with a readable Debian marker followed by
+# a failed report lookup, the case that the old shell pipeline accepted.
+with tempfile.TemporaryDirectory() as work:
+    image = pathlib.Path(work) / 'disk'
+    image.write_bytes(bytes(1080) + b'\x53\xef' + bytes(966))
+
+    def probe_run(command, **kwargs):
+        if command[0] == 'dd':
+            destination = next(arg[3:] for arg in command if arg.startswith('of='))
+            pathlib.Path(destination).write_bytes(image.read_bytes())
+            return subprocess.CompletedProcess(command, 0, '', '')
+        lookup = command[3][5:]
+        if lookup == '/etc/debian_version':
+            return subprocess.CompletedProcess(command, 0, 'Inode: 12   Type: regular\n', banner)
+        return subprocess.CompletedProcess(command, 0, '', banner + lookup + ': Input/output error while looking up inode\n')
+
+    with mock.patch.object(disk.subprocess, 'run', side_effect=probe_run):
+        try:
+            disk.report_files(str(image), 0, 2048)
+        except RuntimeError:
+            pass
+        else:
+            failures.append('partition reader accepted unreadable report files as absent')
+    with mock.patch.object(disk.subprocess, 'run', side_effect=subprocess.CalledProcessError(1, ['dd'])):
+        try:
+            disk.report_files(str(image), 0, 2048)
+        except subprocess.CalledProcessError:
+            pass
+        else:
+            failures.append('partition reader accepted a failed copy')
+    with mock.patch.object(disk.subprocess, 'run', side_effect=probe_run):
+        try:
+            disk.report_files(str(image), 0, 4096)
+        except RuntimeError:
+            pass
+        else:
+            failures.append('partition reader accepted a short copy')
 
 if failures:
     raise SystemExit('https-install negatives:\n  ' + '\n  '.join(failures))
