@@ -85,8 +85,7 @@ func ServiceInstallImage(spec ops.DeviceInstallationSpec) (imageURL, digest stri
 func checkServiceInstallation(ctx context.Context, admission *Admission) *Refusal {
 	installation := admission.Operation.(*ops.DeviceInstallation)
 	spec := installation.Spec
-	// A create that sets both a name and generateName keeps the fixed name.
-	if !strings.HasPrefix(installation.Name, installation.GenerateName) {
+	if !apiServerGeneratedName(installation.Name, installation.GenerateName) {
 		return refuse(ReasonNameMismatch, "a staff installation's name must be generated from its generateName %q", installation.GenerateName)
 	}
 	if lifecycle := inventory.LifecycleOf(admission.Device); lifecycle != inventory.DeviceActive {
@@ -230,4 +229,34 @@ func proveInstallation(operation ops.Operation, evidence *ops.InstallationEviden
 		return errors.New("the installed OS did not boot in UEFI mode")
 	}
 	return nil
+}
+
+// The API server names a generateName create by truncating the prefix to
+// maxGeneratedPrefix bytes and appending generatedSuffixLength characters
+// from generatedNameAlphabet: k8s.io/apiserver@v0.37.3
+// pkg/storage/names/generate.go:44-53 and k8s.io/apimachinery@v0.37.3
+// pkg/util/rand/rand.go:83. A create that sets both a name and generateName
+// keeps the fixed name, which this refuses unless it happens to have the
+// same shape.
+const (
+	maxGeneratedPrefix    = 58
+	generatedSuffixLength = 5
+	generatedNameAlphabet = "bcdfghjklmnpqrstvwxz2456789"
+)
+
+func apiServerGeneratedName(name, generateName string) bool {
+	prefix := generateName
+	if len(prefix) > maxGeneratedPrefix {
+		prefix = prefix[:maxGeneratedPrefix]
+	}
+	suffix, ok := strings.CutPrefix(name, prefix)
+	if !ok || len(suffix) != generatedSuffixLength {
+		return false
+	}
+	for i := 0; i < len(suffix); i++ {
+		if strings.IndexByte(generatedNameAlphabet, suffix[i]) < 0 {
+			return false
+		}
+	}
+	return true
 }

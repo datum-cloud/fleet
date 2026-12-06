@@ -3,6 +3,7 @@ package custody
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,7 +13,9 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 const osDigestHex = "1111111111111111111111111111111111111111111111111111111111111111"
@@ -422,10 +425,29 @@ func TestCheckServiceInstallationShape(t *testing.T) {
 			t.Fatalf("refusal = %v", refusal)
 		}
 	})
+	t.Run("a fixed name that starts with generateName", func(t *testing.T) {
+		operation := generated(serviceInstallSpec(device))
+		operation.Name = operation.GenerateName + "abcde"
+		refusal := checkServiceInstallation(context.Background(), &Admission{Operation: operation, Device: device, Reader: reader})
+		if refusal == nil || refusal.Reason != ReasonNameMismatch {
+			t.Fatalf("refusal = %v", refusal)
+		}
+	})
 	t.Run("allocations that cannot be read", func(t *testing.T) {
 		refusal := checkServiceInstallation(context.Background(), &Admission{Operation: generated(serviceInstallSpec(device)), Device: device})
 		if refusal == nil || refusal.Reason != ReasonHolderMismatch {
 			t.Fatalf("refusal = %v", refusal)
+		}
+	})
+	t.Run("a list of allocations that fails", func(t *testing.T) {
+		failing := fake.NewClientBuilder().WithScheme(newScheme(t)).WithInterceptorFuncs(interceptor.Funcs{
+			List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+				return errors.New("etcdserver: request timed out")
+			},
+		}).Build()
+		refusal := checkServiceInstallation(context.Background(), &Admission{Operation: generated(serviceInstallSpec(device)), Device: device, Reader: failing})
+		if refusal == nil || refusal.Reason != ReasonHolderMismatch || !refusal.Retry {
+			t.Fatalf("refusal = %+v, want a retried %s", refusal, ReasonHolderMismatch)
 		}
 	})
 	t.Run("a Device that is not Active", func(t *testing.T) {
@@ -436,6 +458,34 @@ func TestCheckServiceInstallationShape(t *testing.T) {
 			t.Fatalf("refusal = %v", refusal)
 		}
 	})
+}
+
+func TestAPIServerGeneratedName(t *testing.T) {
+	long := strings.Repeat("a", 70)
+	for name, tc := range map[string]struct {
+		name, generateName string
+		want               bool
+	}{
+		"an API server name":          {"server-shape-install-x7k2p", "server-shape-install-", true},
+		"every alphabet character":    {"p-bcdfg", "p-", true},
+		"digits from the alphabet":    {"p-24567", "p-", true},
+		"a truncated long prefix":     {long[:58] + "z9z9z", long, true},
+		"the untruncated long prefix": {long + "z9z9z", long, false},
+		"a vowel":                     {"server-shape-install-abcde", "server-shape-install-", false},
+		"a zero":                      {"server-shape-install-x7k20", "server-shape-install-", false},
+		"an upper-case character":     {"server-shape-install-X7K2P", "server-shape-install-", false},
+		"four characters":             {"server-shape-install-x7k2", "server-shape-install-", false},
+		"six characters":              {"server-shape-install-x7k2pq", "server-shape-install-", false},
+		"a longer fixed name":         {"server-shape-install-0123456789ab", "server-shape-install-", false},
+		"another prefix":              {"alloc-x-install-x7k2p", "server-shape-install-", false},
+		"the prefix alone":            {"server-shape-install-", "server-shape-install-", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := apiServerGeneratedName(tc.name, tc.generateName); got != tc.want {
+				t.Fatalf("apiServerGeneratedName(%q, %q) = %t, want %t", tc.name, tc.generateName, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestInstallationRowsAndDeclarations(t *testing.T) {

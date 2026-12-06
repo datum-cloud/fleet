@@ -412,7 +412,10 @@ type FirstBootEvidence struct {
 	// for the OS to report, as sha256:<hex>.
 	ImageDigest string `json:"imageDigest"`
 	// BootMode is UEFI or BIOS, as the running OS saw it.
-	BootMode   string      `json:"bootMode"`
+	BootMode string `json:"bootMode"`
+	// ReportedAt is when the boot endpoint received the report, by the
+	// endpoint's clock. The coordinator checks it against its own clock, so
+	// the endpoint host needs synchronized time.
 	ReportedAt metav1.Time `json:"reportedAt"`
 	// From is the source address the boot endpoint received the report from.
 	From string `json:"from"`
