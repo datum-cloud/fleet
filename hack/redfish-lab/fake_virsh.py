@@ -24,7 +24,10 @@ if cmd == 'net-start':
 if cmd == 'define':
     xml = sys.stdin.read(); name = re.search(r'<name>([^<]+)', xml).group(1)
     d = s['domains'].setdefault(name, {'running': False, 'starts': []})
-    d['uuid'] = re.search(r'<uuid>([^<]+)', xml).group(1); d['boot'] = re.search(r"<boot dev='([^']+)'", xml).group(1)
+    d['uuid'] = re.search(r'<uuid>([^<]+)', xml).group(1)
+    boot = re.search(r"<boot dev='([^']+)'", xml); d['boot'] = boot.group(1) if boot else 'uefi'
+    d['machine'] = re.search(r"machine='([^']+)'", xml).group(1); d['nvram'] = (re.findall(r'<nvram>([^<]+)', xml) or [None])[0]
+    d['args'] = re.findall(r"<qemu:arg value='([^']*)'", xml)
     d['media'] = re.findall(r"device='cdrom'>.*?<source file='([^']+)'", xml); done()
 if cmd == 'domuuid':
     d = s['domains'].get(args[1]); done(d['uuid']) if d else done(code=1)

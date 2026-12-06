@@ -14,6 +14,15 @@
 # and replaces the --cell value with the cell's Karmada member name, which
 # the enrollment's site must equal. The Pod stays ContainerCreating until
 # all four exist. See docs/operations/site-execution.md.
+#
+# A site that runs staff OS installs over HTTPS boot also gets, optionally:
+#   ConfigMap fleet-site-https-boot        the install's settings as
+#                                          environment, and root.pem, the
+#                                          boot root
+#   Secret    fleet-site-https-boot-token  token, the boot endpoint's
+#                                          evidence token
+# Without them the site runs exactly as before and installs nothing. See
+# docs/operations/https-install.md.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -59,6 +68,10 @@ spec:
             - --health-probe-bind-address=:8083
           env:
             - {name: FLEET_SITE_PROVIDER, value: hardware}
+          # The HTTPS install's settings. Absent, the site registers no
+          # installation worker.
+          envFrom:
+            - configMapRef: {name: fleet-site-https-boot, optional: true}
           ports:
             - {name: metrics, containerPort: 8082}
             - {name: probes, containerPort: 8083}
@@ -88,6 +101,8 @@ spec:
             - {name: delivery, mountPath: /etc/fleet-site-delivery, readOnly: true}
             - {name: bmc-credentials, mountPath: /var/run/fleet/bmc, readOnly: true}
             - {name: ssh-key, mountPath: /var/run/fleet/ssh, readOnly: true}
+            - {name: https-boot-root, mountPath: /etc/fleet-https-boot, readOnly: true}
+            - {name: https-boot-token, mountPath: /var/run/fleet/https-boot, readOnly: true}
             - {name: api-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
       volumes:
         - name: enrollment
@@ -105,6 +120,17 @@ spec:
             secretName: fleet-site-ssh
             defaultMode: 0400
             items: [{key: id, path: id}]
+        - name: https-boot-root
+          configMap:
+            name: fleet-site-https-boot
+            optional: true
+            items: [{key: root.pem, path: root.pem}]
+        - name: https-boot-token
+          secret:
+            secretName: fleet-site-https-boot-token
+            optional: true
+            defaultMode: 0400
+            items: [{key: token, path: token}]
         - name: api-token
           projected:
             defaultMode: 0400

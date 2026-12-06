@@ -129,6 +129,9 @@ func (Installation) Check(_ context.Context, work *site.Work) *custody.Refusal {
 	if refusal != nil {
 		return refusal
 	}
+	if spec.Authority.ServiceRequest != nil {
+		return &custody.Refusal{Reason: custody.ReasonTargetUnsupported, Message: "this site runs no staff installation; only a hardware site's HTTPS install does"}
+	}
 	if refusal := custody.OnlyNetworkBoot(spec.Delivery); refusal != nil {
 		return refusal
 	}
