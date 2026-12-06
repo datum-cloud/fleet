@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
@@ -388,6 +389,11 @@ func StrictEvidence[T any](maxBytes int, validate func(ops.Operation, *T) error)
 	return func(operation ops.Operation, raw []byte) ([]byte, error) {
 		if len(raw) > maxBytes {
 			return nil, fmt.Errorf("evidence is %d bytes; the limit is %d", len(raw), maxBytes)
+		}
+		// JSON null decodes into the zero value without an error, so it
+		// would pass as evidence that says nothing.
+		if strings.TrimSpace(string(raw)) == "null" {
+			return nil, errors.New("evidence is null")
 		}
 		value := new(T)
 		decoder := json.NewDecoder(bytesReader(raw))
