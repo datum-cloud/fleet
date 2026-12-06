@@ -106,7 +106,7 @@ func newQualifiedHTTPFixture(t *testing.T) *qualifiedHTTPFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	all, err := buildHandlers(loaded, time.Second)
+	all, err := buildHandlers(loaded, testScrapeTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,7 @@ func TestQualifiedRejectsLegacyLeaseAndAPIConfiguration(t *testing.T) {
 			}
 			loaded, err := readSettings(fixture.configFile)
 			if err == nil {
-				_, err = buildHandlers(loaded, time.Second)
+				_, err = buildHandlers(loaded, testScrapeTimeout)
 			}
 			if err == nil {
 				t.Fatal("legacy authority setting accepted")
