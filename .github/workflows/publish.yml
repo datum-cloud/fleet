@@ -34,6 +34,8 @@ jobs:
   # certificate, so it is published only once that root is committed. It also
   # bakes in the boot address, read from the repository variable
   # BOOT_HTTPS_ADDRESS so that no environment's address is committed.
+  # It is published from branch pushes only: a release or tag push would give
+  # this staging-trusting loader semver tags that read as a production build.
   boot-https-root:
     runs-on: ubuntu-latest
     permissions:
@@ -56,7 +58,7 @@ jobs:
 
   publish-boot-https-image:
     needs: boot-https-root
-    if: needs.boot-https-root.outputs.present == 'true'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && needs.boot-https-root.outputs.present == 'true'
     permissions:
       id-token: write
       contents: read
