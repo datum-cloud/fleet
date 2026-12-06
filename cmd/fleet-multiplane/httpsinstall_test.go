@@ -184,10 +184,20 @@ func TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured(t *testing.T) {
 	}
 }
 
+// captureWarnings replaces the site's warn-level log for one test.
+func captureWarnings(t *testing.T) *[]string {
+	t.Helper()
+	previous, lines := warn, new([]string)
+	warn = func(message string, keysAndValues ...any) { *lines = append(*lines, message) }
+	t.Cleanup(func() { warn = previous })
+	return lines
+}
+
 // TestAHardwareSiteNeedsNoEnrollment requires a hardware site with no
-// enrollment file, with one the environment did not supply, or with one
-// that enrolls no Device, to start and offer installs and power on the
-// targets admitted snapshots name, with no SSH key.
+// enrollment file, or with one that enrolls no Device, to start and offer
+// installs and power on the targets admitted snapshots name, with no SSH
+// key, and to say at warn level that it enrolls nothing. A site told to
+// read an enrollment file that is absent or unreadable does not start.
 func TestAHardwareSiteNeedsNoEnrollment(t *testing.T) {
 	t.Setenv("FLEET_SITE_PROVIDER", "hardware")
 	withWindowClient(t)
@@ -199,7 +209,8 @@ func TestAHardwareSiteNeedsNoEnrollment(t *testing.T) {
 	if err := os.WriteFile(empty, []byte(`{"site":"cell-example","devices":{}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for name, config := range map[string]string{"no flag": "", "absent file": filepath.Join(dir, "absent.json"), "no Device": empty} {
+	for name, config := range map[string]string{"no flag": "", "no Device": empty} {
+		warnings := captureWarnings(t)
 		runner, _, err := siteRunner(nil, siteOptions{cell: "cell-example", hardwareConfig: config, credentialDir: dir}, site.NewStore(nil))
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -209,6 +220,29 @@ func TestAHardwareSiteNeedsNoEnrollment(t *testing.T) {
 		}
 		if access := runner.Access.(site.RedfishAccess); !slices.Equal(access.SnapshotKinds, []string{"DeviceInstallation", "DevicePowerOperation"}) {
 			t.Fatalf("%s: snapshot kinds = %v", name, access.SnapshotKinds)
+		}
+		if len(*warnings) != 1 || !strings.Contains((*warnings)[0], "enrolls no Device") || !strings.Contains((*warnings)[0], "no BMC gateway route") || !strings.Contains((*warnings)[0], "no running host is commissioned") {
+			t.Fatalf("%s: warnings = %q", name, *warnings)
+		}
+	}
+	// A named enrollment file the site cannot read stops it, by name: a
+	// lost enrollment would drop its gateway routes and its hosts.
+	unreadable := filepath.Join(dir, "unreadable.json")
+	if err := os.Mkdir(unreadable, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	malformed := filepath.Join(dir, "malformed.json")
+	if err := os.WriteFile(malformed, []byte(`{"site":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, config := range map[string]string{"absent file": filepath.Join(dir, "absent.json"), "unreadable file": unreadable, "malformed file": malformed} {
+		warnings := captureWarnings(t)
+		_, _, err := siteRunner(nil, siteOptions{cell: "cell-example", hardwareConfig: config, credentialDir: dir}, site.NewStore(nil))
+		if err == nil || !strings.Contains(err.Error(), config) || !strings.Contains(err.Error(), "--config-file") {
+			t.Fatalf("%s: a site started without its enrollment: %v", name, err)
+		}
+		if len(*warnings) != 0 {
+			t.Fatalf("%s: warnings = %q", name, *warnings)
 		}
 	}
 	// The credential directory stays required, an enrollment still names

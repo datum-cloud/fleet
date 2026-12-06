@@ -37,8 +37,8 @@ func run() error {
 	fs := flag.NewFlagSet(os.Args[1], flag.ContinueOnError)
 	once := fs.Bool("once", false, "one attempt, for fault injection")
 	dispatchFile := fs.String("dispatch-file", "", "watched file: the site starts delivered assignments only while it holds true; unset always starts them (site)")
-	hardwareConfig := fs.String("config-file", "", "optional JSON enrollment of the servers a hardware site commissions over SSH or reaches through a gateway (site)")
-	credentialDir := fs.String("bmc-credential-dir", "", "directory of BMC credential files, three per Device name (site, hardware provider)")
+	hardwareConfig := fs.String("config-file", "", "JSON enrollment of the servers a hardware site commissions over SSH or reaches through a gateway; a named file must exist, and no flag enrolls no Device (site)")
+	credentialDir := fs.String("bmc-credential-dir", "", "directory of BMC credential files, three per Device (site, hardware provider)")
 	sshKey := fs.String("ssh-key-file", "", "file containing the site's SSH private key, needed to commission an enrolled host (site, hardware provider)")
 	labStoreProbe := fs.Bool("lab-store-probe", false, "serve the lab's loopback store probe; simulated acceptance only (site, hardware provider)")
 	device := fs.String("device", "", "Device namespace/name whose site store state to print (store)")
@@ -162,6 +162,7 @@ func run() error {
 		return err
 	}
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOptions)))
+	warn = zap.NewRaw(zap.UseFlagOptions(&zapOptions)).Sugar().Warnw
 	return serveSite(ctrl.SetupSignalHandler(), cfg, siteOptions{
 		cell: *cell, dispatchFile: *dispatchFile, deliveryFile: *deliveryFile,
 		metricsAddress: *metricsAddress, probeAddress: *probeAddress,
