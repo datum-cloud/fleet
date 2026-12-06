@@ -4,7 +4,9 @@
 // install windows the worker opens. It has no HTTP listener and refuses to
 // start unless the loader has its pinned digest, the installer files match
 // theirs, and the serving certificate chains to the root built into that
-// loader.
+// loader. It takes no source address list: the loader is public, each
+// install window pins itself to the first source that names one of its
+// MACs, and the evidence and window routes are guarded by the bearer token.
 package main
 
 import (
@@ -46,10 +48,10 @@ func main() {
 }
 
 type config struct {
-	loader, digest, root, address, allow, evidenceAllow, cert, key, listen, evidenceListen, tokenFile, healthFile string
-	installerDir, installerDigest                                                                                 string
-	maxWindows                                                                                                    int
-	healthEvery                                                                                                   time.Duration
+	loader, digest, root, address, cert, key, listen, evidenceListen, tokenFile, healthFile string
+	installerDir, installerDigest                                                           string
+	maxWindows                                                                              int
+	healthEvery                                                                             time.Duration
 }
 
 func parseFlags(args []string) (config, error) {
@@ -59,8 +61,6 @@ func parseFlags(args []string) (config, error) {
 	fs.StringVar(&c.digest, "loader-digest", "", "the loader's pinned digest, sha256:<hex>")
 	fs.StringVar(&c.root, "root", "/boot/root.pem", "the PEM root built into the loader")
 	fs.StringVar(&c.address, "boot-address", "", "the IPv4 address firmware is armed with")
-	fs.StringVar(&c.allow, "allow", "", "comma-separated IPv4 source addresses firmware connects from")
-	fs.StringVar(&c.evidenceAllow, "evidence-allow", "", "comma-separated IPv4 source addresses that may read evidence on the boot listener with the bearer token; none by default")
 	fs.StringVar(&c.cert, "tls-cert", "/run/boot-tls/tls.crt", "serving certificate")
 	fs.StringVar(&c.key, "tls-key", "/run/boot-tls/tls.key", "serving key")
 	fs.StringVar(&c.listen, "listen", ":8443", "boot listener")
@@ -71,6 +71,11 @@ func parseFlags(args []string) (config, error) {
 	fs.StringVar(&c.installerDigest, "installer-digest", "", "the installer SHA256SUMS's pinned digest, sha256:<hex>; installs are off without it")
 	fs.IntVar(&c.maxWindows, "max-windows", httpsboot.DefaultMaxWindows, "the most install windows open at once")
 	fs.DurationVar(&c.healthEvery, "health-interval", 10*time.Second, "how often the serving certificate is re-checked")
+	for _, removed := range []string{"allow", "evidence-allow"} {
+		fs.Func(removed, "removed: the endpoint takes no source address list", func(string) error {
+			return errors.New("the flag is removed: the endpoint takes no source address list")
+		})
+	}
 	if err := fs.Parse(args); err != nil {
 		return c, err
 	}
@@ -94,24 +99,6 @@ func run(args []string, stdout io.Writer) error {
 	address, err := netip.ParseAddr(c.address)
 	if err != nil || !address.Is4() {
 		return errors.New("-boot-address must be an IPv4 address")
-	}
-	var allowed []netip.Addr
-	for _, value := range strings.Split(c.allow, ",") {
-		addr, err := netip.ParseAddr(strings.TrimSpace(value))
-		if err != nil || !addr.Is4() {
-			return errors.New("-allow must list IPv4 addresses")
-		}
-		allowed = append(allowed, addr)
-	}
-	var evidenceSources []netip.Addr
-	if c.evidenceAllow != "" {
-		for _, value := range strings.Split(c.evidenceAllow, ",") {
-			addr, err := netip.ParseAddr(strings.TrimSpace(value))
-			if err != nil || !addr.Is4() {
-				return errors.New("-evidence-allow must list IPv4 addresses")
-			}
-			evidenceSources = append(evidenceSources, addr)
-		}
 	}
 	loader, err := os.ReadFile(c.loader)
 	if err != nil {
@@ -137,7 +124,7 @@ func run(args []string, stdout io.Writer) error {
 	} else if c.maxWindows != httpsboot.DefaultMaxWindows {
 		return errors.New("-max-windows needs -installer-digest")
 	}
-	server, err := httpsboot.NewServer(loader, c.digest, allowed, nil, func(d httpsboot.Delivery) { encoder.Encode(d) }, options...)
+	server, err := httpsboot.NewServer(loader, c.digest, nil, func(d httpsboot.Delivery) { encoder.Encode(d) }, options...)
 	if err != nil {
 		return err
 	}
@@ -145,7 +132,7 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	public, err := server.PublicHandler(evidence, evidenceSources)
+	public, err := server.PublicHandler(evidence)
 	if err != nil {
 		return err
 	}

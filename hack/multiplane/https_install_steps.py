@@ -17,7 +17,8 @@ counts, never a token, capability, credential or request body.
                      end; record its phase, reason and evidence
   verify             Succeeded, firstBoot names the target disk, the decoy is
                      unchanged, the override is cleared, the window is closed
-                     and the site store holds no window record
+                     and the site store holds no window record; the endpoint,
+                     told no source address, pinned the window to target A
   Each negative must fail for its own cause, named by the worker's message
   (CAUSES), not only end Failed.
   neg-already-on     target On before the run: Failed as not powered off,
@@ -43,7 +44,7 @@ is not run here: the lab's view of the site store never carries the report
 token, by design, so no lab step can forge one. The endpoint's unit tests
 own that case.
 
-Written against the frozen contract (docs/development/https-install-contract.md);
+Written against the contract (docs/development/https-install-contract.md);
 docs/operations/https-install.md says what ran.
 """
 import base64
@@ -299,6 +300,9 @@ def verify(s):
         problems.append('%d boot PATCHes and %d power-ons, not 2 and 2' % (len(patches), len(ons)))
     if any(e.get('resetType') != 'On' for e in resets(entries)):
         problems.append('a reset other than On was sent')
+    pinned = pin_problem(endpoint_lines(s))
+    if pinned:
+        problems.append(pinned)
     store, _ = harness.site_store(s)
     if store is None or store.get('kept', {}).get('httpsinstall', 0):
         problems.append('the site store still holds a window record, or could not be read')
@@ -388,6 +392,25 @@ def deliveries(lines):
         if isinstance(e, dict) and e.get('route') and e.get('at'):
             out.append(e)
     return out
+
+
+def pin_problem(lines):
+    """Why the endpoint's log does not show it learned target A's address:
+    neither the endpoint nor the site is configured with it, so a window
+    pinned to it is one the endpoint pinned from the first request."""
+    pins = []
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict) and e.get('event') == 'window-pinned':
+            pins.append(e.get('source'))
+    if not pins:
+        return 'the endpoint pinned no install window to a source'
+    if any(source != TARGET['ip'] for source in pins):
+        return 'the endpoint pinned an install window to a source other than target A'
+    return None
 
 
 def post_fault_target_routes(lines, fault_at):

@@ -149,13 +149,13 @@ func TestHardwareHTTPSInstallConfig(t *testing.T) {
 
 // TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured requires a hardware
 // site with no HTTPS environment to run exactly what it ran before, and one
-// with it to install only the Devices its enrollment opts in.
+// with it to install any Device it enrolls, with no per-Device setting.
 func TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured(t *testing.T) {
 	t.Setenv("FLEET_SITE_PROVIDER", "hardware")
 	dir := t.TempDir()
 	const server = `{"bmc":{"endpoint":"https://192.0.2.31:443","systemID":"Self","systemUUID":"00000000-0000-4000-8000-000000000031"},"ssh":{"endpoint":"198.51.100.31:22","hostKey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}`
 	config := filepath.Join(dir, "site.json")
-	if err := os.WriteFile(config, []byte(`{"site":"cell-example","devices":{"default/server-example-031":`+server+`,"httpsInstall":{"source":"203.0.113.22"}}}}`), 0o600); err != nil {
+	if err := os.WriteFile(config, []byte(`{"site":"cell-example","devices":{"default/server-example-031":`+server+`}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	options := siteOptions{cell: "cell-example", hardwareConfig: config, credentialDir: dir, sshKey: filepath.Join(dir, "id")}
@@ -175,8 +175,17 @@ func TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured(t *testing.T) {
 		t.Fatal(err)
 	}
 	install, ok := runner.Kinds["DeviceInstallation"].(redfishwork.HTTPSInstall)
-	if !ok || len(install.Sources) != 1 || install.Sources["default/server-example-031"] != netip.MustParseAddr("203.0.113.22") {
+	if !ok || install.Endpoint == nil || install.InstallerDigest == "" {
 		t.Fatalf("kinds = %v", runner.Kinds)
+	}
+	optedIn := filepath.Join(dir, "opted-in.json")
+	if err := os.WriteFile(optedIn, []byte(`{"site":"cell-example","devices":{"default/server-example-031":`+server+`,"httpsInstall":{"source":"203.0.113.22"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removed := options
+	removed.hardwareConfig = optedIn
+	if _, _, err := siteRunner(nil, removed, site.NewStore(nil)); err == nil || !strings.Contains(err.Error(), "httpsInstall is removed") {
+		t.Fatalf("a site started with the removed httpsInstall field: %v", err)
 	}
 	t.Setenv("FLEET_HTTPS_BOOT_SOURCE", "192.0.2.22")
 	if _, _, err := siteRunner(nil, options, site.NewStore(nil)); err == nil {

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -45,10 +44,6 @@ type HTTPSInstall struct {
 	RootPEM    string
 	RootSHA256 string
 	Endpoint   InstallEndpoint
-	// Sources is each opted-in Device's address, as the endpoint sees its
-	// firmware, installer and installed OS. A Device absent from it is not
-	// installed here.
-	Sources map[string]netip.Addr
 	// Poll is how often the worker reads the endpoint and the BMC while it
 	// waits. It defaults to httpsboot.WindowPollInterval.
 	Poll time.Duration
@@ -129,7 +124,6 @@ func (k HTTPSInstall) offGrace() time.Duration {
 // install is.
 type installPlan struct {
 	key         string
-	source      netip.Addr
 	serial      string
 	imageURL    string
 	imageDigest string
@@ -158,10 +152,6 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 	if spec.Authority.ServiceRequest == nil {
 		return installPlan{}, unsupported("this site's HTTPS install runs only staff installations")
 	}
-	source, ok := k.Sources[work.Device]
-	if !ok {
-		return installPlan{}, unsupported("the site's enrollment does not opt the Device into HTTPS install")
-	}
 	if refusal := custody.OnlyNetworkBoot(spec.Delivery); refusal != nil {
 		return installPlan{}, refusal
 	}
@@ -189,7 +179,7 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 	if err != nil {
 		return installPlan{}, unsupported("the admission snapshot records no boot NIC MAC")
 	}
-	return installPlan{key: httpsboot.WindowKey(work.Key()), source: source, serial: serial, imageURL: imageURL, imageDigest: imageDigest,
+	return installPlan{key: httpsboot.WindowKey(work.Key()), serial: serial, imageURL: imageURL, imageDigest: imageDigest,
 		systemUUID: strings.ToLower(work.Snapshot.SystemUUID), bootMAC: bootMAC}, nil
 }
 
@@ -500,7 +490,7 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 			Image:      httpsboot.ImageConfig{URL: plan.imageURL, Digest: plan.imageDigest},
 			Report:     httpsboot.ReportConfig{URL: httpsboot.ReportURL(k.BootURL.Addr, plan.key), Token: token}, TrustPEM: k.RootPEM}
 		now := k.now()
-		window.Request = httpsboot.OpenRequest{Device: work.Device, Operation: work.Key(), Fence: work.Fence, Source: plan.source.String(), MACs: record.MACs,
+		window.Request = httpsboot.OpenRequest{Device: work.Device, Operation: work.Key(), Fence: work.Fence, MACs: record.MACs,
 			InstallerDigest: k.InstallerDigest, FetchExpires: minTime(now.Add(httpsboot.InstallFetchWindow), work.Deadline), ReportExpires: minTime(now.Add(custody.ServiceInstallationDeadline), work.Deadline), Config: config}
 		if err := window.Request.Validate(plan.key); err != nil {
 			return window, false, &custody.Refusal{Reason: ReasonInputs, Message: "the install window request does not validate"}
@@ -547,9 +537,9 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 	var message string
 	switch err := opened.err; {
 	case errors.Is(err, httpsboot.ErrWindowConflict):
-		message = "the boot endpoint refused the install window: another window holds the key, source or Device, it serves another installer, or it has no room"
+		message = "the boot endpoint refused the install window: another window holds the key, the Device or one of its boot MACs, it serves another installer, or it has no room"
 	case errors.Is(err, httpsboot.ErrWindowDenied):
-		message = "the boot endpoint refused the site's token or address for the install window"
+		message = "the boot endpoint refused the site's token for the install window"
 	case errors.Is(err, httpsboot.ErrWindowInvalid):
 		message = "the boot endpoint found the install window request invalid"
 	case errors.Is(err, httpsboot.ErrInstallsOff):
@@ -965,7 +955,7 @@ func sameBootURI(stored, loader string) bool {
 
 // awaitReport waits for the installed OS's first-boot report and verifies it
 // against the admitted install: the server, the target disk, the image, UEFI,
-// from the Device's source, received by the report deadline, and no second
+// from the source the endpoint pinned the window to, received by the report deadline, and no second
 // report. A report taken before the disk power on was sent already failed
 // the window check before it; the two clocks are compared only against the
 // deadline, with custody's first-boot clock skew allowed.
@@ -980,7 +970,7 @@ func (k HTTPSInstall) awaitReport(ctx context.Context, work *site.Work, plan ins
 				if report.ReceivedAt.After(window.Request.ReportExpires.Add(custody.FirstBootClockSkew)) {
 					return ops.FirstBootEvidence{}, &site.Cause{Message: "the first-boot report was received after the report window's deadline"}
 				}
-				if err := status.VerifyReport(plan.expectation(), plan.source.String()); err != nil {
+				if err := status.VerifyReport(plan.expectation()); err != nil {
 					return ops.FirstBootEvidence{}, &site.Cause{Message: "the first-boot report does not prove the install: " + strings.TrimPrefix(err.Error(), "httpsboot: ")}
 				}
 				return ops.FirstBootEvidence{SystemUUID: report.SystemUUID, RootDiskSerial: report.RootDiskSerial, ImageDigest: report.ImageDigest, BootMode: report.BootMode,

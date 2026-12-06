@@ -26,7 +26,8 @@ import (
 	"time"
 )
 
-// Boot-port routes. Each is served only to the window's source address.
+// Boot-port routes. Each is served only to the source address the window is
+// pinned to: the first source to name one of the window's MACs.
 const (
 	// NextPrefix is followed by a MAC in iPXE's hexhyp form. The loader
 	// chains to it after the marker; the endpoint answers with NextScript
@@ -141,10 +142,10 @@ var (
 // window state changed, so the worker refuses without touching the BMC.
 var (
 	// ErrWindowConflict is HTTP 409: another window holds the key, the
-	// source or the Device, the installer digest differs, or the endpoint
-	// has no room.
+	// Device or one of the MACs, the installer digest differs, or the
+	// endpoint has no room.
 	ErrWindowConflict = errors.New("httpsboot: the endpoint refused the window (conflict)")
-	// ErrWindowDenied is HTTP 401 or 403: the token or source is refused.
+	// ErrWindowDenied is HTTP 401 or 403: the token is refused.
 	ErrWindowDenied = errors.New("httpsboot: the endpoint refused the window (denied)")
 	// ErrWindowInvalid is HTTP 400: the request does not validate.
 	ErrWindowInvalid = errors.New("httpsboot: the endpoint refused the window (invalid)")
@@ -172,9 +173,6 @@ type OpenRequest struct {
 	// fence. The window key is WindowKey(Operation).
 	Operation string `json:"operation"`
 	Fence     int64  `json:"fence"`
-	// Source is the only IPv4 address the window serves and takes reports
-	// from: the Device's enrolled httpsInstall source.
-	Source string `json:"source"`
 	// MACs are the boot NIC MACs in lowercase colon form, 1 to
 	// MaxWindowMACs, that NextPrefix answers for.
 	MACs []string `json:"macs"`
@@ -275,9 +273,12 @@ type Served struct {
 type WindowStatus struct {
 	// Instance changes on every endpoint start. A different instance than
 	// the one the window was opened on means the window's state was lost.
-	Instance   string          `json:"instance"`
-	Operation  string          `json:"operation"`
-	Fence      int64           `json:"fence"`
+	Instance  string `json:"instance"`
+	Operation string `json:"operation"`
+	Fence     int64  `json:"fence"`
+	// Source is the address the window is pinned to: the first source that
+	// named one of its MACs. It is empty until then.
+	Source     string          `json:"source,omitempty"`
 	FetchOpen  bool            `json:"fetchOpen"`
 	ReportOpen bool            `json:"reportOpen"`
 	Closed     bool            `json:"closed"`
@@ -712,9 +713,6 @@ func (r OpenRequest) Validate(key string) error {
 	case r.Config.Operation != key:
 		return errors.New("httpsboot: the window config names another operation")
 	}
-	if _, err := validIPv4(r.Source); err != nil {
-		return err
-	}
 	seen := map[string]bool{}
 	for _, mac := range r.MACs {
 		if !colonMAC.MatchString(mac) || seen[mac] {
@@ -780,16 +778,17 @@ func (r InstallReport) Repeats(accepted ReceivedReport) bool {
 }
 
 // VerifyReport is the worker's check that the window holds the one report
-// the install expects, from the window's source, and no other.
-func (s WindowStatus) VerifyReport(want ReportExpectation, source string) error {
+// the install expects, from the source the window is pinned to, and no
+// other.
+func (s WindowStatus) VerifyReport(want ReportExpectation) error {
 	report := s.Report
 	switch {
 	case report == nil:
 		return errors.New("httpsboot: the window holds no first-boot report")
 	case s.Duplicates != 0:
 		return errors.New("httpsboot: the window took a different second report, so two installs reported")
-	case report.From != source:
-		return errors.New("httpsboot: the report came from another source")
+	case s.Source == "" || report.From != s.Source:
+		return errors.New("httpsboot: the report did not come from the window's pinned source")
 	case !strings.EqualFold(report.SystemUUID, want.SystemUUID):
 		return errors.New("httpsboot: the reported system UUID is not the admitted one")
 	case report.RootDiskSerial != want.RootDiskSerial:
