@@ -322,19 +322,44 @@ step can forge one. The endpoint's unit tests own that case.
 
 ### What has run
 
-The mode passes in CI (`multiplane-acceptance.yml`, `mode=https-install`):
-the positive install reaches `Succeeded` from the first-boot report, and
-all six negatives fail as the table above says, with no disk written.
+The mode passes in CI (`multiplane-acceptance.yml`, `mode=https-install`).
+The positive install reaches `Succeeded` from the first-boot report. Each
+negative fails with its own message:
 
-The positive install's phases across two passing runs, from the window opening:
-
-| Phase | Elapsed | Limit |
+| Negative | Message | Target disk |
 | --- | --- | --- |
-| Installer started | about 1 minute | 2-minute start window |
-| Image written | 3.5 to 4.5 minutes | 20-minute fetch window |
-| Installed OS boots from disk | 4.5 to 5.5 minutes | |
-| Report verified | 4.5 to 6 minutes | 60-minute report limit |
+| `neg-already-on` | the server is not powered off | unchanged |
+| `neg-not-enrolled` | the firmware boot certificates do not hold the boot root | unchanged |
+| `neg-wrong-uuid` | the installer failed before writing the disk: `system-uuid-mismatch` | unchanged |
+| `neg-firmware-trust` | the fetch window ended with no installer running: its config was not received | unchanged; no loader served; failed 20 to 25 minutes after admission |
+| `neg-endpoint-restart` | the boot endpoint restarted or lost the install window; the outcome is unknown | **written**, then disarmed |
+| `neg-site-restart` | the boot endpoint already holds this operation's install window; the outcome is unknown | **written**, then disarmed |
 
-The `evidence` phase records this timeline for each run in
+In both restart negatives the installer keeps going after the site has failed the install:
+
+1. It downloads the image and writes the target disk.
+2. It posts `written`, which the endpoint refuses because the window is gone.
+3. It removes the first-boot report's config and unit link from the installed root, then halts.
+
+The server stays powered on, halted, and nothing powers it off. The decoy is unchanged, the boot override is cleared, no report arrives and the window is closed. On real hardware, plan for a server left on with a written but disarmed disk after either restart. The lab does not check the firmware boot entries the installer removes.
+
+The restart negatives fault about 60 seconds after admission. A site process that comes back more than 2 minutes after admission (`HTTPSInstallStartBy`) refuses the install as stale before the worker runs, so nothing closes the window or clears the boot override. The lab has not exercised that case.
+
+The positive install's phases, from the window opening, in three runs:
+
+| Phase | Elapsed |
+| --- | --- |
+| Installer started | 54 to 59 seconds |
+| Image written | 3.4 to 4.5 minutes |
+| Installed OS boots from disk | 4.4 to 5.5 minutes |
+| Report verified | 4.7 to 5.7 minutes |
+
+The bounds the worker enforces:
+
+- An install that has journaled nothing must start within 2 minutes of admission (`HTTPSInstallStartBy`). The worker opened the window within seconds.
+- The 20-minute fetch window fails an install only if its installer never started.
+- The report window, and the whole install, end 60 minutes after admission.
+
+The `evidence` phase records this timeline and each negative's message in
 `evidence/https-install.json`, from the site journal and the endpoint's
 request log.
