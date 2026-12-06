@@ -100,9 +100,9 @@ func TestTheDHCPFeedStartsOnlyWhereTheEnrollmentDeclaresNetworkBoot(t *testing.T
 func TestAHardwareSiteServesTheLabProbeOnlyWhenAsked(t *testing.T) {
 	store := site.NewStore(nil)
 	results := site.NewResults(store)
-	for value, want := range map[string]int{"": 0, "yes": 0, "loopback": 1} {
-		if got := len(hardwareLabProbe(func(string) string { return value }, store, results)); got != want {
-			t.Errorf("FLEET_LAB_STORE_PROBE=%q serves %d probes, want %d", value, got, want)
+	for enabled, want := range map[bool]int{false: 0, true: 1} {
+		if got := len(hardwareLabProbe(enabled, store, results)); got != want {
+			t.Errorf("--lab-store-probe=%t serves %d probes, want %d", enabled, got, want)
 		}
 	}
 }

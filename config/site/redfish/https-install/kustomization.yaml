@@ -42,13 +42,12 @@ patches:
           - /etc/fleet-site-delivery/methods
           - --dispatch-file
           - /etc/fleet-site-delivery/dispatch
+          - --lab-store-probe
       - op: replace
         path: /spec/template/spec/containers/0/env
         value:
           - {name: FLEET_SITE_PROVIDER, value: hardware}
           - {name: HOME, value: /tmp}
-          # Lab only: the loopback store probe the acceptance reads.
-          - {name: FLEET_LAB_STORE_PROBE, value: loopback}
       - op: add
         path: /spec/template/spec/containers/0/envFrom
         value:
