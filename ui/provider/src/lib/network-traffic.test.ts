@@ -1,0 +1,29 @@
+import { describe, expect, it } from 'vitest';
+import { portTraffic } from './network-traffic';
+
+function series(name: string, labels: Record<string, string>, first: string, last: string) {
+  return { metric: { __name__: name, site: 'example', cluster: 'example', device: 'switch', ...labels }, values: [[100, first], [160, last]] as [number, string][] };
+}
+const port = { component_id: 'port-a' };
+const rx = series('fleet_network_receive_bytes_total', port, '1000', '2200');
+const tx = series('fleet_network_transmit_bytes_total', port, '500', '0');
+const info = series('fleet_network_device_info', { device_uid: 'example-uid' }, '1', '1');
+const read = (rows: typeof rx[], time = 165) => portTraffic(rows, 'example-uid', 'port-a', time);
+
+describe('switch port traffic', () => {
+  it('shows observed bits per second, including reset to zero, and observation age', () => {
+    expect(read([rx, tx, info])).toBe('RX 160 b/s · TX 0 b/s · 5s ago');
+  });
+  it('does not confuse missing, stale, partial or duplicate observations with zero', () => {
+    expect(read([])).toBe('Not reported');
+    expect(read([rx, tx, info], 500)).toBe('Stale reading');
+    expect(read([rx, info])).toBe('Incomplete reading');
+    expect(read([rx, rx, tx, info])).toBe('Multiple sources');
+  });
+  it('requires the current UID from the same source at the sample times', () => {
+    expect(read([rx, tx])).toBe('Device identity unconfirmed');
+    expect(read([rx, tx, series('fleet_network_device_info', { device_uid: 'retired' }, '1', '1')])).toBe('Device identity unconfirmed');
+    expect(read([rx, tx, { ...info, metric: { ...info.metric, cluster: 'other' } }])).toBe('Device identity unconfirmed');
+    expect(read([rx, tx, { ...info, values: [[160, '1']] }])).toBe('Incomplete reading');
+  });
+});
