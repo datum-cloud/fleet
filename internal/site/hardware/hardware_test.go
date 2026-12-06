@@ -271,6 +271,41 @@ func TestFileCredentials(t *testing.T) {
 	}
 }
 
+// Files named "<namespace>_<name>" are one Device's credential. They win
+// over the files named for the name alone, which a Device of the same name
+// in another namespace would read, and an incomplete namespaced entry is
+// never completed from the shared name.
+func TestFileCredentialsByNamespace(t *testing.T) {
+	dir := t.TempDir()
+	credentials := fileCredentials{Dir: dir}
+	shared, own := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
+	credentialFiles(t, dir, "server-example-031", shared)
+	for _, device := range []string{"default/server-example-031", "other/server-example-031"} {
+		if found, ok, err := credentials.Lookup(t.Context(), device); err != nil || !ok || found.Pin != shared {
+			t.Fatalf("%s by name alone = %+v, %v, %v", device, found, ok, err)
+		}
+	}
+	writeFile(t, dir, "other_server-example-031.username", "other-operator\n")
+	if _, ok, err := credentials.Lookup(t.Context(), "other/server-example-031"); ok || err != nil {
+		t.Fatalf("an incomplete namespaced credential = %v, %v", ok, err)
+	}
+	writeFile(t, dir, "other_server-example-031.password", "other-secret\n")
+	writeFile(t, dir, "other_server-example-031.tlsPublicKeySHA256", own+"\n")
+	found, ok, err := credentials.Lookup(t.Context(), "other/server-example-031")
+	if err != nil || !ok || found.Username != "other-operator" || found.Password != "other-secret" || found.Pin != own {
+		t.Fatalf("the namespaced credential = %+v, %v, %v", found, ok, err)
+	}
+	if found, ok, err := credentials.Lookup(t.Context(), "default/server-example-031"); err != nil || !ok || found.Pin != shared {
+		t.Fatalf("the other namespace's Device = %+v, %v, %v", found, ok, err)
+	}
+	// A namespace is a DNS label, so it cannot reach another prefix.
+	for _, device := range []string{"a_b/server-example-031", "a.b/server-example-031", "/server-example-031"} {
+		if _, ok, err := credentials.Lookup(t.Context(), device); ok || err == nil {
+			t.Fatalf("%q read a credential", device)
+		}
+	}
+}
+
 func TestRunnerBindsEachServer(t *testing.T) {
 	dir := t.TempDir()
 	config, err := ReadConfig(writeFile(t, dir, "site.json", `{"site":"example","devices":{"default/server-example-031":`+enrolled+`}}`))
@@ -400,6 +435,18 @@ func TestAnUnenrolledDeviceRunsOnItsSnapshotTarget(t *testing.T) {
 		_, refusal := runner.Access.Prepare(t.Context(), install)
 		if refusal == nil || refusal.Reason != test.reason || !strings.Contains(refusal.Message, test.message) {
 			t.Errorf("%s = %+v", name, refusal)
+		}
+		// The approved key is compared only once a credential is read.
+		if name == "another-key" {
+			continue
+		}
+		// A Device with no credential files gets the same refusal, never
+		// CredentialMissing: the snapshot is refused before any credential
+		// is read.
+		install.Device = "default/server-example-099"
+		_, refusal = runner.Access.Prepare(t.Context(), install)
+		if refusal == nil || refusal.Reason != test.reason || !strings.Contains(refusal.Message, test.message) {
+			t.Errorf("%s with no credential files = %+v", name, refusal)
 		}
 	}
 	// A Device with no credential entry is refused the same way.
