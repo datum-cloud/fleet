@@ -107,6 +107,9 @@ func findLoader(espDir string) (string, error) {
 func (in *Installer) createBootEntry(ctx context.Context, target disk, image stagedImage, before efiState) error {
 	esp := image.Layout.ESP
 	device := "/dev/" + target.PartitionName(esp.Number)
+	if err := in.reverify(target); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(in.ESPDir, 0o700); err != nil {
 		return refuse(CodeBootEntry, err)
 	}
@@ -118,7 +121,10 @@ func (in *Installer) createBootEntry(ctx context.Context, target disk, image sta
 		return refuse(CodeUnmount, err)
 	}
 	if findErr != nil {
-		return refuse(CodeImageLayout, findErr)
+		return refuse(CodeBootEntry, findErr)
+	}
+	if err := in.reverify(target); err != nil {
+		return err
 	}
 	if _, err := in.Run.Run(ctx, "efibootmgr", "--create", "--disk", target.Path(), "--part", strconv.Itoa(esp.Number), "--label", BootLabel, "--loader", loader); err != nil {
 		return refuse(CodeBootEntry, err)

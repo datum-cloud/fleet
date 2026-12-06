@@ -114,7 +114,7 @@ func selectTarget(sys fs.FS, serial string) (disk, error) {
 	case target.ReadOnly:
 		return disk{}, refuse(CodeDiskReadOnly, fmt.Errorf("%s is read-only", target.Name))
 	case target.LogicalBlockBytes != 512:
-		return disk{}, refuse(CodeDiskSectorSize, fmt.Errorf("%s has %d-byte logical blocks; the image's partition table is laid out for 512", target.Name, target.LogicalBlockBytes))
+		return disk{}, refuse(CodeDiskSectorSize, fmt.Errorf("%s has %d-byte logical blocks; the installer writes only to disks with 512-byte logical blocks, because the image's partition table is laid out for them, so reformat the namespace to 512-byte blocks or choose another disk", target.Name, target.LogicalBlockBytes))
 	}
 	return target, nil
 }

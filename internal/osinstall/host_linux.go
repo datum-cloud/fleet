@@ -4,6 +4,7 @@ package osinstall
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"unsafe"
@@ -64,6 +65,15 @@ func (t *blockTarget) Size() (int64, error) {
 		return 0, errno
 	}
 	return int64(size), nil
+}
+
+func (t *blockTarget) Device() (string, error) {
+	var stat unix.Stat_t
+	if err := unix.Fstat(int(t.file.Fd()), &stat); err != nil {
+		return "", err
+	}
+	rdev := uint64(stat.Rdev)
+	return fmt.Sprintf("%d:%d", unix.Major(rdev), unix.Minor(rdev)), nil
 }
 
 func (t *blockTarget) FlushBuffers() error {

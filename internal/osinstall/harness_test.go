@@ -2,6 +2,7 @@ package osinstall
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -171,6 +172,10 @@ type memTarget struct {
 	reread   bool
 	closed   bool
 	tamperAt int
+	dev      string
+	size     int64
+	writeErr error
+	onReread func()
 }
 
 func (m *memTarget) ReadAt(p []byte, off int64) (int, error) {
@@ -190,6 +195,9 @@ func (m *memTarget) WriteAt(p []byte, off int64) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.writes++
+	if m.writeErr != nil {
+		return 0, m.writeErr
+	}
 	n := copy(m.data[off:], p)
 	if m.tamperAt > 0 && off <= int64(m.tamperAt) && int64(m.tamperAt) < off+int64(n) {
 		m.data[m.tamperAt] ^= 0xff
@@ -197,11 +205,23 @@ func (m *memTarget) WriteAt(p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-func (m *memTarget) Size() (int64, error)    { return int64(len(m.data)), nil }
+func (m *memTarget) Size() (int64, error) {
+	if m.size != 0 {
+		return m.size, nil
+	}
+	return int64(len(m.data)), nil
+}
+func (m *memTarget) Device() (string, error) { return m.dev, nil }
 func (m *memTarget) Sync() error             { m.synced = true; return nil }
 func (m *memTarget) FlushBuffers() error     { m.flushed = true; return nil }
-func (m *memTarget) RereadPartitions() error { m.reread = true; return nil }
-func (m *memTarget) Close() error            { m.closed = true; return nil }
+func (m *memTarget) RereadPartitions() error {
+	m.reread = true
+	if m.onReread != nil {
+		m.onReread()
+	}
+	return nil
+}
+func (m *memTarget) Close() error { m.closed = true; return nil }
 
 type fakeHost struct {
 	opened   []string
@@ -229,6 +249,7 @@ type fakeRunner struct {
 	blkid     string
 	efi       efiFake
 	failOn    string
+	fail      func(call []string) bool
 	efiCreate string
 }
 
@@ -239,7 +260,7 @@ type efiFake struct {
 
 func (r *fakeRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
 	r.calls = append(r.calls, append([]string{name}, args...))
-	if r.failOn != "" && name == r.failOn {
+	if (r.failOn != "" && name == r.failOn) || (r.fail != nil && r.fail(append([]string{name}, args...))) {
 		return nil, &ExitError{Name: name, Code: 1}
 	}
 	switch name {
@@ -335,25 +356,28 @@ func nvme(fsys fstest.MapFS, name, serial string, sectors int64, logical int) {
 // fixture is one install against fakes: an endpoint, an image mirror, a
 // server with two NVMe disks, and the commands the installer runs.
 type fixture struct {
-	t           *testing.T
-	endpoint    pki
-	mirror      pki
-	image       []byte
-	config      httpsboot.InstallConfig
-	rawConfig   []byte
-	sys         fstest.MapFS
-	runner      *fakeRunner
-	host        *fakeHost
-	target      string
-	esp         string
-	stage       string
-	statuses    []httpsboot.InstallerStatus
-	configGets  int
-	imageGets   int
-	imageLength string
-	mu          sync.Mutex
-	dial        DialFunc
-	log         bytes.Buffer
+	imageGzip     bool
+	runErr        string
+	statusAnswers []int
+	t             *testing.T
+	endpoint      pki
+	mirror        pki
+	image         []byte
+	config        httpsboot.InstallConfig
+	rawConfig     []byte
+	sys           fstest.MapFS
+	runner        *fakeRunner
+	host          *fakeHost
+	target        string
+	esp           string
+	stage         string
+	statuses      []httpsboot.InstallerStatus
+	configGets    int
+	imageGets     int
+	imageLength   string
+	mu            sync.Mutex
+	dial          DialFunc
+	log           bytes.Buffer
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -405,7 +429,7 @@ func newFixture(t *testing.T) *fixture {
 	f.runner.blkid = "DEVNAME=/dev/nvme1n1p1\nUUID=3f1c0e8e-1111-2222-3333-444455556666\nTYPE=xfs\nPARTUUID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n\n" +
 		"DEVNAME=/dev/nvme1n1\nPTUUID=11111111-2222-3333-4444-555555555555\nPTTYPE=gpt\n\n" +
 		"DEVNAME=/dev/nvme0n1p1\nUUID=" + rootFSUUID + "\nTYPE=ext4\nPARTUUID=" + rootGUID + "\n"
-	f.host = &fakeHost{target: &memTarget{data: make([]byte, diskBytes)}}
+	f.host = &fakeHost{target: &memTarget{data: make([]byte, diskBytes), dev: "259:nvme0n1"}}
 	f.target = t.TempDir()
 	if err := os.MkdirAll(filepath.Join(f.target, "etc"), 0o755); err != nil {
 		t.Fatal(err)
@@ -446,6 +470,12 @@ func (f *fixture) serveEndpoint(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.statuses = append(f.statuses, status)
+		if len(f.statusAnswers) > 0 {
+			code := f.statusAnswers[0]
+			f.statusAnswers = f.statusAnswers[1:]
+			w.WriteHeader(code)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		http.NotFound(w, r)
@@ -459,6 +489,13 @@ func (f *fixture) serveImage(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	if r.URL.Path != "/images/debian.raw" {
 		http.NotFound(w, r)
+		return
+	}
+	if f.imageGzip && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.Header().Set("Content-Encoding", "gzip")
+		zw := gzip.NewWriter(w)
+		_, _ = zw.Write(f.image)
+		_ = zw.Close()
 		return
 	}
 	if length == "" {

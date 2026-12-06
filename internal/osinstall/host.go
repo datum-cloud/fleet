@@ -10,6 +10,9 @@ type Target interface {
 	io.WriterAt
 	// Size is the disk's size from the kernel, in bytes.
 	Size() (int64, error)
+	// Device is the opened device's number as major:minor, the form of
+	// sysfs's dev file.
+	Device() (string, error)
 	// Sync flushes written data to the device.
 	Sync() error
 	// FlushBuffers drops the device's buffer cache (BLKFLSBUF), so a read

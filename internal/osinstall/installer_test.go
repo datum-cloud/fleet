@@ -2,11 +2,9 @@ package osinstall
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -189,6 +187,9 @@ func TestRefusalsWriteNothing(t *testing.T) {
 			err := f.run()
 			f.assertFailed(err, c.code)
 			f.assertNoWrite()
+			if MayHaveWritten(c.code) {
+				t.Fatalf("%s is classed as after the write", c.code)
+			}
 		})
 	}
 }
@@ -319,20 +320,10 @@ func TestCommandLineRefusal(t *testing.T) {
 
 func TestStartedStatusUnreachableWritesNothing(t *testing.T) {
 	f := newFixture(t)
-	installer := f.installer()
-	dial := f.dial
-	installer.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
-		f.mu.Lock()
-		served := f.configGets > 0
-		f.mu.Unlock()
-		if served {
-			return nil, errors.New("unreachable")
-		}
-		return dial(ctx, network, address)
-	}
-	err := installer.Install(t.Context(), f.cmdline())
-	if RefusalCode(err) != CodeStatusUnreachable {
-		t.Fatalf("install returned %v; want %s", err, CodeStatusUnreachable)
+	f.statusAnswers = []int{503, 503, 503, 503, 503}
+	err := f.run()
+	if RefusalCode(err) != CodeStatusUnreachable || len(f.statuses) != 5 {
+		t.Fatalf("install returned %v after %d posts; want %s after 5", err, len(f.statuses), CodeStatusUnreachable)
 	}
 	f.assertNoWrite()
 }

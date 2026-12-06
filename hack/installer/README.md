@@ -62,27 +62,49 @@ whose permanent MAC is `fleet.mac`, takes a DHCP lease, and runs
 `fleet-install run`. In order, and before anything is written:
 
 1. Fetch `config.json` once, trusting only the baked boot root, and decode
-   it strictly. Post `started`.
-2. Refuse unless DMI `product_uuid`, lowercased, equals `systemUUID`.
-3. Refuse unless it booted in UEFI mode and `efibootmgr` can read NVRAM.
-4. Refuse unless exactly one NVMe namespace has the serial, it is writable,
-   it has 512-byte logical blocks, `lsblk` shows nothing mounted, swapped or
-   stacked on it, and it holds at least `minBytes`.
-5. Refuse unless the server has the image's size plus 512 MiB of available
+   it strictly. Post `started`. Every status goes out under the baked root.
+2. Refuse unless the config's `trustPEM` is the baked root. A config cannot
+   widen what the installer or the installed OS trusts.
+3. Refuse unless DMI `product_uuid`, lowercased, equals `systemUUID`.
+4. Refuse unless it booted in UEFI mode and `efibootmgr` can read NVRAM.
+5. Refuse unless exactly one NVMe namespace has the serial, it is writable,
+   it has 512-byte logical blocks (a namespace formatted with 4K blocks is
+   refused by design), `lsblk` shows nothing mounted, swapped or stacked on
+   it, and it holds at least `minBytes`.
+6. Refuse unless the server has the image's size plus 512 MiB of available
    memory and the image fits the disk. Download the image into a tmpfs
-   sized for it, from the public mirror with the system CA bundle, and
-   refuse unless its sha256 equals the digest.
-6. Refuse if any other block device carries the image's root or ESP
-   filesystem UUID, a partition GUID or the disk GUID.
-7. Select the disk again and refuse if anything about it changed.
+   sized for it, from the public mirror with the system CA bundle and no
+   transfer compression, and refuse unless its sha256 equals the digest.
+7. Refuse if blkid shows the target or one of its partitions as a member of
+   something larger (any `*_member` type such as `LVM2_member`,
+   `linux_raid_member`, `zfs_member`, `ddf_raid_member`, and
+   `ceph_bluestore`, `crypto_LUKS`, `bcache`, `drbd`, `vdo`, `stratis`,
+   `BitLocker`). Nothing in the installer activates LVM, RAID or ZFS, so
+   lsblk alone would show such a disk idle. A plain filesystem or swap, such
+   as a previous OS install, is overwritten.
+8. Refuse if any other block device carries the image's root or ESP
+   filesystem UUID, a partition GUID or the disk GUID. The image's fstab
+   and GRUB find root and ESP by partition GUID.
+9. Select the disk again and refuse if anything about it changed.
 
-Then it opens the disk exclusively, writes the verified copy, flushes it,
-reads it back and compares the digest, re-reads the partition table, runs
-`sgdisk -e`, seeds NoCloud and the first-boot report on the root
-partition, creates a UEFI boot entry for the ESP's shim (then GRUB, then
-`\EFI\BOOT\BOOTX64.EFI`) first in BootOrder with BootNext, checks both,
-posts `written`, and powers off. Any refusal posts `failed` with its code
-and halts with the reason on the console.
+Then it opens the disk exclusively and refuses unless the opened device
+number and size are the ones checked. It writes the verified copy,
+flushes it, reads it back and compares the digest, and re-reads the
+partition table. Before each later step that names the disk or a
+partition (`sgdisk -e`, mounting the root, mounting the ESP), it checks
+sysfs still shows the same disk. It seeds NoCloud and the first-boot report
+on the root partition, creates a UEFI boot entry for the ESP's shim (then
+GRUB, then `\EFI\BOOT\BOOTX64.EFI`) first in BootOrder with BootNext, and
+checks both. It posts `written`, retrying with backoff for about five
+minutes, and powers off.
+
+Any refusal posts `failed` with its code and halts with the reason on the
+console. Each code is either before the write or after it may have begun,
+never both. A failure once the report token may be on the disk first
+disarms the disk: it removes the token and the unit's link from the
+mounted root, and if that cannot be confirmed it zeroes the first MiB of
+the root and ESP partitions, so nothing on the disk can boot and report.
+It does the same when the endpoint never takes `written`.
 
 ## The first-boot report
 
