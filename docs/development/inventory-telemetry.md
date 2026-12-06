@@ -112,6 +112,13 @@ metrics owners.
 
 ## What exists today
 
+The staff network-port card charts receive and transmit rates over the last ten
+minutes using the same Device-scoped observations as the table, without a second
+metrics request. Both plots use the same vertical scale. Each segment averages
+one observed interval; missing or unverified endpoints and intervals longer than
+two minutes leave gaps. These are switch-side measurements, not peer traffic.
+The power telemetry implementation is described below.
+
 - `ui/provider/src/lib/telemetry.ts` defines the `TelemetrySource`
   interface: `read({ kind, namespace, name, componentID? })` returns
   `PowerTelemetry` (`powerW`, `apparentPowerVA`, `currentA`, `outputState`,

@@ -15,20 +15,20 @@ export async function readTraffic(namespace: string, name: string, signal: Abort
   return payload.data.result;
 }
 
-function formatRate(bits: number) {
+export function formatRate(bits: number) {
   const units = ['b/s', 'kb/s', 'Mb/s', 'Gb/s', 'Tb/s'];
   const scale = Math.min(units.length - 1, Math.floor(Math.log10(Math.max(1, bits)) / 3));
   return `${Number((bits / 1000 ** scale).toFixed(1))} ${units[scale]}`;
 }
 
-export function portTraffic(series: Series[], uid: string, port: string, now: number): string {
+function reading(series: Series[], uid: string, port: string, now: number) {
   const counters = series.filter(entry => entry.metric.component_id === port && [receive, transmit].includes(entry.metric.__name__));
   if (!counters.length) return 'Not reported';
   const sources = series.filter(entry => entry.metric.__name__ === identity);
   if (sources.length !== 1 || sources[0].metric.device_uid !== uid) return 'Device identity unconfirmed';
   const info = sources[0];
   const verified = new Set(info.values.filter(([, value]) => value === '1').map(([time]) => time));
-  const rates: string[] = [];
+  const rates: number[] = [];
   let oldest = now;
   for (const family of [receive, transmit]) {
     const matches = counters.filter(entry => entry.metric.__name__ === family);
@@ -57,8 +57,28 @@ export function portTraffic(series: Series[], uid: string, port: string, now: nu
       previousTime = time;
     }
     if (last === window[0][0]) return 'Waiting for samples';
-    rates.push(formatRate(8 * bytes / (last - window[0][0])));
+    const rate = 8 * bytes / (last - window[0][0]);
+    if (!Number.isFinite(rate)) return 'Incomplete reading';
+    rates.push(rate);
     oldest = Math.min(oldest, last);
   }
-  return `RX ${rates[0]} · TX ${rates[1]} · ${Math.floor(now - oldest)}s ago`;
+  return { rx: rates[0], tx: rates[1], oldest };
+}
+
+export function portTraffic(series: Series[], uid: string, port: string, now: number): string {
+  const result = reading(series, uid, port, now);
+  return typeof result === 'string' ? result : `RX ${formatRate(result.rx)} · TX ${formatRate(result.tx)} · ${Math.floor(now - result.oldest)}s ago`;
+}
+
+export function portHistory(series: Series[], uid: string, port: string, now: number) {
+  const rows = series.filter(row => row.metric.__name__ === identity || row.metric.component_id === port);
+  if (rows.some(row => row.values.some(([time], index) => index > 0 && time < row.values[index - 1][0]))) return [];
+  const times = [...new Set(rows.filter(row => row.metric.__name__ !== identity).flatMap(row => row.values.map(([time]) => time)))].filter(time => time >= now - 600 && time <= now).sort((left, right) => left - right);
+  return times.flatMap((end, index) => {
+    const start = times[index - 1];
+    if (start === undefined || end - start > 120) return [];
+    const interval = rows.map(row => ({ ...row, values: row.values.filter(([time]) => time === start || time === end) }));
+    const result = reading(interval, uid, port, end);
+    return typeof result === 'string' ? [] : [{ start, end, rx: result.rx, tx: result.tx }];
+  });
 }
