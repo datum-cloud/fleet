@@ -5,8 +5,11 @@
 // start unless the loader has its pinned digest, the installer files match
 // theirs, and the serving certificate chains to the root built into that
 // loader. It takes no source address list: the loader is public, each
-// install window pins itself to the first source that names one of its
-// MACs, and the evidence and window routes are guarded by the bearer token.
+// install window pins itself to the source that fetches the window's loader
+// URL, which carries a boot secret only the worker, the BMC and this
+// endpoint hold, and the evidence and window routes are guarded by the
+// bearer token. The pin needs the client's real source address, so nothing
+// in front of the boot port may rewrite it.
 package main
 
 import (

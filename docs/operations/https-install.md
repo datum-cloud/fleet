@@ -220,13 +220,26 @@ What protects an install, now that no address is configured:
 - **The window.** Install routes answer only while a staff installation's
   window is open: one per Device, at most `-max-windows` live, a 20 minute
   fetch window, and no two live windows share a MAC.
-- **The MAC list and the capability.** The next script is served only for a
-  MAC the window names. It carries a 256-bit capability, and the kernel, the
-  initrd, the single-use config and the installer status need it.
-- **Pin on first use.** The first source to name one of the window's MACs
-  is pinned. Every later request for that window, and the first-boot report,
-  must come from that address. The pinned address is in the window status,
-  the endpoint's `window-pinned` event and the result's `firstBoot.from`.
+- **The boot secret.** The endpoint mints 256 random bits for each window
+  and returns them to the worker, which arms the BMC with the window's own
+  loader URL:
+
+  ```text
+  https://<boot address>/boot/v1/b/<boot secret>/ipxe.efi
+  ```
+
+  Fetching that URL is the only request that pins a window to a source
+  address. The secret is never logged; the journal, the result evidence and
+  the BMC audit show the URL with `[redacted]` in its place, plus the
+  secret's SHA-256.
+- **The pin.** Every later request for the window, and the first-boot
+  report, must come from the pinned address. Anything else is answered 404,
+  as an unknown path is. The pinned address is in the window status, the
+  endpoint's `window-pinned` event and the result's `firstBoot.from`.
+- **The MAC list and the capability.** The next script is served only to
+  the pinned source, for a MAC the window names. It carries a 256-bit
+  capability, and the kernel, the initrd, the single-use config and the
+  installer status need it.
 - **The report token.** The first-boot report must carry the token the
   config delivered, compared in constant time.
 - **The installer's system-UUID check.** The installer writes nothing unless
@@ -236,16 +249,26 @@ What protects an install, now that no address is configured:
 - **The pinned installer and loader digests**, and TLS to a certificate
   that chains to the root built into the loader.
 
-What does not protect it: a MAC is not a secret. It is a string in a URL
-path, and anyone can send it. A caller who knows a boot MAC of a server
-whose window is open and not yet pinned, and who reaches the endpoint before
-that server does, takes the pin. The real server then gets 404 and is not
-installed, and the caller holds the config and its report token, so it can
-post a report the installation accepts. A configured source list used to
-rule that out for outside callers. Check `firstBoot.from` on a result
-against the address you expect when it matters, and keep boot MACs out of
-public places. The [contract](../development/https-install-contract.md#what-this-costs)
+A caller on the internet who knows a boot MAC, and does not hold the boot
+secret, gets 404 on every install route, pins nothing, receives no
+capability, config or report token, and cannot stop the real server's
+install. The [contract](../development/https-install-contract.md#what-a-caller-without-the-secret-can-do)
 has the full account.
+
+**Nothing in front of the boot port may rewrite the client address.** The
+pin is the source address the endpoint sees. Behind a load balancer or NAT
+that substitutes its own address (SNAT), every caller looks like one
+source: once a server pins its window, anything else arriving through that
+translator is treated as the pinned server, and `firstBoot.from` on every
+result names the translator instead of the server. Expose the boot port
+with the client address preserved, for example a pass-through load balancer
+or a Service with `externalTrafficPolicy: Local`, and check that
+`firstBoot.from` on a first result is the server's own egress address.
+
+Upgrade the endpoint and the site workers together. A worker and an
+endpoint on different sides of this change refuse each other at the window
+step with "the install window was requested and its outcome is unknown",
+before anything is sent to a BMC.
 
 ### The endpoint client
 
@@ -380,7 +403,17 @@ between two sources for one window's pin.
 
 The lab endpoint and the lab enrollment name no target address. `verify`
 fails unless the endpoint's log shows it pinned the window to target A's
-address, which it can only have learned from the first request.
+address and then served that address the window's loader URL, the one that
+carries the boot secret. No next script may be served before the pin.
+
+While the window is open and unpinned, `install` asks the endpoint for
+target A's next script from the site runtime, a source that knows the boot
+MAC and not the boot secret. `verify` fails unless every such request got
+404, the endpoint recorded each as an unknown path, and at least one
+arrived before the pin. The install must still succeed.
+
+The failure diagnostics strip boot secrets and capabilities from every
+console and BMC log before writing it to the evidence directory.
 
 ### What has run
 

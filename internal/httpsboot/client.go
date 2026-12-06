@@ -163,31 +163,32 @@ func windowError(code int) error {
 	return errors.New("httpsboot: the evidence listener answered HTTP " + strconv.Itoa(code))
 }
 
-// OpenWindow PUTs the request and returns the window's status. A request
-// that does not validate is refused before anything is sent.
-func (c *EvidenceClient) OpenWindow(ctx context.Context, key string, request OpenRequest) (WindowStatus, error) {
+// OpenWindow PUTs the request and returns the window's status and boot
+// secret. A request that does not validate is refused before anything is
+// sent.
+func (c *EvidenceClient) OpenWindow(ctx context.Context, key string, request OpenRequest) (OpenedWindow, error) {
 	if err := request.Validate(key); err != nil {
-		return WindowStatus{}, fmt.Errorf("%w: %v", ErrWindowInvalid, err)
+		return OpenedWindow{}, fmt.Errorf("%w: %v", ErrWindowInvalid, err)
 	}
 	body, err := json.Marshal(request)
 	if err != nil {
-		return WindowStatus{}, fmt.Errorf("%w: the request does not encode", ErrWindowInvalid)
+		return OpenedWindow{}, fmt.Errorf("%w: the request does not encode", ErrWindowInvalid)
 	}
 	code, data, err := c.send(ctx, http.MethodPut, EvidenceWindowPath(key), body, MaxWindowStatusBytes)
 	if err != nil {
-		return WindowStatus{}, err
+		return OpenedWindow{}, err
 	}
 	if code != http.StatusOK {
-		return WindowStatus{}, windowError(code)
+		return OpenedWindow{}, windowError(code)
 	}
-	status, err := DecodeWindowStatus(bytes.NewReader(data))
+	opened, err := DecodeOpenedWindow(bytes.NewReader(data))
 	if err != nil {
-		return WindowStatus{}, err
+		return OpenedWindow{}, err
 	}
-	if status.Operation != request.Operation || status.Fence != request.Fence {
-		return WindowStatus{}, errors.New("httpsboot: the endpoint answered for another operation")
+	if opened.Operation != request.Operation || opened.Fence != request.Fence {
+		return OpenedWindow{}, errors.New("httpsboot: the endpoint answered for another operation")
 	}
-	return status, nil
+	return opened, nil
 }
 
 // Window reads a window's status; found is false when the endpoint has none.

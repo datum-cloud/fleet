@@ -33,7 +33,8 @@ type InstallEndpoint interface {
 // installer, restores the boot settings, boots the installed OS from its
 // disk and succeeds only on that OS's first-boot report.
 type HTTPSInstall struct {
-	// BootURL is the loader URL the BMC stores for the one-time boot.
+	// BootURL is the endpoint's public loader URL. The BMC is armed with
+	// BootURL.WindowURL of the window's boot secret, never with this URL.
 	BootURL httpsboot.BootURL
 	// LoaderDigest and InstallerDigest are the sha256:<hex> digests of the
 	// loader and of the installer's SHA256SUMS the endpoint must serve.
@@ -217,11 +218,13 @@ type installRecord struct {
 }
 
 // installWindow is the store record of the operation's window: the open
-// request, with the report token, and the endpoint instance that opened it.
-// It is dropped when the window closes.
+// request, with the report token, the boot secret the endpoint minted for
+// it, and the endpoint instance that opened it. It is dropped when the
+// window closes.
 type installWindow struct {
-	Request  httpsboot.OpenRequest `json:"request"`
-	Instance string                `json:"instance,omitempty"`
+	Request    httpsboot.OpenRequest `json:"request"`
+	Instance   string                `json:"instance,omitempty"`
+	BootSecret string                `json:"bootSecret,omitempty"`
 }
 
 func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, err error) {
@@ -463,8 +466,11 @@ func ownWindow(work *site.Work, status httpsboot.WindowStatus) bool {
 
 // window renders the installer's config with a fresh report token and stores
 // it, with the open request, under the stored fence before anything is sent;
-// then it opens the window as a journaled step. It reports closed when an
-// earlier run of this assignment already closed the window.
+// then it opens the window as a journaled step and stores the boot secret
+// the endpoint answers with. Only the open's own answer carries that secret:
+// an open whose answer was lost cannot be armed, so it is unproven and the
+// undo closes it. It reports closed when an earlier run of this assignment
+// already closed the window.
 func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installPlan, record installRecord) (installWindow, bool, error) {
 	store := work.Store()
 	var window installWindow
@@ -500,19 +506,23 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 		}
 	}
 	keep := func(status httpsboot.WindowStatus) error {
-		if !ownWindow(work, status) {
+		switch {
+		case !ownWindow(work, status):
 			return errors.New("the endpoint answered with another operation's window")
+		case !httpsboot.ValidSecret(window.BootSecret) || !httpsboot.SecretMatches(window.BootSecret, status.BootSecretSHA256):
+			return errors.New("the endpoint's window does not have the boot secret this install holds")
 		}
 		window.Instance = status.Instance
 		return store.PutRecord(work.Device, work.Fence, installWindowRecord, work.Key(), window)
 	}
 	err = work.Step(ctx, site.Step{Name: stepInstallWindow,
 		Send: func(ctx context.Context) error {
-			status, err := k.Endpoint.OpenWindow(ctx, plan.key, window.Request)
+			opened, err := k.Endpoint.OpenWindow(ctx, plan.key, window.Request)
 			if err != nil {
 				return openError{err}
 			}
-			return keep(status)
+			window.BootSecret = opened.BootSecret
+			return keep(opened.WindowStatus)
 		},
 		Observe: func(ctx context.Context, _ json.RawMessage) (bool, error) {
 			status, found, err := k.Endpoint.Window(ctx, plan.key)
@@ -522,8 +532,11 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 			return true, keep(status)
 		}})
 	if err == nil {
-		if window.Instance == "" {
+		switch {
+		case window.Instance == "":
 			return window, false, &site.Cause{Message: "the install window's endpoint instance is not recorded"}
+		case !httpsboot.ValidSecret(window.BootSecret):
+			return window, false, &site.Cause{Message: "the install window's boot secret is not recorded, so no boot can be armed for it"}
 		}
 		return window, false, nil
 	}
@@ -587,7 +600,7 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 	} else if window.Instance, err = armedInstance(work, window); err != nil {
 		return err
 	}
-	restored, err := k.restore(ctx, work, record)
+	restored, err := k.restore(ctx, work, plan, record)
 	if err != nil {
 		return unproven("the boot settings restore is unverified", err)
 	}
@@ -601,23 +614,40 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 	return work.Step(ctx, site.Step{Name: stepReportVerified, Payload: first, Idempotent: true, Send: func(context.Context) error { return nil }})
 }
 
-// armPayload is journaled before the arm: the loader URL and the endpoint
-// instance whose window the install uses. A later step that finds another
-// instance knows the endpoint restarted, never that no window was opened.
+// armPayload is journaled before the arm: the loader URL with its boot
+// secret left out, the secret's SHA-256, and the endpoint instance whose
+// window the install uses. The journal never holds the secret; the digest is
+// what later proves that the URI a BMC stores is the one this install armed.
+// A later step that finds another instance knows the endpoint restarted,
+// never that no window was opened.
 type armPayload struct {
-	URI      string `json:"uri"`
-	Instance string `json:"instance"`
+	URI              string `json:"uri"`
+	BootSecretSHA256 string `json:"bootSecretSHA256"`
+	Instance         string `json:"instance"`
 }
 
-// armedInstance is the endpoint instance the arm journaled.
-func armedInstance(work *site.Work, window installWindow) (string, error) {
+// journaledArm is the arm the install journaled, if it journaled one.
+func journaledArm(work *site.Work) (armPayload, bool, error) {
 	entry, armed, err := journalEntry(work, stepInstallArm)
+	if err != nil || !armed {
+		return armPayload{}, false, err
+	}
+	var payload armPayload
+	if json.Unmarshal(entry.Payload, &payload) != nil || payload.Instance == "" || len(payload.BootSecretSHA256) != 64 {
+		return armPayload{}, true, &site.Cause{Message: "the install journal does not record the endpoint instance and boot URL the arm used; the install's outcome is unknown"}
+	}
+	return payload, true, nil
+}
+
+// armedInstance is the endpoint instance the arm journaled. It fails when
+// the window record holds another boot secret than the one the arm used.
+func armedInstance(work *site.Work, window installWindow) (string, error) {
+	payload, armed, err := journaledArm(work)
 	if err != nil || !armed {
 		return window.Instance, err
 	}
-	var payload armPayload
-	if json.Unmarshal(entry.Payload, &payload) != nil || payload.Instance == "" {
-		return "", &site.Cause{Message: "the install journal does not record the endpoint instance the arm used; the install's outcome is unknown"}
+	if !httpsboot.SecretMatches(window.BootSecret, payload.BootSecretSHA256) {
+		return "", &site.Cause{Message: "the install window's boot secret is not the one the journaled arm used; the install's outcome is unknown"}
 	}
 	return payload.Instance, nil
 }
@@ -648,24 +678,30 @@ func (k HTTPSInstall) confirmWindow(ctx context.Context, work *site.Work, plan i
 
 // arm sends one PATCH, conditional on the ETag of a read that still shows the
 // recorded settings with the server off, arming a one-time UEFI HTTP boot
-// from the loader URL.
+// from the window's loader URL. That URL carries the window's boot secret,
+// so only its redacted form and the secret's digest are journaled. A resumed
+// worker never arms: it observes the BMC for the URL the journaled digest
+// names, and fails if the window record holds another secret.
 func (k HTTPSInstall) arm(ctx context.Context, work *site.Work, plan installPlan, record installRecord, window installWindow) error {
-	connection, uri := conn(work), k.BootURL.URL
-	if _, intended, err := journalEntry(work, stepInstallArm); err != nil {
+	connection := conn(work)
+	uri, digest := k.BootURL.WindowURL(window.BootSecret), httpsboot.SecretSHA256(window.BootSecret)
+	if _, intended, err := journaledArm(work); err != nil {
 		return err
 	} else if !intended {
 		if err := k.confirmWindow(ctx, work, plan, window, stepInstallArm); err != nil {
 			return err
 		}
+	} else if _, err := armedInstance(work, window); err != nil {
+		return err
 	}
 	guard := func(b redfish.BootSettings) bool { return b.PowerState == "Off" && record.unchanged(b) }
-	err := work.Step(ctx, site.Step{Name: stepInstallArm, Payload: armPayload{URI: uri, Instance: window.Instance},
+	err := work.Step(ctx, site.Step{Name: stepInstallArm, Payload: armPayload{URI: k.BootURL.RedactedWindowURL(), BootSecretSHA256: digest, Instance: window.Instance},
 		Send: func(ctx context.Context) error {
 			return connection.BMC.SetHTTPBootOnce(ctx, connection.System, uri, guard)
 		},
 		Observe: func(ctx context.Context, _ json.RawMessage) (bool, error) {
 			settings, err := connection.BMC.BootSettings(ctx, connection.System)
-			return err == nil && settings.OverrideEnabled == "Once" && ownedByInstall(settings, uri), err
+			return err == nil && settings.OverrideEnabled == "Once" && ownedByInstall(settings, k.BootURL, digest), err
 		}})
 	if err == nil {
 		return nil
@@ -849,9 +885,9 @@ func installerCode(code string) string {
 // until they have read back as cleared for the settle window. BootOrder and
 // BootNext are the installer's to change, so they are not compared; the last
 // read is returned so the evidence can name them.
-func (k HTTPSInstall) restore(ctx context.Context, work *site.Work, record installRecord) (redfish.BootSettings, error) {
+func (k HTTPSInstall) restore(ctx context.Context, work *site.Work, plan installPlan, record installRecord) (redfish.BootSettings, error) {
 	connection := conn(work)
-	err := work.Step(ctx, k.restoreStep(work, record.Style))
+	err := work.Step(ctx, k.restoreStep(work, record.Style, k.armedSecretSHA256(ctx, work, plan)))
 	var status redfish.Status
 	switch {
 	case errors.As(err, &status) && status.Code == http.StatusBadRequest:
@@ -881,13 +917,37 @@ func (k HTTPSInstall) restore(ctx context.Context, work *site.Work, record insta
 	}
 }
 
+// armedSecretSHA256 is the SHA-256 of the boot secret in the URL this
+// install armed, or "" when nothing records it. The journaled arm names it;
+// before the arm is journaled the window record does; and a run that adopted
+// an earlier process's window, with neither, reads it from the endpoint.
+func (k HTTPSInstall) armedSecretSHA256(ctx context.Context, work *site.Work, plan installPlan) string {
+	if payload, armed, err := journaledArm(work); err == nil && armed {
+		return payload.BootSecretSHA256
+	}
+	var window installWindow
+	if found, err := work.Store().GetRecord(work.Device, installWindowRecord, work.Key(), &window); err == nil && found && httpsboot.ValidSecret(window.BootSecret) {
+		return httpsboot.SecretSHA256(window.BootSecret)
+	}
+	if status, found, err := k.Endpoint.Window(ctx, plan.key); err == nil && found && ownWindow(work, status) {
+		return status.BootSecretSHA256
+	}
+	return ""
+}
+
+// errUnprovenBootURI means the BMC stores an install loader URL of this
+// endpoint and nothing records which secret this install armed, so the
+// override can be neither called someone else's nor cleared as its own.
+var errUnprovenBootURI = errors.New("the BMC stores an install loader URL and no record proves it is this install's")
+
 // restoreStep clears the boot override and URI if they are still this
-// install's own. An empty style is taken from the BMC's model. It is sent
-// again after a restore that may not have applied: the PATCH is guarded by
-// the ETag of a read that still shows this install's own settings, and a
-// cleared read sends nothing.
-func (k HTTPSInstall) restoreStep(work *site.Work, style redfish.ClearStyle) site.Step {
-	connection, uri := conn(work), k.BootURL.URL
+// install's own: the URI the BMC stores must carry the boot secret whose
+// SHA-256 is secretSHA256. An empty style is taken from the BMC's model. It
+// is sent again after a restore that may not have applied: the PATCH is
+// guarded by the ETag of a read that still shows this install's own
+// settings, and a cleared read sends nothing.
+func (k HTTPSInstall) restoreStep(work *site.Work, style redfish.ClearStyle, secretSHA256 string) site.Step {
+	connection := conn(work)
 	return site.Step{Name: stepInstallRestore, Payload: string(style), Idempotent: true,
 		Send: func(ctx context.Context) error {
 			settings, err := connection.BMC.BootSettings(ctx, connection.System)
@@ -897,11 +957,14 @@ func (k HTTPSInstall) restoreStep(work *site.Work, style redfish.ClearStyle) sit
 			if redfish.Cleared(settings) {
 				return nil
 			}
+			if _, windowURL := bootURISecret(settings.URI, k.BootURL); secretSHA256 == "" && windowURL {
+				return errUnprovenBootURI
+			}
 			clearStyle := style
 			if clearStyle == "" {
 				clearStyle = redfish.HTTPBootURIClearStyle(settings.Manufacturer, settings.Model)
 			}
-			return connection.BMC.ClearHTTPBoot(ctx, connection.System, clearStyle, func(b redfish.BootSettings) bool { return ownedByInstall(b, uri) })
+			return connection.BMC.ClearHTTPBoot(ctx, connection.System, clearStyle, func(b redfish.BootSettings) bool { return ownedByInstall(b, k.BootURL, secretSHA256) })
 		},
 		Observe: func(ctx context.Context, _ json.RawMessage) (bool, error) {
 			settings, err := connection.BMC.BootSettings(ctx, connection.System)
@@ -911,10 +974,12 @@ func (k HTTPSInstall) restoreStep(work *site.Work, style redfish.ClearStyle) sit
 
 // ownedByInstall reports a boot override that is still this install's own:
 // UEFI mode, a one-time UEFI HTTP boot or one the firmware consumed, and an
-// HTTP boot URI the BMC may have normalised but that names the same scheme,
-// host, effective port and path as the loader URL.
-func ownedByInstall(b redfish.BootSettings, uri string) bool {
-	if b.URIState != redfish.URIValue || !sameBootURI(b.URI, uri) || b.OverrideMode != "UEFI" {
+// HTTP boot URI that is the endpoint's loader URL for the boot secret whose
+// SHA-256 is secretSHA256. The BMC may have normalised the URI's scheme,
+// host and port, but the secret in its path must hash to that digest.
+func ownedByInstall(b redfish.BootSettings, loader httpsboot.BootURL, secretSHA256 string) bool {
+	secret, windowURL := bootURISecret(b.URI, loader)
+	if b.URIState != redfish.URIValue || !windowURL || !httpsboot.SecretMatches(secret, secretSHA256) || b.OverrideMode != "UEFI" {
 		return false
 	}
 	switch b.OverrideEnabled {
@@ -926,17 +991,15 @@ func ownedByInstall(b redfish.BootSettings, uri string) bool {
 	return false
 }
 
-func sameBootURI(stored, loader string) bool {
+// bootURISecret returns the boot secret of a stored HTTP boot URI that is an
+// install loader URL of the loader's endpoint: the same scheme, host and
+// effective port, however the BMC normalised them, no user, query or
+// fragment, and the path of a window loader route.
+func bootURISecret(stored string, loader httpsboot.BootURL) (string, bool) {
 	a, errA := url.Parse(stored)
-	b, errB := url.Parse(loader)
-	if errA != nil || errB != nil || a.Opaque != "" || a.User != nil || a.RawQuery != b.RawQuery || a.Fragment != "" || b.Fragment != "" {
-		return false
-	}
-	path := func(u *url.URL) string {
-		if p := u.EscapedPath(); p != "" {
-			return p
-		}
-		return "/"
+	b, errB := url.Parse(loader.URL)
+	if errA != nil || errB != nil || a.Opaque != "" || a.User != nil || a.RawQuery != "" || a.ForceQuery || a.Fragment != "" || a.RawPath != "" {
+		return "", false
 	}
 	port := func(u *url.URL) string {
 		if p := u.Port(); p != "" {
@@ -950,7 +1013,10 @@ func sameBootURI(stored, loader string) bool {
 		}
 		return ""
 	}
-	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Hostname(), b.Hostname()) && a.Hostname() != "" && port(a) == port(b) && path(a) == path(b)
+	if !strings.EqualFold(a.Scheme, b.Scheme) || !strings.EqualFold(a.Hostname(), b.Hostname()) || a.Hostname() == "" || port(a) != port(b) {
+		return "", false
+	}
+	return httpsboot.ParseBootSecretPath(a.Path)
 }
 
 // awaitReport waits for the installed OS's first-boot report and verifies it
@@ -998,7 +1064,7 @@ func (k HTTPSInstall) closeStep(plan installPlan) site.Step {
 func (k HTTPSInstall) undo(ctx context.Context, work *site.Work, plan installPlan, record installRecord, clearBoot bool, cause error) error {
 	var unproven []string
 	if clearBoot {
-		if err := work.Step(ctx, k.restoreStep(work, record.Style)); err != nil && !errors.Is(err, redfish.ErrBootChanged) {
+		if err := work.Step(ctx, k.restoreStep(work, record.Style, k.armedSecretSHA256(ctx, work, plan))); err != nil && !errors.Is(err, redfish.ErrBootChanged) {
 			unproven = append(unproven, "the boot override could not be shown cleared and may still be armed")
 		}
 	}

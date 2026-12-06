@@ -196,18 +196,14 @@ Now `OpenRequest` has no `source`, and the endpoint learns it:
   rejects unknown fields, and a worker that believes it chose the source must
   not be answered as if it had. The site worker and the endpoint therefore
   move together: an older worker cannot open a window on a newer endpoint.
-- **A window opens with no source and pins itself on first use.** The first
-  boot-port request that names one of the window's MACs
-  (`/boot/v1/next/<mac>`) while its fetch is open, or that carries its
-  capability, pins the window to that request's source address. The pin
-  never changes. Every later route for the window answers the pinned source
-  only: another source gets 404 on the next script, the window files and the
-  installer status, and `rejected-source` on the report, as before.
-- **Two sources that name the same MAC at once: exactly one is pinned.** The
-  match and the pin happen under one lock. The other source is answered as
-  if there were no window.
-- **A report never pins a window.** A report that reaches a window no boot
-  has pinned is `rejected-source`, whatever token it carries.
+- **A window opens with no source, and only its boot secret pins it.** The
+  endpoint mints a boot secret at the open and returns it to the worker,
+  which arms the BMC with the window's loader URL. A `GET` of that URL pins
+  the window to the request's source address. No other request pins a
+  window. [The boot secret](#the-boot-secret) has the rules.
+- **A report never pins a window.** A report for a window that is not
+  pinned, or from another source than its pin, is answered as an unknown
+  path and is not counted.
 - **Two live windows never share a MAC.** The open is refused with 409 if
   another live window holds the Device or any of the MACs. This replaces the
   one-window-per-source rule, and it is what makes a MAC name one window.
@@ -218,6 +214,8 @@ Now `OpenRequest` has no `source`, and the endpoint learns it:
   `firstBoot.from` is unchanged, so it still records where the server
   booted from. `WindowStatus` is decoded strictly, so an older worker also
   cannot read a newer endpoint's status.
+- **The report outcome `rejected-source` is removed.** The endpoint no
+  longer tells a caller that a window exists and they are the wrong source.
 - **The endpoint's `-allow` and `-evidence-allow` flags are removed.** It
   refuses to start with either. The loader was always public. The evidence
   and window routes on the public port are admitted from any source and
@@ -229,34 +227,133 @@ Now `OpenRequest` has no `source`, and the endpoint learns it:
   enrolls once staff create the installation. An enrollment that still
   carries `httpsInstall` stops the site at start.
 
-### What this costs
+### The boot secret
 
-The pin is trust on first use, and the thing first use is matched on is a
-MAC in a URL path. A MAC is not a secret and proves nothing about the
-caller. Anyone who knows a boot MAC of a server with an open, unpinned
-window, and reaches the endpoint before that server's loader does, is pinned
-in its place. They then receive the capability and the single-use config,
-which carries the report token, and the real server gets 404 and installs
-nothing. With the token they can post a report the window accepts, so the
-installation can end `Succeeded` for a server that was never written. The
-configured source list used to prevent this for any caller outside the list.
+A boot MAC is a string in a URL path. It is not a secret, so naming one
+proves nothing about the caller. The window is bound instead to a secret
+that only the worker, the BMC and the endpoint hold.
 
-What still bounds it:
+The open answers with the window's status and the secret:
 
-- The window exists only for an admitted staff installation, for at most the
-  20 minute fetch window, and only one per Device.
-- The caller must know one of that server's boot NIC MACs.
-- The report must carry the admitted system UUID, target disk serial and
-  image digest, which the stolen config names, so this is not a defense
-  against a caller who holds the config.
-- The pinned source is in the window status, the endpoint's `window-pinned`
-  event and the result's `firstBoot.from`, so a pin to an address that is
-  not the server's is recorded.
-- The installer on the real server still refuses unless DMI's system UUID
-  matches, so a window pinned by the wrong real server writes nothing.
+```json
+{
+  "key": "<window key>",
+  "operation": "<operation key>",
+  "fence": 7,
+  "source": "",
+  "bootSecretSHA256": "<64 hex>",
+  "bootSecret": "<64 hex>",
+  "fetchOpen": true,
+  "reportOpen": true
+}
+```
 
-Binding the window to something the server alone holds is not in this
-change.
+The worker arms the BMC's one-time HTTP boot with the window's loader URL.
+Before, every server was armed with the same public URL:
+
+```text
+https://<boot address>/boot/v1/ipxe.efi
+```
+
+Now each window has its own:
+
+```text
+https://<boot address>/boot/v1/b/<boot secret>/ipxe.efi
+```
+
+- **The secret is 256 bits from the system's random source, as 64 lowercase
+  hex.** The endpoint mints one per window. An identical repeat of the open
+  answers with the same secret, so a worker that lost the answer can ask
+  again. The window status, read with `GET`, carries only
+  `bootSecretSHA256`.
+- **`GET` of the window's loader URL is the only request that pins.** While
+  the window is live and its fetch is open, the first such request pins the
+  window to its source and is served the loader. The same source may fetch
+  it again. The loader binary and its embedded script are unchanged: the
+  loader still asks for `/boot/v1/next/<mac>`.
+- **Every other case is answered exactly as an unknown path.** A wrong
+  secret, a secret whose window is closed or past its fetch expiry, and the
+  right secret from a source other than the pin all get the same 404 the
+  endpoint gives any path it does not serve. `HEAD` of the URL, which
+  firmware may send first, answers the loader's size under the same rules
+  and pins nothing.
+- **Two sources that present the secret at once: exactly one is pinned.**
+  The lookup and the pin happen under one lock. The other is answered as an
+  unknown path.
+- **Nothing else pins.** `/boot/v1/next/<mac>`, the capability routes and
+  the report route answer the pinned source only. From any other source,
+  and from every source while the window is unpinned, they answer as an
+  unknown path, whether or not the MAC, the capability or the window key is
+  right.
+- **The public loader stays.** `GET /boot/v1/ipxe.efi` serves the same
+  bytes to anyone and says nothing about any window. A server booted from
+  it finds no next script.
+- **The secret ends with its window.** A close, or the end of the fetch
+  window, retires it. The endpoint holds windows in memory, so a restart
+  retires every secret: the armed server then gets 404, and the installation
+  fails as it does for any window the endpoint lost.
+- **The secret is handled as the report token is.** It is never logged. The
+  endpoint's events and delivery records name a route and a source, never a
+  URL. The worker keeps it in the site store with the window record and
+  deletes it when the window closes. The journaled arm step, the result
+  evidence and the BMC audit record the URL with the secret replaced by
+  `[redacted]`, plus `bootSecretSHA256`.
+- **The worker proves the BMC's boot URI by that digest.** Before it
+  restores boot settings it reads the URI the BMC stores and treats it as
+  its own only if the path is a window loader URL on the configured boot
+  address whose secret hashes to the digest it journaled. After a site
+  restart that lost the store it reads the digest from the endpoint's
+  window status instead. With neither, the URI is unproven and the usual
+  rule applies: the worker changes nothing it cannot prove it set.
+- **A site never arms a second secret for one operation.** If the stored
+  secret does not hash to the digest the arm step journaled, the install
+  ends with its outcome unknown and no second boot is armed.
+- **Old and new do not mix, and fail before any BMC write.** `WindowStatus`
+  always carries `bootSecretSHA256` and is decoded strictly, so an older
+  worker cannot read a newer endpoint's answer to the open. A newer worker
+  refuses an answer with no valid `bootSecret` that matches the digest, so
+  it cannot open a window on an older endpoint. Either way the window step
+  fails with "the install window was requested and its outcome is unknown",
+  nothing has been sent to the BMC, and the undo closes the window.
+
+### What a caller without the secret can do
+
+Anyone can reach the public port. Without the boot secret, with or without
+a boot MAC:
+
+- They cannot pin a window, so they cannot get the next script, the
+  capability, the installer files or the config with its report token.
+- They cannot stop the real server from pinning its own window. Their
+  requests change no window state.
+- They cannot tell an open window from none: every install route answers
+  them as an unknown path, and so does the report route.
+- They cannot post a report a window counts. `rejected` and the
+  `install-report` event are written only for the pinned source, and stop
+  at 16 refusals per window.
+- They can fetch the public loader, and they can send requests. Each one
+  adds a delivery record to the last 512 the endpoint keeps, which the
+  HTTPS boot diagnostic reads; installs do not depend on those records.
+
+What the binding rests on:
+
+- **The secret stays between worker, BMC and endpoint.** It crosses the
+  site's Redfish session to the BMC and the server's own TLS request to the
+  endpoint. Whoever can read the BMC's boot settings while the window is
+  open can read it. That is BMC administrator access, which could already
+  boot the server from anything.
+- **The endpoint sees the server's real source address.** The pin is that
+  address. If a load balancer or a NAT in front of the boot port rewrites
+  it, every server behind it looks like one source: any of them, or
+  anything else behind that address, is the pinned source once one server
+  pins, and `firstBoot.from` names the translator. Put nothing in front of
+  the boot port that rewrites the client address. Servers that share an
+  address because they sit behind one site NAT are told apart by their
+  secrets up to the pin, and not after it.
+- **The pinned source can still do what it could.** After the pin the
+  server at that address holds the capability and the report token. The
+  installer still writes nothing unless DMI's system UUID is the admitted
+  one, and the report must carry the admitted UUID, disk serial and image
+  digest.
 
 ## The frozen interfaces
 
@@ -311,8 +408,9 @@ The smallest safe option was taken each time.
    digest mismatch; no room), 401 and 403 are `ErrWindowDenied`, and 400 is
    `ErrWindowInvalid`. Each means no window state changed.
 6. **`WindowStatus` also names its `operation` and `fence`,** so a worker that
-   finds a window can tell whether it is its own, and the `source` the window
-   is pinned to.
+   finds a window can tell whether it is its own, the `source` the window
+   is pinned to, and `bootSecretSHA256`, the digest of the window's boot
+   secret. The secret itself is in the answer to the open only.
 7. **An installer status code is required only for `failed`.**
 8. **Serials are 1 to 56 characters of `[A-Za-z0-9._-]`, starting with a
    letter or digit, compared exactly.** So `.`, `..` and `-x` never reach a

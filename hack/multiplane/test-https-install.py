@@ -93,9 +93,42 @@ log = [
     '{"route":"other","source":"192.0.2.99","at":"2026-12-06T12:04:00Z"}',
 ]
 pinned = '{"event":"window-pinned","window":"0123456789abcdef","source":"%s"}'
-check('a window pinned to target A passes', steps.pin_problem(['boot: listening', '{"event":"window-opened"}', pinned % steps.TARGET['ip']]) is None)
-check('no pinned window is a problem', steps.pin_problem(['{"event":"window-opened"}', '{"route":"next","source":"%s","at":"x"}' % steps.TARGET['ip']]) is not None)
-check('a window pinned elsewhere is a problem', steps.pin_problem([pinned % steps.TARGET['ip'], pinned % '192.0.2.99']) is not None)
+opened = '{"event":"window-opened","window":"0123456789abcdef"}'
+delivery = '{"seq":1,"at":"2026-12-06T12:00:00Z","route":"%s","source":"%s","bytes":1,"complete":%s}'
+target, runtime = steps.TARGET['ip'], steps.BRIDGE
+fetched = delivery % ('window-loader', target, 'true')
+check('a window pinned to target A through its loader URL passes',
+      steps.pin_problem(['boot: listening', opened, pinned % target, fetched, delivery % ('next', target, 'true')]) is None)
+check('a firmware retry of the loader URL passes', steps.pin_problem([opened, pinned % target, fetched, fetched]) is None)
+check('no pinned window is a problem', steps.pin_problem([opened, fetched]) is not None)
+check('a window pinned elsewhere is a problem', steps.pin_problem([pinned % target, fetched, pinned % '192.0.2.99', delivery % ('window-loader', '192.0.2.99', 'true')]) is not None)
+check('a pin with no window loader delivery is a problem', steps.pin_problem([opened, pinned % target, delivery % ('next', target, 'true')]) is not None)
+check('a pin with only the public loader is a problem', steps.pin_problem([opened, pinned % target, delivery % ('loader', target, 'true')]) is not None)
+check('a pin with only a HEAD of the loader URL is a problem', steps.pin_problem([opened, pinned % target, delivery % ('window-loader-head', target, 'true')]) is not None)
+check('a pin with an incomplete window loader is a problem', steps.pin_problem([opened, pinned % target, delivery % ('window-loader', target, 'false')]) is not None)
+check('a window loader served to another source proves no pin', steps.pin_problem([opened, pinned % target, delivery % ('window-loader', '192.0.2.99', 'true')]) is not None)
+check('a window loader before the pin proves no pin', steps.pin_problem([opened, fetched, pinned % target]) is not None)
+check('one window loader does not prove two pins', steps.pin_problem([pinned % target, fetched, pinned % target]) is not None)
+check('a next script served before any pin is a problem', steps.pin_problem([opened, delivery % ('next', target, 'true'), pinned % target, fetched]) is not None)
+check('the window loader routes count as loader requests', {'window-loader', 'window-loader-head', 'loader', 'loader-head'} <= set(steps.LOADER_ROUTES))
+
+probe = delivery % ('other', runtime, 'false')
+probed = [probe, opened, probe, pinned % target, fetched, probe]
+check('probes answered 404, one while the window was unpinned, pass', steps.probe_problem(['404', '404', '404'], probed) is None)
+check('no probe is a problem', steps.probe_problem([], probed) is not None and steps.probe_problem(None, probed) is not None)
+check('a probe answered with the script is a problem', steps.probe_problem(['404', '200'], probed) is not None)
+check('a probe that got no answer is a problem', steps.probe_problem(['404', 'curl exit 28'], probed) is not None)
+check('a probe the endpoint served a next script is a problem',
+      steps.probe_problem(['404'], [opened, probe, delivery % ('next', runtime, 'true'), pinned % target]) is not None)
+check('the public loader fetched from the site runtime is not a probe answer',
+      steps.probe_problem(['404'], [opened, probe, delivery % ('loader', runtime, 'true'), pinned % target]) is None)
+check('a window route answered to the site runtime is a problem',
+      steps.probe_problem(['404'], [opened, probe, delivery % ('window-loader', runtime, 'true'), pinned % target]) is not None)
+check('probes only before the window opened prove nothing', steps.probe_problem(['404'], [probe, opened, pinned % target, fetched]) is not None)
+check('probes only after the pin prove nothing', steps.probe_problem(['404'], [opened, pinned % target, fetched, probe]) is not None)
+check('target A\'s own requests are not probes', steps.probe_problem(['404'], [opened, delivery % ('other', target, 'false'), pinned % target]) is not None)
+check('the probe asks for target A\'s boot MAC over the lab root',
+      steps.TARGET['mac'].replace(':', '-') == '52-54-00-77-01-0a' and steps.ENDPOINT_ROOT.endswith('/root.pem'))
 check('post-fault routes isolate the target and time', steps.post_fault_target_routes(log, fault) == ['other'])
 log.append('{"route":"other","source":"%s","at":"2026-12-06T12:05:00Z"}' % steps.TARGET['ip'])
 check('a refused report remains visible as other', steps.post_fault_target_routes(log, fault) == ['other', 'other'])

@@ -218,6 +218,14 @@ public, and the worker counts only the records from its own
 this boot's records out of the 512. A restart loses them too. Either way
 the worker reports the evidence lost rather than absent.
 
+The diagnostic arms the public loader URL, which says nothing about any
+install window. An [HTTPS install](https-install.md#the-boot-endpoint) arms
+a per-window loader URL that carries a boot secret instead, and only a
+fetch of that URL binds a window to a source address. That binding, like
+`FLEET_HTTPS_BOOT_SOURCE` here, needs the endpoint to see each server's
+real address: a load balancer or NAT in front of the boot port that
+substitutes its own address makes every caller look like the same server.
+
 The worker reads evidence from the evidence listener, which is meant to stay
 in-cluster. A worker outside the cluster can instead read it on the boot
 listener's public port, from any address. `-evidence-allow` is removed, and

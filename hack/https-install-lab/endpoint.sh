@@ -14,7 +14,8 @@
 # installer-digest (slice C), $lab/pki (lab-pki.sh) and $lab/evidence.token.
 # The installer flags are the ones the contract names for slice B. The
 # endpoint is told no source address: it serves the loader to any source and
-# pins each install window to the first source that names one of its MACs.
+# pins each install window to the source that fetches the window's loader
+# URL, which carries the boot secret the site armed the BMC with.
 set -euo pipefail
 action=${1:?start, stop or restart}
 # shellcheck source=hack/https-install-lab/common.sh
