@@ -18,8 +18,8 @@ and what has been tested.
 | --- | --- |
 | Site worker, its refusals and undo | Built; unit tested with a fake BMC and a fake boot endpoint, including `-race` |
 | Site configuration and per-Device opt-in | Built; unit tested; the hardware site render validates |
-| Boot endpoint window client (slice B) | Not on this branch. A site configured for HTTPS install refuses to start until it is |
-| Installer (slice C) | Not on this branch |
+| Boot endpoint window client (slice B) | Merged; the site uses the evidence client directly |
+| Installer (slice C) | Merged; boots and fetches its config in the lab |
 | Lab BMC UEFI mode | Built; its self-tests pass in the UEFI image, and `virt-fw-vars --set-boot-uri` was run on Debian's `OVMF_VARS_4M.fd` |
 | Simulated acceptance (`https-install`) | Written; never run end to end. It stops with exit 3 and names what is missing |
 | Real hardware | Not run |
@@ -181,14 +181,11 @@ Before the first install on a server:
 2. Turn Secure Boot off.
 3. Power the server off.
 
-### The window client seam
+### The endpoint client
 
-`cmd/fleet-multiplane/httpsinstall.go` builds the endpoint client in one
-place, `newInstallEndpoint`. It builds the existing evidence client from the
-`FLEET_HTTPS_BOOT_*` settings and uses it once that client implements the
-window API. Slice B adds those methods, and no site change is needed then.
-Until it does, the seam returns an error, and a site configured for HTTPS
-install refuses to start rather than run without one.
+`newInstallEndpoint` in `cmd/fleet-multiplane/httpsinstall.go` builds the
+boot endpoint's evidence client from the `FLEET_HTTPS_BOOT_*` settings. That
+client opens, reads and closes install windows, so the site uses it as is.
 
 ## Tested offline
 
@@ -229,10 +226,28 @@ docker run --rm --network none --entrypoint python3 <image> /opt/fleet-lab/test_
 
 ## Simulated acceptance: `https-install`
 
-`hack/multiplane/acceptance-https-install.sh STATE` runs on a Redfish-mode
-multiplane topology. One staff `DeviceInstallation` installs the pinned
-Debian image on lab target A, a q35 OVMF machine with a target disk and a
-decoy disk, then the negatives run.
+One staff `DeviceInstallation` installs the pinned Debian image on lab
+target A, a q35 OVMF machine with a target disk and a decoy disk, then the
+negatives run. Run it in CI or locally:
+
+```sh
+gh workflow run multiplane-acceptance.yml --ref <branch> -f mode=https-install
+task multiplane:https-install-acceptance
+```
+
+`run.sh --redfish --https-install` brings up the Redfish-mode topology with:
+
+- the cell site in hardware mode, from `config/site/redfish/https-install`;
+- the UEFI lab BMC and a site runtime with OVMF;
+- a provider identity, `install-staff`, that may create a
+  `DeviceInstallation`.
+
+Before the site is published, `hack/multiplane/https-install-prepare.sh`
+builds this run's lab root, endpoint, loader and installer. It also creates
+the site's enrollment, BMC and SSH credentials, install settings and
+evidence token in the cell. `FLEET_HTTPS_INSTALL_NEGATIVES` narrows the
+negatives; it defaults to all six. A failed phase writes the lab's logs to
+`evidence/https-install`, with long tokens masked in the printed tails.
 
 | Phase | Proves |
 | --- | --- |
@@ -254,9 +269,14 @@ The lab pieces:
   - `SecureBoot`;
   - two NVMe drives with fixed serials;
   - libvirt DHCP with no boot options.
-- **PKI and services.** `hack/https-install-lab/` generates a lab root, then
-  runs the endpoint and an HTTPS mirror of the pinned image on the lab
-  bridge, `192.168.77.1`, inside the site runtime.
+- **PKI and endpoint.** `hack/https-install-lab/` generates an RSA lab root
+  and runs the endpoint on the lab bridge, `192.168.77.1`, inside the site
+  runtime. The endpoint serves the leaf certificate alone, as staging does.
+- **OS image.** The installer trusts only the system CA bundle for the
+  image, as on a real server, so it fetches the pinned image from
+  `cloud.debian.org` itself. The lab BMC hands a UEFI target the Pod's DNS
+  server with its lease (`FLEET_LAB_TARGET_DNS=pod`), and the lab bridge
+  NATs it out. A mirror signed by the lab root is refused, by design.
 
 A report from another source carrying the right token is not run here. The
 lab's view of the site store never includes the report token, so no lab

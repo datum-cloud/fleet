@@ -168,7 +168,7 @@ def preflight(s):
         spec = json.loads(deploy.stdout) if deploy.returncode == 0 else {}
         containers = spec.get('spec', {}).get('template', {}).get('spec', {}).get('containers', [])
         sources = [e.get('configMapRef', {}).get('name') for c in containers for e in c.get('envFrom', [])]
-        env = {e.get('name'): e.get('value') for c in containers for e in c.get('env', [])}
+        env = {e.get('name'): e.get('value') for c in containers if c.get('name') == 'site' for e in c.get('env', [])}
         need(env.get('FLEET_SITE_PROVIDER') == 'hardware', 'the cell site in hardware mode (config/multiplane overlay)')
         need('fleet-site-https-boot' in sources, 'the cell site taking its install settings from the fleet-site-https-boot ConfigMap')
         for kind, name in (('configmap', 'fleet-site-https-boot'), ('configmap', 'fleet-site-https-boot-root'), ('secret', 'fleet-site-https-boot-token')):
