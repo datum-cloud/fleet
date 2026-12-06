@@ -685,3 +685,44 @@ func TestAReportIsValidWhateverTheClocksSay(t *testing.T) {
 		})
 	}
 }
+
+// TestARestartedSiteAdoptsTheResultItAlreadyReported is a site process that
+// reported a result, then restarted with an empty store before the
+// coordinator answered. The new process republishes that result and never
+// runs the assignment again.
+func TestARestartedSiteAdoptsTheResultItAlreadyReported(t *testing.T) {
+	f := newFixture(t)
+	assignment := f.wipe(3, "00000000-0000-4000-8000-000000000301")
+	if err := f.hub.Deliver(f.ctx, assignment, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.fed.sync()
+	if err := f.work(AssignmentName(assignment)); err != nil {
+		t.Fatal(err)
+	}
+	f.observe()
+	reported, err := f.hub.Results(f.ctx)
+	if err != nil || len(reported) != 1 {
+		t.Fatalf("results = %+v, %v", reported, err)
+	}
+
+	store := site.NewStore(nil)
+	results := site.NewResults(store)
+	runner := &site.Runner{Site: cellName, Store: store, Results: results, Access: f.runner.Access, Kinds: f.runner.Kinds, Poll: 10 * time.Millisecond}
+	f.cell = &SiteReconciler{fixtureSeeds: true, Client: f.cell.Client, Namespace: namespace, Cell: cellName, Runner: runner}
+	f.observe()
+	f.cell.workers.Wait()
+	if starts := f.cell.starts.Load(); starts != 0 {
+		t.Fatalf("the restarted site started %d workers for an assignment it had already reported", starts)
+	}
+	if journal, _ := store.Journal(device); len(journal) != 0 {
+		t.Fatalf("the restarted site journaled %v", journal)
+	}
+	adopted, found, err := results.Get(device, assignment.Operation, 3)
+	if err != nil || !found || adopted.Phase != reported[0].Result.Phase {
+		t.Fatalf("adopted %+v %v %v", adopted, found, err)
+	}
+	if again, err := f.hub.Results(f.ctx); err != nil || len(again) != 1 || again[0].Result.Phase != reported[0].Result.Phase {
+		t.Fatalf("the hub no longer holds the result: %+v %v", again, err)
+	}
+}
