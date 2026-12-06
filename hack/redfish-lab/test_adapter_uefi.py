@@ -255,6 +255,20 @@ class UEFITest(unittest.TestCase):
         network = adapter.network_xml(self.targets, '10.96.0.80', 'static')
         self.assertIn("<host mac='52:54:00:77:01:0b' ip='192.168.77.11'/>", network)
         self.assertNotIn('bootp', network)
+        self.assertNotIn('dns-server', network)
+        with_dns = ElementTree.fromstring(adapter.network_xml(self.targets, '10.96.0.80', 'static', dns='10.96.0.10'))
+        options = [o.get('value') for o in with_dns.iter('{http://libvirt.org/schemas/network/dnsmasq/1.0}option')]
+        self.assertEqual(options, ['dhcp-option=option:dns-server,10.96.0.10'])
+        self.assertEqual(with_dns.find('dns').get('enable'), 'no')
+        with self.assertRaises(ValueError):
+            adapter.network_xml(self.targets, '10.96.0.80', 'static', dns="10.96.0.10'/><x a='")
+        resolv = WORK / 'resolv.conf'
+        resolv.write_text('search fleet-site.svc.cluster.local\nnameserver 10.96.0.10\noptions ndots:5\n')
+        saved, adapter.TARGET_DNS = adapter.TARGET_DNS, 'pod'
+        try:
+            self.assertEqual(adapter.target_dns(str(resolv)), '10.96.0.10')
+        finally:
+            adapter.TARGET_DNS = saved
 
 
 def raw_device_addresses(test, xml):

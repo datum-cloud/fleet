@@ -83,6 +83,11 @@ patches:
       - op: add
         path: /spec/template/spec/containers/2/env/-
         value: {name: FLEET_BMC_UEFI, value: /var/lib/fleet-lab-uefi}
+      # The installer fetches the OS image from its public mirror, so a
+      # target's lease names this Pod's DNS server.
+      - op: add
+        path: /spec/template/spec/containers/2/env/-
+        value: {name: FLEET_LAB_TARGET_DNS, value: pod}
       - op: add
         path: /spec/template/spec/containers/2/volumeMounts/-
         value: {name: lab-uefi, mountPath: /var/lib/fleet-lab-uefi}

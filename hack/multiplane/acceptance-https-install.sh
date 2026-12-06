@@ -5,13 +5,17 @@
 # Succeeded only from the installed OS's first-boot report, then the
 # negatives. hack/multiplane/https-install-prepare.sh built this run's boot
 # root, loader and installer and created the site's install settings before
-# the site was published. docs/operations/https-install.md says what each
-# phase proves and what has run.
+# the site was published. The installer trusts only the system CA bundle
+# for the image, as on a real server, so it downloads the pinned image from
+# its public mirror through the lab bridge's NAT, with the DNS server the
+# lab BMC hands out (FLEET_LAB_TARGET_DNS). docs/operations/https-install.md
+# says what each phase proves and what has run.
 #
 #   acceptance-https-install.sh STATE
 #
 # Inputs (environment), defaulted from build/installer/debian-image.pin:
-#   FLEET_HTTPS_INSTALL_IMAGE_URL      the pinned Debian generic raw image URL
+#   FLEET_HTTPS_INSTALL_IMAGE_URL      the pinned Debian generic raw image URL,
+#                                      which the installer fetches itself
 #   FLEET_HTTPS_INSTALL_IMAGE_DIGEST   its digest, sha256:<hex>
 #   FLEET_HTTPS_INSTALL_BOOT_INTERFACE the Device interface the boot MAC names
 #
@@ -55,12 +59,11 @@ ph https-install-dispatch 900 sh -c 'python3 hack/multiplane/flux.py publish "$1
 hi bridge 360
 ph https-install-disks 300 bash hack/https-install-lab/prepare-disks.sh "$state"
 ph https-install-endpoint 600 bash hack/https-install-lab/endpoint.sh start "$state"
-ph https-install-mirror 3900 bash hack/https-install-lab/mirror.sh start "$state" "$FLEET_HTTPS_INSTALL_IMAGE_URL" "$FLEET_HTTPS_INSTALL_IMAGE_DIGEST"
-python3 - "$lab" "$FLEET_HTTPS_INSTALL_IMAGE_DIGEST" "$FLEET_HTTPS_INSTALL_BOOT_INTERFACE" <<'PY'
+python3 - "$lab" "$FLEET_HTTPS_INSTALL_IMAGE_DIGEST" "$FLEET_HTTPS_INSTALL_BOOT_INTERFACE" "$FLEET_HTTPS_INSTALL_IMAGE_URL" <<'PY'
 import json, pathlib, sys
 lab, digest, interface = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 (lab / 'inputs.json').write_text(json.dumps({
-    'imageURL': (lab / 'mirror-url').read_text().strip(), 'imageDigest': digest,
+    'imageURL': sys.argv[4], 'imageDigest': digest,
     'installerDigest': (lab / 'installer' / 'installer-digest').read_text().strip(),
     'loaderDigest': (lab / 'loader' / 'loader-digest').read_text().strip(),
     'rootPEM': (lab / 'pki' / 'root.pem').read_text(), 'bootInterface': interface}, indent=2) + '\n')
@@ -76,6 +79,5 @@ for negative in $negatives; do
   ph "https-install-baseline-$negative" 600 python3 hack/multiplane/https_install_steps.py baseline "$state"
   hi "$negative" 4800
 done
-bash hack/https-install-lab/mirror.sh stop "$state"
 bash hack/https-install-lab/endpoint.sh stop "$state"
 echo "https-install: passed"

@@ -136,7 +136,7 @@ def resets(entries):
 def bridge(s):
     """Read target A once through the BMC, which defines the lab network as
     any first read does, and wait for its bridge address, where the boot
-    endpoint and the image mirror listen."""
+    endpoint listens."""
     system(s)
     for _ in range(60):
         if rf.runtime(s, 'sh', '-c', 'ip -4 addr show dev fleetpxe0 | grep -q "inet 192.168.77.1/"', check=False).returncode == 0:

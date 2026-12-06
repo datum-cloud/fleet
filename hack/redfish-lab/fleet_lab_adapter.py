@@ -123,6 +123,10 @@ OVMF_VARS = os.environ.get('FLEET_LAB_OVMF_VARS', '/usr/share/OVMF/OVMF_VARS_4M.
 UEFI_DIR = os.environ.get('FLEET_BMC_UEFI', os.path.join(MEDIA_DIR, 'uefi'))
 VIRT_FW_VARS = os.environ.get('FLEET_VIRT_FW_VARS', '/opt/virt-firmware/bin/virt-fw-vars')
 UEFI_TARGETS = ('None', 'Hdd', 'UefiHttp')
+# A UEFI target's DNS server, handed out with its lease so the installer can
+# fetch the OS image from its public mirror through the bridge's NAT. pod:
+# the first nameserver of this Pod's resolv.conf. Unset: no DNS server.
+TARGET_DNS = os.environ.get('FLEET_LAB_TARGET_DNS', '')
 UEFI_DISK_BYTES = int(os.environ.get('FLEET_LAB_UEFI_DISK_BYTES', str(10 << 30)))
 DECOY_DISK_BYTES = int(os.environ.get('FLEET_LAB_DECOY_DISK_BYTES', str(1 << 30)))
 # The installer verifies the 3 GiB OS image in RAM before writing it, so a
@@ -307,9 +311,23 @@ def https_uri(value):
     return u.scheme == 'https' and bool(u.hostname) and not u.username and not u.password and not u.fragment
 
 
-def network_xml(targets, boot_ip, dhcp=None):
-    head = ("<network><name>" + NETWORK + "</name><forward mode='nat'/><bridge name='fleetpxe0' stp='off' delay='0'/><dns enable='no'/>"
+def target_dns(resolv='/etc/resolv.conf'):
+    if TARGET_DNS != 'pod':
+        return TARGET_DNS
+    with open(resolv) as f:
+        for line in f:
+            fields = line.split()
+            if len(fields) >= 2 and fields[0] == 'nameserver':
+                return str(ipaddress.IPv4Address(fields[1]))
+    raise ValueError(resolv + ' names no IPv4 nameserver')
+
+
+def network_xml(targets, boot_ip, dhcp=None, dns=None):
+    dns = target_dns() if dns is None and FIRMWARE == 'uefi' else dns
+    head = ("<network" + (" xmlns:dnsmasq='http://libvirt.org/schemas/network/dnsmasq/1.0'" if dns else "") + "><name>" + NETWORK
+            + "</name><forward mode='nat'/><bridge name='fleetpxe0' stp='off' delay='0'/><dns enable='no'/>"
             "<ip address='192.168.77.1' netmask='255.255.255.0'>")
+    tail = ("<dnsmasq:options><dnsmasq:option value='dhcp-option=option:dns-server,%s'/></dnsmasq:options>" % ipaddress.IPv4Address(dns)) if dns else ''
     if (dhcp or LAB_DHCP) == 'synced':
         return head + "</ip></network>"
     if (dhcp or LAB_DHCP) != 'static':
@@ -319,7 +337,7 @@ def network_xml(targets, boot_ip, dhcp=None):
     if FIRMWARE == 'uefi':
         # Addresses only: a UEFI HTTPS boot takes its URI from the boot
         # entry, never from DHCP.
-        return head + "<dhcp><range start='%s' end='%s'/>%s</dhcp></ip></network>" % (ips[0], ips[-1], hosts)
+        return head + "<dhcp><range start='%s' end='%s'/>%s</dhcp></ip>%s</network>" % (ips[0], ips[-1], hosts, tail)
     return head + ("<dhcp><range start='%s' end='%s'/>%s"
                    "<bootp file='http://%s:8080/pxe/boot.ipxe'/></dhcp></ip></network>") % (ips[0], ips[-1], hosts, boot_ip)
 
