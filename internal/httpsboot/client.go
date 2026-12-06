@@ -147,7 +147,8 @@ func (c *EvidenceClient) get(ctx context.Context, path string, limit int64) ([]b
 
 var _ WindowAPI = (*EvidenceClient)(nil)
 
-// windowError maps a refused window request to the contract's errors.
+// windowError maps a refused window request to the contract's errors, and
+// 501 to ErrInstallsOff.
 func windowError(code int) error {
 	switch code {
 	case http.StatusConflict:
@@ -156,6 +157,8 @@ func windowError(code int) error {
 		return ErrWindowDenied
 	case http.StatusBadRequest:
 		return ErrWindowInvalid
+	case http.StatusNotImplemented:
+		return ErrInstallsOff
 	}
 	return errors.New("httpsboot: the evidence listener answered HTTP " + strconv.Itoa(code))
 }

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/netip"
 	"os"
@@ -40,6 +41,16 @@ const (
 const (
 	// MaxWindowsLimit bounds -max-windows.
 	MaxWindowsLimit = 64
+	// MaxInstallerKernelBytes and MaxInstallerInitrdBytes bound the
+	// installer files the endpoint serves from disk.
+	MaxInstallerKernelBytes int64 = 64 << 20
+	MaxInstallerInitrdBytes int64 = 512 << 20
+	// WindowClockSkew is how far a worker's clock may run ahead of the
+	// endpoint's when it sets a window's expiries.
+	WindowClockSkew = 2 * time.Minute
+	// MaxReportWindow bounds a window's report expiry: the 60 minute
+	// deadline of a staff installation.
+	MaxReportWindow = 60 * time.Minute
 	// retainedWindows bounds the windows kept after they close or expire,
 	// so the worker can still read their status.
 	retainedWindows = 64
@@ -48,19 +59,51 @@ const (
 	installerWriteTimeout = 16 * time.Minute
 )
 
+// ErrInstallsOff means the endpoint answered 501: it serves no install
+// windows, so a missing window says nothing about the operation.
+var ErrInstallsOff = errors.New("httpsboot: the endpoint serves no install windows")
+
 var sumsLine = regexp.MustCompile(`^([0-9a-f]{64}) [ *]([A-Za-z0-9._-]+)$`)
+
+// InstallerFile is one verified installer file, served from the handle
+// that was hashed, so a file swapped in by name is never served.
+type InstallerFile struct {
+	file    *os.File
+	size    int64
+	modTime time.Time
+}
+
+// Size is the verified file's length.
+func (f *InstallerFile) Size() int64 { return f.size }
+
+// reader returns the verified bytes, or an error if the file changed in
+// place since it was hashed.
+func (f *InstallerFile) reader() (*io.SectionReader, error) {
+	info, err := f.file.Stat()
+	if err != nil || info.Size() != f.size || !info.ModTime().Equal(f.modTime) {
+		return nil, errors.New("httpsboot: an installer file changed after it was verified")
+	}
+	return io.NewSectionReader(f.file, 0, f.size), nil
+}
 
 // Installer is the installer kernel and initrd the endpoint serves, and the
 // digest of the SHA256SUMS that lists them.
 type Installer struct {
-	Kernel []byte
-	Initrd []byte
+	Kernel *InstallerFile
+	Initrd *InstallerFile
 	Digest string
+}
+
+// Close releases the installer files.
+func (i *Installer) Close() {
+	i.Kernel.file.Close()
+	i.Initrd.file.Close()
 }
 
 // LoadInstaller reads dir/SHA256SUMS, refuses it unless its sha256 is
 // wantDigest and it lists exactly the kernel and the initrd, and refuses
-// either file unless it has its listed sha256.
+// either file unless it has its listed sha256 and is within its size
+// bound. The files stay open and are served from those handles.
 func LoadInstaller(dir, wantDigest string) (*Installer, error) {
 	if !validDigest(wantDigest) {
 		return nil, errors.New("httpsboot: the installer digest is not sha256:<hex>")
@@ -88,26 +131,43 @@ func LoadInstaller(dir, wantDigest string) (*Installer, error) {
 	if len(listed) != 2 || listed[InstallerKernelFile] == "" || listed[InstallerInitrdFile] == "" {
 		return nil, fmt.Errorf("httpsboot: the installer %s must list exactly %s and %s", InstallerSumsFile, InstallerKernelFile, InstallerInitrdFile)
 	}
-	read := func(name string) ([]byte, error) {
-		data, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil || len(data) == 0 {
-			return nil, errors.New("httpsboot: the installer " + name + " is unreadable or empty")
-		}
-		sum := sha256.Sum256(data)
-		if hex.EncodeToString(sum[:]) != listed[name] {
-			return nil, errors.New("httpsboot: the installer " + name + " does not match " + InstallerSumsFile)
-		}
-		return data, nil
-	}
-	kernel, err := read(InstallerKernelFile)
+	kernel, err := openVerified(dir, InstallerKernelFile, listed[InstallerKernelFile], MaxInstallerKernelBytes)
 	if err != nil {
 		return nil, err
 	}
-	initrd, err := read(InstallerInitrdFile)
+	initrd, err := openVerified(dir, InstallerInitrdFile, listed[InstallerInitrdFile], MaxInstallerInitrdBytes)
 	if err != nil {
+		kernel.file.Close()
 		return nil, err
 	}
 	return &Installer{Kernel: kernel, Initrd: initrd, Digest: wantDigest}, nil
+}
+
+func openVerified(dir, name, wantHex string, limit int64) (*InstallerFile, error) {
+	file, err := os.Open(filepath.Join(dir, name))
+	if err != nil {
+		return nil, errors.New("httpsboot: the installer " + name + " is unreadable")
+	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > limit {
+		file.Close()
+		return nil, fmt.Errorf("httpsboot: the installer %s is not a regular file of 1 to %d bytes", name, limit)
+	}
+	hash := sha256.New()
+	if n, err := io.Copy(hash, io.NewSectionReader(file, 0, info.Size())); err != nil || n != info.Size() {
+		file.Close()
+		return nil, errors.New("httpsboot: the installer " + name + " is unreadable")
+	}
+	verified := &InstallerFile{file: file, size: info.Size(), modTime: info.ModTime()}
+	if hex.EncodeToString(hash.Sum(nil)) != wantHex {
+		file.Close()
+		return nil, errors.New("httpsboot: the installer " + name + " does not match " + InstallerSumsFile)
+	}
+	if _, err := verified.reader(); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return verified, nil
 }
 
 // InstallOptions turn on install windows.
@@ -120,8 +180,8 @@ type InstallOptions struct {
 	RootPEM    []byte
 	Installer  *Installer
 	MaxWindows int
-	// Event receives window lifecycle events. They never carry a
-	// capability, a token or a config.
+	// Event receives window lifecycle events, never while a lock is held.
+	// They never carry a capability, a token or a config.
 	Event func(map[string]string)
 }
 
@@ -131,7 +191,7 @@ func WithInstalls(options InstallOptions) Option {
 		if !options.BootAddress.Is4() || options.BootAddress.IsUnspecified() || options.BootAddress.IsLoopback() {
 			return errors.New("httpsboot: installs need an IPv4 boot address")
 		}
-		if options.Installer == nil || len(options.Installer.Kernel) == 0 || len(options.Installer.Initrd) == 0 || !validDigest(options.Installer.Digest) {
+		if options.Installer == nil || options.Installer.Kernel == nil || options.Installer.Initrd == nil || !validDigest(options.Installer.Digest) {
 			return errors.New("httpsboot: installs need a loaded installer")
 		}
 		fingerprint, err := RootFingerprint(options.RootPEM)
@@ -191,6 +251,17 @@ func (w *window) reportOpen(now time.Time) bool { return !w.closed && now.Before
 // live windows hold their source, Device and a slot.
 func (w *window) live(now time.Time) bool { return w.reportOpen(now) }
 
+// events collects events under the lock and emits them after it.
+type pendingEvents []map[string]string
+
+func (e *pendingEvents) add(event map[string]string) { *e = append(*e, event) }
+
+func (i *installs) emit(e *pendingEvents) {
+	for _, event := range *e {
+		i.options.Event(event)
+	}
+}
+
 func (i *installs) status(w *window, now time.Time) WindowStatus {
 	var report *ReceivedReport
 	if w.report != nil {
@@ -205,6 +276,20 @@ func (i *installs) status(w *window, now time.Time) WindowStatus {
 func (i *installs) retire(w *window) {
 	delete(i.byCapability, w.capabilityHash)
 	w.capability, w.capabilityHash, w.config = "", "", nil
+}
+
+// sweep drops the config, which carries the report token, once a window's
+// fetch has ended, and the capability once it no longer holds a slot. The
+// caller holds mu.
+func (i *installs) sweep(now time.Time) {
+	for _, w := range i.windows {
+		if !w.fetchOpen(now) {
+			w.config = nil
+		}
+		if !w.live(now) && w.capabilityHash != "" {
+			i.retire(w)
+		}
+	}
 }
 
 func reply(w http.ResponseWriter, code int, value any) {
@@ -230,11 +315,13 @@ func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request) {
 	case !closing && r.Method == http.MethodPut:
 		i.open(w, r, key)
 	case !closing && r.Method == http.MethodGet:
+		now := i.server.now()
 		i.mu.Lock()
+		i.sweep(now)
 		found := i.windows[key]
 		var status WindowStatus
 		if found != nil {
-			status = i.status(found, i.server.now())
+			status = i.status(found, now)
 		}
 		i.mu.Unlock()
 		if found == nil {
@@ -245,6 +332,22 @@ func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// lifetime refuses expiries outside what one staff installation needs, so
+// a window cannot hold a slot, a source and a Device indefinitely.
+func lifetime(request OpenRequest, now time.Time) error {
+	switch {
+	case !now.Before(request.FetchExpires):
+		return errors.New("the window's fetch has already ended")
+	case request.ReportExpires.Before(request.FetchExpires):
+		return errors.New("the window's report ends before its fetch")
+	case request.FetchExpires.After(now.Add(InstallFetchWindow + WindowClockSkew)):
+		return errors.New("the window's fetch is longer than the install fetch window")
+	case request.ReportExpires.After(now.Add(MaxReportWindow + WindowClockSkew)):
+		return errors.New("the window's report is longer than a staff installation")
+	}
+	return nil
 }
 
 func (i *installs) open(w http.ResponseWriter, r *http.Request, key string) {
@@ -289,8 +392,11 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, key string) {
 	digest := sha256.Sum256(canonical)
 	now := i.server.now()
 
+	var emitted pendingEvents
+	defer i.emit(&emitted)
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	i.sweep(now)
 	if existing := i.windows[key]; existing != nil {
 		if existing.live(now) && subtle.ConstantTimeCompare(existing.request[:], digest[:]) == 1 {
 			reply(w, http.StatusOK, i.status(existing, now))
@@ -299,8 +405,8 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, key string) {
 		http.Error(w, "the window key is taken", http.StatusConflict)
 		return
 	}
-	if !now.Before(request.FetchExpires) {
-		http.Error(w, "the window's fetch has already ended", http.StatusBadRequest)
+	if err := lifetime(request, now); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	live := 0
@@ -324,7 +430,7 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, key string) {
 	i.windows[key] = opened
 	i.byCapability[opened.capabilityHash] = opened
 	i.evict(now)
-	i.options.Event(map[string]string{"event": "window-opened", "window": key, "device": request.Device, "fence": strconv.FormatInt(request.Fence, 10), "source": request.Source,
+	emitted.add(map[string]string{"event": "window-opened", "window": key, "device": request.Device, "fence": strconv.FormatInt(request.Fence, 10), "source": request.Source,
 		"fetchExpires": request.FetchExpires.UTC().Format(time.RFC3339), "reportExpires": request.ReportExpires.UTC().Format(time.RFC3339)})
 	reply(w, http.StatusOK, i.status(opened, now))
 }
@@ -349,13 +455,15 @@ func (i *installs) evict(now time.Time) {
 }
 
 func (i *installs) close(w http.ResponseWriter, key string) {
+	var emitted pendingEvents
 	i.mu.Lock()
 	if found := i.windows[key]; found != nil && !found.closed {
 		found.closed = true
 		i.retire(found)
-		i.options.Event(map[string]string{"event": "window-closed", "window": key, "device": found.device})
+		emitted.add(map[string]string{"event": "window-closed", "window": key, "device": found.device})
 	}
 	i.mu.Unlock()
+	i.emit(&emitted)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -384,6 +492,7 @@ func (i *installs) serveBoot(w http.ResponseWriter, r *http.Request, from netip.
 func (i *installs) next(w http.ResponseWriter, from netip.Addr, mac string) (Delivery, bool) {
 	now := i.server.now()
 	i.mu.Lock()
+	i.sweep(now)
 	var found *window
 	for _, candidate := range i.windows {
 		if candidate.source == from && candidate.fetchOpen(now) && slices.Contains(candidate.macs, mac) {
@@ -419,21 +528,28 @@ func (i *installs) byCapabilityFrom(capability string, from netip.Addr) *window 
 	return found
 }
 
+// file serves a window file. served.config means the config was written to
+// the socket, not that the installer received it: a transfer that fails
+// partway still uses the config up, the installer then has no status URL,
+// and the worker fails the install when the fetch window ends.
 func (i *installs) file(w http.ResponseWriter, from netip.Addr, capability, file string) (Delivery, bool) {
 	now := i.server.now()
+	var emitted pendingEvents
 	i.mu.Lock()
+	i.sweep(now)
 	found := i.byCapabilityFrom(capability, from)
 	if found == nil || !found.fetchOpen(now) {
 		i.mu.Unlock()
 		return Delivery{}, false
 	}
-	var body []byte
+	var config []byte
+	var installer *InstallerFile
 	var route, contentType string
 	switch file {
 	case WindowKernel:
-		body, route, contentType = i.options.Installer.Kernel, RouteInstallKernel, "application/octet-stream"
+		installer, route, contentType = i.options.Installer.Kernel, RouteInstallKernel, "application/octet-stream"
 	case WindowInitrd:
-		body, route, contentType = i.options.Installer.Initrd, RouteInstallInitrd, "application/octet-stream"
+		installer, route, contentType = i.options.Installer.Initrd, RouteInstallInitrd, "application/octet-stream"
 	case WindowConfig:
 		route, contentType = RouteInstallConfig, "application/json"
 		if found.configTaken {
@@ -442,19 +558,39 @@ func (i *installs) file(w http.ResponseWriter, from netip.Addr, capability, file
 			w.WriteHeader(http.StatusGone)
 			return Delivery{Route: route, Source: from.String()}, true
 		}
-		body, found.config, found.configTaken = found.config, nil, true
-		i.options.Event(map[string]string{"event": "config-served", "window": found.key})
+		config, found.config, found.configTaken = found.config, nil, true
+		emitted.add(map[string]string{"event": "config-served", "window": found.key})
 	}
 	i.mu.Unlock()
-	if file != WindowConfig {
+	i.emit(&emitted)
+
+	var n int64
+	var err error
+	var size int64
+	if installer != nil {
+		body, readErr := installer.reader()
+		if readErr != nil {
+			i.options.Event(map[string]string{"event": "installer-changed", "route": route})
+			w.Header().Set("Connection", "close")
+			w.WriteHeader(http.StatusInternalServerError)
+			return Delivery{Route: route, Source: from.String()}, true
+		}
 		controller := http.NewResponseController(w)
 		controller.SetReadDeadline(time.Now().Add(installerWriteTimeout))
 		controller.SetWriteDeadline(time.Now().Add(installerWriteTimeout))
+		size = installer.Size()
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+		n, err = io.Copy(w, body)
+	} else {
+		size = int64(len(config))
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+		var written int
+		written, err = w.Write(config)
+		n = int64(written)
 	}
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-	n, err := w.Write(body)
-	complete := err == nil && n == len(body)
+	complete := err == nil && n == size
 	if complete {
 		i.mu.Lock()
 		switch file {
@@ -467,33 +603,59 @@ func (i *installs) file(w http.ResponseWriter, from netip.Addr, capability, file
 		}
 		i.mu.Unlock()
 	}
-	return Delivery{Route: route, Source: from.String(), Bytes: int64(n), Complete: complete}, true
+	return Delivery{Route: route, Source: from.String(), Bytes: n, Complete: complete}, true
 }
+
+func terminal(state string) bool { return state == InstallerWritten || state == InstallerFailed }
 
 // installerStatus takes the installer's state while the report window is
 // open: writing the image can outlast the fetch window, and the capability
-// and the source still authenticate the post.
+// and the source still authenticate the post. written and failed are
+// final: an identical repeat is accepted, any other post is 409, and so is
+// every post once the installed OS has reported.
 func (i *installs) installerStatus(w http.ResponseWriter, r *http.Request, from netip.Addr, capability string) (Delivery, bool) {
 	status, decodeErr := DecodeInstallerStatus(http.MaxBytesReader(w, r.Body, MaxInstallerStatusBytes+1))
 	now := i.server.now()
+	var emitted pendingEvents
+	defer i.emit(&emitted)
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	i.sweep(now)
 	found := i.byCapabilityFrom(capability, from)
 	if found == nil || !found.reportOpen(now) {
 		return Delivery{}, false
 	}
-	if decodeErr != nil {
+	refused := Delivery{Route: RouteInstallStatus, Source: from.String()}
+	switch {
+	case decodeErr != nil:
 		http.Error(w, "the status does not validate", http.StatusBadRequest)
-		return Delivery{Route: RouteInstallStatus, Source: from.String()}, true
+		return refused, true
+	case found.report != nil:
+		http.Error(w, "the installed OS has already reported", http.StatusConflict)
+		return refused, true
+	case terminal(found.installer.State) && status == found.installer:
+		w.WriteHeader(http.StatusNoContent)
+		return Delivery{Route: RouteInstallStatus, Source: from.String(), Complete: true}, true
+	case terminal(found.installer.State):
+		http.Error(w, "the installer's state is final", http.StatusConflict)
+		return refused, true
 	}
 	found.installer = status
 	event := map[string]string{"event": "installer-status", "window": found.key, "state": status.State}
 	if status.Code != "" {
 		event["code"] = status.Code
 	}
-	i.options.Event(event)
+	emitted.add(event)
 	w.WriteHeader(http.StatusNoContent)
 	return Delivery{Route: RouteInstallStatus, Source: from.String(), Complete: true}, true
+}
+
+// sameInstall reports whether a report describes the accepted install.
+// The boot ID is left out: an installed OS that rebooted before its retry
+// reports a new boot ID for the same install.
+func sameInstall(report InstallReport, accepted ReceivedReport) bool {
+	report.BootID = accepted.BootID
+	return report.Repeats(accepted)
 }
 
 // report takes the installed OS's first-boot report. The source is checked
@@ -503,8 +665,11 @@ func (i *installs) installerStatus(w http.ResponseWriter, r *http.Request, from 
 func (i *installs) report(w http.ResponseWriter, r *http.Request, from netip.Addr, key string) (Delivery, bool) {
 	report, decodeErr := DecodeInstallReport(http.MaxBytesReader(w, r.Body, MaxInstallReportBytes+1))
 	now := i.server.now()
+	var emitted pendingEvents
+	defer i.emit(&emitted)
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	i.sweep(now)
 	found := i.windows[key]
 	if found == nil {
 		return Delivery{}, false
@@ -520,7 +685,7 @@ func (i *installs) report(w http.ResponseWriter, r *http.Request, from netip.Add
 	case !found.reportOpen(now):
 		outcome, code = ReportRejectedWindow, http.StatusForbidden
 		found.rejected++
-	case found.report != nil && report.Repeats(*found.report):
+	case found.report != nil && sameInstall(report, *found.report):
 		outcome = ReportRepeated
 	case found.report != nil:
 		outcome, code = ReportDuplicate, http.StatusConflict
@@ -529,7 +694,7 @@ func (i *installs) report(w http.ResponseWriter, r *http.Request, from netip.Add
 		received := report.Received(from, now)
 		found.report = &received
 	}
-	i.options.Event(map[string]string{"event": "install-report", "window": key, "outcome": outcome, "source": from.String()})
+	emitted.add(map[string]string{"event": "install-report", "window": key, "outcome": outcome, "source": from.String()})
 	reply(w, code, map[string]string{"report": outcome})
 	return Delivery{Route: RouteReport, Source: from.String(), Complete: code == http.StatusOK}, true
 }

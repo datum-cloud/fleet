@@ -5,8 +5,9 @@
 # command is checked, including each one after || and &&. The only label is
 # :out and every goto out sits above it, so control only moves forward and
 # the script runs top to bottom once, then exits. The one chain comes after
-# the marker, so the diagnostic's marker is recorded before any install, and
-# the endpoint answers it only for a MAC in an open install window.
+# the marker, and a failed marker fetch goes to :out, so no server chains to
+# an install unless the endpoint recorded its marker first. The endpoint
+# answers the chain only for a MAC in an open install window.
 set -euo pipefail
 script=${1:?usage: lint-diag-script SCRIPT BOOT_ADDRESS}
 address=${2:?usage: lint-diag-script SCRIPT BOOT_ADDRESS}
@@ -81,7 +82,7 @@ done < <(tail -n +2 "$script")
 [ "$ranfree_at" = 0 ] || { [ "$ranfree_at" -gt "$marker_at" ] && [ "$chain_at" -gt "$ranfree_at" ]; } || fail "imgfree ran must sit between the marker and the chain"
 [ "$(grep -c 'imgfetch ' "$script")" = 2 ] || fail "expected exactly two imgfetch commands"
 grep -qxF "$plain && goto out ||" "$script" || fail "the plain HTTP refusal probe is missing or changed"
-grep -qxF "$marker ||" "$script" || fail "the HTTPS marker fetch is missing or changed"
+grep -qxF "$marker || goto out" "$script" || fail "the HTTPS marker fetch is missing, changed or does not end at :out on failure"
 grep -qxF "$next ||" "$script" || fail "the chain to the next route is missing or changed"
 others=$(grep -o '[a-z]*://[^ ]*' "$script" | grep -v -e "^http://$address/boot/v1/ran/plain-http\$" -e "^https://$address/boot/v1/ran/\${netX/mac:hexhyp}\$" -e "^https://$address/boot/v1/next/\${netX/mac:hexhyp}\$" || true)
 [ -z "$others" ] || fail "unexpected URI: $others"

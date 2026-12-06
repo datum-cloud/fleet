@@ -251,8 +251,10 @@ func (s *Server) PublicHandler(evidence http.Handler, evidenceSources []netip.Ad
 }
 
 // EvidenceHandler serves the records, the loader bytes and, with installs
-// on, the window routes to a caller with the bearer token. It records
-// nothing about its own callers.
+// on, the window routes to a caller with the bearer token. With installs
+// off the window routes answer 501, so a worker cannot read a misconfigured
+// endpoint as one without its window. It records nothing about its own
+// callers.
 func (s *Server) EvidenceHandler(token []byte) (http.Handler, error) {
 	if len(token) < MinTokenLength || strings.ContainsAny(string(token), " \t\r\n") {
 		return nil, fmt.Errorf("httpsboot: the evidence token must be at least %d non-space characters", MinTokenLength)
@@ -268,7 +270,11 @@ func (s *Server) EvidenceHandler(token []byte) (http.Handler, error) {
 			http.NotFound(w, r)
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, EvidenceWindowsPrefix) && s.installs != nil {
+		if strings.HasPrefix(r.URL.Path, EvidenceWindowsPrefix) {
+			if s.installs == nil {
+				w.WriteHeader(http.StatusNotImplemented)
+				return
+			}
 			s.installs.serveEvidence(w, r)
 			return
 		}
