@@ -147,7 +147,12 @@ hand: `Disabled`, `None`, `UEFI`, with `HttpBootUri: ""` on this board and
 
 The loader is iPXE v2.0.0 built from source with one embedded script and one
 trusted root. It has no HTTP, TFTP or file download, no SAN boot and no EFI
-image loading. See [the build](../../build/boot-https.Dockerfile) and
+image loading. The root is built in twice: as the one trusted fingerprint
+(`TRUST=`) and as a stored certificate (`CERT=`). The boot service sends only
+its leaf, and iPXE completes a chain only from certificates it holds, so with
+the fingerprint alone it refuses the leaf ("No usable certificates") and the
+build turns off the download that would otherwise fetch an issuer. See
+[the build](../../build/boot-https.Dockerfile) and
 `hack/boot-https/build-loader`, which builds twice without cache and refuses
 different outputs. Before the embedded script runs, iPXE asks the boot
 service for `autoexec.ipxe` and `/autoexec.ipxe` over verified HTTPS. The
