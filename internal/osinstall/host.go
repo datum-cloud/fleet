@@ -1,0 +1,34 @@
+package osinstall
+
+import "io"
+
+// Target is the target disk, opened exclusively for writing. The kernel
+// refuses the exclusive open while anything has the disk or a partition
+// mounted or held.
+type Target interface {
+	io.ReaderAt
+	io.WriterAt
+	// Size is the disk's size from the kernel, in bytes.
+	Size() (int64, error)
+	// Sync flushes written data to the device.
+	Sync() error
+	// FlushBuffers drops the device's buffer cache (BLKFLSBUF), so a read
+	// back comes from the device.
+	FlushBuffers() error
+	// RereadPartitions asks the kernel to read the partition table again
+	// (BLKRRPART).
+	RereadPartitions() error
+	Close() error
+}
+
+// Host is every effect on the machine other than commands and reads of
+// /sys and /proc.
+type Host interface {
+	// OpenTarget opens a whole block device exclusively for reading and
+	// writing. path must name a block device.
+	OpenTarget(path string) (Target, error)
+	// Sync flushes every filesystem.
+	Sync()
+	// PowerOff powers the machine off at once.
+	PowerOff() error
+}
