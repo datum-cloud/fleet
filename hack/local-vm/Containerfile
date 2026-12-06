@@ -29,9 +29,9 @@ RUN chmod 755 /usr/local/bin/fleet-site-runtime /usr/local/bin/fleet-multiplane 
 # The https-install acceptance mode's site image: OVMF for the hypervisor's
 # UEFI lab targets, e2fsprogs for the decoy disk's filesystem, and curl, CA
 # certificates and iproute2 for the image egress: following the mirror's
-# redirects and the bridge check.
+# redirects and the bridge check. Python runs the fail-closed disk probe.
 FROM site AS site-uefi
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ovmf e2fsprogs curl ca-certificates iproute2 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ovmf e2fsprogs python3 curl ca-certificates iproute2 && rm -rf /var/lib/apt/lists/*
 
 FROM fleet-vm-local AS kvm
 USER root

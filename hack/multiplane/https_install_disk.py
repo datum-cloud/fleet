@@ -55,5 +55,35 @@ def report_files(disk, offset, length):
         return [path for path in REPORT_FILES if present(path)]
 
 
+def self_test():
+    """Exercise the runtime's actual tools on disposable, synthetic ext4 roots."""
+    with tempfile.TemporaryDirectory(prefix='fleet-probe-test-') as work:
+        root = pathlib.Path(work)
+        seed = root / 'seed'
+        (seed / 'etc').mkdir(parents=True)
+        (seed / 'etc/debian_version').write_text('synthetic\n')
+        for armed in (True, False):
+            for path in REPORT_FILES:
+                entry = seed / path.lstrip('/')
+                if armed:
+                    entry.parent.mkdir(parents=True, exist_ok=True)
+                    entry.write_text('synthetic\n')
+                else:
+                    entry.unlink()
+            image = root / 'root.ext4'
+            length = 16 * 1024 * 1024
+            with image.open('wb') as output:
+                output.truncate(length)
+            subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(seed), str(image)],
+                           check=True, capture_output=True, text=True)
+            expected = list(REPORT_FILES) if armed else []
+            if report_files(str(image), 0, length) != expected:
+                raise RuntimeError('disk probe failed its synthetic filesystem check')
+    print('disk probe: readable root, present files and absent files verified')
+
+
 if __name__ == '__main__':
-    print(json.dumps(report_files(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]))))
+    if sys.argv[1:] == ['--self-test']:
+        self_test()
+    else:
+        print(json.dumps(report_files(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]))))

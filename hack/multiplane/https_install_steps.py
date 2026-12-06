@@ -183,8 +183,12 @@ def preflight(s):
         need('fleet-site-https-boot' in sources, 'the cell site taking its install settings from the fleet-site-https-boot ConfigMap')
         for kind, name in (('configmap', 'fleet-site-https-boot'), ('configmap', 'fleet-site-https-boot-root'), ('secret', 'fleet-site-https-boot-token')):
             need(rf.kubectl(s, '-n', rf.SITE, 'get', kind, name, check=False).returncode == 0, kind + ' ' + name + ' in the cell')
-        code = rf.runtime(s, 'sh', '-c', 'command -v curl && command -v mkfs.ext4', check=False).returncode
-        need(code == 0, 'curl and mkfs.ext4 in the site runtime (hack/local-vm/Containerfile)')
+        code = rf.runtime(s, 'sh', '-c', 'command -v curl && command -v mkfs.ext4 && command -v python3 && command -v debugfs && command -v dd', check=False).returncode
+        need(code == 0, 'curl, mkfs.ext4, python3, debugfs and dd in the site runtime (hack/local-vm/Containerfile)')
+        if code == 0:
+            probe = pathlib.Path('hack/multiplane/https_install_disk.py').read_text()
+            result = rf.runtime(s, 'python3', '-c', probe, '--self-test', check=False)
+            need(result.returncode == 0, 'disk probe can read present and absent files on a synthetic ext4 root')
         firmware = rf.bmc(s, 'printenv', 'FLEET_LAB_FIRMWARE', check=False).stdout.strip()
         need(firmware == 'uefi', 'the lab BMC built and run with FLEET_LAB_FIRMWARE=uefi')
         code = rf.runtime(s, 'test', '-r', '/usr/share/OVMF/OVMF_CODE_4M.fd', check=False).returncode
@@ -428,7 +432,7 @@ def report_files(s, path):
     for offset, length in gpt_partitions(table):
         r = rf.runtime(s, 'python3', '-c', probe, path, str(offset), str(length), check=False)
         if r.returncode:
-            rf.die('could not read the target partition; report-file absence is unproven')
+            rf.die('could not read the target partition (probe exit %s); report-file absence is unproven' % r.returncode)
         try:
             left = json.loads(r.stdout)
         except ValueError:

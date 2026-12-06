@@ -2,6 +2,9 @@
 """Offline checks that each https-install negative passes only for its own
 cause: a Failed install with another negative's message, or with the right
 message but the wrong evidence, must not pass. Never contacts a cluster."""
+import contextlib
+import io
+import json
 import os
 import pathlib
 import sys
@@ -172,6 +175,42 @@ with tempfile.TemporaryDirectory() as work:
             pass
         else:
             failures.append('partition reader accepted a short copy')
+
+with tempfile.TemporaryDirectory() as work:
+    state = pathlib.Path(work)
+    (state / 'cell-admin.yaml').touch()
+    (steps.lab(state) / 'inputs.json').write_text('{}')
+    deployment = {'spec': {'template': {'spec': {'containers': [{
+        'name': 'site', 'env': [{'name': 'FLEET_SITE_PROVIDER', 'value': 'hardware'}],
+        'envFrom': [{'configMapRef': {'name': 'fleet-site-https-boot'}}],
+    }]}}}}
+    for tools_exit, probe_exit in ((0, 0), (1, 0), (0, 1)):
+        def runtime_result(state, *command, **kwargs):
+            code = tools_exit if command[0] == 'sh' else probe_exit if command[0] == 'python3' else 0
+            return subprocess.CompletedProcess(command, code, '', '')
+
+        with mock.patch.object(steps.rf, 'kubectl', return_value=subprocess.CompletedProcess([], 0, json.dumps(deployment), '')), \
+                mock.patch.object(steps.rf, 'runtime', side_effect=runtime_result) as runtime, \
+                mock.patch.object(steps.rf, 'bmc', return_value=subprocess.CompletedProcess([], 0, 'uefi\n', '')), \
+                mock.patch.object(steps, 'provider', return_value=subprocess.CompletedProcess([], 0, 'yes\n', '')), \
+                contextlib.redirect_stdout(io.StringIO()):
+            exit_code = 0
+            try:
+                steps.preflight(state)
+            except SystemExit as error:
+                exit_code = error.code
+        expected_exit = steps.NOT_RUNNABLE if tools_exit or probe_exit else 0
+        check('preflight tools=%s probe=%s exit' % (tools_exit, probe_exit), exit_code == expected_exit)
+        missing_tools = json.loads((steps.lab(state) / 'preflight.json').read_text())['missing']
+        check('preflight records only the failed runtime check', len(missing_tools) == bool(expected_exit))
+        runtime_calls = [call.args[1:] for call in runtime.call_args_list]
+        check('preflight checks every disk-probe dependency',
+              all('command -v ' + tool in runtime_calls[0][2] for tool in ('python3', 'debugfs', 'dd', 'mkfs.ext4', 'curl')))
+        probe_calls = [command for command in runtime_calls if command[0] == 'python3']
+        check('preflight skips probe only when a tool is missing', len(probe_calls) == (0 if tools_exit else 1))
+        if probe_calls:
+            check('preflight invokes the real self-test', probe_calls[0] == (
+                'python3', '-c', (root / 'hack/multiplane/https_install_disk.py').read_text(), '--self-test'))
 
 if failures:
     raise SystemExit('https-install negatives:\n  ' + '\n  '.join(failures))
