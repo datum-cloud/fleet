@@ -126,6 +126,7 @@ func (in *Installer) createBootEntry(ctx context.Context, target disk, image sta
 	if err := in.reverify(target); err != nil {
 		return err
 	}
+	in.bootTouched = true
 	if _, err := in.Run.Run(ctx, "efibootmgr", "--create", "--disk", target.Path(), "--part", strconv.Itoa(esp.Number), "--label", BootLabel, "--loader", loader); err != nil {
 		return refuse(CodeBootEntry, err)
 	}

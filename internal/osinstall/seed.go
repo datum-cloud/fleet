@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"slices"
+	"strings"
 
 	"go.datum.net/fleet/internal/httpsboot"
 )
@@ -163,10 +165,73 @@ func (in *Installer) removeReport() error {
 }
 
 // disarm makes a disk the installer has started seeding unable to report
-// a first boot. It removes the token and the unit's link from the root
+// a first boot. It removes the boot entry the installer created and the
+// BootNext pointing at it, which needs no disk, then disarms the disk.
+func (in *Installer) disarm(ctx context.Context, target disk, image stagedImage) error {
+	bootErr := in.removeBootEntry(ctx)
+	diskErr := in.disarmDisk(ctx, target, image)
+	switch {
+	case diskErr != nil && bootErr != nil:
+		return fmt.Errorf("the disk may still be armed and boots next: %v; removing its boot entry failed: %v", diskErr, bootErr)
+	case diskErr != nil:
+		return fmt.Errorf("the disk may still be armed: %v; its boot entry and BootNext were removed", diskErr)
+	case bootErr != nil:
+		in.logf("disarm: the report token is gone, but removing the boot entry failed: %v", bootErr)
+	}
+	return nil
+}
+
+// removeBootEntry deletes every boot entry labelled BootLabel that was not
+// there before the install and clears a BootNext the install set, then
+// reads both back.
+func (in *Installer) removeBootEntry(ctx context.Context) error {
+	if !in.bootTouched {
+		return nil
+	}
+	state, err := in.readEFI(ctx)
+	if err != nil {
+		return err
+	}
+	added := in.addedBootEntries(state)
+	for _, number := range added {
+		if _, err := in.Run.Run(ctx, "efibootmgr", "--bootnum", number, "--delete-bootnum"); err != nil {
+			return err
+		}
+	}
+	if state.Next != "" && (slices.Contains(added, state.Next) || state.Next != in.efiBefore.Next) {
+		if _, err := in.Run.Run(ctx, "efibootmgr", "--delete-bootnext"); err != nil {
+			return err
+		}
+	}
+	after, err := in.readEFI(ctx)
+	if err != nil {
+		return err
+	}
+	if left := in.addedBootEntries(after); len(left) != 0 {
+		return fmt.Errorf("boot entries %v are still present", left)
+	}
+	if after.Next != "" && after.Next != in.efiBefore.Next {
+		return fmt.Errorf("BootNext is still %s", after.Next)
+	}
+	in.logf("disarm: removed boot entries %v and BootNext", added)
+	return nil
+}
+
+func (in *Installer) addedBootEntries(state efiState) []string {
+	var added []string
+	for number, description := range state.Entries {
+		if _, existed := in.efiBefore.Entries[number]; !existed && strings.HasPrefix(strings.ToLower(description), strings.ToLower(BootLabel)) {
+			added = append(added, number)
+		}
+	}
+	slices.Sort(added)
+	return added
+}
+
+// disarmDisk removes the token and the unit's link from the root
 // filesystem when the root is mounted or mounts, and otherwise, or if that
 // cannot be confirmed, wipes the start of the root and ESP partitions.
-func (in *Installer) disarm(ctx context.Context, target disk, image stagedImage) error {
+func (in *Installer) disarmDisk(ctx context.Context, target disk, image stagedImage) error {
 	removed := errors.New("the root is not mounted")
 	if !in.rootMounted {
 		if err := in.mountRoot(ctx, target, image); err != nil {

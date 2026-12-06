@@ -124,21 +124,25 @@ func (in *Installer) fetchConfig(ctx context.Context, client *http.Client, confi
 	return config, nil
 }
 
-// retryPolicy is how often, and how far apart, a status is posted.
+// retryPolicy is how often, and how far apart, a status is posted. Each
+// post gets at most perAttempt, and all of them together at most total.
 type retryPolicy struct {
-	attempts int
-	pause    func(attempt int) time.Duration
+	attempts   int
+	pause      func(attempt int) time.Duration
+	perAttempt time.Duration
+	total      time.Duration
 }
 
 var (
-	// shortRetry is for started and failed: five tries, 3s apart.
-	shortRetry = retryPolicy{attempts: 5, pause: func(int) time.Duration { return retryPause }}
+	// shortRetry is for started and failed: five tries of at most 15s,
+	// 3s apart, under 90s in all.
+	shortRetry = retryPolicy{attempts: 5, pause: func(int) time.Duration { return retryPause }, perAttempt: 15 * time.Second, total: 90 * time.Second}
 	// writtenRetry is for written, after the disk holds a finished
-	// install: backoff from 2s, capped at 30s, about 5 minutes in all, well
-	// inside the report window.
+	// install: tries of at most 15s with backoff from 2s, capped at 30s,
+	// and 5 minutes in all, well inside the report window.
 	writtenRetry = retryPolicy{attempts: 14, pause: func(attempt int) time.Duration {
 		return min(2*time.Second<<(attempt-1), 30*time.Second)
-	}}
+	}, perAttempt: 15 * time.Second, total: 5 * time.Minute}
 )
 
 // errStatusRefused is a status the endpoint refused for good: a 4xx other
@@ -157,35 +161,48 @@ func (in *Installer) postStatus(ctx context.Context, client *http.Client, config
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, policy.total)
+	defer cancel()
 	var last error
 	for attempt := 1; attempt <= policy.attempts; attempt++ {
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, config.Status.URL, bytes.NewReader(body))
-		if err != nil {
-			return err
-		}
-		request.Header.Set("Content-Type", "application/json")
-		response, err := client.Do(request)
+		code, err := postOnce(ctx, client, config.Status.URL, body, policy.perAttempt)
 		if err == nil {
-			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
-			response.Body.Close()
-			code := response.StatusCode
 			switch {
 			case code >= 200 && code < 300:
 				return nil
 			case code == http.StatusConflict:
-				return fmt.Errorf("%w: %w: %s", errStatusRefused, errStatusConflict, response.Status)
+				return fmt.Errorf("%w: %w: %d %s", errStatusRefused, errStatusConflict, code, http.StatusText(code))
 			case code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests:
-				return fmt.Errorf("%w: %s", errStatusRefused, response.Status)
+				return fmt.Errorf("%w: %d %s", errStatusRefused, code, http.StatusText(code))
 			}
-			err = fmt.Errorf("the endpoint answered %s", response.Status)
+			err = fmt.Errorf("the endpoint answered %d %s", code, http.StatusText(code))
 		}
 		last = err
 		in.logf("post status %s: %v", status.State, err)
 		if attempt < policy.attempts {
 			if err := in.sleep(ctx, policy.pause(attempt)); err != nil {
-				return err
+				return fmt.Errorf("%w (last: %v)", err, last)
 			}
 		}
 	}
 	return last
+}
+
+// postOnce posts body to url within timeout and returns the answer's
+// status code.
+func postOnce(ctx context.Context, client *http.Client, url string, body []byte, timeout time.Duration) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		return 0, err
+	}
+	defer response.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+	return response.StatusCode, nil
 }

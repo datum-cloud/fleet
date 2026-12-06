@@ -45,7 +45,7 @@ func TestInstallWritesSeedsAndBootsTheTargetOnly(t *testing.T) {
 	for _, dev := range []string{"/dev/nvme0n1", "/dev/nvme0n1p1", "/dev/nvme0n1p15"} {
 		probes = append(probes, "wipefs --no-act --noheadings --output TYPE "+dev, "blkid -p -o export "+dev)
 	}
-	checkTarget := append([]string{"lsblk --tree -J -o PATH,TYPE,MOUNTPOINTS /dev/nvme0n1"}, probes...)
+	checkTarget := append(append([]string{"lsblk --tree -J -o PATH,TYPE,MOUNTPOINTS /dev/nvme0n1"}, probes...), "blkid -c /dev/null -o export")
 	wantSequence := append([]string{"efibootmgr -v"}, checkTarget...)
 	wantSequence = append(wantSequence,
 		"mount -t tmpfs -o size="+fmt.Sprint(len(f.image)+1<<20)+",mode=0700 tmpfs "+f.stage,
@@ -172,6 +172,7 @@ func TestRefusalsWriteNothing(t *testing.T) {
 			f.sys["proc/meminfo"] = &fstest.MapFile{Data: []byte("MemTotal: 1000000 kB\nMemAvailable: 500000 kB\n")}
 		}},
 		{"root filesystem UUID on another disk", CodeFSUUIDCollision, func(f *fixture) {
+			f.targetHoldsAnotherOS()
 			f.runner.blkid += "\nDEVNAME=/dev/nvme1n1p1\nUUID=" + strings.ToUpper(rootFSUUID) + "\nTYPE=ext4\n"
 		}},
 		{"ESP serial on another disk", CodeFSUUIDCollision, func(f *fixture) {

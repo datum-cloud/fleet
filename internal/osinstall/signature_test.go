@@ -115,3 +115,81 @@ func (f *fixture) assertNoDownload() {
 		f.t.Errorf("fetched the image %d times before refusing", f.imageGets)
 	}
 }
+
+// targetHoldsAnotherOS puts a filesystem with its own UUID, not the
+// image's, on the target's first partition.
+func (f *fixture) targetHoldsAnotherOS() {
+	const other = "7a1b2c3d-1111-4222-8333-944455556666"
+	f.runner.probe["/dev/nvme0n1p1"] = probeAnswer{out: "DEVNAME=/dev/nvme0n1p1\nUUID=" + other + "\nTYPE=ext4\nUSAGE=filesystem\n"}
+	f.runner.blkid = strings.ReplaceAll(f.runner.blkid, "DEVNAME=/dev/nvme0n1p1\nUUID="+rootFSUUID, "DEVNAME=/dev/nvme0n1p1\nUUID="+other)
+}
+
+const poolUUID = "5e2f9a10-1111-4222-8333-944455556666"
+
+func TestFilesystemSpanningTheTargetAndAnotherDiskWritesNothing(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(*fixture)
+	}{
+		{"btrfs RAID1 over two whole disks", func(f *fixture) {
+			delete(f.sys, "sys/block/nvme0n1/nvme0n1p1")
+			delete(f.sys, "sys/block/nvme0n1/nvme0n1p15")
+			f.runner.wipefs["/dev/nvme0n1"] = "btrfs\n"
+			f.runner.probe["/dev/nvme0n1"] = probeAnswer{out: "DEVNAME=/dev/nvme0n1\nUUID=" + poolUUID + "\nUUID_SUB=0a0a0a0a-1111-4222-8333-944455556666\nTYPE=btrfs\nUSAGE=filesystem\n"}
+			f.runner.blkid = "DEVNAME=/dev/nvme0n1\nUUID=" + poolUUID + "\nUUID_SUB=0a0a0a0a-1111-4222-8333-944455556666\nTYPE=btrfs\n\n" +
+				"DEVNAME=/dev/nvme1n1\nUUID=" + poolUUID + "\nUUID_SUB=0b0b0b0b-1111-4222-8333-944455556666\nTYPE=btrfs\n"
+		}},
+		{"btrfs RAID0 over a partition on each disk", func(f *fixture) {
+			f.runner.probe["/dev/nvme0n1p1"] = probeAnswer{out: "DEVNAME=/dev/nvme0n1p1\nUUID=" + strings.ToUpper(poolUUID) + "\nUUID_SUB=0a0a0a0a-1111-4222-8333-944455556666\nTYPE=btrfs\n"}
+			f.runner.blkid += "\nDEVNAME=/dev/nvme1n1p2\nUUID=" + poolUUID + "\nUUID_SUB=0b0b0b0b-1111-4222-8333-944455556666\nTYPE=btrfs\n"
+		}},
+		{"bcachefs seen only by the scan of the target", func(f *fixture) {
+			f.runner.blkid += "\nDEVNAME=/dev/nvme0n1p15\nUUID=" + poolUUID + "\nTYPE=bcachefs\n" +
+				"\nDEVNAME=/dev/nvme1n1p1\nUUID=" + poolUUID + "\nTYPE=bcachefs\n"
+		}},
+		{"a copy of the image on another disk and on the target", func(f *fixture) {
+			f.runner.blkid += "\nDEVNAME=/dev/nvme1n1p3\nUUID=" + rootFSUUID + "\nTYPE=ext4\n"
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			c.setup(f)
+			f.assertFailed(f.run(), CodeDiskMember)
+			f.assertNoWrite()
+			f.assertNoDownload()
+		})
+	}
+}
+
+func TestFilesystemSpanningAppearingBeforeTheWriteWritesNothing(t *testing.T) {
+	f := newFixture(t)
+	scans := 0
+	f.runner.fail = func(call []string) bool {
+		if call[0] == "blkid" && call[1] == "-c" {
+			scans++
+			switch scans {
+			case 2:
+				f.runner.probe["/dev/nvme0n1p1"] = probeAnswer{out: "DEVNAME=/dev/nvme0n1p1\nUUID=" + poolUUID + "\nTYPE=btrfs\n"}
+			case 3:
+				f.runner.blkid += "\nDEVNAME=/dev/nvme1n1p3\nUUID=" + poolUUID + "\nTYPE=btrfs\n"
+			}
+		}
+		return false
+	}
+	f.assertFailed(f.run(), CodeDiskMember)
+	f.assertNoWrite()
+	if scans != 3 {
+		t.Fatalf("scanned %d times; want before the download, for collisions, and before the write", scans)
+	}
+}
+
+func TestSingleDiskBtrfsOnTheTargetInstalls(t *testing.T) {
+	f := newFixture(t)
+	f.runner.wipefs["/dev/nvme0n1p1"] = "btrfs\n"
+	f.runner.probe["/dev/nvme0n1p1"] = probeAnswer{out: "DEVNAME=/dev/nvme0n1p1\nUUID=" + poolUUID + "\nUUID_SUB=0a0a0a0a-1111-4222-8333-944455556666\nTYPE=btrfs\nUSAGE=filesystem\n"}
+	f.runner.blkid += "\nDEVNAME=/dev/nvme1n1p2\nUUID=9c9c9c9c-1111-4222-8333-944455556666\nUUID_SUB=0b0b0b0b-1111-4222-8333-944455556666\nTYPE=btrfs\n"
+	if err := f.run(); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+}

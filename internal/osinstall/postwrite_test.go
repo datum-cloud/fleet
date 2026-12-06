@@ -215,7 +215,7 @@ func TestFailuresAfterSeedingDisarmTheDisk(t *testing.T) {
 			f.runErr = fmt.Sprint(err)
 			f.assertAfterWrite(err, c.code)
 			if c.code == CodeDiskChangedWritten {
-				if f.wiped() || len(f.host.opened) != 1 || !strings.Contains(f.runErr, "could not be disarmed") {
+				if f.wiped() || len(f.host.opened) != 1 || !strings.Contains(f.runErr, "the disk may still be armed") {
 					t.Fatal("touched a disk that changed, or did not say it was left armed")
 				}
 				for _, call := range f.runner.calls {
@@ -227,6 +227,9 @@ func TestFailuresAfterSeedingDisarmTheDisk(t *testing.T) {
 			}
 			if f.reportPresent() {
 				t.Fatal("the report token or its unit link is still on the disk")
+			}
+			if f.runner.efi.created || f.runner.efi.next {
+				t.Fatalf("boot entry present %v, BootNext set %v after disarming", f.runner.efi.created, f.runner.efi.next)
 			}
 			if f.wiped() != c.wiped {
 				t.Fatalf("wiped %v; want %v\n%s", f.wiped(), c.wiped, f.log.String())
@@ -262,8 +265,8 @@ func TestWrittenNotTakenDisarmsAndHalts(t *testing.T) {
 			if len(f.statuses) != len(answers) {
 				t.Fatalf("posted %d times; want %d", len(f.statuses), len(answers))
 			}
-			if f.host.poweroff != 0 || f.reportPresent() {
-				t.Fatalf("powered off %d times, report present %v", f.host.poweroff, f.reportPresent())
+			if f.host.poweroff != 0 || f.reportPresent() || f.runner.efi.created || f.runner.efi.next {
+				t.Fatalf("powered off %d times, report present %v, boot entry present %v, BootNext set %v", f.host.poweroff, f.reportPresent(), f.runner.efi.created, f.runner.efi.next)
 			}
 		})
 	}
@@ -361,5 +364,74 @@ func TestWrittenRefusedAfterAnAcceptedReportLeavesTheDiskAsWritten(t *testing.T)
 	}
 	if mounts != 1 {
 		t.Fatalf("mounted the installed root %d times; want only the seeding", mounts)
+	}
+}
+
+// renumberAfterBootEntry makes the target's device number change once the
+// boot entry is verified, as a namespace that re-enumerates after seeding
+// would, so every disk step of a disarm refuses.
+func (f *fixture) renumberAfterBootEntry() {
+	f.runner.fail = func(call []string) bool {
+		if strings.Join(call, " ") == "efibootmgr -v" && f.runner.efi.next {
+			f.sys["sys/block/nvme0n1/dev"] = &fstest.MapFile{Data: []byte("259:7\n")}
+		}
+		return false
+	}
+}
+
+func TestDisarmWithTheDiskGoneRemovesTheBootEntry(t *testing.T) {
+	f := newFixture(t)
+	f.statusAnswers = []int{204, 403}
+	f.renumberAfterBootEntry()
+	err := f.run()
+	if RefusalCode(err) != CodeWrittenUnreachable || !strings.Contains(err.Error(), "the disk may still be armed") {
+		t.Fatalf("install returned %v; want written-unreachable saying the disk may still be armed", err)
+	}
+	if f.runner.efi.created || f.runner.efi.next {
+		t.Fatalf("boot entry present %v, BootNext set %v; want both removed", f.runner.efi.created, f.runner.efi.next)
+	}
+	if !f.reportPresent() || f.wiped() || len(f.host.opened) != 1 {
+		t.Fatalf("report present %v, wiped %v, opened %d times; want the renumbered disk left alone", f.reportPresent(), f.wiped(), len(f.host.opened))
+	}
+	if !strings.Contains(f.log.String(), "the disk may still be armed") || !strings.Contains(f.log.String(), "boot entry and BootNext were removed") {
+		t.Fatalf("log does not say the disk may still be armed:\n%s", f.log.String())
+	}
+}
+
+func TestDisarmWithTheDiskGoneAfterABootEntryFailureRemovesIt(t *testing.T) {
+	f := newFixture(t)
+	f.runner.fail = func(call []string) bool {
+		if strings.Join(call, " ") == "efibootmgr --bootnext 0004" {
+			f.sys["sys/block/nvme0n1/dev"] = &fstest.MapFile{Data: []byte("259:7\n")}
+			return true
+		}
+		return false
+	}
+	err := f.run()
+	f.assertAfterWrite(err, CodeBootEntry)
+	if f.runner.efi.created || f.runner.efi.next {
+		t.Fatalf("boot entry present %v, BootNext set %v; want both removed", f.runner.efi.created, f.runner.efi.next)
+	}
+	if !strings.Contains(err.Error(), "the disk may still be armed") {
+		t.Fatalf("error does not say the disk may still be armed: %v", err)
+	}
+}
+
+func TestDisarmThatCannotRemoveTheBootEntrySaysSo(t *testing.T) {
+	f := newFixture(t)
+	f.statusAnswers = []int{204, 403}
+	f.runner.fail = func(call []string) bool {
+		joined := strings.Join(call, " ")
+		if joined == "efibootmgr -v" && f.runner.efi.next {
+			f.sys["sys/block/nvme0n1/dev"] = &fstest.MapFile{Data: []byte("259:7\n")}
+		}
+		return strings.HasPrefix(joined, "efibootmgr --bootnum") || joined == "efibootmgr --delete-bootnext"
+	}
+	err := f.run()
+	if RefusalCode(err) != CodeWrittenUnreachable || !strings.Contains(err.Error(), "the disk may still be armed and boots next") {
+		t.Fatalf("install returned %v; want written-unreachable saying the disk may still be armed", err)
+	}
+	if !strings.Contains(f.log.String(), "the disk may still be armed and boots next") {
+		t.Fatalf("log does not say the disk may still be armed:\n%s", f.log.String())
 	}
 }

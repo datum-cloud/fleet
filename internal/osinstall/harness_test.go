@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -307,6 +308,12 @@ func (r *fakeRunner) Run(_ context.Context, name string, args ...string) ([]byte
 			r.efi.created = true
 			r.efiCreate = strings.Join(args, " ")
 		}
+		if len(args) == 3 && args[0] == "--bootnum" && args[2] == "--delete-bootnum" && args[1] == "0004" {
+			r.efi.created = false
+		}
+		if len(args) == 1 && args[0] == "--delete-bootnext" {
+			r.efi.next = false
+		}
 		if len(args) > 0 && args[0] == "--bootnext" {
 			if args[1] != "0004" {
 				return nil, &ExitError{Name: name, Code: 1}
@@ -341,7 +348,7 @@ func (r *fakeRunner) efiOutput() string {
 
 // writeCommands are the commands that change a disk, NVRAM or the
 // machine's power.
-var writeCommands = map[string]bool{"sgdisk": true, "dd": true, "efibootmgr --create": true, "efibootmgr --bootnext": true, "poweroff": true}
+var writeCommands = map[string]bool{"sgdisk": true, "dd": true, "efibootmgr --create": true, "efibootmgr --bootnext": true, "efibootmgr --bootnum": true, "efibootmgr --delete-bootnext": true, "poweroff": true}
 
 func (r *fakeRunner) wrote() []string {
 	var out []string
@@ -385,6 +392,8 @@ type fixture struct {
 	runErr        string
 	statusAnswers []int
 	window        *windowModel
+	hangWritten   bool
+	hungPosts     atomic.Int32
 	t             *testing.T
 	endpoint      pki
 	mirror        pki
@@ -483,6 +492,15 @@ func newFixture(t *testing.T) *fixture {
 }
 
 func (f *fixture) serveEndpoint(w http.ResponseWriter, r *http.Request) {
+	if f.hangWritten && r.Method == http.MethodPost {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if status, err := httpsboot.DecodeInstallerStatus(bytes.NewReader(body)); err == nil && status.State == httpsboot.InstallerWritten {
+			f.hungPosts.Add(1)
+			<-r.Context().Done()
+			return
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {

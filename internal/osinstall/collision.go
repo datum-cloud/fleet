@@ -144,31 +144,36 @@ func targetDevices(sys fs.FS, target disk) ([]string, error) {
 // cannot stat, so its 2 counts as clean only once the device node exists
 // and wipefs has read it. Its 8 means signatures that contradict each
 // other.
-func probeSignatures(ctx context.Context, sys fs.FS, run Runner, target disk) error {
+//
+// It returns the filesystem UUIDs blkid -p found, by device.
+func probeSignatures(ctx context.Context, sys fs.FS, run Runner, target disk) ([]probedDevice, error) {
 	devices, err := targetDevices(sys, target)
 	if err != nil {
-		return refuse(CodeSignatureUnreadable, err)
+		return nil, refuse(CodeSignatureUnreadable, err)
 	}
+	var probed []probedDevice
 	for _, name := range devices {
-		if err := probeDevice(ctx, sys, run, name); err != nil {
-			return err
+		values, err := probeDevice(ctx, sys, run, name)
+		if err != nil {
+			return nil, err
 		}
+		probed = append(probed, probedDevice{Name: name, Values: values})
 	}
-	return nil
+	return probed, nil
 }
 
-func probeDevice(ctx context.Context, sys fs.FS, run Runner, name string) error {
+func probeDevice(ctx context.Context, sys fs.FS, run Runner, name string) (map[string]string, error) {
 	dev := "/dev/" + name
 	if _, err := fs.Stat(sys, "dev/"+name); err != nil {
-		return refuse(CodeSignatureUnreadable, fmt.Errorf("%s: %w", dev, err))
+		return nil, refuse(CodeSignatureUnreadable, fmt.Errorf("%s: %w", dev, err))
 	}
 	out, err := run.Run(ctx, "wipefs", "--no-act", "--noheadings", "--output", "TYPE", dev)
 	if err != nil {
-		return refuse(CodeSignatureUnreadable, err)
+		return nil, refuse(CodeSignatureUnreadable, err)
 	}
 	for _, kind := range strings.Fields(string(out)) {
 		if isMemberType(kind) {
-			return memberRefusal(name, kind)
+			return nil, memberRefusal(name, kind)
 		}
 	}
 	out, err = run.Run(ctx, "blkid", "-p", "-o", "export", dev)
@@ -177,24 +182,56 @@ func probeDevice(ctx context.Context, sys fs.FS, run Runner, name string) error 
 	case err == nil:
 		records, err := parseExport(out)
 		if err != nil {
-			return refuse(CodeSignatureUnreadable, err)
+			return nil, refuse(CodeSignatureUnreadable, err)
 		}
 		if len(records) != 1 || len(records[0].Values) == 0 {
-			return refuse(CodeSignatureUnreadable, fmt.Errorf("blkid -p %s exited 0 with %d records", dev, len(records)))
+			return nil, refuse(CodeSignatureUnreadable, fmt.Errorf("blkid -p %s exited 0 with %d records", dev, len(records)))
 		}
 		for _, key := range []string{"TYPE", "SEC_TYPE"} {
 			if kind := records[0].Values[key]; isMemberType(kind) {
-				return memberRefusal(name, kind)
+				return nil, memberRefusal(name, kind)
 			}
 		}
-		return nil
+		return records[0].Values, nil
 	case errors.As(err, &exit) && exit.Code == 2 && len(bytes.TrimSpace(out)) == 0 && strings.TrimSpace(exit.Stderr) == "":
-		return nil
+		return nil, nil
 	case errors.As(err, &exit) && exit.Code == 8:
-		return refuse(CodeSignatureAmbiguous, fmt.Errorf("%s carries signatures that contradict each other: %w", dev, err))
+		return nil, refuse(CodeSignatureAmbiguous, fmt.Errorf("%s carries signatures that contradict each other: %w", dev, err))
 	default:
-		return refuse(CodeSignatureUnreadable, fmt.Errorf("blkid -p %s: %w", dev, err))
+		return nil, refuse(CodeSignatureUnreadable, fmt.Errorf("blkid -p %s: %w", dev, err))
 	}
+}
+
+// checkSharedFilesystems refuses a target whose whole disk or any
+// partition carries a filesystem UUID that a device elsewhere also
+// carries. A btrfs or bcachefs filesystem spanning several devices shows
+// the same UUID on each, as a plain filesystem type; erasing one device
+// breaks the filesystem on the rest.
+func checkSharedFilesystems(target disk, own, others []probedDevice) error {
+	mine := map[string]string{}
+	for _, device := range own {
+		if uuid := strings.ToLower(device.Values["UUID"]); uuid != "" {
+			mine[uuid] = device.Name
+		}
+	}
+	for _, device := range others {
+		if ownedBy(target, device.Name) {
+			if uuid := strings.ToLower(device.Values["UUID"]); uuid != "" {
+				mine[uuid] = device.Name
+			}
+		}
+	}
+	for _, device := range others {
+		if ownedBy(target, device.Name) {
+			continue
+		}
+		uuid := strings.ToLower(device.Values["UUID"])
+		if name, shared := mine[uuid]; shared && uuid != "" {
+			kind := device.Values["TYPE"]
+			return refuse(CodeDiskMember, fmt.Errorf("%s and %s both carry %s filesystem UUID %s; erasing %s would break the filesystem that spans them", name, device.Name, kind, device.Values["UUID"], name))
+		}
+	}
+	return nil
 }
 
 // checkCollisions refuses when any other block device carries an
