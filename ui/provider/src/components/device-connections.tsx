@@ -160,6 +160,8 @@ function StateCell({ row }: { row: ComponentRow }) {
  * components are listed: no state and no peer.
  */
 type Traffic = (component: string) => string | undefined;
+/** The port card says a port reports nothing; a table cell stays empty instead of repeating it on every row. */
+const reported = (words?: string) => words === 'Not reported' ? undefined : words;
 
 function ComponentTable({ rows, cablesDenied, namespace, href, names, highlight, describedBy, traffic }: { rows: ComponentRow[]; cablesDenied: boolean; namespace?: string; href: Href; names: ViewNames; highlight: ComponentHighlight; describedBy: string; traffic?: Traffic }) {
   const serials = rows.some(row => row.serial);
@@ -208,7 +210,7 @@ function ComponentTable({ rows, cablesDenied, namespace, href, names, highlight,
               </>}
               {macs && <TableCell className="inventory-numeric">{row.macNote ? <span data-tone="warning" title={row.macNote}>{row.mac}<span className="inventory-visually-hidden">. Check: {row.macNote}</span></span> : row.mac}</TableCell>}
               {serials && <TableCell className="inventory-numeric">{row.serial}</TableCell>}
-              {traffic && <TableCell>{row.type === 'NetworkPort' && !row.unmatched ? traffic(row.id) : undefined}</TableCell>}
+              {traffic && <TableCell>{row.type === 'NetworkPort' && !row.unmatched ? reported(traffic(row.id)) : undefined}</TableCell>}
               {tags && <TableCell className="inventory-numeric">{row.assetTag}</TableCell>}
             </TableRow>
           ))}
@@ -243,14 +245,20 @@ function DeviceTraffic({ uid, ...props }: DeviceProps & { uid: string }) {
     return recent ? portTraffic(recent, uid, id, now) : 'Loading traffic…';
   };
   const aggregate = query.isSuccess ? deviceHistory(query.data, uid, (props.device.spec.components ?? []).filter(component => component.type === 'NetworkPort').map(component => component.id), now, minutes) : undefined;
+  // One line: the title, how many recorded ports back the chart (the reason
+  // is its tooltip), or why there is no chart, then the range.
+  const status = !aggregate ? errorText ?? 'Loading traffic…' : aggregate.identityUnconfirmed ? 'Device identity unconfirmed' : !aggregate.reporting ? 'Not reported' : undefined;
+  const coverage = aggregate && !status && [`${aggregate.verified} of ${aggregate.recorded} recorded network ports have a verified rate.`,
+    aggregate.reporting > aggregate.verified && `${aggregate.reporting - aggregate.verified} more report counters without one.`].filter(Boolean).join(' ');
   const overview = <section aria-label="Device network traffic" className="inventory-component-panel p-3">
-    <h4>Device network traffic</h4>
-    <div>Time range <FieldSelect aria-label="Time range" value={String(minutes)}
-      options={trafficMinutes.map(value => ({ value: String(value), label: value === 60 ? '1 hour' : value === 120 ? '2 hours' : `${value} minutes` }))}
-      onValueChange={next => { const selected = trafficMinutes.find(value => String(value) === next); if (selected) setMinutes(selected); }} /></div>
-    {!aggregate ? <p>{errorText ?? 'Loading traffic…'}</p> : aggregate.identityUnconfirmed ? <p>Device identity unconfirmed</p> : !aggregate.reporting ? <p>Not reported</p> : <><p>{aggregate.verified} of {aggregate.recorded} network ports verified · {aggregate.verified < aggregate.recorded ? 'Partial coverage' : 'All recorded ports'}</p>
-      {aggregate.reporting > aggregate.verified && <p>Some observed counters have no verified rate.</p>}
-      <PortHistory now={now} samples={aggregate.samples} minutes={minutes} /></>}
+    <div className="inventory-traffic-bar">
+      <h4>Device network traffic</h4>
+      {aggregate && coverage ? <span className="inventory-muted" title={coverage}>{aggregate.verified}/{aggregate.recorded} ports<span className="inventory-visually-hidden">. {coverage}</span></span> : <span className="inventory-muted">{status}</span>}
+      <FieldSelect aria-label="Time range" value={String(minutes)}
+        options={trafficMinutes.map(value => ({ value: String(value), label: value === 60 ? '1 hour' : value === 120 ? '2 hours' : `${value} minutes` }))}
+        onValueChange={next => { const selected = trafficMinutes.find(value => String(value) === next); if (selected) setMinutes(selected); }} />
+    </div>
+    {aggregate && !status && <PortHistory now={now} samples={aggregate.samples} minutes={minutes} />}
   </section>;
   return <ConnectionsView {...props} traffic={traffic} overview={overview} history={query.isSuccess && recent ? id => <DevicePortHistory series={recent} uid={uid} port={id} /> : undefined} />;
 }
