@@ -326,6 +326,8 @@ The site refuses an enrollment in which:
 `httpsInstall` is optional. It is the Device's opt-in to the
 [HTTPS OS install](https-install.md): it names the address the server
 connects from while it installs.
+The install enrolls the boot root in the server's `Boot.Certificates` and
+powers the server off itself, so the enrollment names neither.
 
 The forwarder itself, and whatever network path it uses, belong to the
 environment. This repository ships none.

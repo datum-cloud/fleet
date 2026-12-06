@@ -23,19 +23,22 @@ and what has been tested.
 | Boot endpoint window client (slice B) | Merged. The site uses the endpoint's evidence client |
 | Installer (slice C) | Merged; in the lab it boots over HTTPS, fetches the pinned image from the public mirror and writes the target disk |
 | Lab BMC UEFI mode | Built; its self-tests pass in the UEFI image, and `virt-fw-vars --set-boot-uri` was run on Debian's `OVMF_VARS_4M.fd` |
-| Simulated acceptance (`https-install`) | Passes in CI: the positive install and all six negatives (see [What has run](#what-has-run)) |
+| Worker enrolls the boot root and powers the server off | Built; unit tested with a fake BMC; the lab BMC self-tests cover its AMI owner GUID mode. The simulated acceptance with these steps has not passed in CI yet (see [What has run](#what-has-run)) |
+| Simulated acceptance (`https-install`) | Passed in CI before the worker prepared the server: the positive install and six negatives. Two of those negatives are now part of the positive install |
 | Real hardware | Not run |
 
 ## The sequence
 
-The site runs the install as eight journaled steps. Each step is written to
-the journal before its effect, so a site that restarts mid-step observes the
-step instead of repeating it. A precondition that fails stops the step before
-it sends anything.
+The site runs the install as eight journaled steps, and up to two more that
+prepare the server. Each step is written to the journal before its effect, so
+a site that restarts mid-step observes the step instead of repeating it. A
+precondition that fails stops the step before it sends anything.
 
 | # | Step | Effect |
 | --- | --- | --- |
 | 1 | `install-record` | Reads only. Records the boot settings to restore and the MACs the window will serve |
+| | `install-enroll-root` | Only when `Boot.Certificates` does not hold the boot root. One POST adds it, then a read must show its fingerprint. Nothing is deleted or replaced |
+| | `install-power-off` | Only when the server is powered on. `GracefulShutdown` with a 2-minute wait if the BMC offers it, then `ForceOff`, read back for up to 30 seconds |
 | 2 | `install-window` | Opens the install window at the boot endpoint with a fresh report token, and keeps the endpoint instance that answered in the window record |
 | 3 | `install-arm` | One ETag-guarded PATCH: `Once`, `UefiHttp`, `UEFI`, `HttpBootUri` set to the boot URL. Its journal entry pins the endpoint instance |
 | 4 | `install-power-on` | `Reset On`, read back for up to 10 seconds, then waits for the installer to report `written` and the server to power off |
@@ -47,6 +50,29 @@ it sends anything.
 The server ends powered on, running the installed OS. The evidence also
 names the `BootNext` and `BootOrder` the restore left, as `Boot####` names or
 a digest.
+
+### Preparing the server
+
+The worker prepares the server itself, after `install-record` and before the
+window opens. Both steps are journaled only when they change something, and
+the evidence then lists them first, so it shows that the worker enrolled the
+root or powered the server off.
+
+- **The boot root.** The worker posts the root to the System's
+  `Boot.Certificates` as `{"CertificateString": <PEM>, "CertificateType":
+  "PEM"}`. If the BMC answers 400 with `PropertyMissing` for
+  `#/Oem/Ami/OwnerGuid`, it posts once more with `Oem.Ami.OwnerGuid` set to
+  Fleet's owner GUID, `BD3E4FBD-506A-4E41-9DB1-1E20ED75F321`
+  (`redfish.BootCertificateOwner`). That answer was observed on one BMC, an
+  MSI CX171-S4056 with AMI MegaRAC; the retry has not run against it. No
+  other refusal is retried. A root already present is left alone.
+- **Power.** A powered-on server is powered off, which stops whatever it
+  runs. The install overwrites its disk anyway.
+
+**Neither is undone.** The enrolled root stays in `Boot.Certificates` after
+the install, whatever its outcome, and a server the worker powered off stays
+off after a failure. Remove the root by hand to withdraw firmware's trust in
+the boot endpoint.
 
 Before the arm and before each power on, the worker reads the window again.
 It sends nothing if the window is gone, closed, on another endpoint instance
@@ -70,11 +96,15 @@ reason, when any of these holds:
   data, lists a firmware mode other than `UEFI`, or names other than one
   target disk by serial and one pinned `https` OS download;
 - the image digest is not the installer digest the site is configured with;
-- the server is not powered off;
+- the BMC reports no power state, or the server is powered on and the BMC
+  offers neither `GracefulShutdown` nor `ForceOff`;
 - a boot override or an HTTP boot URI is already pending;
 - the system does not boot in UEFI mode or does not offer `UefiHttp`;
-- Secure Boot is on;
-- the server's `Boot.Certificates` does not hold the boot root;
+- Secure Boot is on. The worker does not turn it off: that takes a boot of
+  its own;
+- the BMC refuses the boot root with a 4xx other than the missing AMI owner
+  GUID, or has no `Boot.Certificates` to post to. Nothing was enrolled;
+  enroll the root by hand;
 - the boot endpoint is unreachable, fails TLS verification, or serves another
   loader;
 - the boot endpoint refuses the window (`MediaWindowRefused`). Its 409 also
@@ -95,6 +125,12 @@ which clears the override only if the settings are still the ones it set. A URI 
 case or an explicit default port still counts as its own. **It never changes
 power.** If the override or the window cannot be shown cleared and closed,
 the `Failed` message says so.
+
+A failure while the worker prepares the server leaves nothing to undo: no
+window is open and nothing is armed. The install fails as unproven when the
+enrollment's answer is lost, when the BMC accepts the root but a read does
+not show it, or when the server cannot be shown powered off. The message says
+which, and that the root may be enrolled or the server off.
 
 The worker fails when:
 
@@ -196,11 +232,9 @@ site:
 }
 ```
 
-Before the first install on a server:
-
-1. Enroll the boot root in the server's `Boot.Certificates`.
-2. Turn Secure Boot off.
-3. Power the server off.
+Before the first install on a server, turn Secure Boot off. The worker
+enrolls the boot root and powers the server off
+[itself](#preparing-the-server).
 
 ### The endpoint client
 
@@ -227,6 +261,14 @@ cover:
 - a refusal before effect for each precondition above, including a stale
   ETag, a 412, a weak ETag, the server powered on before the arm and an
   endpoint with installs off;
+- a server that is powered on and holds no boot root: the worker enrolls the
+  root, with and without the AMI owner GUID retry, powers the server off and
+  installs, and the evidence names both steps;
+- a failed install after both, which leaves the root enrolled and the server
+  off;
+- a BMC that refuses the root or offers no way to power off, a power-off
+  that never shows, an enrollment the read-back does not show, and a
+  restart after the enrollment was journaled;
 - a rerun after a site restart, which ends unproven and undoes, and a late
   fresh start, which is refused as stale;
 - a resume after an endpoint restart, which never re-arms or powers on;
@@ -270,14 +312,13 @@ the site's enrollment, BMC and SSH credentials, install settings and
 evidence token in the cell. The enrollment holds target A's
 `httpsInstall.source` and nothing else, so the site takes the lab BMC's
 endpoint, System and key from the admitted snapshot. `FLEET_HTTPS_INSTALL_NEGATIVES` narrows the
-negatives; it defaults to all six. A failed phase writes the lab's logs to
+negatives; it defaults to all four. A failed phase writes the lab's logs to
 `evidence/https-install`, with long tokens masked in the printed tails.
 
 | Phase | Proves |
 | --- | --- |
-| `install`, `verify` | `Succeeded` only from the report; `firstBoot.rootDiskSerial` is the target; the decoy's digest is unchanged; the override is cleared; two boot PATCHes and two power-ons, no other reset; no window record left |
-| `neg-already-on` | Server On: `Failed` because the server is not powered off; nothing sent |
-| `neg-not-enrolled` | Root not in `Boot.Certificates`: `Failed` because the certificates do not hold the boot root; nothing sent |
+| `unprepared` | Sets up the server nobody prepared: target A powered on, no certificate in `Boot.Certificates`, and a BMC that refuses a certificate without an AMI owner GUID |
+| `install`, `verify` | `Succeeded` only from the report; `firstBoot.rootDiskSerial` is the target; the decoy's digest is unchanged; the override is cleared; no window record left. The BMC audit shows one refused enrollment then one with the owner GUID, and one `ForceOff` then two power-ons; the evidence begins with `install-enroll-root` and `install-power-off`; the root is in `Boot.Certificates` afterwards |
 | `neg-firmware-trust` | BMC lists the root but the firmware is not given it: the endpoint serves no loader, and the install fails when the 20-minute fetch window expires with its config not received; both disks unchanged |
 | `neg-wrong-uuid` | Guest SMBIOS UUID differs: `Failed` with the installer's `system-uuid-mismatch`; both disks unchanged |
 | `neg-endpoint-restart` | Endpoint restarted once the installer has posted `started`: `Failed` because the endpoint lost the window |
@@ -287,7 +328,7 @@ Before installation, preflight checks the runtime tools and runs the disk probe 
 
 Each negative must fail for its own cause: the phase checks the worker's failure message, not only `Failed`, since about fifteen refusals share the `TargetUnsupported` reason. In the two restart negatives the installer keeps running after the site fails the install, so it writes the target, has `written` refused, disarms the disk and halts. The lab does not power the target off until it has settled on its own, then requires the target disk's digest to have changed and a Debian root to be readable on it. It reads that root with `debugfs` and requires both `/etc/fleet/report.json` and the first-boot report unit link to be absent. Only an explicit missing-path response proves absence; copy failures, read errors and ambiguous output fail the check. The decoy must be unchanged and the override cleared. The endpoint must log exactly one target request after the fault: the refused `written` status, logged as `other`. Any further request, including a refused report logged as `other`, fails the check. The restart negatives do not assert window closure from the site's store, because restarting the site empties that store.
 
-Before each negative, target A is powered off and its disk is emptied again, so every negative starts from the same blank target as the positive install. Otherwise firmware would boot the installed OS, which writes its own disk. A negative counts only the BMC requests made between its fault and the install's end.
+Before each negative, target A is powered off and its disk is emptied again, so every negative starts from the same blank target as the positive install. The root the positive install enrolled is still there, so a negative in which the worker enrolls a certificate or powers the server off fails. Otherwise firmware would boot the installed OS, which writes its own disk. A negative counts only the BMC requests made between its fault and the install's end.
 
 The lab pieces:
 
@@ -336,14 +377,17 @@ step can forge one. The endpoint's unit tests own that case.
 
 ### What has run
 
-The mode passes in CI (`multiplane-acceptance.yml`, `mode=https-install`).
-The positive install reaches `Succeeded` from the first-boot report. Each
-negative fails with its own message:
+The mode passed in CI (`multiplane-acceptance.yml`, `mode=https-install`)
+when a person enrolled the root and powered the server off first. It has not
+passed since the worker took over those two steps: that run starts from a
+powered-on target with no root enrolled and a BMC that wants the AMI owner
+GUID. The lab BMC offers `ForceOff` and no `GracefulShutdown`, so the lab
+never runs the graceful path. In the earlier runs the positive install
+reached `Succeeded` from the first-boot report, and each negative below
+failed with its own message:
 
 | Negative | Message | Target disk |
 | --- | --- | --- |
-| `neg-already-on` | the server is not powered off | unchanged |
-| `neg-not-enrolled` | the firmware boot certificates do not hold the boot root | unchanged |
 | `neg-wrong-uuid` | the installer failed before writing the disk: `system-uuid-mismatch` | unchanged |
 | `neg-firmware-trust` | the fetch window ended with no installer running: its config was not received | unchanged; no loader served; failed 20 to 25 minutes after admission |
 | `neg-endpoint-restart` | the boot endpoint restarted or lost the install window; the outcome is unknown | **written**, then disarmed |

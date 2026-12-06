@@ -142,7 +142,7 @@ the operation's `status`, which a status writer could change. Evidence of
 `{}` fails for lack of `firstBoot`, and evidence of `null` is refused for
 every kind that records evidence.
 
-The evidence also keeps its existing bounds: at most 8 steps, no
+The evidence also keeps its existing bounds: at most 10 steps, no
 `installerVerifiedBootstrap`, 4 KiB in all, no unknown field. No CRD changes:
 the status `evidence` field already preserves unknown fields.
 

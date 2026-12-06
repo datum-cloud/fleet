@@ -99,6 +99,15 @@ type diagBMC struct {
 	// beforePatch and afterPatch run under the lock around each accepted
 	// or refused Boot PATCH, to inject another actor's writes.
 	beforePatch, afterPatch func(d *diagBMC, enabled string)
+	// resetTypes, when set, replaces the reset types the System offers.
+	resetTypes []string
+	// requireOwner refuses a certificate POST without Oem.Ami.OwnerGuid, as
+	// an AMI MegaRAC BMC does. rejectEnroll answers every POST with it.
+	// onEnroll runs after a POST the BMC applied, before it answers.
+	requireOwner bool
+	rejectEnroll int
+	onEnroll     func()
+	enrollments  []map[string]any
 }
 
 // set changes the boot settings as another actor or the firmware would,
@@ -177,6 +186,8 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if !d.noOff {
 				d.lab.power = "Off"
 			}
+		case "ForceOff":
+			d.lab.power = "Off"
 		case "On":
 			d.lab.power = "On"
 		}
@@ -194,6 +205,37 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		w.WriteHeader(http.StatusAccepted)
+		return
+	case r.Method == http.MethodPost && p == path+"/Boot/Certificates":
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		d.mu.Lock()
+		d.enrollments = append(d.enrollments, body)
+		oem, _ := body["Oem"].(map[string]any)
+		ami, _ := oem["Ami"].(map[string]any)
+		owner, _ := ami["OwnerGuid"].(string)
+		posted, _ := body["CertificateString"].(string)
+		switch {
+		case d.rejectEnroll != 0:
+			d.mu.Unlock()
+			w.WriteHeader(d.rejectEnroll)
+		case d.requireOwner && owner == "":
+			d.mu.Unlock()
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "Base.1.12.GeneralError", "message": "A general error has occurred.",
+				"@Message.ExtendedInfo": []any{map[string]any{"MessageId": "Base.1.12.PropertyMissing", "MessageArgs": []string{"#/Oem/Ami/OwnerGuid"}}}}})
+		case strings.TrimSpace(posted) != strings.TrimSpace(d.rootPEM) || body["CertificateType"] != "PEM":
+			d.mu.Unlock()
+			w.WriteHeader(http.StatusBadRequest)
+		default:
+			d.certificate = true
+			after := d.onEnroll
+			d.mu.Unlock()
+			if after != nil {
+				after()
+			}
+			w.WriteHeader(http.StatusCreated)
+		}
 		return
 	case r.Method == http.MethodGet && p == path+"/Boot/Certificates":
 		var members []any
@@ -230,8 +272,12 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if d.secureBoot != nil {
 			doc["SecureBoot"] = map[string]string{"@odata.id": path + "/SecureBoot"}
 		}
+		offered := []string{"On", "GracefulShutdown"}
+		if d.resetTypes != nil {
+			offered = d.resetTypes
+		}
 		d.mu.Unlock()
-		doc["Actions"] = map[string]any{"#ComputerSystem.Reset": map[string]any{"target": path + "/Actions/ComputerSystem.Reset", "ResetType@Redfish.AllowableValues": []string{"On", "GracefulShutdown"}}}
+		doc["Actions"] = map[string]any{"#ComputerSystem.Reset": map[string]any{"target": path + "/Actions/ComputerSystem.Reset", "ResetType@Redfish.AllowableValues": offered}}
 		json.NewEncoder(w).Encode(doc)
 		return
 	}

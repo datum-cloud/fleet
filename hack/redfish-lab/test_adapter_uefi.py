@@ -171,6 +171,35 @@ class UEFITest(unittest.TestCase):
         self.assertEqual(self.app.get(collection, headers=AUTH).json['Members'], [])
         self.assertEqual(self.app.get(member, headers=AUTH).status_code, 404)
 
+    def test_5b_trust_store_post_with_an_ami_owner_guid(self):
+        collection = SYSTEM + '/Boot/Certificates'
+        standard = {'CertificateString': ROOT, 'CertificateType': 'PEM'}
+        owned = dict(standard, Oem={'Ami': {'OwnerGuid': 'BD3E4FBD-506A-4E41-9DB1-1E20ED75F321'}})
+        for bad in ({'Ami': {}}, {'Ami': {'OwnerGuid': 'not-a-guid'}}, {'Ami': {'OwnerGuid': 7}}, {'Other': {}}, {'Ami': {'OwnerGuid': owned['Oem']['Ami']['OwnerGuid'], 'Extra': 1}}, 'x'):
+            self.assertEqual(self.app.post(collection, headers=AUTH, json=dict(standard, Oem=bad)).status_code, 400, bad)
+        # A BMC that takes the standard body also takes one with an owner.
+        r = self.app.post(collection, headers=AUTH, json=owned)
+        self.assertEqual((r.status_code, self.audit()[-1]['effect']), (201, 'added:owner-guid'))
+        self.assertEqual(self.app.delete(r.headers['Location'], headers=AUTH).status_code, 204)
+        # Under the fault, as on an AMI MegaRAC BMC, the standard body is
+        # refused with PropertyMissing for the owner and nothing is enrolled.
+        adapter.fault_cli(['require-owner-guid', 'System-1'])
+        r = self.app.post(collection, headers=AUTH, json=standard)
+        info = r.json['error']['@Message.ExtendedInfo'][0]
+        self.assertEqual((r.status_code, info['MessageId'], info['MessageArgs']), (400, 'Base.1.12.PropertyMissing', ['#/Oem/Ami/OwnerGuid']))
+        self.assertEqual(self.audit()[-1]['effect'], 'refused:owner-guid-missing')
+        self.assertEqual(self.app.get(collection, headers=AUTH).json['Members'], [])
+        r = self.app.post(collection, headers=AUTH, json=owned)
+        self.assertEqual(r.status_code, 201)
+        doc = self.app.get(r.headers['Location'], headers=AUTH).json
+        self.assertEqual(hashlib.sha256(ssl.PEM_cert_to_DER_cert(doc['CertificateString'])).hexdigest(), ROOT_SHA256)
+        # The fault holds until cleared.
+        self.assertEqual(self.app.post(collection, headers=AUTH, json=standard).status_code, 400)
+        self.assertEqual(self.app.delete(r.headers['Location'], headers=AUTH).status_code, 204)
+        adapter.fault_cli(['clear'])
+        self.assertEqual(self.app.post(collection, headers=AUTH, json=standard).status_code, 201)
+        self.assertEqual(self.app.delete(self.app.get(collection, headers=AUTH).json['Members'][0]['@odata.id'], headers=AUTH).status_code, 204)
+
     def test_6_uefi_http_once_boots_the_uri_with_the_trust_store_then_is_consumed(self):
         member = self.enroll()
         self.arm()

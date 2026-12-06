@@ -39,7 +39,10 @@ and the adapter serves what a UEFI HTTPS boot needs from a BMC:
     PATCH must name in If-Match (missing: 428, stale: 412);
   * Boot.Certificates, the HTTPS boot trust store, with GET, POST (one PEM
     certificate) and DELETE, passed to the firmware as an EFI signature list
-    on fw_cfg etc/edk2/https/cacerts when a UefiHttp Once boot starts;
+    on fw_cfg etc/edk2/https/cacerts when a UefiHttp Once boot starts. A
+    POST may name an owner in Oem.Ami.OwnerGuid, and under the lab fault
+    require-owner-guid it must, as an AMI MegaRAC BMC demands: without one
+    the BMC answers 400 Base.1.12.PropertyMissing for #/Oem/Ami/OwnerGuid;
   * a read-only SecureBoot resource, Disabled unless a lab fault says Enabled;
   * a UefiHttp Once power-on writes the URI into the target's VARS as a
     one-time boot entry (virt-fw-vars --set-boot-uri, BootNext) and is then
@@ -678,6 +681,17 @@ def fetch(url, path):
     return n
 
 
+def owner_guid(body):
+    """The Oem.Ami.OwnerGuid a certificate POST names, None when it names no
+    Oem, or ValueError for any other Oem content."""
+    if 'Oem' not in body:
+        return None
+    oem = body['Oem']
+    if not isinstance(oem, dict) or set(oem) != {'Ami'} or not isinstance(oem['Ami'], dict) or set(oem['Ami']) != {'OwnerGuid'} or not isinstance(oem['Ami']['OwnerGuid'], str):
+        raise ValueError('Oem holds only Ami.OwnerGuid')
+    return str(uuid.UUID(oem['Ami']['OwnerGuid']))
+
+
 def error(status, message):
     return {'error': {'code': 'Base.1.0.GeneralError', 'message': message}}, status
 
@@ -929,12 +943,19 @@ def create_app(targets, state, credentials, boot_ip):
             if request.method != 'POST':
                 return error(405, 'method not allowed')
             body = request.get_json(force=True, silent=True)
-            if not isinstance(body, dict) or set(body) - {'CertificateString', 'CertificateType'} or body.get('CertificateType', 'PEM') != 'PEM':
+            if not isinstance(body, dict) or set(body) - {'CertificateString', 'CertificateType', 'Oem'} or body.get('CertificateType', 'PEM') != 'PEM':
                 return error(400, 'a PEM CertificateString is required')
             try:
                 der = one_pem_certificate(body.get('CertificateString'))
+                owner = owner_guid(body)
             except ValueError:
-                return error(400, 'a PEM CertificateString is required')
+                return error(400, 'a PEM CertificateString and, if any, an Oem.Ami.OwnerGuid are required')
+            if owner is None and sid in faults.read().get('requireOwnerGUID', []):
+                request_context.detail = {'certificateSHA256': hashlib.sha256(der).hexdigest(), 'effect': 'refused:owner-guid-missing'}
+                return {'error': {'code': 'Base.1.12.GeneralError', 'message': 'A general error has occurred. See ExtendedInfo for more information.',
+                                  '@Message.ExtendedInfo': [{'@odata.type': '#Message.v1_1_1.Message', 'MessageId': 'Base.1.12.PropertyMissing',
+                                                             'Message': 'The property #/Oem/Ami/OwnerGuid is a required property and must be included in the request.',
+                                                             'MessageArgs': ['#/Oem/Ami/OwnerGuid'], 'Severity': 'Warning'}]}}, 400
             with LOCK:
                 if len(store['members']) >= BOOT_CERTIFICATE_LIMIT:
                     return error(400, 'the boot trust store is full')
@@ -942,7 +963,7 @@ def create_app(targets, state, credentials, boot_ip):
                 store['next'] += 1
                 store['members'][cid] = ssl.DER_cert_to_PEM_cert(der)
                 lab.save_certificates()
-            request_context.detail = {'certificateSHA256': hashlib.sha256(der).hexdigest(), 'effect': 'added'}
+            request_context.detail = {'certificateSHA256': hashlib.sha256(der).hexdigest(), 'effect': 'added:owner-guid' if owner else 'added'}
             return certificate(sid, cid), 201, {'Location': base + '/' + cid}
         if member not in store['members']:
             return error(404, 'no such certificate')
@@ -1163,6 +1184,8 @@ def fault_cli(args):
         faults.update(lambda v: v.setdefault('hideResetTime', []).append(args[1]))
     elif args[:1] == ['secure-boot'] and len(args) == 2:
         faults.update(lambda v: v.setdefault('secureBoot', []).append(args[1]))
+    elif args[:1] == ['require-owner-guid'] and len(args) == 2:
+        faults.update(lambda v: v.setdefault('requireOwnerGUID', []).append(args[1]))
     elif args[:1] == ['withhold-cacerts'] and len(args) == 2:
         faults.update(lambda v: v.setdefault('withholdCACerts', []).append({'system': args[1]}))
     elif args[:1] == ['smbios-uuid'] and len(args) == 3:
@@ -1174,7 +1197,7 @@ def fault_cli(args):
     else:
         raise SystemExit('usage: fault drop-response SYSTEM RESETTYPE SECONDS [SKIP] | drop-request SYSTEM RESETTYPE SECONDS [SKIP]'
                          ' | swap-identity SYSTEM UUID | hide-reset-time SYSTEM | drop-eject SYSTEM DEVICE SECONDS | corrupt-config SYSTEM | add-download SYSTEM'
-                         ' | reject-auth COUNT | hide-reset TYPE | secure-boot SYSTEM | withhold-cacerts SYSTEM | smbios-uuid SYSTEM UUID | clear | show')
+                         ' | reject-auth COUNT | hide-reset TYPE | secure-boot SYSTEM | require-owner-guid SYSTEM | withhold-cacerts SYSTEM | smbios-uuid SYSTEM UUID | clear | show')
     print(json.dumps(faults.read(), sort_keys=True))
 
 

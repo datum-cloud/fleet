@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -334,6 +335,81 @@ func (c *Client) BootCertificates(ctx context.Context, sys System) ([]BootCertif
 		out = append(out, BootCertificate{ID: clipID(doc.ID), SHA256: hex.EncodeToString(sum[:])})
 	}
 	return out, nil
+}
+
+// BootCertificateOwner is the UEFI signature owner GUID Fleet sends when a
+// BMC will not enroll a boot certificate without one. It names Fleet as the
+// agent that enrolled the certificate and is the same on every server, so an
+// operator can tell Fleet's entry from a vendor's. It was generated once for
+// this purpose and must not change.
+const BootCertificateOwner = "BD3E4FBD-506A-4E41-9DB1-1E20ED75F321"
+
+// EnrollBootCertificate adds one PEM certificate to the System's
+// Boot.Certificates with a POST of the standard body. A BMC that answers
+// HTTP 400 PropertyMissing for Oem/Ami/OwnerGuid, as AMI MegaRAC does, is
+// sent the same body once more with BootCertificateOwner; owner reports
+// that. No other answer is retried, and no certificate is replaced or
+// deleted. The caller reads the collection back.
+func (c *Client) EnrollBootCertificate(ctx context.Context, sys System, certificate string) (owner bool, err error) {
+	certificate = strings.TrimSpace(certificate)
+	block, rest := pem.Decode([]byte(certificate))
+	if block == nil || block.Type != "CERTIFICATE" || strings.TrimSpace(string(rest)) != "" {
+		return false, errors.New("redfish: a boot certificate is one PEM certificate")
+	}
+	if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+		return false, errors.New("redfish: boot certificate does not parse")
+	}
+	api, err := c.connect(ctx)
+	if err != nil {
+		return false, err
+	}
+	settings, err := readBoot(api, sys)
+	if err != nil {
+		return false, err
+	}
+	if settings.certificates == "" {
+		return false, fmt.Errorf("%w: Boot.Certificates", ErrUnsupported)
+	}
+	body := map[string]any{"CertificateString": certificate + "\n", "CertificateType": "PEM"}
+	resp, err := api.Post(settings.certificates, body)
+	schemas.DeferredCleanupHTTPResponse(resp)
+	if ownerRequired(err) {
+		owner = true
+		body["Oem"] = map[string]any{"Ami": map[string]string{"OwnerGuid": BootCertificateOwner}}
+		resp, err = api.Post(settings.certificates, body)
+		schemas.DeferredCleanupHTTPResponse(resp)
+	}
+	return owner, classify(err)
+}
+
+// ownerRequired reports the one refusal EnrollBootCertificate answers with
+// its owner GUID: HTTP 400 whose error names PropertyMissing for
+// Oem/Ami/OwnerGuid.
+func ownerRequired(err error) bool {
+	var refused *schemas.Error
+	if !errors.As(err, &refused) || refused.HTTPReturnedStatusCode != http.StatusBadRequest {
+		return false
+	}
+	missing := func(id, text string, pointers ...string) bool {
+		if !strings.HasSuffix(id, ".PropertyMissing") {
+			return false
+		}
+		for _, pointer := range append(pointers, text) {
+			if strings.Contains(pointer, "Oem/Ami/OwnerGuid") {
+				return true
+			}
+		}
+		return false
+	}
+	if missing(refused.Code, refused.Message) {
+		return true
+	}
+	for _, info := range refused.ExtendedInfos {
+		if missing(info.MessageID, info.Message, append(append([]string(nil), info.MessageArgs...), info.RelatedProperties...)...) {
+			return true
+		}
+	}
+	return false
 }
 
 func clipID(id string) string {

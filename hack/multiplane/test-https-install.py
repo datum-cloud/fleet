@@ -56,7 +56,30 @@ for label in steps.NEGATIVES:
                     'the operation\'s deadline passed'):
         check('%s rejects %r' % (label, message), steps.cause_problem(label, dict(good(label), message=message)) is not None)
 
-check('neg-already-on rejects StepFailed', steps.cause_problem('neg-already-on', dict(good('neg-already-on'), reason='StepFailed')) is not None)
+check('neg-wrong-uuid rejects TargetUnsupported', steps.cause_problem('neg-wrong-uuid', dict(good('neg-wrong-uuid'), reason='TargetUnsupported')) is not None)
+check('the worker no longer refuses a powered-on or unenrolled server', 'neg-already-on' not in steps.STEPS and 'neg-not-enrolled' not in steps.STEPS)
+
+
+def effects(certificates, kinds):
+    """BMC audit entries for the worker's certificate POSTs and resets."""
+    base = '/redfish/v1/Systems/' + steps.SYSTEM
+    return ([{'method': 'POST', 'path': base + '/Boot/Certificates', 'effect': e} for e in certificates]
+            + [{'method': 'POST', 'path': base + '/Actions/ComputerSystem.Reset', 'resetType': k} for k in kinds])
+
+
+PREPARED = steps.PREPARE_STEPS + ['install-window']
+AMI = ['refused:owner-guid-missing', 'added:owner-guid']
+check('a prepared install passes', steps.prepare_problems(PREPARED, effects(AMI, ['ForceOff', 'On', 'On'])) == [])
+for name, evidence, certificates, kinds in (
+        ('evidence without the enrollment', PREPARED[1:], AMI, ['ForceOff', 'On', 'On']),
+        ('evidence without the power-off', PREPARED[:1] + PREPARED[2:], AMI, ['ForceOff', 'On', 'On']),
+        ('no enrollment', PREPARED, [], ['ForceOff', 'On', 'On']),
+        ('an enrollment without the owner GUID retry', PREPARED, ['added'], ['ForceOff', 'On', 'On']),
+        ('a second retry', PREPARED, AMI[:1] + AMI, ['ForceOff', 'On', 'On']),
+        ('no power-off', PREPARED, AMI, ['On', 'On']),
+        ('a power-off after power-on', PREPARED, AMI, ['On', 'ForceOff', 'On']),
+        ('a second power-off', PREPARED, AMI, ['ForceOff', 'On', 'On', 'ForceOff'])):
+    check('a prepared install rejects ' + name, steps.prepare_problems(evidence, effects(certificates, kinds)) != [])
 check('neg-wrong-uuid rejects the unreadable UUID code',
       steps.cause_problem('neg-wrong-uuid', dict(good('neg-wrong-uuid'), message='the installer failed before writing the disk: system-uuid-unreadable')) is not None)
 
