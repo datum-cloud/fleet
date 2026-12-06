@@ -271,6 +271,8 @@ negatives; it defaults to all six. A failed phase writes the lab's logs to
 | `neg-site-restart` | Site container restarted after power-on, its store empty: never `Succeeded`, one arm. The lab stops the container alone, since its Pod also holds the target VM and the endpoint |
 | `neg-endpoint-restart` | Endpoint restarted after power-on: `Failed` |
 
+Before each negative, target A is powered off and its disk is emptied again, so every negative starts from the same blank target as the positive install. Otherwise firmware would boot the installed OS, which writes its own disk. A negative counts only the BMC requests made between its fault and the install's end.
+
 The lab pieces:
 
 - **BMC.** The [lab BMC](redfish-lab.md) with `FLEET_LAB_FIRMWARE=uefi`

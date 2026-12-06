@@ -79,6 +79,7 @@ bash hack/https-install-lab/diagnose.sh "$state" https-install-positive >/dev/nu
 negatives=${FLEET_HTTPS_INSTALL_NEGATIVES:-neg-already-on neg-not-enrolled neg-firmware-trust neg-wrong-uuid neg-site-restart neg-endpoint-restart}
 for negative in $negatives; do
   ph "https-install-baseline-$negative" 600 python3 hack/multiplane/https_install_steps.py baseline "$state"
+  ph "https-install-blank-$negative" 300 bash hack/https-install-lab/prepare-disks.sh "$state" blank-target
   hi "$negative" 4800
 done
 bash hack/https-install-lab/endpoint.sh stop "$state"
