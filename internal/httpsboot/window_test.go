@@ -1,0 +1,1083 @@
+package httpsboot
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+var (
+	installBoot   = netip.MustParseAddr("192.0.2.152")
+	installSource = netip.MustParseAddr("192.0.2.22")
+	otherSource   = netip.MustParseAddr("192.0.2.23")
+	workerSource  = netip.MustParseAddr("198.51.100.9")
+	installMACs   = []string{"02:00:00:00:00:01", "02:00:00:00:00:02"}
+	kernelBytes   = []byte("synthetic installer kernel")
+	initrdBytes   = bytes.Repeat([]byte("synthetic installer initrd "), 64)
+	capabilityURL = regexp.MustCompile(`/boot/v1/w/([0-9a-f]{64})/vmlinuz`)
+)
+
+type clock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *clock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.now }
+
+func (c *clock) Advance(d time.Duration) { c.mu.Lock(); c.now = c.now.Add(d); c.mu.Unlock() }
+
+type eventLog struct {
+	mu   sync.Mutex
+	list []string
+}
+
+func (e *eventLog) add(v any) {
+	data, _ := json.Marshal(v)
+	e.mu.Lock()
+	e.list = append(e.list, string(data))
+	e.mu.Unlock()
+}
+
+func (e *eventLog) String() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return strings.Join(e.list, "\n")
+}
+
+func sha256Hex(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
+
+// writeInstaller writes fixture installer files and returns the directory
+// and the SHA256SUMS digest.
+func writeInstaller(t *testing.T, kernel, initrd []byte, sums string) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, InstallerKernelFile), kernel, 0o600)
+	os.WriteFile(filepath.Join(dir, InstallerInitrdFile), initrd, 0o600)
+	if sums == "" {
+		sums = sha256Hex(kernel) + "  " + InstallerKernelFile + "\n" + sha256Hex(initrd) + "  " + InstallerInitrdFile + "\n"
+	}
+	os.WriteFile(filepath.Join(dir, InstallerSumsFile), []byte(sums), 0o600)
+	return dir, "sha256:" + sha256Hex([]byte(sums))
+}
+
+func TestLoadInstaller(t *testing.T) {
+	dir, digest := writeInstaller(t, kernelBytes, initrdBytes, "")
+	installer, err := LoadInstaller(dir, digest)
+	if err != nil || !bytes.Equal(contents(t, installer.Kernel), kernelBytes) || !bytes.Equal(contents(t, installer.Initrd), initrdBytes) || installer.Digest != digest {
+		t.Fatalf("a matching installer was refused: %v", err)
+	}
+	installer.Close()
+	big, _ := writeInstaller(t, kernelBytes, initrdBytes, "")
+	os.Truncate(filepath.Join(big, InstallerKernelFile), MaxInstallerKernelBytes+1)
+	bigSums := sha256Hex(bytes.Repeat([]byte{0}, int(MaxInstallerKernelBytes+1))) + "  " + InstallerKernelFile + "\n" + sha256Hex(initrdBytes) + "  " + InstallerInitrdFile + "\n"
+	os.WriteFile(filepath.Join(big, InstallerSumsFile), []byte(bigSums), 0o600)
+	if _, err := LoadInstaller(big, "sha256:"+sha256Hex([]byte(bigSums))); err == nil || !strings.Contains(err.Error(), "1 to 67108864 bytes") {
+		t.Fatalf("loaded a kernel over its size bound: %v", err)
+	}
+	if _, err := LoadInstaller(dir, "sha256:"+strings.Repeat("0", 64)); err == nil {
+		t.Fatal("loaded an installer whose SHA256SUMS has another digest")
+	}
+	tampered, tamperedDigest := writeInstaller(t, kernelBytes, initrdBytes, "")
+	os.WriteFile(filepath.Join(tampered, InstallerInitrdFile), []byte("other initrd"), 0o600)
+	if _, err := LoadInstaller(tampered, tamperedDigest); err == nil {
+		t.Fatal("loaded an initrd that does not match SHA256SUMS")
+	}
+	good := sha256Hex(kernelBytes) + "  " + InstallerKernelFile + "\n" + sha256Hex(initrdBytes) + "  " + InstallerInitrdFile + "\n"
+	for name, sums := range map[string]string{
+		"extra file":     good + sha256Hex(nil) + "  other\n",
+		"missing initrd": sha256Hex(kernelBytes) + "  " + InstallerKernelFile + "\n",
+		"duplicate":      good + sha256Hex(kernelBytes) + "  " + InstallerKernelFile + "\n",
+		"malformed":      strings.ToUpper(good),
+		"path":           sha256Hex(kernelBytes) + "  ../" + InstallerKernelFile + "\n" + sha256Hex(initrdBytes) + "  " + InstallerInitrdFile + "\n",
+	} {
+		dir, digest := writeInstaller(t, kernelBytes, initrdBytes, sums)
+		if _, err := LoadInstaller(dir, digest); err == nil {
+			t.Errorf("%s: loaded", name)
+		}
+	}
+	missing, missingDigest := writeInstaller(t, kernelBytes, initrdBytes, "")
+	os.Remove(filepath.Join(missing, InstallerKernelFile))
+	if _, err := LoadInstaller(missing, missingDigest); err == nil {
+		t.Fatal("loaded without a kernel")
+	}
+}
+
+type installFixture struct {
+	t        *testing.T
+	server   *Server
+	clock    *clock
+	root     string
+	digest   string
+	boot     http.Handler
+	evidence http.Handler
+	public   http.Handler
+	events   *eventLog
+	logs     *eventLog
+	dir      string
+}
+
+func contents(t *testing.T, file *InstallerFile) []byte {
+	t.Helper()
+	reader, err := file.reader()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := io.ReadAll(reader)
+	return data
+}
+
+func newInstallFixture(t *testing.T, options ...func(*InstallOptions)) *installFixture {
+	t.Helper()
+	dir, digest := writeInstaller(t, kernelBytes, initrdBytes, "")
+	installer, err := LoadInstaller(dir, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(installer.Close)
+	f := &installFixture{t: t, dir: dir, clock: &clock{now: time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)}, root: contractRoot(t), digest: digest, events: &eventLog{}, logs: &eventLog{}}
+	install := InstallOptions{BootAddress: installBoot, RootPEM: []byte(f.root), Installer: installer, MaxWindows: DefaultMaxWindows, Event: func(e map[string]string) { f.events.add(e) }}
+	for _, option := range options {
+		option(&install)
+	}
+	f.server, err = NewServer(loader, loaderDigest, []netip.Addr{installSource, otherSource}, f.clock.Now, func(d Delivery) { f.logs.add(d) }, WithInstalls(install))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.boot = f.server.BootHandler()
+	if f.evidence, err = f.server.EvidenceHandler([]byte(token)); err != nil {
+		t.Fatal(err)
+	}
+	if f.public, err = f.server.PublicHandler(f.evidence, []netip.Addr{workerSource}); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// request is a window request for operation from source for device.
+func (f *installFixture) request(operation, device string, source netip.Addr, macs ...string) OpenRequest {
+	f.t.Helper()
+	key := WindowKey(operation)
+	now := f.clock.Now()
+	return OpenRequest{Device: device, Operation: operation, Fence: 7, Source: source.String(), MACs: macs, InstallerDigest: f.digest,
+		FetchExpires: now.Add(InstallFetchWindow), ReportExpires: now.Add(time.Hour),
+		Config: InstallConfig{Version: InstallConfigVersion, Operation: key, SystemUUID: "f4ae43d8-9887-01df-d311-debf4ad6466b",
+			TargetDisk: TargetDiskConfig{Serial: "S5XXNA0R123456", MinBytes: DefaultMinDiskBytes},
+			Image:      ImageConfig{URL: "https://cloud.debian.org/images/cloud/bookworm/20260101-0000/debian-12-generic-amd64-20260101-0000.raw", Digest: contractDigest},
+			Report:     ReportConfig{URL: ReportURL(installBoot, key), Token: reportToken(operation)}, TrustPEM: f.root}}
+}
+
+func reportToken(operation string) string { return sha256Hex([]byte("token " + operation)) }
+
+func (f *installFixture) defaultRequest() OpenRequest {
+	return f.request(contractOp, "default/server-example", installSource, installMACs...)
+}
+
+type response struct {
+	code int
+	body string
+}
+
+func call(handler http.Handler, method, target string, from netip.Addr, body []byte, bearer bool) response {
+	var reader *bytes.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	} else {
+		reader = bytes.NewReader(nil)
+	}
+	request := httptest.NewRequest(method, target, reader)
+	request.RemoteAddr = from.String() + ":40000"
+	if bearer {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	return response{code: recorder.Code, body: recorder.Body.String()}
+}
+
+func (f *installFixture) open(request OpenRequest) response {
+	data, _ := json.Marshal(request)
+	return call(f.evidence, http.MethodPut, EvidenceWindowPath(WindowKey(request.Operation)), workerSource, data, true)
+}
+
+func (f *installFixture) status(key string) (WindowStatus, int) {
+	got := call(f.evidence, http.MethodGet, EvidenceWindowPath(key), workerSource, nil, true)
+	if got.code != http.StatusOK {
+		return WindowStatus{}, got.code
+	}
+	status, err := DecodeWindowStatus(strings.NewReader(got.body))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return status, got.code
+}
+
+func (f *installFixture) close(key string) int {
+	return call(f.evidence, http.MethodPost, EvidenceWindowClosePath(key), workerSource, nil, true).code
+}
+
+// capability reads the capability from the next script served to source.
+func (f *installFixture) capability(source netip.Addr, mac string) string {
+	f.t.Helper()
+	got := call(f.boot, http.MethodGet, NextPath(mac), source, nil, false)
+	match := capabilityURL.FindStringSubmatch(got.body)
+	if got.code != http.StatusOK || match == nil {
+		f.t.Fatalf("no next script: %d %q", got.code, got.body)
+	}
+	return match[1]
+}
+
+func (f *installFixture) report(key string, from netip.Addr, report InstallReport) response {
+	data, _ := json.Marshal(report)
+	return call(f.boot, http.MethodPost, ReportPath(key), from, data, false)
+}
+
+func (f *installFixture) routes() map[string]int {
+	routes := map[string]int{}
+	for _, d := range f.server.Snapshot().Deliveries {
+		routes[d.Route]++
+	}
+	return routes
+}
+
+func installReport(operation string) InstallReport {
+	return InstallReport{Token: reportToken(operation), SystemUUID: "f4ae43d8-9887-01df-d311-debf4ad6466b", RootDiskSerial: "S5XXNA0R123456",
+		ImageDigest: contractDigest, BootMode: BootModeUEFI, BootID: "0b5a6c1e-2f3d-4e5f-8a9b-0c1d2e3f4a5b"}
+}
+
+func TestInstallWindowLifecycle(t *testing.T) {
+	f := newInstallFixture(t)
+	request := f.defaultRequest()
+	key := WindowKey(request.Operation)
+	opened := f.open(request)
+	if opened.code != http.StatusOK {
+		t.Fatalf("open: %d %s", opened.code, opened.body)
+	}
+	status, _ := f.status(key)
+	if status.Instance != f.server.Instance() || status.Operation != request.Operation || status.Fence != 7 || !status.FetchOpen || !status.ReportOpen || status.Closed {
+		t.Fatalf("status after open %+v", status)
+	}
+
+	script := call(f.boot, http.MethodGet, NextPath(installMACs[1]), installSource, nil, false)
+	capability := capabilityURL.FindStringSubmatch(script.body)
+	if script.code != http.StatusOK || capability == nil || script.body != string(NextScript(installBoot, capability[1], installMACs[1])) {
+		t.Fatalf("next: %d %q", script.code, script.body)
+	}
+	cap := capability[1]
+	if got := call(f.boot, http.MethodGet, WindowPath(cap, WindowKernel), installSource, nil, false); got.code != 200 || got.body != string(kernelBytes) {
+		t.Fatalf("kernel: %d", got.code)
+	}
+	if got := call(f.boot, http.MethodGet, WindowPath(cap, WindowInitrd), installSource, nil, false); got.code != 200 || got.body != string(initrdBytes) {
+		t.Fatalf("initrd: %d", got.code)
+	}
+	config := call(f.boot, http.MethodGet, WindowPath(cap, WindowConfig), installSource, nil, false)
+	if config.code != http.StatusOK {
+		t.Fatalf("config: %d", config.code)
+	}
+	served, err := DecodeInstallConfig(strings.NewReader(config.body))
+	if err != nil {
+		t.Fatalf("the served config does not decode: %v", err)
+	}
+	if served.Status == nil || served.Status.URL != StatusURL(installBoot, cap) || served.Report != request.Config.Report || served.TrustPEM != f.root {
+		t.Fatalf("served config %+v", served)
+	}
+	if again := call(f.boot, http.MethodGet, WindowPath(cap, WindowConfig), installSource, nil, false); again.code != http.StatusGone || again.body != "" {
+		t.Fatalf("config served twice: %d", again.code)
+	}
+
+	for _, state := range []string{`{"state":"started"}`, `{"state":"written"}`} {
+		if got := call(f.boot, http.MethodPost, WindowPath(cap, WindowStatusFile), installSource, []byte(state), false); got.code != http.StatusNoContent {
+			t.Fatalf("status %s: %d", state, got.code)
+		}
+	}
+	if got := call(f.boot, http.MethodPost, WindowPath(cap, WindowStatusFile), installSource, []byte(`{"state":"failed"}`), false); got.code != http.StatusBadRequest {
+		t.Fatalf("a failed status without a code: %d", got.code)
+	}
+	if got := f.report(key, installSource, installReport(request.Operation)); got.code != 200 || got.body != `{"report":"accepted"}` {
+		t.Fatalf("report: %d %s", got.code, got.body)
+	}
+	status, _ = f.status(key)
+	if status.Served != (Served{Script: true, Vmlinuz: true, Initrd: true, Config: true}) || status.Installer != (InstallerStatus{State: InstallerWritten}) {
+		t.Fatalf("status %+v", status)
+	}
+	want := ReportExpectation{SystemUUID: "F4AE43D8-9887-01DF-D311-DEBF4AD6466B", RootDiskSerial: "S5XXNA0R123456", ImageDigest: contractDigest}
+	if err := status.VerifyReport(want, installSource.String()); err != nil {
+		t.Fatalf("the worker would refuse the report: %v", err)
+	}
+	if !status.Report.ReceivedAt.Equal(f.clock.Now()) {
+		t.Fatalf("received at %v", status.Report.ReceivedAt)
+	}
+
+	if code := f.close(key); code != http.StatusNoContent {
+		t.Fatalf("close: %d", code)
+	}
+	if code := f.close(key); code != http.StatusNoContent {
+		t.Fatalf("second close: %d", code)
+	}
+	if code := f.close(WindowKey("unknown")); code != http.StatusNoContent {
+		t.Fatalf("close of an unknown window: %d", code)
+	}
+	status, _ = f.status(key)
+	if !status.Closed || status.FetchOpen || status.ReportOpen || status.Report == nil {
+		t.Fatalf("status after close %+v", status)
+	}
+	for _, path := range []string{NextPath(installMACs[0]), WindowPath(cap, WindowKernel)} {
+		if got := call(f.boot, http.MethodGet, path, installSource, nil, false); got.code != http.StatusNotFound {
+			t.Fatalf("%s after close: %d", path, got.code)
+		}
+	}
+	if got := call(f.boot, http.MethodPost, WindowPath(cap, WindowStatusFile), installSource, []byte(`{"state":"started"}`), false); got.code != http.StatusNotFound {
+		t.Fatalf("status after close: %d", got.code)
+	}
+	if got := f.report(key, installSource, installReport(request.Operation)); got.code != http.StatusForbidden || got.body != `{"report":"rejected-window"}` {
+		t.Fatalf("report after close: %d %s", got.code, got.body)
+	}
+	if routes := f.routes(); routes[RouteNext] != 1 || routes[RouteInstallKernel] != 1 || routes[RouteInstallInitrd] != 1 || routes[RouteInstallConfig] != 2 || routes[RouteInstallStatus] != 3 || routes[RouteReport] != 2 {
+		t.Fatalf("routes %v", routes)
+	}
+	if reopened := f.open(request); reopened.code != http.StatusConflict {
+		t.Fatalf("a closed window reopened: %d", reopened.code)
+	}
+	assertNoSecrets(t, f, cap, request.Config.Report.Token)
+}
+
+func assertNoSecrets(t *testing.T, f *installFixture, secrets ...string) {
+	t.Helper()
+	snapshot, _ := json.Marshal(f.server.Snapshot())
+	for _, secret := range secrets {
+		for name, text := range map[string]string{"events": f.events.String(), "delivery log": f.logs.String(), "deliveries": string(snapshot)} {
+			if strings.Contains(text, secret) || strings.Contains(text, SecretSHA256(secret)) {
+				t.Fatalf("the %s carry a secret: %s", name, text)
+			}
+		}
+	}
+}
+
+func TestNextRoutesOnlyAnOpenWindowsMACFromItsSource(t *testing.T) {
+	f := newInstallFixture(t)
+	request := f.defaultRequest()
+	if got := call(f.boot, http.MethodGet, NextPath(installMACs[0]), installSource, nil, false); got.code != http.StatusNotFound {
+		t.Fatalf("next with no window: %d", got.code)
+	}
+	if got := f.open(request); got.code != http.StatusOK {
+		t.Fatalf("open: %d", got.code)
+	}
+	for name, attempt := range map[string]struct {
+		path string
+		from netip.Addr
+	}{
+		"other MAC":       {NextPath("02:00:00:00:00:09"), installSource},
+		"uppercase MAC":   {NextPrefix + "02-00-00-00-00-0A", installSource},
+		"other source":    {NextPath(installMACs[0]), otherSource},
+		"colon form":      {NextPrefix + installMACs[0], installSource},
+		"trailing path":   {NextPath(installMACs[0]) + "/x", installSource},
+		"query":           {NextPath(installMACs[0]) + "?x=1", installSource},
+		"window by key":   {WindowPrefix + WindowKey(request.Operation) + "/" + WindowKernel, installSource},
+		"unknown capable": {WindowPath(strings.Repeat("e", 64), WindowKernel), installSource},
+	} {
+		if got := call(f.boot, http.MethodGet, attempt.path, attempt.from, nil, false); got.code != http.StatusNotFound {
+			t.Errorf("%s: %d", name, got.code)
+		}
+	}
+	if got := call(f.boot, http.MethodPost, NextPath(installMACs[0]), installSource, nil, false); got.code != http.StatusNotFound {
+		t.Fatalf("POST next: %d", got.code)
+	}
+	if got := call(f.boot, http.MethodGet, NextPath(installMACs[0]), netip.MustParseAddr("203.0.113.5"), nil, false); got.code != http.StatusForbidden {
+		t.Fatalf("a source outside the allowlist: %d", got.code)
+	}
+	f.capability(installSource, installMACs[0])
+	if routes := f.routes(); routes[RouteNext] != 1 || routes[RouteOther] != 10 || routes[RouteDenied] != 1 {
+		t.Fatalf("routes %v", routes)
+	}
+}
+
+func TestWindowFilesArePinnedToTheSource(t *testing.T) {
+	f := newInstallFixture(t)
+	request := f.defaultRequest()
+	f.open(request)
+	cap := f.capability(installSource, installMACs[0])
+	for _, file := range []string{WindowKernel, WindowInitrd, WindowConfig} {
+		if got := call(f.boot, http.MethodGet, WindowPath(cap, file), otherSource, nil, false); got.code != http.StatusNotFound {
+			t.Errorf("%s from another source: %d", file, got.code)
+		}
+		if got := call(f.boot, http.MethodHead, WindowPath(cap, file), installSource, nil, false); got.code != http.StatusNotFound {
+			t.Errorf("HEAD %s: %d", file, got.code)
+		}
+	}
+	if got := call(f.boot, http.MethodPost, WindowPath(cap, WindowStatusFile), otherSource, []byte(`{"state":"started"}`), false); got.code != http.StatusNotFound {
+		t.Fatalf("status from another source: %d", got.code)
+	}
+	if got := call(f.boot, http.MethodGet, WindowPath(cap, WindowConfig), installSource, nil, false); got.code != http.StatusOK {
+		t.Fatalf("the source lost its config to another source's attempt: %d", got.code)
+	}
+	status, _ := f.status(WindowKey(request.Operation))
+	if status.Installer.State != "" || status.Served.Vmlinuz {
+		t.Fatalf("another source changed the window: %+v", status)
+	}
+}
+
+func TestCapabilityExpiresWithTheFetchWindow(t *testing.T) {
+	f := newInstallFixture(t)
+	request := f.defaultRequest()
+	f.open(request)
+	cap := f.capability(installSource, installMACs[0])
+	f.clock.Advance(InstallFetchWindow)
+	for _, path := range []string{NextPath(installMACs[0]), WindowPath(cap, WindowKernel), WindowPath(cap, WindowInitrd), WindowPath(cap, WindowConfig)} {
+		if got := call(f.boot, http.MethodGet, path, installSource, nil, false); got.code != http.StatusNotFound {
+			t.Errorf("%s after the fetch window: %d", path, got.code)
+		}
+	}
+	if got := call(f.boot, http.MethodPost, WindowPath(cap, WindowStatusFile), installSource, []byte(`{"state":"written"}`), false); got.code != http.StatusNoContent {
+		t.Fatalf("the installer's status after the fetch window: %d", got.code)
+	}
+	status, _ := f.status(WindowKey(request.Operation))
+	if status.FetchOpen || !status.ReportOpen || status.Installer.State != InstallerWritten || status.Served.Config {
+		t.Fatalf("status %+v", status)
+	}
+	f.clock.Advance(time.Hour)
+	if got := call(f.boot, http.MethodPost, WindowPath(cap, WindowStatusFile), installSource, []byte(`{"state":"failed","code":"late"}`), false); got.code != http.StatusNotFound {
+		t.Fatalf("a status after the report window: %d", got.code)
+	}
+	if got := f.report(WindowKey(request.Operation), installSource, installReport(request.Operation)); got.code != http.StatusForbidden || got.body != `{"report":"rejected-window"}` {
+		t.Fatalf("a report after the report window: %d %s", got.code, got.body)
+	}
+}
+
+func TestReportOutcomes(t *testing.T) {
+	f := newInstallFixture(t)
+	request := f.defaultRequest()
+	key := WindowKey(request.Operation)
+	if got := f.report(key, installSource, installReport(request.Operation)); got.code != http.StatusNotFound {
+		t.Fatalf("a report with no window: %d", got.code)
+	}
+	f.open(request)
+	wrongToken := installReport(request.Operation)
+	wrongToken.Token = strings.Repeat("f", 64)
+	different := installReport(request.Operation)
+	different.RootDiskSerial = "OTHERDISK"
+	for _, step := range []struct {
+		name   string
+		from   netip.Addr
+		body   any
+		code   int
+		answer string
+	}{
+		{"other source with the token", otherSource, installReport(request.Operation), 403, ReportRejectedSource},
+		{"wrong token", installSource, wrongToken, 403, ReportRejectedToken},
+		{"not a report", installSource, map[string]string{"token": reportToken(request.Operation)}, 403, ReportRejectedToken},
+		{"accepted", installSource, installReport(request.Operation), 200, ReportAccepted},
+		{"identical repeat", installSource, installReport(request.Operation), 200, ReportRepeated},
+		{"different duplicate", installSource, different, 409, ReportDuplicate},
+		{"other source after acceptance", otherSource, installReport(request.Operation), 403, ReportRejectedSource},
+	} {
+		data, _ := json.Marshal(step.body)
+		got := call(f.boot, http.MethodPost, ReportPath(key), step.from, data, false)
+		if got.code != step.code || got.body != `{"report":"`+step.answer+`"}` {
+			t.Fatalf("%s: %d %s", step.name, got.code, got.body)
+		}
+	}
+	status, _ := f.status(key)
+	if status.Duplicates != 1 || status.Rejected != 4 || status.Report == nil || status.Report.RootDiskSerial != "S5XXNA0R123456" || status.Report.From != installSource.String() {
+		t.Fatalf("status %+v", status)
+	}
+	if err := status.VerifyReport(ReportExpectation{SystemUUID: "f4ae43d8-9887-01df-d311-debf4ad6466b", RootDiskSerial: "S5XXNA0R123456", ImageDigest: contractDigest}, installSource.String()); err == nil {
+		t.Fatal("the worker would accept a window that took a duplicate")
+	}
+	oversized := bytes.Repeat([]byte(" "), MaxInstallReportBytes+1)
+	if got := call(f.boot, http.MethodPost, ReportPath(key), installSource, oversized, false); got.code != http.StatusForbidden {
+		t.Fatalf("an oversized report: %d", got.code)
+	}
+	assertNoSecrets(t, f, request.Config.Report.Token)
+}
+
+func TestOpenWindowRefusals(t *testing.T) {
+	f := newInstallFixture(t, func(o *InstallOptions) { o.MaxWindows = 2 })
+	request := f.defaultRequest()
+	first := f.open(request)
+	if first.code != http.StatusOK {
+		t.Fatalf("open: %d %s", first.code, first.body)
+	}
+	if again := f.open(request); again.code != http.StatusOK || again.body != first.body {
+		t.Fatalf("an identical open did not return the same window: %d", again.code)
+	}
+	changed := request
+	changed.Fence = 8
+	if got := f.open(changed); got.code != http.StatusConflict {
+		t.Fatalf("a different request for the key: %d", got.code)
+	}
+	if got := f.open(f.request("op-other-device", "default/other", installSource, "02:00:00:00:00:03")); got.code != http.StatusConflict {
+		t.Fatalf("a second window for the source: %d", got.code)
+	}
+	if got := f.open(f.request("op-same-device", "default/server-example", otherSource, "02:00:00:00:00:03")); got.code != http.StatusConflict {
+		t.Fatalf("a second window for the Device: %d", got.code)
+	}
+	tooMany := f.request("op-third", "default/third", otherSource, "02:00:00:00:00:04")
+	if got := f.open(tooMany); got.code != http.StatusOK {
+		t.Fatalf("a second window: %d %s", got.code, got.body)
+	}
+	if got := f.open(f.request("op-fourth", "default/fourth", otherSource, "02:00:00:00:00:05")); got.code != http.StatusConflict {
+		t.Fatalf("over max windows: %d", got.code)
+	}
+	f.close(WindowKey(tooMany.Operation))
+
+	for name, scenario := range map[string]struct {
+		mutate func(*OpenRequest)
+		code   int
+	}{
+		"installer digest": {func(r *OpenRequest) { r.InstallerDigest = "sha256:" + strings.Repeat("9", 64) }, http.StatusConflict},
+		"unserved source":  {func(r *OpenRequest) { r.Source = "192.0.2.99" }, http.StatusConflict},
+		"evidence source":  {func(r *OpenRequest) { r.Source = workerSource.String() }, http.StatusConflict},
+		"other root":       {func(r *OpenRequest) { r.Config.TrustPEM = contractRoot(t) }, http.StatusBadRequest},
+		"other endpoint": {func(r *OpenRequest) {
+			r.Config.Report.URL = ReportURL(netip.MustParseAddr("192.0.2.153"), r.Config.Operation)
+		}, http.StatusBadRequest},
+		"status set by the worker": {func(r *OpenRequest) {
+			r.Config.Status = &StatusConfig{URL: StatusURL(installBoot, strings.Repeat("0", 64))}
+		}, http.StatusBadRequest},
+		"fetch already over": {func(r *OpenRequest) {
+			r.FetchExpires = f.clock.Now().Add(-time.Second)
+		}, http.StatusBadRequest},
+		"no MACs": {func(r *OpenRequest) { r.MACs = nil }, http.StatusBadRequest},
+		"fetch longer than the fetch window": {func(r *OpenRequest) {
+			r.FetchExpires = f.clock.Now().Add(InstallFetchWindow + WindowClockSkew + time.Second)
+		}, http.StatusBadRequest},
+		"a year of fetch": {func(r *OpenRequest) {
+			r.FetchExpires, r.ReportExpires = f.clock.Now().AddDate(1, 0, 0), f.clock.Now().AddDate(10, 0, 0)
+		}, http.StatusBadRequest},
+		"report longer than an installation": {func(r *OpenRequest) {
+			r.ReportExpires = f.clock.Now().Add(MaxReportWindow + WindowClockSkew + time.Second)
+		}, http.StatusBadRequest},
+		"report before fetch": {func(r *OpenRequest) {
+			r.ReportExpires = r.FetchExpires.Add(-time.Second)
+		}, http.StatusBadRequest},
+	} {
+		candidate := f.request("op-"+strings.ReplaceAll(name, " ", "-"), "default/candidate", otherSource, "02:00:00:00:00:06")
+		scenario.mutate(&candidate)
+		if got := f.open(candidate); got.code != scenario.code {
+			t.Errorf("%s: %d %s", name, got.code, got.body)
+		}
+	}
+	data, _ := json.Marshal(request)
+	if got := call(f.evidence, http.MethodPut, EvidenceWindowPath(WindowKey("another operation")), workerSource, data, true); got.code != http.StatusBadRequest {
+		t.Fatalf("a key that is not the operation's: %d", got.code)
+	}
+	if got := call(f.evidence, http.MethodPut, EvidenceWindowPath(WindowKey(request.Operation)), workerSource, append(data[:len(data)-1], []byte(`,"extra":1}`)...), true); got.code != http.StatusBadRequest {
+		t.Fatalf("an unknown field: %d", got.code)
+	}
+	if got := call(f.evidence, http.MethodPut, EvidenceWindowPath(WindowKey(request.Operation)), workerSource, data, false); got.code != http.StatusUnauthorized {
+		t.Fatalf("no bearer: %d", got.code)
+	}
+	if got := call(f.evidence, http.MethodDelete, EvidenceWindowPath(WindowKey(request.Operation)), workerSource, nil, true); got.code != http.StatusNotFound {
+		t.Fatalf("DELETE: %d", got.code)
+	}
+	if _, code := f.status(WindowKey("never opened")); code != http.StatusNotFound {
+		t.Fatalf("status of an unknown window: %d", code)
+	}
+
+	f.clock.Advance(time.Hour)
+	if got := f.open(f.request("op-after-expiry", "default/server-example", installSource, installMACs...)); got.code != http.StatusOK {
+		t.Fatalf("an expired window still held its source and Device: %d %s", got.code, got.body)
+	}
+	if got := f.open(request); got.code != http.StatusConflict {
+		t.Fatalf("an expired window reopened: %d", got.code)
+	}
+}
+
+func TestEndedWindowsAreBounded(t *testing.T) {
+	f := newInstallFixture(t)
+	for n := range retainedWindows + 5 {
+		request := f.request(fmt.Sprintf("op-%d", n), "default/server-example", installSource, installMACs...)
+		if got := f.open(request); got.code != http.StatusOK {
+			t.Fatalf("open %d: %d %s", n, got.code, got.body)
+		}
+		f.close(WindowKey(request.Operation))
+		f.clock.Advance(time.Second)
+	}
+	f.server.installs.mu.Lock()
+	kept, capabilities := len(f.server.installs.windows), len(f.server.installs.byCapability)
+	f.server.installs.mu.Unlock()
+	if kept > retainedWindows+1 || capabilities != 0 {
+		t.Fatalf("kept %d windows and %d capabilities", kept, capabilities)
+	}
+	if _, code := f.status(WindowKey(fmt.Sprintf("op-%d", retainedWindows+4))); code != http.StatusOK {
+		t.Fatal("the newest closed window was dropped")
+	}
+}
+
+// A restart loses every window. An identical open then makes a new window
+// that serves the same config, report token included, again; the only sign
+// is the instance, which the worker must pin from its first open.
+func TestRestartChangesInstanceAndLosesWindows(t *testing.T) {
+	f := newInstallFixture(t)
+	request := f.defaultRequest()
+	f.open(request)
+	before, _ := f.status(WindowKey(request.Operation))
+	restarted := newInstallFixture(t, func(o *InstallOptions) { o.RootPEM = []byte(f.root) })
+	restarted.root, restarted.digest = f.root, f.digest
+	if restarted.server.Instance() == f.server.Instance() || before.Instance != f.server.Instance() || len(before.Instance) != 32 {
+		t.Fatal("a restart kept the instance")
+	}
+	if _, code := restarted.status(WindowKey(request.Operation)); code != http.StatusNotFound {
+		t.Fatalf("a restarted endpoint knew the window: %d", code)
+	}
+	reopened := restarted.open(request)
+	after, _ := DecodeWindowStatus(strings.NewReader(reopened.body))
+	if reopened.code != http.StatusOK || after.Instance == before.Instance || after.Instance != restarted.server.Instance() {
+		t.Fatalf("an identical open after a restart: %d %+v", reopened.code, after)
+	}
+	cap := restarted.capability(installSource, installMACs[0])
+	config := call(restarted.boot, http.MethodGet, WindowPath(cap, WindowConfig), installSource, nil, false)
+	served, err := DecodeInstallConfig(strings.NewReader(config.body))
+	if err != nil || served.Report.Token != request.Config.Report.Token {
+		t.Fatalf("the restarted endpoint did not serve the config again: %v", err)
+	}
+	instances := map[string]bool{}
+	for range 100 {
+		server := newServer(t, installSource)
+		if instances[server.Instance()] {
+			t.Fatal("two starts shared an instance")
+		}
+		instances[server.Instance()] = true
+	}
+}
+
+func TestBootAndEvidenceAllowlistsStayDisjoint(t *testing.T) {
+	f := newInstallFixture(t)
+	if _, err := f.server.PublicHandler(f.evidence, []netip.Addr{installSource}); err == nil {
+		t.Fatal("a boot source was also an evidence source")
+	}
+	request := f.defaultRequest()
+	data, _ := json.Marshal(request)
+	key := WindowKey(request.Operation)
+	if got := call(f.public, http.MethodPut, EvidenceWindowPath(key), installSource, data, true); got.code != http.StatusNotFound {
+		t.Fatalf("a boot source opened a window: %d", got.code)
+	}
+	if got := call(f.public, http.MethodPut, EvidenceWindowPath(key), workerSource, data, true); got.code != http.StatusOK {
+		t.Fatalf("the worker could not open a window on the public port: %d %s", got.code, got.body)
+	}
+	if got := call(f.public, http.MethodGet, EvidenceWindowPath(key), workerSource, nil, false); got.code != http.StatusUnauthorized {
+		t.Fatalf("a window read without the bearer: %d", got.code)
+	}
+	if got := call(f.public, http.MethodGet, EvidenceWindowPath(key), installSource, nil, true); got.code != http.StatusNotFound {
+		t.Fatalf("a boot source read the window: %d", got.code)
+	}
+	for _, path := range []string{NextPath(installMACs[0]), ReportPath(key)} {
+		if got := call(f.public, http.MethodGet, path, workerSource, nil, true); got.code != http.StatusForbidden {
+			t.Fatalf("the worker reached the boot route %s: %d", path, got.code)
+		}
+	}
+	if got := call(f.public, http.MethodPost, ReportPath(key), workerSource, nil, false); got.code != http.StatusForbidden {
+		t.Fatalf("the worker posted a report: %d", got.code)
+	}
+	if got := call(f.public, http.MethodPost, EvidenceWindowClosePath(key), workerSource, nil, true); got.code != http.StatusNoContent {
+		t.Fatalf("close on the public port: %d", got.code)
+	}
+}
+
+// The diagnostic behaves as before with installs on and no window: the
+// loader, the marker and its correlation, and 404 for the next route.
+func TestDiagnosticUnchangedWithInstalls(t *testing.T) {
+	f := newInstallFixture(t)
+	baseline := f.server.Snapshot()
+	start := f.clock.Now()
+	mac := installMACs[0]
+	for _, step := range []struct {
+		path string
+		code int
+	}{
+		{LoaderPath, 200}, {"/boot/v1/ran/plain-http", 404}, {MarkerPrefix + HexHypMAC(mac), 200}, {NextPath(mac), 404},
+	} {
+		if got := call(f.boot, http.MethodGet, step.path, installSource, nil, false); got.code != step.code {
+			t.Fatalf("%s: %d", step.path, got.code)
+		}
+	}
+	correlation := Correlate(baseline, f.server.Snapshot(), installSource, []string{mac}, start)
+	if !correlation.Delivered() || correlation.Lost || correlation.MarkerMAC != mac {
+		t.Fatalf("%+v", correlation)
+	}
+	if routes := f.routes(); routes[RouteLoader] != 1 || routes[RouteMarker] != 1 || routes[RouteOther] != 2 || len(routes) != 3 {
+		t.Fatalf("routes %v", routes)
+	}
+	plain := newServer(t, installSource)
+	if got := call(plain.BootHandler(), http.MethodGet, NextPath(mac), installSource, nil, false); got.code != http.StatusNotFound {
+		t.Fatalf("next without installs: %d", got.code)
+	}
+	evidence, _ := plain.EvidenceHandler([]byte(token))
+	if got := call(evidence, http.MethodGet, EvidenceWindowPath(WindowKey(contractOp)), workerSource, nil, true); got.code != http.StatusNotImplemented {
+		t.Fatalf("windows without installs: %d", got.code)
+	}
+}
+
+func TestWithInstallsRefusals(t *testing.T) {
+	dir, digest := writeInstaller(t, kernelBytes, initrdBytes, "")
+	installer, _ := LoadInstaller(dir, digest)
+	t.Cleanup(installer.Close)
+	root := []byte(contractRoot(t))
+	for name, options := range map[string]InstallOptions{
+		"no installer":      {BootAddress: installBoot, RootPEM: root},
+		"IPv6 boot address": {BootAddress: netip.MustParseAddr("2001:db8::1"), RootPEM: root, Installer: installer},
+		"no root":           {BootAddress: installBoot, Installer: installer},
+		"too many windows":  {BootAddress: installBoot, RootPEM: root, Installer: installer, MaxWindows: MaxWindowsLimit + 1},
+		"no windows":        {BootAddress: installBoot, RootPEM: root, Installer: installer},
+	} {
+		if _, err := NewServer(loader, loaderDigest, []netip.Addr{installSource}, nil, nil, WithInstalls(options)); err == nil {
+			t.Errorf("%s: started", name)
+		}
+	}
+}
+
+func TestConcurrentWindowUse(t *testing.T) {
+	f := newInstallFixture(t)
+	request := f.defaultRequest()
+	key := WindowKey(request.Operation)
+	f.open(request)
+	cap := f.capability(installSource, installMACs[0])
+	var wg sync.WaitGroup
+	configs := make(chan int, 8)
+	for range 8 {
+		wg.Add(4)
+		go func() { defer wg.Done(); f.report(key, installSource, installReport(request.Operation)) }()
+		go func() { defer wg.Done(); f.status(key) }()
+		go func() {
+			defer wg.Done()
+			configs <- call(f.boot, http.MethodGet, WindowPath(cap, WindowConfig), installSource, nil, false).code
+		}()
+		go func() {
+			defer wg.Done()
+			call(f.boot, http.MethodGet, WindowPath(cap, WindowInitrd), installSource, nil, false)
+		}()
+	}
+	wg.Wait()
+	close(configs)
+	served := 0
+	for code := range configs {
+		if code == http.StatusOK {
+			served++
+		}
+	}
+	status, _ := f.status(key)
+	if served != 1 || status.Duplicates != 0 || status.Report == nil {
+		t.Fatalf("served the config %d times; status %+v", served, status)
+	}
+}
+
+func evidenceClient(t *testing.T, f *installFixture, url string, root []byte, tokenPath string) *EvidenceClient {
+	t.Helper()
+	client, err := NewEvidenceClient(url, loopback, root, tokenPath, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func TestEvidenceClientWindowMethods(t *testing.T) {
+	ca := newAuthority(t)
+	f := newInstallFixture(t, func(o *InstallOptions) { o.RootPEM = ca.pem })
+	f.root = string(ca.pem)
+	_, evidence := tlsBootService(t, f.server, ca.leaf(t, "127.0.0.1", time.Now().Add(-time.Hour), time.Now().Add(time.Hour)))
+	client := evidenceClient(t, f, evidence.URL, ca.pem, tokenFile(t))
+	ctx := context.Background()
+	request := f.defaultRequest()
+	key := WindowKey(request.Operation)
+
+	if _, found, err := client.Window(ctx, key); err != nil || found {
+		t.Fatalf("an unknown window: %v %v", found, err)
+	}
+	opened, err := client.OpenWindow(ctx, key, request)
+	if err != nil || opened.Operation != request.Operation || opened.Fence != request.Fence || opened.Instance != f.server.Instance() || !opened.FetchOpen {
+		t.Fatalf("open: %+v %v", opened, err)
+	}
+	if again, err := client.OpenWindow(ctx, key, request); err != nil || again != opened {
+		t.Fatalf("an identical open: %+v %v", again, err)
+	}
+	changed := request
+	changed.Fence = 8
+	if _, err := client.OpenWindow(ctx, key, changed); !errors.Is(err, ErrWindowConflict) {
+		t.Fatalf("a conflicting open: %v", err)
+	}
+	otherRoot := request
+	otherRoot.Config.TrustPEM = contractRoot(t)
+	otherRoot.Operation, otherRoot.Config.Operation = "op-other-root", WindowKey("op-other-root")
+	otherRoot.Config.Report.URL = ReportURL(installBoot, otherRoot.Config.Operation)
+	otherRoot.Source, otherRoot.Device = otherSource.String(), "default/other"
+	if _, err := client.OpenWindow(ctx, WindowKey("op-other-root"), otherRoot); !errors.Is(err, ErrWindowInvalid) {
+		t.Fatalf("a config the endpoint refuses: %v", err)
+	}
+	invalid := request
+	invalid.MACs = nil
+	if _, err := client.OpenWindow(ctx, key, invalid); !errors.Is(err, ErrWindowInvalid) {
+		t.Fatalf("an invalid request: %v", err)
+	}
+	if _, err := client.OpenWindow(ctx, WindowKey("other"), request); !errors.Is(err, ErrWindowInvalid) {
+		t.Fatalf("a key that is not the operation's: %v", err)
+	}
+	status, found, err := client.Window(ctx, key)
+	if err != nil || !found || status.Operation != request.Operation {
+		t.Fatalf("read: %+v %v %v", status, found, err)
+	}
+	if err := client.CloseWindow(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.CloseWindow(ctx, key); err != nil {
+		t.Fatalf("a second close: %v", err)
+	}
+	if err := client.CloseWindow(ctx, WindowKey("unknown")); err != nil {
+		t.Fatalf("closing an unknown window: %v", err)
+	}
+	if status, found, err := client.Window(ctx, key); err != nil || !found || !status.Closed {
+		t.Fatalf("after close: %+v %v %v", status, found, err)
+	}
+
+	wrong := filepath.Join(t.TempDir(), "token")
+	os.WriteFile(wrong, []byte(strings.Repeat("w", 40)), 0o600)
+	denied := evidenceClient(t, f, evidence.URL, ca.pem, wrong)
+	if _, err := denied.OpenWindow(ctx, key, request); !errors.Is(err, ErrWindowDenied) {
+		t.Fatalf("a wrong token opened: %v", err)
+	}
+	if _, _, err := denied.Window(ctx, key); !errors.Is(err, ErrWindowDenied) {
+		t.Fatalf("a wrong token read: %v", err)
+	}
+	if err := denied.CloseWindow(ctx, key); !errors.Is(err, ErrWindowDenied) {
+		t.Fatalf("a wrong token closed: %v", err)
+	}
+}
+
+func TestEvidenceClientMapsStatusCodes(t *testing.T) {
+	ca := newAuthority(t)
+	var mu sync.Mutex
+	code, body := http.StatusOK, ""
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.WriteHeader(code)
+		w.Write([]byte(body))
+	})
+	certFile, keyFile := writePair(t, t.TempDir(), ca.leaf(t, "127.0.0.1", time.Now().Add(-time.Hour), time.Now().Add(time.Hour)))
+	reloader, err := NewReloader(certFile, keyFile, nil, func([][]byte, time.Time) error { return nil }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := serveTLS(t, handler, EvidenceTLSConfig(reloader))
+	f := newInstallFixture(t)
+	client := evidenceClient(t, f, served.URL, ca.pem, tokenFile(t))
+	request := f.defaultRequest()
+	key := WindowKey(request.Operation)
+	set := func(c int, b string) { mu.Lock(); code, body = c, b; mu.Unlock() }
+	for status, want := range map[int]error{409: ErrWindowConflict, 401: ErrWindowDenied, 403: ErrWindowDenied, 400: ErrWindowInvalid} {
+		set(status, "")
+		if _, err := client.OpenWindow(context.Background(), key, request); !errors.Is(err, want) {
+			t.Errorf("%d: %v", status, err)
+		}
+	}
+	set(500, "")
+	if _, err := client.OpenWindow(context.Background(), key, request); err == nil || errors.Is(err, ErrWindowConflict) || errors.Is(err, ErrWindowDenied) || errors.Is(err, ErrWindowInvalid) {
+		t.Fatalf("500: %v", err)
+	}
+	other, _ := json.Marshal(WindowStatus{Instance: "i", Operation: "another", Fence: 7})
+	set(200, string(other))
+	if _, err := client.OpenWindow(context.Background(), key, request); err == nil {
+		t.Fatal("accepted a status for another operation")
+	}
+	set(200, `{"instance":"i","operation":"x","secret":"y"}`)
+	if _, _, err := client.Window(context.Background(), key); err == nil {
+		t.Fatal("accepted a status with an unknown field")
+	}
+	set(500, "")
+	if err := client.CloseWindow(context.Background(), key); err == nil {
+		t.Fatal("a failed close succeeded")
+	}
+	if err := client.CloseWindow(context.Background(), "not-a-key"); !errors.Is(err, ErrWindowInvalid) {
+		t.Fatalf("an invalid key: %v", err)
+	}
+}
+
+func TestInstallerStatusIsFinal(t *testing.T) {
+	post := func(f *installFixture, cap, body string) int {
+		return call(f.boot, http.MethodPost, WindowPath(cap, WindowStatusFile), installSource, []byte(body), false).code
+	}
+	for name, scenario := range map[string]struct {
+		posts []string
+		codes []int
+		final InstallerStatus
+	}{
+		"written then started":   {[]string{`{"state":"started"}`, `{"state":"written"}`, `{"state":"started"}`}, []int{204, 204, 409}, InstallerStatus{State: InstallerWritten}},
+		"written then failed":    {[]string{`{"state":"written"}`, `{"state":"failed","code":"late"}`}, []int{204, 409}, InstallerStatus{State: InstallerWritten}},
+		"failed then written":    {[]string{`{"state":"failed","code":"uuid-mismatch"}`, `{"state":"written"}`}, []int{204, 409}, InstallerStatus{State: InstallerFailed, Code: "uuid-mismatch"}},
+		"failed with other code": {[]string{`{"state":"failed","code":"a"}`, `{"state":"failed","code":"b"}`}, []int{204, 409}, InstallerStatus{State: InstallerFailed, Code: "a"}},
+		"identical repeat":       {[]string{`{"state":"written"}`, `{"state":"written"}`}, []int{204, 204}, InstallerStatus{State: InstallerWritten}},
+		"started repeated":       {[]string{`{"state":"started"}`, `{"state":"started"}`, `{"state":"written"}`}, []int{204, 204, 204}, InstallerStatus{State: InstallerWritten}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newInstallFixture(t)
+			request := f.defaultRequest()
+			f.open(request)
+			cap := f.capability(installSource, installMACs[0])
+			for n, body := range scenario.posts {
+				if code := post(f, cap, body); code != scenario.codes[n] {
+					t.Fatalf("post %d %s: %d", n, body, code)
+				}
+			}
+			if status, _ := f.status(WindowKey(request.Operation)); status.Installer != scenario.final {
+				t.Fatalf("installer %+v", status.Installer)
+			}
+		})
+	}
+	f := newInstallFixture(t)
+	request := f.defaultRequest()
+	f.open(request)
+	cap := f.capability(installSource, installMACs[0])
+	post(f, cap, `{"state":"written"}`)
+	f.report(WindowKey(request.Operation), installSource, installReport(request.Operation))
+	for _, body := range []string{`{"state":"written"}`, `{"state":"failed","code":"late"}`, `{"state":"started"}`} {
+		if code := post(f, cap, body); code != http.StatusConflict {
+			t.Fatalf("%s after the report: %d", body, code)
+		}
+	}
+	if status, _ := f.status(WindowKey(request.Operation)); status.Installer.State != InstallerWritten {
+		t.Fatalf("installer %+v", status.Installer)
+	}
+}
+
+// An installed OS that reboots before it retries a lost answer reports a
+// new boot ID for the same install; that is a repeat, not a second install.
+func TestReportRetryAfterRebootIsARepeat(t *testing.T) {
+	f := newInstallFixture(t)
+	request := f.defaultRequest()
+	key := WindowKey(request.Operation)
+	f.open(request)
+	first := installReport(request.Operation)
+	if got := f.report(key, installSource, first); got.code != 200 {
+		t.Fatalf("first: %d", got.code)
+	}
+	rebooted := first
+	rebooted.BootID = "1c6b7d2f-3e4a-4b5c-9d0e-1f2a3b4c5d6e"
+	if got := f.report(key, installSource, rebooted); got.code != 200 || got.body != `{"report":"repeated"}` {
+		t.Fatalf("a retry after a reboot: %d %s", got.code, got.body)
+	}
+	otherImage := first
+	otherImage.ImageDigest = "sha256:" + strings.Repeat("e", 64)
+	if got := f.report(key, installSource, otherImage); got.code != http.StatusConflict {
+		t.Fatalf("another image: %d", got.code)
+	}
+	status, _ := f.status(key)
+	if status.Report.BootID != first.BootID || status.Duplicates != 1 {
+		t.Fatalf("status %+v", status)
+	}
+}
+
+func TestEndedWindowsDropTheirCapabilityAndConfig(t *testing.T) {
+	f := newInstallFixture(t)
+	request := f.defaultRequest()
+	key := WindowKey(request.Operation)
+	f.open(request)
+	held := func() (bool, bool) {
+		f.server.installs.mu.Lock()
+		defer f.server.installs.mu.Unlock()
+		w := f.server.installs.windows[key]
+		return w.capability != "" && len(f.server.installs.byCapability) == 1, w.config != nil
+	}
+	if capability, config := held(); !capability || !config {
+		t.Fatal("an open window lost its capability or config")
+	}
+	f.clock.Advance(InstallFetchWindow)
+	f.status(key)
+	if capability, config := held(); !capability || config {
+		t.Fatalf("after the fetch window: capability %v, config %v", capability, config)
+	}
+	f.clock.Advance(time.Hour)
+	f.status(key)
+	if capability, config := held(); capability || config {
+		t.Fatalf("after the report window: capability %v, config %v", capability, config)
+	}
+}
+
+func TestInstallerServedFromTheVerifiedFile(t *testing.T) {
+	f := newInstallFixture(t)
+	f.open(f.defaultRequest())
+	cap := f.capability(installSource, installMACs[0])
+	swapped := filepath.Join(t.TempDir(), "swap")
+	os.WriteFile(swapped, []byte("swapped initrd"), 0o600)
+	if err := os.Rename(swapped, filepath.Join(f.dir, InstallerInitrdFile)); err != nil {
+		t.Fatal(err)
+	}
+	if got := call(f.boot, http.MethodGet, WindowPath(cap, WindowInitrd), installSource, nil, false); got.code != 200 || got.body != string(initrdBytes) {
+		t.Fatalf("a file swapped in by name was served: %d", got.code)
+	}
+	kernel, err := os.OpenFile(filepath.Join(f.dir, InstallerKernelFile), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kernel.Write([]byte("tampered"))
+	kernel.Close()
+	if got := call(f.boot, http.MethodGet, WindowPath(cap, WindowKernel), installSource, nil, false); got.code != http.StatusInternalServerError || strings.Contains(got.body, "tampered") {
+		t.Fatalf("a kernel changed in place was served: %d", got.code)
+	}
+	if status, _ := f.status(WindowKey(contractOp)); status.Served.Vmlinuz || !status.Served.Initrd {
+		t.Fatalf("served %+v", status.Served)
+	}
+}
+
+// Events are emitted after the lock is released: a handler that reads the
+// window from inside the event sink would deadlock otherwise.
+func TestEventsAreEmittedOutsideTheLock(t *testing.T) {
+	var f *installFixture
+	reentered := 0
+	f = newInstallFixture(t, func(o *InstallOptions) {
+		o.Event = func(map[string]string) {
+			f.server.installs.mu.Lock()
+			reentered++
+			f.server.installs.mu.Unlock()
+		}
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		request := f.defaultRequest()
+		key := WindowKey(request.Operation)
+		f.open(request)
+		cap := f.capability(installSource, installMACs[0])
+		call(f.boot, http.MethodGet, WindowPath(cap, WindowConfig), installSource, nil, false)
+		call(f.boot, http.MethodPost, WindowPath(cap, WindowStatusFile), installSource, []byte(`{"state":"written"}`), false)
+		f.report(key, installSource, installReport(request.Operation))
+		f.close(key)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("an event was emitted while the window lock was held")
+	}
+	if reentered != 5 {
+		t.Fatalf("%d events", reentered)
+	}
+}
+
+func TestEvidenceClientReportsInstallsOff(t *testing.T) {
+	ca := newAuthority(t)
+	_, evidence := tlsBootService(t, newServer(t, loopback), ca.leaf(t, "127.0.0.1", time.Now().Add(-time.Hour), time.Now().Add(time.Hour)))
+	f := newInstallFixture(t)
+	client := evidenceClient(t, f, evidence.URL, ca.pem, tokenFile(t))
+	key := WindowKey(contractOp)
+	if _, found, err := client.Window(context.Background(), key); !errors.Is(err, ErrInstallsOff) || found {
+		t.Fatalf("read: %v %v", found, err)
+	}
+	if _, err := client.OpenWindow(context.Background(), key, f.defaultRequest()); !errors.Is(err, ErrInstallsOff) {
+		t.Fatalf("open: %v", err)
+	}
+	if err := client.CloseWindow(context.Background(), key); !errors.Is(err, ErrInstallsOff) {
+		t.Fatalf("close: %v", err)
+	}
+}

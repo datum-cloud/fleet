@@ -1,7 +1,9 @@
-// Package httpsboot serves one pinned, non-installing UEFI loader over HTTPS
-// to firmware, records what it delivered, and lets the site worker read those
-// records over an authenticated in-cluster listener. It serves no installer,
-// kernel, script or credential and has no HTTP listener.
+// Package httpsboot serves one pinned UEFI loader over HTTPS to firmware,
+// records what it delivered, and lets the site worker read those records
+// over an authenticated listener. With installs turned on it also serves the
+// install windows the worker opens: a per-window iPXE script, the installer
+// kernel and initrd, a single-use config, and the installer's and the
+// installed OS's reports. It has no HTTP listener.
 package httpsboot
 
 import (
@@ -83,14 +85,19 @@ type Server struct {
 	now      func() time.Time
 	log      func(Delivery)
 
+	installs *installs
+
 	mu      sync.Mutex
 	records []Delivery
 	next    uint64
 }
 
+// Option configures a Server.
+type Option func(*Server) error
+
 // NewServer refuses a loader whose SHA-256 is not wantDigest
 // ("sha256:<hex>") and an empty source allowlist.
-func NewServer(loader []byte, wantDigest string, allowed []netip.Addr, now func() time.Time, log func(Delivery)) (*Server, error) {
+func NewServer(loader []byte, wantDigest string, allowed []netip.Addr, now func() time.Time, log func(Delivery), options ...Option) (*Server, error) {
 	sum := sha256.Sum256(loader)
 	digest := "sha256:" + hex.EncodeToString(sum[:])
 	if len(loader) == 0 || digest != wantDigest {
@@ -116,8 +123,17 @@ func NewServer(loader []byte, wantDigest string, allowed []netip.Addr, now func(
 	if log == nil {
 		log = func(Delivery) {}
 	}
-	return &Server{loader: loader, digest: digest, allowed: set, instance: hex.EncodeToString(id[:]), now: now, log: log, next: 1}, nil
+	s := &Server{loader: loader, digest: digest, allowed: set, instance: hex.EncodeToString(id[:]), now: now, log: log, next: 1}
+	for _, option := range options {
+		if err := option(s); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
 }
+
+// Instance changes on every start.
+func (s *Server) Instance() string { return s.instance }
 
 func (s *Server) record(d Delivery) {
 	s.mu.Lock()
@@ -151,8 +167,9 @@ func source(r *http.Request) (netip.Addr, bool) {
 }
 
 // BootHandler serves firmware and the loader. A source outside the
-// allowlist gets 403. Only HEAD and GET of the loader and GET of a
-// well-formed marker succeed; anything else, including any query, is 404.
+// allowlist gets 403. HEAD and GET of the loader and GET of a well-formed
+// marker succeed; with installs on, so do the routes of an open window for
+// its own source. Anything else, including any query, is 404.
 func (s *Server) BootHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		addr, ok := source(r)
@@ -182,6 +199,12 @@ func (s *Server) BootHandler() http.Handler {
 			_, err := w.Write([]byte("ok\n"))
 			s.record(Delivery{Route: RouteMarker, Source: addr.String(), MAC: mac, Bytes: 3, Complete: err == nil})
 		default:
+			if clean && s.installs != nil {
+				if d, ok := s.installs.serveBoot(w, r, addr); ok {
+					s.record(d)
+					return
+				}
+			}
 			s.record(Delivery{Route: RouteOther, Source: addr.String()})
 			http.NotFound(w, r)
 		}
@@ -190,9 +213,9 @@ func (s *Server) BootHandler() http.Handler {
 
 // PublicHandler is the handler for the public TLS port. Boot sources get the
 // boot routes. Evidence sources, a separate allowlist that may not overlap the
-// boot one, get only the evidence routes, behind the bearer token, and their
-// requests are never recorded as deliveries. Every other source gets 403.
-// With no evidence source it is the boot handler.
+// boot one, get only the evidence and window routes, behind the bearer
+// token, and their requests are never recorded as deliveries. Every other
+// source gets 403. With no evidence source it is the boot handler.
 func (s *Server) PublicHandler(evidence http.Handler, evidenceSources []netip.Addr) (http.Handler, error) {
 	boot := s.BootHandler()
 	if len(evidenceSources) == 0 {
@@ -217,7 +240,7 @@ func (s *Server) PublicHandler(evidence http.Handler, evidenceSources []netip.Ad
 			boot.ServeHTTP(w, r)
 			return
 		}
-		if r.URL.Path != EvidencePath && r.URL.Path != EvidenceLoaderPath {
+		if r.URL.Path != EvidencePath && r.URL.Path != EvidenceLoaderPath && !strings.HasPrefix(r.URL.Path, EvidenceWindowsPrefix) {
 			s.record(Delivery{Route: RouteDenied, Source: addr.String()})
 			w.Header().Set("Connection", "close")
 			w.WriteHeader(http.StatusForbidden)
@@ -227,8 +250,11 @@ func (s *Server) PublicHandler(evidence http.Handler, evidenceSources []netip.Ad
 	}), nil
 }
 
-// EvidenceHandler serves the records and the loader bytes to a caller with
-// the bearer token. It records nothing about its own callers.
+// EvidenceHandler serves the records, the loader bytes and, with installs
+// on, the window routes to a caller with the bearer token. With installs
+// off the window routes answer 501, so a worker cannot read a misconfigured
+// endpoint as one without its window. It records nothing about its own
+// callers.
 func (s *Server) EvidenceHandler(token []byte) (http.Handler, error) {
 	if len(token) < MinTokenLength || strings.ContainsAny(string(token), " \t\r\n") {
 		return nil, fmt.Errorf("httpsboot: the evidence token must be at least %d non-space characters", MinTokenLength)
@@ -240,7 +266,19 @@ func (s *Server) EvidenceHandler(token []byte) (http.Handler, error) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		if r.Method != http.MethodGet || r.URL.RawQuery != "" {
+		if r.URL.RawQuery != "" {
+			http.NotFound(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, EvidenceWindowsPrefix) {
+			if s.installs == nil {
+				w.WriteHeader(http.StatusNotImplemented)
+				return
+			}
+			s.installs.serveEvidence(w, r)
+			return
+		}
+		if r.Method != http.MethodGet {
 			http.NotFound(w, r)
 			return
 		}
