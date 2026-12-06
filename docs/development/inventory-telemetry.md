@@ -119,6 +119,13 @@ one observed interval; missing or unverified endpoints and intervals longer than
 two minutes leave gaps. These are switch-side measurements, not peer traffic.
 The power telemetry implementation is described below.
 
+The Device overview reuses that query to sum RX and TX separately across recorded
+network ports with counters in the window. Coverage counts ports with at least one
+identity-verified interval; expired observations and power ports do not contribute.
+An interval is plotted only if every port with counters has a verified rate for
+those same endpoints. Unmeasured ports are not counted as zero, and partial sums
+are not whole-switch throughput. These are interface rates, not unique traffic flows.
+
 - `ui/provider/src/lib/telemetry.ts` defines the `TelemetrySource`
   interface: `read({ kind, namespace, name, componentID? })` returns
   `PowerTelemetry` (`powerW`, `apparentPowerVA`, `currentA`, `outputState`,

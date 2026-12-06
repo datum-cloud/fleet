@@ -83,3 +83,27 @@ export function portHistory(series: Series[], uid: string, port: string, now: nu
     return typeof result === 'string' ? [] : [{ start, end, rx: result.rx, tx: result.tx }];
   });
 }
+
+export function deviceHistory(series: Series[], uid: string, ports: string[], now: number) {
+  const recorded = new Set(ports);
+  const windowed = series.map(row => ({ ...row, values: row.values.filter(([time]) => time >= now - 600 && time <= now) })).filter(row => row.values.length);
+  const reporting = new Set(windowed.filter(row => recorded.has(row.metric.component_id) && [receive, transmit].includes(row.metric.__name__)).map(row => row.metric.component_id));
+  const identities = windowed.filter(row => row.metric.__name__ === identity);
+  const identityUnconfirmed = (identities.length > 0 || reporting.size > 0) && (identities.length !== 1 || identities[0].metric.device_uid !== uid);
+  let verified = 0;
+  const totals = new Map<string, { start: number; end: number; rx: number; tx: number; count: number }>();
+  for (const port of reporting) {
+    const intervals = portHistory(windowed, uid, port, now);
+    if (intervals.length) verified++;
+    for (const interval of intervals) {
+      const key = `${interval.start}/${interval.end}`;
+      const sum = totals.get(key) ?? { start: interval.start, end: interval.end, rx: 0, tx: 0, count: 0 };
+      sum.rx += interval.rx;
+      sum.tx += interval.tx;
+      sum.count++;
+      totals.set(key, sum);
+    }
+  }
+  const samples = [...totals.values()].filter(sum => sum.count === reporting.size && Number.isFinite(sum.rx) && Number.isFinite(sum.tx)).sort((left, right) => left.start - right.start);
+  return { samples, verified, reporting: reporting.size, recorded: recorded.size, identityUnconfirmed };
+}

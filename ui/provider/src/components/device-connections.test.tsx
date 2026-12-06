@@ -51,6 +51,24 @@ const card = () => screen.getByRole('dialog');
 const table = () => screen.getByRole('table', { name: /^Components/ });
 const tableRows = () => within(table()).getAllByRole('row').slice(1);
 
+it.each(['denied', 'failure', 'empty', 'retired'] as const)('distinguishes %s in the traffic overview', async scenario => {
+  const target = { ...leaf, metadata: { ...leaf.metadata, uid: 'current' } };
+  const response = vi.fn(async () => {
+    if (scenario === 'denied') return new Response(null, { status: 403 });
+    if (scenario === 'failure') throw new Error('internal request details');
+    const result = scenario === 'empty' ? [] : [{ metric: { __name__: 'fleet_network_device_info', device_uid: 'retired' }, values: [[Math.floor(Date.now() / 1000), '1']] }];
+    return Response.json({ data: { status: 'success', data: { resultType: 'matrix', result } } });
+  });
+  vi.stubGlobal('fetch', response);
+  const client = new QueryClient();
+  try {
+    render(<QueryClientProvider client={client}><MemoryRouter><DeviceConnections device={target} inventory={data(undefined, [target])} href={inventoryHref} /></MemoryRouter></QueryClientProvider>);
+    const overview = within(screen.getByRole('region', { name: 'Device network traffic' }));
+    expect(await overview.findByText({ denied: 'Not available to you', failure: 'Metrics unavailable', empty: 'Not reported', retired: 'Device identity unconfirmed' }[scenario])).toBeInTheDocument();
+    expect(overview.queryByText(/ports verified/)).toBeNull();
+  } finally { client.clear(); vi.unstubAllGlobals(); }
+});
+
 it('shows scoped staff metrics on the measured component and its port card', async () => {
   const target = { ...leaf, metadata: { ...leaf.metadata, uid: 'synthetic-switch' } };
   const now = Math.floor(Date.now() / 1000);
@@ -69,6 +87,10 @@ it('shows scoped staff metrics on the measured component and its port card', asy
     render(<QueryClientProvider client={client}><MemoryRouter><DeviceConnections device={target} inventory={data(undefined, [target])} href={inventoryHref} /></MemoryRouter></QueryClientProvider>);
     expect(await within(table()).findByText(/RX 8 b\/s · TX 0 b\/s/)).toBeInTheDocument();
     expect(within(table()).getByText('Not reported')).toBeInTheDocument();
+    const overview = within(screen.getByRole('region', { name: 'Device network traffic' }));
+    expect(overview.getByText(/1 of 2 network ports verified · Partial coverage/)).toBeInTheDocument();
+    expect(overview.getByRole('img', { name: /^RX interval rates/ })).toBeInTheDocument();
+    expect(overview.getByRole('img', { name: /^TX interval rates/ })).toBeInTheDocument();
     expect(fetchMetrics.mock.calls[0][0]).toBe('/api/metrics');
     expect(JSON.parse(fetchMetrics.mock.calls[0][1].body).query).toContain('resource_namespace="default",resource_name="leaf-01"');
     const measuredPort = tile(/^swp1:/i);

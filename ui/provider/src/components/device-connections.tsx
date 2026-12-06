@@ -9,7 +9,7 @@ import { useId, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useInventoryRead } from '../lib/inventory-read';
 import { inInventoryNamespace } from '../lib/inventory-namespace';
-import { portHistory, portTraffic, readTraffic } from '../lib/network-traffic';
+import { deviceHistory, portHistory, portTraffic, readTraffic } from '../lib/network-traffic';
 import { PortHistory } from './port-history';
 import { Link } from 'react-router';
 import type { ChassisFace, Device, PhysicalComponent, RackFace } from '../../../shared/fleet-api';
@@ -232,12 +232,21 @@ function DeviceTraffic({ uid, ...props }: DeviceProps & { uid: string }) {
   const { name, namespace } = props.device.metadata;
   const read = useInventoryRead(() => readTraffic(namespace!, name, AbortSignal.timeout(15000)));
   const query = useQuery({ queryKey: ['fleet-port-traffic', namespace, name, uid], queryFn: read, refetchInterval: 60000, retry: false });
+  const errorText = query.isError ? (query.error.message === 'Not available to you' ? 'Not available to you' : 'Metrics unavailable') : undefined;
   const traffic: Traffic = id => {
     if (!props.device.spec.components?.some(component => component.type === 'NetworkPort' && component.id === id)) return undefined;
-    if (query.isError) return query.error.message === 'Not available to you' ? query.error.message : 'Metrics unavailable';
+    if (errorText) return errorText;
     return query.data ? portTraffic(query.data, uid, id, Date.now() / 1000) : 'Loading traffic…';
   };
-  return <ConnectionsView {...props} traffic={traffic} history={query.isSuccess ? id => <DevicePortHistory series={query.data} uid={uid} port={id} /> : undefined} />;
+  const now = Date.now() / 1000;
+  const aggregate = query.isSuccess ? deviceHistory(query.data, uid, (props.device.spec.components ?? []).filter(component => component.type === 'NetworkPort').map(component => component.id), now) : undefined;
+  const overview = <section aria-label="Device network traffic" className="inventory-component-panel p-3">
+    <h4>Device network traffic</h4>
+    {!aggregate ? <p>{errorText ?? 'Loading traffic…'}</p> : aggregate.identityUnconfirmed ? <p>Device identity unconfirmed</p> : !aggregate.reporting ? <p>Not reported</p> : <><p>{aggregate.verified} of {aggregate.recorded} network ports verified · {aggregate.verified < aggregate.recorded ? 'Partial coverage' : 'All recorded ports'}</p>
+      {aggregate.reporting > aggregate.verified && <p>Some observed counters have no verified rate.</p>}
+      <PortHistory now={now} samples={aggregate.samples} /></>}
+  </section>;
+  return <ConnectionsView {...props} traffic={traffic} overview={overview} history={query.isSuccess ? id => <DevicePortHistory series={query.data} uid={uid} port={id} /> : undefined} />;
 }
 
 function DevicePortHistory({ series, uid, port }: { series: Awaited<ReturnType<typeof readTraffic>>; uid: string; port: string }) {
@@ -245,7 +254,7 @@ function DevicePortHistory({ series, uid, port }: { series: Awaited<ReturnType<t
   return <PortHistory now={now} samples={portHistory(series, uid, port, now)} />;
 }
 
-function ConnectionsView({ device, inventory, href, traffic, history }: DeviceProps & { traffic?: Traffic; history?: (id: string) => React.ReactNode }) {
+function ConnectionsView({ device, inventory, href, traffic, history, overview }: DeviceProps & { traffic?: Traffic; history?: (id: string) => React.ReactNode; overview?: React.ReactNode }) {
   const headingID = useId();
   const summaryID = useId();
   const join = useMemo(() => deviceConnections(device, inventory), [device, inventory]);
@@ -284,6 +293,7 @@ function ConnectionsView({ device, inventory, href, traffic, history }: DevicePr
     <section className="inventory-connections" aria-labelledby={headingID}>
       <h4 id={headingID} className="inventory-visually-hidden">Components and connections</h4>
       {picture && <div className="inventory-device-picture">{picture}</div>}
+      {overview}
       {rows.length ? (
         <div className="inventory-component-panel">
           <div className="inventory-component-bar">

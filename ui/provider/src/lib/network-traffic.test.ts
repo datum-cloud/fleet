@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { portHistory, portTraffic } from './network-traffic';
+import { deviceHistory, portHistory, portTraffic } from './network-traffic';
 
 function series(name: string, labels: Record<string, string>, first: string, last: string) {
   return { metric: { __name__: name, site: 'example', cluster: 'example', device: 'switch', ...labels }, values: [[100, first], [160, last]] as [number, string][] };
@@ -11,6 +11,23 @@ const info = series('fleet_network_device_info', { device_uid: 'example-uid' }, 
 const read = (rows: typeof rx[], time = 165) => portTraffic(rows, 'example-uid', 'port-a', time);
 
 describe('switch port traffic', () => {
+  it('sums only aligned verified rates from recorded ports, exposing partial coverage', () => {
+    const other = [rx, tx].map(row => ({ ...row, metric: { ...row.metric, component_id: 'port-b' } }));
+    const rows = [rx, tx, info, ...other];
+    const ports = ['port-a', 'port-b', 'port-c'];
+    expect(deviceHistory(rows, 'example-uid', ports, 165)).toMatchObject({ reporting: 2, recorded: 3, samples: [{ rx: 320, tx: 0 }] });
+    expect(deviceHistory(rows, 'example-uid', ['port-a'], 165).samples[0].rx).toBe(160);
+    expect(deviceHistory(rows.slice(0, -1), 'example-uid', ports, 165).samples).toEqual([]);
+    expect(deviceHistory(rows, 'other-uid', ports, 165)).toMatchObject({ verified: 0, samples: [] });
+  });
+  it('ignores expired ports and sums only shared interval endpoints', () => {
+    const timed = (row: typeof rx, portID: string, values: typeof rx.values) => ({ metric: { ...row.metric, component_id: portID }, values });
+    const rows = [timed(rx, 'port-a', [[840, '0'], [900, '60'], [960, '180']]), timed(tx, 'port-a', [[840, '0'], [900, '60'], [960, '90']]),
+      { ...info, values: [[840, '1'], [900, '1'], [960, '1']] as typeof rx.values }];
+    const ports = ['port-a', 'port-b'];
+    expect(deviceHistory([...rows, timed(rx, 'port-b', [[395, '0']])], 'example-uid', ports, 1000)).toMatchObject({ reporting: 1, verified: 1, samples: [{ start: 840 }, { start: 900 }] });
+    expect(deviceHistory([...rows, timed(rx, 'port-b', [[900, '0'], [960, '60']]), timed(tx, 'port-b', [[900, '0'], [960, '180']])], 'example-uid', ports, 1000)).toMatchObject({ verified: 2, samples: [{ start: 900, end: 960, rx: 24, tx: 28 }] });
+  });
   it('plots verified interval rates, counting repeated observations once and handling resets', () => {
     const history = (rows: Parameters<typeof portHistory>[0]) => portHistory(rows, 'example-uid', 'port-a', 165);
     expect(history([{ ...rx, values: rx.values.flatMap(point => [point, point]) }, tx, info])).toEqual([{ start: 100, end: 160, rx: 160, tx: 0 }]);
