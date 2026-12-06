@@ -94,9 +94,12 @@ whose permanent MAC is `fleet.mac`, takes a DHCP lease, and runs
    printed nothing. Exit 8 (signatures that contradict each other) refuses
    with `target-signature-ambiguous`; any other failure, or exit 0 with no
    values, refuses with `target-signature-unreadable`.
-8. Refuse if any other block device carries the image's root or ESP
-   filesystem UUID, a partition GUID or the disk GUID. The image's fstab
-   and GRUB find root and ESP by partition GUID.
+8. Refuse if a partition on another disk carries the image's root or ESP
+   filesystem UUID or one of its partition GUIDs. The image's fstab and
+   GRUB find root and ESP by partition GUID. The image's disk GUID is
+   caught only on another disk with no partitions: blkid's scan prints no
+   whole-disk record for a partitioned disk, so a partitioned disk with
+   the same disk GUID is not seen.
 9. Select the disk again and refuse if anything about it changed.
 
 Then it opens the disk exclusively and refuses unless the opened device
