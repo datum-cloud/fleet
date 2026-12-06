@@ -188,8 +188,9 @@ class UEFITest(unittest.TestCase):
         info = r.json['error']['@Message.ExtendedInfo'][0]
         self.assertEqual((r.status_code, info['MessageId'], info['MessageArgs']), (400, 'Base.1.12.PropertyMissing', ['#/Oem/Ami/OwnerGuid']))
         # The refusal is the body observed on the AMI BMC, byte for byte:
-        # the fixture the Go client's tests match against.
-        fixture = pathlib.Path(__file__).resolve().parents[2] / 'internal/redfish/testdata/ami-owner-guid-missing.json'
+        # the file shipped beside the adapter, which a Go test holds equal
+        # to the fixture the Go client's tests match against.
+        fixture = pathlib.Path(adapter.__file__).resolve().parent / 'ami-owner-guid-missing.json'
         self.assertEqual(r.get_data(as_text=True), fixture.read_text().rstrip('\n'))
         self.assertEqual((r.json['error']['code'], r.headers['Server'], r.mimetype), ('Base.1.12.PropertyMissing', 'AMI MegaRAC Redfish Service', 'application/json'))
         self.assertEqual(self.audit()[-1]['effect'], 'refused:owner-guid-missing')

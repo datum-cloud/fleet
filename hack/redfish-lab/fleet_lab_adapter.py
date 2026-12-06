@@ -69,6 +69,7 @@ import ipaddress
 import ssl
 import json
 import os
+import pathlib
 import re
 import shutil
 import struct
@@ -684,17 +685,11 @@ def fetch(url, path):
 
 
 # The answer an MSI CX171-S4056's AMI MegaRAC BMC gave, with HTTP 400, to a
-# boot certificate POST that carried no owner GUID, byte for byte. The Go
-# tests keep the same body in internal/redfish/testdata, and the self-test
-# compares the two.
+# boot certificate POST that carried no owner GUID, byte for byte. The file
+# beside this adapter is a copy of the fixture the Go tests use in
+# internal/redfish/testdata, and a Go test fails when the two differ.
 AMI_SERVER = 'AMI MegaRAC Redfish Service'
-AMI_OWNER_GUID_MISSING = (
-    '{"error":{"@Message.ExtendedInfo":[{"@odata.type":"#Message.v1_0_8.Message",'
-    '"Message":"The property #/Oem/Ami/OwnerGuid is a required property and must be included in the request.",'
-    '"MessageArgs":["#/Oem/Ami/OwnerGuid"],"MessageId":"Base.1.12.PropertyMissing","RelatedProperties":["/Oem/Ami/OwnerGuid"],'
-    '"Resolution":"Ensure that the property is in the request body and has a valid value and resubmit the request if the operation failed.",'
-    '"Severity":"Warning"}],"code":"Base.1.12.PropertyMissing",'
-    '"message":"The property #/Oem/Ami/OwnerGuid is a required property and must be included in the request."}}')
+AMI_OWNER_GUID_MISSING = (pathlib.Path(__file__).resolve().parent / 'ami-owner-guid-missing.json').read_text().rstrip('\n')
 
 
 def owner_guid(body):

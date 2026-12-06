@@ -1,6 +1,7 @@
 package redfish
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -16,6 +17,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -577,5 +579,22 @@ func TestSecureBootReadOnly(t *testing.T) {
 		if err != nil || got != c.want || bmc.patchCount() != 0 {
 			t.Fatalf("%v: %q %v", c.doc, got, err)
 		}
+	}
+}
+
+func TestLabBMCShipsTheObservedAMIRefusal(t *testing.T) {
+	lab, err := os.ReadFile("../../hack/redfish-lab/ami-owner-guid-missing.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(amiOwnerMissing) == 0 || !bytes.Equal(lab, amiOwnerMissing) {
+		t.Fatal("hack/redfish-lab/ami-owner-guid-missing.json differs from testdata/ami-owner-guid-missing.json; the lab BMC image ships the first and must answer with the second")
+	}
+	containerfile, err := os.ReadFile("../../hack/redfish-lab/Containerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(containerfile), " ami-owner-guid-missing.json /opt/fleet-lab/") {
+		t.Fatal("the lab BMC image does not copy ami-owner-guid-missing.json beside the adapter")
 	}
 }

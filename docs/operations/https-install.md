@@ -110,7 +110,10 @@ answers as `AMI MegaRAC Redfish Service`:
 - A certificate POST with the standard body was answered 400 with code
   `Base.1.12.PropertyMissing` for `#/Oem/Ami/OwnerGuid`. The exact body is
   the fixture `internal/redfish/testdata/ami-owner-guid-missing.json`, which
-  the unit fakes and the lab BMC's `require-owner-guid` fault return.
+  the unit fakes return. The lab BMC image carries a copy,
+  `hack/redfish-lab/ami-owner-guid-missing.json`, which its
+  `require-owner-guid` fault returns; a Go unit test fails when the two files
+  differ.
 - The same POST with an owner GUID was answered 201, with `Location`
   `/redfish/v1/Systems/Self/Boot/Certificates/2` and a body that carries the
   PEM, `CertificateType` `PEM` and `Oem.Ami.OwnerGuid` echoing the GUID in
