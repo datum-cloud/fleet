@@ -242,10 +242,23 @@ after the ECDHE suites; the evidence listener accepts ECDHE only.
 ## Image
 
 `publish.yml` builds `ghcr.io/datum-cloud/fleet-boot-https` from
-`build/boot-https.Dockerfile` once the staging root's public certificate is
-committed at `build/boot-https/roots/staging.pem`. Until then the job is
-skipped, and nothing builds against a placeholder. `hack/boot-https/root-present`
-refuses a file holding a key or more than one certificate.
+`build/boot-https.Dockerfile` with the staging root's public certificate,
+committed at `build/boot-https/roots/staging.pem`. Without that file the job
+is skipped, and nothing builds against a placeholder.
+`hack/boot-https/root-present` refuses a file holding a key or more than one
+certificate.
+
+The staging root is the `ca.crt` of the `fleet-boot-https-ca` Secret in the
+staging control plane, exported without its key:
+
+| Field | Value |
+|---|---|
+| Subject | `O=Datum Fleet staging boot, CN=fleet-boot-https-staging-ca` |
+| Valid | 2026-12-03 22:30:28 UTC to 2036-11-30 22:30:28 UTC |
+| SHA-256 of DER | `ec5ca52f056ae090c822b0ba245c28a80c400d9ea9fe7c2a1265b8ea04f06117` |
+
+Changing this file changes the loader, the image and the firmware
+enrollment.
 
 The loader stage always runs as `linux/amd64` with the Debian snapshot's
 native gcc, whatever the build host or image platform, so every image and
@@ -256,8 +269,8 @@ Rosetta, a newer qemu or an amd64 host.
 
 `hack/boot-https/check-image-build <root> <address> <dir>` builds the whole
 image for both platforms twice without cache and fails unless both builds
-have the same image digest and every platform carries the same loader. Until
-the staging root is committed, CI runs it against a throwaway root from
+have the same image digest and every platform carries the same loader. CI
+runs it on every change against a throwaway root from
 `hack/boot-https/fixture-root`, whose key is deleted as it is made. That root
 is never a boot root and its loader is never served. CI builds it for the
 documentation address `203.0.113.10`.
