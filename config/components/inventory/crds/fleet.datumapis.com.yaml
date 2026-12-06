@@ -440,6 +440,15 @@ spec:
                 - system
                 - type
                 - id
+              networkTelemetryPorts:
+                description: Requested NetworkPort component IDs; empty disables collection. Not a target authorization or an ifIndex mapping.
+                type: array
+                maxItems: 256
+                x-kubernetes-list-type: set
+                items:
+                  type: string
+                  minLength: 1
+                  maxLength: 63
               components:
                 type: array
                 maxItems: 256

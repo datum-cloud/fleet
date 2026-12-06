@@ -3,6 +3,7 @@ package v1alpha1
 import (
 	"context"
 	"encoding/json"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -111,6 +112,49 @@ func TestResetTypesObservedRoundTripThroughTheAPIServer(t *testing.T) {
 	if err := api.Create(ctx, &device); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("network telemetry opt-in survives API storage", func(t *testing.T) {
+		read := func() *Device {
+			t.Helper()
+			var stored Device
+			if err := api.Get(ctx, client.ObjectKeyFromObject(&device), &stored); err != nil {
+				t.Fatal(err)
+			}
+			return &stored
+		}
+		update := func(stored *Device) {
+			t.Helper()
+			if err := api.Update(ctx, stored); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ports := []string{"left"}
+		stored := read()
+		stored.Spec.NetworkTelemetryPorts = ports
+		update(stored)
+		stored = read()
+		if !slices.Equal(stored.Spec.NetworkTelemetryPorts, ports) {
+			t.Fatal(stored.Spec.NetworkTelemetryPorts)
+		}
+		if stored.Annotations == nil {
+			stored.Annotations = map[string]string{}
+		}
+		stored.Annotations["example.test/note"] = "updated"
+		update(stored)
+		stored = read()
+		if !slices.Equal(stored.Spec.NetworkTelemetryPorts, ports) {
+			t.Fatal(stored.Spec.NetworkTelemetryPorts)
+		}
+		stored.Spec.NetworkTelemetryPorts = []string{"left", "left"}
+		if err := api.Update(ctx, stored); !apierrors.IsInvalid(err) {
+			t.Fatalf("duplicate update: %v", err)
+		}
+		stored = read()
+		stored.Spec.NetworkTelemetryPorts = nil
+		update(stored)
+		if got := read().Spec.NetworkTelemetryPorts; len(got) != 0 {
+			t.Fatal(got)
+		}
+	})
 	status := discoveredDevice().Status
 	for _, step := range []struct {
 		types    []string
