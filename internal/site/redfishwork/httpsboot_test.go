@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -108,7 +109,40 @@ type diagBMC struct {
 	rejectEnroll int
 	onEnroll     func()
 	enrollments  []map[string]any
+	// vendorPEM is the certificate the BMC shipped with, member 1 of
+	// Boot.Certificates. The boot root, once enrolled, is member 2.
+	vendorPEM string
+	// rootOwner is the Oem.Ami.OwnerGuid the root was enrolled under.
+	rootOwner string
+	// listLag has the collection list a new certificate this long after
+	// the BMC accepted it, as some BMCs do.
+	listLag  time.Duration
+	listedAt time.Time
+	// lists counts reads of the collection. After dropCertificatesAfter of
+	// them, when set, the System stops linking Boot.Certificates.
+	lists, dropCertificatesAfter int
+	// resetStatus answers one reset of a type with an HTTP status in place
+	// of 202. resetApplied names the types the BMC applies all the same.
+	resetStatus  map[string]int
+	resetApplied map[string]bool
+	// onReset runs in the request after a reset was applied or refused,
+	// before the BMC answers.
+	onReset func(kind string)
 }
+
+// amiOwnerMissing is the body an MSI CX171-S4056's AMI MegaRAC BMC answered,
+// with HTTP 400, to a boot certificate POST that carried no owner GUID. It
+// is the fixture the Redfish client's own tests use.
+func amiOwnerMissing() []byte {
+	body, err := os.ReadFile("../../redfish/testdata/ami-owner-guid-missing.json")
+	if err != nil {
+		panic(err)
+	}
+	return body
+}
+
+// amiVendorOwner is the owner GUID of the certificate that BMC shipped with.
+const amiVendorOwner = "FE9C6606-8B49-44A3-8B6B-DEA3A0E0324D"
 
 // set changes the boot settings as another actor or the firmware would,
 // moving the ETag.
@@ -127,7 +161,7 @@ func newDiagBMC(t *testing.T) *diagBMC {
 	l.power = "On"
 	l.graceful = true
 	off := false
-	d := &diagBMC{lab: l, enabled: "Disabled", target: "None", mode: "UEFI", uri: json.RawMessage(`""`), bootOrder: []string{"Boot0000", "Boot0001", "Boot0002"}, bootNext: "Boot0001", certificate: true, rootPEM: testRootPEM(t), etag: 1, secureBoot: &off}
+	d := &diagBMC{lab: l, enabled: "Disabled", target: "None", mode: "UEFI", uri: json.RawMessage(`""`), bootOrder: []string{"Boot0000", "Boot0001", "Boot0002"}, bootNext: "Boot0001", certificate: true, rootPEM: testRootPEM(t), vendorPEM: testRootPEM(t), etag: 1, secureBoot: &off}
 	l.server.Config.Handler = d
 	return d
 }
@@ -179,19 +213,31 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.NewDecoder(r.Body).Decode(&body)
 		d.mu.Lock()
 		d.resets = append(d.resets, body.ResetType)
+		status, after := d.resetStatus[body.ResetType], d.onReset
+		delete(d.resetStatus, body.ResetType)
+		applied := status == 0 || d.resetApplied[body.ResetType]
 		d.mu.Unlock()
-		d.lab.mu.Lock()
-		switch body.ResetType {
-		case "GracefulShutdown":
-			if !d.noOff {
+		if applied {
+			d.lab.mu.Lock()
+			switch body.ResetType {
+			case "GracefulShutdown":
+				if !d.noOff {
+					d.lab.power = "Off"
+				}
+			case "ForceOff":
 				d.lab.power = "Off"
+			case "On":
+				d.lab.power = "On"
 			}
-		case "ForceOff":
-			d.lab.power = "Off"
-		case "On":
-			d.lab.power = "On"
+			d.lab.mu.Unlock()
 		}
-		d.lab.mu.Unlock()
+		if after != nil {
+			after(body.ResetType)
+		}
+		if status != 0 {
+			w.WriteHeader(status)
+			return
+		}
 		if body.ResetType == "On" {
 			d.mu.Lock()
 			armed := d.enabled == "Once" && d.target == "UefiHttp" && string(d.uri) == `"`+diagURL+`"`
@@ -221,30 +267,36 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(d.rejectEnroll)
 		case d.requireOwner && owner == "":
 			d.mu.Unlock()
+			w.Header().Set("Server", "AMI MegaRAC Redfish Service")
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
-			json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "Base.1.12.GeneralError", "message": "A general error has occurred.",
-				"@Message.ExtendedInfo": []any{map[string]any{"MessageId": "Base.1.12.PropertyMissing", "MessageArgs": []string{"#/Oem/Ami/OwnerGuid"}}}}})
+			w.Write(amiOwnerMissing())
 		case strings.TrimSpace(posted) != strings.TrimSpace(d.rootPEM) || body["CertificateType"] != "PEM":
 			d.mu.Unlock()
 			w.WriteHeader(http.StatusBadRequest)
 		default:
-			d.certificate = true
+			d.certificate, d.rootOwner, d.listedAt = true, strings.ToUpper(owner), time.Now().Add(d.listLag)
 			after := d.onEnroll
+			created := d.rootMember(path)
 			d.mu.Unlock()
 			if after != nil {
 				after()
 			}
+			w.Header().Set("Location", path+"/Boot/Certificates/2")
 			w.WriteHeader(http.StatusCreated)
+			json.NewEncoder(w).Encode(created)
 		}
 		return
 	case r.Method == http.MethodGet && p == path+"/Boot/Certificates":
-		var members []any
+		// The shape the AMI BMC serves: Members, their count, no Actions.
+		members := []any{map[string]string{"@odata.id": path + "/Boot/Certificates/1"}}
 		d.mu.Lock()
-		if d.certificate {
-			members = append(members, map[string]string{"@odata.id": path + "/Boot/Certificates/1"})
+		d.lists++
+		if d.certificate && !time.Now().Before(d.listedAt) {
+			members = append(members, map[string]string{"@odata.id": path + "/Boot/Certificates/2"})
 		}
 		d.mu.Unlock()
-		json.NewEncoder(w).Encode(map[string]any{"Members": members})
+		json.NewEncoder(w).Encode(map[string]any{"@odata.id": path + "/Boot/Certificates", "Members": members, "Members@odata.count": len(members)})
 		return
 	case r.Method == http.MethodGet && p == path+"/SecureBoot":
 		d.mu.Lock()
@@ -253,7 +305,18 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(doc)
 		return
 	case r.Method == http.MethodGet && p == path+"/Boot/Certificates/1":
-		json.NewEncoder(w).Encode(map[string]any{"Id": "1", "CertificateString": d.rootPEM, "CertificateType": "PEM"})
+		json.NewEncoder(w).Encode(map[string]any{"@odata.id": p, "Id": "1", "CertificateString": d.vendorPEM, "CertificateType": "PEM",
+			"Oem": map[string]any{"Ami": map[string]string{"OwnerGuid": amiVendorOwner}}})
+		return
+	case r.Method == http.MethodGet && p == path+"/Boot/Certificates/2":
+		d.mu.Lock()
+		member, enrolled := d.rootMember(path), d.certificate
+		d.mu.Unlock()
+		if !enrolled {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		json.NewEncoder(w).Encode(member)
 		return
 	case r.Method == http.MethodGet && p == path:
 		recorder := httptest.NewRecorder()
@@ -262,10 +325,14 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.Unmarshal(recorder.Body.Bytes(), &doc)
 		d.mu.Lock()
 		doc["Manufacturer"], doc["Model"] = "MSI", "CX171-S4056"
-		doc["Boot"] = map[string]any{"BootSourceOverrideEnabled": d.enabled, "BootSourceOverrideTarget": d.target, "BootSourceOverrideMode": d.mode, "HttpBootUri": d.uri,
+		boot := map[string]any{"BootSourceOverrideEnabled": d.enabled, "BootSourceOverrideTarget": d.target, "BootSourceOverrideMode": d.mode, "HttpBootUri": d.uri,
 			"BootNext": d.bootNext, "BootOrder": d.bootOrder, "Certificates": map[string]string{"@odata.id": path + "/Boot/Certificates"},
 			"BootSourceOverrideTarget@Redfish.AllowableValues":  []string{"None", "Pxe", "Hdd", "UefiHttp"},
 			"BootSourceOverrideEnabled@Redfish.AllowableValues": []string{"Disabled", "Once", "Continuous"}}
+		if d.dropCertificatesAfter > 0 && d.lists >= d.dropCertificatesAfter {
+			delete(boot, "Certificates")
+		}
+		doc["Boot"] = boot
 		if !d.noETag {
 			doc["@odata.etag"] = d.tag()
 		}
@@ -282,6 +349,16 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.lab.ServeHTTP(w, r)
+}
+
+// rootMember is the boot root's member of Boot.Certificates, which echoes
+// the owner GUID it was enrolled under. The caller holds the lock.
+func (d *diagBMC) rootMember(system string) map[string]any {
+	member := map[string]any{"@odata.id": system + "/Boot/Certificates/2", "Id": "2", "CertificateString": d.rootPEM, "CertificateType": "PEM"}
+	if d.rootOwner != "" {
+		member["Oem"] = map[string]any{"Ami": map[string]string{"OwnerGuid": d.rootOwner}}
+	}
+	return member
 }
 
 func (d *diagBMC) counts() (patches int, resets []string) {

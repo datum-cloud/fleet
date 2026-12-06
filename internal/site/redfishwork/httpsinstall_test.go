@@ -58,6 +58,9 @@ type fakeEndpoint struct {
 	afterOpen func()
 	// windowErr is what a window read answers instead of the window.
 	windowErr error
+	// reads counts window reads, and onRead runs before each is answered.
+	reads  int
+	onRead func(read int)
 	// closeFailures is how many closes fail before one applies.
 	closeFailures int
 }
@@ -111,6 +114,13 @@ func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboo
 }
 
 func (e *fakeEndpoint) Window(_ context.Context, key string) (httpsboot.WindowStatus, bool, error) {
+	e.mu.Lock()
+	e.reads++
+	read, onRead := e.reads, e.onRead
+	e.mu.Unlock()
+	if onRead != nil {
+		onRead(read)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.unreachable {
@@ -387,6 +397,9 @@ func newInstallRun(t *testing.T) *installRun {
 	spec := staffInstallSpec()
 	work := assignment(diag.lab, "DeviceInstallation", "staff", 1, spec)
 	work.Snapshot.Extra = map[string]string{custody.ExtraDeliveryMethod: string(ops.DeliveryNetworkBoot)}
+	// A staff installation's deadline, which holds the prepare steps and
+	// the fetch window.
+	work.Deadline = time.Now().Add(custody.ServiceInstallationDeadline)
 	bmc.key = httpsboot.WindowKey(work.Key())
 	run := &installRun{bmc: bmc, endpoint: endpoint, runner: r, worker: worker, spec: spec, work: work}
 	bmc.restoring = func() bool {
@@ -532,8 +545,8 @@ func TestHTTPSInstallSucceedsOnTheInstalledOSReport(t *testing.T) {
 
 func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 	for _, scenario := range []string{"power-on-no-off", "no-power-state", "pending-override", "pending-uri", "secure-boot-on", "enroll-refused", "enroll-unoffered", "wrong-loader", "endpoint-unreachable",
-		"not-opted-in", "provider-installation", "another-installer", "no-uefi", "two-disks", "window-conflict", "window-denied", "window-invalid",
-		"endpoint-installer-digest", "no-etag", "changed-before-arm", "arm-rejected"} {
+		"not-opted-in", "provider-installation", "another-installer", "no-uefi", "two-disks", "root-not-a-certificate", "no-fetch-window",
+		"window-conflict", "window-denied", "window-invalid", "installs-off", "endpoint-installer-digest", "no-etag", "changed-before-arm", "arm-rejected"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newInstallRun(t)
 			windowed, enrollments := false, 0
@@ -553,11 +566,22 @@ func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 				on := true
 				r.bmc.secureBoot = &on
 			case "enroll-refused":
-				r.bmc.certificate, r.bmc.rejectEnroll, enrollments = false, http.StatusForbidden, 1
+				// The enrollment is sent inside the open window. A BMC
+				// that refuses it enrolled nothing, and the window closes.
+				r.bmc.certificate, r.bmc.rejectEnroll, enrollments, windowed = false, http.StatusForbidden, 1, true
 			case "enroll-unoffered":
 				// PropertyMissing for anything but the owner GUID is not
 				// retried.
-				r.bmc.certificate, r.bmc.rejectEnroll, enrollments = false, http.StatusBadRequest, 1
+				r.bmc.certificate, r.bmc.rejectEnroll, enrollments, windowed = false, http.StatusBadRequest, 1, true
+			case "root-not-a-certificate":
+				// A boot root that could never be enrolled is refused from
+				// the site's configuration, with nothing read or journaled.
+				r.bmc.certificate, r.worker.RootPEM = false, "not a certificate"
+			case "no-fetch-window":
+				// The deadline ends before a graceful shutdown could: the
+				// window would close before the server was ready.
+				r.bmc.lab.power, r.bmc.certificate = "On", false
+				r.work.Deadline = time.Now().Add(time.Minute)
 			case "wrong-loader":
 				r.endpoint.loader = "sha256:" + strings.Repeat("3", 64)
 			case "endpoint-unreachable":
@@ -576,14 +600,24 @@ func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 				spec := staffInstallSpec()
 				spec.TargetDisks = append(spec.TargetDisks, "serial:OTHER")
 				r.reassign(t, spec)
+			// A window the endpoint refuses is refused before the first
+			// write: the server is running and holds no root, and it is
+			// sent no enrollment and no reset.
 			case "window-conflict":
 				r.endpoint.openErr, windowed = httpsboot.ErrWindowConflict, true
+				r.bmc.lab.power, r.bmc.certificate = "On", false
 			case "window-denied":
 				r.endpoint.openErr, windowed = httpsboot.ErrWindowDenied, true
+				r.bmc.lab.power, r.bmc.certificate = "On", false
 			case "window-invalid":
 				r.endpoint.openErr, windowed = httpsboot.ErrWindowInvalid, true
+				r.bmc.lab.power, r.bmc.certificate = "On", false
+			case "installs-off":
+				r.endpoint.openErr, windowed = installsOffError(t), true
+				r.bmc.lab.power, r.bmc.certificate = "On", false
 			case "endpoint-installer-digest":
 				r.endpoint.installer, windowed = "sha256:"+strings.Repeat("8", 64), true
+				r.bmc.lab.power, r.bmc.certificate = "On", false
 			case "no-etag":
 				r.bmc.noETag, windowed = true, true
 			case "changed-before-arm":
@@ -624,6 +658,14 @@ func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 			}
 			if records, _ := r.runner.Store.Records(installWindowRecord); len(records) != 0 {
 				t.Fatal("a refused install kept its report token")
+			}
+			// Nothing was done to the server, so the message names nothing
+			// done to it.
+			if strings.Contains(result.Message, "before failing") {
+				t.Fatalf("a refusal that changed nothing says the worker changed the server: %s", result.Message)
+			}
+			if scenario == "root-not-a-certificate" && len(r.journal(t)) != 0 {
+				t.Fatalf("journal %v", r.journal(t))
 			}
 		})
 	}
@@ -1082,13 +1124,17 @@ func TestSameBootURI(t *testing.T) {
 // powered on after the worker recorded it off: the arm is never applied.
 func TestHTTPSInstallRefusesAServerPoweredOnBeforeTheArm(t *testing.T) {
 	r := newInstallRun(t)
-	r.endpoint.afterOpen = func() {
-		r.bmc.lab.mu.Lock()
-		r.bmc.lab.power = "On"
-		r.bmc.lab.mu.Unlock()
+	// The second window read is the one that confirms the window just
+	// before the arm, after the worker found the server off.
+	r.endpoint.onRead = func(read int) {
+		if read == 2 {
+			r.bmc.lab.mu.Lock()
+			r.bmc.lab.power = "On"
+			r.bmc.lab.mu.Unlock()
+		}
 	}
 	result, _ := r.run(t)
-	if result.Phase != ops.PhaseFailed || result.Reason != ReasonUnsupportedTarget || result.Message != "the server powered on after the boot settings were recorded; nothing was sent" {
+	if result.Phase != ops.PhaseFailed || result.Reason != ReasonUnsupportedTarget || result.Message != "the server powered on after the boot settings were recorded; the arm was not sent" {
 		t.Fatalf("%+v", result)
 	}
 	if patches, resets := r.bootRequests(); len(patches) != 0 || len(resets) != 0 {
@@ -1472,16 +1518,17 @@ func TestHTTPSInstallPreparesTheServerItself(t *testing.T) {
 		prepared []string
 		posts    int
 		resets   []string
+		enrolled string
 	}{
-		"root-not-enrolled": {func(r *installRun) { r.bmc.certificate = false }, []string{stepInstallEnrollRoot}, 1, []string{"On", "On"}},
-		"ami-owner-guid":    {func(r *installRun) { r.bmc.certificate, r.bmc.requireOwner = false, true }, []string{stepInstallEnrollRoot}, 2, []string{"On", "On"}},
-		"powered-on":        {func(r *installRun) { r.bmc.lab.power = "On" }, []string{stepInstallPowerOff}, 0, []string{"GracefulShutdown", "On", "On"}},
+		"root-not-enrolled": {func(r *installRun) { r.bmc.certificate = false }, []string{stepInstallEnrollRoot}, 1, []string{"On", "On"}, stepInstallEnrollRoot},
+		"ami-owner-guid":    {func(r *installRun) { r.bmc.certificate, r.bmc.requireOwner = false, true }, []string{stepInstallEnrollRoot}, 2, []string{"On", "On"}, enrolledWithOwner},
+		"powered-on":        {func(r *installRun) { r.bmc.lab.power = "On" }, []string{stepInstallPowerOff}, 0, []string{"GracefulShutdown", "On", "On"}, ""},
 		"shutdown-ignored": {func(r *installRun) {
 			r.bmc.lab.power, r.bmc.noOff, r.bmc.resetTypes = "On", true, []string{"On", "GracefulShutdown", "ForceOff"}
-		}, []string{stepInstallPowerOff}, 0, []string{"GracefulShutdown", "ForceOff", "On", "On"}},
-		"force-off-only": {func(r *installRun) { r.bmc.lab.power, r.bmc.resetTypes = "On", []string{"On", "ForceOff"} }, []string{stepInstallPowerOff}, 0, []string{"ForceOff", "On", "On"}},
+		}, []string{stepInstallPowerOff}, 0, []string{"GracefulShutdown", "ForceOff", "On", "On"}, ""},
+		"force-off-only": {func(r *installRun) { r.bmc.lab.power, r.bmc.resetTypes = "On", []string{"On", "ForceOff"} }, []string{stepInstallPowerOff}, 0, []string{"ForceOff", "On", "On"}, ""},
 		"unprepared": {func(r *installRun) { r.bmc.certificate, r.bmc.requireOwner, r.bmc.lab.power = false, true, "On" },
-			[]string{stepInstallEnrollRoot, stepInstallPowerOff}, 2, []string{"GracefulShutdown", "On", "On"}},
+			[]string{stepInstallEnrollRoot, stepInstallPowerOff}, 2, []string{"GracefulShutdown", "On", "On"}, enrolledWithOwner},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newInstallRun(t)
@@ -1491,12 +1538,23 @@ func TestHTTPSInstallPreparesTheServerItself(t *testing.T) {
 			if result.Phase != ops.PhaseSucceeded {
 				t.Fatalf("%+v", result)
 			}
-			journal := append([]string{stepInstallRecord}, append(slices.Clone(test.prepared), HTTPSInstallSteps[1:]...)...)
+			// The window opens before the first write to the server, and
+			// the journal and the evidence both say so.
+			journal := append([]string{stepInstallRecord, stepInstallWindow}, append(slices.Clone(test.prepared), HTTPSInstallSteps[2:]...)...)
 			if got := r.journal(t); !slices.Equal(got, journal) {
 				t.Fatalf("journal %v, want %v", got, journal)
 			}
-			if steps := stepNames(evidence); !slices.Equal(steps[:len(test.prepared)], test.prepared) || len(steps) != len(test.prepared)+8 || steps[len(test.prepared)] != stepInstallWindow {
+			// The evidence names the enrollment by the POST the BMC took.
+			named := slices.Clone(test.prepared)
+			if test.enrolled != "" {
+				named[0] = test.enrolled
+			}
+			steps := stepNames(evidence)
+			if len(steps) != len(named)+8 || len(steps) > 10 || steps[0] != stepInstallWindow || !slices.Equal(steps[1:1+len(named)], named) || steps[1+len(named)] != stepInstallArm {
 				t.Fatalf("evidence steps %v", steps)
+			}
+			if records, _ := r.runner.Store.Records(installEnrollRecord); len(records) != 0 {
+				t.Fatalf("the finished install kept %d enrollment records", len(records))
 			}
 			posts := r.enrollments()
 			if len(posts) != test.posts {
@@ -1523,23 +1581,29 @@ func TestHTTPSInstallPreparesTheServerItself(t *testing.T) {
 	}
 }
 
-// TestHTTPSInstallFailureLeavesThePreparedServerAlone is an install that
-// fails after the worker enrolled the root and powered the server off. The
-// undo closes the window and sends no reset: the server stays off, and the
-// root stays enrolled.
+// TestHTTPSInstallFailureLeavesThePreparedServerAlone is an install of a
+// running server with no boot root that fails. A window the endpoint refuses
+// fails it before the first write: the BMC takes no enrollment and no reset,
+// and the server keeps running. A failure after the worker enrolled the root
+// and powered the server off closes the window and sends no reset: the
+// server stays off, the root stays enrolled, and the message says the worker
+// did both.
 func TestHTTPSInstallFailureLeavesThePreparedServerAlone(t *testing.T) {
+	const did = "the worker powered the server off and enrolled the boot root before failing, and that is not undone"
 	for _, scenario := range []string{"window-refused", "arm-rejected", "installer-failed"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newInstallRun(t)
+			r.worker.ShutdownWait = 50 * time.Millisecond
 			r.bmc.certificate, r.bmc.lab.power = false, "On"
-			want := []string{"GracefulShutdown"}
+			want, posts, power := []string{"GracefulShutdown"}, 1, "Off"
 			switch scenario {
 			case "window-refused":
 				r.endpoint.openErr = httpsboot.ErrWindowConflict
+				want, posts, power = nil, 0, "On"
 			case "arm-rejected":
 				r.bmc.rejectArm = true
 			case "installer-failed":
-				want = append(want, "On")
+				want, power = append(want, "On"), "On"
 				r.bmc.installer = func(l *installLab) {
 					l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
 						s.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: "image-fetch"}
@@ -1551,19 +1615,32 @@ func TestHTTPSInstallFailureLeavesThePreparedServerAlone(t *testing.T) {
 				t.Fatalf("%+v", result)
 			}
 			if _, resets := r.bootRequests(); !slices.Equal(resets, want) {
-				t.Fatalf("resets %v, want %v: the undo changed power", resets, want)
+				t.Fatalf("resets %v, want %v", resets, want)
 			}
-			if scenario != "installer-failed" && r.bmc.power() != "Off" {
-				t.Fatalf("the server the worker powered off is %s", r.bmc.power())
+			if r.bmc.power() != power {
+				t.Fatalf("the server is %s, want %s", r.bmc.power(), power)
 			}
 			r.bmc.diagBMC.mu.Lock()
 			enrolled := r.bmc.certificate
 			r.bmc.diagBMC.mu.Unlock()
-			if !enrolled || len(r.enrollments()) != 1 {
-				t.Fatalf("root enrolled %v after %d POSTs", enrolled, len(r.enrollments()))
+			if enrolled != (posts == 1) || len(r.enrollments()) != posts {
+				t.Fatalf("root enrolled %v after %d POSTs, want %d", enrolled, len(r.enrollments()), posts)
 			}
 			if status, found := r.endpoint.window(r.bmc.key); found && !status.Closed {
 				t.Fatal("the failed install left its window open")
+			}
+			// Only a failure after the writes names them, and never as
+			// nothing sent.
+			if said := strings.Contains(result.Message, did); said != (posts == 1) {
+				t.Fatalf("message %q", result.Message)
+			}
+			if posts == 1 && (strings.Contains(result.Message, "nothing was sent") || strings.Contains(result.Message, "nothing changed")) {
+				t.Fatalf("a failure after two writes says nothing was sent: %q", result.Message)
+			}
+			if scenario == "window-refused" {
+				if patches, _ := r.bootRequests(); len(patches) != 0 || !slices.Equal(r.journal(t), []string{stepInstallRecord, stepInstallWindow}) {
+					t.Fatalf("%d boot PATCHes, journal %v", len(patches), r.journal(t))
+				}
 			}
 		})
 	}
@@ -1571,20 +1648,21 @@ func TestHTTPSInstallFailureLeavesThePreparedServerAlone(t *testing.T) {
 
 // TestHTTPSInstallCannotPowerOff is a running server that ignores the
 // shutdown on a BMC that offers no ForceOff: the install fails with its
-// cause, the window never opens and no power on is sent.
+// cause and with what the worker sent, the window closes and no power on is
+// sent.
 func TestHTTPSInstallCannotPowerOff(t *testing.T) {
 	r := newInstallRun(t)
 	r.worker.ShutdownWait = 30 * time.Millisecond
 	r.bmc.lab.power, r.bmc.noOff = "On", true
 	result, _ := r.run(t)
-	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "could not show it powered off") {
+	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "could not show it powered off") || !strings.Contains(result.Message, "the worker may have powered the server off before failing") {
 		t.Fatalf("%+v", result)
 	}
 	if patches, resets := r.bootRequests(); len(patches) != 0 || !slices.Equal(resets, []string{"GracefulShutdown"}) {
 		t.Fatalf("%d boot PATCHes, resets %v", len(patches), resets)
 	}
-	if opens, _ := r.endpoint.counts(); opens != 0 {
-		t.Fatalf("%d window opens", opens)
+	if status, found := r.endpoint.window(r.bmc.key); !found || !status.Closed {
+		t.Fatal("the failed install left its window open")
 	}
 }
 
@@ -1599,23 +1677,27 @@ func TestHTTPSInstallObservesAJournaledEnrollment(t *testing.T) {
 	if _, err := r.runWith(ctx); err == nil {
 		t.Fatal("a stopped worker stored a result")
 	}
-	if journal := r.journal(t); !slices.Equal(journal, []string{stepInstallRecord, stepInstallEnrollRoot}) {
+	if journal := r.journal(t); !slices.Equal(journal, []string{stepInstallRecord, stepInstallWindow, stepInstallEnrollRoot}) {
 		t.Fatalf("journal at the stop %v", journal)
 	}
 	r.bmc.diagBMC.mu.Lock()
 	r.bmc.onEnroll = nil
 	r.bmc.diagBMC.mu.Unlock()
+	// The answer to the POST was lost with the worker, so the evidence
+	// does not say which body the BMC took.
 	result, evidence := r.run(t)
-	if result.Phase != ops.PhaseSucceeded || len(r.enrollments()) != 1 || stepNames(evidence)[0] != stepInstallEnrollRoot {
+	if result.Phase != ops.PhaseSucceeded || len(r.enrollments()) != 1 || stepNames(evidence)[1] != enrolledOwnerUnknown {
 		t.Fatalf("%+v after %d certificate POSTs, steps %v", result, len(r.enrollments()), stepNames(evidence))
 	}
 }
 
 // TestHTTPSInstallRequiresTheEnrolledRootReadBack is a BMC that answers the
-// enrollment with success and does not list the root: the install stops
-// before the window opens.
+// enrollment with success and never lists the root: the install stops
+// before the server is powered or armed, closes its window and says the
+// enrollment may have happened.
 func TestHTTPSInstallRequiresTheEnrolledRootReadBack(t *testing.T) {
 	r := newInstallRun(t)
+	r.worker.EnrollObserve = 50 * time.Millisecond
 	r.bmc.certificate = false
 	r.bmc.onEnroll = func() {
 		r.bmc.diagBMC.mu.Lock()
@@ -1623,13 +1705,238 @@ func TestHTTPSInstallRequiresTheEnrolledRootReadBack(t *testing.T) {
 		r.bmc.diagBMC.mu.Unlock()
 	}
 	result, _ := r.run(t)
-	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "does not show it") {
+	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "does not show it") || !strings.Contains(result.Message, "the worker enrolled the boot root before failing") {
 		t.Fatalf("%+v", result)
 	}
-	if opens, _ := r.endpoint.counts(); opens != 0 || len(r.enrollments()) != 1 {
-		t.Fatalf("%d window opens, %d certificate POSTs", opens, len(r.enrollments()))
+	if status, found := r.endpoint.window(r.bmc.key); !found || !status.Closed || len(r.enrollments()) != 1 {
+		t.Fatalf("window %+v, %d certificate POSTs", status, len(r.enrollments()))
 	}
 	if _, resets := r.bootRequests(); len(resets) != 0 {
 		t.Fatalf("resets %v", resets)
+	}
+}
+
+// stopAtOpen stops the worker from outside as its window opens: the record
+// is journaled and the server has been sent nothing.
+func (r *installRun) stopAtOpen(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	r.endpoint.afterOpen = cancel
+	if _, err := r.runWith(ctx); err == nil {
+		t.Fatal("a stopped worker stored a result")
+	}
+	r.endpoint.afterOpen = nil
+	if journal := r.journal(t); !slices.Equal(journal, []string{stepInstallRecord, stepInstallWindow}) {
+		t.Fatalf("journal at the stop %v", journal)
+	}
+	if patches, resets := r.bootRequests(); len(patches) != 0 || len(resets) != 0 || len(r.enrollments()) != 0 {
+		t.Fatalf("the stopped worker sent %d PATCHes, resets %v, %d certificate POSTs", len(patches), resets, len(r.enrollments()))
+	}
+}
+
+// TestHTTPSInstallResumeReadsTheServerAgain is a worker that resumes with its
+// record journaled and nothing yet sent to a running server with no root.
+// The server changed while no worker ran. The resumed worker reads it again
+// before it writes, and refuses what a fresh start would refuse: no
+// enrollment, no reset, no arm, and the window closed.
+func TestHTTPSInstallResumeReadsTheServerAgain(t *testing.T) {
+	for name, test := range map[string]struct {
+		change  func(*installRun)
+		message string
+	}{
+		"secure-boot-on": {func(r *installRun) {
+			on := true
+			r.bmc.secureBoot = &on
+		}, "Secure Boot is on"},
+		"pending-override": {func(r *installRun) { r.bmc.set("Once", "Pxe", nil) }, "another boot override or HTTP boot URI is pending"},
+		"boot-order":       {func(r *installRun) { r.bmc.bootOrder = []string{"Boot0002", "Boot0000", "Boot0001"} }, "the boot settings changed after they were recorded"},
+		"no-power-off":     {func(r *installRun) { r.bmc.resetTypes = []string{"On"} }, "offers neither GracefulShutdown nor ForceOff"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.ShutdownWait = 50 * time.Millisecond
+			r.bmc.certificate, r.bmc.lab.power = false, "On"
+			r.stopAtOpen(t)
+			r.bmc.diagBMC.mu.Lock()
+			test.change(r)
+			r.bmc.diagBMC.mu.Unlock()
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, test.message) || strings.Contains(result.Message, "before failing") {
+				t.Fatalf("%+v", result)
+			}
+			if patches, resets := r.bootRequests(); len(patches) != 0 || len(resets) != 0 || len(r.enrollments()) != 0 {
+				t.Fatalf("the resumed worker sent %d PATCHes, resets %v, %d certificate POSTs", len(patches), resets, len(r.enrollments()))
+			}
+			if r.bmc.power() != "On" {
+				t.Fatalf("the server is %s", r.bmc.power())
+			}
+			if status, found := r.endpoint.window(r.bmc.key); !found || !status.Closed {
+				t.Fatal("the refused resume left its window open")
+			}
+		})
+	}
+	// With nothing changed, the resumed worker prepares the server and
+	// finishes the install.
+	r := newInstallRun(t)
+	r.worker.ShutdownWait = 50 * time.Millisecond
+	r.bmc.certificate, r.bmc.lab.power = false, "On"
+	r.stopAtOpen(t)
+	if result, _ := r.run(t); result.Phase != ops.PhaseSucceeded || len(r.enrollments()) != 1 {
+		t.Fatalf("%+v after %d certificate POSTs", result, len(r.enrollments()))
+	}
+}
+
+// TestHTTPSInstallResumedPowerOff stops the worker in its power off, after
+// the step is journaled. A resumed worker that finds the server off sends no
+// reset at all before the install's own power on. One that finds it still on
+// sends the shutdown again.
+func TestHTTPSInstallResumedPowerOff(t *testing.T) {
+	for name, test := range map[string]struct {
+		applied bool
+		resets  []string
+	}{
+		"server-off":      {true, []string{"GracefulShutdown", "On", "On"}},
+		"server-still-on": {false, []string{"GracefulShutdown", "GracefulShutdown", "On", "On"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.ShutdownWait = 50 * time.Millisecond
+			r.bmc.lab.power, r.bmc.noOff = "On", !test.applied
+			ctx, cancel := context.WithCancel(context.Background())
+			r.bmc.onReset = func(string) { cancel() }
+			if _, err := r.runWith(ctx); err == nil {
+				t.Fatal("a stopped worker stored a result")
+			}
+			if journal := r.journal(t); !slices.Equal(journal, []string{stepInstallRecord, stepInstallWindow, stepInstallPowerOff}) {
+				t.Fatalf("journal at the stop %v", journal)
+			}
+			want := "On"
+			if test.applied {
+				want = "Off"
+			}
+			if _, resets := r.bootRequests(); !slices.Equal(resets, []string{"GracefulShutdown"}) || r.bmc.power() != want {
+				t.Fatalf("at the stop: resets %v, power %s", resets, r.bmc.power())
+			}
+			r.bmc.diagBMC.mu.Lock()
+			r.bmc.onReset, r.bmc.noOff = nil, false
+			r.bmc.diagBMC.mu.Unlock()
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded || stepNames(evidence)[1] != stepInstallPowerOff {
+				t.Fatalf("%+v, steps %v", result, stepNames(evidence))
+			}
+			if _, resets := r.bootRequests(); !slices.Equal(resets, test.resets) {
+				t.Fatalf("resets %v, want %v", resets, test.resets)
+			}
+		})
+	}
+}
+
+// TestHTTPSInstallWaitsForALateCertificateListing is a BMC that accepts the
+// enrollment and lists the new certificate a moment later, as it lists a new
+// power state late. The worker reads the collection until it shows the root.
+func TestHTTPSInstallWaitsForALateCertificateListing(t *testing.T) {
+	r := newInstallRun(t)
+	r.worker.EnrollObserve = 5 * time.Second
+	r.bmc.certificate, r.bmc.listLag = false, 150*time.Millisecond
+	result, evidence := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || len(r.enrollments()) != 1 || stepNames(evidence)[1] != stepInstallEnrollRoot {
+		t.Fatalf("%+v after %d certificate POSTs, steps %v", result, len(r.enrollments()), stepNames(evidence))
+	}
+	// A listing later than the bound fails the install, with the window
+	// closed and the enrollment named.
+	r = newInstallRun(t)
+	r.worker.EnrollObserve = 30 * time.Millisecond
+	r.bmc.certificate, r.bmc.listLag = false, time.Minute
+	result, _ = r.run(t)
+	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "does not show it") || !strings.Contains(result.Message, "the worker enrolled the boot root before failing") {
+		t.Fatalf("%+v", result)
+	}
+	if _, resets := r.bootRequests(); len(resets) != 0 || len(r.enrollments()) != 1 {
+		t.Fatalf("resets %v, %d certificate POSTs", resets, len(r.enrollments()))
+	}
+}
+
+// TestHTTPSInstallGracefulShutdownFailures is a BMC that fails the graceful
+// shutdown. A 5xx may hide a shutdown the BMC took, so the worker still
+// waits the graceful period: a server that goes off is never forced, and one
+// that stays on is forced only after the wait. A 4xx shows the BMC took
+// nothing, and the worker forces the server off at once.
+func TestHTTPSInstallGracefulShutdownFailures(t *testing.T) {
+	const wait = 400 * time.Millisecond
+	for name, test := range map[string]struct {
+		status  int
+		applied bool
+		resets  []string
+		waits   bool
+	}{
+		"5xx-accepted":     {http.StatusInternalServerError, true, []string{"GracefulShutdown", "On", "On"}, false},
+		"5xx-not-accepted": {http.StatusBadGateway, false, []string{"GracefulShutdown", "ForceOff", "On", "On"}, true},
+		"4xx-refused":      {http.StatusBadRequest, false, []string{"GracefulShutdown", "ForceOff", "On", "On"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.ShutdownWait = wait
+			r.bmc.lab.power, r.bmc.resetTypes = "On", []string{"On", "GracefulShutdown", "ForceOff"}
+			r.bmc.resetStatus, r.bmc.resetApplied = map[string]int{"GracefulShutdown": test.status}, map[string]bool{"GracefulShutdown": test.applied}
+			var mu sync.Mutex
+			times := map[string]time.Time{}
+			r.bmc.onReset = func(kind string) {
+				mu.Lock()
+				defer mu.Unlock()
+				if _, seen := times[kind]; !seen {
+					times[kind] = time.Now()
+				}
+			}
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseSucceeded {
+				t.Fatalf("%+v", result)
+			}
+			if _, resets := r.bootRequests(); !slices.Equal(resets, test.resets) {
+				t.Fatalf("resets %v, want %v", resets, test.resets)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if forced, sent := times["ForceOff"]; sent {
+				if waited := forced.Sub(times["GracefulShutdown"]); test.waits != (waited >= wait) {
+					t.Fatalf("ForceOff came %s after the shutdown; the graceful wait is %s", waited, wait)
+				}
+			}
+		})
+	}
+	// With no ForceOff to fall back on, a refused shutdown fails the
+	// install after one reset.
+	r := newInstallRun(t)
+	r.worker.ShutdownWait = wait
+	r.bmc.lab.power = "On"
+	r.bmc.resetStatus = map[string]int{"GracefulShutdown": http.StatusBadRequest}
+	result, _ := r.run(t)
+	if _, resets := r.bootRequests(); result.Phase != ops.PhaseFailed || !slices.Equal(resets, []string{"GracefulShutdown"}) {
+		t.Fatalf("%+v after resets %v", result, resets)
+	}
+}
+
+// TestHTTPSInstallEnrollmentNotSent is a BMC that stops offering
+// Boot.Certificates between the worker's read and its POST. The enrollment
+// is not sent, and the install says so: it does not report an enrollment
+// sent with an unknown outcome, or one the worker may have made.
+func TestHTTPSInstallEnrollmentNotSent(t *testing.T) {
+	r := newInstallRun(t)
+	// The record reads the collection once, and the enrollment once more
+	// before it posts.
+	r.bmc.certificate, r.bmc.dropCertificatesAfter = false, 2
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || result.Reason == custody.ReasonStepFailed || !strings.Contains(result.Message, "nothing was enrolled") {
+		t.Fatalf("%+v", result)
+	}
+	for _, wrong := range []string{"outcome is unknown", "may have enrolled", "enrolled the boot root before failing"} {
+		if strings.Contains(result.Message, wrong) {
+			t.Fatalf("an enrollment that was not sent is reported as %q: %s", wrong, result.Message)
+		}
+	}
+	if patches, resets := r.bootRequests(); len(r.enrollments()) != 0 || len(patches) != 0 || len(resets) != 0 {
+		t.Fatalf("%d certificate POSTs, %d PATCHes, resets %v", len(r.enrollments()), len(patches), resets)
+	}
+	if status, found := r.endpoint.window(r.bmc.key); !found || !status.Closed {
+		t.Fatal("the failed install left its window open")
 	}
 }
