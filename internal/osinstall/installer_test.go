@@ -1,0 +1,439 @@
+package osinstall
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"go.datum.net/fleet/internal/httpsboot"
+)
+
+func TestInstallWritesSeedsAndBootsTheTargetOnly(t *testing.T) {
+	f := newFixture(t)
+	if err := f.run(); err != nil {
+		t.Fatalf("install: %v\n%s", err, f.log.String())
+	}
+	want := []httpsboot.InstallerStatus{{State: httpsboot.InstallerStarted}, {State: httpsboot.InstallerWritten}}
+	if fmt.Sprint(f.statuses) != fmt.Sprint(want) {
+		t.Fatalf("statuses %v; want %v", f.statuses, want)
+	}
+	if f.host.poweroff != 1 {
+		t.Fatalf("powered off %d times; want once", f.host.poweroff)
+	}
+	if fmt.Sprint(f.host.opened) != "[/dev/nvme0n1]" {
+		t.Fatalf("opened %v; want only the target", f.host.opened)
+	}
+	target := f.host.target
+	if !bytes.Equal(target.data[:len(f.image)], f.image) || !target.synced || !target.flushed || !target.reread || !target.closed {
+		t.Fatalf("target holds the image %v, synced %v, flushed %v, reread %v, closed %v", bytes.Equal(target.data[:len(f.image)], f.image), target.synced, target.flushed, target.reread, target.closed)
+	}
+	wantCreate := fmt.Sprintf(`--create --disk /dev/nvme0n1 --part 15 --label %s --loader \EFI\debian\shimx64.efi`, BootLabel)
+	if f.runner.efiCreate != wantCreate {
+		t.Fatalf("efibootmgr %q; want %q", f.runner.efiCreate, wantCreate)
+	}
+	var sequence []string
+	for _, call := range f.runner.calls {
+		sequence = append(sequence, strings.Join(call, " "))
+	}
+	var probes []string
+	for _, dev := range []string{"/dev/nvme0n1", "/dev/nvme0n1p1", "/dev/nvme0n1p15"} {
+		probes = append(probes, "wipefs --no-act --noheadings --output TYPE "+dev, "blkid -p -o export "+dev)
+	}
+	checkTarget := append(append([]string{"lsblk --tree -J -o PATH,TYPE,MOUNTPOINTS /dev/nvme0n1"}, probes...), "blkid -c /dev/null -o export")
+	wantSequence := append([]string{"efibootmgr -v"}, checkTarget...)
+	wantSequence = append(wantSequence,
+		"mount -t tmpfs -o size="+fmt.Sprint(len(f.image)+1<<20)+",mode=0700 tmpfs "+f.stage,
+		"blkid -c /dev/null -o export")
+	wantSequence = append(wantSequence, checkTarget...)
+	wantSequence = append(wantSequence,
+		"sgdisk -e /dev/nvme0n1",
+		"mount -t ext4 /dev/nvme0n1p1 "+f.target,
+		"umount "+f.target,
+		"mount -t vfat -o ro /dev/nvme0n1p15 "+f.esp,
+		"umount "+f.esp,
+		"efibootmgr "+wantCreate,
+		"efibootmgr -v",
+		"efibootmgr --bootnext 0004",
+		"efibootmgr -v",
+	)
+	if strings.Join(sequence, "\n") != strings.Join(wantSequence, "\n") {
+		t.Fatalf("commands:\n%s\nwant:\n%s", strings.Join(sequence, "\n"), strings.Join(wantSequence, "\n"))
+	}
+
+	var report ReportConfig
+	data, err := os.ReadFile(filepath.Join(f.target, "etc/fleet/report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &report); err != nil {
+		t.Fatal(err)
+	}
+	if report != (ReportConfig{URL: f.config.Report.URL, Token: f.config.Report.Token, CA: f.config.TrustPEM, ImageDigest: f.config.Image.Digest}) {
+		t.Fatalf("report.json %+v", report)
+	}
+	modes := map[string]os.FileMode{
+		"etc/fleet":             0o700 | os.ModeDir,
+		"etc/fleet/report.json": 0o600,
+		"usr/local/libexec/fleet-first-boot-report": 0o755,
+		"etc/systemd/system/" + reportUnitName:      0o644,
+		"var/lib/cloud/seed/nocloud/meta-data":      0o644,
+		"var/lib/cloud/seed/nocloud/user-data":      0o644,
+		"var/lib/cloud/seed/nocloud/network-config": 0o644,
+	}
+	for name, mode := range modes {
+		info, err := os.Stat(filepath.Join(f.target, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode() != mode {
+			t.Errorf("%s mode %v; want %v", name, info.Mode(), mode)
+		}
+	}
+	link, err := os.Readlink(filepath.Join(f.target, reportUnitLink))
+	if err != nil || link != "/"+reportUnitPath {
+		t.Fatalf("unit link %q, %v", link, err)
+	}
+	network, _ := os.ReadFile(filepath.Join(f.target, "var/lib/cloud/seed/nocloud/network-config"))
+	if !strings.Contains(string(network), `macaddress: "`+bootMAC+`"`) {
+		t.Fatalf("network-config does not match the boot MAC:\n%s", network)
+	}
+	if f.configGets != 1 {
+		t.Fatalf("config fetched %d times", f.configGets)
+	}
+}
+
+func TestRefusalsWriteNothing(t *testing.T) {
+	cases := []struct {
+		name  string
+		code  string
+		setup func(*fixture)
+	}{
+		{"system UUID mismatch", CodeWrongServer, func(f *fixture) {
+			f.sys["sys/class/dmi/id/product_uuid"] = &fstest.MapFile{Data: []byte("00000000-0000-0000-0000-000000000001\n")}
+		}},
+		{"system UUID unreadable", CodeSystemUUID, func(f *fixture) {
+			delete(f.sys, "sys/class/dmi/id/product_uuid")
+		}},
+		{"not booted in UEFI mode", CodeNotUEFI, func(f *fixture) {
+			delete(f.sys, "sys/firmware/efi/efivars")
+		}},
+		{"EFI variables unreadable", CodeEFIVars, func(f *fixture) { f.runner.failOn = "efibootmgr" }},
+		{"target serial absent", CodeDiskAbsent, func(f *fixture) {
+			nvme(f.sys, "nvme0n1", "S5XXNA0R000000", diskBytes/512, 512)
+		}},
+		{"target serial on two controllers", CodeDiskAmbiguous, func(f *fixture) {
+			nvme(f.sys, "nvme1n1", targetSerial, diskBytes/512, 512)
+		}},
+		{"target serial on two namespaces", CodeDiskAmbiguous, func(f *fixture) {
+			nvme(f.sys, "nvme0n2", targetSerial, diskBytes/512, 512)
+		}},
+		{"target read-only", CodeDiskReadOnly, func(f *fixture) {
+			f.sys["sys/block/nvme0n1/ro"] = &fstest.MapFile{Data: []byte("1\n")}
+		}},
+		{"target with 4K logical blocks", CodeDiskSectorSize, func(f *fixture) {
+			nvme(f.sys, "nvme0n1", targetSerial, diskBytes/512, 4096)
+		}},
+		{"target partition mounted", CodeDiskInUse, func(f *fixture) {
+			f.runner.lsblk["/dev/nvme0n1"] = lsblkJSON("/dev/nvme0n1", `{"path":"/dev/nvme0n1p1","type":"part","mountpoints":["/"]}`)
+		}},
+		{"target used as swap", CodeDiskInUse, func(f *fixture) {
+			f.runner.lsblk["/dev/nvme0n1"] = `{"blockdevices":[{"path":"/dev/nvme0n1","type":"disk","mountpoints":["[SWAP]"]}]}`
+		}},
+		{"target holds an LVM volume", CodeDiskInUse, func(f *fixture) {
+			f.runner.lsblk["/dev/nvme0n1"] = lsblkJSON("/dev/nvme0n1", `{"path":"/dev/nvme0n1p1","type":"part","mountpoints":[null],"children":[{"path":"/dev/mapper/vg-root","type":"lvm","mountpoints":[null]}]}`)
+		}},
+		{"target is a RAID member", CodeDiskInUse, func(f *fixture) {
+			f.runner.lsblk["/dev/nvme0n1"] = lsblkJSON("/dev/nvme0n1", `{"path":"/dev/md0","type":"raid1","mountpoints":[null]}`)
+		}},
+		{"lsblk describes another disk", CodeDiskProbe, func(f *fixture) {
+			f.runner.lsblk["/dev/nvme0n1"] = lsblkJSON("/dev/nvme1n1")
+		}},
+		{"target smaller than minBytes", CodeDiskTooSmall, func(f *fixture) {
+			nvme(f.sys, "nvme0n1", targetSerial, (8<<20)/512, 512)
+		}},
+		{"image digest mismatch", CodeImageDigest, func(f *fixture) {
+			f.image = append([]byte(nil), f.image...)
+			f.image[len(f.image)-1] ^= 1
+		}},
+		{"image without Content-Length", CodeImageSize, func(f *fixture) { f.imageLength = "none" }},
+		{"image larger than the target", CodeImageTooLarge, func(f *fixture) {
+			nvme(f.sys, "nvme0n1", targetSerial, (16<<20)/512, 512)
+			f.config.TargetDisk.MinBytes = 4 << 20
+			f.image = append(f.image, make([]byte, 16<<20)...)
+			f.config.Image.Digest = digestOf(f.image)
+		}},
+		{"not enough memory to stage the image", CodeMemory, func(f *fixture) {
+			f.sys["proc/meminfo"] = &fstest.MapFile{Data: []byte("MemTotal: 1000000 kB\nMemAvailable: 500000 kB\n")}
+		}},
+		{"root filesystem UUID on another disk", CodeFSUUIDCollision, func(f *fixture) {
+			f.targetHoldsAnotherOS()
+			f.runner.blkid += "\nDEVNAME=/dev/nvme1n1p1\nUUID=" + strings.ToUpper(rootFSUUID) + "\nTYPE=ext4\n"
+		}},
+		{"ESP serial on another disk", CodeFSUUIDCollision, func(f *fixture) {
+			f.runner.blkid += "\nDEVNAME=/dev/nvme1n1p15\nUUID=" + espSerial + "\nTYPE=vfat\n"
+		}},
+		{"ESP partition GUID on another disk", CodePartUUIDCollision, func(f *fixture) {
+			f.runner.blkid += "\nDEVNAME=/dev/nvme1n1p15\nPARTUUID=" + espGUID + "\n"
+		}},
+		{"disk GUID on another disk", CodePartUUIDCollision, func(f *fixture) {
+			f.runner.blkid += "\nDEVNAME=/dev/nvme1n1\nPTUUID=" + diskGUID + "\nPTTYPE=gpt\n"
+		}},
+		{"blkid scan fails", CodeDiskProbe, func(f *fixture) {
+			f.runner.fail = func(call []string) bool { return call[0] == "blkid" && call[1] == "-c" }
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			c.setup(f)
+			err := f.run()
+			f.assertFailed(err, c.code)
+			f.assertNoWrite()
+			if MayHaveWritten(c.code) {
+				t.Fatalf("%s is classed as after the write", c.code)
+			}
+		})
+	}
+}
+
+func TestTargetChangedDuringDownloadWritesNothing(t *testing.T) {
+	f := newFixture(t)
+	calls := 0
+	original := f.runner.lsblk["/dev/nvme0n1"]
+	f.runner.lsblk = nil
+	f.runner.lsblkFunc = func(path string) (string, bool) {
+		if path != "/dev/nvme0n1" {
+			return "", false
+		}
+		calls++
+		if calls == 1 {
+			return original, true
+		}
+		return lsblkJSON("/dev/nvme0n1", `{"path":"/dev/nvme0n1p1","type":"part","mountpoints":["/mnt"]}`), true
+	}
+	err := f.run()
+	f.assertFailed(err, CodeDiskInUse)
+	f.assertNoWrite()
+}
+
+func TestExclusiveOpenRefusedWritesNothing(t *testing.T) {
+	f := newFixture(t)
+	f.host.openErr = errors.New("device or resource busy")
+	err := f.run()
+	f.assertFailed(err, CodeDiskInUse)
+	if f.host.target.writes != 0 {
+		t.Fatalf("wrote %d times", f.host.target.writes)
+	}
+}
+
+func TestReadbackMismatchFails(t *testing.T) {
+	f := newFixture(t)
+	f.host.target.tamperAt = 4096*sectorBytes + 5000
+	err := f.run()
+	f.assertFailed(err, CodeReadback)
+	if wrote := f.runner.wrote(); len(wrote) != 0 {
+		t.Fatalf("ran %v after a bad read back", wrote)
+	}
+	if f.host.poweroff != 0 {
+		t.Fatal("powered off")
+	}
+}
+
+func TestConfigRefusalsPostNothingAndWriteNothing(t *testing.T) {
+	cases := []struct {
+		name string
+		body func(*fixture) []byte
+	}{
+		{"malformed", func(*fixture) []byte { return []byte(`{"version":`) }},
+		{"unknown field", func(f *fixture) []byte {
+			data, _ := json.Marshal(f.config)
+			return append(data[:len(data)-1], []byte(`,"extra":true}`)...)
+		}},
+		{"oversized", func(f *fixture) []byte {
+			data, _ := json.Marshal(f.config)
+			return append(data, bytes.Repeat([]byte(" "), httpsboot.MaxInstallConfigBytes)...)
+		}},
+		{"trailing data", func(f *fixture) []byte {
+			data, _ := json.Marshal(f.config)
+			return append(data, []byte(`{}`)...)
+		}},
+		{"uppercase system UUID", func(f *fixture) []byte {
+			c := f.config
+			c.SystemUUID = strings.ToUpper(c.SystemUUID)
+			data, _ := json.Marshal(c)
+			return data
+		}},
+		{"status on another capability", func(f *fixture) []byte {
+			c := f.config
+			c.Status = &httpsboot.StatusConfig{URL: "https://" + endpointIP + httpsboot.WindowPath(strings.Repeat("d", 64), httpsboot.WindowStatusFile)}
+			data, _ := json.Marshal(c)
+			return data
+		}},
+		{"no status URL", func(f *fixture) []byte {
+			c := f.config
+			c.Status = nil
+			data, _ := json.Marshal(c)
+			return data
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.rawConfig = c.body(f)
+			err := f.run()
+			if !errors.Is(err, ErrNoStatus) {
+				t.Fatalf("install returned %v; want a refusal before any status", err)
+			}
+			if len(f.statuses) != 0 || f.imageGets != 0 || len(f.runner.calls) != 0 {
+				t.Fatalf("posted %v, fetched the image %d times, ran %v", f.statuses, f.imageGets, f.runner.calls)
+			}
+			f.assertNoWrite()
+		})
+	}
+}
+
+func TestConfigFetchTrustsOnlyTheBakedRoot(t *testing.T) {
+	f := newFixture(t)
+	installer := f.installer()
+	installer.BootRoot = newPKI(t, nil, nil).rootPEM
+	err := installer.Install(t.Context(), f.cmdline())
+	if !errors.Is(err, ErrNoStatus) || f.configGets != 0 {
+		t.Fatalf("install returned %v after %d config reads; want a TLS refusal", err, f.configGets)
+	}
+	f.assertNoWrite()
+}
+
+func TestImageFetchUsesTheSystemCABundle(t *testing.T) {
+	f := newFixture(t)
+	installer := f.installer()
+	installer.Image = newClient(newPKI(t, nil, nil).pool, f.dial, 0)
+	err := installer.Install(t.Context(), f.cmdline())
+	f.assertFailed(err, CodeImageDownload)
+	f.assertNoWrite()
+}
+
+func TestCommandLineRefusal(t *testing.T) {
+	f := newFixture(t)
+	err := f.installer().Install(t.Context(), "fleet.mac="+bootMAC)
+	if !errors.Is(err, ErrNoStatus) || f.configGets != 0 {
+		t.Fatalf("install returned %v; want a command line refusal", err)
+	}
+}
+
+func TestStartedStatusUnreachableWritesNothing(t *testing.T) {
+	f := newFixture(t)
+	f.statusAnswers = []int{503, 503, 503, 503, 503}
+	err := f.run()
+	if RefusalCode(err) != CodeStatusUnreachable || len(f.statuses) != 5 {
+		t.Fatalf("install returned %v after %d posts; want %s after 5", err, len(f.statuses), CodeStatusUnreachable)
+	}
+	f.assertNoWrite()
+}
+
+func TestBootEntryFallsBackToGRUBThenRemovablePath(t *testing.T) {
+	if _, err := findLoader(t.TempDir()); err == nil {
+		t.Fatal("found a loader on an empty ESP")
+	}
+	cases := []struct {
+		files []string
+		want  string
+	}{
+		{[]string{"efi/boot/bootx64.efi"}, `\efi\boot\bootx64.efi`},
+		{[]string{"EFI/BOOT/BOOTX64.EFI", "EFI/debian/grubx64.efi"}, `\EFI\debian\grubx64.efi`},
+		{[]string{"EFI/BOOT/BOOTX64.EFI", "EFI/debian/grubx64.efi", "EFI/debian/shimx64.efi"}, `\EFI\debian\shimx64.efi`},
+	}
+	for _, c := range cases {
+		esp := t.TempDir()
+		for _, name := range c.files {
+			mustWrite(t, filepath.Join(esp, name))
+		}
+		if got, err := findLoader(esp); err != nil || got != c.want {
+			t.Errorf("%v: loader %q, %v; want %q", c.files, got, err, c.want)
+		}
+	}
+}
+
+func TestBootEntryVerification(t *testing.T) {
+	good := "BootNext: 0004\nBootOrder: 0004,0001\nBoot0001* Other\tHD(1,GPT,x)\nBoot0004* " + BootLabel + "\tHD(15,GPT," + strings.ToUpper(espGUID) + ",0x800,0x800)/File(\\EFI\\debian\\shimx64.efi)\n"
+	if err := verifyBootEntry(parseEFI([]byte(good)), "0004", espGUID, `\EFI\debian\shimx64.efi`); err != nil {
+		t.Fatal(err)
+	}
+	bad := map[string]string{
+		"inactive":     strings.Replace(good, "Boot0004*", "Boot0004 ", 1),
+		"not first":    strings.Replace(good, "BootOrder: 0004,0001", "BootOrder: 0001,0004", 1),
+		"no BootNext":  strings.Replace(good, "BootNext: 0004\n", "", 1),
+		"other ESP":    strings.Replace(good, strings.ToUpper(espGUID), rootGUID, 1),
+		"other loader": strings.Replace(good, "shimx64", "grubx64", 1),
+		"other label":  strings.Replace(good, BootLabel, "debian", 1),
+	}
+	for name, out := range bad {
+		if err := verifyBootEntry(parseEFI([]byte(out)), "0004", espGUID, `\EFI\debian\shimx64.efi`); RefusalCode(err) != CodeBootEntry {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestReadLayoutOfDebianStyleImage(t *testing.T) {
+	image := buildImage(t)
+	layout, err := readLayout(bytes.NewReader(image), int64(len(image)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if layout.Root.Number != rootNumber || layout.ESP.Number != espNumber || layout.Root.Unique != rootGUID || layout.ESP.Unique != espGUID ||
+		layout.Table.DiskGUID != diskGUID || layout.RootUUID != rootFSUUID || layout.ESPSerial != espSerial {
+		t.Fatalf("layout %+v", layout)
+	}
+	corrupt := append([]byte(nil), image...)
+	corrupt[2*sectorBytes+40] ^= 1
+	if _, err := readLayout(bytes.NewReader(corrupt), int64(len(corrupt))); err == nil {
+		t.Fatal("read a GPT whose partition array CRC is wrong")
+	}
+}
+
+func TestSerialMatchIsExactAfterTrimming(t *testing.T) {
+	sys := fstest.MapFS{}
+	nvme(sys, "nvme0n1", strings.ToLower(targetSerial), diskBytes/512, 512)
+	sys["sys/block/nvme0c0n1/device/serial"] = &fstest.MapFile{Data: []byte(targetSerial)}
+	if _, err := selectTarget(sys, targetSerial); RefusalCode(err) != CodeDiskAbsent {
+		t.Fatalf("case-folded serial or hidden path matched: %v", err)
+	}
+	delete(sys, "sys/block/nvme0n1/device/serial")
+	if _, err := selectTarget(sys, targetSerial); RefusalCode(err) != CodeDiskProbe {
+		t.Fatalf("an unreadable serial did not refuse: %v", err)
+	}
+}
+
+func mustWrite(t *testing.T, name string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, []byte("MZ"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTargetReplacedDuringDownloadWritesNothing(t *testing.T) {
+	f := newFixture(t)
+	calls := 0
+	original := f.runner.lsblk["/dev/nvme0n1"]
+	f.runner.lsblkFunc = func(path string) (string, bool) {
+		if path != "/dev/nvme0n1" {
+			return "", false
+		}
+		calls++
+		if calls == 1 {
+			f.sys["sys/block/nvme0n1/dev"] = &fstest.MapFile{Data: []byte("259:99\n")}
+		}
+		return original, true
+	}
+	err := f.run()
+	f.assertFailed(err, CodeDiskChanged)
+	f.assertNoWrite()
+}
