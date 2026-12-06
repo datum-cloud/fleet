@@ -338,7 +338,7 @@ func (r *Runner) request(ctx context.Context, index int) (*request, error) {
 	}
 	return &request{project: p, machine: &m, alloc: allocation.Request{
 		Machine: allocation.MachineOf(consumer, &m),
-		Class:   &localClass, Offering: &offered, Profile: &profile,
+		Class:   &localClass, Offering: &offered, Profile: &profile, Location: m.Spec.LocationRef.Name,
 		Authority: fleet.AllocationAuthority{Principal: "local-fixture:" + p.Identity.RouteName, Decision: "local-fixture:" + m.Namespace + "/" + m.Name},
 	}}, nil
 }

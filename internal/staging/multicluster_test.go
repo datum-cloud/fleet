@@ -88,7 +88,7 @@ func TestStagingServesEveryEngagedConsumerButTheProvider(t *testing.T) {
 	offered.UID, offered.Generation = "offering-uid", 1
 	assignment := entitled("everyone", className, []string{profileName})
 	assignment.UID, assignment.Generation = "assignment-uid", 1
-	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: providerNamespace, Name: "capacity-" + first.Name, UID: "capacity-uid", Labels: map[string]string{"pool": "example"}}, Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: first.Name}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
+	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: providerNamespace, Name: "capacity-" + first.Name, UID: "capacity-uid", Labels: map[string]string{"pool": "example"}}, Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: first.Name}, LocationRef: &fleetv1.LocalReference{Name: locationName}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
 	claim := func(n int) *fleetv1.Machine {
 		return &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "m", UID: types.UID(uid(900 + n)), Generation: 1}, Spec: fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: className}, MachineProfileRef: fleetv1.LocalReference{Name: profileName}, LocationRef: fleetv1.LocalReference{Name: locationName}}}
 	}
@@ -152,7 +152,7 @@ func TestStagingServesEveryEngagedConsumerButTheProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	providerCluster := provider.NewCluster()
-	template := Handler{Allocator: s.allocator, Location: locationName, Provider: providerCluster.GetClient(), ProviderProject: providerIdentity, Now: time.Now}
+	template := Handler{Allocator: s.allocator, Provider: providerCluster.GetClient(), ProviderProject: providerIdentity, Now: time.Now}
 	if err := SetupPublisher(mgr, projects, providerCluster, PublisherOptions{ProviderProject: providerIdentity}); err != nil {
 		t.Fatal(err)
 	}

@@ -39,12 +39,12 @@ type managerFlags struct {
 	configPath, leaderElectionNamespace string
 	physicalConfig                      string
 
-	syntheticStaging                                            bool
-	syntheticProviderURL, syntheticTokenFile, syntheticLocation string
-	syntheticProviderProjectName                                string
-	syntheticCoordinatorCertDir, syntheticReleaseCertDir        string
-	syntheticProjectorCertDir                                   string
-	syntheticEnrollmentFile, syntheticDeviceNamespace           string
+	syntheticStaging                                     bool
+	syntheticProviderURL, syntheticTokenFile             string
+	syntheticProviderProjectName                         string
+	syntheticCoordinatorCertDir, syntheticReleaseCertDir string
+	syntheticProjectorCertDir                            string
+	syntheticEnrollmentFile, syntheticDeviceNamespace    string
 }
 
 func bindFlags(flags *flag.FlagSet) *managerFlags {
@@ -60,7 +60,6 @@ func bindFlags(flags *flag.FlagSet) *managerFlags {
 	flags.StringVar(&f.syntheticProjectorCertDir, "synthetic-projector-client-cert-dir", "", "directory holding the capacity projector's Milo client certificate as tls.crt and tls.key")
 	flags.StringVar(&f.syntheticEnrollmentFile, "synthetic-site-enrollment-file", "", "JSON enrollment of the Devices the synthetic provider site serves")
 	flags.StringVar(&f.syntheticDeviceNamespace, "synthetic-device-namespace", "default", "namespace of the Devices, capacities and allocations in the provider project")
-	flags.StringVar(&f.syntheticLocation, "synthetic-location", "us-central-1", "only location accepted by synthetic staging")
 	flags.StringVar(&f.syntheticProviderProjectName, "synthetic-provider-project-name", "", "provider project whose offerings and assignments synthetic staging publishes and allocates from")
 	return f
 }
@@ -169,7 +168,7 @@ func main() {
 				options.Cache = eventmanager.ProjectCacheOptions()
 			})
 			must(err)
-			template := staging.Handler{Allocator: allocator, Location: flags.syntheticLocation, Provider: providerCluster.GetClient(), ProviderProject: providerProject}
+			template := staging.Handler{Allocator: allocator, Provider: providerCluster.GetClient(), ProviderProject: providerProject}
 			setupOptions.ProviderProject, setupOptions.ProviderCluster, setupOptions.ProviderVerifier = providerProject, providerCluster, verifierFor(providerProject)
 			must(staging.SetupPublisher(mgr, projects, providerCluster, staging.PublisherOptions{ProviderProject: providerProject}))
 			// Removing or moving a reservation under a Reclaim policy releases

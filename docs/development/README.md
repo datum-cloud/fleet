@@ -481,7 +481,8 @@ it after object creation, so this increment does not fabricate that authority
 with annotations or controller credentials.
 
 The opt-in `--synthetic-staging` mode is a temporary acceptance boundary. It
-accepts only networkless claims in `us-central-1` whose power is unset or `Off`,
+accepts only networkless claims whose power is unset or `Off`, places each on
+capacity in the Machine's own Location,
 synthesizes clearly labelled admission and provider evidence, and uses the same
 allocation library on Device custody as the standalone smoke. The manager also
 runs the custody coordinator loop and fixture discovery under its leader lease.

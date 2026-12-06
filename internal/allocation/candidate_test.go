@@ -56,12 +56,12 @@ func candidates(t *testing.T, held ...string) (client.Client, Request) {
 		state := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: device.Name, Namespace: namespace, Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}},
 			Spec: ops.DeviceCustodySpec{DeviceRef: ops.DeviceReference{Name: device.Name}, Holder: holder}}
 		capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "capacity-" + name, Namespace: namespace, Labels: map[string]string{"pool": "example"}},
-			Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: device.Name}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
+			Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: device.Name}, LocationRef: &fleetv1.LocalReference{Name: locationName}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
 		objects = append(objects, device, state, capacity)
 	}
 	offering := exampleOffering(namespace)
 	profile := &fleetv1.MachineProfile{ObjectMeta: metav1.ObjectMeta{Name: "profile-example"}, Spec: fleetv1.MachineProfileSpec{CPU: fleetv1.CPURequirement{Architecture: "amd64", Cores: 2}, Memory: fleetv1.MemoryRequirement{Capacity: "2Gi"}}}
-	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build(), Request{Class: exampleClass(offering), Offering: offering, Profile: profile}
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build(), Request{Class: exampleClass(offering), Offering: offering, Profile: profile, Location: locationName}
 }
 
 // One capacity whose evaluation fails does not stop the allocator from

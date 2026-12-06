@@ -82,6 +82,7 @@ metadata:
   labels: {fleet.datumapis.com/capacity-pool: central-metal}
 spec:
   deviceRef: {name: synthetic-device-central-01}
+  locationRef: {name: us-central-1}
   allocationPolicy: Enabled
   cleaningPolicyRef: {name: synthetic-tenant-reuse-v1}
   reclaimPolicy: Retain

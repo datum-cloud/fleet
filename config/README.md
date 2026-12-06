@@ -114,7 +114,8 @@ credentials and SSH key, and the cell name. See
 `config/overlays/synthetic-staging` is the temporary Milo-routed acceptance
 environment. It uses the real Device custody, exclusivity, release, and reuse
 implementation, but substitutes synthetic admission and provider evidence. It
-accepts only networkless claims in `us-central-1` whose power is unset or `Off`;
+accepts only networkless claims whose power is unset or `Off`, and places each
+on capacity in the Machine's own Location;
 its status conditions identify that boundary. The manager engages every
 consuming project and serves each one, except the provider project, with the
 synthetic handler under that project's own identity. What a project may see and
