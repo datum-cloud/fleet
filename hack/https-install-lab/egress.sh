@@ -36,10 +36,19 @@ in_runtime sh -u -c '
   echo "nameserver 192.168.77.1" > "/etc/netns/$ns/resolv.conf"
   fetch() { label=$1; shift; ip netns exec "$ns" curl -sS -o /dev/null --proto =https --max-time 60 -r 0-0 -w "egress: $label: %{http_code} from %{remote_ip}\n" "$@"; }
   failed=0
+  curl -sS -o /dev/null --max-time 30 -r 0-0 --interface 192.168.77.1 --resolve "$host:443:$ip" -w "egress: from the bridge address, masqueraded but not forwarded: %{http_code}\n" "https://$host/" || failed=1
   fetch "through the NAT, resolved by the runtime" --resolve "$host:443:$ip" "https://$host/" || failed=1
   fetch "resolved by the bridge DNS, redirects followed" -L "$url" || failed=1
   [ "$failed" = 0 ] && exit 0
   echo "egress: a bridge address cannot fetch the image" >&2
-  iptables -t nat -S >&2
+  {
+    iptables -t nat -L -v -n
+    iptables -L -v -n
+    sysctl net.ipv4.ip_forward net.ipv4.conf.all.rp_filter net.ipv4.conf.fleetpxe0.rp_filter net.bridge.bridge-nf-call-iptables 2>&1
+    ip route
+    ip -o link show | sed "s/link\/ether.*//"
+    readlink -f "$(command -v iptables)"
+    nft list ruleset 2>&1 | head -n 80
+  } >&2
   exit 1
 ' sh "$url"
