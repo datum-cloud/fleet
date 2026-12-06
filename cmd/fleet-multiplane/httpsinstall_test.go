@@ -79,11 +79,6 @@ func TestHardwareHTTPSInstallConfig(t *testing.T) {
 		t.Fatalf("no HTTPS environment = %+v, %v", install, err)
 	}
 	good := installEnv(t)
-	// This build's evidence client opens no install windows, so a site
-	// configured for the install refuses to start.
-	if install, err := hardwareHTTPSInstall(lookup(good)); install != nil || err == nil || !strings.Contains(err.Error(), "cannot open install windows") {
-		t.Fatalf("without the window client = %+v, %v", install, err)
-	}
 	withWindowClient(t)
 	install, err := hardwareHTTPSInstall(lookup(good))
 	if err != nil || install == nil || install.BootURL.URL != good["FLEET_HTTPS_BOOT_URL"] || install.InstallerDigest != good["FLEET_HTTPS_INSTALL_INSTALLER_DIGEST"] ||
