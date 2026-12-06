@@ -21,6 +21,7 @@ grab() {
 grab endpoint in_runtime tail -n 400 /var/lib/fleet-lab/boot-https/endpoint.log
 grab console-target-a in_runtime sh -c 'tail -c 65536 /var/lib/fleet-lab-console/target-a.log | tr -d "\033"'
 grab qemu-target-a in_runtime tail -n 100 /var/log/libvirt/qemu/fleet-lab-target-a.log
+grab lab-network in_runtime sh -c 'virsh --connect "qemu:///system?socket=/run/fleet-libvirt/libvirt-sock" net-dumpxml fleet-lab-pxe; cat "$(find /var/lib/libvirt /run -name fleet-lab-pxe.conf -path "*dnsmasq*" 2>/dev/null | head -n 1)"; iptables -t nat -S'
 grab site k -n fleet-site logs deploy/fleet-site -c site --tail=300
 grab bmc k -n fleet-site logs deploy/fleet-site -c bmc --tail=200
 grab bmc-audit k -n fleet-site exec deploy/fleet-site -c bmc -- tail -n 60 /var/lib/fleet-bmc/audit.log

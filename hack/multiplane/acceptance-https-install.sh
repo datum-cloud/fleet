@@ -57,6 +57,7 @@ fi
 
 ph https-install-dispatch 900 sh -c 'python3 hack/multiplane/flux.py publish "$1" --revision "$(python3 -c "import json,sys; print(max(r[\"revision\"] for r in json.load(open(sys.argv[1]))) + 1)" "$1/flux-revisions.json")" --site dispatch --purpose "enable dispatch for the https-install acceptance" --cluster cell --cluster hub --cluster platform --timeout 600 >/dev/null && echo "https-install-dispatch: cell Flux enabled dispatch"' sh "$state"
 hi bridge 360
+ph https-install-egress 180 bash hack/https-install-lab/egress.sh "$state" "$FLEET_HTTPS_INSTALL_IMAGE_URL"
 ph https-install-disks 300 bash hack/https-install-lab/prepare-disks.sh "$state"
 ph https-install-endpoint 600 bash hack/https-install-lab/endpoint.sh start "$state"
 python3 - "$lab" "$FLEET_HTTPS_INSTALL_IMAGE_DIGEST" "$FLEET_HTTPS_INSTALL_BOOT_INTERFACE" "$FLEET_HTTPS_INSTALL_IMAGE_URL" <<'PY'
