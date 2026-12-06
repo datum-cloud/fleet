@@ -264,12 +264,14 @@ negatives; it defaults to all six. A failed phase writes the lab's logs to
 | Phase | Proves |
 | --- | --- |
 | `install`, `verify` | `Succeeded` only from the report; `firstBoot.rootDiskSerial` is the target; the decoy's digest is unchanged; the override is cleared; two boot PATCHes and two power-ons, no other reset; no window record left |
-| `neg-already-on` | Server On: `Failed`, nothing sent |
-| `neg-not-enrolled` | Root not in `Boot.Certificates`: `Failed`, nothing sent |
-| `neg-firmware-trust` | BMC lists the root but the firmware is not given it: no delivery, `Failed`, both disks unchanged |
-| `neg-wrong-uuid` | Guest SMBIOS UUID differs: the installer refuses, `Failed`, both disks unchanged |
-| `neg-site-restart` | Site container restarted after power-on, its store empty: never `Succeeded`, one arm. The lab stops the container alone, since its Pod also holds the target VM and the endpoint |
-| `neg-endpoint-restart` | Endpoint restarted after power-on: `Failed` |
+| `neg-already-on` | Server On: `Failed` because the server is not powered off; nothing sent |
+| `neg-not-enrolled` | Root not in `Boot.Certificates`: `Failed` because the certificates do not hold the boot root; nothing sent |
+| `neg-firmware-trust` | BMC lists the root but the firmware is not given it: the endpoint serves no loader, and the install fails when the 20-minute fetch window expires with its config not received; both disks unchanged |
+| `neg-wrong-uuid` | Guest SMBIOS UUID differs: `Failed` with the installer's `system-uuid-mismatch`; both disks unchanged |
+| `neg-endpoint-restart` | Endpoint restarted once the installer has posted `started`: `Failed` because the endpoint lost the window |
+| `neg-site-restart` | Site container restarted once the installer has posted `started`, its store empty: `Failed` with the outcome unknown, one arm. The lab stops the container alone, since its Pod also holds the target VM and the endpoint |
+
+Each negative must fail for its own cause: the phase checks the worker's failure message, not only `Failed`, since about fifteen refusals share the `TargetUnsupported` reason. In the two restart negatives the installer keeps running after the site fails the install, so it writes the target, has `written` refused, disarms the disk and halts. The lab does not power the target off until it has settled on its own, then requires the decoy unchanged, the override cleared, no report taken and the window closed, and, if the target was written, the installer's disarm on the console.
 
 Before each negative, target A is powered off and its disk is emptied again, so every negative starts from the same blank target as the positive install. Otherwise firmware would boot the installed OS, which writes its own disk. A negative counts only the BMC requests made between its fault and the install's end.
 
@@ -293,16 +295,26 @@ The lab pieces:
 - **Image egress.** The site runtime drops everything a target forwards off
   the bridge except to the boot Service. With the `fleet-lab-image-egress`
   ConfigMap, which the prepare script creates from the pin, it also admits
-  TCP 443 to the addresses the mirror and its redirects resolve to when
-  the runtime starts. Those addresses are logged in the run's evidence.
-  `FLEET_LAB_IMAGE_EGRESS=public443` admits TCP 443 to any public address
-  instead, for a mirror whose addresses change between lookups. Targets
-  resolve names through the bridge's dnsmasq, which forwards to the Pod's
-  DNS server (`FLEET_LAB_TARGET_DNS=pod`).
+  TCP 443 to any public address. It drops every private, shared, loopback,
+  link-local and multicast range first. The mirror's redirector picks a
+  backend per request, so an address list resolved once does not hold for
+  every download. `FLEET_LAB_IMAGE_EGRESS=pinned` admits only the
+  addresses the mirror and its redirects resolve to when the runtime
+  starts, and logs them in the run's evidence.
+- **Target DNS.** Targets resolve names through the bridge's dnsmasq,
+  which forwards every query to the Pod's DNS server
+  (`FLEET_LAB_TARGET_DNS=pod`). DNS is not filtered: a target can resolve
+  cluster Service names. It cannot connect to the private addresses they
+  resolve to.
 - **Egress check.** Before the install, the `egress` phase fetches the
   image from a bridge address. It also proves the bridge still drops plain
-  HTTP to the mirror, HTTPS to private addresses and, when pinned, HTTPS to
-  any other public address.
+  HTTP to the mirror and HTTPS to the cluster API and cluster DNS Service
+  addresses. In pinned mode it also proves HTTPS to any other public
+  address is dropped.
+- **Store probe.** The negatives read the site store through a loopback
+  probe that only the `--lab-store-probe` flag turns on. It is a flag, not
+  an environment variable, so no ConfigMap loaded with `envFrom` can turn
+  it on at a real site.
 
 A report from another source carrying the right token is not run here. The
 lab's view of the site store never includes the report token, so no lab
