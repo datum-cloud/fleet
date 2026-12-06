@@ -355,6 +355,16 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		}
 		runner := enrollment.Runner(store, results, options.credentialDir, options.sshKey)
 		runner.Kinds["DevicePowerOperation"] = powerwork.Power{}
+		// Staff OS installs run only at a site configured for the HTTPS
+		// install, and only on the Devices its enrollment opts in.
+		install, err := hardwareHTTPSInstall(os.Getenv)
+		if err != nil {
+			return nil, nil, err
+		}
+		if install != nil {
+			install.Sources = enrollment.HTTPSInstallSources()
+			runner.Kinds["DeviceInstallation"] = *install
+		}
 		return runner, nil, nil
 	}
 	runner := &site.Runner{Site: options.cell, Store: store, Results: results}
@@ -524,7 +534,7 @@ type labStore struct {
 var (
 	labRecords = []string{"vmboot", "boot", "media"}
 	labSecrets = []string{"token", "seed"}
-	labCounted = []string{"mediacfg"}
+	labCounted = []string{"mediacfg", "httpsinstall"}
 )
 
 func storeView(store *site.Store, results *site.Results, device string) (labStore, error) {

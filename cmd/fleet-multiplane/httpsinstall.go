@@ -1,0 +1,92 @@
+package main
+
+import (
+	"errors"
+	"net/netip"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/site/redfishwork"
+)
+
+// diagnosticOnlyEnv configures the Redfish-mode HTTPS boot diagnostic for
+// one Device. A hardware site refuses it: its install takes each Device's
+// source from the enrollment and always requires the root enrolled.
+var diagnosticOnlyEnv = []string{"FLEET_HTTPS_BOOT_DEVICE", "FLEET_HTTPS_BOOT_SOURCE", "FLEET_HTTPS_BOOT_TRUST"}
+
+// httpsInstallEnv is everything a hardware site's HTTPS install needs. The
+// site takes all of it or none of it.
+var httpsInstallEnv = []string{"FLEET_HTTPS_BOOT_URL", "FLEET_HTTPS_BOOT_LOADER_DIGEST", "FLEET_HTTPS_BOOT_ROOT_FILE", "FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN",
+	"FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE", "FLEET_HTTPS_INSTALL_INSTALLER_DIGEST"}
+
+var sha256Digest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// hardwareHTTPSInstall is a hardware site's staff install worker, or nil
+// when none of its environment is set. Every value is public except the
+// evidence token, which stays in its file and is read per request. The
+// caller adds the enrollment's sources.
+func hardwareHTTPSInstall(getenv func(string) string) (*redfishwork.HTTPSInstall, error) {
+	for _, key := range diagnosticOnlyEnv {
+		if getenv(key) != "" {
+			return nil, errors.New("a hardware site refuses " + key + ": it configures the Redfish site's HTTPS boot diagnostic, and the hardware site takes each Device's source from its enrollment")
+		}
+	}
+	var missing []string
+	for _, key := range httpsInstallEnv {
+		if getenv(key) == "" {
+			missing = append(missing, key)
+		}
+	}
+	switch len(missing) {
+	case len(httpsInstallEnv):
+		return nil, nil
+	case 0:
+	default:
+		return nil, errors.New("a hardware site's HTTPS install needs all of its settings; missing " + strings.Join(missing, ", "))
+	}
+	bootURL, err := httpsboot.ParseBootURL(getenv("FLEET_HTTPS_BOOT_URL"))
+	if err != nil {
+		return nil, err
+	}
+	loader, installer := getenv("FLEET_HTTPS_BOOT_LOADER_DIGEST"), getenv("FLEET_HTTPS_INSTALL_INSTALLER_DIGEST")
+	if !sha256Digest.MatchString(loader) {
+		return nil, errors.New("FLEET_HTTPS_BOOT_LOADER_DIGEST must be sha256:<64 lowercase hex>")
+	}
+	if !sha256Digest.MatchString(installer) {
+		return nil, errors.New("FLEET_HTTPS_INSTALL_INSTALLER_DIGEST must be sha256:<64 lowercase hex>")
+	}
+	root, err := os.ReadFile(getenv("FLEET_HTTPS_BOOT_ROOT_FILE"))
+	if err != nil {
+		return nil, errors.New("FLEET_HTTPS_BOOT_ROOT_FILE must name the loader's PEM root")
+	}
+	fingerprint, err := httpsboot.RootFingerprint(root)
+	if err != nil {
+		return nil, err
+	}
+	endpoint, err := newInstallEndpoint(getenv("FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN"), bootURL.Addr, root, getenv("FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE"))
+	if err != nil {
+		return nil, err
+	}
+	return &redfishwork.HTTPSInstall{BootURL: bootURL, LoaderDigest: loader, InstallerDigest: installer, RootPEM: string(root), RootSHA256: fingerprint, Endpoint: endpoint}, nil
+}
+
+// newInstallEndpoint is where the boot endpoint's window client plugs in:
+// the evidence client, pinned to the boot root and the boot address and
+// authenticated by the token file. It serves the install only once that
+// client also opens, reads and closes install windows; until then a site
+// configured for the install refuses to start.
+var newInstallEndpoint = func(origin string, identity netip.Addr, rootPEM []byte, tokenFile string) (redfishwork.InstallEndpoint, error) {
+	client, err := httpsboot.NewEvidenceClient(origin, identity, rootPEM, tokenFile, 15*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	var candidate any = client
+	endpoint, ok := candidate.(redfishwork.InstallEndpoint)
+	if !ok {
+		return nil, errors.New("this build's boot endpoint client cannot open install windows, so the site cannot serve the HTTPS install")
+	}
+	return endpoint, nil
+}
