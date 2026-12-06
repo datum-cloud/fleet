@@ -450,9 +450,29 @@ func TestTightenedValidators(t *testing.T) {
 		"https://cloud.debian.org/x.raw#frag",
 		"https://cloud.debian.org/x.raw?",
 		"https://cloud.debian.org/x?y.raw",
+		"https://cloud.debian.org/caf\u00e9.raw",
+		"https://cloud.debian.org/x\x00.raw",
+		"https://cloud.debian.org/x\x7f.raw",
+		"https://cloud.debian.org/x\x0b.raw",
+		"https://cloud.debian.org/x\x85.raw",
+		"https://cloud.debian.org:0/x.raw",
+		"https://cloud.debian.org:65536/x.raw",
+		"https://cloud.debian.org:08443/x.raw",
+		"https://cloud.debian.org:/x.raw",
 	} {
 		if _, _, err := ParseOSImage(bad + "@sha256:" + strings.Repeat("e", 64)); err == nil {
 			t.Errorf("image %q accepted", bad)
+		}
+	}
+	for _, good := range []string{
+		"https://35.236.220.152/images/debian-13-generic-amd64.raw",
+		"https://cloud.debian.org/images/cloud/trixie/20251117-2299/debian-13-generic-amd64-20251117-2299.raw",
+		"https://192.168.77.1:8443/debian-13-generic-amd64.raw",
+		"https://192.168.77.1:65535/debian-13-generic-amd64.raw",
+		"https://192.168.77.1:1/debian-13-generic-amd64.raw",
+	} {
+		if _, _, err := ParseOSImage(good + "@sha256:" + strings.Repeat("e", 64)); err != nil {
+			t.Errorf("image %q refused: %v", good, err)
 		}
 	}
 	cmdline := func(config string) string { return "fleet.config=" + config + " fleet.mac=02:00:00:00:00:0a" }
@@ -468,6 +488,11 @@ func TestTightenedValidators(t *testing.T) {
 		strings.Replace(good, "https://", "HTTPS://", 1),
 		strings.Replace(good, "192.0.2.152", "255.255.255.255", 1),
 		strings.Replace(good, "192.0.2.152", "224.0.0.1", 1),
+		strings.Replace(good, "192.0.2.152", "192.0.2.152:443", 1),
+		strings.Replace(good, "192.0.2.152", "192.0.2.152:0", 1),
+		strings.Replace(good, "192.0.2.152", "192.0.2.152:", 1),
+		good + "\u00e9",
+		good + "\x7f",
 	} {
 		if _, _, err := ParseCmdline(cmdline(bad)); err == nil {
 			t.Errorf("cmdline config %q accepted", bad)
@@ -478,6 +503,12 @@ func TestTightenedValidators(t *testing.T) {
 		"a report with a fragment": func(c *InstallConfig) { c.Report.URL += "#x" },
 		"a percent-encoded report": func(c *InstallConfig) { c.Report.URL = strings.Replace(c.Report.URL, "/boot/", "/%62oot/", 1) },
 		"an upper-case scheme":     func(c *InstallConfig) { c.Report.URL = strings.Replace(c.Report.URL, "https://", "HTTPS://", 1) },
+		"a report with a port":     func(c *InstallConfig) { c.Report.URL = strings.Replace(c.Report.URL, "/boot/", ":443/boot/", 1) },
+		"a report with a control":  func(c *InstallConfig) { c.Report.URL += "\x01" },
+		"a non-ASCII report":       func(c *InstallConfig) { c.Report.URL += "\u00e9" },
+		"a status with a port":     func(c *InstallConfig) { c.Status.URL = strings.Replace(c.Status.URL, "/boot/", ":65536/boot/", 1) },
+		"a non-ASCII image":        func(c *InstallConfig) { c.Image.URL += "\u00e9" },
+		"an image on port zero":    func(c *InstallConfig) { c.Image.URL = strings.Replace(c.Image.URL, "/images/", ":0/images/", 1) },
 		"a status with a query":    func(c *InstallConfig) { c.Status.URL += "?" },
 		"a multicast endpoint":     func(c *InstallConfig) { *c = c.WithStatus(netip.MustParseAddr("224.0.0.1"), contractCap) },
 		"a dot serial":             func(c *InstallConfig) { c.TargetDisk.Serial = ".." },
@@ -515,8 +546,10 @@ func TestSecretMatches(t *testing.T) {
 func TestTokenNeverPrinted(t *testing.T) {
 	config := renderedConfig(t)
 	request := openRequest(t)
+	installReport := validReport()
 	values := map[string]any{"report": config.Report, "config": config, "served": config.WithStatus(contractEndpoint, contractCap), "request": request,
-		"report pointer": &config.Report, "config pointer": &config, "request pointer": &request}
+		"report pointer": &config.Report, "config pointer": &config, "request pointer": &request,
+		"install report": installReport, "install report pointer": &installReport}
 	for name, value := range values {
 		for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
 			if out := fmt.Sprintf(verb, value); strings.Contains(out, contractToken) {
@@ -533,8 +566,18 @@ func TestTokenNeverPrinted(t *testing.T) {
 	if out := fmt.Sprintf("%+v", config); !strings.Contains(out, config.Report.URL) || !strings.Contains(out, "[redacted]") {
 		t.Errorf("the redacted config lost its other fields: %s", out)
 	}
-	data, _ := json.Marshal(request)
-	if !strings.Contains(string(data), contractToken) {
-		t.Fatal("JSON marshaling dropped the token the endpoint needs")
+	if out := fmt.Sprintf("%+v", installReport); !strings.Contains(out, installReport.SystemUUID) || !strings.Contains(out, "[redacted]") {
+		t.Errorf("the redacted report lost its other fields: %s", out)
+	}
+	for _, value := range []any{request, installReport} {
+		data, _ := json.Marshal(value)
+		if !strings.Contains(string(data), contractToken) {
+			t.Fatalf("JSON marshaling dropped the token from %T", value)
+		}
+	}
+	var wrapped bytes.Buffer
+	slog.New(slog.NewJSONHandler(&wrapped, nil)).Info("window", "value", []InstallReport{installReport})
+	if !strings.Contains(wrapped.String(), contractToken) {
+		t.Fatal("a slice of reports logged as JSON no longer carries the token; update the redaction doc comment")
 	}
 }
