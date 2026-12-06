@@ -1,0 +1,107 @@
+{
+  "receivers": {
+    "snmp/@@DEVICE@@": {
+      "collection_interval": "60s",
+      "endpoint": "@@ENDPOINT@@",
+      "version": "v3",
+      "user": "@@USERNAME@@",
+      "security_level": "auth_priv",
+      "auth_type": "SHA256",
+      "auth_password": "${env:PORT_AUTH}",
+      "privacy_type": "AES",
+      "privacy_password": "${env:PORT_PRIV}",
+      "metrics": {
+        "fleet.network.receive.bytes": {
+          "unit": "By",
+          "sum": {
+            "value_type": "int",
+            "aggregation": "cumulative",
+            "monotonic": true
+          },
+          "scalar_oids": [
+            {
+              "oid": "1.3.6.1.2.1.31.1.1.1.6.@@IFINDEX@@"
+            }
+          ]
+        },
+        "fleet.network.transmit.bytes": {
+          "unit": "By",
+          "sum": {
+            "value_type": "int",
+            "aggregation": "cumulative",
+            "monotonic": true
+          },
+          "scalar_oids": [
+            {
+              "oid": "1.3.6.1.2.1.31.1.1.1.10.@@IFINDEX@@"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "processors": {
+    "transform/network": {
+      "error_mode": "propagate",
+      "metric_statements": [
+        {
+          "context": "metric",
+          "statements": [
+            "copy_metric(name=\"fleet.network.device.info\", description=\"Fleet Device identity\") where metric.name == \"fleet.network.receive.bytes\"",
+            "set(metric.unit, \"\") where metric.name == \"fleet.network.device.info\"",
+            "convert_sum_to_gauge() where metric.name == \"fleet.network.device.info\""
+          ]
+        },
+        {
+          "context": "datapoint",
+          "conditions": [
+            "metric.name == \"fleet.network.device.info\""
+          ],
+          "statements": [
+            "set(datapoint.value_int, 1)",
+            "set(datapoint.attributes[\"device_uid\"], \"@@DEVICE_UID@@\")"
+          ]
+        },
+        {
+          "context": "datapoint",
+          "conditions": [
+            "metric.name == \"fleet.network.receive.bytes\" or metric.name == \"fleet.network.transmit.bytes\""
+          ],
+          "statements": [
+            "set(datapoint.attributes[\"component_id\"], \"@@COMPONENT@@\")",
+            "set(datapoint.attributes[\"interface\"], \"@@INTERFACE@@\")"
+          ]
+        }
+      ]
+    }
+  },
+  "exporters": {
+    "prometheusremotewrite/network": {
+      "endpoint": "@@REMOTE_WRITE@@",
+      "target_info": {
+        "enabled": false
+      },
+      "external_labels": {
+        "site": "@@SITE@@",
+        "device": "@@DEVICE@@",
+        "resource_namespace": "@@NAMESPACE@@",
+        "resource_name": "@@RESOURCE_NAME@@"
+      }
+    }
+  },
+  "service": {
+    "pipelines": {
+      "metrics/network": {
+        "receivers": [
+          "snmp/@@DEVICE@@"
+        ],
+        "processors": [
+          "transform/network"
+        ],
+        "exporters": [
+          "prometheusremotewrite/network"
+        ]
+      }
+    }
+  }
+}
