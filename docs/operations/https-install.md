@@ -19,7 +19,7 @@ and what has been tested.
 | Site worker, its refusals and undo | Built; unit tested with a fake BMC and a fake boot endpoint, including `-race` |
 | Site configuration and per-Device opt-in | Built; unit tested; the hardware site render validates |
 | Boot endpoint window client (slice B) | Merged. The site uses the endpoint's evidence client |
-| Installer (slice C) | Not on this branch |
+| Installer (slice C) | Merged |
 | Lab BMC UEFI mode | Built; its self-tests pass in the UEFI image, and `virt-fw-vars --set-boot-uri` was run on Debian's `OVMF_VARS_4M.fd` |
 | Simulated acceptance (`https-install`) | Written; never run end to end. It stops with exit 3 and names what is missing |
 | Real hardware | Not run |
@@ -267,7 +267,7 @@ step can forge one. The endpoint's unit tests own that case.
 
 ### What has run
 
-Only the parts that do not need slices B and C have run:
+Only these parts have run:
 
 - Both lab BMC self-tests passed, in an image built with
   `FLEET_LAB_FIRMWARE=uefi`.
@@ -282,7 +282,6 @@ required CI.
 
 Before this mode can run, these must exist. None of them is on this branch:
 
-- **Slice C:** `cmd/fleet-install` and `build/installer`.
 - **Hardware-mode cell site.** A `config/multiplane` overlay that runs the
   cell's site in hardware mode, with the lab enrollment, these objects
   pointing at `https://192.168.77.1`, and target A's
@@ -294,8 +293,8 @@ Before this mode can run, these must exist. None of them is on this branch:
   `--build-arg FLEET_LAB_FIRMWARE=uefi` and runs it with that variable set.
 - **Site runtime image.** It carries `OVMF_CODE_4M.fd`, `mkfs.ext4` and
   `openssl`.
-
-The acceptance script and its preflight check each of these and name every
-one that is missing, not only slices B and C.
 - **Provider identity.** One that may create a staff `DeviceInstallation`.
   The multiplane staff identity is forbidden to.
+
+The acceptance script and its preflight check each of these and name every
+one that is missing.
