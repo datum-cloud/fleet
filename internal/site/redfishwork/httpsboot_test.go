@@ -121,6 +121,13 @@ type diagBMC struct {
 	// lists counts reads of the collection. After dropCertificatesAfter of
 	// them, when set, the System stops linking Boot.Certificates.
 	lists, dropCertificatesAfter int
+	// failListsFrom, when set, answers that read of the collection and
+	// every later one with failListStatus.
+	failListsFrom, failListStatus int
+	// extraCertificates adds that many vendor certificates to the
+	// collection, listed before the boot root. certificatePageSize, when
+	// set, splits the collection into nextLink pages.
+	extraCertificates, certificatePageSize int
 	// resetStatus answers one reset of a type with an HTTP status in place
 	// of 202. resetApplied names the types the BMC applies all the same.
 	resetStatus  map[string]int
@@ -292,11 +299,31 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		members := []any{map[string]string{"@odata.id": path + "/Boot/Certificates/1"}}
 		d.mu.Lock()
 		d.lists++
+		if d.failListsFrom > 0 && d.lists >= d.failListsFrom {
+			status := d.failListStatus
+			d.mu.Unlock()
+			w.WriteHeader(status)
+			return
+		}
+		for extra := 1; extra <= d.extraCertificates; extra++ {
+			members = append(members, map[string]string{"@odata.id": path + "/Boot/Certificates/vendor-" + strconv.Itoa(extra)})
+		}
 		if d.certificate && !time.Now().Before(d.listedAt) {
 			members = append(members, map[string]string{"@odata.id": path + "/Boot/Certificates/2"})
 		}
+		size := d.certificatePageSize
 		d.mu.Unlock()
-		json.NewEncoder(w).Encode(map[string]any{"@odata.id": path + "/Boot/Certificates", "Members": members, "Members@odata.count": len(members)})
+		collection := map[string]any{"@odata.id": path + "/Boot/Certificates", "Members@odata.count": len(members)}
+		if size > 0 {
+			skip, _ := strconv.Atoi(r.URL.Query().Get("$skip"))
+			members = members[min(max(skip, 0), len(members)):]
+			if len(members) > size {
+				members = members[:size]
+				collection["Members@odata.nextLink"] = path + "/Boot/Certificates?$skip=" + strconv.Itoa(skip+size)
+			}
+		}
+		collection["Members"] = members
+		json.NewEncoder(w).Encode(collection)
 		return
 	case r.Method == http.MethodGet && p == path+"/SecureBoot":
 		d.mu.Lock()
@@ -304,7 +331,7 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		d.mu.Unlock()
 		json.NewEncoder(w).Encode(doc)
 		return
-	case r.Method == http.MethodGet && p == path+"/Boot/Certificates/1":
+	case r.Method == http.MethodGet && (p == path+"/Boot/Certificates/1" || strings.HasPrefix(p, path+"/Boot/Certificates/vendor-")):
 		json.NewEncoder(w).Encode(map[string]any{"@odata.id": p, "Id": "1", "CertificateString": d.vendorPEM, "CertificateType": "PEM",
 			"Oem": map[string]any{"Ami": map[string]string{"OwnerGuid": amiVendorOwner}}})
 		return

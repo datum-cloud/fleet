@@ -67,7 +67,10 @@ type HTTPSInstall struct {
 	// EnrollObserve bounds how long an accepted enrollment is read back. It
 	// defaults to ten seconds.
 	EnrollObserve time.Duration
-	Now           func() time.Time
+	// MinFetch is the least fetch window an install must have left once
+	// the server is prepared. It defaults to minInstallFetch.
+	MinFetch time.Duration
+	Now      func() time.Time
 }
 
 var _ site.Kind = HTTPSInstall{}
@@ -122,6 +125,11 @@ const enrollObserve = 10 * time.Second
 // counts as not observed.
 const powerOffObserve = 30 * time.Second
 
+// minInstallFetch is the least fetch window an install must have left once
+// the server is prepared: time for the server to run its power-on self test
+// and for firmware, the loader and the installer to fetch what they boot.
+const minInstallFetch = 10 * time.Minute
+
 // powerOnObserve bounds how long a power on is read back before it counts
 // as not observed. Some BMCs report the new power state seconds late.
 const powerOnObserve = 10 * time.Second
@@ -162,6 +170,13 @@ func (k HTTPSInstall) enrollWait() time.Duration {
 		return k.EnrollObserve
 	}
 	return enrollObserve
+}
+
+func (k HTTPSInstall) minFetch() time.Duration {
+	if k.MinFetch > 0 {
+		return k.MinFetch
+	}
+	return minInstallFetch
 }
 
 func (k HTTPSInstall) shutdownWait() time.Duration {
@@ -594,19 +609,40 @@ func (k HTTPSInstall) reread(ctx context.Context, work *site.Work, plan installP
 	return record, nil
 }
 
-// prepareWait bounds how long the prepare steps the server needs may take.
-func (k HTTPSInstall) prepareWait(work *site.Work, record installRecord) time.Duration {
+// prepareWait bounds how long the prepare steps the server needs may take:
+// every wait the steps allow, the poll and the read a wait can run past its
+// end by, and each BMC call at the client's request timeout. A read that
+// takes several requests is counted as one; minInstallFetch absorbs the
+// rest.
+func (k HTTPSInstall) prepareWait(resetTypes []string, record installRecord) time.Duration {
+	const request = site.BMCRequestTimeout
+	overshoot := k.poll() + request
 	var wait time.Duration
 	if record.enroll {
-		wait += k.enrollWait()
+		// The read before the POST, the POST and its owner GUID retry, then
+		// the read back.
+		wait += request + 2*request + k.enrollWait() + overshoot
 	}
 	if record.powered {
-		wait += powerOffObserve
-		if contains(conn(work).System.ResetTypes, "GracefulShutdown") {
-			wait += k.shutdownWait()
+		// The read before the step and the one the step starts with.
+		wait += 2 * request
+		if contains(resetTypes, "GracefulShutdown") {
+			wait += request + k.shutdownWait() + overshoot
+		}
+		if contains(resetTypes, "ForceOff") {
+			wait += request + powerOffObserve + overshoot
 		}
 	}
 	return wait
+}
+
+// fetchWindow is when the install's fetch window ends, and whether that
+// leaves least after the prepare steps' bound. The window starts when it
+// opens and so also spans the prepare steps, and the endpoint allows no
+// longer one.
+func fetchWindow(now, deadline time.Time, prepare, least time.Duration) (time.Time, bool) {
+	expires := minTime(now.Add(httpsboot.InstallFetchWindow), deadline)
+	return expires, !expires.Before(now.Add(prepare + least))
 }
 
 // prepare reads, with GETs only, everything the install needs before its
@@ -718,10 +754,15 @@ func (k HTTPSInstall) enrollRoot(ctx context.Context, work *site.Work, rootUnsen
 			return nil
 		}
 	}
+	// Only the answer to this worker's own POST shows the BMC enrolled
+	// nothing. A read that fails while a resumed worker observes an earlier
+	// POST proves nothing about that POST.
+	var answer error
 	err := work.Step(ctx, site.Step{Name: stepInstallEnrollRoot, Payload: enrollPayload{RootSHA256: k.RootSHA256},
 		Send: func(ctx context.Context) error {
 			owner, err := connection.BMC.EnrollBootCertificate(ctx, connection.System, k.RootPEM)
 			if err != nil {
+				answer = err
 				return err
 			}
 			// Which POST the BMC took is known only from its answer.
@@ -730,13 +771,13 @@ func (k HTTPSInstall) enrollRoot(ctx context.Context, work *site.Work, rootUnsen
 		Observe: func(ctx context.Context, _ json.RawMessage) (bool, error) { return k.rootEnrolled(ctx, work) }})
 	var status redfish.Status
 	switch {
-	case errors.Is(err, redfish.ErrNotSent) && errors.Is(err, redfish.ErrUnsupported):
+	case errors.Is(answer, redfish.ErrNotSent) && errors.Is(answer, redfish.ErrUnsupported):
 		*rootUnsent = true
 		return refuse(ReasonUnsupportedTarget, "the BMC has no Boot.Certificates to enroll the boot root in; nothing was enrolled. Enroll it by hand before a staff installation")
-	case errors.Is(err, redfish.ErrNotSent):
+	case errors.Is(answer, redfish.ErrNotSent):
 		*rootUnsent = true
 		return &site.Cause{Message: "the boot root enrollment was not sent, because the BMC could not be read first; nothing was enrolled", Err: err}
-	case errors.As(err, &status) && status.Code >= 400 && status.Code < 500:
+	case errors.As(answer, &status) && status.Code >= 400 && status.Code < 500:
 		*rootUnsent = true
 		return refuse(ReasonUnsupportedTarget, "the BMC refused to enroll the boot root in Boot.Certificates; nothing was enrolled. Enroll it by hand before a staff installation")
 	case err != nil:
@@ -889,13 +930,12 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 			Image:      httpsboot.ImageConfig{URL: plan.imageURL, Digest: plan.imageDigest},
 			Report:     httpsboot.ReportConfig{URL: httpsboot.ReportURL(k.BootURL.Addr, plan.key), Token: token}, TrustPEM: k.RootPEM}
 		now := k.now()
-		// The fetch window starts now and so also spans the prepare steps,
-		// and the endpoint allows no longer one. A window that would end
-		// before the server could be ready is refused before anything is
-		// sent.
-		fetchExpires := minTime(now.Add(httpsboot.InstallFetchWindow), work.Deadline)
-		if !fetchExpires.After(now.Add(k.prepareWait(work, record))) {
-			return window, false, &custody.Refusal{Reason: site.ReasonDeadline, Message: "the operation's deadline leaves no fetch window after the server is prepared; nothing was sent"}
+		// A window that would leave firmware too little time once the server
+		// is ready is refused before anything is sent, so the server is not
+		// enrolled and powered off for an install that cannot arm.
+		fetchExpires, enough := fetchWindow(now, work.Deadline, k.prepareWait(conn(work).System.ResetTypes, record), k.minFetch())
+		if !enough {
+			return window, false, &custody.Refusal{Reason: site.ReasonDeadline, Message: "the operation's deadline leaves too short a fetch window after the server is prepared; nothing was sent"}
 		}
 		window.Request = httpsboot.OpenRequest{Device: work.Device, Operation: work.Key(), Fence: work.Fence, Source: plan.source.String(), MACs: record.MACs,
 			InstallerDigest: k.InstallerDigest, FetchExpires: fetchExpires, ReportExpires: minTime(now.Add(custody.ServiceInstallationDeadline), work.Deadline), Config: config}

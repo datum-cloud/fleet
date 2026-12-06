@@ -68,8 +68,18 @@ enrolled the root or powered the server off.
 The fetch window is 20 minutes from the open, the longest the endpoint
 allows, so it also spans the prepare steps. A server that takes the full
 2-minute graceful wait and a forced power off leaves about 17 minutes of it.
+
 The worker refuses, before it sends anything, an operation whose deadline
-would end the fetch window before the server could be ready.
+would leave less than 10 minutes of the fetch window once the server is
+ready. Those 10 minutes are for the server's power-on self test and for
+firmware, the loader and the installer to fetch what they boot. The time to
+get ready is taken at its bound: every wait the prepare steps allow, plus
+each BMC call at its 30-second timeout. That is nothing for a server that is
+off with the root enrolled, and just under 8 minutes for a running server
+with no root on a BMC that offers both a graceful shutdown and a forced
+power off. So an install needs between 10 and 18 minutes left before its
+deadline when it starts, and one that has less is refused before the server
+is enrolled or powered off.
 
 - **The boot root.** The worker posts the root to the System's
   `Boot.Certificates` as `{"CertificateString": <PEM>, "CertificateType":
@@ -175,7 +185,7 @@ root and the System. It has sent no write:
 - the boot endpoint is unreachable, fails TLS verification, or serves another
   loader;
 - the window request does not validate, or the operation's deadline would
-  end the fetch window before the server could be ready;
+  leave less than 10 minutes of the fetch window once the server is ready;
 - the boot endpoint refuses the window (`MediaWindowRefused`). Its 409 also
   covers an installer digest it does not serve, and its 501 an endpoint with
   installs off. A running server with no root enrolled has by then been sent
@@ -197,9 +207,10 @@ by naming what the worker did, for example "the worker powered the server off
 and enrolled the boot root before failing, and that is not undone". A step
 whose outcome the worker could not see is named as "may have".
 
-- the BMC refuses the boot root with a 4xx other than the missing AMI owner
-  GUID, or stopped offering `Boot.Certificates` after the read. Nothing was
-  enrolled, and the message says so; enroll the root by hand;
+- the BMC answers the worker's own POST of the boot root with a 4xx other
+  than the missing AMI owner GUID, or stopped offering `Boot.Certificates`
+  after the read. Nothing was enrolled, and the message says so; enroll the
+  root by hand;
 - the boot settings changed or the server powered on between the read and
   the arm. The arm was not sent;
 - the BMC reports no ETag, or refuses the conditional arm although nothing
@@ -222,7 +233,10 @@ when the enrollment's answer is lost, when the BMC accepts the root but no
 read within 10 seconds shows it, or when the server cannot be shown powered
 off. The message says which, and what the worker did or may have done to the
 server. An enrollment that was never sent is reported as not sent, never as
-an unknown outcome.
+an unknown outcome. Only the answer to the POST itself counts as a refusal:
+when a resumed worker's read of `Boot.Certificates` is refused, with a 401,
+403, 404 or 429, the earlier POST's outcome is still unknown, and the message
+says the worker may have enrolled the root.
 
 The worker fails when:
 
@@ -369,8 +383,15 @@ cover:
   server off, closes the window and names both writes in its message;
 - a BMC that refuses the root or offers no way to power off, a power-off
   that never shows, an enrollment the read-back never shows or shows late,
-  an enrollment that was not sent, and a restart after the enrollment was
-  journaled;
+  an enrollment that was not sent, a restart after the enrollment was
+  journaled, and such a restart whose read of the collection is then
+  refused;
+- a `Boot.Certificates` collection of 64 members or 8 pages, which is read
+  whole, and one of 65 members or 9 pages, which is refused with nothing
+  enrolled;
+- an operation whose deadline leaves the fetch window one nanosecond short
+  of the minimum, which is refused with nothing sent, and one that leaves
+  exactly the minimum;
 - a resume before the first write onto a server that changed meanwhile,
   which reads it again and refuses with nothing sent;
 - a resume after the power off was journaled: no reset to a server that reads

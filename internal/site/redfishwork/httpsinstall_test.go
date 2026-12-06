@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -216,6 +217,10 @@ type installLab struct {
 	restoreFault string
 	stop         func()
 	restoring    func() bool
+	// untrusted runs when the server is powered on with the HTTPS boot
+	// armed and no boot root in its firmware. That server would run no
+	// installer, and the worker would wait out the fetch window.
+	untrusted func()
 	// etag moves the System's ETag: "header" serves it only as the ETag
 	// header, "weak" serves a weak ETag that, like a strict BMC, never
 	// matches an If-Match.
@@ -274,6 +279,9 @@ func (l *installLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	l.diagBMC.mu.Unlock()
 	if l.onPower != nil && reset.ResetType == "On" {
 		l.onPower()
+	}
+	if l.untrusted != nil && reset.ResetType == "On" && armed && !trusted {
+		l.untrusted()
 	}
 	l.diagBMC.ServeHTTP(w, r)
 	if reset.ResetType != "On" {
@@ -422,9 +430,29 @@ func (r *installRun) reassign(t *testing.T, spec ops.DeviceInstallationSpec) {
 	r.work.Snapshot = snapshot
 }
 
+// runBound is far longer than any install against the fakes takes.
+const runBound = time.Minute
+
+var (
+	errUntrustedBoot = errors.New("the worker powered on a server armed for HTTPS boot whose firmware does not hold the boot root")
+	errRunUnbounded  = errors.New("the install was still running against the fakes after " + runBound.String())
+)
+
+// runWith runs the install. It stops a run that could only wait out the
+// real fetch window, and reports why, so a worker that goes on when it
+// should have stopped fails its test at once.
 func (r *installRun) runWith(ctx context.Context) (custody.SiteResult, error) {
 	r.runner.Kinds["DeviceInstallation"] = r.worker
-	return r.runner.Run(ctx, r.work)
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	ctx, cancel := context.WithTimeoutCause(ctx, runBound, errRunUnbounded)
+	defer cancel()
+	r.bmc.untrusted = func() { stop(errUntrustedBoot) }
+	result, err := r.runner.Run(ctx, r.work)
+	if cause := context.Cause(ctx); errors.Is(cause, errUntrustedBoot) || errors.Is(cause, errRunUnbounded) {
+		return result, cause
+	}
+	return result, err
 }
 
 func (r *installRun) run(t *testing.T) (custody.SiteResult, ops.InstallationEvidence) {
@@ -835,7 +863,7 @@ func TestHTTPSInstallFailuresUndoWithoutPower(t *testing.T) {
 				}
 				wantMessage = "the first-boot report does not prove the install: the window took a different second report, so two installs reported"
 			case "deadline":
-				r.work.Deadline = time.Now().Add(400 * time.Millisecond)
+				r.work.Deadline, r.worker.MinFetch = time.Now().Add(400*time.Millisecond), time.Millisecond
 				r.bmc.installer = func(l *installLab) {
 					l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) { s.Served.Config = true })
 				}
@@ -1041,7 +1069,7 @@ func TestHTTPSInstallRefusesAReportBeforeTheDiskBoot(t *testing.T) {
 				l.powerOff()
 			}
 			if when == "never-written" {
-				r.work.Deadline = time.Now().Add(3 * time.Second)
+				r.work.Deadline, r.worker.MinFetch = time.Now().Add(3*time.Second), time.Millisecond
 			}
 			if when == "during-restore" {
 				r.worker.Settle = 200 * time.Millisecond
@@ -1666,23 +1694,38 @@ func TestHTTPSInstallCannotPowerOff(t *testing.T) {
 	}
 }
 
-// TestHTTPSInstallObservesAJournaledEnrollment stops the worker after the
-// BMC enrolled the root and before the step was recorded done. The resumed
-// worker reads the collection, finds the root and posts nothing more.
-func TestHTTPSInstallObservesAJournaledEnrollment(t *testing.T) {
-	r := newInstallRun(t)
-	r.bmc.certificate = false
+// stopAtEnroll stops the worker from outside after the BMC enrolled the
+// root and before it answers, so the worker never learns the POST's outcome
+// and the step is journaled but not done.
+func (r *installRun) stopAtEnroll(t *testing.T) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	r.bmc.onEnroll = cancel
+	r.bmc.onEnroll = func() {
+		cancel()
+		// The BMC answers only after the worker has given the request up.
+		time.Sleep(100 * time.Millisecond)
+	}
 	if _, err := r.runWith(ctx); err == nil {
 		t.Fatal("a stopped worker stored a result")
 	}
 	if journal := r.journal(t); !slices.Equal(journal, []string{stepInstallRecord, stepInstallWindow, stepInstallEnrollRoot}) {
 		t.Fatalf("journal at the stop %v", journal)
 	}
+	if records, _ := r.runner.Store.Records(installEnrollRecord); len(records) != 0 {
+		t.Fatal("the stopped worker recorded the POST's answer")
+	}
 	r.bmc.diagBMC.mu.Lock()
 	r.bmc.onEnroll = nil
 	r.bmc.diagBMC.mu.Unlock()
+}
+
+// TestHTTPSInstallObservesAJournaledEnrollment stops the worker after the
+// BMC enrolled the root and before the step was recorded done. The resumed
+// worker reads the collection, finds the root and posts nothing more.
+func TestHTTPSInstallObservesAJournaledEnrollment(t *testing.T) {
+	r := newInstallRun(t)
+	r.bmc.certificate = false
+	r.stopAtEnroll(t)
 	// The answer to the POST was lost with the worker, so the evidence
 	// does not say which body the BMC took.
 	result, evidence := r.run(t)
@@ -1938,5 +1981,167 @@ func TestHTTPSInstallEnrollmentNotSent(t *testing.T) {
 	}
 	if status, found := r.endpoint.window(r.bmc.key); !found || !status.Closed {
 		t.Fatal("the failed install left its window open")
+	}
+}
+
+// TestHTTPSInstallResumedEnrollmentReadFailureIsUnknown stops the worker
+// after the BMC enrolled the root and before the step was recorded done.
+// The resumed worker's read of the collection is then refused. That answer
+// is the read's, not the POST's: the install fails without saying nothing
+// was enrolled, and says the worker may have enrolled the root.
+func TestHTTPSInstallResumedEnrollmentReadFailureIsUnknown(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			r := newInstallRun(t)
+			r.bmc.certificate = false
+			r.stopAtEnroll(t)
+			// The resumed worker reads the server again, which succeeds,
+			// and then observes the journaled enrollment, which is refused.
+			r.bmc.diagBMC.mu.Lock()
+			r.bmc.failListsFrom, r.bmc.failListStatus = r.bmc.lists+2, status
+			r.bmc.diagBMC.mu.Unlock()
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed {
+				t.Fatalf("%+v", result)
+			}
+			if !strings.Contains(result.Message, "its outcome is unknown") || !strings.Contains(result.Message, "the worker may have enrolled the boot root before failing") {
+				t.Fatalf("message %q", result.Message)
+			}
+			if strings.Contains(result.Message, "nothing was enrolled") || strings.Contains(result.Message, "refused to enroll") {
+				t.Fatalf("a refused read is reported as a refused enrollment: %q", result.Message)
+			}
+			r.bmc.diagBMC.mu.Lock()
+			enrolled := r.bmc.certificate
+			r.bmc.diagBMC.mu.Unlock()
+			if _, resets := r.bootRequests(); !enrolled || len(r.enrollments()) != 1 || len(resets) != 0 {
+				t.Fatalf("root enrolled %v after %d certificate POSTs, resets %v", enrolled, len(r.enrollments()), resets)
+			}
+			if status, found := r.endpoint.window(r.bmc.key); !found || !status.Closed {
+				t.Fatal("the failed install left its window open")
+			}
+		})
+	}
+}
+
+// TestHTTPSInstallFetchMargin is the fetch window an install must have left
+// after the worst-case prepare. One nanosecond short of minInstallFetch is
+// refused, and exactly minInstallFetch is taken.
+func TestHTTPSInstallFetchMargin(t *testing.T) {
+	now, prepare := time.Unix(1_700_000_000, 0), 7*time.Minute
+	for name, test := range map[string]struct {
+		deadline time.Duration
+		expires  time.Duration
+		enough   bool
+	}{
+		"one-nanosecond-short": {prepare + minInstallFetch - 1, prepare + minInstallFetch - 1, false},
+		"exact":                {prepare + minInstallFetch, prepare + minInstallFetch, true},
+		"no-fetch-time":        {prepare + 1, prepare + 1, false},
+		"late-deadline":        {time.Hour, httpsboot.InstallFetchWindow, true},
+	} {
+		if expires, enough := fetchWindow(now, now.Add(test.deadline), prepare, minInstallFetch); !expires.Equal(now.Add(test.expires)) || enough != test.enough {
+			t.Errorf("%s: fetch window %s, enough %v", name, expires.Sub(now), enough)
+		}
+	}
+	// The whole endpoint window cannot hold a prepare that leaves less.
+	if _, enough := fetchWindow(now, now.Add(time.Hour), httpsboot.InstallFetchWindow-minInstallFetch+1, minInstallFetch); enough {
+		t.Error("a prepare that leaves less than the minimum of the endpoint's window was taken")
+	}
+	if least := (HTTPSInstall{}).minFetch(); least != minInstallFetch || least < 10*time.Minute {
+		t.Errorf("the minimum fetch window is %s", least)
+	}
+
+	// The prepare bound holds every wait the steps allow and every BMC
+	// call they make.
+	k := HTTPSInstall{Poll: time.Second, EnrollObserve: 10 * time.Second, ShutdownWait: 2 * time.Minute}
+	const request = site.BMCRequestTimeout
+	overshoot := time.Second + request
+	enroll := 3*request + 10*time.Second + overshoot
+	graceful := request + 2*time.Minute + overshoot
+	force := request + powerOffObserve + overshoot
+	for name, test := range map[string]struct {
+		record installRecord
+		resets []string
+		want   time.Duration
+	}{
+		"ready":          {installRecord{}, []string{"On", "GracefulShutdown", "ForceOff"}, 0},
+		"enroll":         {installRecord{enroll: true}, []string{"On"}, enroll},
+		"graceful":       {installRecord{powered: true}, []string{"On", "GracefulShutdown"}, 2*request + graceful},
+		"force":          {installRecord{powered: true}, []string{"On", "ForceOff"}, 2*request + force},
+		"graceful-force": {installRecord{powered: true}, []string{"On", "GracefulShutdown", "ForceOff"}, 2*request + graceful + force},
+		"unprepared":     {installRecord{enroll: true, powered: true}, []string{"On", "GracefulShutdown", "ForceOff"}, enroll + 2*request + graceful + force},
+	} {
+		if got := k.prepareWait(test.resets, test.record); got != test.want {
+			t.Errorf("%s: prepare bound %s, want %s", name, got, test.want)
+		}
+	}
+
+	// A running server with no root, and a deadline on either side of what
+	// its prepare and the minimum fetch window need.
+	for name, short := range map[string]bool{"short": true, "enough": false} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.ShutdownWait = 50 * time.Millisecond
+			r.bmc.certificate, r.bmc.lab.power = false, "On"
+			need := r.worker.prepareWait([]string{"On", "GracefulShutdown"}, installRecord{enroll: true, powered: true}) + minInstallFetch
+			if short {
+				r.work.Deadline = time.Now().Add(need - 30*time.Second)
+			} else {
+				r.work.Deadline = time.Now().Add(need + 30*time.Second)
+			}
+			result, _ := r.run(t)
+			patches, resets := r.bootRequests()
+			if !short {
+				if result.Phase != ops.PhaseSucceeded || len(r.enrollments()) != 1 {
+					t.Fatalf("%+v after %d certificate POSTs", result, len(r.enrollments()))
+				}
+				return
+			}
+			if result.Phase != ops.PhaseFailed || result.Reason != site.ReasonDeadline || !strings.Contains(result.Message, "too short a fetch window") {
+				t.Fatalf("%+v", result)
+			}
+			if opens, _ := r.endpoint.counts(); opens != 0 || len(r.enrollments()) != 0 || len(patches) != 0 || len(resets) != 0 || r.bmc.power() != "On" {
+				t.Fatalf("%d window opens, %d certificate POSTs, %d PATCHes, resets %v, power %s", opens, len(r.enrollments()), len(patches), resets, r.bmc.power())
+			}
+		})
+	}
+}
+
+// TestHTTPSInstallCertificateReadBounds is a Boot.Certificates collection at
+// and past the bounds of one read, with the boot root its last member. At
+// 64 members, or 8 pages, the read reaches the root and the install enrolls
+// nothing. One more member, or one more page, is a read that cannot finish:
+// the install is refused, and no root is enrolled beside the one the read
+// did not reach.
+func TestHTTPSInstallCertificateReadBounds(t *testing.T) {
+	for name, test := range map[string]struct {
+		extra, pageSize int
+		read            bool
+	}{
+		"64-members": {62, 0, true},
+		"65-members": {63, 0, false},
+		"8-pages":    {6, 1, true},
+		"9-pages":    {7, 1, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.bmc.extraCertificates, r.bmc.certificatePageSize = test.extra, test.pageSize
+			result, _ := r.run(t)
+			patches, resets := r.bootRequests()
+			if len(r.enrollments()) != 0 {
+				t.Fatalf("%d certificate POSTs to a BMC that holds the root", len(r.enrollments()))
+			}
+			if test.read {
+				if result.Phase != ops.PhaseSucceeded {
+					t.Fatalf("%+v", result)
+				}
+				return
+			}
+			if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "the firmware boot certificates could not be read") {
+				t.Fatalf("%+v", result)
+			}
+			if opens, _ := r.endpoint.counts(); opens != 0 || len(patches) != 0 || len(resets) != 0 {
+				t.Fatalf("%d window opens, %d PATCHes, resets %v", opens, len(patches), resets)
+			}
+		})
 	}
 }
