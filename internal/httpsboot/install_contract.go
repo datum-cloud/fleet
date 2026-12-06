@@ -21,6 +21,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -354,16 +355,38 @@ func ParseOSImage(reference string) (imageURL, digest string, err error) {
 }
 
 // plainHTTPS reports whether raw starts with a lowercase https:// scheme and
-// carries no query, fragment or whitespace anywhere, before any parsing.
+// is printable ASCII with no space, query or fragment, before any parsing.
 func plainHTTPS(raw string) bool {
-	return strings.HasPrefix(raw, "https://") && !strings.ContainsAny(raw, "?# \t\r\n")
+	if !strings.HasPrefix(raw, "https://") {
+		return false
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] <= ' ' || raw[i] >= 0x7f || raw[i] == '?' || raw[i] == '#' {
+			return false
+		}
+	}
+	return true
+}
+
+// validPort reports whether host carries no port, or a decimal port in
+// 1-65535 written without leading zeros.
+func validPort(u *url.URL) bool {
+	if strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	port := u.Port()
+	if port == "" {
+		return true
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535 && strconv.Itoa(n) == port
 }
 
 func validImageURL(raw string) error {
 	u, err := url.Parse(raw)
 	if !plainHTTPS(raw) || err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
-		u.Path == "" || u.Path == "/" || strings.ContainsAny(raw, "@ \t\r\n") {
-		return errors.New("httpsboot: the os image URL must be https://<host>/<path> with no user, query or fragment")
+		u.Path == "" || u.Path == "/" || strings.ContainsAny(raw, "@ \t\r\n") || !validPort(u) {
+		return errors.New("httpsboot: the os image URL must be printable-ASCII https://<host>[:<port>]/<path> with no user, query or fragment")
 	}
 	return nil
 }
@@ -785,8 +808,11 @@ func SecretMatches(secret, wantSHA256 string) bool {
 	return subtle.ConstantTimeCompare([]byte(SecretSHA256(secret)), []byte(wantSHA256)) == 1
 }
 
-// redactedToken stands in for a report token wherever a config is printed
-// or logged. JSON marshaling is unchanged and carries the token.
+// redactedToken stands in for a report token wherever a config, request or
+// report is printed or logged through fmt or slog. JSON marshaling is
+// unchanged and carries the token, so a wrapper, slice or map holding one of
+// these values must not be logged through a JSON handler: it marshals the
+// value as JSON and the token appears.
 const redactedToken = "[redacted]"
 
 func redact(token string) string {
@@ -800,6 +826,7 @@ type (
 	reportConfigPlain  ReportConfig
 	installConfigPlain InstallConfig
 	openRequestPlain   OpenRequest
+	installReportPlain InstallReport
 )
 
 func (c ReportConfig) redacted() ReportConfig {
@@ -814,6 +841,11 @@ func (c InstallConfig) redacted() InstallConfig {
 
 func (r OpenRequest) redacted() OpenRequest {
 	r.Config = r.Config.redacted()
+	return r
+}
+
+func (r InstallReport) redacted() InstallReport {
+	r.Token = redact(r.Token)
 	return r
 }
 
@@ -842,3 +874,11 @@ func (c InstallConfig) LogValue() slog.Value {
 
 // LogValue logs the request with its report token redacted.
 func (r OpenRequest) LogValue() slog.Value { return slog.AnyValue(openRequestPlain(r.redacted())) }
+
+// Format prints the report with its token redacted, for every verb.
+func (r InstallReport) Format(f fmt.State, verb rune) {
+	fmt.Fprintf(f, fmt.FormatString(f, verb), installReportPlain(r.redacted()))
+}
+
+// LogValue logs the report with its token redacted.
+func (r InstallReport) LogValue() slog.Value { return slog.AnyValue(installReportPlain(r.redacted())) }
