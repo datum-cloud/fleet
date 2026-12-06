@@ -181,8 +181,8 @@ class UEFITest(unittest.TestCase):
         self.assertEqual((domain['machine'], domain['starts'][-1]), ('q35', 'uefi'))
         target = self.targets['System-1']
         self.assertEqual(domain['nvram'], adapter.uefi_vars_path(target))
-        self.assertIn('nvme,serial=FLEETLAB-DISK-A,drive=lab-disk', domain['args'])
-        self.assertIn('nvme,serial=FLEETLAB-DECOY-A,drive=lab-decoy', domain['args'])
+        self.assertIn('nvme,serial=FLEETLAB-DISK-A,drive=lab-disk,' + adapter.UEFI_NVME_ADDRESSES[0], domain['args'])
+        self.assertIn('nvme,serial=FLEETLAB-DECOY-A,drive=lab-decoy,' + adapter.UEFI_NVME_ADDRESSES[1], domain['args'])
         self.assertIn('name=etc/edk2/https/cacerts,file=%s' % adapter.uefi_cacerts_path(target), domain['args'])
         vars_file = pathlib.Path(adapter.uefi_vars_path(target)).read_bytes()
         self.assertTrue(vars_file.startswith(b'ovmf-vars-template'))
@@ -237,6 +237,11 @@ class UEFITest(unittest.TestCase):
         self.assertEqual(pathlib.Path(adapter.uefi_vars_path(target)).read_bytes(), before)
         self.clear()
 
+    def test_9a_raw_devices_have_fixed_distinct_pci_addresses(self):
+        for t in self.targets.values():
+            for cacerts in (False, True):
+                raw_device_addresses(self, adapter.uefi_domain_xml(t, cacerts=cacerts, smbios_uuid='00000000-0000-4000-8000-000000000001'))
+
     def test_9_domain_and_network_have_no_legacy_boot(self):
         target = self.targets['System-2']
         xml = adapter.uefi_domain_xml(target, cacerts=True)
@@ -250,6 +255,26 @@ class UEFITest(unittest.TestCase):
         network = adapter.network_xml(self.targets, '10.96.0.80', 'static')
         self.assertIn("<host mac='52:54:00:77:01:0b' ip='192.168.77.11'/>", network)
         self.assertNotIn('bootp', network)
+
+
+def raw_device_addresses(test, xml):
+    """Every raw -device argument names its bus and slot, and no two share
+    one: QEMU creates them before libvirt's devices, so one without an
+    address takes a slot libvirt already assigned."""
+    from xml.etree import ElementTree
+    args = [a.get('value') for a in ElementTree.fromstring(xml).iter('{http://libvirt.org/schemas/domain/qemu/1.0}arg')]
+    devices = [args[i + 1] for i, a in enumerate(args) if a == '-device']
+    test.assertTrue(devices)
+    addresses = []
+    for device in devices:
+        options = dict(o.split('=', 1) for o in device.split(',')[1:])
+        test.assertIn('bus', options, device)
+        test.assertIn('addr', options, device)
+        test.assertGreaterEqual(int(options['addr'], 16), 0x10, device)
+        test.assertNotEqual(int(options['addr'], 16), 0x1f, device)
+        addresses.append((options['bus'], int(options['addr'], 16)))
+    test.assertEqual(len(addresses), len(set(addresses)), addresses)
+    test.assertNotIn("<address type='pci'", xml)
 
 
 if __name__ == '__main__':
