@@ -8,7 +8,7 @@ const port = { component_id: 'port-a' };
 const rx = series('fleet_network_receive_bytes_total', port, '1000', '2200');
 const tx = series('fleet_network_transmit_bytes_total', port, '500', '0');
 const info = series('fleet_network_device_info', { device_uid: 'example-uid' }, '1', '1');
-const read = (rows: typeof rx[], time = 165) => portTraffic(rows, 'example-uid', 'port-a', time);
+const read = (rows: Parameters<typeof portTraffic>[0], time = 165) => portTraffic(rows, 'example-uid', 'port-a', time);
 
 describe('switch port traffic', () => {
   it('retains future observations so recent port summaries fail closed', () => {
