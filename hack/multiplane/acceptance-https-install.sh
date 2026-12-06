@@ -7,8 +7,8 @@
 # root, loader and installer and created the site's install settings before
 # the site was published. The installer trusts only the system CA bundle
 # for the image, as on a real server, so it downloads the pinned image from
-# its public mirror through the lab bridge's NAT, with the DNS server the
-# lab BMC hands out (FLEET_LAB_TARGET_DNS). docs/operations/https-install.md
+# its public mirror through the lab bridge's NAT, resolving it with the
+# bridge's DNS forwarder (FLEET_LAB_TARGET_DNS). docs/operations/https-install.md
 # says what each phase proves and what has run.
 #
 #   acceptance-https-install.sh STATE

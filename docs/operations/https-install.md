@@ -274,9 +274,10 @@ The lab pieces:
   runtime. The endpoint serves the leaf certificate alone, as staging does.
 - **OS image.** The installer trusts only the system CA bundle for the
   image, as on a real server, so it fetches the pinned image from
-  `cloud.debian.org` itself. The lab BMC hands a UEFI target the Pod's DNS
-  server with its lease (`FLEET_LAB_TARGET_DNS=pod`), and the lab bridge
-  NATs it out. A mirror signed by the lab root is refused, by design.
+  `cloud.debian.org` itself. With `FLEET_LAB_TARGET_DNS=pod`, the lab
+  bridge's dnsmasq answers DNS, forwarding to the Pod's DNS server, and
+  the bridge NATs the download out. The `egress` phase checks both from a
+  bridge address before the install. A mirror signed by the lab root is refused, by design.
 
 A report from another source carrying the right token is not run here. The
 lab's view of the site store never includes the report token, so no lab
