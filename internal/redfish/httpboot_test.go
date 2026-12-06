@@ -598,3 +598,40 @@ func TestLabBMCShipsTheObservedAMIRefusal(t *testing.T) {
 		t.Fatal("the lab BMC image does not copy ami-owner-guid-missing.json beside the adapter")
 	}
 }
+
+// TestBootCertificatesBounds pins the bounds of one Boot.Certificates read:
+// 64 members and 8 pages are read whole, and one more of either fails the
+// read, so a caller never takes a short list for the whole collection.
+func TestBootCertificatesBounds(t *testing.T) {
+	certificate, _ := testCertificatePEM(t)
+	for name, test := range map[string]struct {
+		members, pageSize int
+		read              bool
+	}{
+		"64-members":            {64, 0, true},
+		"65-members":            {65, 0, false},
+		"8-pages":               {8, 1, true},
+		"9-pages":               {9, 1, false},
+		"64-members-in-8-pages": {64, 8, true},
+		"65-members-in-9-pages": {65, 8, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bmc := newQuirkyBMC()
+			bmc.pageSize = test.pageSize
+			for id := 1; id <= test.members; id++ {
+				bmc.certificates[strconv.Itoa(id)] = certificate
+			}
+			client, system := bootClient(t, bmc)
+			got, err := client.BootCertificates(context.Background(), system)
+			if test.read && (err != nil || len(got) != test.members) {
+				t.Fatalf("read %d of %d certificates: %v", len(got), test.members, err)
+			}
+			if !test.read && (err == nil || got != nil) {
+				t.Fatalf("a collection past the bound read as %d certificates: %v", len(got), err)
+			}
+			if bmc.patchCount() != 0 || len(bmc.certificatePosts()) != 0 {
+				t.Fatal("the read wrote to the BMC")
+			}
+		})
+	}
+}
