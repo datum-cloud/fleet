@@ -90,15 +90,13 @@ it('shows scoped staff metrics on the measured component and its port card', asy
     expect(within(table()).getByText('Not reported')).toBeInTheDocument();
     const overview = within(screen.getByRole('region', { name: 'Device network traffic' }));
     expect(overview.getByText(/1 of 2 network ports verified · Partial coverage/)).toBeInTheDocument();
-    expect(overview.getByRole('img', { name: /^RX interval rates/ })).toBeInTheDocument();
-    expect(overview.getByRole('img', { name: /^TX interval rates/ })).toBeInTheDocument();
+    expect(overview.getByRole('img', { name: /^Traffic interval rates/ })).toBeInTheDocument();
     expect(fetchMetrics.mock.calls[0][0]).toBe('/api/metrics');
     expect(JSON.parse(fetchMetrics.mock.calls[0][1].body).query).toContain('resource_namespace="default",resource_name="leaf-01"');
     const measuredPort = tile(/^swp1:/i);
     fireEvent.click(measuredPort);
     expect(within(card()).getByText(/RX 8 b\/s · TX 0 b\/s/)).toBeInTheDocument();
-    expect(within(card()).getByRole('img', { name: /^RX interval rates/ })).toBeInTheDocument();
-    expect(within(card()).getByRole('img', { name: /^TX interval rates/ })).toBeInTheDocument();
+    expect(within(card()).getByRole('img', { name: /^Traffic interval rates/ })).toBeInTheDocument();
     expect(within(card()).queryByText('Verified intervals')).toBeNull();
     fireEvent.keyDown(measuredPort, { key: 'Escape' });
     fireEvent.click(tile(/^swp2:/i));
@@ -111,7 +109,7 @@ it('shows scoped staff metrics on the measured component and its port card', asy
     expect(overview.getByText('RX · peak 8 b/s')).toBeInTheDocument();
     expect(JSON.parse(fetchMetrics.mock.calls[0][1].body).query).toMatch(/\[60m\]$/);
     chooseValue(picker, '120');
-    expect(await overview.findByRole('img', { name: /^RX interval rates, last 120 minutes/ })).toBeInTheDocument();
+    expect(await overview.findByRole('img', { name: /^Traffic interval rates, last 120 minutes/ })).toBeInTheDocument();
     expect(JSON.parse(fetchMetrics.mock.calls[1][1].body).query).toMatch(/\[120m\]$/);
     expect(overview.getByText('RX · peak 80 b/s')).toBeInTheDocument();
     fireEvent.click(measuredPort);

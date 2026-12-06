@@ -290,9 +290,10 @@
 .inventory-port-card-telemetry { border-top:1px solid var(--border); padding-top:6px; display:grid; gap:4px; }
 .inventory-sparkline { margin:2px 0 0; }
 .inventory-traffic-history { margin:8px 0; font-size:12px; }
-.inventory-traffic-series { margin:14px 0; }
-.inventory-traffic-key { display:flex; flex-wrap:wrap; justify-content:space-between; gap:2px 8px; margin-bottom:6px; }
-.inventory-traffic-history .inventory-traffic-chart { display:block; width:100%; min-width:0; height:132px; aspect-ratio:auto; }
+.inventory-traffic-key { display:flex; flex-wrap:wrap; gap:2px 12px; margin:8px 0 6px; }
+.inventory-traffic-key span::before { content:''; display:inline-block; width:8px; height:8px; margin-right:4px; border-radius:2px; background:var(--chart-1); }
+.inventory-traffic-key span[data-direction="tx"]::before { background:var(--chart-2); }
+.inventory-traffic-history .inventory-traffic-chart { display:block; width:100%; min-width:0; height:168px; aspect-ratio:auto; }
 .inventory-traffic-history .inventory-traffic-tooltip { background:var(--popover); color:var(--popover-foreground); border:1px solid var(--border); border-radius:var(--radius); padding:4px 8px; font-size:12px; }
 .inventory-sparkline svg { display:block; width:100%; height:30px; }
 .inventory-sparkline polyline { stroke:var(--primary); stroke-width:1.5; }
