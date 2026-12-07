@@ -628,9 +628,9 @@ pending and sends a host request for each keystroke. `useSearchDraft`
 up with a value the box applied, the box keeps any characters typed since. When
 something else changes `q`, the box takes the new value and drops its pending
 write. Clear filters also remounts the search box, so text typed but not yet
-applied cannot come back after the pause. The data-table searches on Machines, Profiles,
-Offerings and Assignments keep their state inside datum-ui's table and never
-touch the URL.
+applied cannot come back after the pause. The data-table searches on Machines,
+Profiles, Offerings and Assignments keep their state inside datum-ui's table and
+never touch the URL.
 
 ## Differences from the consumer plugin
 
