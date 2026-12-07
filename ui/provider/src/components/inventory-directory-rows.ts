@@ -8,6 +8,7 @@
 
 import type { CableEndpoint, Device, DeviceClaim, PhysicalRecord } from '../../../shared/fleet-api';
 import { modelLabel, slotKey, type Inventory } from '../inventory';
+import { laneSuffix, sameCableEnd } from '../lib/cable-ends';
 import { devicePlacement, equipmentGeometry, equipmentPlacements, placementFacility, type Placement } from '../lib/device-placement';
 import { deviceCatalog } from '../lib/hardware-catalog';
 import { catalogLabel, manufacturerInventory } from '../lib/manufacturer-inventory';
@@ -139,14 +140,16 @@ export function directoryRows(entries: Entry[], inventory: Inventory, telemetry:
   };
   const top = (placement: Placement) => placement.position === undefined ? -1 : placement.position + (placement.height ?? 1) - 1;
 
-  // Cable ends recorded by more than one cable: the records disagree.
+  // Cable ends recorded by more than one cable: the records disagree. Ends
+  // are grouped by port; distinct breakout lanes of one port do not disagree.
   const endKey = (namespace: string | undefined, end: CableEndpoint) => `${namespace ?? ''}/${end.deviceRef ? `Device/${end.deviceRef.name}` : end.powerFeedRef ? `PowerFeed/${end.powerFeedRef.name}` : '?'}/${end.componentID}`;
-  const endOwners = new Map<string, Set<string>>();
+  const endOwners = new Map<string, { cable: string; end: CableEndpoint }[]>();
   for (const cable of inventory.physical.filter(item => item.kind === 'Cable')) for (const lane of cable.spec.lanes ?? []) for (const end of [lane.a, lane.b]) {
     if (!end.deviceRef && !end.powerFeedRef) continue;
     const key = endKey(cable.metadata.namespace, end);
-    endOwners.set(key, (endOwners.get(key) ?? new Set()).add(cable.metadata.name));
+    endOwners.set(key, [...(endOwners.get(key) ?? []), { cable: cable.metadata.name, end }]);
   }
+  const sharedEnd = (namespace: string | undefined, cable: string, end: CableEndpoint) => (endOwners.get(endKey(namespace, end)) ?? []).some(other => other.cable !== cable && sameCableEnd(other.end, end));
 
   /** Measured load of a feed against its continuous limit: "706 VA · 14%". */
   const feedLoad = (feed: PhysicalRecord) => {
@@ -224,12 +227,13 @@ export function directoryRows(entries: Entry[], inventory: Inventory, telemetry:
         const side = (key: 'a' | 'b'): Cell => {
           if (!lanes.length) return unknown('No lanes recorded', 'unavailable');
           const targets = lanes.map(lane => target(lane[key]));
-          const ports = [...new Set(lanes.map(lane => lane[key].componentID))].join(', ');
+          // One lane names its breakout lane in the cell; more list it per lane in the tooltip.
+          const ports = [...new Set(lanes.map(lane => lanes.length === 1 ? `${lane[key].componentID}${laneSuffix(lane[key])}` : lane[key].componentID))].join(', ');
           const names = new Set(targets.map(item => item.text));
           const shared = names.size === 1 ? targets[0] : undefined;
           const attention = targets.find(item => item.attention)?.attention;
           const reasons = [...new Set(targets.flatMap(item => item.title ? [item.title] : []))];
-          const perLane = lanes.length > 1 ? lanes.map((lane, index) => `${lane.id}: ${targets[index].text} · ${lane[key].componentID}`) : [];
+          const perLane = lanes.length > 1 ? lanes.map((lane, index) => `${lane.id}: ${targets[index].text} · ${lane[key].componentID}${laneSuffix(lane[key])}`) : [];
           return {
             text: `${shared ? shared.text : `${names.size} ${targets.every(item => item.kind === 'PowerFeed') ? 'feeds' : 'devices'}`} · ${ports}`,
             to: shared?.to, attention, title: [...reasons, ...perLane].join('\n') || undefined,
@@ -239,7 +243,7 @@ export function directoryRows(entries: Entry[], inventory: Inventory, telemetry:
         row.cells['A end'] = side('a');
         row.cells['B end'] = side('b');
         row.cells.Lanes = lanes.length > 1 ? { text: String(lanes.length), numeric: true } : undefined;
-        if (lanes.some(lane => [lane.a, lane.b].some(end => (endOwners.get(endKey(namespace, end))?.size ?? 0) > 1))) flag('conflict', 'Another cable records the same port');
+        if (lanes.some(lane => [lane.a, lane.b].some(end => sharedEnd(namespace, cable.metadata.name, end)))) flag('conflict', 'Another cable records the same port');
         break;
       }
       case 'PowerFeed': {

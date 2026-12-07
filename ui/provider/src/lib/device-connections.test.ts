@@ -70,6 +70,32 @@ describe('deviceConnections', () => {
     expect(eth0.reasons.join(' ')).toMatch(/peer port is named by 2 Cable lanes: dac-01, dac-02/);
   });
 
+  it('lets distinct breakout lanes share one port, and shows each lane', () => {
+    const lane = (end: CableEndpoint, breakoutLane: number): CableEndpoint => ({ ...end, breakoutLane });
+    const others = [2, 3].map(n => device(`server-0${n}`, [C('eth0', 'NetworkPort')]));
+    const breakout = cable('brk-01', 'Copper', [1, 2, 3].map(n => [`l${n}`, lane(D('leaf-01', 'swp2'), n), D(`server-0${n}`, 'eth0')]));
+    const records = inv([server, ...others, leaf], [breakout]);
+    const [eth0] = link(deviceConnections(server, records).links, 'eth0');
+    expect(eth0).toMatchObject({ state: 'cabled', peer: { componentID: 'swp2', breakoutLane: 1 } });
+    expect(peerLabel(eth0.peer)).toBe('Example leaf-01 · swp2 · lane 1');
+    const swp2 = link(deviceConnections(leaf, records).links, 'swp2');
+    expect(swp2.map(item => [item.state, item.breakoutLane])).toEqual([['cabled', 1], ['cabled', 2], ['cabled', 3]]);
+    expect(localLabel(swp2[1])).toBe('swp2 · lane 2');
+  });
+
+  it('marks a whole-port Cable beside a breakout lane, or one lane named twice, as records disagree', () => {
+    const lane = (end: CableEndpoint, breakoutLane: number): CableEndpoint => ({ ...end, breakoutLane });
+    const other = device('server-02', [C('eth0', 'NetworkPort')]);
+    for (const second of [D('leaf-01', 'swp2'), lane(D('leaf-01', 'swp2'), 1)]) {
+      const records = inv([server, other, leaf], [
+        cable('brk-01', 'Copper', [['l1', lane(D('leaf-01', 'swp2'), 1), D('server-01', 'eth0')]]),
+        cable('dac-02', 'Copper', [['l1', second, D('server-02', 'eth0')]]),
+      ]);
+      expect(link(deviceConnections(leaf, records).links, 'swp2').map(item => item.state)).toEqual(['conflict', 'conflict']);
+      expect(link(deviceConnections(server, records).links, 'eth0')[0].reasons.join(' ')).toMatch(/peer port is named by 2 Cable lanes/);
+    }
+  });
+
   it('marks a Cable naming a component the Device does not record as records disagree', () => {
     const result = deviceConnections(server, inv([server, leaf], [cable('dac-stray', 'Copper', [['l1', D('server-01', 'eth9'), D('leaf-01', 'swp2')]])]));
     const [orphan] = link(result.links, 'eth9');

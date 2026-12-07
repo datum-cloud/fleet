@@ -26,7 +26,7 @@ const catalogOnly = (tiles: PortTile[]) => tiles.every(tile => tile.state === 'c
 
 function laneWords(link: ConnectionLink, names: ViewNames) {
   if (!link.cable) return '';
-  return `to ${peerText(link.peer, names)}, via ${names.cable(link.cable)}`;
+  return `${link.breakoutLane === undefined ? '' : `lane ${link.breakoutLane} `}to ${peerText(link.peer, names)}, via ${names.cable(link.cable)}`;
 }
 
 /** Everything the tile hides visually: port, state, and each peer and Cable. */
@@ -129,7 +129,7 @@ export function PortCard({ tile, namespace, href, names, cablesDenied, telemetry
             const reasons = link.reasons.filter(reason => !common.includes(reason));
             return (
               <li key={link.key} data-state={link.state}>
-                <p><StateText state={link.state} />{tile.positions > 1 || link.position > 1 ? <span className="inventory-muted"> · position {link.position}</span> : null}</p>
+                <p><StateText state={link.state} />{tile.positions > 1 || link.position > 1 ? <span className="inventory-muted"> · position {link.position}</span> : null}{link.breakoutLane !== undefined && <span className="inventory-muted"> · lane {link.breakoutLane}</span>}</p>
                 {link.cable && <p className="inventory-port-card-answer">→ <PeerTarget peer={link.peer} namespace={namespace} href={href} names={names} /></p>}
                 {link.cable && !shared && <small><span className="inventory-muted">via</span> <Link to={href('Cable', namespace, link.cable.name)} title={mediumText(link)}>{names.cable(link.cable)}</Link></small>}
                 {detail && <small>{detail}</small>}
