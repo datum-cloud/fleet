@@ -147,8 +147,8 @@ func allocationName(operation ops.Operation) string {
 }
 
 func validateSteps(steps []ops.StepEvidence) error {
-	if len(steps) > 8 {
-		return errors.New("evidence records at most 8 steps")
+	if len(steps) > 10 {
+		return errors.New("evidence records at most 10 steps")
 	}
 	for _, step := range steps {
 		if step.Name == "" || len(step.Name) > 63 {

@@ -10,20 +10,22 @@ counts, never a token, capability, credential or request body.
   bridge             the lab network is up, so the endpoint can bind its address
   preflight          every piece the run needs is present, or exit 3 naming
                      each missing one; nothing is changed
-  enroll-root        add the boot root to target A's Boot.Certificates
   baseline           target A Off, override Disabled, decoy and target disks
                      hashed, audit marked
+  unprepared         the baseline, then the server as a person would hand it
+                     over: no boot root in Boot.Certificates, a BMC that
+                     refuses a certificate without an AMI owner GUID, and
+                     power On
   install            create one staff DeviceInstallation and wait for it to
                      end; record its phase, reason and evidence
   verify             Succeeded, firstBoot names the target disk, the decoy is
                      unchanged, the override is cleared, the window is closed
-                     and the site store holds no window record
+                     and the site store holds no window record. The worker
+                     enrolled the root itself, on its second request, and
+                     powered the server off itself, and its evidence says so
   Each negative must fail for its own cause, named by the worker's message
-  (CAUSES), not only end Failed.
-  neg-already-on     target On before the run: Failed as not powered off,
-                     nothing sent
-  neg-not-enrolled   the root removed from Boot.Certificates: Failed as the
-                     certificates not holding the root, nothing sent
+  (CAUSES), not only end Failed. Each starts from a server that is off and
+  holds the root the positive install enrolled, so none prepares anything.
   neg-firmware-trust the BMC lists the root but the firmware is not given it:
                      no loader served, Failed when the fetch window expires,
                      both disks unchanged
@@ -206,18 +208,17 @@ def preflight(s):
     print('https-install preflight: every piece is present')
 
 
-def enroll_root(s):
-    pem = config(s)['rootPEM']
-    want = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+def fault(s, *args):
+    return rf.bmc(s, 'python3', '/opt/fleet-lab/fleet_lab_adapter.py', 'fault', *args)
+
+
+def root_enrolled(s):
+    want = hashlib.sha256(ssl.PEM_cert_to_DER_cert(config(s)['rootPEM'])).hexdigest()
     for member in certificates(s):
         _, doc, _ = redfish(s, 'GET', member)
         if hashlib.sha256(ssl.PEM_cert_to_DER_cert(doc['CertificateString'])).hexdigest() == want:
-            print('enroll-root: the boot root is already in Boot.Certificates')
-            return
-    status, _, _ = redfish(s, 'POST', '/redfish/v1/Systems/%s/Boot/Certificates' % SYSTEM, {'CertificateString': pem, 'CertificateType': 'PEM'})
-    if status != 201:
-        rf.die('Boot.Certificates refused the root: %d' % status)
-    print('enroll-root: boot root %s… added to Boot.Certificates' % want[:12])
+            return True
+    return False
 
 
 def baseline(s):
@@ -230,6 +231,28 @@ def baseline(s):
     state = {'disks': disks(s), 'auditLength': len(rf.audit(s)), 'boot': {k: boot.get(k) for k in ('BootSourceOverrideEnabled', 'BootSourceOverrideTarget', 'HttpBootUri')}}
     rf.write(lab(s) / 'baseline.json', state)
     print('baseline: target A Off with no override; decoy %s…' % state['disks']['decoy'][:12])
+
+
+def unprepared(s):
+    """Leave target A as a server nobody prepared: no boot root enrolled, a
+    BMC that takes a boot certificate only with an AMI owner GUID, and power
+    on. The audit mark follows, so every effect after it is the worker's."""
+    baseline(s)
+    for member in certificates(s):
+        status, _, _ = redfish(s, 'DELETE', member)
+        if status not in (200, 204):
+            rf.die('Boot.Certificates refused to remove %s: %d' % (member, status))
+    if root_enrolled(s):
+        rf.die('the boot root is still in Boot.Certificates')
+    fault(s, 'require-owner-guid', SYSTEM)
+    reset(s, 'On')
+    if system(s)['PowerState'] != 'On':
+        rf.die('target A is not powered on')
+    path = lab(s) / 'baseline.json'
+    state = json.loads(path.read_text())
+    state['auditLength'] = len(rf.audit(s))
+    rf.write(path, state)
+    print('unprepared: target A On, no boot root enrolled, certificates need an owner GUID')
 
 
 def staff_install(s, label):
@@ -264,6 +287,7 @@ def summary(o):
     first = (st.get('evidence') or {}).get('firstBoot') or {}
     return {'name': o['metadata']['name'], 'phase': st.get('phase'), 'reason': st.get('reason'), 'message': st.get('message'),
             'admittedAt': st.get('admittedAt'), 'finishedAt': st.get('finishedAt'),
+            'steps': [e.get('name') for e in (st.get('evidence') or {}).get('steps') or []],
             'firstBoot': {k: first.get(k) for k in ('systemUUID', 'rootDiskSerial', 'imageDigest', 'bootMode')}}
 
 
@@ -272,6 +296,33 @@ def install(s):
     o = await_end(s, name, 75 * 60)
     rf.write(lab(s) / 'install.json', summary(o))
     print('install: %s ended %s (%s)' % (name, o['status'].get('phase'), o['status'].get('reason')))
+
+
+# The window opens before the worker's first write to the server, and the
+# evidence names the enrollment by the POST the BMC took.
+PREPARE_STEPS = ['install-window', 'install-enroll-root owner-guid', 'install-power-off', 'install-arm']
+CERTIFICATES = '/redfish/v1/Systems/%s/Boot/Certificates' % SYSTEM
+
+
+def enrollments(entries):
+    return [e.get('effect') for e in rf.mutating(entries, SYSTEM) if e['path'].rstrip('/').startswith(CERTIFICATES)]
+
+
+def prepare_problems(steps, entries):
+    """Why the positive install does not show the worker preparing the
+    server itself: it must send one refused enrollment and one with the
+    owner GUID, power the server off once before powering it on twice, and
+    name both steps in its evidence, after the window and before the arm."""
+    problems = []
+    if steps[:4] != PREPARE_STEPS:
+        problems.append('the evidence does not begin with %s: %s' % (', '.join(PREPARE_STEPS), steps[:4]))
+    sent = enrollments(entries)
+    if sent != ['refused:owner-guid-missing', 'added:owner-guid']:
+        problems.append('Boot.Certificates took %s, not one refused enrollment and one with the owner GUID' % sent)
+    kinds = [e.get('resetType') for e in resets(entries)]
+    if kinds != ['ForceOff', 'On', 'On']:
+        problems.append('resets %s, not one power-off and two power-ons' % kinds)
+    return problems
 
 
 def verify(s):
@@ -297,20 +348,24 @@ def verify(s):
     patches, ons = boot_mutations(entries), [e for e in resets(entries) if e.get('resetType') == 'On']
     if len(patches) != 2 or len(ons) != 2:
         problems.append('%d boot PATCHes and %d power-ons, not 2 and 2' % (len(patches), len(ons)))
-    if any(e.get('resetType') != 'On' for e in resets(entries)):
-        problems.append('a reset other than On was sent')
+    problems += prepare_problems(got.get('steps') or [], entries)
+    if not root_enrolled(s):
+        problems.append('the boot root is not in Boot.Certificates after the install')
     store, _ = harness.site_store(s)
     if store is None or store.get('kept', {}).get('httpsinstall', 0):
         problems.append('the site store still holds a window record, or could not be read')
     if report_files(s, TARGET['uefiDisk']) is None:
         problems.append('no Debian root found on the target disk, so the restart negatives could not read one either')
     op = [o for o in rf.installs(s) if o['steps']]
-    if op and len(op[-1]['steps']) > 8:
-        problems.append('more than 8 journaled steps')
-    rf.write(lab(s) / 'verify.json', {'problems': problems, 'disks': now, 'patches': len(patches), 'powerOns': len(ons)})
+    if op and len(op[-1]['steps']) > 10:
+        problems.append('more than 10 journaled steps')
+    rf.write(lab(s) / 'verify.json', {'problems': problems, 'disks': now, 'patches': len(patches), 'powerOns': len(ons),
+                                      'enrollments': enrollments(entries), 'resets': [e.get('resetType') for e in resets(entries)]})
     if problems:
         rf.die('verify: ' + '; '.join(problems))
+    fault(s, 'clear')
     print('verify: Succeeded from the first-boot report on %s; decoy unchanged; override cleared; window record gone' % TARGET['diskSerial'])
+    print('verify: the worker enrolled the boot root on its second request, with the owner GUID, and powered the server off itself')
 
 
 # Each negative's own cause: the worker's failure message must begin with one
@@ -321,8 +376,7 @@ UNKNOWN_OUTCOME = ("the boot endpoint already holds this operation's install win
                    " power was left as it was and the outcome is unknown",
                    "the install window's record is gone; the install's outcome is unknown")
 CAUSES = {
-    'neg-already-on': ('TargetUnsupported', ('the server is not powered off; power it off before a staff installation',)),
-    'neg-not-enrolled': ('TargetUnsupported', ('the firmware boot certificates do not hold the boot root',)),
+    'neg-secure-boot': ('TargetUnsupported', ('Secure Boot is on; firmware would refuse the unsigned loader.',)),
     'neg-firmware-trust': ('StepFailed', ('the fetch window ended with no installer running: its config was not received; firmware may have refused the loader',)),
     'neg-wrong-uuid': ('StepFailed', ('the installer failed before writing the disk: system-uuid-mismatch',)),
     'neg-site-restart': ('StepFailed', UNKNOWN_OUTCOME),
@@ -355,6 +409,15 @@ def cause_problem(label, record):
         return '%s failed with reason %s, not %s' % (label, record.get('reason'), reason)
     if not any(message.startswith(m) for m in messages):
         return '%s failed for another cause: %r' % (label, message)
+    if label == 'neg-secure-boot':
+        # Refused before the first write: a running server with no boot
+        # root is sent nothing, and the endpoint holds no window for it.
+        for key, want in (('enrollments', []), ('resets', []), ('patches', 0), ('windowsOpened', 0), ('windowsLeftOpen', 0),
+                          ('poweredOn', True), ('rootEnrolled', False)):
+            if record.get(key) != want:
+                return 'neg-secure-boot: %s is %r, not %r' % (key, record.get(key), want)
+        if 'before failing' in message:
+            return 'neg-secure-boot: the worker says it changed the server: %r' % message
     if label == 'neg-firmware-trust':
         if record.get('loaderRequests') != 0:
             return 'neg-firmware-trust: the endpoint served the loader %r times; firmware fetched it' % record.get('loaderRequests')
@@ -402,6 +465,24 @@ def routes(lines):
     return [e['route'] for e in deliveries(lines)]
 
 
+def window_events(lines):
+    """How many install windows the endpoint opened among its log lines,
+    and how many of those it has not closed."""
+    opened, closed = [], set()
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict):
+            continue
+        if e.get('event') == 'window-opened':
+            opened.append(e.get('window'))
+        elif e.get('event') == 'window-closed':
+            closed.add(e.get('window'))
+    return len(opened), len([w for w in opened if w not in closed])
+
+
 def gpt_partitions(table):
     """(first byte, length in bytes) of each partition in a GPT read from
     the disk's first 34 sectors."""
@@ -444,27 +525,34 @@ def report_files(s, path):
     return None
 
 
-def refused(s, label, prepare, undo, sent_nothing=True, disks_unchanged=True, timeout=75 * 60):
+def refused(s, label, prepare, undo, sent_nothing=True, disks_unchanged=True, timeout=75 * 60, observe=None):
     """Run one negative: prepare the fault, create the install, require
     Failed for its own cause, then check what reached the BMC and the
     disks. Only the BMC requests between the fault and the install's end
     count, so the fault's own setup and undo are not taken for the
-    worker's."""
+    worker's. observe, when given, reads more of the server's state at the
+    install's end, before the undo."""
     before = disks(s)
     prepare()
     mark, log_mark = len(rf.audit(s)), len(endpoint_lines(s))
+    extra = {}
     try:
         o = await_end(s, staff_install(s, label), timeout)
         entries = rf.audit(s)[mark:]
-        served = routes(endpoint_lines(s)[log_mark:])
+        lines = endpoint_lines(s)[log_mark:]
+        served = routes(lines)
+        if observe:
+            extra = observe(lines)
     finally:
         undo()
     out = dict(summary(o), patches=len(boot_mutations(entries)), resets=[e.get('resetType') for e in resets(entries)],
-               loaderRequests=sum(r in LOADER_ROUTES for r in served))
+               enrollments=enrollments(entries), loaderRequests=sum(r in LOADER_ROUTES for r in served), **extra)
     rf.write(lab(s) / ('%s.json' % label), out)
     problem = cause_problem(label, out)
     if problem:
         rf.die(problem)
+    if out['enrollments'] or 'ForceOff' in out['resets']:
+        rf.die('%s: the worker prepared a server that needed nothing: enrollments %s, resets %s' % (label, out['enrollments'], out['resets']))
     if sent_nothing and (out['patches'] or out['resets']):
         rf.die('%s: the worker sent %d boot PATCHes and resets %s' % (label, out['patches'], out['resets']))
     if disks_unchanged and disks(s) != before:
@@ -473,22 +561,46 @@ def refused(s, label, prepare, undo, sent_nothing=True, disks_unchanged=True, ti
         label, out['reason'], out['message'], out['patches'], out['resets'], out['loaderRequests']))
 
 
-def neg_already_on(s):
-    refused(s, 'neg-already-on', lambda: reset(s, 'On'), lambda: reset(s, 'ForceOff'))
+def neg_secure_boot(s):
+    """A refusal before the first write, end to end: target A is running,
+    holds no boot root and reports Secure Boot on. The install must fail for
+    Secure Boot with no certificate POST, no reset, no boot PATCH and no
+    window. The undo enrolls the root again, as the positive install left
+    it, for the negatives that follow."""
+    def prepare():
+        for member in certificates(s):
+            status, _, _ = redfish(s, 'DELETE', member)
+            if status not in (200, 204):
+                rf.die('Boot.Certificates refused to remove %s: %d' % (member, status))
+        if root_enrolled(s):
+            rf.die('neg-secure-boot: the boot root is still in Boot.Certificates')
+        fault(s, 'secure-boot', SYSTEM)
+        reset(s, 'On')
+        if system(s)['PowerState'] != 'On':
+            rf.die('neg-secure-boot: target A is not powered on')
 
+    def observe(lines):
+        opened, left = window_events(lines)
+        return {'windowsOpened': opened, 'windowsLeftOpen': left, 'poweredOn': system(s)['PowerState'] == 'On', 'rootEnrolled': root_enrolled(s)}
 
-def neg_not_enrolled(s):
-    members = certificates(s)
-    refused(s, 'neg-not-enrolled', lambda: [redfish(s, 'DELETE', m) for m in members], lambda: enroll_root(s))
+    def undo():
+        fault(s, 'clear')
+        reset(s, 'ForceOff')
+        status, _, _ = redfish(s, 'POST', CERTIFICATES, {'CertificateString': config(s)['rootPEM'], 'CertificateType': 'PEM'})
+        if status != 201 or not root_enrolled(s):
+            rf.die('neg-secure-boot: the boot root could not be enrolled again: %d' % status)
+
+    refused(s, 'neg-secure-boot', prepare, undo, observe=observe)
 
 
 def neg_firmware_trust(s):
-    refused(s, 'neg-firmware-trust', lambda: rf.bmc(s, 'python3', '/opt/fleet-lab/fleet_lab_adapter.py', 'fault', 'withhold-cacerts', SYSTEM),
-            lambda: reset(s, 'ForceOff'), sent_nothing=False)
+    if not root_enrolled(s):
+        rf.die('neg-firmware-trust: Boot.Certificates does not hold the boot root, so a refused loader would prove nothing')
+    refused(s, 'neg-firmware-trust', lambda: fault(s, 'withhold-cacerts', SYSTEM), lambda: reset(s, 'ForceOff'), sent_nothing=False)
 
 
 def neg_wrong_uuid(s):
-    refused(s, 'neg-wrong-uuid', lambda: rf.bmc(s, 'python3', '/opt/fleet-lab/fleet_lab_adapter.py', 'fault', 'smbios-uuid', SYSTEM, '00000000-0000-4000-8000-00000000f1ee'),
+    refused(s, 'neg-wrong-uuid', lambda: fault(s, 'smbios-uuid', SYSTEM, '00000000-0000-4000-8000-00000000f1ee'),
             lambda: reset(s, 'ForceOff'), sent_nothing=False)
 
 
@@ -650,14 +762,18 @@ def evidence(s):
         problem = cause_problem(label, got)
         if problem:
             rf.die(problem)
-        negatives[label] = {k: got[k] for k in ('phase', 'reason', 'message', 'patches', 'resets', 'loaderRequests', 'arms', 'settled', 'targetWritten',
+        negatives[label] = {k: got[k] for k in ('phase', 'reason', 'message', 'patches', 'resets', 'enrollments', 'windowsOpened', 'windowsLeftOpen', 'poweredOn', 'rootEnrolled',
+                                                 'loaderRequests', 'arms', 'settled', 'targetWritten',
                                                  'decoyUnchanged', 'overrideCleared', 'reportRequests', 'postFaultTargetRoutes', 'debianRoot', 'reportFilesLeft', 'disarmed', 'targetRequests') if k in got}
         if got.get('faultAt') and got.get('admittedAt'):
             negatives[label]['faultSecondsAfterAdmission'] = round((stamp(got['faultAt']) - stamp(got['admittedAt'])).total_seconds(), 1)
         if label == 'neg-firmware-trust':
             negatives[label]['secondsAdmittedToFailed'] = seconds(got)
     steps = timeline(s, positive['name'])
-    record = {'observedAt': rf.now(), 'device': DEVICE, 'positive': {k: positive.get(k) for k in ('phase', 'reason', 'message', 'firstBoot')}, 'timeline': steps, 'negatives': negatives}
+    checked = json.loads((lab(s) / 'verify.json').read_text())
+    prepared = {'steps': positive.get('steps'), 'enrollments': checked.get('enrollments'), 'resets': checked.get('resets')}
+    record = {'observedAt': rf.now(), 'device': DEVICE, 'positive': dict({k: positive.get(k) for k in ('phase', 'reason', 'message', 'firstBoot')}, prepared=prepared),
+              'timeline': steps, 'negatives': negatives}
     rf.write(s / 'evidence' / 'https-install.json', record)
     rf.write(s / 'evidence' / 'summary.json', {
         'schemaVersion': 3, 'acceptance': 'evidence-verified', 'suite': 'https-install', 'observedAt': rf.now(), 'prefix': (s / 'prefix').read_text().strip(),
@@ -669,11 +785,11 @@ def evidence(s):
         print('evidence: %-18s +%6.1fs' % (m['step'], m['secondsFromWindowOpen']))
     for k, v in negatives.items():
         print('evidence: %-20s %s: %s' % (k, v['phase'], v['message']))
-    print('evidence: positive Succeeded; every negative failed for its own cause')
+    print('evidence: positive Succeeded from a powered-on server with no boot root enrolled; every negative failed for its own cause')
 
 
-STEPS = {'bridge': bridge, 'preflight': preflight, 'enroll-root': enroll_root, 'baseline': baseline, 'install': install, 'verify': verify,
-         'neg-already-on': neg_already_on, 'neg-not-enrolled': neg_not_enrolled, 'neg-firmware-trust': neg_firmware_trust,
+STEPS = {'bridge': bridge, 'preflight': preflight, 'baseline': baseline, 'unprepared': unprepared, 'install': install, 'verify': verify,
+         'neg-secure-boot': neg_secure_boot, 'neg-firmware-trust': neg_firmware_trust,
          'neg-wrong-uuid': neg_wrong_uuid, 'neg-site-restart': neg_site_restart, 'neg-endpoint-restart': neg_endpoint_restart,
          'evidence': evidence}
 

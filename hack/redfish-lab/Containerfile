@@ -21,7 +21,7 @@ RUN if [ "$FLEET_LAB_FIRMWARE" = uefi ]; then \
 ENV FLEET_LAB_FIRMWARE=$FLEET_LAB_FIRMWARE
 COPY --from=upstream . /opt/redfish-emulator
 COPY emulator-config.json populate-config.json targets.json firmware.json /etc/fleet-bmc/
-COPY fleet_lab_adapter.py test_adapter.py test_adapter_uefi.py fake_virsh.py fake_virt_fw_vars.py /opt/fleet-lab/
+COPY fleet_lab_adapter.py test_adapter.py test_adapter_uefi.py fake_virsh.py fake_virt_fw_vars.py ami-owner-guid-missing.json /opt/fleet-lab/
 RUN chmod 755 /opt/fleet-lab/*.py
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 ENTRYPOINT ["python3", "/opt/fleet-lab/fleet_lab_adapter.py"]

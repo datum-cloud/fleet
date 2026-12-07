@@ -1,19 +1,24 @@
 package redfish
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,11 +51,32 @@ type quirkyBMC struct {
 	noURI                 bool
 	noETag                bool
 	secureBoot            map[string]any
+	// requireOwner refuses a certificate POST without Oem.Ami.OwnerGuid, as
+	// the AMI MegaRAC BMC does. rejectPost answers every POST with it.
+	requireOwner bool
+	rejectPost   int
+	posts        []map[string]any
+	// owners is the Oem.Ami.OwnerGuid each certificate was enrolled under.
+	owners   map[string]string
+	pageSize int
+	// ownerStatus and ownerBody, when set, replace the answer to a POST
+	// that carries no owner GUID.
+	ownerStatus int
+	ownerBody   []byte
 }
+
+// amiOwnerMissing is the body an MSI CX171-S4056's AMI MegaRAC BMC answered,
+// with HTTP 400, to a boot certificate POST that carried no owner GUID.
+//
+//go:embed testdata/ami-owner-guid-missing.json
+var amiOwnerMissing []byte
+
+// amiVendorOwner is the owner GUID of the certificate that BMC shipped with.
+const amiVendorOwner = "FE9C6606-8B49-44A3-8B6B-DEA3A0E0324D"
 
 func newQuirkyBMC() *quirkyBMC {
 	return &quirkyBMC{enabled: "Disabled", target: "None", mode: "UEFI", uri: json.RawMessage(`""`), bootNext: "Boot0001",
-		bootOrder: []string{"Boot0000", "Boot0001", "Boot0002"}, etag: 1, rejectNull: true, manufacturer: "MSI", model: "CX171-S4056", certificates: map[string]string{}}
+		bootOrder: []string{"Boot0000", "Boot0001", "Boot0002"}, etag: 1, rejectNull: true, manufacturer: "MSI", model: "CX171-S4056", certificates: map[string]string{}, owners: map[string]string{}}
 }
 
 func (b *quirkyBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -96,6 +122,43 @@ func (b *quirkyBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	if r.Method == http.MethodPost && path == system+"/Boot/Certificates" {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		b.posts = append(b.posts, body)
+		if b.rejectPost != 0 {
+			w.WriteHeader(b.rejectPost)
+			return
+		}
+		oem, _ := body["Oem"].(map[string]any)
+		ami, _ := oem["Ami"].(map[string]any)
+		owner, _ := ami["OwnerGuid"].(string)
+		if b.requireOwner && owner == "" {
+			status, refusal := http.StatusBadRequest, amiOwnerMissing
+			if b.ownerStatus != 0 {
+				status, refusal = b.ownerStatus, b.ownerBody
+			}
+			w.Header().Set("Server", "AMI MegaRAC Redfish Service")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			w.Write(refusal)
+			return
+		}
+		id := strconv.Itoa(len(b.certificates) + 1)
+		b.certificates[id], _ = body["CertificateString"].(string)
+		created := map[string]any{"@odata.id": system + "/Boot/Certificates/" + id, "Id": id, "CertificateString": b.certificates[id], "CertificateType": "PEM"}
+		if owner != "" {
+			b.owners[id] = strings.ToUpper(owner)
+			created["Oem"] = map[string]any{"Ami": map[string]string{"OwnerGuid": b.owners[id]}}
+		}
+		w.Header().Set("Location", system+"/Boot/Certificates/"+id)
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(created)
+		return
+	}
 	if r.Method != http.MethodGet {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -111,19 +174,35 @@ func (b *quirkyBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !b.noURI {
 		boot["HttpBootUri"] = b.uri
 	}
-	var members []any
-	for id := range b.certificates {
+	// The collection is the shape the AMI BMC serves: Members and their
+	// count, and no Actions. pageSize splits it into nextLink pages.
+	ids := slices.Sorted(maps.Keys(b.certificates))
+	skip, _ := strconv.Atoi(r.URL.Query().Get("$skip"))
+	skip = min(max(skip, 0), len(ids))
+	page := ids[skip:]
+	collection := map[string]any{"@odata.id": certs, "Members@odata.count": len(ids)}
+	if b.pageSize > 0 && len(page) > b.pageSize {
+		page = page[:b.pageSize]
+		collection["Members@odata.nextLink"] = certs + "?$skip=" + strconv.Itoa(skip+b.pageSize)
+	}
+	members := []any{}
+	for _, id := range page {
 		members = append(members, map[string]string{"@odata.id": certs + "/" + id})
 	}
+	collection["Members"] = members
 	docs := map[string]any{
 		"/redfish/v1":         map[string]any{"Systems": map[string]string{"@odata.id": "/redfish/v1/Systems"}},
 		"/redfish/v1/Systems": map[string]any{"Members": []any{map[string]string{"@odata.id": system}}},
 		system: map[string]any{"@odata.id": system, "Id": "Self", "UUID": bootUUID, "PowerState": "On", "Manufacturer": b.manufacturer, "Model": b.model, "Boot": boot,
 			"Actions": map[string]any{"#ComputerSystem.Reset": map[string]any{"target": system + "/Actions/ComputerSystem.Reset", "ResetType@Redfish.AllowableValues": []string{"On", "GracefulShutdown"}}}},
-		certs: map[string]any{"Members": members},
+		certs: collection,
 	}
 	for id, value := range b.certificates {
-		docs[certs+"/"+id] = map[string]any{"Id": id, "CertificateString": value, "CertificateType": "PEM"}
+		member := map[string]any{"@odata.id": certs + "/" + id, "Id": id, "CertificateString": value, "CertificateType": "PEM"}
+		if owner := b.owners[id]; owner != "" {
+			member["Oem"] = map[string]any{"Ami": map[string]string{"OwnerGuid": owner}}
+		}
+		docs[certs+"/"+id] = member
 	}
 	if !b.noETag {
 		docs[system].(map[string]any)["@odata.etag"] = b.tag()
@@ -279,14 +358,173 @@ func TestBootCertificatesReadOnly(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].SHA256 != fingerprint || bmc.patchCount() != 0 {
 		t.Fatalf("%+v %v", got, err)
 	}
-	bmc.certificates["2"] = "not a certificate"
-	if _, err := client.BootCertificates(context.Background(), system); err == nil {
-		t.Fatal("accepted a malformed certificate")
+	// A member that is not exactly one PEM certificate is left out and
+	// never matches a fingerprint. It does not hide the others.
+	bmc.certificates["2"], bmc.certificates["3"] = "not a certificate", certificate+certificate
+	got, err = client.BootCertificates(context.Background(), system)
+	if err != nil || len(got) != 1 || got[0].SHA256 != fingerprint {
+		t.Fatalf("beside members that are not one certificate: %+v %v", got, err)
 	}
 	delete(bmc.certificates, "2")
+	delete(bmc.certificates, "3")
+	// A certificate on a later page is still found.
+	second, secondFingerprint := testCertificatePEM(t)
+	third, thirdFingerprint := testCertificatePEM(t)
+	bmc.certificates["2"], bmc.certificates["3"], bmc.pageSize = second, third, 1
+	got, err = client.BootCertificates(context.Background(), system)
+	if err != nil || len(got) != 3 || got[1].SHA256 != secondFingerprint || got[2].SHA256 != thirdFingerprint {
+		t.Fatalf("across pages: %+v %v", got, err)
+	}
+	// A collection the read cannot finish is an error, never a short list.
+	for id := 4; id <= maxBootCertificatePages+1; id++ {
+		bmc.certificates[strconv.Itoa(id)] = certificate
+	}
+	if got, err := client.BootCertificates(context.Background(), system); err == nil {
+		t.Fatalf("a collection past the page bound read as %d certificates", len(got))
+	}
+	bmc.pageSize = 0
+	for id := 1; id <= maxBootCertificates+1; id++ {
+		bmc.certificates[strconv.Itoa(id)] = certificate
+	}
+	if got, err := client.BootCertificates(context.Background(), system); err == nil {
+		t.Fatalf("a collection past the member bound read as %d certificates", len(got))
+	}
+	bmc.certificates = map[string]string{"1": certificate}
 	bmc.certificatesOutside = true
 	if _, err := client.BootCertificates(context.Background(), system); !errors.Is(err, ErrIdentity) {
 		t.Fatalf("followed a collection outside the System: %v", err)
+	}
+}
+
+func (b *quirkyBMC) certificatePosts() []map[string]any {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]map[string]any(nil), b.posts...)
+}
+
+// The standard body enrolls the certificate on a BMC that takes it. A BMC
+// that answers PropertyMissing for Oem/Ami/OwnerGuid is sent the body once
+// more with Fleet's owner GUID. The certificate already enrolled stays.
+func TestEnrollBootCertificate(t *testing.T) {
+	vendor, vendorFingerprint := testCertificatePEM(t)
+	root, fingerprint := testCertificatePEM(t)
+	for name, requireOwner := range map[string]bool{"standard": false, "ami-owner": true} {
+		t.Run(name, func(t *testing.T) {
+			bmc := newQuirkyBMC()
+			bmc.certificates["1"], bmc.owners["1"], bmc.requireOwner = vendor, amiVendorOwner, requireOwner
+			client, system := bootClient(t, bmc)
+			owner, err := client.EnrollBootCertificate(context.Background(), system, root)
+			if err != nil || owner != requireOwner {
+				t.Fatalf("owner %v, %v", owner, err)
+			}
+			posts := bmc.certificatePosts()
+			if first := posts[0]; len(first) != 2 || first["CertificateType"] != "PEM" || strings.TrimSpace(first["CertificateString"].(string)) != strings.TrimSpace(root) {
+				t.Fatalf("the first POST is not the standard body: %v", first)
+			}
+			want := 1
+			if requireOwner {
+				want = 2
+				ami := posts[1]["Oem"].(map[string]any)["Ami"].(map[string]any)
+				if len(posts[1]) != 3 || ami["OwnerGuid"] != BootCertificateOwner || posts[1]["CertificateString"] != posts[0]["CertificateString"] {
+					t.Fatalf("the retry = %v", posts[1])
+				}
+			}
+			if len(posts) != want || bmc.patchCount() != 0 {
+				t.Fatalf("%d POSTs, %d PATCHes", len(posts), bmc.patchCount())
+			}
+			// The vendor's entry keeps its own owner, and Fleet's is told
+			// from it by the owner the BMC echoes.
+			if bmc.owners["1"] != amiVendorOwner || (requireOwner && bmc.owners["2"] != BootCertificateOwner) || (!requireOwner && bmc.owners["2"] != "") {
+				t.Fatalf("owners = %v", bmc.owners)
+			}
+			got, err := client.BootCertificates(context.Background(), system)
+			if err != nil || len(got) != 2 {
+				t.Fatalf("%+v %v", got, err)
+			}
+			fingerprints := []string{got[0].SHA256, got[1].SHA256}
+			if !slices.Contains(fingerprints, fingerprint) || !slices.Contains(fingerprints, vendorFingerprint) {
+				t.Fatalf("certificates after the enrollment = %v", fingerprints)
+			}
+		})
+	}
+}
+
+// Any other refusal is returned after one POST, and a body that is not one
+// certificate, or a System without Boot.Certificates, sends nothing.
+func TestEnrollBootCertificateRetriesNothingElse(t *testing.T) {
+	root, _ := testCertificatePEM(t)
+	for _, code := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusMethodNotAllowed, http.StatusInternalServerError} {
+		bmc := newQuirkyBMC()
+		bmc.rejectPost, bmc.requireOwner = code, true
+		client, system := bootClient(t, bmc)
+		owner, err := client.EnrollBootCertificate(context.Background(), system, root)
+		var status Status
+		if !errors.As(err, &status) || status.Code != code || owner || len(bmc.certificatePosts()) != 1 {
+			t.Fatalf("HTTP %d: owner %v, %v after %d POSTs", code, owner, err, len(bmc.certificatePosts()))
+		}
+	}
+	// A failure before the POST says nothing was sent. An answer to the
+	// POST never does.
+	bmc := newQuirkyBMC()
+	client, system := bootClient(t, bmc)
+	for _, body := range []string{"", "not a certificate", root + root} {
+		if _, err := client.EnrollBootCertificate(context.Background(), system, body); !errors.Is(err, ErrNotSent) || len(bmc.certificatePosts()) != 0 {
+			t.Fatalf("%q: %v after %d POSTs", body, err, len(bmc.certificatePosts()))
+		}
+	}
+	bmc.certificatesOutside = true
+	if _, err := client.EnrollBootCertificate(context.Background(), system, root); !errors.Is(err, ErrIdentity) || !errors.Is(err, ErrNotSent) || len(bmc.certificatePosts()) != 0 {
+		t.Fatalf("a collection outside the System: %v", err)
+	}
+	bmc = newQuirkyBMC()
+	bmc.rejectPost = http.StatusInternalServerError
+	client, system = bootClient(t, bmc)
+	if _, err := client.EnrollBootCertificate(context.Background(), system, root); err == nil || errors.Is(err, ErrNotSent) || len(bmc.certificatePosts()) != 1 {
+		t.Fatalf("a refused POST = %v after %d POSTs", err, len(bmc.certificatePosts()))
+	}
+	if BootCertificateOwner != "BD3E4FBD-506A-4E41-9DB1-1E20ED75F321" {
+		t.Fatal("the owner GUID Fleet enrolls under must not change")
+	}
+}
+
+// The owner GUID retry answers the body the AMI BMC sent, the same refusal
+// from another Base registry version or carried only in the extended info,
+// and nothing else.
+func TestOwnerRetryMatchesTheObservedRefusal(t *testing.T) {
+	root, _ := testCertificatePEM(t)
+	observed := string(amiOwnerMissing)
+	if !strings.Contains(observed, `"code":"Base.1.12.PropertyMissing"`) || !strings.Contains(observed, `"RelatedProperties":["/Oem/Ami/OwnerGuid"]`) {
+		t.Fatal("the fixture is not the body observed on the AMI BMC")
+	}
+	general := strings.Replace(observed, `"code":"Base.1.12.PropertyMissing"`, `"code":"Base.1.12.GeneralError"`, 1)
+	general = strings.Replace(general, `"message":"The property #/Oem/Ami/OwnerGuid is a required property and must be included in the request."}}`, `"message":"A general error has occurred."}}`, 1)
+	for name, test := range map[string]struct {
+		status int
+		body   string
+		retry  bool
+	}{
+		"observed":           {http.StatusBadRequest, observed, true},
+		"another-base":       {http.StatusBadRequest, strings.ReplaceAll(observed, "Base.1.12.", "Base.1.18."), true},
+		"extended-info-only": {http.StatusBadRequest, general, true},
+		"another-status":     {http.StatusForbidden, observed, false},
+		"another-property":   {http.StatusBadRequest, strings.ReplaceAll(observed, "Oem/Ami/OwnerGuid", "CertificateType"), false},
+		"another-message":    {http.StatusBadRequest, strings.ReplaceAll(observed, "PropertyMissing", "PropertyValueNotInList"), false},
+		"no-body":            {http.StatusBadRequest, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bmc := newQuirkyBMC()
+			bmc.requireOwner, bmc.ownerStatus, bmc.ownerBody = true, test.status, []byte(test.body)
+			client, system := bootClient(t, bmc)
+			owner, err := client.EnrollBootCertificate(context.Background(), system, root)
+			posts := len(bmc.certificatePosts())
+			if test.retry && (err != nil || !owner || posts != 2) {
+				t.Fatalf("owner %v, %v after %d POSTs", owner, err, posts)
+			}
+			var status Status
+			if !test.retry && (!errors.As(err, &status) || status.Code != test.status || owner || posts != 1) {
+				t.Fatalf("owner %v, %v after %d POSTs", owner, err, posts)
+			}
+		})
 	}
 }
 
@@ -341,5 +579,59 @@ func TestSecureBootReadOnly(t *testing.T) {
 		if err != nil || got != c.want || bmc.patchCount() != 0 {
 			t.Fatalf("%v: %q %v", c.doc, got, err)
 		}
+	}
+}
+
+func TestLabBMCShipsTheObservedAMIRefusal(t *testing.T) {
+	lab, err := os.ReadFile("../../hack/redfish-lab/ami-owner-guid-missing.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(amiOwnerMissing) == 0 || !bytes.Equal(lab, amiOwnerMissing) {
+		t.Fatal("hack/redfish-lab/ami-owner-guid-missing.json differs from testdata/ami-owner-guid-missing.json; the lab BMC image ships the first and must answer with the second")
+	}
+	containerfile, err := os.ReadFile("../../hack/redfish-lab/Containerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(containerfile), " ami-owner-guid-missing.json /opt/fleet-lab/") {
+		t.Fatal("the lab BMC image does not copy ami-owner-guid-missing.json beside the adapter")
+	}
+}
+
+// TestBootCertificatesBounds pins the bounds of one Boot.Certificates read:
+// 64 members and 8 pages are read whole, and one more of either fails the
+// read, so a caller never takes a short list for the whole collection.
+func TestBootCertificatesBounds(t *testing.T) {
+	certificate, _ := testCertificatePEM(t)
+	for name, test := range map[string]struct {
+		members, pageSize int
+		read              bool
+	}{
+		"64-members":            {64, 0, true},
+		"65-members":            {65, 0, false},
+		"8-pages":               {8, 1, true},
+		"9-pages":               {9, 1, false},
+		"64-members-in-8-pages": {64, 8, true},
+		"65-members-in-9-pages": {65, 8, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bmc := newQuirkyBMC()
+			bmc.pageSize = test.pageSize
+			for id := 1; id <= test.members; id++ {
+				bmc.certificates[strconv.Itoa(id)] = certificate
+			}
+			client, system := bootClient(t, bmc)
+			got, err := client.BootCertificates(context.Background(), system)
+			if test.read && (err != nil || len(got) != test.members) {
+				t.Fatalf("read %d of %d certificates: %v", len(got), test.members, err)
+			}
+			if !test.read && (err == nil || got != nil) {
+				t.Fatalf("a collection past the bound read as %d certificates: %v", len(got), err)
+			}
+			if bmc.patchCount() != 0 || len(bmc.certificatePosts()) != 0 {
+				t.Fatal("the read wrote to the BMC")
+			}
+		})
 	}
 }

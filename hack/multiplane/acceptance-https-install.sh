@@ -2,8 +2,8 @@
 # The https-install acceptance mode (run.sh --https-install): on the
 # Redfish-mode topology with its cell site in hardware mode, a staff member
 # creates one DeviceInstallation for lab target A and it must reach
-# Succeeded only from the installed OS's first-boot report, then the
-# negatives. hack/multiplane/https-install-prepare.sh built this run's boot
+# Succeeded only from the installed OS's first-boot report, starting from a
+# powered-on server with no boot root enrolled, then the negatives. hack/multiplane/https-install-prepare.sh built this run's boot
 # root, loader and installer and created the site's install settings before
 # the site was published. The installer trusts only the system CA bundle
 # for the image, as on a real server, so it downloads the pinned image from
@@ -71,12 +71,11 @@ lab, digest, interface = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 PY
 
 hi preflight 300
-hi enroll-root 120
-hi baseline 600
+hi unprepared 600
 hi install 4800
 hi verify 600
 bash hack/https-install-lab/diagnose.sh "$state" https-install-positive >/dev/null
-negatives=${FLEET_HTTPS_INSTALL_NEGATIVES:-neg-already-on neg-not-enrolled neg-wrong-uuid neg-firmware-trust neg-endpoint-restart neg-site-restart}
+negatives=${FLEET_HTTPS_INSTALL_NEGATIVES:-neg-secure-boot neg-wrong-uuid neg-firmware-trust neg-endpoint-restart neg-site-restart}
 for negative in $negatives; do
   ph "https-install-baseline-$negative" 600 python3 hack/multiplane/https_install_steps.py baseline "$state"
   ph "https-install-blank-$negative" 300 bash hack/https-install-lab/prepare-disks.sh "$state" blank-target
