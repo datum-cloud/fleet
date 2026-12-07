@@ -73,7 +73,15 @@ was already an empty string. The evidence states both forms.
 ## Manual preflight and acceptance
 
 A person runs these read-only checks before each run and repeats them after.
-Fleet has no BIOS attribute reader, and this contract replaces one.
+
+The worker reads the System's `BootOptions` itself. When they report UEFI
+device paths and none is an HTTP boot over IPv4 on the server's NICs, HTTP
+boot is off in the BIOS settings, and the diagnostic refuses with nothing
+sent. It also refuses while the BMC reports a boot certificate firmware has
+not taken yet (`CertificateDataIncomplete`). The diagnostic changes no
+firmware setting: an HTTPS install or burn-in turns the setting on, or a
+person does in the BIOS setup. A BMC that lists no boot options leaves the
+`httpBootAttribute` check below to the person.
 
 Do not create the `DeviceCommissioning` until every Before check is recorded
 and passes. The request helper and admission enforce this:
