@@ -36,7 +36,9 @@ const deviceLabel = (device: Device) => humanName(device) ?? 'Unnamed device';
 function inletFeed(componentID: string, name: string, links: ConnectionLink[]): PsuFeed {
   const base = { componentID, name };
   if (!links.length) return { ...base, unknown: 'No cable recorded' };
-  if (links.length > 1 || links.some(link => link.state === 'conflict')) return { ...base, unknown: 'Records disagree' };
+  if (links.some(link => link.state === 'conflict')) return { ...base, unknown: 'Records disagree' };
+  // Distinct breakout lanes on one inlet do not disagree, but reach no single feed.
+  if (links.length > 1) return { ...base, unknown: 'More than one cable lane recorded' };
   const [link] = links;
   if (link.state === 'none') return { ...base, unknown: 'No cable recorded' };
   const peer = link.peer;

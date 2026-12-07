@@ -456,6 +456,9 @@ export interface ModelShape { heightUnits?: number; fullDepth?: boolean; width?:
 export interface CableEndpoint extends ComponentPosition {
   deviceRef?: LocalReference;
   powerFeedRef?: LocalReference;
+  // Which strand of a breakout cable lands here, 1 to 8. Unset means the
+  // cable occupies the whole position.
+  breakoutLane?: number;
 }
 export interface PhysicalRecord {
   metadata: ObjectMeta;

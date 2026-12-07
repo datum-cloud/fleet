@@ -30,8 +30,10 @@
     "react": "19.2.8",
     "react-day-picker": "^10",
     "react-dom": "19.2.8",
+    "react-is": "19.2.8",
     "react-number-format": "^5.4.5",
     "react-router": "7.18.2",
+    "recharts": "3.10.1",
     "sonner": "^2.0.8",
     "zod": "^4.6.7"
   },

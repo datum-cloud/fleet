@@ -72,7 +72,7 @@ field or view.
    | Kind | Primary view |
    | --- | --- |
    | Device | The device picture, then the dense component table (see [Device page](#device-page-picture-and-component-table)) |
-   | Cable | A one-lane Cable is one line, "Compute a01-01 · eth0 ⟷ Leaf a01 · swp1". More lanes are a table, one line per lane, with an end device (and port) every lane shares named once in its column head. An end another Cable also names is red, naming and linking that Cable, with the reason as tooltip and accessible text |
+   | Cable | A one-lane Cable is one line, "Compute a01-01 · eth0 ⟷ Leaf a01 · swp1". More lanes are a table, one line per lane, with an end device (and port) every lane shares named once in its column head. An end another Cable also names is red, naming and linking that Cable, with the reason as tooltip and accessible text. A breakout lane reads "lane 2" after the port; distinct lanes of one port are not a conflict |
    | PowerFeed | The power path: upstream, feed rating and capacity, outlet tiles for the feed and each PDU, then device PSUs (see [Power path](#power-path-and-telemetry-implemented-telemetry-mocked)) |
    | Facility | None: Racks, Without a rack, Power feeds and Cables tabs (see [Locations and catalog pages](#locations-and-catalog-pages-implemented)) |
    | Rack | Its elevation |
@@ -457,6 +457,7 @@ pixel identity or completed authenticated staging acceptance.
   readable rack, then power feeds), then port ("swp49/1"). A port that a
   recorded Cable already names is amber with "· cabled" and the Cable's name
   as its tooltip; the same port twice is red. New lanes default to `lane-N`.
+  The form does not set an end's breakout lane; record it through the API.
   No guessed ports, cable lengths or live connectivity. Reference owner UID/resourceVersion is retained
   and checked before creation; the API still cannot atomically reserve endpoints.
 - Edit display name only for records with established
@@ -738,11 +739,15 @@ on this Device. Each link has one of five record states:
 | --- | --- | --- |
 | Cable recorded | ● | Exactly one Cable lane names the position, and the readable peer records the far component and position. |
 | No cable recorded | ○ | No readable Cable names the position. This means unknown, not free. |
-| Records disagree | ! | Two or more lanes name the position or the far port, or a Cable names a component or position that this Device or the peer does not record. Every claiming Cable is shown; the reason ("2 Cable lanes name this position.") is said once. |
+| Records disagree | ! | Two or more lanes occupy the position or the far port (distinct breakout lanes do not), or a Cable names a component or position that this Device or the peer does not record. Every claiming Cable is shown; the reason ("2 Cable lanes name this position.") is said once. |
 | Peer unavailable | ? | The peer collection is denied, or the named peer record is not in the namespace. A denied peer shows no name, component, position or rating. A missing peer shows only what the Cable records, marked "record not found". |
 | Catalog only | ◇ | A DeviceType template whose id (matched by convention) is not recorded on the Device. |
 
-A breakout lane maps to its own component position. PowerFeed peers show
+A breakout cable end names a position and, optionally, a breakout lane (see
+[cable ends](../operations/physical-inventory.md#cable-ends)). Ends on
+distinct lanes of one position do not disagree; a whole-position end and a
+lane end on the same position do. Views add "· lane 2" after the port. A
+fan-out of distinct lanes ends an onward trace. PowerFeed peers show
 their recorded supply rating. When a peer Device records an internal mapping
 (FrontPort to RearPort, or PowerOutlet to PowerInlet), the link traces onward
 for up to four hops, stopping at the first hop that is unrecorded, disputed
@@ -2116,3 +2121,9 @@ layout and scrollable Datum tables; visual layout remains unverified in a browse
 
 Consumer/shared API code is unchanged by this provider-only presentation
 change.
+
+## Observed network port traffic
+
+The provider plugin reads the staff portal's same-origin `POST /api/metrics` for a readable Device with recorded network ports. Its component table and port details show switch-side RX/TX bits per second, never inferred peer traffic or link status. One query per Device refreshes every minute; the UI computes counter deltas over up to five minutes, allowing for resets. A reading older than five minutes is stale; if no samples remain in the ten-minute lookback it is not reported. Samples must match a unique Device info source and current UID at their observation times. The inventory read gate is not server-side metrics RBAC: the host authorizes staff access. Fixture mode does not call the live endpoint. This is plugin behavior, not evidence that any portal deployment has picked up the build.
+
+Interfaces are what the device reports; ports are what inventory records. Each reported interface finds its physical port by name when the page reads. The naming rule is chosen by the canonical name of the Device's manufacturer, read through its device type; a Device with no device type, or whose manufacturer has no rule, gets none. The only rule today is Arista EOS on a fixed switch: `Ethernet<N>/<L>` is lane L of the port named `Ethernet<N>/1`, and `Ethernet<N>` and `Management<N>` are their own ports. Every port the device type lists is a physical port, whatever its name, so a device type that lists `Ethernet3/1` and `Ethernet3/2` as two cages keeps them apart. A recorded port the device type does not list is a lane when the rule places it as a lane of another physical port; that is a lane recorded as if it were hardware, and its Cable state counts toward the port's tile and row. A reported name that is exactly one physical port's name is that port before any lane rule; otherwise the rule places it, and with no rule it goes with the Device. A name the rule says names no port, such as a port channel or VLAN interface, never matches a port, whatever a recorded component is called. The faceplate and the component table show each physical port once with the sum of the interfaces it carries; a port carrying more than one, or carrying an interface other than its own name, lists them as lanes, each with its rate, and a recorded lane with a Cable stays visible under its port even when the device does not report it. A Cable end on the port's own component that names a breakout lane is shown on that lane's row, and such a Cable makes the port show lanes by itself, even when the device reports one interface or none; a lane row that only a Cable creates is labelled with its lane number and shows no rate. Once a port shows lanes, a Cable end on the port with no lane is shown on lane 1, so the port row names no single peer; a port that is not broken out keeps a whole-port Cable on its row. Placing a Cable on a lane row never changes its state: conflicts come from the Cable rules alone. A port's current rate sums only the interfaces with a reading in the last five minutes, so a lane that stops reporting drops out of the sum rather than blanking the port. In a history, an interface counts at a time only when both of its directions have a point there. Port channels, VLAN interfaces and any interface that reaches no single port are listed with the Device. The Device total adds physical ports only, because a port channel or VLAN interface repeats its members' traffic.

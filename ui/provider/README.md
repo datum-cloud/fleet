@@ -587,6 +587,35 @@ explicitly synthetic identities and no verified state (see [Fixture mode](#fixtu
 - staff-portal shares only the `badge`, `button`, `card`, `icons` and
   `skeleton` datum-ui subpaths. Everything else, including the data table, is
   bundled, so its peer packages are runtime dependencies here.
+- Both network traffic views bundle datum-ui's `chart` entry and its Recharts
+  peer together. The remote ships its own chart dimensions and tooltip styles;
+  colors come from the portal theme. Both directions share one chart on the
+  same rate scale: receive above zero, transmit mirrored below. Each step
+  covers one minute; missing minutes stay blank, while a zero stays on the
+  baseline.
+- The metrics store computes the traffic rates in one range query per Device
+  and time range, per reported interface. Each interface finds its physical
+  port by name (`src/lib/network-interfaces.ts`). The naming rule comes from
+  the canonical name of the Device's manufacturer; today only Arista has
+  one, where `Ethernet<N>/<L>` is lane L of the port `Ethernet<N>/1`. With
+  no device type or no rule, names match exactly or not at all.
+- Every port the device type lists is physical, and a name that is exactly
+  a physical port's is that port before any lane rule. A recorded port the
+  device type does not list, which the rule places as a lane of another
+  port, is shown under that port, and its Cable state counts toward the
+  port's tile and row. A port channel or VLAN interface never matches a
+  port.
+- A physical port shows the sum of its interfaces on the faceplate, in the
+  table and in its card. A port with more than one interface, or with one
+  other than its own name, lists them as lanes under its row and in its
+  card, each with its rate; a recorded lane appears only when the device
+  reports it or a Cable names it. A Cable end on the port that names a
+  breakout lane is shown on that lane's row and makes the port show lanes
+  even when the device reports nothing on it; such a row shows no rate. Once
+  lanes show, a Cable end on the port with no lane is shown on lane 1; a port
+  that is not broken out keeps it on its row. Port channels,
+  VLAN interfaces, unrecognised names and names two ports share are listed
+  under the Device's traffic chart. The Device total adds physical ports only.
 - Responses from staff-portal's `/api/internal` proxy are wrapped in an
   envelope; `proxyFetch` returns its `data`.
 - `ui/shared/` holds code both plugins use. It must not import packages,

@@ -70,7 +70,7 @@ describe('rack elevation by face', () => {
 
 describe('connection view by chassis face', () => {
   it('groups ports by chassis face with the derived rack face, and notes an opposite-face cable', () => {
-    render(<MemoryRouter><DeviceConnections device={device('compute-07')} inventory={inventory} href={inventoryHref} /></MemoryRouter>);
+    render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><DeviceConnections device={device('compute-07')} inventory={inventory} href={inventoryHref} /></MemoryRouter></QueryClientProvider>);
     // The port tiles lay each chassis face out as its own faceplate, stating the rack face once.
     const tiles = screen.getByRole('group', { name: /Port tiles/ });
     const rearPlate = within(tiles).getByRole('group', { name: 'Rear · rack rear' });
@@ -88,7 +88,7 @@ describe('connection view by chassis face', () => {
   });
 
   it('draws one unlabelled faceplate when no face is recorded, and the table says the face is unknown', () => {
-    render(<MemoryRouter><DeviceConnections device={device('appliance-03')} inventory={inventory} href={inventoryHref} /></MemoryRouter>);
+    render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><DeviceConnections device={device('appliance-03')} inventory={inventory} href={inventoryHref} /></MemoryRouter></QueryClientProvider>);
     // No face is recorded, so the tiles draw one unlabelled faceplate.
     expect(within(screen.getByRole('group', { name: /Port tiles/ })).queryByText('Face unknown')).not.toBeInTheDocument();
     const rows = within(screen.getByRole('table', { name: 'Components and Cables' })).getAllByRole('row').slice(1);

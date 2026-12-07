@@ -569,7 +569,10 @@ termination use. A simple cable has one endpoint at each end; a qualified
 breakout has explicit one-to-many lane mappings, not an unconstrained list that
 implies all-to-all connectivity. Reject repeated lanes, unmodeled adapters and
 incompatible media. Derive occupied terminations from the retained Cable plan,
-not an independently editable peer list on Devices.
+not an independently editable peer list on Devices. Implemented so far: an end
+names a position and an optional breakout lane, and one Cable cannot name the
+same termination twice; see
+[cable ends](../../operations/physical-inventory.md#cable-ends).
 
 A Cable connects typed physical terminations. Pass-through components on patch
 panels retain explicit internal front/rear mappings. Breakout cables require
