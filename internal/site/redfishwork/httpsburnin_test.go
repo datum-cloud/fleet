@@ -292,12 +292,13 @@ func TestHTTPSBurnInNeedsNoRecordedBootMAC(t *testing.T) {
 
 func TestHTTPSBurnInRefusesBeforeAnyEffect(t *testing.T) {
 	for scenario, want := range map[string]string{
-		"no-https-settings": custody.ReasonTargetUnsupported, "other-method": site.ReasonUnsupportedKind, "removed-method": custody.ReasonBurnInMethodRemoved,
+		"no-https-settings": site.ReasonUnsupportedKind, "other-method": site.ReasonUnsupportedKind, "removed-method": custody.ReasonBurnInMethodRemoved,
 		"too-long": custody.ReasonBurnInDuration, "too-short": custody.ReasonBurnInDuration, "secure-boot-on": custody.ReasonTargetUnsupported,
 		"pending-override": custody.ReasonTargetUnsupported, "wrong-loader": custody.ReasonTargetUnsupported, "endpoint-unreachable": custody.ReasonTargetUnsupported,
 		"no-force-off": custody.ReasonTargetUnsupported, "another-server": custody.ReasonDeviceIdentityMismatch, "no-burnin-image": custody.ReasonMediaWindowRefused,
 		"other-burnin-image": custody.ReasonMediaWindowRefused, "window-conflict": custody.ReasonMediaWindowRefused, "window-invalid": custody.ReasonMediaWindowRefused,
-		"no-fetch-window": custody.ReasonDeadlineExceeded, "no-endpoint-client": custody.ReasonTargetUnsupported, "not-staff": custody.ReasonTargetUnsupported,
+		"no-fetch-window": custody.ReasonDeadlineExceeded, "no-endpoint-client": site.ReasonUnsupportedKind, "not-staff": site.ReasonUnsupportedKind, "bad-boot-root": site.ReasonUnsupportedKind,
+		"too-many-cores": ReasonInputs, "too-little-memory": ReasonInputs,
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newBurnInTest(t)
@@ -313,6 +314,14 @@ func TestHTTPSBurnInRefusesBeforeAnyEffect(t *testing.T) {
 				spec.Authority.ServiceRequest = nil
 				r.reassign(t, spec)
 				message = "only staff commissionings"
+			case "bad-boot-root":
+				r.worker.Boot.RootSHA256, message = strings.Repeat("0", 64), "boot root is not one PEM certificate"
+			case "too-many-cores":
+				r.reassign(t, burnInSpec(t, func(plan *ops.CommissioningPlanContent) { plan.Inspection.CPU.Cores = httpsboot.MaxBurnInCPUs + 1 }))
+				message = "no burn-in verdict can be checked against"
+			case "too-little-memory":
+				r.reassign(t, burnInSpec(t, func(plan *ops.CommissioningPlanContent) { plan.Inspection.Memory.Capacity = "2Mi" }))
+				message = "no burn-in verdict can be checked against"
 			case "other-method":
 				r.reassign(t, burnInSpec(t, func(plan *ops.CommissioningPlanContent) { plan.BurnIn.Method = ops.HTTPSBootDiagnostic }))
 			case "removed-method":
@@ -374,7 +383,7 @@ func TestHTTPSBurnInWithoutSettingsReadsNoCredential(t *testing.T) {
 	r.worker.Boot = nil
 	r.bmc.lab.server.Close()
 	result, _ := r.run(t)
-	if result.Reason != custody.ReasonTargetUnsupported || !strings.Contains(result.Message, "no HTTPS boot settings") {
+	if result.Reason != site.ReasonUnsupportedKind || !strings.Contains(result.Message, "no HTTPS boot settings") {
 		t.Fatalf("%+v", result)
 	}
 }
@@ -395,7 +404,7 @@ func TestHTTPSBurnInInspectionMismatchSendsNothing(t *testing.T) {
 
 func TestHTTPSBurnInUnknownOutcomes(t *testing.T) {
 	for _, scenario := range []string{"endpoint-restart", "instance-changed", "heartbeat-lost", "report-window-ended", "window-closed", "early-pass", "wrong-source",
-		"wrong-uuid", "duplicate", "not-served", "late-report", "off-without-verdict", "report-before-running", "never-runs", "off-before-running", "disk-visible", "wrong-server", "unknown-code", "refusal-in-a-report", "few-cpus", "little-memory", "not-a-burnin-window"} {
+		"wrong-uuid", "duplicate", "not-served", "late-report", "off-without-verdict", "report-before-running", "never-runs", "off-before-running", "disk-visible", "wrong-server", "unknown-code", "finding-not-served", "finding-unpinned", "refusal-in-a-report", "few-cpus", "little-memory", "not-a-burnin-window"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newBurnInTest(t)
 			r.bmc.lab.power = "On"
@@ -496,6 +505,18 @@ func TestHTTPSBurnInUnknownOutcomes(t *testing.T) {
 					s.BurnIn.State, s.BurnIn.Code, s.BurnIn.LastStatusAt = httpsboot.InstallerFailed, "wrong-server", &now
 				})
 				message = "did not run the burn-in (wrong-server): firmware reports another system UUID"
+			case "finding-not-served", "finding-unpinned":
+				// A failed status whose boot the endpoint did not serve to
+				// one pinned source does not prove the image ran.
+				before(func(s *httpsboot.WindowStatus) {
+					now := time.Now().UTC()
+					s.Served = httpsboot.Served{Loader: true, Script: true, Vmlinuz: true, Initrd: scenario != "finding-not-served", Config: true}
+					if scenario == "finding-unpinned" {
+						s.Source = ""
+					}
+					s.BurnIn.State, s.BurnIn.Code, s.BurnIn.LastStatusAt = httpsboot.InstallerFailed, "memory-mismatch", &now
+				})
+				message = "does not prove the image ran"
 			case "unknown-code":
 				before(func(s *httpsboot.WindowStatus) {
 					now := time.Now().UTC()
@@ -655,9 +676,36 @@ func TestHTTPSBurnInFreshStartOnAnExistingWindowIsUnknown(t *testing.T) {
 	r.endedOff(t, result)
 }
 
-// A burn-in stopped from outside is not resumed: the next run of the same
-// assignment ends it as unknown and leaves the server off.
-func TestHTTPSBurnInIsNotResumed(t *testing.T) {
+// A site process that restarts in the middle of a run has an empty store and
+// an admission older than the start window. It still finds the window on
+// the endpoint and undoes the run; it does not refuse it as stale and leave
+// the server running.
+func TestHTTPSBurnInRestartedSiteUndoesALateRun(t *testing.T) {
+	r := newBurnInTest(t)
+	first, _ := r.run(t)
+	if first.Phase != ops.PhaseSucceeded {
+		t.Fatalf("%+v", first)
+	}
+	r.endpoint.mu.Lock()
+	r.endpoint.windows[r.bmc.key].Closed, r.endpoint.windows[r.bmc.key].ReportOpen = false, true
+	r.endpoint.mu.Unlock()
+	r.bmc.lab.mu.Lock()
+	r.bmc.lab.power = "On"
+	r.bmc.lab.mu.Unlock()
+	r.runner = runner(t, r.bmc.lab)
+	r.work.AdmittedAt = time.Now().Add(-5 * time.Minute)
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || len(result.Evidence) != 0 || !strings.Contains(result.Message, "already holds this operation's burn-in window") {
+		t.Fatalf("%+v", result)
+	}
+	r.endedOff(t, result)
+}
+
+// A burn-in stopped from outside undoes itself, because the site store does
+// not outlive the process: the server is off, its boot settings restored
+// and the window closed. It is not resumed: the next run of the same
+// assignment ends it as unknown.
+func TestHTTPSBurnInStoppedFromOutsideUndoesAndIsNotResumed(t *testing.T) {
 	r := newBurnInTest(t)
 	ctx, stop := context.WithCancel(context.Background())
 	running := r.image(nil, nil)
@@ -665,14 +713,40 @@ func TestHTTPSBurnInIsNotResumed(t *testing.T) {
 	if _, err := r.runWith(ctx); err == nil {
 		t.Fatal("a stopped worker stored a result")
 	}
-	if r.bmc.power() != "On" {
-		t.Fatal("a worker stopped from outside changed power")
+	if r.bmc.power() != "Off" || !r.restored() {
+		t.Fatalf("a worker stopped from outside left the server %s, restored %v", r.bmc.power(), r.restored())
+	}
+	if status, found := r.endpoint.window(r.bmc.key); found && !status.Closed {
+		t.Fatal("a worker stopped from outside left its window open")
 	}
 	result, _ := r.run(t)
 	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || !strings.Contains(result.Message, "a burn-in is never resumed") {
 		t.Fatalf("%+v", result)
 	}
 	r.endedOff(t, result)
+}
+
+// A worker that loses its fence in the middle of a run can journal nothing
+// more, and still powers the server off, restores it and closes the window.
+func TestHTTPSBurnInSupersededUndoesWithoutItsJournal(t *testing.T) {
+	r := newBurnInTest(t)
+	running := r.image(nil, nil)
+	r.bmc.installer = func(l *installLab) {
+		running(l)
+		if err := r.runner.Store.Raise(r.work.Device, r.work.Fence+1); err != nil {
+			t.Error(err)
+		}
+	}
+	result, err := r.runWith(context.Background())
+	if err != nil || result.Phase != ops.PhaseFailed || len(result.Evidence) != 0 {
+		t.Fatalf("%+v %v", result, err)
+	}
+	if r.bmc.power() != "Off" || !r.restored() {
+		t.Fatalf("a superseded burn-in left the server %s, restored %v: %+v", r.bmc.power(), r.restored(), result)
+	}
+	if status, found := r.endpoint.window(r.bmc.key); found && !status.Closed {
+		t.Fatalf("a superseded burn-in left its window open: %+v", result)
+	}
 }
 
 func TestHTTPSBurnInRefusesAFreshStartAfterTheStartWindow(t *testing.T) {
@@ -729,5 +803,8 @@ func TestHTTPSBurnInVerdictSurvivesAFailedClose(t *testing.T) {
 	}
 	if last := evidence.Steps[len(evidence.Steps)-1].Name; last != custody.HTTPSBurnInCloseFailed {
 		t.Fatalf("last step %q", last)
+	}
+	if !strings.Contains(result.Message, "could not be shown to have closed the burn-in window") {
+		t.Fatalf("the result does not say the window may still be open: %q", result.Message)
 	}
 }

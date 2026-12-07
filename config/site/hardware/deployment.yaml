@@ -43,7 +43,7 @@ spec:
       # The site container holds the API token through the projected volume
       # below.
       automountServiceAccountToken: false
-      terminationGracePeriodSeconds: 30
+      terminationGracePeriodSeconds: 150
       # The image runs as its own unprivileged user. The group owns the
       # mounted files, so that user reads them.
       securityContext:

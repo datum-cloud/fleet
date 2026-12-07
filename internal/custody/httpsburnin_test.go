@@ -120,13 +120,29 @@ func TestHTTPSBurnInEvidence(t *testing.T) {
 	}
 	// An image that failed before the run reports only its code and source.
 	if err := check(failed(func(e *ops.CommissioningEvidence) {
-		e.BurnIn.Report = &ops.BurnInReportEvidence{SourceAddress: burnInSource, Code: "memory-mismatch"}
+		e.BurnIn.Report = &ops.BurnInReportEvidence{SystemUUID: e.SystemUUID, SourceAddress: burnInSource, Code: "memory-mismatch"}
 	})); err != nil {
 		t.Fatalf("a run that failed before it started is not accepted as a failed verdict: %v", err)
 	}
 	for _, code := range []string{"wrong-server", "disk-visible", "a-later-code"} {
 		if err := check(failed(func(e *ops.CommissioningEvidence) { e.BurnIn.Report.Code = code })); err == nil {
 			t.Errorf("a failed burn-in for %s, which is no hardware finding, was accepted", code)
+		}
+	}
+	for name, tamper := range map[string]func(*ops.CommissioningEvidence){
+		"a passed burn-in": func(e *ops.CommissioningEvidence) { e.BurnIn.Result, e.BurnIn.Report.Code = ops.BurnInPassed, "" },
+		"another server":   func(e *ops.CommissioningEvidence) { e.BurnIn.Report.SystemUUID = uid(2) },
+		"no server":        func(e *ops.CommissioningEvidence) { e.BurnIn.Report.SystemUUID = "" },
+		"another source":   func(e *ops.CommissioningEvidence) { e.BurnIn.Report.SourceAddress = "192.0.2.99" },
+		"no pinned source": func(e *ops.CommissioningEvidence) {
+			e.BurnIn.HTTPSBoot.SourceAddress, e.BurnIn.Report.SourceAddress = "", ""
+		},
+		"an end before a start": func(e *ops.CommissioningEvidence) {
+			e.BurnIn.CompletedAt = metav1.NewTime(e.BurnIn.StartedAt.Add(-time.Second))
+		},
+	} {
+		if err := check(failed(tamper)); err == nil {
+			t.Errorf("a failed commissioning with %s was accepted", name)
 		}
 	}
 	if err := check(failed(func(e *ops.CommissioningEvidence) { e.BurnIn.Report.Code = "" })); err == nil {
@@ -155,7 +171,7 @@ func TestHTTPSBurnInDurationIsBoundedAtAdmission(t *testing.T) {
 			t.Errorf("%s: refusal = %+v", duration, refusal)
 		}
 	}
-	if got := HTTPSBurnInDeadline(30 * time.Minute); got != 70*time.Minute {
+	if got := HTTPSBurnInDeadline(30 * time.Minute); got != 75*time.Minute {
 		t.Fatalf("the longest burn-in's deadline is %s", got)
 	}
 }

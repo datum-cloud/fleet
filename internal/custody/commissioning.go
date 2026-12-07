@@ -49,7 +49,7 @@ const (
 // window, runs the plan's duration, and reports while the image retries.
 // HTTPSBurnInMargin is for what surrounds that: the inspection, preparing
 // the server, the final power off and closing the window.
-const HTTPSBurnInMargin = 10 * time.Minute
+const HTTPSBurnInMargin = 15 * time.Minute
 
 // HTTPSBurnInDeadline is how long an HTTPSBootBurnIn of the duration may
 // run.
@@ -433,6 +433,10 @@ func validateHTTPSBurnIn(content ops.CommissioningPlanContent, snapshot *ops.Dev
 		return errors.New("an HTTPS boot burn-in records the boot's source and restored boot settings")
 	case report == nil || report.SourceAddress != boot.SourceAddress:
 		return errors.New("an HTTPS boot burn-in records a verdict from the address its boot was pinned to")
+	case !strings.EqualFold(report.SystemUUID, snapshot.SystemUUID):
+		return errors.New("the burn-in verdict is for another server than the admitted one")
+	case burn.CompletedAt.Time.Before(burn.StartedAt.Time):
+		return errors.New("the burn-in evidence ends before it starts")
 	}
 	if err := validateHTTPSBurnInSteps(evidence.Steps); err != nil {
 		return err
@@ -444,14 +448,12 @@ func validateHTTPSBurnIn(content ops.CommissioningPlanContent, snapshot *ops.Dev
 	switch burn.Result {
 	case ops.BurnInPassed:
 		switch {
-		case evidence.Result == ops.CommissioningFailed && evidence.FailedPhase != ops.PhaseBurnIn:
-			return errors.New("a commissioning that failed before the boot records no burn-in")
+		case evidence.Result != ops.CommissioningPassed:
+			return errors.New("a commissioning that failed records no passed burn-in")
 		case report.Code != "" || report.Passes < 1:
 			return errors.New("a passed burn-in records the passes it made and no failure code")
 		case report.CPUs < minCPUs || report.TestedBytes < minBytes:
 			return errors.New("a passed burn-in covers every core and a quarter of the memory the plan inspects")
-		case !strings.EqualFold(report.SystemUUID, snapshot.SystemUUID):
-			return errors.New("the burn-in verdict was reported by another server than the admitted one")
 		}
 	case ops.BurnInFailed:
 		if evidence.Result != ops.CommissioningFailed || evidence.FailedPhase != ops.PhaseBurnIn || report.Code == "" {

@@ -190,7 +190,7 @@ func TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured(t *testing.T) {
 	// The credential directory is empty, so a refusal for the site's
 	// settings is one made before any credential is read.
 	result, err := runner.Run(t.Context(), burnInAssignment(t))
-	if err != nil || result.Phase != ops.PhaseFailed || result.Reason != redfishwork.ReasonUnsupportedTarget || !strings.Contains(result.Message, "no HTTPS boot settings") {
+	if err != nil || result.Phase != ops.PhaseFailed || result.Reason != site.ReasonUnsupportedKind || !strings.Contains(result.Message, "no HTTPS boot settings") {
 		t.Fatalf("a burn-in at a site without HTTPS boot settings = %+v, %v", result, err)
 	}
 	withWindowClient(t)
