@@ -1,6 +1,8 @@
 package v1alpha1
 
 import (
+	"time"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -89,7 +91,26 @@ const (
 	// a Passed commissioning, and it never becomes a Device's latest
 	// commissioning.
 	HTTPSBootDiagnostic = "HTTPSBootDiagnostic"
+	// HTTPSBootBurnIn boots the server once from the site's HTTPS boot
+	// endpoint into the plan's burn-in image, which loads every CPU, writes
+	// and verifies memory, reports one verdict and powers the server off.
+	// Nothing is stored on the Device and the server ends powered off.
+	HTTPSBootBurnIn = "HTTPSBootBurnIn"
 )
+
+// HTTPS boot burn-in runs for MinHTTPSBurnIn to MaxHTTPSBurnIn, so the boot,
+// the run and the image's report retries fit the boot endpoint's one report
+// window.
+const (
+	MinHTTPSBurnIn = time.Minute
+	MaxHTTPSBurnIn = 30 * time.Minute
+)
+
+// HTTPSBurnInDuration reports whether d is a duration an HTTPSBootBurnIn
+// plan may name: whole seconds from MinHTTPSBurnIn to MaxHTTPSBurnIn.
+func HTTPSBurnInDuration(d time.Duration) bool {
+	return d >= MinHTTPSBurnIn && d <= MaxHTTPSBurnIn && d%time.Second == 0
+}
 
 // RunningHostSSHRemoved is what a request naming the removed method is told.
 const RunningHostSSHRemoved = "the RunningHostSSH burn-in method was removed and no replacement burn-in method is available yet"
@@ -99,6 +120,12 @@ const RunningHostSSHRemoved = "the RunningHostSSH burn-in method was removed and
 // per-handoff launch.
 func RunningHostBound(method string) bool {
 	return method == RunningHostSSH || method == HTTPSBootDiagnostic
+}
+
+// PinnedByPlanUID reports whether a commissioning under the method pins its
+// plan by the plan's UID, with no approval. Every named method does.
+func PinnedByPlanUID(method string) bool {
+	return RunningHostBound(method) || method == HTTPSBootBurnIn
 }
 
 // DeviceCommissioningPlanApproval is an immutable record, not a plan
@@ -235,6 +262,27 @@ type BurnInEvidence struct {
 	StartedAt      metav1.Time        `json:"startedAt"`
 	CompletedAt    metav1.Time        `json:"completedAt"`
 	HTTPSBoot      *HTTPSBootEvidence `json:"httpsBoot,omitempty"`
+	// Report is what the burn-in image told the boot endpoint, for an
+	// HTTPSBootBurnIn.
+	Report *BurnInReportEvidence `json:"report,omitempty"`
+}
+
+// BurnInReportEvidence is the verdict of one HTTPSBootBurnIn as the boot
+// endpoint received it. A passed or failed run records all of it. An image
+// that refused to start the run records only the code and the source.
+type BurnInReportEvidence struct {
+	// SystemUUID is the UUID the image read from the server's firmware.
+	SystemUUID string `json:"systemUUID,omitempty"`
+	// SourceAddress is the address the verdict came from.
+	SourceAddress string `json:"sourceAddress"`
+	// CPUs is how many CPUs ran the workload, TestedBytes the memory they
+	// wrote and verified between them, and Passes the fewest complete
+	// passes any one of them made.
+	CPUs        int64 `json:"cpus,omitempty"`
+	TestedBytes int64 `json:"testedBytes,omitempty"`
+	Passes      int64 `json:"passes,omitempty"`
+	// Code says what failed, for a Failed burn-in.
+	Code string `json:"code,omitempty"`
 }
 
 // HTTPSBootEvidence is what one HTTPSBootDiagnostic boot delivered and how
