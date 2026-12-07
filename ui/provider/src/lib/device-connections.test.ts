@@ -81,6 +81,10 @@ describe('deviceConnections', () => {
     const swp2 = link(deviceConnections(leaf, records).links, 'swp2');
     expect(swp2.map(item => [item.state, item.breakoutLane])).toEqual([['cabled', 1], ['cabled', 2], ['cabled', 3]]);
     expect(localLabel(swp2[1])).toBe('swp2 · lane 2');
+    const tile = portTiles(deviceConnections(leaf, records).links).find(item => item.componentID === 'swp2')!;
+    expect(tile.lanes.map(lane => lane.state)).toEqual(['cabled']);
+    expect(tile.state).toBe('cabled');
+    expect(tileCounts(portTiles(deviceConnections(leaf, records).links)).conflict).toBe(0);
   });
 
   it('marks a whole-port Cable beside a breakout lane, or one lane named twice, as records disagree', () => {
@@ -92,6 +96,7 @@ describe('deviceConnections', () => {
         cable('dac-02', 'Copper', [['l1', second, D('server-02', 'eth0')]]),
       ]);
       expect(link(deviceConnections(leaf, records).links, 'swp2').map(item => item.state)).toEqual(['conflict', 'conflict']);
+      expect(portTiles(deviceConnections(leaf, records).links).find(item => item.componentID === 'swp2')!.state).toBe('conflict');
       expect(link(deviceConnections(server, records).links, 'eth0')[0].reasons.join(' ')).toMatch(/peer port is named by 2 Cable lanes/);
     }
   });

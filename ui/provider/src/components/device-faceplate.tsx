@@ -34,7 +34,7 @@ function tileLabel(tile: PortTile, names: ViewNames, cablesDenied: boolean) {
   if (cablesDenied) return `${tile.name}: Cable details unavailable, connections unknown`;
   const state = `${tile.name}: ${linkStateWords[tile.state]}`;
   if (tile.lanes.length === 1 && tile.links.length === 1 && tile.positions <= 1) return [state, laneWords(tile.links[0], names)].filter(Boolean).join(', ');
-  if (tile.lanes.length === 1 && tile.positions <= 1) return `${state}; ${tile.links.length} Cables: ${tile.links.map(link => laneWords(link, names)).join('; ')}`;
+  if (tile.lanes.length === 1 && tile.positions <= 1) return `${state}; ${tile.links.length} ${tile.links.every(link => link.breakoutLane !== undefined) ? 'lanes' : 'Cables'}: ${tile.links.map(link => laneWords(link, names)).join('; ')}`;
   return `${state}; ${tile.lanes.map(lane => `position ${lane.position} ${linkStateWords[lane.state].toLowerCase()}${lane.links.some(link => link.cable) ? ` ${lane.links.map(link => laneWords(link, names)).join(' and ')}` : ''}`).join('; ')}`;
 }
 

@@ -11,7 +11,7 @@ import { condensedName, humanName, isGeneratedName } from './display-names';
 import { deviceCatalog } from './hardware-catalog';
 import { connectorKind, type ConnectorKind } from './connector-kind';
 import { componentChassisFace, componentRackFace, deviceMountedFace } from './rack-faces';
-import { laneSuffix, sameCableEnd } from './cable-ends';
+import { laneSuffix, lanesOverlap, sameCableEnd } from './cable-ends';
 
 export type LinkState = 'cabled' | 'none' | 'conflict' | 'unavailable' | 'catalog';
 export type ConnectionGroup = 'power' | 'network' | 'console' | 'passthrough' | 'other' | 'unrecorded';
@@ -611,6 +611,12 @@ export function portLayout(links: ConnectionLink[], faceOf: (tile: PortTile) => 
 // unknown one. There is no verified state to rise to.
 const TILE_ORDER: LinkState[] = ['conflict', 'unavailable', 'cabled', 'none', 'catalog'];
 
+/** True when two cabled links on one position occupy the same breakout lane, or one occupies the whole position. */
+function collides(links: ConnectionLink[]) {
+  const cabled = links.filter(link => link.cable);
+  return cabled.some((one, index) => cabled.some((other, at) => at > index && lanesOverlap(one.breakoutLane, other.breakoutLane)));
+}
+
 /** One tile per component, in the order the links list them. */
 export function portTiles(links: ConnectionLink[]): PortTile[] {
   const tiles = new Map<string, PortTile>();
@@ -632,7 +638,9 @@ export function portTiles(links: ConnectionLink[]): PortTile[] {
   }
   for (const tile of tiles.values()) {
     tile.lanes.sort((a, b) => a.position - b.position);
-    for (const lane of tile.lanes) lane.state = lane.links.length > 1 ? 'conflict' : lane.links[0].state;
+    // Links on one position share owner, component and position, so two
+    // collide exactly when their breakout lanes overlap (sameCableEnd).
+    for (const lane of tile.lanes) lane.state = collides(lane.links) ? 'conflict' : TILE_ORDER.find(state => lane.links.some(link => link.state === state)) ?? 'none';
     tile.state = TILE_ORDER.find(state => tile.lanes.some(lane => lane.state === state)) ?? 'none';
   }
   return [...tiles.values()];
