@@ -1049,6 +1049,9 @@ which a test pins, because the coordinator lists every registered kind.
   missing, re-created or not qualified (`PlanNotQualified`), a copied
   content, generation or digest that differs from the plan (`PlanMismatch`), and a plan that is
   not the Device's current plan (`PlanNotCurrent`).
+- **Snapshot.** The kind adds the Device's serial number and, once discovery
+  has read the system with the recorded UUID, its Redfish `systemID`, so a
+  site finds the server without an enrollment.
 - **Results.** A proven verdict ends `Succeeded` with result `Passed` or
   `Failed` in its evidence. Every result must record the serial number,
   system UUID and BMC key the admission snapshot holds, so no verdict is

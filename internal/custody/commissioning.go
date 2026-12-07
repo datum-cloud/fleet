@@ -166,7 +166,13 @@ func DeviceCommissioningKind() Kind {
 		},
 		Check: checkCommissioning,
 		SnapshotExtra: func(admission *Admission) map[string]string {
-			return map[string]string{SnapshotSerialNumber: admission.Device.Spec.Identity.Serial}
+			extra := map[string]string{SnapshotSerialNumber: admission.Device.Spec.Identity.Serial}
+			// The Redfish System discovery read with the recorded UUID, as
+			// power records it, so a site needs no enrollment to find it.
+			if system := discoveredSystem(admission.Device); system != nil && system.ID != "" {
+				extra[SnapshotSystemID] = system.ID
+			}
+			return extra
 		},
 		Reasons: []Reason{
 			{Name: ReasonPlanNotQualified, RaisedBy: RaisedByCoordinator},
