@@ -1,6 +1,6 @@
 import { ChartContainer, ChartTooltip, type ChartConfig } from '@datum-cloud/datum-ui/chart';
 import { useState } from 'react';
-import { CartesianGrid, Line, LineChart, XAxis, YAxis, useXAxisInverseScale } from 'recharts';
+import { Area, AreaChart, ReferenceLine, XAxis, YAxis, useXAxisInverseScale } from 'recharts';
 import { formatRate, type TrafficMinutes, type TrafficSample } from '../lib/network-traffic';
 
 type Samples = TrafficSample[];
@@ -36,13 +36,21 @@ function IntervalTooltip({ samples, pointerX }: { samples: Samples; pointerX: nu
     RX {formatRate(sample.rx)} · TX {formatRate(sample.tx)}</div>;
 }
 
+/** The scale's edge: a round rate at least a third above the peak, so the corner labels never cover data. */
+export function trafficScale(peak: number) {
+  const floor = Math.max(1, peak) * 1.35;
+  const base = 10 ** Math.floor(Math.log10(floor));
+  return [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find(step => step * base >= floor)! * base;
+}
+
 // Receive is drawn above zero and transmit below it, mirrored on one scale.
-// The axis names each direction, so there is no separate key.
+// The corner labels name each direction and its scale, inside the plot so the
+// chart keeps the full card width on a phone.
 export function PortHistory({ samples, now, minutes = 10 }: { samples: Samples; now: number; minutes?: TrafficMinutes }) {
   const [pointerX, setPointerX] = useState<number | null>(null);
   const label = minutes >= 60 ? `${minutes / 60} h` : `${minutes} min`;
   if (!samples.length) return <p>Traffic history · No traffic in the last {label}</p>;
-  const limit = Math.max(1, ...samples.flatMap(sample => [sample.rx, sample.tx]));
+  const limit = trafficScale(Math.max(...samples.flatMap(sample => [sample.rx, sample.tx])));
   const points = trafficPoints(samples);
   const start = now - minutes * 60;
   const middle = (start + now) / 2;
@@ -51,21 +59,23 @@ export function PortHistory({ samples, now, minutes = 10 }: { samples: Samples; 
       aria-label={`Traffic interval rates, last ${minutes} minutes. RX above zero, TX below. Scale: ${formatRate(limit)} each way.`}
       onPointerMove={event => setPointerX(event.clientX - event.currentTarget.getBoundingClientRect().left)}
       onPointerLeave={() => setPointerX(null)}>
-      <LineChart data={points} accessibilityLayer={false} margin={{ top: 10, right: 14, bottom: 0, left: 0 }}>
-        <CartesianGrid vertical={false} stroke="var(--border)" />
-        <XAxis dataKey="time" type="number" scale="linear" domain={[start, now]} ticks={[start, middle, now]}
-          interval="preserveStartEnd" tickFormatter={time => time === start ? `${label} ago` : time === now ? 'Now' : `${minutes / 2} min ago`}
-          tick={{ fill: 'var(--muted-foreground)', fontSize: 11 }} tickLine={false} axisLine={false} />
-        <YAxis type="number" domain={[-limit, limit]} ticks={[-limit, 0, limit]} width={88}
-          tickFormatter={rate => rate ? `${rate > 0 ? 'RX' : 'TX'} ${formatRate(Math.abs(rate))}` : '0'}
-          tick={{ fill: 'var(--muted-foreground)', fontSize: 11 }} tickLine={false} axisLine={false} />
+      <AreaChart data={points} accessibilityLayer={false} margin={{ top: 4, right: 0, bottom: 0, left: 0 }}>
+        <XAxis dataKey="time" type="number" scale="linear" domain={[start, now]} ticks={[start, middle, now]} interval={0} height={30}
+          tickLine={false} axisLine={false} tick={({ x, y, index, payload }) =>
+            <text x={x} y={y} dy={12} fontSize={11} fill="var(--muted-foreground)" textAnchor={(['start', 'middle', 'end'] as const)[index]}>
+              {payload.value === start ? `${label} ago` : payload.value === now ? 'Now' : `${minutes / 2} min ago`}
+            </text>} />
+        <YAxis hide type="number" domain={[-limit, limit]} ticks={[-limit, 0, limit]} />
+        {[-limit, 0, limit].map(rate => <ReferenceLine key={rate} y={rate} stroke="var(--border)" />)}
         <ChartTooltip cursor={false} isAnimationActive={false} filterNull={false}
           content={<IntervalTooltip samples={samples} pointerX={pointerX} />} />
-        <Line dataKey="rx" type="stepAfter" connectNulls={false} dot={false} activeDot={false}
-          stroke="var(--color-rx)" strokeWidth={2} isAnimationActive={false} />
-        <Line dataKey={point => point.tx === null ? null : -point.tx} name="tx" type="stepAfter" connectNulls={false} dot={false} activeDot={false}
-          stroke="var(--color-tx)" strokeWidth={2} isAnimationActive={false} />
-      </LineChart>
+        <Area dataKey="rx" type="stepAfter" connectNulls={false} dot={false} activeDot={false}
+          stroke="var(--color-rx)" strokeWidth={2} fill="var(--color-rx)" fillOpacity={0.2} isAnimationActive={false} />
+        <Area dataKey={point => point.tx === null ? null : -point.tx} name="tx" type="stepAfter" connectNulls={false} dot={false} activeDot={false}
+          stroke="var(--color-tx)" strokeWidth={2} fill="var(--color-tx)" fillOpacity={0.2} isAnimationActive={false} />
+      </AreaChart>
     </ChartContainer>
+    <span aria-hidden="true" className="inventory-traffic-scale">RX {formatRate(limit)}</span>
+    <span aria-hidden="true" className="inventory-traffic-scale">TX {formatRate(limit)}</span>
   </figure>;
 }

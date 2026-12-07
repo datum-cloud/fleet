@@ -113,11 +113,11 @@ it('shows store rates on the matched components, their port cards and the device
     expect(first.query).toContain('rate(fleet_network_receive_bytes_total{resource_namespace="default",resource_name="leaf-01"}[3m]) * 8');
     expect(first.query).toContain('rate(fleet_network_transmit_bytes_total{resource_namespace="default",resource_name="leaf-01"}[3m]) * 8');
     const overview = within(screen.getByRole('region', { name: 'Device network traffic' }));
-    expect(overview.getByRole('img', { name: /^Traffic interval rates, last 60 minutes.*Scale: 10 b\/s each way/ })).toBeInTheDocument();
+    expect(overview.getByRole('img', { name: /^Traffic interval rates, last 60 minutes.*Scale: 15 b\/s each way/ })).toBeInTheDocument();
     const measuredPort = tile(/^Ethernet1\/1:/i);
     fireEvent.click(measuredPort);
     expect(within(card()).getByText(/RX 8 b\/s · TX 0 b\/s/)).toBeInTheDocument();
-    expect(within(card()).getByRole('img', { name: /^Traffic interval rates, last 60 minutes.*Scale: 8 b\/s each way/ })).toBeInTheDocument();
+    expect(within(card()).getByRole('img', { name: /^Traffic interval rates, last 60 minutes.*Scale: 15 b\/s each way/ })).toBeInTheDocument();
     fireEvent.keyDown(measuredPort, { key: 'Escape' });
     fireEvent.click(tile(/^Ethernet1\/2:/i));
     expect(within(card()).getByText('Traffic history · No traffic in the last 1 h')).toBeInTheDocument();
@@ -133,11 +133,11 @@ it('shows store rates on the matched components, their port cards and the device
     const picker = overview.getByRole('combobox', { name: 'Time range' });
     expect(picker).toHaveTextContent('1 hour');
     chooseValue(picker, '120');
-    expect(await overview.findByRole('img', { name: /^Traffic interval rates, last 120 minutes.*Scale: 82 b\/s each way/ })).toBeInTheDocument();
+    expect(await overview.findByRole('img', { name: /^Traffic interval rates, last 120 minutes.*Scale: 150 b\/s each way/ })).toBeInTheDocument();
     expect(fetchMetrics).toHaveBeenCalledTimes(2);
     const second = request(fetchMetrics.mock.calls[1]);
     expect(second.timeRange.end - second.timeRange.start).toBe(7200);
-    expect(within(card()).getByRole('img', { name: /^Traffic interval rates, last 120 minutes.*Scale: 80 b\/s each way/ })).toBeInTheDocument();
+    expect(within(card()).getByRole('img', { name: /^Traffic interval rates, last 120 minutes.*Scale: 150 b\/s each way/ })).toBeInTheDocument();
   } finally { client.clear(); vi.unstubAllGlobals(); }
 });
 const cells = (row: HTMLElement) => within(row).getAllByRole('cell');
