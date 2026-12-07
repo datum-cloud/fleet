@@ -927,11 +927,14 @@ person.
   evidence or on a site failure, may have left the server booted into
   burn-in, so `Prepared` is `False` with reason `CommissioningFailed` until a
   newer commissioning passes. A request refused at admission sent nothing
-  and changes nothing. Neither does one a site refuses before it reads a
-  credential, with `UnsupportedKind` because it runs no worker for the kind
-  or `BurnInMethodRemoved` because the worker no longer runs the method. A failed installation leaves the server held by its
-  allocation, and a failed wipe leaves it held by the release with the
-  cleaning gate open, so neither is offered.
+  and changes nothing. Neither does an admitted commissioning a site ends
+  as `UnsupportedKind` with no evidence: the site reports that it runs no
+  worker for the kind, and the rule rests on that report, as a passed
+  result rests on the site's evidence. Every other admitted failure counts,
+  and so does an `UnsupportedKind` that carries evidence. A failed
+  installation leaves the server held by its allocation, and a failed wipe
+  leaves it held by the release with the cleaning gate open, so neither is
+  offered.
   `TestAFailedCommissioningTakesTheServerOutOfThePool` covers it.
 - **An allocation that held a server keeps it out of the pool.** The
   allocator and the custody claim both refuse a Device that an `Active` or

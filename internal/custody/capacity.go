@@ -191,23 +191,26 @@ type DeviceIncarnation struct {
 	UID  string
 }
 
-// nothingSent lists the reasons a site ends an admitted operation with
-// before it reads a credential or connects to the server: it runs no worker
-// for the kind, or the worker no longer runs the plan's burn-in method. Any
-// other failure may have reached the server.
-var nothingSent = map[string]bool{ReasonUnsupportedKind: true, ReasonBurnInMethodRemoved: true}
+// unrun reports an admitted commissioning a site ended as UnsupportedKind
+// with no evidence: the site says it runs no worker for the kind, so it did
+// no work on the server. The rule rests on the site's own report, as a
+// passed result does. Any other admitted failure, and one that carries
+// evidence, may have changed the server.
+func unrun(status *ops.OperationStatus) bool {
+	return status.Reason == ReasonUnsupportedKind && (status.Evidence == nil || len(status.Evidence.Raw) == 0)
+}
 
 // LatestFinished returns, for each Device incarnation, the commissioning
 // that finished last: one that Succeeded, or one that ended Failed after it
 // was admitted, whose effects may have run. A refusal at admission sent
-// nothing and is ignored, as are a site's nothingSent refusals, diagnostics
-// and cancelled operations. Ties break on the higher fence, then the name,
-// so every reader picks the same one.
+// nothing and is ignored, as are a commissioning no site worker ran,
+// diagnostics and cancelled operations. Ties break on the higher fence,
+// then the name, so every reader picks the same one.
 func LatestFinished(operations []ops.Operation) map[DeviceIncarnation]ops.Operation {
 	out := map[DeviceIncarnation]ops.Operation{}
 	for _, operation := range operations {
 		status := operation.OperationStatus()
-		admittedFailure := status.Phase == ops.PhaseFailed && (status.Admission != nil || status.AdmittedAt != nil) && !nothingSent[status.Reason]
+		admittedFailure := status.Phase == ops.PhaseFailed && (status.Admission != nil || status.AdmittedAt != nil) && !unrun(status)
 		if (status.Phase != ops.PhaseSucceeded && !admittedFailure) || status.FinishedAt == nil || diagnosticOnly(operation) {
 			continue
 		}

@@ -446,11 +446,23 @@ func TestCommissioning(t *testing.T) {
 		}
 	})
 
-	// A site that runs no commissioning worker, or one whose worker no
-	// longer runs the plan's method, refuses an admitted commissioning
-	// without sending anything. Custody is released, and the earlier pass
-	// stays the Device's latest commissioning.
-	t.Run("a site refusal that sent nothing releases custody and keeps the earlier pass", func(t *testing.T) {
+	t.Run("a commissioning of a Device that shares its BMC key is refused", func(t *testing.T) {
+		e, device := next(t, "shared-key")
+		plan := e.plan("shared-key-plan", "shared-key", planAuthor)
+		fence := e.custody(device.Name).Spec.Fence
+		e.device(device.Name+"-twin", uid(799), e.custodyKey(device))
+		shared := e.commission(device, plan, plan.Spec.Content)
+		e.settle(device.Name)
+		e.requirePhase(shared, ops.PhaseFailed, ReasonSharedPublicKey)
+		e.requireUntouched(device.Name, fence)
+	})
+
+	// A site that runs no commissioning worker ends an admitted
+	// commissioning as UnsupportedKind: custody is released and the earlier
+	// pass stays the Device's latest commissioning. One it ends for the
+	// removed method releases custody too, but becomes the latest, because
+	// an earlier site build may have started it.
+	t.Run("a site refusal releases custody and only an unrun one keeps the earlier pass", func(t *testing.T) {
 		e, device := next(t, "nothing-sent")
 		plan := e.plan("nothing-sent-plan", "nothing-sent", planAuthor)
 		passed := e.commission(device, plan, plan.Spec.Content)
@@ -461,7 +473,11 @@ func TestCommissioning(t *testing.T) {
 		}
 		e.settle(device.Name)
 		e.requirePhase(passed, ops.PhaseSucceeded, "")
-		for _, reason := range []string{ReasonUnsupportedKind, ReasonBurnInMethodRemoved} {
+		for _, test := range []struct {
+			reason string
+			unrun  bool
+		}{{ReasonUnsupportedKind, true}, {ReasonBurnInMethodRemoved, false}} {
+			reason := test.reason
 			e.clock.Advance(time.Minute)
 			e.discover(device, e.custodyKey(device), e.clock.Now())
 			refused := e.commission(device, plan, plan.Spec.Content)
@@ -489,8 +505,12 @@ func TestCommissioning(t *testing.T) {
 				}
 			}
 			latest := LatestFinished(operations)[DeviceIncarnation{Name: device.Name, UID: string(device.UID)}]
-			if latest == nil || latest.GetName() != passed.Name {
-				t.Fatalf("%s: latest commissioning = %v, want the pass %s", reason, latest, passed.Name)
+			want := refused.Name
+			if test.unrun {
+				want = passed.Name
+			}
+			if latest == nil || latest.GetName() != want {
+				t.Fatalf("%s: latest commissioning = %v, want %s", reason, latest, want)
 			}
 		}
 	})

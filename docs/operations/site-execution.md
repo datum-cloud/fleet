@@ -233,13 +233,20 @@ move a cell to this release, remove:
 
 Upgrade an environment-maintained Deployment in this order:
 
-1. Remove the two arguments, their volumes and their mounts from the
-   manifest. The old image starts without them and serves no Device until
-   the next step, because it has no enrollment.
-2. Move the image to this release.
+1. Wait until no `RunningHostSSH` commissioning is in flight at the cell.
+   One caught mid-run by the upgrade ends `Failed` with reason
+   `BurnInMethodRemoved`, and the server then needs a new passing
+   commissioning before it is `Prepared` again.
+2. Remove the two arguments, their volumes and their mounts from the
+   manifest. An earlier build of this integration branch starts without
+   them and serves every Device on its snapshot target. It loses the
+   enrolled gateway routes and commissions no running host.
+3. Move the image to this release.
 
 The other order does not work: the new image started from the old manifest
-exits and names the flag.
+exits and names the flag. These steps concern only builds of this
+integration branch from before this change. `main` never had the enrollment
+or the flags.
 
 A BMC that was reached through an enrolled `bmc.gateway` is now reached
 through the site's one [proxy](#reaching-bmcs), or directly. Check that
@@ -322,10 +329,15 @@ release. Until then:
   message. Nothing is delivered and custody does not change.
 - A hardware site that is still delivered a commissioning refuses it with
   `UnsupportedKind` before it reads a credential.
-- A commissioning a site refuses this way, with `UnsupportedKind` or
-  `BurnInMethodRemoved`, sent nothing to the server. Custody is released,
-  and the refusal does not become the Device's latest commissioning, so a
-  server that was `Prepared` stays `Prepared`.
+- A commissioning a hardware site ends as `UnsupportedKind`, with no
+  evidence, releases custody and does not become the Device's latest
+  commissioning, so a server that was `Prepared` stays `Prepared`. The rule
+  rests on the site's own report that no worker ran.
+- A `RunningHostSSH` commissioning that was already admitted when the site
+  moved to this release ends `Failed` with reason `BurnInMethodRemoved`. An
+  earlier build may have started it, so it does become the latest
+  commissioning and the server leaves the pool until a commissioning
+  passes.
 - A plan stored under `RunningHostSSH` stays stored, and stays the current
   plan of the Device it targets. A Device whose latest commissioning passed
   under it keeps that evidence, and its `MachineCapacity` stays `Prepared`

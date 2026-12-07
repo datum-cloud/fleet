@@ -61,10 +61,11 @@ func TestRunningHostEvidencePinsPlanIncarnationWithoutApprovalObject(t *testing.
 }
 
 // A Prepared server stays Prepared after a later commissioning was admitted
-// and then refused by a site that sent nothing to it: a hardware site, which
-// runs no commissioning worker, or a site that no longer runs the plan's
-// method. A later failure that may have reached the server still removes it.
-func TestASiteRefusalThatSentNothingLeavesAServerPrepared(t *testing.T) {
+// and a site reported, with no evidence, that it runs no worker for it, as
+// a hardware site does. Every other admitted failure removes it, including
+// one an upgraded site ends for the removed method, which an earlier build
+// may have started, and an UnsupportedKind that carries evidence.
+func TestACommissioningNoWorkerRanLeavesAServerPrepared(t *testing.T) {
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{inventory.AddToScheme, ops.AddToScheme, metal.AddToScheme} {
 		if err := add(scheme); err != nil {
@@ -102,7 +103,8 @@ func TestASiteRefusalThatSentNothingLeavesAServerPrepared(t *testing.T) {
 		want  string
 	}{
 		"a hardware site runs no commissioning": {finished("refused", ops.PhaseFailed, custody.ReasonUnsupportedKind, "", now.Add(time.Hour), nil), "Commissioned"},
-		"the site no longer runs the method":    {finished("refused", ops.PhaseFailed, custody.ReasonBurnInMethodRemoved, ops.RunningHostSSH, now.Add(time.Hour), nil), "Commissioned"},
+		"the site no longer runs the method":    {finished("refused", ops.PhaseFailed, custody.ReasonBurnInMethodRemoved, ops.RunningHostSSH, now.Add(time.Hour), nil), "CommissioningFailed"},
+		"no worker, but evidence":               {finished("refused", ops.PhaseFailed, custody.ReasonUnsupportedKind, "", now.Add(time.Hour), &ops.CommissioningEvidence{Steps: []ops.StepEvidence{{Name: "power-off"}}}), "CommissioningFailed"},
 		"a step failed":                         {finished("refused", ops.PhaseFailed, custody.ReasonStepFailed, "", now.Add(time.Hour), nil), "CommissioningFailed"},
 	} {
 		reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(device, plan, approval, passed.DeepCopyObject().(*ops.DeviceCommissioning), test.later).Build()
