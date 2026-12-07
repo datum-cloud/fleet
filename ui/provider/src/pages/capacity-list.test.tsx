@@ -2213,11 +2213,29 @@ describe('CapacityList names', () => {
     fireEvent.change(search, { target: { value: 'Example Org / E' } });
     fireEvent.click(screen.getAllByRole('button', { name: 'Clear filters' })[0]);
     await waitFor(() => expect(host.query()).toBeNull());
-    expect(search).toHaveValue('');
+    // Clear remounts the search box, so read it again.
+    expect(screen.getByRole('searchbox', { name: 'Search servers' })).toHaveValue('');
     // The keystroke typed before Clear does not come back after the pause.
     await new Promise((resolve) => setTimeout(resolve, SEARCH_DELAY_MS + 50));
     expect(host.query()).toBeNull();
-    expect(search).toHaveValue('');
+    expect(screen.getByRole('searchbox', { name: 'Search servers' })).toHaveValue('');
+  });
+
+  it('drops unapplied search text when Clear filters runs before the pause', async () => {
+    mockResult({ data: [registered, ...filler] });
+    const host = renderInHost();
+    const table = await screen.findByTestId('fleet-plugin-capacity-table');
+    await within(table).findByText('Example Org / Edge');
+    chooseValue(screen.getByRole('combobox', { name: 'Filter by state' }), 'reserved');
+    await waitFor(() => expect(new URLSearchParams(host.router.state.location.search).get('state')).toBe('reserved'));
+    // The address holds no search yet; the typed text is still waiting for the pause.
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: 'Example' } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Clear filters' })[0]);
+    await waitFor(() => expect(host.router.state.location.search).toBe(''));
+    expect(screen.getByRole('searchbox', { name: 'Search servers' })).toHaveValue('');
+    await new Promise((resolve) => setTimeout(resolve, SEARCH_DELAY_MS + 50));
+    expect(host.query()).toBeNull();
+    expect(screen.getByRole('searchbox', { name: 'Search servers' })).toHaveValue('');
   });
 
   it('confirms deletion by the label and deletes by resource name', async () => {

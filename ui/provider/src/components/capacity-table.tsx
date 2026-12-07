@@ -310,6 +310,17 @@ export function filterCapacities(rows: CapacityTableRow[], filters: CapacityFilt
   );
 }
 
+/** The search box: it keeps its own text and applies it after a typing pause, or at once on Enter. */
+function ServerSearch({ search, onSearch }: { search: string; onSearch: (value: string) => void }) {
+  const { draft, change, flush } = useSearchDraft(search, onSearch);
+  return (
+    <Label className="inventory-search fleet-capacity-search">
+      <Search size={18} aria-hidden="true" />
+      <Input type="search" aria-label="Search servers" placeholder="Search servers…" value={draft} onChange={(event) => change(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') flush(); }} />
+    </Label>
+  );
+}
+
 /**
  * Search and the project, pool and state filters in one row. Choices list
  * only what the rows hold; projects read by their labels.
@@ -320,6 +331,7 @@ export function CapacityToolbar({
   projectLabel,
   onChange,
   onClear,
+  searchKey,
 }: {
   rows: CapacityTableRow[];
   filters: CapacityFilters;
@@ -327,22 +339,18 @@ export function CapacityToolbar({
   onChange: (next: Partial<CapacityFilters>) => void;
   /** Clears every filter; shown only while one applies. */
   onClear?: () => void;
+  /** Changing it remounts the search box, dropping text not yet applied (Clear filters). */
+  searchKey?: number;
 }) {
   const projects = [...new Set(rows.flatMap((row) => [row.reservedFor, row.machineProject]).filter((p): p is string => !!p))]
     .map((value) => ({ value, label: projectLabel(value), hint: projectLabel(value) === value ? undefined : value }))
     .sort((a, b) => a.label.localeCompare(b.label));
   const pools = [...new Set(rows.map((row) => row.pool).filter((p): p is string => !!p))].sort().map((value) => ({ value, label: value }));
   const present = new Set(rows.map((row) => row.state.key));
-  // The box keeps its own text and applies it after a typing pause: the
-  // filters live in the address, and in the host each change is a navigation.
-  const search = useSearchDraft(filters.search, (value) => onChange({ search: value }));
   const states = CAPACITY_STATE_ORDER.filter((key) => present.has(key) || key === filters.state).map((value) => ({ value, label: CAPACITY_STATE_LABEL[value] }));
   return (
     <div className="inventory-toolbar fleet-capacity-toolbar" data-testid="fleet-plugin-capacity-filter">
-      <Label className="inventory-search fleet-capacity-search">
-        <Search size={18} aria-hidden="true" />
-        <Input type="search" aria-label="Search servers" placeholder="Search servers…" value={search.draft} onChange={(event) => search.change(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') search.flush(); }} />
-      </Label>
+      <ServerSearch key={searchKey} search={filters.search} onSearch={(search) => onChange({ search })} />
       <FieldSelect aria-label="Filter by project" value={filters.project} onValueChange={(project) => onChange({ project })} none="All projects" options={projects} />
       <FieldSelect aria-label="Filter by pool" value={filters.pool} onValueChange={(pool) => onChange({ pool })} none="All pools" options={pools} />
       <FieldSelect aria-label="Filter by state" value={filters.state} onValueChange={(state) => onChange({ state })} none="All states" options={states} />

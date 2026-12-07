@@ -31,7 +31,8 @@ Machine reads **In use**; API phase names stay in popovers.
   first column headed Server. Search and project, pool
   and state filters are held in the URL as `q`,
   `project`, `pool`, `state` and `namespace`. The search box keeps its own
-  text and writes `q` once typing pauses (see "Search boxes" below). Each row shows one state
+  text and writes `q` once typing pauses (see "Search boxes" below). Each
+  row shows one state
   (Available, No Location, Reserved, Allocating, In use, Releasing, Busy,
   Disabled, Retired, Not ready, Unhealthy or Unknown) derived from its `Prepared`,
   `Healthy` and `Available` conditions and the phase of the MachineAllocation
@@ -625,8 +626,9 @@ navigates on every keystroke, therefore drops characters while a navigation is
 pending and sends a host request for each keystroke. `useSearchDraft`
 (`src/lib/use-search-draft.ts`) holds the shared behavior. When the URL catches
 up with a value the box applied, the box keeps any characters typed since. When
-something else changes `q`, such as Clear filters, the box takes the new value
-and drops its pending write. The data-table searches on Machines, Profiles,
+something else changes `q`, the box takes the new value and drops its pending
+write. Clear filters also remounts the search box, so text typed but not yet
+applied cannot come back after the pause. The data-table searches on Machines, Profiles,
 Offerings and Assignments keep their state inside datum-ui's table and never
 touch the URL.
 

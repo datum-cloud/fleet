@@ -61,6 +61,8 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   const telemetry = useTelemetry();
   const inventory = redactInventory(source, readIssues);
   const [params, setParams] = useSearchParams();
+  // Clear remounts the search box, so it drops any text not yet applied.
+  const [clears, setClears] = useState(0);
   const { pathname } = useLocation();
   const search = params.get('q') ?? '';
   const locationFilter = params.get('location') ?? '';
@@ -205,7 +207,7 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
         slotKey(left.record.metadata.namespace, left.record.metadata.name).localeCompare(slotKey(right.record.metadata.namespace, right.record.metadata.name));
     });
   const filtered = !!(search.trim() || locationFilter || modelFilter || (section.kind === 'Device' && capacityApplies));
-  const clearFilters = () => setParams(previous => { const next = new URLSearchParams(previous); for (const key of FILTER_KEYS) next.delete(key); return next; }, { replace: true });
+  const clearFilters = () => { setClears(count => count + 1); setParams(previous => { const next = new URLSearchParams(previous); for (const key of FILTER_KEYS) next.delete(key); return next; }, { replace: true }); };
   // A reason every listed row shares (data no record has yet) is not a per-row signal: it stays in the
   // row tooltip, but only rows with a reason of their own, or a disagreement, carry the colour edge.
   // Taken over every Device the tab lists, not only the filtered ones, so a filter cannot change a row's colour.
@@ -330,7 +332,7 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
           ) : (
             <>
               <InventoryDirectoryHeading section={section} />
-              <InventoryToolbar key={section.kind} section={section} search={search} onSearch={value => setFilter('q', value)} location={locationFilter} onLocation={inventory.issues?.Facility ? undefined : setLocationFilter} facilities={inventory.physical.filter(record => record.kind === 'Facility').map(record => ({ value: slotKey(record.metadata.namespace, record.metadata.name), label: record.spec.displayName || record.metadata.name }))} model={modelFilter} onModel={setModelFilter} models={filterOptions} capacity={capacityFilter} onCapacity={setCapacityFilter} capacities={USAGE_FILTERS} capacityBlocked={capacityBlocked} onClear={clearFilters} onRetry={onRetry} management={management} />
+              <InventoryToolbar key={section.kind} searchKey={clears} section={section} search={search} onSearch={value => setFilter('q', value)} location={locationFilter} onLocation={inventory.issues?.Facility ? undefined : setLocationFilter} facilities={inventory.physical.filter(record => record.kind === 'Facility').map(record => ({ value: slotKey(record.metadata.namespace, record.metadata.name), label: record.spec.displayName || record.metadata.name }))} model={modelFilter} onModel={setModelFilter} models={filterOptions} capacity={capacityFilter} onCapacity={setCapacityFilter} capacities={USAGE_FILTERS} capacityBlocked={capacityBlocked} onClear={clearFilters} onRetry={onRetry} management={management} />
               {matching.length ? (
                 <InventoryListTable key={`table-${section.kind}`} label={section.title} rows={matching} total={records.length} columns={listColumns} resource={section.title.toLowerCase()}
                   rowKey={entry => slotKey(entry.record.metadata.namespace, entry.record.metadata.name)}

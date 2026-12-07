@@ -44,8 +44,10 @@ function SearchField({ section, search, onSearch }: { section: Section; search: 
  * switcher laid over its left end (by the page frame), a borderless search,
  * one Filter popover for facility and model, then Refresh and Create.
  */
-export function InventoryToolbar({ section, search = '', onSearch, location = '', onLocation, facilities = [], model = '', onModel, models = [], capacity = '', onCapacity, capacities = [], capacityBlocked, onClear, onRetry, management }: {
+export function InventoryToolbar({ section, search = '', onSearch, searchKey, location = '', onLocation, facilities = [], model = '', onModel, models = [], capacity = '', onCapacity, capacities = [], capacityBlocked, onClear, onRetry, management }: {
   section: Section; search?: string; onSearch?: (value: string) => void;
+  /** Changing it remounts the search box, dropping text not yet applied (Clear filters). */
+  searchKey?: number;
   location?: string; onLocation?: (value: string) => void; facilities?: { value: string; label: string }[];
   model?: string; onModel?: (value: string) => void; models?: string[];
   /** Devices only: servers by capacity state. */
@@ -60,7 +62,7 @@ export function InventoryToolbar({ section, search = '', onSearch, location = ''
   const hasCapacity = section.kind === 'Device';
   const active = [hasLocation && location, hasModel && model, hasCapacity && !capacityBlocked && capacity].filter(Boolean).length;
   return <div className="inventory-toolbar">
-    <SearchField section={section} search={search} onSearch={onSearch} />
+    <SearchField key={searchKey} section={section} search={search} onSearch={onSearch} />
     {(hasLocation || hasModel) && <Popover>
       <PopoverTrigger asChild>
         <Button type="secondary" theme="borderless" size="small" htmlType="button" disabled={!onLocation && !onModel} aria-label={active ? `Filter, ${active} active` : 'Filter'} icon={<SlidersHorizontal size={16} aria-hidden="true" />}>
