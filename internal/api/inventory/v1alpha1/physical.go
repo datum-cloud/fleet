@@ -109,11 +109,18 @@ type ServiceAssociation struct {
 	ComponentID string            `json:"componentID"`
 }
 
+// CableEndpoint is one end of one cable lane: a physical component position.
+// BreakoutLane, 1 to 8, says which strand of a breakout cable lands here; the
+// widest pluggable cages carry eight electrical lanes. It describes the cable,
+// not the port's configuration, so it stays correct when the port is
+// reconfigured. Unset means the cable occupies the whole position. Two ends on
+// one position conflict unless both name different breakout lanes.
 type CableEndpoint struct {
 	DeviceRef    *LocalReference `json:"deviceRef,omitempty"`
 	PowerFeedRef *LocalReference `json:"powerFeedRef,omitempty"`
 	ComponentID  string          `json:"componentID"`
 	Position     int32           `json:"position"`
+	BreakoutLane *int32          `json:"breakoutLane,omitempty"`
 }
 
 type CableLane struct {
