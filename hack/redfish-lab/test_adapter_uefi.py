@@ -249,12 +249,25 @@ class UEFITest(unittest.TestCase):
         self.assertEqual(root.find('os/type').get('machine'), 'q35')
         self.assertEqual(root.find('os/loader').text, adapter.OVMF_CODE)
         self.assertIsNone(root.find('os/boot'))
-        self.assertIsNone(root.find('devices/serial'))
+        self.assertEqual(root.find('devices/serial/source').get('path'), target['console'])
         self.assertEqual(root.find('devices/interface/model').get('type'), 'virtio')
         self.assertNotIn('bootindex', xml)
         network = adapter.network_xml(self.targets, '10.96.0.80', 'static')
         self.assertIn("<host mac='52:54:00:77:01:0b' ip='192.168.77.11'/>", network)
         self.assertNotIn('bootp', network)
+        self.assertIn("<dns enable='no'/>", network)
+        with_dns = ElementTree.fromstring(adapter.network_xml(self.targets, '10.96.0.80', 'static', dns='10.96.0.10'))
+        self.assertEqual(with_dns.find('dns').get('enable'), None)
+        self.assertEqual(with_dns.find('dns/forwarder').get('addr'), '10.96.0.10')
+        with self.assertRaises(ValueError):
+            adapter.network_xml(self.targets, '10.96.0.80', 'static', dns="10.96.0.10'/><x a='")
+        resolv = WORK / 'resolv.conf'
+        resolv.write_text('search fleet-site.svc.cluster.local\nnameserver 10.96.0.10\noptions ndots:5\n')
+        saved, adapter.TARGET_DNS = adapter.TARGET_DNS, 'pod'
+        try:
+            self.assertEqual(adapter.target_dns(str(resolv)), '10.96.0.10')
+        finally:
+            adapter.TARGET_DNS = saved
 
 
 def raw_device_addresses(test, xml):

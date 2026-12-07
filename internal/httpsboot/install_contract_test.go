@@ -59,7 +59,7 @@ func renderedConfig(t *testing.T) InstallConfig {
 
 func openRequest(t *testing.T) OpenRequest {
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
-	return OpenRequest{Device: "default/server-example", Operation: contractOp, Fence: 7, Source: contractSource, MACs: []string{"02:00:00:00:00:01", "02:00:00:00:00:02"},
+	return OpenRequest{Device: "default/server-example", Operation: contractOp, Fence: 7, MACs: []string{"02:00:00:00:00:01", "02:00:00:00:00:02"},
 		InstallerDigest: contractDigest, FetchExpires: now.Add(InstallFetchWindow), ReportExpires: now.Add(time.Hour), Config: renderedConfig(t)}
 }
 
@@ -87,6 +87,23 @@ func TestRoutesRoundTrip(t *testing.T) {
 			t.Fatalf("window path %s round trip failed", file)
 		}
 	}
+	if got, ok := ParseBootSecretPath(BootSecretPath(contractCap)); !ok || got != contractCap {
+		t.Fatal("boot secret path round trip failed")
+	}
+	if BootSecretPath(contractCap) != "/boot/v1/b/"+contractCap+"/ipxe.efi" {
+		t.Fatalf("boot secret path = %s", BootSecretPath(contractCap))
+	}
+	if strings.Contains(RedactedBootSecretPath, contractCap) || !strings.HasPrefix(RedactedBootSecretPath, BootSecretPrefix) || !strings.HasSuffix(RedactedBootSecretPath, "/"+BootSecretLoader) {
+		t.Fatalf("redacted boot secret path = %s", RedactedBootSecretPath)
+	}
+	for _, path := range []string{
+		BootSecretPrefix + contractCap, BootSecretPrefix + contractCap + "/", BootSecretPath(contractCap) + "/x", BootSecretPath(contractCap[:63]), BootSecretPath(contractCap + "0"),
+		BootSecretPath(strings.ToUpper(contractCap)), BootSecretPrefix + contractCap + "/vmlinuz", BootSecretPrefix + "/ipxe.efi", RedactedBootSecretPath, LoaderPath, WindowPath(contractCap, WindowKernel),
+	} {
+		if _, ok := ParseBootSecretPath(path); ok {
+			t.Errorf("%s parsed as a window loader route", path)
+		}
+	}
 	key := WindowKey(contractOp)
 	if got, ok := ParseReportPath(ReportPath(key)); !ok || got != key {
 		t.Fatal("report path round trip failed")
@@ -100,7 +117,7 @@ func TestRoutesRoundTrip(t *testing.T) {
 	for _, path := range []string{
 		"/boot/v1/next/02:00:00:00:00:0a", "/boot/v1/next/02-00-00-00-00-0A", "/boot/v1/next/",
 		WindowPath(strings.Repeat("C", 64), WindowConfig), WindowPath(contractCap, "other"), WindowPath(contractCap[:63], WindowConfig), WindowPath(contractCap, WindowConfig) + "/x",
-		ReportPath("short"), ReportPath(key + "/x"), EvidenceWindowPath(key) + "/open", EvidenceWindowPath(strings.ToUpper(key)),
+		ReportPath("short"), ReportPath(key + "/x"), EvidenceWindowPath(key) + "/open", EvidenceWindowPath(strings.ToUpper(key)), BootSecretPath(contractCap),
 	} {
 		_, okNext := ParseNextPath(path)
 		_, _, okWindow := ParseWindowPath(path)
@@ -265,7 +282,6 @@ func TestOpenRequestValidate(t *testing.T) {
 		"nine MACs":                  func(r *OpenRequest) { r.MACs = strings.Split(strings.Repeat("02:00:00:00:00:01,", 9), ",")[:9] },
 		"a repeated MAC":             func(r *OpenRequest) { r.MACs = []string{"02:00:00:00:00:01", "02:00:00:00:00:01"} },
 		"a hyphen MAC":               func(r *OpenRequest) { r.MACs = []string{"02-00-00-00-00-01"} },
-		"an IPv6 source":             func(r *OpenRequest) { r.Source = "2001:db8::1" },
 		"no fence":                   func(r *OpenRequest) { r.Fence = 0 },
 		"a device without namespace": func(r *OpenRequest) { r.Device = "server-example" },
 		"fetch after report":         func(r *OpenRequest) { r.FetchExpires = r.ReportExpires.Add(time.Second) },
@@ -371,14 +387,14 @@ func TestInstallReportRoundTrip(t *testing.T) {
 
 func TestWindowStatusRoundTripAndVerify(t *testing.T) {
 	report := validReport().Received(netip.MustParseAddr(contractSource), time.Date(2026, 12, 5, 13, 0, 0, 0, time.UTC))
-	status := WindowStatus{Instance: "instance-a", Operation: contractOp, Fence: 7, FetchOpen: false, ReportOpen: true, Served: Served{Script: true, Vmlinuz: true, Initrd: true, Config: true},
+	status := WindowStatus{Instance: "instance-a", Operation: contractOp, Fence: 7, BootSecretSHA256: SecretSHA256(contractCap), Source: contractSource, FetchOpen: false, ReportOpen: true, Served: Served{Script: true, Vmlinuz: true, Initrd: true, Config: true},
 		Installer: InstallerStatus{State: InstallerWritten}, Report: &report}
 	data, _ := json.Marshal(status)
 	decoded, err := DecodeWindowStatus(bytes.NewReader(data))
 	if err != nil || !reflect.DeepEqual(decoded, status) {
 		t.Fatalf("round trip = %+v %v", decoded, err)
 	}
-	for _, field := range []string{`"instance"`, `"fetchOpen"`, `"reportOpen"`, `"closed"`, `"served"`, `"script"`, `"vmlinuz"`, `"initrd"`, `"config"`, `"installer"`, `"report"`, `"duplicates"`, `"rejected"`} {
+	for _, field := range []string{`"instance"`, `"bootSecretSHA256"`, `"loader"`, `"source"`, `"fetchOpen"`, `"reportOpen"`, `"closed"`, `"served"`, `"script"`, `"vmlinuz"`, `"initrd"`, `"config"`, `"installer"`, `"report"`, `"duplicates"`, `"rejected"`} {
 		if !strings.Contains(string(data), field) {
 			t.Errorf("the status JSON has no %s", field)
 		}
@@ -386,31 +402,60 @@ func TestWindowStatusRoundTripAndVerify(t *testing.T) {
 	if _, err := DecodeWindowStatus(strings.NewReader(`{"instance":"a","operation":"b","capability":"x"}`)); err == nil {
 		t.Fatal("a status with an unknown field decoded")
 	}
+	opened, _ := json.Marshal(OpenedWindow{WindowStatus: status, BootSecret: contractCap})
+	if _, err := DecodeWindowStatus(bytes.NewReader(opened)); err == nil {
+		t.Fatal("a status carrying a boot secret decoded: only the open's answer may carry one")
+	}
+	if got, err := DecodeOpenedWindow(bytes.NewReader(opened)); err != nil || got.BootSecret != contractCap || !reflect.DeepEqual(got.WindowStatus, status) {
+		t.Fatalf("the open's answer round trip = %+v %v", got, err)
+	}
+	// A site from before boot secrets decodes the status strictly into a
+	// struct without the digest, so it refuses this endpoint's answers.
+	var legacy struct {
+		Instance   string          `json:"instance"`
+		Operation  string          `json:"operation"`
+		Fence      int64           `json:"fence"`
+		Source     string          `json:"source,omitempty"`
+		FetchOpen  bool            `json:"fetchOpen"`
+		ReportOpen bool            `json:"reportOpen"`
+		Closed     bool            `json:"closed"`
+		Served     json.RawMessage `json:"served"`
+		Installer  InstallerStatus `json:"installer"`
+		Report     *ReceivedReport `json:"report,omitempty"`
+		Duplicates int             `json:"duplicates"`
+		Rejected   int             `json:"rejected"`
+	}
+	for name, body := range map[string][]byte{"status": data, "open": opened} {
+		if err := decodeStrict(bytes.NewReader(body), MaxWindowStatusBytes, &legacy); err == nil {
+			t.Fatalf("a site without boot secrets would accept this endpoint's %s answer", name)
+		}
+	}
 	want := ReportExpectation{SystemUUID: "F4AE43D8-9887-01DF-D311-DEBF4AD6466B", RootDiskSerial: "S5XXNA0R123456", ImageDigest: contractDigest}
-	if err := status.VerifyReport(want, contractSource); err != nil {
+	if err := status.VerifyReport(want); err != nil {
 		t.Fatal(err)
 	}
-	for name, change := range map[string]func(*WindowStatus, *ReportExpectation, *string){
-		"no report":      func(s *WindowStatus, _ *ReportExpectation, _ *string) { s.Report = nil },
-		"a duplicate":    func(s *WindowStatus, _ *ReportExpectation, _ *string) { s.Duplicates = 1 },
-		"another source": func(_ *WindowStatus, _ *ReportExpectation, source *string) { *source = "192.0.2.23" },
-		"another server": func(_ *WindowStatus, w *ReportExpectation, _ *string) {
+	for name, change := range map[string]func(*WindowStatus, *ReportExpectation){
+		"no report":      func(s *WindowStatus, _ *ReportExpectation) { s.Report = nil },
+		"a duplicate":    func(s *WindowStatus, _ *ReportExpectation) { s.Duplicates = 1 },
+		"another source": func(s *WindowStatus, _ *ReportExpectation) { s.Source = "192.0.2.23" },
+		"no pin":         func(s *WindowStatus, _ *ReportExpectation) { s.Source = "" },
+		"another server": func(_ *WindowStatus, w *ReportExpectation) {
 			w.SystemUUID = "00000000-0000-0000-0000-000000000000"
 		},
-		"another disk": func(_ *WindowStatus, w *ReportExpectation, _ *string) { w.RootDiskSerial = "DECOY" },
-		"another image": func(_ *WindowStatus, w *ReportExpectation, _ *string) {
+		"another disk": func(_ *WindowStatus, w *ReportExpectation) { w.RootDiskSerial = "DECOY" },
+		"another image": func(_ *WindowStatus, w *ReportExpectation) {
 			w.ImageDigest = "sha256:" + strings.Repeat("0", 64)
 		},
-		"BIOS": func(s *WindowStatus, _ *ReportExpectation, _ *string) {
+		"BIOS": func(s *WindowStatus, _ *ReportExpectation) {
 			copied := *s.Report
 			copied.BootMode = "BIOS"
 			s.Report = &copied
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s, w, source := status, want, contractSource
-			change(&s, &w, &source)
-			if err := s.VerifyReport(w, source); err == nil {
+			s, w := status, want
+			change(&s, &w)
+			if err := s.VerifyReport(w); err == nil {
 				t.Fatal("verified")
 			}
 		})
@@ -521,13 +566,6 @@ func TestTightenedValidators(t *testing.T) {
 			}
 		})
 	}
-	request := openRequest(t)
-	for _, source := range []string{"255.255.255.255", "239.1.2.3"} {
-		request.Source = source
-		if err := request.Validate(WindowKey(contractOp)); err == nil {
-			t.Errorf("source %s accepted", source)
-		}
-	}
 }
 
 func TestSecretMatches(t *testing.T) {
@@ -562,6 +600,26 @@ func TestTokenNeverPrinted(t *testing.T) {
 		if strings.Contains(text.String(), contractToken) || strings.Contains(structured.String(), contractToken) {
 			t.Errorf("%s logs the token: %s %s", name, text.String(), structured.String())
 		}
+	}
+	bootSecret := strings.Repeat("b", 64)
+	opened := OpenedWindow{WindowStatus: WindowStatus{Instance: "instance-a", Operation: contractOp, Fence: 7, BootSecretSHA256: SecretSHA256(bootSecret)}, BootSecret: bootSecret}
+	for name, value := range map[string]any{"opened window": opened, "opened window pointer": &opened} {
+		var text, structured bytes.Buffer
+		slog.New(slog.NewTextHandler(&text, nil)).Info("window", "value", value)
+		slog.New(slog.NewJSONHandler(&structured, nil)).Info("window", "value", value)
+		printed := text.String() + structured.String()
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+			printed += fmt.Sprintf(verb, value)
+		}
+		if strings.Contains(printed, bootSecret) {
+			t.Errorf("%s prints or logs the boot secret: %s", name, printed)
+		}
+	}
+	if out := fmt.Sprintf("%+v", opened); !strings.Contains(out, "instance-a") || !strings.Contains(out, "[redacted]") {
+		t.Errorf("the redacted opened window lost its other fields: %s", out)
+	}
+	if data, _ := json.Marshal(opened); !strings.Contains(string(data), bootSecret) {
+		t.Fatal("JSON marshaling dropped the boot secret from the open's answer")
 	}
 	if out := fmt.Sprintf("%+v", config); !strings.Contains(out, config.Report.URL) || !strings.Contains(out, "[redacted]") {
 		t.Errorf("the redacted config lost its other fields: %s", out)

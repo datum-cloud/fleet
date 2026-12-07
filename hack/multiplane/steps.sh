@@ -180,6 +180,7 @@ case "$step" in
 import json,sys
 kinds=[json.loads(h["spec"]["assignmentJSON"])["operation"]["kind"] for h in json.load(sys.stdin)["items"]]
 if kinds != ["DeviceCommissioning"]: raise SystemExit("expected the one delivered commissioning, got %s" % kinds)'
+  sitectl store --device "$device" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["journal"]))' > "$state/commission-journal-entries"
   printf 'commission-settle: dispatch disabled again; only the commissioning was delivered\n'
   ;;
  await-delivery)
@@ -192,10 +193,12 @@ if kinds != ["DeviceCommissioning"]: raise SystemExit("expected the one delivere
   [[ $(wc -w <<<"$names") -eq 1 ]] || { echo 'more than one delivered assignment' >&2; exit 1; }
   printf '%s\n' "$names" > "$state/install-handoff"
   # With dispatch off the site reports the handoff and runs nothing: two
-  # report passes later it has journaled no step and published no result.
+  # report passes later it has journaled no install step and published no
+  # result. The journal holds exactly the entries it held when the
+  # commissioning settled.
   sleep 25
   [[ -z $(local_phase) ]] || { echo 'cell result existed before dispatch' >&2; exit 1; }
-  [[ $(sitectl store --device "$device" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["journal"]))') == 0 ]] || { echo 'the site journaled a step before dispatch' >&2; exit 1; }
+  [[ $(sitectl store --device "$device" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["journal"]))') == "$(cat "$state/commission-journal-entries")" ]] || { echo 'the site journaled a step before dispatch' >&2; exit 1; }
   printf 'delivery: Karmada delivered exactly one retained assignment; the site ran nothing before dispatch\n'
   ;;
  partition)

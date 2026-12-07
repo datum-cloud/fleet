@@ -164,7 +164,7 @@ and one Deployment `fleet-site` that runs `fleet-multiplane site` with
 [running host](running-host-commissioning.md) over SSH, reads its server's
 BMC over Redfish, and runs Device power operations there. When it is
 configured for it, it also runs a staff
-[HTTPS OS install](https-install.md) on Devices that opt in. Otherwise it
+[HTTPS OS install](https-install.md) on any Device it enrolls. Otherwise it
 serves no network boot and installs nothing.
 
 The published kustomize bundle carries it at `./site/hardware`, with the site
@@ -258,12 +258,9 @@ The site refuses an enrollment in which:
 - two systems of one BMC name different gateways, or only one names any;
 - any field is unknown. The site has no SSH relay for BMC connections, so an
   enrollment that still carries `relay` is refused;
-- an `httpsInstall.source` is not a canonical IPv4 address, is unspecified,
-  loopback or multicast, or is shared by two Devices.
-
-`httpsInstall` is optional. It is the Device's opt-in to the
-[HTTPS OS install](https-install.md): it names the address the server
-connects from while it installs.
+- a Device carries `httpsInstall`. The field is removed: the
+  [HTTPS OS install](https-install.md) needs no per-Device opt-in and no
+  source address.
 
 The forwarder itself, and whatever network path it uses, belong to the
 environment. This repository ships none.

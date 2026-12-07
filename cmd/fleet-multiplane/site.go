@@ -227,6 +227,10 @@ type siteOptions struct {
 	syncToken, tlsCert, tlsKey string
 	// hardwareConfig, credentialDir and sshKey configure a hardware site.
 	hardwareConfig, credentialDir, sshKey string
+	// labStoreProbe serves the lab's loopback store probe on a hardware
+	// site. It is a flag, not an environment variable, so a ConfigMap an
+	// environment loads with envFrom cannot switch it on.
+	labStoreProbe bool
 }
 
 // probeAddress is where the site process answers the lab's closed-boot
@@ -356,16 +360,15 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		runner := enrollment.Runner(store, results, options.credentialDir, options.sshKey)
 		runner.Kinds["DevicePowerOperation"] = powerwork.Power{}
 		// Staff OS installs run only at a site configured for the HTTPS
-		// install, and only on the Devices its enrollment opts in.
+		// install, on any Device it enrolls.
 		install, err := hardwareHTTPSInstall(os.Getenv)
 		if err != nil {
 			return nil, nil, err
 		}
 		if install != nil {
-			install.Sources = enrollment.HTTPSInstallSources()
 			runner.Kinds["DeviceInstallation"] = *install
 		}
-		return runner, nil, nil
+		return runner, hardwareLabProbe(options.labStoreProbe, store, results), nil
 	}
 	runner := &site.Runner{Site: options.cell, Store: store, Results: results}
 	if !redfishMode() {
@@ -470,6 +473,20 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		})
 	}
 	return runner, servers, nil
+}
+
+// hardwareLabProbe is the loopback store probe of a hardware site the
+// simulated acceptance runs against its lab BMC. It serves only with
+// --lab-store-probe, and a hardware site has no boot listener to probe.
+func hardwareLabProbe(enabled bool, store *site.Store, results *site.Results) []func() error {
+	if !enabled {
+		return nil
+	}
+	return []func() error{func() error {
+		return serveProbe(store, results, func(string, []string) (string, error) {
+			return "", errors.New("a hardware site serves no network boot")
+		})
+	}}
 }
 
 // redfishKinds are the workers a Redfish site runs. Power runs only over

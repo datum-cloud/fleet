@@ -105,12 +105,17 @@ const SimulatedDriveBytes = 2 << 30
 // Drives is what fixture discovery reports for an enrolled Device: one
 // simulated NVMe drive per enrolled disk, in order, with a serial number
 // derived from the Device and the disk. Serial numbers sort in enrollment
-// order, so the manifest names each drive as the site enrolls it.
+// order, so the manifest names each drive as the site enrolls it. A target
+// with as many DiskSerials as Disks reports those serials instead.
 func Drives(device string, target Target) *inventory.ObservedStorage {
 	out := &inventory.ObservedStorage{}
 	for i, disk := range target.Disks {
 		sum := sha256.Sum256([]byte(device + "/" + disk))
-		out.Drives = append(out.Drives, inventory.ObservedDrive{ID: disk, SerialNumber: fmt.Sprintf("SIM-%02d-%s", i, strings.ToUpper(hex.EncodeToString(sum[:6]))), Model: SimulatedModel,
+		serial := fmt.Sprintf("SIM-%02d-%s", i, strings.ToUpper(hex.EncodeToString(sum[:6])))
+		if len(target.DiskSerials) == len(target.Disks) {
+			serial = target.DiskSerials[i]
+		}
+		out.Drives = append(out.Drives, inventory.ObservedDrive{ID: disk, SerialNumber: serial, Model: SimulatedModel,
 			Firmware: "sim", Protocol: "NVMe", MediaType: "SSD", CapacityBytes: SimulatedDriveBytes})
 	}
 	return out

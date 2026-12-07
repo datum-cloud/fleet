@@ -40,6 +40,7 @@ func run() error {
 	hardwareConfig := fs.String("config-file", "", "JSON enrollment of the servers a hardware site commissions (site)")
 	credentialDir := fs.String("bmc-credential-dir", "", "directory of BMC credential files, three per Device name (site, hardware provider)")
 	sshKey := fs.String("ssh-key-file", "", "file containing the site's SSH private key (site, hardware provider)")
+	labStoreProbe := fs.Bool("lab-store-probe", false, "serve the lab's loopback store probe; simulated acceptance only (site, hardware provider)")
 	device := fs.String("device", "", "Device namespace/name whose site store state to print (store)")
 	origin := fs.String("origin", "", "boot listener origin to probe, http://IPv4:port (boot-denials; required)")
 	metricsAddress := fs.String("metrics-bind-address", ":8082", "address the site serves its metrics on; 0 disables them (site)")
@@ -167,6 +168,7 @@ func run() error {
 		leaderElection: *leaderElection, leaderElectionNamespace: *leaderElectionNamespace,
 		syncToken: *syncToken, tlsCert: *tlsCert, tlsKey: *tlsKey,
 		hardwareConfig: *hardwareConfig, credentialDir: *credentialDir, sshKey: *sshKey,
+		labStoreProbe: *labStoreProbe,
 	})
 }
 

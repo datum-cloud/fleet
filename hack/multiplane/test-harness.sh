@@ -13,6 +13,8 @@ python3 "$root"/hack/multiplane/test-resume.py "$root"
 python3 "$root"/hack/multiplane/test-cleanup.py "$root"
 python3 "$root"/hack/multiplane/test-kind-create.py "$root"
 python3 "$root"/hack/multiplane/test-snapshot.py "$root"
+python3 "$root"/hack/multiplane/test-https-install.py "$root"
+bash "$root"/hack/local-vm/test-site-runtime.sh
 python3 -m py_compile "$root"/hack/redfish-lab/*.py
 exec python3 - "$root" <<'PY'
 import json, os, pathlib, re, stat, subprocess, sys, tempfile, time

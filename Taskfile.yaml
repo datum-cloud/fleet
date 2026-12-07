@@ -40,6 +40,13 @@ tasks:
     cmds:
       - ./hack/multiplane/run.sh --redfish --virtual-media {{.CLI_ARGS}}
 
+  multiplane:https-install-acceptance:
+    desc: "The Redfish-mode HTTPS install suite: a staff DeviceInstallation installs Debian on a UEFI lab VM over HTTPS boot through a hardware-mode site, then the negatives (same exit codes). Needs an amd64 host with KVM and about 8 GiB for the VM."
+    env:
+      FLEET_MULTIPLANE_INOTIFY: '1024'
+    cmds:
+      - ./hack/multiplane/run.sh --redfish --https-install {{.CLI_ARGS}}
+
   multiplane:preflight:
     desc: Check local prerequisites and implementation readiness without creating resources.
     env:
