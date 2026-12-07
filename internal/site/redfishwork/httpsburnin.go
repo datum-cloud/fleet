@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -382,27 +381,33 @@ func (k HTTPSBurnIn) window(ctx context.Context, work *site.Work, core HTTPSInst
 	return core.openWindow(ctx, work, plan.boot.key, record, request, refused)
 }
 
-var burnInCode = regexp.MustCompile(`^[a-z-]{1,32}$`)
-
-// imageRefusals are the codes of an image that did not run, or ran in an
-// environment it could not vouch for. They say nothing about the server's
-// hardware, so they are no verdict: the run fails with its outcome unknown.
-var imageRefusals = map[string]string{
-	"disk-visible":           "it saw a disk, which the image must not be able to reach: check the image the boot endpoint serves",
-	"trust-root-mismatch":    "it was built for another boot root than this site's: check the image the boot endpoint serves",
-	"system-uuid-unreadable": "it could not read the server's system UUID from firmware",
-	"wrong-server":           "firmware reports another system UUID to it than the admitted one",
-	"sysfs-unreadable":       "it could not read the kernel's list of hardware",
+// refusalMeaning says what each code of an image that did not run means to
+// the staff who read the operation.
+var refusalMeaning = map[string]string{
+	httpsboot.BurnInCodeDiskVisible:     "it saw a disk, which the image must not be able to reach: check the image the boot endpoint serves",
+	httpsboot.BurnInCodeTrustMismatch:   "it was built for another boot root than this site's: check the image the boot endpoint serves",
+	httpsboot.BurnInCodeSystemUUID:      "it could not read the server's system UUID from firmware",
+	httpsboot.BurnInCodeWrongServer:     "firmware reports another system UUID to it than the admitted one",
+	httpsboot.BurnInCodeSysfsUnreadable: "it could not read the kernel's list of hardware",
+	httpsboot.BurnInCodeCPUAffinity:     "it could not run on every online CPU, from how it was booted or from having more CPUs than it supports",
 }
 
-// refusal is the unknown outcome of a code that is about the image or its
-// environment, and nil for a code that is a finding about the hardware.
+// refusal is the unknown outcome of a code that is no finding about the
+// hardware, and nil for one that is. An image that declined to test, or
+// that reported a code this version does not know, tested nothing that can
+// be recorded, so the run fails with no verdict.
 func refusal(code string) error {
-	why, refused := imageRefusals[code]
-	if !refused {
+	switch httpsboot.ClassifyBurnInCode(code) {
+	case httpsboot.BurnInHardwareFinding:
 		return nil
+	case httpsboot.BurnInRefusal:
+		why := refusalMeaning[code]
+		if why == "" {
+			why = "the image declined to test the server"
+		}
+		return &site.Cause{Message: "the burn-in image did not run the burn-in (" + code + "): " + why + ". It tested nothing, so the burn-in's outcome is unknown"}
 	}
-	return &site.Cause{Message: "the burn-in image did not run the burn-in (" + code + "): " + why + ". It tested nothing, so the burn-in's outcome is unknown"}
+	return &site.Cause{Message: "the burn-in image failed with a code this site does not know, so it cannot say whether the hardware failed; the burn-in's outcome is unknown"}
 }
 
 // failedStatus is the outcome of an image that posted a failed status. A
@@ -412,9 +417,6 @@ func failedStatus(work *site.Work, status httpsboot.WindowStatus, now time.Time)
 	code := status.BurnIn.Code
 	if err := refusal(code); err != nil {
 		return nil, err
-	}
-	if !burnInCode.MatchString(code) {
-		code = "unreported"
 	}
 	started, _ := work.JournaledAt(burnInFlow.powerOn)
 	completed := now
@@ -514,7 +516,7 @@ func (k HTTPSBurnIn) awaitVerdict(ctx context.Context, work *site.Work, core HTT
 			switch {
 			case burnIn.State == httpsboot.InstallerFailed:
 				return failedStatus(work, status, core.now())
-			case burnIn.Report != nil:
+			case burnIn.Report != nil && burnIn.ReportReceivedAt != nil:
 				return k.verified(status, plan, window)
 			case status.Closed || !status.ReportOpen:
 				return nil, &site.Cause{Message: "the report window ended with no burn-in verdict; the burn-in's outcome is unknown"}
@@ -554,7 +556,7 @@ func (k HTTPSBurnIn) verified(status httpsboot.WindowStatus, plan burnInPlan, wi
 		if short := plan.shortfall(status); short != "" {
 			return nil, &site.Cause{Message: short + ". The image did not cover the plan's hardware, so the burn-in's outcome is unknown: the server may have less than the plan lists, or the plan may list more than the model has"}
 		}
-		return unknown(strings.TrimPrefix(err.Error(), "httpsboot: "))
+		return unknown(strings.TrimPrefix(strings.TrimPrefix(err.Error(), httpsboot.ErrBurnInUnverifiable.Error()+": "), "httpsboot: "))
 	}
 	switch {
 	case burnIn.State == httpsboot.InstallerFailed || burnIn.RunStartedAt == nil || burnIn.ReportReceivedAt == nil:
@@ -574,9 +576,6 @@ func (k HTTPSBurnIn) verified(status httpsboot.WindowStatus, plan burnInPlan, wi
 			return nil, err
 		}
 		verdict.Result, verdict.Report.Code = ops.BurnInFailed, report.Code
-		if !burnInCode.MatchString(report.Code) {
-			verdict.Report.Code = "unreported"
-		}
 	default:
 		return unknown("it names no result")
 	}

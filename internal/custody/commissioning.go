@@ -457,6 +457,9 @@ func validateHTTPSBurnIn(content ops.CommissioningPlanContent, snapshot *ops.Dev
 		if evidence.Result != ops.CommissioningFailed || evidence.FailedPhase != ops.PhaseBurnIn || report.Code == "" {
 			return errors.New("a failed burn-in fails the commissioning in its burn-in phase and names what failed")
 		}
+		if httpsboot.ClassifyBurnInCode(report.Code) != httpsboot.BurnInHardwareFinding {
+			return errors.New("a failed burn-in names a finding about the hardware; an image that did not run is no verdict")
+		}
 	default:
 		return errors.New("the burn-in evidence records no result")
 	}

@@ -269,6 +269,7 @@ status:
 | Code | Meaning |
 | --- | --- |
 | `memory-mismatch` | A block read back differently from what was written |
+| `no-memory` | The server has too little usable memory to give each CPU a block to test |
 
 Only a finding about the hardware is a failed burn-in. An image that did not
 run, or a pass that covered too little, is an [unknown
@@ -321,6 +322,10 @@ server's hardware:
 | `disk-visible` | The image saw a disk. The production image cannot reach one | The image the boot endpoint serves |
 | `trust-root-mismatch` | The image was built for another boot root than the site's | The image the boot endpoint serves |
 | `sysfs-unreadable` | The image could not read the kernel's list of hardware | The image the boot endpoint serves |
+| `cpu-affinity` | The image could not run on every online CPU | How the image was booted, and that the server has no more than 1024 CPUs |
+
+A code this version does not know is an unknown outcome too. The
+[contract](../development/https-burnin-contract.md#statuses) sorts the codes.
 
 A pass that covered too little is not a failed burn-in either. The server
 may have less than the plan lists, or the plan may list more than the model

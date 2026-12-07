@@ -395,7 +395,7 @@ func TestHTTPSBurnInInspectionMismatchSendsNothing(t *testing.T) {
 
 func TestHTTPSBurnInUnknownOutcomes(t *testing.T) {
 	for _, scenario := range []string{"endpoint-restart", "instance-changed", "heartbeat-lost", "report-window-ended", "window-closed", "early-pass", "wrong-source",
-		"wrong-uuid", "duplicate", "not-served", "late-report", "off-without-verdict", "report-before-running", "never-runs", "off-before-running", "disk-visible", "wrong-server", "refusal-in-a-report", "few-cpus", "little-memory", "not-a-burnin-window"} {
+		"wrong-uuid", "duplicate", "not-served", "late-report", "off-without-verdict", "report-before-running", "never-runs", "off-before-running", "disk-visible", "wrong-server", "unknown-code", "refusal-in-a-report", "few-cpus", "little-memory", "not-a-burnin-window"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newBurnInTest(t)
 			r.bmc.lab.power = "On"
@@ -496,6 +496,12 @@ func TestHTTPSBurnInUnknownOutcomes(t *testing.T) {
 					s.BurnIn.State, s.BurnIn.Code, s.BurnIn.LastStatusAt = httpsboot.InstallerFailed, "wrong-server", &now
 				})
 				message = "did not run the burn-in (wrong-server): firmware reports another system UUID"
+			case "unknown-code":
+				before(func(s *httpsboot.WindowStatus) {
+					now := time.Now().UTC()
+					s.BurnIn.State, s.BurnIn.Code, s.BurnIn.LastStatusAt = httpsboot.InstallerFailed, "a-later-code", &now
+				})
+				message = "a code this site does not know"
 			case "refusal-in-a-report":
 				report := passedReport()
 				report.Result, report.Code = httpsboot.BurnInFailed, "trust-root-mismatch"

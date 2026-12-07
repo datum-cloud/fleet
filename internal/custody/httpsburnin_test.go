@@ -124,6 +124,11 @@ func TestHTTPSBurnInEvidence(t *testing.T) {
 	})); err != nil {
 		t.Fatalf("a run that failed before it started is not accepted as a failed verdict: %v", err)
 	}
+	for _, code := range []string{"wrong-server", "disk-visible", "a-later-code"} {
+		if err := check(failed(func(e *ops.CommissioningEvidence) { e.BurnIn.Report.Code = code })); err == nil {
+			t.Errorf("a failed burn-in for %s, which is no hardware finding, was accepted", code)
+		}
+	}
 	if err := check(failed(func(e *ops.CommissioningEvidence) { e.BurnIn.Report.Code = "" })); err == nil {
 		t.Error("a failed burn-in with no code was accepted")
 	}
