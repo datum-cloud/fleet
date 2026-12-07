@@ -8,7 +8,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// LinuxMachine is the server the workload runs on.
+// LinuxMachine is the server the workload runs on. Its affinity sets hold
+// CPUs 0 to 1023: a server with a higher-numbered online CPU is refused with
+// CodeCPUAffinity, since that CPU is outside the set Affinity returns.
 type LinuxMachine struct{}
 
 func (LinuxMachine) Affinity() ([]int, error) {

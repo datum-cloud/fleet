@@ -60,6 +60,7 @@ func (e *endpoint) fetchConfig(ctx context.Context, configURL string) (httpsboot
 		if err == nil {
 			break
 		}
+		err = withoutURL(err)
 		if attempt == configAttempts {
 			return httpsboot.BurnInConfig{}, fmt.Errorf("fetch config: %w", err)
 		}
@@ -92,6 +93,17 @@ func (e *endpoint) fetchConfig(ctx context.Context, configURL string) (httpsboot
 	return config, nil
 }
 
+// withoutURL drops the URL a client error carries. Every URL the run
+// requests holds the window's capability, and the console the error is
+// logged to is readable over the BMC.
+func withoutURL(err error) error {
+	var request *url.Error
+	if errors.As(err, &request) {
+		return request.Err
+	}
+	return err
+}
+
 // post posts body once and returns the answer's status code.
 func (e *endpoint) post(ctx context.Context, target string, body []byte) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
@@ -103,7 +115,7 @@ func (e *endpoint) post(ctx context.Context, target string, body []byte) (int, e
 	request.Header.Set("Content-Type", "application/json")
 	response, err := e.client.Do(request)
 	if err != nil {
-		return 0, err
+		return 0, withoutURL(err)
 	}
 	defer response.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
