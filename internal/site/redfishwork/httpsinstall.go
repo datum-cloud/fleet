@@ -937,43 +937,68 @@ func ownWindow(work *site.Work, status httpsboot.WindowStatus) bool {
 // undo closes it. It reports closed when an earlier run of this assignment
 // already closed the window.
 func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installPlan, record installRecord) (installWindow, bool, error) {
-	store := work.Store()
+	request := func(now, fetchExpires time.Time, token string) httpsboot.OpenRequest {
+		config := httpsboot.InstallConfig{Version: httpsboot.InstallConfigVersion, Operation: plan.key, SystemUUID: plan.systemUUID,
+			TargetDisk: httpsboot.TargetDiskConfig{Serial: plan.serial, MinBytes: httpsboot.DefaultMinDiskBytes},
+			Image:      httpsboot.ImageConfig{URL: plan.imageURL, Digest: plan.imageDigest},
+			Report:     httpsboot.ReportConfig{URL: httpsboot.ReportURL(k.BootURL.Addr, plan.key), Token: token}, TrustPEM: k.RootPEM}
+		return httpsboot.OpenRequest{Device: work.Device, Operation: work.Key(), Fence: work.Fence, MACs: record.MACs,
+			InstallerDigest: k.InstallerDigest, FetchExpires: fetchExpires, ReportExpires: minTime(now.Add(custody.ServiceInstallationDeadline), work.Deadline), Config: config}
+	}
+	refused := func(err error) string {
+		switch {
+		case errors.Is(err, httpsboot.ErrWindowConflict):
+			return "the boot endpoint refused the install window: another window holds the key, the Device or one of its boot MACs, it serves another installer, or it has no room"
+		case errors.Is(err, httpsboot.ErrWindowDenied):
+			return "the boot endpoint refused the site's token for the install window"
+		case errors.Is(err, httpsboot.ErrWindowInvalid):
+			return "the boot endpoint found the install window request invalid"
+		case errors.Is(err, httpsboot.ErrInstallsOff):
+			return "the boot endpoint serves no install windows"
+		}
+		return ""
+	}
+	return k.openWindow(ctx, work, plan.key, record, request, refused)
+}
+
+// openWindow is window for the request a kind renders from the time, the
+// end of the fetch window and a fresh report token. refused words the
+// endpoint's refusal of the open, and is empty for an answer that does not
+// show the endpoint changed nothing.
+func (k HTTPSInstall) openWindow(ctx context.Context, work *site.Work, key string, record installRecord,
+	request func(now, fetchExpires time.Time, token string) httpsboot.OpenRequest, refused func(error) string) (installWindow, bool, error) {
+	store, flow := work.Store(), k.as()
 	var window installWindow
-	found, err := store.GetRecord(work.Device, installWindowRecord, work.Key(), &window)
+	found, err := store.GetRecord(work.Device, flow.windowRecord, work.Key(), &window)
 	if err != nil {
 		return window, false, err
 	}
 	if !found {
-		if _, requested, err := journalEntry(work, stepInstallWindow); err != nil {
+		if _, requested, err := journalEntry(work, flow.window); err != nil {
 			return window, false, err
 		} else if requested {
-			if work.Journaled(stepInstallClose) {
+			if work.Journaled(flow.close) {
 				return window, true, nil
 			}
-			return window, false, &site.Cause{Message: "the install window's record is gone; the install's outcome is unknown"}
+			return window, false, &site.Cause{Message: "the " + flow.noun + " window's record is gone; the " + flow.noun + "'s outcome is unknown"}
 		}
 		token, err := httpsboot.NewSecret()
 		if err != nil {
 			return window, false, err
 		}
-		config := httpsboot.InstallConfig{Version: httpsboot.InstallConfigVersion, Operation: plan.key, SystemUUID: plan.systemUUID,
-			TargetDisk: httpsboot.TargetDiskConfig{Serial: plan.serial, MinBytes: httpsboot.DefaultMinDiskBytes},
-			Image:      httpsboot.ImageConfig{URL: plan.imageURL, Digest: plan.imageDigest},
-			Report:     httpsboot.ReportConfig{URL: httpsboot.ReportURL(k.BootURL.Addr, plan.key), Token: token}, TrustPEM: k.RootPEM}
 		now := k.now()
 		// A window that would leave firmware too little time once the server
 		// is ready is refused before anything is sent, so the server is not
-		// enrolled and powered off for an install that cannot arm.
+		// enrolled and powered off for a boot that cannot arm.
 		fetchExpires, enough := fetchWindow(now, work.Deadline, k.prepareWait(conn(work).System.ResetTypes, record), k.minFetch())
 		if !enough {
 			return window, false, &custody.Refusal{Reason: site.ReasonDeadline, Message: "the operation's deadline leaves too short a fetch window after the server is prepared; nothing was sent"}
 		}
-		window.Request = httpsboot.OpenRequest{Device: work.Device, Operation: work.Key(), Fence: work.Fence, MACs: record.MACs,
-			InstallerDigest: k.InstallerDigest, FetchExpires: fetchExpires, ReportExpires: minTime(now.Add(custody.ServiceInstallationDeadline), work.Deadline), Config: config}
-		if err := window.Request.Validate(plan.key); err != nil {
-			return window, false, &custody.Refusal{Reason: ReasonInputs, Message: "the install window request does not validate"}
+		window.Request = request(now, fetchExpires, token)
+		if err := window.Request.Validate(key); err != nil {
+			return window, false, &custody.Refusal{Reason: ReasonInputs, Message: "the " + flow.noun + " window request does not validate"}
 		}
-		if err := store.PutRecord(work.Device, work.Fence, installWindowRecord, work.Key(), window); err != nil {
+		if err := store.PutRecord(work.Device, work.Fence, flow.windowRecord, work.Key(), window); err != nil {
 			return window, false, err
 		}
 	}
@@ -982,14 +1007,14 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 		case !ownWindow(work, status):
 			return errors.New("the endpoint answered with another operation's window")
 		case !httpsboot.ValidSecret(window.BootSecret) || !httpsboot.SecretMatches(window.BootSecret, status.BootSecretSHA256):
-			return errors.New("the endpoint's window does not have the boot secret this install holds")
+			return errors.New("the endpoint's window does not have the boot secret this " + flow.noun + " holds")
 		}
 		window.Instance = status.Instance
-		return store.PutRecord(work.Device, work.Fence, installWindowRecord, work.Key(), window)
+		return store.PutRecord(work.Device, work.Fence, flow.windowRecord, work.Key(), window)
 	}
-	err = work.Step(ctx, site.Step{Name: stepInstallWindow,
+	err = work.Step(ctx, site.Step{Name: flow.window,
 		Send: func(ctx context.Context) error {
-			opened, err := k.Endpoint.OpenWindow(ctx, plan.key, window.Request)
+			opened, err := k.Endpoint.OpenWindow(ctx, key, window.Request)
 			if err != nil {
 				return openError{err}
 			}
@@ -997,7 +1022,7 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 			return keep(opened.WindowStatus)
 		},
 		Observe: func(ctx context.Context, _ json.RawMessage) (bool, error) {
-			status, found, err := k.Endpoint.Window(ctx, plan.key)
+			status, found, err := k.Endpoint.Window(ctx, key)
 			if err != nil || !found || !ownWindow(work, status) {
 				return false, err
 			}
@@ -1006,9 +1031,9 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 	if err == nil {
 		switch {
 		case window.Instance == "":
-			return window, false, &site.Cause{Message: "the install window's endpoint instance is not recorded"}
+			return window, false, &site.Cause{Message: "the " + flow.noun + " window's endpoint instance is not recorded"}
 		case !httpsboot.ValidSecret(window.BootSecret):
-			return window, false, &site.Cause{Message: "the install window's boot secret is not recorded, so no boot can be armed for it"}
+			return window, false, &site.Cause{Message: "the " + flow.noun + " window's boot secret is not recorded, so no boot can be armed for it"}
 		}
 		return window, false, nil
 	}
@@ -1017,23 +1042,14 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 	// nothing about that open.
 	var opened openError
 	if !errors.As(err, &opened) {
-		return window, false, unproven("the install window was requested and its outcome is unknown", err)
+		return window, false, unproven("the "+flow.noun+" window was requested and its outcome is unknown", err)
 	}
-	var message string
-	switch err := opened.err; {
-	case errors.Is(err, httpsboot.ErrWindowConflict):
-		message = "the boot endpoint refused the install window: another window holds the key, the Device or one of its boot MACs, it serves another installer, or it has no room"
-	case errors.Is(err, httpsboot.ErrWindowDenied):
-		message = "the boot endpoint refused the site's token for the install window"
-	case errors.Is(err, httpsboot.ErrWindowInvalid):
-		message = "the boot endpoint found the install window request invalid"
-	case errors.Is(err, httpsboot.ErrInstallsOff):
-		message = "the boot endpoint serves no install windows"
-	default:
-		return window, false, unproven("the install window was requested and its outcome is unknown", err)
+	message := refused(opened.err)
+	if message == "" {
+		return window, false, unproven("the "+flow.noun+" window was requested and its outcome is unknown", err)
 	}
 	// The endpoint changed nothing: drop the report token now.
-	if deleteErr := store.DeleteRecord(work.Device, installWindowRecord, work.Key()); deleteErr != nil {
+	if deleteErr := store.DeleteRecord(work.Device, flow.windowRecord, work.Key()); deleteErr != nil {
 		return window, false, errors.Join(err, deleteErr)
 	}
 	return window, false, &custody.Refusal{Reason: custody.ReasonMediaWindowRefused, Message: message}
@@ -1291,7 +1307,7 @@ func (k HTTPSInstall) readWindow(ctx context.Context, work *site.Work, plan inst
 	case err != nil:
 		return status, false, nil
 	case !found || status.Instance != window.Instance:
-		return status, false, &site.Cause{Message: "the boot endpoint restarted or lost the install window; the install's outcome is unknown"}
+		return status, false, &site.Cause{Message: "the boot endpoint restarted or lost the " + k.as().noun + " window; the " + k.as().noun + "'s outcome is unknown"}
 	case !ownWindow(work, status):
 		return status, false, &site.Cause{Message: "the boot endpoint's window belongs to another operation"}
 	}
