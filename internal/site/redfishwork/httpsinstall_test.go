@@ -143,7 +143,7 @@ func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboo
 	case burnIn && request.ImageDigest != e.burnIn:
 		return httpsboot.OpenedWindow{}, false, httpsboot.ErrBurnInImage
 	case !burnIn && request.InstallerDigest != e.installer:
-		return httpsboot.OpenedWindow{}, false, httpsboot.ErrWindowConflict
+		return httpsboot.OpenedWindow{}, false, httpsboot.ErrInstallerImage
 	}
 	token := func(r httpsboot.OpenRequest) string {
 		if r.BurnIn != nil {

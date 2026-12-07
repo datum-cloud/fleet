@@ -27,6 +27,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/site"
+	"go.datum.net/fleet/internal/site/hardware"
 	"go.datum.net/fleet/internal/site/redfishwork"
 )
 
@@ -301,5 +302,64 @@ func TestRemovedSiteFlagsStopTheSite(t *testing.T) {
 	}
 	if err := parse("--config-file=a", "--ssh-key-file=b"); err == nil || !strings.Contains(err.Error(), "--config-file") || !strings.Contains(err.Error(), "--ssh-key-file") {
 		t.Fatalf("both removed flags: %v", err)
+	}
+}
+
+// TestAHardwareSiteExpectsItsBuildsDigests requires a published site, whose
+// binary carries the digests its publish run built, to take them from there
+// and need neither digest setting; a setting that agrees to change nothing;
+// and one left from an earlier build to leave the site running and refuse
+// every install and burn-in, before a credential is read, until it is
+// removed.
+func TestAHardwareSiteExpectsItsBuildsDigests(t *testing.T) {
+	withWindowClient(t)
+	built := httpsboot.BuildDigests{Loader: "sha256:" + strings.Repeat("1", 64), Installer: "sha256:" + strings.Repeat("2", 64), BurnIn: "sha256:" + strings.Repeat("3", 64)}
+	original := buildDigests
+	buildDigests = func() httpsboot.BuildDigests { return built }
+	t.Cleanup(func() { buildDigests = original })
+
+	settings := installEnv(t)
+	earlier := map[string]string{loaderDigestEnv: settings[loaderDigestEnv], installerDigestEnv: settings[installerDigestEnv]}
+	delete(settings, loaderDigestEnv)
+	delete(settings, installerDigestEnv)
+	install, err := hardwareHTTPSInstall(lookup(settings))
+	if err != nil || install == nil || install.LoaderDigest != built.Loader || install.InstallerDigest != built.Installer || install.Refuse != "" {
+		t.Fatalf("a published site with no digest setting = %+v, %v", install, err)
+	}
+	agreeing := maps.Clone(settings)
+	agreeing[loaderDigestEnv], agreeing[installerDigestEnv] = built.Loader, built.Installer
+	if install, err = hardwareHTTPSInstall(lookup(agreeing)); err != nil || install.LoaderDigest != built.Loader || install.InstallerDigest != built.Installer || install.Refuse != "" {
+		t.Fatalf("settings that name the build's digests = %+v, %v", install, err)
+	}
+	for key, value := range earlier {
+		stale := maps.Clone(settings)
+		stale[key] = value
+		install, err := hardwareHTTPSInstall(lookup(stale))
+		if err != nil || install == nil {
+			t.Fatalf("%s left from an earlier build stopped the site: %v", key, err)
+		}
+		if install.LoaderDigest != built.Loader || install.InstallerDigest != built.Installer {
+			t.Errorf("%s replaced the build's digest: %+v", key, install)
+		}
+		if !strings.Contains(install.Refuse, key+" asserts "+value) || !strings.Contains(install.Refuse, "remove the setting") {
+			t.Errorf("%s: refusal %q", key, install.Refuse)
+		}
+		// The credential directory is empty, so this refusal is made
+		// before any credential is read.
+		store := site.NewStore(nil)
+		runner := hardware.Runner("cell-example", store, site.NewResults(store), t.TempDir(), nil)
+		runner.Kinds["DeviceCommissioning"] = redfishwork.HTTPSBurnIn{Boot: install}
+		result, err := runner.Run(t.Context(), burnInAssignment(t))
+		if err != nil || result.Phase != ops.PhaseFailed || result.Reason != site.ReasonUnsupportedKind || !strings.Contains(result.Message, key+" asserts") {
+			t.Errorf("a burn-in at a site with a stale %s = %+v, %v", key, result, err)
+		}
+	}
+	// The digest settings alone are a partial configuration.
+	if _, err := hardwareHTTPSInstall(lookup(earlier)); err == nil || !strings.Contains(err.Error(), "FLEET_HTTPS_BOOT_URL") {
+		t.Errorf("digest settings without the endpoint's: %v", err)
+	}
+	built.Installer = "sha256:not-a-digest"
+	if _, err := hardwareHTTPSInstall(lookup(settings)); err == nil {
+		t.Error("a malformed build digest was accepted")
 	}
 }

@@ -47,6 +47,10 @@ type HTTPSInstall struct {
 	RootPEM    string
 	RootSHA256 string
 	Endpoint   InstallEndpoint
+	// Refuse, when set, is why this site runs no install and no burn-in:
+	// its settings contradict the build it runs. Every run is refused with
+	// it before a credential is read.
+	Refuse string
 	// Poll is how often the worker reads the endpoint and the BMC while it
 	// waits. It defaults to httpsboot.WindowPollInterval.
 	Poll time.Duration
@@ -243,6 +247,9 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 	if k.Endpoint == nil || !k.BootURL.Addr.Is4() || k.LoaderDigest == "" || k.InstallerDigest == "" || len(k.RootSHA256) != 64 || k.RootPEM == "" {
 		return installPlan{}, unsupported("this site serves no HTTPS install")
 	}
+	if k.Refuse != "" {
+		return installPlan{}, unsupported(k.Refuse)
+	}
 	// A root that is not one certificate could never be enrolled, so it is
 	// refused here, before the worker reads or journals anything.
 	if fingerprint, err := redfish.BootCertificateSHA256(k.RootPEM); err != nil || fingerprint != k.RootSHA256 {
@@ -264,7 +271,8 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 		return installPlan{}, &custody.Refusal{Reason: custody.ReasonImageIncompatible, Message: "a staff installation's image lists exactly the UEFI firmware mode"}
 	}
 	if spec.Image.Digest != k.InstallerDigest {
-		return installPlan{}, unsupported("the site's boot endpoint serves another installer")
+		return installPlan{}, unsupported("the installation names installer " + spec.Image.Digest + " and this site's build boots " + k.InstallerDigest +
+			"; name the installer of the build the site runs, or create the installation again once the site runs the build it was written for")
 	}
 	serial, err := custody.ServiceInstallSerial(spec)
 	if err != nil {
@@ -713,7 +721,8 @@ func (k HTTPSInstall) prepare(ctx context.Context, work *site.Work, plan install
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the boot endpoint is unreachable or failed TLS verification")
 	}
 	if digest != k.LoaderDigest {
-		return installRecord{}, refuse(ReasonUnsupportedTarget, "the boot endpoint serves another loader")
+		return installRecord{}, refuse(ReasonUnsupportedTarget, "the boot endpoint serves another loader than this site's build expects: the endpoint and the site run different builds, "+
+			"and nothing was sent to the server. Create "+k.as().purpose+" again once both run the same build")
 	}
 	var macs []string
 	if plan.bootMAC != "" {
@@ -947,6 +956,9 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 	}
 	refused := func(err error) string {
 		switch {
+		case errors.Is(err, httpsboot.ErrInstallerImage):
+			return "the boot endpoint serves another installer than this site's build expects: the endpoint and the site run different builds, " +
+				"and nothing was sent to the server. Create the installation again once both run the same build"
 		case errors.Is(err, httpsboot.ErrWindowConflict):
 			return "the boot endpoint refused the install window: another window holds the key, the Device or one of its boot MACs, it serves another installer, or it has no room"
 		case errors.Is(err, httpsboot.ErrWindowDenied):

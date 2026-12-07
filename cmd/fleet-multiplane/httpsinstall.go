@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,10 +19,22 @@ import (
 // source address and always requires the root enrolled.
 var diagnosticOnlyEnv = []string{"FLEET_HTTPS_BOOT_DEVICE", "FLEET_HTTPS_BOOT_SOURCE", "FLEET_HTTPS_BOOT_TRUST"}
 
-// httpsInstallEnv is everything a hardware site's HTTPS install needs. The
-// site takes all of it or none of it.
-var httpsInstallEnv = []string{"FLEET_HTTPS_BOOT_URL", "FLEET_HTTPS_BOOT_LOADER_DIGEST", "FLEET_HTTPS_BOOT_ROOT_FILE", "FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN",
-	"FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE", "FLEET_HTTPS_INSTALL_INSTALLER_DIGEST"}
+// httpsInstallEnv is what a hardware site's HTTPS install needs from its
+// environment. The site takes all of it or none of it.
+var httpsInstallEnv = []string{"FLEET_HTTPS_BOOT_URL", "FLEET_HTTPS_BOOT_ROOT_FILE", "FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN", "FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE"}
+
+// httpsDigestEnv are optional. A published site image carries the digests
+// of the loader and the installer its own publish run built, and expects
+// those. A setting here asserts one: the site runs no install while it
+// names another digest than the build's. An image built without digests,
+// as a local build is, needs both settings.
+const (
+	loaderDigestEnv    = "FLEET_HTTPS_BOOT_LOADER_DIGEST"
+	installerDigestEnv = "FLEET_HTTPS_INSTALL_INSTALLER_DIGEST"
+)
+
+// buildDigests are the digests this binary was published with.
+var buildDigests = httpsboot.Build
 
 var sha256Digest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
@@ -40,23 +53,24 @@ func hardwareHTTPSInstall(getenv func(string) string) (*redfishwork.HTTPSInstall
 			missing = append(missing, key)
 		}
 	}
-	switch len(missing) {
-	case len(httpsInstallEnv):
+	switch {
+	case len(missing) == len(httpsInstallEnv) && getenv(loaderDigestEnv) == "" && getenv(installerDigestEnv) == "":
 		return nil, nil
-	case 0:
-	default:
+	case len(missing) != 0:
 		return nil, errors.New("a hardware site's HTTPS install needs all of its settings; missing " + strings.Join(missing, ", "))
+	}
+	build := buildDigests()
+	loader, loaderRefusal, err := expectedDigest(loaderDigestEnv, getenv(loaderDigestEnv), build.Loader)
+	if err != nil {
+		return nil, err
+	}
+	installer, installerRefusal, err := expectedDigest(installerDigestEnv, getenv(installerDigestEnv), build.Installer)
+	if err != nil {
+		return nil, err
 	}
 	bootURL, err := httpsboot.ParseBootURL(getenv("FLEET_HTTPS_BOOT_URL"))
 	if err != nil {
 		return nil, err
-	}
-	loader, installer := getenv("FLEET_HTTPS_BOOT_LOADER_DIGEST"), getenv("FLEET_HTTPS_INSTALL_INSTALLER_DIGEST")
-	if !sha256Digest.MatchString(loader) {
-		return nil, errors.New("FLEET_HTTPS_BOOT_LOADER_DIGEST must be sha256:<64 lowercase hex>")
-	}
-	if !sha256Digest.MatchString(installer) {
-		return nil, errors.New("FLEET_HTTPS_INSTALL_INSTALLER_DIGEST must be sha256:<64 lowercase hex>")
 	}
 	root, err := os.ReadFile(getenv("FLEET_HTTPS_BOOT_ROOT_FILE"))
 	if err != nil {
@@ -73,7 +87,30 @@ func hardwareHTTPSInstall(getenv func(string) string) (*redfishwork.HTTPSInstall
 	if err != nil {
 		return nil, err
 	}
-	return &redfishwork.HTTPSInstall{BootURL: bootURL, LoaderDigest: loader, InstallerDigest: installer, RootPEM: string(root), RootSHA256: fingerprint, Endpoint: endpoint}, nil
+	return &redfishwork.HTTPSInstall{BootURL: bootURL, LoaderDigest: loader, InstallerDigest: installer, RootPEM: string(root), RootSHA256: fingerprint, Endpoint: endpoint,
+		Refuse: strings.Join(slices.DeleteFunc([]string{loaderRefusal, installerRefusal}, func(refusal string) bool { return refusal == "" }), "; ")}, nil
+}
+
+// expectedDigest is the digest the site expects the endpoint to serve: the
+// one its build was published with, or the configured one when the build
+// carries none. Both must be sha256:<hex>. When they differ the build's
+// stands and refusal says why the site runs no install until the setting
+// is removed: a setting left from an earlier build must not stop the site,
+// and must not pass for the build's digest either.
+func expectedDigest(key, configured, built string) (digest, refusal string, err error) {
+	switch {
+	case configured != "" && !sha256Digest.MatchString(configured):
+		return "", "", errors.New(key + " must be sha256:<64 lowercase hex>")
+	case built != "" && !sha256Digest.MatchString(built):
+		return "", "", errors.New("this site image was built with a digest that is not sha256:<64 lowercase hex> where " + key + " is expected")
+	case configured == "" && built == "":
+		return "", "", errors.New("a hardware site's HTTPS install needs " + key + ": this site image was built without the boot image's digests")
+	case built == "":
+		return configured, "", nil
+	case configured != "" && configured != built:
+		return built, "this site's " + key + " asserts " + configured + ", and its build was published with " + built + "; remove the setting, which a published site no longer needs", nil
+	}
+	return built, "", nil
 }
 
 // evidenceTokenSecret and evidenceTokenKey are the Secret and key the
