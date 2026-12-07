@@ -183,8 +183,11 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		d.lab.mu.Unlock()
 		if body.ResetType == "On" {
 			d.mu.Lock()
-			armed := d.enabled == "Once" && d.target == "UefiHttp" && string(d.uri) == `"`+diagURL+`"`
-			if armed && !d.lateConsume {
+			var stored string
+			json.Unmarshal(d.uri, &stored)
+			once := d.enabled == "Once" && d.target == "UefiHttp" && stored != ""
+			armed := once && stored == diagURL
+			if once && !d.lateConsume {
 				d.set("Disabled", d.target, nil)
 			}
 			firmware := d.firmware

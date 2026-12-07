@@ -9,6 +9,8 @@ the server, the disk, the image and UEFI boot.
 
 The admission rules, the window API, `config.json` and the first-boot report
 are frozen in the [HTTPS install contract](../development/https-install-contract.md).
+Neither the site nor the boot endpoint is configured with a server's or a
+site's address: see [The boot endpoint](#the-boot-endpoint).
 This guide covers the site side: what the worker does, what the site needs,
 and what has been tested.
 
@@ -17,7 +19,7 @@ and what has been tested.
 | Piece | State |
 | --- | --- |
 | Site worker, its refusals and undo | Built; unit tested with a fake BMC and a fake boot endpoint, including `-race` |
-| Site configuration and per-Device opt-in | Built; unit tested; the hardware site render validates |
+| Site configuration | Built; unit tested; the hardware site render validates |
 | Boot endpoint window client (slice B) | Merged. The site uses the endpoint's evidence client |
 | Installer (slice C) | Merged; in the lab it boots over HTTPS, fetches the pinned image from the public mirror and writes the target disk |
 | Lab BMC UEFI mode | Built; its self-tests pass in the UEFI image, and `virt-fw-vars --set-boot-uri` was run on Debian's `OVMF_VARS_4M.fd` |
@@ -55,8 +57,7 @@ than the one the arm journaled, or already holds a first-boot report.
 The site refuses the install, and the installation ends `Failed` with the
 reason, when any of these holds:
 
-- the site is not configured for HTTPS install, or the Device has no
-  `httpsInstall.source` in the enrollment;
+- the site is not configured for HTTPS install;
 - the installation is not a staff (`serviceRequest`) install;
 - the spec is not network boot only, names a boot network, carries bootstrap
   data, lists a firmware mode other than `UEFI`, or names other than one
@@ -69,9 +70,10 @@ reason, when any of these holds:
 - the server's `Boot.Certificates` does not hold the boot root;
 - the boot endpoint is unreachable, fails TLS verification, or serves another
   loader;
-- the boot endpoint refuses the window (`MediaWindowRefused`). Its 409 also
-  covers an installer digest it does not serve, and its 501 an endpoint with
-  installs off;
+- the boot endpoint refuses the window (`MediaWindowRefused`). Its 409
+  covers a live window that already holds the Device or one of its boot
+  MACs, an installer digest it does not serve and an endpoint with no room,
+  and its 501 an endpoint with installs off;
 - the boot settings changed or the server powered on between the read and
   the arm;
 - the BMC reports no ETag, or refuses the conditional arm although nothing
@@ -160,9 +162,11 @@ a variable, so that ConfigMap holds the six settings and nothing else. The
 site reads the token once at start and refuses to start, naming the Secret
 and key, if it is missing or malformed.
 
-Each Device opts in through the enrollment. `source` is the IPv4 address the
-server's firmware, installer and installed OS connect from. It is the address
-the endpoint pins the window to, so it must be unique per site:
+The enrollment names no install setting. A site with the settings above
+installs any Device it enrolls, once staff create the installation, and
+never names the address the server connects from. An enrollment that still
+carries the removed `httpsInstall` field stops the site at start with
+`the enrollment field httpsInstall is removed`:
 
 ```json
 {
@@ -177,9 +181,6 @@ the endpoint pins the window to, so it must be unique per site:
       "ssh": {
         "endpoint": "198.51.100.31:22",
         "hostKey": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-      },
-      "httpsInstall": {
-        "source": "203.0.113.22"
       }
     }
   }
@@ -191,6 +192,83 @@ Before the first install on a server:
 1. Enroll the boot root in the server's `Boot.Certificates`.
 2. Turn Secure Boot off.
 3. Power the server off.
+
+## The boot endpoint
+
+`fleet-boot-https` takes no source address. `-allow` and `-evidence-allow`
+are removed, and it refuses to start with either.
+
+| Flag | Content |
+| --- | --- |
+| `-boot-address` | The IPv4 address firmware is armed with |
+| `-loader`, `-loader-digest` | The loader file and its pinned `sha256:<hex>` |
+| `-root` | The PEM root built into the loader |
+| `-tls-cert`, `-tls-key` | The serving pair, which must chain to the root and name the boot address |
+| `-listen`, `-evidence-listen` | The public boot listener and the evidence listener |
+| `-evidence-token-file` | The evidence bearer token |
+| `-installer-dir`, `-installer-digest` | The installer files and the pinned digest of their `SHA256SUMS`; installs are off without the digest |
+| `-max-windows` | The most install windows live at once |
+| `-health-file`, `-health-interval` | The serving certificate's health, for the readiness probe |
+
+The public port answers any address. The loader is public, and a source with
+no window gets 404 on every install route. The site worker may use either
+listener: the evidence and window routes are served on both, behind the
+bearer token.
+
+What protects an install, now that no address is configured:
+
+- **The window.** Install routes answer only while a staff installation's
+  window is open: one per Device, at most `-max-windows` live, a 20 minute
+  fetch window, and no two live windows share a MAC.
+- **The boot secret.** The endpoint mints 256 random bits for each window
+  and returns them to the worker, which arms the BMC with the window's own
+  loader URL:
+
+  ```text
+  https://<boot address>/boot/v1/b/<boot secret>/ipxe.efi
+  ```
+
+  Fetching that URL is the only request that pins a window to a source
+  address. The secret is never logged; the journal, the result evidence and
+  the BMC audit show the URL with `[redacted]` in its place, plus the
+  secret's SHA-256.
+- **The pin.** Every later request for the window, and the first-boot
+  report, must come from the pinned address. Anything else is answered 404,
+  as an unknown path is. The pinned address is in the window status, the
+  endpoint's `window-pinned` event and the result's `firstBoot.from`.
+- **The MAC list and the capability.** The next script is served only to
+  the pinned source, for a MAC the window names. It carries a 256-bit
+  capability, and the kernel, the initrd, the single-use config and the
+  installer status need it.
+- **The report token.** The first-boot report must carry the token the
+  config delivered, compared in constant time.
+- **The installer's system-UUID check.** The installer writes nothing unless
+  the machine's DMI UUID is the admitted one.
+- **The evidence bearer token.** Opening, reading and closing windows needs
+  it. A request without it gets 401 whether or not the window exists.
+- **The pinned installer and loader digests**, and TLS to a certificate
+  that chains to the root built into the loader.
+
+A caller on the internet who knows a boot MAC, and does not hold the boot
+secret, gets 404 on every install route, pins nothing, receives no
+capability, config or report token, and cannot stop the real server's
+install. The [contract](../development/https-install-contract.md#what-a-caller-without-the-secret-can-do)
+has the full account.
+
+**Nothing in front of the boot port may rewrite the client address.** The
+pin is the source address the endpoint sees. Behind a load balancer or NAT
+that substitutes its own address (SNAT), every caller looks like one
+source: once a server pins its window, anything else arriving through that
+translator is treated as the pinned server, and `firstBoot.from` on every
+result names the translator instead of the server. Expose the boot port
+with the client address preserved, for example a pass-through load balancer
+or a Service with `externalTrafficPolicy: Local`, and check that
+`firstBoot.from` on a first result is the server's own egress address.
+
+Upgrade the endpoint and the site workers together. A worker and an
+endpoint on different sides of this change refuse each other at the window
+step with "the install window was requested and its outcome is unknown",
+before anything is sent to a BMC.
 
 ### The endpoint client
 
@@ -320,7 +398,22 @@ The lab pieces:
 
 A report from another source carrying the right token is not run here. The
 lab's view of the site store never includes the report token, so no lab
-step can forge one. The endpoint's unit tests own that case.
+step can forge one. The endpoint's unit tests own that case, and the race
+between two sources for one window's pin.
+
+The lab endpoint and the lab enrollment name no target address. `verify`
+fails unless the endpoint's log shows it pinned the window to target A's
+address and then served that address the window's loader URL, the one that
+carries the boot secret. No next script may be served before the pin.
+
+While the window is open and unpinned, `install` asks the endpoint for
+target A's next script from the site runtime, a source that knows the boot
+MAC and not the boot secret. `verify` fails unless every such request got
+404, the endpoint recorded each as an unknown path, and at least one
+arrived before the pin. The install must still succeed.
+
+The failure diagnostics strip boot secrets and capabilities from every
+console and BMC log before writing it to the evidence directory.
 
 ### What has run
 

@@ -69,8 +69,7 @@ import json, pathlib, sys
 path, cell, device, system, uuid, ip, host_key = sys.argv[1:]
 pathlib.Path(path).write_text(json.dumps({'site': cell, 'devices': {device: {
     'bmc': {'endpoint': 'https://10.96.0.81:8443', 'systemID': system, 'systemUUID': uuid},
-    'ssh': {'endpoint': ip + ':22', 'hostKey': host_key},
-    'httpsInstall': {'source': ip}}}}, indent=2) + '\n')
+    'ssh': {'endpoint': ip + ':22', 'hostKey': host_key}}}}, indent=2) + '\n')
 PY
 name=${device#*/}
 apply() { k -n fleet-site create "$@" --dry-run=client -o yaml | k apply -f - >/dev/null; }

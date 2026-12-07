@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -48,25 +47,10 @@ type Config struct {
 type server struct {
 	BMC bmc     `json:"bmc"`
 	SSH sshHost `json:"ssh"`
-	// HTTPSInstall opts the server into staff OS installs over a one-time
-	// UEFI HTTPS boot. Absent, the site never installs it.
-	HTTPSInstall *httpsInstall `json:"httpsInstall,omitempty"`
-}
-
-// httpsInstall is the server's address as the central boot endpoint sees
-// its firmware, its installer and its installed OS. The endpoint serves the
-// install window to that address only and takes the first-boot report from
-// it only.
-type httpsInstall struct {
-	Source string `json:"source"`
-}
-
-func (h httpsInstall) source() (netip.Addr, error) {
-	address, err := netip.ParseAddr(h.Source)
-	if err != nil || !address.Is4() || address.String() != h.Source || address.IsUnspecified() || address.IsLoopback() || address.IsMulticast() {
-		return netip.Addr{}, errors.New("an httpsInstall source is one IPv4 address")
-	}
-	return address, nil
+	// HTTPSInstall is the removed per-server opt-in and source address. It
+	// is decoded only so an enrollment that still carries it is refused by
+	// name.
+	HTTPSInstall json.RawMessage `json:"httpsInstall,omitempty"`
 }
 
 type bmc struct {
@@ -157,16 +141,7 @@ func ReadConfig(path string) (*Config, error) {
 		}
 		routes[endpoint] = entry.BMC.Gateway
 		if entry.HTTPSInstall != nil {
-			source, err := entry.HTTPSInstall.source()
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", device, err)
-			}
-			// The endpoint keeps one window per source, so two servers
-			// never share one.
-			if seen["i"+source.String()] {
-				return nil, fmt.Errorf("%s: two servers share an httpsInstall source", device)
-			}
-			seen["i"+source.String()] = true
+			return nil, fmt.Errorf("%s: the enrollment field httpsInstall is removed: delete it, the site installs any enrolled server staff create an installation for, and the boot endpoint learns the server's source address", device)
 		}
 		// A Redfish System ID is unique only within its BMC.
 		// Credential files are named for the Device name alone.
@@ -178,21 +153,6 @@ func ReadConfig(path string) (*Config, error) {
 		}
 	}
 	return &config, nil
-}
-
-// HTTPSInstallSources is each Device the enrollment opts into staff OS
-// installs over HTTPS boot, with its source address.
-func (config *Config) HTTPSInstallSources() map[string]netip.Addr {
-	sources := map[string]netip.Addr{}
-	for device, entry := range config.Devices {
-		if entry.HTTPSInstall == nil {
-			continue
-		}
-		if source, err := entry.HTTPSInstall.source(); err == nil {
-			sources[device] = source
-		}
-	}
-	return sources
 }
 
 // Runner builds the site runner: Redfish access to each enrolled BMC and a

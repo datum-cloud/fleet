@@ -360,13 +360,12 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		runner := enrollment.Runner(store, results, options.credentialDir, options.sshKey)
 		runner.Kinds["DevicePowerOperation"] = powerwork.Power{}
 		// Staff OS installs run only at a site configured for the HTTPS
-		// install, and only on the Devices its enrollment opts in.
+		// install, on any Device it enrolls.
 		install, err := hardwareHTTPSInstall(os.Getenv)
 		if err != nil {
 			return nil, nil, err
 		}
 		if install != nil {
-			install.Sources = enrollment.HTTPSInstallSources()
 			runner.Kinds["DeviceInstallation"] = *install
 		}
 		return runner, hardwareLabProbe(options.labStoreProbe, store, results), nil

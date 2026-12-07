@@ -70,7 +70,7 @@ func TestStartupRefusals(t *testing.T) {
 	token := filepath.Join(dir, "token")
 	os.WriteFile(token, []byte(strings.Repeat("x", 40)), 0o600)
 	base := func(overrides ...string) []string {
-		args := map[string]string{"-loader": loader, "-loader-digest": digest, "-root": p.root, "-boot-address": "192.0.2.152", "-allow": "192.0.2.21",
+		args := map[string]string{"-loader": loader, "-loader-digest": digest, "-root": p.root, "-boot-address": "192.0.2.152",
 			"-tls-cert": p.cert, "-tls-key": p.key, "-listen": "127.0.0.1:18443", "-evidence-listen": "127.0.0.1:19443", "-health-file": filepath.Join(dir, "missing", "state"), "-evidence-token-file": token}
 		for i := 0; i < len(overrides); i += 2 {
 			args[overrides[i]] = overrides[i+1]
@@ -101,7 +101,6 @@ func TestStartupRefusals(t *testing.T) {
 		"wrong address SAN": base("-tls-cert", p.wrongCert, "-tls-key", p.wrongKey),
 		"expired leaf":      base("-tls-cert", p.expiredCert, "-tls-key", p.expiredKey),
 		"short token":       base("-evidence-token-file", short),
-		"no allowlist":      base("-allow", ""),
 		"IPv6 boot address": base("-boot-address", "2001:db8::1"),
 	} {
 		var out bytes.Buffer
@@ -123,6 +122,8 @@ func TestStartupRefusals(t *testing.T) {
 		"no installer":                          {base("-installer-dir", filepath.Join(dir, "missing"), "-installer-digest", installerDigest), "SHA256SUMS is unreadable"},
 		"max windows":                           {base("-installer-dir", installer, "-installer-digest", installerDigest, "-max-windows", "0"), "max windows is 1 to"},
 		"windows, no installs":                  {base("-max-windows", "2"), "-max-windows needs -installer-digest"},
+		"removed boot source list":              {base("-allow", "192.0.2.21"), "the flag is removed: the endpoint takes no source address list"},
+		"removed evidence source list":          {base("-evidence-allow", "192.0.2.31"), "the flag is removed: the endpoint takes no source address list"},
 	} {
 		var out bytes.Buffer
 		if err := run(scenario.args, &out); err == nil || !strings.Contains(err.Error(), scenario.want) {

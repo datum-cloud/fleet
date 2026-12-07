@@ -30,12 +30,14 @@ const (
 
 // Delivery routes of the install windows on the boot port.
 const (
-	RouteNext          = "next"
-	RouteInstallKernel = "install-kernel"
-	RouteInstallInitrd = "install-initrd"
-	RouteInstallConfig = "install-config"
-	RouteInstallStatus = "install-status"
-	RouteReport        = "report"
+	RouteWindowLoaderHead = "window-loader-head"
+	RouteWindowLoader     = "window-loader"
+	RouteNext             = "next"
+	RouteInstallKernel    = "install-kernel"
+	RouteInstallInitrd    = "install-initrd"
+	RouteInstallConfig    = "install-config"
+	RouteInstallStatus    = "install-status"
+	RouteReport           = "report"
 )
 
 const (
@@ -204,7 +206,7 @@ func WithInstalls(options InstallOptions) Option {
 		if options.Event == nil {
 			options.Event = func(map[string]string) {}
 		}
-		s.installs = &installs{options: options, root: fingerprint, server: s, windows: map[string]*window{}, byCapability: map[string]*window{}}
+		s.installs = &installs{options: options, root: fingerprint, server: s, windows: map[string]*window{}, byCapability: map[string]*window{}, byBoot: map[string]*window{}}
 		return nil
 	}
 }
@@ -217,13 +219,19 @@ type installs struct {
 	mu           sync.Mutex
 	windows      map[string]*window
 	byCapability map[string]*window
+	// byBoot holds each window whose boot secret still opens it, under the
+	// secret's SHA-256.
+	byBoot map[string]*window
 }
 
 type window struct {
-	key           string
-	device        string
-	operation     string
-	fence         int64
+	key       string
+	device    string
+	operation string
+	fence     int64
+	// source is the one address the window serves and takes reports from.
+	// It is unset until the first GET of the window's loader URL, which
+	// carries the boot secret, pins it. Nothing else sets it.
 	source        netip.Addr
 	macs          []string
 	fetchExpires  time.Time
@@ -231,6 +239,11 @@ type window struct {
 	request       [sha256.Size]byte
 	tokenSHA256   string
 	opened        time.Time
+
+	// boot is the boot secret, dropped when the window's fetch ends.
+	// bootSHA256 outlives it so the worker can still read it.
+	boot       string
+	bootSHA256 string
 
 	capability     string
 	capabilityHash string
@@ -248,7 +261,7 @@ type window struct {
 func (w *window) fetchOpen(now time.Time) bool  { return !w.closed && now.Before(w.fetchExpires) }
 func (w *window) reportOpen(now time.Time) bool { return !w.closed && now.Before(w.reportExpires) }
 
-// live windows hold their source, Device and a slot.
+// live windows hold their Device, their MACs and a slot.
 func (w *window) live(now time.Time) bool { return w.reportOpen(now) }
 
 // events collects events under the lock and emits them after it.
@@ -268,23 +281,42 @@ func (i *installs) status(w *window, now time.Time) WindowStatus {
 		copied := *w.report
 		report = &copied
 	}
-	return WindowStatus{Instance: i.server.instance, Operation: w.operation, Fence: w.fence, FetchOpen: w.fetchOpen(now), ReportOpen: w.reportOpen(now),
+	var source string
+	if w.source.IsValid() {
+		source = w.source.String()
+	}
+	return WindowStatus{Instance: i.server.instance, Operation: w.operation, Fence: w.fence, BootSecretSHA256: w.bootSHA256, Source: source, FetchOpen: w.fetchOpen(now), ReportOpen: w.reportOpen(now),
 		Closed: w.closed, Served: w.served, Installer: w.installer, Report: report, Duplicates: w.duplicates, Rejected: w.rejected}
 }
 
-// retire drops a window's capability and config.
+// opened is the answer to an open: the status and the boot secret.
+func (i *installs) opened(w *window, now time.Time) OpenedWindow {
+	return OpenedWindow{WindowStatus: i.status(w, now), BootSecret: w.boot}
+}
+
+// retireBoot drops a window's boot secret, so it opens nothing again.
+func (i *installs) retireBoot(w *window) {
+	if w.boot != "" {
+		delete(i.byBoot, w.bootSHA256)
+		w.boot = ""
+	}
+}
+
+// retire drops a window's boot secret, capability and config.
 func (i *installs) retire(w *window) {
+	i.retireBoot(w)
 	delete(i.byCapability, w.capabilityHash)
 	w.capability, w.capabilityHash, w.config = "", "", nil
 }
 
-// sweep drops the config, which carries the report token, once a window's
-// fetch has ended, and the capability once it no longer holds a slot. The
-// caller holds mu.
+// sweep drops the config, which carries the report token, and the boot
+// secret once a window's fetch has ended, and the capability once it no
+// longer holds a slot. The caller holds mu.
 func (i *installs) sweep(now time.Time) {
 	for _, w := range i.windows {
 		if !w.fetchOpen(now) {
 			w.config = nil
+			i.retireBoot(w)
 		}
 		if !w.live(now) && w.capabilityHash != "" {
 			i.retire(w)
@@ -335,7 +367,7 @@ func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request) {
 }
 
 // lifetime refuses expiries outside what one staff installation needs, so
-// a window cannot hold a slot, a source and a Device indefinitely.
+// a window cannot hold a slot, its MACs and a Device indefinitely.
 func lifetime(request OpenRequest, now time.Time) error {
 	switch {
 	case !now.Before(request.FetchExpires):
@@ -364,14 +396,14 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, key string) {
 		http.Error(w, "the endpoint serves another installer", http.StatusConflict)
 		return
 	}
-	source := netip.MustParseAddr(request.Source)
-	if !i.server.allowed[source] {
-		http.Error(w, "the endpoint does not serve the window's source", http.StatusConflict)
-		return
-	}
 	capability, err := NewSecret()
 	if err != nil {
 		http.Error(w, "no capability", http.StatusInternalServerError)
+		return
+	}
+	boot, err := NewSecret()
+	if err != nil {
+		http.Error(w, "no boot secret", http.StatusInternalServerError)
 		return
 	}
 	served := request.Config.WithStatus(i.options.BootAddress, capability)
@@ -399,7 +431,7 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, key string) {
 	i.sweep(now)
 	if existing := i.windows[key]; existing != nil {
 		if existing.live(now) && subtle.ConstantTimeCompare(existing.request[:], digest[:]) == 1 {
-			reply(w, http.StatusOK, i.status(existing, now))
+			reply(w, http.StatusOK, i.opened(existing, now))
 			return
 		}
 		http.Error(w, "the window key is taken", http.StatusConflict)
@@ -415,8 +447,8 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, key string) {
 			continue
 		}
 		live++
-		if other.source == source || other.device == request.Device {
-			http.Error(w, "another window holds the source or the Device", http.StatusConflict)
+		if other.device == request.Device || slices.ContainsFunc(request.MACs, func(mac string) bool { return slices.Contains(other.macs, mac) }) {
+			http.Error(w, "another window holds the Device or one of the MACs", http.StatusConflict)
 			return
 		}
 	}
@@ -424,15 +456,16 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, key string) {
 		http.Error(w, "the endpoint has no room for another window", http.StatusConflict)
 		return
 	}
-	opened := &window{key: key, device: request.Device, operation: request.Operation, fence: request.Fence, source: source, macs: slices.Clone(request.MACs),
+	opened := &window{key: key, device: request.Device, operation: request.Operation, fence: request.Fence, macs: slices.Clone(request.MACs),
 		fetchExpires: request.FetchExpires, reportExpires: request.ReportExpires, request: digest, tokenSHA256: SecretSHA256(request.Config.Report.Token), opened: now,
-		capability: capability, capabilityHash: SecretSHA256(capability), config: config}
+		boot: boot, bootSHA256: SecretSHA256(boot), capability: capability, capabilityHash: SecretSHA256(capability), config: config}
 	i.windows[key] = opened
 	i.byCapability[opened.capabilityHash] = opened
+	i.byBoot[opened.bootSHA256] = opened
 	i.evict(now)
-	emitted.add(map[string]string{"event": "window-opened", "window": key, "device": request.Device, "fence": strconv.FormatInt(request.Fence, 10), "source": request.Source,
+	emitted.add(map[string]string{"event": "window-opened", "window": key, "device": request.Device, "fence": strconv.FormatInt(request.Fence, 10),
 		"fetchExpires": request.FetchExpires.UTC().Format(time.RFC3339), "reportExpires": request.ReportExpires.UTC().Format(time.RFC3339)})
-	reply(w, http.StatusOK, i.status(opened, now))
+	reply(w, http.StatusOK, i.opened(opened, now))
 }
 
 // evict drops the oldest windows that no longer hold a slot once more than
@@ -467,10 +500,12 @@ func (i *installs) close(w http.ResponseWriter, key string) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// serveBoot answers the install routes on the boot port for a request from
-// an allowed source. It writes nothing and returns false when no window
-// answers, so the caller answers 404 exactly as the diagnostic does.
+// serveBoot answers the install routes on the boot port. It writes nothing and returns false when no window
+// answers, so the caller answers 404 exactly as it does for an unknown path.
 func (i *installs) serveBoot(w http.ResponseWriter, r *http.Request, from netip.Addr) (Delivery, bool) {
+	if secret, ok := ParseBootSecretPath(r.URL.Path); ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		return i.loader(w, from, secret, r.Method == http.MethodHead)
+	}
 	if mac, ok := ParseNextPath(r.URL.Path); ok && r.Method == http.MethodGet {
 		return i.next(w, from, mac)
 	}
@@ -489,13 +524,64 @@ func (i *installs) serveBoot(w http.ResponseWriter, r *http.Request, from netip.
 	return Delivery{}, false
 }
 
+// loader serves the loader from a window's boot secret URL, the URL the
+// worker armed the server's BMC with. A GET is the only request that pins a
+// window: it binds an unpinned window whose fetch is open to from, under mu,
+// so of two sources presenting the same secret at once exactly one is pinned
+// and the other is answered as an unknown path. A window already pinned to
+// from is served again, for firmware that retries. A HEAD, which firmware
+// may send for the size first, is answered for the same sources and pins
+// nothing. An unknown secret and a window pinned to another source return
+// false with nothing written; so does a window that closed or whose fetch
+// ended, because close and sweep retire its secret.
+func (i *installs) loader(w http.ResponseWriter, from netip.Addr, secret string, head bool) (Delivery, bool) {
+	now := i.server.now()
+	var emitted pendingEvents
+	i.mu.Lock()
+	i.sweep(now)
+	found := i.byBoot[SecretSHA256(secret)]
+	if found == nil || subtle.ConstantTimeCompare([]byte(found.boot), []byte(secret)) != 1 || (found.source.IsValid() && found.source != from) {
+		i.mu.Unlock()
+		return Delivery{}, false
+	}
+	if !head && !found.source.IsValid() {
+		found.source = from
+		emitted.add(map[string]string{"event": "window-pinned", "window": found.key, "device": found.device, "source": from.String()})
+	}
+	i.mu.Unlock()
+	i.emit(&emitted)
+	loader := i.server.loader
+	w.Header().Set("Content-Type", "application/efi")
+	w.Header().Set("Content-Length", strconv.Itoa(len(loader)))
+	if head {
+		w.WriteHeader(http.StatusOK)
+		return Delivery{Route: RouteWindowLoaderHead, Source: from.String()}, true
+	}
+	n, err := w.Write(loader)
+	complete := err == nil && n == len(loader)
+	if complete {
+		i.mu.Lock()
+		found.served.Loader = true
+		i.mu.Unlock()
+	}
+	return Delivery{Route: RouteWindowLoader, Source: from.String(), Bytes: int64(n), Complete: complete}, true
+}
+
+// pinnedTo reports whether a window is pinned to from. An unpinned window is
+// pinned to nobody. The caller holds mu.
+func (w *window) pinnedTo(from netip.Addr) bool { return w.source.IsValid() && w.source == from }
+
+// next answers the loader's chain request with the window's script. It
+// never pins: it matches only a window already pinned to from whose MACs
+// hold mac, so a caller that only knows or guesses a MAC learns nothing and
+// changes nothing.
 func (i *installs) next(w http.ResponseWriter, from netip.Addr, mac string) (Delivery, bool) {
 	now := i.server.now()
 	i.mu.Lock()
 	i.sweep(now)
 	var found *window
 	for _, candidate := range i.windows {
-		if candidate.source == from && candidate.fetchOpen(now) && slices.Contains(candidate.macs, mac) {
+		if candidate.fetchOpen(now) && candidate.pinnedTo(from) && slices.Contains(candidate.macs, mac) {
 			found = candidate
 			break
 		}
@@ -518,11 +604,11 @@ func (i *installs) next(w http.ResponseWriter, from netip.Addr, mac string) (Del
 	return Delivery{Route: RouteNext, Source: from.String(), MAC: mac, Bytes: int64(n), Complete: complete}, true
 }
 
-// byCapabilityFrom returns the window a capability opens for a source. The
-// caller holds mu.
+// byCapabilityFrom returns the window a capability opens for the source the
+// window is pinned to. It never pins. The caller holds mu.
 func (i *installs) byCapabilityFrom(capability string, from netip.Addr) *window {
 	found := i.byCapability[SecretSHA256(capability)]
-	if found == nil || found.source != from || subtle.ConstantTimeCompare([]byte(found.capability), []byte(capability)) != 1 {
+	if found == nil || subtle.ConstantTimeCompare([]byte(found.capability), []byte(capability)) != 1 || !found.pinnedTo(from) {
 		return nil
 	}
 	return found
@@ -658,10 +744,15 @@ func sameInstall(report InstallReport, accepted ReceivedReport) bool {
 	return report.Repeats(accepted)
 }
 
-// report takes the installed OS's first-boot report. The source is checked
-// first, so a report from elsewhere is refused for where it came from,
-// whatever token it carries. The token is compared by its SHA-256 in
-// constant time and never recorded.
+// report takes the installed OS's first-boot report from the source the
+// window is pinned to. An unknown key, a window no boot has pinned and a
+// window pinned to another source all return false with nothing written,
+// counted or emitted: the key is not a secret, so a caller that is not the
+// pinned source learns nothing about the window and leaves no trace in it. A
+// report never pins a window. The token is compared by its SHA-256 in
+// constant time and never recorded. Refusals of the pinned source's reports
+// are counted and emitted up to MaxRejectedReports; later ones get the same
+// answer and are not counted.
 func (i *installs) report(w http.ResponseWriter, r *http.Request, from netip.Addr, key string) (Delivery, bool) {
 	report, decodeErr := DecodeInstallReport(http.MaxBytesReader(w, r.Body, MaxInstallReportBytes+1))
 	now := i.server.now()
@@ -671,20 +762,22 @@ func (i *installs) report(w http.ResponseWriter, r *http.Request, from netip.Add
 	defer i.mu.Unlock()
 	i.sweep(now)
 	found := i.windows[key]
-	if found == nil {
+	if found == nil || !found.pinnedTo(from) {
 		return Delivery{}, false
 	}
-	outcome, code := ReportAccepted, http.StatusOK
+	outcome, code, counted := ReportAccepted, http.StatusOK, true
+	reject := func() {
+		if counted = found.rejected < MaxRejectedReports; counted {
+			found.rejected++
+		}
+	}
 	switch {
-	case found.source != from:
-		outcome, code = ReportRejectedSource, http.StatusForbidden
-		found.rejected++
 	case decodeErr != nil || subtle.ConstantTimeCompare([]byte(SecretSHA256(report.Token)), []byte(found.tokenSHA256)) != 1:
 		outcome, code = ReportRejectedToken, http.StatusForbidden
-		found.rejected++
+		reject()
 	case !found.reportOpen(now):
 		outcome, code = ReportRejectedWindow, http.StatusForbidden
-		found.rejected++
+		reject()
 	case found.report != nil && sameInstall(report, *found.report):
 		outcome = ReportRepeated
 	case found.report != nil:
@@ -694,7 +787,9 @@ func (i *installs) report(w http.ResponseWriter, r *http.Request, from netip.Add
 		received := report.Received(from, now)
 		found.report = &received
 	}
-	emitted.add(map[string]string{"event": "install-report", "window": key, "outcome": outcome, "source": from.String()})
+	if counted {
+		emitted.add(map[string]string{"event": "install-report", "window": key, "outcome": outcome, "source": from.String()})
+	}
 	reply(w, code, map[string]string{"report": outcome})
 	return Delivery{Route: RouteReport, Source: from.String(), Complete: code == http.StatusOK}, true
 }
