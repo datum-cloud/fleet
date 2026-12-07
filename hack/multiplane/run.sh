@@ -11,8 +11,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 umask 077
-usage() { echo 'usage: hack/multiplane/run.sh [--redfish [--synced-dhcp | --virtual-media | --https-install]] [--suite acceptance|flux-qualification] [--resume STATE|PREFIX [--from PHASE]] [--preflight-only] [--bootstrap] [--keep] [--leave-running] [--skip-readiness-tests]' >&2; exit 64; }
-preflight_only=0 bootstrap=() keep=0 leave=0 skip_tests=() provider=libvirt lab_dhcp=static media=0 https_install=0 suite=acceptance resume='' from='' fresh_only=0 pending=''
+usage() { echo 'usage: hack/multiplane/run.sh [--redfish [--synced-dhcp | --virtual-media | --https-install | --https-burnin]] [--suite acceptance|flux-qualification] [--resume STATE|PREFIX [--from PHASE]] [--preflight-only] [--bootstrap] [--keep] [--leave-running] [--skip-readiness-tests]' >&2; exit 64; }
+preflight_only=0 bootstrap=() keep=0 leave=0 skip_tests=() provider=libvirt lab_dhcp=static media=0 https_install=0 https_burnin=0 suite=acceptance resume='' from='' fresh_only=0 pending=''
 for arg in "$@"; do
  if [[ -n $pending ]]; then
   case $pending in
@@ -49,6 +49,10 @@ for arg in "$@"; do
   # hardware mode runs a staff install over UEFI HTTPS boot
   # (docs/operations/https-install.md).
   --https-install) https_install=1 fresh_only=1 ;;
+  # The HTTPS burn-in suite: the https-install lab, where a staff
+  # DeviceCommissioning burns target A in over the same HTTPS boot
+  # (docs/operations/https-burnin.md).
+  --https-burnin) https_install=1 https_burnin=1 fresh_only=1 ;;
   *) usage ;;
  esac
 done
@@ -79,6 +83,7 @@ if [[ -n $resume ]]; then
  state=$(sed -n 1p <<<"$plan") from=$(sed -n 2p <<<"$plan")
  provider=$(cat "$state/site-provider") suite=$(cat "$state/suite" 2>/dev/null || echo acceptance)
  https_install=$(cat "$state/https-install-mode" 2>/dev/null || echo 0)
+ https_burnin=$(cat "$state/https-burnin-mode" 2>/dev/null || echo 0)
 else
  state=$(mktemp -d "${FLEET_MULTIPLANE_STATE_ROOT:-/tmp}/fleet-multiplane.XXXXXX")
  mkdir -m 0700 "$state/evidence"
@@ -87,8 +92,9 @@ else
  printf '%s\n' "$lab_dhcp" > "$state/lab-dhcp"
  printf '%s\n' "$media" > "$state/media"
  printf "%s\n" "$https_install" > "$state/https-install-mode"
+ printf "%s\n" "$https_burnin" > "$state/https-burnin-mode"
 fi
-export FLEET_SITE_PROVIDER=$provider FLEET_LAB_HTTPS_INSTALL=$https_install
+export FLEET_SITE_PROVIDER=$provider FLEET_LAB_HTTPS_INSTALL=$https_install FLEET_LAB_HTTPS_BURNIN=$https_burnin
 # The https-install mode's lab: UEFI targets on OVMF, and a site image that
 # carries OVMF for the hypervisor.
 site_target=site bmc_firmware=bios
@@ -251,6 +257,8 @@ if [[ $suite == flux-qualification ]]; then
  bash hack/multiplane/flux-qualification.sh "$state" & wait $!
 elif [[ $media == 1 ]]; then
  bash hack/multiplane/acceptance-media.sh "$state" & wait $!
+elif [[ $https_burnin == 1 ]]; then
+ bash hack/multiplane/acceptance-https-burnin.sh "$state" & wait $!
 elif [[ $https_install == 1 ]]; then
  bash hack/multiplane/acceptance-https-install.sh "$state" & wait $!
 elif [[ $provider == redfish ]]; then

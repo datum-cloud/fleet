@@ -572,7 +572,7 @@ type labStore struct {
 var (
 	labRecords = []string{"vmboot", "boot", "media"}
 	labSecrets = []string{"token", "seed"}
-	labCounted = []string{"mediacfg", "httpsinstall"}
+	labCounted = []string{"mediacfg", "httpsinstall", "httpsburnin"}
 )
 
 func storeView(store *site.Store, results *site.Results, device string) (labStore, error) {
