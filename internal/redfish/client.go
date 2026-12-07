@@ -273,18 +273,25 @@ type System struct {
 	ResetTarget string   `json:"resetTarget"`
 	ResetTypes  []string `json:"resetTypes"`
 	BootTargets []string `json:"bootTargets"`
-	// BootMode is the firmware mode the System boots in, UEFI or BIOS,
-	// from its BootSourceOverrideMode. Empty when it reports neither.
+	// BootMode is the System's BootSourceOverrideMode as a firmware mode,
+	// UEFI or BIOS. Empty when it reports neither: the property is the
+	// override's mode, and a BMC may report none while no override is set.
 	BootMode string `json:"bootMode,omitempty"`
 	// noOnce records that the System does not offer a one-time override.
 	noOnce       bool
 	qualifiedPXE bool
+	uefiOverride bool
 }
 
 func (s System) ExplicitPXEOnce() bool { return s.qualifiedPXE }
 
 // OffersOnce reports whether the System offers a one-time boot override.
 func (s System) OffersOnce() bool { return !s.noOnce }
+
+// OffersUEFIOverride reports whether a boot override can be armed in UEFI
+// mode: the System reports UEFI, or reports no mode and lists UEFI among
+// the modes it allows. A reported Legacy is never one.
+func (s System) OffersUEFIOverride() bool { return s.uefiOverride }
 
 // Power is one observation of a System's power and boot override state.
 type Power struct {
@@ -309,6 +316,7 @@ type resetAction struct {
 	Boot struct {
 		Targets []string  `json:"BootSourceOverrideTarget@Redfish.AllowableValues"`
 		Enabled *[]string `json:"BootSourceOverrideEnabled@Redfish.AllowableValues"`
+		Modes   []string  `json:"BootSourceOverrideMode@Redfish.AllowableValues"`
 	}
 }
 
@@ -412,7 +420,14 @@ func (c *Client) Identify(ctx context.Context, t Target) (System, error) {
 	case "Legacy":
 		sys.BootMode = "BIOS"
 	}
+	sys.uefiOverride = uefiOverride(string(s.Boot.BootSourceOverrideMode), raw.Boot.Modes)
 	return sys, nil
+}
+
+// uefiOverride reports an override mode of UEFI, or none reported by a
+// System that allows UEFI.
+func uefiOverride(mode string, allowed []string) bool {
+	return mode == "UEFI" || (mode == "" && contains(allowed, "UEFI"))
 }
 
 func observe(api *gofish.APIClient, sys System) (Power, error) {

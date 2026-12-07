@@ -179,7 +179,11 @@ root and the System. It has sent no write:
 - the BMC reports no power state, or the server is powered on and the BMC
   offers neither `GracefulShutdown` nor `ForceOff`;
 - a boot override or an HTTP boot URI is already pending;
-- the system does not boot in UEFI mode or does not offer `UefiHttp`;
+- the system cannot be armed in UEFI mode or does not offer `UefiHttp`. The
+  BMC's `BootSourceOverrideMode` is the override's mode: `Legacy` refuses,
+  `UEFI` passes, and no mode passes only when the BMC lists `UEFI` in
+  `BootSourceOverrideMode@Redfish.AllowableValues`. The arm must still read
+  back `UEFI`, and the restore reads back cleared with `UEFI` or no mode;
 - Secure Boot is on. The worker does not turn it off: that takes a boot of
   its own;
 - `Boot.Certificates` is absent, cannot be read, or holds more than the

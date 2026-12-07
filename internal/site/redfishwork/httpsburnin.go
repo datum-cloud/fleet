@@ -217,7 +217,7 @@ func (k HTTPSBurnIn) Check(_ context.Context, work *site.Work) *custody.Refusal 
 	}
 	system := connection.System
 	switch {
-	case system.BootMode != httpsboot.BootModeUEFI:
+	case !system.OffersUEFIOverride():
 		return unsupported("the server does not boot in UEFI mode")
 	case !contains(system.BootTargets, "UefiHttp") || !system.OffersOnce():
 		return unsupported("the system does not offer a one-time UEFI HTTP boot")

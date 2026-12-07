@@ -63,7 +63,13 @@ proposal's API names are provisional. Each piece below is marked
   `BootSourceOverrideMode` and refuses with `ImageIncompatible` before sending
   anything if the image does not list it. Redfish defines that property as the
   mode of the next override boot, which is the boot the installer uses. A BMC
-  that does not report it installs nothing. The Redfish lab reports `Legacy`.
+  that does not report it installs nothing through this check, because the
+  worker arms its one-time boot without a mode. The staff HTTPS install
+  arms the override in `UEFI` mode itself, so it reads the property as the
+  override's: a reported `Legacy` refuses, a reported `UEFI` passes, and an
+  unreported mode passes only when the BMC lists `UEFI` in
+  `BootSourceOverrideMode@Redfish.AllowableValues`. Some BMCs report no mode
+  while no override is set. The Redfish lab reports `Legacy`.
   Physical BMCs are not qualified. The local VM worker refuses any image that
   does not list BIOS, which its guests boot.
 - **IAM.** Customer roles may only read and use images. Only the provider and
