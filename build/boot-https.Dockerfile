@@ -111,9 +111,10 @@ COPY --from=installer-build /out/ /
 
 # The burn-in image: the installer's kernel and root with fleet-burnin in
 # place of fleet-install, published as /boot/burnin/{vmlinuz,burnin.cpio.gz,
-# SHA256SUMS}. Every storage and filesystem module, efibootmgr and gdisk are
-# removed, so the booted image can make no disk appear and holds nothing
-# that writes one; hack/burnin/check-no-storage fails the build otherwise.
+# SHA256SUMS}. Every storage and filesystem module is removed, so no block
+# device exists once it boots. efibootmgr, gdisk and the partitioning,
+# filesystem, swap, loop and discard tools are removed too;
+# hack/burnin/check-no-storage fails the build if one it lists is left.
 # These stages only read the installer's stages, so the installer's files
 # stay as they were.
 FROM installer-go AS burnin-go
@@ -126,6 +127,10 @@ RUN kernel=$(ls /lib/modules) && test "$(echo "$kernel" | wc -w)" = 1 \
  && rm -rf fs drivers/nvme drivers/ata drivers/scsi drivers/md drivers/block drivers/usb/storage drivers/mmc drivers/memstick \
     drivers/mtd drivers/nvdimm drivers/cdrom drivers/message drivers/target drivers/ufs drivers/firewire \
  && depmod -a "$kernel" \
+ && for dir in /usr/sbin /usr/bin /usr/local/sbin /usr/local/bin /sbin /bin; do (cd "$dir" && rm -f \
+      wipefs blkdiscard blkzone blockdev mkswap swapon swapoff swaplabel losetup fstrim fsfreeze fdisk sfdisk cfdisk \
+      partx addpart delpart resizepart parted mkfs mkfs.* fsck fsck.* mke2fs mklost+found tune2fs resize2fs debugfs \
+      dumpe2fs e2* e4crypt e4defrag badblocks zramctl shred isosize); done \
  && rm -rf /init /usr/local/sbin/fleet-install /etc/fleet-install /usr/share/fleet-install /usr/share/fleet-install-packages \
  && dpkg-query -W -f '${Package}=${Version}\n' > /usr/share/fleet-burnin-packages \
  && rm -rf /var/cache/debconf/*-old /var/cache/ldconfig/aux-cache /var/lib/dpkg/*-old /var/log/*
