@@ -81,30 +81,51 @@ it.each(['denied', 'failure', 'empty', 'unmapped'] as const)('distinguishes %s i
   } finally { client.clear(); vi.unstubAllGlobals(); }
 });
 
-it('shows store rates on the matched components, their port cards and the device total', async () => {
-  // Importer ids are not interface names; series match the component name.
-  const ports = [C('interface-templates-407', 'NetworkPort', 'Ethernet1/1'), C('interface-templates-408', 'NetworkPort', 'Ethernet1/2'),
-    C('interface-templates-409', 'NetworkPort', 'Ethernet1/3'), C('interface-templates-410', 'NetworkPort', 'Ethernet1/3'), C('interface-templates-411', 'NetworkPort', 'Ethernet1/4')];
+it('groups reported interfaces under their physical ports, lists the rest, and totals the physical ports', async () => {
+  // Importer ids are not interface names; interfaces match by name. Ethernet1/2,
+  // Ethernet1/3, Ethernet5/2 and Ethernet5/3 are recorded lanes, not ports.
+  const ports = [C('if-1', 'NetworkPort', 'Ethernet1/1'), C('if-2', 'NetworkPort', 'Ethernet1/2'), C('if-3', 'NetworkPort', 'Ethernet1/3'),
+    C('if-4', 'NetworkPort', 'Ethernet2/1'), C('if-5', 'NetworkPort', 'Ethernet3/1'), C('if-6', 'NetworkPort', 'Ethernet3/1'),
+    C('if-7', 'NetworkPort', 'Ethernet5/1'), C('if-8', 'NetworkPort', 'Ethernet5/2'), C('if-9', 'NetworkPort', 'Ethernet5/3')];
   const target = device('leaf-01', ports);
   const fetchMetrics = vi.fn().mockImplementation(async (_url: string, init: RequestInit) => {
     const { timeRange: { start, end } } = JSON.parse(init.body as string);
     const at = (values: number[]) => values.map((value, index): [number, number] => [end - 60 * (values.length - 1 - index), value]);
     const wide = end - start > 3600;
+    const iface = (name: string, rx: number[], tx: number[]) => [rates(name, 'rx', at(rx)), rates(name, 'tx', at(tx))];
     return metrics([
-      rates('Ethernet1/1', 'rx', at([wide ? 80 : 8, 8, 8])), rates('Ethernet1/1', 'tx', at([0, 0, 0])),
-      rates('Ethernet1/4', 'rx', at([2, 2, 2])), rates('Ethernet1/4', 'tx', at([1, 1, 1])),
-      // An interface no port names, and a name two ports share: neither is shown or summed.
-      ...['Vlan100', 'Ethernet1/3'].flatMap(name => [rates(name, 'rx', at([90000, 90000, 90000])), rates(name, 'tx', at([90000, 90000, 90000]))]),
+      // Port 1 is broken out: three lanes report.
+      ...iface('Ethernet1/1', [wide ? 80 : 8, 8, 8], [0, 0, 0]), ...iface('Ethernet1/2', [2, 2, 2], [1, 1, 1]), ...iface('Ethernet1/3', [4, 4, 4], [4, 4, 4]),
+      ...iface('Ethernet2/1', [1, 1, 1], [1, 1, 1]),
+      // A port channel, a VLAN interface and a name two ports share: listed with the Device, never totalled.
+      ...['Port-Channel1', 'Vlan4094', 'Ethernet3/1'].flatMap(name => iface(name, [90000, 90000, 90000], [90000, 90000, 90000])),
     ]);
   });
   vi.stubGlobal('fetch', fetchMetrics);
   const client = new QueryClient();
   try {
-    render(<QueryClientProvider client={client}><MemoryRouter><DeviceConnections device={target} inventory={data(undefined, [target])} href={inventoryHref} /></MemoryRouter></QueryClientProvider>);
-    expect(await within(table()).findByText('RX 8 b/s · TX 0 b/s')).toBeInTheDocument();
-    expect(within(table()).getByText('RX 2 b/s · TX 1 b/s')).toBeInTheDocument();
-    expect(within(table()).getAllByText(/^RX /)).toHaveLength(2);
-    expect(within(table()).queryByText('Not reported')).toBeNull();
+    const records = [cable('brk-05', 'Fiber', D('leaf-01', 'if-9'), D('server-01', 'eth0'))];
+    render(<QueryClientProvider client={client}><MemoryRouter><DeviceConnections device={target} inventory={data(undefined, [target, server], records)} href={inventoryHref} /></MemoryRouter></QueryClientProvider>);
+    expect(await within(table()).findByText('RX 14 b/s · TX 5 b/s')).toBeInTheDocument();
+    // Each physical port once; a broken-out port's lanes under it. Ethernet5/2 is neither reported nor cabled.
+    const rows = tableRows();
+    expect(rows.map(row => [cells(row)[0].textContent, cells(row)[1].textContent, row.hasAttribute('data-lane'), cells(row)[5].textContent])).toEqual([
+      ['Ethernet1/1', 'Network', false, 'RX 14 b/s · TX 5 b/s'],
+      ['Ethernet1/1', 'Lane 1', true, 'RX 8 b/s · TX 0 b/s'],
+      ['Ethernet1/2', 'Lane 2', true, 'RX 2 b/s · TX 1 b/s'],
+      ['Ethernet1/3', 'Lane 3', true, 'RX 4 b/s · TX 4 b/s'],
+      ['Ethernet2/1', 'Network', false, 'RX 1 b/s · TX 1 b/s'],
+      ['Ethernet3/1', 'Network', false, ''],
+      ['Ethernet3/1', 'Network', false, ''],
+      ['Ethernet5/1', 'Network', false, ''],
+      ['Ethernet5/3', 'Lane 3', true, ''],
+    ]);
+    // The Cable recorded against a lane stays on that lane.
+    expect(within(cells(rows[8])[4]).getByRole('link', { name: 'brk-05' })).toBeInTheDocument();
+    expect(cells(rows[2])[0].querySelector('[title]')).toHaveAttribute('title', 'if-2');
+    expect(screen.getByText(/^5 ports/)).toBeInTheDocument();
+    expect(within(grid()).queryByRole('button', { name: /^Ethernet(1\/2|5\/3):/i })).toBeNull();
+
     expect(fetchMetrics).toHaveBeenCalledTimes(1);
     expect(fetchMetrics.mock.calls[0][0]).toBe('/api/metrics');
     const first = request(fetchMetrics.mock.calls[0]);
@@ -112,23 +133,34 @@ it('shows store rates on the matched components, their port cards and the device
     expect(first.timeRange.end - first.timeRange.start).toBe(3600);
     expect(first.query).toContain('rate(fleet_network_receive_bytes_total{resource_namespace="default",resource_name="leaf-01"}[3m]) * 8');
     expect(first.query).toContain('rate(fleet_network_transmit_bytes_total{resource_namespace="default",resource_name="leaf-01"}[3m]) * 8');
+    // The total is ports 1 and 2 only: 14 + 1 b/s at the peak.
     const overview = within(screen.getByRole('region', { name: 'Device network traffic' }));
-    expect(overview.getByRole('img', { name: /^Traffic interval rates, last 60 minutes.*Scale: 15 b\/s each way/ })).toBeInTheDocument();
-    const measuredPort = tile(/^Ethernet1\/1:/i);
+    expect(overview.getByRole('img', { name: /^Traffic interval rates, last 60 minutes.*Scale: 25 b\/s each way/ })).toBeInTheDocument();
+    expect(within(overview.getByRole('list', { name: 'Other interfaces' })).getAllByRole('listitem').map(item => item.textContent))
+      .toEqual(['Ethernet3/1 RX 90 kb/s · TX 90 kb/s', 'Port-Channel1 RX 90 kb/s · TX 90 kb/s', 'Vlan4094 RX 90 kb/s · TX 90 kb/s']);
+
+    // The broken-out port's tile and card carry the combined rate and history, then each lane.
+    const measuredPort = tile(/^Ethernet1\/1:.*RX 14 b\/s · TX 5 b\/s$/i);
     fireEvent.click(measuredPort);
-    expect(within(card()).getByText(/RX 8 b\/s · TX 0 b\/s/)).toBeInTheDocument();
-    expect(within(card()).getByRole('img', { name: /^Traffic interval rates, last 60 minutes.*Scale: 15 b\/s each way/ })).toBeInTheDocument();
+    expect(within(card()).getByText(/RX 14 b\/s · TX 5 b\/s/)).toBeInTheDocument();
+    expect(within(card()).getByRole('img', { name: /^Traffic interval rates, last 60 minutes.*Scale: 20 b\/s each way/ })).toBeInTheDocument();
+    expect(within(within(card()).getByRole('list', { name: 'Ethernet1/1 lanes' })).getAllByRole('listitem').map(item => item.textContent))
+      .toEqual(['Ethernet1/1 RX 8 b/s · TX 0 b/s', 'Ethernet1/2 RX 2 b/s · TX 1 b/s', 'Ethernet1/3 RX 4 b/s · TX 4 b/s']);
     fireEvent.keyDown(measuredPort, { key: 'Escape' });
-    fireEvent.click(tile(/^Ethernet1\/2:/i));
+    fireEvent.click(tile(/^Ethernet2\/1:/i));
+    expect(within(card()).getByRole('img', { name: /interval rates/ })).toBeInTheDocument();
+    expect(within(card()).queryByRole('list', { name: /lanes/ })).toBeNull();
+    fireEvent.keyDown(tile(/^Ethernet2\/1:/i), { key: 'Escape' });
+    fireEvent.click(tile(/^Ethernet5\/1:/i));
     expect(within(card()).getByText('Traffic history · No traffic in the last 1 h')).toBeInTheDocument();
-    expect(within(card()).queryByRole('img', { name: /interval rates/ })).toBeNull();
-    fireEvent.keyDown(tile(/^Ethernet1\/2:/i), { key: 'Escape' });
-    const shared = within(grid()).getAllByRole('button', { name: /^Ethernet1\/3:/i });
+    fireEvent.keyDown(tile(/^Ethernet5\/1:/i), { key: 'Escape' });
+    const shared = within(grid()).getAllByRole('button', { name: /^Ethernet3\/1:/i });
     expect(shared).toHaveLength(2);
     fireEvent.click(shared[0]);
     expect(within(card()).getByText(/Not reported/)).toBeInTheDocument();
     expect(within(card()).queryByRole('img', { name: /interval rates/ })).toBeNull();
     fireEvent.keyDown(shared[0], { key: 'Escape' });
+
     fireEvent.click(measuredPort);
     const picker = overview.getByRole('combobox', { name: 'Time range' });
     expect(picker).toHaveTextContent('1 hour');
@@ -139,6 +171,13 @@ it('shows store rates on the matched components, their port cards and the device
     expect(second.timeRange.end - second.timeRange.start).toBe(7200);
     expect(within(card()).getByRole('img', { name: /^Traffic interval rates, last 120 minutes.*Scale: 150 b\/s each way/ })).toBeInTheDocument();
   } finally { client.clear(); vi.unstubAllGlobals(); }
+});
+
+it('shows a recorded lane with its Cable under its port when traffic is not read', () => {
+  const target = device('leaf-01', [C('if-1', 'NetworkPort', 'Ethernet1/1'), C('if-2', 'NetworkPort', 'Ethernet1/2'), C('if-3', 'NetworkPort', 'Ethernet1/3')]);
+  show(target, data({ Device: { status: 403 } }, [target, server], [cable('brk-01', 'Fiber', D('leaf-01', 'if-3'), D('server-01', 'eth0'))]));
+  expect(tableRows().map(row => [cells(row)[0].textContent, cells(row)[1].textContent])).toEqual([['Ethernet1/1', 'Network'], ['Ethernet1/3', 'Lane 3']]);
+  expect(within(table()).getByRole('link', { name: 'brk-01' })).toBeInTheDocument();
 });
 const cells = (row: HTMLElement) => within(row).getAllByRole('cell');
 const accessibleNames = (root: HTMLElement) => [...root.querySelectorAll('[aria-label]')].map(item => item.getAttribute('aria-label')).join('\n');

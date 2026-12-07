@@ -594,10 +594,18 @@ explicitly synthetic identities and no verified state (see [Fixture mode](#fixtu
   covers one minute; missing minutes stay blank, while a zero stays on the
   baseline.
 - The metrics store computes the traffic rates in one range query per Device
-  and time range; the page shows them as reported. A rate series belongs to a
-  network port when its `interface` label equals the port's component name
-  exactly. Interfaces no port names are ignored, and a name two ports share is
-  attributed to neither, in both the port and the Device totals.
+  and time range, per reported interface. Each interface finds its physical
+  port by name (`src/lib/network-interfaces.ts`, one rule per network
+  operating system; today Arista EOS, where `Ethernet<N>/<L>` is lane L of the
+  port `Ethernet<N>/1`). A name no rule knows matches the port of the same
+  name. A recorded network port the rule places as a lane of another recorded
+  port is shown under that port, not as a port of its own.
+- A physical port shows the sum of its interfaces on the faceplate, in the
+  table and in its card. A port with more than one interface lists them as
+  lanes under its row and in its card, each with its rate; a recorded lane
+  appears only when the device reports it or a Cable names it. Port channels,
+  VLAN interfaces, unrecognised names and names two ports share are listed
+  under the Device's traffic chart. The Device total adds physical ports only.
 - Responses from staff-portal's `/api/internal` proxy are wrapped in an
   envelope; `proxyFetch` returns its `data`.
 - `ui/shared/` holds code both plugins use. It must not import packages,

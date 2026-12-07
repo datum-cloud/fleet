@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { deviceHistory, portHistory, portInterfaces, portTraffic, readTraffic, trafficQuery, type TrafficSeries } from './network-traffic';
+import { portTraffic, readTraffic, reportedInterfaces, trafficHistory, trafficQuery, type TrafficSeries } from './network-traffic';
 
 const rate = (iface: string, direction: 'rx' | 'tx', points: [number, number][]): TrafficSeries => ({ interface: iface, direction, points });
 const port = (iface: string, rx: number[], tx: number[], times = [60, 120]) => [rate(iface, 'rx', times.map((time, index) => [time, rx[index]])), rate(iface, 'tx', times.map((time, index) => [time, tx[index]]))];
@@ -49,45 +49,45 @@ describe('reading traffic rates', () => {
 
 describe('port and device traffic', () => {
   it('shows each direction\'s latest rate, and nothing without one', () => {
-    expect(portTraffic(port('Ethernet1/1', [1000, 2500], [0, 8]), 'Ethernet1/1', 120)).toBe('RX 2.5 kb/s · TX 8 b/s');
-    expect(portTraffic(port('Ethernet1/1', [1000, 2500], [0, 8]), 'Ethernet1/1', 421)).toBeUndefined();
-    expect(portTraffic(port('Ethernet1/1', [1, 2], [3, 4]), 'Ethernet1/2', 120)).toBeUndefined();
-    expect(portTraffic([rate('Ethernet1/1', 'rx', [[60, 1]])], 'Ethernet1/1', 120)).toBeUndefined();
+    expect(portTraffic(port('Ethernet1/1', [1000, 2500], [0, 8]), ['Ethernet1/1'], 120)).toBe('RX 2.5 kb/s · TX 8 b/s');
+    expect(portTraffic(port('Ethernet1/1', [1000, 2500], [0, 8]), ['Ethernet1/1'], 421)).toBeUndefined();
+    expect(portTraffic(port('Ethernet1/1', [1, 2], [3, 4]), ['Ethernet1/2'], 120)).toBeUndefined();
+    expect(portTraffic([rate('Ethernet1/1', 'rx', [[60, 1]])], ['Ethernet1/1'], 120)).toBeUndefined();
+    expect(portTraffic(port('Ethernet1/1', [1, 2], [3, 4]), [], 120)).toBeUndefined();
   });
   it('matches by interface name exactly', () => {
-    expect(portTraffic(port('ethernet1/1', [1, 2], [3, 4]), 'Ethernet1/1', 120)).toBeUndefined();
+    expect(portTraffic(port('ethernet1/1', [1, 2], [3, 4]), ['Ethernet1/1'], 120)).toBeUndefined();
+  });
+  it('sums the current rate of each interface a port carries, leaving out one with no recent rate', () => {
+    const rows = [...port('Ethernet1/1', [1000, 2000], [10, 20]), ...port('Ethernet1/2', [500, 500], [5, 5]), ...port('Ethernet1/3', [9e9], [9e9], [60])];
+    expect(portTraffic(rows, ['Ethernet1/1', 'Ethernet1/2', 'Ethernet1/3', 'Ethernet1/4'], 400)).toBe('RX 2.5 kb/s · TX 25 b/s');
+    expect(portTraffic(rows, ['Ethernet1/2', 'Ethernet1/2'], 400)).toBe('RX 500 b/s · TX 5 b/s');
   });
   it('takes the series with the most recent point when several carry one interface and direction', () => {
     const rows = [rate('Ethernet1/1', 'rx', [[60, 1], [180, 9]]), rate('Ethernet1/1', 'rx', [[60, 5], [120, 6]]), rate('Ethernet1/1', 'tx', [[120, 2], [180, 3]])];
-    expect(portTraffic(rows, 'Ethernet1/1', 180)).toBe('RX 9 b/s · TX 3 b/s');
-    expect(portHistory(rows, 'Ethernet1/1')).toEqual([{ start: 120, end: 180, rx: 9, tx: 3 }]);
+    expect(portTraffic(rows, ['Ethernet1/1'], 180)).toBe('RX 9 b/s · TX 3 b/s');
+    expect(trafficHistory(rows, ['Ethernet1/1']).samples).toEqual([{ start: 120, end: 180, rx: 9, tx: 3 }]);
   });
   it('plots one-minute steps and leaves a gap where a direction is missing', () => {
     const rows = [rate('Ethernet1/1', 'rx', [[60, 1], [120, 2], [180, 3]]), rate('Ethernet1/1', 'tx', [[60, 4], [180, 0]])];
-    expect(portHistory(rows, 'Ethernet1/1')).toEqual([{ start: 0, end: 60, rx: 1, tx: 4 }, { start: 120, end: 180, rx: 3, tx: 0 }]);
-    expect(portHistory(rows, 'Ethernet1/2')).toEqual([]);
+    expect(trafficHistory(rows, ['Ethernet1/1']).samples).toEqual([{ start: 0, end: 60, rx: 1, tx: 4 }, { start: 120, end: 180, rx: 3, tx: 0 }]);
+    expect(trafficHistory(rows, ['Ethernet1/2']).samples).toEqual([]);
   });
-  it('maps port ids to names, attributing a name two ports share to neither', () => {
-    const ports = [
-      { id: 'interface-templates-407', name: 'Ethernet1/1', type: 'NetworkPort' }, { id: 'interface-templates-408', name: 'Ethernet1/1', type: 'NetworkPort' },
-      { id: 'interface-templates-409', name: 'Ethernet1/2', type: 'NetworkPort' }, { id: 'psu-1', name: 'PSU 1', type: 'PowerInlet' },
-    ];
-    expect([...portInterfaces(ports)]).toEqual([['interface-templates-409', 'Ethernet1/2']]);
-    const rows = [...port('Ethernet1/1', [100, 100], [100, 100]), ...port('Ethernet1/2', [1, 2], [3, 4])];
-    expect(deviceHistory(rows, ['Ethernet1/1', 'Ethernet1/1', 'Ethernet1/2']).samples.at(-1)).toEqual({ start: 60, end: 120, rx: 2, tx: 4 });
+  it('sums the named interfaces per time and counts a name given twice once', () => {
+    const names = Array.from({ length: 48 }, (_, index) => `Ethernet${index + 1}/1`);
+    const unnamed = ['Vlan100', 'Port-Channel1', 'Loopback0'].flatMap(name => port(name, [1e9, 1e9], [1e9, 1e9]));
+    const rows = [...names.flatMap(name => port(name, [10, 20], [1, 2])), ...unnamed];
+    expect(trafficHistory(rows, [...names, names[0]])).toEqual({ reporting: true, samples: [{ start: 0, end: 60, rx: 480, tx: 48 }, { start: 60, end: 120, rx: 960, tx: 96 }] });
   });
-  it('sums the matched ports per time, without interfaces no port names', () => {
-    const names = Array.from({ length: 48 }, (_, index) => `Ethernet1/${index + 1}`);
-    const unmapped = ['Vlan100', 'Port-Channel1', 'Management1', 'Loopback0'].flatMap(name => port(name, [1e9, 1e9], [1e9, 1e9]));
-    const rows = [...names.flatMap(name => port(name, [10, 20], [1, 2])), ...unmapped];
-    expect(deviceHistory(rows, names)).toEqual({ reporting: true, samples: [{ start: 0, end: 60, rx: 480, tx: 48 }, { start: 60, end: 120, rx: 960, tx: 96 }] });
-  });
-  it('adds a port only at the times it reports', () => {
+  it('adds an interface only at the times it reports', () => {
     const rows = [...port('Ethernet1/1', [10, 20], [1, 2]), ...port('Ethernet1/2', [5], [5], [120])];
-    expect(deviceHistory(rows, ['Ethernet1/1', 'Ethernet1/2']).samples).toEqual([{ start: 0, end: 60, rx: 10, tx: 1 }, { start: 60, end: 120, rx: 25, tx: 7 }]);
+    expect(trafficHistory(rows, ['Ethernet1/1', 'Ethernet1/2']).samples).toEqual([{ start: 0, end: 60, rx: 10, tx: 1 }, { start: 60, end: 120, rx: 25, tx: 7 }]);
   });
-  it('reports nothing when no matched port has a point', () => {
-    expect(deviceHistory(port('Vlan100', [1], [1], [60]), ['Ethernet1/1'])).toEqual({ reporting: false, samples: [] });
-    expect(deviceHistory([rate('Ethernet1/1', 'rx', [])], ['Ethernet1/1'])).toEqual({ reporting: false, samples: [] });
+  it('reports nothing when no named interface has a point', () => {
+    expect(trafficHistory(port('Vlan100', [1], [1], [60]), ['Ethernet1/1'])).toEqual({ reporting: false, samples: [] });
+    expect(trafficHistory([rate('Ethernet1/1', 'rx', [])], ['Ethernet1/1'])).toEqual({ reporting: false, samples: [] });
+  });
+  it('lists each reported interface once, leaving out a series with no point', () => {
+    expect(reportedInterfaces([...port('Ethernet2/1', [1], [1], [60]), ...port('Vlan100', [1], [1], [60]), rate('Ethernet3/1', 'rx', [])])).toEqual(['Ethernet2/1', 'Vlan100']);
   });
 });

@@ -481,6 +481,12 @@
 /* The component name stays in view while the table scrolls sideways. */
 .inventory-dense-table th:first-child,.inventory-dense-table td:first-child { position:sticky; left:0; z-index:1; background:var(--card); }
 .inventory-dense-table tr[data-highlight] > td:first-child { background:var(--muted); box-shadow:inset 2px 0 var(--ring),inset 0 2px var(--ring),inset 0 -2px var(--ring); }
+/* A broken-out port's lanes sit under it, indented and smaller, in the same columns. */
+.fleet-inventory .inventory-dense-table tr[data-lane] > td { height:26px; font-size:12px; }
+.fleet-inventory .inventory-dense-table tr[data-lane] > td:first-child { padding-left:20px; }
+/* Interfaces with their rates: one line each, as many columns as fit. */
+.inventory-traffic-interfaces { display:grid; grid-template-columns:repeat(auto-fill,minmax(15rem,1fr)); gap:0 16px; list-style:none; margin:4px 0 0; padding:0; font-size:12px; font-variant-numeric:tabular-nums; }
+.inventory-traffic-interfaces li { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 
 
 /* Location tab: the correction action sits inline on the Placement row, with its save result beside it. */
