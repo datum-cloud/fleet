@@ -34,6 +34,9 @@ type HTTPSBurnIn struct {
 	// OffObserve bounds how long a ForceOff is read back before the server
 	// counts as not shown off. It defaults to powerOffObserve.
 	OffObserve time.Duration
+	// WindowLookup bounds how long a late start keeps asking an unreachable
+	// endpoint for the operation's window. It defaults to burnInUndoTimeout.
+	WindowLookup time.Duration
 }
 
 var (
@@ -258,7 +261,7 @@ func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (evidence any, er
 		if _, requested, _ := journalEntry(work, burnInFlow.window); !run.windowRefused && (requested || run.adopted) {
 			undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), burnInUndoTimeout)
 			defer cancel()
-			err = k.undo(undo, work, core, plan, run, err, ctx.Err() != nil && !site.DeadlinePassed(ctx))
+			err = k.undo(undo, work, core, plan, run, err)
 		}
 	}()
 	// A run that finds its own journal follows one that was stopped. Nothing
@@ -275,7 +278,16 @@ func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (evidence any, er
 	}
 	// A window the endpoint already holds for this operation was opened by a
 	// site process whose journal is gone, which may have booted the server.
-	switch status, found, err := core.Endpoint.Window(ctx, plan.boot.key); {
+	late := core.now().After(work.AdmittedAt.Add(HTTPSBurnInStartBy))
+	switch status, found, err := k.lookup(ctx, core, plan, late); {
+	case err != nil && ctx.Err() != nil:
+		return nil, err
+	case err != nil && late:
+		// Nothing says whether an earlier process sent the server anything,
+		// so nothing is powered off blind.
+		return nil, &site.Cause{Message: "this site process started long after the burn-in was admitted and could not reach the boot endpoint for " + k.windowLookup().String() +
+			" to learn whether an earlier process began it. This worker sent nothing: the server's power and boot override were not verified, and a burn-in window may stay open until it expires. " +
+			"Check that the server is off and its boot override is clear before commissioning again; the burn-in's outcome is unknown"}
 	case err != nil:
 		return nil, unsupported("the boot endpoint is unreachable or failed TLS verification")
 	case found && !ownWindow(work, status):
@@ -284,7 +296,7 @@ func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (evidence any, er
 		run.adopted = true
 		return nil, &site.Cause{Message: "the boot endpoint already holds this operation's burn-in window, so an earlier site process may have begun the burn-in; its outcome is unknown"}
 	}
-	if core.now().After(work.AdmittedAt.Add(HTTPSBurnInStartBy)) {
+	if late {
 		return nil, &custody.Refusal{Reason: custody.ReasonStale, Message: "the worker started too long after admission, and the boot endpoint holds no window of this operation to undo; this worker sent nothing"}
 	}
 	inspected, phase, mismatches, err := Commissioning{}.preflight(ctx, work, plan.spec)
@@ -369,6 +381,29 @@ func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (evidence any, er
 	}
 	_ = work.Store().DeleteRecord(work.Device, burnInEnrollRecord, work.Key())
 	return k.evidence(work, core, plan, inspected, *verdict, run.record, restored, closeFailedAt)
+}
+
+func (k HTTPSBurnIn) windowLookup() time.Duration {
+	if k.WindowLookup > 0 {
+		return k.WindowLookup
+	}
+	return burnInUndoTimeout
+}
+
+// lookup asks the endpoint for the operation's window. A late start may be
+// a restart in the middle of a run, so it keeps asking an endpoint it cannot
+// reach until windowLookup has passed.
+func (k HTTPSBurnIn) lookup(ctx context.Context, core HTTPSInstall, plan burnInPlan, late bool) (httpsboot.WindowStatus, bool, error) {
+	until := time.Now().Add(k.windowLookup())
+	for {
+		status, found, err := core.Endpoint.Window(ctx, plan.boot.key)
+		if err == nil || !late || !time.Now().Before(until) {
+			return status, found, err
+		}
+		if err := sleep(ctx, core.poll()); err != nil {
+			return status, false, err
+		}
+	}
 }
 
 // window opens the operation's burn-in window for the plan's image. The
@@ -646,18 +681,21 @@ func (k HTTPSBurnIn) finalOff(ctx context.Context, work *site.Work, core HTTPSIn
 // changed, and an enrolled boot root stays enrolled. It returns cause with
 // what it changed and whether the server was shown off.
 //
-// stopped is set when the worker was stopped from outside or lost its
-// fence. The journal may then refuse the undo's steps, so a step it refuses
-// is sent anyway: each is guarded or idempotent, and a server left running
-// a burn-in nobody waits for is worse than an unjournaled power off.
-func (k HTTPSBurnIn) undo(ctx context.Context, work *site.Work, core HTTPSInstall, plan burnInPlan, run burnInRun, cause error, stopped bool) error {
-	step := func(step site.Step) error {
-		err := work.Step(ctx, step)
-		if err != nil && stopped && !errors.Is(err, redfish.ErrBootChanged) {
-			err = step.Send(ctx)
+// A worker that lost its fence closes its own window and sends the BMC
+// nothing: a newer operation may be driving the server, and its power and
+// boot settings are that operation's now. The journal refuses a superseded
+// step, so the close is sent without it.
+func (k HTTPSBurnIn) undo(ctx context.Context, work *site.Work, core HTTPSInstall, plan burnInPlan, run burnInRun, cause error) error {
+	if current, err := work.Store().Current(work.Device); err != nil || current > work.Fence {
+		// The message stands by itself: a wrapped superseded cause would be
+		// reported as that and nothing else.
+		note := "a newer operation superseded this burn-in and holds the Device, so this worker sent the server nothing more: its power and boot override were left as they are, and "
+		if core.closeStep(plan.boot).Send(ctx) == nil {
+			return &site.Cause{Message: note + "the burn-in window was closed; the burn-in's outcome is unknown"}
 		}
-		return err
+		return &site.Cause{Message: note + "the burn-in window could not be shown closed; the burn-in's outcome is unknown"}
 	}
+	step := func(step site.Step) error { return work.Step(ctx, step) }
 	var notes []string
 	_, opened, _ := journalEntry(work, burnInFlow.window)
 	windowDone := work.Journaled(burnInFlow.window)

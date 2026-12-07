@@ -726,27 +726,82 @@ func TestHTTPSBurnInStoppedFromOutsideUndoesAndIsNotResumed(t *testing.T) {
 	r.endedOff(t, result)
 }
 
-// A worker that loses its fence in the middle of a run can journal nothing
-// more, and still powers the server off, restores it and closes the window.
-func TestHTTPSBurnInSupersededUndoesWithoutItsJournal(t *testing.T) {
+// A worker that loses its fence in the middle of a run closes its own
+// window and sends the BMC nothing more: a newer operation may be driving
+// the server.
+func TestHTTPSBurnInSupersededClosesItsWindowAndLeavesTheServer(t *testing.T) {
 	r := newBurnInTest(t)
 	running := r.image(nil, nil)
+	var writes, resets int
 	r.bmc.installer = func(l *installLab) {
 		running(l)
+		writes, resets = r.writes(), len(r.resets())
 		if err := r.runner.Store.Raise(r.work.Device, r.work.Fence+1); err != nil {
 			t.Error(err)
 		}
 	}
 	result, err := r.runWith(context.Background())
-	if err != nil || result.Phase != ops.PhaseFailed || len(result.Evidence) != 0 {
+	if err != nil || result.Phase != ops.PhaseFailed || len(result.Evidence) != 0 || !strings.Contains(result.Message, "a newer operation superseded this burn-in") ||
+		!strings.Contains(result.Message, "the burn-in window was closed") {
 		t.Fatalf("%+v %v", result, err)
 	}
-	if r.bmc.power() != "Off" || !r.restored() {
-		t.Fatalf("a superseded burn-in left the server %s, restored %v: %+v", r.bmc.power(), r.restored(), result)
+	if got := r.resets(); len(got) != resets || slices.Contains(got, "ForceOff") || r.writes() != writes || r.bmc.power() != "On" {
+		t.Fatalf("a superseded burn-in wrote to the BMC: resets %v, %d writes after %d, power %s", got, r.writes(), writes, r.bmc.power())
 	}
 	if status, found := r.endpoint.window(r.bmc.key); found && !status.Closed {
 		t.Fatalf("a superseded burn-in left its window open: %+v", result)
 	}
+}
+
+// A site process that starts late and cannot reach the endpoint cannot know
+// whether an earlier process began the run. It keeps asking for a bounded
+// time. If the endpoint answers with the window it undoes the run; if it
+// never answers it sends nothing and says what it did not verify.
+func TestHTTPSBurnInLateStartWithAnUnreachableEndpoint(t *testing.T) {
+	late := func(t *testing.T) *burnInTest {
+		r := newBurnInTest(t)
+		if first, _ := r.run(t); first.Phase != ops.PhaseSucceeded {
+			t.Fatalf("%+v", first)
+		}
+		r.endpoint.mu.Lock()
+		r.endpoint.windows[r.bmc.key].Closed, r.endpoint.windows[r.bmc.key].ReportOpen = false, true
+		r.endpoint.unreachable = true
+		r.endpoint.mu.Unlock()
+		r.bmc.lab.mu.Lock()
+		r.bmc.lab.power = "On"
+		r.bmc.lab.mu.Unlock()
+		r.runner = runner(t, r.bmc.lab)
+		r.work.AdmittedAt = time.Now().Add(-5 * time.Minute)
+		return r
+	}
+	t.Run("never answers", func(t *testing.T) {
+		r := late(t)
+		r.worker.WindowLookup = 100 * time.Millisecond
+		writes := r.writes()
+		result, _ := r.run(t)
+		if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || len(result.Evidence) != 0 ||
+			!strings.Contains(result.Message, "power and boot override were not verified") || !strings.Contains(result.Message, "may stay open until it expires") {
+			t.Fatalf("%+v", result)
+		}
+		if r.writes() != writes || r.bmc.power() != "On" {
+			t.Fatalf("a worker that could not reach the endpoint wrote to the BMC: power %s", r.bmc.power())
+		}
+	})
+	t.Run("answers in time", func(t *testing.T) {
+		r := late(t)
+		r.worker.WindowLookup = 5 * time.Second
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			r.endpoint.mu.Lock()
+			r.endpoint.unreachable = false
+			r.endpoint.mu.Unlock()
+		}()
+		result, _ := r.run(t)
+		if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || !strings.Contains(result.Message, "already holds this operation's burn-in window") {
+			t.Fatalf("%+v", result)
+		}
+		r.endedOff(t, result)
+	})
 }
 
 func TestHTTPSBurnInRefusesAFreshStartAfterTheStartWindow(t *testing.T) {
