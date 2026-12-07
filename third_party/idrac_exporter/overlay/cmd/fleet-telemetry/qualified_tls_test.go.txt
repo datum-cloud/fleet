@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -9,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"log"
 	"math/big"
@@ -17,9 +19,14 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	qualification "github.com/mrlhansen/idrac_exporter/internal/hardwarequalification"
 )
 
 func TestQualifiedClientExpiryAtRequestAndOutput(t *testing.T) {
@@ -42,51 +49,75 @@ func TestQualifiedClientExpiryAtRequestAndOutput(t *testing.T) {
 	}
 }
 
-func tlsFixture(t *testing.T, write func(string, []byte) string) (*qualifiedListenerSettings, tls.Certificate, []string) {
+type testCA struct {
+	certificate *x509.Certificate
+	key         *ecdsa.PrivateKey
+	pem         []byte
+}
+
+func newTestCA(t *testing.T, name string) testCA {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ca := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "synthetic-ca"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
-	der, err := x509.CreateCertificate(rand.Reader, ca, ca, &key.PublicKey, key)
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ca, err = x509.ParseCertificate(der)
+	certificate, err := x509.ParseCertificate(der)
 	if err != nil {
 		t.Fatal(err)
 	}
-	caFile := write("client-ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
-	issue := func(name string, serial int64, uri string) (tls.Certificate, string, string) {
-		leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cert := &x509.Certificate{SerialNumber: big.NewInt(serial), NotBefore: ca.NotBefore, NotAfter: ca.NotAfter, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
-		if uri != "" {
-			parsed, _ := url.Parse(uri)
-			cert.URIs = []*url.URL{parsed}
-		}
-		der, err := x509.CreateCertificate(rand.Reader, cert, ca, &leafKey.PublicKey, key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		keyDER, err := x509.MarshalPKCS8PrivateKey(leafKey)
-		if err != nil {
-			t.Fatal(err)
-		}
-		certPEM, keyPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
-		pair, err := tls.X509KeyPair(certPEM, keyPEM)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pair.Leaf, _ = x509.ParseCertificate(der)
-		return pair, write(name+".pem", certPEM), write(name+"-key.pem", keyPEM)
+	return testCA{certificate: certificate, key: key, pem: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
+}
+
+func (ca testCA) pool() *x509.CertPool {
+	roots := x509.NewCertPool()
+	roots.AddCert(ca.certificate)
+	return roots
+}
+
+// issue returns a leaf valid for 127.0.0.1 and both client and server use.
+func (ca testCA) issue(t *testing.T, serial int64, uri string, notAfter time.Time) (tls.Certificate, []byte, []byte) {
+	t.Helper()
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
 	}
-	_, certFile, keyFile := issue("server", 2, "")
-	client, _, _ := issue("client", 3, "spiffe://telemetry.example/collector/staging")
-	return &qualifiedListenerSettings{Listen: "127.0.0.1:9349", CertificateFile: certFile, KeyFile: keyFile, ClientCAFile: caFile, ClientURISAN: "spiffe://telemetry.example/collector/staging"}, client, []string{certFile, keyFile, caFile}
+	cert := &x509.Certificate{SerialNumber: big.NewInt(serial), NotBefore: ca.certificate.NotBefore, NotAfter: notAfter, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
+	if uri != "" {
+		parsed, _ := url.Parse(uri)
+		cert.URIs = []*url.URL{parsed}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, cert, ca.certificate, &leafKey.PublicKey, ca.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(leafKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM, keyPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair.Leaf, _ = x509.ParseCertificate(der)
+	return pair, certPEM, keyPEM
+}
+
+const testClientURISAN = "spiffe://telemetry.example/collector/staging"
+
+func tlsFixture(t *testing.T, write func(string, []byte) string) (*qualifiedListenerSettings, tls.Certificate, []string, testCA) {
+	t.Helper()
+	ca := newTestCA(t, "synthetic-ca")
+	caFile := write("client-ca.pem", ca.pem)
+	_, certPEM, keyPEM := ca.issue(t, 2, "", ca.certificate.NotAfter)
+	certFile, keyFile := write("server.pem", certPEM), write("server-key.pem", keyPEM)
+	client, _, _ := ca.issue(t, 3, testClientURISAN, ca.certificate.NotAfter)
+	return &qualifiedListenerSettings{Listen: "127.0.0.1:9349", CertificateFile: certFile, KeyFile: keyFile, ClientCAFile: caFile, ClientURISAN: testClientURISAN}, client, []string{certFile, keyFile, caFile}, ca
 }
 
 func secureFixtureServer(t *testing.T, f *qualifiedHTTPFixture) *httptest.Server {
@@ -102,13 +133,16 @@ func secureFixtureServer(t *testing.T, f *qualifiedHTTPFixture) *httptest.Server
 func TestQualifiedTLSCallerBoundary(t *testing.T) {
 	f := newQualifiedHTTPFixture(t)
 	server := secureFixtureServer(t, f)
-	roots := x509.NewCertPool()
-	roots.AddCert(server.Certificate())
+	roots := f.ca.pool()
+	serverPair, err := tls.LoadX509KeyPair(f.tlsFiles[0], f.tlsFiles[1])
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		name string
 		cert []tls.Certificate
 	}{
-		{"missing", nil}, {"wrong-identity", f.tlsConfig.Certificates},
+		{"missing", nil}, {"wrong-identity", []tls.Certificate{serverPair}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, Certificates: test.cert}}
@@ -154,19 +188,20 @@ func TestQualifiedTLSCallerBoundary(t *testing.T) {
 	}
 }
 
-func TestQualifiedTLSProtectedInputsAndHealth(t *testing.T) {
-	for index := 0; index < 3; index++ {
-		t.Run([]string{"certificate", "key", "client-ca"}[index], func(t *testing.T) {
+// TLS file replacement no longer closes publishing, but every other guarded
+// input still does, including on an established keep-alive connection.
+func TestQualifiedTLSReloadLeavesOtherInputsGuarded(t *testing.T) {
+	for _, input := range []string{"source", "assignment", "trust"} {
+		t.Run(input, func(t *testing.T) {
+			reloadQualifiedTLSImmediately(t)
 			f := newQualifiedHTTPFixture(t)
 			server := secureFixtureServer(t, f)
-			roots := x509.NewCertPool()
-			roots.AddCert(server.Certificate())
-			transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, Certificates: []tls.Certificate{f.client}}}
+			transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: f.ca.pool(), Certificates: []tls.Certificate{f.client}}}
 			defer transport.CloseIdleConnections()
 			client := &http.Client{Transport: transport}
-			get := func(want int) {
+			get := func(c *http.Client, want int) {
 				t.Helper()
-				r, err := client.Get(server.URL + "/healthz")
+				r, err := c.Get(server.URL + "/healthz")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -176,20 +211,32 @@ func TestQualifiedTLSProtectedInputsAndHealth(t *testing.T) {
 					t.Fatalf("health got %d want %d", r.StatusCode, want)
 				}
 			}
-			get(200)
-			path := f.tlsFiles[index]
+			get(client, 200)
+			for _, path := range f.tlsFiles {
+				if err := os.WriteFile(path, []byte("synthetic-replacement-secret"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			get(client, 200)
+			fresh := &http.Transport{DisableKeepAlives: true, TLSClientConfig: transport.TLSClientConfig.Clone()}
+			get(&http.Client{Transport: fresh}, 200) // New handshake keeps the last good pair.
+			path := map[string]string{"source": f.configFile, "assignment": f.assignmentFile, "trust": f.caFile}[input]
 			original, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = os.WriteFile(path, []byte("synthetic-replacement-secret"), 0600); err != nil {
+			if err = os.WriteFile(path, []byte("replaced"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			get(503) // Established keep-alive connection must still check the latch.
+			get(client, 503) // Established keep-alive connection must still check the latch.
 			if err = os.WriteFile(path, original, 0600); err != nil {
 				t.Fatal(err)
 			}
-			get(503)
+			get(client, 503)
+			if response, err := (&http.Client{Transport: fresh}).Get(server.URL + "/healthz"); err == nil {
+				response.Body.Close()
+				t.Fatal("new handshake accepted after latch")
+			}
 			if f.bmcCalls.Load() != 0 {
 				t.Fatal("health touched authority or hardware")
 			}
@@ -245,6 +292,388 @@ func TestQualifiedListenerConfigurationFailsClosed(t *testing.T) {
 			}
 			if f.bmcCalls.Load() != 0 {
 				t.Fatal("invalid configuration caused calls")
+			}
+		})
+	}
+}
+
+func reloadQualifiedTLSAfter(t *testing.T, interval time.Duration) {
+	t.Helper()
+	previous := qualifiedTLSReloadInterval
+	qualifiedTLSReloadInterval = interval
+	t.Cleanup(func() { qualifiedTLSReloadInterval = previous })
+}
+
+func reloadQualifiedTLSImmediately(t *testing.T) { reloadQualifiedTLSAfter(t, 0) }
+
+type lockedBuffer struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.String()
+}
+
+func captureLog(t *testing.T) *lockedBuffer {
+	t.Helper()
+	previous, buffer := log.Writer(), &lockedBuffer{}
+	log.SetOutput(buffer)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	return buffer
+}
+
+// secretVolume reproduces the Kubernetes Secret volume layout: each visible
+// file is a symlink to ..data/<name>, and ..data is a symlink to a generation
+// directory that a rename swaps atomically.
+type secretVolume struct {
+	t          *testing.T
+	directory  string
+	generation int
+}
+
+func newSecretVolume(t *testing.T) (*secretVolume, *qualifiedListenerSettings) {
+	t.Helper()
+	directory := t.TempDir()
+	settings := &qualifiedListenerSettings{Listen: "127.0.0.1:9349", CertificateFile: filepath.Join(directory, "tls.crt"), KeyFile: filepath.Join(directory, "tls.key"), ClientCAFile: filepath.Join(directory, "ca.crt"), ClientURISAN: testClientURISAN}
+	return &secretVolume{t: t, directory: directory}, settings
+}
+
+func (v *secretVolume) publish(certificate, key, clientCA []byte, mode os.FileMode) {
+	v.t.Helper()
+	v.generation++
+	name := fmt.Sprintf("..generation-%d", v.generation)
+	generation := filepath.Join(v.directory, name)
+	check := func(err error) {
+		if err != nil {
+			v.t.Fatal(err)
+		}
+	}
+	check(os.Mkdir(generation, 0700))
+	files := map[string][]byte{"tls.crt": certificate, "tls.key": key, "ca.crt": clientCA}
+	for file, body := range files {
+		check(os.WriteFile(filepath.Join(generation, file), body, mode))
+		check(os.Chmod(filepath.Join(generation, file), mode))
+	}
+	temporary := filepath.Join(v.directory, "..data_tmp")
+	check(os.Symlink(name, temporary))
+	check(os.Rename(temporary, filepath.Join(v.directory, "..data")))
+	for file := range files {
+		visible := filepath.Join(v.directory, file)
+		if _, err := os.Lstat(visible); os.IsNotExist(err) {
+			check(os.Symlink(filepath.Join("..data", file), visible))
+		}
+	}
+	if v.generation > 1 {
+		check(os.RemoveAll(filepath.Join(v.directory, fmt.Sprintf("..generation-%d", v.generation-1))))
+	}
+}
+
+// serveReloadingTLS serves the listener config through http.Server.ServeTLS,
+// the production path, so ALPN setup by net/http is exercised as well.
+func serveReloadingTLS(t *testing.T, settings *qualifiedListenerSettings) (string, string) {
+	t.Helper()
+	guarded := filepath.Join(t.TempDir(), "source.json")
+	if err := os.WriteFile(guarded, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	guard, err := qualification.NewGuard([]string{guarded})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := qualifiedTLS(settings, guard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{TLSConfig: config, ReadHeaderTimeout: 5 * time.Second, ErrorLog: log.New(io.Discard, "", 0), Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || !qualifiedClient(*r.TLS, settings.ClientURISAN) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})}
+	go server.ServeTLS(listener, "", "")
+	t.Cleanup(func() { server.Close() })
+	return "https://" + listener.Addr().String() + "/", guarded
+}
+
+// handshakeLeaf opens a new connection and returns the server leaf it saw.
+func handshakeLeaf(address string, roots *x509.CertPool, client tls.Certificate) (*x509.Certificate, error) {
+	return handshakeLeafAt(address, roots, client, time.Time{})
+}
+
+// handshakeLeafAt verifies the server chain as of at, when set.
+func handshakeLeafAt(address string, roots *x509.CertPool, client tls.Certificate, at time.Time) (*x509.Certificate, error) {
+	config := &tls.Config{RootCAs: roots, Certificates: []tls.Certificate{client}}
+	if !at.IsZero() {
+		config.Time = func() time.Time { return at }
+	}
+	transport := &http.Transport{DisableKeepAlives: true, ForceAttemptHTTP2: true, TLSClientConfig: config}
+	defer transport.CloseIdleConnections()
+	response, err := (&http.Client{Transport: transport, Timeout: 10 * time.Second}).Get(address)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	io.Copy(io.Discard, response.Body)
+	if response.StatusCode != http.StatusOK || response.ProtoMajor != 2 || response.TLS == nil {
+		return nil, fmt.Errorf("unexpected response %d %s", response.StatusCode, response.Proto)
+	}
+	return response.TLS.PeerCertificates[0], nil
+}
+
+func TestQualifiedTLSServerRotation(t *testing.T) {
+	reloadQualifiedTLSImmediately(t)
+	logs := captureLog(t)
+	ca := newTestCA(t, "synthetic-ca")
+	client, _, _ := ca.issue(t, 100, testClientURISAN, ca.certificate.NotAfter)
+	issue := func(serial int64) ([]byte, []byte) {
+		_, certificate, key := ca.issue(t, serial, "", ca.certificate.NotAfter)
+		return certificate, key
+	}
+	volume, settings := newSecretVolume(t)
+	cert1, key1 := issue(1)
+	volume.publish(cert1, key1, ca.pem, 0440)
+	address, _ := serveReloadingTLS(t, settings)
+	expect := func(serial int64) {
+		t.Helper()
+		leaf, err := handshakeLeaf(address, ca.pool(), client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if leaf.SerialNumber.Int64() != serial {
+			t.Fatalf("served serial %d want %d", leaf.SerialNumber.Int64(), serial)
+		}
+	}
+	expect(1)
+	cert2, key2 := issue(2)
+	volume.publish(cert2, key2, ca.pem, 0440)
+	expect(2)
+	if !strings.Contains(logs.String(), "qualified TLS material reloaded") {
+		t.Fatal("reload not logged")
+	}
+
+	cert3, _ := issue(3)
+	_, key4 := issue(4)
+	cert5, key5 := issue(5)
+	for _, bad := range []struct {
+		name                     string
+		certificate, key, client []byte
+		mode                     os.FileMode
+	}{
+		{"corrupt-certificate", []byte("synthetic-corrupt"), key2, ca.pem, 0440},
+		{"truncated-key", cert2, key2[:len(key2)/2], ca.pem, 0440},
+		{"mismatched-pair", cert3, key4, ca.pem, 0440},
+		{"world-readable", cert5, key5, ca.pem, 0444},
+		{"group-writable", cert5, key5, ca.pem, 0460},
+		{"corrupt-client-ca", cert5, key5, []byte("synthetic-corrupt"), 0440},
+	} {
+		t.Run(bad.name, func(t *testing.T) {
+			before := strings.Count(logs.String(), "qualified TLS reload failed")
+			volume.publish(bad.certificate, bad.key, bad.client, bad.mode)
+			expect(2)
+			if strings.Count(logs.String(), "qualified TLS reload failed") <= before {
+				t.Fatal("failed reload not logged")
+			}
+		})
+	}
+	for _, secret := range []string{"BEGIN", "PRIVATE", "synthetic-corrupt", volume.directory, "generation"} {
+		if strings.Contains(logs.String(), secret) {
+			t.Fatal("reload log exposed material or paths")
+		}
+	}
+	volume.publish(cert5, key5, ca.pem, 0440)
+	expect(5)
+}
+
+func TestQualifiedTLSReloadIsRateLimited(t *testing.T) {
+	reloadQualifiedTLSAfter(t, time.Hour)
+	captureLog(t)
+	ca := newTestCA(t, "synthetic-ca")
+	client, _, _ := ca.issue(t, 100, testClientURISAN, ca.certificate.NotAfter)
+	volume, settings := newSecretVolume(t)
+	_, cert1, key1 := ca.issue(t, 1, "", ca.certificate.NotAfter)
+	volume.publish(cert1, key1, ca.pem, 0440)
+	address, _ := serveReloadingTLS(t, settings)
+	_, cert2, key2 := ca.issue(t, 2, "", ca.certificate.NotAfter)
+	volume.publish(cert2, key2, ca.pem, 0440)
+	leaf, err := handshakeLeaf(address, ca.pool(), client)
+	if err != nil || leaf.SerialNumber.Int64() != 1 {
+		t.Fatal("files reread before the reload interval", err)
+	}
+}
+
+func TestQualifiedTLSExpiredCertificateNotReplaced(t *testing.T) {
+	reloadQualifiedTLSImmediately(t)
+	captureLog(t)
+	ca := newTestCA(t, "synthetic-ca")
+	client, _, _ := ca.issue(t, 100, testClientURISAN, ca.certificate.NotAfter)
+	volume, settings := newSecretVolume(t)
+	_, expired, expiredKey := ca.issue(t, 1, "", time.Now().Add(-time.Minute))
+	volume.publish(expired, expiredKey, ca.pem, 0440)
+	address, _ := serveReloadingTLS(t, settings)
+	for attempt := 0; attempt < 2; attempt++ {
+		if _, err := handshakeLeaf(address, ca.pool(), client); err == nil || !strings.Contains(err.Error(), "expired") {
+			t.Fatal("expired server certificate accepted", err)
+		}
+	}
+	_, renewed, renewedKey := ca.issue(t, 2, "", ca.certificate.NotAfter)
+	volume.publish(renewed, renewedKey, ca.pem, 0440)
+	if leaf, err := handshakeLeaf(address, ca.pool(), client); err != nil || leaf.SerialNumber.Int64() != 2 {
+		t.Fatal("renewed certificate not served", err)
+	}
+}
+
+func TestQualifiedTLSConcurrentRotation(t *testing.T) {
+	reloadQualifiedTLSImmediately(t)
+	captureLog(t)
+	ca := newTestCA(t, "synthetic-ca")
+	client, _, _ := ca.issue(t, 100, testClientURISAN, ca.certificate.NotAfter)
+	type pair struct{ certificate, key []byte }
+	pairs := make([]pair, 16)
+	for index := range pairs {
+		_, certificate, key := ca.issue(t, int64(index+1), "", ca.certificate.NotAfter)
+		pairs[index] = pair{certificate, key}
+	}
+	volume, settings := newSecretVolume(t)
+	volume.publish(pairs[0].certificate, pairs[0].key, ca.pem, 0440)
+	address, _ := serveReloadingTLS(t, settings)
+	var stop atomic.Bool
+	var handshakes atomic.Int32
+	var workers sync.WaitGroup
+	for worker := 0; worker < 6; worker++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for !stop.Load() {
+				leaf, err := handshakeLeaf(address, ca.pool(), client)
+				if err != nil {
+					t.Error("handshake failed during rotation", err)
+					return
+				}
+				if serial := leaf.SerialNumber.Int64(); serial < 1 || serial > int64(len(pairs)) {
+					t.Error("unexpected serial", serial)
+					return
+				}
+				handshakes.Add(1)
+			}
+		}()
+	}
+	for _, next := range pairs[1:] {
+		volume.publish(next.certificate, next.key, ca.pem, 0440)
+		time.Sleep(5 * time.Millisecond)
+	}
+	stop.Store(true)
+	workers.Wait()
+	if handshakes.Load() == 0 {
+		t.Fatal("no concurrent handshakes completed")
+	}
+	if leaf, err := handshakeLeaf(address, ca.pool(), client); err != nil || leaf.SerialNumber.Int64() != int64(len(pairs)) {
+		t.Fatal("final rotation not served", err)
+	}
+}
+
+func TestQualifiedTLSClientCARotation(t *testing.T) {
+	reloadQualifiedTLSImmediately(t)
+	captureLog(t)
+	oldCA, newCA := newTestCA(t, "synthetic-old-ca"), newTestCA(t, "synthetic-new-ca")
+	oldClient, _, _ := oldCA.issue(t, 100, testClientURISAN, oldCA.certificate.NotAfter)
+	newClient, _, _ := newCA.issue(t, 200, testClientURISAN, newCA.certificate.NotAfter)
+	_, certificate, key := oldCA.issue(t, 1, "", oldCA.certificate.NotAfter)
+	volume, settings := newSecretVolume(t)
+	volume.publish(certificate, key, oldCA.pem, 0440)
+	address, _ := serveReloadingTLS(t, settings)
+	admitted := func(client tls.Certificate, want bool) {
+		t.Helper()
+		if _, err := handshakeLeaf(address, oldCA.pool(), client); (err == nil) != want {
+			t.Fatalf("client admitted=%v want %v: %v", err == nil, want, err)
+		}
+	}
+	admitted(oldClient, true)
+	admitted(newClient, false)
+	volume.publish(certificate, key, append(append([]byte(nil), oldCA.pem...), newCA.pem...), 0440)
+	admitted(oldClient, true)
+	admitted(newClient, true)
+	volume.publish(certificate, key, newCA.pem, 0440)
+	admitted(oldClient, false)
+	admitted(newClient, true)
+}
+
+// shiftQualifiedTLSClock lets a test move the reload clock without sleeping.
+func shiftQualifiedTLSClock(t *testing.T) func(time.Duration) time.Time {
+	t.Helper()
+	var offset atomic.Int64
+	previous := qualifiedTLSClock
+	qualifiedTLSClock = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	t.Cleanup(func() { qualifiedTLSClock = previous })
+	return func(by time.Duration) time.Time {
+		offset.Add(int64(by))
+		return time.Now().Add(time.Duration(offset.Load()))
+	}
+}
+
+func TestQualifiedTLSRejectsReplacementOutsideValidity(t *testing.T) {
+	for _, test := range []struct {
+		name                string
+		notBefore, notAfter time.Duration
+	}{
+		{"expired", -3 * time.Hour, -2 * time.Hour},
+		{"not-yet-valid", time.Hour, 3 * time.Hour},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			reloadQualifiedTLSImmediately(t)
+			advance := shiftQualifiedTLSClock(t)
+			logs := captureLog(t)
+			ca := newTestCA(t, "synthetic-ca")
+			client, _, _ := ca.issue(t, 100, testClientURISAN, ca.certificate.NotAfter)
+			volume, settings := newSecretVolume(t)
+			_, valid, validKey := ca.issue(t, 1, "", ca.certificate.NotAfter)
+			volume.publish(valid, validKey, ca.pem, 0440)
+			address, _ := serveReloadingTLS(t, settings)
+			expect := func(serial int64, at time.Time) {
+				t.Helper()
+				leaf, err := handshakeLeafAt(address, ca.pool(), client, at)
+				if err != nil || leaf.SerialNumber.Int64() != serial {
+					t.Fatalf("want serial %d: %v %v", serial, leaf, err)
+				}
+			}
+			replacement := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: time.Now().Add(test.notBefore), NotAfter: time.Now().Add(test.notAfter), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			der, err := x509.CreateCertificate(rand.Reader, replacement, ca.certificate, &key.PublicKey, ca.key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			volume.publish(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), ca.pem, 0440)
+			expect(1, time.Time{})
+			expect(1, time.Time{})
+			if strings.Count(logs.String(), "qualified TLS reload failed") < 2 || strings.Contains(logs.String(), "qualified TLS material reloaded") {
+				t.Fatal("invalid replacement not counted as a reload failure")
+			}
+			if test.name == "not-yet-valid" {
+				at := advance(2 * time.Hour)
+				expect(2, at)
+				if !strings.Contains(logs.String(), "qualified TLS material reloaded") {
+					t.Fatal("valid replacement not logged")
+				}
 			}
 		})
 	}

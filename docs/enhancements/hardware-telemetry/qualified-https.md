@@ -42,21 +42,43 @@ exact `target` and `revision` parameters and honoring source sample timestamps.
 PKI issuance, file delivery, server DNS identity, firewall restrictions, and
 collector scheduling remain deployment-owner responsibilities.
 
-TLS certificate, key, and client CA files join the existing protected-input guard
-alongside the source JSON, static assignment, and configured BMC CA. They must be restricted regular files (no group write/execute or other
+The source JSON, static assignment, and configured BMC CA files are protected
+inputs. They must be restricted regular files (no group write/execute or other
 permissions, at most 2 MiB). Changes detected before, during, or after a scrape
 permanently close qualified publishing for that process, including requests on an
 already authenticated keep-alive connection. Restoring bytes does not reopen it.
-Rotation requires reviewed replacement inputs and an explicit process restart;
-there is no file watcher or automatic reload. Authentication rejection occurs
-before hardware access. Errors expose fixed messages, and server
-handshake logging is suppressed so certificate identities and configuration data
-are not logged.
+Changing these inputs requires reviewed replacements and an explicit process restart.
+
+The server certificate, key, and client CA bundle are reloaded in process. They
+are short-lived and are replaced in place, for example by a Kubernetes Secret
+volume. A new TLS handshake rereads all three files when at least 10 seconds have
+passed since the last read. Each read applies the same file rules as the protected
+inputs. Symlinks are followed, so the Secret volume layout works. The process
+adopts the three files only as one set. The key must match the certificate, and
+the bundle must contain at least one certificate. A replacement server certificate
+must also be valid at the time of the reload. An expired replacement is rejected.
+A replacement that is not yet valid is rejected until a later read finds it valid.
+If any check fails, the listener keeps serving the last good set. It logs a fixed
+message with a failure count and no file names or contents. A reload never stops
+the listener and never falls back to plaintext. New handshakes use the new set.
+Established connections keep the certificate they negotiated. A server
+certificate that expires without a replacement is still served, so clients still
+fail to verify it until a valid replacement arrives.
+
+Client verification rules are unchanged. The client chain is verified against the
+CA bundle only during the handshake. Each request rechecks only the chain's
+validity dates. After a CA is removed from the bundle, an open connection from a
+client that CA issued keeps access with no time limit while it stays in use.
+Such a connection ends only when it closes or sits idle past the idle timeout.
+Authentication rejection occurs before hardware access. Errors expose
+fixed messages, and server handshake logging is suppressed so certificate
+identities and configuration data are not logged.
 
 The HTTPS `/healthz` requires the same client identity and returns 503 on existing
 connections after a protected-input latch closes, without querying hardware. New TLS handshakes fail once the latch closes. A 200 only
 means the protected inputs remain unchanged: it does not certify ownership freshness,
-hardware readiness, or the success of the next scrape. Raw HTTP
+hardware readiness, or the success of the next scrape. It also does not show that
+the last TLS reload succeeded. Raw HTTP
 `/healthz` remains a separate process signal and raw collection remains available.
 
 Raw and qualified requests share a target collector and intentionally reject
@@ -70,8 +92,12 @@ response or overlap rejection clears the qualification latch.
 Validate using the pinned-module build helper described in the collector overlay.
 Tests use synthetic HTTPS hardware servers and ephemeral test PKI;
 they cover missing, untrusted, and wrong-identity clients, authorized scraping,
-raw-listener isolation, in-flight protected TLS changes, persistent latching,
-keep-alive health, cancellation, and overlap. No live BMC access is needed.
+raw-listener isolation, persistent latching, keep-alive health, cancellation, and
+overlap. TLS reload tests use a synthetic Secret volume layout with a `..data`
+symlink swap. They cover server rotation, rejected replacements that keep the last
+good set, expired and not yet valid replacements, an unreplaced expired
+certificate, concurrent handshakes during
+rotation, and client CA rotation. No live BMC access is needed.
 Certificate expiry coverage injects an expired certificate into the handler's
 accepted TLS state before a request or during collection; it is not a timed
 network keep-alive expiry experiment. Intermediate-chain expiry is enforced by

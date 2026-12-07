@@ -36,8 +36,12 @@ func Render(Config, Inputs, []Target) (Resources, error)
 `Name` is the supplied stable `GenerationName`. `Revision` is the complete
 64-character SHA-256 digest of the versioned configuration and all output file
 names/bytes. TLS Secret names participate in the digest; their live contents are
-not read. The delivery owner must use immutable/versioned Secret references or
-independently reconcile TLS content rotation. Targets are sorted before
+not read. The source listener reloads server TLS content in place (see the
+[listener contract](../../docs/enhancements/hardware-telemetry/qualified-https.md)).
+Mount that Secret as a directory, not with `subPath`, because `subPath` mounts
+do not receive updates. For other TLS content, the delivery owner must use
+immutable/versioned Secret references or independently reconcile rotation.
+Targets are sorted before
 composition, so enumeration order does not affect the digest. Input objects and
 file bytes are not mutated or aliased. All failures return empty resources and a
 single generic error that does not expose protected baseline inputs.

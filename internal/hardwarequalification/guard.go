@@ -37,6 +37,16 @@ func readProtected(filename string) (protectedFile, error) {
 	return protectedFile{body: body, info: info}, nil
 }
 
+// ReadProtected applies the guard's file rules to one read without recording
+// it, for inputs that are reloaded rather than held immutable.
+func ReadProtected(filename string) ([]byte, error) {
+	file, err := readProtected(filename)
+	if err != nil {
+		return nil, err
+	}
+	return file.body, nil
+}
+
 func NewGuard(paths []string) (*Guard, error) {
 	guard := &Guard{files: map[string]protectedFile{}}
 	for _, filename := range paths {

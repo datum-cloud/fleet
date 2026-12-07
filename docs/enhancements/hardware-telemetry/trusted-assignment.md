@@ -35,8 +35,10 @@ gate. Samples are validated directly against the assignment and sample-age limit
 Observation time remains the source response decoding time. No inventory response
 or invented ownership time is involved.
 
-Source, assignment, and TLS inputs remain immutable until restart. Their guard
+Source and assignment inputs remain immutable until restart. Their guard
 detects local configuration changes and latches qualified serving unavailable.
+Listener TLS files are reloaded in process instead (see [mTLS caller
+authentication](qualified-https.md)).
 This prevents mixed configuration; it does not establish ownership freshness.
 Raw operator collection stays independent. There is no management API credential,
 active-generation marker, bypass flag, or second qualified endpoint.

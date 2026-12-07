@@ -160,6 +160,46 @@ func TestGuardInvalidation(t *testing.T) {
 	}
 }
 
+func TestReadProtectedRules(t *testing.T) {
+	directory := t.TempDir()
+	// Kubernetes Secret volume layout: visible name -> ..data/name, ..data -> timestamped directory.
+	generation := filepath.Join(directory, "..generation-1")
+	if err := os.Mkdir(generation, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(generation, "tls.crt"), []byte("synthetic"), 0440); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("..generation-1", filepath.Join(directory, "..data")); err != nil {
+		t.Fatal(err)
+	}
+	visible := filepath.Join(directory, "tls.crt")
+	if err := os.Symlink(filepath.Join("..data", "tls.crt"), visible); err != nil {
+		t.Fatal(err)
+	}
+	if body, err := ReadProtected(visible); err != nil || string(body) != "synthetic" {
+		t.Fatal("secret volume layout rejected", err)
+	}
+	for _, change := range []string{"permissions", "oversized", "directory", "missing"} {
+		filename := filepath.Join(directory, change)
+		var err error
+		switch change {
+		case "permissions":
+			err = os.WriteFile(filename, []byte("synthetic"), 0644)
+		case "oversized":
+			err = os.WriteFile(filename, make([]byte, (2<<20)+1), 0600)
+		case "directory":
+			err = os.Mkdir(filename, 0700)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = ReadProtected(filename); err == nil {
+			t.Fatal("protected file rule bypassed", change)
+		}
+	}
+}
+
 func TestAuthorityExactReadsAndFailures(t *testing.T) {
 	for _, scenario := range []string{"valid", "wrong uid", "deleting", "empty revision", "namespace", "trailing", "oversized", "unauthorized", "redirect", "timeout", "wrong authority", "wrong roots", "no credential"} {
 		t.Run(scenario, func(t *testing.T) {

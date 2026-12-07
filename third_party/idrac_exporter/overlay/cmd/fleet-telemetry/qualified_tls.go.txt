@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"log"
 	"net"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
 	qualification "github.com/mrlhansen/idrac_exporter/internal/hardwarequalification"
@@ -43,6 +46,87 @@ func qualifiedClient(state tls.ConnectionState, identity string) bool {
 	return false
 }
 
+// qualifiedTLSReloadInterval bounds how often a handshake rereads the listener
+// TLS files. Certificates are renewed hours before expiry, so this delay is
+// irrelevant to validity while capping file reads under handshake floods.
+var qualifiedTLSReloadInterval = 10 * time.Second
+
+// qualifiedTLSClock is the time source for reload checks; tests replace it.
+var qualifiedTLSClock = time.Now
+
+type qualifiedTLSMaterial struct {
+	certificate, key, clientCA []byte
+	pair                       tls.Certificate
+	roots                      *x509.CertPool
+}
+
+// qualifiedTLSFiles holds the last good server pair and client CA bundle.
+// The files are reread at handshake time, at most once per interval, through
+// the protected-file rules. Only a complete, consistent replacement is adopted.
+type qualifiedTLSFiles struct {
+	settings *qualifiedListenerSettings
+	interval time.Duration
+	now      func() time.Time
+	mu       sync.Mutex
+	checked  time.Time
+	current  *qualifiedTLSMaterial
+	failures uint64
+}
+
+func loadQualifiedTLSMaterial(settings *qualifiedListenerSettings) (*qualifiedTLSMaterial, error) {
+	invalid := errors.New("invalid qualified TLS material")
+	material := &qualifiedTLSMaterial{}
+	var err error
+	for _, file := range []struct {
+		name string
+		body *[]byte
+	}{{settings.CertificateFile, &material.certificate}, {settings.KeyFile, &material.key}, {settings.ClientCAFile, &material.clientCA}} {
+		if *file.body, err = qualification.ReadProtected(file.name); err != nil {
+			return nil, invalid
+		}
+	}
+	if material.pair, err = tls.X509KeyPair(material.certificate, material.key); err != nil {
+		return nil, invalid
+	}
+	material.roots = x509.NewCertPool()
+	if !material.roots.AppendCertsFromPEM(material.clientCA) {
+		return nil, invalid
+	}
+	return material, nil
+}
+
+func (files *qualifiedTLSFiles) material() *qualifiedTLSMaterial {
+	files.mu.Lock()
+	defer files.mu.Unlock()
+	now := files.now()
+	if now.Sub(files.checked) < files.interval {
+		return files.current
+	}
+	files.checked = now
+	next, err := loadQualifiedTLSMaterial(files.settings)
+	if err == nil && !bytes.Equal(next.certificate, files.current.certificate) {
+		// An expired or not yet valid replacement would fail every handshake,
+		// so keep the last good pair; a later check adopts it once valid.
+		leaf := next.pair.Leaf
+		if leaf == nil {
+			leaf, err = x509.ParseCertificate(next.pair.Certificate[0])
+		}
+		if err == nil && (now.Before(leaf.NotBefore) || now.After(leaf.NotAfter)) {
+			err = errors.New("qualified TLS certificate outside validity period")
+		}
+	}
+	if err != nil {
+		files.failures++
+		log.Printf("qualified TLS reload failed; serving previous material: failures=%d", files.failures)
+		return files.current
+	}
+	if !bytes.Equal(next.certificate, files.current.certificate) || !bytes.Equal(next.key, files.current.key) || !bytes.Equal(next.clientCA, files.current.clientCA) {
+		files.current = next
+		log.Printf("qualified TLS material reloaded")
+	}
+	return files.current
+}
+
 func qualifiedTLS(settings *qualifiedListenerSettings, guard *qualification.Guard) (*tls.Config, error) {
 	invalid := errors.New("invalid qualified TLS configuration")
 	_, port, err := net.SplitHostPort(settings.Listen)
@@ -51,24 +135,34 @@ func qualifiedTLS(settings *qualifiedListenerSettings, guard *qualification.Guar
 	if err != nil || portErr != nil || portNumber < 1 || portNumber > 65535 || uriErr != nil || identity.Scheme == "" || identity.Host == "" || identity.User != nil || identity.RawQuery != "" || identity.Fragment != "" {
 		return nil, invalid
 	}
-	certificate, err := tls.X509KeyPair(guard.Bytes(settings.CertificateFile), guard.Bytes(settings.KeyFile))
+	initial, err := loadQualifiedTLSMaterial(settings)
 	if err != nil {
 		return nil, invalid
 	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(guard.Bytes(settings.ClientCAFile)) {
-		return nil, invalid
+	files := &qualifiedTLSFiles{settings: settings, interval: qualifiedTLSReloadInterval, now: qualifiedTLSClock, checked: qualifiedTLSClock(), current: initial}
+	handshake := func(material *qualifiedTLSMaterial) *tls.Config {
+		return &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			// Named here because net/http only adds them to its own copy of the
+			// listener config, which a per-handshake config never sees.
+			NextProtos:   []string{"h2", "http/1.1"},
+			Certificates: []tls.Certificate{material.pair}, ClientCAs: material.roots,
+			ClientAuth:             tls.RequireAndVerifyClientCert,
+			SessionTicketsDisabled: true,
+			VerifyConnection: func(state tls.ConnectionState) error {
+				if !qualifiedClient(state, settings.ClientURISAN) || guard.Check() != nil {
+					return invalid
+				}
+				return nil
+			},
+		}
 	}
-	return &tls.Config{
-		MinVersion:   tls.VersionTLS12,
-		Certificates: []tls.Certificate{certificate}, ClientCAs: roots,
-		ClientAuth:             tls.RequireAndVerifyClientCert,
-		SessionTicketsDisabled: true,
-		VerifyConnection: func(state tls.ConnectionState) error {
-			if !qualifiedClient(state, settings.ClientURISAN) || guard.Check() != nil {
-				return invalid
-			}
-			return nil
-		},
-	}, nil
+	// The listener config carries no material of its own: every handshake takes
+	// the current pair and client CA bundle together from one snapshot.
+	listener := handshake(initial)
+	listener.Certificates, listener.ClientCAs = nil, nil
+	listener.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		return handshake(files.material()), nil
+	}
+	return listener, nil
 }

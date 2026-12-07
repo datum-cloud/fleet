@@ -34,7 +34,9 @@ func qualifiedHandler(settings settings, collectors map[string]*collector.FleetC
 		return nil, nil, unavailable
 	}
 	listener := settings.QualifiedListener
-	paths := []string{settings.filename, listener.CertificateFile, listener.KeyFile, listener.ClientCAFile}
+	// Listener TLS files rotate in process (qualifiedTLS); every other input is
+	// held immutable by the guard.
+	paths := []string{settings.filename}
 	for target, config := range settings.Qualified {
 		if collectors[target] == nil || config.AssignmentFile == "" || config.MaxSampleAgeSeconds < 1 || config.MaxSampleAgeSeconds > 600 {
 			return nil, nil, unavailable

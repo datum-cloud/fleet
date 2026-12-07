@@ -245,7 +245,9 @@ receiver and deterministic label transforms without inventory snapshots or a clo
 
 Source JSON, assignment, BMC CA (when configured), and listener TLS files must be
 restricted regular files (no group write/execute or other permissions, at most
-2 MiB each). Their accepted bytes and file identities are immutable until restart.
+2 MiB each). The listener certificate, key, and client CA are reloaded in process
+when they change; see the [listener contract](../../docs/enhancements/hardware-telemetry/qualified-https.md).
+For the other files, accepted bytes and file identities are immutable until restart.
 The guard checks before and after collection and before output; an observed
 replacement, modification, or removal latches qualified serving unavailable until
 restart, even if old bytes return. This is configuration consistency, not an
