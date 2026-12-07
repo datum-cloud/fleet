@@ -15,6 +15,7 @@ import (
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/httpsboot"
 )
 
 const (
@@ -57,6 +58,11 @@ type fakeFirmware struct {
 	otherPending bool
 	// onPost runs, under the lock, after each power-on self test.
 	onPost func()
+	// stuckIncomplete keeps the boot certificates out of sync through every
+	// power-on self test.
+	stuckIncomplete bool
+	// onRegistry runs, under the lock, before the registry is served.
+	onRegistry func()
 }
 
 func readFixture(t *testing.T, name string) []byte {
@@ -92,7 +98,9 @@ func (f *fakeFirmware) post(d *diagBMC) {
 		f.current[name] = value
 	}
 	f.option = string(f.current[fwAttribute]) == fwEnabled && !f.noOption
-	f.incomplete = false
+	if !f.stuckIncomplete {
+		f.incomplete = false
+	}
 	if d.enabled == "Once" && d.target == "BiosSetup" {
 		d.set("Disabled", "BiosSetup", nil)
 	}
@@ -173,6 +181,9 @@ func (f *fakeFirmware) serve(d *diagBMC, w http.ResponseWriter, r *http.Request)
 	}
 	docs[systemPath+"/BootOptions"] = map[string]any{"Members": members}
 	if p == "/redfish/v1/Registries/BiosAttributeRegistry378MS.en-US.0.24.0.json" && f.registry != nil {
+		if f.onRegistry != nil {
+			f.onRegistry()
+		}
 		w.Write(f.registry)
 		return true
 	}
@@ -325,6 +336,16 @@ func TestHTTPSInstallRefusesUnpreparableFirmware(t *testing.T) {
 			"the firmware lists no UEFI HTTP boot over IPv4 for the boot NIC, so HTTP boot is off in its BIOS settings; the BMC offers no one-time BiosSetup boot, so firmware cannot run the power-on self test that applies it without booting the installed OS. Nothing was sent"},
 		"another change pending": {func(_ *installRun, f *fakeFirmware) { f.otherPending = true }, custody.ReasonTargetUnsupported,
 			"another change to the BIOS settings is pending, and the power-on self test that prepares the firmware would apply it; nothing was sent"},
+		"no ForceOff": {func(r *installRun, _ *fakeFirmware) { r.bmc.resetTypes = []string{"On", "GracefulShutdown"} }, custody.ReasonTargetUnsupported,
+			"the firmware lists no UEFI HTTP boot over IPv4 for the boot NIC, so HTTP boot is off in its BIOS settings; the BMC offers no ForceOff, the only power off firmware setup answers, so the server could not be powered off after the power-on self test. Nothing was sent"},
+		"a write of another value pending": {func(_ *installRun, f *fakeFirmware) { f.pending[fwAttribute] = json.RawMessage(`"NWSK006Other"`) }, custody.ReasonTargetUnsupported,
+			"another change to the BIOS settings is pending, and the power-on self test that prepares the firmware would apply it; nothing was sent"},
+		"its own write pending beside another": {func(_ *installRun, f *fakeFirmware) {
+			f.pending[fwAttribute], f.otherPending = json.RawMessage(fwEnabled), true
+		}, custody.ReasonTargetUnsupported,
+			"another change to the BIOS settings is pending, and the power-on self test that prepares the firmware would apply it; nothing was sent"},
+		"a change pending once planned": {func(_ *installRun, f *fakeFirmware) { f.onRegistry = func() { f.otherPending = true } }, custody.ReasonTargetUnsupported,
+			`the BIOS settings changed after they were read, or another change to them is pending; the firmware's IPv4 HTTP boot setting "IPv4 HTTP Support" (NWSK006) was not written`},
 		"deadline": {func(r *installRun, _ *fakeFirmware) { r.work.Deadline = time.Now().Add(15 * time.Minute) }, custody.ReasonDeadlineExceeded,
 			"the operation's deadline leaves too little time to prepare the server's firmware for HTTP boot and then boot it; nothing was sent"},
 		"write rejected": {func(_ *installRun, f *fakeFirmware) { f.rejectWrite = http.StatusBadRequest }, custody.ReasonTargetUnsupported,
@@ -400,10 +421,47 @@ func TestHTTPSInstallResumesFirmwarePreparation(t *testing.T) {
 	}
 }
 
-// A site restart in the middle of the preparation drops the journal. The
-// new process finds the BiosSetup override and refuses with nothing sent,
-// naming what an interrupted preparation leaves.
-func TestHTTPSInstallSiteRestartDuringFirmwarePreparation(t *testing.T) {
+// A write an earlier run sent, which no power-on self test applied, is the
+// only pending change: the worker sends no second write and applies it.
+func TestHTTPSInstallAppliesItsOwnPendingWrite(t *testing.T) {
+	r, fw := newFirmwareRun(t)
+	fw.pending[fwAttribute] = json.RawMessage(fwEnabled)
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("%+v", result)
+	}
+	if setting, option, posts, writes := fw.state(r.bmc.diagBMC); setting != fwEnabled || !option || posts != 3 || writes != 0 {
+		t.Fatalf("setting %s, option %v, %d power-on self tests, %d BIOS writes", setting, option, posts, writes)
+	}
+	if !strings.HasPrefix(result.Message, `Fleet turned on the firmware's IPv4 HTTP boot setting "IPv4 HTTP Support" (NWSK006), from NWSK006Disabled to NWSK006Enabled, and left it on`) {
+		t.Fatalf("message %q", result.Message)
+	}
+}
+
+// A BMC that keeps reporting its boot certificates out of sync after the
+// power-on self test fails the install at the bound and names the sync.
+func TestHTTPSInstallCertificatesNeverInSync(t *testing.T) {
+	r, fw := newFirmwareRun(t)
+	fw.current[fwAttribute], fw.pending[fwAttribute], fw.option, fw.incomplete, fw.stuckIncomplete = json.RawMessage(fwEnabled), json.RawMessage(fwEnabled), true, true, true
+	r.worker.FirmwareApply = 100 * time.Millisecond
+	result, _ := r.run(t)
+	_, resets := r.bootRequests()
+	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonTargetUnsupported || !slices.Equal(resets, []string{"On", "ForceOff"}) || r.bmc.power() != "Off" || !r.restored() {
+		t.Fatalf("%+v after resets %v", result, resets)
+	}
+	if !strings.HasPrefix(result.Message, "the server ran its power-on self test and, after 100ms, the BMC still reports its boot certificates out of sync with the firmware (CertificateDataIncomplete), so firmware may not trust the boot root") {
+		t.Fatalf("message %q", result.Message)
+	}
+	if opens, _ := r.endpoint.counts(); opens != 0 {
+		t.Fatal("a window was opened")
+	}
+}
+
+// A site restart while firmware applies the setting drops the journal. The
+// next run finds the server on in firmware setup with the consumed
+// BiosSetup boot, powers it off, clears the override, reads the firmware
+// afresh, and installs without preparing it again.
+func TestHTTPSInstallRecoversASiteRestartDuringTheWait(t *testing.T) {
 	r, fw := newFirmwareRun(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	var once sync.Once
@@ -415,16 +473,69 @@ func TestHTTPSInstallSiteRestartDuringFirmwarePreparation(t *testing.T) {
 	r.restartSite()
 	result, _ := r.run(t)
 	_, resets := r.bootRequests()
-	if result.Phase != ops.PhaseFailed || !slices.Equal(resets, []string{"On"}) || !strings.HasPrefix(result.Message, "a BiosSetup boot override is set, as a firmware preparation that was interrupted leaves it") {
+	if result.Phase != ops.PhaseSucceeded || !slices.Equal(resets, []string{"On", "ForceOff", "On", "On"}) {
 		t.Fatalf("%+v after resets %v", result, resets)
+	}
+	steps := installFlow.firmware
+	if journal := r.journal(t); !slices.Equal(journal, append([]string{steps.recoverOff, steps.recoverClear}, HTTPSInstallSteps...)) {
+		t.Fatalf("journal %v", journal)
+	}
+	if !strings.HasPrefix(result.Message, "Fleet cleared the one-time BiosSetup boot an interrupted firmware preparation left, after powering the server off from firmware setup") {
+		t.Fatalf("message %q", result.Message)
+	}
+	if _, _, _, writes := fw.state(r.bmc.diagBMC); writes != 1 {
+		t.Fatalf("%d BIOS writes", writes)
+	}
+}
+
+// A site restart after the ForceOff and before the clear leaves the server
+// off with the BiosSetup boot set. The next run clears it and installs.
+func TestHTTPSInstallRecoversASiteRestartBeforeTheClear(t *testing.T) {
+	r, _ := newFirmwareRun(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	var once sync.Once
+	r.bmc.onReset = func(kind string) {
+		if kind == "ForceOff" {
+			once.Do(cancel)
+		}
+	}
+	if _, err := r.runWith(ctx); err == nil {
+		t.Fatal("a stopped worker stored a result")
+	}
+	r.bmc.onReset = nil
+	r.restartSite()
+	result, _ := r.run(t)
+	_, resets := r.bootRequests()
+	if result.Phase != ops.PhaseSucceeded || !slices.Equal(resets, []string{"On", "ForceOff", "On", "On"}) {
+		t.Fatalf("%+v after resets %v", result, resets)
+	}
+	steps := installFlow.firmware
+	if journal := r.journal(t); !slices.Equal(journal, append([]string{steps.recoverClear}, HTTPSInstallSteps...)) {
+		t.Fatalf("journal %v", journal)
+	}
+}
+
+// A BiosSetup boot a firmware preparation would not set, a continuous one,
+// is refused with nothing sent.
+func TestHTTPSInstallRefusesAForeignBiosSetupBoot(t *testing.T) {
+	r, _ := newFirmwareRun(t)
+	r.bmc.diagBMC.set("Continuous", "BiosSetup", nil)
+	result, _ := r.run(t)
+	patches, resets := r.bootRequests()
+	if result.Phase != ops.PhaseFailed || len(patches) != 0 || len(resets) != 0 || !strings.HasPrefix(result.Message, "a BiosSetup boot override Fleet did not set is pending") {
+		t.Fatalf("%+v after %d patches, resets %v", result, len(patches), resets)
 	}
 }
 
 // A newer admission during the firmware preparation stops it, and the
-// superseded worker sends the server nothing more: it stays in firmware
-// setup for the newer operation to find.
+// superseded worker sends the server nothing more. The newer operation
+// finds the server in firmware setup, powers it off, clears the override
+// and installs.
 func TestHTTPSInstallSupersededFirmwarePreparationSendsNothing(t *testing.T) {
 	r, fw := newFirmwareRun(t)
+	newer := assignment(r.bmc.lab, "DeviceInstallation", "staff", 2, r.spec)
+	newer.Snapshot, newer.Deadline = r.work.Snapshot, r.work.Deadline
+	r.bmc.key = httpsboot.WindowKey(newer.Key())
 	fw.onPost = func() { r.runner.Store.Raise(device, 2) }
 	result, _ := r.run(t)
 	_, resets := r.bootRequests()
@@ -433,6 +544,13 @@ func TestHTTPSInstallSupersededFirmwarePreparationSendsNothing(t *testing.T) {
 	}
 	if opens, _ := r.endpoint.counts(); opens != 0 {
 		t.Fatal("a window was opened")
+	}
+	fw.onPost = nil
+	r.work = newer
+	result, _ = r.run(t)
+	_, resets = r.bootRequests()
+	if result.Phase != ops.PhaseSucceeded || !slices.Equal(resets, []string{"On", "ForceOff", "On", "On"}) {
+		t.Fatalf("the newer operation: %+v after resets %v", result, resets)
 	}
 }
 

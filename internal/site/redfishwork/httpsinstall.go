@@ -729,8 +729,7 @@ func (k HTTPSInstall) prepare(ctx context.Context, work *site.Work, plan install
 	case settings.URIState == redfish.URIAbsent:
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the system does not report HttpBootUri")
 	case settings.OverrideTarget == "BiosSetup":
-		return installRecord{}, refuse(ReasonUnsupportedTarget, "a BiosSetup boot override is set, as a firmware preparation that was interrupted leaves it, and the server may be in firmware setup; "+
-			"nothing was sent. Clear the override and power the server off before "+k.as().purpose)
+		return installRecord{}, refuse(ReasonUnsupportedTarget, "a BiosSetup boot override Fleet did not set is pending, continuous or with an HTTP boot URI; nothing was sent. Clear it before "+k.as().purpose)
 	case settings.OverrideEnabled != "Disabled" || (settings.OverrideTarget != "None" && settings.OverrideTarget != "") || !settings.CarriesNoURI():
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "another boot override or HTTP boot URI is pending")
 	case len(settings.AllowedTargets) > 0 && !slices.Contains(settings.AllowedTargets, "UefiHttp"):

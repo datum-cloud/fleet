@@ -26,11 +26,16 @@ type firmwareSteps struct {
 	// self test, setupOff powers it off again and setupClear clears a
 	// BiosSetup override the BMC still holds.
 	enable, setupArm, setupOn, setupOff, setupClear string
+	// recoverOff and recoverClear end a preparation an earlier operation or
+	// site process left: they power the server off from firmware setup and
+	// clear the one-time BiosSetup boot it left.
+	recoverOff, recoverClear string
 }
 
 func firmwareStepsOf(prefix string) firmwareSteps {
 	return firmwareSteps{plan: prefix + "-firmware-plan", enable: prefix + "-http-boot-enable", setupArm: prefix + "-setup-arm",
-		setupOn: prefix + "-setup-power-on", setupOff: prefix + "-setup-power-off", setupClear: prefix + "-setup-clear"}
+		setupOn: prefix + "-setup-power-on", setupOff: prefix + "-setup-power-off", setupClear: prefix + "-setup-clear",
+		recoverOff: prefix + "-setup-recover-off", recoverClear: prefix + "-setup-recover-clear"}
 }
 
 // firmwareApply bounds how long the worker waits, after it powered the
@@ -58,6 +63,10 @@ type firmwarePlan struct {
 	From        json.RawMessage `json:"f,omitempty"`
 	To          json.RawMessage `json:"t,omitempty"`
 	Write       bool            `json:"w,omitempty"`
+	// Pending is set when the BMC already holds the enabled value as the
+	// only pending BIOS change, as a write an earlier run sent and no power-on
+	// self test applied leaves it. It is not written again.
+	Pending bool `json:"p,omitempty"`
 	// Option is set when firmware already listed an HTTP boot option for
 	// the boot NIC, Incomplete when the BMC reported a boot certificate
 	// firmware had not taken, and Enroll when the boot root is enrolled
@@ -65,8 +74,10 @@ type firmwarePlan struct {
 	Option     bool `json:"o,omitempty"`
 	Incomplete bool `json:"i,omitempty"`
 	Enroll     bool `json:"r,omitempty"`
-	// Setup is set when the BMC offers a one-time BiosSetup boot.
+	// Setup is set when the BMC offers a one-time BiosSetup boot, and Force
+	// when it offers ForceOff, the only power off firmware setup answers.
 	Setup bool `json:"s,omitempty"`
+	Force bool `json:"x,omitempty"`
 	// Baseline is the digest of the boot settings read before the plan,
 	// which the BiosSetup arm requires unchanged, and Style how the BMC
 	// clears HttpBootUri.
@@ -148,6 +159,9 @@ func (k HTTPSInstall) prepareRecord(ctx context.Context, work *site.Work, plan i
 			return installRecord{}, &site.Cause{Message: "the " + flow.noun + "'s firmware preparation record is unreadable; nothing more was sent"}
 		}
 	} else {
+		if err := k.recoverSetup(ctx, work, least); err != nil {
+			return installRecord{}, err
+		}
 		record, err := k.prepare(ctx, work, plan)
 		if err != nil {
 			return record, err
@@ -208,9 +222,14 @@ func (k HTTPSInstall) planFirmware(ctx context.Context, work *site.Work, plan in
 		return firmwarePlan{}, false, &site.Cause{Message: "the boot settings could not be read; nothing was sent", Err: err}
 	}
 	firmware.Setup = len(settings.AllowedTargets) == 0 || slices.Contains(settings.AllowedTargets, "BiosSetup")
+	firmware.Force = contains(connection.System.ResetTypes, "ForceOff")
 	if firmware.cycle() && !firmware.Setup {
 		return firmwarePlan{}, false, refuse(ReasonUnsupportedTarget, firmware.need()+"; the BMC offers no one-time BiosSetup boot, so firmware cannot run the power-on self test that applies it without booting the installed OS. Nothing was sent")
 	}
+	if firmware.cycle() && !firmware.Force {
+		return firmwarePlan{}, false, refuse(ReasonUnsupportedTarget, firmware.need()+"; the BMC offers no ForceOff, the only power off firmware setup answers, so the server could not be powered off after the power-on self test. Nothing was sent")
+	}
+	otherPending := refuse(ReasonUnsupportedTarget, "another change to the BIOS settings is pending, and the power-on self test that prepares the firmware would apply it; nothing was sent")
 	bios, err := connection.BMC.Bios(ctx, connection.System)
 	switch {
 	case errors.Is(err, redfish.ErrUnsupported) && !firmware.Option:
@@ -218,8 +237,8 @@ func (k HTTPSInstall) planFirmware(ctx context.Context, work *site.Work, plan in
 	case errors.Is(err, redfish.ErrUnsupported):
 	case err != nil:
 		return firmwarePlan{}, false, &site.Cause{Message: "the BIOS settings could not be read; nothing was sent", Err: err}
-	case len(bios.PendingChanges()) > 0:
-		return firmwarePlan{}, false, refuse(ReasonUnsupportedTarget, "another change to the BIOS settings is pending, and the power-on self test that prepares the firmware would apply it; nothing was sent")
+	case len(bios.PendingChanges()) > 0 && firmware.Option:
+		return firmwarePlan{}, false, otherPending
 	}
 	if !firmware.Option {
 		registry, err := connection.BMC.BiosRegistry(ctx, bios.Registry)
@@ -232,7 +251,14 @@ func (k HTTPSInstall) planFirmware(ctx context.Context, work *site.Work, plan in
 			return firmwarePlan{}, false, refuse(ReasonUnsupportedTarget, firmware.need()+"; "+settingRefusal(firmware, err)+". Nothing was sent")
 		}
 		firmware.To = setting.Enabled
-		if !setting.On() {
+		pending := bios.PendingChanges()
+		own := len(pending) == 1 && pending[0] == setting.Attribute && redfish.SameValue(bios.Pending[setting.Attribute], setting.Enabled)
+		switch {
+		case len(pending) > 0 && !own:
+			return firmwarePlan{}, false, otherPending
+		case own:
+			firmware.From, firmware.Pending = setting.Current, true
+		case !setting.On():
 			firmware.From, firmware.Write = setting.Current, true
 		}
 		if len(firmware.Attribute) > 64 || len(firmware.From) > 128 || len(firmware.To) > 128 {
@@ -283,11 +309,7 @@ func (k HTTPSInstall) firmwareWait(resetTypes []string, record installRecord) ti
 	// The wait for the setting to apply: each read takes the Bios, the
 	// BootOptions and the certificates.
 	wait += k.firmwareApply() + 3*overshoot
-	if contains(resetTypes, "ForceOff") {
-		wait += request + powerOffObserve + overshoot
-	} else {
-		wait += request + k.shutdownWait() + overshoot
-	}
+	wait += request + powerOffObserve + overshoot
 	// The read after the clear and the record read again.
 	return wait + 2*request
 }
@@ -325,8 +347,8 @@ func (k HTTPSInstall) firmware(ctx context.Context, work *site.Work, firmware fi
 		if err != nil {
 			return &site.Cause{Message: "the firmware boot certificates could not be read after the boot root was enrolled", Err: err}
 		}
-		if cycle = incomplete; cycle && !firmware.Setup {
-			return refuse(ReasonUnsupportedTarget, "the firmware takes the boot root at its next power-on self test, and the BMC offers no one-time BiosSetup boot to run one without booting the installed OS")
+		if cycle = incomplete; cycle && (!firmware.Setup || !firmware.Force) {
+			return refuse(ReasonUnsupportedTarget, "the firmware takes the boot root at its next power-on self test, and the BMC offers no one-time BiosSetup boot and ForceOff to run one without booting the installed OS")
 		}
 	}
 	if !cycle {
@@ -382,10 +404,10 @@ func (k HTTPSInstall) firmware(ctx context.Context, work *site.Work, firmware fi
 	if err := k.awaitFirmware(ctx, work, firmware); err != nil {
 		return err
 	}
-	if err := work.Step(ctx, k.setupOffStep(work)); err != nil {
+	if err := work.Step(ctx, k.setupOffStep(work, steps.setupOff)); err != nil {
 		return &site.Cause{Message: "the firmware applied the setting, and the server could not be shown powered off after it", Err: err}
 	}
-	if err := work.Step(ctx, k.setupClearStep(work, firmware.Style)); err != nil {
+	if err := work.Step(ctx, k.setupClearStep(work, steps.setupClear, firmware.Style)); err != nil {
 		return &site.Cause{Message: "the one-time BiosSetup boot could not be shown cleared", Err: err}
 	}
 	settings, err := connection.BMC.BootSettings(ctx, connection.System)
@@ -493,7 +515,7 @@ func (k HTTPSInstall) awaitFirmware(ctx context.Context, work *site.Work, firmwa
 		end = now.Add(k.firmwareApply())
 	}
 	for {
-		applied, option, taken := firmware.Attribute == "", false, false
+		applied, option, taken, unread := firmware.Attribute == "", false, false, false
 		if !applied {
 			if bios, err := connection.BMC.Bios(ctx, connection.System); err == nil {
 				applied = redfish.SameValue(bios.Attributes[firmware.Attribute], firmware.To)
@@ -502,9 +524,8 @@ func (k HTTPSInstall) awaitFirmware(ctx context.Context, work *site.Work, firmwa
 		if options, err := connection.BMC.BootOptions(ctx, connection.System); err == nil {
 			option = redfish.HTTPBootOption(options, firmware.MACs)
 		}
-		if incomplete, err := connection.BMC.BootCertificatesIncomplete(ctx, connection.System); err == nil {
-			taken = !incomplete
-		}
+		incomplete, err := connection.BMC.BootCertificatesIncomplete(ctx, connection.System)
+		taken, unread = err == nil && !incomplete, err != nil
 		if applied && option && taken {
 			return nil
 		}
@@ -517,7 +538,11 @@ func (k HTTPSInstall) awaitFirmware(ctx context.Context, work *site.Work, firmwa
 				return refuse(ReasonUnsupportedTarget, "the firmware applied "+firmware.setting()+" but lists no UEFI HTTP boot over IPv4 for the boot NIC within "+bound+
 					", so it cannot boot the loader over HTTPS. Check that its network stack is on and the NIC offers UEFI HTTP boot")
 			}
-			return refuse(ReasonUnsupportedTarget, "the server ran its power-on self test and, after "+bound+", the BMC still reports a boot certificate the firmware has not taken (CertificateDataIncomplete) or its boot certificates could not be read")
+			if unread {
+				return refuse(ReasonUnsupportedTarget, "the server ran its power-on self test and, after "+bound+", the BMC's boot certificates could not be read to show the firmware took them")
+			}
+			return refuse(ReasonUnsupportedTarget, "the server ran its power-on self test and, after "+bound+", the BMC still reports its boot certificates out of sync with the firmware (CertificateDataIncomplete), "+
+				"so firmware may not trust the boot root")
 		}
 		if err := sleep(ctx, k.poll()); err != nil {
 			return err
@@ -525,25 +550,19 @@ func (k HTTPSInstall) awaitFirmware(ctx context.Context, work *site.Work, firmwa
 	}
 }
 
-// setupOffStep powers off a server the preparation powered on into
-// firmware setup: ForceOff when the BMC offers it, since firmware setup
-// does not answer a graceful shutdown and the BiosSetup boot keeps the
-// installed OS from running, and GracefulShutdown with the shutdown wait
-// otherwise. It is sent again after a crash: a server that reads Off is
-// sent nothing.
-func (k HTTPSInstall) setupOffStep(work *site.Work) site.Step {
+// setupOffStep powers off a server in firmware setup with ForceOff, since
+// firmware setup does not answer a graceful shutdown and the BiosSetup boot
+// keeps the installed OS from running. Planning refuses a BMC without it. It
+// is sent again after a crash: a server that reads Off is sent nothing.
+func (k HTTPSInstall) setupOffStep(work *site.Work, name string) site.Step {
 	connection := conn(work)
-	return site.Step{Name: k.as().firmware.setupOff, Payload: powerOffPayload{SentAt: k.now().UTC()}, Idempotent: true,
+	return site.Step{Name: name, Payload: powerOffPayload{SentAt: k.now().UTC()}, Idempotent: true,
 		Send: func(ctx context.Context) error {
 			if off, err := k.awaitOff(ctx, work, 0); off || errors.Is(err, redfish.ErrIdentity) {
 				return err
 			}
-			kind, wait := "ForceOff", powerOffObserve
-			if !contains(connection.System.ResetTypes, "ForceOff") {
-				kind, wait = "GracefulShutdown", k.shutdownWait()
-			}
-			sent := connection.Reset(ctx, kind)
-			off, err := k.awaitOff(ctx, work, wait)
+			sent := connection.Reset(ctx, "ForceOff")
+			off, err := k.awaitOff(ctx, work, powerOffObserve)
 			switch {
 			case off:
 				return nil
@@ -558,12 +577,9 @@ func (k HTTPSInstall) setupOffStep(work *site.Work) site.Step {
 // pending or consumed, with one PATCH guarded by the ETag of a read that
 // still shows it. A cleared read sends nothing, so it is sent again after
 // a crash.
-func (k HTTPSInstall) setupClearStep(work *site.Work, style redfish.ClearStyle) site.Step {
+func (k HTTPSInstall) setupClearStep(work *site.Work, name string, style redfish.ClearStyle) site.Step {
 	connection := conn(work)
-	owned := func(b redfish.BootSettings) bool {
-		return b.OverrideTarget == "BiosSetup" && (b.OverrideEnabled == "Once" || b.OverrideEnabled == "Disabled") && b.CarriesNoURI()
-	}
-	return site.Step{Name: k.as().firmware.setupClear, Payload: string(style), Idempotent: true,
+	return site.Step{Name: name, Payload: string(style), Idempotent: true,
 		Send: func(ctx context.Context) error {
 			settings, err := connection.BMC.BootSettings(ctx, connection.System)
 			if err != nil {
@@ -572,8 +588,62 @@ func (k HTTPSInstall) setupClearStep(work *site.Work, style redfish.ClearStyle) 
 			if redfish.Cleared(settings) {
 				return nil
 			}
-			return connection.BMC.ClearHTTPBoot(ctx, connection.System, style, owned)
+			return connection.BMC.ClearHTTPBoot(ctx, connection.System, style, setupLeftover)
 		}}
+}
+
+// setupLeftover reports a one-time BiosSetup boot, pending or consumed,
+// with no HTTP boot URI: what a firmware preparation arms. A continuous one
+// or one with a URI is someone else's.
+func setupLeftover(b redfish.BootSettings) bool {
+	return b.OverrideTarget == "BiosSetup" && (b.OverrideEnabled == "Once" || b.OverrideEnabled == "Disabled") && b.CarriesNoURI()
+}
+
+// recoverSetup ends a firmware preparation that an earlier operation or
+// site process left, before the run reads the server. A server still on is
+// given up to firmwareApply to apply its pending BIOS changes, then powered
+// off; then the one-time BiosSetup boot is cleared under its ETag. Each is a
+// journaled step, so a superseded worker sends neither. The run then reads
+// the server afresh, so whatever the earlier preparation did is found again.
+func (k HTTPSInstall) recoverSetup(ctx context.Context, work *site.Work, least time.Duration) error {
+	connection, steps := conn(work), k.as().firmware
+	settings, err := connection.BMC.BootSettings(ctx, connection.System)
+	if err != nil {
+		return &site.Cause{Message: "the boot settings could not be read", Err: err}
+	}
+	if !setupLeftover(settings) {
+		return nil
+	}
+	powered := settings.PowerState != "Off"
+	if powered && !contains(connection.System.ResetTypes, "ForceOff") {
+		return refuse(ReasonUnsupportedTarget, "a one-time BiosSetup boot an interrupted firmware preparation left is set and the server is on, and the BMC offers no ForceOff to power it off from firmware setup; "+
+			"nothing was sent. Power the server off and clear the override before "+k.as().purpose)
+	}
+	const request = site.BMCRequestTimeout
+	if work.Deadline.Before(k.now().Add(k.firmwareApply() + powerOffObserve + k.poll() + 8*request + least)) {
+		return &custody.Refusal{Reason: site.ReasonDeadline, Message: "the operation's deadline leaves too little time to end the firmware preparation an earlier run left and then boot; nothing was sent"}
+	}
+	if powered {
+		for end := k.now().Add(k.firmwareApply()); k.now().Before(end); {
+			if bios, err := connection.BMC.Bios(ctx, connection.System); err != nil || len(bios.PendingChanges()) == 0 {
+				break
+			}
+			if err := sleep(ctx, k.poll()); err != nil {
+				return err
+			}
+		}
+		if err := work.Step(ctx, k.setupOffStep(work, steps.recoverOff)); err != nil {
+			return &site.Cause{Message: "the server was in firmware setup from an interrupted firmware preparation and could not be shown powered off", Err: err}
+		}
+	}
+	style := redfish.HTTPBootURIClearStyle(settings.Manufacturer, settings.Model)
+	if settings.URIState == redfish.URIEmpty {
+		style = redfish.ClearWithEmptyString
+	}
+	if err := work.Step(ctx, k.setupClearStep(work, steps.recoverClear, style)); err != nil {
+		return &site.Cause{Message: "the one-time BiosSetup boot an interrupted firmware preparation left could not be shown cleared", Err: err}
+	}
+	return nil
 }
 
 // firmwareUndo ends a preparation that failed: it powers off a server it
@@ -588,13 +658,14 @@ func (k HTTPSInstall) firmwareUndo(ctx context.Context, work *site.Work, cause e
 		return cause
 	}
 	if superseded(work) {
-		return appendCauseOf(k.as().noun, ctx, cause, "a newer operation holds the Device, so this worker sent the server nothing more: a one-time BiosSetup boot may be armed and the server may be in firmware setup")
+		return appendCauseOf(k.as().noun, ctx, cause, "a newer operation holds the Device, so this worker sent the server nothing more: a one-time BiosSetup boot may be armed and the server may be in firmware setup, "+
+			"which the next install or burn-in powers off and clears")
 	}
 	undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), k.shutdownWait()+powerOffObserve+4*site.BMCRequestTimeout)
 	defer cancel()
 	var notes []string
 	if powered {
-		if work.Step(undo, k.setupOffStep(work)) == nil {
+		if work.Step(undo, k.setupOffStep(work, steps.setupOff)) == nil {
 			notes = append(notes, "the server was powered off again")
 		} else {
 			notes = append(notes, "the server could not be shown powered off and may still be in firmware setup")
@@ -607,7 +678,7 @@ func (k HTTPSInstall) firmwareUndo(ctx context.Context, work *site.Work, cause e
 	if firmware.Style == "" {
 		firmware.Style = redfish.ClearWithNull
 	}
-	if work.Step(undo, k.setupClearStep(work, firmware.Style)) == nil {
+	if work.Step(undo, k.setupClearStep(work, steps.setupClear, firmware.Style)) == nil {
 		notes = append(notes, "the one-time BiosSetup boot was cleared")
 	} else {
 		notes = append(notes, "the one-time BiosSetup boot could not be shown cleared and may still be armed")
@@ -625,12 +696,6 @@ type unsentWrites struct{ root, setting bool }
 // and one journaled but not done may have been.
 func (k HTTPSInstall) firmwareChanges(work *site.Work, settingUnsent bool) []string {
 	steps := k.as().firmware
-	entry, planned, err := journalEntry(work, steps.plan)
-	if err != nil || !planned {
-		return nil
-	}
-	var firmware firmwarePlan
-	_ = json.Unmarshal(entry.Payload, &firmware)
 	var did []string
 	note := func(step, done string) {
 		entry, begun, err := journalEntry(work, step)
@@ -642,8 +707,19 @@ func (k HTTPSInstall) firmwareChanges(work *site.Work, settingUnsent bool) []str
 			did = append(did, "may have "+done)
 		}
 	}
+	note(steps.recoverOff, "powered off a server an interrupted firmware preparation left in firmware setup")
+	note(steps.recoverClear, "cleared the one-time BiosSetup boot an interrupted firmware preparation left")
+	entry, planned, err := journalEntry(work, steps.plan)
+	if err != nil || !planned {
+		return did
+	}
+	var firmware firmwarePlan
+	_ = json.Unmarshal(entry.Payload, &firmware)
 	if !settingUnsent {
 		note(steps.enable, "turned on "+firmware.setting()+firmware.fromTo())
+	}
+	if firmware.Pending {
+		note(steps.setupOn, "applied an earlier write turning on "+firmware.setting()+firmware.fromTo())
 	}
 	note(steps.setupOn, "run the server through one power-on self test into firmware setup")
 	return did
@@ -661,18 +737,23 @@ func (p firmwarePlan) fromTo() string {
 // it prepared, or "" when it changed nothing there.
 func (k HTTPSInstall) firmwareNote(work *site.Work) string {
 	steps := k.as().firmware
-	entry, planned, err := journalEntry(work, steps.plan)
-	if err != nil || !planned {
-		return ""
-	}
-	var firmware firmwarePlan
-	_ = json.Unmarshal(entry.Payload, &firmware)
 	var notes []string
-	if work.Journaled(steps.enable) {
-		notes = append(notes, "Fleet turned on "+firmware.setting()+firmware.fromTo()+", and left it on")
+	if work.Journaled(steps.recoverClear) {
+		notes = append(notes, "Fleet cleared the one-time BiosSetup boot an interrupted firmware preparation left")
+		if work.Journaled(steps.recoverOff) {
+			notes[0] += ", after powering the server off from firmware setup"
+		}
 	}
-	if work.Journaled(steps.setupOn) {
-		notes = append(notes, "it ran the server through one power-on self test into firmware setup before the "+k.as().noun)
+	entry, planned, err := journalEntry(work, steps.plan)
+	var firmware firmwarePlan
+	if err == nil && planned {
+		_ = json.Unmarshal(entry.Payload, &firmware)
+		if work.Journaled(steps.enable) || (firmware.Pending && work.Journaled(steps.setupOn)) {
+			notes = append(notes, "Fleet turned on "+firmware.setting()+firmware.fromTo()+", and left it on")
+		}
+		if work.Journaled(steps.setupOn) {
+			notes = append(notes, "it ran the server through one power-on self test into firmware setup before the "+k.as().noun)
+		}
 	}
 	if len(notes) == 0 {
 		return ""
