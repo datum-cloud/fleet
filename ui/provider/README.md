@@ -32,8 +32,7 @@ Machine reads **In use**; API phase names stay in popovers.
   and state filters are held in the URL as `q`,
   `project`, `pool`, `state` and `namespace`. The search box keeps its own
   text and writes `q` once typing pauses (see "Search boxes" below). Each
-  row shows one state
-  (Available, No Location, Reserved, Allocating, In use, Releasing, Busy,
+  row shows one state (Available, No Location, Reserved, Allocating, In use, Releasing, Busy,
   Disabled, Retired, Not ready, Unhealthy or Unknown) derived from its `Prepared`,
   `Healthy` and `Available` conditions and the phase of the MachineAllocation
   bound to it; only an Active allocation reads In use. The state is a button
