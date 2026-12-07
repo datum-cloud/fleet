@@ -67,7 +67,8 @@ jobs:
   # publish run built, and into the bundle, which pins the boot image by the
   # digest they were read from. A run that publishes no boot image yields
   # empty values: its site image carries no digests and takes them from the
-  # site's settings.
+  # site's settings, and the bundle's boot endpoint path falls back to the
+  # bundle's own tag, which names no published boot image.
   boot-https-digests:
     needs: publish-boot-https-image
     if: ${{ !cancelled() && needs.publish-boot-https-image.result != 'failure' }}
@@ -166,7 +167,7 @@ jobs:
         - { path: config/base/bmc-discovery, name: ghcr.io/datum-cloud/fleet, tag: "${{ needs.publish-container-image.outputs.tag }}" }
         - { path: config/overlays/synthetic-staging, name: ghcr.io/datum-cloud/fleet, tag: "${{ needs.publish-container-image.outputs.tag }}" }
         - { path: config/site/hardware, name: ghcr.io/datum-cloud/fleet-site-runtime, tag: "${{ needs.publish-site-runtime-image.outputs.tag }}" }
-        ${{ needs.boot-https-digests.outputs.image_tag != '' && format('- {{ path: config/boot-https, name: ghcr.io/datum-cloud/fleet-boot-https, tag: "{0}" }}', needs.boot-https-digests.outputs.image_tag) || '' }}
+        - { path: config/boot-https, name: ghcr.io/datum-cloud/fleet-boot-https, tag: "${{ needs.boot-https-digests.outputs.image_tag }}" }
         - { path: config/components/consumer-ui-plugin, name: ghcr.io/datum-cloud/fleet-consumer-ui-plugin, tag: "${{ needs.publish-consumer-ui-plugin-image.outputs.tag }}" }
         - { path: config/components/provider-ui-plugin, name: ghcr.io/datum-cloud/fleet-provider-ui-plugin, tag: "${{ needs.publish-provider-ui-plugin-image.outputs.tag }}" }
     secrets: inherit

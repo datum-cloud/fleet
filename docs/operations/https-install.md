@@ -480,8 +480,8 @@ would answer for windows it never opened.
 `hack/validate-boot-https-render.sh` checks the render.
 
 The boot image is published from branch pushes only. A bundle published
-for a release does not stamp this path, and its site image carries no
-digests.
+for a release names a boot image tag that was never published, so this path
+cannot be deployed from it, and its site image carries no digests.
 
 ## Following a build
 
