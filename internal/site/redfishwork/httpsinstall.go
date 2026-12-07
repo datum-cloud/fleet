@@ -395,8 +395,8 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 			var refusal *custody.Refusal
 			err = k.undo(undo, work, plan, record, adopted || (armed && !errors.As(err, &refusal)), err)
 		}
-		if errors.Is(err, errNothingFetched) && !adopted {
-			err = k.returnPower(ctx, work, err)
+		if errors.Is(err, errNothingFetched) {
+			err = k.returnPower(ctx, work, plan, err)
 		}
 		// A failure after the worker changed the server says what it did.
 		err = appendCause(ctx, err, k.serverChanges(work, unsent))
@@ -1448,7 +1448,7 @@ func (k HTTPSInstall) nothingFetched(ctx context.Context, work *site.Work, statu
 // instead, such as the old OS. A server the install found on, which the
 // worker powered off itself, is left as firmware left it. It is a
 // journaled step, so a superseded worker sends nothing.
-func (k HTTPSInstall) returnPower(ctx context.Context, work *site.Work, cause error) error {
+func (k HTTPSInstall) returnPower(ctx context.Context, work *site.Work, plan installPlan, cause error) error {
 	flow := k.as()
 	if flow.powerReturn == "" || !work.Journaled(flow.powerOn) {
 		return cause
@@ -1459,8 +1459,15 @@ func (k HTTPSInstall) returnPower(ctx context.Context, work *site.Work, cause er
 	if superseded(work) {
 		return appendCause(ctx, cause, "a newer operation holds the Device, so the server's power was left as it is")
 	}
-	off, cancel := context.WithTimeout(context.WithoutCancel(ctx), k.shutdownWait()+powerOffObserve+4*site.BMCRequestTimeout)
+	off, cancel := context.WithTimeout(context.WithoutCancel(ctx), k.shutdownWait()+powerOffObserve+5*site.BMCRequestTimeout)
 	defer cancel()
+	status, found, err := k.Endpoint.Window(off, plan.key)
+	switch {
+	case err != nil || !found:
+		return appendCause(ctx, cause, "the install window could not be read again to show nothing fetched the installer's config, so the server's power was left as it is")
+	case status.Served.Config || status.Installer.State != "":
+		return appendCause(ctx, cause, "the installer's config was fetched or the installer reported as the window ended, so the server's power was left as it is")
+	}
 	if err := k.powerOffAs(off, work, flow.powerReturn); err != nil {
 		return appendCause(ctx, cause, "the server was off before the install, and it could not be shown powered off again; it may still be running")
 	}

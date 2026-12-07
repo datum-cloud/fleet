@@ -1110,6 +1110,27 @@ func TestHTTPSInstallNothingFetchedReturnsPower(t *testing.T) {
 	}
 }
 
+// A config fetch the endpoint records as the fetch window ends is read
+// again just before the power return, which then sends nothing.
+func TestHTTPSInstallPowerReturnRereadsTheWindow(t *testing.T) {
+	r := newInstallRun(t)
+	r.worker.Now = fastClock()
+	r.bmc.installer = nil
+	r.endpoint.onClose = func() {
+		if status, ok := r.endpoint.windows[r.bmc.key]; ok {
+			status.Served.Config = true
+		}
+	}
+	result, _ := r.run(t)
+	_, resets := r.bootRequests()
+	if result.Phase != ops.PhaseFailed || !slices.Equal(resets, []string{"On"}) || r.bmc.power() != "On" {
+		t.Fatalf("%+v after resets %v", result, resets)
+	}
+	if !strings.HasSuffix(result.Message, "the installer's config was fetched or the installer reported as the window ended, so the server's power was left as it is") {
+		t.Fatalf("message %q", result.Message)
+	}
+}
+
 // A newer admission stops the power return: the superseded worker sends
 // the server nothing more.
 func TestHTTPSInstallNothingFetchedSupersededSendsNoPower(t *testing.T) {
