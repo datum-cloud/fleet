@@ -259,8 +259,50 @@ describe('Cables on a broken-out port', () => {
     expect(rows.map(links)).toEqual([[], ['Example server-02 · eth0', 'brk-a'], ['Example server-02 · eth1', 'brk-b'], ['Example server-02 · eth2', 'dac-c']]);
     expect(rows.map(row => row.getAttribute('data-state'))).toEqual(['cabled', 'cabled', 'cabled', 'cabled']);
   });
+
+  // A Cable end on the port's own component that names a breakout lane.
+  const onLane = (componentID: string, breakoutLane: number) => ({ ...D('leaf-01', componentID), breakoutLane });
+  const links = (row: HTMLElement) => within(cells(row)[4]).queryAllByRole('link').map(item => item.textContent);
+
+  it('puts each breakout-lane Cable on its own lane row with no recorded lanes', () => {
+    const plain = device('leaf-01', cages, SWITCH);
+    show(plain, data(undefined, [plain, peer], [
+      ...switchType('Arista', cages),
+      ...[1, 2, 3].map(lane => cable(`brk-${lane}`, 'Copper', onLane('if-1', lane), D('server-02', `eth${lane - 1}`))),
+    ]));
+    const rows = tableRows();
+    expect(rows.map(row => [cells(row)[0].textContent, cells(row)[1].textContent])).toEqual([
+      ['Ethernet1/1', 'Network'], ['Ethernet1/1', 'Lane 1'], ['Ethernet1/1', 'Lane 2'], ['Ethernet1/1', 'Lane 3'], ['Ethernet2/1', 'Network'],
+    ]);
+    expect(rows.map(links)).toEqual([[], ['Example server-02 · eth0', 'brk-1'], ['Example server-02 · eth1', 'brk-2'], ['Example server-02 · eth2', 'brk-3'], []]);
+    expect(rows.slice(0, 4).map(row => row.getAttribute('data-state'))).toEqual(['cabled', 'cabled', 'cabled', 'cabled']);
+    expect(tile(/^Ethernet1\/1:/)).toHaveAttribute('data-state', 'cabled');
+  });
+
+  it('shows a breakout-lane Cable on a port the device does not report, with no rate', async () => {
+    const plain = device('leaf-01', cages, SWITCH);
+    const client = await withRates(plain, [...switchType('Arista', cages), cable('brk-2', 'Copper', onLane('if-1', 2), D('server-02', 'eth1'))], ['Ethernet2/1']);
+    expect(nameTypeRate()).toEqual([['Ethernet1/1', 'Network', ''], ['Ethernet1/1', 'Lane 2', ''], ['Ethernet2/1', 'Network', 'RX 3 b/s · TX 1 b/s']]);
+    expect(links(tableRows()[1])).toContain('brk-2');
+    expect(links(tableRows()[0])).toEqual([]);
+    client.clear();
+  });
+
+  it('shows a recorded lane\'s Cable and a breakout-lane Cable naming the same lane on that lane row', () => {
+    show(target, data(undefined, [target, peer], [
+      ...switchType('Arista', cages),
+      cable('brk-x', 'Copper', D('leaf-01', 'if-2'), D('server-02', 'eth0')),
+      cable('brk-y', 'Copper', onLane('if-1', 2), D('server-02', 'eth1')),
+    ]));
+    const rows = tableRows();
+    expect(rows.map(row => [cells(row)[0].textContent, cells(row)[1].textContent])).toEqual([['Ethernet1/1', 'Network'], ['Ethernet1/2', 'Lane 2'], ['Ethernet2/1', 'Network']]);
+    expect(links(rows[1])).toEqual(['Example server-02 · eth0', 'brk-x', 'Example server-02 · eth1', 'brk-y']);
+    // The two ends name different components, so the existing rules see no clash.
+    expect(rows[1]).toHaveAttribute('data-state', 'cabled');
+    expect(links(rows[0])).toEqual([]);
+  });
 });
-const cells = (row: HTMLElement) => within(row).getAllByRole('cell');
+const cells =(row: HTMLElement) => within(row).getAllByRole('cell');
 const accessibleNames = (root: HTMLElement) => [...root.querySelectorAll('[aria-label]')].map(item => item.getAttribute('aria-label')).join('\n');
 // Tooltips are visible on hover, so they follow the same rules as text.
 const tooltips = (root: HTMLElement) => [...root.querySelectorAll('[title]')].map(item => item.getAttribute('title')).join('\n');

@@ -617,7 +617,7 @@ export function urgentState(states: LinkState[]): LinkState {
 }
 
 /** True when two cabled links on one position occupy the same breakout lane, or one occupies the whole position. */
-export function collides(links: ConnectionLink[]) {
+function collides(links: ConnectionLink[]) {
   const cabled = links.filter(link => link.cable);
   return cabled.some((one, index) => cabled.some((other, at) => at > index && lanesOverlap(one.breakoutLane, other.breakoutLane)));
 }

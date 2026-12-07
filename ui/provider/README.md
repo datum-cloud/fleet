@@ -609,8 +609,11 @@ explicitly synthetic identities and no verified state (see [Fixture mode](#fixtu
   table and in its card. A port with more than one interface, or with one
   other than its own name, lists them as lanes under its row and in its
   card, each with its rate; a recorded lane appears only when the device
-  reports it or a Cable names it. Once lanes show, a Cable on the port's own
-  component is shown on lane 1. Port channels,
+  reports it or a Cable names it. A Cable end on the port that names a
+  breakout lane is shown on that lane's row and makes the port show lanes
+  even when the device reports nothing on it; such a row shows no rate. Once
+  lanes show, a Cable end on the port with no lane is shown on lane 1; a port
+  that is not broken out keeps it on its row. Port channels,
   VLAN interfaces, unrecognised names and names two ports share are listed
   under the Device's traffic chart. The Device total adds physical ports only.
 - Responses from staff-portal's `/api/internal` proxy are wrapped in an

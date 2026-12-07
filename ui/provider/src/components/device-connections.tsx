@@ -213,18 +213,24 @@ interface LaneRow {
   view?: ComponentRow;
 }
 
-/** The lane a Cable on the port's own component lands on once the port shows lanes: the port's own name is lane 1. */
-const portCableLane = (_link: ConnectionLink) => 1;
+/**
+ * The lane a Cable on the port's own component lands on once the port shows
+ * lanes: the breakout lane its end names, else lane 1, which the port's own
+ * name is.
+ */
+const portCableLane = (link: ConnectionLink) => link.breakoutLane ?? 1;
 
 /**
  * A port's lanes: each interface the device reports on it when it reports
- * more than one, and each recorded lane that a Cable names, so the Cable
- * stays in sight. A recorded lane the device does not report, with no
- * Cable, is not shown. Once a port shows lanes, the Cables on the port's own
- * component move to their lane, so the port row names no single peer; a
- * port without lanes keeps its Cable.
+ * more than one, each recorded lane that a Cable names, and each breakout
+ * lane a Cable on the port names, so every Cable stays in sight. A recorded
+ * lane the device does not report, with no Cable, is not shown. Once a port
+ * shows lanes, the Cables on the port's own component move to their lane, so
+ * the port row names no single peer; a port without lanes keeps its Cable.
+ * Conflicts are the links' own states: this only places them.
  */
 function laneRows(port: ComponentRow, traffic?: Traffic): { lanes: LaneRow[]; port: ComponentRow } {
+  if (port.type !== 'NetworkPort' || port.unmatched) return { lanes: [], port };
   const lanes = new Map<string | number, LaneRow>();
   const add = (lane: number | undefined, name: string) => {
     const key = lane ?? name;
@@ -236,8 +242,8 @@ function laneRows(port: ComponentRow, traffic?: Traffic): { lanes: LaneRow[]; po
   for (const { lane, row } of port.lanes ?? []) {
     if (lanes.has(lane) || row.links.some(link => link.cable)) add(lane, row.name).row = row;
   }
-  if (!lanes.size) return { lanes: [], port };
   const moved = port.links.filter(link => link.cable);
+  if (!lanes.size && !moved.some(link => link.breakoutLane !== undefined)) return { lanes: [], port };
   const landed = new Map<LaneRow, ConnectionLink[]>();
   for (const link of moved) {
     const lane = add(portCableLane(link), port.name);
