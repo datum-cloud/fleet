@@ -61,6 +61,13 @@ const tableRows = () => within(table()).getAllByRole('row').slice(1);
 const rates = (iface: string, direction: 'rx' | 'tx', points: [number, number][]) => ({
   name: direction, labels: { interface: iface, direction, resource_name: 'leaf-01' }, data: points.map(([timestamp, value]) => ({ timestamp, value: String(value), formattedTime: '' })),
 });
+// A switch's catalog records: the device type's templates are its cages, and
+// the manufacturer's canonical name picks the interface naming rule.
+const SWITCH = { deviceTypeRef: { name: 'switch-type' } };
+const switchType = (canonicalName: string, templates: PhysicalComponent[]): PhysicalRecord[] => [
+  { kind: 'Manufacturer', metadata: { name: 'switch-maker', namespace: NS }, spec: { displayName: 'Switch maker', canonicalName } },
+  { kind: 'DeviceType', metadata: { name: 'switch-type', namespace: NS }, spec: { displayName: 'Example switch', manufacturerRef: { name: 'switch-maker' }, model: 'example-switch', componentTemplates: templates } },
+];
 const metrics = (series: unknown[]) => Response.json({ requestId: 'synthetic', code: 200, path: '/api/metrics', data: { series, timeRange: {} } });
 const request = (call: unknown[]) => JSON.parse((call[1] as RequestInit).body as string);
 
@@ -87,7 +94,7 @@ it('groups reported interfaces under their physical ports, lists the rest, and t
   const ports = [C('if-1', 'NetworkPort', 'Ethernet1/1'), C('if-2', 'NetworkPort', 'Ethernet1/2'), C('if-3', 'NetworkPort', 'Ethernet1/3'),
     C('if-4', 'NetworkPort', 'Ethernet2/1'), C('if-5', 'NetworkPort', 'Ethernet3/1'), C('if-6', 'NetworkPort', 'Ethernet3/1'),
     C('if-7', 'NetworkPort', 'Ethernet5/1'), C('if-8', 'NetworkPort', 'Ethernet5/2'), C('if-9', 'NetworkPort', 'Ethernet5/3')];
-  const target = device('leaf-01', ports);
+  const target = device('leaf-01', ports, SWITCH);
   const fetchMetrics = vi.fn().mockImplementation(async (_url: string, init: RequestInit) => {
     const { timeRange: { start, end } } = JSON.parse(init.body as string);
     const at = (values: number[]) => values.map((value, index): [number, number] => [end - 60 * (values.length - 1 - index), value]);
@@ -104,7 +111,7 @@ it('groups reported interfaces under their physical ports, lists the rest, and t
   vi.stubGlobal('fetch', fetchMetrics);
   const client = new QueryClient();
   try {
-    const records = [cable('brk-05', 'Fiber', D('leaf-01', 'if-9'), D('server-01', 'eth0'))];
+    const records = [...switchType('Arista', [ports[0], ports[3], ports[4], ports[6]]), cable('brk-05', 'Fiber', D('leaf-01', 'if-9'), D('server-01', 'eth0'))];
     render(<QueryClientProvider client={client}><MemoryRouter><DeviceConnections device={target} inventory={data(undefined, [target, server], records)} href={inventoryHref} /></MemoryRouter></QueryClientProvider>);
     expect(await within(table()).findByText('RX 14 b/s · TX 5 b/s')).toBeInTheDocument();
     // Each physical port once; a broken-out port's lanes under it. Ethernet5/2 is neither reported nor cabled.
@@ -173,45 +180,85 @@ it('groups reported interfaces under their physical ports, lists the rest, and t
   } finally { client.clear(); vi.unstubAllGlobals(); }
 });
 
-it('attributes a lone lane\'s rate to the lane, and folds a catalog lane into its port', async () => {
-  // The model lists a lane as a template; the Device records only the port.
-  const catalog: PhysicalRecord[] = [
-    { kind: 'Manufacturer', metadata: { name: 'example-maker', namespace: NS }, spec: { displayName: 'Example maker', canonicalName: 'Example maker' } },
-    { kind: 'DeviceType', metadata: { name: 'leaf-type', namespace: NS }, spec: { displayName: 'Example leaf', manufacturerRef: { name: 'example-maker' }, model: 'example-leaf',
-      componentTemplates: [C('t-1', 'NetworkPort', 'Ethernet1/1'), C('t-2', 'NetworkPort', 'Ethernet1/2'), C('t-3', 'NetworkPort', 'Ethernet2/1')] } },
-  ];
-  const target = device('leaf-01', [C('t-1', 'NetworkPort', 'Ethernet1/1'), C('t-3', 'NetworkPort', 'Ethernet2/1')], { deviceTypeRef: { name: 'leaf-type' } });
+// Renders a Device whose read reports each named interface at RX 3 b/s, TX 1 b/s.
+async function withRates(target: Device, records: PhysicalRecord[], reported: string[]) {
   vi.stubGlobal('fetch', vi.fn(async () => {
     const end = Math.floor(Date.now() / 1000);
-    return metrics(['Ethernet1/2', 'Ethernet2/1'].flatMap(name => [rates(name, 'rx', [[end, 3]]), rates(name, 'tx', [[end, 1]])]));
+    return metrics(reported.flatMap(name => [rates(name, 'rx', [[end, 3]]), rates(name, 'tx', [[end, 1]])]));
   }));
   const client = new QueryClient();
-  try {
-    render(<QueryClientProvider client={client}><MemoryRouter><DeviceConnections device={target} inventory={data(undefined, [target], catalog)} href={inventoryHref} /></MemoryRouter></QueryClientProvider>);
-    await within(table()).findAllByText('RX 3 b/s · TX 1 b/s');
-    expect(tableRows().map(row => [cells(row)[0].textContent, cells(row)[1].textContent, cells(row)[5].textContent])).toEqual([
+  render(<QueryClientProvider client={client}><MemoryRouter><DeviceConnections device={target} inventory={data(undefined, [target], records)} href={inventoryHref} /></MemoryRouter></QueryClientProvider>);
+  await within(table()).findAllByText('RX 3 b/s · TX 1 b/s');
+  return client;
+}
+const nameTypeRate = () => tableRows().map(row => [cells(row)[0].textContent, cells(row)[1].textContent, cells(row)[5].textContent]);
+const others = () => within(screen.getByRole('list', { name: 'Other interfaces' })).getAllByRole('listitem').map(item => item.firstChild?.textContent);
+
+describe('interfaces by manufacturer and device type', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+  it('attributes a lone lane\'s rate to the lane on a fixed switch', async () => {
+    const cages = [C('t-1', 'NetworkPort', 'Ethernet1/1'), C('t-3', 'NetworkPort', 'Ethernet2/1')];
+    const client = await withRates(device('leaf-01', cages, SWITCH), switchType('Arista', cages), ['Ethernet1/2', 'Ethernet2/1']);
+    expect(nameTypeRate()).toEqual([
       ['Ethernet1/1', 'Network', 'RX 3 b/s · TX 1 b/s'],
       ['Ethernet1/2', 'Lane 2', 'RX 3 b/s · TX 1 b/s'],
       ['Ethernet2/1', 'Network', 'RX 3 b/s · TX 1 b/s'],
     ]);
-  } finally { client.clear(); vi.unstubAllGlobals(); }
+    client.clear();
+  });
+  it('keeps N/2 a port of its own when the device type lists it as a cage', async () => {
+    // A modular chassis: slot 3 has cages 1 and 2, and the vendor's rule would call 3/2 a lane.
+    const cages = [C('t-31', 'NetworkPort', 'Ethernet3/1'), C('t-32', 'NetworkPort', 'Ethernet3/2')];
+    const client = await withRates(device('leaf-01', cages, SWITCH), switchType('Arista', cages), ['Ethernet3/1', 'Ethernet3/2']);
+    expect(nameTypeRate()).toEqual([['Ethernet3/1', 'Network', 'RX 3 b/s · TX 1 b/s'], ['Ethernet3/2', 'Network', 'RX 3 b/s · TX 1 b/s']]);
+    expect(tiles()).toHaveLength(2);
+    client.clear();
+  });
+  it('matches exact names only when the manufacturer has no rule', async () => {
+    const recorded = [C('t-1', 'NetworkPort', 'Ethernet1/1'), C('if-2', 'NetworkPort', 'Ethernet1/2')];
+    const client = await withRates(device('leaf-01', recorded, SWITCH), switchType('Example maker', recorded.slice(0, 1)), ['Ethernet1/1', 'Ethernet1/2', 'Ethernet1/3']);
+    expect(nameTypeRate()).toEqual([['Ethernet1/1', 'Network', 'RX 3 b/s · TX 1 b/s'], ['Ethernet1/2', 'Network', 'RX 3 b/s · TX 1 b/s']]);
+    expect(others()).toEqual(['Ethernet1/3']);
+    client.clear();
+  });
+  it('matches exact names only on a Device with no device type', async () => {
+    const recorded = [C('if-1', 'NetworkPort', 'Ethernet1/1'), C('if-2', 'NetworkPort', 'Ethernet1/2')];
+    const client = await withRates(device('leaf-01', recorded), [], ['Ethernet1/1', 'Ethernet1/2', 'Ethernet1/3']);
+    expect(nameTypeRate()).toEqual([['Ethernet1/1', 'Network', 'RX 3 b/s · TX 1 b/s'], ['Ethernet1/2', 'Network', 'RX 3 b/s · TX 1 b/s']]);
+    expect(others()).toEqual(['Ethernet1/3']);
+    client.clear();
+  });
 });
 
-it('shows a lane Cable\'s state on its port\'s tile and row', () => {
-  const target = device('leaf-01', [C('if-1', 'NetworkPort', 'Ethernet1/1'), C('if-2', 'NetworkPort', 'Ethernet1/2'), C('if-3', 'NetworkPort', 'Ethernet2/1')]);
-  // The Cable's far end names a component server-01 does not record: the records disagree.
-  show(target, data(undefined, [target, server], [cable('brk-01', 'Fiber', D('leaf-01', 'if-2'), D('server-01', 'eth9'))]));
-  expect(tiles().map(item => [item.getAttribute('aria-label')?.split(':')[0], item.getAttribute('data-state')])).toEqual([['Ethernet1/1', 'conflict'], ['Ethernet2/1', 'none']]);
-  const [port, lane, other] = tableRows();
-  expect([port.getAttribute('data-state'), lane.getAttribute('data-state'), other.getAttribute('data-state')]).toEqual(['conflict', 'conflict', 'none']);
-  expect(cells(lane)[1]).toHaveTextContent('Lane 2');
-});
+describe('Cables on a broken-out port', () => {
+  const cages = [C('if-1', 'NetworkPort', 'Ethernet1/1'), C('if-5', 'NetworkPort', 'Ethernet2/1')];
+  const lanes = [C('if-2', 'NetworkPort', 'Ethernet1/2'), C('if-3', 'NetworkPort', 'Ethernet1/3'), C('if-4', 'NetworkPort', 'Ethernet1/4')];
+  const target = device('leaf-01', [cages[0], ...lanes, cages[1]], SWITCH);
+  const peer = device('server-02', [C('eth0', 'NetworkPort'), C('eth1', 'NetworkPort'), C('eth2', 'NetworkPort')]);
 
-it('shows a recorded lane with its Cable under its port when traffic is not read', () => {
-  const target = device('leaf-01', [C('if-1', 'NetworkPort', 'Ethernet1/1'), C('if-2', 'NetworkPort', 'Ethernet1/2'), C('if-3', 'NetworkPort', 'Ethernet1/3')]);
-  show(target, data({ Device: { status: 403 } }, [target, server], [cable('brk-01', 'Fiber', D('leaf-01', 'if-3'), D('server-01', 'eth0'))]));
-  expect(tableRows().map(row => [cells(row)[0].textContent, cells(row)[1].textContent])).toEqual([['Ethernet1/1', 'Network'], ['Ethernet1/3', 'Lane 3']]);
-  expect(within(table()).getByRole('link', { name: 'brk-01' })).toBeInTheDocument();
+  it('shows a lane Cable\'s state on its port\'s tile and row', () => {
+    // The Cable's far end names a component server-01 does not record: the records disagree.
+    show(target, data(undefined, [target, server], [...switchType('Arista', cages), cable('brk-01', 'Fiber', D('leaf-01', 'if-2'), D('server-01', 'eth9'))]));
+    expect(tiles().map(item => [item.getAttribute('aria-label')?.split(':')[0], item.getAttribute('data-state')])).toEqual([['Ethernet1/1', 'conflict'], ['Ethernet2/1', 'none']]);
+    const [port, lane, other] = tableRows();
+    expect([port.getAttribute('data-state'), lane.getAttribute('data-state'), other.getAttribute('data-state')]).toEqual(['conflict', 'conflict', 'none']);
+    expect(cells(lane)[1]).toHaveTextContent('Lane 2');
+  });
+  it('puts the port\'s own Cable on lane 1 once the port shows lanes, and keeps it on a port that is not broken out', () => {
+    show(target, data(undefined, [target, peer], [
+      ...switchType('Arista', cages),
+      cable('brk-a', 'Copper', D('leaf-01', 'if-1'), D('server-02', 'eth0')),
+      cable('brk-b', 'Copper', D('leaf-01', 'if-3'), D('server-02', 'eth1')),
+      cable('dac-c', 'Copper', D('leaf-01', 'if-5'), D('server-02', 'eth2')),
+    ]));
+    const rows = tableRows();
+    expect(rows.map(row => [cells(row)[0].textContent, cells(row)[1].textContent])).toEqual([
+      ['Ethernet1/1', 'Network'], ['Ethernet1/1', 'Lane 1'], ['Ethernet1/3', 'Lane 3'], ['Ethernet2/1', 'Network'],
+    ]);
+    const links = (row: HTMLElement) => within(cells(row)[4]).queryAllByRole('link').map(item => item.textContent);
+    expect(rows.map(links)).toEqual([[], ['Example server-02 · eth0', 'brk-a'], ['Example server-02 · eth1', 'brk-b'], ['Example server-02 · eth2', 'dac-c']]);
+    expect(rows.map(row => row.getAttribute('data-state'))).toEqual(['cabled', 'cabled', 'cabled', 'cabled']);
+  });
 });
 const cells = (row: HTMLElement) => within(row).getAllByRole('cell');
 const accessibleNames = (root: HTMLElement) => [...root.querySelectorAll('[aria-label]')].map(item => item.getAttribute('aria-label')).join('\n');

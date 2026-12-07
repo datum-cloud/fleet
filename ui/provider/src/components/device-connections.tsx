@@ -10,7 +10,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useInventoryRead } from '../lib/inventory-read';
 import { inInventoryNamespace } from '../lib/inventory-namespace';
 import { portTraffic, readTraffic, reportedInterfaces, trafficHistory, trafficMinutes, type TrafficMinutes } from '../lib/network-traffic';
-import { interfaceGroups, physicalPorts } from '../lib/network-interfaces';
+import { interfaceGroups, nameRule, physicalPorts } from '../lib/network-interfaces';
 import { deviceCatalog } from '../lib/hardware-catalog';
 import { PortHistory } from './port-history';
 import { FieldSelect } from './field-select';
@@ -61,14 +61,20 @@ interface ComponentRow {
 const GROUP_ORDER = connectionGroups.map(item => item.group);
 
 /**
- * A Device's network ports: the ones it records and the catalog's it does
- * not, split into physical ports and recorded lanes of them.
+ * A Device's network ports: the ones it records and the device type's it
+ * does not, split into physical ports and recorded lanes of them by the
+ * naming rule of the Device's manufacturer. A recorded port the device type
+ * lists, by id or by name, is a cage whatever its name.
  */
 function devicePorts(device: Device, inventory: Inventory) {
-  const recorded = (device.spec.components ?? []).filter(component => component.type === 'NetworkPort');
-  const ids = new Set(recorded.map(component => component.id));
-  const catalog = (deviceCatalog(device, inventory)?.model.spec.componentTemplates ?? []).filter(template => template.type === 'NetworkPort' && !ids.has(template.id));
-  return physicalPorts([...recorded, ...catalog].filter(port => port.name));
+  const catalog = deviceCatalog(device, inventory);
+  const templates = (catalog?.model.spec.componentTemplates ?? []).filter(template => template.type === 'NetworkPort');
+  const recorded = (device.spec.components ?? []).filter(component => component.type === 'NetworkPort')
+    .map(component => ({ id: component.id, name: component.name, typed: templates.some(template => template.id === component.id || template.name === component.name) }));
+  const unrecorded = templates.filter(template => !recorded.some(port => port.id === template.id || port.name === template.name))
+    .map(template => ({ id: template.id, name: template.name, typed: true }));
+  const rule = nameRule(catalog?.manufacturer.spec.canonicalName);
+  return { ...physicalPorts([...recorded, ...unrecorded].filter(port => port.name), rule), rule };
 }
 type DevicePorts = ReturnType<typeof devicePorts>;
 
@@ -198,24 +204,55 @@ type InterfaceRate = { name: string; lane?: number; words?: string };
 /** The port card says a port reports nothing; a table cell stays empty instead of repeating it on every row. */
 const reported = (words?: string) => words === 'Not reported' ? undefined : words;
 
-/** One lane under its physical port: reported by the device, or recorded with a Cable. */
-interface LaneRow { key: string; name: string; lane?: number; words?: string; row?: ComponentRow }
+/** One lane under its physical port: reported by the device, recorded with a Cable, or carrying a Cable recorded on the port. */
+interface LaneRow {
+  key: string; name: string; lane?: number; words?: string;
+  /** The recorded lane component, when there is one. */
+  row?: ComponentRow;
+  /** The lane's Cable state and peers: the lane component's, and any Cable on the port's own component that lands on this lane. */
+  view?: ComponentRow;
+}
+
+/** The lane a Cable on the port's own component lands on once the port shows lanes: the port's own name is lane 1. */
+const portCableLane = (_link: ConnectionLink) => 1;
 
 /**
  * A port's lanes: each interface the device reports on it when it reports
  * more than one, and each recorded lane that a Cable names, so the Cable
  * stays in sight. A recorded lane the device does not report, with no
- * Cable, is not shown.
+ * Cable, is not shown. Once a port shows lanes, the Cables on the port's own
+ * component move to their lane, so the port row names no single peer; a
+ * port without lanes keeps its Cable.
  */
-function laneRows(port: ComponentRow, traffic?: Traffic): LaneRow[] {
-  const lanes = new Map<string, LaneRow>();
-  for (const iface of traffic?.lanes(port.id) ?? []) lanes.set(iface.name, { key: `${port.key}/lane/${iface.name}`, ...iface });
+function laneRows(port: ComponentRow, traffic?: Traffic): { lanes: LaneRow[]; port: ComponentRow } {
+  const lanes = new Map<string | number, LaneRow>();
+  const add = (lane: number | undefined, name: string) => {
+    const key = lane ?? name;
+    const entry = lanes.get(key) ?? { key: `${port.key}/lane/${key}`, name, lane };
+    lanes.set(key, entry);
+    return entry;
+  };
+  for (const iface of traffic?.lanes(port.id) ?? []) add(iface.lane, iface.name).words = iface.words;
   for (const { lane, row } of port.lanes ?? []) {
-    const shown = lanes.get(row.name);
-    if (shown) shown.row = row;
-    else if (row.links.some(link => link.cable)) lanes.set(row.name, { key: `${port.key}/lane/${row.name}`, name: row.name, lane, row });
+    if (lanes.has(lane) || row.links.some(link => link.cable)) add(lane, row.name).row = row;
   }
-  return [...lanes.values()].sort((a, b) => (a.lane ?? 0) - (b.lane ?? 0) || a.name.localeCompare(b.name, 'en', { numeric: true }));
+  if (!lanes.size) return { lanes: [], port };
+  const moved = port.links.filter(link => link.cable);
+  const landed = new Map<LaneRow, ConnectionLink[]>();
+  for (const link of moved) {
+    const lane = add(portCableLane(link), port.name);
+    landed.set(lane, [...landed.get(lane) ?? [], link]);
+  }
+  for (const lane of lanes.values()) {
+    const links = [...lane.row?.links ?? [], ...landed.get(lane) ?? []];
+    if (!lane.row && !links.length) continue;
+    const states = [...lane.row?.state ? [lane.row.state] : [], ...(landed.get(lane) ?? []).map(link => link.state)];
+    lane.view = { key: lane.key, name: lane.name, id: lane.row?.id ?? port.id, positions: 1, links, state: states.length ? urgentState(states) : undefined };
+  }
+  return {
+    lanes: [...lanes.values()].sort((a, b) => (a.lane ?? 0) - (b.lane ?? 0) || a.name.localeCompare(b.name, 'en', { numeric: true })),
+    port: moved.length ? { ...port, links: port.links.filter(link => !link.cable) } : port,
+  };
 }
 
 /** Interface names and their rates, compact: the port card's lanes and the Device's other interfaces. */
@@ -249,7 +286,7 @@ function ComponentTable({ rows, cablesDenied, namespace, href, names, highlight,
           </TableRow>
         </TableHeader>
         <TableBody>
-          {rows.map(row => [
+          {rows.map(row => ({ row, ...laneRows(row, traffic) })).map(({ row, lanes, port }) => [
             <TableRow
               key={row.key}
               data-state={row.state}
@@ -270,8 +307,8 @@ function ComponentTable({ rows, cablesDenied, namespace, href, names, highlight,
               </TableCell>
               <TableCell>{shortFaceLabel(row.chassisFace, row.rackFace)}</TableCell>
               {!cablesDenied && <>
-                <TableCell><StateCell row={row} /></TableCell>
-                <TableCell><ConnectedCell row={row} namespace={namespace} href={href} names={names} /></TableCell>
+                <TableCell><StateCell row={port} /></TableCell>
+                <TableCell><ConnectedCell row={port} namespace={namespace} href={href} names={names} /></TableCell>
               </>}
               {macs && <TableCell className="inventory-numeric">{row.macNote ? <span data-tone="warning" title={row.macNote}>{row.mac}<span className="inventory-visually-hidden">. Check: {row.macNote}</span></span> : row.mac}</TableCell>}
               {serials && <TableCell className="inventory-numeric">{row.serial}</TableCell>}
@@ -279,11 +316,11 @@ function ComponentTable({ rows, cablesDenied, namespace, href, names, highlight,
               {tags && <TableCell className="inventory-numeric">{row.assetTag}</TableCell>}
             </TableRow>,
             // Lanes follow their port and outline with it: the picture draws the port, not the lane.
-            ...laneRows(row, traffic).map(lane => (
+            ...lanes.map(lane => (
               <TableRow
                 key={lane.key}
                 data-lane=""
-                data-state={lane.row?.state}
+                data-state={lane.view?.state}
                 data-highlight={highlight.id === row.id ? '' : undefined}
                 onPointerEnter={event => { if (event.pointerType === 'mouse') highlight.set(row.id); }}
                 onPointerLeave={event => { if (event.pointerType === 'mouse') highlight.clear(row.id); }}
@@ -294,8 +331,8 @@ function ComponentTable({ rows, cablesDenied, namespace, href, names, highlight,
                 <TableCell className="inventory-muted">{lane.lane === undefined ? undefined : `Lane ${lane.lane}`}</TableCell>
                 <TableCell />
                 {!cablesDenied && <>
-                  <TableCell>{lane.row && <StateCell row={lane.row} />}</TableCell>
-                  <TableCell>{lane.row && <ConnectedCell row={lane.row} namespace={namespace} href={href} names={names} />}</TableCell>
+                  <TableCell>{lane.view && <StateCell row={lane.view} />}</TableCell>
+                  <TableCell>{lane.view && <ConnectedCell row={lane.view} namespace={namespace} href={href} names={names} />}</TableCell>
                 </>}
                 {macs && <TableCell className="inventory-numeric">{lane.row?.mac}</TableCell>}
                 {serials && <TableCell className="inventory-numeric">{lane.row?.serial}</TableCell>}
@@ -331,7 +368,7 @@ function DeviceTraffic(props: DeviceProps & { ports: DevicePorts }) {
   const series = query.data;
   const errorText = query.isError ? (query.error.message === 'Not available to you' ? 'Not available to you' : 'Metrics unavailable') : undefined;
   // Each reported interface finds its physical port by name; the rest are the Device's other interfaces.
-  const groups = useMemo(() => series && interfaceGroups(props.ports.physical, reportedInterfaces(series)), [series, props.ports]);
+  const groups = useMemo(() => series && interfaceGroups(props.ports.physical, reportedInterfaces(series), props.ports.rule), [series, props.ports]);
   const physical = new Map(props.ports.physical.map(port => [port.id, port.name]));
   const carried = (id: string) => (groups?.byPort.get(id) ?? []).map(iface => iface.name);
   const traffic: Traffic = {

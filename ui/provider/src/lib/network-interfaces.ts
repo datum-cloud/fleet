@@ -13,12 +13,12 @@ export interface InterfacePlace { port: string; lane?: number }
  * `null` for a name it knows names no port, or `undefined` for a name it
  * does not know.
  */
-type NameRule = (name: string) => InterfacePlace | null | undefined;
+export type NameRule = (name: string) => InterfacePlace | null | undefined;
 
 /**
- * Arista EOS. `Ethernet<N>/<L>` is lane L of the port named `Ethernet<N>/1`;
- * `Ethernet<N>` and `Management<N>` are each their own port. Port channels,
- * VLAN interfaces and loopbacks name no port.
+ * Arista EOS on a fixed switch. `Ethernet<N>/<L>` is lane L of the port
+ * named `Ethernet<N>/1`; `Ethernet<N>` and `Management<N>` are each their
+ * own port. Port channels, VLAN interfaces and loopbacks name no port.
  */
 const eos: NameRule = name => {
   const lane = /^(Ethernet[1-9]\d*)\/([1-9]\d*)$/.exec(name);
@@ -28,19 +28,20 @@ const eos: NameRule = name => {
   return undefined;
 };
 
-/** The rules in the order they are tried. Each further vendor adds its rule here, tested against names its devices report. */
-const rules: NameRule[] = [eos];
+/**
+ * The rule for each manufacturer, by canonical name compared without case.
+ * Each further vendor adds its rule here, tested against names its devices
+ * report.
+ */
+const RULES = new Map<string, NameRule>([['arista', eos], ['arista networks', eos]]);
 
-/** The place a reported interface name gives; `null` when a rule says it names no port, `undefined` when no rule knows it. */
-export function interfacePlace(name: string): InterfacePlace | null | undefined {
-  for (const rule of rules) {
-    const place = rule(name);
-    if (place !== undefined) return place;
-  }
-  return undefined;
+/** The naming rule for a Device's manufacturer; none when the manufacturer is unknown or has no rule. */
+export function nameRule(canonicalName: string | undefined): NameRule | undefined {
+  return canonicalName === undefined ? undefined : RULES.get(canonicalName.trim().toLowerCase());
 }
 
-type Port = { id: string; name: string };
+/** A network port: `typed` when the Device's device type lists it, which makes it a cage whatever its name. */
+type Port = { id: string; name: string; typed?: boolean };
 /** Names in the order a person counts them: Port-Channel2 before Port-Channel11. */
 const byName = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true });
 
@@ -53,18 +54,21 @@ function byUniqueName<T extends Port>(ports: T[]) {
 
 /**
  * Splits a Device's network ports into physical ports and recorded lanes. A
- * recorded port whose name the rule places as a lane of another port the
- * Device has is that port's lane, not a port of its own. Every other port is
- * physical, including one whose name no rule recognises.
+ * port the device type lists is always physical. A recorded port the device
+ * type does not list is a lane when the rule places it as a lane of another
+ * physical port the Device has; that is a lane recorded as if it were
+ * hardware. Every other port is physical. With no rule, every port is.
  */
-export function physicalPorts<T extends Port>(ports: T[]) {
+export function physicalPorts<T extends Port>(ports: T[], rule: NameRule | undefined) {
   const named = byUniqueName(ports);
+  const place = (port: T) => rule?.(port.name);
+  const own = (port: T) => { const at = place(port); return port.typed || !at || at.port === port.name; };
   const physical: T[] = [];
   const lanes = new Map<string, { port: T; lane: number }>();
   for (const port of ports) {
-    const place = interfacePlace(port.name);
-    const parent = place && place.port !== port.name ? named.get(place.port) : undefined;
-    if (parent && place?.lane !== undefined) lanes.set(port.id, { port: parent, lane: place.lane });
+    const at = own(port) ? undefined : place(port);
+    const parent = at ? named.get(at.port) : undefined;
+    if (at?.lane !== undefined && parent && own(parent)) lanes.set(port.id, { port: parent, lane: at.lane });
     else physical.push(port);
   }
   return { physical, lanes };
@@ -75,22 +79,25 @@ export interface PortInterface { name: string; lane?: number }
 
 /**
  * Groups reported interface names under the physical ports that carry them,
- * by id, in lane order. A name belongs to the port the rule places it on, or
- * else to the port of the same name; a name a rule says names no port (a
- * port channel, a VLAN interface) never belongs to a port, whatever a
- * recorded component is called. Names that reach no single port are
- * `other`, sorted by name: they are shown with the Device, never dropped.
+ * by id, in lane order. A name that is exactly one physical port's name is
+ * that port, before any lane rule. Otherwise it belongs to the port the rule
+ * places it on. A name the rule says names no port (a port channel, a VLAN
+ * interface) never belongs to a port, whatever a component is called. Names
+ * that reach no single port are `other`, sorted by name: they are shown with
+ * the Device, never dropped.
  */
-export function interfaceGroups(ports: Port[], interfaces: string[]) {
+export function interfaceGroups(ports: Port[], interfaces: string[], rule: NameRule | undefined) {
   const named = byUniqueName(ports);
   const byPort = new Map<string, PortInterface[]>();
   const other: string[] = [];
   for (const name of new Set(interfaces)) {
-    const place = interfacePlace(name);
-    const port = place === null ? undefined : (place && named.get(place.port)) || named.get(name);
+    const place = rule?.(name);
+    const exact = place === null ? undefined : named.get(name);
+    const placed = place ? named.get(place.port) : undefined;
+    const port = exact ?? (exact === null ? undefined : placed);
     if (!port) { other.push(name); continue; }
     const list = byPort.get(port.id) ?? [];
-    list.push({ name, lane: place && named.get(place.port) ? place.lane : undefined });
+    list.push({ name, lane: place && port.name === place.port ? place.lane : undefined });
     byPort.set(port.id, list);
   }
   for (const list of byPort.values()) list.sort((a, b) => (a.lane ?? 0) - (b.lane ?? 0) || byName(a.name, b.name));
