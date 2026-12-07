@@ -538,6 +538,121 @@ func TestAFailedBurnInStatusIsFinal(t *testing.T) {
 	}
 }
 
+func TestAVerdictStandsAgainstALaterFailedStatus(t *testing.T) {
+	f := newBurnInFixture(t)
+	request, capability := f.booted()
+	key := WindowKey(request.Operation)
+	f.post(capability, installSource, `{"state":"running"}`)
+	f.clock.Advance(request.BurnIn.Duration())
+	if got := f.verdict(key, installSource, passed(request.Operation)); got.code != http.StatusOK {
+		t.Fatalf("verdict: %d %s", got.code, got.body)
+	}
+	if got := f.post(capability, installSource, `{"state":"failed","code":"cpu-affinity"}`); got.code != http.StatusConflict {
+		t.Fatalf("a failed status after the verdict: %d", got.code)
+	}
+	status, _ := f.status(key)
+	want := BurnInExpectation{SystemUUID: burnInUUID, Duration: request.BurnIn.Duration(), MinCPUs: 64, MinTestedBytes: 128 << 30}
+	if verdict, err := status.VerifyBurnIn(want); err != nil || verdict != passed(request.Operation).Verdict() || status.BurnIn.State != BurnInRunning || status.BurnIn.Code != "" {
+		t.Fatalf("after the refused status: %+v, %v, state %+v", verdict, err, status.BurnIn)
+	}
+}
+
+func TestVerifyBurnInErrorClasses(t *testing.T) {
+	ran := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	received := ran.Add(10 * time.Minute)
+	good := func() WindowStatus {
+		report, ranAt, receivedAt := passed(burnInOp).Verdict(), ran, received
+		return WindowStatus{Source: contractSource, Kind: WindowKindBurnIn,
+			BurnIn: &BurnInStatus{State: BurnInRunning, RunStartedAt: &ranAt, LastStatusAt: &ranAt, Report: &report, ReportReceivedAt: &receivedAt, From: contractSource}}
+	}
+	valid := BurnInExpectation{SystemUUID: burnInUUID, Duration: 10 * time.Minute, MinCPUs: 64, MinTestedBytes: 128 << 30}
+	classes := []error{ErrBurnInPending, ErrBurnInUnverifiable, ErrBurnInExpectation, ErrNotBurnInWindow}
+	for _, tc := range []struct {
+		name   string
+		want   error
+		status func(*WindowStatus)
+		expect func(*BurnInExpectation)
+	}{
+		{name: "a passed verdict"},
+		{name: "a failed verdict", status: func(s *WindowStatus) { s.BurnIn.Report.Result, s.BurnIn.Report.Code = BurnInFailed, "memory-mismatch" }},
+		{name: "a failed status", status: func(s *WindowStatus) {
+			s.BurnIn.State, s.BurnIn.Code, s.BurnIn.Report = InstallerFailed, "wrong-server", nil
+		}},
+		{name: "a failed status with duplicates", status: func(s *WindowStatus) {
+			s.BurnIn.State, s.BurnIn.Code, s.BurnIn.Report, s.Duplicates = InstallerFailed, "wrong-server", nil, 2
+		}},
+		{name: "no verdict yet", want: ErrBurnInPending, status: func(s *WindowStatus) { s.BurnIn.Report, s.BurnIn.ReportReceivedAt, s.BurnIn.From = nil, nil, "" }},
+		{name: "started only", want: ErrBurnInPending, status: func(s *WindowStatus) {
+			s.BurnIn = &BurnInStatus{State: InstallerStarted}
+		}},
+		{name: "no receive time", want: ErrBurnInPending, status: func(s *WindowStatus) { s.BurnIn.ReportReceivedAt = nil }},
+		{name: "a duplicate", want: ErrBurnInUnverifiable, status: func(s *WindowStatus) { s.Duplicates = 1 }},
+		{name: "an unpinned window", want: ErrBurnInUnverifiable, status: func(s *WindowStatus) { s.Source, s.BurnIn.From = "", "" }},
+		{name: "another source", want: ErrBurnInUnverifiable, status: func(s *WindowStatus) { s.BurnIn.From = "192.0.2.23" }},
+		{name: "another server", want: ErrBurnInUnverifiable, status: func(s *WindowStatus) { s.BurnIn.Report.SystemUUID = "00000000-0000-0000-0000-000000000001" }},
+		{name: "never seen running", want: ErrBurnInUnverifiable, status: func(s *WindowStatus) { s.BurnIn.RunStartedAt = nil }},
+		{name: "an early verdict", want: ErrBurnInUnverifiable, status: func(s *WindowStatus) { at := ran.Add(time.Second); s.BurnIn.RunStartedAt = &at }},
+		{name: "a pass on too few CPUs", want: ErrBurnInUnverifiable, status: func(s *WindowStatus) { s.BurnIn.Report.CPUs = 63 }},
+		{name: "a pass over too little", want: ErrBurnInUnverifiable, status: func(s *WindowStatus) { s.BurnIn.Report.TestedBytes = BurnInBlockBytes }},
+		{name: "an install window", want: ErrNotBurnInWindow, status: func(s *WindowStatus) { s.Kind, s.BurnIn = "", nil }},
+		{name: "a state without a kind", want: ErrNotBurnInWindow, status: func(s *WindowStatus) { s.Kind = "" }},
+		{name: "a kind without a state", want: ErrNotBurnInWindow, status: func(s *WindowStatus) { s.BurnIn = nil }},
+		{name: "no system UUID", want: ErrBurnInExpectation, expect: func(e *BurnInExpectation) { e.SystemUUID = "" }},
+		{name: "no duration", want: ErrBurnInExpectation, expect: func(e *BurnInExpectation) { e.Duration = 0 }},
+		{name: "no CPU floor", want: ErrBurnInExpectation, expect: func(e *BurnInExpectation) { e.MinCPUs = 0 }},
+		{name: "no memory floor", want: ErrBurnInExpectation, expect: func(e *BurnInExpectation) { e.MinTestedBytes = 0 }},
+		{name: "a bad expectation of an install window", want: ErrBurnInExpectation,
+			status: func(s *WindowStatus) { s.Kind, s.BurnIn = "", nil }, expect: func(e *BurnInExpectation) { e.Duration = 0 }},
+		{name: "a bad expectation of a pending window", want: ErrBurnInExpectation,
+			status: func(s *WindowStatus) { s.BurnIn.Report = nil }, expect: func(e *BurnInExpectation) { e.MinCPUs = 0 }},
+	} {
+		status, expectation := good(), valid
+		if tc.status != nil {
+			tc.status(&status)
+		}
+		if tc.expect != nil {
+			tc.expect(&expectation)
+		}
+		verdict, err := status.VerifyBurnIn(expectation)
+		if tc.want == nil {
+			if err != nil || verdict.Result == "" {
+				t.Errorf("%s: %+v, %v", tc.name, verdict, err)
+			}
+			continue
+		}
+		if verdict != (BurnInVerdict{}) || err == nil || !strings.HasPrefix(err.Error(), "httpsboot: ") {
+			t.Errorf("%s: %+v, %v", tc.name, verdict, err)
+		}
+		for _, class := range classes {
+			if errors.Is(err, class) != (class == tc.want) {
+				t.Errorf("%s: %v, want only %v", tc.name, err, tc.want)
+			}
+		}
+	}
+}
+
+func TestBurnInCodesAreClassified(t *testing.T) {
+	for code, want := range map[string]BurnInFailureClass{
+		BurnInCodeTrustMismatch:   BurnInRefusal,
+		BurnInCodeSysfsUnreadable: BurnInRefusal,
+		BurnInCodeDiskVisible:     BurnInRefusal,
+		BurnInCodeSystemUUID:      BurnInRefusal,
+		BurnInCodeWrongServer:     BurnInRefusal,
+		BurnInCodeCPUAffinity:     BurnInRefusal,
+		BurnInCodeNoMemory:        BurnInHardwareFinding,
+		BurnInCodeMemoryMismatch:  BurnInHardwareFinding,
+		"internal":                BurnInUnclassified,
+		"":                        BurnInUnclassified,
+	} {
+		if got := ClassifyBurnInCode(code); got != want {
+			t.Errorf("%q is %s, want %s", code, got, want)
+		}
+		if code != "" && !statusCode.MatchString(code) {
+			t.Errorf("%q is not a status code", code)
+		}
+	}
+}
+
 func TestAFailedBurnInTakesNoVerdict(t *testing.T) {
 	f := newBurnInFixture(t)
 	request, capability := f.booted()
