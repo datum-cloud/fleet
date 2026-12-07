@@ -48,8 +48,9 @@ type HTTPSInstall struct {
 	RootSHA256 string
 	Endpoint   InstallEndpoint
 	// Refuse, when set, is why this site runs no install and no burn-in:
-	// its settings contradict the build it runs. Every run is refused with
-	// it before a credential is read.
+	// its settings contradict the build it runs, or neither names a
+	// digest. Every run is refused with it before a credential is read,
+	// so a digest left empty beside it is never compared with anything.
 	Refuse string
 	// Poll is how often the worker reads the endpoint and the BMC while it
 	// waits. It defaults to httpsboot.WindowPollInterval.
@@ -247,9 +248,6 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 	if k.Endpoint == nil || !k.BootURL.Addr.Is4() || k.LoaderDigest == "" || k.InstallerDigest == "" || len(k.RootSHA256) != 64 || k.RootPEM == "" {
 		return installPlan{}, unsupported("this site serves no HTTPS install")
 	}
-	if k.Refuse != "" {
-		return installPlan{}, unsupported(k.Refuse)
-	}
 	// A root that is not one certificate could never be enrolled, so it is
 	// refused here, before the worker reads or journals anything.
 	if fingerprint, err := redfish.BootCertificateSHA256(k.RootPEM); err != nil || fingerprint != k.RootSHA256 {
@@ -288,6 +286,15 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 	}
 	return installPlan{key: httpsboot.WindowKey(work.Key()), serial: serial, imageURL: imageURL, imageDigest: imageDigest,
 		systemUUID: strings.ToLower(work.Snapshot.SystemUUID), bootMAC: bootMAC}, nil
+}
+
+// CheckInputs refuses, before a credential is read, every installation at
+// a site that has a reason to run none.
+func (k HTTPSInstall) CheckInputs(site.Assignment) *custody.Refusal {
+	if k.Refuse != "" {
+		return unsupported(k.Refuse)
+	}
+	return nil
 }
 
 func (k HTTPSInstall) Check(_ context.Context, work *site.Work) *custody.Refusal {

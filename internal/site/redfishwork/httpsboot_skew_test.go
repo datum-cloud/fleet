@@ -8,6 +8,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/site"
 )
 
 // The boot endpoint and the site roll at different moments, so for a while
@@ -52,6 +53,19 @@ func TestHTTPSInstallBuildSkewIsRefusedBeforeAnyWriteAndClears(t *testing.T) {
 		"the site still expects the earlier installer": {
 			func(r *installRun) { r.worker.InstallerDigest = earlierBuildInstaller }, func(r *installRun) { r.worker.InstallerDigest = installInstaller },
 			custody.ReasonTargetUnsupported, "the installation names installer " + installInstaller + " and this site's build boots " + earlierBuildInstaller, 0},
+		"the site's settings contradict its build": {
+			func(r *installRun) { r.worker.Refuse = "a setting asserts another build" }, func(r *installRun) { r.worker.Refuse = "" },
+			ReasonUnsupportedTarget, "a setting asserts another build", 0},
+		"the site's build and settings name no digest": {
+			func(r *installRun) {
+				r.worker.LoaderDigest, r.worker.InstallerDigest, r.worker.Refuse = "", "", "this site's image carries no boot digests"
+				r.endpoint.loader, r.endpoint.installer = "", ""
+			},
+			func(r *installRun) {
+				r.worker.LoaderDigest, r.worker.InstallerDigest, r.worker.Refuse = diagLoader, installInstaller, ""
+				r.endpoint.loader, r.endpoint.installer = diagLoader, installInstaller
+			},
+			ReasonUnsupportedTarget, "this site's image carries no boot digests", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newInstallRun(t)
@@ -102,6 +116,14 @@ func TestHTTPSBurnInBuildSkewIsRefusedBeforeAnyWriteAndClears(t *testing.T) {
 		"the site still expects the earlier loader": {
 			func(r *burnInTest) { r.worker.Boot.LoaderDigest = earlierBuildLoader }, func(r *burnInTest) { r.worker.Boot.LoaderDigest = diagLoader },
 			custody.ReasonTargetUnsupported, "the endpoint and the site run different builds"},
+		"the site's build and settings name no digest": {
+			func(r *burnInTest) {
+				r.worker.Boot.LoaderDigest, r.worker.Boot.Refuse, r.endpoint.loader = "", "this site's image carries no boot digests", ""
+			},
+			func(r *burnInTest) {
+				r.worker.Boot.LoaderDigest, r.worker.Boot.Refuse, r.endpoint.loader = diagLoader, "", diagLoader
+			},
+			site.ReasonUnsupportedKind, "this site's image carries no boot digests"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newBurnInTest(t)

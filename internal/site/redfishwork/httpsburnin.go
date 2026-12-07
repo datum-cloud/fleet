@@ -156,11 +156,11 @@ func (k HTTPSBurnIn) plan(assignment site.Assignment) (burnInPlan, *custody.Refu
 		return burnInPlan{}, &custody.Refusal{Reason: site.ReasonUnsupportedKind, Message: "this site runs only the " + ops.HTTPSBootBurnIn + " burn-in method"}
 	}
 	boot := k.Boot
+	if boot != nil && boot.Refuse != "" {
+		return burnInPlan{}, notRun(boot.Refuse)
+	}
 	if boot == nil || boot.Endpoint == nil || !boot.BootURL.Addr.Is4() || boot.LoaderDigest == "" || len(boot.RootSHA256) != 64 || boot.RootPEM == "" {
 		return burnInPlan{}, notRun("this site has no HTTPS boot settings, so it runs no burn-in")
-	}
-	if boot.Refuse != "" {
-		return burnInPlan{}, notRun(boot.Refuse)
 	}
 	if fingerprint, err := redfish.BootCertificateSHA256(boot.RootPEM); err != nil || fingerprint != boot.RootSHA256 {
 		return burnInPlan{}, notRun("this site's boot root is not one PEM certificate with the configured fingerprint")

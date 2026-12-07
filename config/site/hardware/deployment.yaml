@@ -24,8 +24,10 @@
 #   ConfigMap fleet-site-https-boot-root   root.pem, the boot root
 #   Secret    fleet-site-https-boot-token  token, the boot endpoint's
 #                                          evidence token
-# Without them the site runs exactly as before and installs nothing. See
-# docs/operations/https-install.md.
+# Without them the site runs exactly as before and installs nothing. With
+# the settings and without the root or the token, the site still starts and
+# runs power operations, and refuses every install and burn-in with a reason
+# that names the missing object. See docs/operations/https-install.md.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
