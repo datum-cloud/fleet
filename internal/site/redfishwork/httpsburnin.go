@@ -101,7 +101,7 @@ type burnInPlan struct {
 }
 
 func (p burnInPlan) expectation() httpsboot.BurnInExpectation {
-	return httpsboot.BurnInExpectation{SystemUUID: p.boot.systemUUID, Duration: p.duration}
+	return httpsboot.BurnInExpectation{SystemUUID: p.boot.systemUUID, Duration: p.duration, MinCPUs: int(p.minCPUs), MinTestedBytes: p.minTestedBytes}
 }
 
 // plan checks the admitted inputs and the site's configuration. It reads
@@ -423,10 +423,10 @@ func (k HTTPSBurnIn) awaitRunning(ctx context.Context, work *site.Work, core HTT
 			switch {
 			case status.Closed:
 				return nil, &site.Cause{Message: "the burn-in window closed before the image reported running; the burn-in's outcome is unknown"}
-			case burnIn.Report != nil || burnIn.RunStartedAt != nil:
-				return nil, nil
 			case burnIn.State == httpsboot.InstallerFailed:
 				return refusedVerdict(work, status, core.now())
+			case burnIn.Report != nil || burnIn.RunStartedAt != nil:
+				return nil, nil
 			case !core.now().Before(window.Request.FetchExpires):
 				switch {
 				case status.Served.Config:
@@ -477,10 +477,10 @@ func (k HTTPSBurnIn) awaitVerdict(ctx context.Context, work *site.Work, core HTT
 		if read {
 			burnIn := status.BurnIn
 			switch {
-			case burnIn.Report != nil:
-				return k.verified(status, plan, window)
 			case burnIn.State == httpsboot.InstallerFailed:
 				return refusedVerdict(work, status, core.now())
+			case burnIn.Report != nil:
+				return k.verified(status, plan, window)
 			case status.Closed || !status.ReportOpen:
 				return nil, &site.Cause{Message: "the report window ended with no burn-in verdict; the burn-in's outcome is unknown"}
 			case burnIn.LastStatusAt == nil || core.now().Sub(*burnIn.LastStatusAt) > k.statusStale():
@@ -513,12 +513,21 @@ func (k HTTPSBurnIn) verified(status httpsboot.WindowStatus, plan burnInPlan, wi
 	unknown := func(why string) (*burnInVerdict, error) {
 		return nil, &site.Cause{Message: "the burn-in verdict does not prove the run: " + why + "; the burn-in's outcome is unknown"}
 	}
-	report, err := status.VerifyBurnIn(plan.expectation())
+	// The endpoint's check calls a pass below the floors unknown. This
+	// worker calls it failed, so everything else is proven against what the
+	// pass covered and the floors are judged below.
+	want, burnIn, served := plan.expectation(), status.BurnIn, status.Served
+	if burnIn.Report != nil && burnIn.Report.Result == httpsboot.BurnInPassed {
+		want.MinCPUs = max(1, min(want.MinCPUs, burnIn.Report.CPUs))
+		want.MinTestedBytes = max(httpsboot.BurnInBlockBytes, min(want.MinTestedBytes, burnIn.Report.TestedBytes))
+	}
+	report, err := status.VerifyBurnIn(want)
 	if err != nil {
 		return unknown(strings.TrimPrefix(err.Error(), "httpsboot: "))
 	}
-	burnIn, served := status.BurnIn, status.Served
 	switch {
+	case burnIn.State == httpsboot.InstallerFailed || burnIn.RunStartedAt == nil || burnIn.ReportReceivedAt == nil:
+		return unknown("the window's state changed while it was read")
 	case burnIn.ReportReceivedAt.After(window.Request.ReportExpires.Add(custody.FirstBootClockSkew)):
 		return unknown("it was received after the report window's deadline")
 	case !served.Loader || !served.Script || !served.Vmlinuz || !served.Initrd || !served.Config:

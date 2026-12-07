@@ -351,6 +351,7 @@ a reason and a message.
 | Site | `MediaWindowRefused` | `the site's boot endpoint serves no burn-in image; deploy it with a burn-in image and its digest, then commission again` |
 | Site | `MediaWindowRefused` | `the site's boot endpoint serves another burn-in image than the plan pins; replace the plan with one that pins the image the endpoint serves, or deploy the plan's image` |
 | Site | `DeadlineExceeded` | `the operation's deadline leaves too short a fetch window after the server is prepared; nothing was sent` |
+| Site | `DeadlineExceeded` | `the operation's deadline leaves too short a report window for the burn-in's duration; nothing was sent` |
 
 Only `UnsupportedKind` leaves a `Prepared` capacity as it was. Every other
 admitted refusal counts as the Device's latest commissioning, as an unknown

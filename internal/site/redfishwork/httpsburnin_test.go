@@ -507,12 +507,12 @@ func TestHTTPSBurnInUnknownOutcomes(t *testing.T) {
 }
 
 func TestHTTPSBurnInFailedVerdicts(t *testing.T) {
-	for scenario, code := range map[string]string{"refused-wrong-server": "wrong-server", "memory-mismatch": "memory-mismatch", "few-cpus": custody.HTTPSBurnInCPUCoverage, "little-memory": custody.HTTPSBurnInMemoryCoverage} {
+	for scenario, code := range map[string]string{"refused-wrong-server": "wrong-server", "memory-mismatch": "memory-mismatch", "few-cpus": custody.HTTPSBurnInCPUCoverage, "little-memory": custody.HTTPSBurnInMemoryCoverage, "failed-with-a-report": "wrong-server"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newBurnInTest(t)
 			mismatch := code
 			switch scenario {
-			case "refused-wrong-server":
+			case "refused-wrong-server", "failed-with-a-report":
 				// The image refuses and stays on until its own deadline.
 				r.bmc.installer = func(l *installLab) {
 					time.Sleep(10 * time.Millisecond)
@@ -520,6 +520,12 @@ func TestHTTPSBurnInFailedVerdicts(t *testing.T) {
 						now := time.Now().UTC()
 						s.Served = httpsboot.Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true}
 						s.BurnIn.State, s.BurnIn.Code, s.BurnIn.LastStatusAt = httpsboot.InstallerFailed, "wrong-server", &now
+						if scenario == "failed-with-a-report" {
+							// A failed window is a failed outcome whatever
+							// verdict it also holds.
+							report := passedReport()
+							s.BurnIn.Report, s.BurnIn.ReportReceivedAt, s.BurnIn.From = report, &now, s.Source
+						}
 					})
 				}
 				mismatch = "refused to start the run: wrong-server"
@@ -552,7 +558,7 @@ func TestHTTPSBurnInFailedVerdicts(t *testing.T) {
 			if status, _ := r.endpoint.window(r.bmc.key); !status.Closed {
 				t.Fatal("the window is still open")
 			}
-			if forced := slices.Contains(r.resets(), "ForceOff"); forced != (scenario == "refused-wrong-server") {
+			if forced := slices.Contains(r.resets(), "ForceOff"); forced != (mismatch == "refused to start the run: wrong-server") {
 				t.Fatalf("resets %v", r.resets())
 			}
 		})
@@ -661,6 +667,21 @@ func TestHTTPSBurnInRefusesAFreshStartAfterTheStartWindow(t *testing.T) {
 	}
 	if opens, _ := r.endpoint.counts(); opens != 0 {
 		t.Fatal("a stale burn-in opened a window")
+	}
+}
+
+// The endpoint refuses a burn-in window whose report closes sooner than the
+// run and its margin, so the worker refuses first and sends nothing.
+func TestHTTPSBurnInRefusesAReportWindowShorterThanTheRun(t *testing.T) {
+	r := newBurnInTest(t)
+	duration := r.spec.Plan.Content.BurnIn.Duration.Duration
+	r.work.Deadline = time.Now().Add(duration + httpsboot.BurnInWindowMargin + httpsboot.WindowClockSkew - time.Minute)
+	result, _ := r.run(t)
+	if result.Reason != site.ReasonDeadline || !strings.Contains(result.Message, "too short a report window") || r.writes() != 0 {
+		t.Fatalf("%+v", result)
+	}
+	if opens, _ := r.endpoint.counts(); opens != 0 {
+		t.Fatal("a burn-in with too short a report window opened one")
 	}
 }
 
