@@ -60,6 +60,63 @@ func TestRunningHostEvidencePinsPlanIncarnationWithoutApprovalObject(t *testing.
 	}
 }
 
+// A Prepared server stays Prepared after a later commissioning was admitted
+// and then refused by a site that sent nothing to it: a hardware site, which
+// runs no commissioning worker, or a site that no longer runs the plan's
+// method. A later failure that may have reached the server still removes it.
+func TestASiteRefusalThatSentNothingLeavesAServerPrepared(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{inventory.AddToScheme, ops.AddToScheme, metal.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	labels := map[string]string{"example.com/model": "example"}
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server", Namespace: "default", UID: "device-one", Labels: labels}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{Model: "example", Serial: "SERIAL-1", SystemUUID: "00000000-0000-4000-8000-000000000001"}}}
+	plan := &ops.DeviceCommissioningPlan{ObjectMeta: metav1.ObjectMeta{Name: "network-boot", Namespace: device.Namespace, Generation: 1, UID: "plan-one"}, Spec: ops.DeviceCommissioningPlanSpec{Creator: ops.Creator{Username: "operator"}, DeviceSelector: metav1.LabelSelector{MatchLabels: labels}}}
+	approval := &ops.DeviceCommissioningPlanApproval{ObjectMeta: metav1.ObjectMeta{Name: custody.ApprovalName(plan), Namespace: device.Namespace}, Spec: ops.DeviceCommissioningPlanApprovalSpec{Creator: ops.Creator{Username: "approver"}}}
+	capacity := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "existing", Namespace: device.Namespace, Annotations: map[string]string{RegisteredDeviceUID: string(device.UID)}}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: device.Name}}}
+	current, err := (&Projector{Reader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(device, plan, approval).Build()}).inputs(context.Background(), capacity)
+	if err != nil || current.CurrentPlan.Plan == nil {
+		t.Fatalf("current plan: %+v, %v", current.CurrentPlan, err)
+	}
+	now := time.Now()
+	finished := func(name string, phase ops.Phase, reason, method string, at time.Time, evidence *ops.CommissioningEvidence) *ops.DeviceCommissioning {
+		operation := &ops.DeviceCommissioning{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: device.Namespace, Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}}}
+		operation.Spec.DeviceRef.Name = device.Name
+		operation.Spec.Plan.Content.BurnIn.Method = method
+		finishedAt := metav1.NewTime(at)
+		operation.Status = ops.OperationStatus{Phase: phase, Reason: reason, FinishedAt: &finishedAt, Admission: &ops.OperationAdmission{Fence: 2}}
+		if evidence != nil {
+			raw, err := json.Marshal(evidence)
+			if err != nil {
+				t.Fatal(err)
+			}
+			operation.Status.Evidence = &runtime.RawExtension{Raw: raw}
+		}
+		return operation
+	}
+	passed := finished("passed", ops.PhaseSucceeded, "", "", now, &ops.CommissioningEvidence{Plan: current.CurrentPlan.Reference, Result: ops.CommissioningPassed})
+	for name, test := range map[string]struct {
+		later *ops.DeviceCommissioning
+		want  string
+	}{
+		"a hardware site runs no commissioning": {finished("refused", ops.PhaseFailed, custody.ReasonUnsupportedKind, "", now.Add(time.Hour), nil), "Commissioned"},
+		"the site no longer runs the method":    {finished("refused", ops.PhaseFailed, custody.ReasonBurnInMethodRemoved, ops.RunningHostSSH, now.Add(time.Hour), nil), "Commissioned"},
+		"a step failed":                         {finished("refused", ops.PhaseFailed, custody.ReasonStepFailed, "", now.Add(time.Hour), nil), "CommissioningFailed"},
+	} {
+		reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(device, plan, approval, passed.DeepCopyObject().(*ops.DeviceCommissioning), test.later).Build()
+		in, err := (&Projector{Reader: reader}).inputs(context.Background(), capacity)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		prepared := apiMeta.FindStatusCondition(custody.ProjectCapacity(in).Conditions, custody.ConditionPrepared)
+		if prepared == nil || prepared.Reason != test.want {
+			t.Errorf("%s: Prepared = %+v, want %s", name, prepared, test.want)
+		}
+	}
+}
+
 // TestADuplicateInAnotherNamespaceCounts records the same serial number in
 // two namespaces of one provider project.
 func TestADuplicateInAnotherNamespaceCounts(t *testing.T) {

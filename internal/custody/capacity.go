@@ -191,17 +191,23 @@ type DeviceIncarnation struct {
 	UID  string
 }
 
+// nothingSent lists the reasons a site ends an admitted operation with
+// before it reads a credential or connects to the server: it runs no worker
+// for the kind, or the worker no longer runs the plan's burn-in method. Any
+// other failure may have reached the server.
+var nothingSent = map[string]bool{ReasonUnsupportedKind: true, ReasonBurnInMethodRemoved: true}
+
 // LatestFinished returns, for each Device incarnation, the commissioning
 // that finished last: one that Succeeded, or one that ended Failed after it
 // was admitted, whose effects may have run. A refusal at admission sent
-// nothing and is ignored, as are diagnostics and cancelled operations. Ties
-// break on the higher fence, then the name, so every reader picks the same
-// one.
+// nothing and is ignored, as are a site's nothingSent refusals, diagnostics
+// and cancelled operations. Ties break on the higher fence, then the name,
+// so every reader picks the same one.
 func LatestFinished(operations []ops.Operation) map[DeviceIncarnation]ops.Operation {
 	out := map[DeviceIncarnation]ops.Operation{}
 	for _, operation := range operations {
 		status := operation.OperationStatus()
-		admittedFailure := status.Phase == ops.PhaseFailed && (status.Admission != nil || status.AdmittedAt != nil)
+		admittedFailure := status.Phase == ops.PhaseFailed && (status.Admission != nil || status.AdmittedAt != nil) && !nothingSent[status.Reason]
 		if (status.Phase != ops.PhaseSucceeded && !admittedFailure) || status.FinishedAt == nil || diagnosticOnly(operation) {
 			continue
 		}

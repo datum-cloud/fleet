@@ -927,7 +927,9 @@ person.
   evidence or on a site failure, may have left the server booted into
   burn-in, so `Prepared` is `False` with reason `CommissioningFailed` until a
   newer commissioning passes. A request refused at admission sent nothing
-  and changes nothing. A failed installation leaves the server held by its
+  and changes nothing. Neither does one a site refuses before it reads a
+  credential, with `UnsupportedKind` because it runs no worker for the kind
+  or `BurnInMethodRemoved` because the worker no longer runs the method. A failed installation leaves the server held by its
   allocation, and a failed wipe leaves it held by the release with the
   cleaning gate open, so neither is offered.
   `TestAFailedCommissioningTakesTheServerOutOfThePool` covers it.

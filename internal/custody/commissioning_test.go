@@ -446,6 +446,55 @@ func TestCommissioning(t *testing.T) {
 		}
 	})
 
+	// A site that runs no commissioning worker, or one whose worker no
+	// longer runs the plan's method, refuses an admitted commissioning
+	// without sending anything. Custody is released, and the earlier pass
+	// stays the Device's latest commissioning.
+	t.Run("a site refusal that sent nothing releases custody and keeps the earlier pass", func(t *testing.T) {
+		e, device := next(t, "nothing-sent")
+		plan := e.plan("nothing-sent-plan", "nothing-sent", planAuthor)
+		passed := e.commission(device, plan, plan.Spec.Content)
+		e.settle(device.Name)
+		e.requirePhase(passed, ops.PhaseAdmitted, "")
+		if err := e.result(device.Name, ops.PhaseSucceeded, e.commissioningEvidence(passed, ops.CommissioningPassed)); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+		e.requirePhase(passed, ops.PhaseSucceeded, "")
+		for _, reason := range []string{ReasonUnsupportedKind, ReasonBurnInMethodRemoved} {
+			e.clock.Advance(time.Minute)
+			e.discover(device, e.custodyKey(device), e.clock.Now())
+			refused := e.commission(device, plan, plan.Spec.Content)
+			e.settle(device.Name)
+			e.requirePhase(refused, ops.PhaseAdmitted, "")
+			active := e.custody(device.Name).Spec.ActiveOperation
+			if err := e.coord.AcceptResult(e.ctx, SiteResult{Site: testSite, Device: device.Name, Operation: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseFailed, Reason: reason, Message: "refused"}); err != nil {
+				t.Fatal(err)
+			}
+			e.settle(device.Name)
+			if status := e.requirePhase(refused, ops.PhaseFailed, reason); status.Admission == nil || status.FinishedAt == nil {
+				t.Fatalf("%s: the refused commissioning ended %+v", reason, status)
+			}
+			if custody := e.custody(device.Name).Spec; custody.ActiveOperation != nil || custody.Holder.Type != ops.HolderNone {
+				t.Fatalf("%s: custody after the site's refusal: %+v", reason, custody)
+			}
+			var list ops.DeviceCommissioningList
+			if err := e.admin.List(e.ctx, &list, client.InNamespace("default")); err != nil {
+				t.Fatal(err)
+			}
+			var operations []ops.Operation
+			for index := range list.Items {
+				if list.Items[index].Spec.DeviceRef.Name == device.Name {
+					operations = append(operations, &list.Items[index])
+				}
+			}
+			latest := LatestFinished(operations)[DeviceIncarnation{Name: device.Name, UID: string(device.UID)}]
+			if latest == nil || latest.GetName() != passed.Name {
+				t.Fatalf("%s: latest commissioning = %v, want the pass %s", reason, latest, passed.Name)
+			}
+		}
+	})
+
 	t.Run("the latest success is per Device incarnation", func(t *testing.T) {
 		older := &ops.DeviceCommissioning{ObjectMeta: metav1.ObjectMeta{Name: "a", Labels: map[string]string{ops.LabelDeviceUID: "first"}}, Spec: ops.DeviceCommissioningSpec{OperationEnvelope: ops.OperationEnvelope{DeviceRef: ops.DeviceReference{Name: "server"}}},
 			Status: ops.OperationStatus{Phase: ops.PhaseSucceeded, FinishedAt: &metav1.Time{Time: time.Now()}}}
