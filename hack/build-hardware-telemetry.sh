@@ -26,6 +26,9 @@ done
 mkdir -p "$work/build/internal/hardwarequalification"
 cp "$root"/internal/hardwarequalification/*.go "$work/build/internal/hardwarequalification/"
 cd "$work/build"
+# Test and build with the Go release the image uses, not the upstream minimum.
+GOTOOLCHAIN=go$(sed -n 's/^FROM .*golang:\([0-9.]*\)-.*/\1/p' "$root/build/hardware-telemetry.Dockerfile" | head -n 1)
+export GOTOOLCHAIN
 test -z "$(gofmt -l internal/collector/fleet*.go cmd/fleet-telemetry/*.go internal/hardwarequalification/*.go)"
 test "$(go list -mod=readonly -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./internal/hardwarequalification | sed '/^$/d')" = github.com/mrlhansen/idrac_exporter/internal/hardwarequalification
 go test -mod=readonly -race ./internal/hardwarequalification ./internal/collector ./cmd/fleet-telemetry

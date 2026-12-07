@@ -142,7 +142,10 @@ func qualifiedTLS(settings *qualifiedListenerSettings, guard *qualification.Guar
 	files := &qualifiedTLSFiles{settings: settings, interval: qualifiedTLSReloadInterval, now: qualifiedTLSClock, checked: qualifiedTLSClock(), current: initial}
 	handshake := func(material *qualifiedTLSMaterial) *tls.Config {
 		return &tls.Config{
-			MinVersion:   tls.VersionTLS12,
+			MinVersion: tls.VersionTLS12,
+			// Named here because net/http only adds them to its own copy of the
+			// listener config, which a per-handshake config never sees.
+			NextProtos:   []string{"h2", "http/1.1"},
 			Certificates: []tls.Certificate{material.pair}, ClientCAs: material.roots,
 			ClientAuth:             tls.RequireAndVerifyClientCert,
 			SessionTicketsDisabled: true,
@@ -155,15 +158,11 @@ func qualifiedTLS(settings *qualifiedListenerSettings, guard *qualification.Guar
 		}
 	}
 	// The listener config carries no material of its own: every handshake takes
-	// the current pair and client CA bundle together from one snapshot. ALPN
-	// protocols that net/http adds to the listener config before serving are
-	// carried over so HTTP/2 negotiation is unchanged.
+	// the current pair and client CA bundle together from one snapshot.
 	listener := handshake(initial)
 	listener.Certificates, listener.ClientCAs = nil, nil
 	listener.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
-		config := handshake(files.material())
-		config.NextProtos = listener.NextProtos
-		return config, nil
+		return handshake(files.material()), nil
 	}
 	return listener, nil
 }
