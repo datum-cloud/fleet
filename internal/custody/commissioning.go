@@ -419,9 +419,9 @@ func validateHTTPSBurnInSteps(steps []ops.StepEvidence) error {
 // or the firmware check, records no burn-in and no step. A verdict after the
 // boot records the plan's image, every step, boot settings restored, the
 // server off, and what the image reported from the address the boot was
-// pinned to. A passed one was also reported by the admitted server, no
-// sooner after the run began than the plan's duration, having covered
-// HTTPSBurnInFloors.
+// pinned to. A passed one was also reported by the admitted server, having
+// covered HTTPSBurnInFloors. Every passed commissioning's rule that the
+// burn-in ran the plan's duration holds the run's length.
 func validateHTTPSBurnIn(content ops.CommissioningPlanContent, snapshot *ops.DeviceSnapshot, evidence *ops.CommissioningEvidence) error {
 	plan, burn := content.BurnIn, evidence.BurnIn
 	if burn == nil {
@@ -459,8 +459,6 @@ func validateHTTPSBurnIn(content ops.CommissioningPlanContent, snapshot *ops.Dev
 			return errors.New("a passed burn-in covers every core and a quarter of the memory the plan inspects")
 		case !strings.EqualFold(report.SystemUUID, snapshot.SystemUUID):
 			return errors.New("the burn-in verdict was reported by another server than the admitted one")
-		case burn.CompletedAt.Sub(burn.StartedAt.Time) < plan.Duration.Duration:
-			return errors.New("the burn-in verdict arrived sooner than the plan's duration")
 		}
 	case ops.BurnInFailed:
 		if evidence.Result != ops.CommissioningFailed || evidence.FailedPhase != ops.PhaseBurnIn || report.Code == "" {

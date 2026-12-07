@@ -297,7 +297,7 @@ func TestHTTPSBurnInRefusesBeforeAnyEffect(t *testing.T) {
 		"pending-override": custody.ReasonTargetUnsupported, "wrong-loader": custody.ReasonTargetUnsupported, "endpoint-unreachable": custody.ReasonTargetUnsupported,
 		"no-force-off": custody.ReasonTargetUnsupported, "another-server": custody.ReasonDeviceIdentityMismatch, "no-burnin-image": custody.ReasonMediaWindowRefused,
 		"other-burnin-image": custody.ReasonMediaWindowRefused, "window-conflict": custody.ReasonMediaWindowRefused, "window-invalid": custody.ReasonMediaWindowRefused,
-		"no-fetch-window": custody.ReasonDeadlineExceeded,
+		"no-fetch-window": custody.ReasonDeadlineExceeded, "no-endpoint-client": custody.ReasonTargetUnsupported, "not-staff": custody.ReasonTargetUnsupported,
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newBurnInTest(t)
@@ -306,6 +306,13 @@ func TestHTTPSBurnInRefusesBeforeAnyEffect(t *testing.T) {
 			switch scenario {
 			case "no-https-settings":
 				r.worker.Boot, message = nil, "no HTTPS boot settings"
+			case "no-endpoint-client":
+				r.worker.Boot.Endpoint, message = nil, "no HTTPS boot settings"
+			case "not-staff":
+				spec := burnInSpec(t, nil)
+				spec.Authority.ServiceRequest = nil
+				r.reassign(t, spec)
+				message = "only staff commissionings"
 			case "other-method":
 				r.reassign(t, burnInSpec(t, func(plan *ops.CommissioningPlanContent) { plan.BurnIn.Method = ops.HTTPSBootDiagnostic }))
 			case "removed-method":
@@ -388,7 +395,7 @@ func TestHTTPSBurnInInspectionMismatchSendsNothing(t *testing.T) {
 
 func TestHTTPSBurnInUnknownOutcomes(t *testing.T) {
 	for _, scenario := range []string{"endpoint-restart", "instance-changed", "heartbeat-lost", "report-window-ended", "window-closed", "early-pass", "wrong-source",
-		"wrong-uuid", "duplicate", "not-served", "off-without-verdict", "report-before-running", "never-runs", "off-before-running", "disk-visible", "not-a-burnin-window"} {
+		"wrong-uuid", "duplicate", "not-served", "late-report", "off-without-verdict", "report-before-running", "never-runs", "off-before-running", "disk-visible", "not-a-burnin-window"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newBurnInTest(t)
 			r.bmc.lab.power = "On"
@@ -428,6 +435,14 @@ func TestHTTPSBurnInUnknownOutcomes(t *testing.T) {
 					s.BurnIn.RunStartedAt = &began
 				})
 				message = "sooner than the workload lasts"
+			case "late-report":
+				// The endpoint's window was still open, but the report came
+				// after the deadline the worker asked the window to end at.
+				image(passedReport(), func(s *httpsboot.WindowStatus) {
+					began, late := s.BurnIn.RunStartedAt.Add(2*time.Hour), s.BurnIn.ReportReceivedAt.Add(2*time.Hour)
+					s.BurnIn.RunStartedAt, s.BurnIn.ReportReceivedAt = &began, &late
+				})
+				message = "after the report window's deadline"
 			case "wrong-source":
 				image(passedReport(), func(s *httpsboot.WindowStatus) { s.BurnIn.From = "192.0.2.99" })
 				message = "pinned source"
