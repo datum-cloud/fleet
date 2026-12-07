@@ -67,11 +67,18 @@ the address that fetched the loader. A staff install has the same exposure.
 refuses a duration outside 1 minute to 30 minutes and an image digest that is
 not a SHA-256.
 
+`--site-image` names the published site image of the build the site runs.
+The tool reads the burn-in image digest that build was published with from
+the image's labels, through `crane`, and writes it into the plan, so nobody
+copies a digest. The plan still pins that one image: a build that changes
+the burn-in image takes a new plan, written the same way. `--image-digest
+sha256:<burn-in SHA256SUMS>` names the digest directly instead.
+
 ```sh
 go run ./hack/commissioning-request burnin-plan \
   --name r760-burnin-v1 --namespace fleet-provider --username "$(kubectl auth whoami -o jsonpath='{.status.userInfo.username}')" \
   --select fleet.datumapis.com/hardware-model=r760 \
-  --image-digest sha256:<burn-in SHA256SUMS> --duration 10m \
+  --site-image ghcr.io/datum-cloud/fleet-site-runtime:<bundle tag> --duration 10m \
   --cores 64 --memory 512Gi --disks 2 --min-disk 400Gi --interfaces 2 | kubectl create -f -
 ```
 
@@ -108,8 +115,8 @@ spec:
 ```
 
 - `burnIn.image.digest` is the digest of the burn-in image's `SHA256SUMS`,
-  the one the site's boot endpoint is started with. A plan that pins another
-  image is refused when the run opens its window.
+  which the site's boot endpoint derives from the image it serves. A plan
+  that pins another image is refused when the run opens its window.
 - `burnIn.duration` is whole seconds from 1 minute to 30 minutes. The API
   refuses a longer one: `an HTTPSBootBurnIn runs from 1 minute to 30 minutes`.
 - `inspection` is what the BMC must report before anything boots. `cpu.cores`
@@ -454,18 +461,18 @@ which can record a pass for a server that never ran.
 
 ## What a site needs
 
-Nothing new. The burn-in uses the six `FLEET_HTTPS_BOOT_*` and
-`FLEET_HTTPS_INSTALL_*` settings an
+Nothing new. The burn-in uses the four `FLEET_HTTPS_BOOT_*` settings an
 [install](https-install.md#configuring-a-site) uses, the same boot root and
 the same evidence token.
 
 The site Deployment's termination grace period is 150 seconds, so a site
 that is stopped has time to undo a run.
 
-The boot endpoint must serve the burn-in image. Start `fleet-boot-https` with
-`-burnin-digest`, and `-burnin-dir` when the image is not at `/boot/burnin`;
-the published endpoint image carries it there. Without the digest the
-endpoint refuses every burn-in window, and each run ends `MediaWindowRefused`.
+The boot endpoint must serve the burn-in image. The published endpoint image
+carries it at `/boot/burnin`, and the endpoint serves it from there with no
+flag; `-burnin-dir` names another directory. An endpoint whose image holds
+no burn-in image refuses every burn-in window, and each run ends
+`MediaWindowRefused`.
 
 ## Tested offline
 
@@ -494,7 +501,8 @@ task multiplane:https-burnin-acceptance
 `run.sh --redfish --https-burnin` brings up the
 [https-install lab](https-install.md#simulated-acceptance-https-install)
 and also builds the burn-in image for the run's lab root. The endpoint
-serves it beside the installer, and the site is given no burn-in setting.
+serves it beside the installer, and the site is given no burn-in setting. The endpoint is started with no
+digest flag and must name the lab's digests in its `serving` event.
 `FLEET_HTTPS_BURNIN_NEGATIVES` narrows the negatives; it defaults to all
 six. A failed phase writes the lab's logs to `evidence/https-burnin`.
 

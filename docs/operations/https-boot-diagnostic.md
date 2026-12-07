@@ -303,6 +303,13 @@ not an IPv4 address. The address is embedded in the loader's script, so the
 loader digest changes with it: a local `build-loader` run must use the same
 address as the variable to reproduce the published loader.
 
+A hardware site no longer pins this digest by hand: its image carries the
+digest of the loader its own publish run built; see
+[Following a build](https-install.md#following-a-build). The comparison
+below still applies to the diagnostic, whose site is configured with the
+digest, and to anyone checking a published loader against an independent
+build.
+
 The digest to pin is the loader in the published image:
 `hack/boot-https/image-loader-digest <image>@sha256:<digest>` reads it for
 each platform, checks it against the image's `SHA256SUMS` and prints it.

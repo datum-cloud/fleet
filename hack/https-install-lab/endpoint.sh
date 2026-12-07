@@ -8,8 +8,10 @@
 #   endpoint.sh restart STATE   stop and start: a new instance, every window
 #                               it held is gone
 # When $lab/burnin holds a built burn-in image (the https-burnin mode), the
-# endpoint also serves burn-in windows, started with -burnin-dir and
-# -burnin-digest. FLEET_LAB_BURNIN names the image directory under $lab to
+# endpoint also serves burn-in windows, started with -burnin-dir. The
+# endpoint is told no digest, as the published Deployment tells it none: it
+# derives them from the files, and start fails unless its serving event
+# names the digests the lab computed for the same files. FLEET_LAB_BURNIN names the image directory under $lab to
 # serve, burnin by default; burnin-other is the same image under another
 # digest.
 # Inputs, from acceptance-https-install.sh: $lab/endpoint/fleet-boot-https
@@ -47,12 +49,18 @@ start() {
       in_runtime test -s "$dir/$burnin/$f" || in_runtime_copy "$dir/$burnin/$f" < "$lab/$burnin/$f"
     done
   fi
-  in_runtime sh -c 'cd "$1" || exit 1; nohup ./fleet-boot-https -loader ipxe.efi -loader-digest "$2" -root root.pem -boot-address "$3" \
-    -tls-cert endpoint.crt -tls-key endpoint.key -listen "$3:443" -evidence-listen "$3:9443" -evidence-token-file evidence.token \
-    -health-file health/state -installer-dir installer -installer-digest "$4" ${6:+-burnin-dir "$5" -burnin-digest "$6"} -max-windows 4 >> endpoint.log 2>&1 & echo $! > pid' \
-    sh "$dir" "$(cat "$lab/loader/loader-digest")" "$bridge" "$(cat "$lab/installer/installer-digest")" "$burnin" "$burnin_digest"
+  logged=$(in_runtime sh -c 'if [ -f "$1/endpoint.log" ]; then wc -l < "$1/endpoint.log"; else echo 0; fi' sh "$dir" | tr -d '[:space:]')
+  in_runtime sh -c 'cd "$1" || exit 1; nohup ./fleet-boot-https -loader ipxe.efi -root root.pem -boot-address "$2" \
+    -tls-cert endpoint.crt -tls-key endpoint.key -listen "$2:443" -evidence-listen "$2:9443" -evidence-token-file evidence.token \
+    -health-file health/state -installer-dir installer ${4:+-burnin-dir "$3"} -max-windows 4 >> endpoint.log 2>&1 & echo $! > pid' \
+    sh "$dir" "$bridge" "$burnin" "$burnin_digest"
   for _ in $(seq 1 30); do
-    if in_runtime sh -c 'kill -0 "$(cat "$1/pid")" 2>/dev/null && [ -s "$1/health/state" ]' sh "$dir"; then
+    serving=$(in_runtime sh -c 'tail -n +"$2" "$1/endpoint.log" 2>/dev/null | grep "\"event\":\"serving\"" | tail -n 1' sh "$dir" "$((logged + 1))" || true)
+    if [[ -n $serving ]] && in_runtime sh -c 'kill -0 "$(cat "$1/pid")" 2>/dev/null && [ -s "$1/health/state" ]' sh "$dir"; then
+      for want in "\"loaderSHA256\":\"$(cat "$lab/loader/loader-digest")\"" "\"installerSHA256SUMS\":\"$(cat "$lab/installer/installer-digest")\"" ${burnin_digest:+"\"burnInSHA256SUMS\":\"$burnin_digest\""}; do
+        [[ $serving == *"$want"* ]] || { echo "endpoint: derived another digest than the lab computed; want $want in $serving" >&2; exit 1; }
+      done
+      echo "endpoint: derived the lab's digests from the files it serves, with no digest flag"
       echo "endpoint: serving https://$bridge/boot/v1/ipxe.efi, evidence on $bridge:9443"
       [[ -z $burnin_digest ]] || echo "endpoint: serving burn-in image $burnin_digest from $burnin"
       # The served chain, as staging serves it: the leaf alone, never the root.

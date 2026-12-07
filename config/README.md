@@ -106,6 +106,17 @@ Two paths under them are roots for a cell cluster of physical servers:
 | `config/multiplane/coordination` | Cell cluster (and the hub) | The `fleet-coordination` namespace and the handoff and payload CRDs |
 | `config/site/hardware` | Cell cluster | `config/site/identity` (the `fleet-site` namespace, ServiceAccount and RBAC) and the `fleet-site` Deployment in hardware mode. It claims no volume and ships no ConfigMap or Secret |
 
+`config/boot-https` is the root for the cluster that owns the boot address:
+
+| Root | Destination | Contents |
+| --- | --- | --- |
+| `config/boot-https` | The cluster behind the boot address | The `fleet-boot-https` Deployment, with its image stamped by the publish run. It ships no Namespace, Service, NetworkPolicy, ConfigMap or Secret |
+
+The environment supplies the endpoint's namespace, boot address, serving
+certificate, evidence token and everything that exposes it. See
+[deploying the endpoint](../docs/operations/https-install.md#deploying-the-endpoint);
+`hack/validate-boot-https-render.sh` checks the render.
+
 The environment supplies the site's delivery declaration and BMC
 credentials, and the cell name. See
 [hardware cell deployment](../docs/operations/site-execution.md#hardware-cell-deployment);

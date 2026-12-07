@@ -5,8 +5,8 @@
 Status: implemented, unwired. Nothing opens a window until the site worker
 slice lands.
 
-The endpoint serves the HTTPS boot diagnostic, and with `-installer-digest`
-set, install windows. The site worker opens a window for one operation. The
+The endpoint serves the HTTPS boot diagnostic, and when it holds an
+installer, install windows. The site worker opens a window for one operation. The
 endpoint then serves one server, at the source address that fetched the
 window's secret-bearing loader URL, its install script,
 the installer and a single-use config. It takes back the installer's status
@@ -19,12 +19,13 @@ the endpoint behaves around them.
 | Flag | Default | Meaning |
 |---|---|---|
 | `-installer-dir` | `/boot/installer` | Holds `vmlinuz`, `installer.cpio.gz` and `SHA256SUMS` |
-| `-installer-digest` | empty | `sha256:` and the SHA-256 of `SHA256SUMS`. Empty turns installs off |
+| `-installer-digest` | empty | Optional assertion: `sha256:` and the SHA-256 of `SHA256SUMS`. The endpoint derives the digest from the file and refuses to start when this names another |
 | `-max-windows` | 4 | Windows open at once, 1 to 64 |
 
-The endpoint refuses to start unless:
+Installs are off when the default `-installer-dir` is absent, or when the
+flag is empty. Otherwise the endpoint refuses to start unless:
 
-- `SHA256SUMS` has the pinned digest;
+- `SHA256SUMS` has the asserted digest, when one is asserted;
 - it lists exactly `vmlinuz` and `installer.cpio.gz`, in either order, in
   `sha256sum` format;
 - each file is a regular file that hashes to its listed value;

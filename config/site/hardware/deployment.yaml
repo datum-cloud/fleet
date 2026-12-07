@@ -18,7 +18,9 @@
 #
 # A site that runs staff OS installs over HTTPS boot also gets, optionally:
 #   ConfigMap fleet-site-https-boot        only the install's settings, each
-#                                          key one environment variable
+#                                          key one environment variable. It
+#                                          holds no digest: the site image
+#                                          carries its build's
 #   ConfigMap fleet-site-https-boot-root   root.pem, the boot root
 #   Secret    fleet-site-https-boot-token  token, the boot endpoint's
 #                                          evidence token
