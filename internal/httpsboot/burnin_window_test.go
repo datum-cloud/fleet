@@ -181,6 +181,10 @@ func TestBurnInOpenRefusals(t *testing.T) {
 	refused("another window's report URL", http.StatusBadRequest, "", func(r *OpenRequest) { r.BurnIn.Report.URL = ReportURL(installBoot, WindowKey(contractOp)) })
 	refused("no token", http.StatusBadRequest, "", func(r *OpenRequest) { r.BurnIn.Report.Token = "" })
 	refused("a fetch longer than an install's", http.StatusBadRequest, "", func(r *OpenRequest) { r.FetchExpires = r.FetchExpires.Add(WindowClockSkew + time.Second) })
+	refused("a report that ends before the verdict could arrive", http.StatusBadRequest, "", func(r *OpenRequest) {
+		r.BurnIn.DurationSeconds = MaxBurnInSeconds
+		r.ReportExpires = f.clock.Now().Add(r.BurnIn.Duration() + BurnInWindowMargin - time.Second)
+	})
 	refused("a report longer than an hour", http.StatusBadRequest, "", func(r *OpenRequest) {
 		r.ReportExpires = f.clock.Now().Add(MaxReportWindow + WindowClockSkew + time.Second)
 	})
@@ -491,10 +495,10 @@ func TestBurnInStatusesAreStampedByTheEndpointClock(t *testing.T) {
 	if !status.BurnIn.ReportReceivedAt.Equal(reported) || !status.BurnIn.RunStartedAt.Equal(ran) || !status.BurnIn.LastStatusAt.Equal(last) {
 		t.Fatalf("the verdict's stamps: %+v", status.BurnIn)
 	}
-	if _, err := status.VerifyBurnIn(BurnInExpectation{SystemUUID: burnInUUID, Duration: reported.Sub(ran)}); err != nil {
+	if _, err := status.VerifyBurnIn(BurnInExpectation{SystemUUID: burnInUUID, Duration: reported.Sub(ran), MinCPUs: 64, MinTestedBytes: 128 << 30}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := status.VerifyBurnIn(BurnInExpectation{SystemUUID: burnInUUID, Duration: reported.Sub(ran) + time.Second}); err == nil {
+	if _, err := status.VerifyBurnIn(BurnInExpectation{SystemUUID: burnInUUID, Duration: reported.Sub(ran) + time.Second, MinCPUs: 64, MinTestedBytes: 128 << 30}); err == nil {
 		t.Fatal("a run shorter than its duration verified")
 	}
 	f.clock.Advance(time.Second)
@@ -531,6 +535,31 @@ func TestAFailedBurnInStatusIsFinal(t *testing.T) {
 	}
 	if strings.Count(f.events.String(), `"event":"burnin-status"`) != 2 {
 		t.Fatalf("events: %s", f.events.String())
+	}
+}
+
+func TestAFailedBurnInTakesNoVerdict(t *testing.T) {
+	f := newBurnInFixture(t)
+	request, capability := f.booted()
+	key := WindowKey(request.Operation)
+	for _, body := range []string{`{"state":"started"}`, `{"state":"running"}`, `{"state":"failed","code":"cpu-affinity"}`} {
+		if got := f.post(capability, installSource, body); got.code != http.StatusNoContent {
+			t.Fatalf("%s: %d", body, got.code)
+		}
+	}
+	f.clock.Advance(request.BurnIn.Duration())
+	for attempt := 1; attempt <= 2; attempt++ {
+		if got := f.verdict(key, installSource, passed(request.Operation)); got.code != http.StatusConflict || got.body != `{"report":"`+ReportDuplicate+`"}` {
+			t.Fatalf("a pass after a failed status, attempt %d: %d %s", attempt, got.code, got.body)
+		}
+	}
+	status, _ := f.status(key)
+	if status.BurnIn.Report != nil || status.BurnIn.ReportReceivedAt != nil || status.BurnIn.From != "" || status.Duplicates != 2 || status.BurnIn.State != InstallerFailed {
+		t.Fatalf("after the refused pass: %+v %+v", status, status.BurnIn)
+	}
+	want := BurnInExpectation{SystemUUID: burnInUUID, Duration: request.BurnIn.Duration(), MinCPUs: 64, MinTestedBytes: 128 << 30}
+	if verdict, err := status.VerifyBurnIn(want); err != nil || verdict != (BurnInVerdict{Result: BurnInFailed, Code: "cpu-affinity"}) {
+		t.Fatalf("a failed window verified as %+v, %v", verdict, err)
 	}
 }
 
@@ -582,7 +611,7 @@ func TestBurnInReportOutcomes(t *testing.T) {
 	if status.Duplicates != 5 || status.Rejected != 3 || *status.BurnIn.Report != good.Verdict() || !status.BurnIn.ReportReceivedAt.Equal(received) || status.BurnIn.From != installSource.String() {
 		t.Fatalf("after the replays: %+v %+v", status, status.BurnIn)
 	}
-	if _, err := status.VerifyBurnIn(BurnInExpectation{SystemUUID: burnInUUID}); err == nil || !strings.Contains(err.Error(), "second verdict") {
+	if _, err := status.VerifyBurnIn(BurnInExpectation{SystemUUID: burnInUUID, Duration: time.Minute, MinCPUs: 1, MinTestedBytes: BurnInBlockBytes}); err == nil || !strings.Contains(err.Error(), "second verdict") {
 		t.Fatalf("a window with duplicates verified: %v", err)
 	}
 	for _, secret := range []string{good.Token, SecretSHA256(good.Token)} {
@@ -606,7 +635,7 @@ func TestAnExpiredBurnInWindowHoldsNoVerdict(t *testing.T) {
 	if status.ReportOpen || status.FetchOpen || status.BurnIn.Report != nil || status.BurnIn.ReportReceivedAt != nil || status.BurnIn.From != "" || status.BurnIn.State != BurnInRunning {
 		t.Fatalf("an expired window: %+v %+v", status, status.BurnIn)
 	}
-	if _, err := status.VerifyBurnIn(BurnInExpectation{SystemUUID: burnInUUID}); err == nil {
+	if _, err := status.VerifyBurnIn(BurnInExpectation{SystemUUID: burnInUUID, Duration: time.Minute, MinCPUs: 1, MinTestedBytes: BurnInBlockBytes}); err == nil {
 		t.Fatal("a window without a verdict verified")
 	}
 	if got := f.post(capability, installSource, `{"state":"running"}`); got.code != http.StatusNotFound {
@@ -705,7 +734,7 @@ func TestVerifyBurnIn(t *testing.T) {
 		return WindowStatus{Instance: "a", Operation: burnInOp, Fence: 3, BootSecretSHA256: strings.Repeat("0", 64), Source: contractSource, Kind: WindowKindBurnIn,
 			BurnIn: &BurnInStatus{State: BurnInRunning, RunStartedAt: &ranAt, LastStatusAt: &ranAt, Report: &report, ReportReceivedAt: &receivedAt, From: contractSource}}
 	}
-	want := BurnInExpectation{SystemUUID: strings.ToUpper(burnInUUID), Duration: 10 * time.Minute}
+	want := BurnInExpectation{SystemUUID: strings.ToUpper(burnInUUID), Duration: 10 * time.Minute, MinCPUs: 64, MinTestedBytes: 128 << 30}
 	if got, err := good().VerifyBurnIn(want); err != nil || got != verdict {
 		t.Fatalf("a complete window: %+v %v", got, err)
 	}
@@ -714,8 +743,42 @@ func TestVerifyBurnIn(t *testing.T) {
 	if got, err := failed.VerifyBurnIn(want); err != nil || got.Result != BurnInFailed {
 		t.Fatalf("a failed verdict is a known outcome: %+v %v", got, err)
 	}
+	stopped := good()
+	stopped.BurnIn.State, stopped.BurnIn.Code = InstallerFailed, "cpu-affinity"
+	if got, err := stopped.VerifyBurnIn(want); err != nil || got != (BurnInVerdict{Result: BurnInFailed, Code: "cpu-affinity"}) {
+		t.Fatalf("a failed status beside a passed report verified as %+v, %v", got, err)
+	}
+	small := good()
+	small.BurnIn.Report.Result, small.BurnIn.Report.Code, small.BurnIn.Report.CPUs, small.BurnIn.Report.TestedBytes = BurnInFailed, "memory-mismatch", 1, BurnInBlockBytes
+	if got, err := small.VerifyBurnIn(want); err != nil || got.Result != BurnInFailed {
+		t.Fatalf("a failed verdict is not held to the floors: %+v %v", got, err)
+	}
+	for name, mutate := range map[string]func(*BurnInExpectation){
+		"no system UUID":            func(e *BurnInExpectation) { e.SystemUUID = "" },
+		"no duration":               func(e *BurnInExpectation) { e.Duration = 0 },
+		"a duration under a minute": func(e *BurnInExpectation) { e.Duration = MinBurnInSeconds*time.Second - time.Nanosecond },
+		"a duration over the limit": func(e *BurnInExpectation) { e.Duration = MaxBurnInSeconds*time.Second + time.Nanosecond },
+		"no CPU floor":              func(e *BurnInExpectation) { e.MinCPUs = 0 },
+		"an impossible CPU floor":   func(e *BurnInExpectation) { e.MinCPUs = MaxBurnInCPUs + 1 },
+		"no memory floor":           func(e *BurnInExpectation) { e.MinTestedBytes = 0 },
+		"a floor under one block":   func(e *BurnInExpectation) { e.MinTestedBytes = BurnInBlockBytes - 1 },
+	} {
+		expectation := BurnInExpectation{SystemUUID: burnInUUID, Duration: time.Minute, MinCPUs: 1, MinTestedBytes: BurnInBlockBytes}
+		if _, err := good().VerifyBurnIn(expectation); err != nil {
+			t.Fatalf("the smallest expectation: %v", err)
+		}
+		mutate(&expectation)
+		if got, err := good().VerifyBurnIn(expectation); err == nil || got != (BurnInVerdict{}) {
+			t.Errorf("%s: verified as %+v", name, got)
+		}
+		if got, err := stopped.VerifyBurnIn(expectation); err == nil || got != (BurnInVerdict{}) {
+			t.Errorf("%s: a failed window verified as %+v", name, got)
+		}
+	}
 	for name, mutate := range map[string]func(*WindowStatus){
 		"an install window":       func(s *WindowStatus) { s.Kind, s.BurnIn = "", nil },
+		"a pass on too few CPUs":  func(s *WindowStatus) { s.BurnIn.Report.CPUs = 63 },
+		"a pass over too little":  func(s *WindowStatus) { s.BurnIn.Report.TestedBytes = 128<<30 - BurnInBlockBytes },
 		"a state without a kind":  func(s *WindowStatus) { s.Kind = "" },
 		"no verdict":              func(s *WindowStatus) { s.BurnIn.Report = nil },
 		"no receive time":         func(s *WindowStatus) { s.BurnIn.ReportReceivedAt = nil },
@@ -855,7 +918,7 @@ func TestEvidenceClientOpensAndReadsABurnInWindow(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("status: %v %v", found, err)
 	}
-	if verdict, err := status.VerifyBurnIn(BurnInExpectation{SystemUUID: burnInUUID, Duration: request.BurnIn.Duration()}); err != nil || verdict.Result != BurnInPassed || status.Instance != opened.Instance {
+	if verdict, err := status.VerifyBurnIn(BurnInExpectation{SystemUUID: burnInUUID, Duration: request.BurnIn.Duration(), MinCPUs: 64, MinTestedBytes: 128 << 30}); err != nil || verdict.Result != BurnInPassed || status.Instance != opened.Instance {
 		t.Fatalf("the verdict the worker reads: %+v %v", verdict, err)
 	}
 	if err := client.CloseWindow(ctx, key); err != nil {
