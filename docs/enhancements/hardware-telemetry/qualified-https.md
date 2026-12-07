@@ -55,13 +55,22 @@ volume. A new TLS handshake rereads all three files when at least 10 seconds hav
 passed since the last read. Each read applies the same file rules as the protected
 inputs. Symlinks are followed, so the Secret volume layout works. The process
 adopts the three files only as one set. The key must match the certificate, and
-the bundle must contain at least one certificate. If any check fails, the listener
-keeps serving the last good set. It logs a fixed message with a failure count and
-no file names or contents. A reload never stops the listener and never falls back
-to plaintext. New handshakes use the new set. Established connections keep the
-certificate they negotiated. A server certificate that expires without a
-replacement still fails client verification. Client verification rules are
-unchanged. Authentication rejection occurs before hardware access. Errors expose
+the bundle must contain at least one certificate. A replacement server certificate
+must also be valid at the time of the reload. An expired replacement is rejected.
+A replacement that is not yet valid is rejected until a later read finds it valid.
+If any check fails, the listener keeps serving the last good set. It logs a fixed
+message with a failure count and no file names or contents. A reload never stops
+the listener and never falls back to plaintext. New handshakes use the new set.
+Established connections keep the certificate they negotiated. A server
+certificate that expires without a replacement is still served, so clients still
+fail to verify it until a valid replacement arrives.
+
+Client verification rules are unchanged. The client chain is verified against the
+CA bundle only during the handshake. Each request rechecks only the chain's
+validity dates. After a CA is removed from the bundle, an open connection from a
+client that CA issued keeps access with no time limit while it stays in use.
+Such a connection ends only when it closes or sits idle past the idle timeout.
+Authentication rejection occurs before hardware access. Errors expose
 fixed messages, and server handshake logging is suppressed so certificate
 identities and configuration data are not logged.
 
@@ -86,7 +95,8 @@ they cover missing, untrusted, and wrong-identity clients, authorized scraping,
 raw-listener isolation, persistent latching, keep-alive health, cancellation, and
 overlap. TLS reload tests use a synthetic Secret volume layout with a `..data`
 symlink swap. They cover server rotation, rejected replacements that keep the last
-good set, an unreplaced expired certificate, concurrent handshakes during
+good set, expired and not yet valid replacements, an unreplaced expired
+certificate, concurrent handshakes during
 rotation, and client CA rotation. No live BMC access is needed.
 Certificate expiry coverage injects an expired certificate into the handler's
 accepted TLS state before a request or during collection; it is not a timed

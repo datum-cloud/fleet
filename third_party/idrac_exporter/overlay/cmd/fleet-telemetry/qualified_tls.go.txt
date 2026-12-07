@@ -51,6 +51,9 @@ func qualifiedClient(state tls.ConnectionState, identity string) bool {
 // irrelevant to validity while capping file reads under handshake floods.
 var qualifiedTLSReloadInterval = 10 * time.Second
 
+// qualifiedTLSClock is the time source for reload checks; tests replace it.
+var qualifiedTLSClock = time.Now
+
 type qualifiedTLSMaterial struct {
 	certificate, key, clientCA []byte
 	pair                       tls.Certificate
@@ -63,6 +66,7 @@ type qualifiedTLSMaterial struct {
 type qualifiedTLSFiles struct {
 	settings *qualifiedListenerSettings
 	interval time.Duration
+	now      func() time.Time
 	mu       sync.Mutex
 	checked  time.Time
 	current  *qualifiedTLSMaterial
@@ -94,12 +98,23 @@ func loadQualifiedTLSMaterial(settings *qualifiedListenerSettings) (*qualifiedTL
 func (files *qualifiedTLSFiles) material() *qualifiedTLSMaterial {
 	files.mu.Lock()
 	defer files.mu.Unlock()
-	now := time.Now()
+	now := files.now()
 	if now.Sub(files.checked) < files.interval {
 		return files.current
 	}
 	files.checked = now
 	next, err := loadQualifiedTLSMaterial(files.settings)
+	if err == nil && !bytes.Equal(next.certificate, files.current.certificate) {
+		// An expired or not yet valid replacement would fail every handshake,
+		// so keep the last good pair; a later check adopts it once valid.
+		leaf := next.pair.Leaf
+		if leaf == nil {
+			leaf, err = x509.ParseCertificate(next.pair.Certificate[0])
+		}
+		if err == nil && (now.Before(leaf.NotBefore) || now.After(leaf.NotAfter)) {
+			err = errors.New("qualified TLS certificate outside validity period")
+		}
+	}
 	if err != nil {
 		files.failures++
 		log.Printf("qualified TLS reload failed; serving previous material: failures=%d", files.failures)
@@ -124,7 +139,7 @@ func qualifiedTLS(settings *qualifiedListenerSettings, guard *qualification.Guar
 	if err != nil {
 		return nil, invalid
 	}
-	files := &qualifiedTLSFiles{settings: settings, interval: qualifiedTLSReloadInterval, checked: time.Now(), current: initial}
+	files := &qualifiedTLSFiles{settings: settings, interval: qualifiedTLSReloadInterval, now: qualifiedTLSClock, checked: qualifiedTLSClock(), current: initial}
 	handshake := func(material *qualifiedTLSMaterial) *tls.Config {
 		return &tls.Config{
 			MinVersion:   tls.VersionTLS12,
