@@ -83,6 +83,8 @@ def good(label):
     record.update(dict(want.get('state', ())))
     if want.get('faulted'):
         record.update(FAULTED)
+    if 'faultAfterAdmission' in want:
+        record.update(admittedAt='2026-12-06T11:00:00+00:00', faultAt='2026-12-06T11:02:15+00:00')
     if 'prepared' in want:
         record['prepared'] = dict(want['prepared'], message='text')
     return record
@@ -114,6 +116,9 @@ for label in steps.NEGATIVES:
         check('%s rejects the other capacity' % label, steps.cause_problem(label, dict(good(label), prepared=flipped), CONFIG) is not None)
         check('%s rejects an unread capacity' % label, steps.cause_problem(label, dict(good(label), prepared=None), CONFIG) is not None)
 
+restart = good('neg-site-restart')
+check('neg-site-restart rejects a restart inside the start window', steps.cause_problem('neg-site-restart', dict(restart, faultAt='2026-12-06T11:01:26+00:00'), CONFIG) is not None)
+check('neg-site-restart rejects a restart with no admission time', steps.cause_problem('neg-site-restart', dict(restart, admittedAt=None), CONFIG) is not None)
 wrong = good('neg-wrong-uuid')
 check('neg-wrong-uuid rejects another refusal', steps.cause_problem('neg-wrong-uuid', dict(wrong, message='the burn-in image did not run the burn-in (disk-visible)'), CONFIG) is not None)
 check('neg-wrong-uuid rejects a failed verdict for wrong-server',

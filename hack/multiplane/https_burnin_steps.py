@@ -37,8 +37,8 @@ never a token, capability, credential or request body.
                        plan pins: refused before anything reaches the server
   neg-endpoint-restart the endpoint restarted once the image reported
                        running: Failed with the outcome unknown, no verdict
-  neg-site-restart     the site process restarted once the image reported
-                       running: the new process finds the window, powers
+  neg-site-restart     the site process restarted while the image ran, more
+                       than two minutes after admission: the new process finds the window, powers
                        the server off and ends Failed, outcome unknown
   neg-suspended        the VM suspended once the image reported running, a
                        hang: Failed with the outcome unknown, no verdict
@@ -352,6 +352,9 @@ def verify(s):
 SENT_NOTHING = (('enrollments', []), ('resets', []), ('patches', 0), ('loaderRequests', 0), ('disksUnchanged', True), ('windowsLeftOpen', 0), ('windowRecords', 0))
 ENDED_OFF = (('arms', 1), ('powerState', 'Off'), ('overrideCleared', True), ('disksUnchanged', True), ('windowsLeftOpen', 0), ('windowRecords', 0), ('enrollments', []))
 NOT_PREPARED = {'status': 'False', 'reason': 'CommissioningFailed'}
+# How long after admission a burn-in with no journal may still start
+# (redfishwork.HTTPSBurnInStartBy), and when neg-site-restart stops the site.
+START_BY, RESTART_AFTER = 120, 135
 CAUSES = {
     'neg-secure-boot': {'phase': 'Failed', 'reason': 'TargetUnsupported', 'message': 'Secure Boot is on; firmware would refuse the unsigned loader.',
                         'state': SENT_NOTHING + (('windowsOpened', 0), ('powerState', 'On'), ('rootEnrolled', False)), 'prepared': NOT_PREPARED},
@@ -362,7 +365,7 @@ CAUSES = {
     'neg-endpoint-restart': {'phase': 'Failed', 'reason': 'StepFailed', 'message': "the boot endpoint restarted or lost the burn-in window; the burn-in's outcome is unknown",
                              'state': tuple(kv for kv in ENDED_OFF if kv[0] != 'windowsLeftOpen'), 'prepared': NOT_PREPARED, 'faulted': True},
     'neg-site-restart': {'phase': 'Failed', 'reason': 'StepFailed', 'message': "the boot endpoint already holds this operation's burn-in window",
-                         'state': ENDED_OFF, 'prepared': NOT_PREPARED, 'faulted': True},
+                         'state': ENDED_OFF, 'prepared': NOT_PREPARED, 'faulted': True, 'faultAfterAdmission': START_BY},
     'neg-suspended': {'phase': 'Failed', 'reason': 'StepFailed', 'message': 'the burn-in image stopped reporting and sent no verdict',
                       'state': ENDED_OFF, 'prepared': NOT_PREPARED, 'faulted': True},
     'neg-forged-report': {'phase': 'Succeeded', 'result': 'Passed', 'prepared': {'status': 'True', 'reason': 'Commissioned'}, 'faulted': True},
@@ -406,6 +409,10 @@ def cause_problem(label, record, c=None):
             return '%s: %s is %r, not %r' % (label, key, record.get(key), value)
     if want.get('faulted') and (not record.get('faultAt') or 'running' not in (record.get('statusesAtFault') or [])):
         return '%s: the fault did not strike after the image reported running' % label
+    if 'faultAfterAdmission' in want:
+        after = (hi.stamp(record['faultAt']) - hi.stamp(record['admittedAt'])).total_seconds() if record.get('faultAt') and record.get('admittedAt') else None
+        if after is None or after <= want['faultAfterAdmission']:
+            return '%s: the fault struck %s seconds after admission, not more than %d' % (label, after, want['faultAfterAdmission'])
     if 'prepared' in want and {k: (record.get('prepared') or {}).get(k) for k in ('status', 'reason')} != want['prepared']:
         return '%s: MachineCapacity Prepared is %s, not %s' % (label, record.get('prepared'), want['prepared'])
     return None
@@ -438,7 +445,7 @@ def negative(s, label, prepare=None, fault=None, undo=None, plan_name=PLAN):
         if fault:
             extra['statusesAtFault'] = await_running(s, log_mark)
             extra['faultAt'] = rf.now()
-            extra.update(fault(log_mark) or {})
+            extra.update(fault(log_mark, name) or {})
         o = await_end(s, name, 60 * 60)
         out = dict(observed(s, o, mark, log_mark, before), **extra)
     finally:
@@ -493,14 +500,28 @@ def neg_other_image(s):
 
 
 def neg_endpoint_restart(s):
-    negative(s, 'neg-endpoint-restart', fault=lambda _: endpoint(s, 'restart'))
+    negative(s, 'neg-endpoint-restart', fault=lambda *_: endpoint(s, 'restart'))
 
 
 def neg_site_restart(s):
     """The site process stops while the image runs and starts again with an
     empty store, long after the admission. It finds the window on the
     endpoint and undoes the run."""
-    negative(s, 'neg-site-restart', fault=lambda _: hi.restart_site(s))
+    def fault(_, name):
+        # The guest is frozen so the run cannot end first, and the restart
+        # waits until the start window after admission has passed: a site
+        # that refused a late start as stale would leave the server on.
+        virsh(s, 'suspend', TARGET['domain'])
+        o = json.loads(staff(s, 'operator', 'get', 'devicecommissioning', name, '-o', 'json').stdout)
+        admitted = hi.stamp(o['status']['admittedAt'])
+        wait = RESTART_AFTER - (hi.stamp(rf.now()) - admitted).total_seconds()
+        if wait > 0:
+            time.sleep(wait)
+        at = rf.now()
+        hi.restart_site(s)
+        return {'faultAt': at}
+
+    negative(s, 'neg-site-restart', fault=fault)
 
 
 def virsh(s, *args, check=True):
@@ -510,7 +531,7 @@ def virsh(s, *args, check=True):
 def neg_suspended(s):
     """A hang: the guest stops, and with it the image's heartbeats, while the
     BMC still reports the server on."""
-    def fault(_):
+    def fault(*_):
         virsh(s, 'suspend', TARGET['domain'])
         return {'domainAtFault': virsh(s, 'domstate', TARGET['domain']).stdout.strip()}
 
@@ -520,7 +541,7 @@ def neg_suspended(s):
 def neg_forged_report(s):
     """A passed report for the open window, by its real key, from the site
     runtime, which is not the pinned source."""
-    def fault(log_mark):
+    def fault(log_mark, _name):
         opened = [e.get('window') for e in burnin_events(hi.endpoint_lines(s)[log_mark:], 'window-opened')]
         if len(opened) != 1 or not opened[0]:
             rf.die('neg-forged-report: the endpoint did not open exactly one window')
