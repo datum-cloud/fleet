@@ -348,6 +348,27 @@ placement is reported and not verified. A Cable whose two ends land on
 opposite rack faces gets a soft "Check" note in the connection view, never an
 error: a pass-through panel or a reversed peer can make that correct.
 
+## Cable ends
+
+Implemented. A Cable lane end names one Device component or PowerFeed
+termination, a `position` on it, and optionally a `breakoutLane` from 1 to 8.
+The breakout lane says which strand of a breakout cable lands on the
+position. It describes the cable, not the port's configuration, so it stays
+correct when the port is reconfigured. Absent means the cable occupies the
+whole position. Eight is the most electrical lanes any current pluggable
+cage carries.
+
+Two ends occupy the same termination when they name the same owner,
+component and position, unless both name different breakout lanes. A
+whole-position end and a lane end on that position conflict. Within one
+Cable, admission rejects two lanes on the same termination and a lane whose
+two ends are the same termination. Across Cables, admission cannot enforce
+it; staff views show the overlap as "records disagree" by the same rule.
+
+Network attachment needs a recorded switch interface. A server interface
+cabled to a breakout lane is reported as attachment unknown, because which
+switch interface carries a lane is the switch's configuration.
+
 ## Replacing hardware
 
 To replace the hardware, create a new Device with its own name and identity

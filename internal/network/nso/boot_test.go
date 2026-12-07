@@ -422,6 +422,25 @@ func TestBootAddressIPClaimFollowsNSOsNaming(t *testing.T) {
 	}
 }
 
+// A boot NIC on a breakout lane has no recorded interface to attach: the
+// switch's configuration decides it. The cage is never named instead.
+func TestBootNICOnABreakoutLaneIsUnknown(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := inventory.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-example-001", Namespace: bootNamespace},
+		Spec: inventory.DeviceSpec{Interfaces: []inventory.Interface{{Name: "primary", MACAddress: "02:00:00:00:00:01"}}}}
+	lane := int32(2)
+	cable := &inventory.Cable{ObjectMeta: metav1.ObjectMeta{Name: "breakout-example", Namespace: bootNamespace}, Spec: inventory.CableSpec{Lanes: []inventory.CableLane{{ID: "two",
+		A: inventory.CableEndpoint{DeviceRef: &inventory.LocalReference{Name: "switch-example-a"}, ComponentID: "ethernet1", Position: 1, BreakoutLane: &lane},
+		B: inventory.CableEndpoint{DeviceRef: &inventory.LocalReference{Name: device.Name}, ComponentID: "primary", Position: 1}}}}}
+	api := fake.NewClientBuilder().WithScheme(scheme).WithObjects(device, cable).Build()
+	if point, err := LocateBootNIC(context.Background(), api, device, "primary"); !errors.Is(err, ErrAttachmentUnknown) {
+		t.Fatalf("located %+v, %v", point, err)
+	}
+}
+
 func locationHash(name string) string {
 	sum := sha256.Sum256([]byte(name))
 	return hex.EncodeToString(sum[:])[:8]

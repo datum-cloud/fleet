@@ -7,6 +7,7 @@ import { PhysicalInventory } from './physical-inventory';
 import { tileLoad } from './power-telemetry';
 import { fixtureInventory } from '../lib/inventory-fixtures';
 import type { Inventory } from '../inventory';
+import type { PhysicalRecord } from '../../../shared/fleet-api';
 
 // Synthetic fixture records only.
 const NOW = Date.parse('2026-11-22T12:00:00Z');
@@ -74,6 +75,29 @@ describe('Cable page', () => {
       ['4', 'position 4', 'Compute a02-02 · eth0'],
     ]);
     expect(document.querySelector('.inventory-record-header')).toHaveTextContent(/· 4 lanes/);
+  });
+
+  // The same breakout recorded as breakout lanes of one position.
+  const byLane = (extra: PhysicalRecord[] = []): Inventory => {
+    const inventory = fixtureInventory();
+    const physical = inventory.physical.map(item => item.metadata.name !== 'example-brk-swp49' ? item : {
+      ...item, spec: { ...item.spec, lanes: item.spec.lanes!.map((lane, index) => ({ ...lane, a: { ...lane.a, position: 1, breakoutLane: index + 1 } })) },
+    });
+    return { ...inventory, physical: [...physical, ...extra] };
+  };
+
+  it('names each breakout lane of one port, with no conflict between them', () => {
+    show(record('Cable', 'example-brk-swp49'), byLane());
+    const [, ...rows] = within(screen.getByRole('table', { name: 'Cable lanes' })).getAllByRole('row');
+    expect(rows.map(row => within(row).getAllByRole('cell')[1].textContent)).toEqual(['lane 1', 'lane 2', 'lane 3', 'lane 4']);
+    expect(document.querySelector('.inventory-cable-end[data-state]')).toBeNull();
+  });
+
+  it('marks every lane a whole-port Cable on the same port overlaps', () => {
+    const port = byLane().physical.find(item => item.metadata.name === 'example-brk-swp49')!.spec.lanes![0].a;
+    const whole: PhysicalRecord = { kind: 'Cable', metadata: { name: 'example-whole-swp49', namespace: 'default' }, spec: { displayName: 'Whole swp49', medium: 'Fiber', lanes: [{ id: '1', a: { deviceRef: port.deviceRef, componentID: port.componentID, position: 1 }, b: { deviceRef: { name: 'example-peer' }, componentID: 'port-1', position: 1 } }] } };
+    show(record('Cable', 'example-brk-swp49'), byLane([whole]));
+    expect(document.querySelectorAll('.inventory-cable-end[data-state="conflict"]')).toHaveLength(4);
   });
 });
 

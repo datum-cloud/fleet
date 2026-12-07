@@ -8,6 +8,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { modelLabel, slotKey, type Inventory, type InventorySlot, type RawDevice, type RawDeviceClaim } from '../inventory';
 import type { CableEndpoint, PhysicalRecord } from '../../../shared/fleet-api';
+import { laneSuffix, sameCableEnd } from '../lib/cable-ends';
 import { devicePlacement, placementFacility, type EquipmentPlacement } from '../lib/device-placement';
 import { deviceCatalog, deviceModelLabel } from '../lib/hardware-catalog';
 import { depthLabel, deviceDepth } from '../lib/device-depth';
@@ -201,11 +202,6 @@ export function deviceDetail(device: RawDevice, helpers: DetailHelpers, location
 interface EndTarget { kind: 'Device' | 'PowerFeed'; name: string }
 const endTarget = (endpoint: CableEndpoint): EndTarget | undefined => endpoint.deviceRef ? { kind: 'Device', name: endpoint.deviceRef.name } : endpoint.powerFeedRef ? { kind: 'PowerFeed', name: endpoint.powerFeedRef.name } : undefined;
 
-const sameEnd = (one: CableEndpoint, other: CableEndpoint) => {
-  const a = endTarget(one);
-  const b = endTarget(other);
-  return !!a && !!b && a.kind === b.kind && a.name === b.name && one.componentID === other.componentID && (one.position ?? 1) === (other.position ?? 1);
-};
 
 /**
  * The page is the cable's ends. A one-lane cable is one line, "Compute a01-01
@@ -242,15 +238,18 @@ export function cableDetail(cable: PhysicalRecord, helpers: DetailHelpers): Deta
   }
   // Other Cables naming the same position: records disagree, whichever is right.
   const others = inventory.issues?.Cable ? [] : inventory.physical.filter(record => record.kind === 'Cable' && record.metadata.namespace === namespace && record.metadata.name !== cable.metadata.name);
-  const rivals = (endpoint: CableEndpoint) => others.filter(other => other.spec.lanes?.some(lane => sameEnd(lane.a, endpoint) || sameEnd(lane.b, endpoint)));
+  const rivals = (endpoint: CableEndpoint) => others.filter(other => other.spec.lanes?.some(lane => sameCableEnd(lane.a, endpoint) || sameCableEnd(lane.b, endpoint)));
   const port = (endpoint: CableEndpoint, side: 'a' | 'b') => {
     const repeated = lanes.filter(lane => lane[side].componentID === endpoint.componentID && slotKey(undefined, endTarget(lane[side])?.name ?? '') === slotKey(undefined, endTarget(endpoint)?.name ?? '')).length > 1;
-    return repeated || endpoint.position !== 1 ? `${endpoint.componentID} · position ${endpoint.position}` : endpoint.componentID;
+    // A breakout lane already tells repeated ends on one port apart.
+    const positional = endpoint.position !== 1 || (repeated && endpoint.breakoutLane === undefined);
+    return `${positional ? `${endpoint.componentID} · position ${endpoint.position}` : endpoint.componentID}${laneSuffix(endpoint)}`;
   };
   /** One end: device · port, or only what the column head does not already say. */
   const end = (endpoint: CableEndpoint, side: typeof sides[number]) => {
     const conflicts = rivals(endpoint);
-    const text = side.port ? `position ${endpoint.position}` : port(endpoint, side.side);
+    const within = endpoint.breakoutLane !== undefined && endpoint.position === 1 ? `lane ${endpoint.breakoutLane}` : `position ${endpoint.position}${laneSuffix(endpoint)}`;
+    const text = side.port ? within : port(endpoint, side.side);
     const reason = conflicts.length ? `${endWords(endTarget(endpoint))} ${port(endpoint, side.side)} is also named by ${conflicts.map(other => recordLabel(other)).join(', ')}` : undefined;
     return <span className="inventory-cable-end" data-state={conflicts.length ? 'conflict' : undefined} title={reason}>
       {conflicts.length > 0 && <span aria-hidden="true">! </span>}
@@ -340,22 +339,24 @@ function FeedsTable({ feeds, helpers }: { feeds: PhysicalRecord[]; helpers: Deta
 function CablesTable({ cables, helpers }: { cables: PhysicalRecord[]; helpers: DetailHelpers }) {
   const { inventory, reference, href } = helpers;
   // Every readable Cable's lane ends, so a duplicate outside this list still counts.
-  const holders = new Map<string, Set<string>>();
+  // Ends are grouped by position; within one, distinct breakout lanes share it.
+  const holders = new Map<string, { cable: string; endpoint: CableEndpoint }[]>();
   const endKey = (endpoint: CableEndpoint) => { const target = endTarget(endpoint); return target && `${target.kind}/${target.name}/${endpoint.componentID}/${endpoint.position}`; };
   for (const record of inventory.physical) if (record.kind === 'Cable' && record.metadata.namespace === cables[0]?.metadata.namespace) for (const lane of record.spec.lanes ?? []) for (const endpoint of [lane.a, lane.b]) {
     const key = endKey(endpoint);
-    if (key) holders.set(key, (holders.get(key) ?? new Set()).add(record.metadata.name));
+    if (key) holders.set(key, [...(holders.get(key) ?? []), { cable: record.metadata.name, endpoint }]);
   }
+  const sharedEnd = (cable: string, endpoint: CableEndpoint) => { const key = endKey(endpoint); return !!key && (holders.get(key) ?? []).some(other => other.cable !== cable && sameCableEnd(other.endpoint, endpoint)); };
   const end = (cable: PhysicalRecord, side: 'a' | 'b') => {
     const lanes = cable.spec.lanes ?? [];
     const targets = [...new Map(lanes.flatMap(lane => { const target = endTarget(lane[side]); return target ? [[`${target.kind}/${target.name}`, target] as const] : []; })).values()];
     if (!targets.length) return '—';
-    return <>{targets.map((target, index) => <span key={`${target.kind}/${target.name}`}>{index > 0 && ', '}{inventory.issues?.[target.kind] ? 'Unavailable' : reference(target.kind, cable.metadata.namespace, target.name)}</span>)}{lanes.length === 1 && <span className="inventory-muted"> {lanes[0][side].componentID}</span>}</>;
+    return <>{targets.map((target, index) => <span key={`${target.kind}/${target.name}`}>{index > 0 && ', '}{inventory.issues?.[target.kind] ? 'Unavailable' : reference(target.kind, cable.metadata.namespace, target.name)}</span>)}{lanes.length === 1 && <span className="inventory-muted"> {lanes[0][side].componentID}{laneSuffix(lanes[0][side])}</span>}</>;
   };
   return <div className="inventory-scroll"><Table aria-label="Facility cables" className="inventory-dense-table">
     <TableHeader><TableRow><TableHead>Cable</TableHead><TableHead>Medium</TableHead><TableHead>Lanes</TableHead><TableHead>End A</TableHead><TableHead>End B</TableHead></TableRow></TableHeader>
     <TableBody>{cables.map(cable => {
-      const shared = (cable.spec.lanes ?? []).flatMap(lane => [lane.a, lane.b]).some(endpoint => { const key = endKey(endpoint); return !!key && (holders.get(key)?.size ?? 0) > 1; });
+      const shared = (cable.spec.lanes ?? []).flatMap(lane => [lane.a, lane.b]).some(endpoint => sharedEnd(cable.metadata.name, endpoint));
       const note = shared ? 'Records disagree: another Cable names the same position' : undefined;
       return <TableRow key={cable.metadata.name} data-attention={shared ? 'conflict' : undefined}>
         <TableCell title={note}><Link to={href('Cable', cable.metadata.namespace, cable.metadata.name)}>{recordLabel(cable)}</Link>{note && <span className="inventory-visually-hidden"> · {note}</span>}</TableCell>

@@ -68,7 +68,7 @@ export function placementLabel(claim: RawDeviceClaim, issues?: Inventory['issues
 
 export function endpointLabel(endpoint: CableEndpoint, issues?: Inventory['issues']): string {
   if ((endpoint.deviceRef && issues?.Device) || (endpoint.powerFeedRef && issues?.PowerFeed)) return 'Related endpoint unavailable';
-  return `${endpoint.deviceRef?.name ?? endpoint.powerFeedRef?.name ?? 'Unknown'}/${endpoint.componentID}:${endpoint.position}`;
+  return `${endpoint.deviceRef?.name ?? endpoint.powerFeedRef?.name ?? 'Unknown'}/${endpoint.componentID}:${endpoint.position}${endpoint.breakoutLane === undefined ? '' : ` lane ${endpoint.breakoutLane}`}`;
 }
 
 export function modelLabel(identity: { manufacturer?: string; model: string }): string {
