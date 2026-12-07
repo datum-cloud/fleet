@@ -266,7 +266,7 @@ def uefi_cacerts_path(t):
     return os.path.join(UEFI_DIR, t['domain'] + '-cacerts.esl')
 
 
-def uefi_domain_xml(t, cacerts=False, smbios_uuid=None):
+def uefi_domain_xml(t, cacerts=False, smbios_uuid=None, memory_mib=None):
     """A q35 OVMF target without Secure Boot: its own VARS file, a virtio NIC
     and two emulated NVMe drives, the target and the decoy. No boot order is
     set, so the firmware follows the VARS file. The HTTPS boot trust store is
@@ -280,7 +280,7 @@ def uefi_domain_xml(t, cacerts=False, smbios_uuid=None):
     if smbios_uuid:
         args += ['-smbios', 'type=1,uuid=%s' % smbios_uuid]
     return ("<domain type='" + ('kvm' if ACCEL == 'kvm' else 'qemu') + "' xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>"
-            "<name>%s</name><uuid>%s</uuid><memory unit='MiB'>" + str(UEFI_MEMORY_MIB) + "</memory><vcpu>2</vcpu>"
+            "<name>%s</name><uuid>%s</uuid><memory unit='MiB'>" + str(memory_mib or UEFI_MEMORY_MIB) + "</memory><vcpu>2</vcpu>"
             "<cpu><topology sockets='1' cores='2' threads='1'/></cpu><features><acpi/><apic/></features>"
             "<os><type arch='x86_64' machine='q35'>hvm</type><loader readonly='yes' type='pflash'>%s</loader><nvram>%s</nvram></os>"
             "<on_poweroff>destroy</on_poweroff><on_reboot>restart</on_reboot><on_crash>destroy</on_crash>"
@@ -527,7 +527,7 @@ class Lab:
         path = self.ensure_vars(t)
         backup = path + '.before-boot'
         shutil.copyfile(path, backup)
-        withheld = smbios = None
+        withheld = smbios = memory = None
         try:
             if http:
                 subprocess.run([VIRT_FW_VARS, '--inplace', path, '--set-boot-uri', override['HttpBootUri']], check=True, capture_output=True, timeout=60)
@@ -536,13 +536,14 @@ class Lab:
                 with open(uefi_cacerts_path(t), 'wb') as f:
                     f.write(signature_list(ders))
             smbios = faults('smbiosUUID', lambda f: f.get('system') == sid)
+            memory = faults('memoryMiB', lambda f: f.get('system') == sid)
             if once:
                 # Consumed by this boot, persisted before start, like NVRAM.
                 # Target and HttpBootUri stay, as a BMC leaves them.
                 self.nvram[sid]['BootSourceOverrideEnabled'] = 'Disabled'
                 self.bump(sid)
                 self.save()
-            virsh('define', '/dev/stdin', input=uefi_domain_xml(t, cacerts=http, smbios_uuid=smbios and smbios['uuid']))
+            virsh('define', '/dev/stdin', input=uefi_domain_xml(t, cacerts=http, smbios_uuid=smbios and smbios['uuid'], memory_mib=memory and memory['mib']))
             virsh('start', t['domain'])
         except Exception:
             # Nothing booted, so nothing consumed the override or the entry.
@@ -558,6 +559,8 @@ class Lab:
             boot += ':withheld-cacerts'
         if smbios:
             boot += ':smbios-uuid'
+        if memory:
+            boot += ':memory-mib'
         return boot
 
     def power_on(self, sid, stamp=True, faults=None):
@@ -1206,6 +1209,8 @@ def fault_cli(args):
         faults.update(lambda v: v.setdefault('withholdCACerts', []).append({'system': args[1]}))
     elif args[:1] == ['smbios-uuid'] and len(args) == 3:
         faults.update(lambda v: v.setdefault('smbiosUUID', []).append({'system': args[1], 'uuid': str(uuid.UUID(args[2]))}))
+    elif args[:1] == ['memory-mib'] and len(args) == 3 and 256 <= int(args[2]) <= UEFI_MEMORY_MIB:
+        faults.update(lambda v: v.setdefault('memoryMiB', []).append({'system': args[1], 'mib': int(args[2])}))
     elif args == ['clear']:
         faults.update(lambda v: v.clear())
     elif args == ['show']:
@@ -1213,7 +1218,7 @@ def fault_cli(args):
     else:
         raise SystemExit('usage: fault drop-response SYSTEM RESETTYPE SECONDS [SKIP] | drop-request SYSTEM RESETTYPE SECONDS [SKIP]'
                          ' | swap-identity SYSTEM UUID | hide-reset-time SYSTEM | drop-eject SYSTEM DEVICE SECONDS | corrupt-config SYSTEM | add-download SYSTEM'
-                         ' | reject-auth COUNT | hide-reset TYPE | secure-boot SYSTEM | require-owner-guid SYSTEM | withhold-cacerts SYSTEM | smbios-uuid SYSTEM UUID | clear | show')
+                         ' | reject-auth COUNT | hide-reset TYPE | secure-boot SYSTEM | require-owner-guid SYSTEM | withhold-cacerts SYSTEM | smbios-uuid SYSTEM UUID | memory-mib SYSTEM MIB | clear | show')
     print(json.dumps(faults.read(), sort_keys=True))
 
 

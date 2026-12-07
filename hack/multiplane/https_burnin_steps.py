@@ -37,6 +37,9 @@ never a token, capability, credential or request body.
                        plan pins: refused before anything reaches the server
   neg-endpoint-restart the endpoint restarted once the image reported
                        running: Failed with the outcome unknown, no verdict
+  neg-site-restart     the site process restarted once the image reported
+                       running: the new process finds the window, powers
+                       the server off and ends Failed, outcome unknown
   neg-suspended        the VM suspended once the image reported running, a
                        hang: Failed with the outcome unknown, no verdict
   neg-forged-report    a passed report for the open window from the site
@@ -76,6 +79,10 @@ NOT_RUNNABLE = 3
 # quarter of the memory (custody.HTTPSBurnInFloors).
 CORES, MEMORY = 2, '2Gi'
 MIN_TESTED_BYTES = (2 << 30) // 4
+# The lab's UEFI targets are sized for an install, larger than the BMC
+# reports. Each burn-in boot gets the memory the BMC reports, so the image
+# tests the share of the plan's memory a real server would.
+MEMORY_MIB = 2048
 DURATION_SECONDS = 60
 # The steps of a burn-in that prepared the server itself, in order.
 STEPS = ['netburnin-window', 'netburnin-enroll-root', 'netburnin-power-off', 'netburnin-arm', 'netburnin-power-on', 'netburnin-restore',
@@ -187,6 +194,7 @@ def commission(s, label, plan_name=PLAN):
              '--reason', 'https-burnin acceptance: ' + label)
     if r.returncode:
         rf.die('%s: the tool refused the commissioning: %s' % (label, r.stderr.strip()[-300:]))
+    hi.fault(s, 'memory-mib', SYSTEM, str(MEMORY_MIB))
     return json.loads(staff(s, 'operator', 'create', '-o', 'json', '-f', '-', input=r.stdout).stdout)['metadata']['name']
 
 
@@ -346,13 +354,15 @@ ENDED_OFF = (('arms', 1), ('powerState', 'Off'), ('overrideCleared', True), ('di
 NOT_PREPARED = {'status': 'False', 'reason': 'CommissioningFailed'}
 CAUSES = {
     'neg-secure-boot': {'phase': 'Failed', 'reason': 'TargetUnsupported', 'message': 'Secure Boot is on; firmware would refuse the unsigned loader.',
-                        'state': SENT_NOTHING + (('windowsOpened', 0), ('powerState', 'On'), ('rootEnrolled', False))},
+                        'state': SENT_NOTHING + (('windowsOpened', 0), ('powerState', 'On'), ('rootEnrolled', False)), 'prepared': NOT_PREPARED},
     'neg-wrong-uuid': {'phase': 'Failed', 'reason': 'StepFailed', 'message': 'the burn-in image did not run the burn-in (wrong-server)',
                        'state': ENDED_OFF, 'prepared': NOT_PREPARED},
     'neg-other-image': {'phase': 'Failed', 'reason': 'MediaWindowRefused', 'message': "the site's boot endpoint serves another burn-in image than the plan pins",
-                        'state': SENT_NOTHING + (('windowsOpened', 0), ('powerState', 'Off'))},
+                        'state': SENT_NOTHING + (('windowsOpened', 0), ('powerState', 'Off')), 'prepared': NOT_PREPARED},
     'neg-endpoint-restart': {'phase': 'Failed', 'reason': 'StepFailed', 'message': "the boot endpoint restarted or lost the burn-in window; the burn-in's outcome is unknown",
                              'state': tuple(kv for kv in ENDED_OFF if kv[0] != 'windowsLeftOpen'), 'prepared': NOT_PREPARED, 'faulted': True},
+    'neg-site-restart': {'phase': 'Failed', 'reason': 'StepFailed', 'message': "the boot endpoint already holds this operation's burn-in window",
+                         'state': ENDED_OFF, 'prepared': NOT_PREPARED, 'faulted': True},
     'neg-suspended': {'phase': 'Failed', 'reason': 'StepFailed', 'message': 'the burn-in image stopped reporting and sent no verdict',
                       'state': ENDED_OFF, 'prepared': NOT_PREPARED, 'faulted': True},
     'neg-forged-report': {'phase': 'Succeeded', 'result': 'Passed', 'prepared': {'status': 'True', 'reason': 'Commissioned'}, 'faulted': True},
@@ -486,6 +496,13 @@ def neg_endpoint_restart(s):
     negative(s, 'neg-endpoint-restart', fault=lambda _: endpoint(s, 'restart'))
 
 
+def neg_site_restart(s):
+    """The site process stops while the image runs and starts again with an
+    empty store, long after the admission. It finds the window on the
+    endpoint and undoes the run."""
+    negative(s, 'neg-site-restart', fault=lambda _: hi.restart_site(s))
+
+
 def virsh(s, *args, check=True):
     return rf.runtime(s, 'virsh', '--connect', rf.LIBVIRT, *args, check=check)
 
@@ -558,7 +575,7 @@ def evidence(s):
 
 STEP_FUNCS = {'bridge': hi.bridge, 'preflight': preflight, 'plan': plan, 'baseline': hi.baseline, 'unprepared': hi.unprepared, 'burnin': burnin, 'verify': verify,
               'neg-secure-boot': neg_secure_boot, 'neg-wrong-uuid': neg_wrong_uuid, 'neg-other-image': neg_other_image, 'neg-endpoint-restart': neg_endpoint_restart,
-              'neg-suspended': neg_suspended, 'neg-forged-report': neg_forged_report, 'evidence': evidence}
+              'neg-site-restart': neg_site_restart, 'neg-suspended': neg_suspended, 'neg-forged-report': neg_forged_report, 'evidence': evidence}
 
 
 def main():
