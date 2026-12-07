@@ -191,6 +191,22 @@ func TestAdmissionPreconditions(t *testing.T) {
 		e.requireUntouched(device.Name, fence)
 	})
 
+	t.Run("6: an installation of a Device that shares its BMC key is refused", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		e.device(fmt.Sprintf("server-install-twin-%03d", n), uid(950+n), fmt.Sprintf("%064x", n))
+		if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-shared-key"); err != nil {
+			t.Fatal(err)
+		}
+		before := e.custody(device.Name).Spec
+		shared := e.installation(device, "alloc-shared-key", "request-shared-key")
+		e.settle(device.Name)
+		e.requirePhase(shared, ops.PhaseFailed, ReasonSharedPublicKey)
+		if after := e.custody(device.Name).Spec; after.ActiveOperation != nil || after.Fence != before.Fence {
+			t.Fatalf("a refused installation changed custody: %+v", after)
+		}
+	})
+
 	t.Run("6: no other live Device may record the same BMC key", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh()
