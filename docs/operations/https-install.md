@@ -78,17 +78,34 @@ boot over IPv4 on the boot NIC's MAC, the worker prepares the firmware:
 | --- | --- |
 | `install-firmware-plan` | Journals the setting, its old and new value, and the boot settings it read. Sends nothing |
 | `install-enroll-root` | Only when the root is not enrolled, so firmware takes it at the same power-on self test |
-| `install-http-boot-enable` | Only when the setting is off. One PATCH of that one attribute to the `@Redfish.Settings` object, with `If-Match` from the read and `@Redfish.SettingsApplyTime` `OnReset` when the BMC offers it. The answer is read back as pending or current |
+| `install-http-boot-enable` | Only when the setting is off and not already pending. One PATCH of that one attribute to the `@Redfish.Settings` object, with `If-Match` from the read and `@Redfish.SettingsApplyTime` `OnReset` when the BMC offers it. The answer is read back as pending or current |
 | `install-power-off` | Only when the server is on, as in [Preparing the server](#preparing-the-server) |
-| `install-setup-arm` | One ETag-guarded one-time `BiosSetup` override, so the power-on self test stops in firmware setup and never boots the OS |
-| `install-setup-power-on` | `Reset On`, then waits up to 10 minutes until the setting reads applied, the HTTP boot option is listed, and no boot certificate reads `CertificateDataIncomplete` |
+| `install-setup-arm` | One ETag-guarded one-time `BiosSetup` override, so the power-on self test stops in firmware setup instead of booting the OS |
+| `install-setup-power-on` | `Reset On`, then waits up to 10 minutes until the setting reads applied, the HTTP boot option is listed, and the BMC no longer reports its boot certificates out of sync (`CertificateDataIncomplete`) |
 | `install-setup-power-off` | `ForceOff`, read back for up to 30 seconds. Firmware setup ignores a graceful shutdown |
 | `install-setup-clear` | Clears the override if it is still the worker's |
 
 The same steps run when the option is listed but the BMC reports a boot
 certificate firmware has not taken yet (`CertificateDataIncomplete`, matched
 on the Redfish message ID). Firmware takes it at its next power-on self test,
-so the worker runs one before the arm, with no setting written.
+so the worker runs one before the arm, with no setting written. If the BMC
+still reports it when the 10 minutes end, the install fails and the message
+names the certificate sync. **Unproven:** that message ID comes from the
+BMC's registry, and it is absent from the captures taken on the
+CX171-S4056 after a power-on self test, so its real form there is unknown.
+
+**Unproven:** that the BMC honours the one-time `BiosSetup` boot. A BMC that
+ignores it boots the old OS briefly during the power-on step; the worker
+still waits, then sends `ForceOff`, so the server ends off.
+
+The worker refuses, with nothing sent, a preparation that needs a power-on
+self test when the BMC does not offer `ForceOff`.
+
+A BIOS write the worker sent earlier and no power-on self test applied, as
+a failure or a restart after the write leaves it, is found as the only
+pending change, with exactly the setting's enabled value. The worker sends
+no second write and goes on to the power-on self test. Any other pending
+BIOS change refuses the preparation.
 
 The worker finds the setting by what the BMC's BIOS attribute registry says
 about it, never by a vendor's attribute name. Exactly one attribute may
@@ -114,8 +131,24 @@ so a staff install started inside its 2-minute start window fits. The
 power-on self test is expected to take 3 to 5 minutes, which leaves the
 image write about 40 minutes.
 
-A BMC that lists no boot options, as the lab BMC does, or reports no UEFI
-device paths in them, is not prepared: the install runs as before.
+A BMC that lists no boot options, as the lab BMC does, lists more than the
+read's bounds of 64 options over 8 pages, or reports no UEFI device paths,
+is not prepared: the install runs as before.
+
+**An interrupted preparation is recovered.** A one-time `BiosSetup` boot,
+pending or consumed, with no HTTP boot URI is what a preparation leaves when
+its site process restarts or a newer operation supersedes its worker. The
+next install or burn-in to hold the Device finds it before anything else:
+
+| Step | Effect |
+| --- | --- |
+| `install-setup-recover-off` | Only when the server is on. Waits up to 10 minutes for pending BIOS changes to apply, then `ForceOff` |
+| `install-setup-recover-clear` | Clears the override with one ETag-guarded PATCH while it still reads as a preparation's |
+
+It then reads the server afresh and prepares the firmware again only if it
+still needs it. The `Succeeded` message says what was recovered. A
+continuous `BiosSetup` boot, or one with an HTTP boot URI, is someone
+else's and refuses the install with nothing sent.
 
 ### Preparing the server
 
@@ -246,9 +279,8 @@ root and the System. It has sent no write:
   read's bounds;
 - the site's boot root is not one PEM certificate with the configured
   fingerprint;
-- a `BiosSetup` override is pending, as an interrupted firmware preparation
-  leaves it. The server may be in firmware setup: clear the override and
-  power it off by hand;
+- a `BiosSetup` override is pending that no firmware preparation sets, a
+  continuous one or one with an HTTP boot URI;
 - the firmware needs preparing and the worker cannot do it. The message
   names the setting, or says why there is none, and asks for it to be turned
   on in the BIOS setup by hand. That is when the BMC serves no BIOS settings
@@ -256,7 +288,7 @@ root and the System. It has sent no write:
   or more than one; the setting is read-only, hidden or greyed out, also
   through another setting such as the network stack; its values do not
   plainly mean enabled and disabled; another BIOS change is pending; or the
-  BMC offers no one-time `BiosSetup` boot;
+  BMC offers no one-time `BiosSetup` boot or no `ForceOff`;
 - the operation's deadline leaves too little time to prepare the firmware and
   then boot;
 - the boot endpoint is unreachable, fails TLS verification, or serves another
@@ -306,7 +338,8 @@ BMC that refuses the write with a 4xx changed nothing, and the message says
 so. When, after the power-on self test and 10 minutes, the setting has not
 applied, the option is not listed, or a certificate is still incomplete, the
 install fails and names which. A worker superseded by a newer operation for
-the Device sends nothing more.
+the Device sends nothing more, and the next install or burn-in recovers
+what it left, as [an interrupted preparation](#preparing-the-firmware).
 
 A firmware preparation that succeeded and an install that then fails for
 another reason, such as a window the endpoint refuses, leaves the setting on
@@ -326,8 +359,10 @@ server on, it powers it off again, as it was before the install:
 `GracefulShutdown` with the 2-minute wait, then `ForceOff`. It leaves the
 power alone when the server was on before the install, since the install
 powered it off and firmware may have booted the old OS, and when a newer
-operation holds the Device. The message says which. Every other failure
-leaves power as it is.
+operation holds the Device. Just before the power off it reads the window
+again, and leaves the power alone if the config was fetched or the installer
+reported after all, or if the window cannot be read. The message says which.
+Every other failure leaves power as it is.
 
 A failure while the worker prepares the server closes the window, which is
 already open, and clears no override, since nothing is armed. It does not
@@ -388,7 +423,8 @@ The site store lives in memory. After a site restart the journal is gone:
 - If neither survives, a start more than 2 minutes after admission is
   refused as `Stale`.
 - A rerun that finds the `BiosSetup` override an interrupted firmware
-  preparation left refuses with nothing sent, and names it.
+  preparation left powers the server off, clears it and reads the server
+  afresh, as in [Preparing the firmware](#preparing-the-firmware).
 
 One case remains. If the site and the endpoint both restart inside the
 2-minute start window, after the installer finished and the restore ran, the
