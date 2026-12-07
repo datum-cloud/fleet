@@ -7,6 +7,11 @@
 #   endpoint.sh stop STATE
 #   endpoint.sh restart STATE   stop and start: a new instance, every window
 #                               it held is gone
+# When $lab/burnin holds a built burn-in image (the https-burnin mode), the
+# endpoint also serves burn-in windows, started with -burnin-dir and
+# -burnin-digest. FLEET_LAB_BURNIN names the image directory under $lab to
+# serve, burnin by default; burnin-other is the same image under another
+# digest.
 # Inputs, from acceptance-https-install.sh: $lab/endpoint/fleet-boot-https
 # (built for the runtime's architecture), $lab/loader/ipxe.efi and
 # loader-digest (hack/boot-https/build-loader with the lab root and the
@@ -33,13 +38,23 @@ start() {
     in_runtime_copy "$dest" < "$lab/$f"
   done
   in_runtime chmod 0755 "$dir/fleet-boot-https"
+  burnin=${FLEET_LAB_BURNIN:-burnin} burnin_digest=''
+  if [[ -f $lab/$burnin/burnin-digest ]]; then
+    burnin_digest=$(cat "$lab/$burnin/burnin-digest")
+    in_runtime sh -c 'mkdir -p "$1"' sh "$dir/$burnin"
+    for f in vmlinuz burnin.cpio.gz SHA256SUMS; do
+      # A restart serves the copy already there.
+      in_runtime test -s "$dir/$burnin/$f" || in_runtime_copy "$dir/$burnin/$f" < "$lab/$burnin/$f"
+    done
+  fi
   in_runtime sh -c 'cd "$1" || exit 1; nohup ./fleet-boot-https -loader ipxe.efi -loader-digest "$2" -root root.pem -boot-address "$3" \
     -tls-cert endpoint.crt -tls-key endpoint.key -listen "$3:443" -evidence-listen "$3:9443" -evidence-token-file evidence.token \
-    -health-file health/state -installer-dir installer -installer-digest "$4" -max-windows 4 >> endpoint.log 2>&1 & echo $! > pid' \
-    sh "$dir" "$(cat "$lab/loader/loader-digest")" "$bridge" "$(cat "$lab/installer/installer-digest")"
+    -health-file health/state -installer-dir installer -installer-digest "$4" ${6:+-burnin-dir "$5" -burnin-digest "$6"} -max-windows 4 >> endpoint.log 2>&1 & echo $! > pid' \
+    sh "$dir" "$(cat "$lab/loader/loader-digest")" "$bridge" "$(cat "$lab/installer/installer-digest")" "$burnin" "$burnin_digest"
   for _ in $(seq 1 30); do
     if in_runtime sh -c 'kill -0 "$(cat "$1/pid")" 2>/dev/null && [ -s "$1/health/state" ]' sh "$dir"; then
       echo "endpoint: serving https://$bridge/boot/v1/ipxe.efi, evidence on $bridge:9443"
+      [[ -z $burnin_digest ]] || echo "endpoint: serving burn-in image $burnin_digest from $burnin"
       # The served chain, as staging serves it: the leaf alone, never the root.
       # The file the listener serves is counted, so the check opens no
       # connection and leaves no record in the endpoint's log.

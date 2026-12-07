@@ -6,7 +6,11 @@
 # site mounts (config/site/redfish/https-install). Fixture discovery is also
 # told the serial number of target A's emulated target disk, so admission
 # checks the disk the installer will find, and target A's Redfish System ID,
-# so the admitted snapshot names the System the lab BMC serves.
+# so the admitted snapshot names the System the lab BMC serves. The
+# https-burnin mode (FLEET_LAB_HTTPS_BURNIN=1) also builds the burn-in image
+# for the same root, a second copy of it under another digest for the
+# negative that needs an endpoint serving another image, and the
+# commissioning-request tool that prints the plan and the request.
 #
 #   https-install-prepare.sh STATE
 #
@@ -46,6 +50,27 @@ if [[ ! -f $lab/installer/installer-digest ]]; then
   printf 'sha256:%s\n' "$(shasum -a 256 "$lab/installer/SHA256SUMS" | cut -d' ' -f1)" > "$lab/installer/installer-digest"
 fi
 echo "prepare: installer $(cat "$lab/installer/installer-digest") trusts the lab root"
+
+if [[ ${FLEET_LAB_HTTPS_BURNIN:-0} == 1 ]]; then
+  if [[ ! -f $lab/burnin/burnin-digest ]]; then
+    cp "$lab/pki/root.pem" "$lab/bootroot/root.pem"
+    docker buildx build --quiet --platform linux/amd64 --target burnin --build-context bootroot="$lab/bootroot" \
+      --output type=local,dest="$lab/burnin" -f build/boot-https.Dockerfile . >/dev/null
+    for f in vmlinuz burnin.cpio.gz SHA256SUMS; do [[ -s $lab/burnin/$f ]] || { echo "prepare: the burn-in build wrote no $f" >&2; exit 1; }; done
+    (cd "$lab/burnin" && shasum -a 256 -c SHA256SUMS >/dev/null)
+    printf 'sha256:%s\n' "$(shasum -a 256 "$lab/burnin/SHA256SUMS" | cut -d' ' -f1)" > "$lab/burnin/burnin-digest"
+  fi
+  # The same two files listed in the other order: an image the endpoint
+  # verifies and serves under a digest no plan in this run pins.
+  mkdir -p "$lab/burnin-other"
+  cp "$lab/burnin/vmlinuz" "$lab/burnin/burnin.cpio.gz" "$lab/burnin-other/"
+  sort -k2 -r "$lab/burnin/SHA256SUMS" > "$lab/burnin-other/SHA256SUMS"
+  (cd "$lab/burnin-other" && shasum -a 256 -c SHA256SUMS >/dev/null)
+  printf 'sha256:%s\n' "$(shasum -a 256 "$lab/burnin-other/SHA256SUMS" | cut -d' ' -f1)" > "$lab/burnin-other/burnin-digest"
+  [[ $(cat "$lab/burnin/burnin-digest") != "$(cat "$lab/burnin-other/burnin-digest")" ]] || { echo 'prepare: the second burn-in digest equals the first' >&2; exit 1; }
+  go build -trimpath -o "$lab/commissioning-request" ./hack/commissioning-request
+  echo "prepare: burn-in image $(cat "$lab/burnin/burnin-digest") trusts the lab root and holds no storage driver"
+fi
 
 [[ -f $lab/evidence.token ]] || openssl rand -hex 32 > "$lab/evidence.token"
 

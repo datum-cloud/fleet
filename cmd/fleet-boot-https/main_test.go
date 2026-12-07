@@ -209,3 +209,50 @@ func TestProbeFailsWhileARotationIsRefused(t *testing.T) {
 		t.Fatalf("no event for the refused rotation: %s", out.String())
 	}
 }
+
+func TestBurnInStartupRefusals(t *testing.T) {
+	dir := t.TempDir()
+	p := issue(t, dir)
+	loader := filepath.Join(dir, "ipxe.efi")
+	os.WriteFile(loader, []byte("loader"), 0o600)
+	token := filepath.Join(dir, "token")
+	os.WriteFile(token, []byte(strings.Repeat("x", 40)), 0o600)
+	image := func(name, initrd string) (string, string) {
+		path := filepath.Join(dir, name)
+		os.Mkdir(path, 0o700)
+		os.WriteFile(filepath.Join(path, "vmlinuz"), []byte("kernel "+name), 0o600)
+		os.WriteFile(filepath.Join(path, initrd), []byte("initrd "+name), 0o600)
+		sums := hexSum("initrd "+name) + "  " + initrd + "\n" + hexSum("kernel "+name) + "  vmlinuz\n"
+		os.WriteFile(filepath.Join(path, "SHA256SUMS"), []byte(sums), 0o600)
+		return path, "sha256:" + hexSum(sums)
+	}
+	installer, installerDigest := image("installer", "installer.cpio.gz")
+	burnIn, burnInDigest := image("burnin", "burnin.cpio.gz")
+	tampered, _ := image("tampered", "burnin.cpio.gz")
+	sums, _ := os.ReadFile(filepath.Join(burnIn, "SHA256SUMS"))
+	os.WriteFile(filepath.Join(tampered, "SHA256SUMS"), sums, 0o600)
+	base := []string{"-loader=" + loader, "-loader-digest=sha256:" + hexSum("loader"), "-root=" + p.root, "-boot-address=192.0.2.152", "-tls-cert=" + p.cert, "-tls-key=" + p.key,
+		"-listen=127.0.0.1:18443", "-evidence-listen=127.0.0.1:19443", "-health-file=" + filepath.Join(dir, "missing", "state"), "-evidence-token-file=" + token}
+	installs := append(append([]string{}, base...), "-installer-dir="+installer, "-installer-digest="+installerDigest)
+	for name, scenario := range map[string]struct {
+		args []string
+		want string
+	}{
+		"burn-in, nothing but the health file": {append(append([]string{}, installs...), "-burnin-dir="+burnIn, "-burnin-digest="+burnInDigest), "the health file is not writable"},
+		"a directory without its digest":       {append(append([]string{}, installs...), "-burnin-dir="+burnIn), "-burnin-dir needs -burnin-digest"},
+		"burn-in without installs":             {append(append([]string{}, base...), "-burnin-dir="+burnIn, "-burnin-digest="+burnInDigest), "-burnin-digest needs -installer-digest"},
+		"another digest":                       {append(append([]string{}, installs...), "-burnin-dir="+burnIn, "-burnin-digest=sha256:"+strings.Repeat("0", 64)), "the burn-in image SHA256SUMS does not have the pinned digest"},
+		"the installer's digest":               {append(append([]string{}, installs...), "-burnin-dir="+burnIn, "-burnin-digest="+installerDigest), "the burn-in image SHA256SUMS does not have the pinned digest"},
+		"the installer as the burn-in image":   {append(append([]string{}, installs...), "-burnin-dir="+installer, "-burnin-digest="+installerDigest), "must list exactly vmlinuz and burnin.cpio.gz"},
+		"changed files":                        {append(append([]string{}, installs...), "-burnin-dir="+tampered, "-burnin-digest="+burnInDigest), "does not match SHA256SUMS"},
+		"no directory":                         {append(append([]string{}, installs...), "-burnin-digest="+burnInDigest), "the burn-in image SHA256SUMS is unreadable"},
+	} {
+		var out bytes.Buffer
+		if err := run(scenario.args, &out); err == nil || !strings.Contains(err.Error(), scenario.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if out.Len() != 0 {
+			t.Errorf("%s: logged before refusing: %s", name, out.String())
+		}
+	}
+}

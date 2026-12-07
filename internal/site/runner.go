@@ -448,11 +448,23 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		}
 		return fail(outcomeReason(ctx, err), sanitize(err), err)
 	}
+	message := ""
+	if noted, ok := evidence.(Noted); ok {
+		evidence, message = noted.Evidence, noted.Message
+	}
 	data, err := json.Marshal(evidence)
 	if err != nil {
 		return fail(ReasonStep, "the evidence could not be encoded", err)
 	}
-	return finish(ops.PhaseSucceeded, "", "", data)
+	return finish(ops.PhaseSucceeded, "", message, data)
+}
+
+// Noted is evidence a kind returns with something staff should read beside
+// a success, such as a cleanup that could not be shown done. Message is
+// stored as the result's message; it never quotes a BMC response.
+type Noted struct {
+	Evidence any
+	Message  string
 }
 
 var errDeadline = errors.New("the operation's deadline passed")

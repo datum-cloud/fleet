@@ -163,10 +163,11 @@ and one Deployment `fleet-site` that runs `fleet-multiplane site` with
 `FLEET_SITE_PROVIDER=hardware`. It reads each server's BMC over Redfish
 and runs Device power operations there, on the target each admitted
 snapshot names. When it is configured for it, it also runs a staff
-[HTTPS OS install](https-install.md) on any such Device. Otherwise it
-serves no network boot and installs nothing. It holds no per-Device
-configuration: no enrollment file, no SSH key and no per-BMC route. It runs
-no `DeviceCommissioning` yet; see
+[HTTPS OS install](https-install.md) on any such Device, and a staff
+[HTTPS burn-in commissioning](https-burnin.md) over the same settings.
+Otherwise it serves no network boot, installs nothing and commissions
+nothing. It holds no per-Device configuration: no enrollment file, no SSH
+key and no per-BMC route. See
 [commissioning](#commissioning-at-a-hardware-cell).
 
 The published kustomize bundle carries it at `./site/hardware`, with the site
@@ -315,11 +316,22 @@ BMC network.
 
 ### Commissioning at a hardware cell
 
-A hardware cell runs no `DeviceCommissioning`. The `RunningHostSSH` burn-in
-method, which ran a workload on an already-running host over SSH, was
-removed with the site's SSH key. A burn-in that boots the server from the
-network, and needs no address or key of the host, replaces it in a later
-release. Until then:
+A hardware cell runs a `DeviceCommissioning` whose plan names the
+`HTTPSBootBurnIn` method: the [HTTPS burn-in](https-burnin.md), which boots
+the server from the network and needs no address or key of the host. It runs
+on the [HTTPS boot settings](https-install.md#configuring-a-site) the install
+takes and has no setting of its own.
+
+- A site without those settings refuses the burn-in with `TargetUnsupported`
+  before it reads a credential: `this site has no HTTPS boot settings, so it
+  runs no burn-in`. Like any admitted failure but `UnsupportedKind`, that
+  refusal becomes the Device's latest commissioning, so a server that was
+  `Prepared` is not until a commissioning passes.
+- A commissioning under any other method is refused with `UnsupportedKind`,
+  also before a credential is read.
+
+The `RunningHostSSH` burn-in method, which ran a workload on an
+already-running host over SSH, was removed with the site's SSH key:
 
 - A new `DeviceCommissioningPlan` or `DeviceCommissioning` that names
   `RunningHostSSH` is refused by the API server: `the RunningHostSSH burn-in
@@ -327,8 +339,9 @@ release. Until then:
 - A `DeviceCommissioning` that was stored before the removal and not yet
   admitted ends `Failed` with reason `BurnInMethodRemoved` and the same
   message. Nothing is delivered and custody does not change.
-- A hardware site that is still delivered a commissioning refuses it with
-  `UnsupportedKind` before it reads a credential.
+- A hardware site that is still delivered a commissioning under a method
+  other than `HTTPSBootBurnIn` refuses it with `UnsupportedKind` before it
+  reads a credential.
 - A commissioning a hardware site ends as `UnsupportedKind`, with no
   evidence, releases custody and does not become the Device's latest
   commissioning, so a server that was `Prepared` stays `Prepared`. The rule

@@ -5,8 +5,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"flag"
 	"maps"
@@ -18,6 +21,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/httpsboot"
@@ -58,6 +63,25 @@ func installEnv(t *testing.T) map[string]string {
 		"FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE": tokenFile(t, strings.Repeat("c", httpsboot.MinTokenLength)+"\n"),
 		"FLEET_HTTPS_INSTALL_INSTALLER_DIGEST": "sha256:" + strings.Repeat("b", 64),
 	}
+}
+
+// burnInAssignment is an admitted staff HTTPS burn-in of one minute.
+func burnInAssignment(t *testing.T) site.Assignment {
+	t.Helper()
+	var spec ops.DeviceCommissioningSpec
+	spec.Authority.ServiceRequest = &ops.ServiceRequest{Reason: "commission the server"}
+	spec.Plan.Content.BurnIn = ops.CommissioningBurnIn{Method: ops.HTTPSBootBurnIn, Image: ops.ImageInput{Name: "fleet-burnin", Digest: "sha256:" + strings.Repeat("d", 64)}, Duration: metav1.Duration{Duration: time.Minute}}
+	spec.Plan.Content.Inspection.CPU.Cores = 8
+	spec.Plan.Content.Inspection.Memory.Capacity = "64Gi"
+	spec.Plan.Content.Inspection.Disks.MinCapacity = "100Gi"
+	inputs, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(inputs)
+	return site.Assignment{Device: "default/server-example-031", Fence: 1, AdmittedAt: time.Now(), Deadline: time.Now().Add(time.Hour),
+		Operation: ops.OperationReference{Kind: "DeviceCommissioning", Name: "example"}, InputDigest: "sha256:" + hex.EncodeToString(sum[:]), Inputs: inputs,
+		Snapshot: ops.DeviceSnapshot{BMCEndpoint: "https://192.0.2.31:443", SystemUUID: "00000000-0000-4000-8000-000000000031", BMCPublicKeySHA256: strings.Repeat("1", 64)}}
 }
 
 func tokenFile(t *testing.T, token string) string {
@@ -150,8 +174,9 @@ func TestHardwareHTTPSInstallConfig(t *testing.T) {
 }
 
 // TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured requires a hardware
-// site with no HTTPS environment to run power only, and one with it to
-// install any Device, with no per-Device setting.
+// site with no HTTPS environment to run power and to refuse a burn-in before
+// it reads a credential, and one with it to install and burn in any Device
+// over the same settings, with no per-Device setting.
 func TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured(t *testing.T) {
 	t.Setenv("FLEET_SITE_PROVIDER", "hardware")
 	options := siteOptions{cell: "cell-example", credentialDir: t.TempDir()}
@@ -159,8 +184,14 @@ func TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured(t *testing.T) {
 	if err != nil || len(servers) != 0 {
 		t.Fatal(err)
 	}
-	if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DevicePowerOperation"}) {
+	if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DeviceCommissioning", "DevicePowerOperation"}) {
 		t.Fatalf("kinds without the HTTPS environment = %v", kinds)
+	}
+	// The credential directory is empty, so a refusal for the site's
+	// settings is one made before any credential is read.
+	result, err := runner.Run(t.Context(), burnInAssignment(t))
+	if err != nil || result.Phase != ops.PhaseFailed || result.Reason != site.ReasonUnsupportedKind || !strings.Contains(result.Message, "no HTTPS boot settings") {
+		t.Fatalf("a burn-in at a site without HTTPS boot settings = %+v, %v", result, err)
 	}
 	withWindowClient(t)
 	for key, value := range installEnv(t) {
@@ -174,6 +205,16 @@ func TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured(t *testing.T) {
 	if !ok || install.Endpoint == nil || install.InstallerDigest == "" {
 		t.Fatalf("kinds = %v", runner.Kinds)
 	}
+	burnIn, ok := runner.Kinds["DeviceCommissioning"].(redfishwork.HTTPSBurnIn)
+	if !ok || burnIn.Boot == nil || burnIn.Boot.Endpoint == nil || burnIn.Boot.BootURL != install.BootURL || burnIn.Boot.RootSHA256 != install.RootSHA256 {
+		t.Fatalf("the burn-in does not boot over the install's settings: %+v", runner.Kinds["DeviceCommissioning"])
+	}
+	// With the settings, the same burn-in passes its input check and is
+	// refused only for the credential no file holds.
+	result, err = runner.Run(t.Context(), burnInAssignment(t))
+	if err != nil || result.Phase != ops.PhaseFailed || result.Reason == redfishwork.ReasonUnsupportedTarget {
+		t.Fatalf("a burn-in at a configured site = %+v, %v", result, err)
+	}
 	t.Setenv("FLEET_HTTPS_BOOT_SOURCE", "192.0.2.22")
 	if _, _, err := siteRunner(nil, options, site.NewStore(nil)); err == nil {
 		t.Fatal("a hardware site took the diagnostic's source")
@@ -183,8 +224,9 @@ func TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured(t *testing.T) {
 // TestAHardwareSiteStartsWithNoPerDeviceConfiguration requires a hardware
 // site to start from its cell name and credential directory alone, with no
 // enrollment and no SSH key, to serve every kind it runs on the target the
-// admitted snapshot names, and to refuse a commissioning as a kind it has no
-// worker for.
+// admitted snapshot names, and to refuse a commissioning that is not the
+// HTTPS burn-in as a kind it has no worker for, before it reads a
+// credential.
 func TestAHardwareSiteStartsWithNoPerDeviceConfiguration(t *testing.T) {
 	t.Setenv("FLEET_SITE_PROVIDER", "hardware")
 	withWindowClient(t)
@@ -196,7 +238,7 @@ func TestAHardwareSiteStartsWithNoPerDeviceConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DeviceInstallation", "DevicePowerOperation"}) || runner.Site != "cell-example" {
+	if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DeviceCommissioning", "DeviceInstallation", "DevicePowerOperation"}) || runner.Site != "cell-example" {
 		t.Fatalf("site %s runs %v", runner.Site, kinds)
 	}
 	access := runner.Access.(site.RedfishAccess)
@@ -211,12 +253,13 @@ func TestAHardwareSiteStartsWithNoPerDeviceConfiguration(t *testing.T) {
 			t.Fatalf("%s is not served on its snapshot target: %+v", kind, refusal)
 		}
 	}
-	commissioning := site.Assignment{Device: "default/server-example-031", Fence: 1, AdmittedAt: time.Now(), Deadline: time.Now().Add(time.Minute),
-		Operation: ops.OperationReference{Kind: "DeviceCommissioning", Name: "example"}, InputDigest: "sha256:" + strings.Repeat("0", 64), Inputs: []byte(`{}`),
-		Snapshot: ops.DeviceSnapshot{BMCEndpoint: "https://192.0.2.31:443", SystemUUID: "00000000-0000-4000-8000-000000000031", BMCPublicKeySHA256: strings.Repeat("1", 64)}}
+	commissioning := burnInAssignment(t)
+	commissioning.Inputs = []byte(`{}`)
+	sum := sha256.Sum256(commissioning.Inputs)
+	commissioning.InputDigest = "sha256:" + hex.EncodeToString(sum[:])
 	result, err := runner.Run(t.Context(), commissioning)
-	if err != nil || result.Phase != ops.PhaseFailed || result.Reason != site.ReasonUnsupportedKind {
-		t.Fatalf("a commissioning at a hardware site = %+v, %v", result, err)
+	if err != nil || result.Phase != ops.PhaseFailed || result.Reason != site.ReasonUnsupportedKind || !strings.Contains(result.Message, ops.HTTPSBootBurnIn) {
+		t.Fatalf("a commissioning with no burn-in method at a hardware site = %+v, %v", result, err)
 	}
 	if _, _, err := siteRunner(nil, siteOptions{cell: "cell-example"}, site.NewStore(nil)); err == nil {
 		t.Fatal("a hardware site started with no credential directory")

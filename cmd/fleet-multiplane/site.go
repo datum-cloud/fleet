@@ -358,8 +358,6 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		if err != nil {
 			return nil, nil, errors.New("FLEET_BMC_PROXY must be http://host:port or socks5://host:port")
 		}
-		// A hardware site runs no DeviceCommissioning: it refuses one as
-		// a kind it has no worker for, before it reads a credential.
 		runner := hardware.Runner(options.cell, store, results, options.credentialDir, proxy)
 		runner.Kinds["DevicePowerOperation"] = powerwork.Power{}
 		// Staff OS installs run only at a site configured for the HTTPS
@@ -371,6 +369,10 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		if install != nil {
 			runner.Kinds["DeviceInstallation"] = *install
 		}
+		// A burn-in commissioning boots over the install's HTTPS boot
+		// settings and takes none of its own. A site without them refuses
+		// one before it reads a credential.
+		runner.Kinds["DeviceCommissioning"] = redfishwork.HTTPSBurnIn{Boot: install}
 		return runner, hardwareLabProbe(options.labStoreProbe, store, results), nil
 	}
 	runner := &site.Runner{Site: options.cell, Store: store, Results: results}
@@ -570,7 +572,7 @@ type labStore struct {
 var (
 	labRecords = []string{"vmboot", "boot", "media"}
 	labSecrets = []string{"token", "seed"}
-	labCounted = []string{"mediacfg", "httpsinstall"}
+	labCounted = []string{"mediacfg", "httpsinstall", "httpsburnin"}
 )
 
 func storeView(store *site.Store, results *site.Results, device string) (labStore, error) {

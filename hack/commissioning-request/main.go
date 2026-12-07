@@ -5,8 +5,13 @@
 // computed rather than written by hand. It reads files and prints JSON for
 // `kubectl create -f -`; it contacts no API server.
 //
-//	commissioning-request approval   --plan plan.json --username NAME [--uid UID]
-//	commissioning-request commission --plan plan.json --device device.json --username NAME [--uid UID] --reason TEXT [--preflight preflight.json]
+//	commissioning-request approval    --plan plan.json --username NAME [--uid UID]
+//	commissioning-request commission  --plan plan.json --device device.json --username NAME [--uid UID] --reason TEXT [--preflight preflight.json]
+//	commissioning-request burnin-plan --name NAME --namespace NAMESPACE --username NAME [--uid UID] --select KEY=VALUE --image-digest sha256:... --duration 10m --architecture amd64 --cores N --memory 256Gi --disks N --min-disk 400Gi --interfaces N
+//
+// burnin-plan prints the DeviceCommissioningPlan of an HTTPSBootBurnIn. It
+// and commission refuse a burn-in duration outside 1 minute to 30 minutes.
+// An HTTPSBootBurnIn plan takes no approval.
 //
 // An HTTPSBootDiagnostic plan needs --preflight: the person's record of every
 // manual preflight check. A record that is stale, for another Device, misses
@@ -50,8 +55,16 @@ func runAt(args []string, out io.Writer, now time.Time) error {
 	uid := flags.String("uid", "", "your UID, if your credential carries one")
 	reason := flags.String("reason", "", "why the Device is commissioned (commission)")
 	preflightFile := flags.String("preflight", "", "the manual preflight record of an HTTPSBootDiagnostic (commission)")
+	draft := burnInPlanFlags(flags)
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
+	}
+	if args[0] == "burnin-plan" {
+		plan, err := draft.plan(ops.Creator{Username: *username, UID: *uid})
+		if err != nil {
+			return err
+		}
+		return print(out, plan)
 	}
 	if *planFile == "" || *username == "" {
 		return errors.New("--plan and --username are required")
@@ -66,12 +79,17 @@ func runAt(args []string, out io.Writer, now time.Time) error {
 	if plan.Spec.Content.BurnIn.Method == ops.RunningHostSSH {
 		return errors.New(ops.RunningHostSSHRemoved)
 	}
+	if burnIn := plan.Spec.Content.BurnIn; burnIn.Method == ops.HTTPSBootBurnIn {
+		if err := checkBurnIn(burnIn); err != nil {
+			return err
+		}
+	}
 	creator := ops.Creator{Username: *username, UID: *uid}
 	var object any
 	switch args[0] {
 	case "approval":
-		if ops.RunningHostBound(plan.Spec.Content.BurnIn.Method) {
-			return errors.New("HTTPSBootDiagnostic uses commission, not approval")
+		if method := plan.Spec.Content.BurnIn.Method; ops.PinnedByPlanUID(method) {
+			return errors.New(method + " uses commission, not approval")
 		}
 		approval, err := custody.NewApproval(plan, creator)
 		if err != nil {
@@ -115,6 +133,10 @@ func runAt(args []string, out io.Writer, now time.Time) error {
 	default:
 		return fmt.Errorf("unknown subcommand %q", args[0])
 	}
+	return print(out, object)
+}
+
+func print(out io.Writer, object any) error {
 	encoder := json.NewEncoder(out)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(object)

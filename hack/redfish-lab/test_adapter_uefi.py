@@ -264,6 +264,17 @@ class UEFITest(unittest.TestCase):
         self.app.delete(member, headers=AUTH)
         self.clear()
 
+    def test_7b_a_fault_sets_the_memory_of_one_boot(self):
+        self.arm()
+        adapter.fault_cli(['memory-mib', 'System-1', '2048'])
+        self.assertEqual(self.reset('On'), 204)
+        self.assertEqual(self.audit()[-1]['effect'], 'started:uefi-http:memory-mib')
+        self.assertEqual(adapter.FaultFile(str(WORK / 'state')).read().get('memoryMiB'), [])
+        target = self.targets['System-1']
+        self.assertIn("<memory unit='MiB'>2048</memory>", adapter.uefi_domain_xml(target, memory_mib=2048))
+        self.assertIn("<memory unit='MiB'>%d</memory>" % adapter.UEFI_MEMORY_MIB, adapter.uefi_domain_xml(target))
+        self.clear()
+
     def test_8_a_failed_start_keeps_the_override_and_the_vars(self):
         self.arm()
         target = self.targets['System-1']

@@ -109,6 +109,54 @@ RUN mkdir -p /out && mv /rootfs/vmlinuz /out/vmlinuz \
 FROM scratch AS installer
 COPY --from=installer-build /out/ /
 
+# The burn-in image: the installer's kernel and root with fleet-burnin in
+# place of fleet-install, published as /boot/burnin/{vmlinuz,burnin.cpio.gz,
+# SHA256SUMS}. Every storage and filesystem module is removed, so no block
+# device exists once it boots. efibootmgr, gdisk and the partitioning,
+# filesystem, swap, loop and discard tools are removed too;
+# hack/burnin/check-no-storage fails the build if one it lists is left.
+# These stages only read the installer's stages, so the installer's files
+# stay as they were.
+FROM installer-go AS burnin-go
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o /out/fleet-burnin ./cmd/fleet-burnin
+
+FROM installer-root AS burnin-root
+RUN kernel=$(ls /lib/modules) && test "$(echo "$kernel" | wc -w)" = 1 \
+ && dpkg --purge efibootmgr gdisk \
+ && cd "/lib/modules/$kernel/kernel" \
+ && rm -rf fs drivers/nvme drivers/ata drivers/scsi drivers/md drivers/block drivers/usb/storage drivers/mmc drivers/memstick \
+    drivers/mtd drivers/nvdimm drivers/cdrom drivers/message drivers/target drivers/ufs drivers/firewire \
+ && depmod -a "$kernel" \
+ && for dir in /usr/sbin /usr/bin /usr/local/sbin /usr/local/bin /sbin /bin; do (cd "$dir" && rm -f \
+      wipefs blkdiscard blkzone blockdev mkswap swapon swapoff swaplabel losetup fstrim fsfreeze fdisk sfdisk cfdisk \
+      partx addpart delpart resizepart parted mkfs mkfs.* fsck fsck.* mke2fs mklost+found tune2fs resize2fs debugfs \
+      dumpe2fs e2* e4crypt e4defrag badblocks zramctl shred isosize); done \
+ && rm -rf /init /usr/local/sbin/fleet-install /etc/fleet-install /usr/share/fleet-install /usr/share/fleet-install-packages \
+ && dpkg-query -W -f '${Package}=${Version}\n' > /usr/share/fleet-burnin-packages \
+ && rm -rf /var/cache/debconf/*-old /var/cache/ldconfig/aux-cache /var/lib/dpkg/*-old /var/log/*
+COPY --chmod=755 build/burnin/init /init
+COPY --chmod=755 build/installer/udhcpc /usr/share/fleet-burnin/udhcpc
+COPY --chmod=755 --from=burnin-go /out/fleet-burnin /usr/local/sbin/fleet-burnin
+COPY --chmod=644 --from=bootroot root.pem /etc/fleet-burnin/boot-root.pem
+
+FROM installer-build AS burnin-build
+ARG INSTALLER_EPOCH=1772812135
+RUN rm -rf /rootfs /out
+COPY --from=burnin-root / /rootfs/
+COPY --chmod=755 hack/burnin/check-no-storage /usr/local/bin/check-no-storage
+RUN mkdir -p /out && mv /rootfs/vmlinuz /out/vmlinuz \
+ && cd /rootfs && rm -rf dev/* proc/* sys/* run/* tmp/* etc/hostname etc/hosts etc/resolv.conf \
+ && : > etc/resolv.conf \
+ && test -x init && test -x usr/local/sbin/fleet-burnin && test -s etc/fleet-burnin/boot-root.pem \
+ && find . -exec touch -h -d "@${INSTALLER_EPOCH}" {} + \
+ && find . -mindepth 1 | sort | cpio --quiet --reproducible -o -H newc -R 0:0 | gzip -9 -n > /out/burnin.cpio.gz \
+ && check-no-storage /out/burnin.cpio.gz \
+ && touch -d "@${INSTALLER_EPOCH}" /out/vmlinuz /out/burnin.cpio.gz \
+ && cd /out && sha256sum burnin.cpio.gz vmlinuz > SHA256SUMS && touch -d "@${INSTALLER_EPOCH}" SHA256SUMS
+
+FROM scratch AS burnin
+COPY --from=burnin-build /out/ /
+
 FROM --platform=$BUILDPLATFORM golang:1.26.4-alpine@sha256:3ad57304ad93bbec8548a0437ad9e06a455660655d9af011d58b993f6f615648 AS server-build
 ARG TARGETOS TARGETARCH
 WORKDIR /src
@@ -122,4 +170,5 @@ FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c
 COPY --from=server-build /out/fleet-boot-https /usr/local/bin/fleet-boot-https
 COPY --from=loader-build /out/ /boot/
 COPY --from=installer-build /out/ /boot/installer/
+COPY --from=burnin-build /out/ /boot/burnin/
 ENTRYPOINT ["/usr/local/bin/fleet-boot-https"]

@@ -1,8 +1,9 @@
 // fleet-boot-https serves one pinned UEFI loader to firmware over HTTPS on
 // an IP-literal boot address, and its delivery records to the site worker
 // over an authenticated listener. With -installer-digest it also serves the
-// install windows the worker opens. It has no HTTP listener and refuses to
-// start unless the loader has its pinned digest, the installer files match
+// install windows the worker opens, and with -burnin-digest its burn-in
+// windows too. It has no HTTP listener and refuses to start unless the
+// loader has its pinned digest, the installer and burn-in files match
 // theirs, and the serving certificate chains to the root built into that
 // loader. It takes no source address list: the loader is public, each
 // install window pins itself to the source that fetches the window's loader
@@ -53,6 +54,7 @@ func main() {
 type config struct {
 	loader, digest, root, address, cert, key, listen, evidenceListen, tokenFile, healthFile string
 	installerDir, installerDigest                                                           string
+	burnInDir, burnInDigest                                                                 string
 	maxWindows                                                                              int
 	healthEvery                                                                             time.Duration
 }
@@ -72,7 +74,9 @@ func parseFlags(args []string) (config, error) {
 	fs.StringVar(&c.healthFile, "health-file", "/run/health/state", "where the serving certificate's health is written for the probe")
 	fs.StringVar(&c.installerDir, "installer-dir", "/boot/installer", "the directory holding the installer's vmlinuz, installer.cpio.gz and SHA256SUMS")
 	fs.StringVar(&c.installerDigest, "installer-digest", "", "the installer SHA256SUMS's pinned digest, sha256:<hex>; installs are off without it")
-	fs.IntVar(&c.maxWindows, "max-windows", httpsboot.DefaultMaxWindows, "the most install windows open at once")
+	fs.StringVar(&c.burnInDir, "burnin-dir", "/boot/burnin", "the directory holding the burn-in image's vmlinuz, burnin.cpio.gz and SHA256SUMS")
+	fs.StringVar(&c.burnInDigest, "burnin-digest", "", "the burn-in SHA256SUMS's pinned digest, sha256:<hex>; burn-in windows are refused without it")
+	fs.IntVar(&c.maxWindows, "max-windows", httpsboot.DefaultMaxWindows, "the most windows, install and burn-in together, open at once")
 	fs.DurationVar(&c.healthEvery, "health-interval", 10*time.Second, "how often the serving certificate is re-checked")
 	for _, removed := range []string{"allow", "evidence-allow"} {
 		fs.Func(removed, "removed: the endpoint takes no source address list", func(string) error {
@@ -84,6 +88,18 @@ func parseFlags(args []string) (config, error) {
 	}
 	if fs.NArg() != 0 {
 		return c, errors.New("unexpected arguments")
+	}
+	var unpaired error
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "burnin-dir" && c.burnInDigest == "" {
+			unpaired = errors.New("-burnin-dir needs -burnin-digest")
+		}
+	})
+	if unpaired != nil {
+		return c, unpaired
+	}
+	if c.burnInDigest != "" && c.installerDigest == "" {
+		return c, errors.New("-burnin-digest needs -installer-digest")
 	}
 	return c, nil
 }
@@ -122,7 +138,13 @@ func run(args []string, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
-		options = append(options, httpsboot.WithInstalls(httpsboot.InstallOptions{BootAddress: address, RootPEM: root, Installer: installer, MaxWindows: c.maxWindows,
+		var burnIn *httpsboot.Installer
+		if c.burnInDigest != "" {
+			if burnIn, err = httpsboot.LoadBurnIn(c.burnInDir, c.burnInDigest); err != nil {
+				return err
+			}
+		}
+		options = append(options, httpsboot.WithInstalls(httpsboot.InstallOptions{BootAddress: address, RootPEM: root, Installer: installer, BurnIn: burnIn, MaxWindows: c.maxWindows,
 			Event: func(event map[string]string) { encoder.Encode(event) }}))
 	} else if c.maxWindows != httpsboot.DefaultMaxWindows {
 		return errors.New("-max-windows needs -installer-digest")
@@ -173,6 +195,9 @@ func run(args []string, stdout io.Writer) error {
 	if c.installerDigest != "" {
 		serving["installerSHA256SUMS"] = c.installerDigest
 		serving["maxWindows"] = strconv.Itoa(c.maxWindows)
+	}
+	if c.burnInDigest != "" {
+		serving["burnInSHA256SUMS"] = c.burnInDigest
 	}
 	encoder.Encode(serving)
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

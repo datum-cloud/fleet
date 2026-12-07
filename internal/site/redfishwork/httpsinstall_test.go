@@ -49,9 +49,12 @@ type fakeEndpoint struct {
 	instance  string
 	loader    string
 	installer string
-	windows   map[string]*httpsboot.WindowStatus
-	requests  map[string]httpsboot.OpenRequest
-	secrets   map[string]string
+	// burnIn is the digest of the burn-in image the endpoint serves; empty,
+	// it serves none.
+	burnIn   string
+	windows  map[string]*httpsboot.WindowStatus
+	requests map[string]httpsboot.OpenRequest
+	secrets  map[string]string
 	// openSecret, when set, replaces the boot secret an open answers with.
 	openSecret  *string
 	opens       int
@@ -74,6 +77,8 @@ type fakeEndpoint struct {
 	onRead func(read int)
 	// closeFailures is how many closes fail before one applies.
 	closeFailures int
+	// onClose runs before each close is answered.
+	onClose func()
 }
 
 func newFakeEndpoint() *fakeEndpoint {
@@ -131,8 +136,20 @@ func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboo
 	if err := request.Validate(key); err != nil {
 		return httpsboot.OpenedWindow{}, false, httpsboot.ErrWindowInvalid
 	}
-	if request.InstallerDigest != e.installer {
+	burnIn := request.Kind == httpsboot.WindowKindBurnIn
+	switch {
+	case burnIn && e.burnIn == "":
+		return httpsboot.OpenedWindow{}, false, httpsboot.ErrBurnInOff
+	case burnIn && request.ImageDigest != e.burnIn:
+		return httpsboot.OpenedWindow{}, false, httpsboot.ErrBurnInImage
+	case !burnIn && request.InstallerDigest != e.installer:
 		return httpsboot.OpenedWindow{}, false, httpsboot.ErrWindowConflict
+	}
+	token := func(r httpsboot.OpenRequest) string {
+		if r.BurnIn != nil {
+			return r.BurnIn.Report.Token
+		}
+		return r.Config.Report.Token
 	}
 	answer := func() httpsboot.OpenedWindow {
 		opened := httpsboot.OpenedWindow{WindowStatus: *e.windows[key], BootSecret: e.secrets[key]}
@@ -142,7 +159,7 @@ func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboo
 		return opened
 	}
 	if existing, ok := e.requests[key]; ok {
-		if existing.Config.Report.Token != request.Config.Report.Token || existing.Fence != request.Fence {
+		if token(existing) != token(request) || existing.Fence != request.Fence {
 			return httpsboot.OpenedWindow{}, false, httpsboot.ErrWindowConflict
 		}
 		return answer(), true, nil
@@ -153,6 +170,9 @@ func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboo
 	}
 	e.requests[key], e.secrets[key] = request, secret
 	e.windows[key] = &httpsboot.WindowStatus{Instance: e.instance, Operation: request.Operation, Fence: request.Fence, BootSecretSHA256: httpsboot.SecretSHA256(secret), FetchOpen: true, ReportOpen: true}
+	if burnIn {
+		e.windows[key].Kind, e.windows[key].BurnIn = httpsboot.WindowKindBurnIn, &httpsboot.BurnInStatus{}
+	}
 	if e.dropOpen {
 		return httpsboot.OpenedWindow{}, true, errors.New("connection reset")
 	}
@@ -187,6 +207,10 @@ func (e *fakeEndpoint) Window(_ context.Context, key string) (httpsboot.WindowSt
 		report := *status.Report
 		copied.Report = &report
 	}
+	if status.BurnIn != nil {
+		burnIn := *status.BurnIn
+		copied.BurnIn = &burnIn
+	}
 	return copied, true, nil
 }
 
@@ -194,6 +218,9 @@ func (e *fakeEndpoint) CloseWindow(_ context.Context, key string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.closes++
+	if e.onClose != nil {
+		e.onClose()
+	}
 	if e.closeFailures > 0 {
 		e.closeFailures--
 		return errors.New("connection reset")

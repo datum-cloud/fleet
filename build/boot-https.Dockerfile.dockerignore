@@ -10,3 +10,6 @@
 !build/installer/
 !build/installer/**
 !hack/boot-https/lint-diag-script
+!build/burnin/
+!build/burnin/**
+!hack/burnin/check-no-storage
