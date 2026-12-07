@@ -20,6 +20,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router';
 import type { Device, DeviceClaim, PhysicalRecord } from '../../../shared/fleet-api';
 import { modelLabel, slotKey, type Inventory } from '../inventory';
 import { deviceConnections, linkStateWords, localLabel, peerLabel, type CableRef, type ConnectionLink, type LinkState } from '../lib/device-connections';
+import { lanesOverlap } from '../lib/cable-ends';
 import { equipmentGeometry, type EquipmentPlacement } from '../lib/device-placement';
 import { displayLabel } from '../lib/display-names';
 import { depthLabel, equipmentDepth } from '../lib/device-depth';
@@ -214,12 +215,14 @@ function CablesTab({ slots, inventory }: { slots: EquipmentPlacement[]; inventor
     }
   }
   if (!rows.size) return <p className="inventory-muted">No cables recorded.</p>;
-  // An end named by more than one lane is the end that disagrees.
-  const localKey = (row: LaneRow) => `${row.device.metadata.name}/${row.local.componentID}/${row.local.position}`;
-  const farKey = (row: LaneRow) => row.local.peer?.name && `${row.local.peer.name}/${row.local.peer.componentID}/${row.local.peer.position ?? 1}`;
-  const claims = new Map<string, number>();
-  for (const row of rows.values()) for (const key of [localKey(row), farKey(row)]) if (key) claims.set(key, (claims.get(key) ?? 0) + 1);
-  const shared = (key: string | undefined) => !!key && (claims.get(key) ?? 0) > 1;
+  // An end named by more than one lane is the end that disagrees. Ends are
+  // keyed by position; distinct breakout lanes of one position do not disagree.
+  type End = { key: string; lane?: number };
+  const localEnd = (row: LaneRow): End => ({ key: `${row.device.metadata.name}/${row.local.componentID}/${row.local.position}`, lane: row.local.breakoutLane });
+  const farEnd = (row: LaneRow): End | undefined => row.local.peer?.name ? { key: `${row.local.peer.name}/${row.local.peer.componentID}/${row.local.peer.position ?? 1}`, lane: row.local.peer.breakoutLane } : undefined;
+  const claims = new Map<string, (number | undefined)[]>();
+  for (const row of rows.values()) for (const end of [localEnd(row), farEnd(row)]) if (end) claims.set(end.key, [...(claims.get(end.key) ?? []), end.lane]);
+  const shared = (end: End | undefined) => !!end && (claims.get(end.key) ?? []).filter(lane => lanesOverlap(lane, end.lane)).length > 1;
   const media = [...rows.values()].some(row => row.cable.medium);
   const end = (device: Device, link: ConnectionLink) => <><Link to={inventoryHref('Device', device.metadata.namespace, device.metadata.name)}>{displayLabel(device)}</Link> · {localLabel(link)}</>;
   return <div className="inventory-scroll inventory-rack-cables"><Table aria-label="Rack cables" className="inventory-dense-table">
@@ -231,9 +234,9 @@ function CablesTab({ slots, inventory }: { slots: EquipmentPlacement[]; inventor
       const reasons = [...new Set([...local.reasons, ...(far?.reasons ?? [])])].join(' ');
       const peer = local.peer;
       // Red marks the shared end; when no end is shared, the end whose own record disagrees.
-      const anyShared = shared(localKey(row)) || shared(farKey(row));
-      const localRed = shared(localKey(row)) || (!anyShared && local.state === 'conflict');
-      const farRed = shared(farKey(row)) || (!anyShared && !localRed && far?.state === 'conflict');
+      const anyShared = shared(localEnd(row)) || shared(farEnd(row));
+      const localRed = shared(localEnd(row)) || (!anyShared && local.state === 'conflict');
+      const farRed = shared(farEnd(row)) || (!anyShared && !localRed && far?.state === 'conflict');
       return <TableRow key={key} data-attention={attention} title={reasons || undefined}>
         <TableCell><Link to={inventoryHref('Cable', device.metadata.namespace, cable.name)}>{cable.label}</Link>{cable.laneCount > 1 && <span className="inventory-muted"> · {cable.laneID}/{cable.laneCount}</span>}</TableCell>
         <TableCell data-state={localRed ? 'conflict' : undefined}>{end(device, local)}</TableCell>

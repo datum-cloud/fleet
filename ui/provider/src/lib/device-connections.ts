@@ -11,6 +11,7 @@ import { condensedName, humanName, isGeneratedName } from './display-names';
 import { deviceCatalog } from './hardware-catalog';
 import { connectorKind, type ConnectorKind } from './connector-kind';
 import { componentChassisFace, componentRackFace, deviceMountedFace } from './rack-faces';
+import { laneSuffix, lanesOverlap, sameCableEnd } from './cable-ends';
 
 export type LinkState = 'cabled' | 'none' | 'conflict' | 'unavailable' | 'catalog';
 export type ConnectionGroup = 'power' | 'network' | 'console' | 'passthrough' | 'other' | 'unrecorded';
@@ -90,6 +91,8 @@ export interface PeerEnd {
   componentID?: string;
   componentName?: string;
   position?: number;
+  /** The strand of a breakout cable at the peer position. Unset is the whole position. */
+  breakoutLane?: number;
   /** True when the peer component records more than one position. */
   multiPosition?: boolean;
   /** Recorded supply rating, for PowerFeed peers. */
@@ -131,6 +134,8 @@ export interface ConnectionLink {
   rackFace?: RackFace;
   position: number;
   positions: number;
+  /** The strand of a breakout cable at this position. Unset is the whole position. */
+  breakoutLane?: number;
   /** This Device's own internal mapping from this position, if recorded. */
   internal?: { componentID: string; componentName?: string; position: number };
   cable?: CableRef;
@@ -170,6 +175,11 @@ const recordLabel = humanName;
 function endKey(endpoint: CableEndpoint) {
   const kind = endpoint.deviceRef ? 'Device' : endpoint.powerFeedRef ? 'PowerFeed' : '';
   return `${kind}/${endpoint.deviceRef?.name ?? endpoint.powerFeedRef?.name ?? ''}/${endpoint.componentID}/${endpoint.position}`;
+}
+
+/** How many of one position's terminations occupy what this one does: distinct breakout lanes share a position. */
+function overlapping(claims: Termination[], claim: Termination) {
+  return claims.filter(other => sameCableEnd(other.mine, claim.mine)).length;
 }
 
 function inventoryDevices(inventory: Inventory): Device[] {
@@ -227,20 +237,20 @@ class Join {
     const name = far.deviceRef?.name ?? far.powerFeedRef?.name ?? '';
     if (this.inventory.issues?.[kind]) return { peer: { kind, access: 'denied' }, reasons: [] };
     const record = kind === 'Device' ? this.devices.get(name) : this.feeds.get(name);
-    if (!record) return { peer: { kind, access: 'missing', name, componentID: far.componentID, position: far.position }, reasons: [] };
+    if (!record) return { peer: { kind, access: 'missing', name, componentID: far.componentID, position: far.position, breakoutLane: far.breakoutLane }, reasons: [] };
     const components = kind === 'Device' ? (record as Device).spec.components : (record as PhysicalRecord).spec.terminations;
     const component = components?.find(item => item.id === far.componentID);
     const supply = kind === 'PowerFeed' ? (record as PhysicalRecord).spec.supply : undefined;
     const peer: PeerEnd = {
       kind, access: 'readable', name, label: recordLabel(record), componentID: far.componentID, componentName: component?.name,
-      position: far.position, multiPosition: positionsOf(component) > 1 || far.position > 1,
+      position: far.position, breakoutLane: far.breakoutLane, multiPosition: positionsOf(component) > 1 || far.position > 1,
       supply: supply && `${supply.type} · ${supply.voltageV ?? 'unknown'} V · ${supply.currentA ?? 'unknown'} A`,
       rackFace: kind === 'Device' && component ? componentRackFace(deviceMountedFace(record as Device, this.inventory), componentChassisFace(record as Device, this.inventory, far.componentID)) : undefined,
     };
     const reasons: string[] = [];
     if (!component) reasons.push(`The peer does not record component "${far.componentID}".`);
     else if (far.position > positionsOf(component)) reasons.push(`The Cable names position ${far.position}; the peer component records ${positionsOf(component)}.`);
-    const claims = this.terminationsAt(kind, name, far.componentID, far.position);
+    const claims = this.terminationsAt(kind, name, far.componentID, far.position).filter(claim => sameCableEnd(claim.mine, far));
     if (claims.length > 1) reasons.push(`The peer port is named by ${claims.length} Cable lanes: ${[...new Set(claims.map(claim => cableName(cableRef(claim.cable, claim.laneID))))].join(', ')}.`);
     return { peer, reasons, device: kind === 'Device' ? record as Device : undefined };
   }
@@ -259,6 +269,8 @@ class Join {
       const via = { componentID: mapped.componentID, componentName: current.spec.components?.find(item => item.id === mapped.componentID)?.name, position: mapped.position };
       const onward = this.terminationsAt('Device', current.metadata.name, mapped.componentID, mapped.position);
       if (!onward.length) { hops.push({ via, state: 'none', reasons: [] }); break; }
+      // Distinct breakout lanes fan out past this position; the trace stops there.
+      if (onward.length > 1 && onward.every((one, index) => onward.every((other, at) => at === index || !sameCableEnd(one.mine, other.mine)))) break;
       if (onward.length > 1) { hops.push({ via, state: 'conflict', reasons: [`${onward.length} Cable lanes name this position: ${[...new Set(onward.map(item => item.cable.metadata.name))].join(', ')}.`] }); break; }
       const next = this.peer(onward[0].far);
       hops.push({ via, state: next.peer.access !== 'readable' ? 'unavailable' : next.reasons.length ? 'conflict' : 'cabled', cable: cableRef(onward[0].cable, onward[0].laneID), peer: next.peer, reasons: next.reasons });
@@ -304,7 +316,7 @@ export function deviceConnections(device: Device, inventory: Inventory): DeviceC
     const state: LinkState = localReasons.length || claims > 1 ? 'conflict' : unavailable ? 'unavailable' : resolved.reasons.length ? 'conflict' : 'cabled';
     const trace = state === 'cabled' ? join.trace(resolved.device, termination.far, new Set([`${device.metadata.name}/${base.componentID}/${base.position}`])) : [];
     const checks = oppositeFaceCheck(base.rackFace, resolved.peer.rackFace);
-    return { ...base, key: `${base.componentID}/${base.position}/${termination.cable.metadata.name}/${termination.laneID}/${index}`, state, cable: cableRef(termination.cable, termination.laneID), peer: resolved.peer, trace, reasons, checks };
+    return { ...base, breakoutLane: termination.mine.breakoutLane, key: `${base.componentID}/${base.position}/${termination.cable.metadata.name}/${termination.laneID}/${index}`, state, cable: cableRef(termination.cable, termination.laneID), peer: resolved.peer, trace, reasons, checks };
   };
 
   for (const component of components) {
@@ -316,7 +328,7 @@ export function deviceConnections(device: Device, inventory: Inventory): DeviceC
         if (!UNCABLED_TYPES.has(component.type)) links.push({ ...base, key: `${component.id}/${position}`, state: 'none', trace: [], reasons: [], checks: [] });
         continue;
       }
-      claims.forEach((claim, index) => links.push(linkFor(base, claim, claims.length, [], index)));
+      claims.forEach((claim, index) => links.push(linkFor(base, claim, overlapping(claims, claim), [], index)));
     }
   }
 
@@ -389,7 +401,7 @@ export function feedConnections(feed: PhysicalRecord, inventory: Inventory): Dev
     const resolved = join.peer(claim.far);
     const reasons = [...local, ...(claims > 1 ? [`${claims} Cable lanes name this position.`] : []), ...resolved.reasons];
     const state: LinkState = local.length || claims > 1 ? 'conflict' : resolved.peer.access !== 'readable' ? 'unavailable' : resolved.reasons.length ? 'conflict' : 'cabled';
-    links.push({ ...base, key: `${base.componentID}/${base.position}/${claim.cable.metadata.name}/${claim.laneID}/${index}`, state, cable: cableRef(claim.cable, claim.laneID), peer: resolved.peer, trace: [], reasons, checks: [] });
+    links.push({ ...base, breakoutLane: claim.mine.breakoutLane, key: `${base.componentID}/${base.position}/${claim.cable.metadata.name}/${claim.laneID}/${index}`, state, cable: cableRef(claim.cable, claim.laneID), peer: resolved.peer, trace: [], reasons, checks: [] });
   };
   for (const component of terminations) {
     const positions = positionsOf(component);
@@ -397,7 +409,7 @@ export function feedConnections(feed: PhysicalRecord, inventory: Inventory): Dev
       const base = { group: groupOf[component.type] ?? 'power', componentID: component.id, component, position, positions };
       const claims = join.terminationsAt('PowerFeed', feed.metadata.name, component.id, position);
       if (!claims.length) links.push({ ...base, key: `${component.id}/${position}`, state: 'none', trace: [], reasons: [], checks: [] });
-      claims.forEach((claim, index) => add(base, claim, claims.length, [], index));
+      claims.forEach((claim, index) => add(base, claim, overlapping(claims, claim), [], index));
     }
   }
   join.terminationsFor('PowerFeed', feed.metadata.name)
@@ -439,9 +451,9 @@ export function stateCounts(links: ConnectionLink[]) {
   return counts;
 }
 
-export function localLabel(link: Pick<ConnectionLink, 'component' | 'template' | 'componentID' | 'position' | 'positions'>) {
+export function localLabel(link: Pick<ConnectionLink, 'component' | 'template' | 'componentID' | 'position' | 'positions' | 'breakoutLane'>) {
   const name = link.component?.name ?? link.template?.name ?? link.componentID;
-  return link.positions > 1 || link.position > 1 ? `${name} · position ${link.position}` : name;
+  return `${link.positions > 1 || link.position > 1 ? `${name} · position ${link.position}` : name}${laneSuffix(link)}`;
 }
 
 /** The peer record's name in words. Never a generated resource name; nothing at all for a denied peer. */
@@ -467,8 +479,8 @@ export function peerLabel(peer: PeerEnd | undefined, name?: string) {
   if (peer.access === 'denied') return peerName(peer);
   const port = peer.componentName ?? peer.componentID;
   const position = peer.multiPosition ? ` · position ${peer.position}` : '';
-  if (peer.access === 'missing') return `${name ?? peerName(peer)} · ${peer.componentID}${position} (record not found)`;
-  return `${name ?? peerName(peer)} · ${port}${position}`;
+  if (peer.access === 'missing') return `${name ?? peerName(peer)} · ${peer.componentID}${position}${laneSuffix(peer)} (record not found)`;
+  return `${name ?? peerName(peer)} · ${port}${position}${laneSuffix(peer)}`;
 }
 
 /** A short, stable suffix from a resource name, to tell two same-named records apart. */
@@ -599,6 +611,17 @@ export function portLayout(links: ConnectionLink[], faceOf: (tile: PortTile) => 
 // unknown one. There is no verified state to rise to.
 const TILE_ORDER: LinkState[] = ['conflict', 'unavailable', 'cabled', 'none', 'catalog'];
 
+/** The most urgent of several states, in the order a tile ranks its lanes. */
+export function urgentState(states: LinkState[]): LinkState {
+  return TILE_ORDER.find(state => states.includes(state)) ?? 'none';
+}
+
+/** True when two cabled links on one position occupy the same breakout lane, or one occupies the whole position. */
+function collides(links: ConnectionLink[]) {
+  const cabled = links.filter(link => link.cable);
+  return cabled.some((one, index) => cabled.some((other, at) => at > index && lanesOverlap(one.breakoutLane, other.breakoutLane)));
+}
+
 /** One tile per component, in the order the links list them. */
 export function portTiles(links: ConnectionLink[]): PortTile[] {
   const tiles = new Map<string, PortTile>();
@@ -620,8 +643,10 @@ export function portTiles(links: ConnectionLink[]): PortTile[] {
   }
   for (const tile of tiles.values()) {
     tile.lanes.sort((a, b) => a.position - b.position);
-    for (const lane of tile.lanes) lane.state = lane.links.length > 1 ? 'conflict' : lane.links[0].state;
-    tile.state = TILE_ORDER.find(state => tile.lanes.some(lane => lane.state === state)) ?? 'none';
+    // Links on one position share owner, component and position, so two
+    // collide exactly when their breakout lanes overlap (sameCableEnd).
+    for (const lane of tile.lanes) lane.state = collides(lane.links) ? 'conflict' : urgentState(lane.links.map(link => link.state));
+    tile.state = urgentState(tile.lanes.map(lane => lane.state));
   }
   return [...tiles.values()];
 }

@@ -196,6 +196,13 @@ func LocateBootNIC(ctx context.Context, reader client.Reader, device *inventory.
 			for _, ends := range [][2]inventory.CableEndpoint{{lane.A, lane.B}, {lane.B, lane.A}} {
 				here, there := ends[0], ends[1]
 				if here.DeviceRef != nil && here.DeviceRef.Name == device.Name && here.ComponentID == iface && there.DeviceRef != nil && there.ComponentID != "" {
+					// A breakout lane is a strand, not an interface: which
+					// interface carries it is the switch's configuration, which
+					// inventory does not record. Naming the cage would attach
+					// every strand.
+					if there.BreakoutLane != nil {
+						return AttachmentPoint{}, fmt.Errorf("%w: %q lands on breakout lane %d of %s %s", ErrAttachmentUnknown, iface, *there.BreakoutLane, there.DeviceRef.Name, there.ComponentID)
+					}
 					found = append(found, AttachmentPoint{MACAddress: normalized, Switch: there.DeviceRef.Name, Port: there.ComponentID})
 				}
 			}
