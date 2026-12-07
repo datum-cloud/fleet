@@ -16,11 +16,14 @@ the endpoint behaves around them.
 
 ## Starting
 
-| Flag | Default | Meaning |
-|---|---|---|
-| `-installer-dir` | `/boot/installer` | Holds `vmlinuz`, `installer.cpio.gz` and `SHA256SUMS` |
-| `-installer-digest` | empty | Optional assertion: `sha256:` and the SHA-256 of `SHA256SUMS`. The endpoint derives the digest from the file and refuses to start when this names another |
-| `-max-windows` | 4 | Windows open at once, 1 to 64 |
+| Flag | Variable | Default | Meaning |
+|---|---|---|---|
+| `-installer-dir` | `FLEET_BOOT_INSTALLER_DIR` | `/boot/installer` | Holds `vmlinuz`, `installer.cpio.gz` and `SHA256SUMS` |
+| `-installer-digest` | `FLEET_BOOT_INSTALLER_DIGEST` | empty | Optional assertion: `sha256:` and the SHA-256 of `SHA256SUMS`. The endpoint derives the digest from the file and refuses to start when this names another |
+| `-max-windows` | `FLEET_BOOT_MAX_WINDOWS` | 4 | Windows open at once, 1 to 64 |
+
+Each variable is its flag's default: empty or unset changes nothing, and a
+flag on the command line wins.
 
 Installs are off when the default `-installer-dir` is absent, or when the
 flag is empty. Otherwise the endpoint refuses to start unless:

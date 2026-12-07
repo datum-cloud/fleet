@@ -18,8 +18,9 @@
 # three exist. The environment also owns everything that exposes or guards
 # the endpoint: the load balancer in front of port boot, which must keep the
 # client address, the NetworkPolicy, the certificate's issuer, a
-# PodDisruptionBudget, node placement, and any change to the replica count
-# or to -max-windows. The endpoint keeps its windows in memory, so one
+# PodDisruptionBudget, node placement, and any change to the replica count.
+# It changes a setting, such as the window limit, by patching the value of
+# its FLEET_BOOT_ variable on the container, never by adding an argument. The endpoint keeps its windows in memory, so one
 # replica serves an address: a second would answer for windows it never
 # opened.
 apiVersion: apps/v1
@@ -54,15 +55,39 @@ spec:
         - name: fleet-boot-https
           image: ghcr.io/datum-cloud/fleet-boot-https:latest
           imagePullPolicy: IfNotPresent
-          # The image's entrypoint is fleet-boot-https.
-          args:
-            - -boot-address=$(FLEET_BOOT_ADDRESS)
+          # The image's entrypoint is fleet-boot-https, and it takes no
+          # argument here. The endpoint reads each variable below as the
+          # default of one flag, so an environment changes a setting with a
+          # patch that names the variable. Every value but the address is
+          # the endpoint's own default; an empty one is the same as unset.
           env:
+            # -boot-address
             - name: FLEET_BOOT_ADDRESS
               valueFrom:
                 configMapKeyRef:
                   name: fleet-boot-https
                   key: boot-address
+            # -max-windows: installs and burn-ins open at once, 1 to 64.
+            - name: FLEET_BOOT_MAX_WINDOWS
+              value: "4"
+            # -installer-dir and -burnin-dir. Naming both makes an image
+            # without an installer or a burn-in image refuse to start,
+            # where it would otherwise start Ready and serve only the
+            # loader.
+            - name: FLEET_BOOT_INSTALLER_DIR
+              value: /boot/installer
+            - name: FLEET_BOOT_BURNIN_DIR
+              value: /boot/burnin
+            # -loader-digest, -installer-digest and -burnin-digest:
+            # optional assertions, each sha256:<hex>. The endpoint derives
+            # the digests from what it serves and refuses to start when an
+            # assertion names another.
+            - name: FLEET_BOOT_LOADER_DIGEST
+              value: ""
+            - name: FLEET_BOOT_INSTALLER_DIGEST
+              value: ""
+            - name: FLEET_BOOT_BURNIN_DIGEST
+              value: ""
           ports:
             - name: boot
               containerPort: 8443

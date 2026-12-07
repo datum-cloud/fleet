@@ -22,8 +22,10 @@ assert context["runAsNonRoot"] is True and context["runAsUser"] == context["runA
 endpoint = pod["containers"][0]
 assert endpoint["image"].startswith("ghcr.io/datum-cloud/fleet-boot-https:"), endpoint["image"]
 assert "command" not in endpoint, "the image entrypoint is the endpoint binary"
-assert endpoint["args"] == ["-boot-address=$(FLEET_BOOT_ADDRESS)"], "the endpoint is told its address and no digest: %s" % endpoint["args"]
-assert endpoint["env"] == [{"name": "FLEET_BOOT_ADDRESS", "valueFrom": {"configMapKeyRef": {"name": "fleet-boot-https", "key": "boot-address"}}}], endpoint["env"]
+assert "args" not in endpoint, "every setting is a variable an environment patches by name, so the endpoint takes no argument: %s" % endpoint.get("args")
+assert endpoint["env"][0] == {"name": "FLEET_BOOT_ADDRESS", "valueFrom": {"configMapKeyRef": {"name": "fleet-boot-https", "key": "boot-address"}}}, endpoint["env"][0]
+settings = [(e["name"], e.get("value", "")) for e in endpoint["env"][1:]]
+assert settings == [("FLEET_BOOT_MAX_WINDOWS", "4"), ("FLEET_BOOT_INSTALLER_DIR", "/boot/installer"), ("FLEET_BOOT_BURNIN_DIR", "/boot/burnin"), ("FLEET_BOOT_LOADER_DIGEST", ""), ("FLEET_BOOT_INSTALLER_DIGEST", ""), ("FLEET_BOOT_BURNIN_DIGEST", "")], "the endpoint must find both images, is told no digest, and every setting is stated at its default: %s" % settings
 rendered = yaml.safe_dump(docs)
 assert not re.search(r"sha256:[0-9a-f]{64}", rendered), "the committed bundle pins no digest: the publish run stamps the image"
 assert not re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b", rendered), "the bundle names no address"

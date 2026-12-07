@@ -29,6 +29,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -61,10 +62,36 @@ type config struct {
 	installerDirSet, burnInDirSet                                                           bool
 	maxWindows                                                                              int
 	healthEvery                                                                             time.Duration
+	// fromEnv names, per flag, the environment variable its value came from.
+	fromEnv map[string]string
 }
 
-func parseFlags(args []string) (config, error) {
-	var c config
+// envSettings are the settings an environment sets by name: each variable
+// is its flag's default. An unset or empty variable leaves the flag's own
+// default, and a flag on the command line wins over its variable.
+var envSettings = []struct{ flag, env string }{
+	{"boot-address", "FLEET_BOOT_ADDRESS"},
+	{"max-windows", "FLEET_BOOT_MAX_WINDOWS"},
+	{"installer-dir", "FLEET_BOOT_INSTALLER_DIR"},
+	{"burnin-dir", "FLEET_BOOT_BURNIN_DIR"},
+	{"loader-digest", "FLEET_BOOT_LOADER_DIGEST"},
+	{"installer-digest", "FLEET_BOOT_INSTALLER_DIGEST"},
+	{"burnin-digest", "FLEET_BOOT_BURNIN_DIGEST"},
+}
+
+var sha256Digest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// setting is how an error names a setting: its variable when the value
+// came from the environment, and its flag otherwise.
+func (c config) setting(name string) string {
+	if env, ok := c.fromEnv[name]; ok {
+		return env
+	}
+	return "-" + name
+}
+
+func parseFlags(args []string, getenv func(string) string) (config, error) {
+	c := config{fromEnv: map[string]string{}}
 	fs := flag.NewFlagSet("fleet-boot-https", flag.ContinueOnError)
 	fs.StringVar(&c.loader, "loader", "/boot/ipxe.efi", "the loader file")
 	fs.StringVar(&c.digest, "loader-digest", "", "asserts the loader's digest, sha256:<hex>: the endpoint refuses to start on another")
@@ -93,19 +120,35 @@ func parseFlags(args []string) (config, error) {
 	if fs.NArg() != 0 {
 		return c, errors.New("unexpected arguments")
 	}
-	fs.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "installer-dir":
-			c.installerDirSet = true
-		case "burnin-dir":
-			c.burnInDirSet = true
+	explicit := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	for _, setting := range envSettings {
+		value := getenv(setting.env)
+		if explicit[setting.flag] || value == "" {
+			continue
 		}
-	})
+		if err := fs.Set(setting.flag, value); err != nil {
+			return c, fmt.Errorf("%s must be a whole number, not %q", setting.env, value)
+		}
+		c.fromEnv[setting.flag] = setting.env
+	}
+	// A directory named by a flag or a variable must hold its image.
+	_, installerFromEnv := c.fromEnv["installer-dir"]
+	_, burnInFromEnv := c.fromEnv["burnin-dir"]
+	c.installerDirSet, c.burnInDirSet = explicit["installer-dir"] || installerFromEnv, explicit["burnin-dir"] || burnInFromEnv
+	if c.maxWindows < 1 || c.maxWindows > httpsboot.MaxWindowsLimit {
+		return c, fmt.Errorf("%s must be 1 to %d", c.setting("max-windows"), httpsboot.MaxWindowsLimit)
+	}
+	for name, digest := range map[string]string{"loader-digest": c.digest, "installer-digest": c.installerDigest, "burnin-digest": c.burnInDigest} {
+		if digest != "" && !sha256Digest.MatchString(digest) {
+			return c, errors.New(c.setting(name) + " must be sha256:<64 lowercase hex>")
+		}
+	}
 	return c, nil
 }
 
 func run(args []string, stdout io.Writer) error {
-	c, err := parseFlags(args)
+	c, err := parseFlags(args, os.Getenv)
 	if err != nil {
 		return err
 	}
@@ -117,7 +160,7 @@ func run(args []string, stdout io.Writer) error {
 	}
 	address, err := netip.ParseAddr(c.address)
 	if err != nil || !address.Is4() {
-		return errors.New("-boot-address must be an IPv4 address")
+		return errors.New(c.setting("boot-address") + " must be an IPv4 address")
 	}
 	content, err := readContent(c)
 	if err != nil {
@@ -139,7 +182,7 @@ func run(args []string, stdout io.Writer) error {
 		options = append(options, httpsboot.WithInstalls(httpsboot.InstallOptions{BootAddress: address, RootPEM: root, Installer: installer, BurnIn: burnIn, MaxWindows: c.maxWindows,
 			Event: func(event map[string]string) { encoder.Encode(event) }}))
 	case c.maxWindows != httpsboot.DefaultMaxWindows:
-		return errors.New("-max-windows needs an installer")
+		return errors.New(c.setting("max-windows") + " needs an installer")
 	}
 	server, err := httpsboot.NewServer(loader, loaderDigest, nil, func(d httpsboot.Delivery) { encoder.Encode(d) }, options...)
 	if err != nil {
@@ -228,12 +271,12 @@ func readContent(c config) (content, error) {
 	}
 	served := content{loader: loader, loaderDigest: httpsboot.Digest(loader)}
 	if c.digest != "" && c.digest != served.loaderDigest {
-		return content{}, errors.New("the loader does not have the digest -loader-digest asserts")
+		return content{}, errors.New("the loader does not have the digest " + c.setting("loader-digest") + " asserts")
 	}
-	if served.installer, err = loadImage("installer", c.installerDir, c.installerDigest, c.installerDirSet, httpsboot.LoadInstaller); err != nil {
+	if served.installer, err = loadImage(c, "installer", c.installerDir, c.installerDigest, c.installerDirSet, httpsboot.LoadInstaller); err != nil {
 		return content{}, err
 	}
-	if served.burnIn, err = loadImage("burnin", c.burnInDir, c.burnInDigest, c.burnInDirSet, httpsboot.LoadBurnIn); err != nil {
+	if served.burnIn, err = loadImage(c, "burnin", c.burnInDir, c.burnInDigest, c.burnInDirSet, httpsboot.LoadBurnIn); err != nil {
 		return content{}, err
 	}
 	if served.burnIn != nil && served.installer == nil {
@@ -246,10 +289,10 @@ func readContent(c config) (content, error) {
 // nil when the endpoint does not serve it: dir is empty, or it is the
 // default, was not named and does not exist. A directory that was named, or
 // whose digest is asserted, must hold the image.
-func loadImage(name, dir, assert string, named bool, load func(dir, wantDigest string) (*httpsboot.Installer, error)) (*httpsboot.Installer, error) {
+func loadImage(c config, name, dir, assert string, named bool, load func(dir, wantDigest string) (*httpsboot.Installer, error)) (*httpsboot.Installer, error) {
 	if dir == "" {
 		if assert != "" {
-			return nil, errors.New("-" + name + "-digest needs -" + name + "-dir")
+			return nil, errors.New(c.setting(name+"-digest") + " needs " + c.setting(name+"-dir"))
 		}
 		return nil, nil
 	}
