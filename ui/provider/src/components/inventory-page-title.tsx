@@ -28,7 +28,7 @@ export function inventoryReturnSearch(search: string, kind: string) {
 // Detail and task pages follow staff-portal's EntityHeader: a back link to the
 // category list (keeping its filters), then an icon tile, the record name as the
 // page heading, a muted subtitle, and actions on the right. There is no
-// breadcrumb: the Bare Metal tabs and the back link say where the reader is.
+// breadcrumb: the host rail and the back link say where the reader is.
 export function InventoryPageTitle({ title, description, actions, directory, category, focusTitle = false }: { title: string; description?: ReactNode; actions?: ReactNode; directory?: string; category?: { kind: string; title: string; icon?: ComponentType<{ size?: number; 'aria-hidden'?: boolean | 'true' }> }; focusTitle?: boolean }) {
   const { pathname } = useLocation();
   const base = inventoryDirectoryPath(pathname, category?.kind);

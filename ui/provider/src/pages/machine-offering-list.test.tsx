@@ -120,10 +120,11 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('MachineOfferingList', () => {
-  it('names Offerings on the setup menu, without a count', () => {
+  it('heads the page "Offerings", with its create action beside it and no plugin tabs', () => {
     renderPage();
-    expect(screen.getByTestId('fleet-plugin-more')).toHaveTextContent(/^Offerings$/);
-    expect(screen.getByTestId('fleet-plugin-more')).toHaveAttribute('data-active', 'true');
+    const heading = screen.getByRole('heading', { level: 1, name: 'Offerings' });
+    expect(within(heading.closest('.fleet-page-head') as HTMLElement).getByRole('button', { name: /offering/i })).toBeInTheDocument();
+    expect(screen.queryByTestId('fleet-plugin-more')).toBeNull();
   });
 
   it('shows the restricted state on a 403', () => {

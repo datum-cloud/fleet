@@ -86,8 +86,6 @@ export const PAGES: CapturePage[] = [
   { name: 'offering-list', path: '/plugins/metal-datumapis-com/offerings', ready: '[data-testid="fleet-plugin-assignment-table"] table' },
   // A reserved-only offering's marker, opened: what it means and who holds it through reservations.
   { name: 'offering-reserved-only', path: '/plugins/metal-datumapis-com/offerings', ready: '[data-testid="fleet-plugin-offering-reserved-only"]', click: '[data-testid="fleet-plugin-offering-reserved-only"]', viewports: ['desktop-light', 'phone'] },
-  // The setup pages behind one menu at the end of the tab row.
-  { name: 'setup-menu', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: '[data-testid="fleet-plugin-more"]', viewports: ['desktop-light', 'phone'] },
   { name: 'rack-elevation', path: record('Rack', 'example-rack-a01'), ready: '.inventory-rack-layout' },
   { name: 'rack-overlap', path: record('Rack', 'example-rack-a02'), ready: '.inventory-rack-layout' },
   { name: 'rack-page-elevation', path: record('Rack', 'example-rack-a01'), ready: '.inventory-rack-stage' },

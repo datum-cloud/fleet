@@ -520,28 +520,11 @@
 .inventory-dense-table tr[data-attention="unavailable"] > td:first-child { box-shadow:inset 3px 0 var(--warning,#d97706); }
 .inventory-dense-table td[data-single] { color:var(--warning,#b45309); font-weight:500; }
 
-/* Capacity, Profiles and Offerings: one tab row for every Bare Metal tab, one-line rows, and a state word coloured only when it needs attention. */
-.fleet-tab-row { display:flex; flex-wrap:wrap; align-items:flex-end; justify-content:space-between; gap:8px; min-height:40px; border-bottom:1px solid var(--border); }
-.fleet-tab-row > :first-child { min-width:0; max-width:100%; overflow-x:auto; }
-@media (max-width:480px) { .fleet-tab-row [role="tablist"] { gap:16px; } }
-/* The tabs and the setup menu's trigger, which reads like a line tab and is marked like the active one
-   while a setup page is open. The host ships only the utilities it uses itself, so its states are plain CSS. */
-.fleet-tab-nav { display:flex; align-items:stretch; gap:28px; }
-@media (max-width:480px) { .fleet-tab-nav { gap:16px; } }
-.fleet-more-trigger { position:relative; display:inline-flex; align-items:center; gap:4px; min-height:36px; padding:0; border:0; background:none; white-space:nowrap; cursor:pointer; }
-/* Type set from the same tokens as the host's line tab (text-sm, font-normal, text-foreground), never a fixed size,
-   so it matches the tabs wherever the host sizes them; scoped to the tab nav so a host button rule cannot outrank it. */
-.fleet-tab-nav .fleet-more-trigger { font-family:inherit; font-style:normal; font-size:var(--text-sm,0.875rem); line-height:var(--text-sm--line-height,calc(1.25 / 0.875)); font-weight:var(--font-weight-normal,400); letter-spacing:inherit; text-transform:none; color:var(--color-foreground,var(--foreground)); }
-.fleet-tab-nav .fleet-more-trigger:hover,.fleet-tab-nav .fleet-more-trigger[data-state="open"] { color:var(--color-primary,var(--primary)); }
-.fleet-tab-nav .fleet-more-trigger[data-active="true"] { color:var(--color-primary,var(--primary)); font-weight:var(--font-weight-medium,500); }
-.fleet-more-trigger[data-active="true"]::after { content:""; position:absolute; left:0; right:0; bottom:0; height:2px; background:var(--primary); }
-/* Inset: the tab nav scrolls sideways (overflow-x), which would clip an outline drawn outside the trigger. */
-.fleet-more-trigger:focus-visible { outline:2px solid var(--ring); outline-offset:-2px; border-radius:2px; }
-.fleet-more-trigger > svg { flex:none; color:var(--muted-foreground); }
-.fleet-more-item { min-height:36px; cursor:pointer; }
-.fleet-more-item[aria-current="page"] { font-weight:500; }
-@media (pointer:coarse), (max-width:640px) { .fleet-tab-nav [role="tab"],.fleet-more-trigger,.fleet-more-item { min-height:44px; } }
-.fleet-tab-actions { display:flex; align-items:center; gap:8px; margin-left:auto; padding-bottom:4px; }
+/* Servers, Machines, Profiles and Offerings: the page heading with its action at the right end of the same row
+   (the host's left rail is the navigation), one-line rows, and a state word coloured only when it needs attention. */
+.fleet-page-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; min-height:40px; }
+.fleet-page-head h1 { margin:0; font-size:20px; font-weight:600; }
+.fleet-page-actions { display:flex; align-items:center; gap:8px; margin-left:auto; }
 .fleet-table td,.fleet-table th { white-space:nowrap; }
 .fleet-state[data-attention="conflict"] { color:var(--destructive); font-weight:500; }
 .fleet-state[data-attention="unavailable"] { color:var(--warning,#b45309); font-weight:500; }
@@ -774,8 +757,6 @@
    these rules set it. */
 .fleet-table,.fleet-machines-dense { overflow:hidden; background:var(--card); }
 .fleet-table [data-slot="table-container"],.fleet-machines-dense [data-slot="table-container"],.inventory-list-table [data-slot="table-container"] { overflow-x:auto; overscroll-behavior-x:contain; }
-.fleet-tab-row > :first-child { overflow:hidden; }
-.fleet-tab-row [role="tablist"] { max-width:100%; overflow-x:auto; overscroll-behavior-x:contain; }
 .fleet-table th:first-child,.fleet-table td:first-child,.fleet-machines-dense th:first-child,.fleet-machines-dense td:first-child,
 .fleet-inventory .inventory-list-table th:first-child,.fleet-inventory .inventory-list-table td:first-child { position:sticky; left:0; z-index:1; background:var(--card); }
 /* The Devices list's header cells are sticky to the top with their own colour; the name header keeps both. */

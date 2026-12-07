@@ -102,7 +102,7 @@ export default function CapacityList() {
   const filtered = FILTER_KEYS.some((key) => params.get(key)) || !!namespace;
 
   return (
-    <FleetPage heading testId="fleet-plugin-capacity-list" actions={<CreateCapacityDialog onRegistered={() => { show('Registered. The server is not for sale until allocation is enabled.'); void refetch(); }} />}>
+    <FleetPage title="Servers" testId="fleet-plugin-capacity-list" actions={<CreateCapacityDialog onRegistered={() => { show('Registered. The server is not for sale until allocation is enabled.'); void refetch(); }} />}>
       {isLoading && <LoadingState />}
 
       {!isLoading && error && (
@@ -116,7 +116,7 @@ export default function CapacityList() {
       <ResultNote result={result} onDismiss={clearResult} />
 
       {isEmpty && (
-        // One line; Register server, at the end of the tab row above, is the action.
+        // One line; Register server, beside the heading above, is the action.
         <p className="fleet-empty-line" data-testid="fleet-plugin-capacity-empty">{namespace ? 'No servers in this pool' : 'No servers registered yet'}</p>
       )}
 

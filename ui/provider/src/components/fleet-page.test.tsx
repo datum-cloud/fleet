@@ -1,82 +1,33 @@
 import { FleetPage } from './fleet-page';
-import { fireEvent, render, screen, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { describe, expect, it } from 'vitest';
 
-const fetcher = vi.fn<typeof fetch>();
-afterEach(() => { fetcher.mockReset(); vi.unstubAllGlobals(); });
-
-const BASE = '/plugins/metal-datumapis-com';
-const SETUP = [['Profiles', 'profiles'], ['Offerings', 'offerings'], ['Inventory', 'inventory'], ['Catalog', 'catalog']] as const;
-
-// Every plugin route renders a page that names itself, so a link followed shows where it went.
-function renderAt(path: string) {
-  vi.stubGlobal('fetch', fetcher);
-  const page = (name: string) => <FleetPage testId={name}><p>{name} page</p></FleetPage>;
-  return render(
-    <MemoryRouter initialEntries={[path]}>
-      <Routes>
-        <Route path="/plugins/:slug" element={page('Servers')} />
-        <Route path="/plugins/:slug/machines" element={page('Machines')} />
-        {SETUP.map(([name, route]) => <Route key={route} path={`/plugins/:slug/${route}`} element={page(name)} />)}
-      </Routes>
-    </MemoryRouter>
-  );
-}
-
-const openMore = () => {
-  const trigger = screen.getByTestId('fleet-plugin-more');
-  fireEvent.keyDown(trigger, { key: 'Enter' });
-  return screen.getByRole('menu');
-};
-
-describe('FleetPage tabs', () => {
-  it('shows two tabs, Servers and Machines, without counts, and one More menu', () => {
-    renderAt(BASE);
-    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Servers', 'Machines']);
-    expect(screen.getByRole('tab', { name: 'Servers' })).toHaveAttribute('data-state', 'active');
-    expect(screen.getByRole('tab', { name: 'Servers' }).closest('a')).toHaveAttribute('href', BASE);
-    expect(screen.getByRole('tab', { name: 'Machines' }).closest('a')).toHaveAttribute('href', `${BASE}/machines`);
-    expect(screen.getByTestId('fleet-plugin-more')).toHaveTextContent(/^More$/);
-    expect(screen.getByTestId('fleet-plugin-more')).toHaveAccessibleName('More');
-    expect(screen.getByTestId('fleet-plugin-more')).not.toHaveAttribute('data-active');
-    expect(document.querySelector('.fleet-tab-count')).toBeNull();
-    expect(fetcher).not.toHaveBeenCalled();
+// The host's left rail is the plugin's navigation, so the page frame draws a
+// heading and the page's action, never tabs or a menu of other pages.
+describe('FleetPage', () => {
+  it('heads the page with its title, the action at the right end of the same row', () => {
+    render(<MemoryRouter><FleetPage title="Servers" testId="servers" actions={<span>Register server</span>}><p>body</p></FleetPage></MemoryRouter>);
+    const heading = screen.getByRole('heading', { level: 1, name: 'Servers' });
+    expect(heading).toBeVisible();
+    expect(heading).not.toHaveClass('sr-only');
+    const row = heading.closest('.fleet-page-head') as HTMLElement;
+    expect(row.querySelector('.fleet-page-actions')).toHaveTextContent('Register server');
   });
 
-  it('marks Machines active on the Machines page', () => {
-    renderAt(`${BASE}/machines?project=example-project-alpha`);
-    expect(screen.getByRole('tab', { name: 'Machines' })).toHaveAttribute('data-state', 'active');
-    expect(screen.getByRole('tab', { name: 'Servers' })).toHaveAttribute('data-state', 'inactive');
+  it('draws no tabs, no menu of other pages, and no links', () => {
+    render(<MemoryRouter><FleetPage title="Machines" testId="machines"><p>body</p></FleetPage></MemoryRouter>);
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.queryByRole('tab')).toBeNull();
+    expect(screen.queryByRole('navigation')).toBeNull();
+    expect(screen.queryByRole('button', { name: /More/ })).toBeNull();
+    expect(screen.queryByTestId('fleet-plugin-more')).toBeNull();
+    expect(screen.queryAllByRole('link')).toHaveLength(0);
   });
 
-  it.each(SETUP)('reaches %s from the More menu', (name, route) => {
-    renderAt(BASE);
-    const menu = openMore();
-    expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(SETUP.map(([label]) => label));
-    const item = within(menu).getByRole('menuitem', { name });
-    expect(item).toHaveAttribute('href', `${BASE}/${route}`);
-    fireEvent.click(item);
-    expect(screen.getByText(`${name} page`)).toBeInTheDocument();
-  });
-
-  it.each(SETUP)('opens %s by deep link, named on the menu trigger, with no tab active', (name, route) => {
-    renderAt(`${BASE}/${route}?kind=Device`);
-    expect(screen.getByText(`${name} page`)).toBeInTheDocument();
-    const trigger = screen.getByTestId('fleet-plugin-more');
-    expect(trigger).toHaveTextContent(new RegExp(`^${name}$`));
-    // Named as the menu it opens, with the page open now.
-    expect(trigger).toHaveAccessibleName(`More: ${name}`);
-    expect(trigger).toHaveAttribute('data-active', 'true');
-    for (const tab of screen.getAllByRole('tab')) expect(tab).toHaveAttribute('data-state', 'inactive');
-    expect(within(openMore()).getByRole('menuitem', { name })).toHaveAttribute('aria-current', 'page');
-  });
-
-  it('titles a page with no heading of its own, and leaves Inventory to title itself', () => {
-    const { unmount } = render(<MemoryRouter initialEntries={[BASE]}><Routes><Route path="/plugins/:slug" element={<FleetPage heading testId="servers"><p /></FleetPage>} /></Routes></MemoryRouter>);
-    expect(screen.getByRole('heading', { level: 1, name: 'Bare Metal' })).toBeInTheDocument();
-    unmount();
-    renderAt(`${BASE}/inventory`);
-    expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
+  it('leaves a page with no title to head itself, as Inventory and Catalog do', () => {
+    render(<MemoryRouter><FleetPage testId="inventory"><h1 className="sr-only">Devices</h1></FleetPage></MemoryRouter>);
+    expect(screen.getAllByRole('heading', { level: 1 }).map(heading => heading.textContent)).toEqual(['Devices']);
+    expect(document.querySelector('.fleet-page-head')).toBeNull();
   });
 });

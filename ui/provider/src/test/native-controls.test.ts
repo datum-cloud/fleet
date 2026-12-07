@@ -15,7 +15,6 @@ const NATIVE = /<(select|input|textarea|button|table)\b/g;
 const ALLOWED: { file: string; within: string; element: string; reason: string }[] = [
   { file: 'components/device-faceplate.tsx', within: 'PortTileButton', element: 'button', reason: 'Port tiles are drawn faceplate tiles whose look is the drawing.' },
   { file: 'components/state-popover.tsx', within: 'StatePopover', element: 'button', reason: 'The state badge or word is itself the trigger; a styled Button would change how the state reads.' },
-  { file: 'components/fleet-page.tsx', within: 'SetupMenu', element: 'button', reason: 'The setup menu trigger sits in the tab row and reads as a line tab; a styled Button would read as a page action.' },
 ];
 
 async function components(directory: string): Promise<string[]> {

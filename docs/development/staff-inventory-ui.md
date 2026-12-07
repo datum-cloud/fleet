@@ -9,7 +9,7 @@ row directly on top of a compact sortable table, then the "rows per page ·
 | Page | Navigation | Categories |
 | --- | --- | --- |
 | Inventory | A category switcher (like staff-portal's `SectionSwitcher`): a datum-ui Popover of links grouped by Equipment, Locations and Installation plans | Devices, Cables, Power feeds · Operational sites, Facilities, Racks · Installation plans |
-| Catalog (its own Bare Metal tab) | A two-option pill toggle (like staff-portal's `ViewTabs`) | Manufacturers, Device types |
+| Catalog (its own page under Infrastructure in the Operations rail) | A two-option pill toggle (like staff-portal's `ViewTabs`) | Manufacturers, Device types |
 
 Manufacturers and Device types are reference descriptions and templates, not
 installed equipment or capacity, so they live on the Catalog page. A record
@@ -293,9 +293,11 @@ archives (these are source observations, not authenticated visual acceptance):
 
 - Details and task pages use a local composition of Datum Breadcrumb and
   PageTitle, with explicit accessible headings and stable action/status slots.
-  Directories use the route tabs and the toolbar instead.
-  Existing line-style Bare Metal tabs remain; the grouped-navigation follow-up
-  organizes the nine inventory categories without changing their contracts. No
+  Directories use the category switcher and the toolbar instead.
+  The plugin's own tab row is gone: its pages are proposed items nested
+  under Infrastructure in staff-portal's Operations rail (see [Infrastructure navigation](#infrastructure-navigation-in-the-operations-rail-plugin-side-implemented-host-side-proposed)).
+  The grouped-navigation follow-up organizes the nine inventory categories
+  without changing their contracts. No
   new global navigation or unsupported Activity/audit surface is added.
 - Facility/Rack creation and portal-owned Facility/Rack/Device/Cable display-name
   edits use controlled Datum Dialog. Reported-location correction is a separate
@@ -402,7 +404,7 @@ exports of Devices, Rack Detail and Cable Plant are retained locally under
 
 | Design pattern | Before this phase | Local implementation |
 | --- | --- | --- |
-| Compact heading, search/filter, dense bordered rows | Duplicate Bare Metal and inventory headings; six large kind tiles | Inherited portal tabs, compact category tabs and one section heading; real model/facility/medium filters |
+| Compact heading, search/filter, dense bordered rows | Duplicate Bare Metal and inventory headings; six large kind tiles | Host navigation, compact category navigation and one section heading; real model/facility/medium filters |
 | Location drill-down | Generic record/relationship directory | Facility racks and facility-only equipment; descriptive facility → rack → equipment links |
 | Front/rear elevation beside equipment | Placement text only | Recorded plan geometry beside equipment; separate unpositioned and non-unit mounts |
 | Device identity and components | Read-only generic details | Hardware registration with typed components; immutable identity preserved in details |
@@ -1120,7 +1122,7 @@ resource name ("Copper cable #295e"). A denied peer is never named or
 disambiguated. Full resource names appear only in each record's own footer. Type
 words ("Device", "Power", "NetworkPort") appear only in group headers.
 
-The same helpers name the Bare Metal tabs. `recordedName()` reads
+The same helpers name things on the Servers and Machines pages. `recordedName()` reads
 `spec.displayName` for inventory kinds and the `kubernetes.io/display-name`,
 then `kubernetes.io/description`, annotation for platform Projects and
 Organizations. A MachineCapacity carries no name of its own, so
@@ -1557,35 +1559,54 @@ and fails if any mock-only string appears in it. The real source is a
 whose PSUs both reach Feed A through one PDU: "Single feed (recorded)").
 `rack-elevation` shows every unit.
 
-## Bare Metal tabs: Servers and Machines, and the setup menu (implemented)
+## Infrastructure navigation in the Operations rail (plugin side implemented, host side proposed)
 
-Operators reserve servers for customer projects and look at customers'
-Machines, so the primary surface is two tabs, **Servers** (the plugin root)
-and **Machines**. Profiles, Offerings, Inventory and Catalog are setup pages
-behind one design-system menu at the end of the tab row. Its trigger reads
-"More", or the name of the setup page open now, marked like an active tab
-and announced as "More: <page>"; the menu marks that page as current. Every page keeps its own route, so links
-and deep links (`/offerings?offering=…`, `/inventory?kind=Device&record=…`)
-open it directly. No tab carries a count, so no page reads another page's
-lists for the tab row.
+> [!IMPORTANT]
+> The nested entries are proposed staff-portal behaviour, not implemented. The
+> plugin ships its side first. A host without `items` support strips the
+> field, shows only the one **Infrastructure** entry (which opens Servers),
+> and leaves the other pages reachable only by URL.
 
-Every page shares one header in `fleet-page.tsx`: the tab row comes first,
-with the page action (Register server, Create profile, Create offering) at its
-right end, so switching pages never moves the row. There is no page title or
-project subtitle; Servers, Machines, Profiles and Offerings carry a visually
-hidden "Bare Metal" heading, and Inventory pages title themselves below the
-tabs. The menu trigger's states (hover, open, active underline, an inset
-focus ring that the sideways-scrolling tab nav cannot clip) and its items
-(36px, the current page bold) are plain CSS in the plugin's own stylesheet
-(`.fleet-more-trigger`, `.fleet-more-item`), since the host lacks the
-utilities; `production-bundle.test.ts` pins them in each tabbed page's CSS,
-the create page included. The trigger's type is set from the tokens the
-host's line tab uses (`--text-sm` and `--text-sm--line-height`, normal
-weight, `--color-foreground`; medium weight and `--color-primary` while
-active), scoped under `.fleet-tab-nav` so a host button rule cannot outrank
-it. A fixed 14px matched the tabs in the standalone harness, where both
-compute to 14px/20px, but not wherever the host sizes `text-sm` otherwise,
-which is how the trigger read larger than the tabs on a phone.
+The plugin's `portal.nav/platform` entry is one item, **Infrastructure**, in
+the Operations menu and the Operations rail. There is no separate plugin rail:
+an earlier draft swapped the whole rail on the plugin's pages, which hid the
+other Operations entries. The entry declares flat `items` that staff-portal is
+to nest under Infrastructure as one level of children, making it a
+collapsible parent that is active and expanded on every plugin page:
+**Servers** (the plugin root), **Machines**, **Inventory**, **Catalog**,
+**Profiles** and **Offerings**. The breadcrumb reads
+`Operations / Infrastructure / <item>`. The contract (item fields, no `children`, host icon
+names, the longest matching path wins, and the root item is active only when
+no other item matches) is in the
+[plugin README](../../ui/provider/README.md#plugin-sub-navigation-proposed-host-behaviour);
+`plugin-exposes.test.ts` checks the manifest against it. Every page keeps its
+own route, so links and deep links (`/offerings?offering=…`,
+`/inventory?kind=Device&record=…`) open it directly, and no page reads
+another page's lists for the navigation.
+
+The plugin draws no tab row or More menu. `fleet-page.tsx` is the shared page
+frame: padding like the host's pages (`p-6`) and, for a page that passes a
+`title`, one heading row with the page's visible heading and its action at the
+right end:
+
+| Page | Heading | Action |
+| --- | --- | --- |
+| Servers | Servers | Register server |
+| Machines | Machines | Refresh (with "Not current" while a refresh has failed) |
+| Profiles | Profiles | Create profile |
+| Offerings | Offerings | Create offering |
+| Inventory, Catalog | Their own: a visually hidden heading named for the category, which the category switcher shows | Refresh and Create in the toolbar; Catalog's Manufacturers / Device types toggle |
+| Create task | Its own record header ("Create device", …) | Back to inventory |
+
+Inventory pages pass no title, so the frame does not double their heading. The
+row's styles (`.fleet-page-head`, `.fleet-page-actions`) are plain CSS in the
+plugin's stylesheet; `production-bundle.test.ts` checks that each exposed page
+ships them and ships no tab or menu styles.
+
+The standalone harness has no host rail. `src/preview-nav.tsx` draws the
+manifest's items as one row of links above each provider page, by the same
+active rule; it is imported only by `src/main.tsx`, and
+`production-bundle.test.ts` checks it is in no exposed page's assets.
 
 Operator text on Servers and Machines uses one vocabulary: a **server** is
 the physical capacity, a **Machine** is the customer's, a **project** reads

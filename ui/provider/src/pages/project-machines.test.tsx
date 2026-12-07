@@ -87,7 +87,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('ProjectMachines', () => {
-  it("shows the route's project alone, without the Bare Metal tabs, and reads only its Machines", async () => {
+  it("shows the route's project alone, without the provider pages' navigation, and reads only its Machines", async () => {
     renderPage(page('example-project-alpha'));
     const view = await screen.findByTestId('fleet-plugin-project-view');
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Bare Metal');

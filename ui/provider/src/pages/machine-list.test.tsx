@@ -154,13 +154,13 @@ describe('mapLimited', () => {
 });
 
 describe('MachineList', () => {
-  it('is the second tab, after Servers, active and without a count', async () => {
+  it('heads the page "Machines", with Refresh beside it, no count and no plugin tabs', async () => {
     renderPage();
-    const tab = screen.getByRole('tab', { name: 'Machines' });
-    expect(tab).toHaveAttribute('data-state', 'active');
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Servers', 'Machines']);
+    const heading = screen.getByRole('heading', { level: 1, name: 'Machines' });
     await screen.findByTestId('fleet-plugin-machine-table');
-    expect(tab).toHaveTextContent(/^Machines$/);
+    expect(heading).toHaveTextContent(/^Machines$/);
+    expect(heading.closest('.fleet-page-head')?.querySelector('.fleet-page-actions')).not.toBeNull();
+    expect(screen.queryByRole('tablist')).toBeNull();
   });
 
   it('speaks of Servers, Machines, Projects and Pools, and reads an allocation-only Machine as In use', async () => {

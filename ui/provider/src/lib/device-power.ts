@@ -252,7 +252,7 @@ export async function createPowerOperation(device: Device, action: PowerAction, 
 // ---- Queries ----
 
 export const POWER_QUERY_KEY = [PLUGIN_ID, 'device-power', PROVIDER_PROJECT, INVENTORY_NAMESPACE] as const;
-/** Polled at the Bare Metal tabs' interval, and faster while an operation runs. */
+/** Polled at the provider pages' interval, and faster while an operation runs. */
 const IDLE_MS = 10_000;
 const RUNNING_MS = 2_000;
 

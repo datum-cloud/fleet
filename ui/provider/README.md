@@ -3,15 +3,26 @@
 A [staff-portal](https://github.com/datum-cloud/staff-portal) plugin for the
 provider project's Bare Metal resources (`metal.datumapis.com`). It is a Module Federation remote: the
 portal fetches `plugin-manifest.json` and `remoteEntry.js` server-side and
-mounts its pages under `/plugins/<slug>/`, with a **Bare Metal** item under
-Operations in the navigation. The page has two tabs, **Servers** and
-**Machines**, without counts. Profiles, Offerings, Inventory and Catalog sit
-behind one menu at the end of the tab row (**More**, which names the setup
-page open now and is then announced as "More: <page>"); its type comes from
-the same tokens as the host's line tabs (`--text-sm` and its line height,
-normal weight, foreground colour; medium weight while active), never a fixed
-size, so it matches them at every width. Each setup page keeps its own route, so links and deep links reach it
-directly. In operator text a server is the physical capacity, a Machine is the
+mounts its pages under `/plugins/<slug>/`, with one **Infrastructure** item under
+Operations in the navigation. The plugin draws no navigation of its own. Its
+`portal.nav/platform` entry declares `items` for staff-portal to nest under
+**Infrastructure** in its Operations rail, which makes Infrastructure a
+collapsible parent: **Servers** (the mount root), **Machines**, **Inventory**,
+**Catalog**, **Profiles** and **Offerings**. Each page keeps its own route, so links
+and deep links reach it directly. Servers, Machines, Profiles and Offerings
+show their name as a visible page heading with the page's action at the right
+end of the same row; Inventory and Catalog keep their own category heading
+and category switcher.
+
+> [!IMPORTANT]
+> The nested entries are proposed host behaviour, not implemented: they need
+> staff-portal to support `items` on `portal.nav/platform` (see
+> [Plugin sub-navigation](#plugin-sub-navigation-proposed-host-behaviour)).
+> A host without that support strips the field and shows only the single
+> **Infrastructure** entry, which opens Servers; the other pages are then
+> reachable only by URL.
+
+In operator text a server is the physical capacity, a Machine is the
 customer's, a project reads "organization / project", and a server holding a
 Machine reads **In use**; API phase names stay in popovers.
 
@@ -42,8 +53,8 @@ Machine reads **In use**; API phase names stay in popovers.
   Locations (one: a one-click confirm; several: one select; none: one blocked
   line), written as a merge patch guarded by the `resourceVersion` read. The
   Device page's Location fact opens the same dialog as Change. With no server
-  registered yet the tab shows one line, "No servers registered yet", under
-  the tab row whose **Register server** is the action. A table that scrolls
+  registered yet the page shows one line, "No servers registered yet", under
+  the heading row whose **Register server** is the action. A table that scrolls
   sideways fades its right edge into the card colour only while columns are
   off screen. Row menus, state marks and select options are at least 36px
   targets (44px on a coarse pointer). A verified host session can
@@ -199,7 +210,7 @@ Machine reads **In use**; API phase names stay in popovers.
   (or, for a reserved-only offering, no server reserved for it), every
   applicable assignment suspended, a profile that does not exist, a
   profile the grant does not cover, or waiting with the free and total
-  capacity in the offering's pool, counted by the same rule the Offerings tab
+  capacity in the offering's pool, counted by the same rule the Offerings page
   uses. Nothing is guessed while those reads load. Each state opens a popover
   with the reason, next step and raw conditions (behind Details). State is the
   column after Machine. Search covers Machine,
@@ -240,7 +251,7 @@ Machine reads **In use**; API phase names stay in popovers.
   rows link their Machine and reserved project here. Consumer projects are
   the ones the Reserve picker lists; each project's Machines are read through
   the same per-project proxy path, at most six at a time, every 30 seconds
-  while the Machines tab is open (other pages read none). A
+  while the Machines page is open (other pages read none). A
   project whose read fails shows as Unreadable; a failed refresh keeps the
   last good list, marked "Not current" with a Refresh button.
 - **On a customer project's page** the plugin adds two `portal.page/project`
@@ -248,8 +259,8 @@ Machine reads **In use**; API phase names stay in popovers.
   project view above (index path `""`, `ProjectMachines`) and one Machine
   (`<namespace>/<machine>`, `ProjectMachineDetail`). The index page's `label`
   and `icon` name its entry in the project's sidebar. The project comes from the
-  route; the host shows its header, so there are no Bare Metal tabs, project
-  title or project filter. They read only that project's Machines; Machine
+  route; the host shows its header and navigation, so there is no provider-page
+  navigation, project title or project filter. They read only that project's Machines; Machine
   rows open the project-scoped detail, while servers, pools and offerings link
   to the Bare Metal section. A project with no Active `metal` ServiceConsumer
   shows "Bare Metal is not enabled for this project".
@@ -335,14 +346,14 @@ customer project, and for an inventory server the Devices list its name is
 read from; without them the reservation stays and the result line
 says "Permission denied (403)". The Servers
 page shows the Machine bound to each server from `machineallocations`, which
-the same role reads. The Machines tab lists
+the same role reads. The Machines page lists
 consumer projects with `services.miloapis.com/serviceconsumers.list` in the
-provider project, names projects as the Servers tab does, and needs
+provider project, names projects as the Servers page does, and needs
 `metal.datumapis.com/machines.list` in each consumer project, which
 `metal.datumapis.com-viewer` grants there; no Fleet role grants it across
 projects, so a project the staff member holds no role in reads Unreadable. A customer
 project's Bare Metal page needs the same, but reads Machines in that project
-alone. The Inventory tab needs list access to
+alone. The Inventory page needs list access to
 the six physical kinds and observational Sites in `fleet.datumapis.com`, which
 `fleet.datumapis.com-inventory-viewer` grants; metal roles grant no inventory
 access. The Devices list and Device page also read `machinecapacities`,
@@ -365,6 +376,67 @@ The provider project is `datum-cloud`, the only one for now, set in
 by hand from Fleet's Go API types and CRDs; `src/types.ts` maps them to the
 list's view.
 
+## Plugin sub-navigation (proposed host behaviour)
+
+> [!NOTE]
+> This is a proposed contract between this plugin and staff-portal. The
+> plugin's side (the manifest entry, the pages without tabs, the tests) is
+> implemented here. Staff-portal's side is a parallel change and is not
+> implemented or verified yet.
+
+There is no separate plugin rail. The plugin's one `portal.nav/platform`
+entry stays one item in the Operations menu (the top-bar dropdown) and in the
+Operations rail. In the rail, its optional `items` make that item a
+collapsible parent, using staff-portal's one-level `NavSubItem.children`
+behaviour:
+
+```text
+Operations rail
+  Activity
+  Email Activity
+  Infrastructure ▾      (collapsible; expanded on any of the plugin's pages)
+    Servers             /plugins/<slug>
+    Machines            /plugins/<slug>/machines
+    Inventory           /plugins/<slug>/inventory
+    Catalog             /plugins/<slug>/catalog
+    Profiles            /plugins/<slug>/profiles
+    Offerings           /plugins/<slug>/offerings
+```
+
+
+| Item | `path` | Icon |
+| ---- | ------ | ---- |
+| Servers | `""` (the mount root) | `server` |
+| Machines | `machines` | `cpu` |
+| Inventory | `inventory` | `boxes` |
+| Catalog | `catalog` | `layers` |
+| Profiles | `profiles` | `settings` |
+| Offerings | `offerings` | `package` |
+
+The rules the host is to apply:
+
+- Each item has an `id` (non-empty, unique within the entry), a `title`, an
+  optional `icon` (a lucide name the host's icon map resolves; unknown names
+  fall back as other plugin icons do), an optional `order`, and a `path`
+  relative to the plugin mount (`""` is the mount root). Items are leaves:
+  they have no `children`.
+- An entry without `items` stays a plain link in the Operations rail.
+- The parent row is a disclosure, not a link. It is active and expanded on
+  every page under the plugin mount. The Operations top-bar menu still links
+  to the entry's `path` and highlights Infrastructure across the whole mount.
+- An item is active when the URL is its page or below it, and the longest
+  matching path wins. The mount-root item (`path: ""`) is active only when no
+  other item matches.
+- The breadcrumb reads `Operations / Infrastructure / <item>`.
+- A host that does not know `items` strips it (its zod schema drops unknown
+  keys), so the plugin can ship the field first. That host shows only the
+  **Infrastructure** entry; the other pages are then reachable only by URL.
+
+`src/plugin-exposes.test.ts` checks the entry against this contract: its ids
+and paths, that no item has `children`, that every path is a
+`portal.page/platform` page, and that icons are limited to `server`, `cpu`,
+`boxes`, `layers`, `settings` and `package`.
+
 ## Commands
 
 | Command                  | What it does                                                        |
@@ -386,7 +458,7 @@ The Fleet CRDs are on staging, but reading them needs a Bare Metal role. A
 fixture build replaces every API read with synthetic data:
 
 - `useMachineCapacities` returns the MachineCapacities in `src/lib/fixtures.ts`:
-  one in each state the Servers tab names but Retired, with the conditions
+  one in each state the Servers page names but Retired, with the conditions
   Fleet's capacity projector writes. Profiles and
   offerings start with the standalone fixture's, with one assignment to every
   consumer and one suspended assignment to a named project; ones you create
@@ -402,7 +474,7 @@ fixture build replaces every API read with synthetic data:
   one reserved for `example-project-alpha` (Make usable), and one no profile
   fits. Reserving writes the offering and the reservation to memory, so the
   project view shows the new class as Fleet would grant it.
-- The Machines tab reads `src/lib/machine-fixtures.ts`: four consumer
+- The Machines page reads `src/lib/machine-fixtures.ts`: four consumer
   projects with two running Machines bound through Active MachineAllocations
   (one on a preview-inventory server, so its Device page names it), a deleted
   one whose release is not confirmed on a Releasing allocation, one waiting
@@ -410,7 +482,7 @@ fixture build replaces every API read with synthetic data:
   exist, one whose offering is suspended, four on reserved servers (bound,
   bound with a refused take-back, Taken back while the server is released,
   and Taken back), and one project that answers 403. The
-  Reserve picker lists the same projects, and every tab reads the same
+  Reserve picker lists the same projects, and every page reads the same
   reservations and allocations.
 - `useInventory` returns the preview dataset in `src/lib/inventory-fixtures.ts`:
   one facility with three 42U racks, about fifteen Devices (1U and 2U servers,
@@ -463,7 +535,12 @@ pnpm preview:fixtures   # or pnpm dev:fixtures for hot reload
 
 Open http://localhost:7781/. The standalone harness (`index.html`, `src/main.tsx`)
 uses browser URLs under the same `/plugins/metal-datumapis-com/` and
-`/customers/projects/<project>/plugins/metal-datumapis-com/` paths staff-portal mounts, with no login and no session boundary. Stable URLs:
+`/customers/projects/<project>/plugins/metal-datumapis-com/` paths staff-portal mounts, with no login and no session boundary.
+There is no host rail, so a preview-only page list (`src/preview-nav.tsx`)
+sits above every provider page. It reads the manifest's nav `items`, so it
+lists the same pages, in the same order, as the rail nests under
+Infrastructure. Federated pages never import it, and a production-bundle
+test keeps it out of every exposed page. Stable URLs:
 
 | View                         | Path                                                                                             |
 | ---------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -550,7 +627,7 @@ and Device type links, which redirect to Catalog; Back and Forward restore
 filters. See the
 [implemented navigation](../../docs/development/staff-inventory-ui.md#inventory-and-catalog-navigation-implemented).
 
-The Inventory tab loads all six physical inventory collections with API pagination.
+The Inventory page loads all six physical inventory collections with API pagination.
 Counts describe loaded records, not capacity or verified equipment. Unknown
 occupancy, power budgets, and ambiguous bindings stay unknown. Contextual help
 explains these boundaries; there is no report picker, sync, or hardware action.

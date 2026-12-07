@@ -15,7 +15,7 @@ export const SEARCH_DELAY_MS = 200;
 
 type Section = typeof sections[number];
 
-/** The directory's only heading. The tabs show where the reader is, so it is not visible. */
+/** The directory's only heading. The category switcher shows where the reader is, so it is not visible. */
 export function InventoryDirectoryHeading({ section }: { section: Section }) {
   return <h1 className="sr-only">{section.title}</h1>;
 }
