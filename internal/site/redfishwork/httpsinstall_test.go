@@ -77,6 +77,8 @@ type fakeEndpoint struct {
 	onRead func(read int)
 	// closeFailures is how many closes fail before one applies.
 	closeFailures int
+	// onClose runs before each close is answered.
+	onClose func()
 }
 
 func newFakeEndpoint() *fakeEndpoint {
@@ -216,6 +218,9 @@ func (e *fakeEndpoint) CloseWindow(_ context.Context, key string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.closes++
+	if e.onClose != nil {
+		e.onClose()
+	}
 	if e.closeFailures > 0 {
 		e.closeFailures--
 		return errors.New("connection reset")

@@ -206,7 +206,7 @@ else changed, and a boot root the worker enrolled stays enrolled.
 
 ### Where the undo stops
 
-Three cases end with the outcome unknown and the server not shown off. Each
+Four cases end with the outcome unknown and the server not shown off. Each
 says so in the operation's message.
 
 - **A newer operation took the Device.** The superseded worker closes its
@@ -228,6 +228,14 @@ says so in the operation's message.
   powers the server off by itself no later than the plan's duration plus 15
   minutes after it started. Check the server's power state after that time
   and power it off if it is still on.
+
+- **An early restart that cannot reach the boot endpoint.** A site process
+  that starts within 2 minutes of admission asks the endpoint once. If the
+  endpoint does not answer, the run ends `TargetUnsupported` and the worker
+  sends nothing, though an earlier process may already have powered the
+  server on. The image powers the server off by itself no later than the
+  plan's duration plus 15 minutes after it started. Check the server's
+  power state after that time and power it off if it is still on.
 
 ## Outcomes
 

@@ -686,7 +686,7 @@ func (k HTTPSBurnIn) finalOff(ctx context.Context, work *site.Work, core HTTPSIn
 // boot settings are that operation's now. The journal refuses a superseded
 // step, so the close is sent without it.
 func (k HTTPSBurnIn) undo(ctx context.Context, work *site.Work, core HTTPSInstall, plan burnInPlan, run burnInRun, cause error) error {
-	if current, err := work.Store().Current(work.Device); err != nil || current > work.Fence {
+	if k.superseded(work) {
 		// The message stands by itself: a wrapped superseded cause would be
 		// reported as that and nothing else.
 		note := "a newer operation superseded this burn-in and holds the Device, so this worker sent the server nothing more: its power and boot override were left as they are, and "
@@ -720,6 +720,10 @@ func (k HTTPSBurnIn) undo(ctx context.Context, work *site.Work, core HTTPSInstal
 	switch {
 	case !run.adopted && opened && !windowDone:
 		notes = append(notes, "nothing was sent to the server")
+	case k.superseded(work):
+		// The fence can move while the undo runs, and the power-off is sent
+		// outside the journal, so it is checked again here.
+		notes = append(notes, "a newer operation took the Device during the undo, so the server's power was left as it is")
 	case k.forceOff(ctx, work, core, 0) == nil:
 		notes = append(notes, "the server was shown powered off")
 	default:
@@ -729,6 +733,13 @@ func (k HTTPSBurnIn) undo(ctx context.Context, work *site.Work, core HTTPSInstal
 		notes = append(notes, "the boot root the worker enrolled stays enrolled")
 	}
 	return appendCauseOf(burnInFlow.noun, ctx, cause, strings.Join(notes, ", "))
+}
+
+// superseded reports whether a newer operation holds the Device. A fence
+// that cannot be read counts as superseded, so the BMC is sent nothing.
+func (k HTTPSBurnIn) superseded(work *site.Work) bool {
+	current, err := work.Store().Current(work.Device)
+	return err != nil || current > work.Fence
 }
 
 // evidence is the commissioning evidence of a run with a proven verdict.

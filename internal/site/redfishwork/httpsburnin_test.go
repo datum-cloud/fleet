@@ -753,6 +753,27 @@ func TestHTTPSBurnInSupersededClosesItsWindowAndLeavesTheServer(t *testing.T) {
 	}
 }
 
+// A newer operation can take the Device while the undo runs. The power-off
+// is the undo's last write, so the worker reads the fence again before it
+// and leaves the server's power to the newer operation.
+func TestHTTPSBurnInSupersededDuringTheUndoIsNotPoweredOff(t *testing.T) {
+	r := newBurnInTest(t)
+	ctx, stop := context.WithCancel(context.Background())
+	running := r.image(nil, nil)
+	r.bmc.installer = func(l *installLab) { running(l); stop() }
+	r.endpoint.onClose = func() {
+		if err := r.runner.Store.Raise(r.work.Device, r.work.Fence+1); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := r.runWith(ctx); err == nil {
+		t.Fatal("a stopped worker stored a result")
+	}
+	if got := r.resets(); slices.Contains(got, "ForceOff") || r.bmc.power() != "On" {
+		t.Fatalf("a worker superseded during its undo powered the server off: resets %v, power %s", got, r.bmc.power())
+	}
+}
+
 // A site process that starts late and cannot reach the endpoint cannot know
 // whether an earlier process began the run. It keeps asking for a bounded
 // time. If the endpoint answers with the window it undoes the run; if it
