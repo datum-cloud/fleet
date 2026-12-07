@@ -147,8 +147,8 @@ func allocationName(operation ops.Operation) string {
 }
 
 func validateSteps(steps []ops.StepEvidence) error {
-	if len(steps) > 8 {
-		return errors.New("evidence records at most 8 steps")
+	if len(steps) > 10 {
+		return errors.New("evidence records at most 10 steps")
 	}
 	for _, step := range steps {
 		if step.Name == "" || len(step.Name) > 63 {
@@ -214,7 +214,13 @@ func DeviceInstallationKind() Kind {
 			return nil
 		},
 		SnapshotExtra: func(admission *Admission) map[string]string {
-			return map[string]string{ExtraDeliveryMethod: string(admission.Operation.(*ops.DeviceInstallation).Spec.Delivery.Method)}
+			extra := map[string]string{ExtraDeliveryMethod: string(admission.Operation.(*ops.DeviceInstallation).Spec.Delivery.Method)}
+			// The Redfish System discovery read with the recorded UUID, as
+			// power records it, so a site needs no enrollment to find it.
+			if system := discoveredSystem(admission.Device); system != nil && system.ID != "" {
+				extra[SnapshotSystemID] = system.ID
+			}
+			return extra
 		},
 		Reasons: installationReasons(),
 		Evidence: StrictEvidence(evidenceLimit, func(operation ops.Operation, evidence *ops.InstallationEvidence) error {

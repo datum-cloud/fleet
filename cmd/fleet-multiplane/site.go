@@ -350,12 +350,12 @@ func (o siteOptions) dispatching() bool {
 func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*site.Runner, []func() error, error) {
 	results := site.NewResults(store)
 	if hardwareMode() {
-		enrollment, err := hardware.ReadConfig(options.hardwareConfig)
+		enrollment, err := hardwareEnrollment(options)
 		if err != nil {
 			return nil, nil, err
 		}
-		if enrollment.Site != options.cell || options.credentialDir == "" || options.sshKey == "" {
-			return nil, nil, errors.New("a hardware site needs its cell's enrollment, a BMC credential directory and an SSH key file")
+		if enrollment.Proxy, err = redfish.ProxyDial(os.Getenv("FLEET_BMC_PROXY"), 30*time.Second); err != nil {
+			return nil, nil, errors.New("FLEET_BMC_PROXY must be http://host:port or socks5://host:port")
 		}
 		runner := enrollment.Runner(store, results, options.credentialDir, options.sshKey)
 		runner.Kinds["DevicePowerOperation"] = powerwork.Power{}
@@ -413,7 +413,7 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		if options.syncToken != "" || os.Getenv("FLEET_REDFISH_ENROLLMENT") != "" {
 			return nil, nil, errors.New("a Redfish site with an enrollment or a DHCP feed needs FLEET_BOOT_ORIGIN")
 		}
-		access.SnapshotTargets = true
+		access.SnapshotKinds = []string{"DevicePowerOperation"}
 		runner.Access = access
 		runner.Kinds = map[string]site.Kind{"DevicePowerOperation": powerwork.Power{}}
 		return runner, nil, nil
@@ -473,6 +473,38 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		})
 	}
 	return runner, servers, nil
+}
+
+// warn logs at warn level. The site command replaces it with its logger's.
+var warn = func(message string, keysAndValues ...any) { ctrl.Log.Info(message, keysAndValues...) }
+
+// hardwareEnrollment is a hardware site's enrollment. A site that is given
+// --config-file must be able to read it: a missing or unreadable file stops
+// the site, so a lost enrollment never passes for a site that enrolls
+// nothing. Running with no enrollment is chosen by giving no --config-file,
+// or a file that enrolls no Device, and is logged at warn level. The SSH key
+// is needed only to commission an enrolled host.
+func hardwareEnrollment(options siteOptions) (*hardware.Config, error) {
+	enrollment := hardware.NoEnrollment(options.cell)
+	if options.hardwareConfig != "" {
+		read, err := hardware.ReadConfig(options.hardwareConfig)
+		if err != nil {
+			return nil, fmt.Errorf("the enrollment file %s named by --config-file: %w", options.hardwareConfig, err)
+		}
+		enrollment = read
+	}
+	if len(enrollment.Devices) == 0 {
+		warn("the site enrolls no Device: no BMC gateway route is known and no running host is commissioned; every Device is served on the target its admitted snapshot names", "file", options.hardwareConfig)
+	}
+	switch {
+	case enrollment.Site != options.cell:
+		return nil, errors.New("a hardware site's enrollment names its cell")
+	case options.credentialDir == "":
+		return nil, errors.New("a hardware site needs a BMC credential directory")
+	case options.sshKey == "" && enrollment.CommissionsHosts():
+		return nil, errors.New("a hardware site that commissions an enrolled host needs an SSH key file")
+	}
+	return enrollment, nil
 }
 
 // hardwareLabProbe is the loopback store probe of a hardware site the

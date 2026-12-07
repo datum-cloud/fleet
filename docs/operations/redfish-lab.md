@@ -96,7 +96,7 @@ does not fork or patch upstream files.
 | Definition of the lab domains and the provisioning network, re-created with the same identity if the runtime loses them | Adapter |
 | Append-only request audit: method, path, status, principal class, client User-Agent, ResetType, boot override, effect and fault. It never records bodies or credentials. | Adapter |
 | `DELETE /redfish/v1/reset` and non-Redfish paths | Refused by the adapter |
-| Bounded lab faults from a fault file: one-shot `reject-auth`, `drop-response` (any applied reset, response withheld) and `drop-request` (response withheld, reset never applied); and, until cleared, `hide-reset` (a reset type), `hide-reset-time` and `swap-identity` (the System reports another UUID) | Adapter, lab only |
+| Bounded lab faults from a fault file: one-shot `reject-auth`, `drop-response` (any applied reset, response withheld) and `drop-request` (response withheld, reset never applied); and, until cleared, `hide-reset` (a reset type), `hide-reset-time`, `swap-identity` (the System reports another UUID) and, in UEFI mode, `require-owner-guid` (a boot certificate POST without `Oem.Ami.OwnerGuid` answers 400 with the exact `PropertyMissing` body one AMI MegaRAC BMC was seen to send, and a certificate enrolled with an owner echoes it) | Adapter, lab only |
 
 `hack/redfish-lab/test_adapter.py` runs inside the built image, with the real
 upstream emulator and a fake `virsh`, in the `bmc-self-test` phase.

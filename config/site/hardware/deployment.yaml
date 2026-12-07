@@ -1,19 +1,29 @@
 # The site of a physical cell: the cell's one site process, a controller
-# manager in hardware mode. It watches the cell's handoffs, commissions each
-# enrolled running host over SSH and reads and powers its server through the
-# BMC. It keeps the site store in memory and claims no volume: a restart
+# manager in hardware mode. It watches the cell's handoffs, installs and
+# powers each server through the BMC its admitted snapshot names, and
+# commissions each enrolled running host over SSH. It keeps the site store in memory and claims no volume: a restart
 # forgets the store, and an assignment the coordinator still delivers then
 # runs again from its first step.
 #
-# The environment supplies, outside this bundle, what names its hardware:
-#   ConfigMap fleet-site-enrollment  site.json, the site's enrollment
+# The environment supplies, outside this bundle:
 #   ConfigMap fleet-site-delivery    methods, the delivery declaration, and
 #                                    dispatch, whether assignments start
-#   Secret    fleet-site-bmc         three keys per Device name
-#   Secret    fleet-site-ssh         id, the site's SSH private key
-# and replaces the --cell value with the cell's Karmada member name, which
-# the enrollment's site must equal. The Pod stays ContainerCreating until
-# all four exist. See docs/operations/site-execution.md.
+#   Secret    fleet-site-bmc         three keys per Device, named
+#                                    <namespace>_<name>.<key>
+#   ConfigMap fleet-site-enrollment  site.json, the enrollment of the hosts
+#                                    the site commissions over SSH and of
+#                                    the BMCs behind a gateway of their own.
+#                                    A site that enrolls none says so:
+#                                    {"site":"<cell>","devices":{}}
+# and replaces the --cell value with the cell's Karmada member name. The Pod
+# stays ContainerCreating until all three exist, and the site refuses to
+# start without site.json: a missing enrollment never passes for an empty
+# one. Optionally it also supplies:
+#   Secret    fleet-site-ssh         id, the site's SSH private key, for
+#                                    the enrolled hosts
+#   ConfigMap fleet-site-bmc-proxy   url, one proxy for every BMC connection
+# The site reads the enrollment and both of these at startup, so adding or
+# changing one needs a restart. See docs/operations/site-execution.md.
 #
 # A site that runs staff OS installs over HTTPS boot also gets, optionally:
 #   ConfigMap fleet-site-https-boot        only the install's settings, each
@@ -68,6 +78,11 @@ spec:
             - --health-probe-bind-address=:8083
           env:
             - {name: FLEET_SITE_PROVIDER, value: hardware}
+            # One proxy for every BMC connection, http://host:port or
+            # socks5://host:port. Absent, the site dials each BMC itself.
+            - name: FLEET_BMC_PROXY
+              valueFrom:
+                configMapKeyRef: {name: fleet-site-bmc-proxy, key: url, optional: true}
           # The HTTPS install's settings. Absent, the site registers no
           # installation worker. Every key becomes a variable, so this
           # ConfigMap holds nothing else.
@@ -119,6 +134,7 @@ spec:
         - name: ssh-key
           secret:
             secretName: fleet-site-ssh
+            optional: true
             defaultMode: 0400
             items: [{key: id, path: id}]
         - name: https-boot-root

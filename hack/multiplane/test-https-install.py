@@ -30,9 +30,14 @@ RESTART = {'arms': 1, 'decoyUnchanged': True, 'overrideCleared': True, 'reportRe
            'targetWritten': True, 'debianRoot': True, 'reportFilesLeft': [], 'disarmed': True}
 
 
+SENT_NOTHING = {'enrollments': [], 'resets': [], 'patches': 0, 'windowsOpened': 0, 'windowsLeftOpen': 0, 'poweredOn': True, 'rootEnrolled': False}
+
+
 def good(label):
     reason, messages = steps.CAUSES[label]
     record = {'phase': 'Failed', 'reason': reason, 'message': messages[0]}
+    if label == 'neg-secure-boot':
+        record.update(SENT_NOTHING)
     if label == 'neg-firmware-trust':
         record.update(loaderRequests=0, admittedAt='2026-12-06T11:18:30Z', finishedAt='2026-12-06T11:39:40.123456789Z')
     if label in ('neg-site-restart', 'neg-endpoint-restart'):
@@ -56,9 +61,52 @@ for label in steps.NEGATIVES:
                     'the operation\'s deadline passed'):
         check('%s rejects %r' % (label, message), steps.cause_problem(label, dict(good(label), message=message)) is not None)
 
-check('neg-already-on rejects StepFailed', steps.cause_problem('neg-already-on', dict(good('neg-already-on'), reason='StepFailed')) is not None)
+check('neg-wrong-uuid rejects TargetUnsupported', steps.cause_problem('neg-wrong-uuid', dict(good('neg-wrong-uuid'), reason='TargetUnsupported')) is not None)
+check('the worker no longer refuses a powered-on or unenrolled server', 'neg-already-on' not in steps.STEPS and 'neg-not-enrolled' not in steps.STEPS)
+
+
+def effects(certificates, kinds):
+    """BMC audit entries for the worker's certificate POSTs and resets."""
+    base = '/redfish/v1/Systems/' + steps.SYSTEM
+    return ([{'method': 'POST', 'path': base + '/Boot/Certificates', 'effect': e} for e in certificates]
+            + [{'method': 'POST', 'path': base + '/Actions/ComputerSystem.Reset', 'resetType': k} for k in kinds])
+
+
+PREPARED = steps.PREPARE_STEPS + ['install-power-on']
+AMI = ['refused:owner-guid-missing', 'added:owner-guid']
+check('a prepared install passes', steps.prepare_problems(PREPARED, effects(AMI, ['ForceOff', 'On', 'On'])) == [])
+for name, evidence, certificates, kinds in (
+        ('evidence without the enrollment', PREPARED[:1] + PREPARED[2:], AMI, ['ForceOff', 'On', 'On']),
+        ('evidence without the power-off', PREPARED[:2] + PREPARED[3:], AMI, ['ForceOff', 'On', 'On']),
+        ('evidence that prepares before the window', [PREPARED[1], PREPARED[2], PREPARED[0]] + PREPARED[3:], AMI, ['ForceOff', 'On', 'On']),
+        ('evidence that does not name the owner GUID', [PREPARED[0], 'install-enroll-root'] + PREPARED[2:], AMI, ['ForceOff', 'On', 'On']),
+        ('no enrollment', PREPARED, [], ['ForceOff', 'On', 'On']),
+        ('an enrollment without the owner GUID retry', PREPARED, ['added'], ['ForceOff', 'On', 'On']),
+        ('a second retry', PREPARED, AMI[:1] + AMI, ['ForceOff', 'On', 'On']),
+        ('no power-off', PREPARED, AMI, ['On', 'On']),
+        ('a power-off after power-on', PREPARED, AMI, ['On', 'ForceOff', 'On']),
+        ('a second power-off', PREPARED, AMI, ['ForceOff', 'On', 'On', 'ForceOff'])):
+    check('a prepared install rejects ' + name, steps.prepare_problems(evidence, effects(certificates, kinds)) != [])
 check('neg-wrong-uuid rejects the unreadable UUID code',
       steps.cause_problem('neg-wrong-uuid', dict(good('neg-wrong-uuid'), message='the installer failed before writing the disk: system-uuid-unreadable')) is not None)
+
+# neg-secure-boot is a refusal before the first write: any request to the
+# server, a window, a server that is no longer running or a root that got
+# enrolled must make it fail.
+secure = good('neg-secure-boot')
+for key, bad in (('enrollments', ['added']), ('enrollments', ['refused:owner-guid-missing']), ('resets', ['GracefulShutdown']), ('resets', ['ForceOff']),
+                 ('patches', 1), ('windowsOpened', 1), ('windowsLeftOpen', 1), ('poweredOn', False), ('rootEnrolled', True)):
+    check('neg-secure-boot rejects %s=%r' % (key, bad), steps.cause_problem('neg-secure-boot', dict(secure, **{key: bad})) is not None)
+for key in SENT_NOTHING:
+    check('neg-secure-boot rejects missing %s' % key, steps.cause_problem('neg-secure-boot', {k: v for k, v in secure.items() if k != key}) is not None)
+check('neg-secure-boot rejects a message that names a change to the server',
+      steps.cause_problem('neg-secure-boot', dict(secure, message=secure['message'] + '; the worker powered the server off before failing, and that is not undone')) is not None)
+check('neg-secure-boot rejects another refusal', steps.cause_problem('neg-secure-boot', dict(secure, message='another boot override or HTTP boot URI is pending')) is not None)
+check('window events count opens and what stays open',
+      steps.window_events(['x', '{"event":"window-opened","window":"a"}', '{"event":"window-opened","window":"b"}', '{"event":"window-closed","window":"a"}', '{"route":"loader","at":"y"}']) == (2, 1))
+check('window events on a quiet log', steps.window_events(['boot: listening']) == (0, 0))
+check('the positive evidence names the window before the worker\'s writes',
+      steps.PREPARE_STEPS == ['install-window', 'install-enroll-root owner-guid', 'install-power-off', 'install-arm'])
 
 trust = good('neg-firmware-trust')
 check('neg-firmware-trust rejects a served loader', steps.cause_problem('neg-firmware-trust', dict(trust, loaderRequests=1)) is not None)

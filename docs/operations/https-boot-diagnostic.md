@@ -170,7 +170,8 @@ Firmware must trust the same root, enrolled in the BMC's `Boot.Certificates`.
   loader, so no delivery is expected.
 - `Enrolled`: the root must be present, compared by SHA-256 of its DER.
 
-Enrolling the root is a person's step and is not automated.
+For this diagnostic, enrolling the root is a person's step. The
+[HTTPS OS install](https-install.md#preparing-the-server) enrolls it itself.
 
 ### What each stage verifies
 

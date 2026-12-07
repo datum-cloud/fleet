@@ -13,7 +13,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
 )
@@ -44,7 +47,9 @@ func TestReadConfig(t *testing.T) {
 	sameBMC := strings.NewReplacer(`"Self"`, `"Other"`, "198.51.100.31", "198.51.100.32", systemUUID, "00000000-0000-4000-8000-000000000032").Replace(enrolled)
 	for name, body := range map[string]string{
 		"no-site":         `{"devices":{"default/a":` + enrolled + `}}`,
-		"no-devices":      `{"site":"example","devices":{}}`,
+		"ssh-without-bmc": `{"site":"example","devices":{"default/a":{"ssh":{"endpoint":"198.51.100.31:22","hostKey":"` + hostKey + `"}}}}`,
+		"half-bmc":        `{"site":"example","devices":{"default/a":{"bmc":{"endpoint":"https://192.0.2.31:443"}}}}`,
+		"same-name":       `{"site":"example","devices":{"default/a":{},"other/a":{}}}`,
 		"no-namespace":    `{"site":"example","devices":{"a":` + enrolled + `}}`,
 		"unknown-field":   `{"site":"example","password":"x","devices":{"default/a":` + enrolled + `}}`,
 		"trailing":        `{"site":"example","devices":{"default/a":` + enrolled + `}} {}`,
@@ -78,6 +83,24 @@ func TestReadConfig(t *testing.T) {
 	}
 	if _, err := ReadConfig(""); err == nil {
 		t.Fatal("want a missing path refused")
+	}
+	// An enrollment is optional in every part: no Device, a Device with no
+	// running host to commission, and a Device whose BMC the admitted
+	// snapshot names.
+	bmcOnly := `{"bmc":{"endpoint":"https://192.0.2.31:443","systemID":"Self","systemUUID":"` + systemUUID + `"}}`
+	for name, body := range map[string]string{
+		"no-devices": `{"site":"example","devices":{}}`,
+		"site-only":  `{"site":"example"}`,
+		"bmc-only":   `{"site":"example","devices":{"default/a":` + bmcOnly + `}}`,
+		"no-bmc":     `{"site":"example","devices":{"default/a":{}}}`,
+	} {
+		config, err := ReadConfig(writeFile(t, dir, "optional-"+name+".json", body))
+		if err != nil || config.CommissionsHosts() {
+			t.Fatalf("%s = %+v, %v", name, config, err)
+		}
+	}
+	if !config.CommissionsHosts() {
+		t.Fatal("an enrollment with a running host commissions none")
 	}
 	// One Device behind a gateway beside one the site reaches itself, and
 	// two systems of one BMC behind its one gateway.
@@ -247,6 +270,41 @@ func TestFileCredentials(t *testing.T) {
 	}
 }
 
+// Files named "<namespace>_<name>" are one Device's credential. They win
+// over the files named for the name alone, which a Device of the same name
+// in another namespace would read, and an incomplete namespaced entry is
+// never completed from the shared name.
+func TestFileCredentialsByNamespace(t *testing.T) {
+	dir := t.TempDir()
+	credentials := fileCredentials{Dir: dir}
+	shared, own := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
+	credentialFiles(t, dir, "server-example-031", shared)
+	for _, device := range []string{"default/server-example-031", "other/server-example-031"} {
+		if found, ok, err := credentials.Lookup(t.Context(), device); err != nil || !ok || found.Pin != shared {
+			t.Fatalf("%s by name alone = %+v, %v, %v", device, found, ok, err)
+		}
+	}
+	writeFile(t, dir, "other_server-example-031.username", "other-operator\n")
+	if _, ok, err := credentials.Lookup(t.Context(), "other/server-example-031"); ok || err != nil {
+		t.Fatalf("an incomplete namespaced credential = %v, %v", ok, err)
+	}
+	writeFile(t, dir, "other_server-example-031.password", "other-secret\n")
+	writeFile(t, dir, "other_server-example-031.tlsPublicKeySHA256", own+"\n")
+	found, ok, err := credentials.Lookup(t.Context(), "other/server-example-031")
+	if err != nil || !ok || found.Username != "other-operator" || found.Password != "other-secret" || found.Pin != own {
+		t.Fatalf("the namespaced credential = %+v, %v, %v", found, ok, err)
+	}
+	if found, ok, err := credentials.Lookup(t.Context(), "default/server-example-031"); err != nil || !ok || found.Pin != shared {
+		t.Fatalf("the other namespace's Device = %+v, %v, %v", found, ok, err)
+	}
+	// A namespace is a DNS label, so it cannot reach another prefix.
+	for _, device := range []string{"a_b/server-example-031", "a.b/server-example-031", "/server-example-031"} {
+		if _, ok, err := credentials.Lookup(t.Context(), device); ok || err == nil {
+			t.Fatalf("%q read a credential", device)
+		}
+	}
+}
+
 func TestRunnerBindsEachServer(t *testing.T) {
 	dir := t.TempDir()
 	config, err := ReadConfig(writeFile(t, dir, "site.json", `{"site":"example","devices":{"default/server-example-031":`+enrolled+`}}`))
@@ -297,5 +355,165 @@ func TestReadConfigRefusesTheRemovedHTTPSInstallField(t *testing.T) {
 				t.Fatalf("want the enrollment refused for the removed field, got %v", err)
 			}
 		})
+	}
+}
+
+// credentialFiles writes a Device's BMC credential files, approving pin.
+func credentialFiles(t *testing.T, dir, name, pin string) {
+	t.Helper()
+	writeFile(t, dir, name+".username", "operator\n")
+	writeFile(t, dir, name+".password", "synthetic-secret\n")
+	writeFile(t, dir, name+".tlsPublicKeySHA256", pin+"\n")
+}
+
+// A site with no enrollment serves a Device on the target its admitted
+// snapshot names, with the Device's own credential files and the key
+// discovery recorded, and refuses a snapshot that does not fully name the
+// target before it reads a credential or opens a connection.
+func TestAnUnenrolledDeviceRunsOnItsSnapshotTarget(t *testing.T) {
+	bmc, requests := bmcServer(t)
+	_, port, _ := net.SplitHostPort(bmc.Listener.Addr().String())
+	pin := redfish.PublicKeySHA256(bmc.Certificate())
+	dir := t.TempDir()
+	credentialFiles(t, dir, "server-example-031", pin)
+	store := site.NewStore(nil)
+	runner := NoEnrollment("example").Runner(store, site.NewResults(store), dir, "")
+	if kinds := runner.Kinds["DeviceCommissioning"].(hostKinds); len(kinds) != 0 || runner.Site != "example" {
+		t.Fatalf("a site with no enrollment commissions %v", kinds)
+	}
+	assignment := func(kind string) site.Assignment {
+		return site.Assignment{Device: "default/server-example-031", Operation: ops.OperationReference{Kind: kind, Name: "example"},
+			Snapshot: ops.DeviceSnapshot{BMCEndpoint: "https://127.0.0.1:" + port, SystemUUID: systemUUID, BMCPublicKeySHA256: pin,
+				Extra: map[string]string{custody.SnapshotSystemID: "Self"}}}
+	}
+	for _, kind := range []string{"DeviceInstallation", "DevicePowerOperation"} {
+		prepared, refusal := runner.Access.Prepare(t.Context(), assignment(kind))
+		if refusal != nil {
+			t.Fatalf("%s on the snapshot target = %+v", kind, refusal)
+		}
+		connection := prepared.(*site.RedfishConnection)
+		if connection.Target.SystemID != "Self" || connection.System.UUID != systemUUID || connection.Target.Endpoint != "https://127.0.0.1:"+port {
+			t.Fatalf("%s connection = %+v", kind, connection.Target)
+		}
+	}
+	served := requests.Load()
+	// Running-host commissioning needs the enrolled host.
+	if _, refusal := runner.Access.Prepare(t.Context(), assignment("DeviceCommissioning")); refusal == nil || refusal.Reason != site.ReasonNotEnrolled {
+		t.Fatalf("commissioning with no enrollment = %+v", refusal)
+	}
+	for name, test := range map[string]struct {
+		change  func(*ops.DeviceSnapshot)
+		reason  string
+		message string
+	}{
+		"no-endpoint":  {func(s *ops.DeviceSnapshot) { s.BMCEndpoint = "" }, site.ReasonNotEnrolled, "no BMC endpoint"},
+		"no-uuid":      {func(s *ops.DeviceSnapshot) { s.SystemUUID = "" }, site.ReasonNotEnrolled, "no system UUID"},
+		"no-system-id": {func(s *ops.DeviceSnapshot) { s.Extra = nil }, site.ReasonNotEnrolled, "no Redfish System ID"},
+		"no-key":       {func(s *ops.DeviceSnapshot) { s.BMCPublicKeySHA256 = "" }, site.ReasonPublicKeyMismatch, "no BMC TLS key"},
+		"another-key":  {func(s *ops.DeviceSnapshot) { s.BMCPublicKeySHA256 = strings.Repeat("1", 64) }, site.ReasonPublicKeyMismatch, "differs from the key discovery recorded"},
+	} {
+		install := assignment("DeviceInstallation")
+		test.change(&install.Snapshot)
+		_, refusal := runner.Access.Prepare(t.Context(), install)
+		if refusal == nil || refusal.Reason != test.reason || !strings.Contains(refusal.Message, test.message) {
+			t.Errorf("%s = %+v", name, refusal)
+		}
+		// The approved key is compared only once a credential is read.
+		if name == "another-key" {
+			continue
+		}
+		// A Device with no credential files gets the same refusal, never
+		// CredentialMissing: the snapshot is refused before any credential
+		// is read.
+		install.Device = "default/server-example-099"
+		_, refusal = runner.Access.Prepare(t.Context(), install)
+		if refusal == nil || refusal.Reason != test.reason || !strings.Contains(refusal.Message, test.message) {
+			t.Errorf("%s with no credential files = %+v", name, refusal)
+		}
+	}
+	// A Device with no credential entry is refused the same way.
+	other := assignment("DeviceInstallation")
+	other.Device = "default/server-example-099"
+	if _, refusal := runner.Access.Prepare(t.Context(), other); refusal == nil || refusal.Reason != site.ReasonCredentialMissing {
+		t.Fatalf("a Device with no credential = %+v", refusal)
+	}
+	if requests.Load() != served {
+		t.Fatalf("a refused snapshot sent %d requests", requests.Load()-served)
+	}
+}
+
+// connectProxy is an HTTP proxy that tunnels every CONNECT to upstream,
+// whatever target it names, and counts the tunnels.
+func connectProxy(t *testing.T, upstream string) (string, *atomic.Int64) {
+	t.Helper()
+	var tunnels atomic.Int64
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			http.Error(w, "CONNECT only", http.StatusMethodNotAllowed)
+			return
+		}
+		out, err := net.Dial("tcp", upstream)
+		if err != nil {
+			http.Error(w, "unreachable", http.StatusBadGateway)
+			return
+		}
+		defer out.Close()
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		tunnels.Add(1)
+		fmt.Fprint(conn, "HTTP/1.1 200 Connection established\r\n\r\n")
+		go func() { _, _ = io.Copy(out, conn); _ = out.(*net.TCPConn).CloseWrite() }()
+		_, _ = io.Copy(conn, out)
+	}))
+	t.Cleanup(proxy.Close)
+	return proxy.Listener.Addr().String(), &tunnels
+}
+
+// The site's one proxy carries the connection to a BMC with no gateway of
+// its own, enrolled or not, and the pin still decides. A BMC with a gateway
+// is dialed there and never through the proxy.
+func TestRunnerDialsThroughTheSiteProxy(t *testing.T) {
+	bmc, requests := bmcServer(t)
+	address, tunnels := connectProxy(t, bmc.Listener.Addr().String())
+	gateway, forwarded := forwarder(t, bmc.Listener.Addr().String())
+	// Nothing answers at either endpoint: a reply came by the proxy or the
+	// gateway.
+	const unenrolled, behindGateway = "https://192.0.2.41:443", "https://192.0.2.31:443"
+	dir := t.TempDir()
+	config, err := ReadConfig(writeFile(t, dir, "site.json", `{"site":"example","devices":{"default/server-example-031":`+viaGateway(enrolled, gateway)+`}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Proxy, err = redfish.ProxyDial("http://"+address, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	store := site.NewStore(nil)
+	access := config.Runner(store, site.NewResults(store), dir, filepath.Join(dir, "key")).Access.(site.RedfishAccess)
+	pin := redfish.PublicKeySHA256(bmc.Certificate())
+	target := redfish.Target{Device: "default/server-example-041", Endpoint: unenrolled, SystemID: "Self", SystemUUID: systemUUID}
+	client, err := access.Dial(unenrolled, "operator", "synthetic-secret", pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if system, err := client.Identify(t.Context(), target); err != nil || system.UUID != systemUUID || tunnels.Load() == 0 || forwarded.Load() != 0 {
+		t.Fatalf("through the proxy = %+v, %v, %d tunnels, %d forwarded", system, err, tunnels.Load(), forwarded.Load())
+	}
+	served := requests.Load()
+	if client, err = access.Dial(unenrolled, "operator", "synthetic-secret", strings.Repeat("1", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Identify(t.Context(), target); !errors.Is(err, redfish.ErrPinMismatch) || requests.Load() != served {
+		t.Fatalf("another key through the proxy = %v, %d requests sent", err, requests.Load()-served)
+	}
+	opened := tunnels.Load()
+	if client, err = access.Dial(behindGateway, "operator", "synthetic-secret", pin); err != nil {
+		t.Fatal(err)
+	}
+	target.Endpoint = behindGateway
+	if _, err := client.Identify(t.Context(), target); err != nil || forwarded.Load() == 0 || tunnels.Load() != opened {
+		t.Fatalf("a BMC with a gateway = %v, %d forwarded, %d more tunnels", err, forwarded.Load(), tunnels.Load()-opened)
 	}
 }

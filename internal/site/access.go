@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,6 +12,10 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/redfish"
 )
+
+// BMCRequestTimeout bounds one request of the pinned BMC client a site's
+// workers use.
+const BMCRequestTimeout = 30 * time.Second
 
 // Access is the framework's check that it is safe to reach a Device's
 // server, and the connection a kind then uses. It reads the credential, the
@@ -102,24 +107,28 @@ type RedfishAccess struct {
 	// MediaIdentity, when set, reads the site worker's media service client
 	// certificate.
 	MediaIdentity MediaClients
-	// SnapshotTargets lets a site with no enrollment run a power operation
-	// on the target the admitted snapshot names.
-	SnapshotTargets bool
+	// SnapshotKinds are the kinds a Device absent from the enrollment runs
+	// on the target its admitted snapshot names: the BMC endpoint, System
+	// and BMC key inventory and discovery recorded. Every other kind needs
+	// the enrollment.
+	SnapshotKinds []string
 	// Dial opens a client pinned to the approved key. Tests replace it.
 	Dial func(endpoint, username, password, pin string) (*redfish.Client, error)
 }
 
 func (a RedfishAccess) Prepare(ctx context.Context, assignment Assignment) (any, *custody.Refusal) {
-	target, ok := a.Targets.Target(assignment.Device)
-	if !ok && a.SnapshotTargets {
-		snapshot := assignment.Snapshot
-		target = redfish.Target{Device: assignment.Device, Endpoint: snapshot.BMCEndpoint, SystemUUID: snapshot.SystemUUID, SystemID: snapshot.Extra[custody.SnapshotSystemID]}
-		ok = assignment.Operation.Kind == "DevicePowerOperation" && target.Endpoint != "" && target.SystemUUID != "" && target.SystemID != ""
-	}
-	if !ok {
-		return nil, &custody.Refusal{Reason: ReasonNotEnrolled, Message: "this site does not serve the Device"}
-	}
 	snapshot := assignment.Snapshot
+	target, ok := a.Targets.Target(assignment.Device)
+	switch {
+	case ok:
+	case !slices.Contains(a.SnapshotKinds, assignment.Operation.Kind):
+		return nil, &custody.Refusal{Reason: ReasonNotEnrolled, Message: "this site does not serve the Device"}
+	default:
+		target = redfish.Target{Device: assignment.Device, Endpoint: snapshot.BMCEndpoint, SystemUUID: snapshot.SystemUUID, SystemID: snapshot.Extra[custody.SnapshotSystemID]}
+		if refusal := snapshotTarget(target, snapshot.BMCPublicKeySHA256); refusal != nil {
+			return nil, refusal
+		}
+	}
 	if !strings.EqualFold(target.SystemUUID, snapshot.SystemUUID) || target.Endpoint != snapshot.BMCEndpoint {
 		return nil, &custody.Refusal{Reason: custody.ReasonDeviceIdentityMismatch, Message: "the site's enrollment does not match the admitted snapshot"}
 	}
@@ -135,7 +144,7 @@ func (a RedfishAccess) Prepare(ctx context.Context, assignment Assignment) (any,
 	dial := a.Dial
 	if dial == nil {
 		dial = func(endpoint, username, password, pin string) (*redfish.Client, error) {
-			return redfish.NewPinnedClient(endpoint, username, password, pin, 30*time.Second)
+			return redfish.NewPinnedClient(endpoint, username, password, pin, BMCRequestTimeout)
 		}
 	}
 	client, err := dial(target.Endpoint, credential.Username, credential.Password, credential.Pin)
@@ -152,4 +161,24 @@ func (a RedfishAccess) Prepare(ctx context.Context, assignment Assignment) (any,
 		return nil, &custody.Refusal{Reason: ReasonBMCUnavailable, Message: "the BMC could not be read"}
 	}
 	return &RedfishConnection{Target: target, System: system, BMC: client, identity: a.MediaIdentity, device: assignment.Device}, nil
+}
+
+// snapshotTarget refuses a target the admitted snapshot does not fully name,
+// before any credential is read or connection opened. A BMC whose key
+// discovery never recorded is not connected to.
+func snapshotTarget(target redfish.Target, key string) *custody.Refusal {
+	missing := ""
+	switch {
+	case target.Endpoint == "":
+		missing = "no BMC endpoint: record spec.bmc on the Device"
+	case target.SystemUUID == "":
+		missing = "no system UUID: record spec.identity.systemUUID on the Device"
+	case target.SystemID == "":
+		missing = "no Redfish System ID: discovery has not read the system with the recorded UUID"
+	case key == "":
+		return &custody.Refusal{Reason: ReasonPublicKeyMismatch, Message: "the admission snapshot records no BMC TLS key: discovery has not read the BMC's certificate, so the site does not connect to it"}
+	default:
+		return nil
+	}
+	return &custody.Refusal{Reason: ReasonNotEnrolled, Message: "the admission snapshot records " + missing}
 }

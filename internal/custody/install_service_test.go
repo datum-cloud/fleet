@@ -88,6 +88,12 @@ func TestServiceInstallation(t *testing.T) {
 		if holder := e.custody(device.Name).Spec.Holder; holder.Type != ops.HolderService {
 			t.Fatalf("holder = %+v, want Service", holder)
 		}
+		// The snapshot names the whole Redfish target, so a site needs no
+		// enrollment to find the server.
+		snapshot := e.custody(device.Name).Spec.ActiveOperation.Snapshot
+		if snapshot.Extra[SnapshotSystemID] != "System-1" || snapshot.BMCEndpoint == "" || snapshot.SystemUUID == "" || snapshot.BMCPublicKeySHA256 == "" {
+			t.Fatalf("snapshot = %+v", snapshot)
+		}
 	})
 
 	t.Run("a staff install of an allocated or releasing Device is refused", func(t *testing.T) {
@@ -236,7 +242,7 @@ func TestServiceInstallation(t *testing.T) {
 			"another image":       {func(ev *ops.InstallationEvidence) { ev.FirstBoot.ImageDigest = imageDigest }, ops.PhaseFailed, ReasonInvalidEvidence},
 			"BIOS boot":           {func(ev *ops.InstallationEvidence) { ev.FirstBoot.BootMode = "BIOS" }, ops.PhaseFailed, ReasonInvalidEvidence},
 			"no source recorded":  {func(ev *ops.InstallationEvidence) { ev.FirstBoot.From = "" }, ops.PhaseFailed, ReasonInvalidEvidence},
-			"more than 8 steps":   {func(ev *ops.InstallationEvidence) { ev.Steps = slices.Repeat(ev.Steps, 5) }, ops.PhaseFailed, ReasonInvalidEvidence},
+			"more than 10 steps":  {func(ev *ops.InstallationEvidence) { ev.Steps = slices.Repeat(ev.Steps, 6) }, ops.PhaseFailed, ReasonInvalidEvidence},
 			"bootstrap evidenced": {func(ev *ops.InstallationEvidence) { ev.InstallerVerifiedBootstrap = imageDigest }, ops.PhaseFailed, ReasonInvalidEvidence},
 			"reported in 2001": {func(ev *ops.InstallationEvidence) {
 				ev.FirstBoot.ReportedAt = metav1.NewTime(time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC))
