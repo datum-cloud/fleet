@@ -1,0 +1,654 @@
+package redfishwork
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/redfish"
+	"go.datum.net/fleet/internal/site"
+)
+
+// HTTPSBurnIn is the DeviceCommissioning worker of a hardware site. It
+// inspects the server and checks its firmware with GETs only, boots the
+// server once from the central HTTPS boot endpoint into the plan's burn-in
+// image, restores the boot settings as soon as the image is running, and
+// records the one verdict the image reports. The server always ends powered
+// off. A run whose verdict cannot be proven, such as one that hangs or whose
+// window is lost, fails with no verdict.
+type HTTPSBurnIn struct {
+	// Boot is the site's HTTPS boot endpoint as the staff install uses it.
+	// The burn-in uses its boot URL, loader digest, boot root, evidence
+	// client and timing, and none of its installer settings. A site with
+	// none refuses every commissioning before it reads a credential.
+	Boot *HTTPSInstall
+	// StatusStale is how old the image's last status may be while the
+	// worker waits for the verdict. It defaults to burnInStatusStale.
+	StatusStale time.Duration
+	// OffObserve bounds how long a ForceOff is read back before the server
+	// counts as not shown off. It defaults to powerOffObserve.
+	OffObserve time.Duration
+}
+
+var (
+	_ site.Kind         = HTTPSBurnIn{}
+	_ site.InputChecker = HTTPSBurnIn{}
+)
+
+// The burn-in's journaled steps, in order. There are never more than ten:
+// the enrollment and the first power off are journaled only when the worker
+// has to do them. custody names the ones the evidence records.
+const (
+	stepBurnInRecord   = "netburnin-record"
+	stepBurnInVerdict  = custody.HTTPSBurnInVerdict
+	stepBurnInFinalOff = custody.HTTPSBurnInFinalOff
+	burnInWindowRecord = "httpsburnin"
+	burnInEnrollRecord = "httpsburnin-enroll"
+)
+
+var burnInFlow = bootFlow{record: stepBurnInRecord, window: custody.HTTPSBurnInWindow, enrollRoot: custody.HTTPSBurnInEnrollRoot, powerOff: custody.HTTPSBurnInPowerOff,
+	arm: custody.HTTPSBurnInArm, powerOn: custody.HTTPSBurnInPowerOn, restore: custody.HTTPSBurnInRestore, close: custody.HTTPSBurnInClose,
+	windowRecord: burnInWindowRecord, enrollRecord: burnInEnrollRecord, noun: "burn-in", purpose: "a burn-in commissioning"}
+
+// burnInStatusStale is how old the image's last status may be while the
+// worker waits for the verdict. The image reports every
+// httpsboot.BurnInHeartbeatInterval, so an older one is a run that hung or
+// lost its network.
+const burnInStatusStale = 5 * time.Minute
+
+// HTTPSBurnInStartBy is how soon after admission a burn-in that has
+// journaled nothing must start, as an install must.
+const HTTPSBurnInStartBy = HTTPSInstallStartBy
+
+func (HTTPSBurnIn) StartBy() time.Duration { return HTTPSBurnInStartBy }
+
+func (k HTTPSBurnIn) statusStale() time.Duration {
+	if k.StatusStale > 0 {
+		return k.StatusStale
+	}
+	return burnInStatusStale
+}
+
+func (k HTTPSBurnIn) offObserve() time.Duration {
+	if k.OffObserve > 0 {
+		return k.OffObserve
+	}
+	return powerOffObserve
+}
+
+// core is the install worker's boot steps under the burn-in's names.
+func (k HTTPSBurnIn) core() HTTPSInstall {
+	core := *k.Boot
+	core.flow = &burnInFlow
+	return core
+}
+
+// burnInPlan is what the admitted inputs say the burn-in is.
+type burnInPlan struct {
+	spec     ops.DeviceCommissioningSpec
+	boot     installPlan
+	digest   string
+	duration time.Duration
+	// minCPUs and minTestedBytes are custody.HTTPSBurnInFloors of the plan.
+	minCPUs, minTestedBytes int64
+}
+
+func (p burnInPlan) expectation() httpsboot.BurnInExpectation {
+	return httpsboot.BurnInExpectation{SystemUUID: p.boot.systemUUID, Duration: p.duration}
+}
+
+// plan checks the admitted inputs and the site's configuration. It reads
+// nothing from the server or the endpoint.
+func (k HTTPSBurnIn) plan(assignment site.Assignment) (burnInPlan, *custody.Refusal) {
+	var spec ops.DeviceCommissioningSpec
+	if err := json.Unmarshal(assignment.Inputs, &spec); err != nil {
+		return burnInPlan{}, &custody.Refusal{Reason: ReasonInputs, Message: "the admitted inputs are not a DeviceCommissioning spec"}
+	}
+	burnIn := spec.Plan.Content.BurnIn
+	switch burnIn.Method {
+	case ops.HTTPSBootBurnIn:
+	case ops.RunningHostSSH:
+		return burnInPlan{}, &custody.Refusal{Reason: custody.ReasonBurnInMethodRemoved, Message: ops.RunningHostSSHRemoved}
+	default:
+		return burnInPlan{}, unsupported("this site runs only the " + ops.HTTPSBootBurnIn + " burn-in method")
+	}
+	boot := k.Boot
+	if boot == nil || boot.Endpoint == nil || !boot.BootURL.Addr.Is4() || boot.LoaderDigest == "" || len(boot.RootSHA256) != 64 || boot.RootPEM == "" {
+		return burnInPlan{}, unsupported("this site has no HTTPS boot settings, so it runs no burn-in")
+	}
+	if fingerprint, err := redfish.BootCertificateSHA256(boot.RootPEM); err != nil || fingerprint != boot.RootSHA256 {
+		return burnInPlan{}, unsupported("this site's boot root is not one PEM certificate with the configured fingerprint")
+	}
+	if spec.Authority.ServiceRequest == nil {
+		return burnInPlan{}, unsupported("this site's burn-in runs only staff commissionings")
+	}
+	if !ops.HTTPSBurnInDuration(burnIn.Duration.Duration) {
+		return burnInPlan{}, &custody.Refusal{Reason: custody.ReasonBurnInDuration, Message: "the burn-in duration is not whole seconds from 1 minute to 30 minutes"}
+	}
+	minCPUs, minTestedBytes, err := custody.HTTPSBurnInFloors(spec.Plan.Content.Inspection)
+	if err != nil {
+		return burnInPlan{}, &custody.Refusal{Reason: ReasonInputs, Message: "the plan's inspected cores or memory capacity do not parse"}
+	}
+	if _, ok := mib(spec.Plan.Content.Inspection.Disks.MinCapacity); !ok {
+		return burnInPlan{}, &custody.Refusal{Reason: ReasonInputs, Message: "the plan's minimum disk capacity does not parse"}
+	}
+	// The primary interface's MAC, when the Device records one, is the first
+	// the window serves. The worker adds the MACs the BMC reports.
+	bootMAC := ""
+	if recorded := assignment.Snapshot.BootMACAddress; recorded != "" {
+		canonical, err := httpsboot.CanonicalMAC(recorded)
+		if err != nil {
+			return burnInPlan{}, unsupported("the admission snapshot's boot NIC MAC does not parse")
+		}
+		bootMAC = canonical
+	}
+	return burnInPlan{spec: spec, digest: burnIn.Image.Digest, duration: burnIn.Duration.Duration, minCPUs: minCPUs, minTestedBytes: minTestedBytes,
+		boot: installPlan{key: httpsboot.WindowKey(assignment.Key()), systemUUID: strings.ToLower(assignment.Snapshot.SystemUUID), bootMAC: bootMAC}}, nil
+}
+
+// CheckInputs refuses, before a credential is read, a commissioning this
+// site cannot run: another burn-in method, a site with no HTTPS boot
+// settings, or a duration the method does not run.
+func (k HTTPSBurnIn) CheckInputs(assignment site.Assignment) *custody.Refusal {
+	_, refusal := k.plan(assignment)
+	return refusal
+}
+
+func (k HTTPSBurnIn) Check(_ context.Context, work *site.Work) *custody.Refusal {
+	connection := conn(work)
+	if connection == nil {
+		return unsupported("this site does not reach the server over Redfish")
+	}
+	if _, refusal := k.plan(work.Assignment); refusal != nil {
+		return refusal
+	}
+	system := connection.System
+	switch {
+	case system.BootMode != httpsboot.BootModeUEFI:
+		return unsupported("the server does not boot in UEFI mode")
+	case !contains(system.BootTargets, "UefiHttp") || !system.OffersOnce():
+		return unsupported("the system does not offer a one-time UEFI HTTP boot")
+	case !contains(system.ResetTypes, "On") || !contains(system.ResetTypes, "ForceOff"):
+		// The burn-in always leaves the server off, whatever the image does.
+		return unsupported("the system does not offer power on and ForceOff")
+	}
+	return nil
+}
+
+// burnInVerdict is the proven outcome of one run, journaled before the
+// final power off. Its times are the boot endpoint's.
+type burnInVerdict struct {
+	Result      ops.BurnInResult          `json:"result"`
+	StartedAt   time.Time                 `json:"startedAt"`
+	CompletedAt time.Time                 `json:"completedAt"`
+	Report      *ops.BurnInReportEvidence `json:"report"`
+	// Refused is set when the image refused to start the run, so the
+	// server is not waited on before it is forced off.
+	Refused bool `json:"refused,omitempty"`
+	// Shortfall says what a run that reported a pass did not cover.
+	Shortfall string `json:"shortfall,omitempty"`
+}
+
+// burnInRun is what one Run knows about its own effects, for the undo.
+type burnInRun struct {
+	record installRecord
+	// adopted is a window an earlier run of this operation left, and
+	// windowRefused an open the endpoint refused with nothing changed.
+	adopted, windowRefused, rootUnsent bool
+}
+
+func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (evidence any, err error) {
+	plan, refusal := k.plan(work.Assignment)
+	if refusal != nil {
+		return nil, refusal
+	}
+	core := k.core()
+	var run burnInRun
+	defer func() {
+		// A worker stopped from outside leaves everything for its
+		// replacement, which ends the run as unknown and undoes it.
+		if err == nil || (ctx.Err() != nil && !site.DeadlinePassed(ctx)) {
+			return
+		}
+		if _, requested, _ := journalEntry(work, burnInFlow.window); !run.windowRefused && (requested || run.adopted) {
+			undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+			defer cancel()
+			err = k.undo(undo, work, core, plan, run, err)
+		}
+	}()
+	// A run that finds its own journal follows one that was stopped. Nothing
+	// is resumed: its outcome is unknown, and the undo leaves the server off
+	// with its boot settings restored and the window closed.
+	entry, begun, err := journalEntry(work, burnInFlow.record)
+	if err != nil {
+		return nil, err
+	}
+	if begun {
+		_ = json.Unmarshal(entry.Payload, &run.record)
+		run.adopted = true
+		return nil, &site.Cause{Message: "an earlier run of this burn-in was interrupted, and a burn-in is never resumed; its outcome is unknown"}
+	}
+	inspected, phase, mismatches, err := Commissioning{}.preflight(ctx, work, plan.spec)
+	if err != nil {
+		return nil, err
+	}
+	if len(mismatches) > 0 {
+		inspected.Result, inspected.FailedPhase, inspected.Mismatches = ops.CommissioningFailed, phase, bound(mismatches)
+		return fit(inspected), nil
+	}
+	// A window the endpoint already holds for this operation was opened by a
+	// site process whose journal is gone, which may have booted the server.
+	switch status, found, err := core.Endpoint.Window(ctx, plan.boot.key); {
+	case err != nil:
+		return nil, unsupported("the boot endpoint is unreachable or failed TLS verification")
+	case found && !ownWindow(work, status):
+		return nil, &site.Cause{Message: "the boot endpoint holds another operation's window under this operation's key; nothing was sent"}
+	case found:
+		run.adopted = true
+		return nil, &site.Cause{Message: "the boot endpoint already holds this operation's burn-in window, so an earlier site process may have begun the burn-in; its outcome is unknown"}
+	}
+	if run.record, err = core.prepare(ctx, work, plan.boot); err != nil {
+		return nil, err
+	}
+	if len(run.record.MACs) == 0 {
+		return nil, unsupported("the Device records no primary interface MAC and the BMC reports no NIC MAC, so no boot can be served")
+	}
+	if err := work.Step(ctx, site.Step{Name: burnInFlow.record, Payload: run.record, Send: func(context.Context) error { return nil }}); err != nil {
+		return nil, err
+	}
+	// The window opens before the server is changed, so a window the
+	// endpoint refuses has cost the server nothing.
+	window, _, err := k.window(ctx, work, core, plan, run.record)
+	if err != nil {
+		var refusal *custody.Refusal
+		run.windowRefused = errors.As(err, &refusal)
+		return nil, err
+	}
+	if err := core.ready(ctx, work, &run.rootUnsent); err != nil {
+		return nil, err
+	}
+	if err := core.arm(ctx, work, plan.boot, run.record, window); err != nil {
+		return nil, err
+	}
+	if err := core.powerOn(ctx, work, burnInFlow.powerOn, plan.boot, window, redfish.BootSettings{}); err != nil {
+		return nil, err
+	}
+	verdict, err := k.awaitRunning(ctx, work, core, plan, window)
+	if err != nil {
+		return nil, err
+	}
+	// The image is running or has refused to: the armed boot is spent, and
+	// the boot settings go back before the long wait.
+	restored, err := core.restore(ctx, work, plan.boot, run.record)
+	if err != nil {
+		return nil, unproven("the boot settings restore is unverified", err)
+	}
+	if verdict == nil {
+		if verdict, err = k.awaitVerdict(ctx, work, core, plan, window); err != nil {
+			return nil, err
+		}
+	}
+	if err := work.Step(ctx, site.Step{Name: stepBurnInVerdict, Payload: verdict, Idempotent: true, Send: func(context.Context) error { return nil }}); err != nil {
+		return nil, err
+	}
+	wait := core.shutdownWait()
+	if verdict.Refused {
+		wait = 0
+	}
+	if err := k.finalOff(ctx, work, core, wait); err != nil {
+		return nil, err
+	}
+	// The verdict is about the admitted server only if the BMC still
+	// reports it.
+	after, err := conn(work).BMC.Hardware(ctx, conn(work).System)
+	if err != nil {
+		return nil, &site.Cause{Message: "the server's identity could not be read after the burn-in", Err: err}
+	}
+	if !strings.EqualFold(strings.TrimSpace(after.SerialNumber), strings.TrimSpace(work.Snapshot.Extra[custody.SnapshotSerialNumber])) || !strings.EqualFold(after.UUID, work.Snapshot.SystemUUID) {
+		return nil, &site.Cause{Message: "the BMC reports another serial number or system UUID after the burn-in than the Device records"}
+	}
+	// The verdict is proven from here on: a window that will not close
+	// expires on its own.
+	var closeFailedAt time.Time
+	if err := core.closeVerified(ctx, work, plan.boot); err != nil {
+		if ctx.Err() != nil && !site.DeadlinePassed(ctx) {
+			return nil, err
+		}
+		closeFailedAt = core.now()
+	}
+	if err := work.Store().DeleteRecord(work.Device, burnInWindowRecord, work.Key()); err != nil {
+		return nil, err
+	}
+	_ = work.Store().DeleteRecord(work.Device, burnInEnrollRecord, work.Key())
+	return k.evidence(work, core, plan, inspected, *verdict, run.record, restored, closeFailedAt)
+}
+
+// window opens the operation's burn-in window for the plan's image. The
+// site knows nothing of the image: it sends the plan's digest and the
+// endpoint decides whether it serves it.
+func (k HTTPSBurnIn) window(ctx context.Context, work *site.Work, core HTTPSInstall, plan burnInPlan, record installRecord) (installWindow, bool, error) {
+	request := func(now, fetchExpires time.Time, token string) httpsboot.OpenRequest {
+		config := httpsboot.BurnInConfig{Version: httpsboot.BurnInConfigVersion, Operation: plan.boot.key, SystemUUID: plan.boot.systemUUID,
+			DurationSeconds: int(plan.duration / time.Second),
+			Report:          httpsboot.ReportConfig{URL: httpsboot.ReportURL(core.BootURL.Addr, plan.boot.key), Token: token}, TrustPEM: core.RootPEM}
+		return httpsboot.OpenRequest{Device: work.Device, Operation: work.Key(), Fence: work.Fence, MACs: record.MACs, Kind: httpsboot.WindowKindBurnIn,
+			ImageDigest: plan.digest, FetchExpires: fetchExpires, ReportExpires: minTime(now.Add(httpsboot.MaxReportWindow), work.Deadline), BurnIn: &config}
+	}
+	refused := func(err error) string {
+		switch {
+		case errors.Is(err, httpsboot.ErrBurnInOff):
+			return "the site's boot endpoint serves no burn-in image; deploy it with a burn-in image and its digest, then commission again"
+		case errors.Is(err, httpsboot.ErrBurnInImage):
+			return "the site's boot endpoint serves another burn-in image than the plan pins; replace the plan with one that pins the image the endpoint serves, or deploy the plan's image"
+		case errors.Is(err, httpsboot.ErrWindowConflict):
+			return "the boot endpoint refused the burn-in window: another window holds the key, the Device or one of its boot MACs, or it has no room"
+		case errors.Is(err, httpsboot.ErrWindowDenied):
+			return "the boot endpoint refused the site's token for the burn-in window"
+		case errors.Is(err, httpsboot.ErrWindowInvalid):
+			return "the boot endpoint found the burn-in window request invalid; an endpoint from before burn-in windows answers so"
+		case errors.Is(err, httpsboot.ErrInstallsOff):
+			return "the boot endpoint serves no windows"
+		}
+		return ""
+	}
+	return core.openWindow(ctx, work, plan.boot.key, record, request, refused)
+}
+
+var burnInCode = regexp.MustCompile(`^[a-z-]{1,32}$`)
+
+// codeDiskVisible is the status of an image that found a block device and
+// so did not run. It is about the image, not the server.
+const codeDiskVisible = "disk-visible"
+
+// refusedVerdict is the verdict of an image that posted a failed status: a
+// check refused the run, and the code says which. An image that refused
+// because it could see a disk says nothing about the server, so that is no
+// verdict: the run fails with its outcome unknown.
+func refusedVerdict(work *site.Work, status httpsboot.WindowStatus, now time.Time) (*burnInVerdict, error) {
+	code := status.BurnIn.Code
+	if code == codeDiskVisible {
+		return nil, &site.Cause{Message: "the burn-in image saw a disk and did not run, so it tested nothing; this says nothing about the server. The image must not be able to reach a disk: check the image the boot endpoint serves"}
+	}
+	if !burnInCode.MatchString(code) {
+		code = "unreported"
+	}
+	started, _ := work.JournaledAt(burnInFlow.powerOn)
+	completed := now
+	if at := status.BurnIn.LastStatusAt; at != nil {
+		completed = *at
+	}
+	return &burnInVerdict{Result: ops.BurnInFailed, StartedAt: started.UTC(), CompletedAt: completed.UTC(), Refused: true,
+		Report: &ops.BurnInReportEvidence{SourceAddress: status.Source, Code: code}}, nil
+}
+
+// burnInWindow reads the window as a burn-in window.
+func (k HTTPSBurnIn) burnInWindow(ctx context.Context, work *site.Work, core HTTPSInstall, plan burnInPlan, window installWindow) (httpsboot.WindowStatus, bool, error) {
+	status, read, err := core.readWindow(ctx, work, plan.boot, window)
+	if err != nil || !read {
+		return status, read, err
+	}
+	if status.Kind != httpsboot.WindowKindBurnIn || status.BurnIn == nil {
+		return status, false, &site.Cause{Message: "the boot endpoint's window is not a burn-in window; the burn-in's outcome is unknown"}
+	}
+	return status, true, nil
+}
+
+// awaitRunning waits until the image reports the workload running. It
+// returns a verdict only when the image refused to start the run. Nothing
+// running by the end of the fetch window, or a server that powers off
+// first, is an unknown outcome.
+func (k HTTPSBurnIn) awaitRunning(ctx context.Context, work *site.Work, core HTTPSInstall, plan burnInPlan, window installWindow) (*burnInVerdict, error) {
+	connection := conn(work)
+	var offSince time.Time
+	for {
+		power, powerErr := connection.Observe(ctx)
+		if errors.Is(powerErr, redfish.ErrIdentity) {
+			return nil, &site.Cause{Message: "the BMC reports another system", Err: powerErr}
+		}
+		status, read, err := k.burnInWindow(ctx, work, core, plan, window)
+		if err != nil {
+			return nil, err
+		}
+		if read {
+			burnIn := status.BurnIn
+			switch {
+			case status.Closed:
+				return nil, &site.Cause{Message: "the burn-in window closed before the image reported running; the burn-in's outcome is unknown"}
+			case burnIn.Report != nil || burnIn.RunStartedAt != nil:
+				return nil, nil
+			case burnIn.State == httpsboot.InstallerFailed:
+				return refusedVerdict(work, status, core.now())
+			case !core.now().Before(window.Request.FetchExpires):
+				switch {
+				case status.Served.Config:
+					return nil, &site.Cause{Message: "the fetch window ended before the burn-in image reported running: it fetched its config and never started the run"}
+				case status.Served.Loader:
+					return nil, &site.Cause{Message: "the fetch window ended before the burn-in image reported running: firmware fetched the loader, and the image never fetched its config"}
+				}
+				return nil, &site.Cause{Message: "the fetch window ended before the burn-in image reported running: firmware never fetched the loader; it may have refused it or booted something else"}
+			}
+		}
+		if read && powerErr == nil {
+			if power.State == "Off" {
+				if offSince.IsZero() {
+					offSince = core.now()
+				}
+				if core.now().Sub(offSince) > core.offGrace() {
+					return nil, &site.Cause{Message: "the server powered off before the burn-in image reported running; the burn-in's outcome is unknown"}
+				}
+			} else {
+				offSince = time.Time{}
+			}
+		}
+		if err := sleep(ctx, core.poll()); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// awaitVerdict waits for the image's one verdict and proves it: one report,
+// from the source the window is pinned to, for the admitted server, no
+// sooner after the workload began than the plan's duration, on the endpoint
+// instance the window was opened on, after that source fetched every file
+// of the boot. Anything else is an unknown outcome, never a failed burn-in:
+// a lost window, a report window that ends, an image whose last status is
+// stale, or a server that powers off without a verdict.
+func (k HTTPSBurnIn) awaitVerdict(ctx context.Context, work *site.Work, core HTTPSInstall, plan burnInPlan, window installWindow) (*burnInVerdict, error) {
+	connection := conn(work)
+	var offSince time.Time
+	for {
+		power, powerErr := connection.Observe(ctx)
+		if errors.Is(powerErr, redfish.ErrIdentity) {
+			return nil, &site.Cause{Message: "the BMC reports another system", Err: powerErr}
+		}
+		status, read, err := k.burnInWindow(ctx, work, core, plan, window)
+		if err != nil {
+			return nil, err
+		}
+		if read {
+			burnIn := status.BurnIn
+			switch {
+			case burnIn.Report != nil:
+				return k.verified(status, plan, window)
+			case burnIn.State == httpsboot.InstallerFailed:
+				return refusedVerdict(work, status, core.now())
+			case status.Closed || !status.ReportOpen:
+				return nil, &site.Cause{Message: "the report window ended with no burn-in verdict; the burn-in's outcome is unknown"}
+			case burnIn.LastStatusAt == nil || core.now().Sub(*burnIn.LastStatusAt) > k.statusStale():
+				return nil, &site.Cause{Message: "the burn-in image stopped reporting and sent no verdict: its last status is older than " + k.statusStale().String() + ", so the run hung or lost its network; the burn-in's outcome is unknown"}
+			}
+		}
+		// The image reports before it powers off, and the window was read
+		// after the power state, so a server that stays off with no verdict
+		// will send none.
+		if read && powerErr == nil {
+			if power.State == "Off" {
+				if offSince.IsZero() {
+					offSince = core.now()
+				}
+				if core.now().Sub(offSince) > core.offGrace() {
+					return nil, &site.Cause{Message: "the server powered off without a burn-in verdict; the burn-in's outcome is unknown"}
+				}
+			} else {
+				offSince = time.Time{}
+			}
+		}
+		if err := sleep(ctx, core.poll()); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// verified proves the window's report and returns its verdict.
+func (k HTTPSBurnIn) verified(status httpsboot.WindowStatus, plan burnInPlan, window installWindow) (*burnInVerdict, error) {
+	unknown := func(why string) (*burnInVerdict, error) {
+		return nil, &site.Cause{Message: "the burn-in verdict does not prove the run: " + why + "; the burn-in's outcome is unknown"}
+	}
+	report, err := status.VerifyBurnIn(plan.expectation())
+	if err != nil {
+		return unknown(strings.TrimPrefix(err.Error(), "httpsboot: "))
+	}
+	burnIn, served := status.BurnIn, status.Served
+	switch {
+	case burnIn.ReportReceivedAt.After(window.Request.ReportExpires.Add(custody.FirstBootClockSkew)):
+		return unknown("it was received after the report window's deadline")
+	case !served.Loader || !served.Script || !served.Vmlinuz || !served.Initrd || !served.Config:
+		return unknown("the endpoint did not serve the window's loader, script, kernel, image and config, so the burn-in image did not boot from it")
+	}
+	verdict := &burnInVerdict{StartedAt: burnIn.RunStartedAt.UTC(), CompletedAt: burnIn.ReportReceivedAt.UTC(),
+		Report: &ops.BurnInReportEvidence{SystemUUID: report.SystemUUID, SourceAddress: burnIn.From, CPUs: int64(report.CPUs), TestedBytes: report.TestedBytes, Passes: report.Passes}}
+	switch report.Result {
+	case httpsboot.BurnInPassed:
+		verdict.Result = ops.BurnInPassed
+		// A run that covered less than the plan's hardware ran: the server
+		// demonstrably has less than its inventory lists, so it fails.
+		switch {
+		case int64(report.CPUs) < plan.minCPUs:
+			verdict.Result, verdict.Report.Code = ops.BurnInFailed, custody.HTTPSBurnInCPUCoverage
+			verdict.Shortfall = fmt.Sprintf("the burn-in ran on %d CPUs of the plan's %d cores", report.CPUs, plan.minCPUs)
+		case report.TestedBytes < plan.minTestedBytes:
+			verdict.Result, verdict.Report.Code = ops.BurnInFailed, custody.HTTPSBurnInMemoryCoverage
+			verdict.Shortfall = fmt.Sprintf("the burn-in tested %s of the plan's %s of memory, and a pass tests at least %s", quantity(report.TestedBytes),
+				plan.spec.Plan.Content.Inspection.Memory.Capacity, quantity(plan.minTestedBytes))
+		}
+	case httpsboot.BurnInFailed:
+		verdict.Result, verdict.Report.Code = ops.BurnInFailed, report.Code
+		if !burnInCode.MatchString(report.Code) {
+			verdict.Report.Code = "unreported"
+		}
+	default:
+		return unknown("it names no result")
+	}
+	return verdict, nil
+}
+
+// forceOff shows the server off: it waits up to wait for the image's own
+// power off, then sends ForceOff and reads the power state back.
+func (k HTTPSBurnIn) forceOff(ctx context.Context, work *site.Work, core HTTPSInstall, wait time.Duration) error {
+	if off, err := core.awaitOff(ctx, work, wait); off || ctx.Err() != nil || errors.Is(err, redfish.ErrIdentity) {
+		return err
+	}
+	sent := conn(work).Reset(ctx, "ForceOff")
+	off, err := core.awaitOff(ctx, work, k.offObserve())
+	switch {
+	case off:
+		return nil
+	case err == nil:
+		err = errors.New("power off not observed")
+	}
+	return errors.Join(sent, err)
+}
+
+// finalOff is the journaled power off that ends a run with a verdict. It is
+// sent again after a crash: a server that reads Off is sent nothing.
+func (k HTTPSBurnIn) finalOff(ctx context.Context, work *site.Work, core HTTPSInstall, wait time.Duration) error {
+	err := work.Step(ctx, site.Step{Name: stepBurnInFinalOff, Payload: powerOnPayload{SentAt: core.now().UTC()}, Idempotent: true,
+		Send: func(ctx context.Context) error { return k.forceOff(ctx, work, core, wait) }})
+	if err != nil {
+		return &site.Cause{Message: "the burn-in reported its verdict, but the server could not be shown powered off, so the verdict is not recorded", Err: err}
+	}
+	return nil
+}
+
+// undo ends a run that failed after its window was requested: it clears a
+// boot override that is still this burn-in's, closes the window and powers
+// the server off. Unlike an install it changes power: a burn-in never
+// leaves a server running. It never writes over boot settings someone else
+// changed, and an enrolled boot root stays enrolled. It returns cause with
+// what it changed and whether the server was shown off.
+func (k HTTPSBurnIn) undo(ctx context.Context, work *site.Work, core HTTPSInstall, plan burnInPlan, run burnInRun, cause error) error {
+	var notes []string
+	_, opened, _ := journalEntry(work, burnInFlow.window)
+	windowDone := work.Journaled(burnInFlow.window)
+	if _, armed, _ := journalEntry(work, burnInFlow.arm); armed || run.adopted {
+		switch err := work.Step(ctx, core.restoreStep(work, run.record.Style, core.armedSecretSHA256(ctx, work, plan.boot))); {
+		case err == nil:
+			notes = append(notes, "the boot override was cleared")
+		case errors.Is(err, redfish.ErrBootChanged):
+			notes = append(notes, "someone else's boot settings were left in place")
+		default:
+			notes = append(notes, "the boot override could not be shown cleared and may still be armed")
+		}
+	}
+	if work.Step(ctx, core.closeStep(plan.boot)) == nil {
+		_ = work.Store().DeleteRecord(work.Device, burnInWindowRecord, work.Key())
+		notes = append(notes, "the burn-in window was closed")
+	} else {
+		notes = append(notes, "the burn-in window could not be shown closed")
+	}
+	// A window whose open was never answered may not exist, and nothing was
+	// sent to the server for it.
+	switch {
+	case !run.adopted && opened && !windowDone:
+		notes = append(notes, "nothing was sent to the server")
+	case k.forceOff(ctx, work, core, 0) == nil:
+		notes = append(notes, "the server was shown powered off")
+	default:
+		notes = append(notes, "the server could not be shown powered off and may still be running")
+	}
+	if !run.rootUnsent && work.Journaled(burnInFlow.enrollRoot) {
+		notes = append(notes, "the boot root the worker enrolled stays enrolled")
+	}
+	return appendCauseOf(burnInFlow.noun, ctx, cause, strings.Join(notes, ", "))
+}
+
+// evidence is the commissioning evidence of a run with a proven verdict.
+func (k HTTPSBurnIn) evidence(work *site.Work, core HTTPSInstall, plan burnInPlan, evidence ops.CommissioningEvidence, verdict burnInVerdict,
+	record installRecord, restored redfish.BootSettings, closeFailedAt time.Time) (any, error) {
+	for _, step := range custody.HTTPSBurnInSteps {
+		at, ok := work.JournaledAt(step.Name)
+		switch {
+		case ok:
+			evidence.Steps = append(evidence.Steps, ops.StepEvidence{Name: step.Name, CompletedAt: metaNow(at)})
+		case step.Name == custody.HTTPSBurnInClose && !closeFailedAt.IsZero():
+			evidence.Steps = append(evidence.Steps, ops.StepEvidence{Name: custody.HTTPSBurnInCloseFailed, CompletedAt: metaNow(closeFailedAt)})
+		case !step.Optional:
+			return nil, &site.Cause{Message: "the burn-in journal is incomplete"}
+		}
+	}
+	evidence.BurnIn = &ops.BurnInEvidence{Method: ops.HTTPSBootBurnIn, WorkloadDigest: plan.digest, RedfishOff: true, Result: verdict.Result,
+		StartedAt: metaNow(verdict.StartedAt), CompletedAt: metaNow(verdict.CompletedAt), Report: verdict.Report,
+		HTTPSBoot: &ops.HTTPSBootEvidence{BootURI: core.BootURL.RedactedWindowURL(), SourceAddress: verdict.Report.SourceAddress,
+			OriginalURI: string(record.URIState), RestoredURI: string(restored.URIState), Restored: true, OverrideConsumed: true, PowerAfter: "Off"}}
+	if verdict.Result == ops.BurnInPassed {
+		evidence.Result = ops.CommissioningPassed
+		return fit(evidence), nil
+	}
+	evidence.Result, evidence.FailedPhase = ops.CommissioningFailed, ops.PhaseBurnIn
+	mismatch := "the burn-in image reported a failure: " + verdict.Report.Code
+	switch {
+	case verdict.Refused:
+		mismatch = "the burn-in image refused to start the run: " + verdict.Report.Code
+	case verdict.Shortfall != "":
+		mismatch = verdict.Shortfall
+	}
+	evidence.Mismatches = []string{mismatch}
+	return fit(evidence), nil
+}
