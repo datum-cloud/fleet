@@ -289,7 +289,9 @@
 .inventory-telemetry-line { font-size:12px; font-variant-numeric:tabular-nums; }
 .inventory-port-card-telemetry { border-top:1px solid var(--border); padding-top:6px; display:grid; gap:4px; }
 .inventory-sparkline { margin:2px 0 0; }
-.inventory-traffic-history { margin:8px 0; font-size:12px; }
+.inventory-traffic-history { position:relative; margin:8px 0; font-size:12px; }
+.inventory-traffic-scale { position:absolute; left:0; top:6px; font-size:11px; line-height:1; color:var(--muted-foreground); pointer-events:none; }
+.inventory-traffic-scale + .inventory-traffic-scale { top:auto; bottom:34px; }
 .inventory-traffic-bar { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; }
 .inventory-traffic-bar h4 { margin:0; }
 .inventory-traffic-bar .field-select { width:132px; margin-left:auto; }
