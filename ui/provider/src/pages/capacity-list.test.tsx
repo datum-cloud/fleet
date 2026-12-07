@@ -6,8 +6,9 @@ import { PUBLICATION_WAIT, suffixedName } from '../lib/reserved-machine';
 import { ALLOCATIONS_READ } from '../components/reserve-capacity-dialog';
 import { toMachineCapacity, toMachineOffering, toMachineProfile } from '../types';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createMemoryRouter, MemoryRouter, Outlet, Route, RouterProvider, Routes } from 'react-router';
+import { SEARCH_DELAY_MS } from '../lib/use-search-draft';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chooseValue, openSelect, selectOptions } from '../test/field-select';
 
@@ -128,9 +129,11 @@ describe('CapacityList', () => {
     renderPage();
     const table = screen.getByTestId('fleet-plugin-capacity-table');
     expect(within(table).getAllByRole('row')).toHaveLength(18);
+    // Search applies after the typing pause.
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: 'edge1' } });
-    expect(within(table).getAllByRole('row')).toHaveLength(4);
+    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(4));
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: '' } });
+    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(18));
     chooseValue(screen.getByRole('combobox', { name: 'Filter by state' }), 'unhealthy');
     expect(within(table).getAllByRole('row')).toHaveLength(2);
     expect(within(table).getByText('central1-baremetal-05')).toBeInTheDocument();
@@ -2121,6 +2124,100 @@ describe('CapacityList names', () => {
       await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(2));
       expect(within(table).getByRole('link', { name: 'Example server 01' })).toBeInTheDocument();
     }
+  });
+
+  /**
+   * Renders the page under a data router whose parent route has a loader, as
+   * staff-portal mounts plugins: there every search-param change runs the
+   * host's loaders before the address changes. The loader can be held to stand
+   * in for a slow host round trip.
+   */
+  function renderInHost() {
+    let held = false;
+    let release: (() => void) | undefined;
+    const loader = vi.fn(async () => {
+      if (held) await new Promise<void>((resolve) => { release = resolve; });
+      return null;
+    });
+    const router = createMemoryRouter(
+      [{ id: 'host', path: '/', loader, element: <Outlet />, children: [{ path: 'plugins/:slug', element: <CapacityList /> }] }],
+      { initialEntries: ['/plugins/metal-datumapis-com'] }
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+    return {
+      router,
+      loader,
+      query: () => new URLSearchParams(router.state.location.search).get('q'),
+      hold: () => { held = true; release = undefined; },
+      release: async () => { await waitFor(() => expect(release).toBeDefined()); held = false; await act(async () => release!()); },
+    };
+  }
+
+  it('keeps every typed character and navigates once, after the typing pause', async () => {
+    mockResult({ data: [registered, ...filler] });
+    const host = renderInHost();
+    const table = await screen.findByTestId('fleet-plugin-capacity-table');
+    await within(table).findByText('Example Org / Edge');
+    const search = screen.getByRole('searchbox', { name: 'Search servers' });
+    search.focus();
+    const loads = host.loader.mock.calls.length;
+    // A slow host: a navigation started now would not land while the reader types.
+    host.hold();
+    for (const value of ['E', 'Ex', 'Exa', 'Exam', 'Example Org']) {
+      fireEvent.change(search, { target: { value } });
+      expect(search).toHaveValue(value);
+    }
+    // No navigation, and so no host request, mid-typing.
+    expect(host.loader).toHaveBeenCalledTimes(loads);
+    expect(host.query()).toBeNull();
+    await waitFor(() => expect(host.loader).toHaveBeenCalledTimes(loads + 1));
+    await host.release();
+    await waitFor(() => expect(host.query()).toBe('Example Org'));
+    // One navigation for the whole query, replacing the entry rather than pushing one.
+    expect(host.loader).toHaveBeenCalledTimes(loads + 1);
+    expect(host.router.state.historyAction).toBe('REPLACE');
+    expect(screen.getByRole('searchbox', { name: 'Search servers' })).toBe(search);
+    expect(search).toHaveValue('Example Org');
+    expect(search).toHaveFocus();
+    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(2));
+  });
+
+  it('keeps characters typed while the host is still applying the previous search', async () => {
+    mockResult({ data: [registered, ...filler] });
+    const host = renderInHost();
+    const table = await screen.findByTestId('fleet-plugin-capacity-table');
+    await within(table).findByText('Example Org / Edge');
+    const search = screen.getByRole('searchbox', { name: 'Search servers' });
+    const loads = host.loader.mock.calls.length;
+    host.hold();
+    fireEvent.change(search, { target: { value: 'Example' } });
+    await waitFor(() => expect(host.loader).toHaveBeenCalledTimes(loads + 1));
+    // The reader keeps typing while that navigation is pending; when it lands
+    // with the shorter query, the box keeps what they typed since.
+    fireEvent.change(search, { target: { value: 'Example Org' } });
+    await host.release();
+    expect(search).toHaveValue('Example Org');
+    await waitFor(() => expect(host.query()).toBe('Example Org'));
+    expect(search).toHaveValue('Example Org');
+  });
+
+  it('clears a pending search when Clear filters empties the address', async () => {
+    mockResult({ data: [registered, ...filler] });
+    const host = renderInHost();
+    const table = await screen.findByTestId('fleet-plugin-capacity-table');
+    await within(table).findByText('Example Org / Edge');
+    const search = screen.getByRole('searchbox', { name: 'Search servers' });
+    fireEvent.change(search, { target: { value: 'Example Org' } });
+    await waitFor(() => expect(host.query()).toBe('Example Org'));
+    fireEvent.change(search, { target: { value: 'Example Org / E' } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Clear filters' })[0]);
+    await waitFor(() => expect(host.query()).toBeNull());
+    expect(search).toHaveValue('');
+    // The keystroke typed before Clear does not come back after the pause.
+    await new Promise((resolve) => setTimeout(resolve, SEARCH_DELAY_MS + 50));
+    expect(host.query()).toBeNull();
+    expect(search).toHaveValue('');
   });
 
   it('confirms deletion by the label and deletes by resource name', async () => {

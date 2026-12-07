@@ -4,14 +4,12 @@ import { Input } from '@datum-cloud/datum-ui/input';
 import { Label } from '@datum-cloud/datum-ui/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@datum-cloud/datum-ui/popover';
 import { Plus, RefreshCw, Search, SlidersHorizontal } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { type ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
+import { useSearchDraft } from '../lib/use-search-draft';
 import { FieldSelect } from './field-select';
 import { sections } from './inventory-navigation';
 import './physical-inventory.css';
-
-/** Search applies this long after the last keystroke; Enter applies it at once. */
-export const SEARCH_DELAY_MS = 200;
 
 type Section = typeof sections[number];
 
@@ -32,21 +30,12 @@ function CreatePlaceholder({ section }: { section: Section }) {
   return <><div className="inventory-management-controls"><Button type="secondary" theme="outline" size="small" htmlType="button" disabled icon={<Plus size={16} aria-hidden="true" />}>Create {section.kind === 'DeviceClaim' ? 'installation plan' : section.kind.toLowerCase()}</Button></div><p role="status" className="inventory-management-status" /></>;
 }
 
-/** The search box applies as the reader types; the URL keeps the applied value. */
+/** The search box applies after a typing pause, or at once on Enter; the URL keeps the applied value. */
 function SearchField({ section, search, onSearch }: { section: Section; search: string; onSearch?: (value: string) => void }) {
-  const [draft, setDraft] = useState(search);
-  const applied = useRef(search);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => {
-    if (search === applied.current) return;
-    applied.current = search;
-    setDraft(search);
-  }, [search]);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const apply = (value: string) => { clearTimeout(timer.current); applied.current = value; onSearch?.(value); };
-  return <form className="inventory-search-form" role="search" onSubmit={event => { event.preventDefault(); apply(draft); }}>
+  const { draft, change, flush } = useSearchDraft(search, value => onSearch?.(value));
+  return <form className="inventory-search-form" role="search" onSubmit={event => { event.preventDefault(); flush(); }}>
     <Label className="inventory-search"><Search size={18} aria-hidden="true" /><Input aria-label={`Search ${section.title.toLowerCase()}`} placeholder={`Search ${section.title.toLowerCase()}…`} value={draft} disabled={!onSearch} type="search"
-      onChange={event => { const value = event.target.value; setDraft(value); clearTimeout(timer.current); timer.current = setTimeout(() => apply(value), SEARCH_DELAY_MS); }} /></Label>
+      onChange={event => change(event.target.value)} /></Label>
   </form>;
 }
 

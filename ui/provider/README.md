@@ -30,7 +30,8 @@ Machine reads **In use**; API phase names stay in popovers.
   provider's MachineCapacities in every namespace, one row per server, the
   first column headed Server. Search and project, pool
   and state filters are held in the URL as `q`,
-  `project`, `pool`, `state` and `namespace`. Each row shows one state
+  `project`, `pool`, `state` and `namespace`. The search box keeps its own
+  text and writes `q` once typing pauses (see "Search boxes" below). Each row shows one state
   (Available, No Location, Reserved, Allocating, In use, Releasing, Busy,
   Disabled, Retired, Not ready, Unhealthy or Unknown) derived from its `Prepared`,
   `Healthy` and `Available` conditions and the phase of the MachineAllocation
@@ -612,6 +613,22 @@ PORTAL_PLUGINS='metal-datumapis-com=http://localhost:7781' npm run dev
 If staff-portal's `.env` already sets `PORTAL_PLUGINS_JSON`, add
 `{"slug":"metal-datumapis-com","assets":{"baseURL":"http://localhost:7781"}}`
 to that array instead.
+
+## Search boxes
+
+The Servers, Inventory and Catalog search boxes keep their text in local state
+and write it to the URL `q` parameter with a replace navigation 300 ms after
+the last keystroke (datum-ui's search delay), or at once on Enter. In
+staff-portal, a search-param change is a navigation that runs the host's
+loaders before the address changes. An input that reads the URL, or that
+navigates on every keystroke, therefore drops characters while a navigation is
+pending and sends a host request for each keystroke. `useSearchDraft`
+(`src/lib/use-search-draft.ts`) holds the shared behavior. When the URL catches
+up with a value the box applied, the box keeps any characters typed since. When
+something else changes `q`, such as Clear filters, the box takes the new value
+and drops its pending write. The data-table searches on Machines, Profiles,
+Offerings and Assignments keep their state inside datum-ui's table and never
+touch the URL.
 
 ## Differences from the consumer plugin
 
