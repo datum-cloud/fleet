@@ -198,12 +198,36 @@ A burn-in is never resumed. A site process that is told to stop undoes the
 run before it exits. The site's journal does not outlive the process, so a
 site process that starts again looks for the operation's window on the boot
 endpoint: when it finds one, however long ago the run was admitted, it ends
-the run with its outcome unknown and undoes it. It finds none only when the
-window's report time has passed, which is after the image's own deadline has
-powered the server off; that run ends `Stale` or `DeadlineExceeded`. The undo clears a boot override that is still
-the burn-in's, closes the window and powers the server off. It never writes
-over boot settings someone else changed, and a boot root the worker enrolled
-stays enrolled.
+the run with its outcome unknown and undoes it.
+
+The undo clears a boot override that is still the burn-in's, closes the
+window and powers the server off. It never writes over boot settings someone
+else changed, and a boot root the worker enrolled stays enrolled.
+
+### Where the undo stops
+
+Three cases end with the outcome unknown and the server not shown off. Each
+says so in the operation's message.
+
+- **A newer operation took the Device.** The superseded worker closes its
+  own window and sends the BMC nothing more, because the newer operation may
+  be driving the server. The message begins `a newer operation superseded
+  this burn-in`. The newer operation owns the server's power from there.
+- **A late restart that cannot reach the boot endpoint.** A site process
+  that starts more than 2 minutes after admission asks the endpoint for the
+  window for up to 2 minutes. If the endpoint never answers, the worker
+  cannot know whether an earlier process sent the server anything, so it
+  powers nothing off. The message says `the server's power and boot override
+  were not verified, and a burn-in window may stay open until it expires`.
+  Check the server's power state and boot override on its BMC, power it off
+  if it is on, and wait for the window to expire before commissioning
+  again: at most 60 minutes after it opened.
+- **A late restart after the endpoint lost the window.** The endpoint and
+  the site both restarted, or the window's report time passed. The run ends
+  `Stale`, and the worker sends nothing. The image may still be running: it
+  powers the server off by itself no later than the plan's duration plus 15
+  minutes after it started. Check the server's power state after that time
+  and power it off if it is still on.
 
 ## Outcomes
 
@@ -441,8 +465,10 @@ endpoint refuses every burn-in window, and each run ends `MediaWindowRefused`.
 fake BMC and a fake endpoint: the pass from a powered-on server with no root
 enrolled, the refusals that send nothing, the unknown outcomes including
 both coverage floors, the failed verdicts, the final power off, a site that
-restarts with an empty store long after admission, a worker stopped from
-outside and one that lost its fence, each of which leaves the server off. `internal/custody/httpsburnin_test.go` covers
+restarts with an empty store long after admission and a worker stopped from
+outside, each of which leaves the server off, a worker that lost its fence,
+which closes its window and sends the BMC nothing, and a late start that
+cannot reach the endpoint. `internal/custody/httpsburnin_test.go` covers
 admission and every evidence rule, and
 `cmd/fleet-multiplane/httpsinstall_test.go` the site wiring.
 
@@ -472,7 +498,7 @@ six. A failed phase writes the lab's logs to `evidence/https-burnin`.
 | `neg-secure-boot` | Target A is powered on, holds no boot root and reports Secure Boot on: refused with no certificate POST, no reset, no boot PATCH and no window, and the capacity the positive run prepared is no longer `Prepared` |
 | `neg-wrong-uuid` | The guest's SMBIOS UUID differs: the image refuses to run with `wrong-server`, so `Failed` with no verdict, the server off, and the capacity not `Prepared` |
 | `neg-other-image` | The endpoint serves the same files under another digest: `MediaWindowRefused`, nothing reaches the server, and the capacity is not `Prepared` |
-| `neg-site-restart` | The site process is stopped once the image reports `running` and starts again with an empty store: it finds the window on the endpoint and ends the run `Failed` with no verdict; the server off, the override cleared, the window closed, and the capacity not `Prepared` |
+| `neg-site-restart` | The site process is stopped while the image runs, more than 2 minutes after admission, and starts again with an empty store: it finds the window on the endpoint and ends the run `Failed` with no verdict; the server off, the override cleared, the window closed, and the capacity not `Prepared` |
 | `neg-endpoint-restart` | The endpoint restarts once the image reports `running`: `Failed` with the outcome unknown and no verdict; the server off, the override cleared, and the capacity not `Prepared` |
 | `neg-suspended` | The VM is suspended once the image reports `running`, as a hang: `Failed` when the heartbeat is five minutes old, with no verdict; the worker forces the server off |
 | `neg-forged-report` | A passed report for the open window, by its real key, from the site runtime's address: the endpoint answers `404` and records no report, and the run passes on the image's own report |
