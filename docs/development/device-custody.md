@@ -1033,7 +1033,7 @@ which a test pins, because the coordinator lists every registered kind.
   runs. Evidence does not expire: a passed commissioning under the current
   plan keeps capacity `Prepared` and `Healthy` until the plan changes, the
   Device identity changes or a newer commissioning fails. Burn-in runs 1 minute to 24
-  hours. No spec holds an object UID. An approval's name is the plan's name
+  hours, and an `HTTPSBootBurnIn` 1 minute to 30 minutes. No spec holds an object UID. An approval's name is the plan's name
   and a suffix derived from the plan's UID (`custody.ApprovalName`), and its
   spec names the plan's generation and the digest of its whole spec
   (`custody.PlanDigest`). A commissioning names the plan the same way plus
@@ -1059,6 +1059,23 @@ which a test pins, because the coordinator lists every registered kind.
   names it. A plan stored under the method still counts as a Device's
   current plan, so evidence that passed under it keeps the Device
   `Prepared`.
+- **HTTPS boot burn-in.** A plan that names `HTTPSBootBurnIn` needs no
+  approval, no `burnin-target` label and no `NetworkBoot` offer: the request
+  pins the plan by its UID, and the server boots as a staff install's does.
+  Admission refuses a duration that is not whole seconds from 1 to 30
+  minutes (`BurnInDurationUnsupported`), which the CRD also refuses. The
+  deadline is 40 minutes plus the duration: the endpoint's 20 minute fetch
+  window, the run, 10 minutes of report retries and 10 minutes for the
+  worker. A `Passed` result must also record the plan's image, the admitted
+  system UUID as the image read it, the report's source as the boot's
+  source, at least one pass over the plan's cores and a quarter of its
+  memory (`custody.HTTPSBurnInFloors`), a run at least the plan's duration
+  by the endpoint's clock, the boot override restored and the server off. A
+  `Failed` burn-in must name a code. Anything else is `InvalidEvidence`. An
+  unknown outcome is no result at all: the worker ends the operation
+  `Failed`. `TestHTTPSBurnInEvidence` removes each requirement in turn.
+  [HTTPS burn-in commissioning](../operations/https-burnin.md) has the
+  worker and the outcomes.
 - **Snapshot.** The kind adds the Device's serial number and, once discovery
   has read the system with the recorded UUID, its Redfish `systemID`, so a
   site finds the server without an enrollment.

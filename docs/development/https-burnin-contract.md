@@ -8,10 +8,11 @@ device or per site: the site worker generates everything a run needs when it
 opens the run's window.
 
 This page is the contract between the boot endpoint, the site worker and the
-burn-in image. The endpoint, the image and the worker's client are
-implemented and tested; the site worker that opens the window, arms the BMC
-and decides the outcome is not written yet. `internal/httpsboot/burnin_contract.go`
-holds the types, limits and validators.
+burn-in image. The endpoint, the image, the worker's client and the site
+worker are implemented and tested;
+[HTTPS burn-in commissioning](../operations/https-burnin.md) covers the
+worker and what staff see. `internal/httpsboot/burnin_contract.go` holds the
+types, limits and validators.
 
 ## What stays the same as an install
 

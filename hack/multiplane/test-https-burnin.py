@@ -98,7 +98,7 @@ for label in steps.NEGATIVES:
         if other != label:
             check('%s rejects %s\'s outcome' % (label, other), steps.cause_problem(label, good(other), CONFIG) is not None)
     if want['phase'] == 'Failed':
-        suffixed = dict(good(label), message=want['message'] + '; before failing, the burn-in window was closed, the server was shown powered off')
+        suffixed = dict(good(label), message=want['message'] + '; the burn-in window was closed, the server was shown powered off')
         check('%s passes with the undo suffix' % label, steps.cause_problem(label, suffixed, CONFIG) is None)
         check('%s rejects Succeeded' % label, steps.cause_problem(label, dict(good(label), phase='Succeeded'), CONFIG) is not None)
         check('%s rejects a missing message' % label, steps.cause_problem(label, dict(good(label), message=None), CONFIG) is not None)
