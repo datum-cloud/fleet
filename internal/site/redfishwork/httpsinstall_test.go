@@ -371,7 +371,7 @@ func (l *installLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		l.diagBMC.mu.Unlock()
 	}
 	switch {
-	case armed && trusted && l.installer != nil:
+	case armed && trusted && l.installer != nil && l.fw.httpBoots():
 		if l.endpoint.fetchLoader(stored, installSource) {
 			go l.installer(l)
 		}

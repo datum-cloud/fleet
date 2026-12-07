@@ -143,6 +143,9 @@ type diagBMC struct {
 	manufacturer string
 	allowedModes []string
 	noModeWhen   []string
+	// fw, when set, serves the firmware's BIOS settings, their registry and
+	// the BootOptions, and runs a power-on self test on each power on.
+	fw *fakeFirmware
 }
 
 // likeCX171 serves what the MSI CX171-S4056's AMI BMC reported at rest: its
@@ -197,6 +200,9 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	user, password, ok := r.BasicAuth()
 	if !ok || user != "operator" || password != "synthetic-secret" {
 		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if d.fw != nil && d.fw.serve(d, w, r) {
 		return
 	}
 	switch {
@@ -269,6 +275,9 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			json.Unmarshal(d.uri, &stored)
 			once := d.enabled == "Once" && d.target == "UefiHttp" && stored != ""
 			armed := once && stored == diagURL
+			if d.fw != nil {
+				d.fw.post(d)
+			}
 			if once && !d.lateConsume {
 				d.set("Disabled", d.target, nil)
 			}
@@ -332,9 +341,12 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if d.certificate && !time.Now().Before(d.listedAt) {
 			members = append(members, map[string]string{"@odata.id": path + "/Boot/Certificates/2"})
 		}
-		size := d.certificatePageSize
+		size, incomplete := d.certificatePageSize, d.fw != nil && d.fw.incomplete
 		d.mu.Unlock()
 		collection := map[string]any{"@odata.id": path + "/Boot/Certificates", "Members@odata.count": len(members)}
+		if incomplete {
+			collection["@Message.ExtendedInfo"] = []any{map[string]any{"MessageId": "Ami.1.0.CertificateDataIncomplete", "Severity": "Warning"}}
+		}
 		if size > 0 {
 			skip, _ := strconv.Atoi(r.URL.Query().Get("$skip"))
 			members = members[min(max(skip, 0), len(members)):]
@@ -388,6 +400,9 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if d.dropCertificatesAfter > 0 && d.lists >= d.dropCertificatesAfter {
 			delete(boot, "Certificates")
+		}
+		if d.fw != nil {
+			d.fw.system(doc, boot)
 		}
 		doc["Boot"] = boot
 		if !d.noETag {

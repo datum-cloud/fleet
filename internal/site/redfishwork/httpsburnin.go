@@ -57,7 +57,7 @@ const (
 
 var burnInFlow = bootFlow{record: stepBurnInRecord, window: custody.HTTPSBurnInWindow, enrollRoot: custody.HTTPSBurnInEnrollRoot, powerOff: custody.HTTPSBurnInPowerOff,
 	arm: custody.HTTPSBurnInArm, powerOn: custody.HTTPSBurnInPowerOn, restore: custody.HTTPSBurnInRestore, close: custody.HTTPSBurnInClose,
-	windowRecord: burnInWindowRecord, enrollRecord: burnInEnrollRecord, noun: "burn-in", purpose: "a burn-in commissioning"}
+	windowRecord: burnInWindowRecord, enrollRecord: burnInEnrollRecord, firmware: firmwareStepsOf("netburnin"), noun: "burn-in", purpose: "a burn-in commissioning"}
 
 // burnInStatusStale is how old the image's last status may be while the
 // worker waits for the verdict. The image reports every
@@ -245,7 +245,8 @@ type burnInRun struct {
 	record installRecord
 	// adopted is a window an earlier run of this operation left, and
 	// windowRefused an open the endpoint refused with nothing changed.
-	adopted, windowRefused, rootUnsent bool
+	adopted, windowRefused bool
+	unsent                 unsentWrites
 }
 
 func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (evidence any, err error) {
@@ -265,6 +266,9 @@ func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (evidence any, er
 			undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), burnInUndoTimeout)
 			defer cancel()
 			err = k.undo(undo, work, core, plan, run, err)
+		}
+		if changed := core.firmwareChanges(work, run.unsent.setting); len(changed) > 0 {
+			err = appendCauseOf(burnInFlow.noun, ctx, err, "the worker "+strings.Join(changed, " and ")+" before failing, and that is not undone")
 		}
 	}()
 	// A run that finds its own journal follows one that was stopped. Nothing
@@ -310,7 +314,11 @@ func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (evidence any, er
 		inspected.Result, inspected.FailedPhase, inspected.Mismatches = ops.CommissioningFailed, phase, bound(mismatches)
 		return fit(inspected), nil
 	}
-	if run.record, err = core.prepare(ctx, work, plan.boot); err != nil {
+	// The window must still hold the run's report once the firmware is
+	// prepared, so the preparation is refused before it starts when the
+	// deadline leaves less.
+	least := max(core.minFetch(), plan.duration+httpsboot.BurnInWindowMargin+httpsboot.WindowClockSkew)
+	if run.record, err = core.prepareRecord(ctx, work, plan.boot, least, &run.unsent); err != nil {
 		return nil, err
 	}
 	if len(run.record.MACs) == 0 {
@@ -327,7 +335,7 @@ func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (evidence any, er
 		run.windowRefused = errors.As(err, &refusal)
 		return nil, err
 	}
-	if err := core.ready(ctx, work, &run.rootUnsent); err != nil {
+	if err := core.ready(ctx, work, &run.unsent.root); err != nil {
 		return nil, err
 	}
 	if err := core.arm(ctx, work, plan.boot, run.record, window); err != nil {
@@ -383,7 +391,14 @@ func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (evidence any, er
 		return nil, err
 	}
 	_ = work.Store().DeleteRecord(work.Device, burnInEnrollRecord, work.Key())
-	return k.evidence(work, core, plan, inspected, *verdict, run.record, restored, closeFailedAt)
+	evidence, err = k.evidence(work, core, plan, inspected, *verdict, run.record, restored, closeFailedAt)
+	if note := core.firmwareNote(work); note != "" && err == nil {
+		if noted, ok := evidence.(site.Noted); ok {
+			return site.Noted{Evidence: noted.Evidence, Message: note + ". " + noted.Message}, nil
+		}
+		return site.Noted{Evidence: evidence, Message: note}, nil
+	}
+	return evidence, err
 }
 
 func (k HTTPSBurnIn) windowLookup() time.Duration {
@@ -732,7 +747,7 @@ func (k HTTPSBurnIn) undo(ctx context.Context, work *site.Work, core HTTPSInstal
 	default:
 		notes = append(notes, "the server could not be shown powered off and may still be running")
 	}
-	if !run.rootUnsent && work.Journaled(burnInFlow.enrollRoot) {
+	if !run.unsent.root && work.Journaled(burnInFlow.enrollRoot) {
 		notes = append(notes, "the boot root the worker enrolled stays enrolled")
 	}
 	return appendCauseOf(burnInFlow.noun, ctx, cause, strings.Join(notes, ", "))
