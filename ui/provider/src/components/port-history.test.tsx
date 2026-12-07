@@ -19,14 +19,14 @@ it('mirrors receive above and transmit below one zero line, with gaps left open,
   const size = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 250, 168));
   try {
     render(<PortHistory now={600} samples={samples} />);
-    const chart = screen.getByRole('img', { name: 'Traffic interval rates, last 10 minutes. RX above zero, TX below. Scale: 5 b/s each way.' });
+    const chart = screen.getByRole('img', { name: 'Traffic interval rates, last 10 minutes. RX above zero, TX below. Scale: 6 b/s each way.' });
     await waitFor(() => expect(chart.querySelectorAll('.recharts-area-curve')).toHaveLength(2));
     const [rx, tx] = Array.from(chart.querySelectorAll('.recharts-area-curve'), curve => {
       const path = curve.getAttribute('d')!;
       expect(path.match(/M/g)).toHaveLength(2);
       return Array.from(path.matchAll(/[ML]([\d.-]+),([\d.-]+)/g), match => [Number(match[1]), Number(match[2])]);
     });
-    expect(Array.from(document.querySelectorAll('.inventory-traffic-scale'), label => label.textContent)).toEqual(['RX 5 b/s', 'TX 5 b/s']);
+    expect(Array.from(document.querySelectorAll('.inventory-traffic-scale'), label => label.textContent)).toEqual(['RX 6 b/s', 'TX 6 b/s']);
     expect(chart.querySelectorAll('.recharts-reference-line-line')).toHaveLength(3);
     expect(Array.from(chart.querySelectorAll('text'), text => text.textContent)).toEqual(['10 min ago', '5 min ago', 'Now']);
     const zero = rx[0][1];
@@ -40,6 +40,6 @@ it('mirrors receive above and transmit below one zero line, with gaps left open,
   } finally { size.mockRestore(); }
 });
 
-it('rounds the scale up to leave a quarter of headroom above the peak', () => {
-  expect([0, 4, 128_700, 800_000, 1_000_000].map(trafficScale)).toEqual([1.5, 5, 200_000, 1_000_000, 1_500_000]);
+it('rounds the scale up to leave a third of headroom above the peak', () => {
+  expect([0, 4, 128_700, 800_000, 1_000_000].map(trafficScale)).toEqual([1.5, 6, 200_000, 1_500_000, 1_500_000]);
 });

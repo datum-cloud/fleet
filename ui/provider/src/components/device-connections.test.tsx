@@ -117,7 +117,7 @@ it('shows store rates on the matched components, their port cards and the device
     const measuredPort = tile(/^Ethernet1\/1:/i);
     fireEvent.click(measuredPort);
     expect(within(card()).getByText(/RX 8 b\/s · TX 0 b\/s/)).toBeInTheDocument();
-    expect(within(card()).getByRole('img', { name: /^Traffic interval rates, last 60 minutes.*Scale: 10 b\/s each way/ })).toBeInTheDocument();
+    expect(within(card()).getByRole('img', { name: /^Traffic interval rates, last 60 minutes.*Scale: 15 b\/s each way/ })).toBeInTheDocument();
     fireEvent.keyDown(measuredPort, { key: 'Escape' });
     fireEvent.click(tile(/^Ethernet1\/2:/i));
     expect(within(card()).getByText('Traffic history · No traffic in the last 1 h')).toBeInTheDocument();
@@ -137,7 +137,7 @@ it('shows store rates on the matched components, their port cards and the device
     expect(fetchMetrics).toHaveBeenCalledTimes(2);
     const second = request(fetchMetrics.mock.calls[1]);
     expect(second.timeRange.end - second.timeRange.start).toBe(7200);
-    expect(within(card()).getByRole('img', { name: /^Traffic interval rates, last 120 minutes.*Scale: 100 b\/s each way/ })).toBeInTheDocument();
+    expect(within(card()).getByRole('img', { name: /^Traffic interval rates, last 120 minutes.*Scale: 150 b\/s each way/ })).toBeInTheDocument();
   } finally { client.clear(); vi.unstubAllGlobals(); }
 });
 const cells = (row: HTMLElement) => within(row).getAllByRole('cell');

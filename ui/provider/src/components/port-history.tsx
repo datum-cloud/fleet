@@ -36,9 +36,9 @@ function IntervalTooltip({ samples, pointerX }: { samples: Samples; pointerX: nu
     RX {formatRate(sample.rx)} · TX {formatRate(sample.tx)}</div>;
 }
 
-/** The scale's edge: a round rate at least a quarter above the peak, so the corner labels never cover data. */
+/** The scale's edge: a round rate at least a third above the peak, so the corner labels never cover data. */
 export function trafficScale(peak: number) {
-  const floor = Math.max(1, peak) * 1.25;
+  const floor = Math.max(1, peak) * 1.35;
   const base = 10 ** Math.floor(Math.log10(floor));
   return [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find(step => step * base >= floor)! * base;
 }
@@ -60,7 +60,7 @@ export function PortHistory({ samples, now, minutes = 10 }: { samples: Samples; 
       onPointerMove={event => setPointerX(event.clientX - event.currentTarget.getBoundingClientRect().left)}
       onPointerLeave={() => setPointerX(null)}>
       <AreaChart data={points} accessibilityLayer={false} margin={{ top: 4, right: 0, bottom: 0, left: 0 }}>
-        <XAxis dataKey="time" type="number" scale="linear" domain={[start, now]} ticks={[start, middle, now]} interval={0}
+        <XAxis dataKey="time" type="number" scale="linear" domain={[start, now]} ticks={[start, middle, now]} interval={0} height={30}
           tickLine={false} axisLine={false} tick={({ x, y, index, payload }) =>
             <text x={x} y={y} dy={12} fontSize={11} fill="var(--muted-foreground)" textAnchor={(['start', 'middle', 'end'] as const)[index]}>
               {payload.value === start ? `${label} ago` : payload.value === now ? 'Now' : `${minutes / 2} min ago`}
