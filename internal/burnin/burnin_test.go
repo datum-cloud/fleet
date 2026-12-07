@@ -463,7 +463,7 @@ func TestRunPassesAndPowersOff(t *testing.T) {
 	if h.machine.powerOffs() != 1 || h.machine.allocated != 4<<20 || !slices.Equal(slices.Sorted(slices.Values(h.machine.pinned)), []int{0, 1}) {
 		t.Fatalf("power-offs %d, allocated %d, pinned %v", h.machine.powerOffs(), h.machine.allocated, h.machine.pinned)
 	}
-	allowed := []string{"proc/meminfo", "sys/block", "sys/class/dmi/id/product_uuid", "sys/devices/system/cpu/online"}
+	allowed := []string{"proc/meminfo", "sys/block", "sys/class", "sys/class/dmi/id/product_uuid", "sys/devices/system/cpu/online"}
 	for _, name := range h.sys.opened {
 		if !slices.Contains(allowed, name) {
 			t.Errorf("the workload opened %s", name)
@@ -495,7 +495,10 @@ func TestRefusalsPostFailedAndNoVerdict(t *testing.T) {
 		CodeWrongServer: func(h *harness) {
 			h.sys.FS.(fstest.MapFS)["sys/class/dmi/id/product_uuid"] = &fstest.MapFile{Data: []byte("00000000-0000-0000-0000-000000000001\n")}
 		},
-		CodeSystemUUID: func(h *harness) { delete(h.sys.FS.(fstest.MapFS), "sys/class/dmi/id/product_uuid") },
+		CodeSystemUUID: func(h *harness) {
+			h.sys.FS.(fstest.MapFS)["sys/class/dmi/id/product_uuid"] = &fstest.MapFile{Data: []byte("\n")}
+		},
+		CodeSysfsUnreadable: func(h *harness) { delete(h.sys.FS.(fstest.MapFS), "sys/class/dmi/id/product_uuid") },
 		CodeDiskVisible: func(h *harness) {
 			h.sys.FS.(fstest.MapFS)["sys/block/nvme0n1/size"] = &fstest.MapFile{Data: []byte("1\n")}
 		},
@@ -742,22 +745,36 @@ func TestARefusedVerdictIsFinal(t *testing.T) {
 }
 
 func TestAnyBlockDeviceRefusesTheRun(t *testing.T) {
+	mounted := func(extra fstest.MapFS) fstest.MapFS {
+		sys := fstest.MapFS{"sys/class": {Mode: fs.ModeDir}}
+		for name, file := range extra {
+			sys[name] = file
+		}
+		return sys
+	}
 	for _, name := range []string{"nvme0n1", "sda", "vda", "loop0", "ram0", "zram0", "dm-0", "md0", "nbd0", "sr0"} {
-		err := noBlockDevice(fstest.MapFS{"sys/block/" + name + "/size": {Data: []byte("0\n")}})
-		if err == nil || !strings.Contains(err.Error(), name) {
+		err := noBlockDevice(mounted(fstest.MapFS{"sys/block/" + name + "/size": {Data: []byte("0\n")}}))
+		if !errors.Is(err, errBlockDevice) || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	for name, sys := range map[string]fstest.MapFS{
-		"no block layer":   {"sys/class/dmi/id/product_uuid": {}},
-		"an empty listing": {"sys/block": {Mode: fs.ModeDir}},
+		"no block layer":   mounted(nil),
+		"an empty listing": mounted(fstest.MapFS{"sys/block": {Mode: fs.ModeDir}}),
 	} {
 		if err := noBlockDevice(sys); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if err := noBlockDevice(fstest.MapFS{"sys/block": {Data: []byte("not a directory")}}); err == nil {
-		t.Error("an unreadable listing passed")
+	for name, sys := range map[string]fstest.MapFS{
+		"sysfs not mounted":          {"proc/meminfo": {}},
+		"sysfs not mounted, a disk":  {"sys/block/nvme0n1/size": {}},
+		"a file where /sys/class is": {"sys/class": {Data: []byte("x")}},
+		"an unreadable listing":      mounted(fstest.MapFS{"sys/block": {Data: []byte("not a directory")}}),
+	} {
+		if err := noBlockDevice(sys); err == nil || errors.Is(err, errBlockDevice) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
@@ -772,6 +789,22 @@ func TestClientErrorsCarryNoURL(t *testing.T) {
 	}
 	if text := console.String() + err.Error(); strings.Contains(text, httpsboot.WindowPrefix) || strings.Contains(text, "https://") {
 		t.Fatalf("the console names the config URL: %s", text)
+	}
+}
+
+func TestRequestErrorsCarryNoURL(t *testing.T) {
+	h := newHarness(t, 60)
+	secret := "https://192.0.2.1/boot/v1/w/capability\x7f/status"
+	client, err := endpointClient(h.runner.BootRoot, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &endpoint{runner: h.runner, client: client}
+	if _, err := e.post(h.ctx, secret, nil); err == nil || strings.Contains(err.Error(), "capability") {
+		t.Fatalf("post: %v", err)
+	}
+	if _, err := e.fetchConfig(h.ctx, secret); err == nil || strings.Contains(err.Error(), "capability") {
+		t.Fatalf("fetch config: %v", err)
 	}
 }
 

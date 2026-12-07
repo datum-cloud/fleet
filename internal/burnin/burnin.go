@@ -32,14 +32,15 @@ import (
 // status before the workload starts; CodeMemoryMismatch is the one code of a
 // failed verdict.
 const (
-	CodeTrustMismatch = "trust-root-mismatch"
-	CodeDiskVisible   = "disk-visible"
-	CodeSystemUUID    = "system-uuid-unreadable"
-	CodeWrongServer   = "wrong-server"
-	CodeCPUAffinity   = "cpu-affinity"
-	CodeNoMemory      = "no-memory"
+	CodeTrustMismatch   = httpsboot.BurnInCodeTrustMismatch
+	CodeSysfsUnreadable = httpsboot.BurnInCodeSysfsUnreadable
+	CodeDiskVisible     = httpsboot.BurnInCodeDiskVisible
+	CodeSystemUUID      = httpsboot.BurnInCodeSystemUUID
+	CodeWrongServer     = httpsboot.BurnInCodeWrongServer
+	CodeCPUAffinity     = httpsboot.BurnInCodeCPUAffinity
+	CodeNoMemory        = httpsboot.BurnInCodeNoMemory
 
-	CodeMemoryMismatch = "memory-mismatch"
+	CodeMemoryMismatch = httpsboot.BurnInCodeMemoryMismatch
 )
 
 const (
@@ -243,7 +244,11 @@ func (r *Runner) prepare(config httpsboot.BurnInConfig) (uuid string, cpus []int
 		return "", nil, nil, release, refuse(CodeTrustMismatch, err)
 	}
 	if err := noBlockDevice(r.Sys); err != nil {
-		return "", nil, nil, release, refuse(CodeDiskVisible, err)
+		code := CodeSysfsUnreadable
+		if errors.Is(err, errBlockDevice) {
+			code = CodeDiskVisible
+		}
+		return "", nil, nil, release, refuse(code, err)
 	}
 	r.logf("the kernel lists no block device")
 	if uuid, err = systemUUID(r.Sys); err != nil {
@@ -383,12 +388,22 @@ func readTrimmed(sys fs.FS, name string) (string, error) {
 	return strings.TrimSpace(string(data)), nil
 }
 
-// noBlockDevice fails when /sys/block has any entry. Every entry counts,
-// loop, ram, zram, dm, md and nbd devices included: the image ships none of
-// their drivers, so one that appears means the image is not what was built.
-// A kernel with loop or brd built in lists loop0 or ram0 at boot and is
-// refused on every run. A kernel with no block layer has no /sys/block.
+var errBlockDevice = errors.New("the kernel lists block devices")
+
+// noBlockDevice fails with errBlockDevice when /sys/block has any entry.
+// Every entry counts, loop, ram, zram, dm, md and nbd devices included: the
+// image ships none of their drivers, so one that appears means the image is
+// not what was built. A kernel with loop or brd built in lists loop0 or
+// ram0 at boot and is refused on every run.
+//
+// It fails with another error when it cannot tell: sysfs is not mounted,
+// which it knows by /sys/class being absent, or the listing does not read.
+// Only with sysfs mounted does a missing /sys/block mean a kernel without a
+// block layer.
 func noBlockDevice(sys fs.FS) error {
+	if class, err := fs.Stat(sys, "sys/class"); err != nil || !class.IsDir() {
+		return errors.New("sysfs is not mounted: /sys/class is not a directory")
+	}
 	entries, err := fs.ReadDir(sys, "sys/block")
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -402,7 +417,7 @@ func noBlockDevice(sys fs.FS) error {
 	for _, entry := range entries {
 		names = append(names, entry.Name())
 	}
-	return fmt.Errorf("the kernel lists block devices: %s", strings.Join(names, " "))
+	return fmt.Errorf("%w: %s", errBlockDevice, strings.Join(names, " "))
 }
 
 // systemUUID reads DMI's product UUID in lowercase.

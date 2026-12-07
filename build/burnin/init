@@ -11,7 +11,7 @@ export PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
 /bin/busybox mkdir -p /dev /proc /sys /run /tmp
 /bin/busybox mount -t devtmpfs devtmpfs /dev
 /bin/busybox mount -t proc proc /proc
-/bin/busybox mount -t sysfs sysfs /sys
+/bin/busybox mount -t sysfs sysfs /sys || nosysfs=1
 /bin/busybox mount -t tmpfs -o mode=0755 tmpfs /run
 exec </dev/console >/dev/console 2>&1
 
@@ -30,6 +30,8 @@ off() {
   $bb poweroff -f
   while :; do $bb sleep 3600; done
 }
+
+[ -z "${nosysfs:-}" ] || off "$window" "sysfs did not mount"
 
 # No udev runs here: load the driver for every device the kernel lists,
 # three times so that devices behind a newly loaded bus driver are seen.
