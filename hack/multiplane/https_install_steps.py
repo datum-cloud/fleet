@@ -17,12 +17,20 @@ counts, never a token, capability, credential or request body.
                      refuses a certificate without an AMI owner GUID, and
                      power On
   install            create one staff DeviceInstallation and wait for it to
-                     end; record its phase, reason and evidence
+                     end; record its phase, reason and evidence. Until the
+                     endpoint pins the window, ask it for target A's next
+                     script from the site runtime, a source that knows the
+                     boot MAC and not the window's boot secret
   verify             Succeeded, firstBoot names the target disk, the decoy is
                      unchanged, the override is cleared, the window is closed
                      and the site store holds no window record. The worker
                      enrolled the root itself, on its second request, and
-                     powered the server off itself, and its evidence says so
+                     powered the server off itself, and its evidence says so;
+                     the endpoint, told no source address, pinned the window
+                     to target A and only through the window's loader URL,
+                     which carries the boot secret; every next-script request
+                     from the site runtime got 404, at least one of them
+                     while the window was open and unpinned
   Each negative must fail for its own cause, named by the worker's message
   (CAUSES), not only end Failed. Each starts from a server that is off and
   holds the root the positive install enrolled, so none prepares anything.
@@ -45,7 +53,7 @@ is not run here: the lab's view of the site store never carries the report
 token, by design, so no lab step can forge one. The endpoint's unit tests
 own that case.
 
-Written against the frozen contract (docs/development/https-install-contract.md);
+Written against the contract (docs/development/https-install-contract.md);
 docs/operations/https-install.md says what ran.
 """
 import base64
@@ -291,11 +299,51 @@ def summary(o):
             'firstBoot': {k: first.get(k) for k in ('systemUUID', 'rootDiskSerial', 'imageDigest', 'bootMode')}}
 
 
+# The lab bridge address: where the endpoint listens, and the source address
+# of a request made from the site runtime, which is never target A's.
+BRIDGE = '192.168.77.1'
+ENDPOINT_ROOT = '/var/lib/fleet-lab/boot-https/root.pem'
+# How long the install step keeps asking for target A's next script while it
+# waits for the endpoint to pin the window.
+PROBE_SECONDS = 15 * 60
+
+
+def probe_next(s):
+    """Ask the endpoint for target A's next script from the site runtime, as
+    a caller that knows the boot MAC and not the boot secret would. Returns
+    the HTTP status, or the reason no status came back."""
+    r = rf.runtime(s, 'curl', '-sS', '-o', '/dev/null', '--max-time', '10', '--cacert', ENDPOINT_ROOT, '-w', '%{http_code}',
+                   'https://%s/boot/v1/next/%s' % (BRIDGE, TARGET['mac'].replace(':', '-')), check=False)
+    return r.stdout.strip() if r.returncode == 0 else 'curl exit %d' % r.returncode
+
+
+def events(lines):
+    out = []
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict) and e.get('event'):
+            out.append(e)
+    return out
+
+
 def install(s):
+    log_mark = len(endpoint_lines(s))
     name = staff_install(s, 'positive')
+    probes, deadline = [], time.monotonic() + PROBE_SECONDS
+    while time.monotonic() < deadline:
+        probes.append(probe_next(s))
+        if any(e['event'] in ('window-pinned', 'window-closed') for e in events(endpoint_lines(s)[log_mark:])):
+            break
+        time.sleep(1)
+    # After the pin too: the runtime is still not the pinned source.
+    probes += [probe_next(s) for _ in range(3)]
     o = await_end(s, name, 75 * 60)
-    rf.write(lab(s) / 'install.json', summary(o))
-    print('install: %s ended %s (%s)' % (name, o['status'].get('phase'), o['status'].get('reason')))
+    rf.write(lab(s) / 'install.json', dict(summary(o), logMark=log_mark, probes=probes))
+    print('install: %s ended %s (%s); %d next-script probes from the site runtime answered %s' % (
+        name, o['status'].get('phase'), o['status'].get('reason'), len(probes), sorted(set(probes))))
 
 
 # The window opens before the worker's first write to the server, and the
@@ -351,6 +399,13 @@ def verify(s):
     problems += prepare_problems(got.get('steps') or [], entries)
     if not root_enrolled(s):
         problems.append('the boot root is not in Boot.Certificates after the install')
+    lines = endpoint_lines(s)
+    pinned = pin_problem(lines)
+    if pinned:
+        problems.append(pinned)
+    probed = probe_problem(got.get('probes'), lines[got.get('logMark', 0):])
+    if probed:
+        problems.append(probed)
     store, _ = harness.site_store(s)
     if store is None or store.get('kept', {}).get('httpsinstall', 0):
         problems.append('the site store still holds a window record, or could not be read')
@@ -364,7 +419,8 @@ def verify(s):
     if problems:
         rf.die('verify: ' + '; '.join(problems))
     fault(s, 'clear')
-    print('verify: Succeeded from the first-boot report on %s; decoy unchanged; override cleared; window record gone' % TARGET['diskSerial'])
+    print('verify: Succeeded from the first-boot report on %s; decoy unchanged; override cleared; window record gone; '
+          'window pinned to target A through its loader URL; %d next-script probes from the site runtime all answered 404' % (TARGET['diskSerial'], len(got['probes'])))
     print('verify: the worker enrolled the boot root on its second request, with the owner GUID, and powered the server off itself')
 
 
@@ -388,7 +444,9 @@ NEGATIVES = tuple(CAUSES)
 # undoes within a few minutes more.
 FETCH_WINDOW = 20 * 60
 FETCH_WINDOW_SLACK = 5 * 60
-LOADER_ROUTES = ('loader', 'loader-head')
+# The public loader and a window's loader URL, which carries the boot secret.
+WINDOW_LOADER = 'window-loader'
+LOADER_ROUTES = ('loader', 'loader-head', WINDOW_LOADER, 'window-loader-head')
 ENDPOINT_LOG = '/var/lib/fleet-lab/boot-https/endpoint.log'
 
 
@@ -451,6 +509,74 @@ def deliveries(lines):
         if isinstance(e, dict) and e.get('route') and e.get('at'):
             out.append(e)
     return out
+
+
+def pin_problem(lines):
+    """Why the endpoint's log does not show it learned target A's address
+    from the window's loader URL. Neither the endpoint nor the site is
+    configured with the address, and only a GET of the loader URL that
+    carries the window's boot secret may pin a window: so each pin must be
+    to target A and be followed by a complete window-loader delivery to it,
+    and no next script may be served before the first pin."""
+    pins = loaders = 0
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict):
+            continue
+        if e.get('event') == 'window-pinned':
+            if e.get('source') != TARGET['ip']:
+                return 'the endpoint pinned an install window to a source other than target A'
+            pins += 1
+        elif e.get('route') == 'next' and e.get('at') and not pins:
+            return 'the endpoint served a next script before any window was pinned'
+        elif e.get('route') == WINDOW_LOADER and e.get('at') and e.get('complete') is True and e.get('source') == TARGET['ip'] and loaders < pins:
+            loaders += 1
+    if not pins:
+        return 'the endpoint pinned no install window to a source'
+    if loaders < pins:
+        return 'the endpoint pinned %d install windows and served target A %d window loaders after them: a pin did not come from the loader URL that carries the boot secret' % (pins, loaders)
+    return None
+
+
+# Routes that say nothing about a window, whoever asks.
+PUBLIC_ROUTES = ('loader', 'loader-head', 'marker')
+
+
+def probe_problem(probes, lines):
+    """Why the next-script requests the install step made from the site
+    runtime do not show that a caller without the boot secret gets nothing:
+    every one must have been answered 404, the endpoint must have recorded
+    each as an unknown path and never as a next script, and at least one
+    must have reached it while the window was open and not yet pinned."""
+    if not probes:
+        return 'the install step made no next-script request from the site runtime'
+    if any(p != '404' for p in probes):
+        return 'a next-script request from the site runtime was answered %s, not 404' % sorted(set(probes) - {'404'})
+    opened = pinned = False
+    unpinned = 0
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict):
+            continue
+        if e.get('event') == 'window-opened':
+            opened = True
+        elif e.get('event') == 'window-pinned':
+            pinned = True
+        elif e.get('source') == BRIDGE and e.get('at'):
+            if e.get('route') in PUBLIC_ROUTES:
+                continue
+            if e.get('route') != 'other':
+                return 'the endpoint answered the site runtime on route %s' % e.get('route')
+            unpinned += opened and not pinned
+    if not unpinned:
+        return 'no next-script request from the site runtime reached the endpoint while the window was open and unpinned'
+    return None
 
 
 def post_fault_target_routes(lines, fault_at):
@@ -734,6 +860,8 @@ def timeline(s, name):
         except ValueError:
             continue
         route = e.get('route')
+        if route == 'window-loader':
+            route = 'loader'
         if route == 'install-status':
             statuses.append(stamp(e['at']))
         elif route in ('loader', 'install-config', 'report') and route not in seen:

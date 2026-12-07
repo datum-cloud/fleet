@@ -7,7 +7,8 @@ slice lands.
 
 The endpoint serves the HTTPS boot diagnostic, and with `-installer-digest`
 set, install windows. The site worker opens a window for one operation. The
-endpoint then serves one server, at one source address, its install script,
+endpoint then serves one server, at the source address that fetched the
+window's secret-bearing loader URL, its install script,
 the installer and a single-use config. It takes back the installer's status
 and the installed OS's first-boot report, and the worker reads both. The
 frozen types and routes are in `install_contract.go`; this page records how
@@ -89,8 +90,12 @@ answers 409. Once the installed OS has reported, every status post answers
 
 ## First-boot report
 
-Checks run in order: the source address, then the token's SHA-256 compared
-in constant time, then the report window. The first valid report is kept.
+A report for an unpinned window, or from a source other than the pin, is
+answered 404 as an unknown path and changes nothing. From the pinned source,
+checks run in order: the token's SHA-256 compared in constant time, then the
+report window. The first valid report is kept. Refusals are counted in
+`rejected` and emitted as events up to 16 per window; later ones get the
+same answer and are not counted.
 
 A later report that differs only in `bootID` answers `repeated`. An
 installed OS that reboots before it retries a lost answer reports a new boot

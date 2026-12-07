@@ -14,8 +14,8 @@ import (
 )
 
 // diagnosticOnlyEnv configures the Redfish-mode HTTPS boot diagnostic for
-// one Device. A hardware site refuses it: its install takes each Device's
-// source from the enrollment and always requires the root enrolled.
+// one Device. A hardware site refuses it: its install names no Device or
+// source address and always requires the root enrolled.
 var diagnosticOnlyEnv = []string{"FLEET_HTTPS_BOOT_DEVICE", "FLEET_HTTPS_BOOT_SOURCE", "FLEET_HTTPS_BOOT_TRUST"}
 
 // httpsInstallEnv is everything a hardware site's HTTPS install needs. The
@@ -27,12 +27,11 @@ var sha256Digest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 // hardwareHTTPSInstall is a hardware site's staff install worker, or nil
 // when none of its environment is set. Every value is public except the
-// evidence token, which stays in its file and is read per request. The
-// caller adds the enrollment's sources.
+// evidence token, which stays in its file and is read per request.
 func hardwareHTTPSInstall(getenv func(string) string) (*redfishwork.HTTPSInstall, error) {
 	for _, key := range diagnosticOnlyEnv {
 		if getenv(key) != "" {
-			return nil, errors.New("a hardware site refuses " + key + ": it configures the Redfish site's HTTPS boot diagnostic, and the hardware site takes each Device's source from its enrollment")
+			return nil, errors.New("a hardware site refuses " + key + ": it configures the Redfish site's HTTPS boot diagnostic, and the hardware site's install names no Device or source address")
 		}
 	}
 	var missing []string

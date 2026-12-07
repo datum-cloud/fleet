@@ -26,11 +26,20 @@ import (
 	"time"
 )
 
-// Boot-port routes. Each is served only to the window's source address.
+// Boot-port routes. Each is served only to the source address the window is
+// pinned to: the source of the first GET of the window's loader URL, which
+// carries the window's boot secret.
 const (
+	// BootSecretPrefix is followed by <boot secret>/ipxe.efi. It is the
+	// loader URL the worker arms a BMC with for one window, and the only
+	// route that pins a window to a source.
+	BootSecretPrefix = "/boot/v1/b/"
+	// BootSecretLoader is the file under BootSecretPrefix<boot secret>/.
+	BootSecretLoader = "ipxe.efi"
 	// NextPrefix is followed by a MAC in iPXE's hexhyp form. The loader
 	// chains to it after the marker; the endpoint answers with NextScript
-	// for a MAC in an open window, and 404 otherwise.
+	// for a MAC in an open window already pinned to the request's source,
+	// and 404 otherwise. It never pins a window.
 	NextPrefix = "/boot/v1/next/"
 	// WindowPrefix is followed by <capability>/<file>, one of the Window*
 	// files below.
@@ -111,10 +120,14 @@ const (
 	ReportAccepted       = "accepted"
 	ReportRepeated       = "repeated"
 	ReportDuplicate      = "duplicate"
-	ReportRejectedSource = "rejected-source"
 	ReportRejectedToken  = "rejected-token"
 	ReportRejectedWindow = "rejected-window"
 )
+
+// MaxRejectedReports bounds WindowStatus.Rejected and the events the
+// endpoint emits for refused reports. Further refusals get the same answer
+// and are not counted.
+const MaxRejectedReports = 16
 
 // BootModeUEFI is the only boot mode an install proves.
 const BootModeUEFI = "UEFI"
@@ -141,10 +154,10 @@ var (
 // window state changed, so the worker refuses without touching the BMC.
 var (
 	// ErrWindowConflict is HTTP 409: another window holds the key, the
-	// source or the Device, the installer digest differs, or the endpoint
-	// has no room.
+	// Device or one of the MACs, the installer digest differs, or the
+	// endpoint has no room.
 	ErrWindowConflict = errors.New("httpsboot: the endpoint refused the window (conflict)")
-	// ErrWindowDenied is HTTP 401 or 403: the token or source is refused.
+	// ErrWindowDenied is HTTP 401 or 403: the token is refused.
 	ErrWindowDenied = errors.New("httpsboot: the endpoint refused the window (denied)")
 	// ErrWindowInvalid is HTTP 400: the request does not validate.
 	ErrWindowInvalid = errors.New("httpsboot: the endpoint refused the window (invalid)")
@@ -154,9 +167,9 @@ var (
 // endpoint's EvidenceClient implements it; worker tests fake it.
 type WindowAPI interface {
 	// OpenWindow PUTs request at EvidenceWindowsPrefix+key and returns the
-	// window's status. Repeating the identical request returns the same
-	// window. key must be WindowKey(request.Operation).
-	OpenWindow(ctx context.Context, key string, request OpenRequest) (WindowStatus, error)
+	// window's status and boot secret. Repeating the identical request
+	// returns the same window. key must be WindowKey(request.Operation).
+	OpenWindow(ctx context.Context, key string, request OpenRequest) (OpenedWindow, error)
 	// Window GETs the window's status. found is false on 404.
 	Window(ctx context.Context, key string) (status WindowStatus, found bool, err error)
 	// CloseWindow POSTs the close. It succeeds for a closed or unknown
@@ -172,9 +185,6 @@ type OpenRequest struct {
 	// fence. The window key is WindowKey(Operation).
 	Operation string `json:"operation"`
 	Fence     int64  `json:"fence"`
-	// Source is the only IPv4 address the window serves and takes reports
-	// from: the Device's enrolled httpsInstall source.
-	Source string `json:"source"`
 	// MACs are the boot NIC MACs in lowercase colon form, 1 to
 	// MaxWindowMACs, that NextPrefix answers for.
 	MACs []string `json:"macs"`
@@ -262,8 +272,10 @@ type ReceivedReport struct {
 	From string `json:"from"`
 }
 
-// Served records which window files were delivered completely.
+// Served records which window files were delivered completely. Loader is
+// the loader fetched from the window's boot secret URL.
 type Served struct {
+	Loader  bool `json:"loader"`
 	Script  bool `json:"script"`
 	Vmlinuz bool `json:"vmlinuz"`
 	Initrd  bool `json:"initrd"`
@@ -275,9 +287,16 @@ type Served struct {
 type WindowStatus struct {
 	// Instance changes on every endpoint start. A different instance than
 	// the one the window was opened on means the window's state was lost.
-	Instance   string          `json:"instance"`
-	Operation  string          `json:"operation"`
-	Fence      int64           `json:"fence"`
+	Instance  string `json:"instance"`
+	Operation string `json:"operation"`
+	Fence     int64  `json:"fence"`
+	// BootSecretSHA256 is the lowercase hex SHA-256 of the window's boot
+	// secret. The worker proves with it that the boot URI a BMC stores is
+	// the one this window's install armed.
+	BootSecretSHA256 string `json:"bootSecretSHA256"`
+	// Source is the address the window is pinned to: the source of the first
+	// GET of the window's loader URL. It is empty until then.
+	Source     string          `json:"source,omitempty"`
 	FetchOpen  bool            `json:"fetchOpen"`
 	ReportOpen bool            `json:"reportOpen"`
 	Closed     bool            `json:"closed"`
@@ -285,9 +304,20 @@ type WindowStatus struct {
 	Installer  InstallerStatus `json:"installer"`
 	Report     *ReceivedReport `json:"report,omitempty"`
 	// Duplicates counts different reports carrying the window's token.
-	// Rejected counts reports refused for source, token or window.
+	// Rejected counts reports from the pinned source refused for their token
+	// or after the report window, up to MaxRejectedReports. A report from
+	// any other source is answered as an unknown path and not counted.
 	Duplicates int `json:"duplicates"`
 	Rejected   int `json:"rejected"`
+}
+
+// OpenedWindow is the endpoint's answer to an open: the window's status and
+// its boot secret. The boot secret is a secret of the report token's class:
+// the worker keeps it only until the window closes, arms the BMC with
+// BootURL.WindowURL of it and never logs or records it.
+type OpenedWindow struct {
+	WindowStatus
+	BootSecret string `json:"bootSecret"`
 }
 
 // ReportExpectation is what an install's first-boot report must say.
@@ -307,8 +337,8 @@ func WindowKey(operationKey string) string {
 // ValidWindowKey reports whether key has WindowKey's form.
 func ValidWindowKey(key string) bool { return hex16.MatchString(key) }
 
-// NewSecret returns 32 random bytes, hex encoded: a capability or a report
-// token.
+// NewSecret returns 32 random bytes, lowercase hex encoded: a capability, a
+// report token or a boot secret.
 func NewSecret() (string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -423,6 +453,28 @@ func ParseNextPath(path string) (string, bool) {
 	}
 	return strings.ReplaceAll(rest, "-", ":"), true
 }
+
+// BootSecretPath is the loader route of a window's boot secret.
+func BootSecretPath(secret string) string {
+	return BootSecretPrefix + secret + "/" + BootSecretLoader
+}
+
+// ParseBootSecretPath returns the boot secret of a window loader route.
+func ParseBootSecretPath(path string) (string, bool) {
+	rest, ok := strings.CutPrefix(path, BootSecretPrefix)
+	if !ok {
+		return "", false
+	}
+	secret, file, found := strings.Cut(rest, "/")
+	if !found || file != BootSecretLoader || !ValidSecret(secret) {
+		return "", false
+	}
+	return secret, true
+}
+
+// RedactedBootSecretPath is BootSecretPath with the secret left out, for
+// journals and evidence.
+const RedactedBootSecretPath = BootSecretPrefix + redactedToken + "/" + BootSecretLoader
 
 // WindowPath is the route of one window file.
 func WindowPath(capability, file string) string {
@@ -599,16 +651,36 @@ func DecodeOpenRequest(r io.Reader, key string) (OpenRequest, error) {
 	return request, request.Validate(key)
 }
 
+func (s WindowStatus) validate() error {
+	switch {
+	case s.Instance == "" || s.Operation == "":
+		return errors.New("httpsboot: the window status names no instance or operation")
+	case !hex64.MatchString(s.BootSecretSHA256):
+		return errors.New("httpsboot: the window status names no boot secret digest; the endpoint does not bind windows to a boot secret")
+	}
+	return nil
+}
+
 // DecodeWindowStatus strictly decodes a window status.
 func DecodeWindowStatus(r io.Reader) (WindowStatus, error) {
 	var status WindowStatus
 	if err := decodeStrict(r, MaxWindowStatusBytes, &status); err != nil {
 		return WindowStatus{}, err
 	}
-	if status.Instance == "" || status.Operation == "" {
-		return WindowStatus{}, errors.New("httpsboot: the window status names no instance or operation")
+	return status, status.validate()
+}
+
+// DecodeOpenedWindow strictly decodes the answer to an open and refuses one
+// whose boot secret is missing or is not the one its status names.
+func DecodeOpenedWindow(r io.Reader) (OpenedWindow, error) {
+	var opened OpenedWindow
+	if err := decodeStrict(r, MaxWindowStatusBytes, &opened); err != nil {
+		return OpenedWindow{}, err
 	}
-	return status, nil
+	if !ValidSecret(opened.BootSecret) || !SecretMatches(opened.BootSecret, opened.BootSecretSHA256) {
+		return OpenedWindow{}, errors.New("httpsboot: the endpoint answered the open without the window's boot secret")
+	}
+	return opened, nil
 }
 
 func validDigest(value string) bool { return sha256Value.MatchString(value) }
@@ -712,9 +784,6 @@ func (r OpenRequest) Validate(key string) error {
 	case r.Config.Operation != key:
 		return errors.New("httpsboot: the window config names another operation")
 	}
-	if _, err := validIPv4(r.Source); err != nil {
-		return err
-	}
 	seen := map[string]bool{}
 	for _, mac := range r.MACs {
 		if !colonMAC.MatchString(mac) || seen[mac] {
@@ -780,16 +849,17 @@ func (r InstallReport) Repeats(accepted ReceivedReport) bool {
 }
 
 // VerifyReport is the worker's check that the window holds the one report
-// the install expects, from the window's source, and no other.
-func (s WindowStatus) VerifyReport(want ReportExpectation, source string) error {
+// the install expects, from the source the window is pinned to, and no
+// other.
+func (s WindowStatus) VerifyReport(want ReportExpectation) error {
 	report := s.Report
 	switch {
 	case report == nil:
 		return errors.New("httpsboot: the window holds no first-boot report")
 	case s.Duplicates != 0:
 		return errors.New("httpsboot: the window took a different second report, so two installs reported")
-	case report.From != source:
-		return errors.New("httpsboot: the report came from another source")
+	case s.Source == "" || report.From != s.Source:
+		return errors.New("httpsboot: the report did not come from the window's pinned source")
 	case !strings.EqualFold(report.SystemUUID, want.SystemUUID):
 		return errors.New("httpsboot: the reported system UUID is not the admitted one")
 	case report.RootDiskSerial != want.RootDiskSerial:
@@ -823,6 +893,7 @@ func redact(token string) string {
 }
 
 type (
+	openedWindowPlain  OpenedWindow
 	reportConfigPlain  ReportConfig
 	installConfigPlain InstallConfig
 	openRequestPlain   OpenRequest
@@ -882,3 +953,17 @@ func (r InstallReport) Format(f fmt.State, verb rune) {
 
 // LogValue logs the report with its token redacted.
 func (r InstallReport) LogValue() slog.Value { return slog.AnyValue(installReportPlain(r.redacted())) }
+
+func (o OpenedWindow) redacted() OpenedWindow {
+	o.BootSecret = redact(o.BootSecret)
+	return o
+}
+
+// Format prints the opened window with its boot secret redacted, for every
+// verb.
+func (o OpenedWindow) Format(f fmt.State, verb rune) {
+	fmt.Fprintf(f, fmt.FormatString(f, verb), openedWindowPlain(o.redacted()))
+}
+
+// LogValue logs the opened window with its boot secret redacted.
+func (o OpenedWindow) LogValue() slog.Value { return slog.AnyValue(openedWindowPlain(o.redacted())) }

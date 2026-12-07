@@ -76,9 +76,9 @@ func writePair(t *testing.T, dir string, pair tls.Certificate) (string, string) 
 	return certFile, keyFile
 }
 
-func newServer(t *testing.T, allowed ...netip.Addr) *Server {
+func newServer(t *testing.T) *Server {
 	t.Helper()
-	server, err := NewServer(loader, loaderDigest, allowed, nil, nil)
+	server, err := NewServer(loader, loaderDigest, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,11 +86,8 @@ func newServer(t *testing.T, allowed ...netip.Addr) *Server {
 }
 
 func TestNewServerRefusesAnUnpinnedLoader(t *testing.T) {
-	if _, err := NewServer(loader, "sha256:"+strings.Repeat("0", 64), []netip.Addr{host}, nil, nil); err == nil {
+	if _, err := NewServer(loader, "sha256:"+strings.Repeat("0", 64), nil, nil); err == nil {
 		t.Fatal("served a loader with another digest")
-	}
-	if _, err := NewServer(loader, loaderDigest, nil, nil, nil); err == nil {
-		t.Fatal("served with no source allowlist")
 	}
 }
 
@@ -103,7 +100,7 @@ func do(handler http.Handler, method, target, remote string) *httptest.ResponseR
 }
 
 func TestBootRoutes(t *testing.T) {
-	server := newServer(t, host)
+	server := newServer(t)
 	handler := server.BootHandler()
 	from := host.String() + ":40000"
 	head := do(handler, http.MethodHead, LoaderPath, from)
@@ -126,15 +123,15 @@ func TestBootRoutes(t *testing.T) {
 			t.Errorf("%s %s: %d", request[0], request[1], response.Code)
 		}
 	}
-	if denied := do(handler, http.MethodGet, LoaderPath, "198.51.100.7:40000"); denied.Code != 403 || denied.Body.Len() != 0 {
-		t.Fatalf("other source: %d", denied.Code)
+	if other := do(handler, http.MethodGet, LoaderPath, "198.51.100.7:40000"); other.Code != 200 || other.Body.String() != string(loader) {
+		t.Fatalf("the public loader from a source nobody configured: %d", other.Code)
 	}
 	snapshot := server.Snapshot()
 	routes := map[string]int{}
 	for _, d := range snapshot.Deliveries {
 		routes[d.Route]++
 	}
-	if routes[RouteLoaderHead] != 1 || routes[RouteLoader] != 1 || routes[RouteMarker] != 1 || routes[RouteDenied] != 1 || routes[RouteOther] != 9 {
+	if routes[RouteLoaderHead] != 1 || routes[RouteLoader] != 2 || routes[RouteMarker] != 1 || routes[RouteOther] != 9 {
 		t.Fatalf("routes %v", routes)
 	}
 	data, _ := json.Marshal(snapshot)
@@ -152,7 +149,7 @@ func TestBootRoutes(t *testing.T) {
 }
 
 func TestEvidenceRequiresTheBearer(t *testing.T) {
-	server := newServer(t, host)
+	server := newServer(t)
 	if _, err := server.EvidenceHandler([]byte("short")); err == nil {
 		t.Fatal("accepted a short token")
 	}
@@ -223,7 +220,7 @@ func TestEvidenceClientVerifiesRootAndIdentity(t *testing.T) {
 		"not yet valid":  {ca.leaf(t, "127.0.0.1", now.Add(time.Hour), now.Add(2*time.Hour)), ca.pem, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			server := newServer(t, loopback)
+			server := newServer(t)
 			_, evidence := tlsBootService(t, server, scenario.pair)
 			client, err := NewEvidenceClient(evidence.URL, loopback, scenario.root, tokenFile(t), time.Second)
 			if err != nil {
@@ -246,7 +243,7 @@ func TestEvidenceClientVerifiesRootAndIdentity(t *testing.T) {
 
 func TestBootListenerRefusesPlainHTTPAndOldTLS(t *testing.T) {
 	ca := newAuthority(t)
-	server := newServer(t, loopback)
+	server := newServer(t)
 	boot, _ := tlsBootService(t, server, ca.leaf(t, "127.0.0.1", time.Now().Add(-time.Hour), time.Now().Add(time.Hour)))
 	plain := strings.Replace(boot.URL, "https://", "http://", 1)
 	response, err := (&http.Client{Timeout: time.Second}).Get(plain + LoaderPath)
@@ -393,7 +390,7 @@ func (a authority) rsaLeaf(t *testing.T, ip string) tls.Certificate {
 
 func TestFirmwareCipherOffer(t *testing.T) {
 	ca := newAuthority(t)
-	boot, evidence := tlsBootService(t, newServer(t, loopback), ca.rsaLeaf(t, "127.0.0.1"))
+	boot, evidence := tlsBootService(t, newServer(t), ca.rsaLeaf(t, "127.0.0.1"))
 	roots, _ := RootPool(ca.pem)
 	offer := func(suites ...uint16) *http.Client {
 		return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MaxVersion: tls.VersionTLS12, CipherSuites: suites}}}
@@ -497,7 +494,7 @@ func TestBootListenerRefusesHandshakeAfterExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	boot := serveTLS(t, newServer(t, loopback).BootHandler(), BootTLSConfig(reloader))
+	boot := serveTLS(t, newServer(t).BootHandler(), BootTLSConfig(reloader))
 	roots, _ := RootPool(ca.pem)
 	client := func() *http.Client {
 		return &http.Client{Timeout: time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}}
@@ -516,27 +513,24 @@ func TestBootListenerRefusesHandshakeAfterExpiry(t *testing.T) {
 	}
 }
 
-func TestPublicHandlerSeparatesEvidenceSources(t *testing.T) {
-	server := newServer(t, host)
+// The public port takes no source list: any source reaches the boot routes,
+// and the evidence routes answer the bearer token alone.
+func TestPublicHandlerGuardsEvidenceByTokenAlone(t *testing.T) {
+	server := newServer(t)
 	evidence, err := server.EvidenceHandler([]byte(token))
 	if err != nil {
 		t.Fatal(err)
 	}
-	worker := netip.MustParseAddr("198.51.100.9")
-	if _, err := server.PublicHandler(evidence, []netip.Addr{host}); err == nil {
-		t.Fatal("a boot source was also allowed to read evidence")
+	if _, err := server.PublicHandler(nil); err == nil {
+		t.Fatal("the public port was built without the evidence handler")
 	}
-	if handler, err := server.PublicHandler(evidence, nil); err != nil || do(handler, http.MethodGet, EvidencePath, worker.String()+":1").Code != 403 {
-		t.Fatal("evidence was public without an evidence source")
-	}
-	handler, err := server.PublicHandler(evidence, []netip.Addr{worker})
+	handler, err := server.PublicHandler(evidence)
 	if err != nil {
 		t.Fatal(err)
 	}
-	from := worker.String() + ":40000"
-	read := func(path, bearer string) int {
-		request := httptest.NewRequest(http.MethodGet, path, nil)
-		request.RemoteAddr = from
+	read := func(method, path, bearer, from string) int {
+		request := httptest.NewRequest(method, path, nil)
+		request.RemoteAddr = from + ":40000"
 		if bearer != "" {
 			request.Header.Set("Authorization", "Bearer "+bearer)
 		}
@@ -544,29 +538,33 @@ func TestPublicHandlerSeparatesEvidenceSources(t *testing.T) {
 		handler.ServeHTTP(recorder, request)
 		return recorder.Code
 	}
-	if code := read(EvidencePath, token); code != 200 {
-		t.Fatalf("evidence source with the bearer: %d", code)
+	for _, from := range []string{host.String(), "198.51.100.9", "203.0.113.5"} {
+		if code := read(http.MethodGet, EvidencePath, token, from); code != 200 {
+			t.Fatalf("%s with the bearer: %d", from, code)
+		}
+		if code := read(http.MethodGet, EvidenceLoaderPath, token, from); code != 200 {
+			t.Fatalf("%s read the loader bytes with the bearer: %d", from, code)
+		}
+		for _, bearer := range []string{"", strings.Repeat("y", len(token)), token + "x"} {
+			for _, request := range [][2]string{{http.MethodGet, EvidencePath}, {http.MethodGet, EvidenceLoaderPath}, {http.MethodGet, EvidenceWindowsPrefix + "0123456789abcdef"},
+				{http.MethodPut, EvidenceWindowsPrefix + "0123456789abcdef"}, {http.MethodPost, EvidenceWindowsPrefix + "0123456789abcdef/close"}, {http.MethodGet, EvidenceWindowsPrefix + "not-a-key"}} {
+				if code := read(request[0], request[1], bearer, from); code != 401 {
+					t.Fatalf("%s %s %s without the token: %d", from, request[0], request[1], code)
+				}
+			}
+		}
+		if code := read(http.MethodGet, LoaderPath, "", from); code != 200 {
+			t.Fatalf("%s lost the public loader: %d", from, code)
+		}
 	}
-	if code := read(EvidencePath, ""); code != 401 {
-		t.Fatalf("evidence source without the bearer: %d", code)
-	}
-	if code := read(LoaderPath, token); code != 403 {
-		t.Fatalf("evidence source fetched the loader: %d", code)
-	}
-	if response := do(handler, http.MethodGet, EvidencePath, host.String()+":40000"); response.Code != 404 {
-		t.Fatalf("boot source read evidence: %d", response.Code)
-	}
-	if response := do(handler, http.MethodGet, EvidencePath, "203.0.113.5:40000"); response.Code != 403 {
-		t.Fatalf("other source: %d", response.Code)
-	}
-	if response := do(handler, http.MethodGet, LoaderPath, host.String()+":40000"); response.Code != 200 {
-		t.Fatalf("boot source lost the loader: %d", response.Code)
+	if code := read(http.MethodGet, EvidenceWindowsPrefix+"0123456789abcdef", token, host.String()); code != 501 {
+		t.Fatalf("window routes with installs off: %d", code)
 	}
 	routes := map[string]int{}
 	for _, d := range server.Snapshot().Deliveries {
 		routes[d.Route]++
 	}
-	if routes[RouteDenied] != 3 || routes[RouteOther] != 1 || routes[RouteLoader] != 1 || len(server.Snapshot().Deliveries) != 5 {
+	if routes[RouteLoader] != 3 || len(server.Snapshot().Deliveries) != 3 {
 		t.Fatalf("evidence reads were recorded as deliveries: %v", routes)
 	}
 }
