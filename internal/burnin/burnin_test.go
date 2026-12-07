@@ -505,11 +505,16 @@ func TestRefusalsPostFailedAndNoVerdict(t *testing.T) {
 		CodeCPUAffinity: func(h *harness) {
 			h.machine.affinity = []int{0}
 		},
+		CodeMeminfo: func(h *harness) { delete(h.sys.FS.(fstest.MapFS), "proc/meminfo") },
+		CodeMeminfo + " ": func(h *harness) {
+			h.sys.FS.(fstest.MapFS)["proc/meminfo"] = &fstest.MapFile{Data: []byte("MemTotal:    4096 kB\n")}
+		},
 		CodeNoMemory: func(h *harness) {
 			h.sys.FS.(fstest.MapFS)["proc/meminfo"] = &fstest.MapFile{Data: []byte("MemAvailable:    4095 kB\n")}
 		},
 	} {
 		t.Run(code, func(t *testing.T) {
+			code := strings.TrimSpace(code)
 			h := newHarness(t, 60)
 			arrange(h)
 			err := h.run()
@@ -530,8 +535,8 @@ func TestRefusalsPostFailedAndNoVerdict(t *testing.T) {
 
 func TestRefusesWhenAThreadCannotBePinnedOrMemoryMapped(t *testing.T) {
 	for code, arrange := range map[string]func(*machine){
-		CodeCPUAffinity: func(m *machine) { m.pinErr = errors.New("EINVAL") },
-		CodeNoMemory:    func(m *machine) { m.allocErr = errors.New("ENOMEM") },
+		CodeCPUPinFailed: func(m *machine) { m.pinErr = errors.New("EINVAL") },
+		CodeUnmappable:   func(m *machine) { m.allocErr = errors.New("ENOMEM") },
 	} {
 		h := newHarness(t, 60)
 		arrange(h.machine)

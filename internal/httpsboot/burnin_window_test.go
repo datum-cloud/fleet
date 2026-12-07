@@ -562,7 +562,7 @@ func TestVerifyBurnInErrorClasses(t *testing.T) {
 	received := ran.Add(10 * time.Minute)
 	good := func() WindowStatus {
 		report, ranAt, receivedAt := passed(burnInOp).Verdict(), ran, received
-		return WindowStatus{Source: contractSource, Kind: WindowKindBurnIn,
+		return WindowStatus{Source: contractSource, Kind: WindowKindBurnIn, ReportOpen: true,
 			BurnIn: &BurnInStatus{State: BurnInRunning, RunStartedAt: &ranAt, LastStatusAt: &ranAt, Report: &report, ReportReceivedAt: &receivedAt, From: contractSource}}
 	}
 	valid := BurnInExpectation{SystemUUID: burnInUUID, Duration: 10 * time.Minute, MinCPUs: 64, MinTestedBytes: 128 << 30}
@@ -584,6 +584,15 @@ func TestVerifyBurnInErrorClasses(t *testing.T) {
 		{name: "no verdict yet", want: ErrBurnInPending, status: func(s *WindowStatus) { s.BurnIn.Report, s.BurnIn.ReportReceivedAt, s.BurnIn.From = nil, nil, "" }},
 		{name: "started only", want: ErrBurnInPending, status: func(s *WindowStatus) {
 			s.BurnIn = &BurnInStatus{State: InstallerStarted}
+		}},
+		{name: "a verdict in a closed window", status: func(s *WindowStatus) { s.Closed, s.ReportOpen = true, false }},
+		{name: "a failed status in a closed window", status: func(s *WindowStatus) {
+			s.BurnIn.State, s.BurnIn.Code, s.BurnIn.Report, s.Closed, s.ReportOpen = InstallerFailed, "wrong-server", nil, true, false
+		}},
+		{name: "no verdict and a closed window", want: ErrBurnInUnverifiable, status: func(s *WindowStatus) { s.BurnIn.Report, s.Closed = nil, true }},
+		{name: "no verdict and an ended report window", want: ErrBurnInUnverifiable, status: func(s *WindowStatus) { s.BurnIn.Report, s.ReportOpen = nil, false }},
+		{name: "started only in an ended report window", want: ErrBurnInUnverifiable, status: func(s *WindowStatus) {
+			s.BurnIn, s.ReportOpen = &BurnInStatus{State: InstallerStarted}, false
 		}},
 		{name: "no receive time", want: ErrBurnInPending, status: func(s *WindowStatus) { s.BurnIn.ReportReceivedAt = nil }},
 		{name: "a duplicate", want: ErrBurnInUnverifiable, status: func(s *WindowStatus) { s.Duplicates = 1 }},
@@ -639,6 +648,9 @@ func TestBurnInCodesAreClassified(t *testing.T) {
 		BurnInCodeSystemUUID:      BurnInRefusal,
 		BurnInCodeWrongServer:     BurnInRefusal,
 		BurnInCodeCPUAffinity:     BurnInRefusal,
+		BurnInCodeMeminfo:         BurnInRefusal,
+		BurnInCodeUnmappable:      BurnInRefusal,
+		BurnInCodeCPUPinFailed:    BurnInHardwareFinding,
 		BurnInCodeNoMemory:        BurnInHardwareFinding,
 		BurnInCodeMemoryMismatch:  BurnInHardwareFinding,
 		"internal":                BurnInUnclassified,
@@ -750,8 +762,8 @@ func TestAnExpiredBurnInWindowHoldsNoVerdict(t *testing.T) {
 	if status.ReportOpen || status.FetchOpen || status.BurnIn.Report != nil || status.BurnIn.ReportReceivedAt != nil || status.BurnIn.From != "" || status.BurnIn.State != BurnInRunning {
 		t.Fatalf("an expired window: %+v %+v", status, status.BurnIn)
 	}
-	if _, err := status.VerifyBurnIn(BurnInExpectation{SystemUUID: burnInUUID, Duration: time.Minute, MinCPUs: 1, MinTestedBytes: BurnInBlockBytes}); err == nil {
-		t.Fatal("a window without a verdict verified")
+	if _, err := status.VerifyBurnIn(BurnInExpectation{SystemUUID: burnInUUID, Duration: time.Minute, MinCPUs: 1, MinTestedBytes: BurnInBlockBytes}); !errors.Is(err, ErrBurnInUnverifiable) {
+		t.Fatalf("an expired window without a verdict: %v", err)
 	}
 	if got := f.post(capability, installSource, `{"state":"running"}`); got.code != http.StatusNotFound {
 		t.Fatalf("a heartbeat to an expired window: %d", got.code)

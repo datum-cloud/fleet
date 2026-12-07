@@ -7,8 +7,9 @@
 // It stores nothing and opens no block device: it reads four files and
 // lists one directory under /proc and /sys, and everything else it touches
 // is anonymous memory and the boot endpoint. It refuses to run when the
-// kernel lists any block device at all. A run that cannot finish honestly posts no verdict, so
-// its outcome stays unknown rather than failed or passed.
+// kernel lists any block device at all. A run that cannot finish honestly
+// posts no verdict, so its outcome stays unknown rather than failed or
+// passed.
 package burnin
 
 import (
@@ -38,6 +39,9 @@ const (
 	CodeSystemUUID      = httpsboot.BurnInCodeSystemUUID
 	CodeWrongServer     = httpsboot.BurnInCodeWrongServer
 	CodeCPUAffinity     = httpsboot.BurnInCodeCPUAffinity
+	CodeMeminfo         = httpsboot.BurnInCodeMeminfo
+	CodeUnmappable      = httpsboot.BurnInCodeUnmappable
+	CodeCPUPinFailed    = httpsboot.BurnInCodeCPUPinFailed
 	CodeNoMemory        = httpsboot.BurnInCodeNoMemory
 
 	CodeMemoryMismatch = httpsboot.BurnInCodeMemoryMismatch
@@ -183,7 +187,7 @@ func (r *Runner) run(ctx context.Context, cmdline string) error {
 	defer cancel()
 	workers := r.start(runCtx, cpus, regions, config.Duration())
 	if err := workers.pinned(); err != nil {
-		return endpoint.refused(ctx, refuse(CodeCPUAffinity, err))
+		return endpoint.refused(ctx, refuse(CodeCPUPinFailed, err))
 	}
 	if err := endpoint.postStatus(ctx, httpsboot.InstallerStatus{State: httpsboot.BurnInRunning}, statusAttempts); err != nil {
 		return err
@@ -271,7 +275,7 @@ func (r *Runner) prepare(config httpsboot.BurnInConfig) (uuid string, cpus []int
 	}
 	available, err := memAvailable(r.Sys)
 	if err != nil {
-		return "", nil, nil, release, refuse(CodeNoMemory, err)
+		return "", nil, nil, release, refuse(CodeMeminfo, err)
 	}
 	blocks := available / (2 * httpsboot.BurnInBlockBytes * int64(len(cpus)))
 	if blocks < 1 {
@@ -280,7 +284,7 @@ func (r *Runner) prepare(config httpsboot.BurnInConfig) (uuid string, cpus []int
 	for range cpus {
 		memory, free, err := r.Machine.Allocate(blocks * httpsboot.BurnInBlockBytes)
 		if err != nil {
-			return "", nil, nil, release, refuse(CodeNoMemory, err)
+			return "", nil, nil, release, refuse(CodeUnmappable, err)
 		}
 		releases = append(releases, free)
 		regions = append(regions, memory)

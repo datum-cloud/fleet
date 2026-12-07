@@ -100,15 +100,17 @@ var (
 // Errors WindowStatus.VerifyBurnIn wraps, one per thing a worker does next.
 // None of them means the burn-in failed.
 var (
-	// ErrBurnInPending means the window holds no verdict yet. One may still
-	// arrive: the worker reads the status again until its own deadline.
+	// ErrBurnInPending means the window holds no verdict yet and can still
+	// take one: the worker reads the status again until its own deadline.
 	ErrBurnInPending = errors.New("httpsboot: the window holds no burn-in verdict")
-	// ErrBurnInUnverifiable means the window holds a verdict that can never
-	// be accepted: a second, different one arrived, it came from another
-	// source or names another server, it arrived before the workload was
-	// seen running or sooner than the workload lasts, or it is a pass under
-	// a floor. Reading the status again cannot change that, so the outcome
-	// is unknown for good.
+	// ErrBurnInUnverifiable means the window will never hold a verdict that
+	// can be accepted. Either it holds none and can take none, because it
+	// is closed or its report window has ended, or the one it holds fails a
+	// check: a second, different one arrived, it came from another source
+	// or names another server, it arrived before the workload was seen
+	// running or sooner than the workload lasts, or it is a pass under a
+	// floor. Reading the status again cannot change that, so the outcome is
+	// unknown for good.
 	ErrBurnInUnverifiable = errors.New("httpsboot: the burn-in verdict cannot be accepted")
 	// ErrBurnInExpectation means the caller's BurnInExpectation leaves a
 	// check switched off. It says nothing about the window.
@@ -125,6 +127,9 @@ const (
 	BurnInCodeSystemUUID      = "system-uuid-unreadable"
 	BurnInCodeWrongServer     = "wrong-server"
 	BurnInCodeCPUAffinity     = "cpu-affinity"
+	BurnInCodeMeminfo         = "meminfo-unreadable"
+	BurnInCodeUnmappable      = "memory-unmappable"
+	BurnInCodeCPUPinFailed    = "cpu-pin-failed"
 	BurnInCodeNoMemory        = "no-memory"
 	BurnInCodeMemoryMismatch  = "memory-mismatch"
 )
@@ -148,21 +153,26 @@ const (
 // Refusals: the image trusts another root; sysfs is not readable; a block
 // device exists, which the image must never see; DMI gives no system UUID,
 // so the image cannot tell which server it is on; the UUID is another
-// server's; and cpu-affinity, where an online CPU is outside the process's
-// affinity set or a thread could not be pinned. That last one follows from
-// how the image was booted or from its 1024-CPU limit: a CPU the kernel
-// found faulty is offline and is not counted at all.
+// server's; an online CPU is outside the process's affinity set, which
+// follows from how the image was booted or from its 1024-CPU limit, since
+// a CPU the kernel found faulty is offline and is not counted at all;
+// /proc/meminfo does not read or names no available memory; and memory
+// the workload sized from that figure does not map, which says the kernel
+// refused the mapping, not how much memory the server has.
 //
 // Hardware findings: memory-mismatch, where a block read back differently
-// than written; and no-memory, where half of the memory left after the
-// image is unpacked gives under 1 MiB per CPU or does not map. The image's
-// footprint is fixed, so that is a server with far less usable memory than
-// any admitted server has.
+// than written; no-memory, where half of the memory the kernel reports
+// available gives under 1 MiB per CPU, on an image whose own footprint is
+// fixed; and cpu-pin-failed, where a CPU that was online and in the
+// affinity set a moment earlier would not take its thread. The usual cause
+// of that is a CPU that went offline in between, so it is never classed as
+// a refusal, which could hide the fault.
 func ClassifyBurnInCode(code string) BurnInFailureClass {
 	switch code {
-	case BurnInCodeTrustMismatch, BurnInCodeSysfsUnreadable, BurnInCodeDiskVisible, BurnInCodeSystemUUID, BurnInCodeWrongServer, BurnInCodeCPUAffinity:
+	case BurnInCodeTrustMismatch, BurnInCodeSysfsUnreadable, BurnInCodeDiskVisible, BurnInCodeSystemUUID, BurnInCodeWrongServer,
+		BurnInCodeCPUAffinity, BurnInCodeMeminfo, BurnInCodeUnmappable:
 		return BurnInRefusal
-	case BurnInCodeNoMemory, BurnInCodeMemoryMismatch:
+	case BurnInCodeCPUPinFailed, BurnInCodeNoMemory, BurnInCodeMemoryMismatch:
 		return BurnInHardwareFinding
 	}
 	return BurnInUnclassified
@@ -449,9 +459,10 @@ func (r BurnInReport) Verdict() BurnInVerdict {
 // outcome whatever else it holds: the verdict returned is failed with the
 // status's code and nothing else. An error means the outcome is unknown,
 // never that the burn-in failed, and wraps ErrBurnInPending,
-// ErrBurnInUnverifiable, ErrBurnInExpectation or ErrNotBurnInWindow. The worker still checks that Instance is
-// the one the window was opened on and that LastStatusAt is fresh against
-// its own deadline.
+// ErrBurnInUnverifiable, ErrBurnInExpectation or ErrNotBurnInWindow. A
+// window with no verdict is pending only while it can still take one. The
+// worker still checks that Instance is the one the window was opened on and
+// that LastStatusAt is fresh against its own deadline.
 func (s WindowStatus) VerifyBurnIn(want BurnInExpectation) (BurnInVerdict, error) {
 	burnIn := s.BurnIn
 	if err := want.Validate(); err != nil {
@@ -465,6 +476,8 @@ func (s WindowStatus) VerifyBurnIn(want BurnInExpectation) (BurnInVerdict, error
 		return BurnInVerdict{}, ErrNotBurnInWindow
 	case burnIn.State == InstallerFailed:
 		return BurnInVerdict{Result: BurnInFailed, Code: burnIn.Code}, nil
+	case (burnIn.Report == nil || burnIn.ReportReceivedAt == nil) && (s.Closed || !s.ReportOpen):
+		return unverifiable("the window holds no verdict and can take none any more")
 	case burnIn.Report == nil || burnIn.ReportReceivedAt == nil:
 		return BurnInVerdict{}, ErrBurnInPending
 	case s.Duplicates != 0:
