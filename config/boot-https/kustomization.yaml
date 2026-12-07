@@ -1,0 +1,9 @@
+# The HTTPS boot endpoint: the one internet-facing process that serves the
+# loader, the installer and the burn-in image this build published, and
+# holds the windows site workers open. Applied on the cluster that owns the
+# boot address. See docs/operations/https-install.md#deploying-the-endpoint.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: fleet-boot-https
+resources:
+  - deployment.yaml

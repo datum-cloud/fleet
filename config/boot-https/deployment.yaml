@@ -1,0 +1,122 @@
+# The boot endpoint's workload and nothing that names an environment. Its
+# image is stamped by the publish run, by tag and digest, and the endpoint
+# takes the loader, installer and burn-in digests from the files in that
+# image, so no digest is configured here or by the environment.
+#
+# The environment supplies, outside this bundle:
+#   Namespace fleet-boot-https
+#   ConfigMap fleet-boot-https                  boot-address, the IPv4
+#                                               address firmware is armed
+#                                               with
+#   Secret    fleet-boot-https-serving          tls.crt and tls.key, a leaf
+#                                               for the boot address that
+#                                               chains to the boot root the
+#                                               image was built with
+#   Secret    fleet-boot-https-evidence-token   token, the bearer token site
+#                                               workers present
+# The Pod stays in CreateContainerConfigError or ContainerCreating until all
+# three exist. The environment also owns everything that exposes or guards
+# the endpoint: the load balancer in front of port boot, which must keep the
+# client address, the NetworkPolicy, the certificate's issuer, a
+# PodDisruptionBudget, node placement, and any change to the replica count
+# or to -max-windows. The endpoint keeps its windows in memory, so one
+# replica serves an address: a second would answer for windows it never
+# opened.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fleet-boot-https
+  labels:
+    app.kubernetes.io/name: fleet-boot-https
+spec:
+  replicas: 1
+  # The old Pod stops before the new one starts: two endpoints behind one
+  # address would split the windows between them.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fleet-boot-https
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fleet-boot-https
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: fleet-boot-https
+          image: ghcr.io/datum-cloud/fleet-boot-https:latest
+          imagePullPolicy: IfNotPresent
+          # The image's entrypoint is fleet-boot-https.
+          args:
+            - -boot-address=$(FLEET_BOOT_ADDRESS)
+          env:
+            - name: FLEET_BOOT_ADDRESS
+              valueFrom:
+                configMapKeyRef:
+                  name: fleet-boot-https
+                  key: boot-address
+          ports:
+            - name: boot
+              containerPort: 8443
+              protocol: TCP
+            - name: evidence
+              containerPort: 9443
+              protocol: TCP
+          # The probe reads the health file the server writes and opens no
+          # connection.
+          readinessProbe:
+            exec:
+              command:
+                - /usr/local/bin/fleet-boot-https
+                - probe
+                - -health-file=/run/health/state
+            periodSeconds: 10
+            failureThreshold: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - name: serving
+              mountPath: /run/boot-tls
+              readOnly: true
+            - name: evidence-token
+              mountPath: /run/boot-evidence
+              readOnly: true
+            - name: health
+              mountPath: /run/health
+      volumes:
+        - name: health
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: serving
+          secret:
+            secretName: fleet-boot-https-serving
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+        - name: evidence-token
+          secret:
+            secretName: fleet-boot-https-evidence-token
+            items:
+              - key: token
+                path: token

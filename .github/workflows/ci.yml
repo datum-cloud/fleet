@@ -125,6 +125,7 @@ jobs:
     - run: ./hack/test-bmc-credential-namespace.sh
     - run: ./hack/validate-standalone-render.sh
     - run: ./hack/validate-hardware-site-render.sh
+    - run: ./hack/validate-boot-https-render.sh
     - run: ./hack/test-standalone-source-id.sh
     - run: ./hack/test-standalone-preflight.sh
     - run: ./hack/test-standalone-build-context.sh
@@ -152,6 +153,7 @@ jobs:
     - run: ./hack/burnin/test-check-no-storage.sh
     - run: ./hack/boot-https/test-lint-diag-script.sh
     - run: ./hack/boot-https/test-image-build-guards.sh
+    - run: ./hack/boot-https/test-published-digests.sh
     - run: ./hack/boot-https/check-root-fingerprints
   # Builds the whole HTTPS boot image for both platforms, twice and without
   # cache, against a throwaway root whose key is deleted at once, and fails
