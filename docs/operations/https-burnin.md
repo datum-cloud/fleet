@@ -269,17 +269,10 @@ status:
 | Code | Meaning |
 | --- | --- |
 | `memory-mismatch` | A block read back differently from what was written |
-| `wrong-server`, `system-uuid-unreadable` | The image booted on a server whose firmware does not report the admitted system UUID |
-| `cpu-affinity`, `no-memory`, `trust-root-mismatch` | The image refused to start the run; see the [contract](../development/https-burnin-contract.md#statuses) |
-| `cpu-coverage` | The image reported a pass on fewer CPUs than the plan's cores: `the burn-in ran on 96 CPUs of the plan's 128 cores` |
-| `memory-coverage` | The image reported a pass over less than a quarter of the plan's memory: `the burn-in tested 12Gi of the plan's 512Gi of memory, and a pass tests at least 128Gi` |
 
-The CPU floor is the plan's cores, not threads, so a server with
-hyper-threading off can meet it. The memory floor is a quarter of the plan's
-capacity because the image tests half of what is available, and firmware,
-the kernel and the image itself take some of the rest. A healthy server
-tests close to half; a quarter leaves room for that overhead and still fails
-a server that lost half of its memory.
+Only a finding about the hardware is a failed burn-in. An image that did not
+run, or a pass that covered too little, is an [unknown
+outcome](#unknown-outcome).
 
 ```yaml
 status:
@@ -315,11 +308,27 @@ status:
 | Firmware never fetched the loader | `the fetch window ended before the burn-in image reported running: firmware never fetched the loader` |
 | The server powered off early | `the server powered off without a burn-in verdict` |
 | A report that does not prove the run | `the burn-in verdict does not prove the run:` and why, such as a report before the duration passed |
-| The image could see a disk | `the burn-in image saw a disk and did not run, so it tested nothing; this says nothing about the server` |
+| The image did not run | `the burn-in image did not run the burn-in (wrong-server):` with the image's code and what it means |
+| A pass on fewer CPUs than the plan's cores | `the burn-in reported 96 CPUs loaded, under the 128 this plan requires` |
+| A pass over less than a quarter of the plan's memory | `the burn-in reported 12Gi tested, under the 128Gi this plan requires` |
 
-The last one is about the image the endpoint serves, not the server. The
-production image cannot reach a disk, so this means the endpoint serves an
-image that can.
+An image that did not run tested nothing, so its code says nothing about the
+server's hardware:
+
+| Code | Meaning | What to check |
+| --- | --- | --- |
+| `wrong-server`, `system-uuid-unreadable` | Firmware reports another system UUID to the image than the admitted one, or none | The Device's recorded system UUID against the server's firmware |
+| `disk-visible` | The image saw a disk. The production image cannot reach one | The image the boot endpoint serves |
+| `trust-root-mismatch` | The image was built for another boot root than the site's | The image the boot endpoint serves |
+| `sysfs-unreadable` | The image could not read the kernel's list of hardware | The image the boot endpoint serves |
+
+A pass that covered too little is not a failed burn-in either. The server
+may have less than the plan lists, or the plan may list more than the model
+has, and the run cannot tell which. The CPU floor is the plan's cores, not
+threads, so a server with hyper-threading off can meet it. The memory floor
+is a quarter of the plan's capacity because the image tests half of what is
+available, and firmware, the kernel and the image itself take some of the
+rest. A healthy server tests close to half.
 
 An admitted run that ends `Failed` counts as the Device's latest
 commissioning, so the capacity is not `Prepared` until a later run passes:
@@ -403,7 +412,7 @@ six. A failed phase writes the lab's logs to `evidence/https-burnin`.
 | `unprepared` | Sets up the server nobody prepared: target A powered on, no certificate in `Boot.Certificates`, and a BMC that refuses a certificate without an AMI owner GUID |
 | `burnin`, `verify` | `Succeeded` and `Passed` from one report the endpoint accepted from target A's address, for the plan's image, both CPUs and at least the memory floor, over at least the minute. The BMC audit shows one refused enrollment then one with the owner GUID, one `ForceOff` and one power-on. The server is off, the override cleared, both disks' digests unchanged, the window closed and no window record left. `MachineCapacity` is `Prepared` |
 | `neg-secure-boot` | Target A is powered on, holds no boot root and reports Secure Boot on: refused with no certificate POST, no reset, no boot PATCH and no window |
-| `neg-wrong-uuid` | The guest's SMBIOS UUID differs: a `Failed` verdict with `wrong-server`, the server off, and the capacity not `Prepared` |
+| `neg-wrong-uuid` | The guest's SMBIOS UUID differs: the image refuses to run with `wrong-server`, so `Failed` with no verdict, the server off, and the capacity not `Prepared` |
 | `neg-other-image` | The endpoint serves the same files under another digest: `MediaWindowRefused`, and nothing reaches the server |
 | `neg-endpoint-restart` | The endpoint restarts once the image reports `running`: `Failed` with the outcome unknown and no verdict; the server off, the override cleared, and the capacity not `Prepared` |
 | `neg-suspended` | The VM is suspended once the image reports `running`, as a hang: `Failed` when the heartbeat is five minutes old, with no verdict; the worker forces the server off |

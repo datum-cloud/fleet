@@ -30,8 +30,9 @@ never a token, capability, credential or request body.
   Each negative must end for its own cause (CAUSES), not only without a pass.
   Each starts from a server that is off and holds the boot root.
   neg-secure-boot      Secure Boot on: refused before anything is sent
-  neg-wrong-uuid       the guest's SMBIOS UUID differs: a Failed verdict,
-                       wrong-server, and capacity not Prepared
+  neg-wrong-uuid       the guest's SMBIOS UUID differs: the image refuses
+                       to run, so Failed with the outcome unknown, no
+                       verdict, and capacity not Prepared
   neg-other-image      the endpoint serves another burn-in image than the
                        plan pins: refused before anything reaches the server
   neg-endpoint-restart the endpoint restarted once the image reported
@@ -338,15 +339,16 @@ def verify(s):
 
 # Each negative's own cause. A refusal and an unknown outcome end the
 # operation Failed with a reason and a message that begins as given
-# (internal/site/redfishwork/httpsburnin.go); a failed verdict ends it
-# Succeeded with the image's code.
+# (internal/site/redfishwork/httpsburnin.go). The lab cannot make hardware
+# fail, so no negative ends with a failed verdict.
 SENT_NOTHING = (('enrollments', []), ('resets', []), ('patches', 0), ('loaderRequests', 0), ('disksUnchanged', True), ('windowsLeftOpen', 0), ('windowRecords', 0))
 ENDED_OFF = (('arms', 1), ('powerState', 'Off'), ('overrideCleared', True), ('disksUnchanged', True), ('windowsLeftOpen', 0), ('windowRecords', 0), ('enrollments', []))
 NOT_PREPARED = {'status': 'False', 'reason': 'CommissioningFailed'}
 CAUSES = {
     'neg-secure-boot': {'phase': 'Failed', 'reason': 'TargetUnsupported', 'message': 'Secure Boot is on; firmware would refuse the unsigned loader.',
                         'state': SENT_NOTHING + (('windowsOpened', 0), ('powerState', 'On'), ('rootEnrolled', False))},
-    'neg-wrong-uuid': {'phase': 'Succeeded', 'result': 'Failed', 'code': 'wrong-server', 'state': ENDED_OFF, 'prepared': NOT_PREPARED},
+    'neg-wrong-uuid': {'phase': 'Failed', 'reason': 'StepFailed', 'message': 'the burn-in image did not run the burn-in (wrong-server)',
+                       'state': ENDED_OFF, 'prepared': NOT_PREPARED},
     'neg-other-image': {'phase': 'Failed', 'reason': 'MediaWindowRefused', 'message': "the site's boot endpoint serves another burn-in image than the plan pins",
                         'state': SENT_NOTHING + (('windowsOpened', 0), ('powerState', 'Off'))},
     'neg-endpoint-restart': {'phase': 'Failed', 'reason': 'StepFailed', 'message': "the boot endpoint restarted or lost the burn-in window; the burn-in's outcome is unknown",
@@ -375,13 +377,6 @@ def cause_problem(label, record, c=None):
         # failed burn-in.
         if record.get('result') or burn:
             return '%s carries a verdict: result %s, burn-in %s' % (label, record.get('result'), burn.get('result'))
-    elif want['result'] == 'Failed':
-        report = burn.get('report') or {}
-        if record.get('result') != 'Failed' or record.get('failedPhase') != 'BurnIn' or burn.get('result') != 'Failed' or report.get('code') != want['code']:
-            return '%s is not a Failed burn-in with code %s: result %s in %s, burn-in %s, code %s' % (
-                label, want['code'], record.get('result'), record.get('failedPhase'), burn.get('result'), report.get('code'))
-        if report.get('sourceAddress') != TARGET['ip'] or not burn.get('redfishOff') or not burn.get('restored'):
-            return '%s: the failed verdict is not target A\'s with the server off and restored' % label
     else:
         problems = pass_problems(record, c or {'burnInDigest': burn.get('workloadDigest')})
         if problems:

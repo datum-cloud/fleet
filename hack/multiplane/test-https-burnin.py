@@ -78,9 +78,6 @@ def good(label):
     want = steps.CAUSES[label]
     if want['phase'] == 'Failed':
         record = {'phase': 'Failed', 'reason': want['reason'], 'message': want['message'], 'result': None, 'burnIn': None}
-    elif want['result'] == 'Failed':
-        record = dict(passed(), result='Failed', failedPhase='BurnIn')
-        record['burnIn'] = dict(record['burnIn'], result='Failed', report={'sourceAddress': TARGET['ip'], 'code': want['code']})
     else:
         record = dict(passed(), resets=['On'], enrollments=[], forged={'status': '404', 'routes': ['other']})
     record.update(dict(want.get('state', ())))
@@ -118,9 +115,9 @@ for label in steps.NEGATIVES:
         check('%s rejects an unread capacity' % label, steps.cause_problem(label, dict(good(label), prepared=None), CONFIG) is not None)
 
 wrong = good('neg-wrong-uuid')
-check('neg-wrong-uuid rejects another code', steps.cause_problem('neg-wrong-uuid', changed(wrong, ['burnIn', 'report', 'code'], 'memory-mismatch'), CONFIG) is not None)
-check('neg-wrong-uuid rejects a verdict from elsewhere', steps.cause_problem('neg-wrong-uuid', changed(wrong, ['burnIn', 'report', 'sourceAddress'], steps.BRIDGE), CONFIG) is not None)
-check('neg-wrong-uuid rejects a server not shown off', steps.cause_problem('neg-wrong-uuid', changed(wrong, ['burnIn', 'redfishOff'], False), CONFIG) is not None)
+check('neg-wrong-uuid rejects another refusal', steps.cause_problem('neg-wrong-uuid', dict(wrong, message='the burn-in image did not run the burn-in (disk-visible)'), CONFIG) is not None)
+check('neg-wrong-uuid rejects a failed verdict for wrong-server',
+      steps.cause_problem('neg-wrong-uuid', dict(passed(), phase='Succeeded', result='Failed', failedPhase='BurnIn'), CONFIG) is not None)
 forged = good('neg-forged-report')
 check('neg-forged-report rejects an accepted forgery', steps.cause_problem('neg-forged-report', changed(forged, ['forged', 'status'], '200'), CONFIG) is not None)
 check('neg-forged-report rejects a forgery the endpoint took as a report', steps.cause_problem('neg-forged-report', changed(forged, ['forged', 'routes'], ['burnin-report']), CONFIG) is not None)

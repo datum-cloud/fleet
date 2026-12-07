@@ -360,13 +360,6 @@ func HTTPSBurnInFloors(inspection ops.CommissioningInspection) (cpus, testedByte
 	return inspection.CPU.Cores, capacity.Value() / HTTPSBurnInMemoryFraction, nil
 }
 
-// Codes of a burn-in the worker failed for covering less than
-// HTTPSBurnInFloors. The image's own codes are in the burn-in contract.
-const (
-	HTTPSBurnInCPUCoverage    = "cpu-coverage"
-	HTTPSBurnInMemoryCoverage = "memory-coverage"
-)
-
 // The journaled steps of one HTTPS boot burn-in that its evidence records,
 // in order. The enrollment and the first power off are recorded only when the
 // worker had to do them, and a verified run whose window would not close

@@ -395,7 +395,7 @@ func TestHTTPSBurnInInspectionMismatchSendsNothing(t *testing.T) {
 
 func TestHTTPSBurnInUnknownOutcomes(t *testing.T) {
 	for _, scenario := range []string{"endpoint-restart", "instance-changed", "heartbeat-lost", "report-window-ended", "window-closed", "early-pass", "wrong-source",
-		"wrong-uuid", "duplicate", "not-served", "late-report", "off-without-verdict", "report-before-running", "never-runs", "off-before-running", "disk-visible", "not-a-burnin-window"} {
+		"wrong-uuid", "duplicate", "not-served", "late-report", "off-without-verdict", "report-before-running", "never-runs", "off-before-running", "disk-visible", "wrong-server", "refusal-in-a-report", "few-cpus", "little-memory", "not-a-burnin-window"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newBurnInTest(t)
 			r.bmc.lab.power = "On"
@@ -487,9 +487,30 @@ func TestHTTPSBurnInUnknownOutcomes(t *testing.T) {
 			case "disk-visible":
 				before(func(s *httpsboot.WindowStatus) {
 					now := time.Now().UTC()
-					s.BurnIn.State, s.BurnIn.Code, s.BurnIn.LastStatusAt = httpsboot.InstallerFailed, codeDiskVisible, &now
+					s.BurnIn.State, s.BurnIn.Code, s.BurnIn.LastStatusAt = httpsboot.InstallerFailed, "disk-visible", &now
 				})
-				message = "saw a disk and did not run"
+				message = "did not run the burn-in (disk-visible): it saw a disk"
+			case "wrong-server":
+				before(func(s *httpsboot.WindowStatus) {
+					now := time.Now().UTC()
+					s.BurnIn.State, s.BurnIn.Code, s.BurnIn.LastStatusAt = httpsboot.InstallerFailed, "wrong-server", &now
+				})
+				message = "did not run the burn-in (wrong-server): firmware reports another system UUID"
+			case "refusal-in-a-report":
+				report := passedReport()
+				report.Result, report.Code = httpsboot.BurnInFailed, "trust-root-mismatch"
+				image(report, nil)
+				message = "did not run the burn-in (trust-root-mismatch)"
+			case "few-cpus":
+				report := passedReport()
+				report.CPUs = 1
+				image(report, nil)
+				message = "the burn-in reported 1 CPUs loaded, under the 2 this plan requires"
+			case "little-memory":
+				report := passedReport()
+				report.TestedBytes = 256 << 20
+				image(report, nil)
+				message = "the burn-in reported 256Mi tested, under the 512Mi this plan requires"
 			case "not-a-burnin-window":
 				before(func(s *httpsboot.WindowStatus) { s.Kind, s.BurnIn = "", nil })
 				message = "not a burn-in window"
@@ -507,20 +528,24 @@ func TestHTTPSBurnInUnknownOutcomes(t *testing.T) {
 }
 
 func TestHTTPSBurnInFailedVerdicts(t *testing.T) {
-	for scenario, code := range map[string]string{"refused-wrong-server": "wrong-server", "memory-mismatch": "memory-mismatch", "few-cpus": custody.HTTPSBurnInCPUCoverage, "little-memory": custody.HTTPSBurnInMemoryCoverage, "failed-with-a-report": "wrong-server"} {
+	const code = "memory-mismatch"
+	for _, scenario := range []string{"report", "status", "status-with-a-report"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newBurnInTest(t)
-			mismatch := code
 			switch scenario {
-			case "refused-wrong-server", "failed-with-a-report":
-				// The image refuses and stays on until its own deadline.
+			case "report":
+				report := passedReport()
+				report.Result, report.Code = httpsboot.BurnInFailed, code
+				r.bmc.installer = r.image(report, nil)
+			default:
+				// The image fails and stays on until its own deadline.
 				r.bmc.installer = func(l *installLab) {
 					time.Sleep(10 * time.Millisecond)
 					l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
 						now := time.Now().UTC()
 						s.Served = httpsboot.Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true}
-						s.BurnIn.State, s.BurnIn.Code, s.BurnIn.LastStatusAt = httpsboot.InstallerFailed, "wrong-server", &now
-						if scenario == "failed-with-a-report" {
+						s.BurnIn.State, s.BurnIn.Code, s.BurnIn.LastStatusAt = httpsboot.InstallerFailed, code, &now
+						if scenario == "status-with-a-report" {
 							// A failed window is a failed outcome whatever
 							// verdict it also holds.
 							report := passedReport()
@@ -528,28 +553,14 @@ func TestHTTPSBurnInFailedVerdicts(t *testing.T) {
 						}
 					})
 				}
-				mismatch = "refused to start the run: wrong-server"
-			case "memory-mismatch":
-				report := passedReport()
-				report.Result, report.Code = httpsboot.BurnInFailed, "memory-mismatch"
-				r.bmc.installer = r.image(report, nil)
-			case "few-cpus":
-				report := passedReport()
-				report.CPUs = 1
-				r.bmc.installer = r.image(report, nil)
-				mismatch = "ran on 1 CPUs of the plan's 2 cores"
-			case "little-memory":
-				report := passedReport()
-				report.TestedBytes = 256 << 20
-				r.bmc.installer = r.image(report, nil)
-				mismatch = "tested 256Mi of the plan's 2Gi of memory, and a pass tests at least 512Mi"
 			}
 			result, evidence := r.run(t)
 			if result.Phase != ops.PhaseSucceeded || evidence.Result != ops.CommissioningFailed || evidence.FailedPhase != ops.PhaseBurnIn {
 				t.Fatalf("%+v %s", result, result.Evidence)
 			}
 			burn := evidence.BurnIn
-			if burn == nil || burn.Result != ops.BurnInFailed || burn.Report == nil || burn.Report.Code != code || !burn.RedfishOff || len(evidence.Mismatches) != 1 || !strings.Contains(evidence.Mismatches[0], mismatch) {
+			if burn == nil || burn.Result != ops.BurnInFailed || burn.Report == nil || burn.Report.Code != code || !burn.RedfishOff || len(evidence.Mismatches) != 1 ||
+				!strings.Contains(evidence.Mismatches[0], "reported a failure: "+code) {
 				t.Fatalf("%s", result.Evidence)
 			}
 			if r.bmc.power() != "Off" || !r.restored() {
@@ -558,7 +569,7 @@ func TestHTTPSBurnInFailedVerdicts(t *testing.T) {
 			if status, _ := r.endpoint.window(r.bmc.key); !status.Closed {
 				t.Fatal("the window is still open")
 			}
-			if forced := slices.Contains(r.resets(), "ForceOff"); forced != (mismatch == "refused to start the run: wrong-server") {
+			if forced := slices.Contains(r.resets(), "ForceOff"); forced != (scenario != "report") {
 				t.Fatalf("resets %v", r.resets())
 			}
 		})

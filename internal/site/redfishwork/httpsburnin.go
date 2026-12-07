@@ -100,6 +100,27 @@ type burnInPlan struct {
 	minCPUs, minTestedBytes int64
 }
 
+// shortfall says what a pass that is proven in every other way covered less
+// of than the plan's floors, and nothing for any other status.
+func (p burnInPlan) shortfall(status httpsboot.WindowStatus) string {
+	if status.BurnIn == nil || status.BurnIn.Report == nil || status.BurnIn.Report.Result != httpsboot.BurnInPassed {
+		return ""
+	}
+	report, covered := status.BurnIn.Report, p.expectation()
+	covered.MinCPUs = max(1, min(covered.MinCPUs, report.CPUs))
+	covered.MinTestedBytes = max(httpsboot.BurnInBlockBytes, min(covered.MinTestedBytes, report.TestedBytes))
+	if _, err := status.VerifyBurnIn(covered); err != nil {
+		return ""
+	}
+	switch {
+	case int64(report.CPUs) < p.minCPUs:
+		return fmt.Sprintf("the burn-in reported %d CPUs loaded, under the %d this plan requires", report.CPUs, p.minCPUs)
+	case report.TestedBytes < p.minTestedBytes:
+		return fmt.Sprintf("the burn-in reported %s tested, under the %s this plan requires", quantity(report.TestedBytes), quantity(p.minTestedBytes))
+	}
+	return ""
+}
+
 func (p burnInPlan) expectation() httpsboot.BurnInExpectation {
 	return httpsboot.BurnInExpectation{SystemUUID: p.boot.systemUUID, Duration: p.duration, MinCPUs: int(p.minCPUs), MinTestedBytes: p.minTestedBytes}
 }
@@ -191,11 +212,9 @@ type burnInVerdict struct {
 	StartedAt   time.Time                 `json:"startedAt"`
 	CompletedAt time.Time                 `json:"completedAt"`
 	Report      *ops.BurnInReportEvidence `json:"report"`
-	// Refused is set when the image refused to start the run, so the
-	// server is not waited on before it is forced off.
+	// Refused is set when the image failed before the run, so the server
+	// is not waited on before it is forced off.
 	Refused bool `json:"refused,omitempty"`
-	// Shortfall says what a run that reported a pass did not cover.
-	Shortfall string `json:"shortfall,omitempty"`
 }
 
 // burnInRun is what one Run knows about its own effects, for the undo.
@@ -365,18 +384,34 @@ func (k HTTPSBurnIn) window(ctx context.Context, work *site.Work, core HTTPSInst
 
 var burnInCode = regexp.MustCompile(`^[a-z-]{1,32}$`)
 
-// codeDiskVisible is the status of an image that found a block device and
-// so did not run. It is about the image, not the server.
-const codeDiskVisible = "disk-visible"
+// imageRefusals are the codes of an image that did not run, or ran in an
+// environment it could not vouch for. They say nothing about the server's
+// hardware, so they are no verdict: the run fails with its outcome unknown.
+var imageRefusals = map[string]string{
+	"disk-visible":           "it saw a disk, which the image must not be able to reach: check the image the boot endpoint serves",
+	"trust-root-mismatch":    "it was built for another boot root than this site's: check the image the boot endpoint serves",
+	"system-uuid-unreadable": "it could not read the server's system UUID from firmware",
+	"wrong-server":           "firmware reports another system UUID to it than the admitted one",
+	"sysfs-unreadable":       "it could not read the kernel's list of hardware",
+}
 
-// refusedVerdict is the verdict of an image that posted a failed status: a
-// check refused the run, and the code says which. An image that refused
-// because it could see a disk says nothing about the server, so that is no
-// verdict: the run fails with its outcome unknown.
-func refusedVerdict(work *site.Work, status httpsboot.WindowStatus, now time.Time) (*burnInVerdict, error) {
+// refusal is the unknown outcome of a code that is about the image or its
+// environment, and nil for a code that is a finding about the hardware.
+func refusal(code string) error {
+	why, refused := imageRefusals[code]
+	if !refused {
+		return nil
+	}
+	return &site.Cause{Message: "the burn-in image did not run the burn-in (" + code + "): " + why + ". It tested nothing, so the burn-in's outcome is unknown"}
+}
+
+// failedStatus is the outcome of an image that posted a failed status. A
+// finding about the hardware is a failed verdict with its code; anything
+// else is no verdict.
+func failedStatus(work *site.Work, status httpsboot.WindowStatus, now time.Time) (*burnInVerdict, error) {
 	code := status.BurnIn.Code
-	if code == codeDiskVisible {
-		return nil, &site.Cause{Message: "the burn-in image saw a disk and did not run, so it tested nothing; this says nothing about the server. The image must not be able to reach a disk: check the image the boot endpoint serves"}
+	if err := refusal(code); err != nil {
+		return nil, err
 	}
 	if !burnInCode.MatchString(code) {
 		code = "unreported"
@@ -424,7 +459,7 @@ func (k HTTPSBurnIn) awaitRunning(ctx context.Context, work *site.Work, core HTT
 			case status.Closed:
 				return nil, &site.Cause{Message: "the burn-in window closed before the image reported running; the burn-in's outcome is unknown"}
 			case burnIn.State == httpsboot.InstallerFailed:
-				return refusedVerdict(work, status, core.now())
+				return failedStatus(work, status, core.now())
 			case burnIn.Report != nil || burnIn.RunStartedAt != nil:
 				return nil, nil
 			case !core.now().Before(window.Request.FetchExpires):
@@ -478,7 +513,7 @@ func (k HTTPSBurnIn) awaitVerdict(ctx context.Context, work *site.Work, core HTT
 			burnIn := status.BurnIn
 			switch {
 			case burnIn.State == httpsboot.InstallerFailed:
-				return refusedVerdict(work, status, core.now())
+				return failedStatus(work, status, core.now())
 			case burnIn.Report != nil:
 				return k.verified(status, plan, window)
 			case status.Closed || !status.ReportOpen:
@@ -513,16 +548,12 @@ func (k HTTPSBurnIn) verified(status httpsboot.WindowStatus, plan burnInPlan, wi
 	unknown := func(why string) (*burnInVerdict, error) {
 		return nil, &site.Cause{Message: "the burn-in verdict does not prove the run: " + why + "; the burn-in's outcome is unknown"}
 	}
-	// The endpoint's check calls a pass below the floors unknown. This
-	// worker calls it failed, so everything else is proven against what the
-	// pass covered and the floors are judged below.
-	want, burnIn, served := plan.expectation(), status.BurnIn, status.Served
-	if burnIn.Report != nil && burnIn.Report.Result == httpsboot.BurnInPassed {
-		want.MinCPUs = max(1, min(want.MinCPUs, burnIn.Report.CPUs))
-		want.MinTestedBytes = max(httpsboot.BurnInBlockBytes, min(want.MinTestedBytes, burnIn.Report.TestedBytes))
-	}
-	report, err := status.VerifyBurnIn(want)
+	burnIn, served := status.BurnIn, status.Served
+	report, err := status.VerifyBurnIn(plan.expectation())
 	if err != nil {
+		if short := plan.shortfall(status); short != "" {
+			return nil, &site.Cause{Message: short + ". The image did not cover the plan's hardware, so the burn-in's outcome is unknown: the server may have less than the plan lists, or the plan may list more than the model has"}
+		}
 		return unknown(strings.TrimPrefix(err.Error(), "httpsboot: "))
 	}
 	switch {
@@ -538,18 +569,10 @@ func (k HTTPSBurnIn) verified(status httpsboot.WindowStatus, plan burnInPlan, wi
 	switch report.Result {
 	case httpsboot.BurnInPassed:
 		verdict.Result = ops.BurnInPassed
-		// A run that covered less than the plan's hardware ran: the server
-		// demonstrably has less than its inventory lists, so it fails.
-		switch {
-		case int64(report.CPUs) < plan.minCPUs:
-			verdict.Result, verdict.Report.Code = ops.BurnInFailed, custody.HTTPSBurnInCPUCoverage
-			verdict.Shortfall = fmt.Sprintf("the burn-in ran on %d CPUs of the plan's %d cores", report.CPUs, plan.minCPUs)
-		case report.TestedBytes < plan.minTestedBytes:
-			verdict.Result, verdict.Report.Code = ops.BurnInFailed, custody.HTTPSBurnInMemoryCoverage
-			verdict.Shortfall = fmt.Sprintf("the burn-in tested %s of the plan's %s of memory, and a pass tests at least %s", quantity(report.TestedBytes),
-				plan.spec.Plan.Content.Inspection.Memory.Capacity, quantity(plan.minTestedBytes))
-		}
 	case httpsboot.BurnInFailed:
+		if err := refusal(report.Code); err != nil {
+			return nil, err
+		}
 		verdict.Result, verdict.Report.Code = ops.BurnInFailed, report.Code
 		if !burnInCode.MatchString(report.Code) {
 			verdict.Report.Code = "unreported"
@@ -653,13 +676,6 @@ func (k HTTPSBurnIn) evidence(work *site.Work, core HTTPSInstall, plan burnInPla
 		return fit(evidence), nil
 	}
 	evidence.Result, evidence.FailedPhase = ops.CommissioningFailed, ops.PhaseBurnIn
-	mismatch := "the burn-in image reported a failure: " + verdict.Report.Code
-	switch {
-	case verdict.Refused:
-		mismatch = "the burn-in image refused to start the run: " + verdict.Report.Code
-	case verdict.Shortfall != "":
-		mismatch = verdict.Shortfall
-	}
-	evidence.Mismatches = []string{mismatch}
+	evidence.Mismatches = []string{"the burn-in image reported a failure: " + verdict.Report.Code}
 	return fit(evidence), nil
 }

@@ -118,11 +118,11 @@ func TestHTTPSBurnInEvidence(t *testing.T) {
 	if err := check(failed(nil)); err != nil {
 		t.Fatalf("a proven failed verdict is refused: %v", err)
 	}
-	// An image that refused to start reports only its code and source.
+	// An image that failed before the run reports only its code and source.
 	if err := check(failed(func(e *ops.CommissioningEvidence) {
-		e.BurnIn.Report = &ops.BurnInReportEvidence{SourceAddress: burnInSource, Code: "wrong-server"}
+		e.BurnIn.Report = &ops.BurnInReportEvidence{SourceAddress: burnInSource, Code: "memory-mismatch"}
 	})); err != nil {
-		t.Fatalf("a refused run is not accepted as a failed verdict: %v", err)
+		t.Fatalf("a run that failed before it started is not accepted as a failed verdict: %v", err)
 	}
 	if err := check(failed(func(e *ops.CommissioningEvidence) { e.BurnIn.Report.Code = "" })); err == nil {
 		t.Error("a failed burn-in with no code was accepted")
