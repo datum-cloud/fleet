@@ -193,13 +193,13 @@ importers:
     dependencies:
       '@conform-to/react':
         specifier: ^1.21.3
-        version: 1.21.3(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
+        version: 1.21.4(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
       '@conform-to/zod':
         specifier: ^1.21.3
-        version: 1.21.3(zod@4.6.7)
+        version: 1.21.4(zod@4.6.7)
       '@datum-cloud/datum-ui':
         specifier: ^3.5.0
-        version: 3.7.1(@conform-to/react@1.21.3(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(@conform-to/zod@1.21.3(zod@4.6.7))(@tanstack/react-table@9.3.1(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(@tanstack/react-virtual@3.14.32(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(ai@7.0.158(zod@4.6.7))(date-fns-tz@3.2.0(date-fns@4.4.0))(date-fns@4.4.0)(lucide-react@1.65.0(@types/react@19.3.3)(react@19.2.9))(motion@13.5.1(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(nuqs@2.10.3(react-router@7.18.7(@types/react@19.3.3)(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(react@19.2.9))(react-day-picker@10.0.2(@types/react@19.3.3)(react@19.2.9))(react-dom@19.2.9(react@19.2.9))(react-number-format@5.4.5(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(react@19.2.9)(sonner@2.0.8(@types/react@19.3.3)(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(zod@4.6.7)
+        version: 3.7.1(@conform-to/react@1.21.4(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(@conform-to/zod@1.21.4(zod@4.6.7))(@tanstack/react-table@9.3.1(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(@tanstack/react-virtual@3.14.32(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(ai@7.0.158(zod@4.6.7))(date-fns-tz@3.2.0(date-fns@4.4.0))(date-fns@4.4.0)(lucide-react@1.65.0(@types/react@19.3.3)(react@19.2.9))(motion@13.5.1(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(nuqs@2.10.3(react-router@7.18.7(@types/react@19.3.3)(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(react@19.2.9))(react-day-picker@10.0.2(@types/react@19.3.3)(react@19.2.9))(react-dom@19.2.9(react@19.2.9))(react-number-format@5.4.5(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(react@19.2.9)(sonner@2.0.8(@types/react@19.3.3)(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(zod@4.6.7)
       '@tanstack/react-query':
         specifier: 5.101.4
         version: 5.101.4(react@19.2.9)
@@ -403,17 +403,17 @@ packages:
     resolution: {integrity: sha512-0GEz8qJWokkUVYQYRukmkSHIFNoBH8QTreeHrAFbvz1XFYc3Y+puhMs8PQ5x8GNugiC2l5jvDBXKLbBIByeSBw==}
     hasBin: true
 
-  '@conform-to/dom@1.21.3':
-    resolution: {integrity: sha512-gaFYBWPCLwIJASd+VQWtcLfJnhn3Fo0/U8NS0LAMvUHuWU6UZ354MqYNUgvkaMtEfPfqSai6p4txdDp9JelDww==}
+  '@conform-to/dom@1.21.4':
+    resolution: {integrity: sha512-PuahPkUmr1LaQu5Rsuls8xtmiWujz6bVERvRbFW1ILVq8Pg0ub5ubBqNSQGS7FOFbhvB3vqdHeMwbLcocAiwEg==}
 
-  '@conform-to/react@1.21.3':
-    resolution: {integrity: sha512-HvpdcfIGAzvRzff2dBdJT2utn6jzLKHYzTQ+0jQAdQ2emQkzNw4U1g/50xkaRX/cFuCrh1MokL/8TX7JW7AtAQ==}
+  '@conform-to/react@1.21.4':
+    resolution: {integrity: sha512-T0mwZceg7hIpx+kSlPscF6834W6uOIdv5CUmDh3EbrfKvUJuC/DwBUA4N5nh6BjehHXvRIq0au9JDRR+I30Ogw==}
     peerDependencies:
       react: '>=18'
       react-dom: '>=18'
 
-  '@conform-to/zod@1.21.3':
-    resolution: {integrity: sha512-IbFw4iMywJ7fWfZ1MIDEMlUfFa9ZkZhG8hL2K6zcx1eM6SPhwWAmmsFi478POShOLDj72A0qQ9nLCz+2qAEF5A==}
+  '@conform-to/zod@1.21.4':
+    resolution: {integrity: sha512-0O4uQ19WsaH6BcfhE+n92xPrMwWoXuO1fpQS4OyoCP7wUGQaYnIt4BDG8oMwMmLhMKHrMmIHJ9mkI/BnYIk93g==}
     peerDependencies:
       zod: ^3.21.0 || ^4.0.0
 
@@ -2255,10 +2255,6 @@ packages:
   undici-types@8.9.0:
     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
 
-  undici@7.30.3:
-    resolution: {integrity: sha512-Zlb+QdzEW3+j3Yt5GyAycC7nFHhrGQaZhK0C65WWslTvEh11sN3G5EkBkboFt+dcNZEGSFuK3XoDSq6YqmXo5Q==}
-    engines: {node: '>=20.18.1'}
-
   undici@7.30.5:
     resolution: {integrity: sha512-i3Q7zyqV+qOwVSWUtILr0mXTQt0oUevFobbyCKiQ2MZKgYufbel4+RtdTcfvFt89g0kIaLkTzuYsNZNrUNnwHA==}
     engines: {node: '>=20.18.1'}
@@ -2463,7 +2459,7 @@ snapshots:
       '@standard-schema/spec': 1.1.0
       '@workflow/serde': 4.1.0
       eventsource-parser: 3.1.1
-      undici: 7.30.3
+      undici: 7.30.5
       zod: 4.6.7
 
   '@ai-sdk/provider@4.0.35':
@@ -2611,17 +2607,17 @@ snapshots:
     dependencies:
       css-tree: 3.2.1
 
-  '@conform-to/dom@1.21.3': {}
+  '@conform-to/dom@1.21.4': {}
 
-  '@conform-to/react@1.21.3(react-dom@19.2.9(react@19.2.9))(react@19.2.9)':
+  '@conform-to/react@1.21.4(react-dom@19.2.9(react@19.2.9))(react@19.2.9)':
     dependencies:
-      '@conform-to/dom': 1.21.3
+      '@conform-to/dom': 1.21.4
       react: 19.2.9
       react-dom: 19.2.9(react@19.2.9)
 
-  '@conform-to/zod@1.21.3(zod@4.6.7)':
+  '@conform-to/zod@1.21.4(zod@4.6.7)':
     dependencies:
-      '@conform-to/dom': 1.21.3
+      '@conform-to/dom': 1.21.4
       zod: 4.6.7
 
   '@csstools/color-helpers@5.1.0': {}
@@ -2674,7 +2670,7 @@ snapshots:
     dependencies:
       ai: 7.0.158(zod@4.6.7)
 
-  '@datum-cloud/datum-ui@3.7.1(@conform-to/react@1.21.3(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(@conform-to/zod@1.21.3(zod@4.6.7))(@tanstack/react-table@9.3.1(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(@tanstack/react-virtual@3.14.32(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(ai@7.0.158(zod@4.6.7))(date-fns-tz@3.2.0(date-fns@4.4.0))(date-fns@4.4.0)(lucide-react@1.65.0(@types/react@19.3.3)(react@19.2.9))(motion@13.5.1(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(nuqs@2.10.3(react-router@7.18.7(@types/react@19.3.3)(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(react@19.2.9))(react-day-picker@10.0.2(@types/react@19.3.3)(react@19.2.9))(react-dom@19.2.9(react@19.2.9))(react-number-format@5.4.5(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(react@19.2.9)(sonner@2.0.8(@types/react@19.3.3)(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(zod@4.6.7)':
+  '@datum-cloud/datum-ui@3.7.1(@conform-to/react@1.21.4(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(@conform-to/zod@1.21.4(zod@4.6.7))(@tanstack/react-table@9.3.1(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(@tanstack/react-virtual@3.14.32(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(ai@7.0.158(zod@4.6.7))(date-fns-tz@3.2.0(date-fns@4.4.0))(date-fns@4.4.0)(lucide-react@1.65.0(@types/react@19.3.3)(react@19.2.9))(motion@13.5.1(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(nuqs@2.10.3(react-router@7.18.7(@types/react@19.3.3)(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(react@19.2.9))(react-day-picker@10.0.2(@types/react@19.3.3)(react@19.2.9))(react-dom@19.2.9(react@19.2.9))(react-number-format@5.4.5(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(react@19.2.9)(sonner@2.0.8(@types/react@19.3.3)(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(zod@4.6.7)':
     dependencies:
       '@datum-cloud/datum-ui-assistant-core': 0.1.0(ai@7.0.158(zod@4.6.7))
       '@radix-ui/react-avatar': 1.3.1(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
@@ -2703,8 +2699,8 @@ snapshots:
       tailwind-merge: 3.7.0
       tw-animate-css: 1.4.0
     optionalDependencies:
-      '@conform-to/react': 1.21.3(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
-      '@conform-to/zod': 1.21.3(zod@4.6.7)
+      '@conform-to/react': 1.21.4(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
+      '@conform-to/zod': 1.21.4(zod@4.6.7)
       '@tanstack/react-table': 9.3.1(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
       '@tanstack/react-virtual': 3.14.32(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
       ai: 7.0.158(zod@4.6.7)
@@ -4258,8 +4254,6 @@ snapshots:
   typescript@6.0.3: {}
 
   undici-types@8.9.0: {}
-
-  undici@7.30.3: {}
 
   undici@7.30.5: {}
 
