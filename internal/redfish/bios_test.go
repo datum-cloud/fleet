@@ -108,6 +108,11 @@ func TestHTTPBootSettingIgnoresNeighbours(t *testing.T) {
 		{DisplayName: "Skip IPv4 HTTP Boot", HelpText: "IPv4 HTTP boot support."},
 		{DisplayName: "Ignore IPv4 HTTP Support", HelpText: "IPv4 HTTP boot support."},
 		{DisplayName: "Hide IPv4 HTTP Boot", HelpText: "IPv4 HTTP boot support."},
+		{DisplayName: "No IPv4 HTTP Boot", HelpText: "IPv4 HTTP boot support."},
+		{DisplayName: "IPv4 HTTP Boot Not Supported", HelpText: "IPv4 HTTP boot support."},
+		{DisplayName: "Block IPv4 HTTP Boot", HelpText: "IPv4 HTTP boot support."},
+		{DisplayName: "Deny IPv4 HTTP Boot", HelpText: "IPv4 HTTP boot support."},
+		{DisplayName: "IPv4 HTTP Boot Disabled", HelpText: "IPv4 HTTP boot support."},
 	} {
 		if describesHTTPBoot(attribute) {
 			t.Fatalf("%q matched", attribute.DisplayName)
