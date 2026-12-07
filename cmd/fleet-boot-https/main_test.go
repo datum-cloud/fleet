@@ -127,7 +127,8 @@ func TestStartupRefusals(t *testing.T) {
 		"windows, no installs":                  {base("-max-windows", "2"), "-max-windows needs an installer"},
 		"no loader assertion":                   {base("-loader-digest", ""), "the health file is not writable"},
 		"installs, no assertion":                {base("-installer-dir", installer), "the health file is not writable"},
-		"a named installer that is absent":      {base("-installer-dir", filepath.Join(dir, "missing")), "SHA256SUMS is unreadable"},
+		"a named installer that is absent":      {base("-installer-dir", filepath.Join(dir, "missing")), "-installer-dir names " + filepath.Join(dir, "missing")},
+		"a relative installer directory":        {base("-installer-dir", "installer"), `-installer-dir must be an absolute directory, not "installer"`},
 		"an assertion with installs off":        {base("-installer-dir", "", "-installer-digest", installerDigest), "-installer-digest needs -installer-dir"},
 		"removed boot source list":              {base("-allow", "192.0.2.21"), "the flag is removed: the endpoint takes no source address list"},
 		"removed evidence source list":          {base("-evidence-allow", "192.0.2.31"), "the flag is removed: the endpoint takes no source address list"},
@@ -392,7 +393,9 @@ func TestTheEndpointTakesItsSettingsFromTheEnvironment(t *testing.T) {
 		"a malformed address":              {map[string]string{"FLEET_BOOT_ADDRESS": "boot.example"}, "FLEET_BOOT_ADDRESS must be an IPv4 address"},
 		"an IPv6 address":                  {map[string]string{"FLEET_BOOT_ADDRESS": "2001:db8::1"}, "FLEET_BOOT_ADDRESS must be an IPv4 address"},
 		"another loader":                   {map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.152", "FLEET_BOOT_LOADER_DIGEST": digest("0")}, "the loader does not have the digest FLEET_BOOT_LOADER_DIGEST asserts"},
-		"a named directory that is absent": {map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.152", "FLEET_BOOT_INSTALLER_DIR": filepath.Join(dir, "absent")}, "SHA256SUMS is unreadable"},
+		"a named directory that is absent": {map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.152", "FLEET_BOOT_INSTALLER_DIR": filepath.Join(dir, "absent")}, "FLEET_BOOT_INSTALLER_DIR names " + filepath.Join(dir, "absent") + ": httpsboot: the installer SHA256SUMS is unreadable"},
+		"a relative installer directory":   {map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.152", "FLEET_BOOT_INSTALLER_DIR": "boot/installer"}, `FLEET_BOOT_INSTALLER_DIR must be an absolute directory, not "boot/installer"`},
+		"a relative burn-in directory":     {map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.152", "FLEET_BOOT_INSTALLER_DIR": "", "FLEET_BOOT_BURNIN_DIR": "burnin"}, `FLEET_BOOT_BURNIN_DIR must be an absolute directory, not "burnin"`},
 	} {
 		for _, setting := range envSettings {
 			t.Setenv(setting.env, scenario.env[setting.env])

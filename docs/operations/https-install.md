@@ -27,6 +27,7 @@ and what has been tested.
 | Lab BMC UEFI mode | Built; its self-tests pass in the UEFI image, and `virt-fw-vars --set-boot-uri` was run on Debian's `OVMF_VARS_4M.fd` |
 | Worker enrolls the boot root and powers the server off | Built; unit tested with a fake BMC that answers as the one observed AMI BMC did; the lab BMC self-tests cover its AMI owner GUID mode. The simulated acceptance with these steps has not passed in CI yet (see [What has run](#what-has-run)) |
 | Simulated acceptance (`https-install`) | Passed in CI before the worker prepared the server: the positive install and six negatives. Two of those negatives are now part of the positive install, and `neg-secure-boot` is new and has not run |
+| A build followed from the bundle | The publish run stamps the endpoint image by digest and builds a site image that carries its digests, and both were read back from the registry. Not proven: no published site image has run against a published endpoint, because the simulated acceptance builds the site locally and gives it the lab's digests through its settings; the endpoint's Deployment was rendered and validated and never applied to a cluster; and the bundle's Deployment carries no amd64 node selector, which an environment adds. See [Following a build](#following-a-build) |
 | Real hardware | The install has not run. One certificate enrollment exchange was observed on one BMC; see [Preparing the server](#preparing-the-server) |
 
 ## The sequence
@@ -403,7 +404,9 @@ Each variable is the default of its flag. An unset or empty variable leaves
 the flag's own default, and a flag on the command line wins over its
 variable. A malformed value refuses the start and names what set it, such as
 `FLEET_BOOT_MAX_WINDOWS must be 1 to 64`. A directory named by a variable
-counts as named, so it must hold its image.
+counts as named: it must be absolute and hold its image, and a start it
+stops says which setting named it, such as `FLEET_BOOT_INSTALLER_DIR names
+/boot/installer: httpsboot: the installer SHA256SUMS is unreadable`.
 
 The endpoint is told no digest. It hashes the loader, and the `SHA256SUMS`
 of the installer and of the burn-in image, checks every file against the
@@ -528,7 +531,8 @@ would answer for windows it never opened.
 
 The boot image is published from branch pushes only, so this path is
 supported only from a bundle a branch push published. A bundle published
-for a release or a tag names a boot image tag that was never published: the
+for a release or a tag, or from a branch that does not commit the boot
+root, names a boot image tag that was never published: the
 Pod stays in `ImagePullBackOff` and nothing is served. That bundle's site
 image carries no digests, so a site running it refuses every install and
 burn-in as described under [Configuring a site](#configuring-a-site).

@@ -29,6 +29,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -301,7 +302,15 @@ func loadImage(c config, name, dir, assert string, named bool, load func(dir, wa
 			return nil, nil
 		}
 	}
-	return load(dir, assert)
+	setting := c.setting(name + "-dir")
+	if !filepath.IsAbs(dir) {
+		return nil, fmt.Errorf("%s must be an absolute directory, not %q", setting, dir)
+	}
+	image, err := load(dir, assert)
+	if err != nil {
+		return nil, fmt.Errorf("%s names %s: %w", setting, dir, err)
+	}
+	return image, nil
 }
 
 // watch re-checks the serving pair and writes its health for the probe. A

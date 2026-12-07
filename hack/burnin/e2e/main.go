@@ -151,6 +151,14 @@ func run() error {
 			return errors.New(name + " is required")
 		}
 	}
+	// The endpoint takes absolute image directories.
+	for _, dir := range []*string{burnInDir, work} {
+		absolute, err := filepath.Abs(*dir)
+		if err != nil {
+			return err
+		}
+		*dir = absolute
+	}
 	if err := os.MkdirAll(*work, 0o700); err != nil {
 		return err
 	}

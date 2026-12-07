@@ -139,8 +139,9 @@ derives all three digests from the files it serves, so no environment needs
 an assertion: one that names another digest stops the endpoint at start.
 
 `config/boot-https` is supported only from a bundle a branch push
-published. The boot image is not published for a release or a tag, so a
-bundle built from one names a boot image that does not exist, the Pod stays
+published. The boot image is not published for a release or a tag, or
+from a branch that does not commit the boot root, so a bundle built from one
+names a boot image that does not exist, the Pod stays
 in `ImagePullBackOff`, and that bundle's site image refuses every HTTPS
 install and burn-in because it carries no boot digests.
 

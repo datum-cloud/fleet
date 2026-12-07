@@ -52,7 +52,7 @@ start() {
   logged=$(in_runtime sh -c 'if [ -f "$1/endpoint.log" ]; then wc -l < "$1/endpoint.log"; else echo 0; fi' sh "$dir" | tr -d '[:space:]')
   in_runtime sh -c 'cd "$1" || exit 1; nohup ./fleet-boot-https -loader ipxe.efi -root root.pem -boot-address "$2" \
     -tls-cert endpoint.crt -tls-key endpoint.key -listen "$2:443" -evidence-listen "$2:9443" -evidence-token-file evidence.token \
-    -health-file health/state -installer-dir installer ${4:+-burnin-dir "$3"} -max-windows 4 >> endpoint.log 2>&1 & echo $! > pid' \
+    -health-file health/state -installer-dir "$1/installer" ${4:+-burnin-dir "$1/$3"} -max-windows 4 >> endpoint.log 2>&1 & echo $! > pid' \
     sh "$dir" "$bridge" "$burnin" "$burnin_digest"
   for _ in $(seq 1 30); do
     serving=$(in_runtime sh -c 'tail -n +"$2" "$1/endpoint.log" 2>/dev/null | grep "\"event\":\"serving\"" | tail -n 1' sh "$dir" "$((logged + 1))" || true)
