@@ -270,6 +270,7 @@ status:
 | --- | --- |
 | `memory-mismatch` | A block read back differently from what was written |
 | `no-memory` | The server has too little usable memory to give each CPU a block to test |
+| `cpu-pin-failed` | A CPU that was online would not take the workload, as one that went offline does |
 
 Only a finding about the hardware is a failed burn-in. An image that did not
 run, or a pass that covered too little, is an [unknown
@@ -323,6 +324,7 @@ server's hardware:
 | `trust-root-mismatch` | The image was built for another boot root than the site's | The image the boot endpoint serves |
 | `sysfs-unreadable` | The image could not read the kernel's list of hardware | The image the boot endpoint serves |
 | `cpu-affinity` | The image could not run on every online CPU | How the image was booted, and that the server has no more than 1024 CPUs |
+| `meminfo-unreadable`, `memory-unmappable` | The image could not read how much memory is available, or the kernel refused it the memory to test | The image the boot endpoint serves |
 
 A code this version does not know is an unknown outcome too. The
 [contract](../development/https-burnin-contract.md#statuses) sorts the codes.

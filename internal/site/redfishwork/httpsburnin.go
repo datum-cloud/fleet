@@ -390,6 +390,8 @@ var refusalMeaning = map[string]string{
 	httpsboot.BurnInCodeWrongServer:     "firmware reports another system UUID to it than the admitted one",
 	httpsboot.BurnInCodeSysfsUnreadable: "it could not read the kernel's list of hardware",
 	httpsboot.BurnInCodeCPUAffinity:     "it could not run on every online CPU, from how it was booted or from having more CPUs than it supports",
+	httpsboot.BurnInCodeMeminfo:         "it could not read how much memory the kernel has available",
+	httpsboot.BurnInCodeUnmappable:      "the kernel refused it the memory to test, which does not say how much the server has",
 }
 
 // refusal is the unknown outcome of a code that is no finding about the
