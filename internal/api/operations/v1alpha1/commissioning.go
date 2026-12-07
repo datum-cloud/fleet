@@ -78,6 +78,10 @@ type CommissioningBurnIn struct {
 }
 
 const (
+	// RunningHostSSH is a removed burn-in method. No new plan or
+	// commissioning may name it and no site runs it. The name stays so a
+	// plan stored under it, and the evidence of a commissioning that
+	// passed under it, keep their meaning.
 	RunningHostSSH = "RunningHostSSH"
 	// HTTPSBootDiagnostic boots the server once from the site's HTTPS boot
 	// endpoint into a loader that installs nothing, then restores its boot
@@ -86,6 +90,9 @@ const (
 	// commissioning.
 	HTTPSBootDiagnostic = "HTTPSBootDiagnostic"
 )
+
+// RunningHostSSHRemoved is what a request naming the removed method is told.
+const RunningHostSSHRemoved = "the RunningHostSSH burn-in method was removed and no replacement burn-in method is available yet"
 
 // RunningHostBound reports whether a burn-in method runs on the owner-bound
 // physical member: one approved Device, its pinned BMC, its journal and its

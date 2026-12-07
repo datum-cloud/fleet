@@ -72,37 +72,18 @@ func PinnedTLSConfig(pin string) (*tls.Config, error) {
 // PinnedTLSConfig instead of the system trust store. Every request opens a new
 // connection, so every request re-checks the pin before it is written.
 func NewPinnedClient(endpoint, user, password, pin string, timeout time.Duration) (*Client, error) {
-	return NewPinnedClientVia(endpoint, user, password, pin, timeout, "")
+	return NewPinnedClientDial(endpoint, user, password, pin, timeout, nil)
 }
 
-func ValidateTCPGateway(address string) error {
+// ValidateHostPort accepts a host:port address in its one canonical form.
+func ValidateHostPort(address string) error {
 	host, port, err := net.SplitHostPort(address)
 	number, portErr := strconv.ParseUint(port, 10, 16)
 	ip, ipErr := netip.ParseAddr(host)
 	if err != nil || portErr != nil || number == 0 || strconv.FormatUint(number, 10) != port || net.JoinHostPort(host, port) != address || (ipErr != nil && len(validation.IsDNS1123Subdomain(host)) != 0) || ip.Zone() != "" {
-		return errors.New("redfish: invalid TCP gateway address")
+		return errors.New("redfish: invalid host:port address")
 	}
 	return nil
-}
-
-// NewPinnedClientVia is NewPinnedClient with the TCP connection opened to
-// gateway, a forwarder to the one BMC, when it is set.
-func NewPinnedClientVia(endpoint, user, password, pin string, timeout time.Duration, gateway string) (*Client, error) {
-	var dial Dial
-	if gateway != "" {
-		if err := ValidateTCPGateway(gateway); err != nil {
-			return nil, err
-		}
-		dialer := &net.Dialer{Timeout: timeout}
-		dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
-			conn, err := dialer.DialContext(ctx, network, gateway)
-			if err != nil {
-				return nil, errors.New("redfish: approved TCP gateway unavailable")
-			}
-			return conn, nil
-		}
-	}
-	return NewPinnedClientDial(endpoint, user, password, pin, timeout, dial)
 }
 
 // NewPinnedClientDial is NewPinnedClient with the TCP connection opened by

@@ -106,8 +106,8 @@ Two paths under them are roots for a cell cluster of physical servers:
 | `config/multiplane/coordination` | Cell cluster (and the hub) | The `fleet-coordination` namespace and the handoff and payload CRDs |
 | `config/site/hardware` | Cell cluster | `config/site/identity` (the `fleet-site` namespace, ServiceAccount and RBAC) and the `fleet-site` Deployment in hardware mode. It claims no volume and ships no ConfigMap or Secret |
 
-The environment supplies the site's enrollment, delivery declaration, BMC
-credentials and SSH key, and the cell name. See
+The environment supplies the site's delivery declaration and BMC
+credentials, and the cell name. See
 [hardware cell deployment](../docs/operations/site-execution.md#hardware-cell-deployment);
 `hack/validate-hardware-site-render.sh` checks the render.
 

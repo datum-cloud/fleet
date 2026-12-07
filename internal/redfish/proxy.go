@@ -25,7 +25,7 @@ func ProxyDial(address string, timeout time.Duration) (Dial, error) {
 	}
 	invalid := errors.New("redfish: a BMC proxy is http://host:port or socks5://host:port")
 	u, err := url.Parse(address)
-	if err != nil || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || ValidateTCPGateway(u.Host) != nil || timeout <= 0 {
+	if err != nil || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || ValidateHostPort(u.Host) != nil || timeout <= 0 {
 		return nil, invalid
 	}
 	dialer := &net.Dialer{Timeout: timeout}

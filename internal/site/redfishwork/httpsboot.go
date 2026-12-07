@@ -533,3 +533,34 @@ func (k Commissioning) restoreHTTPSBoot(ctx context.Context, work *site.Work, re
 	}
 	return settings, settled, nil
 }
+
+func (worker Commissioning) gracefulShutdown(ctx context.Context, work *site.Work) error {
+	bound := worker.PowerOffBound
+	if bound <= 0 {
+		bound = defaultPowerOffBound
+	}
+	ctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	connection := conn(work)
+	power, err := connection.Observe(ctx)
+	if err != nil || power.State == "Off" {
+		return err
+	}
+	if power.State != "On" {
+		return errors.New("unexpected power state before graceful shutdown")
+	}
+	err = connection.Reset(ctx, "GracefulShutdown")
+	if errors.Is(err, redfish.ErrUnauthorized) || errors.Is(err, redfish.ErrUnsupported) {
+		return err
+	}
+	poll, _, _, _ := worker.durations()
+	for {
+		power, err = connection.Observe(ctx)
+		if err != nil || power.State == "Off" {
+			return err
+		}
+		if err := sleep(ctx, poll); err != nil {
+			return err
+		}
+	}
+}

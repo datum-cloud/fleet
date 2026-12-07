@@ -97,31 +97,37 @@ func (c *RedfishConnection) EjectMedia(ctx context.Context, media redfish.Media)
 	return c.BMC.EjectMedia(ctx, media)
 }
 
-// RedfishAccess reaches a server through its BMC. It checks the site's
-// enrollment against the admitted snapshot, reads the per-Device credential,
+// RedfishAccess reaches a server through its BMC. It takes the target from
+// the site's enrollment, checked against the admitted snapshot, or from the
+// snapshot alone at a site with none, reads the per-Device credential,
 // requires the operator-approved pin to equal the key discovery recorded at
 // admission, and reads the BMC only over a connection pinned to that key.
 type RedfishAccess struct {
 	Credentials Credentials
-	Targets     Targets
+	// Targets is the site's enrollment. A site with none leaves it nil.
+	Targets Targets
 	// MediaIdentity, when set, reads the site worker's media service client
 	// certificate.
 	MediaIdentity MediaClients
-	// SnapshotKinds are the kinds a Device absent from the enrollment runs
-	// on the target its admitted snapshot names: the BMC endpoint, System
-	// and BMC key inventory and discovery recorded. Every other kind needs
-	// the enrollment.
-	SnapshotKinds []string
+	// Snapshot reports whether an assignment for a Device absent from the
+	// enrollment runs on the target its admitted snapshot names: the BMC
+	// endpoint, System and BMC key inventory and discovery recorded. Nil,
+	// every assignment needs the enrollment.
+	Snapshot func(Assignment) bool
 	// Dial opens a client pinned to the approved key. Tests replace it.
 	Dial func(endpoint, username, password, pin string) (*redfish.Client, error)
 }
 
 func (a RedfishAccess) Prepare(ctx context.Context, assignment Assignment) (any, *custody.Refusal) {
 	snapshot := assignment.Snapshot
-	target, ok := a.Targets.Target(assignment.Device)
+	var target redfish.Target
+	ok := false
+	if a.Targets != nil {
+		target, ok = a.Targets.Target(assignment.Device)
+	}
 	switch {
 	case ok:
-	case !slices.Contains(a.SnapshotKinds, assignment.Operation.Kind):
+	case a.Snapshot == nil || !a.Snapshot(assignment):
 		return nil, &custody.Refusal{Reason: ReasonNotEnrolled, Message: "this site does not serve the Device"}
 	default:
 		target = redfish.Target{Device: assignment.Device, Endpoint: snapshot.BMCEndpoint, SystemUUID: snapshot.SystemUUID, SystemID: snapshot.Extra[custody.SnapshotSystemID]}
@@ -161,6 +167,12 @@ func (a RedfishAccess) Prepare(ctx context.Context, assignment Assignment) (any,
 		return nil, &custody.Refusal{Reason: ReasonBMCUnavailable, Message: "the BMC could not be read"}
 	}
 	return &RedfishConnection{Target: target, System: system, BMC: client, identity: a.MediaIdentity, device: assignment.Device}, nil
+}
+
+// SnapshotKinds runs every assignment of the named kinds on its snapshot
+// target.
+func SnapshotKinds(kinds ...string) func(Assignment) bool {
+	return func(assignment Assignment) bool { return slices.Contains(kinds, assignment.Operation.Kind) }
 }
 
 // snapshotTarget refuses a target the admitted snapshot does not fully name,

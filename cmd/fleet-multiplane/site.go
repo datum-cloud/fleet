@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/coordination"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/httpsboot"
@@ -225,8 +226,8 @@ type siteOptions struct {
 	leaderElectionNamespace string
 	// syncToken, with tlsCert and tlsKey, serves the DHCP reservation feed.
 	syncToken, tlsCert, tlsKey string
-	// hardwareConfig, credentialDir and sshKey configure a hardware site.
-	hardwareConfig, credentialDir, sshKey string
+	// credentialDir holds a hardware site's BMC credential files.
+	credentialDir string
 	// labStoreProbe serves the lab's loopback store probe on a hardware
 	// site. It is a flag, not an environment variable, so a ConfigMap an
 	// environment loads with envFrom cannot switch it on.
@@ -350,17 +351,19 @@ func (o siteOptions) dispatching() bool {
 func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*site.Runner, []func() error, error) {
 	results := site.NewResults(store)
 	if hardwareMode() {
-		enrollment, err := hardwareEnrollment(options)
-		if err != nil {
-			return nil, nil, err
+		if options.credentialDir == "" {
+			return nil, nil, errors.New("a hardware site needs a BMC credential directory")
 		}
-		if enrollment.Proxy, err = redfish.ProxyDial(os.Getenv("FLEET_BMC_PROXY"), 30*time.Second); err != nil {
+		proxy, err := redfish.ProxyDial(os.Getenv("FLEET_BMC_PROXY"), 30*time.Second)
+		if err != nil {
 			return nil, nil, errors.New("FLEET_BMC_PROXY must be http://host:port or socks5://host:port")
 		}
-		runner := enrollment.Runner(store, results, options.credentialDir, options.sshKey)
+		// A hardware site runs no DeviceCommissioning: it refuses one as
+		// a kind it has no worker for, before it reads a credential.
+		runner := hardware.Runner(options.cell, store, results, options.credentialDir, proxy)
 		runner.Kinds["DevicePowerOperation"] = powerwork.Power{}
 		// Staff OS installs run only at a site configured for the HTTPS
-		// install, on any Device it enrolls.
+		// install, on any Device.
 		install, err := hardwareHTTPSInstall(os.Getenv)
 		if err != nil {
 			return nil, nil, err
@@ -413,7 +416,7 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		if options.syncToken != "" || os.Getenv("FLEET_REDFISH_ENROLLMENT") != "" {
 			return nil, nil, errors.New("a Redfish site with an enrollment or a DHCP feed needs FLEET_BOOT_ORIGIN")
 		}
-		access.SnapshotKinds = []string{"DevicePowerOperation"}
+		access.Snapshot = site.SnapshotKinds("DevicePowerOperation")
 		runner.Access = access
 		runner.Kinds = map[string]site.Kind{"DevicePowerOperation": powerwork.Power{}}
 		return runner, nil, nil
@@ -422,11 +425,7 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 	if err != nil {
 		return nil, nil, err
 	}
-	targets := site.StaticTargets{}
-	for _, target := range enrollment.Targets {
-		targets[target.Device] = target
-	}
-	access.Targets = targets
+	access = enrolledAccess(access, enrollment)
 	// The site's media service identity is its own Secret, never part of a
 	// Device's BMC credential.
 	if identity := os.Getenv("FLEET_SITE_WORKER_IDENTITY_NAMESPACE"); identity != "" {
@@ -475,36 +474,24 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 	return runner, servers, nil
 }
 
-// warn logs at warn level. The site command replaces it with its logger's.
-var warn = func(message string, keysAndValues ...any) { ctrl.Log.Info(message, keysAndValues...) }
+// enrolledAccess is a Redfish site's access with its enrollment. The HTTPS
+// boot diagnostic reads nothing of the enrollment, so it also runs for a
+// Device absent from it, on the target its admitted snapshot names. Every
+// other kind and method needs the enrollment.
+func enrolledAccess(access site.RedfishAccess, enrollment redfish.Enrollment) site.RedfishAccess {
+	targets := site.StaticTargets{}
+	for _, target := range enrollment.Targets {
+		targets[target.Device] = target
+	}
+	access.Targets, access.Snapshot = targets, httpsBootDiagnostic
+	return access
+}
 
-// hardwareEnrollment is a hardware site's enrollment. A site that is given
-// --config-file must be able to read it: a missing or unreadable file stops
-// the site, so a lost enrollment never passes for a site that enrolls
-// nothing. Running with no enrollment is chosen by giving no --config-file,
-// or a file that enrolls no Device, and is logged at warn level. The SSH key
-// is needed only to commission an enrolled host.
-func hardwareEnrollment(options siteOptions) (*hardware.Config, error) {
-	enrollment := hardware.NoEnrollment(options.cell)
-	if options.hardwareConfig != "" {
-		read, err := hardware.ReadConfig(options.hardwareConfig)
-		if err != nil {
-			return nil, fmt.Errorf("the enrollment file %s named by --config-file: %w", options.hardwareConfig, err)
-		}
-		enrollment = read
-	}
-	if len(enrollment.Devices) == 0 {
-		warn("the site enrolls no Device: no BMC gateway route is known and no running host is commissioned; every Device is served on the target its admitted snapshot names", "file", options.hardwareConfig)
-	}
-	switch {
-	case enrollment.Site != options.cell:
-		return nil, errors.New("a hardware site's enrollment names its cell")
-	case options.credentialDir == "":
-		return nil, errors.New("a hardware site needs a BMC credential directory")
-	case options.sshKey == "" && enrollment.CommissionsHosts():
-		return nil, errors.New("a hardware site that commissions an enrolled host needs an SSH key file")
-	}
-	return enrollment, nil
+// httpsBootDiagnostic reports a DeviceCommissioning whose plan runs the
+// HTTPS boot diagnostic.
+func httpsBootDiagnostic(assignment site.Assignment) bool {
+	var spec ops.DeviceCommissioningSpec
+	return assignment.Operation.Kind == "DeviceCommissioning" && json.Unmarshal(assignment.Inputs, &spec) == nil && spec.Plan.Content.BurnIn.Method == ops.HTTPSBootDiagnostic
 }
 
 // hardwareLabProbe is the loopback store probe of a hardware site the

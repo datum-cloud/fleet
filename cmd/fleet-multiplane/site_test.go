@@ -1,11 +1,16 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/bmcdiscovery"
+	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
 	"go.datum.net/fleet/internal/site/powerwork"
 	"go.datum.net/fleet/internal/site/redfishwork"
@@ -105,4 +110,47 @@ func TestAHardwareSiteServesTheLabProbeOnlyWhenAsked(t *testing.T) {
 			t.Errorf("--lab-store-probe=%t serves %d probes, want %d", enabled, got, want)
 		}
 	}
+}
+
+// TestARedfishSiteRunsOnlyTheDiagnosticWithoutEnrollment requires a Redfish
+// site to serve a Device absent from its enrollment only for the HTTPS boot
+// diagnostic, on the target the admitted snapshot names, and to refuse a
+// snapshot that does not name the target before it reads a credential.
+func TestARedfishSiteRunsOnlyTheDiagnosticWithoutEnrollment(t *testing.T) {
+	enrollment, err := redfish.ParseEnrollment(syntheticEnrollment(`"dhcp":"static",`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	access := enrolledAccess(site.RedfishAccess{Credentials: unreadCredentials{t}}, enrollment)
+	if _, ok := access.Targets.Target("fleet-provider/server-example-001"); !ok {
+		t.Fatal("the enrollment's target is not served")
+	}
+	commissioning := func(method string) site.Assignment {
+		inputs, err := json.Marshal(ops.DeviceCommissioningSpec{Plan: ops.CommissioningPlanInput{Content: ops.CommissioningPlanContent{BurnIn: ops.CommissioningBurnIn{Method: method}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return site.Assignment{Device: "fleet-provider/server-example-002", Operation: ops.OperationReference{Kind: "DeviceCommissioning", Name: "example"}, Inputs: inputs,
+			Snapshot: ops.DeviceSnapshot{BMCEndpoint: "https://192.0.2.11:8443", SystemUUID: "00000000-0000-4000-8000-000000000002", BMCPublicKeySHA256: strings.Repeat("1", 64)}}
+	}
+	if _, refusal := access.Prepare(t.Context(), commissioning(ops.HTTPSBootDiagnostic)); refusal == nil || refusal.Reason != site.ReasonNotEnrolled || !strings.Contains(refusal.Message, "the admission snapshot records no Redfish System ID") {
+		t.Fatalf("a diagnostic for a Device with no enrollment = %+v", refusal)
+	}
+	install := commissioning(ops.HTTPSBootDiagnostic)
+	install.Operation.Kind = "DeviceInstallation"
+	unreadable := commissioning(ops.HTTPSBootDiagnostic)
+	unreadable.Inputs = []byte(`{`)
+	for name, assignment := range map[string]site.Assignment{"network-boot burn-in": commissioning(""), "removed method": commissioning(ops.RunningHostSSH), "installation": install, "unreadable inputs": unreadable} {
+		if _, refusal := access.Prepare(t.Context(), assignment); refusal == nil || refusal.Reason != site.ReasonNotEnrolled || refusal.Message != "this site does not serve the Device" {
+			t.Errorf("%s for a Device with no enrollment = %+v", name, refusal)
+		}
+	}
+}
+
+// unreadCredentials fails a test that reads a credential.
+type unreadCredentials struct{ t *testing.T }
+
+func (c unreadCredentials) Lookup(context.Context, string) (bmcdiscovery.Credential, bool, error) {
+	c.t.Error("a credential was read")
+	return bmcdiscovery.Credential{}, false, nil
 }

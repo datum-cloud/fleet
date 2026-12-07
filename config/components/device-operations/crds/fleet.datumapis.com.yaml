@@ -1277,7 +1277,12 @@ spec:
                       burnIn:
                         type: object
                         properties:
-                          method: {type: string, enum: [RunningHostSSH, HTTPSBootDiagnostic]}
+                          method:
+                            type: string
+                            enum: [RunningHostSSH, HTTPSBootDiagnostic]
+                            x-kubernetes-validations:
+                            - rule: self != "RunningHostSSH"
+                              message: the RunningHostSSH burn-in method was removed and no replacement burn-in method is available yet
                           image:
                             type: object
                             properties:
@@ -1543,7 +1548,12 @@ spec:
                   burnIn:
                     type: object
                     properties:
-                      method: {type: string, enum: [RunningHostSSH, HTTPSBootDiagnostic]}
+                      method:
+                        type: string
+                        enum: [RunningHostSSH, HTTPSBootDiagnostic]
+                        x-kubernetes-validations:
+                        - rule: self != "RunningHostSSH"
+                          message: the RunningHostSSH burn-in method was removed and no replacement burn-in method is available yet
                       image:
                         type: object
                         properties:

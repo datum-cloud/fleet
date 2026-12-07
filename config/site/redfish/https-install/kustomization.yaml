@@ -8,9 +8,7 @@
 #
 # The harness creates, outside any source revision, what names this run's
 # hardware (hack/multiplane/https-install-prepare.sh):
-#   ConfigMap fleet-site-hardware-enrollment  site.json, the enrollment
 #   Secret    fleet-site-hardware-bmc         target A's BMC credential files
-#   Secret    fleet-site-hardware-ssh         id, an SSH key no lab host trusts
 #   ConfigMap fleet-site-https-boot           the install settings
 #   ConfigMap fleet-site-https-boot-root      root.pem, the lab boot root
 #   Secret    fleet-site-https-boot-token     token, the endpoint's evidence token
@@ -32,12 +30,8 @@ patches:
           - site
           - --cell
           - "${FLEET_CELL}"
-          - --config-file
-          - /etc/fleet/site/site.json
           - --bmc-credential-dir
           - /var/run/fleet/bmc
-          - --ssh-key-file
-          - /var/run/fleet/ssh/id
           - --delivery-methods
           - /etc/fleet-site-delivery/methods
           - --dispatch-file
@@ -55,10 +49,8 @@ patches:
       - op: replace
         path: /spec/template/spec/containers/0/volumeMounts
         value:
-          - {name: hardware-enrollment, mountPath: /etc/fleet/site, readOnly: true}
           - {name: delivery, mountPath: /etc/fleet-site-delivery, readOnly: true}
           - {name: hardware-bmc, mountPath: /var/run/fleet/bmc, readOnly: true}
-          - {name: hardware-ssh, mountPath: /var/run/fleet/ssh, readOnly: true}
           - {name: https-boot-root, mountPath: /etc/fleet-https-boot, readOnly: true}
           - {name: https-boot-token, mountPath: /var/run/fleet/https-boot, readOnly: true}
           - {name: api-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
@@ -102,22 +94,7 @@ patches:
         value: {name: lab-uefi, emptyDir: {}}
       - op: add
         path: /spec/template/spec/volumes/-
-        value:
-          name: hardware-enrollment
-          configMap:
-            name: fleet-site-hardware-enrollment
-            items: [{key: site.json, path: site.json}]
-      - op: add
-        path: /spec/template/spec/volumes/-
         value: {name: hardware-bmc, secret: {secretName: fleet-site-hardware-bmc, defaultMode: 0400}}
-      - op: add
-        path: /spec/template/spec/volumes/-
-        value:
-          name: hardware-ssh
-          secret:
-            secretName: fleet-site-hardware-ssh
-            defaultMode: 0400
-            items: [{key: id, path: id}]
       - op: add
         path: /spec/template/spec/volumes/-
         value:

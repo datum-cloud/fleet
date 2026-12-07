@@ -75,24 +75,18 @@ func TestItPrintsWhatCustodyComputes(t *testing.T) {
 		t.Fatalf("commissioning = %+v", operation)
 	}
 
-	t.Run("SSH request carries server UID and no approval", func(t *testing.T) {
+	t.Run("a plan naming the removed method prints nothing", func(t *testing.T) {
 		sshPlan := plan.DeepCopyObject().(*ops.DeviceCommissioningPlan)
 		sshPlan.Spec.Content.BurnIn.Method = ops.RunningHostSSH
 		path := write("ssh.json", sshPlan)
-		out.Reset()
-		if err := run([]string{"commission", "--plan", path, "--device", deviceFile, "--username", "operator", "--reason", "test"}, &out); err != nil {
-			t.Fatal(err)
-		}
-		var ssh ops.DeviceCommissioning
-		if err := json.Unmarshal(out.Bytes(), &ssh); err != nil {
-			t.Fatal(err)
-		}
-		ref, err := custody.PlanReferenceOf(sshPlan)
-		if err != nil || ssh.Spec.Plan.PlanReference != ref || ssh.Spec.Plan.PlanUID != string(sshPlan.UID) || bytes.Contains(out.Bytes(), []byte(`"approval"`)) {
-			t.Fatal("incorrect SSH request", out.String(), err)
-		}
-		if err := run([]string{"approval", "--plan", path, "--username", "owner"}, &out); err == nil {
-			t.Fatal("printed SSH approval")
+		for _, args := range [][]string{
+			{"commission", "--plan", path, "--device", deviceFile, "--username", "operator", "--reason", "test"},
+			{"approval", "--plan", path, "--username", "owner"},
+		} {
+			out.Reset()
+			if err := run(args, &out); err == nil || err.Error() != ops.RunningHostSSHRemoved || out.Len() != 0 {
+				t.Fatalf("%s for a RunningHostSSH plan: %v, printed %q", args[0], err, out.String())
+			}
 		}
 	})
 	t.Run("diagnostic request needs a passing preflight record", func(t *testing.T) {

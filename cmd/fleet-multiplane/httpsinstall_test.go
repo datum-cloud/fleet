@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"flag"
 	"maps"
 	"math/big"
 	"net/netip"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/site"
 	"go.datum.net/fleet/internal/site/redfishwork"
@@ -148,22 +150,16 @@ func TestHardwareHTTPSInstallConfig(t *testing.T) {
 }
 
 // TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured requires a hardware
-// site with no HTTPS environment to run exactly what it ran before, and one
-// with it to install any Device it enrolls, with no per-Device setting.
+// site with no HTTPS environment to run power only, and one with it to
+// install any Device, with no per-Device setting.
 func TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured(t *testing.T) {
 	t.Setenv("FLEET_SITE_PROVIDER", "hardware")
-	dir := t.TempDir()
-	const server = `{"bmc":{"endpoint":"https://192.0.2.31:443","systemID":"Self","systemUUID":"00000000-0000-4000-8000-000000000031"},"ssh":{"endpoint":"198.51.100.31:22","hostKey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}`
-	config := filepath.Join(dir, "site.json")
-	if err := os.WriteFile(config, []byte(`{"site":"cell-example","devices":{"default/server-example-031":`+server+`}}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	options := siteOptions{cell: "cell-example", hardwareConfig: config, credentialDir: dir, sshKey: filepath.Join(dir, "id")}
+	options := siteOptions{cell: "cell-example", credentialDir: t.TempDir()}
 	runner, servers, err := siteRunner(nil, options, site.NewStore(nil))
 	if err != nil || len(servers) != 0 {
 		t.Fatal(err)
 	}
-	if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DeviceCommissioning", "DevicePowerOperation"}) {
+	if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DevicePowerOperation"}) {
 		t.Fatalf("kinds without the HTTPS environment = %v", kinds)
 	}
 	withWindowClient(t)
@@ -178,97 +174,52 @@ func TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured(t *testing.T) {
 	if !ok || install.Endpoint == nil || install.InstallerDigest == "" {
 		t.Fatalf("kinds = %v", runner.Kinds)
 	}
-	optedIn := filepath.Join(dir, "opted-in.json")
-	if err := os.WriteFile(optedIn, []byte(`{"site":"cell-example","devices":{"default/server-example-031":`+server+`,"httpsInstall":{"source":"203.0.113.22"}}}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	removed := options
-	removed.hardwareConfig = optedIn
-	if _, _, err := siteRunner(nil, removed, site.NewStore(nil)); err == nil || !strings.Contains(err.Error(), "httpsInstall is removed") {
-		t.Fatalf("a site started with the removed httpsInstall field: %v", err)
-	}
 	t.Setenv("FLEET_HTTPS_BOOT_SOURCE", "192.0.2.22")
 	if _, _, err := siteRunner(nil, options, site.NewStore(nil)); err == nil {
 		t.Fatal("a hardware site took the diagnostic's source")
 	}
 }
 
-// captureWarnings replaces the site's warn-level log for one test.
-func captureWarnings(t *testing.T) *[]string {
-	t.Helper()
-	previous, lines := warn, new([]string)
-	warn = func(message string, keysAndValues ...any) { *lines = append(*lines, message) }
-	t.Cleanup(func() { warn = previous })
-	return lines
-}
-
-// TestAHardwareSiteNeedsNoEnrollment requires a hardware site with no
-// enrollment file, or with one that enrolls no Device, to start and offer
-// installs and power on the targets admitted snapshots name, with no SSH
-// key, and to say at warn level that it enrolls nothing. A site told to
-// read an enrollment file that is absent or unreadable does not start.
-func TestAHardwareSiteNeedsNoEnrollment(t *testing.T) {
+// TestAHardwareSiteStartsWithNoPerDeviceConfiguration requires a hardware
+// site to start from its cell name and credential directory alone, with no
+// enrollment and no SSH key, to serve every kind it runs on the target the
+// admitted snapshot names, and to refuse a commissioning as a kind it has no
+// worker for.
+func TestAHardwareSiteStartsWithNoPerDeviceConfiguration(t *testing.T) {
 	t.Setenv("FLEET_SITE_PROVIDER", "hardware")
 	withWindowClient(t)
 	for key, value := range installEnv(t) {
 		t.Setenv(key, value)
 	}
 	dir := t.TempDir()
-	empty := filepath.Join(dir, "empty.json")
-	if err := os.WriteFile(empty, []byte(`{"site":"cell-example","devices":{}}`), 0o600); err != nil {
+	runner, _, err := siteRunner(nil, siteOptions{cell: "cell-example", credentialDir: dir}, site.NewStore(nil))
+	if err != nil {
 		t.Fatal(err)
 	}
-	for name, config := range map[string]string{"no flag": "", "no Device": empty} {
-		warnings := captureWarnings(t)
-		runner, _, err := siteRunner(nil, siteOptions{cell: "cell-example", hardwareConfig: config, credentialDir: dir}, site.NewStore(nil))
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DeviceCommissioning", "DeviceInstallation", "DevicePowerOperation"}) {
-			t.Fatalf("%s: kinds = %v", name, kinds)
-		}
-		if access := runner.Access.(site.RedfishAccess); !slices.Equal(access.SnapshotKinds, []string{"DeviceInstallation", "DevicePowerOperation"}) {
-			t.Fatalf("%s: snapshot kinds = %v", name, access.SnapshotKinds)
-		}
-		if len(*warnings) != 1 || !strings.Contains((*warnings)[0], "enrolls no Device") || !strings.Contains((*warnings)[0], "no BMC gateway route") || !strings.Contains((*warnings)[0], "no running host is commissioned") {
-			t.Fatalf("%s: warnings = %q", name, *warnings)
+	if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DeviceInstallation", "DevicePowerOperation"}) || runner.Site != "cell-example" {
+		t.Fatalf("site %s runs %v", runner.Site, kinds)
+	}
+	access := runner.Access.(site.RedfishAccess)
+	if access.Targets != nil {
+		t.Fatalf("a hardware site holds an enrollment: %+v", access.Targets)
+	}
+	// With no endpoint in the snapshot, each kind is refused for the
+	// snapshot, which only a kind served on its snapshot target is.
+	for kind := range runner.Kinds {
+		_, refusal := access.Prepare(t.Context(), site.Assignment{Device: "default/server-example-031", Operation: ops.OperationReference{Kind: kind}})
+		if refusal == nil || !strings.Contains(refusal.Message, "the admission snapshot records no BMC endpoint") {
+			t.Fatalf("%s is not served on its snapshot target: %+v", kind, refusal)
 		}
 	}
-	// A named enrollment file the site cannot read stops it, by name: a
-	// lost enrollment would drop its gateway routes and its hosts.
-	unreadable := filepath.Join(dir, "unreadable.json")
-	if err := os.Mkdir(unreadable, 0o700); err != nil {
-		t.Fatal(err)
+	commissioning := site.Assignment{Device: "default/server-example-031", Fence: 1, AdmittedAt: time.Now(), Deadline: time.Now().Add(time.Minute),
+		Operation: ops.OperationReference{Kind: "DeviceCommissioning", Name: "example"}, InputDigest: "sha256:" + strings.Repeat("0", 64), Inputs: []byte(`{}`),
+		Snapshot: ops.DeviceSnapshot{BMCEndpoint: "https://192.0.2.31:443", SystemUUID: "00000000-0000-4000-8000-000000000031", BMCPublicKeySHA256: strings.Repeat("1", 64)}}
+	result, err := runner.Run(t.Context(), commissioning)
+	if err != nil || result.Phase != ops.PhaseFailed || result.Reason != site.ReasonUnsupportedKind {
+		t.Fatalf("a commissioning at a hardware site = %+v, %v", result, err)
 	}
-	malformed := filepath.Join(dir, "malformed.json")
-	if err := os.WriteFile(malformed, []byte(`{"site":`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for name, config := range map[string]string{"absent file": filepath.Join(dir, "absent.json"), "unreadable file": unreadable, "malformed file": malformed} {
-		warnings := captureWarnings(t)
-		_, _, err := siteRunner(nil, siteOptions{cell: "cell-example", hardwareConfig: config, credentialDir: dir}, site.NewStore(nil))
-		if err == nil || !strings.Contains(err.Error(), config) || !strings.Contains(err.Error(), "--config-file") {
-			t.Fatalf("%s: a site started without its enrollment: %v", name, err)
-		}
-		if len(*warnings) != 0 {
-			t.Fatalf("%s: warnings = %q", name, *warnings)
-		}
-	}
-	// The credential directory stays required, an enrollment still names
-	// its cell, and an enrolled running host still needs the SSH key.
 	if _, _, err := siteRunner(nil, siteOptions{cell: "cell-example"}, site.NewStore(nil)); err == nil {
 		t.Fatal("a hardware site started with no credential directory")
-	}
-	if _, _, err := siteRunner(nil, siteOptions{cell: "cell-other", hardwareConfig: empty, credentialDir: dir}, site.NewStore(nil)); err == nil {
-		t.Fatal("a hardware site took another cell's enrollment")
-	}
-	host := filepath.Join(dir, "host.json")
-	const server = `{"bmc":{"endpoint":"https://192.0.2.31:443","systemID":"Self","systemUUID":"00000000-0000-4000-8000-000000000031"},"ssh":{"endpoint":"198.51.100.31:22","hostKey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}`
-	if err := os.WriteFile(host, []byte(`{"site":"cell-example","devices":{"default/server-example-031":`+server+`}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := siteRunner(nil, siteOptions{cell: "cell-example", hardwareConfig: host, credentialDir: dir}, site.NewStore(nil)); err == nil {
-		t.Fatal("a hardware site commissions a host with no SSH key")
 	}
 	// The site's BMC proxy is one address for every BMC.
 	t.Setenv("FLEET_BMC_PROXY", "socks5://192.0.2.9:1080")
@@ -278,5 +229,34 @@ func TestAHardwareSiteNeedsNoEnrollment(t *testing.T) {
 	t.Setenv("FLEET_BMC_PROXY", "192.0.2.9:1080")
 	if _, _, err := siteRunner(nil, siteOptions{cell: "cell-example", credentialDir: dir}, site.NewStore(nil)); err == nil {
 		t.Fatal("a hardware site took a BMC proxy with no scheme")
+	}
+}
+
+// TestRemovedSiteFlagsStopTheSite requires a site started with a flag that
+// was removed to stop with the flag's name, so a Deployment that still
+// mounts an enrollment or an SSH key does not run without them unnoticed.
+func TestRemovedSiteFlagsStopTheSite(t *testing.T) {
+	parse := func(args ...string) error {
+		fs := flag.NewFlagSet("site", flag.ContinueOnError)
+		fs.String("cell", "", "")
+		registerRemovedFlags(fs)
+		if err := fs.Parse(args); err != nil {
+			t.Fatal(err)
+		}
+		return refuseRemovedFlags(fs)
+	}
+	if err := parse("--cell=cell-example"); err != nil {
+		t.Fatalf("a site with no removed flag: %v", err)
+	}
+	for flag, object := range map[string]string{"--config-file": "enrollment ConfigMap", "--ssh-key-file": "SSH key Secret"} {
+		for _, value := range []string{"/etc/fleet/site/site.json", ""} {
+			err := parse("--cell=cell-example", flag+"="+value)
+			if err == nil || !strings.Contains(err.Error(), flag+" was removed") || !strings.Contains(err.Error(), object) {
+				t.Fatalf("%s=%q: %v", flag, value, err)
+			}
+		}
+	}
+	if err := parse("--config-file=a", "--ssh-key-file=b"); err == nil || !strings.Contains(err.Error(), "--config-file") || !strings.Contains(err.Error(), "--ssh-key-file") {
+		t.Fatalf("both removed flags: %v", err)
 	}
 }

@@ -23,7 +23,7 @@ export DOCKER_CONTEXT=${FLEET_MULTIPLANE_DOCKER_CONTEXT:-colima-fleet-acceptance
 device=fleet-provider/synthetic-device-central-01
 targets=hack/redfish-lab/targets.json
 read -r system serial _ < <(python3 -c 'import json,sys; t=json.load(open(sys.argv[1]))[0]; print(t["system"], t["diskSerial"], t["ip"])' "$targets")
-mkdir -p "$lab/endpoint" "$lab/loader" "$lab/installer" "$lab/ssh" "$lab/bootroot"
+mkdir -p "$lab/endpoint" "$lab/loader" "$lab/installer" "$lab/bootroot"
 
 bash hack/https-install-lab/lab-pki.sh "$state"
 
@@ -48,7 +48,6 @@ fi
 echo "prepare: installer $(cat "$lab/installer/installer-digest") trusts the lab root"
 
 [[ -f $lab/evidence.token ]] || openssl rand -hex 32 > "$lab/evidence.token"
-[[ -f $lab/ssh/id ]] || ssh-keygen -q -t ed25519 -N '' -C fleet-https-install-lab -f "$lab/ssh/id"
 
 python3 - "$state/redfish/fixture-enrollment.json" "$device" "$serial" "$system" <<'PY'
 import hashlib, json, pathlib, sys
@@ -65,22 +64,12 @@ PY
 echo "prepare: fixture discovery reports $device's target disk as $serial and its Redfish System as $system"
 
 cell_name="$(cat "$state/prefix")-cell"
-# The enrollment names no Device: the site takes target A's BMC endpoint,
-# System and BMC key from the admitted snapshot, and the endpoint learns the
-# address target A connects from.
-python3 - "$lab/site.json" "$cell_name" <<'PY'
-import json, pathlib, sys
-path, cell = sys.argv[1:]
-pathlib.Path(path).write_text(json.dumps({'site': cell, 'devices': {}}, indent=2) + '\n')
-PY
 name=${device#*/}
 apply() { k -n fleet-site create "$@" --dry-run=client -o yaml | k apply -f - >/dev/null; }
-apply configmap fleet-site-hardware-enrollment --from-file=site.json="$lab/site.json"
 apply secret generic fleet-site-hardware-bmc \
   --from-file="$name.username=$state/redfish/bmc-username" \
   --from-file="$name.password=$state/redfish/bmc-password.token" \
   --from-file="$name.tlsPublicKeySHA256=$state/redfish/bmc-pin"
-apply secret generic fleet-site-hardware-ssh --from-file=id="$lab/ssh/id"
 apply secret generic fleet-site-https-boot-token --from-file=token="$lab/evidence.token"
 apply configmap fleet-site-https-boot \
   --from-literal=FLEET_HTTPS_BOOT_URL="https://$bridge/boot/v1/ipxe.efi" \
@@ -95,4 +84,4 @@ apply configmap fleet-lab-image-egress \
   --from-literal=FLEET_LAB_IMAGE_EGRESS_URL="$image_url" \
   --from-literal=FLEET_LAB_IMAGE_EGRESS="${FLEET_LAB_IMAGE_EGRESS:-public443}"
 echo "prepare: lab targets may reach the image mirror for $image_url over TCP 443 (${FLEET_LAB_IMAGE_EGRESS:-public443})"
-echo "prepare: hardware enrollment, target A's BMC credential, the install settings and the evidence token created in the cell for $cell_name"
+echo "prepare: target A's BMC credential, the install settings and the evidence token created in the cell for $cell_name"

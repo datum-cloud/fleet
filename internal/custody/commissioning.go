@@ -36,6 +36,9 @@ const (
 	// ReasonPreflightNotRecorded refuses a diagnostic whose reason does not
 	// name a manual preflight record.
 	ReasonPreflightNotRecorded = "PreflightNotRecorded"
+	// ReasonBurnInMethodRemoved refuses a commissioning whose plan names a
+	// burn-in method that was removed.
+	ReasonBurnInMethodRemoved = "BurnInMethodRemoved"
 )
 
 // Reasons a Device has no current plan.
@@ -180,6 +183,7 @@ func DeviceCommissioningKind() Kind {
 			{Name: ReasonPlanMismatch, RaisedBy: RaisedByBoth},
 			{Name: ReasonDeviceNotActive, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonPreflightNotRecorded, RaisedBy: RaisedByCoordinator},
+			{Name: ReasonBurnInMethodRemoved, RaisedBy: RaisedByBoth},
 			{Name: ReasonBootInterfaceUnknown, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonDeliveryNotOffered, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonTargetUnsupported, RaisedBy: RaisedByWorker},
@@ -202,10 +206,13 @@ const runningHostTargetLabel = "fleet.datumapis.com/burnin-target"
 
 func checkCommissioning(ctx context.Context, admission *Admission) *Refusal {
 	commissioning := admission.Operation.(*ops.DeviceCommissioning)
+	method := commissioning.Spec.Plan.Content.BurnIn.Method
+	if method == ops.RunningHostSSH {
+		return refuse(ReasonBurnInMethodRemoved, "%s", ops.RunningHostSSHRemoved)
+	}
 	if inventory.LifecycleOf(admission.Device) != inventory.DeviceActive {
 		return refuse(ReasonDeviceNotActive, "the Device is %s", inventory.LifecycleOf(admission.Device))
 	}
-	method := commissioning.Spec.Plan.Content.BurnIn.Method
 	if method != "" && !ops.RunningHostBound(method) {
 		return refuse(ReasonPlanMismatch, "unknown burn-in method")
 	}

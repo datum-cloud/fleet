@@ -20,7 +20,7 @@ and what has been tested.
 | --- | --- |
 | Site worker, its refusals and undo | Built; unit tested with a fake BMC and a fake boot endpoint, including `-race` |
 | Site configuration | Built; unit tested; the hardware site render validates |
-| Install targets from inventory, with no enrolled BMC | Built; unit tested with a synthetic BMC; the simulated acceptance enrolls no Device |
+| Install targets from inventory, with no per-Device site configuration | Built; unit tested with a synthetic BMC; the simulated acceptance runs a site with none |
 | Site-wide BMC proxy | Built; unit tested with a synthetic HTTP `CONNECT` and SOCKS5 proxy. Not run against a real BMC network |
 | Boot endpoint window client (slice B) | Merged. The site uses the endpoint's evidence client |
 | Installer (slice C) | Merged; in the lab it boots over HTTPS, fetches the pinned image from the public mirror and writes the target disk |
@@ -152,7 +152,7 @@ write](#refused-after-the-first-write) lists the refusals that are not.
 Before the site reads a credential or opens a connection:
 
 - the site is not configured for HTTPS install;
-- the Device has no enrolled BMC and the admitted snapshot lacks its BMC
+- the admitted snapshot lacks the Device's BMC
   endpoint, system UUID, Redfish System ID or the BMC TLS key discovery
   recorded. The message names the missing one.
 
@@ -322,37 +322,17 @@ The site needs nothing that describes the server. It takes the BMC
 endpoint, the Redfish System, the system UUID and the BMC key from the
 admitted snapshot, which the coordinator fills from the Device and its
 discovery; see
-[servers with no enrollment](site-execution.md#servers-with-no-enrollment).
+[the snapshot target](site-execution.md#the-snapshot-target).
 The server needs one credential entry, its three keys in the Secret
 `fleet-site-bmc`, and no SSH endpoint or host key. A site with no route of
 its own to the BMC network sets [one proxy](site-execution.md#reaching-bmcs)
 for all of its BMCs.
 
-No enrollment names an install setting. A site with the settings above
-installs any Device whose snapshot names its BMC, once staff create the
-installation, and never names the address the server connects from. An
-enrollment that still carries the removed `httpsInstall` field stops the
-site at start with `the enrollment field httpsInstall is removed`. A Device
-the site also commissions over SSH keeps its enrollment entry:
-
-```json
-{
-  "site": "cell-example",
-  "devices": {
-    "inventory/server-example-031": {
-      "bmc": {
-        "endpoint": "https://192.0.2.31:443",
-        "systemID": "Self",
-        "systemUUID": "00000000-0000-4000-8000-000000000031"
-      },
-      "ssh": {
-        "endpoint": "198.51.100.31:22",
-        "hostKey": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-      }
-    }
-  }
-}
-```
+A site with the settings above installs any Device whose snapshot names its
+BMC, once staff create the installation, and never names the address the
+server connects from. The site takes no enrollment file: one started with
+the removed `--config-file` flag stops and names the flag; see
+[removed configuration](site-execution.md#removed-configuration).
 
 Before the first install on a server, turn Secure Boot off. The worker
 enrolls the boot root and powers the server off
@@ -524,8 +504,8 @@ task multiplane:https-install-acceptance
 
 Before the site is published, `hack/multiplane/https-install-prepare.sh`
 builds this run's lab root, endpoint, loader and installer. It also creates
-the site's enrollment, BMC and SSH credentials, install settings and
-evidence token in the cell. The enrollment holds no Device, so the site
+the site's BMC credentials, install settings and
+evidence token in the cell. The site holds nothing that describes target A: it
 takes the lab BMC's endpoint, System and key from the admitted snapshot, and
 the endpoint learns the address target A connects from. `FLEET_HTTPS_INSTALL_NEGATIVES` narrows the
 negatives; it defaults to all five. A failed phase writes the lab's logs to
@@ -593,7 +573,7 @@ lab's view of the site store never includes the report token, so no lab
 step can forge one. The endpoint's unit tests own that case, and the race
 between two sources for one window's pin.
 
-The lab endpoint and the lab enrollment name no target address. `verify`
+The lab endpoint and the lab site name no target address. `verify`
 fails unless the endpoint's log shows it pinned the window to target A's
 address and then served that address the window's loader URL, the one that
 carries the boot secret. No next script may be served before the pin.

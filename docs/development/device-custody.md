@@ -1048,7 +1048,12 @@ which a test pins, because the coordinator lists every registered kind.
   without a `primary` interface MAC (`BootInterfaceUnknown`), a plan that is
   missing, re-created or not qualified (`PlanNotQualified`), a copied
   content, generation or digest that differs from the plan (`PlanMismatch`), and a plan that is
-  not the Device's current plan (`PlanNotCurrent`).
+  not the Device's current plan (`PlanNotCurrent`). Before any of these it
+  refuses a plan that names the removed `RunningHostSSH` burn-in method
+  (`BurnInMethodRemoved`); the CRDs refuse a new plan or commissioning that
+  names it. A plan stored under the method still counts as a Device's
+  current plan, so evidence that passed under it keeps the Device
+  `Prepared`.
 - **Snapshot.** The kind adds the Device's serial number and, once discovery
   has read the system with the recorded UUID, its Redfish `systemID`, so a
   site finds the server without an enrollment.

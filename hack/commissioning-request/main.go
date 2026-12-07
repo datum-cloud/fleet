@@ -63,12 +63,15 @@ func runAt(args []string, out io.Writer, now time.Time) error {
 	if plan.UID == "" || plan.Generation == 0 {
 		return errors.New("the plan has no UID or generation: read it from the API server")
 	}
+	if plan.Spec.Content.BurnIn.Method == ops.RunningHostSSH {
+		return errors.New(ops.RunningHostSSHRemoved)
+	}
 	creator := ops.Creator{Username: *username, UID: *uid}
 	var object any
 	switch args[0] {
 	case "approval":
 		if ops.RunningHostBound(plan.Spec.Content.BurnIn.Method) {
-			return errors.New("RunningHostSSH and HTTPSBootDiagnostic use commission, not approval")
+			return errors.New("HTTPSBootDiagnostic uses commission, not approval")
 		}
 		approval, err := custody.NewApproval(plan, creator)
 		if err != nil {
