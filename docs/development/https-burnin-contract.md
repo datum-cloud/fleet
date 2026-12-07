@@ -76,9 +76,11 @@ an install request with `burnIn` or `imageDigest`, are refused.
 }
 ```
 
-`durationSeconds` is 60 to 1800. The longest run, with its boot and its
-report retries, fits the 60 minute report window, so this version has no
-longer window and no separate limit on burn-in windows.
+`durationSeconds` is 60 to 1800. The endpoint refuses a window whose
+`reportExpires` is sooner than the open plus `durationSeconds` plus 15
+minutes: 5 to boot the image and 10 for it to retry its verdict. The longest
+run therefore needs 45 of the 60 minutes a report window may last, so this
+version has no longer window and no separate limit on burn-in windows.
 
 Refusals, each before any window exists:
 
@@ -87,7 +89,7 @@ Refusals, each before any window exists:
 | `501` | `no-burnin-image` | `ErrBurnInOff` | The endpoint serves no burn-in image |
 | `409` | `other-burnin-image` | `ErrBurnInImage` | The endpoint serves another burn-in image than `imageDigest` |
 | `409` | none | `ErrWindowConflict` | The key, the Device or a MAC is taken, or the endpoint has no room |
-| `400` | none | `ErrWindowInvalid` | The request does not validate, or trusts another root |
+| `400` | none | `ErrWindowInvalid` | The request does not validate, trusts another root, or its report window is too short for its duration |
 | `501` | none | `ErrInstallsOff` | The endpoint serves no windows at all |
 
 An endpoint from before burn-in windows decodes requests strictly, so it
@@ -139,8 +141,9 @@ Codes of a `failed` status:
 | Code | Check |
 |---|---|
 | `trust-root-mismatch` | The config's `trustPEM` is not the root baked into the image |
+| `disk-visible` | The kernel lists a block device |
 | `system-uuid-unreadable`, `wrong-server` | DMI `product_uuid` is unreadable, or is not `systemUUID` |
-| `cpu-affinity` | An online CPU is outside the process's affinity set, or a thread could not be pinned |
+| `cpu-affinity` | An online CPU is outside the process's affinity set, a thread could not be pinned, or an online CPU is numbered 1024 or higher |
 | `no-memory` | Half of available memory leaves no 1 MiB block per CPU, or it does not map |
 
 ## The verdict
@@ -167,7 +170,7 @@ the fewest complete passes any one of them made.
 |---|---|---|
 | `accepted` | `200` | The first report with the window's token |
 | `repeated` | `200` | The same report again; nothing changes |
-| `duplicate` | `409` | A different report with the token; counted in `duplicates` |
+| `duplicate` | `409` | A different report with the token, or any report once the state is `failed`; counted in `duplicates` and never recorded |
 | `rejected-token` | `403` | Another token, or a body that does not validate |
 | `rejected-window` | `403` | The report window has ended or the window is closed |
 
@@ -226,21 +229,53 @@ refused. The worker therefore decides without trusting the image's clock:
 
 | Outcome | Evidence |
 |---|---|
+| Failed | `state` is `failed` with a code, whatever else the window holds |
 | Passed | `report.result` is `passed` and everything below holds |
-| Failed | `report.result` is `failed` and everything below holds, or `state` is `failed` with a code |
+| Failed | `report.result` is `failed` and everything below but the two floors holds |
 | Unknown | Anything else when the worker's deadline passes |
 
-`WindowStatus.VerifyBurnIn` checks: one report and `duplicates` is 0; `from`
-equals `source`; `report.systemUUID` is the admitted one; `runStartedAt` is
-set; and `reportReceivedAt` − `runStartedAt` is at least the duration. The
-worker also requires `instance` to be the one the window was opened on and
-`lastStatusAt` to be fresh.
+`WindowStatus.VerifyBurnIn` takes what the worker expects:
+
+| Field | Meaning |
+|---|---|
+| `SystemUUID` | The admitted server's |
+| `Duration` | The workload's, 60 to 1800 seconds |
+| `MinCPUs` | The fewest CPUs a pass may report, at least 1 |
+| `MinTestedBytes` | The fewest bytes a pass may report, at least 1 MiB |
+
+Every field is required. An expectation that leaves one out is an error,
+since a zero would switch its check off. The worker derives the two floors
+from what it knows of the server: its CPU count, and somewhat under half of
+its memory.
+
+A `failed` state returns a failed verdict carrying the status's code and
+nothing else. The endpoint takes no verdict after a `failed` status, so a
+window never holds both, and `VerifyBurnIn` would still return failed if one
+did. Otherwise it checks: one report and `duplicates` is 0; `from` equals
+`source`; `report.systemUUID` is the admitted one; `runStartedAt` is set;
+`reportReceivedAt` − `runStartedAt` is at least the duration; and, for a
+pass, `cpus` and `testedBytes` reach the floors. The worker also requires
+`instance` to be the one the window was opened on and `lastStatusAt` to be
+fresh.
 
 A run that hangs sends no heartbeat and no report. That is an unknown
 outcome, never a failed one and never a pass. So is a worker thread that
 dies: the image posts no verdict for it. An endpoint or site restart loses
 the window; the run's next heartbeat is answered `404` and the image powers
 the server off.
+
+## What a pass covers
+
+A pass means every online CPU ran the workload for the whole duration and
+read back every block it wrote, over about half of the memory that was
+available when the run began, split evenly between the CPUs. The other half
+is not written, and neither is memory the kernel and the image occupy.
+
+It does not detect a correctable memory error: ECC corrects the read before
+the workload compares it, and the image does not read the error counters. An
+uncorrectable error raises a machine check, which kills the workload or
+halts the kernel. No verdict is posted either way, so the outcome is
+unknown, not failed. The same holds for any fault that kills a thread.
 
 ## What a pass proves
 
@@ -272,20 +307,41 @@ image carries it under `/boot/burnin/`:
 | `burnin.cpio.gz` | The installer's root with `fleet-burnin` in place of `fleet-install` |
 | `SHA256SUMS` | `sha256sum burnin.cpio.gz vmlinuz`; its SHA-256 is the burn-in digest |
 
-The image can make no disk appear. Every storage and filesystem kernel module
-is removed (NVMe, ATA, SCSI, MD and device mapper, the block drivers,
-USB storage, MMC, MTD, NVDIMM and the rest `hack/burnin/check-no-storage`
-lists), the kernel has none built in, and `efibootmgr`, `gdisk` and
-`fleet-install` are gone. The build fails if any of them is present, and
-`/init` powers off instead of running the workload if the kernel lists a
-block device. `fleet-burnin` opens no block device; it reads
-`/proc/cmdline`, `/proc/meminfo`, DMI's `product_uuid` and the online CPU
-list.
+What keeps the image off a disk is that it loads no storage driver, so no
+block device exists. The build removes the filesystem modules and fifteen
+storage driver directories (NVMe, ATA, SCSI, MD and device mapper, the block
+drivers, which include loop, brd, nbd, zram and virtio-blk, USB storage,
+MMC, MTD, NVDIMM and the rest `hack/burnin/check-no-storage` lists), and the
+check fails the build if a module remains under one of them or carries a
+known storage driver's name. That is a deny-list, not a proof, and it reads
+`modules.builtin`, which lists only what the kernel could have built as a
+module.
 
-`/init` keeps the DHCP lease renewed for the whole run. It powers the server
-off 60 minutes after a failure that kept the workload from starting, which
-is the longest any window lasts, and at once if the workload ends without
-powering off.
+The backstop runs on the server. `fleet-burnin` lists `/sys/block` after it
+has fetched its config and before anything else, and if the kernel lists any
+entry it posts `failed` with `disk-visible` and powers off. Every entry
+counts, with no exceptions for loop, ram, zram, dm, md or nbd devices, since
+the image ships none of their drivers. A kernel that built loop or brd in
+would list `loop0` or `ram0` at boot and be refused on every run; the Debian
+kernel the image uses builds both as modules.
+
+`efibootmgr`, `gdisk`, `fleet-install` and the partitioning, filesystem,
+swap, loop and discard tools the check names (`wipefs`, `blkdiscard`,
+`mkswap`, `swapon`, `losetup`, `fstrim`, `mkfs.*`, `fsck.*`, the e2fsprogs
+tools and others) are removed, and the build fails if one is left. busybox
+keeps its own applets of some of them, and general tools such as `dd`
+remain. Without a block device they have nothing to act on.
+
+`fleet-burnin` opens no block device; it reads `/proc/cmdline`,
+`/proc/meminfo`, DMI's `product_uuid` and the online CPU list, and lists
+`/sys/block`. Its console lines carry no URL, since every URL it requests
+holds the window's capability and the console is readable over the BMC.
+
+`/init` keeps the DHCP lease renewed for the whole run. A failure before
+`fleet-burnin` can start, which is a command line without a boot MAC, no NIC
+with that MAC or no DHCP lease, leaves nothing to tell the endpoint with:
+`/init` shows the reason on the console and powers the server off after 5
+minutes. It powers off at once if the workload ends without doing so.
 
 The workload runs one thread per online CPU, each pinned to its CPU and
 owning an equal share of half the available memory, mapped outside the Go
@@ -294,12 +350,24 @@ patterns and reads every block back by its SHA-256, then does the same with
 the other. These are the patterns and digests of the SSH burn-in this
 replaces. A thread stops when its own monotonic clock passes the duration
 and its pass is complete. Whatever state it is in, the image powers the
-server off 15 minutes after the duration.
+server off 15 minutes after the duration. Affinity sets hold CPUs 0 to 1023,
+so a server with a higher-numbered online CPU is refused with
+`cpu-affinity`.
 
 ```sh
 hack/boot-https/fixture-root /tmp/root.pem
 hack/burnin/build-burnin /tmp/root.pem /tmp/burnin   # builds twice, compares, checks for storage, prints the digest
 ```
+
+## Digests and rollout
+
+The installer and the burn-in image both link the package that holds this
+contract and the install contract. A change to that package moves both
+digests, and the change that added burn-in moved the installer's. Every
+pinned installer digest, the endpoint's `-installer-digest` and the site's,
+has to move in the same rollout as the endpoint image, and so does a pinned
+burn-in digest. A window opened against the old digest is refused once the
+endpoint serves the new image.
 
 ## The endpoint's flags
 
