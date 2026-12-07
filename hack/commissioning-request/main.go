@@ -5,9 +5,18 @@
 // computed rather than written by hand. It reads files and prints JSON for
 // `kubectl create -f -`; it contacts no API server.
 //
+// burnin-plan pins the burn-in image. --site-image reads that digest from
+// the published site image, where the publish run recorded the burn-in
+// image it built, so nobody copies a digest per build; the plan still pins
+// it, and a new build's image takes a new plan. boot-digests prints all
+// three digests of a build, the installer's among them, which a
+// DeviceInstallation names as its image digest. Both read the registry
+// through crane.
+//
 //	commissioning-request approval    --plan plan.json --username NAME [--uid UID]
 //	commissioning-request commission  --plan plan.json --device device.json --username NAME [--uid UID] --reason TEXT [--preflight preflight.json]
-//	commissioning-request burnin-plan --name NAME --namespace NAMESPACE --username NAME [--uid UID] --select KEY=VALUE --image-digest sha256:... --duration 10m --architecture amd64 --cores N --memory 256Gi --disks N --min-disk 400Gi --interfaces N
+//	commissioning-request burnin-plan --name NAME --namespace NAMESPACE --username NAME [--uid UID] --select KEY=VALUE (--site-image IMAGE | --image-digest sha256:...) --duration 10m --architecture amd64 --cores N --memory 256Gi --disks N --min-disk 400Gi --interfaces N
+//	commissioning-request boot-digests --site-image IMAGE
 //
 // burnin-plan prints the DeviceCommissioningPlan of an HTTPSBootBurnIn. It
 // and commission refuse a burn-in duration outside 1 minute to 30 minutes.
@@ -46,7 +55,7 @@ func run(args []string, out io.Writer) error {
 
 func runAt(args []string, out io.Writer, now time.Time) error {
 	if len(args) == 0 {
-		return errors.New("want a subcommand: approval or commission")
+		return errors.New("want a subcommand: approval, commission, burnin-plan or boot-digests")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	planFile := flags.String("plan", "", "the plan as `kubectl get -o json` prints it")
@@ -55,11 +64,29 @@ func runAt(args []string, out io.Writer, now time.Time) error {
 	uid := flags.String("uid", "", "your UID, if your credential carries one")
 	reason := flags.String("reason", "", "why the Device is commissioned (commission)")
 	preflightFile := flags.String("preflight", "", "the manual preflight record of an HTTPSBootDiagnostic (commission)")
+	siteImage := flags.String("site-image", "", "the published site image whose build's digests are used, such as ghcr.io/datum-cloud/fleet-site-runtime:<bundle tag> (burnin-plan, boot-digests)")
 	draft := burnInPlanFlags(flags)
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
+	if args[0] == "boot-digests" {
+		digests, err := siteImageDigests(*siteImage)
+		if err != nil {
+			return err
+		}
+		return print(out, digests)
+	}
 	if args[0] == "burnin-plan" {
+		switch {
+		case *siteImage != "" && *draft.digest != "":
+			return errors.New("burnin-plan takes --site-image or --image-digest, not both")
+		case *siteImage != "":
+			digests, err := siteImageDigests(*siteImage)
+			if err != nil {
+				return err
+			}
+			*draft.digest = digests.BurnIn
+		}
 		plan, err := draft.plan(ops.Creator{Username: *username, UID: *uid})
 		if err != nil {
 			return err
