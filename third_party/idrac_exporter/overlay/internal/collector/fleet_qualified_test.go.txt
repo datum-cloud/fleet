@@ -29,12 +29,13 @@ type qualifiedFixture struct {
 	assignment qualification.Assignment
 	guard      *qualification.Guard
 	responses  map[string]string
+	server     *fleetServer
 	configFile string
 }
 
 func newQualifiedFixture(t *testing.T) *qualifiedFixture {
 	t.Helper()
-	source, _, responses := fleetFixture(t)
+	source, _, responses, server := fleetServerFixture(t)
 	assignment := qualification.Assignment{Target: "asset-a", ProjectAuthority: "control-plane.example.invalid", Project: "owner", ProjectUID: "project-1", Namespace: "inventory", Device: "server-1", DeviceUID: "device-1", PhysicalID: "asset-a", SystemUUID: "00000000-0000-4000-8000-000000000001", Endpoint: source.target.Endpoint, SystemPath: source.target.SystemPath, ChassisPath: source.target.ChassisPath, ThermalPath: "/redfish/v1/Chassis/Self/Thermal", Sensors: []qualification.SensorMapping{{Family: qualification.FanFamily, ID: "fan-1", Name: "Fan", Units: "rpm", Component: 0}, {Family: qualification.TemperatureFamily, ID: "temp-1", Name: "Inlet", Units: "celsius", Component: 1}}}
 	responses[assignment.SystemPath] = `{"UUID":"` + assignment.SystemUUID + `","Status":{"Health":"OK"}}`
 	original := source.client.Transport
@@ -50,7 +51,7 @@ func newQualifiedFixture(t *testing.T) *qualifiedFixture {
 		}
 		return original.RoundTrip(request)
 	})
-	fixture := &qualifiedFixture{collector: source, assignment: assignment, responses: responses, configFile: filepath.Join(t.TempDir(), "configFile")}
+	fixture := &qualifiedFixture{collector: source, assignment: assignment, responses: responses, server: server, configFile: filepath.Join(t.TempDir(), "configFile")}
 	if err := os.WriteFile(fixture.configFile, []byte("one"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +341,7 @@ func TestFleetQualifiedDiagnosticReasons(t *testing.T) {
 				f.collector.gate <- struct{}{}
 				defer func() { <-f.collector.gate }()
 			case "prior":
-				f.collector.authBlocked = true
+				f.collector.rejectedAt = f.collector.now()
 			case "guard":
 				f.guard.Invalidate()
 			case "selection":
@@ -380,5 +381,67 @@ func TestFleetQualifiedUnknownDiagnostic(t *testing.T) {
 		if QualifiedFailureReason(err) != "unknown" {
 			t.Fatal("unbounded reason")
 		}
+	}
+}
+
+func TestFleetQualifiedAuthBackoff(t *testing.T) {
+	for _, path := range []string{"", "/redfish/v1/Systems/Self"} {
+		t.Run("reject="+path, func(t *testing.T) {
+			fixture := newQualifiedFixture(t)
+			clock := &fleetClock{now: time.Unix(1000, 0)}
+			fixture.collector.now = clock.Now
+			if path != "" {
+				// Reject only the final System read, after observation succeeded.
+				original := fixture.collector.client.Transport
+				systems := 0
+				fixture.collector.client.Transport = fleetRoundTripper(func(request *http.Request) (*http.Response, error) {
+					if request.URL.Path == path {
+						systems++
+						if systems == 2 {
+							fixture.server.reject(http.StatusForbidden, path)
+						}
+					}
+					return original.RoundTrip(request)
+				})
+			} else {
+				fixture.server.reject(http.StatusUnauthorized, "")
+			}
+			if metrics, err := fixture.collect(context.Background()); err != QualifiedCurrentAuthBlock || len(metrics) != 0 {
+				t.Fatal("rejection not reported", QualifiedFailureReason(err))
+			}
+			sent := fixture.server.requests.Load()
+			for _, step := range []time.Duration{0, time.Minute, fleetAuthBackoff - time.Minute - time.Nanosecond} {
+				clock.Advance(step)
+				if metrics, err := fixture.collect(context.Background()); err != QualifiedPriorAuthBlock || len(metrics) != 0 {
+					t.Fatal("backoff not reported", QualifiedFailureReason(err))
+				}
+				if output := fleetGather(t, fixture.collector); !strings.Contains(output, "fleet_hardware_credentials_rejected 1") || strings.Contains(output, "idrac_") {
+					t.Fatal(output)
+				}
+			}
+			if fixture.server.requests.Load() != sent {
+				t.Fatal("BMC read during backoff")
+			}
+			clock.Advance(time.Nanosecond)
+			fixture.server.reject(0, "")
+			if metrics, err := fixture.collect(context.Background()); err != nil || len(metrics) != 2 {
+				t.Fatal("no recovery after backoff", QualifiedFailureReason(err))
+			}
+			if fixture.server.requests.Load() == sent {
+				t.Fatal("recovery did not read BMC")
+			}
+			if output := fleetGather(t, fixture.collector); !strings.Contains(output, "fleet_hardware_credentials_rejected 0") || !strings.Contains(output, "fleet_hardware_collection_success 1") {
+				t.Fatal(output)
+			}
+		})
+	}
+}
+
+func TestFleetRawRejectionBlocksQualified(t *testing.T) {
+	fixture := newQualifiedFixture(t)
+	fixture.server.reject(http.StatusUnauthorized, "")
+	fleetGather(t, fixture.collector)
+	if metrics, err := fixture.collect(context.Background()); err != QualifiedPriorAuthBlock || len(metrics) != 0 || fixture.server.requests.Load() != 1 {
+		t.Fatal("qualified path ignored raw rejection", QualifiedFailureReason(err))
 	}
 }

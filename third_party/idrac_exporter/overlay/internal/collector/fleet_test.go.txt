@@ -25,8 +25,57 @@ func TestMain(main *testing.M) {
 	main.Run()
 }
 
+// fleetServer counts every request that reaches the synthetic BMC and can
+// answer a chosen path, or every path, with an authentication rejection.
+type fleetServer struct {
+	requests   atomic.Int64
+	mu         sync.Mutex
+	status     int
+	rejectPath string
+}
+
+func (server *fleetServer) reject(status int, path string) {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	server.status, server.rejectPath = status, path
+}
+
+func (server *fleetServer) rejection(path string) int {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if server.rejectPath != "" && server.rejectPath != path {
+		return 0
+	}
+	return server.status
+}
+
+// fleetClock is the injectable clock for authentication backoff tests.
+type fleetClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (clock *fleetClock) Now() time.Time {
+	clock.mu.Lock()
+	defer clock.mu.Unlock()
+	return clock.now
+}
+
+func (clock *fleetClock) Advance(duration time.Duration) {
+	clock.mu.Lock()
+	defer clock.mu.Unlock()
+	clock.now = clock.now.Add(duration)
+}
+
 func fleetFixture(t *testing.T) (*FleetCollector, *httptest.Server, map[string]string) {
 	t.Helper()
+	collector, server, responses, _ := fleetServerFixture(t)
+	return collector, server, responses
+}
+
+func fleetServerFixture(t *testing.T) (*FleetCollector, *httptest.Server, map[string]string, *fleetServer) {
+	t.Helper()
+	state := &fleetServer{}
 	responses := map[string]string{
 		"/redfish/v1/":                     `{"Systems":{"@odata.id":"/redfish/v1/Systems"},"Chassis":{"@odata.id":"/redfish/v1/Chassis"}}`,
 		"/redfish/v1/Systems":              `{"Members":[{"@odata.id":"/redfish/v1/Systems/Self"}],"Members@odata.count":1}`,
@@ -36,6 +85,7 @@ func fleetFixture(t *testing.T) (*FleetCollector, *httptest.Server, map[string]s
 		"/redfish/v1/Chassis/Self/Thermal": `{"Fans":[{"MemberId":"fan-1","Name":"Fan","Reading":0,"CurrentReading":999,"ReadingUnits":"RPM","Status":{"State":"Enabled","Health":"Critical"}}],"Temperatures":[{"MemberId":"temp-1","Name":"Inlet","ReadingCelsius":-5,"Status":{"State":"Enabled"}}]}`,
 	}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		state.requests.Add(1)
 		if request.Method != http.MethodGet {
 			t.Errorf("method %s", request.Method)
 			writer.WriteHeader(405)
@@ -44,6 +94,10 @@ func fleetFixture(t *testing.T) (*FleetCollector, *httptest.Server, map[string]s
 		username, password, ok := request.BasicAuth()
 		if !ok || username != "reader" || password != "synthetic-secret" {
 			t.Error("missing synthetic authentication")
+		}
+		if status := state.rejection(request.URL.RequestURI()); status != 0 {
+			writer.WriteHeader(status)
+			return
 		}
 		body, found := responses[request.URL.RequestURI()]
 		if !found {
@@ -60,7 +114,7 @@ func fleetFixture(t *testing.T) (*FleetCollector, *httptest.Server, map[string]s
 		t.Fatal(err)
 	}
 	t.Cleanup(collector.client.CloseIdleConnections)
-	return collector, server, responses
+	return collector, server, responses, state
 }
 
 func fleetGather(t *testing.T, collector *FleetCollector) string {
@@ -83,7 +137,7 @@ func fleetGather(t *testing.T, collector *FleetCollector) string {
 func TestFleetQualifiedSubset(t *testing.T) {
 	collector, _, _ := fleetFixture(t)
 	output := fleetGather(t, collector)
-	for _, wanted := range []string{`idrac_system_health{status="OK"} 0`, `idrac_sensors_fan_speed{id="fan-1",name="Fan",units="rpm"} 0`, `idrac_sensors_fan_health{id="fan-1",name="Fan",status="Critical"} 2`, `idrac_sensors_temperature{context="",id="temp-1",name="Inlet",units="celsius"} -5`, "fleet_hardware_coverage_complete 1", "fleet_hardware_collection_success 1", "fleet_hardware_collection_started_timestamp_seconds"} {
+	for _, wanted := range []string{`idrac_system_health{status="OK"} 0`, `idrac_sensors_fan_speed{id="fan-1",name="Fan",units="rpm"} 0`, `idrac_sensors_fan_health{id="fan-1",name="Fan",status="Critical"} 2`, `idrac_sensors_temperature{context="",id="temp-1",name="Inlet",units="celsius"} -5`, "fleet_hardware_coverage_complete 1", "fleet_hardware_collection_success 1", "fleet_hardware_collection_started_timestamp_seconds", "fleet_hardware_credentials_rejected 0"} {
 		if !strings.Contains(output, wanted) {
 			t.Errorf("missing %s in %s", wanted, output)
 		}
@@ -334,5 +388,162 @@ func TestFleetIncompleteThermalArraysFailClosed(t *testing.T) {
 		if output := fleetGather(t, collector); strings.Contains(output, "idrac_") || !strings.Contains(output, "collection_success 0") {
 			t.Fatal(output)
 		}
+	}
+}
+
+// The fixture reads these paths in this order on every ordinary scrape.
+var fleetReadOrder = []string{"/redfish/v1/", "/redfish/v1/Systems", "/redfish/v1/Chassis", "/redfish/v1/Systems/Self", "/redfish/v1/Chassis/Self", "/redfish/v1/Chassis/Self/Thermal"}
+
+func TestFleetRejectionStopsRemainingReads(t *testing.T) {
+	for index, path := range fleetReadOrder {
+		t.Run(path, func(t *testing.T) {
+			collector, _, _, server := fleetServerFixture(t)
+			server.reject(http.StatusUnauthorized, path)
+			output := fleetGather(t, collector)
+			if got := server.requests.Load(); got != int64(index+1) {
+				t.Fatalf("requests=%d after rejection at read %d", got, index+1)
+			}
+			if strings.Contains(output, "idrac_") || !strings.Contains(output, "fleet_hardware_collection_success 0") || !strings.Contains(output, "fleet_hardware_credentials_rejected 1") {
+				t.Fatal(output)
+			}
+		})
+	}
+}
+
+// A rejection refuses every later read for the target, including reads a
+// caller issues after ignoring the first error.
+func TestFleetRejectionRefusesLaterReadsDirectly(t *testing.T) {
+	collector, _, _, server := fleetServerFixture(t)
+	server.reject(http.StatusForbidden, "/redfish/v1/Systems")
+	read := fleetRead{collector: collector, ctx: context.Background()}
+	if _, err := read.get(collector.base, "/redfish/v1/Systems", new(any)); err != errFleetRejected {
+		t.Fatal("rejection not reported", err)
+	}
+	for _, path := range []string{"/redfish/v1/", "/redfish/v1/Chassis/Self/Thermal"} {
+		if _, err := read.get(collector.base, path, new(any)); err != errFleetRejected {
+			t.Fatal("read after rejection not refused", err)
+		}
+	}
+	fresh := fleetRead{collector: collector, ctx: context.Background()}
+	if _, err := fresh.get(collector.base, "/redfish/v1/", new(any)); err != errFleetRejected {
+		t.Fatal("new read during backoff not refused", err)
+	}
+	if got := server.requests.Load(); got != 1 {
+		t.Fatalf("requests=%d after rejection", got)
+	}
+}
+
+func TestFleetAuthBackoffRetriesAndRearms(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			collector, _, _, server := fleetServerFixture(t)
+			clock := &fleetClock{now: time.Unix(1000, 0)}
+			collector.now = clock.Now
+			expect := func(requests int64, wanted ...string) {
+				t.Helper()
+				output := fleetGather(t, collector)
+				if got := server.requests.Load(); got != requests {
+					t.Fatalf("requests=%d want %d", got, requests)
+				}
+				for _, value := range wanted {
+					if !strings.Contains(output, value) {
+						t.Fatalf("missing %s in %s", value, output)
+					}
+				}
+				if strings.Contains(wanted[0], "success 0") && (strings.Contains(output, "idrac_") || strings.Contains(output, "started_timestamp")) {
+					t.Fatal("samples during rejection", output)
+				}
+			}
+			const failed, backing, healthy = "fleet_hardware_collection_success 0", "fleet_hardware_credentials_rejected 1", "fleet_hardware_credentials_rejected 0"
+			expect(6, "fleet_hardware_collection_success 1", healthy)
+			server.reject(status, "")
+			expect(7, failed, backing)
+			for _, step := range []time.Duration{time.Second, 5 * time.Minute, fleetAuthBackoff - 5*time.Minute - 2*time.Second} {
+				clock.Advance(step)
+				expect(7, failed, backing)
+			}
+			clock.Advance(time.Second)
+			expect(8, failed, backing)
+			clock.Advance(fleetAuthBackoff / 2)
+			expect(8, failed, backing)
+			clock.Advance(fleetAuthBackoff / 2)
+			server.reject(0, "")
+			expect(14, "fleet_hardware_collection_success 1", "fleet_hardware_coverage_complete 1", "idrac_sensors_temperature", "fleet_hardware_collection_started_timestamp_seconds", healthy)
+			expect(20, "fleet_hardware_collection_success 1", healthy)
+			server.reject(status, "/redfish/v1/Chassis/Self/Thermal")
+			expect(26, failed, backing)
+			clock.Advance(fleetAuthBackoff - time.Nanosecond)
+			expect(26, failed, backing)
+		})
+	}
+}
+
+func TestFleetAuthBackoffIsPerTarget(t *testing.T) {
+	rejected, _, _, rejectedServer := fleetServerFixture(t)
+	healthy, _, _, healthyServer := fleetServerFixture(t)
+	rejectedServer.reject(http.StatusUnauthorized, "")
+	for scrape := 1; scrape <= 3; scrape++ {
+		if output := fleetGather(t, rejected); !strings.Contains(output, "fleet_hardware_credentials_rejected 1") {
+			t.Fatal(output)
+		}
+		output := fleetGather(t, healthy)
+		if !strings.Contains(output, "fleet_hardware_collection_success 1") || !strings.Contains(output, "fleet_hardware_credentials_rejected 0") || healthyServer.requests.Load() != int64(6*scrape) {
+			t.Fatal("healthy target affected", output)
+		}
+	}
+	if rejectedServer.requests.Load() != 1 {
+		t.Fatal("rejected target retried", rejectedServer.requests.Load())
+	}
+}
+
+func TestFleetBusyScrapeReportsBackoff(t *testing.T) {
+	collector, _, _, server := fleetServerFixture(t)
+	clock := &fleetClock{now: time.Unix(1000, 0)}
+	collector.now = clock.Now
+	server.reject(http.StatusUnauthorized, "")
+	fleetGather(t, collector)
+	collector.gate <- struct{}{}
+	if output := fleetGather(t, collector); !strings.Contains(output, "fleet_hardware_credentials_rejected 1") || !strings.Contains(output, "fleet_hardware_collection_success 0") {
+		t.Fatal(output)
+	}
+	clock.Advance(fleetAuthBackoff)
+	if output := fleetGather(t, collector); !strings.Contains(output, "fleet_hardware_credentials_rejected 0") {
+		t.Fatal(output)
+	}
+	<-collector.gate
+	if server.requests.Load() != 1 {
+		t.Fatal("busy scrape read BMC")
+	}
+}
+
+// Concurrent ordinary and qualified scrapes of one rejecting target send at
+// most one failed login per backoff window.
+func TestFleetConcurrentScrapesOneRejectionPerWindow(t *testing.T) {
+	fixture := newQualifiedFixture(t)
+	clock := &fleetClock{now: time.Unix(1000, 0)}
+	fixture.collector.now = clock.Now
+	fixture.server.reject(http.StatusUnauthorized, "")
+	for window := int64(1); window <= 3; window++ {
+		var group sync.WaitGroup
+		for index := 0; index < 16; index++ {
+			group.Add(2)
+			go func() {
+				defer group.Done()
+				if output := fleetGather(t, fixture.collector); strings.Contains(output, "idrac_") {
+					t.Error(output)
+				}
+			}()
+			go func() {
+				defer group.Done()
+				if metrics, err := fixture.collect(context.Background()); err == nil || len(metrics) != 0 {
+					t.Error("qualified scrape accepted during rejection")
+				}
+			}()
+		}
+		group.Wait()
+		if got := fixture.server.requests.Load(); got != window {
+			t.Fatalf("requests=%d in window %d", got, window)
+		}
+		clock.Advance(fleetAuthBackoff)
 	}
 }

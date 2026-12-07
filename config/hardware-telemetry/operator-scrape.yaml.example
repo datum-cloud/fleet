@@ -20,4 +20,4 @@ spec:
       metricRelabelConfigs:
         - action: keep
           sourceLabels: [__name__]
-          regex: 'idrac_system_health|idrac_sensors_fan_health|idrac_sensors_fan_speed|idrac_sensors_temperature|fleet_hardware_collection_success|fleet_hardware_coverage_complete|fleet_hardware_collection_started_timestamp_seconds'
+          regex: 'idrac_system_health|idrac_sensors_fan_health|idrac_sensors_fan_speed|idrac_sensors_temperature|fleet_hardware_collection_success|fleet_hardware_coverage_complete|fleet_hardware_collection_started_timestamp_seconds|fleet_hardware_credentials_rejected'
