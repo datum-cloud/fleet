@@ -23,7 +23,7 @@ describe('the interface name rule', () => {
     expect(interfacePlace('Ethernet32/1')).toEqual({ port: 'Ethernet32/1', lane: 1 });
     expect(interfacePlace('Ethernet33')).toEqual({ port: 'Ethernet33' });
     expect(interfacePlace('Management1')).toEqual({ port: 'Management1' });
-    for (const name of ['Port-Channel1', 'Port-Channel2000', 'Vlan4094', 'Loopback0']) expect(interfacePlace(name)).toBeUndefined();
+    for (const name of ['Port-Channel1', 'Port-Channel2000', 'Vlan4094', 'Loopback0']) expect(interfacePlace(name)).toBeNull();
   });
   it('recognises nothing else', () => {
     for (const name of ['ethernet1/1', 'Ethernet0/1', 'Ethernet1/0', 'Ethernet1/1/1', 'Ethernet', 'Ethernet1/', 'Et1/1', 'swp1', 'eth0', ' Ethernet1/1']) expect(interfacePlace(name)).toBeUndefined();
@@ -59,6 +59,11 @@ describe('grouping reported interfaces', () => {
     const { byPort, other } = interfaceGroups([port('eth0', 0), port('Ethernet7/2', 1)], ['eth0', 'eth1', 'Ethernet7/2']);
     expect([...byPort]).toEqual([['port-0', [{ name: 'eth0', lane: undefined }]], ['port-1', [{ name: 'Ethernet7/2', lane: undefined }]]]);
     expect(other).toEqual(['eth1']);
+  });
+  it('never puts a port channel or VLAN interface on a port, even one recorded under that name', () => {
+    const { byPort, other } = interfaceGroups([port('Ethernet1/1', 0), port('Port-Channel1', 1), port('Vlan10', 2)], ['Ethernet1/1', 'Port-Channel1', 'Vlan10']);
+    expect([...byPort.keys()]).toEqual(['port-0']);
+    expect(other).toEqual(['Port-Channel1', 'Vlan10']);
   });
   it('shows an interface whose port is missing or shared with the Device, never dropping it', () => {
     const { byPort, other } = interfaceGroups([port('Ethernet1/1', 0), port('Ethernet1/1', 1)], ['Ethernet1/1', 'Ethernet1/2', 'Ethernet9/1', 'Ethernet9/1']);
