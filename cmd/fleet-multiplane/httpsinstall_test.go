@@ -225,7 +225,8 @@ func TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured(t *testing.T) {
 // site to start from its cell name and credential directory alone, with no
 // enrollment and no SSH key, to serve every kind it runs on the target the
 // admitted snapshot names, and to refuse a commissioning that is not the
-// HTTPS burn-in before it reads a credential.
+// HTTPS burn-in as a kind it has no worker for, before it reads a
+// credential.
 func TestAHardwareSiteStartsWithNoPerDeviceConfiguration(t *testing.T) {
 	t.Setenv("FLEET_SITE_PROVIDER", "hardware")
 	withWindowClient(t)
@@ -257,7 +258,7 @@ func TestAHardwareSiteStartsWithNoPerDeviceConfiguration(t *testing.T) {
 	sum := sha256.Sum256(commissioning.Inputs)
 	commissioning.InputDigest = "sha256:" + hex.EncodeToString(sum[:])
 	result, err := runner.Run(t.Context(), commissioning)
-	if err != nil || result.Phase != ops.PhaseFailed || result.Reason != redfishwork.ReasonUnsupportedTarget || !strings.Contains(result.Message, ops.HTTPSBootBurnIn) {
+	if err != nil || result.Phase != ops.PhaseFailed || result.Reason != site.ReasonUnsupportedKind || !strings.Contains(result.Message, ops.HTTPSBootBurnIn) {
 		t.Fatalf("a commissioning with no burn-in method at a hardware site = %+v, %v", result, err)
 	}
 	if _, _, err := siteRunner(nil, siteOptions{cell: "cell-example"}, site.NewStore(nil)); err == nil {

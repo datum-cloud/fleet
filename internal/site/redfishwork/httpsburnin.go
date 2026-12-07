@@ -117,7 +117,9 @@ func (k HTTPSBurnIn) plan(assignment site.Assignment) (burnInPlan, *custody.Refu
 	case ops.RunningHostSSH:
 		return burnInPlan{}, &custody.Refusal{Reason: custody.ReasonBurnInMethodRemoved, Message: ops.RunningHostSSHRemoved}
 	default:
-		return burnInPlan{}, unsupported("this site runs only the " + ops.HTTPSBootBurnIn + " burn-in method")
+		// The site has no worker for any other method, and says so as it
+		// did before it ran this one: capacity ignores such a refusal.
+		return burnInPlan{}, &custody.Refusal{Reason: site.ReasonUnsupportedKind, Message: "this site runs only the " + ops.HTTPSBootBurnIn + " burn-in method"}
 	}
 	boot := k.Boot
 	if boot == nil || boot.Endpoint == nil || !boot.BootURL.Addr.Is4() || boot.LoaderDigest == "" || len(boot.RootSHA256) != 64 || boot.RootPEM == "" {
@@ -154,8 +156,8 @@ func (k HTTPSBurnIn) plan(assignment site.Assignment) (burnInPlan, *custody.Refu
 }
 
 // CheckInputs refuses, before a credential is read, a commissioning this
-// site cannot run: another burn-in method, a site with no HTTPS boot
-// settings, or a duration the method does not run.
+// site cannot run: another burn-in method, as a kind it has no worker for,
+// a site with no HTTPS boot settings, or a duration the method does not run.
 func (k HTTPSBurnIn) CheckInputs(assignment site.Assignment) *custody.Refusal {
 	_, refusal := k.plan(assignment)
 	return refusal

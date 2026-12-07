@@ -292,7 +292,7 @@ func TestHTTPSBurnInNeedsNoRecordedBootMAC(t *testing.T) {
 
 func TestHTTPSBurnInRefusesBeforeAnyEffect(t *testing.T) {
 	for scenario, want := range map[string]string{
-		"no-https-settings": custody.ReasonTargetUnsupported, "other-method": custody.ReasonTargetUnsupported, "removed-method": custody.ReasonBurnInMethodRemoved,
+		"no-https-settings": custody.ReasonTargetUnsupported, "other-method": site.ReasonUnsupportedKind, "removed-method": custody.ReasonBurnInMethodRemoved,
 		"too-long": custody.ReasonBurnInDuration, "too-short": custody.ReasonBurnInDuration, "secure-boot-on": custody.ReasonTargetUnsupported,
 		"pending-override": custody.ReasonTargetUnsupported, "wrong-loader": custody.ReasonTargetUnsupported, "endpoint-unreachable": custody.ReasonTargetUnsupported,
 		"no-force-off": custody.ReasonTargetUnsupported, "another-server": custody.ReasonDeviceIdentityMismatch, "no-burnin-image": custody.ReasonMediaWindowRefused,
