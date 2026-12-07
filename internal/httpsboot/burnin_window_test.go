@@ -1017,6 +1017,14 @@ func TestEvidenceClientOpensAndReadsABurnInWindow(t *testing.T) {
 	if _, err := client.OpenWindow(ctx, key, other); !errors.Is(err, ErrBurnInImage) || errors.Is(err, ErrWindowConflict) {
 		t.Fatalf("another burn-in image: %v", err)
 	}
+	// An install for the installer of another build is told apart from a
+	// window that is taken, so a worker can say the two sides run different
+	// builds.
+	install := f.request("install-other-build", "default/other-build", "02:00:00:00:00:0d")
+	install.InstallerDigest = contractDigest
+	if _, err := client.OpenWindow(ctx, WindowKey(install.Operation), install); !errors.Is(err, ErrInstallerImage) || errors.Is(err, ErrWindowConflict) {
+		t.Fatalf("another installer: %v", err)
+	}
 	short := request
 	config := *request.BurnIn
 	config.DurationSeconds = 30

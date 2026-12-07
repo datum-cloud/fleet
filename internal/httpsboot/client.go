@@ -156,13 +156,16 @@ var _ WindowAPI = (*EvidenceClient)(nil)
 
 // windowError maps a refused window request to the contract's errors, and
 // 501 to ErrInstallsOff. refusal is the answer's RefusalHeader, which tells
-// a missing or different burn-in image from the other 501 and 409 answers.
+// a missing or different burn-in image, and a different installer, from the
+// other 501 and 409 answers.
 func windowError(code int, refusal string) error {
 	switch {
 	case code == http.StatusNotImplemented && refusal == RefusalNoBurnInImage:
 		return ErrBurnInOff
 	case code == http.StatusConflict && refusal == RefusalOtherBurnInImage:
 		return ErrBurnInImage
+	case code == http.StatusConflict && refusal == RefusalOtherInstaller:
+		return ErrInstallerImage
 	}
 	switch code {
 	case http.StatusConflict:

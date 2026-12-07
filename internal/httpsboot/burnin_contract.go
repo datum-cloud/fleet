@@ -84,7 +84,13 @@ const (
 	RefusalHeader           = "Fleet-Refusal"
 	RefusalNoBurnInImage    = "no-burnin-image"
 	RefusalOtherBurnInImage = "other-burnin-image"
+	RefusalOtherInstaller   = "other-installer"
 )
+
+// ErrInstallerImage is HTTP 409 with RefusalOtherInstaller: the endpoint
+// serves another installer than the one the request names. An endpoint from
+// before the header answers a plain 409, which is ErrWindowConflict.
+var ErrInstallerImage = errors.New("httpsboot: the endpoint serves another installer")
 
 // Errors a WindowAPI returns for a burn-in open the endpoint refused before
 // any window state changed.

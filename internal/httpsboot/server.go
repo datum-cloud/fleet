@@ -95,14 +95,19 @@ type Server struct {
 // Option configures a Server.
 type Option func(*Server) error
 
+// Digest is the "sha256:<hex>" digest of data: of the loader file, or of an
+// installer's or a burn-in image's SHA256SUMS.
+func Digest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
 // NewServer refuses a loader whose SHA-256 is not wantDigest
 // ("sha256:<hex>"). It takes no source list: the loader is public, and an
 // install window learns its one source from the first GET of its loader
 // URL, which carries the window's boot secret.
 func NewServer(loader []byte, wantDigest string, now func() time.Time, log func(Delivery), options ...Option) (*Server, error) {
-	sum := sha256.Sum256(loader)
-	digest := "sha256:" + hex.EncodeToString(sum[:])
-	if len(loader) == 0 || digest != wantDigest {
+	if len(loader) == 0 || Digest(loader) != wantDigest {
 		return nil, errors.New("httpsboot: the loader does not have the pinned digest")
 	}
 	var id [16]byte
@@ -115,7 +120,7 @@ func NewServer(loader []byte, wantDigest string, now func() time.Time, log func(
 	if log == nil {
 		log = func(Delivery) {}
 	}
-	s := &Server{loader: loader, digest: digest, instance: hex.EncodeToString(id[:]), now: now, log: log, next: 1}
+	s := &Server{loader: loader, digest: wantDigest, instance: hex.EncodeToString(id[:]), now: now, log: log, next: 1}
 	for _, option := range options {
 		if err := option(s); err != nil {
 			return nil, err

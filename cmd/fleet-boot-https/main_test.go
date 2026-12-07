@@ -121,7 +121,11 @@ func TestStartupRefusals(t *testing.T) {
 		"installer files":                       {base("-installer-dir", tampered, "-installer-digest", installerDigest), "vmlinuz does not match SHA256SUMS"},
 		"no installer":                          {base("-installer-dir", filepath.Join(dir, "missing"), "-installer-digest", installerDigest), "SHA256SUMS is unreadable"},
 		"max windows":                           {base("-installer-dir", installer, "-installer-digest", installerDigest, "-max-windows", "0"), "max windows is 1 to"},
-		"windows, no installs":                  {base("-max-windows", "2"), "-max-windows needs -installer-digest"},
+		"windows, no installs":                  {base("-max-windows", "2"), "-max-windows needs an installer"},
+		"no loader assertion":                   {base("-loader-digest", ""), "the health file is not writable"},
+		"installs, no assertion":                {base("-installer-dir", installer), "the health file is not writable"},
+		"a named installer that is absent":      {base("-installer-dir", filepath.Join(dir, "missing")), "SHA256SUMS is unreadable"},
+		"an assertion with installs off":        {base("-installer-dir", "", "-installer-digest", installerDigest), "-installer-digest needs -installer-dir"},
 		"removed boot source list":              {base("-allow", "192.0.2.21"), "the flag is removed: the endpoint takes no source address list"},
 		"removed evidence source list":          {base("-evidence-allow", "192.0.2.31"), "the flag is removed: the endpoint takes no source address list"},
 	} {
@@ -239,8 +243,8 @@ func TestBurnInStartupRefusals(t *testing.T) {
 		want string
 	}{
 		"burn-in, nothing but the health file": {append(append([]string{}, installs...), "-burnin-dir="+burnIn, "-burnin-digest="+burnInDigest), "the health file is not writable"},
-		"a directory without its digest":       {append(append([]string{}, installs...), "-burnin-dir="+burnIn), "-burnin-dir needs -burnin-digest"},
-		"burn-in without installs":             {append(append([]string{}, base...), "-burnin-dir="+burnIn, "-burnin-digest="+burnInDigest), "-burnin-digest needs -installer-digest"},
+		"a directory without its digest":       {append(append([]string{}, installs...), "-burnin-dir="+burnIn), "the health file is not writable"},
+		"burn-in without installs":             {append(append([]string{}, base...), "-burnin-dir="+burnIn, "-burnin-digest="+burnInDigest), "a burn-in image needs an installer"},
 		"another digest":                       {append(append([]string{}, installs...), "-burnin-dir="+burnIn, "-burnin-digest=sha256:"+strings.Repeat("0", 64)), "the burn-in image SHA256SUMS does not have the pinned digest"},
 		"the installer's digest":               {append(append([]string{}, installs...), "-burnin-dir="+burnIn, "-burnin-digest="+installerDigest), "the burn-in image SHA256SUMS does not have the pinned digest"},
 		"the installer as the burn-in image":   {append(append([]string{}, installs...), "-burnin-dir="+installer, "-burnin-digest="+installerDigest), "must list exactly vmlinuz and burnin.cpio.gz"},
@@ -253,6 +257,69 @@ func TestBurnInStartupRefusals(t *testing.T) {
 		}
 		if out.Len() != 0 {
 			t.Errorf("%s: logged before refusing: %s", name, out.String())
+		}
+	}
+}
+
+func TestTheEndpointDerivesItsDigestsFromWhatItServes(t *testing.T) {
+	dir := t.TempDir()
+	loader := filepath.Join(dir, "ipxe.efi")
+	os.WriteFile(loader, []byte("loader"), 0o600)
+	image := func(name, initrd string) (string, string) {
+		path := filepath.Join(dir, name)
+		os.Mkdir(path, 0o700)
+		os.WriteFile(filepath.Join(path, "vmlinuz"), []byte("kernel "+name), 0o600)
+		os.WriteFile(filepath.Join(path, initrd), []byte("initrd "+name), 0o600)
+		sums := hexSum("initrd "+name) + "  " + initrd + "\n" + hexSum("kernel "+name) + "  vmlinuz\n"
+		os.WriteFile(filepath.Join(path, "SHA256SUMS"), []byte(sums), 0o600)
+		return path, "sha256:" + hexSum(sums)
+	}
+	installer, installerDigest := image("installer", "installer.cpio.gz")
+	burnIn, burnInDigest := image("burnin", "burnin.cpio.gz")
+	parse := func(args ...string) config {
+		t.Helper()
+		c, err := parseFlags(append([]string{"-loader=" + loader}, args...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	served, err := readContent(parse("-installer-dir="+installer, "-burnin-dir="+burnIn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if served.loaderDigest != "sha256:"+hexSum("loader") || served.installer.Digest != installerDigest || served.burnIn.Digest != burnInDigest {
+		t.Fatalf("derived %s, %s and %s", served.loaderDigest, served.installer.Digest, served.burnIn.Digest)
+	}
+	if _, err := readContent(parse("-installer-dir="+installer, "-burnin-dir="+burnIn, "-loader-digest=sha256:"+hexSum("loader"), "-installer-digest="+installerDigest, "-burnin-digest="+burnInDigest)); err != nil {
+		t.Fatalf("assertions that hold refused the start: %v", err)
+	}
+	// The image's default directories are absent here, as in an image built
+	// without an installer: the endpoint serves the loader alone.
+	alone, err := readContent(parse("-installer-dir="+filepath.Join(dir, "absent"), "-burnin-dir="+filepath.Join(dir, "absent")))
+	if err == nil {
+		t.Fatalf("a named directory that is absent was taken as off: %+v", alone)
+	}
+	c := parse()
+	c.installerDir, c.burnInDir = filepath.Join(dir, "absent"), filepath.Join(dir, "absent")
+	if alone, err = readContent(c); err != nil || alone.installer != nil || alone.burnIn != nil {
+		t.Fatalf("absent default directories: %+v, %v", alone, err)
+	}
+	if off, err := readContent(parse("-installer-dir=", "-burnin-dir=")); err != nil || off.installer != nil || off.burnIn != nil {
+		t.Fatalf("empty directories: %+v, %v", off, err)
+	}
+	other := "sha256:" + strings.Repeat("0", 64)
+	for name, scenario := range map[string]struct {
+		args []string
+		want string
+	}{
+		"another loader":    {[]string{"-loader-digest=" + other}, "the loader does not have the digest -loader-digest asserts"},
+		"another installer": {[]string{"-installer-dir=" + installer, "-installer-digest=" + other}, "the installer SHA256SUMS does not have the pinned digest"},
+		"another burn-in":   {[]string{"-installer-dir=" + installer, "-burnin-dir=" + burnIn, "-burnin-digest=" + other}, "the burn-in image SHA256SUMS does not have the pinned digest"},
+		"burn-in alone":     {[]string{"-installer-dir=", "-burnin-dir=" + burnIn}, "a burn-in image needs an installer"},
+	} {
+		if _, err := readContent(parse(scenario.args...)); err == nil || !strings.Contains(err.Error(), scenario.want) {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

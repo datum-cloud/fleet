@@ -1,11 +1,14 @@
 // fleet-boot-https serves one pinned UEFI loader to firmware over HTTPS on
 // an IP-literal boot address, and its delivery records to the site worker
-// over an authenticated listener. With -installer-digest it also serves the
-// install windows the worker opens, and with -burnin-digest its burn-in
-// windows too. It has no HTTP listener and refuses to start unless the
-// loader has its pinned digest, the installer and burn-in files match
-// theirs, and the serving certificate chains to the root built into that
-// loader. It takes no source address list: the loader is public, each
+// over an authenticated listener. When its image carries an installer it
+// also serves the install windows the worker opens, and with a burn-in image
+// its burn-in windows too. It takes the loader's, the installer's and the
+// burn-in image's digests from the files it serves and names them in its
+// serving event. -loader-digest, -installer-digest and -burnin-digest are
+// optional assertions: it refuses to start when one names another digest.
+// It has no HTTP listener and refuses to start unless the installer and
+// burn-in files match their SHA256SUMS and the serving certificate chains
+// to the root built into the loader. It takes no source address list: the loader is public, each
 // install window pins itself to the source that fetches the window's loader
 // URL, which carries a boot secret only the worker, the BMC and this
 // endpoint hold, and the evidence and window routes are guarded by the
@@ -55,6 +58,7 @@ type config struct {
 	loader, digest, root, address, cert, key, listen, evidenceListen, tokenFile, healthFile string
 	installerDir, installerDigest                                                           string
 	burnInDir, burnInDigest                                                                 string
+	installerDirSet, burnInDirSet                                                           bool
 	maxWindows                                                                              int
 	healthEvery                                                                             time.Duration
 }
@@ -63,7 +67,7 @@ func parseFlags(args []string) (config, error) {
 	var c config
 	fs := flag.NewFlagSet("fleet-boot-https", flag.ContinueOnError)
 	fs.StringVar(&c.loader, "loader", "/boot/ipxe.efi", "the loader file")
-	fs.StringVar(&c.digest, "loader-digest", "", "the loader's pinned digest, sha256:<hex>")
+	fs.StringVar(&c.digest, "loader-digest", "", "asserts the loader's digest, sha256:<hex>: the endpoint refuses to start on another")
 	fs.StringVar(&c.root, "root", "/boot/root.pem", "the PEM root built into the loader")
 	fs.StringVar(&c.address, "boot-address", "", "the IPv4 address firmware is armed with")
 	fs.StringVar(&c.cert, "tls-cert", "/run/boot-tls/tls.crt", "serving certificate")
@@ -72,10 +76,10 @@ func parseFlags(args []string) (config, error) {
 	fs.StringVar(&c.evidenceListen, "evidence-listen", ":9443", "evidence listener")
 	fs.StringVar(&c.tokenFile, "evidence-token-file", "/run/boot-evidence/token", "evidence bearer token file")
 	fs.StringVar(&c.healthFile, "health-file", "/run/health/state", "where the serving certificate's health is written for the probe")
-	fs.StringVar(&c.installerDir, "installer-dir", "/boot/installer", "the directory holding the installer's vmlinuz, installer.cpio.gz and SHA256SUMS")
-	fs.StringVar(&c.installerDigest, "installer-digest", "", "the installer SHA256SUMS's pinned digest, sha256:<hex>; installs are off without it")
-	fs.StringVar(&c.burnInDir, "burnin-dir", "/boot/burnin", "the directory holding the burn-in image's vmlinuz, burnin.cpio.gz and SHA256SUMS")
-	fs.StringVar(&c.burnInDigest, "burnin-digest", "", "the burn-in SHA256SUMS's pinned digest, sha256:<hex>; burn-in windows are refused without it")
+	fs.StringVar(&c.installerDir, "installer-dir", "/boot/installer", "the directory holding the installer's vmlinuz, installer.cpio.gz and SHA256SUMS; installs are off when the default is absent, or when this is empty")
+	fs.StringVar(&c.installerDigest, "installer-digest", "", "asserts the installer SHA256SUMS's digest, sha256:<hex>: the endpoint refuses to start on another")
+	fs.StringVar(&c.burnInDir, "burnin-dir", "/boot/burnin", "the directory holding the burn-in image's vmlinuz, burnin.cpio.gz and SHA256SUMS; burn-in windows are refused when the default is absent, or when this is empty")
+	fs.StringVar(&c.burnInDigest, "burnin-digest", "", "asserts the burn-in SHA256SUMS's digest, sha256:<hex>: the endpoint refuses to start on another")
 	fs.IntVar(&c.maxWindows, "max-windows", httpsboot.DefaultMaxWindows, "the most windows, install and burn-in together, open at once")
 	fs.DurationVar(&c.healthEvery, "health-interval", 10*time.Second, "how often the serving certificate is re-checked")
 	for _, removed := range []string{"allow", "evidence-allow"} {
@@ -89,18 +93,14 @@ func parseFlags(args []string) (config, error) {
 	if fs.NArg() != 0 {
 		return c, errors.New("unexpected arguments")
 	}
-	var unpaired error
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "burnin-dir" && c.burnInDigest == "" {
-			unpaired = errors.New("-burnin-dir needs -burnin-digest")
+		switch f.Name {
+		case "installer-dir":
+			c.installerDirSet = true
+		case "burnin-dir":
+			c.burnInDirSet = true
 		}
 	})
-	if unpaired != nil {
-		return c, unpaired
-	}
-	if c.burnInDigest != "" && c.installerDigest == "" {
-		return c, errors.New("-burnin-digest needs -installer-digest")
-	}
 	return c, nil
 }
 
@@ -119,10 +119,11 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil || !address.Is4() {
 		return errors.New("-boot-address must be an IPv4 address")
 	}
-	loader, err := os.ReadFile(c.loader)
+	content, err := readContent(c)
 	if err != nil {
-		return errors.New("the loader is unreadable")
+		return err
 	}
+	loader, loaderDigest, installer, burnIn := content.loader, content.loaderDigest, content.installer, content.burnIn
 	root, err := os.ReadFile(c.root)
 	if err != nil {
 		return errors.New("the root is unreadable")
@@ -133,23 +134,14 @@ func run(args []string, stdout io.Writer) error {
 	}
 	encoder := &lockedEncoder{encoder: json.NewEncoder(stdout)}
 	var options []httpsboot.Option
-	if c.installerDigest != "" {
-		installer, err := httpsboot.LoadInstaller(c.installerDir, c.installerDigest)
-		if err != nil {
-			return err
-		}
-		var burnIn *httpsboot.Installer
-		if c.burnInDigest != "" {
-			if burnIn, err = httpsboot.LoadBurnIn(c.burnInDir, c.burnInDigest); err != nil {
-				return err
-			}
-		}
+	switch {
+	case installer != nil:
 		options = append(options, httpsboot.WithInstalls(httpsboot.InstallOptions{BootAddress: address, RootPEM: root, Installer: installer, BurnIn: burnIn, MaxWindows: c.maxWindows,
 			Event: func(event map[string]string) { encoder.Encode(event) }}))
-	} else if c.maxWindows != httpsboot.DefaultMaxWindows {
-		return errors.New("-max-windows needs -installer-digest")
+	case c.maxWindows != httpsboot.DefaultMaxWindows:
+		return errors.New("-max-windows needs an installer")
 	}
-	server, err := httpsboot.NewServer(loader, c.digest, nil, func(d httpsboot.Delivery) { encoder.Encode(d) }, options...)
+	server, err := httpsboot.NewServer(loader, loaderDigest, nil, func(d httpsboot.Delivery) { encoder.Encode(d) }, options...)
 	if err != nil {
 		return err
 	}
@@ -191,13 +183,13 @@ func run(args []string, stdout io.Writer) error {
 		bootListener.Close()
 		return err
 	}
-	serving := map[string]string{"event": "serving", "loaderSHA256": c.digest, "rootSHA256": fingerprint, "bootAddress": address.String(), "instance": server.Instance(), "notAfter": health.NotAfter.UTC().Format(time.RFC3339)}
-	if c.installerDigest != "" {
-		serving["installerSHA256SUMS"] = c.installerDigest
+	serving := map[string]string{"event": "serving", "loaderSHA256": loaderDigest, "rootSHA256": fingerprint, "bootAddress": address.String(), "instance": server.Instance(), "notAfter": health.NotAfter.UTC().Format(time.RFC3339)}
+	if installer != nil {
+		serving["installerSHA256SUMS"] = installer.Digest
 		serving["maxWindows"] = strconv.Itoa(c.maxWindows)
 	}
-	if c.burnInDigest != "" {
-		serving["burnInSHA256SUMS"] = c.burnInDigest
+	if burnIn != nil {
+		serving["burnInSHA256SUMS"] = burnIn.Digest
 	}
 	encoder.Encode(serving)
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -218,6 +210,55 @@ func run(args []string, stdout io.Writer) error {
 		err = nil
 	}
 	return err
+}
+
+// content is what the endpoint serves and the digests it derived from it.
+type content struct {
+	loader            []byte
+	loaderDigest      string
+	installer, burnIn *httpsboot.Installer
+}
+
+// readContent reads the loader and the images, derives their digests and
+// refuses a digest flag that asserts another.
+func readContent(c config) (content, error) {
+	loader, err := os.ReadFile(c.loader)
+	if err != nil {
+		return content{}, errors.New("the loader is unreadable")
+	}
+	served := content{loader: loader, loaderDigest: httpsboot.Digest(loader)}
+	if c.digest != "" && c.digest != served.loaderDigest {
+		return content{}, errors.New("the loader does not have the digest -loader-digest asserts")
+	}
+	if served.installer, err = loadImage("installer", c.installerDir, c.installerDigest, c.installerDirSet, httpsboot.LoadInstaller); err != nil {
+		return content{}, err
+	}
+	if served.burnIn, err = loadImage("burnin", c.burnInDir, c.burnInDigest, c.burnInDirSet, httpsboot.LoadBurnIn); err != nil {
+		return content{}, err
+	}
+	if served.burnIn != nil && served.installer == nil {
+		return content{}, errors.New("a burn-in image needs an installer: the endpoint serves burn-in windows only beside install windows")
+	}
+	return served, nil
+}
+
+// loadImage loads the installer or the burn-in image from dir, or returns
+// nil when the endpoint does not serve it: dir is empty, or it is the
+// default, was not named and does not exist. A directory that was named, or
+// whose digest is asserted, must hold the image.
+func loadImage(name, dir, assert string, named bool, load func(dir, wantDigest string) (*httpsboot.Installer, error)) (*httpsboot.Installer, error) {
+	if dir == "" {
+		if assert != "" {
+			return nil, errors.New("-" + name + "-digest needs -" + name + "-dir")
+		}
+		return nil, nil
+	}
+	if !named && assert == "" {
+		if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+	}
+	return load(dir, assert)
 }
 
 // watch re-checks the serving pair and writes its health for the probe. A
