@@ -686,6 +686,21 @@ func TestHTTPSInstallWithModeUnreported(t *testing.T) {
 	}
 }
 
+// An arm that reads back no mode is unproven. The undo clears the override,
+// which its URI shows is the install's own, and the server stays off.
+func TestHTTPSInstallArmWithoutModeIsCleared(t *testing.T) {
+	r := newInstallRun(t)
+	r.bmc.likeCX171NoModeWhenArmed()
+	result, _ := r.run(t)
+	patches, resets := r.bootRequests()
+	if result.Phase != ops.PhaseFailed || len(patches) != 2 || len(resets) != 0 || !r.restored() || r.bmc.power() != "Off" {
+		t.Fatalf("%+v after %d patches, resets %v", result, len(patches), resets)
+	}
+	if strings.Contains(result.Message, "may still be armed") {
+		t.Fatalf("the undo did not clear the override: %s", result.Message)
+	}
+}
+
 func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 	for _, scenario := range []string{"power-on-no-off", "no-power-state", "pending-override", "pending-uri", "secure-boot-on", "enroll-refused", "enroll-unoffered", "wrong-loader", "endpoint-unreachable",
 		"provider-installation", "another-installer", "no-uefi", "no-mode-unoffered", "two-disks", "root-not-a-certificate", "no-fetch-window",

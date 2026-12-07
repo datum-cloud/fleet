@@ -138,11 +138,11 @@ type diagBMC struct {
 	// before the BMC answers.
 	onReset func(kind string)
 	// manufacturer, when set, replaces the reported "MSI". allowedModes, when
-	// set, are the advertised BootSourceOverrideMode values, and
-	// noModeWhenDisabled reports a null mode while the override is disabled.
-	manufacturer       string
-	allowedModes       []string
-	noModeWhenDisabled bool
+	// set, are the advertised BootSourceOverrideMode values, and noModeWhen
+	// reports a null mode while the override has one of those Enabled values.
+	manufacturer string
+	allowedModes []string
+	noModeWhen   []string
 }
 
 // likeCX171 serves what the MSI CX171-S4056's AMI BMC reported at rest: its
@@ -152,7 +152,7 @@ func (d *diagBMC) likeCX171() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.manufacturer, d.uri = "Micro-Star International Co., Ltd.", json.RawMessage(`null`)
-	d.allowedModes, d.noModeWhenDisabled = []string{"Legacy", "UEFI"}, true
+	d.allowedModes, d.noModeWhen = []string{"Legacy", "UEFI"}, []string{"Disabled"}
 }
 
 // amiOwnerMissing is the body an MSI CX171-S4056's AMI MegaRAC BMC answered,
@@ -380,7 +380,7 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"BootNext": d.bootNext, "BootOrder": d.bootOrder, "Certificates": map[string]string{"@odata.id": path + "/Boot/Certificates"},
 			"BootSourceOverrideTarget@Redfish.AllowableValues":  []string{"None", "Pxe", "Hdd", "UefiHttp"},
 			"BootSourceOverrideEnabled@Redfish.AllowableValues": []string{"Disabled", "Once", "Continuous"}}
-		if d.noModeWhenDisabled && d.enabled == "Disabled" {
+		if slices.Contains(d.noModeWhen, d.enabled) {
 			boot["BootSourceOverrideMode"] = nil
 		}
 		if d.allowedModes != nil {
@@ -577,6 +577,31 @@ func TestHTTPSBootDiagnosticWithModeUnreported(t *testing.T) {
 	patches, _ := r.bmc.counts()
 	if patches != 2 || string(r.bmc.patches[0]["BootSourceOverrideMode"]) != `"UEFI"` || string(r.bmc.patches[1]["HttpBootUri"]) != `""` {
 		t.Fatalf("%d patches %v", patches, r.bmc.patches)
+	}
+}
+
+// likeCX171NoModeWhenArmed is likeCX171 with a null mode reported for the
+// pending one-time override as well, so the arm cannot be shown applied.
+func (d *diagBMC) likeCX171NoModeWhenArmed() {
+	d.likeCX171()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.noModeWhen = []string{"Disabled", "Once"}
+}
+
+// An arm that reads back no mode is unproven, and the restore still clears
+// the override, which its URI shows is the diagnostic's own. Power is never
+// cycled.
+func TestHTTPSBootDiagnosticArmWithoutModeIsCleared(t *testing.T) {
+	r := newDiagRun(t)
+	r.bmc.likeCX171NoModeWhenArmed()
+	result, _ := r.run(t)
+	patches, resets := r.bmc.counts()
+	r.bmc.lab.mu.Lock()
+	power := r.bmc.power
+	r.bmc.lab.mu.Unlock()
+	if result.Phase != ops.PhaseFailed || patches != 2 || len(resets) != 0 || r.bmc.enabled != "Disabled" || string(r.bmc.uri) != `""` || power != "On" {
+		t.Fatalf("%+v after %d patches, resets %v, override %s, URI %s", result, patches, resets, r.bmc.enabled, r.bmc.uri)
 	}
 }
 

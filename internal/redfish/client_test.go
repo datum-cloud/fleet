@@ -217,7 +217,7 @@ func TestDiscoveryWalksEveryPageOfTheSystemsCollection(t *testing.T) {
 //go:embed testdata/msi-cx171-s4056-system-off.json
 var cx171Off []byte
 
-const cx171UUID = "f4ae43d8-bead-01df-d311-000000000002"
+const cx171UUID = "00000000-0000-4000-8000-000000000002"
 
 func cx171Stub(t *testing.T, edit func(boot map[string]any)) *bmcStub {
 	t.Helper()

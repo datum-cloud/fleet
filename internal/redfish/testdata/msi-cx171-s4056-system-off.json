@@ -4,7 +4,7 @@
   "@odata.id": "/redfish/v1/Systems/Self",
   "@odata.type": "#ComputerSystem.v1_16_2.ComputerSystem",
   "Id": "Self",
-  "UUID": "f4ae43d8-bead-01df-d311-000000000002",
+  "UUID": "00000000-0000-4000-8000-000000000002",
   "Manufacturer": "Micro-Star International Co., Ltd.",
   "Model": "CX171-S4056",
   "PowerState": "Off",

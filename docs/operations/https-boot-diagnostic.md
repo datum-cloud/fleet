@@ -67,8 +67,8 @@ Secure Boot before and after. A host that was `Off` before the cycle ends
 
 Some boards refuse `HttpBootUri: null`. Fleet clears with an empty string on
 the MSI `CX171-S4056`, whose BMC names its manufacturer `MSI` or
-`Micro-Star International Co., Ltd.`, and on any board whose original URI was already an
-empty string. The evidence states both forms.
+`Micro-Star International Co., Ltd.`, and on any board whose original URI
+was already an empty string. The evidence states both forms.
 
 ## Manual preflight and acceptance
 
