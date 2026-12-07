@@ -740,10 +740,7 @@ func (k HTTPSBurnIn) undo(ctx context.Context, work *site.Work, core HTTPSInstal
 
 // superseded reports whether a newer operation holds the Device. A fence
 // that cannot be read counts as superseded, so the BMC is sent nothing.
-func (k HTTPSBurnIn) superseded(work *site.Work) bool {
-	current, err := work.Store().Current(work.Device)
-	return err != nil || current > work.Fence
-}
+func (k HTTPSBurnIn) superseded(work *site.Work) bool { return superseded(work) }
 
 // evidence is the commissioning evidence of a run with a proven verdict.
 func (k HTTPSBurnIn) evidence(work *site.Work, core HTTPSInstall, plan burnInPlan, evidence ops.CommissioningEvidence, verdict burnInVerdict,

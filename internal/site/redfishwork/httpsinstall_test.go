@@ -920,7 +920,7 @@ func TestHTTPSInstallLostWindowOpenIsObserved(t *testing.T) {
 }
 
 func TestHTTPSInstallFailuresUndoWithoutPower(t *testing.T) {
-	for _, scenario := range []string{"installer-failed", "endpoint-restarted", "no-config-fetched", "config-consumed", "off-before-written", "restore-taken-over", "restore-rejected",
+	for _, scenario := range []string{"installer-failed", "endpoint-restarted", "config-consumed", "off-before-written", "restore-taken-over", "restore-rejected",
 		"no-report", "wrong-uuid", "wrong-disk", "wrong-image", "bios", "other-source", "duplicate", "deadline"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newInstallRun(t)
@@ -938,10 +938,6 @@ func TestHTTPSInstallFailuresUndoWithoutPower(t *testing.T) {
 			case "endpoint-restarted":
 				r.bmc.installer = func(l *installLab) { l.endpoint.restart() }
 				wantResets, wantMessage = []string{"On"}, "the boot endpoint restarted or lost the install window; the install's outcome is unknown"
-			case "no-config-fetched":
-				r.worker.Now = fastClock()
-				r.bmc.installer = nil
-				wantResets, wantMessage = []string{"On"}, "the fetch window ended with no installer running: its config was not received; firmware may have refused the loader"
 			case "config-consumed":
 				r.worker.Now = fastClock()
 				r.bmc.installer = func(l *installLab) {
@@ -1031,6 +1027,105 @@ func TestHTTPSInstallFailuresUndoWithoutPower(t *testing.T) {
 				t.Fatal("a rerun sent another power effect")
 			}
 		})
+	}
+}
+
+// A boot that fetched no installer config ran no installer, so a server the
+// install found off is powered off again rather than left running whatever
+// firmware booted instead. The message says how far the boot got.
+func TestHTTPSInstallNothingFetchedReturnsPower(t *testing.T) {
+	const prefix = "the fetch window ended with no installer running: "
+	for name, test := range map[string]struct {
+		change      func(*installRun)
+		resets      []string
+		power       string
+		message     string
+		journalLast string
+	}{
+		"override never taken": {
+			change: func(r *installRun) { r.bmc.lateConsume = true },
+			resets: []string{"On", "GracefulShutdown"}, power: "Off", journalLast: stepInstallPowerReturn,
+			message: prefix + "no request for the loader reached the boot endpoint, and the BMC still holds the one-time HTTP boot override, so firmware never took it. " +
+				"The firmware may have no UEFI HTTP boot option for the boot NIC, as when HTTP boot is off in its BIOS settings, and booted another device; the server was shown powered off, as it was before the install",
+		},
+		"override taken, nothing fetched": {
+			resets: []string{"On", "GracefulShutdown"}, power: "Off", journalLast: stepInstallPowerReturn,
+			message: prefix + "firmware took the one-time HTTP boot override, and no request for the loader reached the boot endpoint: firmware may have refused the endpoint's certificate or could not reach it; " +
+				"the server was shown powered off, as it was before the install",
+		},
+		"loader fetched": {
+			change: func(r *installRun) {
+				r.bmc.installer = func(l *installLab) {
+					l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) { s.Served.Loader = true })
+				}
+			},
+			resets: []string{"On", "GracefulShutdown"}, power: "Off", journalLast: stepInstallPowerReturn,
+			message: prefix + "firmware fetched the loader over HTTPS, and nothing fetched the installer's config; the server was shown powered off, as it was before the install",
+		},
+		"a graceful shutdown the firmware ignores": {
+			change: func(r *installRun) {
+				r.bmc.resetTypes = []string{"On", "GracefulShutdown", "ForceOff"}
+				r.bmc.noOff = true
+				r.worker.ShutdownWait = 20 * time.Millisecond
+			},
+			resets: []string{"On", "GracefulShutdown", "ForceOff"}, power: "Off", journalLast: stepInstallPowerReturn,
+			message: prefix + "firmware took the one-time HTTP boot override, and no request for the loader reached the boot endpoint: firmware may have refused the endpoint's certificate or could not reach it; " +
+				"the server was shown powered off, as it was before the install",
+		},
+		"found on": {
+			change: func(r *installRun) { r.bmc.lab.power = "On" },
+			resets: []string{"GracefulShutdown", "On"}, power: "On", journalLast: stepInstallClose,
+			message: prefix + "firmware took the one-time HTTP boot override, and no request for the loader reached the boot endpoint: firmware may have refused the endpoint's certificate or could not reach it; " +
+				"the server was on before the install, so its power was left as firmware left it; the worker powered the server off before failing, and that is not undone",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.Now = fastClock()
+			r.bmc.installer = nil
+			if test.change != nil {
+				test.change(r)
+			}
+			result, _ := r.run(t)
+			_, resets := r.bootRequests()
+			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || !slices.Equal(resets, test.resets) || r.bmc.power() != test.power {
+				t.Fatalf("%+v after resets %v, power %s", result, resets, r.bmc.power())
+			}
+			if result.Message != test.message {
+				t.Fatalf("status message %q, want %q", result.Message, test.message)
+			}
+			if journal := r.journal(t); journal[len(journal)-1] != test.journalLast {
+				t.Fatalf("journal %v", journal)
+			}
+			if !r.restored() {
+				t.Fatal("the override was not cleared")
+			}
+			if again, _ := r.run(t); again.Message != result.Message {
+				t.Fatal("a rerun changed the result")
+			}
+			if _, again := r.bootRequests(); len(again) != len(resets) {
+				t.Fatal("a rerun sent another power effect")
+			}
+		})
+	}
+}
+
+// A newer admission stops the power return: the superseded worker sends
+// the server nothing more.
+func TestHTTPSInstallNothingFetchedSupersededSendsNoPower(t *testing.T) {
+	r := newInstallRun(t)
+	r.worker.Now = fastClock()
+	r.bmc.installer = nil
+	r.endpoint.onClose = func() {
+		r.runner.Store.Raise(device, 2)
+	}
+	result, _ := r.run(t)
+	_, resets := r.bootRequests()
+	if result.Phase != ops.PhaseFailed || !slices.Equal(resets, []string{"On"}) || r.bmc.power() != "On" {
+		t.Fatalf("%+v after resets %v", result, resets)
+	}
+	if !strings.HasSuffix(result.Message, "a newer operation holds the Device, so the server's power was left as it is") {
+		t.Fatalf("message %q", result.Message)
 	}
 }
 
