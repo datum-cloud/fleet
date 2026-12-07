@@ -49,6 +49,8 @@ type BootSettings struct {
 	AllowedModes   []string `json:"-"`
 	certificates   string
 	secureBoot     string
+	bootOptions    string
+	bios           string
 	etag           string
 }
 
@@ -85,10 +87,16 @@ type bootDocument struct {
 		Certificates   struct {
 			ID string `json:"@odata.id"`
 		} `json:"Certificates"`
+		BootOptions struct {
+			ID string `json:"@odata.id"`
+		} `json:"BootOptions"`
 	} `json:"Boot"`
 	SecureBoot struct {
 		ID string `json:"@odata.id"`
 	} `json:"SecureBoot"`
+	Bios struct {
+		ID string `json:"@odata.id"`
+	} `json:"Bios"`
 }
 
 func readBoot(api *gofish.APIClient, sys System) (BootSettings, error) {
@@ -145,6 +153,20 @@ func readBoot(api *gofish.APIClient, sys System) (BootSettings, error) {
 			return BootSettings{}, fmt.Errorf("%w: SecureBoot outside the System", ErrIdentity)
 		}
 		settings.secureBoot = path
+	}
+	for _, linked := range []struct {
+		id   string
+		into *string
+		name string
+	}{{doc.Boot.BootOptions.ID, &settings.bootOptions, "BootOptions"}, {doc.Bios.ID, &settings.bios, "Bios"}} {
+		if linked.id == "" {
+			continue
+		}
+		path, err := cleanPath(linked.id)
+		if err != nil || !strings.HasPrefix(path, sys.Path+"/") {
+			return BootSettings{}, fmt.Errorf("%w: %s outside the System", ErrIdentity, linked.name)
+		}
+		*linked.into = path
 	}
 	return settings, nil
 }

@@ -71,7 +71,11 @@ type HTTPSInstall struct {
 	// MinFetch is the least fetch window an install must have left once
 	// the server is prepared. It defaults to minInstallFetch.
 	MinFetch time.Duration
-	Now      func() time.Time
+	// FirmwareApply bounds the wait for firmware to apply the HTTP boot
+	// setting after the power on into firmware setup. It defaults to
+	// firmwareApply.
+	FirmwareApply time.Duration
+	Now           func() time.Time
 	// flow is set by a kind that borrows the install's boot steps.
 	flow *bootFlow
 }
@@ -93,7 +97,10 @@ const (
 	stepDiskPowerOn       = "disk-power-on"
 	stepReportVerified    = "install-report-verified"
 	stepInstallClose      = "install-close"
-	installWindowRecord   = "httpsinstall"
+	// stepInstallPowerReturn powers off a server the install found off and
+	// powered on, when its fetch window ended with nothing fetched.
+	stepInstallPowerReturn = "install-power-return"
+	installWindowRecord    = "httpsinstall"
 	// installEnrollRecord is the store record of how the root was enrolled.
 	installEnrollRecord = "httpsinstall-enroll"
 )
@@ -112,13 +119,20 @@ const (
 type bootFlow struct {
 	record, window, enrollRoot, powerOff, arm, powerOn, restore, close string
 	windowRecord, enrollRecord                                         string
+	// firmware names the steps that prepare the server's firmware for HTTP
+	// boot. They are journaled only when the firmware needs it.
+	firmware firmwareSteps
+	// powerReturn is the power off that returns a server to the Off it was
+	// found in when its boot fetched nothing. Empty, the flow has none.
+	powerReturn string
 	// noun names the run in a message, and purpose what staff asked for.
 	noun, purpose string
 }
 
 var installFlow = bootFlow{record: stepInstallRecord, window: stepInstallWindow, enrollRoot: stepInstallEnrollRoot, powerOff: stepInstallPowerOff,
 	arm: stepInstallArm, powerOn: stepInstallPowerOn, restore: stepInstallRestore, close: stepInstallClose,
-	windowRecord: installWindowRecord, enrollRecord: installEnrollRecord, noun: "install", purpose: "a staff installation"}
+	windowRecord: installWindowRecord, enrollRecord: installEnrollRecord, firmware: firmwareStepsOf("install"), powerReturn: stepInstallPowerReturn,
+	noun: "install", purpose: "a staff installation"}
 
 // as is the flow the worker runs: the install's, unless another kind
 // borrowed the worker's boot steps.
@@ -362,7 +376,8 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 		return nil, refusal
 	}
 	var record installRecord
-	adopted, windowRefused, rootUnsent := false, false, false
+	adopted, windowRefused := false, false
+	var unsent unsentWrites
 	defer func() {
 		// A worker stopped from outside leaves everything for its
 		// replacement.
@@ -380,10 +395,13 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 			var refusal *custody.Refusal
 			err = k.undo(undo, work, plan, record, adopted || (armed && !errors.As(err, &refusal)), err)
 		}
+		if errors.Is(err, errNothingFetched) {
+			err = k.returnPower(ctx, work, plan, err)
+		}
 		// A failure after the worker changed the server says what it did.
-		err = appendCause(ctx, err, k.serverChanges(work, rootUnsent))
+		err = appendCause(ctx, err, k.serverChanges(work, unsent))
 	}()
-	record, adopted, err = k.record(ctx, work, plan)
+	record, adopted, err = k.record(ctx, work, plan, &unsent)
 	if err != nil {
 		return nil, err
 	}
@@ -411,7 +429,7 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 	// closes the window and changes nothing back: an enrolled root stays
 	// enrolled and a server powered off stays off.
 	if !closed && !armed {
-		if err := k.ready(ctx, work, &rootUnsent); err != nil {
+		if err := k.ready(ctx, work, &unsent.root); err != nil {
 			return nil, err
 		}
 	}
@@ -439,15 +457,17 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 	// The enrollment's record has served the evidence. It holds no secret,
 	// so one a failed delete leaves behind is harmless.
 	_ = work.Store().DeleteRecord(work.Device, installEnrollRecord, work.Key())
+	if note := k.firmwareNote(work); note != "" {
+		return site.Noted{Evidence: evidence, Message: note}, nil
+	}
 	return evidence, nil
 }
 
 // serverChanges says what the worker did to the server before the arm, for
 // the message of a failure: a step journaled done was done, and one
-// journaled but not done may have been. rootUnsent is an enrollment the
-// worker knows the BMC did not take. It is empty when the server was not
-// changed.
-func (k HTTPSInstall) serverChanges(work *site.Work, rootUnsent bool) string {
+// journaled but not done may have been. unsent are writes the worker knows
+// the BMC did not take. It is empty when the server was not changed.
+func (k HTTPSInstall) serverChanges(work *site.Work, unsent unsentWrites) string {
 	flow := k.as()
 	var did []string
 	note := func(step, done string) {
@@ -461,9 +481,10 @@ func (k HTTPSInstall) serverChanges(work *site.Work, rootUnsent bool) string {
 		}
 	}
 	note(flow.powerOff, "powered the server off")
-	if !rootUnsent {
+	if !unsent.root {
 		note(flow.enrollRoot, "enrolled the boot root")
 	}
+	did = append(did, k.firmwareChanges(work, unsent.setting)...)
 	if len(did) == 0 {
 		return ""
 	}
@@ -599,7 +620,7 @@ func restoredBootStep(next string, order []string) string {
 // an earlier site process, whose journal is gone, may have begun the
 // install: the run is unproven, and it reports the window adopted so the
 // undo closes it and clears a boot override that is still this install's.
-func (k HTTPSInstall) record(ctx context.Context, work *site.Work, plan installPlan) (installRecord, bool, error) {
+func (k HTTPSInstall) record(ctx context.Context, work *site.Work, plan installPlan, unsent *unsentWrites) (installRecord, bool, error) {
 	var record installRecord
 	step := func(record installRecord) site.Step {
 		return site.Step{Name: stepInstallRecord, Payload: record, Send: func(context.Context) error { return nil },
@@ -626,7 +647,7 @@ func (k HTTPSInstall) record(ctx context.Context, work *site.Work, plan installP
 		}
 		return record, true, &site.Cause{Message: "the boot endpoint already holds this operation's install window, so an earlier site process may have begun the install; power was left as it was and the outcome is unknown"}
 	}
-	if record, err = k.prepare(ctx, work, plan); err != nil {
+	if record, err = k.prepareRecord(ctx, work, plan, k.minFetch(), unsent); err != nil {
 		return record, false, err
 	}
 	return record, false, work.Step(ctx, step(record))
@@ -707,6 +728,8 @@ func (k HTTPSInstall) prepare(ctx context.Context, work *site.Work, plan install
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the system does not boot in UEFI mode")
 	case settings.URIState == redfish.URIAbsent:
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the system does not report HttpBootUri")
+	case settings.OverrideTarget == "BiosSetup":
+		return installRecord{}, refuse(ReasonUnsupportedTarget, "a BiosSetup boot override Fleet did not set is pending, continuous or with an HTTP boot URI; nothing was sent. Clear it before "+k.as().purpose)
 	case settings.OverrideEnabled != "Disabled" || (settings.OverrideTarget != "None" && settings.OverrideTarget != "") || !settings.CarriesNoURI():
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "another boot override or HTTP boot URI is pending")
 	case len(settings.AllowedTargets) > 0 && !slices.Contains(settings.AllowedTargets, "UefiHttp"):
@@ -877,10 +900,25 @@ func (k HTTPSInstall) awaitOff(ctx context.Context, work *site.Work, wait time.D
 // step is sent again after a crash: a resumed worker sends nothing to a
 // server that reads Off, and sends the resets again to one that does not.
 func (k HTTPSInstall) powerOff(ctx context.Context, work *site.Work) error {
+	return k.powerOffAs(ctx, work, k.as().powerOff)
+}
+
+// powerOffAs is powerOff journaled as the step name.
+func (k HTTPSInstall) powerOffAs(ctx context.Context, work *site.Work, name string) error {
+	return k.powerOffGuarded(ctx, work, name, nil)
+}
+
+// errPowerGuard is a power off powerOffGuarded did not send, because the
+// boot settings read just before it no longer met its guard.
+var errPowerGuard = errors.New("the boot settings no longer meet the power off's guard; it was not sent")
+
+// powerOffGuarded is powerOffAs that, when guard is set, reads the boot
+// settings just before the first reset and sends nothing unless they meet it.
+func (k HTTPSInstall) powerOffGuarded(ctx context.Context, work *site.Work, name string, guard func(redfish.BootSettings) bool) error {
 	connection, flow := conn(work), k.as()
 	graceful, force := contains(connection.System.ResetTypes, "GracefulShutdown"), contains(connection.System.ResetTypes, "ForceOff")
 	payload := powerOffPayload{SentAt: k.now().UTC(), Graceful: graceful, Force: force}
-	if _, begun, err := journalEntry(work, flow.powerOff); err != nil {
+	if _, begun, err := journalEntry(work, name); err != nil {
 		return err
 	} else if !begun {
 		power, err := connection.Observe(ctx)
@@ -896,10 +934,19 @@ func (k HTTPSInstall) powerOff(ctx context.Context, work *site.Work) error {
 		}
 		payload.Before = power.State
 	}
-	err := work.Step(ctx, site.Step{Name: flow.powerOff, Payload: payload, Idempotent: true,
+	err := work.Step(ctx, site.Step{Name: name, Payload: payload, Idempotent: true,
 		Send: func(ctx context.Context) error {
 			if off, err := k.awaitOff(ctx, work, 0); off || errors.Is(err, redfish.ErrIdentity) {
 				return err
+			}
+			if guard != nil {
+				settings, err := connection.BMC.BootSettings(ctx, connection.System)
+				if err != nil {
+					return err
+				}
+				if !guard(settings) {
+					return errPowerGuard
+				}
 			}
 			if graceful {
 				// Only a 4xx, or a reset type the BMC stopped offering,
@@ -930,6 +977,9 @@ func (k HTTPSInstall) powerOff(ctx context.Context, work *site.Work) error {
 			}
 			return err
 		}})
+	if errors.Is(err, errPowerGuard) {
+		return err
+	}
 	if err != nil {
 		return &site.Cause{Message: "the server was powered on and the worker could not show it powered off; it may be shutting down or off", Err: err}
 	}
@@ -1364,7 +1414,7 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 				if status.Served.Config {
 					return &site.Cause{Message: "the fetch window ended with no installer running: its config was consumed, and a failed transfer or a dead installer never used it"}
 				}
-				return &site.Cause{Message: "the fetch window ended with no installer running: its config was not received; firmware may have refused the loader"}
+				return &site.Cause{Message: "the fetch window ended with no installer running: " + k.nothingFetched(ctx, work, status), Err: errNothingFetched}
 			}
 		}
 		if read && powerErr == nil {
@@ -1386,6 +1436,70 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 			return err
 		}
 	}
+}
+
+// errNothingFetched marks a fetch window that ended before the installer
+// fetched its config: no installer that could write the disk ran.
+var errNothingFetched = errors.New("the fetch window ended before the installer fetched its config")
+
+// nothingFetched says what is known of a boot that fetched no config: how
+// far the endpoint served it and whether firmware took the BMC's one-time
+// override. The endpoint records requests, not TLS handshakes, so a refused
+// handshake and no connection at all read the same.
+func (k HTTPSInstall) nothingFetched(ctx context.Context, work *site.Work, status httpsboot.WindowStatus) string {
+	if status.Served.Loader {
+		return "firmware fetched the loader over HTTPS, and nothing fetched the installer's config"
+	}
+	connection := conn(work)
+	settings, err := connection.BMC.BootSettings(ctx, connection.System)
+	switch {
+	case err != nil:
+		return "its config was not received, and no request for the loader reached the boot endpoint; firmware may have refused the loader"
+	case settings.OverrideEnabled == "Once":
+		return "no request for the loader reached the boot endpoint, and the BMC still holds the one-time HTTP boot override, so firmware never took it. " +
+			"The firmware may have no UEFI HTTP boot option for the boot NIC, as when HTTP boot is off in its BIOS settings, and booted another device"
+	}
+	return "firmware took the one-time HTTP boot override, and no request for the loader reached the boot endpoint: firmware may have refused the endpoint's certificate or could not reach it"
+}
+
+// returnPower powers off a server the install found off and powered on,
+// when the fetch window ended before the installer fetched its config. No
+// installer ran, so nothing the install started is writing the disk, and
+// the server would otherwise be left running whatever firmware booted
+// instead, such as the old OS. A server the install found on, which the
+// worker powered off itself, is left as firmware left it. It is a
+// journaled step, so a superseded worker sends nothing.
+func (k HTTPSInstall) returnPower(ctx context.Context, work *site.Work, plan installPlan, cause error) error {
+	flow := k.as()
+	if flow.powerReturn == "" || !work.Journaled(flow.powerOn) {
+		return cause
+	}
+	if _, begun, _ := journalEntry(work, flow.powerOff); begun {
+		return appendCause(ctx, cause, "the server was on before the install, so its power was left as firmware left it")
+	}
+	if superseded(work) {
+		return appendCause(ctx, cause, "a newer operation holds the Device, so the server's power was left as it is")
+	}
+	off, cancel := context.WithTimeout(context.WithoutCancel(ctx), k.shutdownWait()+powerOffObserve+5*site.BMCRequestTimeout)
+	defer cancel()
+	status, found, err := k.Endpoint.Window(off, plan.key)
+	switch {
+	case err != nil || !found:
+		return appendCause(ctx, cause, "the install window could not be read again to show nothing fetched the installer's config, so the server's power was left as it is")
+	case status.Served.Config || status.Installer.State != "":
+		return appendCause(ctx, cause, "the installer's config was fetched or the installer reported as the window ended, so the server's power was left as it is")
+	}
+	if err := k.powerOffAs(off, work, flow.powerReturn); err != nil {
+		return appendCause(ctx, cause, "the server was off before the install, and it could not be shown powered off again; it may still be running")
+	}
+	return appendCause(ctx, cause, "the server was shown powered off, as it was before the install")
+}
+
+// superseded reports whether a newer operation holds the Device. A fence
+// that cannot be read counts as superseded, so the BMC is sent nothing.
+func superseded(work *site.Work) bool {
+	current, err := work.Store().Current(work.Device)
+	return err != nil || current > work.Fence
 }
 
 func installerCode(code string) string {
@@ -1564,8 +1678,10 @@ func (k HTTPSInstall) closeStep(plan installPlan) site.Step {
 
 // undo closes the window and, when clearBoot is set because the arm may have
 // applied, sends the restore again unless it is done, which clears a boot
-// override that is still this install's. It never changes power and never writes over settings someone else changed.
-// It returns cause, saying so when the override or the window could not be
+// override that is still this install's. It never changes power and never
+// writes over settings someone else changed; Run returns the power of a
+// server the install powered on and nothing fetched from, after undo. It
+// returns cause, saying so when the override or the window could not be
 // shown cleared and closed.
 func (k HTTPSInstall) undo(ctx context.Context, work *site.Work, plan installPlan, record installRecord, clearBoot bool, cause error) error {
 	var unproven []string

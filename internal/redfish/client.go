@@ -179,8 +179,19 @@ func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp.Body = &bounded{ReadCloser: resp.Body, left: maxBody}
+	limit := int64(maxBody)
+	if larger, ok := r.Context().Value(bodyLimit{}).(int64); ok && larger > limit {
+		limit = larger
+	}
+	resp.Body = &bounded{ReadCloser: resp.Body, left: limit}
 	return resp, nil
+}
+
+// bodyLimit raises the response bound for the requests of one context.
+type bodyLimit struct{}
+
+func withBodyLimit(ctx context.Context, limit int64) context.Context {
+	return context.WithValue(ctx, bodyLimit{}, limit)
 }
 
 type bounded struct {

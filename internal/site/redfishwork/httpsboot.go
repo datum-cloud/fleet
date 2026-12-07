@@ -198,6 +198,23 @@ func (k Commissioning) prepareHTTPSBoot(ctx context.Context, work *site.Work, ev
 	if len(macs) == 0 {
 		return diagRecord{}, refuse(ReasonUnsupportedTarget, "the server reports no NIC MAC addresses")
 	}
+	// The diagnostic changes no firmware setting: it reads whether firmware
+	// can HTTP boot and refuses when it cannot. An HTTPS install or burn-in
+	// prepares the firmware.
+	options, err := connection.BMC.BootOptions(ctx, connection.System)
+	switch {
+	case errors.Is(err, redfish.ErrUnsupported):
+	case err != nil:
+		return diagRecord{}, fmt.Errorf("the boot options could not be read: %w", err)
+	case redfish.DevicePathsReported(options) && !redfish.HTTPBootOption(options, macs):
+		return diagRecord{}, refuse(ReasonUnsupportedTarget, "the firmware lists no UEFI HTTP boot over IPv4 for the server's NICs, so HTTP boot is off in its BIOS settings; "+
+			"the diagnostic changes no firmware setting, and an HTTPS install or burn-in turns it on")
+	}
+	if incomplete, err := connection.BMC.BootCertificatesIncomplete(ctx, connection.System); err != nil {
+		return diagRecord{}, fmt.Errorf("the firmware boot certificates could not be read: %w", err)
+	} else if incomplete {
+		return diagRecord{}, refuse(ReasonUnsupportedTarget, "the BMC reports a boot certificate the firmware has not taken yet (CertificateDataIncomplete), which it takes at its next power-on self test")
+	}
 	secureBoot, err := connection.BMC.SecureBoot(ctx, connection.System)
 	if err != nil {
 		return diagRecord{}, fmt.Errorf("the Secure Boot state could not be read: %w", err)

@@ -468,6 +468,16 @@ The smallest safe option was taken each time.
     proof a copy of the operation whose snapshot, admission time and
     deadline come from custody's active operation and whose finish time is
     the moment it accepts the result.
+20. **The worker prepares the firmware before the window, within the same
+    deadline.** When the firmware lists no UEFI HTTP boot option for the boot
+    NIC, the worker turns on the one BIOS setting the attribute registry
+    describes as IPv4 HTTP boot support, runs one power-on self test into
+    firmware setup to apply it, and leaves it on. It needs no API change:
+    the `Succeeded` or `Failed` message names the setting and its old and new
+    value, and the evidence's step list is unchanged. That can take about
+    20 minutes at its bound, and the worker refuses an install whose
+    deadline does not leave it plus the 10-minute fetch minimum, so the
+    60-minute deadline stays.
 
 ## Existing site workers
 
