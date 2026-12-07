@@ -4,9 +4,10 @@
 // writing and verifying memory for the configured time, posts one verdict
 // and powers the server off.
 //
-// It stores nothing and opens no block device: it reads four files under
-// /proc and /sys, and everything else it touches is anonymous memory and
-// the boot endpoint. A run that cannot finish honestly posts no verdict, so
+// It stores nothing and opens no block device: it reads four files and
+// lists one directory under /proc and /sys, and everything else it touches
+// is anonymous memory and the boot endpoint. It refuses to run when the
+// kernel lists any block device at all. A run that cannot finish honestly posts no verdict, so
 // its outcome stays unknown rather than failed or passed.
 package burnin
 
@@ -32,6 +33,7 @@ import (
 // failed verdict.
 const (
 	CodeTrustMismatch = "trust-root-mismatch"
+	CodeDiskVisible   = "disk-visible"
 	CodeSystemUUID    = "system-uuid-unreadable"
 	CodeWrongServer   = "wrong-server"
 	CodeCPUAffinity   = "cpu-affinity"
@@ -240,6 +242,10 @@ func (r *Runner) prepare(config httpsboot.BurnInConfig) (uuid string, cpus []int
 	if err := sameRoot(r.BootRoot, config.TrustPEM); err != nil {
 		return "", nil, nil, release, refuse(CodeTrustMismatch, err)
 	}
+	if err := noBlockDevice(r.Sys); err != nil {
+		return "", nil, nil, release, refuse(CodeDiskVisible, err)
+	}
+	r.logf("the kernel lists no block device")
 	if uuid, err = systemUUID(r.Sys); err != nil {
 		return "", nil, nil, release, refuse(CodeSystemUUID, err)
 	}
@@ -375,6 +381,28 @@ func readTrimmed(sys fs.FS, name string) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(string(data)), nil
+}
+
+// noBlockDevice fails when /sys/block has any entry. Every entry counts,
+// loop, ram, zram, dm, md and nbd devices included: the image ships none of
+// their drivers, so one that appears means the image is not what was built.
+// A kernel with loop or brd built in lists loop0 or ram0 at boot and is
+// refused on every run. A kernel with no block layer has no /sys/block.
+func noBlockDevice(sys fs.FS) error {
+	entries, err := fs.ReadDir(sys, "sys/block")
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case len(entries) == 0:
+		return nil
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return fmt.Errorf("the kernel lists block devices: %s", strings.Join(names, " "))
 }
 
 // systemUUID reads DMI's product UUID in lowercase.

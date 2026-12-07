@@ -1,10 +1,11 @@
 #!/bin/busybox sh
-# The burn-in image's /init. It loads drivers, proves the kernel lists no
-# disk, brings up only the NIC whose permanent MAC the boot script named,
-# with DHCP, keeps the lease renewed, and runs fleet-burnin. fleet-burnin
-# powers the server off when its run ends, whatever the outcome. If it
-# cannot start, or ends without powering off, this powers the server off:
-# the server never stays up on this image after its window is gone.
+# The burn-in image's /init. It loads drivers, brings up only the NIC whose
+# permanent MAC the boot script named, with DHCP, keeps the lease renewed,
+# and runs fleet-burnin. fleet-burnin refuses the run and tells the endpoint
+# if the kernel lists a block device, and powers the server off when its run
+# ends, whatever the outcome. If it cannot start, which leaves nothing to
+# tell the endpoint with, or ends without powering off, this powers the
+# server off after a wait short enough to read the console by.
 # Tracing stays off: the console must never carry the report token.
 export PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
 /bin/busybox mkdir -p /dev /proc /sys /run /tmp
@@ -15,8 +16,9 @@ export PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
 exec </dev/console >/dev/console 2>&1
 
 bb=/bin/busybox
-# The endpoint keeps no window open longer than this.
-window=3600
+# How long a failure that kept fleet-burnin from starting stays on the
+# console before the power-off.
+window=300
 
 # off powers the server off after WAIT seconds, leaving the reason on the
 # console until then.
@@ -41,9 +43,6 @@ for pass in 1 2 3; do
   $bb xargs -r modprobe -abq < /run/modaliases || echo "fleet-burnin: some drivers failed to load (pass $pass)"
   $bb sleep 1
 done
-disks=$($bb ls /sys/block 2>/dev/null | $bb tr '\n' ' ')
-[ -z "$disks" ] || off "$window" "the image must see no disk, but the kernel lists: $disks"
-echo "fleet-burnin: the kernel lists no block device"
 
 mac=$(fleet-burnin boot-mac) || off "$window" "the command line names no boot MAC"
 iface=

@@ -438,6 +438,8 @@ func lifetime(request OpenRequest, now time.Time) error {
 		return errors.New("the window's fetch is longer than the install fetch window")
 	case request.ReportExpires.After(now.Add(MaxReportWindow + WindowClockSkew)):
 		return errors.New("the window's report is longer than a staff installation")
+	case request.BurnIn != nil && request.ReportExpires.Before(now.Add(request.BurnIn.Duration()+BurnInWindowMargin)):
+		return errors.New("the window's report ends before the burn-in could deliver its verdict")
 	}
 	return nil
 }
@@ -901,6 +903,9 @@ func (i *installs) report(w http.ResponseWriter, r *http.Request, from netip.Add
 	case !found.reportOpen(now):
 		outcome, code = ReportRejectedWindow, http.StatusForbidden
 		reject()
+	case found.kind == WindowKindBurnIn && found.burnIn.State == InstallerFailed:
+		outcome, code = ReportDuplicate, http.StatusConflict
+		found.duplicates++
 	case repeats:
 		outcome = ReportRepeated
 	case found.reported():

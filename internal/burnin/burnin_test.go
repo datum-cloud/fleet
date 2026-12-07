@@ -344,7 +344,20 @@ func (h *harness) start() <-chan error {
 func (h *harness) run() error {
 	out := h.start()
 	go h.clock.run(h.done, 20*time.Millisecond)
-	return <-out
+	return h.ended(out)
+}
+
+// ended is the workload's result. A workload that has not ended within
+// thirty seconds of real time fails the test instead of hanging the package.
+func (h *harness) ended(out <-chan error) error {
+	h.t.Helper()
+	select {
+	case err := <-out:
+		return err
+	case <-time.After(30 * time.Second):
+		h.t.Fatal("the workload did not end")
+		return nil
+	}
 }
 
 func (h *harness) posted() []posted {
@@ -440,7 +453,7 @@ func TestRunPassesAndPowersOff(t *testing.T) {
 		t.Fatalf("reports: %+v", reports)
 	}
 	status := h.status()
-	verdict, err := status.VerifyBurnIn(httpsboot.BurnInExpectation{SystemUUID: testUUID, Duration: time.Minute})
+	verdict, err := status.VerifyBurnIn(httpsboot.BurnInExpectation{SystemUUID: testUUID, Duration: time.Minute, MinCPUs: 2, MinTestedBytes: 4 << 20})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -450,7 +463,7 @@ func TestRunPassesAndPowersOff(t *testing.T) {
 	if h.machine.powerOffs() != 1 || h.machine.allocated != 4<<20 || !slices.Equal(slices.Sorted(slices.Values(h.machine.pinned)), []int{0, 1}) {
 		t.Fatalf("power-offs %d, allocated %d, pinned %v", h.machine.powerOffs(), h.machine.allocated, h.machine.pinned)
 	}
-	allowed := []string{"proc/meminfo", "sys/class/dmi/id/product_uuid", "sys/devices/system/cpu/online"}
+	allowed := []string{"proc/meminfo", "sys/block", "sys/class/dmi/id/product_uuid", "sys/devices/system/cpu/online"}
 	for _, name := range h.sys.opened {
 		if !slices.Contains(allowed, name) {
 			t.Errorf("the workload opened %s", name)
@@ -468,7 +481,7 @@ func TestCorruptedMemoryFails(t *testing.T) {
 	if err := h.run(); err != nil {
 		t.Fatal(err)
 	}
-	verdict, err := h.status().VerifyBurnIn(httpsboot.BurnInExpectation{SystemUUID: testUUID})
+	verdict, err := h.status().VerifyBurnIn(httpsboot.BurnInExpectation{SystemUUID: testUUID, Duration: time.Minute, MinCPUs: 2, MinTestedBytes: 4 << 20})
 	if err != nil || verdict.Result != httpsboot.BurnInFailed || verdict.Code != CodeMemoryMismatch || verdict.Passes != 0 {
 		t.Fatalf("verdict: %+v, %v", verdict, err)
 	}
@@ -483,6 +496,9 @@ func TestRefusalsPostFailedAndNoVerdict(t *testing.T) {
 			h.sys.FS.(fstest.MapFS)["sys/class/dmi/id/product_uuid"] = &fstest.MapFile{Data: []byte("00000000-0000-0000-0000-000000000001\n")}
 		},
 		CodeSystemUUID: func(h *harness) { delete(h.sys.FS.(fstest.MapFS), "sys/class/dmi/id/product_uuid") },
+		CodeDiskVisible: func(h *harness) {
+			h.sys.FS.(fstest.MapFS)["sys/block/nvme0n1/size"] = &fstest.MapFile{Data: []byte("1\n")}
+		},
 		CodeCPUAffinity: func(h *harness) {
 			h.machine.affinity = []int{0}
 		},
@@ -543,7 +559,7 @@ func TestAClosedWindowStopsTheRunAtItsNextHeartbeat(t *testing.T) {
 		t.Fatalf("close: %d", closed.Code)
 	}
 	h.clock.step(h.done)
-	if err := <-out; !errors.Is(err, ErrWindowGone) {
+	if err := h.ended(out); !errors.Is(err, ErrWindowGone) {
 		t.Fatalf("run: %v", err)
 	}
 	if len(h.reports()) != 0 || h.machine.powerOffs() != 1 || h.clock.Now().Sub(newClock().Now()) != httpsboot.BurnInHeartbeatInterval {
@@ -560,7 +576,7 @@ func TestAConflictStopsTheRunAtItsNextHeartbeat(t *testing.T) {
 		h.answer = func(string, []byte) int { return code }
 		h.mu.Unlock()
 		h.clock.step(h.done)
-		if err := <-out; !errors.Is(err, ErrWindowGone) || len(h.reports()) != 0 || h.machine.powerOffs() != 1 {
+		if err := h.ended(out); !errors.Is(err, ErrWindowGone) || len(h.reports()) != 0 || h.machine.powerOffs() != 1 {
 			t.Fatalf("%d: %v, reports %v, power-offs %d", code, err, h.reports(), h.machine.powerOffs())
 		}
 	}
@@ -579,7 +595,7 @@ func TestAnUnansweredHeartbeatDoesNotStopTheRun(t *testing.T) {
 	if err := h.run(); err != nil {
 		t.Fatal(err)
 	}
-	if verdict, err := h.status().VerifyBurnIn(httpsboot.BurnInExpectation{SystemUUID: testUUID, Duration: 2 * time.Minute}); err != nil || verdict.Result != httpsboot.BurnInPassed {
+	if verdict, err := h.status().VerifyBurnIn(httpsboot.BurnInExpectation{SystemUUID: testUUID, Duration: 2 * time.Minute, MinCPUs: 2, MinTestedBytes: 4 << 20}); err != nil || verdict.Result != httpsboot.BurnInPassed {
 		t.Fatalf("verdict: %+v, %v", verdict, err)
 	}
 }
@@ -641,11 +657,11 @@ func TestTheWorkloadRunsForItsDurationOnItsOwnClock(t *testing.T) {
 		}
 	}
 	h.clock.step(h.done)
-	if err := <-out; err != nil {
+	if err := h.ended(out); err != nil {
 		t.Fatal(err)
 	}
 	status := h.status()
-	if _, err := status.VerifyBurnIn(httpsboot.BurnInExpectation{SystemUUID: testUUID, Duration: 3 * time.Minute}); err != nil {
+	if _, err := status.VerifyBurnIn(httpsboot.BurnInExpectation{SystemUUID: testUUID, Duration: 3 * time.Minute, MinCPUs: 2, MinTestedBytes: 4 << 20}); err != nil {
 		t.Fatal(err)
 	}
 	if elapsed := status.BurnIn.ReportReceivedAt.Sub(*status.BurnIn.RunStartedAt); elapsed != 3*time.Minute || !status.BurnIn.RunStartedAt.Equal(began) {
@@ -659,7 +675,7 @@ func TestAHungRunPowersOffAtItsSelfDeadline(t *testing.T) {
 	out := h.start()
 	h.waitFor("running", h.running)
 	go h.clock.run(h.done, time.Millisecond)
-	if err := <-out; !errors.Is(err, ErrSelfDeadline) {
+	if err := h.ended(out); !errors.Is(err, ErrSelfDeadline) {
 		t.Fatalf("run: %v", err)
 	}
 	if elapsed := h.clock.Now().Sub(newClock().Now()); elapsed != time.Minute+httpsboot.BurnInSelfDeadlineMargin || len(h.reports()) != 0 || h.machine.powerOffs() != 1 {
@@ -722,6 +738,40 @@ func TestARefusedVerdictIsFinal(t *testing.T) {
 	h.mu.Unlock()
 	if err := h.run(); err == nil || len(h.reports()) != 1 || h.machine.powerOffs() != 1 {
 		t.Fatalf("run: %v, reports %v", err, h.reports())
+	}
+}
+
+func TestAnyBlockDeviceRefusesTheRun(t *testing.T) {
+	for _, name := range []string{"nvme0n1", "sda", "vda", "loop0", "ram0", "zram0", "dm-0", "md0", "nbd0", "sr0"} {
+		err := noBlockDevice(fstest.MapFS{"sys/block/" + name + "/size": {Data: []byte("0\n")}})
+		if err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, sys := range map[string]fstest.MapFS{
+		"no block layer":   {"sys/class/dmi/id/product_uuid": {}},
+		"an empty listing": {"sys/block": {Mode: fs.ModeDir}},
+	} {
+		if err := noBlockDevice(sys); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := noBlockDevice(fstest.MapFS{"sys/block": {Data: []byte("not a directory")}}); err == nil {
+		t.Error("an unreadable listing passed")
+	}
+}
+
+func TestClientErrorsCarryNoURL(t *testing.T) {
+	h := newHarness(t, 60)
+	h.runner.Dial = func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("unreachable") }
+	var console bytes.Buffer
+	h.runner.Log = &console
+	err := h.run()
+	if err == nil || !strings.Contains(err.Error(), "unreachable") {
+		t.Fatalf("run: %v", err)
+	}
+	if text := console.String() + err.Error(); strings.Contains(text, httpsboot.WindowPrefix) || strings.Contains(text, "https://") {
+		t.Fatalf("the console names the config URL: %s", text)
 	}
 }
 

@@ -1,17 +1,28 @@
 #!/usr/bin/env bash
-# Fail unless the burn-in initrd INITRD (burnin.cpio.gz) can make no disk
-# appear and holds no tool that writes one: no storage or filesystem module
-# in its module tree, none named in modules.dep, none built into its kernel,
-# and no fleet-install, efibootmgr or gdisk. It also fails when the archive
-# does not look like the burn-in image at all, so an unreadable or empty
-# listing never passes. MIN_MODULES is the fewest modules a real image
-# holds; the self-test lowers it.
+# Fail when the burn-in initrd INITRD (burnin.cpio.gz) holds a storage
+# driver or a disk tool this script knows. It is a deny-list, not a proof:
+# - no module under kernel/fs or the storage driver directories in $drivers,
+#   and none with a name in $names anywhere in the module tree;
+# - none of those named in modules.dep, and no storage driver named in
+#   modules.builtin, which lists only what the kernel's configuration could
+#   have built as a module;
+# - no fleet-install, efibootmgr or GPT tool anywhere, and none of the
+#   partitioning, filesystem, swap, loop and discard tools in $tools in a
+#   bin or sbin directory.
+# What keeps the booted image off a disk is that no storage driver loads,
+# so no block device exists; fleet-burnin refuses to run if one does.
+# busybox applets and general tools such as dd stay in the image and have
+# no device to act on. The script also fails when the archive does not look
+# like the burn-in image at all, so an unreadable or empty listing never
+# passes. MIN_MODULES is the fewest modules a real image holds; the
+# self-test lowers it.
 set -euo pipefail
 initrd=${1:?usage: check-no-storage INITRD}
 min=${MIN_MODULES:-500}
 fail() { echo "FAIL: $*" >&2; exit 1; }
 drivers='drivers/(nvme|ata|scsi|md|block|usb/storage|mmc|memstick|mtd|nvdimm|cdrom|message|target|ufs|firewire)'
 names='nvme|nvme[-_]core|ahci|libata|scsi_mod|sd_mod|sr_mod|md[-_]mod|dm[-_]mod|virtio_blk|virtio_scsi|loop|brd|nbd|zram|usb[-_]storage|uas|mmc_block|nd_pmem|mtdblock'
+tools='wipefs|blkdiscard|blkzone|blockdev|mkswap|swapon|swapoff|swaplabel|losetup|fstrim|fsfreeze|fdisk|sfdisk|cfdisk|partx|addpart|delpart|resizepart|parted|mkfs(\.[a-z0-9]+)?|fsck(\.[a-z0-9]+)?|mke2fs|mklost\+found|tune2fs|resize2fs|debugfs|dumpe2fs|e2[a-z0-9_]+|e4crypt|e4defrag|badblocks|zramctl|shred|isosize'
 list=$(gzip -dc "$initrd" 2>/dev/null | cpio -it 2>/dev/null) || fail "$initrd is not a gzipped cpio archive"
 modules=$(grep -c '\.ko$' <<<"$list" || true)
 [ "$modules" -ge "$min" ] || fail "$initrd lists $modules kernel modules, fewer than $min: not the burn-in image"
@@ -23,8 +34,8 @@ builtin=$(grep -E '^(usr/)?lib/modules/[^/]+/modules\.builtin$' <<<"$list" || tr
 [ "$(grep -c . <<<"$dep")" = 1 ] && [ "$(grep -c . <<<"$builtin")" = 1 ] || fail "$initrd does not hold exactly one modules.dep and one modules.builtin"
 found=$(grep -E "/kernel/(fs|$drivers)(/|\$)|/($names)\.ko\$" <<<"$list" || true)
 [ -z "$found" ] || fail "$initrd holds storage modules: $(head -n 5 <<<"$found" | tr '\n' ' ')"
-tools=$(grep -E '(^|/)(fleet-install|efibootmgr|gdisk|sgdisk|cgdisk|fixparts)$' <<<"$list" || true)
-[ -z "$tools" ] || fail "$initrd holds disk tools: $(tr '\n' ' ' <<<"$tools")"
+held=$(grep -E "(^|/)(fleet-install|efibootmgr|gdisk|sgdisk|cgdisk|fixparts)\$|^(usr/(local/)?)?s?bin/($tools)\$" <<<"$list" || true)
+[ -z "$held" ] || fail "$initrd holds disk tools: $(head -n 8 <<<"$held" | tr '\n' ' ')"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 gzip -dc "$initrd" | (cd "$work" && cpio -id --quiet "$dep" "$builtin" 2>/dev/null) || fail "$initrd's module indexes do not extract"
@@ -37,4 +48,4 @@ for index in "$dep" "$builtin"; do
   named=$(grep -E "(^|[ :])kernel/($dirs)/|/($names)\.ko" "$work/$index" || true)
   [ -z "$named" ] || fail "$initrd's $index names storage modules: $(head -n 5 <<<"$named" | tr '\n' ' ')"
 done
-echo "OK: $initrd holds $modules modules, none for storage, and no disk tool"
+echo "OK: $initrd holds $modules modules, no storage driver and no listed disk tool"

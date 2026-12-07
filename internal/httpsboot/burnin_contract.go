@@ -60,6 +60,11 @@ const (
 	// BurnInSelfDeadlineMargin is how long after its duration the image
 	// powers the server off whatever state it is in.
 	BurnInSelfDeadlineMargin = 15 * time.Minute
+	// BurnInWindowMargin is what a burn-in window's report must stay open
+	// for beyond the workload's duration, counted from the open: five
+	// minutes to boot the image and BurnInReportRetryLimit to deliver the
+	// verdict. The endpoint refuses a window that leaves less.
+	BurnInWindowMargin = 5*time.Minute + BurnInReportRetryLimit
 )
 
 // BurnInRunning is the status the image posts when the workload starts and
@@ -162,10 +167,35 @@ type BurnInStatus struct {
 	From             string         `json:"from,omitempty"`
 }
 
-// BurnInExpectation is what a burn-in's verdict must say.
+// BurnInExpectation is what a burn-in's verdict must say. Every field is
+// required: an expectation that leaves one out is refused, since a zero
+// would switch its check off.
 type BurnInExpectation struct {
+	// SystemUUID is the admitted server's, in either case.
 	SystemUUID string
-	Duration   time.Duration
+	// Duration is the workload's, MinBurnInSeconds to MaxBurnInSeconds.
+	Duration time.Duration
+	// MinCPUs and MinTestedBytes are the fewest CPUs and bytes a pass may
+	// report. The workload runs on every online CPU and tests about half
+	// of available memory, so the worker derives both from what it knows
+	// of the server. A failed verdict is not held to them.
+	MinCPUs        int
+	MinTestedBytes int64
+}
+
+// Validate checks that the expectation switches no check off.
+func (e BurnInExpectation) Validate() error {
+	switch {
+	case !systemUUID.MatchString(strings.ToLower(e.SystemUUID)):
+		return errors.New("httpsboot: the expected system UUID is not a UUID")
+	case e.Duration < MinBurnInSeconds*time.Second || e.Duration > MaxBurnInSeconds*time.Second:
+		return fmt.Errorf("httpsboot: the expected duration is not %d to %d seconds", MinBurnInSeconds, MaxBurnInSeconds)
+	case e.MinCPUs < 1 || e.MinCPUs > MaxBurnInCPUs:
+		return fmt.Errorf("httpsboot: the expected CPU floor is not 1 to %d", MaxBurnInCPUs)
+	case e.MinTestedBytes < BurnInBlockBytes:
+		return fmt.Errorf("httpsboot: the expected memory floor is under %d bytes", BurnInBlockBytes)
+	}
+	return nil
 }
 
 func (r OpenRequest) kind() string {
@@ -342,16 +372,24 @@ func (r BurnInReport) Verdict() BurnInVerdict {
 // VerifyBurnIn is the worker's check that the window holds the one verdict
 // the burn-in expects and the endpoint's own evidence for it: one report,
 // from the source the window is pinned to, for the admitted server, arriving
-// no sooner after the first running than the workload lasts. It returns the
-// verdict, passed or failed, only then. An error means the outcome is
-// unknown, never that the burn-in failed. The worker still checks that
-// Instance is the one the window was opened on and that LastStatusAt is
-// fresh against its own deadline.
+// no sooner after the first running than the workload lasts, and for a pass
+// covering at least the expected CPUs and memory. It returns the verdict,
+// passed or failed, only then. A window whose state is failed is a failed
+// outcome whatever else it holds: the verdict returned is failed with the
+// status's code and nothing else. An error means the outcome is unknown,
+// never that the burn-in failed. The worker still checks that Instance is
+// the one the window was opened on and that LastStatusAt is fresh against
+// its own deadline.
 func (s WindowStatus) VerifyBurnIn(want BurnInExpectation) (BurnInVerdict, error) {
 	burnIn := s.BurnIn
+	if err := want.Validate(); err != nil {
+		return BurnInVerdict{}, err
+	}
 	switch {
 	case s.Kind != WindowKindBurnIn || burnIn == nil:
 		return BurnInVerdict{}, errors.New("httpsboot: the window is not a burn-in window")
+	case burnIn.State == InstallerFailed:
+		return BurnInVerdict{Result: BurnInFailed, Code: burnIn.Code}, nil
 	case burnIn.Report == nil || burnIn.ReportReceivedAt == nil:
 		return BurnInVerdict{}, errors.New("httpsboot: the window holds no burn-in verdict")
 	case s.Duplicates != 0:
@@ -364,6 +402,10 @@ func (s WindowStatus) VerifyBurnIn(want BurnInExpectation) (BurnInVerdict, error
 		return BurnInVerdict{}, errors.New("httpsboot: the verdict arrived before the workload was seen running")
 	case burnIn.ReportReceivedAt.Sub(*burnIn.RunStartedAt) < want.Duration:
 		return BurnInVerdict{}, errors.New("httpsboot: the verdict arrived sooner than the workload lasts")
+	case burnIn.Report.Result == BurnInPassed && burnIn.Report.CPUs < want.MinCPUs:
+		return BurnInVerdict{}, fmt.Errorf("httpsboot: the pass covers %d CPUs, fewer than %d", burnIn.Report.CPUs, want.MinCPUs)
+	case burnIn.Report.Result == BurnInPassed && burnIn.Report.TestedBytes < want.MinTestedBytes:
+		return BurnInVerdict{}, fmt.Errorf("httpsboot: the pass covers %d bytes, fewer than %d", burnIn.Report.TestedBytes, want.MinTestedBytes)
 	}
 	return *burnIn.Report, nil
 }

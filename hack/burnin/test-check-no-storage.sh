@@ -19,6 +19,8 @@ tree() {
   : > "$root/init"
   : > "$root/usr/local/sbin/fleet-burnin"
   : > "$root/etc/fleet-burnin/boot-root.pem"
+  mkdir -p "$root/usr/share/bash-completion/completions" && : > "$root/usr/share/bash-completion/completions/wipefs"
+  : > "$root/usr/bin/dd"
 }
 pack() { (cd "$work/$1" && find . -mindepth 1 | sed 's|^\./||' | sort | cpio --quiet -o -H newc | gzip -n > "$work/$1.cpio.gz"); }
 refused() {
@@ -50,6 +52,14 @@ refused builtin 'modules.builtin names storage modules'
 tree gdisk
 mkdir -p "$work/gdisk/usr/sbin" && : > "$work/gdisk/usr/sbin/gdisk"
 refused gdisk 'holds disk tools'
+for tool in wipefs blkdiscard mkswap swapon losetup fstrim fdisk sfdisk mkfs.ext4 mke2fs e2fsck fsck blockdev; do
+  tree "tool-$tool"
+  mkdir -p "$work/tool-$tool/usr/sbin" && : > "$work/tool-$tool/usr/sbin/$tool"
+  refused "tool-$tool" 'holds disk tools'
+done
+tree bin
+mkdir -p "$work/bin/bin" && : > "$work/bin/bin/wipefs"
+refused bin 'holds disk tools'
 tree installer
 : > "$work/installer/usr/local/sbin/fleet-install"
 refused installer 'holds disk tools'
