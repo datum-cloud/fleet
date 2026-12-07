@@ -65,13 +65,16 @@ jobs:
   # from the image by its digest. They go into the site image below, so a
   # site expects exactly the loader, installer and burn-in image its own
   # publish run built, and into the bundle, which pins the boot image by the
-  # digest they were read from. A run that publishes no boot image yields
-  # empty values: its site image carries no digests and takes them from the
-  # site's settings, and the bundle's boot endpoint path falls back to the
-  # bundle's own tag, which names no published boot image.
+  # digest they were read from. A branch push with the boot root committed
+  # must publish a boot image, so this job fails when it has no tag to
+  # read, and it does not run when the root or address check failed: in
+  # both cases neither the site image nor the bundle is published. A
+  # release or tag push publishes no boot image and yields empty values:
+  # its site image carries no digests, and the bundle's boot endpoint path
+  # falls back to the bundle's own tag, which names no published boot image.
   boot-https-digests:
-    needs: publish-boot-https-image
-    if: ${{ !cancelled() && needs.publish-boot-https-image.result != 'failure' }}
+    needs: [boot-https-root, publish-boot-https-image]
+    if: ${{ !cancelled() && needs.boot-https-root.result == 'success' && needs.publish-boot-https-image.result != 'failure' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -91,10 +94,13 @@ jobs:
       - id: digests
         env:
           BOOT_IMAGE_TAG: ${{ needs.publish-boot-https-image.outputs.tag }}
+          BOOT_IMAGE_REQUIRED: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && needs.boot-https-root.outputs.present == 'true' }}
         run: ./hack/boot-https/published-digests ghcr.io/datum-cloud/fleet-boot-https "$BOOT_IMAGE_TAG" >> "$GITHUB_OUTPUT"
 
   # The condition replaces the default one, which would skip this job when
-  # the boot image job above it was skipped.
+  # the boot image job above it was skipped. It still requires the digests
+  # job, so a run that should have had digests and has none publishes no
+  # site image.
   publish-site-runtime-image:
     needs: boot-https-digests
     if: ${{ !cancelled() && needs.boot-https-digests.result == 'success' }}

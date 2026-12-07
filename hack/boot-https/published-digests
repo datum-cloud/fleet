@@ -13,6 +13,9 @@
 # digest. Each file is checked against the SHA256SUMS that lists it, and
 # every platform must carry the same three digests. The image is never run.
 # An empty TAG means this run published no boot image: every value is empty.
+# With BOOT_IMAGE_REQUIRED=true an empty TAG is a failure instead, which is
+# how a run that had to publish a boot image never ships a site without its
+# digests.
 set -euo pipefail
 repository=${1:?usage: published-digests REPOSITORY TAG [PLATFORM...]}
 tag=${2-}
@@ -21,6 +24,7 @@ platforms=("$@")
 [ "${#platforms[@]}" -gt 0 ] || platforms=(linux/amd64 linux/arm64)
 fail() { echo "FAIL: $*" >&2; exit 1; }
 if [ -z "$tag" ]; then
+  [ "${BOOT_IMAGE_REQUIRED:-false}" != true ] || fail "this run had to publish a boot image and has no tag for one, so no digests can be read and nothing that needs them is published"
   echo "published-digests: no boot image was published, so the site image carries no digests" >&2
   printf 'image_tag=\nloader_digest=\ninstaller_digest=\nburnin_digest=\n'
   exit 0
