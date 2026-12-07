@@ -58,7 +58,7 @@ func burnInPlanFlags(flags *flag.FlagSet) burnInPlan {
 	draft.namespace = flags.String("namespace", "", "the plan's namespace, which is its Devices' (burnin-plan)")
 	flags.Var(draft.selector, "select", "a label the plan's Devices carry, as KEY=VALUE; repeat for more (burnin-plan)")
 	draft.imageName = flags.String("image-name", "fleet-burnin", "the burn-in image's name (burnin-plan)")
-	draft.digest = flags.String("image-digest", "", "the burn-in image digest the site's boot endpoint serves (burnin-plan)")
+	draft.digest = flags.String("image-digest", "", "the burn-in image digest the site's boot endpoint serves, when it is not read with --site-image (burnin-plan)")
 	draft.duration = flags.Duration("duration", 0, "how long the burn-in runs, from 1m to 30m (burnin-plan)")
 	draft.architecture = flags.String("architecture", "amd64", "the CPU architecture the server must report (burnin-plan)")
 	draft.cores = flags.Int64("cores", 0, "the CPU cores the server must report (burnin-plan)")

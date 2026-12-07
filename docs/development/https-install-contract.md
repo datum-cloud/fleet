@@ -406,7 +406,11 @@ The smallest safe option was taken each time.
 5. **Window refusals map to three errors.** 409 is `ErrWindowConflict`
    (another window for the key, the Device or one of the MACs; installer
    digest mismatch; no room), 401 and 403 are `ErrWindowDenied`, and 400 is
-   `ErrWindowInvalid`. Each means no window state changed.
+   `ErrWindowInvalid`. Each means no window state changed. A later endpoint
+   marks the installer digest mismatch with the header `Fleet-Refusal:
+   other-installer`, which a later client maps to `ErrInstallerImage`; a
+   client from before the header still reads the 409 as
+   `ErrWindowConflict`.
 6. **`WindowStatus` also names its `operation` and `fence`,** so a worker that
    finds a window can tell whether it is its own, the `source` the window
    is pinned to, and `bootSecretSHA256`, the digest of the window's boot

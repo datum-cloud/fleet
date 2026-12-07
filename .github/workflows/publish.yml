@@ -18,18 +18,6 @@ jobs:
       platforms: linux/amd64,linux/arm64
     secrets: inherit
 
-  publish-site-runtime-image:
-    permissions:
-      id-token: write
-      contents: read
-      packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.21.0
-    with:
-      image-name: fleet-site-runtime
-      dockerfile-path: build/site-runtime.Dockerfile
-      platforms: linux/amd64,linux/arm64
-    secrets: inherit
-
   # The HTTPS boot image bakes in one public root, the staging boot CA's
   # certificate, so it is published only once that root is committed. It also
   # bakes in the boot address, read from the repository variable
@@ -73,6 +61,64 @@ jobs:
         BOOT_ADDRESS=${{ vars.BOOT_HTTPS_ADDRESS }}
     secrets: inherit
 
+  # The digests of what the boot image this run just published serves, read
+  # from the image by its digest. They go into the site image below, so a
+  # site expects exactly the loader, installer and burn-in image its own
+  # publish run built, and into the bundle, which pins the boot image by the
+  # digest they were read from. A branch push with the boot root committed
+  # must publish a boot image, so this job fails when it has no tag to
+  # read, and it does not run when the root or address check failed: in
+  # both cases neither the site image nor the bundle is published. A
+  # release or tag push publishes no boot image and yields empty values:
+  # its site image carries no digests, and the bundle's boot endpoint path
+  # falls back to the bundle's own tag, which names no published boot image.
+  boot-https-digests:
+    needs: [boot-https-root, publish-boot-https-image]
+    if: ${{ !cancelled() && needs.boot-https-root.result == 'success' && needs.publish-boot-https-image.result != 'failure' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      image_tag: ${{ steps.digests.outputs.image_tag }}
+      loader_digest: ${{ steps.digests.outputs.loader_digest }}
+      installer_digest: ${{ steps.digests.outputs.installer_digest }}
+      burnin_digest: ${{ steps.digests.outputs.burnin_digest }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: digests
+        env:
+          BOOT_IMAGE_TAG: ${{ needs.publish-boot-https-image.outputs.tag }}
+          BOOT_IMAGE_REQUIRED: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && needs.boot-https-root.outputs.present == 'true' }}
+        run: ./hack/boot-https/published-digests ghcr.io/datum-cloud/fleet-boot-https "$BOOT_IMAGE_TAG" >> "$GITHUB_OUTPUT"
+
+  # The condition replaces the default one, which would skip this job when
+  # the boot image job above it was skipped. It still requires the digests
+  # job, so a run that should have had digests and has none publishes no
+  # site image.
+  publish-site-runtime-image:
+    needs: boot-https-digests
+    if: ${{ !cancelled() && needs.boot-https-digests.result == 'success' }}
+    permissions:
+      id-token: write
+      contents: read
+      packages: write
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.21.0
+    with:
+      image-name: fleet-site-runtime
+      dockerfile-path: build/site-runtime.Dockerfile
+      platforms: linux/amd64,linux/arm64
+      extra-build-args: |
+        HTTPS_BOOT_LOADER_DIGEST=${{ needs.boot-https-digests.outputs.loader_digest }}
+        HTTPS_BOOT_INSTALLER_DIGEST=${{ needs.boot-https-digests.outputs.installer_digest }}
+        HTTPS_BOOT_BURNIN_DIGEST=${{ needs.boot-https-digests.outputs.burnin_digest }}
+    secrets: inherit
+
   # The plugin images are deployed by config/components/{consumer,provider}-ui-plugin
   # in the same kustomize bundle.
   publish-consumer-ui-plugin-image:
@@ -105,10 +151,14 @@ jobs:
     needs:
       [
         publish-container-image,
+        boot-https-digests,
         publish-site-runtime-image,
         publish-consumer-ui-plugin-image,
         publish-provider-ui-plugin-image,
       ]
+    # Every job it names must have succeeded. The default condition would
+    # also skip it whenever the boot image job, two steps back, was skipped.
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'skipped') }}
     permissions:
       id-token: write
       contents: read
@@ -123,6 +173,7 @@ jobs:
         - { path: config/base/bmc-discovery, name: ghcr.io/datum-cloud/fleet, tag: "${{ needs.publish-container-image.outputs.tag }}" }
         - { path: config/overlays/synthetic-staging, name: ghcr.io/datum-cloud/fleet, tag: "${{ needs.publish-container-image.outputs.tag }}" }
         - { path: config/site/hardware, name: ghcr.io/datum-cloud/fleet-site-runtime, tag: "${{ needs.publish-site-runtime-image.outputs.tag }}" }
+        - { path: config/boot-https, name: ghcr.io/datum-cloud/fleet-boot-https, tag: "${{ needs.boot-https-digests.outputs.image_tag }}" }
         - { path: config/components/consumer-ui-plugin, name: ghcr.io/datum-cloud/fleet-consumer-ui-plugin, tag: "${{ needs.publish-consumer-ui-plugin-image.outputs.tag }}" }
         - { path: config/components/provider-ui-plugin, name: ghcr.io/datum-cloud/fleet-provider-ui-plugin, tag: "${{ needs.publish-provider-ui-plugin-image.outputs.tag }}" }
     secrets: inherit

@@ -106,6 +106,45 @@ Two paths under them are roots for a cell cluster of physical servers:
 | `config/multiplane/coordination` | Cell cluster (and the hub) | The `fleet-coordination` namespace and the handoff and payload CRDs |
 | `config/site/hardware` | Cell cluster | `config/site/identity` (the `fleet-site` namespace, ServiceAccount and RBAC) and the `fleet-site` Deployment in hardware mode. It claims no volume and ships no ConfigMap or Secret |
 
+`config/boot-https` is the root for the cluster that owns the boot address:
+
+| Root | Destination | Contents |
+| --- | --- | --- |
+| `config/boot-https` | The cluster behind the boot address | The `fleet-boot-https` Deployment, with its image stamped by the publish run. It ships no Namespace, Service, NetworkPolicy, ConfigMap or Secret |
+
+The environment supplies the endpoint's namespace, boot address, serving
+certificate, evidence token and everything that exposes it. See
+[deploying the endpoint](../docs/operations/https-install.md#deploying-the-endpoint);
+`hack/validate-boot-https-render.sh` checks the render.
+
+The Deployment passes the endpoint no argument. Every setting an
+environment may change is a variable on the `fleet-boot-https` container,
+stated at its default, and the endpoint reads each as the default of one
+flag. An environment changes one with a strategic-merge patch that names
+the variable:
+
+| Variable | Default in the bundle | Sets |
+| --- | --- | --- |
+| `FLEET_BOOT_ADDRESS` | Key `boot-address` of ConfigMap `fleet-boot-https` | The IPv4 address firmware is armed with |
+| `FLEET_BOOT_MAX_WINDOWS` | `4` | Installs and burn-ins open at once, 1 to 64 |
+| `FLEET_BOOT_INSTALLER_DIR` | `/boot/installer` | Where the image holds the installer |
+| `FLEET_BOOT_BURNIN_DIR` | `/boot/burnin` | Where the image holds the burn-in image |
+| `FLEET_BOOT_LOADER_DIGEST` | empty | Optional assertion of the loader's digest, `sha256:<hex>` |
+| `FLEET_BOOT_INSTALLER_DIGEST` | empty | Optional assertion of the installer's digest |
+| `FLEET_BOOT_BURNIN_DIGEST` | empty | Optional assertion of the burn-in image's digest |
+
+An empty value is the same as an unset variable. A malformed value stops the
+endpoint at start with the variable's name in the error. The endpoint
+derives all three digests from the files it serves, so no environment needs
+an assertion: one that names another digest stops the endpoint at start.
+
+`config/boot-https` is supported only from a bundle a branch push
+published. The boot image is not published for a release or a tag, or
+from a branch that does not commit the boot root, so a bundle built from one
+names a boot image that does not exist, the Pod stays
+in `ImagePullBackOff`, and that bundle's site image refuses every HTTPS
+install and burn-in because it carries no boot digests.
+
 The environment supplies the site's delivery declaration and BMC
 credentials, and the cell name. See
 [hardware cell deployment](../docs/operations/site-execution.md#hardware-cell-deployment);

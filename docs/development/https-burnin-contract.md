@@ -89,6 +89,7 @@ Refusals, each before any window exists:
 |---|---|---|---|
 | `501` | `no-burnin-image` | `ErrBurnInOff` | The endpoint serves no burn-in image |
 | `409` | `other-burnin-image` | `ErrBurnInImage` | The endpoint serves another burn-in image than `imageDigest` |
+| `409` | `other-installer` | `ErrInstallerImage` | An install window only: the endpoint serves another installer than `installerDigest` |
 | `409` | none | `ErrWindowConflict` | The key, the Device or a MAC is taken, or the endpoint has no room |
 | `400` | none | `ErrWindowInvalid` | The request does not validate, trusts another root, or its report window is too short for its duration |
 | `501` | none | `ErrInstallsOff` | The endpoint serves no windows at all |
@@ -407,24 +408,27 @@ hack/burnin/build-burnin /tmp/root.pem /tmp/burnin   # builds twice, compares, c
 
 The installer and the burn-in image both link the package that holds this
 contract and the install contract. A change to that package moves both
-digests, and the change that added burn-in moved the installer's. Every
-pinned installer digest, the endpoint's `-installer-digest` and the site's,
-has to move in the same rollout as the endpoint image, and so does a pinned
-burn-in digest. A window opened against the old digest is refused once the
-endpoint serves the new image.
+digests, and the change that added burn-in moved the installer's. Nothing
+is moved by hand: the endpoint derives its digests from the image it
+serves, and a published site image carries the digests of the same publish
+run; see [Following a build](../operations/https-install.md#following-a-build).
+A plan's burn-in digest is the one value a person pins, and a build that
+moves it takes a new plan. A window opened against the old digest is
+refused once the endpoint serves the new image.
 
 ## The endpoint's flags
 
 | Flag | Meaning |
 |---|---|
 | `-burnin-dir` | The directory holding `vmlinuz`, `burnin.cpio.gz` and `SHA256SUMS`; `/boot/burnin` by default |
-| `-burnin-digest` | The pinned digest of that `SHA256SUMS`, `sha256:<hex>` |
+| `-burnin-digest` | Optional: asserts the digest of that `SHA256SUMS`, `sha256:<hex>` |
 
-Without `-burnin-digest` the endpoint serves installs as before and refuses
-every burn-in window. With it, the endpoint verifies the directory at start
-exactly as it verifies the installer and refuses to start on a mismatch.
-`-burnin-dir` without `-burnin-digest`, and `-burnin-digest` without
-`-installer-digest`, are refused at start.
+The endpoint serves the burn-in image it finds in `-burnin-dir`, verifies
+the directory at start exactly as it verifies the installer, and takes the
+image's digest from its `SHA256SUMS`. With the default directory absent, or
+`-burnin-dir` empty, it serves installs and refuses every burn-in window.
+`-burnin-digest` that names another digest, a named directory that holds no
+image, and a burn-in image without an installer are refused at start.
 
 ## Tests
 

@@ -27,6 +27,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/site"
+	"go.datum.net/fleet/internal/site/hardware"
 	"go.datum.net/fleet/internal/site/redfishwork"
 )
 
@@ -74,14 +75,48 @@ func burnInAssignment(t *testing.T) site.Assignment {
 	spec.Plan.Content.Inspection.CPU.Cores = 8
 	spec.Plan.Content.Inspection.Memory.Capacity = "64Gi"
 	spec.Plan.Content.Inspection.Disks.MinCapacity = "100Gi"
+	return admitted(t, "DeviceCommissioning", spec)
+}
+
+// installAssignment is an admitted staff installation.
+func installAssignment(t *testing.T) site.Assignment {
+	t.Helper()
+	var spec ops.DeviceInstallationSpec
+	spec.Authority.ServiceRequest = &ops.ServiceRequest{Reason: "install the server"}
+	return admitted(t, "DeviceInstallation", spec)
+}
+
+func admitted(t *testing.T, kind string, spec any) site.Assignment {
+	t.Helper()
 	inputs, err := json.Marshal(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(inputs)
 	return site.Assignment{Device: "default/server-example-031", Fence: 1, AdmittedAt: time.Now(), Deadline: time.Now().Add(time.Hour),
-		Operation: ops.OperationReference{Kind: "DeviceCommissioning", Name: "example"}, InputDigest: "sha256:" + hex.EncodeToString(sum[:]), Inputs: inputs,
+		Operation: ops.OperationReference{Kind: kind, Name: "example"}, InputDigest: "sha256:" + hex.EncodeToString(sum[:]), Inputs: inputs,
 		Snapshot: ops.DeviceSnapshot{BMCEndpoint: "https://192.0.2.31:443", SystemUUID: "00000000-0000-4000-8000-000000000031", BMCPublicKeySHA256: strings.Repeat("1", 64)}}
+}
+
+// refusedBeforeTheBMC runs an installation and a burn-in at a site whose
+// install worker is install, and requires both refused with says. The
+// credential directory is empty and nothing listens at the Device's BMC
+// address, so a refusal with this message was made before a credential
+// was read and with nothing sent to the BMC.
+func refusedBeforeTheBMC(t *testing.T, install *redfishwork.HTTPSInstall, says string) {
+	t.Helper()
+	store := site.NewStore(nil)
+	runner := hardware.Runner("cell-example", store, site.NewResults(store), t.TempDir(), nil)
+	runner.Kinds["DeviceInstallation"] = *install
+	runner.Kinds["DeviceCommissioning"] = redfishwork.HTTPSBurnIn{Boot: install}
+	result, err := runner.Run(t.Context(), installAssignment(t))
+	if err != nil || result.Phase != ops.PhaseFailed || result.Reason != redfishwork.ReasonUnsupportedTarget || !strings.Contains(result.Message, says) {
+		t.Errorf("an installation = %+v, %v; want it refused with %q", result, err, says)
+	}
+	result, err = runner.Run(t.Context(), burnInAssignment(t))
+	if err != nil || result.Phase != ops.PhaseFailed || result.Reason != site.ReasonUnsupportedKind || !strings.Contains(result.Message, says) {
+		t.Errorf("a burn-in = %+v, %v; want it refused with %q", result, err, says)
+	}
 }
 
 func tokenFile(t *testing.T, token string) string {
@@ -96,18 +131,62 @@ func tokenFile(t *testing.T, token string) string {
 func TestHardwareHTTPSInstallChecksTheEvidenceToken(t *testing.T) {
 	withWindowClient(t)
 	for name, path := range map[string]string{
-		"missing":     filepath.Join(t.TempDir(), "absent"),
-		"empty":       tokenFile(t, ""),
-		"short":       tokenFile(t, "short-token"),
-		"two-tokens":  tokenFile(t, strings.Repeat("c", 40)+" "+strings.Repeat("d", 40)),
-		"oversized":   tokenFile(t, strings.Repeat("c", 5000)),
-		"a-directory": t.TempDir(),
+		"empty":      tokenFile(t, ""),
+		"short":      tokenFile(t, "short-token"),
+		"two-tokens": tokenFile(t, strings.Repeat("c", 40)+" "+strings.Repeat("d", 40)),
+		"oversized":  tokenFile(t, strings.Repeat("c", 5000)),
 	} {
 		values := installEnv(t)
 		values["FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE"] = path
 		_, err := hardwareHTTPSInstall(lookup(values))
 		if err == nil || !strings.Contains(err.Error(), "Secret fleet-site-https-boot-token") || !strings.Contains(err.Error(), "token") {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// The boot root and the evidence token come from volumes the site's
+// Deployment marks optional. A site started without one of the files must
+// keep running power operations: it starts, and refuses every install and
+// burn-in with a reason that names the file, before it reads a credential.
+// The worker holds nothing to run with, so it refuses without the reason
+// too, and a start that finds the file runs installs again.
+func TestAHardwareSiteWithoutItsRootOrTokenRefusesInstallsAndStillStarts(t *testing.T) {
+	withWindowClient(t)
+	for name, scenario := range map[string]struct {
+		key, path string
+		says      []string
+	}{
+		"no token file":         {"FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE", filepath.Join(t.TempDir(), "absent"), []string{"evidence token is unreadable", "FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE", "key token in Secret fleet-site-https-boot-token"}},
+		"a token that is a dir": {"FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE", t.TempDir(), []string{"evidence token is unreadable"}},
+		"no root file":          {"FLEET_HTTPS_BOOT_ROOT_FILE", filepath.Join(t.TempDir(), "absent"), []string{"boot root is unreadable", "FLEET_HTTPS_BOOT_ROOT_FILE", "key root.pem in ConfigMap fleet-site-https-boot-root"}},
+		"a root that is a dir":  {"FLEET_HTTPS_BOOT_ROOT_FILE", t.TempDir(), []string{"boot root is unreadable"}},
+	} {
+		values := installEnv(t)
+		present := values[scenario.key]
+		values[scenario.key] = scenario.path
+		install, err := hardwareHTTPSInstall(lookup(values))
+		if err != nil || install == nil {
+			t.Errorf("%s stopped the site: %v", name, err)
+			continue
+		}
+		for _, says := range scenario.says {
+			if !strings.Contains(install.Refuse, says) {
+				t.Errorf("%s: refusal %q does not say %q", name, install.Refuse, says)
+			}
+		}
+		refusedBeforeTheBMC(t, install, scenario.says[0])
+		if install.Endpoint != nil || install.RootPEM != "" || install.LoaderDigest != "" {
+			t.Errorf("%s: the refusing worker holds settings to run with: %+v", name, install)
+		}
+		unguarded := *install
+		unguarded.Refuse = ""
+		if refusal := (redfishwork.HTTPSBurnIn{Boot: &unguarded}).CheckInputs(burnInAssignment(t)); refusal == nil || !strings.Contains(refusal.Message, "no HTTPS boot settings") {
+			t.Errorf("%s: a burn-in without the file was not refused: %+v", name, refusal)
+		}
+		values[scenario.key] = present
+		if install, err = hardwareHTTPSInstall(lookup(values)); err != nil || install.Refuse != "" || install.Endpoint == nil {
+			t.Errorf("%s: a start that finds the file = %+v, %v", name, install, err)
 		}
 	}
 }
@@ -151,7 +230,7 @@ func TestHardwareHTTPSInstallConfig(t *testing.T) {
 		"FLEET_HTTPS_BOOT_URL":                 "http://192.0.2.152/boot/v1/ipxe.efi",
 		"FLEET_HTTPS_BOOT_LOADER_DIGEST":       "sha256:" + strings.Repeat("A", 64),
 		"FLEET_HTTPS_INSTALL_INSTALLER_DIGEST": "sha512:" + strings.Repeat("b", 64),
-		"FLEET_HTTPS_BOOT_ROOT_FILE":           filepath.Join(t.TempDir(), "missing"),
+		"FLEET_HTTPS_BOOT_ROOT_FILE":           tokenFile(t, "not a certificate"),
 		"FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN":     "http://192.0.2.152:443",
 	} {
 		values := maps.Clone(good)
@@ -164,10 +243,19 @@ func TestHardwareHTTPSInstallConfig(t *testing.T) {
 	if _, err := hardwareHTTPSInstall(lookup(map[string]string{"FLEET_HTTPS_BOOT_TRUST": "Enrolled"})); err == nil {
 		t.Error("accepted the diagnostic's trust on a hardware site")
 	}
+	// A missing endpoint setting stops the site. A missing digest does
+	// not: TestAHardwareSiteExpectsItsBuildsDigests covers it.
 	for key := range good {
 		values := maps.Clone(good)
 		delete(values, key)
-		if _, err := hardwareHTTPSInstall(lookup(values)); err == nil || !strings.Contains(err.Error(), key) {
+		install, err := hardwareHTTPSInstall(lookup(values))
+		if key == loaderDigestEnv || key == installerDigestEnv {
+			if err != nil || install == nil || !strings.Contains(install.Refuse, key+" is not set") {
+				t.Errorf("without %s: %+v, %v", key, install, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), key) {
 			t.Errorf("without %s: %v", key, err)
 		}
 	}
@@ -301,5 +389,92 @@ func TestRemovedSiteFlagsStopTheSite(t *testing.T) {
 	}
 	if err := parse("--config-file=a", "--ssh-key-file=b"); err == nil || !strings.Contains(err.Error(), "--config-file") || !strings.Contains(err.Error(), "--ssh-key-file") {
 		t.Fatalf("both removed flags: %v", err)
+	}
+}
+
+// TestAHardwareSiteExpectsItsBuildsDigests requires a published site, whose
+// binary carries the digests its publish run built, to take them from there
+// and need neither digest setting; a setting that agrees to change nothing;
+// and one left from an earlier build to leave the site running and refuse
+// every install and burn-in, before a credential is read, until it is
+// removed.
+func TestAHardwareSiteExpectsItsBuildsDigests(t *testing.T) {
+	withWindowClient(t)
+	built := httpsboot.BuildDigests{Loader: "sha256:" + strings.Repeat("1", 64), Installer: "sha256:" + strings.Repeat("2", 64)}
+	original := buildDigests
+	buildDigests = func() httpsboot.BuildDigests { return built }
+	t.Cleanup(func() { buildDigests = original })
+
+	settings := installEnv(t)
+	earlier := map[string]string{loaderDigestEnv: settings[loaderDigestEnv], installerDigestEnv: settings[installerDigestEnv]}
+	delete(settings, loaderDigestEnv)
+	delete(settings, installerDigestEnv)
+	install, err := hardwareHTTPSInstall(lookup(settings))
+	if err != nil || install == nil || install.LoaderDigest != built.Loader || install.InstallerDigest != built.Installer || install.Refuse != "" {
+		t.Fatalf("a published site with no digest setting = %+v, %v", install, err)
+	}
+	agreeing := maps.Clone(settings)
+	agreeing[loaderDigestEnv], agreeing[installerDigestEnv] = built.Loader, built.Installer
+	if install, err = hardwareHTTPSInstall(lookup(agreeing)); err != nil || install.LoaderDigest != built.Loader || install.InstallerDigest != built.Installer || install.Refuse != "" {
+		t.Fatalf("settings that name the build's digests = %+v, %v", install, err)
+	}
+	for key, value := range earlier {
+		stale := maps.Clone(settings)
+		stale[key] = value
+		install, err := hardwareHTTPSInstall(lookup(stale))
+		if err != nil || install == nil {
+			t.Fatalf("%s left from an earlier build stopped the site: %v", key, err)
+		}
+		if install.LoaderDigest != built.Loader || install.InstallerDigest != built.Installer {
+			t.Errorf("%s replaced the build's digest: %+v", key, install)
+		}
+		if !strings.Contains(install.Refuse, key+" asserts "+value) || !strings.Contains(install.Refuse, "remove the setting") {
+			t.Errorf("%s: refusal %q", key, install.Refuse)
+		}
+		refusedBeforeTheBMC(t, install, key+" asserts "+value)
+	}
+	// The digest settings alone are a partial configuration.
+	if _, err := hardwareHTTPSInstall(lookup(earlier)); err == nil || !strings.Contains(err.Error(), "FLEET_HTTPS_BOOT_URL") {
+		t.Errorf("digest settings without the endpoint's: %v", err)
+	}
+	// An image that carries no digests, as a release build does, starts
+	// with digest-free settings and refuses every install and burn-in, so
+	// its power operations keep running. Its empty digests are never
+	// compared: the refusal comes first, and without it an empty digest is
+	// a site with no HTTPS install.
+	published := built
+	built = httpsboot.BuildDigests{}
+	install, err = hardwareHTTPSInstall(lookup(settings))
+	if err != nil || install == nil || install.LoaderDigest != "" || install.InstallerDigest != "" {
+		t.Fatalf("an image with no digests and no digest setting = %+v, %v", install, err)
+	}
+	for _, says := range []string{"carries no boot digests", loaderDigestEnv + " and " + installerDigestEnv + " are not set"} {
+		if !strings.Contains(install.Refuse, says) {
+			t.Errorf("refusal %q does not say %q", install.Refuse, says)
+		}
+	}
+	refusedBeforeTheBMC(t, install, "carries no boot digests")
+	unguarded := *install
+	unguarded.Refuse = ""
+	if refusal := (redfishwork.HTTPSBurnIn{Boot: &unguarded}).CheckInputs(burnInAssignment(t)); refusal == nil || !strings.Contains(refusal.Message, "no HTTPS boot settings") {
+		t.Errorf("a burn-in against an empty loader digest was not refused: %+v", refusal)
+	}
+	half := maps.Clone(settings)
+	half[loaderDigestEnv] = earlier[loaderDigestEnv]
+	if install, err = hardwareHTTPSInstall(lookup(half)); err != nil || install.LoaderDigest != earlier[loaderDigestEnv] || !strings.Contains(install.Refuse, installerDigestEnv+" is not set") || strings.Contains(install.Refuse, loaderDigestEnv+" and") {
+		t.Errorf("an image with no digests and only a loader setting = %+v, %v", install, err)
+	}
+	local := maps.Clone(settings)
+	local[loaderDigestEnv], local[installerDigestEnv] = earlier[loaderDigestEnv], earlier[installerDigestEnv]
+	if install, err = hardwareHTTPSInstall(lookup(local)); err != nil || install.Refuse != "" || install.LoaderDigest != earlier[loaderDigestEnv] || install.InstallerDigest != earlier[installerDigestEnv] {
+		t.Errorf("an image with no digests and both settings = %+v, %v", install, err)
+	}
+	if install, err = hardwareHTTPSInstall(lookup(nil)); err != nil || install != nil {
+		t.Errorf("a site with no HTTPS install settings = %+v, %v", install, err)
+	}
+	built = published
+	built.Installer = "sha256:not-a-digest"
+	if _, err := hardwareHTTPSInstall(lookup(settings)); err == nil {
+		t.Error("a malformed build digest was accepted")
 	}
 }

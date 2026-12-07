@@ -115,10 +115,12 @@ func (i *Installer) Close() {
 	i.Initrd.file.Close()
 }
 
-// LoadInstaller reads dir/SHA256SUMS, refuses it unless its sha256 is
-// wantDigest and it lists exactly the kernel and the initrd, and refuses
-// either file unless it has its listed sha256 and is within its size
-// bound. The files stay open and are served from those handles.
+// LoadInstaller reads dir/SHA256SUMS, refuses it unless it lists exactly the
+// kernel and the initrd, and refuses either file unless it has its listed
+// sha256 and is within its size bound. The image's digest is the sha256 of
+// that SHA256SUMS. wantDigest is an optional assertion: when it is set, an
+// image with another digest is refused. The files stay open and are served
+// from those handles.
 func LoadInstaller(dir, wantDigest string) (*Installer, error) {
 	return loadImage("installer", dir, wantDigest, InstallerKernelFile, InstallerInitrdFile)
 }
@@ -129,15 +131,15 @@ func LoadBurnIn(dir, wantDigest string) (*Installer, error) {
 }
 
 func loadImage(what, dir, wantDigest, kernelFile, initrdFile string) (*Installer, error) {
-	if !validDigest(wantDigest) {
+	if wantDigest != "" && !validDigest(wantDigest) {
 		return nil, errors.New("httpsboot: the " + what + " digest is not sha256:<hex>")
 	}
 	sums, err := os.ReadFile(filepath.Join(dir, InstallerSumsFile))
 	if err != nil {
 		return nil, errors.New("httpsboot: the " + what + " " + InstallerSumsFile + " is unreadable")
 	}
-	sum := sha256.Sum256(sums)
-	if "sha256:"+hex.EncodeToString(sum[:]) != wantDigest {
+	digest := Digest(sums)
+	if wantDigest != "" && digest != wantDigest {
 		return nil, errors.New("httpsboot: the " + what + " " + InstallerSumsFile + " does not have the pinned digest")
 	}
 	listed := map[string]string{}
@@ -164,7 +166,7 @@ func loadImage(what, dir, wantDigest, kernelFile, initrdFile string) (*Installer
 		kernel.file.Close()
 		return nil, err
 	}
-	return &Installer{Kernel: kernel, Initrd: initrd, Digest: wantDigest}, nil
+	return &Installer{Kernel: kernel, Initrd: initrd, Digest: digest}, nil
 }
 
 func openVerified(what, dir, name, wantHex string, limit int64) (*InstallerFile, error) {
@@ -468,6 +470,7 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, key string) {
 		http.Error(w, "the endpoint serves another burn-in image", http.StatusConflict)
 		return
 	case kind == WindowKindInstall && request.InstallerDigest != image.Digest:
+		w.Header().Set(RefusalHeader, RefusalOtherInstaller)
 		http.Error(w, "the endpoint serves another installer", http.StatusConflict)
 		return
 	}
