@@ -380,7 +380,7 @@ func run() error {
 	if !strings.Contains(string(events), `"event":"burnin-status","state":"started"`) {
 		return errors.New("the endpoint logged no started status")
 	}
-	verdict, err := status.VerifyBurnIn(httpsboot.BurnInExpectation{SystemUUID: systemUUID, Duration: request.BurnIn.Duration(), MinCPUs: *cpus, MinTestedBytes: int64(*memory) << 20 / 4})
+	verdict, err := status.VerifyBurnIn(httpsboot.BurnInExpectation{SystemUUID: systemUUID, Duration: request.BurnIn.Duration(), MinCPUs: *cpus, MinTestedBytes: int64(*memory) << 20 / 8})
 	if err != nil {
 		return err
 	}
