@@ -669,9 +669,41 @@ func TestHTTPSInstallSucceedsOnTheInstalledOSReport(t *testing.T) {
 	}
 }
 
+// A BMC that reports no override mode at rest, and allows UEFI, passes the
+// check and the prepare, is armed in UEFI mode, and is restored with the
+// empty string its BMC accepts, even when it reports its full manufacturer
+// name and the consumed override without a mode.
+func TestHTTPSInstallWithModeUnreported(t *testing.T) {
+	r := newInstallRun(t)
+	r.bmc.likeCX171()
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("%+v", result)
+	}
+	patches, _ := r.bootRequests()
+	if len(patches) != 2 || string(patches[0]["BootSourceOverrideMode"]) != `"UEFI"` || string(patches[1]["HttpBootUri"]) != `""` || !r.restored() {
+		t.Fatalf("%d patches %v", len(patches), patches)
+	}
+}
+
+// An arm that reads back no mode is unproven. The undo clears the override,
+// which its URI shows is the install's own, and the server stays off.
+func TestHTTPSInstallArmWithoutModeIsCleared(t *testing.T) {
+	r := newInstallRun(t)
+	r.bmc.likeCX171NoModeWhenArmed()
+	result, _ := r.run(t)
+	patches, resets := r.bootRequests()
+	if result.Phase != ops.PhaseFailed || len(patches) != 2 || len(resets) != 0 || !r.restored() || r.bmc.power() != "Off" {
+		t.Fatalf("%+v after %d patches, resets %v", result, len(patches), resets)
+	}
+	if strings.Contains(result.Message, "may still be armed") {
+		t.Fatalf("the undo did not clear the override: %s", result.Message)
+	}
+}
+
 func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 	for _, scenario := range []string{"power-on-no-off", "no-power-state", "pending-override", "pending-uri", "secure-boot-on", "enroll-refused", "enroll-unoffered", "wrong-loader", "endpoint-unreachable",
-		"provider-installation", "another-installer", "no-uefi", "two-disks", "root-not-a-certificate", "no-fetch-window",
+		"provider-installation", "another-installer", "no-uefi", "no-mode-unoffered", "two-disks", "root-not-a-certificate", "no-fetch-window",
 		"window-conflict", "window-denied", "window-invalid", "installs-off", "endpoint-installer-digest", "no-etag", "changed-before-arm", "arm-rejected"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newInstallRun(t)
@@ -720,6 +752,9 @@ func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 				r.worker.InstallerDigest = "sha256:" + strings.Repeat("7", 64)
 			case "no-uefi":
 				r.bmc.mode = "Legacy"
+			case "no-mode-unoffered":
+				r.bmc.likeCX171()
+				r.bmc.allowedModes = nil
 			case "two-disks":
 				spec := staffInstallSpec()
 				spec.TargetDisks = append(spec.TargetDisks, "serial:OTHER")

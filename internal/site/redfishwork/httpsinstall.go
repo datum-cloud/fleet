@@ -307,7 +307,7 @@ func (k HTTPSInstall) Check(_ context.Context, work *site.Work) *custody.Refusal
 	}
 	system := connection.System
 	switch {
-	case system.BootMode != httpsboot.BootModeUEFI:
+	case !system.OffersUEFIOverride():
 		return &custody.Refusal{Reason: custody.ReasonImageIncompatible, Message: "the server does not boot in UEFI mode"}
 	case !contains(system.BootTargets, "UefiHttp") || !system.OffersOnce():
 		return unsupported("the system does not offer a one-time UEFI HTTP boot")
@@ -703,7 +703,7 @@ func (k HTTPSInstall) prepare(ctx context.Context, work *site.Work, plan install
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the BMC reports no power state, so the server cannot be shown off")
 	case settings.PowerState != "Off" && !contains(offers, "GracefulShutdown") && !contains(offers, "ForceOff"):
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the server is powered on and the BMC offers neither GracefulShutdown nor ForceOff; power it off before "+k.as().purpose)
-	case settings.OverrideMode != httpsboot.BootModeUEFI:
+	case !settings.UEFIOverride():
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the system does not boot in UEFI mode")
 	case settings.URIState == redfish.URIAbsent:
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the system does not report HttpBootUri")
@@ -1488,22 +1488,13 @@ func (k HTTPSInstall) restoreStep(work *site.Work, style redfish.ClearStyle, sec
 }
 
 // ownedByInstall reports a boot override that is still this install's own:
-// UEFI mode, a one-time UEFI HTTP boot or one the firmware consumed, and an
-// HTTP boot URI that is the endpoint's loader URL for the boot secret whose
+// a one-time UEFI HTTP boot or one the firmware consumed, and an HTTP boot
+// URI that is the endpoint's loader URL for the boot secret whose
 // SHA-256 is secretSHA256. The BMC may have normalised the URI's scheme,
 // host and port, but the secret in its path must hash to that digest.
 func ownedByInstall(b redfish.BootSettings, loader httpsboot.BootURL, secretSHA256 string) bool {
 	secret, windowURL := bootURISecret(b.URI, loader)
-	if b.URIState != redfish.URIValue || !windowURL || !httpsboot.SecretMatches(secret, secretSHA256) || b.OverrideMode != "UEFI" {
-		return false
-	}
-	switch b.OverrideEnabled {
-	case "Once":
-		return b.OverrideTarget == "UefiHttp"
-	case "Disabled":
-		return b.OverrideTarget == "UefiHttp" || b.OverrideTarget == "None" || b.OverrideTarget == ""
-	}
-	return false
+	return b.URIState == redfish.URIValue && windowURL && httpsboot.SecretMatches(secret, secretSHA256) && ownedOverride(b)
 }
 
 // bootURISecret returns the boot secret of a stored HTTP boot URI that is an

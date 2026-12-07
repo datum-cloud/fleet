@@ -2,6 +2,7 @@ package redfish
 
 import (
 	"context"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -209,9 +210,91 @@ func TestDiscoveryWalksEveryPageOfTheSystemsCollection(t *testing.T) {
 	}
 }
 
+// cx171Off is the System an MSI CX171-S4056's AMI BMC served while powered
+// off with no override set: BootSourceOverrideMode null, UEFI allowed. Its
+// UUID is synthetic.
+//
+//go:embed testdata/msi-cx171-s4056-system-off.json
+var cx171Off []byte
+
+const cx171UUID = "00000000-0000-4000-8000-000000000002"
+
+func cx171Stub(t *testing.T, edit func(boot map[string]any)) *bmcStub {
+	t.Helper()
+	var system map[string]any
+	if err := json.Unmarshal(cx171Off, &system); err != nil {
+		t.Fatal(err)
+	}
+	if edit != nil {
+		edit(system["Boot"].(map[string]any))
+	}
+	return &bmcStub{docs: map[string]any{
+		"/redfish/v1/":             map[string]any{"@odata.id": "/redfish/v1", "Systems": map[string]string{"@odata.id": "/redfish/v1/Systems"}},
+		"/redfish/v1/Systems":      map[string]any{"Members": []any{map[string]string{"@odata.id": "/redfish/v1/Systems/Self"}}},
+		"/redfish/v1/Systems/Self": system,
+		"/redfish/v1/Systems/Self/ResetActionInfo": map[string]any{"Parameters": []any{map[string]any{"Name": "ResetType", "DataType": "String",
+			"AllowableValues": []string{"On", "ForceOff", "GracefulShutdown"}}}},
+	}, headers: map[string]http.Header{}, status: map[string]int{}, hold: map[string]time.Duration{}}
+}
+
+// An override mode the BMC does not report is the override's, not the
+// firmware's: the System offers a UEFI override when it allows one. A
+// reported Legacy never does, and BootMode stays what the BMC reported.
+func TestDiscoveryOffersAUEFIOverride(t *testing.T) {
+	for name, test := range map[string]struct {
+		edit     func(boot map[string]any)
+		bootMode string
+		offers   bool
+	}{
+		"recorded":               {nil, "", true},
+		"null-without-allowable": {func(b map[string]any) { delete(b, "BootSourceOverrideMode@Redfish.AllowableValues") }, "", false},
+		"null-allowing-legacy":   {func(b map[string]any) { b["BootSourceOverrideMode@Redfish.AllowableValues"] = []string{"Legacy"} }, "", false},
+		"legacy-allowing-uefi":   {func(b map[string]any) { b["BootSourceOverrideMode"] = "Legacy" }, "BIOS", false},
+		"uefi-allowing-uefi":     {func(b map[string]any) { b["BootSourceOverrideMode"] = "UEFI" }, "UEFI", true},
+		"uefi-without-allowable": {func(b map[string]any) {
+			b["BootSourceOverrideMode"] = "UEFI"
+			delete(b, "BootSourceOverrideMode@Redfish.AllowableValues")
+		}, "UEFI", true},
+		"unknown-allowing-uefi": {func(b map[string]any) { b["BootSourceOverrideMode"] = "Other" }, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := cx171Stub(t, test.edit)
+			c := stubClient(t, b, time.Second)
+			s, err := c.Discover(context.Background(), Target{SystemID: "Self", SystemUUID: cx171UUID})
+			if err != nil || s.BootMode != test.bootMode || s.OffersUEFIOverride() != test.offers || !s.OffersOnce() || !contains(s.BootTargets, "UefiHttp") {
+				t.Fatalf("boot mode %q, offers UEFI %v: %v", s.BootMode, s.OffersUEFIOverride(), err)
+			}
+			settings, err := c.BootSettings(context.Background(), s)
+			if err != nil || settings.UEFIOverride() != test.offers {
+				t.Fatalf("boot settings offer UEFI %v: %v", settings.UEFIOverride(), err)
+			}
+			if n := b.count("POST") + b.count("PATCH"); n != 0 {
+				t.Fatalf("discovery mutated: %d", n)
+			}
+		})
+	}
+}
+
+// The recorded System reads as cleared, with no URI, and is cleared with
+// the empty string its BMC accepts.
+func TestTheRecordedSystemReadsCleared(t *testing.T) {
+	c := stubClient(t, cx171Stub(t, nil), time.Second)
+	s, err := c.Identify(context.Background(), Target{SystemID: "Self", SystemUUID: cx171UUID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := c.BootSettings(context.Background(), s)
+	if err != nil || settings.OverrideMode != "" || settings.URIState != URINull || settings.PowerState != "Off" || !Cleared(settings) {
+		t.Fatalf("%+v %v", settings, err)
+	}
+	if style := HTTPBootURIClearStyle(settings.Manufacturer, settings.Model); style != ClearWithEmptyString {
+		t.Fatalf("clear style for %q %q = %s", settings.Manufacturer, settings.Model, style)
+	}
+}
+
 // TestDiscoveryReadsTheBootMode maps the System's BootSourceOverrideMode
-// to a firmware mode, and leaves it empty when the BMC reports neither, so
-// the install worker refuses rather than guesses.
+// to a firmware mode, and leaves it empty when the BMC reports neither,
+// so commissioning evidence never names a mode the BMC did not report.
 func TestDiscoveryReadsTheBootMode(t *testing.T) {
 	for reported, want := range map[string]string{"UEFI": "UEFI", "Legacy": "BIOS", "": ""} {
 		b := newStub()

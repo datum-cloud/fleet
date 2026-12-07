@@ -108,7 +108,7 @@ func (k Commissioning) httpsBootServed(assignment site.Assignment, content ops.C
 func (k Commissioning) checkHTTPSBoot(work *site.Work) *custody.Refusal {
 	system := conn(work).System
 	switch {
-	case system.BootMode != "UEFI" || !contains(system.BootTargets, "UefiHttp") || !system.OffersOnce():
+	case !system.OffersUEFIOverride() || !contains(system.BootTargets, "UefiHttp") || !system.OffersOnce():
 		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "the system does not offer a one-time UEFI HTTP boot"}
 	case !contains(system.ResetTypes, "On") || !contains(system.ResetTypes, "GracefulShutdown"):
 		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "the system does not offer graceful shutdown and power on"}
@@ -157,7 +157,7 @@ func (k Commissioning) prepareHTTPSBoot(ctx context.Context, work *site.Work, ev
 		return diagRecord{}, fmt.Errorf("the boot settings could not be read: %w", err)
 	}
 	switch {
-	case settings.OverrideMode != "UEFI":
+	case !settings.UEFIOverride():
 		return diagRecord{}, refuse(ReasonUnsupportedTarget, "the system does not boot in UEFI mode")
 	case settings.URIState == redfish.URIAbsent:
 		return diagRecord{}, refuse(ReasonUnsupportedTarget, "the system does not report HttpBootUri")
@@ -323,7 +323,15 @@ func (a *armUnsent) Error() string { return a.message }
 // one-time UefiHttp override, still pending or consumed by firmware. Anything
 // else belongs to someone else and is never written.
 func ownedByDiagnostic(b redfish.BootSettings, uri string) bool {
-	if b.URIState != redfish.URIValue || b.URI != uri || b.OverrideMode != "UEFI" {
+	return b.URIState == redfish.URIValue && b.URI == uri && ownedOverride(b)
+}
+
+// ownedOverride reports a one-time UefiHttp override, pending or consumed by
+// firmware, in UEFI mode or in none: a BMC may report no mode, and the URI
+// the caller matches is what proves the override is the operation's. Only
+// the arm's own read-back requires UEFI.
+func ownedOverride(b redfish.BootSettings) bool {
+	if b.OverrideMode != "UEFI" && b.OverrideMode != "" {
 		return false
 	}
 	switch b.OverrideEnabled {

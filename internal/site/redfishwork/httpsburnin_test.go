@@ -275,6 +275,34 @@ func TestHTTPSBurnInPassesOnTheImagesVerdict(t *testing.T) {
 	}
 }
 
+// A BMC that reports no override mode at rest, and allows UEFI, runs the
+// burn-in and is restored.
+func TestHTTPSBurnInWithModeUnreported(t *testing.T) {
+	r := newBurnInTest(t)
+	r.bmc.likeCX171()
+	result, evidence := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || evidence.Result != ops.CommissioningPassed || !r.restored() {
+		t.Fatalf("%+v", result)
+	}
+	if patches := r.bmc.patches; len(patches) != 2 || string(patches[0]["BootSourceOverrideMode"]) != `"UEFI"` || string(patches[1]["HttpBootUri"]) != `""` {
+		t.Fatalf("patches %v", patches)
+	}
+}
+
+// An arm that reads back no mode is unproven. The undo clears the override,
+// which its URI shows is the burn-in's own, and leaves the server off.
+func TestHTTPSBurnInArmWithoutModeIsCleared(t *testing.T) {
+	r := newBurnInTest(t)
+	r.bmc.likeCX171NoModeWhenArmed()
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || !r.restored() || r.bmc.power() != "Off" || slices.Contains(r.resets(), "On") {
+		t.Fatalf("%+v, resets %v", result, r.resets())
+	}
+	if !strings.Contains(result.Message, "the boot override was cleared") {
+		t.Fatalf("message %s", result.Message)
+	}
+}
+
 // The Device may record no primary interface: the window then serves the
 // MACs the BMC reports.
 func TestHTTPSBurnInNeedsNoRecordedBootMAC(t *testing.T) {

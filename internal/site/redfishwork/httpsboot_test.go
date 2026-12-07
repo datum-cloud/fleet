@@ -137,6 +137,22 @@ type diagBMC struct {
 	// onReset runs in the request after a reset was applied or refused,
 	// before the BMC answers.
 	onReset func(kind string)
+	// manufacturer, when set, replaces the reported "MSI". allowedModes, when
+	// set, are the advertised BootSourceOverrideMode values, and noModeWhen
+	// reports a null mode while the override has one of those Enabled values.
+	manufacturer string
+	allowedModes []string
+	noModeWhen   []string
+}
+
+// likeCX171 serves what the MSI CX171-S4056's AMI BMC reported at rest: its
+// full manufacturer name, a null HttpBootUri, and a null override mode while
+// the override is disabled, with Legacy and UEFI allowed.
+func (d *diagBMC) likeCX171() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.manufacturer, d.uri = "Micro-Star International Co., Ltd.", json.RawMessage(`null`)
+	d.allowedModes, d.noModeWhen = []string{"Legacy", "UEFI"}, []string{"Disabled"}
 }
 
 // amiOwnerMissing is the body an MSI CX171-S4056's AMI MegaRAC BMC answered,
@@ -357,10 +373,19 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.Unmarshal(recorder.Body.Bytes(), &doc)
 		d.mu.Lock()
 		doc["Manufacturer"], doc["Model"] = "MSI", "CX171-S4056"
+		if d.manufacturer != "" {
+			doc["Manufacturer"] = d.manufacturer
+		}
 		boot := map[string]any{"BootSourceOverrideEnabled": d.enabled, "BootSourceOverrideTarget": d.target, "BootSourceOverrideMode": d.mode, "HttpBootUri": d.uri,
 			"BootNext": d.bootNext, "BootOrder": d.bootOrder, "Certificates": map[string]string{"@odata.id": path + "/Boot/Certificates"},
 			"BootSourceOverrideTarget@Redfish.AllowableValues":  []string{"None", "Pxe", "Hdd", "UefiHttp"},
 			"BootSourceOverrideEnabled@Redfish.AllowableValues": []string{"Disabled", "Once", "Continuous"}}
+		if slices.Contains(d.noModeWhen, d.enabled) {
+			boot["BootSourceOverrideMode"] = nil
+		}
+		if d.allowedModes != nil {
+			boot["BootSourceOverrideMode@Redfish.AllowableValues"] = d.allowedModes
+		}
 		if d.dropCertificatesAfter > 0 && d.lists >= d.dropCertificatesAfter {
 			delete(boot, "Certificates")
 		}
@@ -535,6 +560,51 @@ func TestHTTPSBootDiagnosticDelivered(t *testing.T) {
 	}
 }
 
+// A BMC that reports no override mode at rest, and allows UEFI, is armed,
+// booted and restored; a consumed override that reads back without a mode is
+// still this diagnostic's to clear.
+func TestHTTPSBootDiagnosticWithModeUnreported(t *testing.T) {
+	r := newDiagRun(t)
+	r.bmc.likeCX171()
+	r.bmc.firmware = r.deliver(mac, true)
+	result, evidence := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || evidence.BurnIn == nil || evidence.BurnIn.HTTPSBoot == nil || !evidence.BurnIn.HTTPSBoot.Restored || evidence.BurnIn.HTTPSBoot.OriginalURI != "Null" {
+		t.Fatalf("%+v %+v", result, evidence)
+	}
+	if evidence.Hardware != nil && evidence.Hardware.BootMode != "" {
+		t.Fatalf("evidence names boot mode %q the BMC did not report", evidence.Hardware.BootMode)
+	}
+	patches, _ := r.bmc.counts()
+	if patches != 2 || string(r.bmc.patches[0]["BootSourceOverrideMode"]) != `"UEFI"` || string(r.bmc.patches[1]["HttpBootUri"]) != `""` {
+		t.Fatalf("%d patches %v", patches, r.bmc.patches)
+	}
+}
+
+// likeCX171NoModeWhenArmed is likeCX171 with a null mode reported for the
+// pending one-time override as well, so the arm cannot be shown applied.
+func (d *diagBMC) likeCX171NoModeWhenArmed() {
+	d.likeCX171()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.noModeWhen = []string{"Disabled", "Once"}
+}
+
+// An arm that reads back no mode is unproven, and the restore still clears
+// the override, which its URI shows is the diagnostic's own. Power is never
+// cycled.
+func TestHTTPSBootDiagnosticArmWithoutModeIsCleared(t *testing.T) {
+	r := newDiagRun(t)
+	r.bmc.likeCX171NoModeWhenArmed()
+	result, _ := r.run(t)
+	patches, resets := r.bmc.counts()
+	r.bmc.lab.mu.Lock()
+	power := r.bmc.power
+	r.bmc.lab.mu.Unlock()
+	if result.Phase != ops.PhaseFailed || patches != 2 || len(resets) != 0 || r.bmc.enabled != "Disabled" || string(r.bmc.uri) != `""` || power != "On" {
+		t.Fatalf("%+v after %d patches, resets %v, override %s, URI %s", result, patches, resets, r.bmc.enabled, r.bmc.uri)
+	}
+}
+
 func TestHTTPSBootDiagnosticWithoutDelivery(t *testing.T) {
 	for _, scenario := range []string{"refused-by-firmware", "loader-only", "stale-records", "foreign-mac", "foreign-source"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -569,7 +639,7 @@ func TestHTTPSBootDiagnosticWithoutDelivery(t *testing.T) {
 }
 
 func TestHTTPSBootDiagnosticRefusesBeforeAnyEffect(t *testing.T) {
-	for _, scenario := range []string{"pending-override", "pending-uri", "root-missing", "root-present-control", "wrong-loader", "plan-digest", "no-uefi-http", "another-device", "secure-boot-on", "no-etag"} {
+	for _, scenario := range []string{"pending-override", "pending-uri", "root-missing", "root-present-control", "wrong-loader", "plan-digest", "no-uefi-http", "another-device", "secure-boot-on", "no-etag", "no-mode-unoffered"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newDiagRun(t)
 			switch scenario {
@@ -594,6 +664,9 @@ func TestHTTPSBootDiagnosticRefusesBeforeAnyEffect(t *testing.T) {
 				r.bmc.secureBoot = &on
 			case "no-etag":
 				r.bmc.noETag = true
+			case "no-mode-unoffered":
+				r.bmc.likeCX171()
+				r.bmc.allowedModes = []string{"Legacy"}
 			}
 			result, _ := r.run(t)
 			patches, resets := r.bmc.counts()

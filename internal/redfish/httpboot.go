@@ -42,9 +42,11 @@ type BootSettings struct {
 	BootOrder       []string `json:"bootOrder"`
 	Manufacturer    string   `json:"manufacturer"`
 	Model           string   `json:"model"`
-	// AllowedTargets and AllowedEnabled are the advertised override values.
+	// AllowedTargets, AllowedEnabled and AllowedModes are the advertised
+	// override values.
 	AllowedTargets []string `json:"-"`
 	AllowedEnabled []string `json:"-"`
+	AllowedModes   []string `json:"-"`
 	certificates   string
 	secureBoot     string
 	etag           string
@@ -57,6 +59,10 @@ func (b BootSettings) SameBootOrder(other BootSettings) bool {
 
 // CarriesNoURI reports whether HttpBootUri holds no URI.
 func (b BootSettings) CarriesNoURI() bool { return b.URIState == URINull || b.URIState == URIEmpty }
+
+// UEFIOverride reports whether the override can be armed in UEFI mode: its
+// mode is UEFI, or none is reported and UEFI is among the allowed modes.
+func (b BootSettings) UEFIOverride() bool { return uefiOverride(b.OverrideMode, b.AllowedModes) }
 
 type bootDocument struct {
 	ODataID      string `json:"@odata.id"`
@@ -75,6 +81,7 @@ type bootDocument struct {
 		BootOrder      []string        `json:"BootOrder"`
 		AllowedTargets []string        `json:"BootSourceOverrideTarget@Redfish.AllowableValues"`
 		AllowedEnabled []string        `json:"BootSourceOverrideEnabled@Redfish.AllowableValues"`
+		AllowedModes   []string        `json:"BootSourceOverrideMode@Redfish.AllowableValues"`
 		Certificates   struct {
 			ID string `json:"@odata.id"`
 		} `json:"Certificates"`
@@ -103,7 +110,7 @@ func readBoot(api *gofish.APIClient, sys System) (BootSettings, error) {
 	}
 	settings := BootSettings{PowerState: doc.PowerState, OverrideEnabled: doc.Boot.Enabled, OverrideTarget: doc.Boot.Target, OverrideMode: doc.Boot.Mode,
 		BootNext: doc.Boot.BootNext, BootOrder: doc.Boot.BootOrder, Manufacturer: doc.Manufacturer, Model: doc.Model,
-		AllowedTargets: doc.Boot.AllowedTargets, AllowedEnabled: doc.Boot.AllowedEnabled, etag: doc.ODataEtag}
+		AllowedTargets: doc.Boot.AllowedTargets, AllowedEnabled: doc.Boot.AllowedEnabled, AllowedModes: doc.Boot.AllowedModes, etag: doc.ODataEtag}
 	if settings.etag == "" {
 		settings.etag = header
 	}
@@ -199,9 +206,12 @@ const (
 
 // HTTPBootURIClearStyle is the one HTTP boot quirk Fleet knows: this
 // model's BMC rejects a null HttpBootUri with 400 and nothing applied, and
-// accepts the empty string. Every other System gets the schema's null.
+// accepts the empty string. Its BMC names the manufacturer either way.
+// Every other System gets the schema's null.
 func HTTPBootURIClearStyle(manufacturer, model string) ClearStyle {
-	if strings.EqualFold(strings.TrimSpace(manufacturer), "MSI") && strings.EqualFold(strings.TrimSpace(model), "CX171-S4056") {
+	manufacturer = strings.TrimSpace(manufacturer)
+	msi := strings.EqualFold(manufacturer, "MSI") || strings.EqualFold(manufacturer, "Micro-Star International Co., Ltd.")
+	if msi && strings.EqualFold(strings.TrimSpace(model), "CX171-S4056") {
 		return ClearWithEmptyString
 	}
 	return ClearWithNull
@@ -243,9 +253,10 @@ func (c *Client) ClearHTTPBoot(ctx context.Context, sys System, style ClearStyle
 		func(b BootSettings) bool { return Cleared(b) })
 }
 
-// Cleared reports a disabled override in UEFI mode with no HTTP boot URI.
+// Cleared reports a disabled override with no HTTP boot URI, in UEFI mode
+// or in none: a BMC may report no mode for an override that is disabled.
 func Cleared(b BootSettings) bool {
-	return b.OverrideEnabled == "Disabled" && (b.OverrideTarget == "None" || b.OverrideTarget == "") && b.OverrideMode == "UEFI" && b.CarriesNoURI()
+	return b.OverrideEnabled == "Disabled" && (b.OverrideTarget == "None" || b.OverrideTarget == "") && (b.OverrideMode == "UEFI" || b.OverrideMode == "") && b.CarriesNoURI()
 }
 
 func (c *Client) patchBoot(ctx context.Context, sys System, boot map[string]any, owns, applied func(BootSettings) bool) error {

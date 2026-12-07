@@ -63,6 +63,11 @@ type quirkyBMC struct {
 	// that carries no owner GUID.
 	ownerStatus int
 	ownerBody   []byte
+	// allowedModes, when set, are the BootSourceOverrideMode values the BMC
+	// advertises. noMode reports a null BootSourceOverrideMode while the
+	// override has that Enabled value.
+	allowedModes []string
+	noMode       func(enabled string) bool
 }
 
 // amiOwnerMissing is the body an MSI CX171-S4056's AMI MegaRAC BMC answered,
@@ -171,6 +176,12 @@ func (b *quirkyBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"BootNext": b.bootNext, "BootOrder": b.bootOrder, "Certificates": map[string]string{"@odata.id": certs},
 		"BootSourceOverrideTarget@Redfish.AllowableValues":  []string{"None", "Pxe", "Hdd", "UefiHttp"},
 		"BootSourceOverrideEnabled@Redfish.AllowableValues": []string{"Disabled", "Once", "Continuous"}}
+	if b.noMode != nil && b.noMode(b.enabled) {
+		boot["BootSourceOverrideMode"] = nil
+	}
+	if b.allowedModes != nil {
+		boot["BootSourceOverrideMode@Redfish.AllowableValues"] = b.allowedModes
+	}
 	if !b.noURI {
 		boot["HttpBootUri"] = b.uri
 	}
@@ -280,7 +291,12 @@ func TestSetHTTPBootOnceSendsOneCompletePatch(t *testing.T) {
 }
 
 func TestClearHTTPBootQuirk(t *testing.T) {
-	if HTTPBootURIClearStyle("MSI", "CX171-S4056") != ClearWithEmptyString || HTTPBootURIClearStyle("Other", "CX171-S4056") != ClearWithNull || HTTPBootURIClearStyle("MSI", "Other") != ClearWithNull {
+	for _, manufacturer := range []string{"MSI", "Micro-Star International Co., Ltd.", " micro-star international co., ltd. "} {
+		if HTTPBootURIClearStyle(manufacturer, "CX171-S4056") != ClearWithEmptyString {
+			t.Fatalf("quirk not selected for %q", manufacturer)
+		}
+	}
+	if HTTPBootURIClearStyle("Other", "CX171-S4056") != ClearWithNull || HTTPBootURIClearStyle("MSI", "Other") != ClearWithNull || HTTPBootURIClearStyle("Micro-Star International Co., Ltd.", "Other") != ClearWithNull || HTTPBootURIClearStyle("Micro-Star", "CX171-S4056") != ClearWithNull {
 		t.Fatal("quirk selected for the wrong System")
 	}
 	t.Run("null is a definite rejection and is not retried", func(t *testing.T) {
@@ -313,6 +329,55 @@ func TestClearHTTPBootQuirk(t *testing.T) {
 			t.Fatal(err, bmc.patches)
 		}
 	})
+}
+
+// A BMC that reports no override mode while the override is disabled, as the
+// MSI CX171-S4056's does, offers a UEFI override when it allows one, is armed
+// only once it reads back UEFI, and reads cleared again without a mode.
+func TestBootModeUnreportedWhileDisabled(t *testing.T) {
+	newBMC := func() *quirkyBMC {
+		bmc := newQuirkyBMC()
+		bmc.manufacturer, bmc.uri = "Micro-Star International Co., Ltd.", json.RawMessage(`null`)
+		bmc.allowedModes, bmc.noMode = []string{"Legacy", "UEFI"}, func(enabled string) bool { return enabled == "Disabled" }
+		return bmc
+	}
+	bmc := newBMC()
+	client, system := bootClient(t, bmc)
+	settings, err := client.BootSettings(context.Background(), system)
+	if err != nil || settings.OverrideMode != "" || !settings.UEFIOverride() || !Cleared(settings) || !system.OffersUEFIOverride() || system.BootMode != "" {
+		t.Fatalf("%+v %v", settings, err)
+	}
+	if err := client.SetHTTPBootOnce(context.Background(), system, bootURI, anyBoot); err != nil {
+		t.Fatal(err)
+	}
+	style := HTTPBootURIClearStyle(settings.Manufacturer, settings.Model)
+	if err := client.ClearHTTPBoot(context.Background(), system, style, anyBoot); err != nil || bmc.patchCount() != 2 || string(bmc.patches[1]["HttpBootUri"]) != `""` {
+		t.Fatalf("%v after %d patches", err, bmc.patchCount())
+	}
+	if settings, err := client.BootSettings(context.Background(), system); err != nil || settings.OverrideMode != "" || !Cleared(settings) {
+		t.Fatalf("after the restore %+v %v", settings, err)
+	}
+	t.Run("an arm that reads back no mode is not armed", func(t *testing.T) {
+		bmc := newBMC()
+		bmc.noMode = func(string) bool { return true }
+		client, system := bootClient(t, bmc)
+		if err := client.SetHTTPBootOnce(context.Background(), system, bootURI, anyBoot); err == nil || bmc.patchCount() != 1 {
+			t.Fatalf("%v after %d patches", err, bmc.patchCount())
+		}
+	})
+}
+
+func TestClearedAcceptsUEFIOrNoMode(t *testing.T) {
+	for mode, want := range map[string]bool{"UEFI": true, "": true, "Legacy": false} {
+		for _, uri := range []URIState{URINull, URIEmpty} {
+			if got := Cleared(BootSettings{OverrideEnabled: "Disabled", OverrideTarget: "None", OverrideMode: mode, URIState: uri}); got != want {
+				t.Fatalf("mode %q, URI %s: cleared %v", mode, uri, got)
+			}
+		}
+	}
+	if Cleared(BootSettings{OverrideEnabled: "Once", OverrideTarget: "UefiHttp", URIState: URIEmpty}) || Cleared(BootSettings{OverrideEnabled: "Disabled", URIState: URIValue, URI: bootURI}) {
+		t.Fatal("a pending override or URI read as cleared")
+	}
 }
 
 func TestBootPatchFailuresAreNotRetried(t *testing.T) {
