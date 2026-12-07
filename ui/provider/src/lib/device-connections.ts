@@ -611,8 +611,13 @@ export function portLayout(links: ConnectionLink[], faceOf: (tile: PortTile) => 
 // unknown one. There is no verified state to rise to.
 const TILE_ORDER: LinkState[] = ['conflict', 'unavailable', 'cabled', 'none', 'catalog'];
 
+/** The most urgent of several states, in the order a tile ranks its lanes. */
+export function urgentState(states: LinkState[]): LinkState {
+  return TILE_ORDER.find(state => states.includes(state)) ?? 'none';
+}
+
 /** True when two cabled links on one position occupy the same breakout lane, or one occupies the whole position. */
-function collides(links: ConnectionLink[]) {
+export function collides(links: ConnectionLink[]) {
   const cabled = links.filter(link => link.cable);
   return cabled.some((one, index) => cabled.some((other, at) => at > index && lanesOverlap(one.breakoutLane, other.breakoutLane)));
 }
@@ -640,8 +645,8 @@ export function portTiles(links: ConnectionLink[]): PortTile[] {
     tile.lanes.sort((a, b) => a.position - b.position);
     // Links on one position share owner, component and position, so two
     // collide exactly when their breakout lanes overlap (sameCableEnd).
-    for (const lane of tile.lanes) lane.state = collides(lane.links) ? 'conflict' : TILE_ORDER.find(state => lane.links.some(link => link.state === state)) ?? 'none';
-    tile.state = TILE_ORDER.find(state => tile.lanes.some(lane => lane.state === state)) ?? 'none';
+    for (const lane of tile.lanes) lane.state = collides(lane.links) ? 'conflict' : urgentState(lane.links.map(link => link.state));
+    tile.state = urgentState(tile.lanes.map(lane => lane.state));
   }
   return [...tiles.values()];
 }

@@ -173,6 +173,40 @@ it('groups reported interfaces under their physical ports, lists the rest, and t
   } finally { client.clear(); vi.unstubAllGlobals(); }
 });
 
+it('attributes a lone lane\'s rate to the lane, and folds a catalog lane into its port', async () => {
+  // The model lists a lane as a template; the Device records only the port.
+  const catalog: PhysicalRecord[] = [
+    { kind: 'Manufacturer', metadata: { name: 'example-maker', namespace: NS }, spec: { displayName: 'Example maker', canonicalName: 'Example maker' } },
+    { kind: 'DeviceType', metadata: { name: 'leaf-type', namespace: NS }, spec: { displayName: 'Example leaf', manufacturerRef: { name: 'example-maker' }, model: 'example-leaf',
+      componentTemplates: [C('t-1', 'NetworkPort', 'Ethernet1/1'), C('t-2', 'NetworkPort', 'Ethernet1/2'), C('t-3', 'NetworkPort', 'Ethernet2/1')] } },
+  ];
+  const target = device('leaf-01', [C('t-1', 'NetworkPort', 'Ethernet1/1'), C('t-3', 'NetworkPort', 'Ethernet2/1')], { deviceTypeRef: { name: 'leaf-type' } });
+  vi.stubGlobal('fetch', vi.fn(async () => {
+    const end = Math.floor(Date.now() / 1000);
+    return metrics(['Ethernet1/2', 'Ethernet2/1'].flatMap(name => [rates(name, 'rx', [[end, 3]]), rates(name, 'tx', [[end, 1]])]));
+  }));
+  const client = new QueryClient();
+  try {
+    render(<QueryClientProvider client={client}><MemoryRouter><DeviceConnections device={target} inventory={data(undefined, [target], catalog)} href={inventoryHref} /></MemoryRouter></QueryClientProvider>);
+    await within(table()).findAllByText('RX 3 b/s · TX 1 b/s');
+    expect(tableRows().map(row => [cells(row)[0].textContent, cells(row)[1].textContent, cells(row)[5].textContent])).toEqual([
+      ['Ethernet1/1', 'Network', 'RX 3 b/s · TX 1 b/s'],
+      ['Ethernet1/2', 'Lane 2', 'RX 3 b/s · TX 1 b/s'],
+      ['Ethernet2/1', 'Network', 'RX 3 b/s · TX 1 b/s'],
+    ]);
+  } finally { client.clear(); vi.unstubAllGlobals(); }
+});
+
+it('shows a lane Cable\'s state on its port\'s tile and row', () => {
+  const target = device('leaf-01', [C('if-1', 'NetworkPort', 'Ethernet1/1'), C('if-2', 'NetworkPort', 'Ethernet1/2'), C('if-3', 'NetworkPort', 'Ethernet2/1')]);
+  // The Cable's far end names a component server-01 does not record: the records disagree.
+  show(target, data(undefined, [target, server], [cable('brk-01', 'Fiber', D('leaf-01', 'if-2'), D('server-01', 'eth9'))]));
+  expect(tiles().map(item => [item.getAttribute('aria-label')?.split(':')[0], item.getAttribute('data-state')])).toEqual([['Ethernet1/1', 'conflict'], ['Ethernet2/1', 'none']]);
+  const [port, lane, other] = tableRows();
+  expect([port.getAttribute('data-state'), lane.getAttribute('data-state'), other.getAttribute('data-state')]).toEqual(['conflict', 'conflict', 'none']);
+  expect(cells(lane)[1]).toHaveTextContent('Lane 2');
+});
+
 it('shows a recorded lane with its Cable under its port when traffic is not read', () => {
   const target = device('leaf-01', [C('if-1', 'NetworkPort', 'Ethernet1/1'), C('if-2', 'NetworkPort', 'Ethernet1/2'), C('if-3', 'NetworkPort', 'Ethernet1/3')]);
   show(target, data({ Device: { status: 403 } }, [target, server], [cable('brk-01', 'Fiber', D('leaf-01', 'if-3'), D('server-01', 'eth0'))]));

@@ -598,12 +598,15 @@ explicitly synthetic identities and no verified state (see [Fixture mode](#fixtu
   port by name (`src/lib/network-interfaces.ts`, one rule per network
   operating system; today Arista EOS, where `Ethernet<N>/<L>` is lane L of the
   port `Ethernet<N>/1`). A name no rule knows matches the port of the same
-  name. A recorded network port the rule places as a lane of another recorded
-  port is shown under that port, not as a port of its own.
+  name; a port channel or VLAN interface never does. A recorded or catalog
+  network port the rule places as a lane of another port is shown under that
+  port, not as a port of its own, and its Cable state counts toward the
+  port's tile and row.
 - A physical port shows the sum of its interfaces on the faceplate, in the
-  table and in its card. A port with more than one interface lists them as
-  lanes under its row and in its card, each with its rate; a recorded lane
-  appears only when the device reports it or a Cable names it. Port channels,
+  table and in its card. A port with more than one interface, or with one
+  other than its own name, lists them as lanes under its row and in its
+  card, each with its rate; a recorded lane appears only when the device
+  reports it or a Cable names it. Port channels,
   VLAN interfaces, unrecognised names and names two ports share are listed
   under the Device's traffic chart. The Device total adds physical ports only.
 - Responses from staff-portal's `/api/internal` proxy are wrapped in an

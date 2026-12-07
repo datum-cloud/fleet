@@ -18,8 +18,8 @@ import { Link } from 'react-router';
 import type { ChassisFace, Device, PhysicalComponent, RackFace } from '../../../shared/fleet-api';
 import type { Inventory } from '../inventory';
 import {
-  connectionGroups, deviceConnections, deviceTitle, groupOf, interfaceAddresses, linkStateWords, portTiles, shortFaceLabel, unmatchedLinks, viewNames,
-  type ConnectionGroup, type ConnectionLink, type DeviceConnections as JoinResult, type LinkState, type TraceHop, type ViewNames,
+  connectionGroups, deviceConnections, deviceTitle, groupOf, interfaceAddresses, linkStateWords, portTiles, shortFaceLabel, unmatchedLinks, urgentState, viewNames,
+  type ConnectionGroup, type ConnectionLink, type DeviceConnections as JoinResult, type LinkState, type PortTile, type TraceHop, type ViewNames,
 } from '../lib/device-connections';
 import { faceplate } from '../lib/device-faceplate';
 import { unobservedMacs } from '../lib/device-discovery';
@@ -104,11 +104,13 @@ function componentRows(device: Device, inventory: Inventory, join: JoinResult, u
   rows.sort((a, b) => GROUP_ORDER.indexOf(a.group) - GROUP_ORDER.indexOf(b.group));
   const ports = new Map(rows.map(row => [row.id, row]));
   const folded = new Set<ComponentRow>();
+  // A recorded or catalog lane folds into its port, and its most urgent Cable state is the port's.
   for (const row of rows) {
-    const lane = row.type === 'NetworkPort' && row.key.startsWith('component/') ? lanes.get(row.id) : undefined;
+    const lane = row.type === 'NetworkPort' ? lanes.get(row.id) : undefined;
     const port = lane && ports.get(lane.port.id);
-    if (!lane || !port) continue;
+    if (!lane || !port || port === row) continue;
     (port.lanes ??= []).push({ lane: lane.lane, row });
+    if (port.state && row.state) port.state = urgentState([port.state, row.state]);
     folded.add(row);
   }
   return [...rows.filter(row => !folded.has(row)), ...unmatched.map(link => ({
@@ -330,13 +332,14 @@ function DeviceTraffic(props: DeviceProps & { ports: DevicePorts }) {
   const errorText = query.isError ? (query.error.message === 'Not available to you' ? 'Not available to you' : 'Metrics unavailable') : undefined;
   // Each reported interface finds its physical port by name; the rest are the Device's other interfaces.
   const groups = useMemo(() => series && interfaceGroups(props.ports.physical, reportedInterfaces(series)), [series, props.ports]);
-  const physical = new Set(props.ports.physical.map(port => port.id));
+  const physical = new Map(props.ports.physical.map(port => [port.id, port.name]));
   const carried = (id: string) => (groups?.byPort.get(id) ?? []).map(iface => iface.name);
   const traffic: Traffic = {
     port: id => series && physical.has(id) ? portTraffic(series, carried(id), now) ?? 'Not reported' : undefined,
+    // Lanes show whenever the port's traffic is not just its own name's, such as lane 2 alone.
     lanes: id => {
       const lanes = groups?.byPort.get(id) ?? [];
-      return series && lanes.length > 1 ? lanes.map(iface => ({ ...iface, words: portTraffic(series, [iface.name], now) })) : [];
+      return series && lanes.some(iface => iface.name !== physical.get(id)) ? lanes.map(iface => ({ ...iface, words: portTraffic(series, [iface.name], now) })) : [];
     },
     history: id => series && <PortHistory now={now} minutes={minutes} samples={trafficHistory(series, carried(id)).samples} />,
   };
@@ -366,20 +369,37 @@ function ConnectionsView({ device, inventory, href, ports, traffic, overview }: 
   const unmatched = useMemo(() => unmatchedLinks(device, inventory, join.links), [device, inventory, join]);
   const rows = useMemo(() => componentRows(device, inventory, join, unmatched, ports.lanes), [device, inventory, join, unmatched, ports]);
   const names = useMemo(() => viewNames([...join.links, ...unmatched]), [join, unmatched]);
-  // The picture and the count show physical ports; a recorded lane is in the table under its port.
-  const tiles = useMemo(() => connectionGroups.flatMap(item => portTiles(join.links.filter(link => link.group === item.group && !ports.lanes.has(link.componentID)))), [join, ports]);
+  // The picture and the count show physical ports; a recorded lane is in the
+  // table under its port, and its most urgent Cable state is the port tile's.
+  const fold = useMemo(() => {
+    const states = new Map<string, LinkState[]>();
+    for (const link of join.links) {
+      const lane = ports.lanes.get(link.componentID);
+      if (lane) states.set(lane.port.id, [...states.get(lane.port.id) ?? [], link.state]);
+    }
+    return (tile: PortTile): PortTile => {
+      const lanes = states.get(tile.componentID);
+      return lanes ? { ...tile, state: urgentState([tile.state, ...lanes]) } : tile;
+    };
+  }, [join, ports]);
+  const physicalTile = (tile: PortTile) => !ports.lanes.has(tile.componentID);
+  const tiles = useMemo(() => connectionGroups.flatMap(item => portTiles(join.links.filter(link => link.group === item.group)).filter(physicalTile).map(fold)), [join, ports, fold]);
   // The faces come from faceplate(), which draws recorded components with
   // unknown states when Cables are denied.
   const plate = useMemo(() => {
     const drawn = faceplate(device, inventory);
     const faces = drawn.faces
-      .map(face => ({ ...face, clusters: face.clusters.map(cluster => ({ ...cluster, tiles: cluster.tiles.filter(tile => !ports.lanes.has(tile.componentID)) })).filter(cluster => cluster.tiles.length) }))
+      .map(face => ({ ...face, clusters: face.clusters.map(cluster => ({ ...cluster, tiles: cluster.tiles.filter(physicalTile).map(fold) })).filter(cluster => cluster.tiles.length) }))
       .filter(face => face.clusters.length);
     return { ...drawn, faces };
-  }, [device, inventory, ports]);
+  }, [device, inventory, ports, fold]);
   // One picture: the drawing when the model records a layout, otherwise the
   // grouped tiles labelled "Layout not recorded". Never both, never toggled.
-  const drawing = useMemo(() => deviceDrawingModel(device, inventory), [device, inventory]);
+  // The drawing draws template cells only, so a lane with no cell of its own is never on it.
+  const drawing = useMemo(() => {
+    const model = deviceDrawingModel(device, inventory);
+    return { ...model, tiles: new Map([...model.tiles].map(([id, tile]) => [id, fold(tile)])) };
+  }, [device, inventory, fold]);
   const drawn = drawing.layout.recorded;
   const cablesDenied = join.cableAccess === 'denied';
   const namespace = device.metadata.namespace;
