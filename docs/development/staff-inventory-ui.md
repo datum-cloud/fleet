@@ -72,7 +72,7 @@ field or view.
    | Kind | Primary view |
    | --- | --- |
    | Device | The device picture, then the dense component table (see [Device page](#device-page-picture-and-component-table)) |
-   | Cable | A one-lane Cable is one line, "Compute a01-01 · eth0 ⟷ Leaf a01 · swp1". More lanes are a table, one line per lane, with an end device (and port) every lane shares named once in its column head. An end another Cable also names is red, naming and linking that Cable, with the reason as tooltip and accessible text |
+   | Cable | A one-lane Cable is one line, "Compute a01-01 · eth0 ⟷ Leaf a01 · swp1". More lanes are a table, one line per lane, with an end device (and port) every lane shares named once in its column head. An end another Cable also names is red, naming and linking that Cable, with the reason as tooltip and accessible text. A breakout lane reads "lane 2" after the port; distinct lanes of one port are not a conflict |
    | PowerFeed | The power path: upstream, feed rating and capacity, outlet tiles for the feed and each PDU, then device PSUs (see [Power path](#power-path-and-telemetry-implemented-telemetry-mocked)) |
    | Facility | None: Racks, Without a rack, Power feeds and Cables tabs (see [Locations and catalog pages](#locations-and-catalog-pages-implemented)) |
    | Rack | Its elevation |
@@ -457,6 +457,7 @@ pixel identity or completed authenticated staging acceptance.
   readable rack, then power feeds), then port ("swp49/1"). A port that a
   recorded Cable already names is amber with "· cabled" and the Cable's name
   as its tooltip; the same port twice is red. New lanes default to `lane-N`.
+  The form does not set an end's breakout lane; record it through the API.
   No guessed ports, cable lengths or live connectivity. Reference owner UID/resourceVersion is retained
   and checked before creation; the API still cannot atomically reserve endpoints.
 - Edit display name only for records with established
@@ -738,11 +739,15 @@ on this Device. Each link has one of five record states:
 | --- | --- | --- |
 | Cable recorded | ● | Exactly one Cable lane names the position, and the readable peer records the far component and position. |
 | No cable recorded | ○ | No readable Cable names the position. This means unknown, not free. |
-| Records disagree | ! | Two or more lanes name the position or the far port, or a Cable names a component or position that this Device or the peer does not record. Every claiming Cable is shown; the reason ("2 Cable lanes name this position.") is said once. |
+| Records disagree | ! | Two or more lanes occupy the position or the far port (distinct breakout lanes do not), or a Cable names a component or position that this Device or the peer does not record. Every claiming Cable is shown; the reason ("2 Cable lanes name this position.") is said once. |
 | Peer unavailable | ? | The peer collection is denied, or the named peer record is not in the namespace. A denied peer shows no name, component, position or rating. A missing peer shows only what the Cable records, marked "record not found". |
 | Catalog only | ◇ | A DeviceType template whose id (matched by convention) is not recorded on the Device. |
 
-A breakout lane maps to its own component position. PowerFeed peers show
+A breakout cable end names a position and, optionally, a breakout lane (see
+[cable ends](../operations/physical-inventory.md#cable-ends)). Ends on
+distinct lanes of one position do not disagree; a whole-position end and a
+lane end on the same position do. Views add "· lane 2" after the port. A
+fan-out of distinct lanes ends an onward trace. PowerFeed peers show
 their recorded supply rating. When a peer Device records an internal mapping
 (FrontPort to RearPort, or PowerOutlet to PowerInlet), the link traces onward
 for up to four hops, stopping at the first hop that is unrecorded, disputed
