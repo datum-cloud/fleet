@@ -164,10 +164,14 @@ func TestCommissioningRefusesAMethodItDoesNotRun(t *testing.T) {
 	} {
 		l := newLab(t)
 		r := commissioningRunner(t, l)
+		access := r.Access.(site.RedfishAccess)
+		read := &readCredentials{Credentials: access.Credentials}
+		access.Credentials = read
+		r.Access = access
 		spec := planSpec(t, func(p *ops.CommissioningPlanContent) { p.BurnIn.Method = method })
 		result, _ := commission(t, l, r, "op-method", spec)
-		if result.Phase != ops.PhaseFailed || result.Reason != want.reason || result.Message != want.message || l.effectCount() != 0 {
-			t.Fatalf("%s: result = %+v, %d effects", method, result, l.effectCount())
+		if result.Phase != ops.PhaseFailed || result.Reason != want.reason || result.Message != want.message || l.effectCount() != 0 || read.count != 0 {
+			t.Fatalf("%s: result = %+v, %d effects, %d credential reads", method, result, l.effectCount(), read.count)
 		}
 		if !registry.Declared("DeviceCommissioning", result.Reason, custody.RaisedByWorker) {
 			t.Fatalf("%s: the kind does not declare the worker's reason %s", method, result.Reason)

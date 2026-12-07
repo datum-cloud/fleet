@@ -644,6 +644,23 @@ func TestHTTPSBootDiagnosticRunsOnItsSnapshotTarget(t *testing.T) {
 	}
 }
 
+// A diagnostic the site does not serve for the Device is refused from the
+// admitted inputs, before the site reads the Device's credential.
+func TestADiagnosticTheSiteDoesNotServeReadsNoCredential(t *testing.T) {
+	r := newDiagRun(t)
+	access := r.runner.Access.(site.RedfishAccess)
+	read := &readCredentials{Credentials: access.Credentials}
+	access.Credentials = read
+	r.runner.Access = access
+	other := *r.worker.HTTPSBoot
+	other.Device = "default/another-server"
+	r.worker.HTTPSBoot = &other
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || result.Reason != ReasonUnsupportedTarget || !strings.Contains(result.Message, "not configured for this Device") || read.count != 0 || r.bmc.effectCount() != 0 {
+		t.Fatalf("%+v after %d credential reads and %d effects", result, read.count, r.bmc.effectCount())
+	}
+}
+
 // readCredentials counts the credential lookups.
 type readCredentials struct {
 	site.Credentials

@@ -108,6 +108,12 @@ type Kind interface {
 	Run(ctx context.Context, work *Work) (any, error)
 }
 
+// InputChecker is a Kind that can refuse an assignment from its admitted
+// inputs alone. The runner asks it before Access reads a credential.
+type InputChecker interface {
+	CheckInputs(assignment Assignment) *custody.Refusal
+}
+
 // Step is one effect a kind sends to the server.
 type Step struct {
 	// Name is unique within the operation.
@@ -528,6 +534,11 @@ func (r *Runner) prepare(ctx context.Context, work *Work) *custody.Refusal {
 	}
 	if sum := sha256.Sum256(assignment.Inputs); "sha256:"+hex.EncodeToString(sum[:]) != assignment.InputDigest {
 		return &custody.Refusal{Reason: ReasonInputMismatch, Message: "the inputs do not match the admitted digest"}
+	}
+	if checker, ok := kind.(InputChecker); ok {
+		if refusal := checker.CheckInputs(assignment); refusal != nil {
+			return refusal
+		}
 	}
 	payload, refusal := r.payload(ctx, assignment)
 	if refusal != nil {
