@@ -159,6 +159,74 @@ func TestItPrintsWhatCustodyComputes(t *testing.T) {
 			}
 		}
 	})
+	t.Run("burn-in plan and request", func(t *testing.T) {
+		digest := "sha256:" + string(bytes.Repeat([]byte("c"), 64))
+		planArgs := func(duration string) []string {
+			return []string{"burnin-plan", "--name", "burnin-plan", "--namespace", "default", "--username", "plan-author@example.com", "--select", "fleet.datumapis.com/hardware-model=example",
+				"--image-digest", digest, "--duration", duration, "--cores", "64", "--memory", "512Gi", "--disks", "2", "--min-disk", "400Gi", "--interfaces", "2"}
+		}
+		out.Reset()
+		if err := run(planArgs("10m"), &out); err != nil {
+			t.Fatal(err)
+		}
+		var burnIn ops.DeviceCommissioningPlan
+		if err := json.Unmarshal(out.Bytes(), &burnIn); err != nil {
+			t.Fatal(err)
+		}
+		content := burnIn.Spec.Content
+		if burnIn.Kind != "DeviceCommissioningPlan" || burnIn.Name != "burnin-plan" || burnIn.Namespace != "default" || burnIn.Spec.Creator.Username != "plan-author@example.com" ||
+			burnIn.Spec.DeviceSelector.MatchLabels["fleet.datumapis.com/hardware-model"] != "example" || content.BurnIn.Method != ops.HTTPSBootBurnIn || content.BurnIn.Image.Digest != digest ||
+			content.BurnIn.Duration.Duration != 10*time.Minute || content.Inspection.CPU != (ops.InspectionCPU{Architecture: "amd64", Cores: 64}) || content.Inspection.Memory.Capacity != "512Gi" ||
+			content.Inspection.Disks != (ops.InspectionDisks{Count: 2, MinCapacity: "400Gi"}) || content.Inspection.Interfaces.Count != 2 {
+			t.Fatalf("plan = %+v", burnIn)
+		}
+		for _, duration := range []string{"59s", "30m1s", "90500ms", "0s", "2h"} {
+			out.Reset()
+			if err := run(planArgs(duration), &out); err == nil || out.Len() != 0 {
+				t.Errorf("a plan of %s: %v, printed %q", duration, err, out.String())
+			}
+		}
+		for name, change := range map[string][2]string{"digest": {"--image-digest", "sha256:short"}, "memory": {"--memory", "lots"}, "cores": {"--cores", "0"}, "selector": {"--select", "no-value"}} {
+			args := planArgs("10m")
+			for index, arg := range args {
+				if arg == change[0] {
+					args[index+1] = change[1]
+				}
+			}
+			out.Reset()
+			if err := run(args, &out); err == nil || out.Len() != 0 {
+				t.Errorf("a plan with a bad %s: %v, printed %q", name, err, out.String())
+			}
+		}
+		// The API server returns the plan with a UID and a generation.
+		burnIn.UID, burnIn.Generation = "00000000-0000-4000-8000-000000000a02", 1
+		path := write("burnin.json", &burnIn)
+		out.Reset()
+		if err := run([]string{"commission", "--plan", path, "--device", deviceFile, "--username", "operator@example.com", "--reason", "intake"}, &out); err != nil {
+			t.Fatal(err)
+		}
+		var request ops.DeviceCommissioning
+		if err := json.Unmarshal(out.Bytes(), &request); err != nil {
+			t.Fatal(err)
+		}
+		if request.Spec.Plan.PlanUID != string(burnIn.UID) || request.Spec.Plan.Approval != "" || request.Spec.Plan.Content.BurnIn.Method != ops.HTTPSBootBurnIn || request.Spec.Plan.Content.BurnIn.Duration != content.BurnIn.Duration ||
+			request.Spec.Authority.ServiceRequest == nil || request.Spec.Authority.ServiceRequest.Reason != "intake" {
+			t.Fatalf("commissioning = %+v", request.Spec)
+		}
+		out.Reset()
+		if err := run([]string{"approval", "--plan", path, "--username", "owner"}, &out); err == nil || out.Len() != 0 {
+			t.Fatal("printed a burn-in approval")
+		}
+		// A stored plan the tool did not write is held to the same range.
+		for _, duration := range []time.Duration{59 * time.Second, 31 * time.Minute} {
+			long := burnIn.DeepCopyObject().(*ops.DeviceCommissioningPlan)
+			long.Spec.Content.BurnIn.Duration.Duration = duration
+			out.Reset()
+			if err := run([]string{"commission", "--plan", write("long.json", long), "--device", deviceFile, "--username", "operator", "--reason", "intake"}, &out); err == nil || out.Len() != 0 {
+				t.Errorf("a commissioning of %s: %v, printed %q", duration, err, out.String())
+			}
+		}
+	})
 	// A plan written by hand, without the server's UID and generation, would
 	// name an approval that qualifies nothing.
 	bare := write("bare.json", &ops.DeviceCommissioningPlan{ObjectMeta: metav1.ObjectMeta{Name: "example-plan"}, Spec: plan.Spec})
