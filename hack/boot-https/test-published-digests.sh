@@ -51,6 +51,8 @@ got=$(run example.test/boot v1)
 # No boot image published: four empty values, so the workflow's outputs exist.
 got=$(run example.test/boot "" 2>/dev/null)
 [ "$got" = "$(printf 'image_tag=\nloader_digest=\ninstaller_digest=\nburnin_digest=')" ] || fail "an unpublished image printed: $got"
+got=$(BOOT_IMAGE_REQUIRED=false run example.test/boot "" 2>/dev/null)
+[ "$got" = "$(printf 'image_tag=\nloader_digest=\ninstaller_digest=\nburnin_digest=')" ] || fail "an image that was not required printed: $got"
 
 refuses() {
   local name=$1 says=$2
@@ -58,6 +60,14 @@ refuses() {
   if out=$("$@" 2>&1); then fail "$name: accepted: $out"; fi
   [[ $out == *"$says"* ]] || fail "$name: refused for another reason: $out"
 }
+# A run that had to publish a boot image and has none fails, and prints no
+# outputs a later job could read as empty digests.
+refuses "a required image with no tag" "had to publish a boot image" env BOOT_IMAGE_REQUIRED=true PATH="$work/bin:$PATH" "$here/published-digests" example.test/boot ""
+if out=$(BOOT_IMAGE_REQUIRED=true run example.test/boot "" 2>/dev/null) || [ -n "$out" ]; then fail "a required image with no tag printed outputs: $out"; fi
+got=$(BOOT_IMAGE_REQUIRED=true run example.test/boot v1)
+[ "$got" = "$want" ] || fail "a required image printed: $got"
+grep -q "BOOT_IMAGE_REQUIRED: \${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && needs.boot-https-root.outputs.present == 'true' }}" "$root/.github/workflows/publish.yml" || fail "the publish workflow does not require a boot image on a branch push with the root committed"
+grep -q "needs.boot-https-root.result == 'success'" "$root/.github/workflows/publish.yml" || fail "the digests job does not require the root check"
 refuses "an unknown tag" "unknown tag" run example.test/boot v2
 refuses "a tag that resolves to no digest" "did not resolve to a digest" env FAKE_INDEX=latest PATH="$work/bin:$PATH" "$here/published-digests" example.test/boot v1
 printf 'other' > "$work/images/arm64/boot/burnin/burnin.cpio.gz"
@@ -79,20 +89,24 @@ image amd64
 # takes, and its link flags set the variables the site reads.
 dockerfile="$root/build/site-runtime.Dockerfile"
 workflow="$root/.github/workflows/publish.yml"
-for pair in HTTPS_BOOT_LOADER_DIGEST:loader_digest:buildLoaderDigest HTTPS_BOOT_INSTALLER_DIGEST:installer_digest:buildInstallerDigest HTTPS_BOOT_BURNIN_DIGEST:burnin_digest:buildBurnInDigest; do
-  IFS=: read -r arg output variable <<< "$pair"
+for pair in HTTPS_BOOT_LOADER_DIGEST:loader_digest:loader HTTPS_BOOT_INSTALLER_DIGEST:installer_digest:installer HTTPS_BOOT_BURNIN_DIGEST:burnin_digest:burnin; do
+  IFS=: read -r arg output label <<< "$pair"
   grep -q "^ARG $arg=\"\"\$" "$dockerfile" || fail "the site image takes no $arg"
-  grep -q -- "-X go.datum.net/fleet/internal/httpsboot.$variable=\${$arg}" "$dockerfile" || fail "the site image does not link $arg into $variable"
+  grep -q "net.datum.fleet.https-boot.$label-digest=\"\${$arg}\"" "$dockerfile" || fail "the site image does not label itself with $arg"
   grep -q "$arg=\${{ needs.boot-https-digests.outputs.$output }}" "$workflow" || fail "the publish workflow does not pass $output as $arg"
+done
+# The burn-in digest is a label only: a site takes it from each plan.
+for pair in HTTPS_BOOT_LOADER_DIGEST:buildLoaderDigest HTTPS_BOOT_INSTALLER_DIGEST:buildInstallerDigest; do
+  IFS=: read -r arg variable <<< "$pair"
+  grep -q -- "-X go.datum.net/fleet/internal/httpsboot.$variable=\${$arg}" "$dockerfile" || fail "the site image does not link $arg into $variable"
   grep -q "^var .*\b$variable\b" "$root/internal/httpsboot/build.go" || fail "internal/httpsboot has no $variable"
 done
 flags=$(sed -n 's/.*-ldflags="\([^"]*\)".*/\1/p' "$dockerfile")
 [ -n "$flags" ] || fail "the site image's link flags were not found"
 HTTPS_BOOT_LOADER_DIGEST="sha256:$(printf '%064d' 1)"
 HTTPS_BOOT_INSTALLER_DIGEST="sha256:$(printf '%064d' 2)"
-HTTPS_BOOT_BURNIN_DIGEST="sha256:$(printf '%064d' 3)"
-export HTTPS_BOOT_LOADER_DIGEST HTTPS_BOOT_INSTALLER_DIGEST HTTPS_BOOT_BURNIN_DIGEST
+export HTTPS_BOOT_LOADER_DIGEST HTTPS_BOOT_INSTALLER_DIGEST
 flags=$(eval "printf '%s' \"$flags\"")
-(cd "$root" && FLEET_TEST_LOADER_DIGEST=$HTTPS_BOOT_LOADER_DIGEST FLEET_TEST_INSTALLER_DIGEST=$HTTPS_BOOT_INSTALLER_DIGEST FLEET_TEST_BURNIN_DIGEST=$HTTPS_BOOT_BURNIN_DIGEST \
+(cd "$root" && FLEET_TEST_LOADER_DIGEST=$HTTPS_BOOT_LOADER_DIGEST FLEET_TEST_INSTALLER_DIGEST=$HTTPS_BOOT_INSTALLER_DIGEST \
   go test -count=1 -run '^TestBuildCarriesTheLinkedDigests$' -ldflags="$flags" ./internal/httpsboot >/dev/null) || fail "the Dockerfile's link flags do not reach the site binary"
 echo "PASS published-digests: digests read by image digest, checked against SHA256SUMS on every platform, and linked into the site binary"

@@ -14,7 +14,7 @@ RUN go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath \
-    -ldflags="-s -w -X go.datum.net/fleet/internal/httpsboot.buildLoaderDigest=${HTTPS_BOOT_LOADER_DIGEST} -X go.datum.net/fleet/internal/httpsboot.buildInstallerDigest=${HTTPS_BOOT_INSTALLER_DIGEST} -X go.datum.net/fleet/internal/httpsboot.buildBurnInDigest=${HTTPS_BOOT_BURNIN_DIGEST}" \
+    -ldflags="-s -w -X go.datum.net/fleet/internal/httpsboot.buildLoaderDigest=${HTTPS_BOOT_LOADER_DIGEST} -X go.datum.net/fleet/internal/httpsboot.buildInstallerDigest=${HTTPS_BOOT_INSTALLER_DIGEST}" \
     -o /out/fleet-multiplane ./cmd/fleet-multiplane
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
