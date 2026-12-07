@@ -602,9 +602,13 @@ func setupLeftover(b redfish.BootSettings) bool {
 // recoverSetup ends a firmware preparation that an earlier operation or
 // site process left, before the run reads the server. A server still on is
 // given up to firmwareApply to apply its pending BIOS changes, then powered
-// off; then the one-time BiosSetup boot is cleared under its ETag. Each is a
-// journaled step, so a superseded worker sends neither. The run then reads
-// the server afresh, so whatever the earlier preparation did is found again.
+// off as the install powers a server off: GracefulShutdown with its wait,
+// which a person's old setup boot may have left running an OS to answer,
+// then ForceOff, which firmware setup needs. The power off is not sent if
+// the override no longer reads as left over just before it. Then the
+// one-time BiosSetup boot is cleared under its ETag. Each is a journaled
+// step, so a superseded worker sends neither. The run then reads the server
+// afresh, so whatever the earlier preparation did is found again.
 func (k HTTPSInstall) recoverSetup(ctx context.Context, work *site.Work, least time.Duration) error {
 	connection, steps := conn(work), k.as().firmware
 	settings, err := connection.BMC.BootSettings(ctx, connection.System)
@@ -620,7 +624,7 @@ func (k HTTPSInstall) recoverSetup(ctx context.Context, work *site.Work, least t
 			"nothing was sent. Power the server off and clear the override before "+k.as().purpose)
 	}
 	const request = site.BMCRequestTimeout
-	if work.Deadline.Before(k.now().Add(k.firmwareApply() + powerOffObserve + k.poll() + 8*request + least)) {
+	if work.Deadline.Before(k.now().Add(k.firmwareApply() + k.shutdownWait() + powerOffObserve + 2*k.poll() + 10*request + least)) {
 		return &custody.Refusal{Reason: site.ReasonDeadline, Message: "the operation's deadline leaves too little time to end the firmware preparation an earlier run left and then boot; nothing was sent"}
 	}
 	if powered {
@@ -632,8 +636,11 @@ func (k HTTPSInstall) recoverSetup(ctx context.Context, work *site.Work, least t
 				return err
 			}
 		}
-		if err := work.Step(ctx, k.setupOffStep(work, steps.recoverOff)); err != nil {
-			return &site.Cause{Message: "the server was in firmware setup from an interrupted firmware preparation and could not be shown powered off", Err: err}
+		switch err := k.powerOffGuarded(ctx, work, steps.recoverOff, setupLeftover); {
+		case errors.Is(err, errPowerGuard):
+			return nil
+		case err != nil:
+			return &site.Cause{Message: "the server was on with the one-time BiosSetup boot an interrupted firmware preparation left, and could not be shown powered off", Err: err}
 		}
 	}
 	style := redfish.HTTPBootURIClearStyle(settings.Manufacturer, settings.Model)

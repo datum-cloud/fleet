@@ -142,11 +142,12 @@ next install or burn-in to hold the Device finds it before anything else:
 
 | Step | Effect |
 | --- | --- |
-| `install-setup-recover-off` | Only when the server is on. Waits up to 10 minutes for pending BIOS changes to apply, then `ForceOff` |
+| `install-setup-recover-off` | Only when the server is on. Waits up to 10 minutes for pending BIOS changes to apply, then powers off as [Preparing the server](#preparing-the-server) does: `GracefulShutdown` with its 2-minute wait, which an OS left running by someone's old setup boot answers and firmware setup ignores, then `ForceOff`. It reads the override again first and sends nothing if it no longer reads as left over |
 | `install-setup-recover-clear` | Clears the override with one ETag-guarded PATCH while it still reads as a preparation's |
 
 It then reads the server afresh and prepares the firmware again only if it
-still needs it. The `Succeeded` message says what was recovered. A
+still needs it. An override that changed before the power off is judged
+afresh too, so a continuous one is refused with the server left on. The `Succeeded` message says what was recovered. A
 continuous `BiosSetup` boot, or one with an HTTP boot URI, is someone
 else's and refuses the install with nothing sent.
 

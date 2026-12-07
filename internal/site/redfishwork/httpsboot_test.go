@@ -245,6 +245,7 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()
 		d.resets = append(d.resets, body.ResetType)
 		status, after := d.resetStatus[body.ResetType], d.onReset
+		inSetup := d.fw != nil && d.target == "BiosSetup"
 		delete(d.resetStatus, body.ResetType)
 		applied := status == 0 || d.resetApplied[body.ResetType]
 		d.mu.Unlock()
@@ -252,7 +253,7 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			d.lab.mu.Lock()
 			switch body.ResetType {
 			case "GracefulShutdown":
-				if !d.noOff {
+				if !d.noOff && !inSetup {
 					d.lab.power = "Off"
 				}
 			case "ForceOff":

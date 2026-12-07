@@ -905,6 +905,16 @@ func (k HTTPSInstall) powerOff(ctx context.Context, work *site.Work) error {
 
 // powerOffAs is powerOff journaled as the step name.
 func (k HTTPSInstall) powerOffAs(ctx context.Context, work *site.Work, name string) error {
+	return k.powerOffGuarded(ctx, work, name, nil)
+}
+
+// errPowerGuard is a power off powerOffGuarded did not send, because the
+// boot settings read just before it no longer met its guard.
+var errPowerGuard = errors.New("the boot settings no longer meet the power off's guard; it was not sent")
+
+// powerOffGuarded is powerOffAs that, when guard is set, reads the boot
+// settings just before the first reset and sends nothing unless they meet it.
+func (k HTTPSInstall) powerOffGuarded(ctx context.Context, work *site.Work, name string, guard func(redfish.BootSettings) bool) error {
 	connection, flow := conn(work), k.as()
 	graceful, force := contains(connection.System.ResetTypes, "GracefulShutdown"), contains(connection.System.ResetTypes, "ForceOff")
 	payload := powerOffPayload{SentAt: k.now().UTC(), Graceful: graceful, Force: force}
@@ -928,6 +938,15 @@ func (k HTTPSInstall) powerOffAs(ctx context.Context, work *site.Work, name stri
 		Send: func(ctx context.Context) error {
 			if off, err := k.awaitOff(ctx, work, 0); off || errors.Is(err, redfish.ErrIdentity) {
 				return err
+			}
+			if guard != nil {
+				settings, err := connection.BMC.BootSettings(ctx, connection.System)
+				if err != nil {
+					return err
+				}
+				if !guard(settings) {
+					return errPowerGuard
+				}
 			}
 			if graceful {
 				// Only a 4xx, or a reset type the BMC stopped offering,
@@ -958,6 +977,9 @@ func (k HTTPSInstall) powerOffAs(ctx context.Context, work *site.Work, name stri
 			}
 			return err
 		}})
+	if errors.Is(err, errPowerGuard) {
+		return err
+	}
 	if err != nil {
 		return &site.Cause{Message: "the server was powered on and the worker could not show it powered off; it may be shutting down or off", Err: err}
 	}

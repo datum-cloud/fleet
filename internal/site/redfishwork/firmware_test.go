@@ -61,8 +61,10 @@ type fakeFirmware struct {
 	// stuckIncomplete keeps the boot certificates out of sync through every
 	// power-on self test.
 	stuckIncomplete bool
-	// onRegistry runs, under the lock, before the registry is served.
+	// onRegistry runs, under the lock, before the registry is served, and
+	// onBios before the BIOS settings object is.
 	onRegistry func()
+	onBios     func(d *diagBMC)
 }
 
 func readFixture(t *testing.T, name string) []byte {
@@ -187,6 +189,9 @@ func (f *fakeFirmware) serve(d *diagBMC, w http.ResponseWriter, r *http.Request)
 		w.Write(f.registry)
 		return true
 	}
+	if p == systemPath+"/Bios/SD" && f.onBios != nil {
+		f.onBios(d)
+	}
 	if doc, ok := docs[p]; ok {
 		json.NewEncoder(w).Encode(doc)
 		return true
@@ -224,6 +229,7 @@ func newFirmwareRun(t *testing.T) (*installRun, *fakeFirmware) {
 	fw := newFakeFirmware(t)
 	r.bmc.fw = fw
 	r.worker.FirmwareApply = 2 * time.Second
+	r.worker.ShutdownWait = 20 * time.Millisecond
 	return r, fw
 }
 
@@ -459,8 +465,9 @@ func TestHTTPSInstallCertificatesNeverInSync(t *testing.T) {
 
 // A site restart while firmware applies the setting drops the journal. The
 // next run finds the server on in firmware setup with the consumed
-// BiosSetup boot, powers it off, clears the override, reads the firmware
-// afresh, and installs without preparing it again.
+// BiosSetup boot, powers it off, gracefully first, which firmware setup
+// ignores, then forced, clears the override, reads the firmware afresh, and
+// installs without preparing it again.
 func TestHTTPSInstallRecoversASiteRestartDuringTheWait(t *testing.T) {
 	r, fw := newFirmwareRun(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -473,7 +480,7 @@ func TestHTTPSInstallRecoversASiteRestartDuringTheWait(t *testing.T) {
 	r.restartSite()
 	result, _ := r.run(t)
 	_, resets := r.bootRequests()
-	if result.Phase != ops.PhaseSucceeded || !slices.Equal(resets, []string{"On", "ForceOff", "On", "On"}) {
+	if result.Phase != ops.PhaseSucceeded || !slices.Equal(resets, []string{"On", "GracefulShutdown", "ForceOff", "On", "On"}) {
 		t.Fatalf("%+v after resets %v", result, resets)
 	}
 	steps := installFlow.firmware
@@ -515,6 +522,29 @@ func TestHTTPSInstallRecoversASiteRestartBeforeTheClear(t *testing.T) {
 	}
 }
 
+// An override that stops reading as left over before the recovery's power
+// off, here made continuous, gets no power off: the run refuses it with the
+// server left on.
+func TestHTTPSInstallRecoveryRereadsTheOverride(t *testing.T) {
+	r, fw := newFirmwareRun(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	var once sync.Once
+	fw.onPost = func() { once.Do(cancel) }
+	if _, err := r.runWith(ctx); err == nil {
+		t.Fatal("a stopped worker stored a result")
+	}
+	fw.onPost = nil
+	r.restartSite()
+	r.bmc.diagBMC.mu.Lock()
+	fw.onBios = func(d *diagBMC) { d.set("Continuous", "BiosSetup", nil) }
+	r.bmc.diagBMC.mu.Unlock()
+	result, _ := r.run(t)
+	_, resets := r.bootRequests()
+	if result.Phase != ops.PhaseFailed || !slices.Equal(resets, []string{"On"}) || r.bmc.power() != "On" || !strings.HasPrefix(result.Message, "a BiosSetup boot override Fleet did not set is pending") {
+		t.Fatalf("%+v after resets %v", result, resets)
+	}
+}
+
 // A BiosSetup boot a firmware preparation would not set, a continuous one,
 // is refused with nothing sent.
 func TestHTTPSInstallRefusesAForeignBiosSetupBoot(t *testing.T) {
@@ -549,7 +579,7 @@ func TestHTTPSInstallSupersededFirmwarePreparationSendsNothing(t *testing.T) {
 	r.work = newer
 	result, _ = r.run(t)
 	_, resets = r.bootRequests()
-	if result.Phase != ops.PhaseSucceeded || !slices.Equal(resets, []string{"On", "ForceOff", "On", "On"}) {
+	if result.Phase != ops.PhaseSucceeded || !slices.Equal(resets, []string{"On", "GracefulShutdown", "ForceOff", "On", "On"}) {
 		t.Fatalf("the newer operation: %+v after resets %v", result, resets)
 	}
 }
