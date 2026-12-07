@@ -231,6 +231,16 @@ move a cell to this release, remove:
 - the Secret `fleet-site-ssh`, and the site's public key from every server's
   `root` account.
 
+Upgrade an environment-maintained Deployment in this order:
+
+1. Remove the two arguments, their volumes and their mounts from the
+   manifest. The old image starts without them and serves no Device until
+   the next step, because it has no enrollment.
+2. Move the image to this release.
+
+The other order does not work: the new image started from the old manifest
+exits and names the flag.
+
 A BMC that was reached through an enrolled `bmc.gateway` is now reached
 through the site's one [proxy](#reaching-bmcs), or directly. Check that
 route reaches every such BMC before you upgrade.
@@ -312,6 +322,10 @@ release. Until then:
   message. Nothing is delivered and custody does not change.
 - A hardware site that is still delivered a commissioning refuses it with
   `UnsupportedKind` before it reads a credential.
+- A commissioning a site refuses this way, with `UnsupportedKind` or
+  `BurnInMethodRemoved`, sent nothing to the server. Custody is released,
+  and the refusal does not become the Device's latest commissioning, so a
+  server that was `Prepared` stays `Prepared`.
 - A plan stored under `RunningHostSSH` stays stored, and stays the current
   plan of the Device it targets. A Device whose latest commissioning passed
   under it keeps that evidence, and its `MachineCapacity` stays `Prepared`
