@@ -83,24 +83,27 @@ export function portTraffic(series: TrafficSeries[], interfaces: string[], now: 
 }
 
 /**
- * Per time, each direction summed over the named interfaces that report it,
- * one sample per time both directions have; a time only one direction
- * reports is left out. A port passes the interfaces it carries. The Device
- * passes every physical port's, never a port channel's or a VLAN
- * interface's, which repeat their members' traffic.
+ * Per time, both directions summed over the named interfaces that report
+ * both at that time, so every sample's RX and TX come from the same
+ * interfaces. An interface with one direction at a time adds nothing there.
+ * A port passes the interfaces it carries. The Device passes every physical
+ * port's, never a port channel's or a VLAN interface's, which repeat their
+ * members' traffic.
  */
 export function trafficHistory(series: TrafficSeries[], interfaces: string[]) {
-  const totals = { rx: new Map<number, number>(), tx: new Map<number, number>() };
+  const totals = new Map<number, { rx: number; tx: number }>();
   let reporting = false;
   for (const iface of new Set(interfaces)) {
-    for (const direction of ['rx', 'tx'] as const) {
-      for (const [time, rate] of pick(series, iface, direction) ?? []) {
-        reporting = true;
-        totals[direction].set(time, (totals[direction].get(time) ?? 0) + rate);
-      }
+    const rx = pick(series, iface, 'rx') ?? [];
+    const tx = new Map(pick(series, iface, 'tx'));
+    if (rx.length || tx.size) reporting = true;
+    for (const [time, rate] of rx) {
+      if (!tx.has(time)) continue;
+      const total = totals.get(time) ?? { rx: 0, tx: 0 };
+      totals.set(time, { rx: total.rx + rate, tx: total.tx + tx.get(time)! });
     }
   }
-  const samples = [...totals.rx.keys()].filter(time => totals.tx.has(time)).sort((left, right) => left - right)
-    .map((end): TrafficSample => ({ start: end - STEP, end, rx: totals.rx.get(end)!, tx: totals.tx.get(end)! }));
+  const samples = [...totals].sort(([left], [right]) => left - right)
+    .map(([end, total]): TrafficSample => ({ start: end - STEP, end, ...total }));
   return { samples, reporting };
 }

@@ -83,6 +83,13 @@ describe('port and device traffic', () => {
     const rows = [...port('Ethernet1/1', [10, 20], [1, 2]), ...port('Ethernet1/2', [5], [5], [120])];
     expect(trafficHistory(rows, ['Ethernet1/1', 'Ethernet1/2']).samples).toEqual([{ start: 0, end: 60, rx: 10, tx: 1 }, { start: 60, end: 120, rx: 25, tx: 7 }]);
   });
+  it('takes RX and TX at each time from the same interfaces when lanes report at offset times', () => {
+    // Lane 1 has RX at 60 and TX at 120; lane 2 has TX at 60 and RX at 120. Neither has both at one time.
+    const offset = [rate('Ethernet1/1', 'rx', [[60, 100], [180, 1]]), rate('Ethernet1/1', 'tx', [[120, 200], [180, 2]]),
+      rate('Ethernet1/2', 'rx', [[120, 300], [180, 3]]), rate('Ethernet1/2', 'tx', [[60, 400], [180, 4]])];
+    expect(trafficHistory(offset, ['Ethernet1/1', 'Ethernet1/2'])).toEqual({ reporting: true, samples: [{ start: 120, end: 180, rx: 4, tx: 6 }] });
+    expect(trafficHistory(offset.slice(0, 2), ['Ethernet1/1']).samples).toEqual([{ start: 120, end: 180, rx: 1, tx: 2 }]);
+  });
   it('reports nothing when no named interface has a point', () => {
     expect(trafficHistory(port('Vlan100', [1], [1], [60]), ['Ethernet1/1'])).toEqual({ reporting: false, samples: [] });
     expect(trafficHistory([rate('Ethernet1/1', 'rx', [])], ['Ethernet1/1'])).toEqual({ reporting: false, samples: [] });
