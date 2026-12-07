@@ -293,7 +293,9 @@ expected on real hardware, where writing the image takes longer than 2
 minutes. A site store that survives a restart would close it.
 
 The site Deployment uses `Recreate`, so any change to it restarts the site
-and drops its journal. Roll it while no install runs.
+and drops its journal. A site that follows a branch is rolled by every
+build of it, with nothing that holds the roll back for a running install:
+see [a build published during an operation](#a-build-published-during-an-operation).
 
 ## Configuring a site
 
@@ -323,9 +325,14 @@ Two more keys are optional and belong in no published deployment:
 | `FLEET_HTTPS_BOOT_LOADER_DIGEST` | `sha256:<loader>` |
 | `FLEET_HTTPS_INSTALL_INSTALLER_DIGEST` | `sha256:<installer SHA256SUMS>` |
 
-A site image built without digests, as a local build and the simulated
-acceptance's are, needs both and stops at start without them. On a
-published image each is an assertion. One that names the build's digest
+A site image built without digests, as a release build, a local build and
+the simulated acceptance's are, takes both from these keys. Without them it
+still starts and runs power operations, and refuses every install and
+burn-in before it reads a credential, with `this site's image carries no
+boot digests and FLEET_HTTPS_BOOT_LOADER_DIGEST and
+FLEET_HTTPS_INSTALL_INSTALLER_DIGEST are not set, so the site runs no HTTPS
+install and no burn-in; …`. An empty digest is never compared with what the
+endpoint serves. On a published image each key is an assertion. One that names the build's digest
 changes nothing. One that names another, as a value left from an earlier
 build does, does not stop the site: it keeps running power operations and
 refuses every install and burn-in before it reads a credential, with
@@ -339,8 +346,17 @@ A hardware site also refuses
 [diagnostic](https-boot-diagnostic.md), so a site that still sets any of them
 no longer starts. `envFrom` turns every key of `fleet-site-https-boot` into
 a variable, so that ConfigMap holds the four settings and nothing else. The
-site reads the token once at start and refuses to start, naming the Secret
-and key, if it is missing or malformed.
+site reads the root and the token once at start. Both come from optional
+volumes, so a file that is not there does not stop the site: it runs power
+operations and refuses every install and burn-in before it reads a
+credential, with `this site's evidence token is unreadable, so the site
+runs no HTTPS install and no burn-in: FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE
+names a file that cannot be read; create key token in Secret
+fleet-site-https-boot-token and restart the site`, or the same for
+`FLEET_HTTPS_BOOT_ROOT_FILE`, key `root.pem` and ConfigMap
+`fleet-site-https-boot-root`. The site reads the file again only at its next
+start. A token or root that is there and malformed stops the site at start,
+as a malformed URL does.
 
 The site needs nothing that describes the server. It takes the BMC
 endpoint, the Redfish System, the system UUID and the BMC key from the
@@ -367,19 +383,27 @@ enrolls the boot root and powers the server off
 `fleet-boot-https` takes no source address. `-allow` and `-evidence-allow`
 are removed, and it refuses to start with either.
 
-| Flag | Content |
-| --- | --- |
-| `-boot-address` | The IPv4 address firmware is armed with |
-| `-loader` | The loader file |
-| `-root` | The PEM root built into the loader |
-| `-tls-cert`, `-tls-key` | The serving pair, which must chain to the root and name the boot address |
-| `-listen`, `-evidence-listen` | The public boot listener and the evidence listener |
-| `-evidence-token-file` | The evidence bearer token |
-| `-installer-dir` | The installer files, `/boot/installer` by default. Installs are off when the default directory is absent, or when the flag is empty |
-| `-burnin-dir` | The burn-in image, `/boot/burnin` by default. Burn-in windows are refused when the default directory is absent, or when the flag is empty. See the [burn-in contract](../development/https-burnin-contract.md) |
-| `-loader-digest`, `-installer-digest`, `-burnin-digest` | Optional assertions, each `sha256:<hex>`. The endpoint refuses to start when one names another digest than the file it serves has |
-| `-max-windows` | The most windows, install and burn-in together, live at once |
-| `-health-file`, `-health-interval` | The serving certificate's health, for the readiness probe |
+| Flag | Variable | Content |
+| --- | --- | --- |
+| `-boot-address` | `FLEET_BOOT_ADDRESS` | The IPv4 address firmware is armed with |
+| `-max-windows` | `FLEET_BOOT_MAX_WINDOWS` | The most windows, install and burn-in together, live at once: 1 to 64, 4 by default |
+| `-installer-dir` | `FLEET_BOOT_INSTALLER_DIR` | The installer files, `/boot/installer` by default. Installs are off when the default directory is absent and was not named, or when the flag is empty |
+| `-burnin-dir` | `FLEET_BOOT_BURNIN_DIR` | The burn-in image, `/boot/burnin` by default. Burn-in windows are refused when the default directory is absent and was not named, or when the flag is empty. See the [burn-in contract](../development/https-burnin-contract.md) |
+| `-loader-digest` | `FLEET_BOOT_LOADER_DIGEST` | Optional assertion, `sha256:<hex>`. The endpoint refuses to start when it names another digest than the loader has |
+| `-installer-digest` | `FLEET_BOOT_INSTALLER_DIGEST` | The same for the installer's `SHA256SUMS` |
+| `-burnin-digest` | `FLEET_BOOT_BURNIN_DIGEST` | The same for the burn-in image's `SHA256SUMS` |
+| `-loader` | | The loader file |
+| `-root` | | The PEM root built into the loader |
+| `-tls-cert`, `-tls-key` | | The serving pair, which must chain to the root and name the boot address |
+| `-listen`, `-evidence-listen` | | The public boot listener and the evidence listener |
+| `-evidence-token-file` | | The evidence bearer token |
+| `-health-file`, `-health-interval` | | The serving certificate's health, for the readiness probe |
+
+Each variable is the default of its flag. An unset or empty variable leaves
+the flag's own default, and a flag on the command line wins over its
+variable. A malformed value refuses the start and names what set it, such as
+`FLEET_BOOT_MAX_WINDOWS must be 1 to 64`. A directory named by a variable
+counts as named, so it must hold its image.
 
 The endpoint is told no digest. It hashes the loader, and the `SHA256SUMS`
 of the installer and of the burn-in image, checks every file against the
@@ -457,8 +481,31 @@ before anything is sent to a BMC.
 
 The bundle path `boot-https` (`config/boot-https`) is the endpoint's
 workload: one Deployment in the namespace `fleet-boot-https`. The publish
-run stamps its image by tag and digest. The Deployment passes
-`-boot-address` and no digest.
+run stamps its image by tag and digest. The Deployment passes no argument.
+It sets every `FLEET_BOOT_` variable in the table above on the container,
+each at the endpoint's default, so an environment changes a setting with a
+patch that names the variable:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fleet-boot-https
+  namespace: fleet-boot-https
+spec:
+  template:
+    spec:
+      containers:
+        - name: fleet-boot-https
+          env:
+            - name: FLEET_BOOT_MAX_WINDOWS
+              value: "1"
+```
+
+The Deployment names both image directories, so an image that lacks the
+installer or the burn-in image refuses to start, where the endpoint would
+otherwise start, report Ready and serve only the loader. It asserts no
+digest.
 
 The bundle carries the workload and nothing that names an environment. The
 environment supplies the rest:
@@ -471,7 +518,7 @@ environment supplies the rest:
 | Secret `fleet-boot-https-evidence-token`, key `token` | The bearer token site workers present |
 | A load balancer in front of port `boot` | It must keep the client address; see above |
 | NetworkPolicy, the certificate's issuer, a PodDisruptionBudget, node placement | The environment's choices |
-| Patches to the replica count or `-max-windows` | Only if the environment needs them |
+| Patches to the replica count or to a `FLEET_BOOT_` variable such as `FLEET_BOOT_MAX_WINDOWS` | Only if the environment needs them |
 
 The Pod does not start until the ConfigMap and both Secrets exist. The
 endpoint keeps its windows in memory, so the Deployment runs one replica
@@ -479,9 +526,12 @@ with the `Recreate` strategy: a second replica behind the same address
 would answer for windows it never opened.
 `hack/validate-boot-https-render.sh` checks the render.
 
-The boot image is published from branch pushes only. A bundle published
-for a release names a boot image tag that was never published, so this path
-cannot be deployed from it, and its site image carries no digests.
+The boot image is published from branch pushes only, so this path is
+supported only from a bundle a branch push published. A bundle published
+for a release or a tag names a boot image tag that was never published: the
+Pod stays in `ImagePullBackOff` and nothing is served. That bundle's site
+image carries no digests, so a site running it refuses every install and
+burn-in as described under [Configuring a site](#configuring-a-site).
 
 ## Following a build
 
@@ -513,8 +563,13 @@ To read a build's digests, for an installation's `spec.image.digest`:
 go run ./hack/commissioning-request boot-digests --site-image ghcr.io/datum-cloud/fleet-site-runtime:<bundle tag>
 ```
 
+The tag is resolved to a digest once and the labels are read by that
+digest. The tool prints which image it read on standard error, and
+`siteImage` in its output:
+
 ```json
 {
+  "siteImage": "ghcr.io/datum-cloud/fleet-site-runtime@sha256:<hex>",
   "loader": "sha256:<hex>",
   "installer": "sha256:<hex>",
   "burnIn": "sha256:<hex>"
@@ -539,6 +594,40 @@ passes once both sides run one build. Nothing is reset in between.
 An endpoint from before this change answers a plain 409 for an installer it
 does not serve, and the site then gives the older message that lists every
 cause of a 409.
+
+### A build published during an operation
+
+Every build of the followed branch rolls the endpoint and every site that
+follows it, whether or not a digest moved: the bundle names a new image for
+each. Both Deployments use `Recreate`, the endpoint keeps its windows in
+memory and the site keeps its journal in memory, and nothing holds a roll
+back while an install or a burn-in runs. A build published during an
+operation ends that operation. Start one when no publish run of the
+followed branch is in progress.
+
+How it ends depends on which side rolled when the site next looks. Each
+ends `Failed`, and never as a pass or a failed burn-in:
+
+| What rolled | An install ends | A burn-in ends |
+| --- | --- | --- |
+| The endpoint, with the site still running | `StepFailed`: `the boot endpoint restarted or lost the install window; the install's outcome is unknown`. The site clears its boot override and does not change power | `StepFailed`: `the boot endpoint restarted or lost the burn-in window; the burn-in's outcome is unknown; the boot override was cleared, the burn-in window was closed, the server was shown powered off` |
+| The site, with the endpoint still holding the window | `StepFailed`: `the boot endpoint already holds this operation's install window; the outcome is unknown`. The new site process closes the window, clears the override and does not change power | `StepFailed`: `the boot endpoint already holds this operation's burn-in window, so an earlier site process may have begun the burn-in`. The server is powered off, the override cleared and the window closed |
+| Both, before the new site process looks | `Stale`: `the worker started too long after admission`. Nothing is sent to the server | `Stale`, the same. Nothing is sent, and the image powers the server off by itself no later than the plan's duration plus 15 minutes after it started |
+
+After an install ends this way the server is left as it was: it may be on,
+and the installer may be running or may have written the disk. Create the
+installation again once the endpoint and the site run the new build. A new
+installation powers the server off and arms it again by itself. For a
+`Stale` end, first check on the BMC that no boot override is left.
+
+After a burn-in ends this way the capacity is not `Prepared`. Create the
+commissioning again once both sides run the new build, with a new plan if
+the build changed the burn-in image. For a `Stale` end, first check that
+the server is off, and power it off if it is still on after that time.
+
+A site process that starts within 2 minutes of admission, with both sides
+rolled, finds a server that looks untouched and starts the operation again,
+as [Failure, undo and restart](#failure-undo-and-restart) describes.
 
 ### The endpoint client
 

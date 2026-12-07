@@ -70,7 +70,9 @@ not a SHA-256.
 `--site-image` names the published site image of the build the site runs.
 The tool reads the burn-in image digest that build was published with from
 the image's labels, through `crane`, and writes it into the plan, so nobody
-copies a digest. The plan still pins that one image: a build that changes
+copies a digest. A tag can move, so the tool resolves it to a digest once,
+reads the labels by that digest, and prints the image it read on standard
+error. The plan still pins that one image: a build that changes
 the burn-in image takes a new plan, written the same way. `--image-digest
 sha256:<burn-in SHA256SUMS>` names the digest directly instead.
 
@@ -470,9 +472,11 @@ that is stopped has time to undo a run.
 
 The boot endpoint must serve the burn-in image. The published endpoint image
 carries it at `/boot/burnin`, and the endpoint serves it from there with no
-flag; `-burnin-dir` names another directory. An endpoint whose image holds
-no burn-in image refuses every burn-in window, and each run ends
-`MediaWindowRefused`.
+flag; `-burnin-dir` or `FLEET_BOOT_BURNIN_DIR` names another directory. An
+endpoint started with no burn-in directory named, whose image holds no
+burn-in image, refuses every burn-in window, and each run ends
+`MediaWindowRefused`. The bundle's Deployment names the directory, so there
+an image without a burn-in image refuses to start instead.
 
 ## Tested offline
 
