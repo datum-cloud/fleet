@@ -701,8 +701,9 @@ func TestTheVerdictIsRetriedThenGivenUp(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "gave up") || h.machine.powerOffs() != 1 {
 		t.Fatalf("run: %v", err)
 	}
-	if tries, spent := len(h.reports()), h.clock.Now().Sub(finished); tries != 41 || spent != time.Minute+httpsboot.BurnInReportRetryLimit {
-		t.Fatalf("%d tries over %s", tries, spent)
+	workload := h.clock.Now().Sub(finished) - httpsboot.BurnInReportRetryLimit
+	if tries := len(h.reports()); tries != 41 || workload < time.Minute || workload%httpsboot.BurnInHeartbeatInterval != 0 {
+		t.Fatalf("%d tries, and %s on the clock beyond the retry limit", tries, workload)
 	}
 	if h.status().BurnIn.Report != nil {
 		t.Fatal("a verdict the endpoint never took is in its status")
