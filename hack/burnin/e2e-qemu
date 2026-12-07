@@ -15,6 +15,7 @@ shift
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 fail() { echo "FAIL: $*" >&2; exit 1; }
 command -v qemu-system-x86_64 >/dev/null || fail "qemu-system-x86_64 is required"
+command -v nc >/dev/null || fail "nc is required; it carries the VM's connections to the endpoint"
 mkdir -p "$out/pki"
 out=$(cd "$out" && pwd)
 if [ ! -f "$out/pki/root.pem" ]; then
