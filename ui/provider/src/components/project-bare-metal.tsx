@@ -5,14 +5,14 @@ import { readFailure } from '../lib/failure';
 import { useMachinesView, type MachinesView } from '../lib/machines';
 import type { ReactNode } from 'react';
 import { useParams } from 'react-router';
-// The plugin's shared styles (links, states, tables), which FleetPage loads on the Bare Metal tabs.
+// The plugin's shared styles (links, states, tables), which FleetPage loads on the provider pages.
 import './physical-inventory.css';
 import './machines.css';
 
 /**
  * A customer project's own Bare Metal page, mounted by the host under
  * `/customers/projects/:projectName/plugins/:slug/*`. The host shows the
- * project's header and navigation, so this has no Bare Metal tabs. It reads
+ * project's header and navigation, so this draws no navigation of its own. It reads
  * only this project's Machines, beside the provider's own lists.
  */
 export function ProjectBareMetal({ testId, children }: { testId: string; children: (view: MachinesView, project: string) => ReactNode }) {

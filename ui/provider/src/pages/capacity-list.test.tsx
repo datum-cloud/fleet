@@ -105,22 +105,22 @@ beforeEach(() => {
 });
 
 describe('CapacityList', () => {
-  it('heads the page with the tab row alone, the action at its end', () => {
+  it('heads the page "Servers", with Register server at the end of the heading row', () => {
     mockResult({ data: [] });
     renderPage();
-    expect(screen.getByRole('heading', { level: 1, name: 'Bare Metal' })).toBeInTheDocument();
+    const heading = screen.getByRole('heading', { level: 1, name: 'Servers' });
+    expect(heading).not.toHaveClass('sr-only');
     expect(screen.queryByText(/Provider resources in/)).toBeNull();
-    const row = screen.getByRole('tablist').closest('.fleet-tab-row') as HTMLElement;
+    const row = heading.closest('.fleet-page-head') as HTMLElement;
     expect(row).not.toBeNull();
     expect(within(row).getByRole('button', { name: 'Register server' })).toBeDisabled();
   });
 
-  it('keeps Servers active at the plugin root, with Machines beside it and no counts', () => {
+  it('draws no tabs or More menu: the host rail is the navigation', () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
     renderPage();
-    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Servers', 'Machines']);
-    expect(screen.getByRole('tab', { name: 'Servers' })).toHaveAttribute('data-state', 'active');
-    expect(screen.getByTestId('fleet-plugin-more')).toHaveTextContent(/^More$/);
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.queryByTestId('fleet-plugin-more')).toBeNull();
   });
 
   it('searches and filters by project, pool and state, keeping the filters in the address', async () => {

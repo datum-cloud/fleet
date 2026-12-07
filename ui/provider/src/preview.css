@@ -3,3 +3,8 @@
 
 .fleet-preview { max-width:1440px; margin:0 auto; }
 .fleet-preview-notice { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:8px 24px; font-size:12px; background:var(--muted); color:var(--muted-foreground); border-bottom:1px solid var(--border); }
+/* The page list the host's left rail draws in the portal (preview-nav.tsx). */
+.fleet-preview-nav { display:flex; flex-wrap:wrap; gap:4px 16px; padding:8px 24px; font-size:13px; border-bottom:1px solid var(--border); }
+.fleet-preview-nav a { color:var(--muted-foreground); text-decoration:none; }
+.fleet-preview-nav a:hover { color:var(--foreground); }
+.fleet-preview-nav a[aria-current="page"] { color:var(--foreground); font-weight:600; }

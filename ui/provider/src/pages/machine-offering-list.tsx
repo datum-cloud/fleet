@@ -88,7 +88,7 @@ export default function MachineOfferingList() {
   const deletingCount = deletingOffering ? (assignments.data ?? []).filter((a) => a.offering === deletingOffering.name).length : 0;
 
   return (
-    <FleetPage heading testId="fleet-plugin-offering-list" actions={<CreateOfferingDialog capacities={capacities} onDone={show} />}>
+    <FleetPage title="Offerings" testId="fleet-plugin-offering-list" actions={<CreateOfferingDialog capacities={capacities} onDone={show} />}>
       {isLoading && <LoadingState />}
 
       {!isLoading && error && (

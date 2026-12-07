@@ -8,7 +8,7 @@ import { EmptyContent } from '@datum-cloud/datum-ui/empty-content';
 import { useSearchParams } from 'react-router';
 
 /**
- * The Machines tab (`machines`): every consumer project's Machines in one
+ * The Machines page (`machines`): every consumer project's Machines in one
  * table. `?project=` narrows it to one project's view, and `&namespace=` and
  * `&machine=` open one Machine (see lib/links.ts).
  */
@@ -21,7 +21,7 @@ export default function MachineList() {
 
   return (
     <FleetPage
-      heading
+      title="Machines"
       testId="fleet-plugin-machine-list"
       actions={<MachinesRefresh view={view} />}>
       {view.isLoading && <LoadingState />}

@@ -34,7 +34,7 @@ export default function MachineProfileList() {
     .map((o) => o.label);
 
   return (
-    <FleetPage heading testId="fleet-plugin-profile-list" actions={<CreateProfileDialog onDone={show} />}>
+    <FleetPage title="Profiles" testId="fleet-plugin-profile-list" actions={<CreateProfileDialog onDone={show} />}>
       {isLoading && <LoadingState />}
 
       {!isLoading && error && (

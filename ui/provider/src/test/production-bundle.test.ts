@@ -101,7 +101,7 @@ describe('federated page CSS', () => {
     expect(css).toMatch(/\.fleet-dialog \[data-slot="dialog-footer"\] \{[^}]*flex-direction:row/);
   }, 240_000);
 
-  it('ships the setup menu trigger and its active mark with every tabbed page, and 36 px offering actions', async () => {
+  it('ships the page heading row with every provider page, and 36 px offering actions', async () => {
     const { outDir } = await productionBundle();
     const manifest = JSON.parse(await readFile(join(outDir, 'mf-manifest.json'), 'utf8')) as { exposes: { name: string; assets: { css: { sync: string[] } } }[] };
     const cssOf = async (name: string) => {
@@ -110,22 +110,17 @@ describe('federated page CSS', () => {
     };
     for (const name of ['CapacityList', 'MachineList', 'MachineProfileList', 'MachineOfferingList', 'DeviceInventoryList', 'InventoryCreatePage', 'HardwareCatalog']) {
       const css = await cssOf(name);
-      expect(css, name).toMatch(/\.fleet-more-trigger \{[^}]*min-height:36px/);
-      // Open and hovered read like a tab under the pointer; the focus ring is inset, so the scrolling tab nav cannot clip it.
-      expect(css, name).toMatch(/\.fleet-tab-nav \.fleet-more-trigger:hover,\.fleet-tab-nav \.fleet-more-trigger\[data-state="open"\] \{[^}]*color:var\(--color-primary,var\(--primary\)\)/);
-      // Its type comes from the tokens the host's line tab uses, never a fixed size, so it reads like the tabs at every width.
-      const type = css.match(/\.fleet-tab-nav \.fleet-more-trigger \{([^}]*)\}/)?.[1] ?? '';
-      expect(type, name).toMatch(/font-size:var\(--text-sm,0\.875rem\)/);
-      expect(type, name).toMatch(/line-height:var\(--text-sm--line-height,/);
-      expect(type, name).toMatch(/font-weight:var\(--font-weight-normal,400\)/);
-      expect(type, name).toMatch(/color:var\(--color-foreground,var\(--foreground\)\)/);
-      expect(css, name).not.toMatch(/\.fleet-more-trigger \{[^}]*font-size:\d/);
-      expect(css, name).toMatch(/\.fleet-more-trigger:focus-visible \{[^}]*outline:2px solid var\(--ring\); outline-offset:-2px/);
-      expect(css, name).toMatch(/\.fleet-more-item \{[^}]*min-height:36px/);
-      expect(css, name).toMatch(/\.fleet-more-item\[aria-current="page"\] \{[^}]*font-weight:500/);
-      expect(css, name).toMatch(/\.fleet-tab-nav \.fleet-more-trigger\[data-active="true"\] \{[^}]*color:var\(--color-primary,var\(--primary\)\); font-weight:var\(--font-weight-medium,500\)/);
-      expect(css, name).toMatch(/\.fleet-more-trigger\[data-active="true"\]::after \{[^}]*background:var\(--primary\)/);
-      expect(css, name).toMatch(/\.fleet-tab-nav \{[^}]*display:flex/);
+      // The heading with the page's action at the right end of the same row; the host rail is the navigation, so no tab or menu styles ship.
+      expect(css, name).toMatch(/\.fleet-page-head \{[^}]*display:flex/);
+      expect(css, name).toMatch(/\.fleet-page-actions \{[^}]*margin-left:auto/);
+      expect(css, name).not.toMatch(/\.fleet-more-trigger|\.fleet-tab-nav|\.fleet-tab-row/);
+    }
+    // The standalone harness's page list (preview-nav.tsx) stands in for the host rail and never ships with a federated page.
+    const exposes = JSON.parse(await readFile(join(outDir, 'mf-manifest.json'), 'utf8')) as { exposes: { name: string; assets: { js: { sync: string[]; async: string[] }; css: { sync: string[]; async: string[] } } }[] };
+    for (const page of exposes.exposes) {
+      const assets = [...page.assets.js.sync, ...page.assets.js.async, ...page.assets.css.sync, ...page.assets.css.async];
+      const text = (await Promise.all(assets.map(file => readFile(join(outDir, file), 'utf8')))).join('\n');
+      expect(text, page.name).not.toMatch(/fleet-preview-nav|Plugin pages \(preview only\)/);
     }
     expect(await cssOf('MachineOfferingList')).toMatch(/\.fleet-offering-actions > button \{[^}]*min-height:36px; min-width:36px/);
     const inventoryCss = await cssOf('DeviceInventoryList');

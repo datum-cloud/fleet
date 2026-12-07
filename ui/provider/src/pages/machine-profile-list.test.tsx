@@ -94,12 +94,13 @@ beforeEach(() => {
 });
 
 describe('MachineProfileList', () => {
-  it('links the Servers tab under the plugin mount, and names Profiles on the setup menu', () => {
+  it('heads the page "Profiles", with Create profile beside it and no plugin tabs', () => {
     mockList({ data: [] });
     renderPage();
-    expect(screen.getByRole('tab', { name: 'Servers' }).closest('a')).toHaveAttribute('href', '/plugins/metal-datumapis-com');
-    expect(screen.getByRole('tab', { name: 'Servers' })).toHaveAttribute('data-state', 'inactive');
-    expect(screen.getByTestId('fleet-plugin-more')).toHaveTextContent(/^Profiles$/);
+    const heading = screen.getByRole('heading', { level: 1, name: 'Profiles' });
+    expect(within(heading.closest('.fleet-page-head') as HTMLElement).getByRole('button', { name: /profile/i })).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Servers' })).toBeNull();
+    expect(screen.queryByTestId('fleet-plugin-more')).toBeNull();
   });
 
   it('shows the restricted state on a 403', () => {
