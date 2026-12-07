@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Prove a burn-in end to end without a site worker: build the burn-in image
+# for a throwaway root, serve it from a local fleet-boot-https, open a
+# burn-in window as the worker does, boot the image under QEMU from what the
+# window serves, and require started, running, one passed verdict, a VM that
+# powers itself off and disks that did not change. hack/burnin/e2e/main.go
+# says exactly what is and is not exercised. OUT_DIR keeps the root, the
+# built image and each run's logs; the root's key stays in OUT_DIR/pki and
+# signs nothing but this run's endpoint certificate. A built image in
+# OUT_DIR/image is reused. Extra arguments go to the driver, such as
+# -accel kvm or -duration 120.
+set -euo pipefail
+out=${1:?usage: e2e-qemu OUT_DIR [driver flags]}
+shift
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+fail() { echo "FAIL: $*" >&2; exit 1; }
+command -v qemu-system-x86_64 >/dev/null || fail "qemu-system-x86_64 is required"
+mkdir -p "$out/pki"
+out=$(cd "$out" && pwd)
+if [ ! -f "$out/pki/root.pem" ]; then
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout "$out/pki/root.key" -out "$out/pki/root.pem" -days 2 \
+    -subj "/O=Fleet burn-in e2e/CN=fleet-burnin-e2e-root (not a boot root)" \
+    -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign 2>/dev/null
+  rm -rf "$out/image"
+fi
+[ "$("$repo/hack/boot-https/root-present" "$out/pki/root.pem")" = present=true ] || fail "$out/pki/root.pem is not a public root"
+if [ ! -f "$out/image/SHA256SUMS" ]; then
+  context=$(mktemp -d)
+  trap 'rm -rf "$context"' EXIT
+  cp "$out/pki/root.pem" "$context/root.pem"
+  docker buildx build --progress plain --platform linux/amd64 --target burnin --build-context bootroot="$context" \
+    --output type=local,dest="$out/image" -f "$repo/build/boot-https.Dockerfile" "$repo" > "$out/image-build.log" 2>&1 \
+    || { tail -n 30 "$out/image-build.log" >&2; fail "the burn-in image did not build, see $out/image-build.log"; }
+fi
+(cd "$out/image" && shasum -a 256 -c SHA256SUMS >/dev/null) || fail "$out/image does not match its SHA256SUMS"
+"$repo/hack/burnin/check-no-storage" "$out/image/burnin.cpio.gz"
+work="$out/run-$(date -u +%Y%m%dT%H%M%SZ)"
+mkdir -p "$work"
+(cd "$repo" && go build -o "$work/fleet-boot-https" ./cmd/fleet-boot-https && go build -o "$work/e2e" ./hack/burnin/e2e)
+"$work/e2e" -burnin-dir "$out/image" -root "$out/pki/root.pem" -root-key "$out/pki/root.key" -endpoint "$work/fleet-boot-https" -work "$work" "$@"
