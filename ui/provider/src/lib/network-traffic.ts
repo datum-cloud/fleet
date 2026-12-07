@@ -1,5 +1,6 @@
-// Network port traffic for the staff Device page. The metrics store computes
-// the rates; the page groups them by interface and shows them as reported.
+// Network interface traffic for the staff Device page. The metrics store
+// computes the rates per reported interface; the page sums them per physical
+// port (network-interfaces.ts says which port carries which interface).
 const receive = 'fleet_network_receive_bytes_total';
 const transmit = 'fleet_network_transmit_bytes_total';
 const STEP = 60;
@@ -49,20 +50,13 @@ export function formatRate(bits: number) {
   return `${Number((bits / 1000 ** scale).toFixed(1))} ${units[scale]}`;
 }
 
-/**
- * The interface name each NetworkPort component's series carry: the
- * collector labels a series `interface="<name the device reports>"`, which is
- * the component's name, not its id. A name two ports share maps to neither.
- */
-export function portInterfaces(components: { id: string; name: string; type: string }[]) {
-  const ports = components.filter(component => component.type === 'NetworkPort' && component.name);
-  const uses = new Map<string, number>();
-  for (const port of ports) uses.set(port.name, (uses.get(port.name) ?? 0) + 1);
-  return new Map(ports.filter(port => uses.get(port.name) === 1).map(port => [port.id, port.name]));
+/** The interfaces the reading reports: every name with at least one point, in the order first seen. */
+export function reportedInterfaces(series: TrafficSeries[]) {
+  return [...new Set(series.filter(entry => entry.points.length).map(entry => entry.interface))];
 }
 
 // When several series carry one interface and direction, the one with the
-// most recent point is the port's.
+// most recent point is the interface's.
 function pick(series: TrafficSeries[], iface: string, direction: Direction) {
   let chosen: TrafficSeries['points'] | undefined;
   for (const entry of series) {
@@ -72,39 +66,44 @@ function pick(series: TrafficSeries[], iface: string, direction: Direction) {
   return chosen;
 }
 
-/** RX and TX from each direction's latest point, or nothing when either is missing or older than five minutes. */
-export function portTraffic(series: TrafficSeries[], iface: string, now: number): string | undefined {
-  const rx = pick(series, iface, 'rx')?.at(-1);
-  const tx = pick(series, iface, 'tx')?.at(-1);
-  return rx && tx && Math.min(rx[0], tx[0]) >= now - 300 ? `RX ${formatRate(rx[1])} · TX ${formatRate(tx[1])}` : undefined;
-}
-
-function samples(rx: Map<number, number>, tx: Map<number, number>): TrafficSample[] {
-  return [...rx.keys()].filter(time => tx.has(time)).sort((left, right) => left - right)
-    .map(end => ({ start: end - STEP, end, rx: rx.get(end)!, tx: tx.get(end)! }));
-}
-
-/** One sample per time both directions report; a time only one reports is left out. */
-export function portHistory(series: TrafficSeries[], iface: string): TrafficSample[] {
-  return samples(new Map(pick(series, iface, 'rx')), new Map(pick(series, iface, 'tx')));
+/**
+ * RX and TX now, summed over the named interfaces. An interface counts when
+ * both directions have a point no older than five minutes; with none, there
+ * is no rate.
+ */
+export function portTraffic(series: TrafficSeries[], interfaces: string[], now: number): string | undefined {
+  let total: { rx: number; tx: number } | undefined;
+  for (const iface of new Set(interfaces)) {
+    const rx = pick(series, iface, 'rx')?.at(-1);
+    const tx = pick(series, iface, 'tx')?.at(-1);
+    if (!rx || !tx || Math.min(rx[0], tx[0]) < now - 300) continue;
+    total = { rx: (total?.rx ?? 0) + rx[1], tx: (total?.tx ?? 0) + tx[1] };
+  }
+  return total && `RX ${formatRate(total.rx)} · TX ${formatRate(total.tx)}`;
 }
 
 /**
- * Per time, the sum of each direction over the ports that report it. Series for
- * interfaces no port names (VLAN, port-channel, management, loopback) are not
- * added, and a name listed twice belongs to no single port.
+ * Per time, both directions summed over the named interfaces that report
+ * both at that time, so every sample's RX and TX come from the same
+ * interfaces. An interface with one direction at a time adds nothing there.
+ * A port passes the interfaces it carries. The Device passes every physical
+ * port's, never a port channel's or a VLAN interface's, which repeat their
+ * members' traffic.
  */
-export function deviceHistory(series: TrafficSeries[], interfaces: string[]) {
-  const ports = interfaces.filter(iface => interfaces.indexOf(iface) === interfaces.lastIndexOf(iface));
-  const totals = { rx: new Map<number, number>(), tx: new Map<number, number>() };
+export function trafficHistory(series: TrafficSeries[], interfaces: string[]) {
+  const totals = new Map<number, { rx: number; tx: number }>();
   let reporting = false;
-  for (const iface of ports) {
-    for (const direction of ['rx', 'tx'] as const) {
-      for (const [time, rate] of pick(series, iface, direction) ?? []) {
-        reporting = true;
-        totals[direction].set(time, (totals[direction].get(time) ?? 0) + rate);
-      }
+  for (const iface of new Set(interfaces)) {
+    const rx = pick(series, iface, 'rx') ?? [];
+    const tx = new Map(pick(series, iface, 'tx'));
+    if (rx.length || tx.size) reporting = true;
+    for (const [time, rate] of rx) {
+      if (!tx.has(time)) continue;
+      const total = totals.get(time) ?? { rx: 0, tx: 0 };
+      totals.set(time, { rx: total.rx + rate, tx: total.tx + tx.get(time)! });
     }
   }
-  return { samples: samples(totals.rx, totals.tx), reporting };
+  const samples = [...totals].sort(([left], [right]) => left - right)
+    .map(([end, total]): TrafficSample => ({ start: end - STEP, end, ...total }));
+  return { samples, reporting };
 }
