@@ -23,8 +23,10 @@ import (
 	"time"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/bmcdiscovery"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -600,6 +602,74 @@ func TestHTTPSBootDiagnosticRefusesBeforeAnyEffect(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The diagnostic reads nothing of a site's enrollment. For a Device the site
+// does not enroll it runs on the target the admitted snapshot names, and a
+// snapshot that does not fully name the target is refused before a
+// credential is read or a connection opened.
+func TestHTTPSBootDiagnosticRunsOnItsSnapshotTarget(t *testing.T) {
+	r := newDiagRun(t)
+	access := r.runner.Access.(site.RedfishAccess)
+	read := &readCredentials{Credentials: access.Credentials}
+	dials := 0
+	access.Targets, access.Credentials, access.Snapshot = nil, read, site.SnapshotKinds("DeviceCommissioning")
+	access.Dial = func(endpoint, username, password, pin string) (*redfish.Client, error) {
+		dials++
+		return redfish.NewPinnedClient(endpoint, username, password, pin, site.BMCRequestTimeout)
+	}
+	r.runner.Access = access
+	r.work.Snapshot.Extra[custody.SnapshotSystemID] = "A"
+	for name, test := range map[string]struct {
+		change  func(*ops.DeviceSnapshot)
+		reason  string
+		message string
+	}{
+		"no-endpoint":  {func(s *ops.DeviceSnapshot) { s.BMCEndpoint = "" }, site.ReasonNotEnrolled, "no BMC endpoint"},
+		"no-uuid":      {func(s *ops.DeviceSnapshot) { s.SystemUUID = "" }, site.ReasonNotEnrolled, "no system UUID"},
+		"no-system-id": {func(s *ops.DeviceSnapshot) { s.Extra = nil }, site.ReasonNotEnrolled, "no Redfish System ID"},
+		"no-key":       {func(s *ops.DeviceSnapshot) { s.BMCPublicKeySHA256 = "" }, site.ReasonPublicKeyMismatch, "no BMC TLS key"},
+	} {
+		incomplete := r.work
+		test.change(&incomplete.Snapshot)
+		_, refusal := access.Prepare(t.Context(), incomplete)
+		if refusal == nil || refusal.Reason != test.reason || !strings.Contains(refusal.Message, test.message) || read.count != 0 || dials != 0 {
+			t.Errorf("%s = %+v after %d credential reads and %d connections", name, refusal, read.count, dials)
+		}
+	}
+	r.bmc.firmware = r.deliver(mac, true)
+	result, evidence := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || evidence.BurnIn == nil || evidence.BurnIn.Result != ops.BurnInPassed || !evidence.BurnIn.HTTPSBoot.Restored || read.count == 0 {
+		t.Fatalf("%+v %+v", result, evidence)
+	}
+}
+
+// A diagnostic the site does not serve for the Device is refused from the
+// admitted inputs, before the site reads the Device's credential.
+func TestADiagnosticTheSiteDoesNotServeReadsNoCredential(t *testing.T) {
+	r := newDiagRun(t)
+	access := r.runner.Access.(site.RedfishAccess)
+	read := &readCredentials{Credentials: access.Credentials}
+	access.Credentials = read
+	r.runner.Access = access
+	other := *r.worker.HTTPSBoot
+	other.Device = "default/another-server"
+	r.worker.HTTPSBoot = &other
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || result.Reason != ReasonUnsupportedTarget || !strings.Contains(result.Message, "not configured for this Device") || read.count != 0 || r.bmc.effectCount() != 0 {
+		t.Fatalf("%+v after %d credential reads and %d effects", result, read.count, r.bmc.effectCount())
+	}
+}
+
+// readCredentials counts the credential lookups.
+type readCredentials struct {
+	site.Credentials
+	count int
+}
+
+func (c *readCredentials) Lookup(ctx context.Context, device string) (bmcdiscovery.Credential, bool, error) {
+	c.count++
+	return c.Credentials.Lookup(ctx, device)
 }
 
 func TestHTTPSBootDiagnosticControlRun(t *testing.T) {

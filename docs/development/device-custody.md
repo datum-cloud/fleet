@@ -927,9 +927,14 @@ person.
   evidence or on a site failure, may have left the server booted into
   burn-in, so `Prepared` is `False` with reason `CommissioningFailed` until a
   newer commissioning passes. A request refused at admission sent nothing
-  and changes nothing. A failed installation leaves the server held by its
-  allocation, and a failed wipe leaves it held by the release with the
-  cleaning gate open, so neither is offered.
+  and changes nothing. Neither does an admitted commissioning a site ends
+  as `UnsupportedKind` with no evidence: the site reports that it runs no
+  worker for the kind, and the rule rests on that report, as a passed
+  result rests on the site's evidence. Every other admitted failure counts,
+  and so does an `UnsupportedKind` that carries evidence. A failed
+  installation leaves the server held by its allocation, and a failed wipe
+  leaves it held by the release with the cleaning gate open, so neither is
+  offered.
   `TestAFailedCommissioningTakesTheServerOutOfThePool` covers it.
 - **An allocation that held a server keeps it out of the pool.** The
   allocator and the custody claim both refuse a Device that an `Active` or
@@ -1028,7 +1033,7 @@ which a test pins, because the coordinator lists every registered kind.
   runs. Evidence does not expire: a passed commissioning under the current
   plan keeps capacity `Prepared` and `Healthy` until the plan changes, the
   Device identity changes or a newer commissioning fails. Burn-in runs 1 minute to 24
-  hours. No spec holds an object UID. An approval's name is the plan's name
+  hours, and an `HTTPSBootBurnIn` 1 minute to 30 minutes. No spec holds an object UID. An approval's name is the plan's name
   and a suffix derived from the plan's UID (`custody.ApprovalName`), and its
   spec names the plan's generation and the digest of its whole spec
   (`custody.PlanDigest`). A commissioning names the plan the same way plus
@@ -1048,7 +1053,37 @@ which a test pins, because the coordinator lists every registered kind.
   without a `primary` interface MAC (`BootInterfaceUnknown`), a plan that is
   missing, re-created or not qualified (`PlanNotQualified`), a copied
   content, generation or digest that differs from the plan (`PlanMismatch`), and a plan that is
-  not the Device's current plan (`PlanNotCurrent`).
+  not the Device's current plan (`PlanNotCurrent`). Before any of these it
+  refuses a plan that names the removed `RunningHostSSH` burn-in method
+  (`BurnInMethodRemoved`); the CRDs refuse a new plan or commissioning that
+  names it. A plan stored under the method still counts as a Device's
+  current plan, so evidence that passed under it keeps the Device
+  `Prepared`.
+- **HTTPS boot burn-in.** A plan that names `HTTPSBootBurnIn` needs no
+  approval, no `burnin-target` label and no `NetworkBoot` offer: the request
+  pins the plan by its UID, and the server boots as a staff install's does.
+  Admission refuses a duration that is not whole seconds from 1 to 30
+  minutes (`BurnInDurationUnsupported`), which the CRD also refuses. The
+  deadline is 45 minutes plus the duration: the endpoint's 20 minute fetch
+  window, the run, 10 minutes of report retries and 15 minutes for the
+  worker. A `Passed` result must also record the plan's image, the admitted
+  system UUID as the image read it, the report's source as the boot's
+  source, at least one pass over the plan's cores and a quarter of its
+  memory (`custody.HTTPSBurnInFloors`), a run at least the plan's duration
+  by the endpoint's clock, the boot override restored and the server off. A
+  `Failed` burn-in must fail the commissioning in its `BurnIn` phase, name a
+  code that is a finding about the hardware, and record the same image,
+  pinned source, admitted system UUID, restored override and power off; no
+  burn-in may end before it starts. Anything else is `InvalidEvidence`. The
+  rules are consistency checks over fields the site writes: they catch a
+  worker bug, and a compromised site can still record a pass. An
+  unknown outcome is no result at all: the worker ends the operation
+  `Failed`. `TestHTTPSBurnInEvidence` removes each requirement in turn.
+  [HTTPS burn-in commissioning](../operations/https-burnin.md) has the
+  worker and the outcomes.
+- **Snapshot.** The kind adds the Device's serial number and, once discovery
+  has read the system with the recorded UUID, its Redfish `systemID`, so a
+  site finds the server without an enrollment.
 - **Results.** A proven verdict ends `Succeeded` with result `Passed` or
   `Failed` in its evidence. Every result must record the serial number,
   system UUID and BMC key the admission snapshot holds, so no verdict is

@@ -88,17 +88,26 @@ type powerOnPayload struct {
 	SentAt time.Time `json:"sentAt"`
 }
 
-func (k Commissioning) checkHTTPSBoot(work *site.Work, content ops.CommissioningPlanContent) *custody.Refusal {
-	boot, system := k.HTTPSBoot, conn(work).System
+// httpsBootServed refuses a diagnostic this site does not serve for the
+// Device, from the site's configuration and the admitted inputs alone.
+func (k Commissioning) httpsBootServed(assignment site.Assignment, content ops.CommissioningPlanContent) *custody.Refusal {
+	boot := k.HTTPSBoot
 	switch {
 	case boot == nil || boot.Evidence == nil || !boot.Source.Is4() || boot.LoaderDigest == "" || (boot.Trust != TrustEnrolled && boot.Trust != TrustUnenrolledControl) || len(boot.RootSHA256) != 64:
 		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "this site serves no HTTPS boot diagnostic"}
-	case boot.Device != work.Device || work.Snapshot.SystemUUID == "":
+	case boot.Device != assignment.Device || assignment.Snapshot.SystemUUID == "":
 		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "the site's HTTPS boot endpoint is not configured for this Device"}
 	case content.BurnIn.Image.Digest != boot.LoaderDigest:
 		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "the site does not serve the plan's loader"}
 	case content.BurnIn.Duration.Duration%time.Second != 0:
 		return &custody.Refusal{Reason: ReasonInputs, Message: "the diagnostic bound is not whole seconds"}
+	}
+	return nil
+}
+
+func (k Commissioning) checkHTTPSBoot(work *site.Work) *custody.Refusal {
+	system := conn(work).System
+	switch {
 	case system.BootMode != "UEFI" || !contains(system.BootTargets, "UefiHttp") || !system.OffersOnce():
 		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "the system does not offer a one-time UEFI HTTP boot"}
 	case !contains(system.ResetTypes, "On") || !contains(system.ResetTypes, "GracefulShutdown"):
@@ -532,4 +541,35 @@ func (k Commissioning) restoreHTTPSBoot(ctx context.Context, work *site.Work, re
 		return settings, settled, &site.Cause{Message: "the Secure Boot state could not be read after the restore", Err: err}
 	}
 	return settings, settled, nil
+}
+
+func (worker Commissioning) gracefulShutdown(ctx context.Context, work *site.Work) error {
+	bound := worker.PowerOffBound
+	if bound <= 0 {
+		bound = defaultPowerOffBound
+	}
+	ctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	connection := conn(work)
+	power, err := connection.Observe(ctx)
+	if err != nil || power.State == "Off" {
+		return err
+	}
+	if power.State != "On" {
+		return errors.New("unexpected power state before graceful shutdown")
+	}
+	err = connection.Reset(ctx, "GracefulShutdown")
+	if errors.Is(err, redfish.ErrUnauthorized) || errors.Is(err, redfish.ErrUnsupported) {
+		return err
+	}
+	poll, _, _, _ := worker.durations()
+	for {
+		power, err = connection.Observe(ctx)
+		if err != nil || power.State == "Off" {
+			return err
+		}
+		if err := sleep(ctx, poll); err != nil {
+			return err
+		}
+	}
 }

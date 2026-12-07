@@ -446,6 +446,75 @@ func TestCommissioning(t *testing.T) {
 		}
 	})
 
+	t.Run("a commissioning of a Device that shares its BMC key is refused", func(t *testing.T) {
+		e, device := next(t, "shared-key")
+		plan := e.plan("shared-key-plan", "shared-key", planAuthor)
+		fence := e.custody(device.Name).Spec.Fence
+		e.device(device.Name+"-twin", uid(799), e.custodyKey(device))
+		shared := e.commission(device, plan, plan.Spec.Content)
+		e.settle(device.Name)
+		e.requirePhase(shared, ops.PhaseFailed, ReasonSharedPublicKey)
+		e.requireUntouched(device.Name, fence)
+	})
+
+	// A site that runs no commissioning worker ends an admitted
+	// commissioning as UnsupportedKind: custody is released and the earlier
+	// pass stays the Device's latest commissioning. One it ends for the
+	// removed method releases custody too, but becomes the latest, because
+	// an earlier site build may have started it.
+	t.Run("a site refusal releases custody and only an unrun one keeps the earlier pass", func(t *testing.T) {
+		e, device := next(t, "nothing-sent")
+		plan := e.plan("nothing-sent-plan", "nothing-sent", planAuthor)
+		passed := e.commission(device, plan, plan.Spec.Content)
+		e.settle(device.Name)
+		e.requirePhase(passed, ops.PhaseAdmitted, "")
+		if err := e.result(device.Name, ops.PhaseSucceeded, e.commissioningEvidence(passed, ops.CommissioningPassed)); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+		e.requirePhase(passed, ops.PhaseSucceeded, "")
+		for _, test := range []struct {
+			reason string
+			unrun  bool
+		}{{ReasonUnsupportedKind, true}, {ReasonBurnInMethodRemoved, false}} {
+			reason := test.reason
+			e.clock.Advance(time.Minute)
+			e.discover(device, e.custodyKey(device), e.clock.Now())
+			refused := e.commission(device, plan, plan.Spec.Content)
+			e.settle(device.Name)
+			e.requirePhase(refused, ops.PhaseAdmitted, "")
+			active := e.custody(device.Name).Spec.ActiveOperation
+			if err := e.coord.AcceptResult(e.ctx, SiteResult{Site: testSite, Device: device.Name, Operation: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseFailed, Reason: reason, Message: "refused"}); err != nil {
+				t.Fatal(err)
+			}
+			e.settle(device.Name)
+			if status := e.requirePhase(refused, ops.PhaseFailed, reason); status.Admission == nil || status.FinishedAt == nil {
+				t.Fatalf("%s: the refused commissioning ended %+v", reason, status)
+			}
+			if custody := e.custody(device.Name).Spec; custody.ActiveOperation != nil || custody.Holder.Type != ops.HolderNone {
+				t.Fatalf("%s: custody after the site's refusal: %+v", reason, custody)
+			}
+			var list ops.DeviceCommissioningList
+			if err := e.admin.List(e.ctx, &list, client.InNamespace("default")); err != nil {
+				t.Fatal(err)
+			}
+			var operations []ops.Operation
+			for index := range list.Items {
+				if list.Items[index].Spec.DeviceRef.Name == device.Name {
+					operations = append(operations, &list.Items[index])
+				}
+			}
+			latest := LatestFinished(operations)[DeviceIncarnation{Name: device.Name, UID: string(device.UID)}]
+			want := refused.Name
+			if test.unrun {
+				want = passed.Name
+			}
+			if latest == nil || latest.GetName() != want {
+				t.Fatalf("%s: latest commissioning = %v, want %s", reason, latest, want)
+			}
+		}
+	})
+
 	t.Run("the latest success is per Device incarnation", func(t *testing.T) {
 		older := &ops.DeviceCommissioning{ObjectMeta: metav1.ObjectMeta{Name: "a", Labels: map[string]string{ops.LabelDeviceUID: "first"}}, Spec: ops.DeviceCommissioningSpec{OperationEnvelope: ops.OperationEnvelope{DeviceRef: ops.DeviceReference{Name: "server"}}},
 			Status: ops.OperationStatus{Phase: ops.PhaseSucceeded, FinishedAt: &metav1.Time{Time: time.Now()}}}

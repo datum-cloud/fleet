@@ -11,9 +11,9 @@ on:
       mode:
         description: Site provider
         type: choice
-        # https-install runs only when selected here: it is no part of the
-        # nightly or labeled runs.
-        options: [both, localvm, redfish, media, https-install]
+        # https-install and https-burnin run only when selected here: they
+        # are no part of the nightly or labeled runs.
+        options: [both, localvm, redfish, media, https-install, https-burnin]
         default: both
   schedule:
     - cron: '23 5 * * *'
@@ -34,7 +34,7 @@ jobs:
       matrix:
         # Each entry is one suite. A manual run may select one; every other
         # run takes all three.
-        include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.mode == 'https-install' && '[{"mode":"https-install","group":"all"}]' || github.event_name == 'workflow_dispatch' && inputs.mode == 'media' && '[{"mode":"media","group":"all"}]' || github.event_name == 'workflow_dispatch' && inputs.mode == 'localvm' && '[{"mode":"localvm","group":"all"}]' || github.event_name == 'workflow_dispatch' && inputs.mode == 'redfish' && '[{"mode":"redfish","group":"all"}]' || '[{"mode":"localvm","group":"all"},{"mode":"redfish","group":"all"},{"mode":"media","group":"all"}]') }}
+        include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.mode == 'https-install' && '[{"mode":"https-install","group":"all"}]' || github.event_name == 'workflow_dispatch' && inputs.mode == 'https-burnin' && '[{"mode":"https-burnin","group":"all"}]' || github.event_name == 'workflow_dispatch' && inputs.mode == 'media' && '[{"mode":"media","group":"all"}]' || github.event_name == 'workflow_dispatch' && inputs.mode == 'localvm' && '[{"mode":"localvm","group":"all"}]' || github.event_name == 'workflow_dispatch' && inputs.mode == 'redfish' && '[{"mode":"redfish","group":"all"}]' || '[{"mode":"localvm","group":"all"},{"mode":"redfish","group":"all"},{"mode":"media","group":"all"}]') }}
     # A newer labeled run for the same pull request replaces an older one;
     # nightly and manual runs never cancel each other. A cancelled run never
     # counts as passed.
@@ -43,8 +43,9 @@ jobs:
       cancel-in-progress: true
     runs-on: ubuntu-24.04
     # The https-install suite builds a loader and an installer and installs
-    # a 3 GiB image several times over.
-    timeout-minutes: ${{ matrix.mode == 'https-install' && 330 || 120 }}
+    # a 3 GiB image several times over. The https-burnin suite builds the
+    # burn-in image as well and waits out a hung run's heartbeat window.
+    timeout-minutes: ${{ matrix.mode == 'https-install' && 330 || matrix.mode == 'https-burnin' && 240 || 120 }}
     env:
       FLEET_MULTIPLANE_RUNTIME: ci
       FLEET_MULTIPLANE_DOCKER_CONTEXT: default
@@ -127,9 +128,9 @@ jobs:
         done' sh "$METRICS" >/dev/null 2>&1 &
         echo $! > "$METRICS/sampler.pid"
     - name: Run multi-plane acceptance (${{ matrix.mode }})
-      timeout-minutes: ${{ matrix.mode == 'https-install' && 300 || 100 }}
+      timeout-minutes: ${{ matrix.mode == 'https-install' && 300 || matrix.mode == 'https-burnin' && 210 || 100 }}
       env:
-        TASK: ${{ matrix.mode == 'localvm' && 'multiplane:acceptance' || matrix.mode == 'media' && 'multiplane:media-acceptance' || matrix.mode == 'https-install' && 'multiplane:https-install-acceptance' || 'multiplane:redfish-acceptance' }}
+        TASK: ${{ matrix.mode == 'localvm' && 'multiplane:acceptance' || matrix.mode == 'media' && 'multiplane:media-acceptance' || matrix.mode == 'https-install' && 'multiplane:https-install-acceptance' || matrix.mode == 'https-burnin' && 'multiplane:https-burnin-acceptance' || 'multiplane:redfish-acceptance' }}
         # The virtual media suite's lab windows, short enough for KVM guests:
         # each failed installation waits out both.
         FLEET_MULTIPLANE_MEDIA_FETCH: ${{ matrix.mode == 'media' && '2m0s' || '' }}

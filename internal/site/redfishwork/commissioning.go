@@ -27,7 +27,6 @@ var burnInPhase = phase{"burnin", "Pxe", "FLEET-BURNIN:", "burnin"}
 // evidence carries the result.
 type Commissioning struct {
 	Config
-	RunningHost *RunningHost
 	// HTTPSBoot is the site's HTTPS boot endpoint, for the
 	// HTTPSBootDiagnostic method.
 	HTTPSBoot *HTTPSBoot
@@ -43,10 +42,10 @@ func (k Commissioning) Check(_ context.Context, work *site.Work) *custody.Refusa
 	if conn(work) == nil {
 		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "this site does not reach the server over Redfish"}
 	}
-	spec, err := commissioningSpec(work)
-	if err != nil {
-		return &custody.Refusal{Reason: ReasonInputs, Message: "the admitted inputs are not a DeviceCommissioning spec"}
+	if refusal := k.CheckInputs(work.Assignment); refusal != nil {
+		return refusal
 	}
+	spec, _ := commissioningSpec(work)
 	content := spec.Plan.Content
 	if d := content.BurnIn.Duration.Duration; d < time.Minute || d > 24*time.Hour {
 		return &custody.Refusal{Reason: ReasonInputs, Message: "the burn-in duration is outside 1 minute to 24 hours"}
@@ -58,14 +57,7 @@ func (k Commissioning) Check(_ context.Context, work *site.Work) *custody.Refusa
 		return &custody.Refusal{Reason: ReasonInputs, Message: "the plan's minimum disk capacity does not parse"}
 	}
 	if content.BurnIn.Method == ops.HTTPSBootDiagnostic {
-		return k.checkHTTPSBoot(work, content)
-	}
-	if content.BurnIn.Method != "" || k.RunningHost != nil {
-		host := k.RunningHost
-		if content.BurnIn.Method != ops.RunningHostSSH || !host.admits(work) || work.Snapshot.SystemUUID == "" || content.BurnIn.Image.Digest != workloadDigest() || content.BurnIn.Duration.Duration%time.Second != 0 || !contains(conn(work).System.ResetTypes, "GracefulShutdown") {
-			return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "running-host enrollment or workload does not match this assignment"}
-		}
-		return nil
+		return k.checkHTTPSBoot(work)
 	}
 	if k.BurnInDigest == "" || spec.Plan.Content.BurnIn.Image.Digest != k.BurnInDigest {
 		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "the site does not serve the plan's burn-in image"}
@@ -87,6 +79,39 @@ func (k Commissioning) Check(_ context.Context, work *site.Work) *custody.Refusa
 	return nil
 }
 
+var _ site.InputChecker = Commissioning{}
+
+// CheckInputs refuses a plan this site cannot run from the admitted inputs
+// alone: a burn-in method the worker does not run, or an HTTPS boot
+// diagnostic the site does not serve for the Device.
+func (k Commissioning) CheckInputs(assignment site.Assignment) *custody.Refusal {
+	var spec ops.DeviceCommissioningSpec
+	if err := json.Unmarshal(assignment.Inputs, &spec); err != nil {
+		return &custody.Refusal{Reason: ReasonInputs, Message: "the admitted inputs are not a DeviceCommissioning spec"}
+	}
+	content := spec.Plan.Content
+	if refusal := unsupportedMethod(content.BurnIn.Method); refusal != nil {
+		return refusal
+	}
+	if content.BurnIn.Method == ops.HTTPSBootDiagnostic {
+		return k.httpsBootServed(assignment, content)
+	}
+	return nil
+}
+
+// unsupportedMethod refuses a burn-in method the worker does not run, before
+// anything is sent. A method the worker gains is added here and dispatched
+// in Check and Run.
+func unsupportedMethod(method string) *custody.Refusal {
+	switch method {
+	case "", ops.HTTPSBootDiagnostic:
+		return nil
+	case ops.RunningHostSSH:
+		return &custody.Refusal{Reason: custody.ReasonBurnInMethodRemoved, Message: ops.RunningHostSSHRemoved}
+	}
+	return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "this site runs no such burn-in method"}
+}
+
 func commissioningSpec(work *site.Work) (ops.DeviceCommissioningSpec, error) {
 	var spec ops.DeviceCommissioningSpec
 	err := json.Unmarshal(work.Inputs, &spec)
@@ -99,8 +124,8 @@ func (k Commissioning) Run(ctx context.Context, work *site.Work) (any, error) {
 		return nil, &custody.Refusal{Reason: ReasonInputs, Message: "the admitted inputs are not a DeviceCommissioning spec"}
 	}
 	plan := spec.Plan.Content
-	if plan.BurnIn.Method == ops.RunningHostSSH {
-		return k.runningBurnIn(ctx, work, spec)
+	if refusal := unsupportedMethod(plan.BurnIn.Method); refusal != nil {
+		return nil, refusal
 	}
 	if plan.BurnIn.Method == ops.HTTPSBootDiagnostic {
 		return k.runHTTPSBoot(ctx, work, spec)

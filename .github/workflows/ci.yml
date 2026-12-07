@@ -148,6 +148,8 @@ jobs:
     - run: ./hack/redfish-lab/self-test.sh
     - run: shellcheck -S warning hack/multiplane/*.sh hack/local-vm/start-libvirt hack/local-vm/site-runtime hack/redfish-lab/self-test.sh
     - run: shellcheck -S warning hack/boot-https/* hack/installer/pin-debian-image hack/installer/build-installer build/installer/init build/installer/udhcpc
+    - run: shellcheck -S warning hack/burnin/build-burnin hack/burnin/check-no-storage hack/burnin/e2e-qemu hack/burnin/test-check-no-storage.sh build/burnin/init
+    - run: ./hack/burnin/test-check-no-storage.sh
     - run: ./hack/boot-https/test-lint-diag-script.sh
     - run: ./hack/boot-https/test-image-build-guards.sh
     - run: ./hack/boot-https/check-root-fingerprints

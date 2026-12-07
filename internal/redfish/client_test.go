@@ -13,56 +13,14 @@ import (
 	"time"
 )
 
-func TestPinnedClientViaGateway(t *testing.T) {
-	const logical = "192.0.2.1:443"
-	for _, scenario := range []string{"approved", "wrong-pin", "wrong-system"} {
-		t.Run(scenario, func(t *testing.T) {
-			stub := newStub()
-			gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Host != logical {
-					t.Errorf("unexpected authority %q", r.Host)
-				}
-				stub.ServeHTTP(w, r)
-			}))
-			defer gateway.Close()
-			pin, uuid := PublicKeySHA256(gateway.Certificate()), uuidA
-			if scenario == "wrong-pin" {
-				pin = strings.Repeat("1", 64)
-			}
-			if scenario == "wrong-system" {
-				uuid = uuidB
-			}
-			client, err := NewPinnedClientVia("https://"+logical, "operator", "synthetic-secret", pin, time.Second, gateway.Listener.Addr().String())
-			if err != nil {
-				t.Fatal(err)
-			}
-			system, err := client.Identify(context.Background(), Target{SystemID: "A", SystemUUID: uuid})
-			switch scenario {
-			case "approved":
-				if err != nil || system.UUID != uuidA {
-					t.Fatalf("identity: %v, %v", system.UUID, err)
-				}
-			case "wrong-pin":
-				if !errors.Is(err, ErrPinMismatch) || stub.count("") != 0 {
-					t.Fatalf("expected refusal before HTTP: %v", err)
-				}
-			case "wrong-system":
-				if !errors.Is(err, ErrIdentity) || stub.count("") != stub.count("GET ") {
-					t.Fatalf("expected read-only identity refusal: %v", err)
-				}
-			}
-		})
-	}
-}
-
-func TestTCPGatewayAddress(t *testing.T) {
+func TestHostPortAddress(t *testing.T) {
 	for _, address := range []string{"gateway.example:8443", "127.0.0.1:443", "[::1]:443"} {
-		if err := ValidateTCPGateway(address); err != nil {
+		if err := ValidateHostPort(address); err != nil {
 			t.Errorf("%q: %v", address, err)
 		}
 	}
 	for _, address := range []string{"", "https://gateway:443", ":443", "gateway:0", "gateway:65536", "gateway:443/path", "user@gateway:443", "gateway:0443"} {
-		if ValidateTCPGateway(address) == nil {
+		if ValidateHostPort(address) == nil {
 			t.Errorf("accepted %q", address)
 		}
 	}
@@ -87,23 +45,6 @@ func TestPinnedClientReadsProtectedServiceRoot(t *testing.T) {
 	}
 	if _, err := pinned.Identify(t.Context(), Target{SystemID: "A", SystemUUID: uuidA}); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestFailedGatewayNeverRetriesDirect(t *testing.T) {
-	stub := newStub()
-	direct := httptest.NewTLSServer(stub)
-	defer direct.Close()
-	closed := httptest.NewServer(http.NotFoundHandler())
-	gateway := closed.Listener.Addr().String()
-	closed.Close()
-	client, err := NewPinnedClientVia(direct.URL, "operator", "synthetic-secret", PublicKeySHA256(direct.Certificate()), time.Second, gateway)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = client.Identify(context.Background(), Target{SystemID: "A", SystemUUID: uuidA})
-	if err == nil || strings.Contains(err.Error(), gateway) || stub.count("") != 0 {
-		t.Fatalf("gateway failure did not stay private and fail closed: %v", err)
 	}
 }
 

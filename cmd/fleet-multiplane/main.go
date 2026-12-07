@@ -37,9 +37,8 @@ func run() error {
 	fs := flag.NewFlagSet(os.Args[1], flag.ContinueOnError)
 	once := fs.Bool("once", false, "one attempt, for fault injection")
 	dispatchFile := fs.String("dispatch-file", "", "watched file: the site starts delivered assignments only while it holds true; unset always starts them (site)")
-	hardwareConfig := fs.String("config-file", "", "JSON enrollment of the servers a hardware site commissions over SSH or reaches through a gateway; a named file must exist, and no flag enrolls no Device (site)")
 	credentialDir := fs.String("bmc-credential-dir", "", "directory of BMC credential files, three per Device (site, hardware provider)")
-	sshKey := fs.String("ssh-key-file", "", "file containing the site's SSH private key, needed to commission an enrolled host (site, hardware provider)")
+	registerRemovedFlags(fs)
 	labStoreProbe := fs.Bool("lab-store-probe", false, "serve the lab's loopback store probe; simulated acceptance only (site, hardware provider)")
 	device := fs.String("device", "", "Device namespace/name whose site store state to print (store)")
 	origin := fs.String("origin", "", "boot listener origin to probe, http://IPv4:port (boot-denials; required)")
@@ -74,6 +73,9 @@ func run() error {
 	upstream := fs.String("upstream", "", "the media service's PROXY listener, IP:port (report-relay)")
 	clientCA := fs.String("client-ca", "", "CA that signs the site workers' client certificates (media-service)")
 	if err := fs.Parse(os.Args[2:]); err != nil {
+		return err
+	}
+	if err := refuseRemovedFlags(fs); err != nil {
 		return err
 	}
 	switch os.Args[1] {
@@ -162,15 +164,43 @@ func run() error {
 		return err
 	}
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOptions)))
-	warn = zap.NewRaw(zap.UseFlagOptions(&zapOptions)).Sugar().Warnw
 	return serveSite(ctrl.SetupSignalHandler(), cfg, siteOptions{
 		cell: *cell, dispatchFile: *dispatchFile, deliveryFile: *deliveryFile,
 		metricsAddress: *metricsAddress, probeAddress: *probeAddress,
 		leaderElection: *leaderElection, leaderElectionNamespace: *leaderElectionNamespace,
 		syncToken: *syncToken, tlsCert: *tlsCert, tlsKey: *tlsKey,
-		hardwareConfig: *hardwareConfig, credentialDir: *credentialDir, sshKey: *sshKey,
+		credentialDir: *credentialDir,
 		labStoreProbe: *labStoreProbe,
 	})
+}
+
+// removedFlags are flags the site no longer takes, and what replaced each.
+// They stay registered so a Deployment that still passes one stops at
+// startup with the flag's name, instead of running without what it expects.
+var removedFlags = map[string]string{
+	"config-file":  "a site takes every server's target from its admitted inventory snapshot; delete the flag and the enrollment ConfigMap",
+	"ssh-key-file": "RunningHostSSH commissioning was removed and a site holds no SSH key; delete the flag and the SSH key Secret",
+}
+
+func registerRemovedFlags(fs *flag.FlagSet) {
+	for name, replacement := range removedFlags {
+		fs.String(name, "", "removed: "+replacement)
+	}
+}
+
+// refuseRemovedFlags fails when a removed flag was passed, whatever its
+// value.
+func refuseRemovedFlags(fs *flag.FlagSet) error {
+	var passed []string
+	fs.Visit(func(f *flag.Flag) {
+		if replacement, removed := removedFlags[f.Name]; removed {
+			passed = append(passed, "--"+f.Name+" was removed: "+replacement)
+		}
+	})
+	if len(passed) != 0 {
+		return errors.New(strings.Join(passed, "; "))
+	}
+	return nil
 }
 
 // phase runs one management phase until it converges, retrying pending

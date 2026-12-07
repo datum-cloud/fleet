@@ -1277,7 +1277,12 @@ spec:
                       burnIn:
                         type: object
                         properties:
-                          method: {type: string, enum: [RunningHostSSH, HTTPSBootDiagnostic]}
+                          method:
+                            type: string
+                            enum: [RunningHostSSH, HTTPSBootDiagnostic, HTTPSBootBurnIn]
+                            x-kubernetes-validations:
+                            - rule: self != "RunningHostSSH"
+                              message: the RunningHostSSH burn-in method was removed and no replacement burn-in method is available yet
                           image:
                             type: object
                             properties:
@@ -1296,10 +1301,13 @@ spec:
                             - rule: self != '' && duration(self) >= duration('1m') && duration(self) <= duration('24h')
                               message: burn-in runs from 1 minute to 24 hours
                         required: [image, duration]
+                        x-kubernetes-validations:
+                        - rule: '!has(self.method) || self.method != "HTTPSBootBurnIn" || (self.duration != "" && duration(self.duration) <= duration("30m"))'
+                          message: an HTTPSBootBurnIn runs from 1 minute to 30 minutes
                     required: [inspection, burnIn]
                 required: [name, generation, digest, content]
                 x-kubernetes-validations:
-                - rule: 'has(self.content.burnIn.method) && self.content.burnIn.method in ["RunningHostSSH", "HTTPSBootDiagnostic"] ? has(self.planUID) && !has(self.approval) : has(self.approval) && !has(self.planUID)'
+                - rule: 'has(self.content.burnIn.method) && self.content.burnIn.method in ["RunningHostSSH", "HTTPSBootDiagnostic", "HTTPSBootBurnIn"] ? has(self.planUID) && !has(self.approval) : has(self.approval) && !has(self.planUID)'
             required:
             - creator
             - deviceRef
@@ -1543,7 +1551,12 @@ spec:
                   burnIn:
                     type: object
                     properties:
-                      method: {type: string, enum: [RunningHostSSH, HTTPSBootDiagnostic]}
+                      method:
+                        type: string
+                        enum: [RunningHostSSH, HTTPSBootDiagnostic, HTTPSBootBurnIn]
+                        x-kubernetes-validations:
+                        - rule: self != "RunningHostSSH"
+                          message: the RunningHostSSH burn-in method was removed and no replacement burn-in method is available yet
                       image:
                         type: object
                         properties:
@@ -1562,6 +1575,9 @@ spec:
                         - rule: self != '' && duration(self) >= duration('1m') && duration(self) <= duration('24h')
                           message: burn-in runs from 1 minute to 24 hours
                     required: [image, duration]
+                    x-kubernetes-validations:
+                    - rule: '!has(self.method) || self.method != "HTTPSBootBurnIn" || (self.duration != "" && duration(self.duration) <= duration("30m"))'
+                      message: an HTTPSBootBurnIn runs from 1 minute to 30 minutes
                 required: [inspection, burnIn]
             required:
             - creator

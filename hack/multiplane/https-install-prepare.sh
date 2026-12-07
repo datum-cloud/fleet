@@ -6,7 +6,11 @@
 # site mounts (config/site/redfish/https-install). Fixture discovery is also
 # told the serial number of target A's emulated target disk, so admission
 # checks the disk the installer will find, and target A's Redfish System ID,
-# so the admitted snapshot names the System the lab BMC serves.
+# so the admitted snapshot names the System the lab BMC serves. The
+# https-burnin mode (FLEET_LAB_HTTPS_BURNIN=1) also builds the burn-in image
+# for the same root, a second copy of it under another digest for the
+# negative that needs an endpoint serving another image, and the
+# commissioning-request tool that prints the plan and the request.
 #
 #   https-install-prepare.sh STATE
 #
@@ -23,7 +27,7 @@ export DOCKER_CONTEXT=${FLEET_MULTIPLANE_DOCKER_CONTEXT:-colima-fleet-acceptance
 device=fleet-provider/synthetic-device-central-01
 targets=hack/redfish-lab/targets.json
 read -r system serial _ < <(python3 -c 'import json,sys; t=json.load(open(sys.argv[1]))[0]; print(t["system"], t["diskSerial"], t["ip"])' "$targets")
-mkdir -p "$lab/endpoint" "$lab/loader" "$lab/installer" "$lab/ssh" "$lab/bootroot"
+mkdir -p "$lab/endpoint" "$lab/loader" "$lab/installer" "$lab/bootroot"
 
 bash hack/https-install-lab/lab-pki.sh "$state"
 
@@ -47,8 +51,28 @@ if [[ ! -f $lab/installer/installer-digest ]]; then
 fi
 echo "prepare: installer $(cat "$lab/installer/installer-digest") trusts the lab root"
 
+if [[ ${FLEET_LAB_HTTPS_BURNIN:-0} == 1 ]]; then
+  if [[ ! -f $lab/burnin/burnin-digest ]]; then
+    cp "$lab/pki/root.pem" "$lab/bootroot/root.pem"
+    docker buildx build --quiet --platform linux/amd64 --target burnin --build-context bootroot="$lab/bootroot" \
+      --output type=local,dest="$lab/burnin" -f build/boot-https.Dockerfile . >/dev/null
+    for f in vmlinuz burnin.cpio.gz SHA256SUMS; do [[ -s $lab/burnin/$f ]] || { echo "prepare: the burn-in build wrote no $f" >&2; exit 1; }; done
+    (cd "$lab/burnin" && shasum -a 256 -c SHA256SUMS >/dev/null)
+    printf 'sha256:%s\n' "$(shasum -a 256 "$lab/burnin/SHA256SUMS" | cut -d' ' -f1)" > "$lab/burnin/burnin-digest"
+  fi
+  # The same two files listed in the other order: an image the endpoint
+  # verifies and serves under a digest no plan in this run pins.
+  mkdir -p "$lab/burnin-other"
+  cp "$lab/burnin/vmlinuz" "$lab/burnin/burnin.cpio.gz" "$lab/burnin-other/"
+  sort -k2 -r "$lab/burnin/SHA256SUMS" > "$lab/burnin-other/SHA256SUMS"
+  (cd "$lab/burnin-other" && shasum -a 256 -c SHA256SUMS >/dev/null)
+  printf 'sha256:%s\n' "$(shasum -a 256 "$lab/burnin-other/SHA256SUMS" | cut -d' ' -f1)" > "$lab/burnin-other/burnin-digest"
+  [[ $(cat "$lab/burnin/burnin-digest") != "$(cat "$lab/burnin-other/burnin-digest")" ]] || { echo 'prepare: the second burn-in digest equals the first' >&2; exit 1; }
+  go build -trimpath -o "$lab/commissioning-request" ./hack/commissioning-request
+  echo "prepare: burn-in image $(cat "$lab/burnin/burnin-digest") trusts the lab root and holds no storage driver"
+fi
+
 [[ -f $lab/evidence.token ]] || openssl rand -hex 32 > "$lab/evidence.token"
-[[ -f $lab/ssh/id ]] || ssh-keygen -q -t ed25519 -N '' -C fleet-https-install-lab -f "$lab/ssh/id"
 
 python3 - "$state/redfish/fixture-enrollment.json" "$device" "$serial" "$system" <<'PY'
 import hashlib, json, pathlib, sys
@@ -65,22 +89,12 @@ PY
 echo "prepare: fixture discovery reports $device's target disk as $serial and its Redfish System as $system"
 
 cell_name="$(cat "$state/prefix")-cell"
-# The enrollment names no Device: the site takes target A's BMC endpoint,
-# System and BMC key from the admitted snapshot, and the endpoint learns the
-# address target A connects from.
-python3 - "$lab/site.json" "$cell_name" <<'PY'
-import json, pathlib, sys
-path, cell = sys.argv[1:]
-pathlib.Path(path).write_text(json.dumps({'site': cell, 'devices': {}}, indent=2) + '\n')
-PY
 name=${device#*/}
 apply() { k -n fleet-site create "$@" --dry-run=client -o yaml | k apply -f - >/dev/null; }
-apply configmap fleet-site-hardware-enrollment --from-file=site.json="$lab/site.json"
 apply secret generic fleet-site-hardware-bmc \
   --from-file="$name.username=$state/redfish/bmc-username" \
   --from-file="$name.password=$state/redfish/bmc-password.token" \
   --from-file="$name.tlsPublicKeySHA256=$state/redfish/bmc-pin"
-apply secret generic fleet-site-hardware-ssh --from-file=id="$lab/ssh/id"
 apply secret generic fleet-site-https-boot-token --from-file=token="$lab/evidence.token"
 apply configmap fleet-site-https-boot \
   --from-literal=FLEET_HTTPS_BOOT_URL="https://$bridge/boot/v1/ipxe.efi" \
@@ -95,4 +109,4 @@ apply configmap fleet-lab-image-egress \
   --from-literal=FLEET_LAB_IMAGE_EGRESS_URL="$image_url" \
   --from-literal=FLEET_LAB_IMAGE_EGRESS="${FLEET_LAB_IMAGE_EGRESS:-public443}"
 echo "prepare: lab targets may reach the image mirror for $image_url over TCP 443 (${FLEET_LAB_IMAGE_EGRESS:-public443})"
-echo "prepare: hardware enrollment, target A's BMC credential, the install settings and the evidence token created in the cell for $cell_name"
+echo "prepare: target A's BMC credential, the install settings and the evidence token created in the cell for $cell_name"

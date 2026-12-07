@@ -13,6 +13,7 @@ import (
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/httpsboot"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -36,7 +37,25 @@ const (
 	// ReasonPreflightNotRecorded refuses a diagnostic whose reason does not
 	// name a manual preflight record.
 	ReasonPreflightNotRecorded = "PreflightNotRecorded"
+	// ReasonBurnInMethodRemoved refuses a commissioning whose plan names a
+	// burn-in method that was removed.
+	ReasonBurnInMethodRemoved = "BurnInMethodRemoved"
+	// ReasonBurnInDuration refuses a commissioning whose plan names a
+	// burn-in duration its method does not run.
+	ReasonBurnInDuration = "BurnInDurationUnsupported"
 )
+
+// HTTPS boot burn-in timing. A run boots inside the boot endpoint's fetch
+// window, runs the plan's duration, and reports while the image retries.
+// HTTPSBurnInMargin is for what surrounds that: the inspection, preparing
+// the server, the final power off and closing the window.
+const HTTPSBurnInMargin = 15 * time.Minute
+
+// HTTPSBurnInDeadline is how long an HTTPSBootBurnIn of the duration may
+// run.
+func HTTPSBurnInDeadline(duration time.Duration) time.Duration {
+	return httpsboot.InstallFetchWindow + duration + httpsboot.BurnInReportRetryLimit + HTTPSBurnInMargin
+}
 
 // Reasons a Device has no current plan.
 const (
@@ -80,7 +99,7 @@ func Pins(reference ops.ApprovedPlanReference, plan *ops.DeviceCommissioningPlan
 
 func ExecutionReference(ref ops.PlanReference, plan *ops.DeviceCommissioningPlan) ops.ApprovedPlanReference {
 	result := ops.ApprovedPlanReference{PlanReference: ref}
-	if ops.RunningHostBound(plan.Spec.Content.BurnIn.Method) {
+	if ops.PinnedByPlanUID(plan.Spec.Content.BurnIn.Method) {
 		result.PlanUID = string(plan.UID)
 	} else {
 		result.Approval = ApprovalName(plan)
@@ -156,8 +175,15 @@ func DeviceCommissioningKind() Kind {
 		Naming:   GeneratedName,
 		Deadline: CommissioningOverhead,
 		DeadlineFor: func(operation ops.Operation) time.Duration {
-			return CommissioningOverhead + operation.(*ops.DeviceCommissioning).Spec.Plan.Content.BurnIn.Duration.Duration
+			burnIn := operation.(*ops.DeviceCommissioning).Spec.Plan.Content.BurnIn
+			if burnIn.Method == ops.HTTPSBootBurnIn {
+				return HTTPSBurnInDeadline(burnIn.Duration.Duration)
+			}
+			return CommissioningOverhead + burnIn.Duration.Duration
 		},
+		// An HTTPS boot burn-in records the primary interface's MAC when the
+		// Device has one. It does not need one: the worker adds the MACs the
+		// BMC reports.
 		BootInterface: func(operation ops.Operation) string {
 			if ops.RunningHostBound(operation.(*ops.DeviceCommissioning).Spec.Plan.Content.BurnIn.Method) {
 				return ""
@@ -166,7 +192,13 @@ func DeviceCommissioningKind() Kind {
 		},
 		Check: checkCommissioning,
 		SnapshotExtra: func(admission *Admission) map[string]string {
-			return map[string]string{SnapshotSerialNumber: admission.Device.Spec.Identity.Serial}
+			extra := map[string]string{SnapshotSerialNumber: admission.Device.Spec.Identity.Serial}
+			// The Redfish System discovery read with the recorded UUID, as
+			// power records it, so a site needs no enrollment to find it.
+			if system := discoveredSystem(admission.Device); system != nil && system.ID != "" {
+				extra[SnapshotSystemID] = system.ID
+			}
+			return extra
 		},
 		Reasons: []Reason{
 			{Name: ReasonPlanNotQualified, RaisedBy: RaisedByCoordinator},
@@ -174,6 +206,9 @@ func DeviceCommissioningKind() Kind {
 			{Name: ReasonPlanMismatch, RaisedBy: RaisedByBoth},
 			{Name: ReasonDeviceNotActive, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonPreflightNotRecorded, RaisedBy: RaisedByCoordinator},
+			{Name: ReasonBurnInMethodRemoved, RaisedBy: RaisedByBoth},
+			{Name: ReasonBurnInDuration, RaisedBy: RaisedByBoth},
+			{Name: ReasonMediaWindowRefused, RaisedBy: RaisedByWorker},
 			{Name: ReasonBootInterfaceUnknown, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonDeliveryNotOffered, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonTargetUnsupported, RaisedBy: RaisedByWorker},
@@ -196,12 +231,18 @@ const runningHostTargetLabel = "fleet.datumapis.com/burnin-target"
 
 func checkCommissioning(ctx context.Context, admission *Admission) *Refusal {
 	commissioning := admission.Operation.(*ops.DeviceCommissioning)
+	method := commissioning.Spec.Plan.Content.BurnIn.Method
+	if method == ops.RunningHostSSH {
+		return refuse(ReasonBurnInMethodRemoved, "%s", ops.RunningHostSSHRemoved)
+	}
 	if inventory.LifecycleOf(admission.Device) != inventory.DeviceActive {
 		return refuse(ReasonDeviceNotActive, "the Device is %s", inventory.LifecycleOf(admission.Device))
 	}
-	method := commissioning.Spec.Plan.Content.BurnIn.Method
-	if method != "" && !ops.RunningHostBound(method) {
+	if method != "" && !ops.PinnedByPlanUID(method) {
 		return refuse(ReasonPlanMismatch, "unknown burn-in method")
+	}
+	if duration := commissioning.Spec.Plan.Content.BurnIn.Duration.Duration; method == ops.HTTPSBootBurnIn && !ops.HTTPSBurnInDuration(duration) {
+		return refuse(ReasonBurnInDuration, "an %s runs for whole seconds from %s to %s, not %s", method, ops.MinHTTPSBurnIn, ops.MaxHTTPSBurnIn, duration)
 	}
 	if request := commissioning.Spec.Authority.ServiceRequest; method == ops.HTTPSBootDiagnostic && (request == nil || !PreflightNamed(request.Reason)) {
 		return refuse(ReasonPreflightNotRecorded, "a diagnostic's reason must end with %q and the SHA-256 of the manual preflight record", preflightPrefix)
@@ -224,7 +265,7 @@ func checkCommissioning(ctx context.Context, admission *Admission) *Refusal {
 	if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: commissioning.Namespace, Name: input.Name}, plan); err != nil {
 		return refuse(ReasonPlanNotQualified, "plan %s could not be read", input.Name)
 	}
-	if !ops.RunningHostBound(method) && input.Approval != ApprovalName(plan) {
+	if !ops.PinnedByPlanUID(method) && input.Approval != ApprovalName(plan) {
 		return refuse(ReasonPlanNotQualified, "the operation names an approval of another plan %s", input.Name)
 	}
 	pinned, err := Pins(input.ApprovedPlanReference, plan)
@@ -298,6 +339,135 @@ func validateHTTPSBootDiagnostic(plan ops.CommissioningBurnIn, evidence *ops.Com
 	return nil
 }
 
+// HTTPSBurnInMemoryFraction is the share of the plan's memory capacity a
+// passed HTTPS boot burn-in must have written and verified: one quarter. The
+// image tests half of the memory the kernel reports available, which on a
+// healthy server is nearly all of its capacity, so a healthy server tests
+// close to half and clears a quarter with room for firmware reservations
+// and the image's own in-memory root. A server that tested less ran with
+// far less memory than its inventory lists.
+const HTTPSBurnInMemoryFraction = 4
+
+// HTTPSBurnInFloors is the least a passed HTTPS boot burn-in must have
+// covered for the plan's inspected hardware: a CPU for every core, since the
+// image loads every online logical CPU and inventory does not say how many
+// threads a core has, and HTTPSBurnInMemoryFraction of the memory.
+func HTTPSBurnInFloors(inspection ops.CommissioningInspection) (cpus, testedBytes int64, err error) {
+	capacity, err := resource.ParseQuantity(inspection.Memory.Capacity)
+	if err != nil || inspection.CPU.Cores < 1 || capacity.Value() < 1 {
+		return 0, 0, errors.New("the plan's inspected cores or memory capacity do not parse")
+	}
+	return inspection.CPU.Cores, capacity.Value() / HTTPSBurnInMemoryFraction, nil
+}
+
+// The journaled steps of one HTTPS boot burn-in that its evidence records,
+// in order. The enrollment and the first power off are recorded only when the
+// worker had to do them, and a verified run whose window would not close
+// records HTTPSBurnInCloseFailed in place of the close.
+const (
+	HTTPSBurnInWindow      = "netburnin-window"
+	HTTPSBurnInEnrollRoot  = "netburnin-enroll-root"
+	HTTPSBurnInPowerOff    = "netburnin-power-off"
+	HTTPSBurnInArm         = "netburnin-arm"
+	HTTPSBurnInPowerOn     = "netburnin-power-on"
+	HTTPSBurnInRestore     = "netburnin-restore"
+	HTTPSBurnInVerdict     = "netburnin-verdict"
+	HTTPSBurnInFinalOff    = "netburnin-final-off"
+	HTTPSBurnInClose       = "netburnin-close"
+	HTTPSBurnInCloseFailed = "netburnin-close-failed"
+)
+
+// HTTPSBurnInSteps are the steps an HTTPS boot burn-in's evidence may
+// record, in order, and whether each is optional.
+var HTTPSBurnInSteps = []struct {
+	Name     string
+	Optional bool
+}{{HTTPSBurnInWindow, false}, {HTTPSBurnInEnrollRoot, true}, {HTTPSBurnInPowerOff, true}, {HTTPSBurnInArm, false}, {HTTPSBurnInPowerOn, false},
+	{HTTPSBurnInRestore, false}, {HTTPSBurnInVerdict, false}, {HTTPSBurnInFinalOff, false}, {HTTPSBurnInClose, false}}
+
+// validateHTTPSBurnInSteps requires every step that is not optional, once
+// and in order, and nothing else.
+func validateHTTPSBurnInSteps(steps []ops.StepEvidence) error {
+	next := 0
+	for _, want := range HTTPSBurnInSteps {
+		name := ""
+		if next < len(steps) {
+			name = steps[next].Name
+		}
+		switch {
+		case name == want.Name, want.Name == HTTPSBurnInClose && name == HTTPSBurnInCloseFailed:
+			next++
+		case !want.Optional:
+			return errors.New("an HTTPS boot burn-in records each of its steps once, in order")
+		}
+	}
+	if next != len(steps) {
+		return errors.New("an HTTPS boot burn-in records each of its steps once, in order")
+	}
+	return nil
+}
+
+// validateHTTPSBurnIn accepts the evidence of an HTTPS boot burn-in only
+// when it proves its verdict. A verdict from before the boot, in inspection
+// or the firmware check, records no burn-in and no step. A verdict after the
+// boot records the plan's image, every step, boot settings restored, the
+// server off, and what the image reported from the address the boot was
+// pinned to. A passed one was also reported by the admitted server, having
+// covered HTTPSBurnInFloors. Every passed commissioning's rule that the
+// burn-in ran the plan's duration holds the run's length.
+func validateHTTPSBurnIn(content ops.CommissioningPlanContent, snapshot *ops.DeviceSnapshot, evidence *ops.CommissioningEvidence) error {
+	plan, burn := content.BurnIn, evidence.BurnIn
+	if burn == nil {
+		if evidence.Result != ops.CommissioningFailed || evidence.FailedPhase == ops.PhaseBurnIn || len(evidence.Steps) != 0 {
+			return errors.New("an HTTPS boot burn-in that booted records its burn-in evidence")
+		}
+		return nil
+	}
+	boot, report := burn.HTTPSBoot, burn.Report
+	switch {
+	case burn.WorkloadDigest != plan.Image.Digest:
+		return errors.New("the burn-in evidence names another image than the plan's")
+	case !burn.RedfishOff:
+		return errors.New("an HTTPS boot burn-in records the server powered off")
+	case boot == nil || !boot.Restored || boot.SourceAddress == "":
+		return errors.New("an HTTPS boot burn-in records the boot's source and restored boot settings")
+	case report == nil || report.SourceAddress != boot.SourceAddress:
+		return errors.New("an HTTPS boot burn-in records a verdict from the address its boot was pinned to")
+	case !strings.EqualFold(report.SystemUUID, snapshot.SystemUUID):
+		return errors.New("the burn-in verdict is for another server than the admitted one")
+	case burn.CompletedAt.Time.Before(burn.StartedAt.Time):
+		return errors.New("the burn-in evidence ends before it starts")
+	}
+	if err := validateHTTPSBurnInSteps(evidence.Steps); err != nil {
+		return err
+	}
+	minCPUs, minBytes, err := HTTPSBurnInFloors(content.Inspection)
+	if err != nil {
+		return err
+	}
+	switch burn.Result {
+	case ops.BurnInPassed:
+		switch {
+		case evidence.Result != ops.CommissioningPassed:
+			return errors.New("a commissioning that failed records no passed burn-in")
+		case report.Code != "" || report.Passes < 1:
+			return errors.New("a passed burn-in records the passes it made and no failure code")
+		case report.CPUs < minCPUs || report.TestedBytes < minBytes:
+			return errors.New("a passed burn-in covers every core and a quarter of the memory the plan inspects")
+		}
+	case ops.BurnInFailed:
+		if evidence.Result != ops.CommissioningFailed || evidence.FailedPhase != ops.PhaseBurnIn || report.Code == "" {
+			return errors.New("a failed burn-in fails the commissioning in its burn-in phase and names what failed")
+		}
+		if httpsboot.ClassifyBurnInCode(report.Code) != httpsboot.BurnInHardwareFinding {
+			return errors.New("a failed burn-in names a finding about the hardware; an image that did not run is no verdict")
+		}
+	default:
+		return errors.New("the burn-in evidence records no result")
+	}
+	return nil
+}
+
 // validateCommissioningEvidence accepts only evidence that proves its
 // verdict. Every result records the identity the BMC reported, matching the
 // admission snapshot, so no verdict is about another server. A Passed
@@ -343,6 +513,11 @@ func validateCommissioningEvidence(operation ops.Operation, evidence *ops.Commis
 	}
 	if plan.Content.BurnIn.Method == ops.HTTPSBootDiagnostic {
 		if err := validateHTTPSBootDiagnostic(plan.Content.BurnIn, evidence); err != nil {
+			return err
+		}
+	}
+	if plan.Content.BurnIn.Method == ops.HTTPSBootBurnIn {
+		if err := validateHTTPSBurnIn(plan.Content, snapshot, evidence); err != nil {
 			return err
 		}
 	}

@@ -14,6 +14,7 @@ python3 "$root"/hack/multiplane/test-cleanup.py "$root"
 python3 "$root"/hack/multiplane/test-kind-create.py "$root"
 python3 "$root"/hack/multiplane/test-snapshot.py "$root"
 python3 "$root"/hack/multiplane/test-https-install.py "$root"
+python3 "$root"/hack/multiplane/test-https-burnin.py "$root"
 bash "$root"/hack/local-vm/test-site-runtime.sh
 python3 -m py_compile "$root"/hack/redfish-lab/*.py
 exec python3 - "$root" <<'PY'

@@ -108,6 +108,12 @@ type Kind interface {
 	Run(ctx context.Context, work *Work) (any, error)
 }
 
+// InputChecker is a Kind that can refuse an assignment from its admitted
+// inputs alone. The runner asks it before Access reads a credential.
+type InputChecker interface {
+	CheckInputs(assignment Assignment) *custody.Refusal
+}
+
 // Step is one effect a kind sends to the server.
 type Step struct {
 	// Name is unique within the operation.
@@ -442,11 +448,23 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		}
 		return fail(outcomeReason(ctx, err), sanitize(err), err)
 	}
+	message := ""
+	if noted, ok := evidence.(Noted); ok {
+		evidence, message = noted.Evidence, noted.Message
+	}
 	data, err := json.Marshal(evidence)
 	if err != nil {
 		return fail(ReasonStep, "the evidence could not be encoded", err)
 	}
-	return finish(ops.PhaseSucceeded, "", "", data)
+	return finish(ops.PhaseSucceeded, "", message, data)
+}
+
+// Noted is evidence a kind returns with something staff should read beside
+// a success, such as a cleanup that could not be shown done. Message is
+// stored as the result's message; it never quotes a BMC response.
+type Noted struct {
+	Evidence any
+	Message  string
 }
 
 var errDeadline = errors.New("the operation's deadline passed")
@@ -528,6 +546,11 @@ func (r *Runner) prepare(ctx context.Context, work *Work) *custody.Refusal {
 	}
 	if sum := sha256.Sum256(assignment.Inputs); "sha256:"+hex.EncodeToString(sum[:]) != assignment.InputDigest {
 		return &custody.Refusal{Reason: ReasonInputMismatch, Message: "the inputs do not match the admitted digest"}
+	}
+	if checker, ok := kind.(InputChecker); ok {
+		if refusal := checker.CheckInputs(assignment); refusal != nil {
+			return refusal
+		}
 	}
 	payload, refusal := r.payload(ctx, assignment)
 	if refusal != nil {

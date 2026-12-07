@@ -150,6 +150,48 @@ func TestCommissioningRefusesABurnInImageTheSiteDoesNotServe(t *testing.T) {
 	}
 }
 
+// A plan that names the removed RunningHostSSH method, or a method the
+// worker does not know, is refused before anything is sent. Run refuses it
+// too, so no such plan ever falls through to the network-boot burn-in.
+func TestCommissioningRefusesAMethodItDoesNotRun(t *testing.T) {
+	registry := custody.NewRegistry()
+	if err := registry.Register(custody.DeviceCommissioningKind()); err != nil {
+		t.Fatal(err)
+	}
+	for method, want := range map[string]struct{ reason, message string }{
+		ops.RunningHostSSH: {custody.ReasonBurnInMethodRemoved, ops.RunningHostSSHRemoved},
+		"NotAMethod":       {ReasonUnsupportedTarget, "this site runs no such burn-in method"},
+	} {
+		l := newLab(t)
+		r := commissioningRunner(t, l)
+		access := r.Access.(site.RedfishAccess)
+		read := &readCredentials{Credentials: access.Credentials}
+		access.Credentials = read
+		r.Access = access
+		spec := planSpec(t, func(p *ops.CommissioningPlanContent) { p.BurnIn.Method = method })
+		result, _ := commission(t, l, r, "op-method", spec)
+		if result.Phase != ops.PhaseFailed || result.Reason != want.reason || result.Message != want.message || l.effectCount() != 0 || read.count != 0 {
+			t.Fatalf("%s: result = %+v, %d effects, %d credential reads", method, result, l.effectCount(), read.count)
+		}
+		if !registry.Declared("DeviceCommissioning", result.Reason, custody.RaisedByWorker) {
+			t.Fatalf("%s: the kind does not declare the worker's reason %s", method, result.Reason)
+		}
+		work := &site.Work{Assignment: assignment(l, "DeviceCommissioning", "op-run", 2, spec)}
+		connection, refused := r.Access.Prepare(context.Background(), work.Assignment)
+		if refused != nil {
+			t.Fatal(refused)
+		}
+		work.Connection = connection
+		if checked := r.Kinds["DeviceCommissioning"].Check(context.Background(), work); checked == nil || checked.Reason != want.reason || checked.Message != want.message {
+			t.Fatalf("%s: check = %+v", method, checked)
+		}
+		var refusal *custody.Refusal
+		if _, err := r.Kinds["DeviceCommissioning"].Run(context.Background(), work); !errors.As(err, &refusal) || refusal.Reason != want.reason || l.effectCount() != 0 {
+			t.Fatalf("%s: run = %v, %d effects", method, err, l.effectCount())
+		}
+	}
+}
+
 func TestTheBootServerPassesTheBurnInDuration(t *testing.T) {
 	l := newLab(t)
 	r := commissioningRunner(t, l)
