@@ -113,9 +113,21 @@ There is no unverified TLS option and no environment proxy inheritance.
 
 Configuration is immutable until restart. Stop/restart the old instance when
 removing targets or rotating credentials/pins; no reload silently retains old
-targets. An HTTP 401 or 403 permanently blocks that target in this process,
-until operator remediation and restart. There are no automatic authentication
-retries, session creation, password logs, target URL logs or raw-body logs.
+targets. An HTTP 401 or 403 stops the rest of that scrape for the target and
+starts a fixed 10 minute backoff, to avoid BMC account or address lockout. During
+the backoff neither the ordinary nor the qualified route sends any request to that
+BMC. The first scrape after the backoff tries again. If the BMC now accepts the
+credentials, collection resumes without a restart; this covers a credential
+corrected on the BMC. A credential corrected in configuration still needs a
+restart, because configuration is read once. Another rejection starts a new
+backoff. At most one rejected request is sent per target per backoff window,
+with one exception: a rejection that arrives after the scrape timed out or the
+caller disconnected is not seen, so it starts no backoff and the next scrape
+sends again. The state is in memory, so a restarted process tries once
+immediately. The gauge reads 0 once the backoff ends, which does not by itself
+show that the credentials were accepted.
+Other targets are unaffected. There is no session creation and no password,
+target URL or raw-body logging.
 
 The configured system and chassis paths are explicit physical selection inputs;
 both must occur in their current advertised Redfish collections. No first-member
@@ -150,6 +162,9 @@ Sensor IDs require explicit MemberId and duplicates fail the whole scrape.
 - `fleet_hardware_collection_started_timestamp_seconds`: emitted only for a
   successful current read, using the start of that scrape, never a cached last
   success. This establishes collection age, NOT BMC sensor measurement freshness.
+- `fleet_hardware_credentials_rejected`: 1 while the target is in the credential
+  rejection backoff, otherwise 0. Like the other diagnostics it has no labels and
+  is emitted on every scrape, including busy and backed-off scrapes.
 
 Coverage is structural, not proof that a BMC silently omitted a physical sensor
 or that its measurement is current. Hardware inventory baselines, firmware
@@ -170,7 +185,7 @@ unsupported and fail closed; they are never reported as complete coverage.
 Synthetic tests exercise missing/null/zero/negative readings, unhealthy and
 unknown status, missing sections after success, identity selection, pagination,
 cycles/count mismatch, same-origin restrictions, TLS roots/pins, redirects,
-authentication blocking, bounds, deadline cancellation, concurrent scrapes,
+authentication backoff and recovery, bounds, deadline cancellation, concurrent scrapes,
 configuration permissions and error/label filtering. No test contacts hardware.
 
 Container execution, real read-only credentials, the platform ingestion path,
@@ -299,7 +314,9 @@ message through the process logger. Reasons are bounded constants:
 `deadline_or_cancellation`, `caller_denied`, or `unknown`. Unknown errors never
 supply log text. No target, URL, assignment, raw error, BMC response, credential,
 certificate, or pin is logged. These reasons add no metric, label, marker, or
-endpoint; qualified 503 responses remain `qualified source unavailable`.
+endpoint. The authentication backoff they report is also visible as the
+unlabelled `fleet_hardware_credentials_rejected` gauge on the ordinary metrics
+endpoint. Qualified 503 responses remain `qualified source unavailable`.
 Both caller-denial checks log `caller_denied`. Denial at handler entry returns
 the generic 403 response before any BMC read. If the caller certificate expires
 during collection, the final check discards the collected samples and returns
@@ -307,9 +324,9 @@ the generic 503 response instead.
 
 A failed final System read is distinct from a successfully decoded but mismatched
 UUID. A new BMC 401/403 takes precedence over read/deadline classification and
-permanently blocks later collection in this process; subsequent attempts report
-`prior_auth_block` without BMC reads. There are no new retries. Diagnostics report
-the first rejecting check, not all concurrent failures. `observation_failed`
+reports `current_auth_block`. Attempts during the following backoff report
+`prior_auth_block` without BMC reads; the first attempt after it reads again.
+Diagnostics report the first rejecting check, not all concurrent failures. `observation_failed`
 intentionally groups transport, decoding, and existing bounded-reader failures.
 Messages have bounded content, but are emitted per rejected request and are not
 rate limited. A successful `/healthz` probe does not establish that a later
@@ -324,8 +341,17 @@ sh hack/build-hardware-telemetry.sh /tmp/fleet-hardware-telemetry-diagnostics /t
 The pinned export, formatting/dependency checks, all three synthetic package
 suites with the race detector, and binary build passed. Added tests cover reason
 classification, unknown-error redaction, generic 503 bodies, caller denial without
-BMC reads, final read versus UUID failures, and permanent 401/403 blocking.
+BMC reads, final read versus UUID failures, and 401/403 blocking (since replaced
+by the timed backoff described above).
 Fleet-side `go test -race ./internal/hardwarequalification ./internal/devicehardwaremetrics ./internal/devicehardwarepublisher` also passed (cached).
 No live BMC calls or staging rollout were performed. These diagnostics require
 adversarial and human review before staging rollout; synthetic validation does
 not diagnose the current live failure or establish deployment acceptance.
+
+The timed authentication backoff was validated the same way with the pinned Go
+release. Synthetic tests cover a rejection at each read stopping the rest of the
+scrape, no BMC request during the backoff on either route, retry once it ends,
+recovery clearing the gauge and restoring samples, a second rejection restarting
+the backoff, other targets being unaffected, busy scrapes reporting the gauge,
+and concurrent ordinary and qualified scrapes sending one rejected request per
+window under the race detector. No live BMC was contacted.

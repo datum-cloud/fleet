@@ -3,6 +3,7 @@ package collector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"strings"
 	"time"
@@ -61,11 +62,8 @@ func QualifiedFailureReason(err error) string {
 	}
 }
 
-func (collector *FleetCollector) qualifiedReadFailure(ctx context.Context, fallback QualifiedFailure) error {
-	collector.mu.Lock()
-	blocked := collector.authBlocked
-	collector.mu.Unlock()
-	if blocked {
+func qualifiedReadFailure(ctx context.Context, err error, fallback QualifiedFailure) error {
+	if errors.Is(err, errFleetRejected) {
 		return QualifiedCurrentAuthBlock
 	}
 	if ctx.Err() != nil {
@@ -83,10 +81,7 @@ func (collector *FleetCollector) CollectQualified(ctx context.Context, assignmen
 	}
 	ctx, cancel := context.WithTimeout(ctx, collector.timeout)
 	defer cancel()
-	collector.mu.Lock()
-	blocked := collector.authBlocked
-	collector.mu.Unlock()
-	if blocked {
+	if collector.backingOff() {
 		return nil, QualifiedPriorAuthBlock
 	}
 	if guard.Check() != nil {
@@ -104,7 +99,7 @@ func (collector *FleetCollector) CollectQualified(ctx context.Context, assignmen
 	}
 	batch, err := collector.observe(ctx)
 	if err != nil {
-		return nil, collector.qualifiedReadFailure(ctx, QualifiedObservationFailed)
+		return nil, qualifiedReadFailure(ctx, err, QualifiedObservationFailed)
 	}
 	if batch.systems != 1 || !fleetUUIDMatches(batch.system.UUID, assignment.SystemUUID) {
 		return nil, QualifiedPhysicalIdentity
@@ -123,7 +118,7 @@ func (collector *FleetCollector) CollectQualified(ctx context.Context, assignmen
 	var afterSystem fleetSystem
 	read := fleetRead{collector: collector, ctx: ctx, requests: batch.requests}
 	if _, err = read.get(collector.base, collector.target.SystemPath, &afterSystem); err != nil {
-		return nil, collector.qualifiedReadFailure(ctx, QualifiedFinalReadFailed)
+		return nil, qualifiedReadFailure(ctx, err, QualifiedFinalReadFailed)
 	}
 	if !fleetUUIDMatches(afterSystem.UUID, assignment.SystemUUID) {
 		return nil, QualifiedPhysicalIdentity

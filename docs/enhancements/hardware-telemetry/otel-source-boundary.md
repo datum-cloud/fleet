@@ -47,8 +47,8 @@ select the inventory-owning Project. Sensors never enter Kubernetes status.
   module or import Fleet's `internal` packages.
 - `FleetCollector` reuses upstream descriptors/models/emission functions, performs
   bounded GET-only live Redfish reads, verifies CA trust or SPKI pin before Basic
-  authentication, rejects redirects/off-origin links, and blocks further
-  authentication after a 401/403 until restart. It checks selected System and
+  authentication, rejects redirects/off-origin links, and pauses all requests
+  to a target for a fixed 10 minutes after a 401/403 before trying again. It checks selected System and
   Chassis membership, but does not compare the System UUID with inventory.
 - Its current `/scrape?target=...` endpoint has no inventory reader. Configuration
   is read at startup. `Collect` uses its own background-context timeout, buffers

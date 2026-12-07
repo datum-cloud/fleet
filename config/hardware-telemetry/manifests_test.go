@@ -147,7 +147,7 @@ func TestScrapingRequiresSeparateOptIn(t *testing.T) {
 		t.Fatal("scrape must retain only qualified metric names")
 	}
 	allowed := regexp.MustCompile("^(?:" + rule.Regex + ")$")
-	for _, name := range []string{"idrac_sensors_fan_speed", "idrac_sensors_temperature", "idrac_system_health", "fleet_hardware_collection_success"} {
+	for _, name := range []string{"idrac_sensors_fan_speed", "idrac_sensors_temperature", "idrac_system_health", "fleet_hardware_collection_success", "fleet_hardware_coverage_complete", "fleet_hardware_collection_started_timestamp_seconds", "fleet_hardware_credentials_rejected"} {
 		if !allowed.MatchString(name) {
 			t.Errorf("qualified family excluded: %s", name)
 		}

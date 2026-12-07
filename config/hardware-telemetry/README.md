@@ -68,8 +68,10 @@ for the remaining runtime and authorization gates.
 Configuration is loaded once. Rotate/remove targets by replacing the externally
 managed Secret and rolling the single collector with Recreate so no old replica
 keeps the removed credential. Coordinate immutable target snapshots and scrape
-labels; never relabel an old target ID to a different Device. Authentication
-failure blocks the target until restart; do not automate repeated restarts to
-bypass lockout protection. Disabling means removing only this scrape and setting
+labels; never relabel an old target ID to a different Device. A credential
+rejection pauses BMC requests for that target for 10 minutes, then the next
+scrape tries once more; `fleet_hardware_credentials_rejected` is 1 during the
+pause. A restart forgets the pause and tries at once, so do not automate
+repeated restarts to bypass lockout protection. Disabling means removing only this scrape and setting
 this Deployment to zero, not disabling the shared agent, gateway, or other users.
 Retained operator history is not removed by stopping collection.

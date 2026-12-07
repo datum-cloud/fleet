@@ -24,7 +24,20 @@ const fleetMaxBody = 2 << 20
 const fleetMaxRequests = 128
 const fleetMaxMembers = 1024
 
+// fleetAuthBackoff is how long a target makes no BMC request after the BMC
+// rejects its credentials. It limits failed logins to one per window so a
+// scrape loop cannot drive BMC account or address lockout. When the window
+// ends the next scrape tries again, so a credential corrected on the BMC
+// recovers without a process restart. Credentials in configuration are read
+// once at startup, so correcting those still needs a restart.
+const fleetAuthBackoff = 10 * time.Minute
+
 var errFleetRead = errors.New("hardware collection unavailable")
+
+// errFleetRejected marks a 401 or 403 answer, or a read refused because the
+// target is backing off after one. Its text matches errFleetRead so callers
+// cannot leak the distinction outside bounded diagnostics.
+var errFleetRejected = errors.New("hardware collection unavailable")
 
 type FleetTarget struct {
 	Endpoint          string `json:"endpoint"`
@@ -38,14 +51,15 @@ type FleetTarget struct {
 }
 
 type FleetCollector struct {
-	target      FleetTarget
-	base        *url.URL
-	client      *http.Client
-	metrics     *Collector
-	gate        chan struct{}
-	mu          sync.Mutex
-	authBlocked bool
-	timeout     time.Duration
+	target     FleetTarget
+	base       *url.URL
+	client     *http.Client
+	metrics    *Collector
+	gate       chan struct{}
+	timeout    time.Duration
+	now        func() time.Time
+	mu         sync.Mutex
+	rejectedAt time.Time
 }
 
 func NewFleetCollector(target FleetTarget, roots *x509.CertPool, timeout time.Duration) (*FleetCollector, error) {
@@ -74,7 +88,7 @@ func NewFleetCollector(target FleetTarget, roots *x509.CertPool, timeout time.Du
 		}
 	}
 	collector := &FleetCollector{
-		target: target, base: base, timeout: timeout, gate: make(chan struct{}, 1), metrics: NewCollector(),
+		target: target, base: base, timeout: timeout, gate: make(chan struct{}, 1), metrics: NewCollector(), now: time.Now,
 		client: &http.Client{
 			Timeout:       timeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return errFleetRead },
@@ -103,6 +117,22 @@ func (collector *FleetCollector) resolve(from *url.URL, link string) (*url.URL, 
 	return resolved, nil
 }
 
+// backingOff reports whether the BMC rejected this target's credentials less
+// than fleetAuthBackoff ago. State is in memory, so a new process tries once.
+func (collector *FleetCollector) backingOff() bool {
+	collector.mu.Lock()
+	defer collector.mu.Unlock()
+	return !collector.rejectedAt.IsZero() && collector.now().Sub(collector.rejectedAt) < fleetAuthBackoff
+}
+
+func (collector *FleetCollector) recordAuthResult(status int) {
+	collector.mu.Lock()
+	defer collector.mu.Unlock()
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		collector.rejectedAt = collector.now()
+	}
+}
+
 type fleetRead struct {
 	collector *FleetCollector
 	ctx       context.Context
@@ -113,6 +143,11 @@ func (read *fleetRead) get(from *url.URL, link string, result any) (*url.URL, er
 	endpoint, err := read.collector.resolve(from, link)
 	if err != nil || read.requests >= fleetMaxRequests {
 		return nil, errFleetRead
+	}
+	// Checked before every request, not once per scrape, so a rejection stops
+	// all remaining reads for this target however the caller sequences them.
+	if read.collector.backingOff() {
+		return nil, errFleetRejected
 	}
 	read.requests++
 	request, err := http.NewRequestWithContext(read.ctx, http.MethodGet, endpoint.String(), nil)
@@ -126,10 +161,9 @@ func (read *fleetRead) get(from *url.URL, link string, result any) (*url.URL, er
 		return nil, errFleetRead
 	}
 	defer response.Body.Close()
+	read.collector.recordAuthResult(response.StatusCode)
 	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
-		read.collector.mu.Lock()
-		read.collector.authBlocked = true
-		read.collector.mu.Unlock()
+		return nil, errFleetRejected
 	}
 	if response.StatusCode != http.StatusOK {
 		return nil, errFleetRead
@@ -351,7 +385,7 @@ func (collector *FleetCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- collector.metrics.SensorsFanSpeed
 	ch <- collector.metrics.SensorsFanHealth
 	ch <- collector.metrics.SensorsTemperature
-	for _, name := range []string{"collection_success", "coverage_complete", "collection_started_timestamp_seconds"} {
+	for _, name := range []string{"collection_success", "coverage_complete", "collection_started_timestamp_seconds", "credentials_rejected"} {
 		ch <- fleetDiagnostic(name)
 	}
 }
@@ -366,6 +400,11 @@ func (collector *FleetCollector) Collect(ch chan<- prometheus.Metric) {
 	defer func() {
 		ch <- prometheus.MustNewConstMetric(fleetDiagnostic("collection_success"), prometheus.GaugeValue, success)
 		ch <- prometheus.MustNewConstMetric(fleetDiagnostic("coverage_complete"), prometheus.GaugeValue, complete)
+		rejected := 0.0
+		if collector.backingOff() {
+			rejected = 1
+		}
+		ch <- prometheus.MustNewConstMetric(fleetDiagnostic("credentials_rejected"), prometheus.GaugeValue, rejected)
 	}()
 	select {
 	case collector.gate <- struct{}{}:
@@ -373,10 +412,7 @@ func (collector *FleetCollector) Collect(ch chan<- prometheus.Metric) {
 	default:
 		return
 	}
-	collector.mu.Lock()
-	blocked := collector.authBlocked
-	collector.mu.Unlock()
-	if blocked {
+	if collector.backingOff() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), collector.timeout)
