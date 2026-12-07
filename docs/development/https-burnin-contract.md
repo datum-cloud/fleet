@@ -148,21 +148,33 @@ class says what the code tells the worker about the server, and
 | `disk-visible` | The kernel lists a block device | Refusal |
 | `system-uuid-unreadable` | DMI `product_uuid` is unreadable or empty | Refusal |
 | `wrong-server` | DMI `product_uuid` is not `systemUUID` | Refusal |
-| `cpu-affinity` | An online CPU is outside the process's affinity set, a thread could not be pinned, or an online CPU is numbered 1024 or higher | Refusal |
-| `no-memory` | Half of available memory leaves no 1 MiB block per CPU, or it does not map | Hardware finding |
+| `cpu-affinity` | An online CPU is outside the process's affinity set, or is numbered 1024 or higher | Refusal |
+| `meminfo-unreadable` | `/proc/meminfo` does not read, or has no `MemAvailable` line | Refusal |
+| `memory-unmappable` | Memory sized from `MemAvailable` did not map | Refusal |
+| `cpu-pin-failed` | A thread could not be pinned to a CPU that was online and in the affinity set | Hardware finding |
+| `no-memory` | Half of available memory leaves no 1 MiB block per CPU | Hardware finding |
 | `memory-mismatch` | A block read back differently than it was written; verdict only | Hardware finding |
 
 A refusal is the image declining to test. It describes the image, how it
 was booted or which server it landed on, and says nothing about whether the
 hardware is fit: the burn-in did not happen. A hardware finding is something
-the image measured on the server.
+the image measured on the server. A code this version does not know is
+unclassified.
 
-Two of these are judgement calls. `cpu-affinity` is a refusal because a CPU
-the kernel found faulty is offline and is never counted; an online CPU the
-process cannot use comes from boot parameters or from the image's 1024-CPU
-limit. `no-memory` is a finding because the image's footprint is fixed, so a
-server left with under 2 MiB per CPU has far less usable memory than any
-admitted server should. A code this version does not know is unclassified.
+Four of these are judgement calls:
+
+- `cpu-affinity` is a refusal. A CPU the kernel found faulty is offline and
+  is never counted, so an online CPU outside the affinity set comes from
+  boot parameters or from the image's 1024-CPU limit.
+- `cpu-pin-failed` is a finding. The CPU was online and in the affinity set
+  a moment earlier, and the usual reason it will not take a thread is that
+  it went offline in between. Calling that a refusal could hide a fault.
+- `memory-unmappable` is a refusal. The workload sized its request from half
+  of `MemAvailable`, so a mapping the kernel then refuses says the kernel's
+  figure or limits were off, not how much memory the server has.
+- `no-memory` is a finding. It is a measurement: the kernel reports under
+  2 MiB available per CPU on an image whose own footprint is fixed, which is
+  far less usable memory than any admitted server should have.
 
 ## The verdict
 
@@ -257,8 +269,8 @@ the worker does next:
 
 | Error | Meaning | Worker |
 |---|---|---|
-| `ErrBurnInPending` | No verdict yet | Reads the status again until its deadline |
-| `ErrBurnInUnverifiable` | A verdict that can never be accepted: a second one arrived, it came from another source or names another server, it arrived before `running` or sooner than the duration, or it is a pass under a floor | Stops; the outcome is unknown for good |
+| `ErrBurnInPending` | No verdict yet, in a window that can still take one | Reads the status again until its deadline |
+| `ErrBurnInUnverifiable` | No verdict in a window that is closed or whose report window has ended, or a verdict that can never be accepted: a second one arrived, it came from another source or names another server, it arrived before `running` or sooner than the duration, or it is a pass under a floor | Stops; the outcome is unknown for good |
 | `ErrBurnInExpectation` | The expectation leaves a check off | A bug in the caller |
 | `ErrNotBurnInWindow` | The status is an install window's | A bug in the caller |
 
@@ -369,10 +381,11 @@ remain. Without a block device they have nothing to act on.
 holds the window's capability and the console is readable over the BMC.
 
 `/init` keeps the DHCP lease renewed for the whole run. A failure before
-`fleet-burnin` can start, which is a failed sysfs mount, a command line
-without a boot MAC, no NIC with that MAC or no DHCP lease, leaves nothing to tell the endpoint with:
-`/init` shows the reason on the console and powers the server off after 5
-minutes. It powers off at once if the workload ends without doing so.
+`fleet-burnin` can start leaves nothing to tell the endpoint with. That is
+a failed sysfs mount, a command line without a boot MAC, no NIC with that
+MAC or no DHCP lease. `/init` shows the reason on the console and powers the
+server off after 5 minutes. It powers off at once if the workload ends
+without doing so.
 
 The workload runs one thread per online CPU, each pinned to its CPU and
 owning an equal share of half the available memory, mapped outside the Go
