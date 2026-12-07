@@ -137,15 +137,32 @@ answers `404` once the window is closed, expired or lost in a restart. The
 image treats `404` and `409` on a heartbeat as its window being gone and
 powers the server off at once.
 
-Codes of a `failed` status:
+Codes of a `failed` status, and the one code of a failed verdict. The
+class says what the code tells the worker about the server, and
+`ClassifyBurnInCode` returns it, so the worker keeps no list of its own.
 
-| Code | Check |
-|---|---|
-| `trust-root-mismatch` | The config's `trustPEM` is not the root baked into the image |
-| `disk-visible` | The kernel lists a block device |
-| `system-uuid-unreadable`, `wrong-server` | DMI `product_uuid` is unreadable, or is not `systemUUID` |
-| `cpu-affinity` | An online CPU is outside the process's affinity set, a thread could not be pinned, or an online CPU is numbered 1024 or higher |
-| `no-memory` | Half of available memory leaves no 1 MiB block per CPU, or it does not map |
+| Code | Check | Class |
+|---|---|---|
+| `trust-root-mismatch` | The config's `trustPEM` is not the root baked into the image | Refusal |
+| `sysfs-unreadable` | `/sys` is not mounted, or its block device listing does not read | Refusal |
+| `disk-visible` | The kernel lists a block device | Refusal |
+| `system-uuid-unreadable` | DMI `product_uuid` is unreadable or empty | Refusal |
+| `wrong-server` | DMI `product_uuid` is not `systemUUID` | Refusal |
+| `cpu-affinity` | An online CPU is outside the process's affinity set, a thread could not be pinned, or an online CPU is numbered 1024 or higher | Refusal |
+| `no-memory` | Half of available memory leaves no 1 MiB block per CPU, or it does not map | Hardware finding |
+| `memory-mismatch` | A block read back differently than it was written; verdict only | Hardware finding |
+
+A refusal is the image declining to test. It describes the image, how it
+was booted or which server it landed on, and says nothing about whether the
+hardware is fit: the burn-in did not happen. A hardware finding is something
+the image measured on the server.
+
+Two of these are judgement calls. `cpu-affinity` is a refusal because a CPU
+the kernel found faulty is offline and is never counted; an online CPU the
+process cannot use comes from boot parameters or from the image's 1024-CPU
+limit. `no-memory` is a finding because the image's footprint is fixed, so a
+server left with under 2 MiB per CPU has far less usable memory than any
+admitted server should. A code this version does not know is unclassified.
 
 ## The verdict
 
@@ -235,6 +252,16 @@ refused. The worker therefore decides without trusting the image's clock:
 | Failed | `report.result` is `failed` and everything below but the two floors holds |
 | Unknown | Anything else when the worker's deadline passes |
 
+When `VerifyBurnIn` returns no verdict, its error says which of four things
+the worker does next:
+
+| Error | Meaning | Worker |
+|---|---|---|
+| `ErrBurnInPending` | No verdict yet | Reads the status again until its deadline |
+| `ErrBurnInUnverifiable` | A verdict that can never be accepted: a second one arrived, it came from another source or names another server, it arrived before `running` or sooner than the duration, or it is a pass under a floor | Stops; the outcome is unknown for good |
+| `ErrBurnInExpectation` | The expectation leaves a check off | A bug in the caller |
+| `ErrNotBurnInWindow` | The status is an install window's | A bug in the caller |
+
 `WindowStatus.VerifyBurnIn` takes what the worker expects:
 
 | Field | Meaning |
@@ -320,7 +347,10 @@ module.
 
 The backstop runs on the server. `fleet-burnin` lists `/sys/block` after it
 has fetched its config and before anything else, and if the kernel lists any
-entry it posts `failed` with `disk-visible` and powers off. Every entry
+entry it posts `failed` with `disk-visible` and powers off. It first checks
+that `/sys/class` is a directory, and posts `sysfs-unreadable` if it is not
+or if the listing does not read, so an unmounted `/sys` never reads as "no
+disk". `/init` also stops if its sysfs mount fails. Every entry
 counts, with no exceptions for loop, ram, zram, dm, md or nbd devices, since
 the image ships none of their drivers. A kernel that built loop or brd in
 would list `loop0` or `ram0` at boot and be refused on every run; the Debian
@@ -339,8 +369,8 @@ remain. Without a block device they have nothing to act on.
 holds the window's capability and the console is readable over the BMC.
 
 `/init` keeps the DHCP lease renewed for the whole run. A failure before
-`fleet-burnin` can start, which is a command line without a boot MAC, no NIC
-with that MAC or no DHCP lease, leaves nothing to tell the endpoint with:
+`fleet-burnin` can start, which is a failed sysfs mount, a command line
+without a boot MAC, no NIC with that MAC or no DHCP lease, leaves nothing to tell the endpoint with:
 `/init` shows the reason on the console and powers the server off after 5
 minutes. It powers off at once if the workload ends without doing so.
 

@@ -54,7 +54,7 @@ func (e *endpoint) fetchConfig(ctx context.Context, configURL string) (httpsboot
 	for attempt := 1; ; attempt++ {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, configURL, nil)
 		if err != nil {
-			return httpsboot.BurnInConfig{}, err
+			return httpsboot.BurnInConfig{}, fmt.Errorf("fetch config: %w", withoutURL(err))
 		}
 		response, err = e.client.Do(request)
 		if err == nil {
@@ -110,7 +110,7 @@ func (e *endpoint) post(ctx context.Context, target string, body []byte) (int, e
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
-		return 0, err
+		return 0, withoutURL(err)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	response, err := e.client.Do(request)

@@ -97,6 +97,77 @@ var (
 	ErrBurnInImage = errors.New("httpsboot: the endpoint serves another burn-in image")
 )
 
+// Errors WindowStatus.VerifyBurnIn wraps, one per thing a worker does next.
+// None of them means the burn-in failed.
+var (
+	// ErrBurnInPending means the window holds no verdict yet. One may still
+	// arrive: the worker reads the status again until its own deadline.
+	ErrBurnInPending = errors.New("httpsboot: the window holds no burn-in verdict")
+	// ErrBurnInUnverifiable means the window holds a verdict that can never
+	// be accepted: a second, different one arrived, it came from another
+	// source or names another server, it arrived before the workload was
+	// seen running or sooner than the workload lasts, or it is a pass under
+	// a floor. Reading the status again cannot change that, so the outcome
+	// is unknown for good.
+	ErrBurnInUnverifiable = errors.New("httpsboot: the burn-in verdict cannot be accepted")
+	// ErrBurnInExpectation means the caller's BurnInExpectation leaves a
+	// check switched off. It says nothing about the window.
+	ErrBurnInExpectation = errors.New("httpsboot: the burn-in expectation is not valid")
+	// ErrNotBurnInWindow means the status is an install window's.
+	ErrNotBurnInWindow = errors.New("httpsboot: the window is not a burn-in window")
+)
+
+// Codes of a burn-in's failed status and failed verdict.
+const (
+	BurnInCodeTrustMismatch   = "trust-root-mismatch"
+	BurnInCodeSysfsUnreadable = "sysfs-unreadable"
+	BurnInCodeDiskVisible     = "disk-visible"
+	BurnInCodeSystemUUID      = "system-uuid-unreadable"
+	BurnInCodeWrongServer     = "wrong-server"
+	BurnInCodeCPUAffinity     = "cpu-affinity"
+	BurnInCodeNoMemory        = "no-memory"
+	BurnInCodeMemoryMismatch  = "memory-mismatch"
+)
+
+// BurnInFailureClass is what a failed burn-in's code says about the server.
+type BurnInFailureClass string
+
+const (
+	// BurnInRefusal is the image declining to test: the code describes the
+	// image, its environment or which server it booted on, and says nothing
+	// about whether the server's hardware is fit.
+	BurnInRefusal BurnInFailureClass = "refusal"
+	// BurnInHardwareFinding is something the image measured on the server.
+	BurnInHardwareFinding BurnInFailureClass = "hardware-finding"
+	// BurnInUnclassified is a code this version does not know.
+	BurnInUnclassified BurnInFailureClass = "unclassified"
+)
+
+// ClassifyBurnInCode sorts a failed status's or failed verdict's code.
+//
+// Refusals: the image trusts another root; sysfs is not readable; a block
+// device exists, which the image must never see; DMI gives no system UUID,
+// so the image cannot tell which server it is on; the UUID is another
+// server's; and cpu-affinity, where an online CPU is outside the process's
+// affinity set or a thread could not be pinned. That last one follows from
+// how the image was booted or from its 1024-CPU limit: a CPU the kernel
+// found faulty is offline and is not counted at all.
+//
+// Hardware findings: memory-mismatch, where a block read back differently
+// than written; and no-memory, where half of the memory left after the
+// image is unpacked gives under 1 MiB per CPU or does not map. The image's
+// footprint is fixed, so that is a server with far less usable memory than
+// any admitted server has.
+func ClassifyBurnInCode(code string) BurnInFailureClass {
+	switch code {
+	case BurnInCodeTrustMismatch, BurnInCodeSysfsUnreadable, BurnInCodeDiskVisible, BurnInCodeSystemUUID, BurnInCodeWrongServer, BurnInCodeCPUAffinity:
+		return BurnInRefusal
+	case BurnInCodeNoMemory, BurnInCodeMemoryMismatch:
+		return BurnInHardwareFinding
+	}
+	return BurnInUnclassified
+}
+
 // BurnInConfig is the burn-in image's config.json.
 type BurnInConfig struct {
 	Version string `json:"version"`
@@ -187,13 +258,13 @@ type BurnInExpectation struct {
 func (e BurnInExpectation) Validate() error {
 	switch {
 	case !systemUUID.MatchString(strings.ToLower(e.SystemUUID)):
-		return errors.New("httpsboot: the expected system UUID is not a UUID")
+		return fmt.Errorf("%w: the system UUID is not a UUID", ErrBurnInExpectation)
 	case e.Duration < MinBurnInSeconds*time.Second || e.Duration > MaxBurnInSeconds*time.Second:
-		return fmt.Errorf("httpsboot: the expected duration is not %d to %d seconds", MinBurnInSeconds, MaxBurnInSeconds)
+		return fmt.Errorf("%w: the duration is not %d to %d seconds", ErrBurnInExpectation, MinBurnInSeconds, MaxBurnInSeconds)
 	case e.MinCPUs < 1 || e.MinCPUs > MaxBurnInCPUs:
-		return fmt.Errorf("httpsboot: the expected CPU floor is not 1 to %d", MaxBurnInCPUs)
+		return fmt.Errorf("%w: the CPU floor is not 1 to %d", ErrBurnInExpectation, MaxBurnInCPUs)
 	case e.MinTestedBytes < BurnInBlockBytes:
-		return fmt.Errorf("httpsboot: the expected memory floor is under %d bytes", BurnInBlockBytes)
+		return fmt.Errorf("%w: the memory floor is under %d bytes", ErrBurnInExpectation, BurnInBlockBytes)
 	}
 	return nil
 }
@@ -377,7 +448,8 @@ func (r BurnInReport) Verdict() BurnInVerdict {
 // passed or failed, only then. A window whose state is failed is a failed
 // outcome whatever else it holds: the verdict returned is failed with the
 // status's code and nothing else. An error means the outcome is unknown,
-// never that the burn-in failed. The worker still checks that Instance is
+// never that the burn-in failed, and wraps ErrBurnInPending,
+// ErrBurnInUnverifiable, ErrBurnInExpectation or ErrNotBurnInWindow. The worker still checks that Instance is
 // the one the window was opened on and that LastStatusAt is fresh against
 // its own deadline.
 func (s WindowStatus) VerifyBurnIn(want BurnInExpectation) (BurnInVerdict, error) {
@@ -385,27 +457,30 @@ func (s WindowStatus) VerifyBurnIn(want BurnInExpectation) (BurnInVerdict, error
 	if err := want.Validate(); err != nil {
 		return BurnInVerdict{}, err
 	}
+	unverifiable := func(format string, args ...any) (BurnInVerdict, error) {
+		return BurnInVerdict{}, fmt.Errorf("%w: "+format, append([]any{ErrBurnInUnverifiable}, args...)...)
+	}
 	switch {
 	case s.Kind != WindowKindBurnIn || burnIn == nil:
-		return BurnInVerdict{}, errors.New("httpsboot: the window is not a burn-in window")
+		return BurnInVerdict{}, ErrNotBurnInWindow
 	case burnIn.State == InstallerFailed:
 		return BurnInVerdict{Result: BurnInFailed, Code: burnIn.Code}, nil
 	case burnIn.Report == nil || burnIn.ReportReceivedAt == nil:
-		return BurnInVerdict{}, errors.New("httpsboot: the window holds no burn-in verdict")
+		return BurnInVerdict{}, ErrBurnInPending
 	case s.Duplicates != 0:
-		return BurnInVerdict{}, errors.New("httpsboot: the window took a different second verdict")
+		return unverifiable("the window took a different second verdict")
 	case s.Source == "" || burnIn.From != s.Source:
-		return BurnInVerdict{}, errors.New("httpsboot: the verdict did not come from the window's pinned source")
+		return unverifiable("it did not come from the window's pinned source")
 	case !strings.EqualFold(burnIn.Report.SystemUUID, want.SystemUUID):
-		return BurnInVerdict{}, errors.New("httpsboot: the reported system UUID is not the admitted one")
+		return unverifiable("the reported system UUID is not the admitted one")
 	case burnIn.RunStartedAt == nil:
-		return BurnInVerdict{}, errors.New("httpsboot: the verdict arrived before the workload was seen running")
+		return unverifiable("it arrived before the workload was seen running")
 	case burnIn.ReportReceivedAt.Sub(*burnIn.RunStartedAt) < want.Duration:
-		return BurnInVerdict{}, errors.New("httpsboot: the verdict arrived sooner than the workload lasts")
+		return unverifiable("it arrived sooner than the workload lasts")
 	case burnIn.Report.Result == BurnInPassed && burnIn.Report.CPUs < want.MinCPUs:
-		return BurnInVerdict{}, fmt.Errorf("httpsboot: the pass covers %d CPUs, fewer than %d", burnIn.Report.CPUs, want.MinCPUs)
+		return unverifiable("the pass covers %d CPUs, fewer than %d", burnIn.Report.CPUs, want.MinCPUs)
 	case burnIn.Report.Result == BurnInPassed && burnIn.Report.TestedBytes < want.MinTestedBytes:
-		return BurnInVerdict{}, fmt.Errorf("httpsboot: the pass covers %d bytes, fewer than %d", burnIn.Report.TestedBytes, want.MinTestedBytes)
+		return unverifiable("the pass covers %d bytes, fewer than %d", burnIn.Report.TestedBytes, want.MinTestedBytes)
 	}
 	return *burnIn.Report, nil
 }
