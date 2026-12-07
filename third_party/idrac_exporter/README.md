@@ -116,10 +116,16 @@ removing targets or rotating credentials/pins; no reload silently retains old
 targets. An HTTP 401 or 403 stops the rest of that scrape for the target and
 starts a fixed 10 minute backoff, to avoid BMC account or address lockout. During
 the backoff neither the ordinary nor the qualified route sends any request to that
-BMC. The first scrape after the backoff tries again: an accepted request clears
-the state and collection resumes without a restart, and another rejection starts
-a new backoff. At most one rejected request is sent per target per backoff
-window. The state is in memory, so a restarted process tries once immediately.
+BMC. The first scrape after the backoff tries again. If the BMC now accepts the
+credentials, collection resumes without a restart; this covers a credential
+corrected on the BMC. A credential corrected in configuration still needs a
+restart, because configuration is read once. Another rejection starts a new
+backoff. At most one rejected request is sent per target per backoff window,
+with one exception: a rejection that arrives after the scrape timed out or the
+caller disconnected is not seen, so it starts no backoff and the next scrape
+sends again. The state is in memory, so a restarted process tries once
+immediately. The gauge reads 0 once the backoff ends, which does not by itself
+show that the credentials were accepted.
 Other targets are unaffected. There is no session creation and no password,
 target URL or raw-body logging.
 

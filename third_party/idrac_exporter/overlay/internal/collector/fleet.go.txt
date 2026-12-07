@@ -26,8 +26,10 @@ const fleetMaxMembers = 1024
 
 // fleetAuthBackoff is how long a target makes no BMC request after the BMC
 // rejects its credentials. It limits failed logins to one per window so a
-// scrape loop cannot drive BMC account or address lockout, and the window
-// ending lets a corrected credential recover without a process restart.
+// scrape loop cannot drive BMC account or address lockout. When the window
+// ends the next scrape tries again, so a credential corrected on the BMC
+// recovers without a process restart. Credentials in configuration are read
+// once at startup, so correcting those still needs a restart.
 const fleetAuthBackoff = 10 * time.Minute
 
 var errFleetRead = errors.New("hardware collection unavailable")
@@ -126,11 +128,8 @@ func (collector *FleetCollector) backingOff() bool {
 func (collector *FleetCollector) recordAuthResult(status int) {
 	collector.mu.Lock()
 	defer collector.mu.Unlock()
-	switch status {
-	case http.StatusUnauthorized, http.StatusForbidden:
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		collector.rejectedAt = collector.now()
-	case http.StatusOK:
-		collector.rejectedAt = time.Time{}
 	}
 }
 
