@@ -105,9 +105,16 @@ func NewEvidenceClient(origin string, identity netip.Addr, rootPEM []byte, token
 // send makes one authenticated request and returns the status code and at
 // most limit bytes of the body.
 func (c *EvidenceClient) send(ctx context.Context, method, path string, body []byte, limit int64) (int, []byte, error) {
+	code, data, _, err := c.sendRefusable(ctx, method, path, body, limit)
+	return code, data, err
+}
+
+// sendRefusable is send, and also returns the answer's RefusalHeader.
+func (c *EvidenceClient) sendRefusable(ctx context.Context, method, path string, body []byte, limit int64) (int, []byte, string, error) {
+	fail := func(code int, err error) (int, []byte, string, error) { return code, nil, "", err }
 	token, err := os.ReadFile(c.tokenFile)
 	if err != nil {
-		return 0, nil, errors.New("httpsboot: the evidence token is unreadable")
+		return fail(0, errors.New("httpsboot: the evidence token is unreadable"))
 	}
 	var reader io.Reader
 	if body != nil {
@@ -115,7 +122,7 @@ func (c *EvidenceClient) send(ctx context.Context, method, path string, body []b
 	}
 	request, err := http.NewRequestWithContext(ctx, method, c.origin+path, reader)
 	if err != nil {
-		return 0, nil, err
+		return fail(0, err)
 	}
 	request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
 	if body != nil {
@@ -124,14 +131,14 @@ func (c *EvidenceClient) send(ctx context.Context, method, path string, body []b
 	response, err := c.client.Do(request)
 	if err != nil {
 		// The error can name the origin; it never carries the token.
-		return 0, nil, errors.New("httpsboot: the evidence listener is unreachable or failed TLS verification")
+		return fail(0, errors.New("httpsboot: the evidence listener is unreachable or failed TLS verification"))
 	}
 	defer response.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil || int64(len(data)) > limit {
-		return response.StatusCode, nil, errors.New("httpsboot: the evidence response is unreadable or too large")
+		return fail(response.StatusCode, errors.New("httpsboot: the evidence response is unreadable or too large"))
 	}
-	return response.StatusCode, data, nil
+	return response.StatusCode, data, response.Header.Get(RefusalHeader), nil
 }
 
 func (c *EvidenceClient) get(ctx context.Context, path string, limit int64) ([]byte, error) {
@@ -148,8 +155,15 @@ func (c *EvidenceClient) get(ctx context.Context, path string, limit int64) ([]b
 var _ WindowAPI = (*EvidenceClient)(nil)
 
 // windowError maps a refused window request to the contract's errors, and
-// 501 to ErrInstallsOff.
-func windowError(code int) error {
+// 501 to ErrInstallsOff. refusal is the answer's RefusalHeader, which tells
+// a missing or different burn-in image from the other 501 and 409 answers.
+func windowError(code int, refusal string) error {
+	switch {
+	case code == http.StatusNotImplemented && refusal == RefusalNoBurnInImage:
+		return ErrBurnInOff
+	case code == http.StatusConflict && refusal == RefusalOtherBurnInImage:
+		return ErrBurnInImage
+	}
 	switch code {
 	case http.StatusConflict:
 		return ErrWindowConflict
@@ -165,7 +179,10 @@ func windowError(code int) error {
 
 // OpenWindow PUTs the request and returns the window's status and boot
 // secret. A request that does not validate is refused before anything is
-// sent.
+// sent. A burn-in request, one whose Kind is WindowKindBurnIn, opens a
+// burn-in window: ErrBurnInOff and ErrBurnInImage say the endpoint has no
+// burn-in image or another one, and an endpoint from before burn-in windows
+// answers ErrWindowInvalid.
 func (c *EvidenceClient) OpenWindow(ctx context.Context, key string, request OpenRequest) (OpenedWindow, error) {
 	if err := request.Validate(key); err != nil {
 		return OpenedWindow{}, fmt.Errorf("%w: %v", ErrWindowInvalid, err)
@@ -174,12 +191,12 @@ func (c *EvidenceClient) OpenWindow(ctx context.Context, key string, request Ope
 	if err != nil {
 		return OpenedWindow{}, fmt.Errorf("%w: the request does not encode", ErrWindowInvalid)
 	}
-	code, data, err := c.send(ctx, http.MethodPut, EvidenceWindowPath(key), body, MaxWindowStatusBytes)
+	code, data, refusal, err := c.sendRefusable(ctx, http.MethodPut, EvidenceWindowPath(key), body, MaxWindowStatusBytes)
 	if err != nil {
 		return OpenedWindow{}, err
 	}
 	if code != http.StatusOK {
-		return OpenedWindow{}, windowError(code)
+		return OpenedWindow{}, windowError(code, refusal)
 	}
 	opened, err := DecodeOpenedWindow(bytes.NewReader(data))
 	if err != nil {
@@ -187,6 +204,9 @@ func (c *EvidenceClient) OpenWindow(ctx context.Context, key string, request Ope
 	}
 	if opened.Operation != request.Operation || opened.Fence != request.Fence {
 		return OpenedWindow{}, errors.New("httpsboot: the endpoint answered for another operation")
+	}
+	if (opened.Kind == WindowKindBurnIn) != (request.kind() == WindowKindBurnIn) {
+		return OpenedWindow{}, errors.New("httpsboot: the endpoint answered with a window of another kind")
 	}
 	return opened, nil
 }
@@ -203,7 +223,7 @@ func (c *EvidenceClient) Window(ctx context.Context, key string) (WindowStatus, 
 	case code == http.StatusNotFound:
 		return WindowStatus{}, false, nil
 	case code != http.StatusOK:
-		return WindowStatus{}, false, windowError(code)
+		return WindowStatus{}, false, windowError(code, "")
 	}
 	status, err := DecodeWindowStatus(bytes.NewReader(data))
 	if err != nil {
@@ -222,7 +242,7 @@ func (c *EvidenceClient) CloseWindow(ctx context.Context, key string) error {
 	case err != nil:
 		return err
 	case code != http.StatusOK && code != http.StatusNoContent:
-		return windowError(code)
+		return windowError(code, "")
 	}
 	return nil
 }

@@ -1,0 +1,74 @@
+#!/bin/busybox sh
+# The burn-in image's /init. It loads drivers, proves the kernel lists no
+# disk, brings up only the NIC whose permanent MAC the boot script named,
+# with DHCP, keeps the lease renewed, and runs fleet-burnin. fleet-burnin
+# powers the server off when its run ends, whatever the outcome. If it
+# cannot start, or ends without powering off, this powers the server off:
+# the server never stays up on this image after its window is gone.
+# Tracing stays off: the console must never carry the report token.
+export PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+/bin/busybox mkdir -p /dev /proc /sys /run /tmp
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sysfs /sys
+/bin/busybox mount -t tmpfs -o mode=0755 tmpfs /run
+exec </dev/console >/dev/console 2>&1
+
+bb=/bin/busybox
+# The endpoint keeps no window open longer than this.
+window=3600
+
+# off powers the server off after WAIT seconds, leaving the reason on the
+# console until then.
+off() {
+  wait=$1
+  shift
+  echo "fleet-burnin: $*; powering off in ${wait}s"
+  $bb sleep "$wait"
+  $bb poweroff -f
+  while :; do $bb sleep 3600; done
+}
+
+# No udev runs here: load the driver for every device the kernel lists,
+# three times so that devices behind a newly loaded bus driver are seen.
+# An alias no module claims is normal and stays quiet; a module that fails
+# to load is printed. The image holds no storage driver, so no pass can
+# make a disk appear.
+for pass in 1 2 3; do
+  $bb find /sys/devices -name modalias -type f > /run/modalias-files || echo "fleet-burnin: listing device aliases failed"
+  $bb xargs -r $bb cat < /run/modalias-files | $bb sort -u > /run/modaliases
+  echo "fleet-burnin: driver pass $pass, $($bb wc -l < /run/modaliases) device aliases"
+  $bb xargs -r modprobe -abq < /run/modaliases || echo "fleet-burnin: some drivers failed to load (pass $pass)"
+  $bb sleep 1
+done
+disks=$($bb ls /sys/block 2>/dev/null | $bb tr '\n' ' ')
+[ -z "$disks" ] || off "$window" "the image must see no disk, but the kernel lists: $disks"
+echo "fleet-burnin: the kernel lists no block device"
+
+mac=$(fleet-burnin boot-mac) || off "$window" "the command line names no boot MAC"
+iface=
+for _ in $($bb seq 1 60); do
+  for dir in /sys/class/net/*; do
+    [ -e "$dir/device" ] || continue
+    [ "$($bb cat "$dir/addr_assign_type" 2>/dev/null)" = 0 ] || continue
+    [ "$($bb cat "$dir/address")" = "$mac" ] || continue
+    iface=${dir##*/}
+  done
+  [ -n "$iface" ] && break
+  $bb sleep 1
+done
+if [ -z "$iface" ]; then
+  for dir in /sys/class/net/*; do
+    echo "fleet-burnin: NIC ${dir##*/} $($bb cat "$dir/address") assign-type $($bb cat "$dir/addr_assign_type" 2>/dev/null) driver $($bb basename "$($bb readlink "$dir/device/driver" 2>/dev/null)")"
+  done
+  off "$window" "no NIC has the permanent MAC $mac"
+fi
+$bb ip link set lo up
+$bb ip link set "$iface" up
+# Without -q udhcpc stays in the background once it holds a lease and renews
+# it for as long as the run lasts.
+$bb udhcpc -i "$iface" -s /usr/share/fleet-burnin/udhcpc -n -t 20 -T 3 || off "$window" "no DHCP lease on $iface ($mac)"
+echo "fleet-burnin: $iface ($mac) $($bb ip -4 -o addr show dev "$iface" | $bb awk '{print $4}')"
+
+fleet-burnin run
+off 10 "fleet-burnin ended without powering off (exit $?)"

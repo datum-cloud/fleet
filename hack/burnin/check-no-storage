@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Fail unless the burn-in initrd INITRD (burnin.cpio.gz) can make no disk
+# appear and holds no tool that writes one: no storage or filesystem module
+# in its module tree, none named in modules.dep, none built into its kernel,
+# and no fleet-install, efibootmgr or gdisk. It also fails when the archive
+# does not look like the burn-in image at all, so an unreadable or empty
+# listing never passes. MIN_MODULES is the fewest modules a real image
+# holds; the self-test lowers it.
+set -euo pipefail
+initrd=${1:?usage: check-no-storage INITRD}
+min=${MIN_MODULES:-500}
+fail() { echo "FAIL: $*" >&2; exit 1; }
+drivers='drivers/(nvme|ata|scsi|md|block|usb/storage|mmc|memstick|mtd|nvdimm|cdrom|message|target|ufs|firewire)'
+names='nvme|nvme[-_]core|ahci|libata|scsi_mod|sd_mod|sr_mod|md[-_]mod|dm[-_]mod|virtio_blk|virtio_scsi|loop|brd|nbd|zram|usb[-_]storage|uas|mmc_block|nd_pmem|mtdblock'
+list=$(gzip -dc "$initrd" 2>/dev/null | cpio -it 2>/dev/null) || fail "$initrd is not a gzipped cpio archive"
+modules=$(grep -c '\.ko$' <<<"$list" || true)
+[ "$modules" -ge "$min" ] || fail "$initrd lists $modules kernel modules, fewer than $min: not the burn-in image"
+for file in init usr/local/sbin/fleet-burnin etc/fleet-burnin/boot-root.pem; do
+  grep -qx "$file" <<<"$list" || fail "$initrd has no $file"
+done
+dep=$(grep -E '^(usr/)?lib/modules/[^/]+/modules\.dep$' <<<"$list" || true)
+builtin=$(grep -E '^(usr/)?lib/modules/[^/]+/modules\.builtin$' <<<"$list" || true)
+[ "$(grep -c . <<<"$dep")" = 1 ] && [ "$(grep -c . <<<"$builtin")" = 1 ] || fail "$initrd does not hold exactly one modules.dep and one modules.builtin"
+found=$(grep -E "/kernel/(fs|$drivers)(/|\$)|/($names)\.ko\$" <<<"$list" || true)
+[ -z "$found" ] || fail "$initrd holds storage modules: $(head -n 5 <<<"$found" | tr '\n' ' ')"
+tools=$(grep -E '(^|/)(fleet-install|efibootmgr|gdisk|sgdisk|cgdisk|fixparts)$' <<<"$list" || true)
+[ -z "$tools" ] || fail "$initrd holds disk tools: $(tr '\n' ' ' <<<"$tools")"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+gzip -dc "$initrd" | (cd "$work" && cpio -id --quiet "$dep" "$builtin" 2>/dev/null) || fail "$initrd's module indexes do not extract"
+# The kernel has filesystems built in, such as the one that runs /init, so
+# modules.builtin is checked for storage drivers only.
+for index in "$dep" "$builtin"; do
+  [ -s "$work/$index" ] || fail "$initrd's $index is empty"
+  dirs="fs|$drivers"
+  [ "$index" = "$dep" ] || dirs=$drivers
+  named=$(grep -E "(^|[ :])kernel/($dirs)/|/($names)\.ko" "$work/$index" || true)
+  [ -z "$named" ] || fail "$initrd's $index names storage modules: $(head -n 5 <<<"$named" | tr '\n' ' ')"
+done
+echo "OK: $initrd holds $modules modules, none for storage, and no disk tool"

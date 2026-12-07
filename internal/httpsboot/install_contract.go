@@ -188,9 +188,17 @@ type OpenRequest struct {
 	// MACs are the boot NIC MACs in lowercase colon form, 1 to
 	// MaxWindowMACs, that NextPrefix answers for.
 	MACs []string `json:"macs"`
+	// Kind is WindowKindInstall, which an empty kind also means, or
+	// WindowKindBurnIn. An install window carries InstallerDigest and
+	// Config; a burn-in window carries ImageDigest and BurnIn instead.
+	Kind string `json:"kind,omitempty"`
 	// InstallerDigest is sha256:<hex> of the installer's SHA256SUMS. The
 	// endpoint refuses a window whose digest is not the one it serves.
-	InstallerDigest string `json:"installerDigest"`
+	InstallerDigest string `json:"installerDigest,omitempty"`
+	// ImageDigest is sha256:<hex> of the burn-in image's SHA256SUMS. The
+	// endpoint refuses a burn-in window whose digest is not the one it
+	// serves.
+	ImageDigest string `json:"imageDigest,omitempty"`
 	// FetchExpires ends fetches from the window, and ReportExpires the
 	// first-boot report. FetchExpires is not after ReportExpires.
 	FetchExpires  time.Time `json:"fetchExpires"`
@@ -198,7 +206,10 @@ type OpenRequest struct {
 	// Config is the installer's config without Status: the endpoint mints
 	// the capability and sets Status from it when it serves WindowConfig.
 	// The endpoint keeps sha256 of Config.Report.Token to check reports.
-	Config InstallConfig `json:"config"`
+	Config InstallConfig `json:"config,omitzero"`
+	// BurnIn is the burn-in image's config without Status, under the same
+	// rules as Config.
+	BurnIn *BurnInConfig `json:"burnIn,omitempty"`
 }
 
 // InstallConfig is the installer's config.json.
@@ -309,6 +320,10 @@ type WindowStatus struct {
 	// any other source is answered as an unknown path and not counted.
 	Duplicates int `json:"duplicates"`
 	Rejected   int `json:"rejected"`
+	// Kind is WindowKindBurnIn for a burn-in window and empty for an install
+	// window. BurnIn is set exactly when Kind is.
+	Kind   string        `json:"kind,omitempty"`
+	BurnIn *BurnInStatus `json:"burnIn,omitempty"`
 }
 
 // OpenedWindow is the endpoint's answer to an open: the window's status and
@@ -493,7 +508,7 @@ func ParseWindowPath(path string) (capability, file string, ok bool) {
 		return "", "", false
 	}
 	switch file {
-	case WindowKernel, WindowInitrd, WindowConfig, WindowStatusFile:
+	case WindowKernel, WindowInitrd, WindowBurnInInitrd, WindowConfig, WindowStatusFile:
 		return capability, file, true
 	}
 	return "", "", false
@@ -544,10 +559,14 @@ func ReportURL(addr netip.Addr, key string) string {
 // NextScript is the iPXE script the endpoint answers on NextPath for a MAC
 // in an open window. mac is in colon form.
 func NextScript(addr netip.Addr, capability, mac string) []byte {
+	return nextScript(addr, capability, mac, WindowInitrd)
+}
+
+func nextScript(addr netip.Addr, capability, mac, initrd string) []byte {
 	file := func(name string) string { return endpointURL(addr, WindowPath(capability, name)) }
 	return []byte("#!ipxe\n" +
-		"kernel --timeout 120000 " + file(WindowKernel) + " initrd=" + WindowInitrd + " " + CmdlineConfig + "=" + file(WindowConfig) + " " + CmdlineMAC + "=" + mac + " console=tty0 quiet loglevel=3\n" +
-		"initrd --timeout 900000 " + file(WindowInitrd) + "\n" +
+		"kernel --timeout 120000 " + file(WindowKernel) + " initrd=" + initrd + " " + CmdlineConfig + "=" + file(WindowConfig) + " " + CmdlineMAC + "=" + mac + " console=tty0 quiet loglevel=3\n" +
+		"initrd --timeout 900000 " + file(initrd) + "\n" +
 		"boot\n")
 }
 
@@ -658,7 +677,7 @@ func (s WindowStatus) validate() error {
 	case !hex64.MatchString(s.BootSecretSHA256):
 		return errors.New("httpsboot: the window status names no boot secret digest; the endpoint does not bind windows to a boot secret")
 	}
-	return nil
+	return s.validateBurnIn()
 }
 
 // DecodeWindowStatus strictly decodes a window status.
@@ -777,12 +796,8 @@ func (r OpenRequest) Validate(key string) error {
 		return errors.New("httpsboot: the window fence is not positive")
 	case len(r.MACs) == 0 || len(r.MACs) > MaxWindowMACs:
 		return fmt.Errorf("httpsboot: a window serves 1 to %d MACs", MaxWindowMACs)
-	case !validDigest(r.InstallerDigest):
-		return errors.New("httpsboot: the window installer digest is not sha256:<hex>")
 	case r.FetchExpires.IsZero() || r.ReportExpires.IsZero() || r.FetchExpires.After(r.ReportExpires):
 		return errors.New("httpsboot: the window's fetch must end no later than its report window")
-	case r.Config.Operation != key:
-		return errors.New("httpsboot: the window config names another operation")
 	}
 	seen := map[string]bool{}
 	for _, mac := range r.MACs {
@@ -790,6 +805,21 @@ func (r OpenRequest) Validate(key string) error {
 			return errors.New("httpsboot: window MACs are distinct lowercase colon-form MACs")
 		}
 		seen[mac] = true
+	}
+	switch r.kind() {
+	case WindowKindBurnIn:
+		return r.validateBurnIn(key)
+	case WindowKindInstall:
+	default:
+		return errors.New("httpsboot: the window kind is not install or burnin")
+	}
+	switch {
+	case r.BurnIn != nil || r.ImageDigest != "":
+		return errors.New("httpsboot: an install window carries no burn-in config and no burn-in image digest")
+	case !validDigest(r.InstallerDigest):
+		return errors.New("httpsboot: the window installer digest is not sha256:<hex>")
+	case r.Config.Operation != key:
+		return errors.New("httpsboot: the window config names another operation")
 	}
 	return r.Config.ValidateRendered()
 }
@@ -912,6 +942,10 @@ func (c InstallConfig) redacted() InstallConfig {
 
 func (r OpenRequest) redacted() OpenRequest {
 	r.Config = r.Config.redacted()
+	if r.BurnIn != nil {
+		burnIn := r.BurnIn.redacted()
+		r.BurnIn = &burnIn
+	}
 	return r
 }
 

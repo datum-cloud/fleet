@@ -28,6 +28,13 @@ const (
 	InstallerSumsFile   = "SHA256SUMS"
 )
 
+// Burn-in image file names under the endpoint's burn-in directory.
+const (
+	BurnInKernelFile = WindowKernel
+	BurnInInitrdFile = WindowBurnInInitrd
+	BurnInSumsFile   = InstallerSumsFile
+)
+
 // Delivery routes of the install windows on the boot port.
 const (
 	RouteWindowLoaderHead = "window-loader-head"
@@ -38,6 +45,11 @@ const (
 	RouteInstallConfig    = "install-config"
 	RouteInstallStatus    = "install-status"
 	RouteReport           = "report"
+	RouteBurnInKernel     = "burnin-kernel"
+	RouteBurnInInitrd     = "burnin-initrd"
+	RouteBurnInConfig     = "burnin-config"
+	RouteBurnInStatus     = "burnin-status"
+	RouteBurnInReport     = "burnin-report"
 )
 
 const (
@@ -88,8 +100,9 @@ func (f *InstallerFile) reader() (*io.SectionReader, error) {
 	return io.NewSectionReader(f.file, 0, f.size), nil
 }
 
-// Installer is the installer kernel and initrd the endpoint serves, and the
-// digest of the SHA256SUMS that lists them.
+// Installer is one boot image the endpoint serves, the installer or the
+// burn-in image: its kernel and initrd, and the digest of the SHA256SUMS
+// that lists them.
 type Installer struct {
 	Kernel *InstallerFile
 	Initrd *InstallerFile
@@ -107,37 +120,46 @@ func (i *Installer) Close() {
 // either file unless it has its listed sha256 and is within its size
 // bound. The files stay open and are served from those handles.
 func LoadInstaller(dir, wantDigest string) (*Installer, error) {
+	return loadImage("installer", dir, wantDigest, InstallerKernelFile, InstallerInitrdFile)
+}
+
+// LoadBurnIn loads the burn-in image under LoadInstaller's rules.
+func LoadBurnIn(dir, wantDigest string) (*Installer, error) {
+	return loadImage("burn-in image", dir, wantDigest, BurnInKernelFile, BurnInInitrdFile)
+}
+
+func loadImage(what, dir, wantDigest, kernelFile, initrdFile string) (*Installer, error) {
 	if !validDigest(wantDigest) {
-		return nil, errors.New("httpsboot: the installer digest is not sha256:<hex>")
+		return nil, errors.New("httpsboot: the " + what + " digest is not sha256:<hex>")
 	}
 	sums, err := os.ReadFile(filepath.Join(dir, InstallerSumsFile))
 	if err != nil {
-		return nil, errors.New("httpsboot: the installer " + InstallerSumsFile + " is unreadable")
+		return nil, errors.New("httpsboot: the " + what + " " + InstallerSumsFile + " is unreadable")
 	}
 	sum := sha256.Sum256(sums)
 	if "sha256:"+hex.EncodeToString(sum[:]) != wantDigest {
-		return nil, errors.New("httpsboot: the installer " + InstallerSumsFile + " does not have the pinned digest")
+		return nil, errors.New("httpsboot: the " + what + " " + InstallerSumsFile + " does not have the pinned digest")
 	}
 	listed := map[string]string{}
 	scanner := bufio.NewScanner(bytes.NewReader(sums))
 	for scanner.Scan() {
 		match := sumsLine.FindStringSubmatch(scanner.Text())
 		if match == nil {
-			return nil, errors.New("httpsboot: the installer " + InstallerSumsFile + " has a malformed line")
+			return nil, errors.New("httpsboot: the " + what + " " + InstallerSumsFile + " has a malformed line")
 		}
 		if _, dup := listed[match[2]]; dup {
-			return nil, errors.New("httpsboot: the installer " + InstallerSumsFile + " lists a file twice")
+			return nil, errors.New("httpsboot: the " + what + " " + InstallerSumsFile + " lists a file twice")
 		}
 		listed[match[2]] = match[1]
 	}
-	if len(listed) != 2 || listed[InstallerKernelFile] == "" || listed[InstallerInitrdFile] == "" {
-		return nil, fmt.Errorf("httpsboot: the installer %s must list exactly %s and %s", InstallerSumsFile, InstallerKernelFile, InstallerInitrdFile)
+	if len(listed) != 2 || listed[kernelFile] == "" || listed[initrdFile] == "" {
+		return nil, fmt.Errorf("httpsboot: the %s %s must list exactly %s and %s", what, InstallerSumsFile, kernelFile, initrdFile)
 	}
-	kernel, err := openVerified(dir, InstallerKernelFile, listed[InstallerKernelFile], MaxInstallerKernelBytes)
+	kernel, err := openVerified(what, dir, kernelFile, listed[kernelFile], MaxInstallerKernelBytes)
 	if err != nil {
 		return nil, err
 	}
-	initrd, err := openVerified(dir, InstallerInitrdFile, listed[InstallerInitrdFile], MaxInstallerInitrdBytes)
+	initrd, err := openVerified(what, dir, initrdFile, listed[initrdFile], MaxInstallerInitrdBytes)
 	if err != nil {
 		kernel.file.Close()
 		return nil, err
@@ -145,25 +167,25 @@ func LoadInstaller(dir, wantDigest string) (*Installer, error) {
 	return &Installer{Kernel: kernel, Initrd: initrd, Digest: wantDigest}, nil
 }
 
-func openVerified(dir, name, wantHex string, limit int64) (*InstallerFile, error) {
+func openVerified(what, dir, name, wantHex string, limit int64) (*InstallerFile, error) {
 	file, err := os.Open(filepath.Join(dir, name))
 	if err != nil {
-		return nil, errors.New("httpsboot: the installer " + name + " is unreadable")
+		return nil, errors.New("httpsboot: the " + what + " " + name + " is unreadable")
 	}
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > limit {
 		file.Close()
-		return nil, fmt.Errorf("httpsboot: the installer %s is not a regular file of 1 to %d bytes", name, limit)
+		return nil, fmt.Errorf("httpsboot: the %s %s is not a regular file of 1 to %d bytes", what, name, limit)
 	}
 	hash := sha256.New()
 	if n, err := io.Copy(hash, io.NewSectionReader(file, 0, info.Size())); err != nil || n != info.Size() {
 		file.Close()
-		return nil, errors.New("httpsboot: the installer " + name + " is unreadable")
+		return nil, errors.New("httpsboot: the " + what + " " + name + " is unreadable")
 	}
 	verified := &InstallerFile{file: file, size: info.Size(), modTime: info.ModTime()}
 	if hex.EncodeToString(hash.Sum(nil)) != wantHex {
 		file.Close()
-		return nil, errors.New("httpsboot: the installer " + name + " does not match " + InstallerSumsFile)
+		return nil, errors.New("httpsboot: the " + what + " " + name + " does not match " + InstallerSumsFile)
 	}
 	if _, err := verified.reader(); err != nil {
 		file.Close()
@@ -179,8 +201,12 @@ type InstallOptions struct {
 	BootAddress netip.Addr
 	// RootPEM is the root built into the loader. A window's config must
 	// carry the same root.
-	RootPEM    []byte
-	Installer  *Installer
+	RootPEM   []byte
+	Installer *Installer
+	// BurnIn is the burn-in image. Without it the endpoint refuses every
+	// burn-in window.
+	BurnIn *Installer
+	// MaxWindows bounds the open windows of both kinds together.
 	MaxWindows int
 	// Event receives window lifecycle events, never while a lock is held.
 	// They never carry a capability, a token or a config.
@@ -195,6 +221,9 @@ func WithInstalls(options InstallOptions) Option {
 		}
 		if options.Installer == nil || options.Installer.Kernel == nil || options.Installer.Initrd == nil || !validDigest(options.Installer.Digest) {
 			return errors.New("httpsboot: installs need a loaded installer")
+		}
+		if burnIn := options.BurnIn; burnIn != nil && (burnIn.Kernel == nil || burnIn.Initrd == nil || !validDigest(burnIn.Digest)) {
+			return errors.New("httpsboot: burn-in needs a loaded burn-in image")
 		}
 		fingerprint, err := RootFingerprint(options.RootPEM)
 		if err != nil {
@@ -256,6 +285,28 @@ type window struct {
 	report     *ReceivedReport
 	duplicates int
 	rejected   int
+
+	// kind is WindowKindInstall or WindowKindBurnIn, and image the boot
+	// image the window serves. burnIn is set for a burn-in window only.
+	kind   string
+	image  *Installer
+	burnIn *BurnInStatus
+}
+
+func (w *window) initrdFile() string {
+	if w.kind == WindowKindBurnIn {
+		return WindowBurnInInitrd
+	}
+	return WindowInitrd
+}
+
+func (w *window) reported() bool {
+	return w.report != nil || (w.burnIn != nil && w.burnIn.Report != nil)
+}
+
+func stamp(at time.Time) *time.Time {
+	at = at.UTC()
+	return &at
 }
 
 func (w *window) fetchOpen(now time.Time) bool  { return !w.closed && now.Before(w.fetchExpires) }
@@ -285,8 +336,17 @@ func (i *installs) status(w *window, now time.Time) WindowStatus {
 	if w.source.IsValid() {
 		source = w.source.String()
 	}
-	return WindowStatus{Instance: i.server.instance, Operation: w.operation, Fence: w.fence, BootSecretSHA256: w.bootSHA256, Source: source, FetchOpen: w.fetchOpen(now), ReportOpen: w.reportOpen(now),
+	status := WindowStatus{Instance: i.server.instance, Operation: w.operation, Fence: w.fence, BootSecretSHA256: w.bootSHA256, Source: source, FetchOpen: w.fetchOpen(now), ReportOpen: w.reportOpen(now),
 		Closed: w.closed, Served: w.served, Installer: w.installer, Report: report, Duplicates: w.duplicates, Rejected: w.rejected}
+	if w.burnIn != nil {
+		burnIn := *w.burnIn
+		if burnIn.Report != nil {
+			verdict := *burnIn.Report
+			burnIn.Report = &verdict
+		}
+		status.Kind, status.BurnIn = WindowKindBurnIn, &burnIn
+	}
+	return status
 }
 
 // opened is the answer to an open: the status and the boot secret.
@@ -388,11 +448,24 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, key string) {
 		http.Error(w, "the window request does not validate", http.StatusBadRequest)
 		return
 	}
-	if fingerprint, err := RootFingerprint([]byte(request.Config.TrustPEM)); err != nil || fingerprint != i.root {
+	kind, image, trust := request.kind(), i.options.Installer, request.Config.TrustPEM
+	if kind == WindowKindBurnIn {
+		if image, trust = i.options.BurnIn, request.BurnIn.TrustPEM; image == nil {
+			w.Header().Set(RefusalHeader, RefusalNoBurnInImage)
+			http.Error(w, "the endpoint serves no burn-in image", http.StatusNotImplemented)
+			return
+		}
+	}
+	if fingerprint, err := RootFingerprint([]byte(trust)); err != nil || fingerprint != i.root {
 		http.Error(w, "the window config trusts another root", http.StatusBadRequest)
 		return
 	}
-	if request.InstallerDigest != i.options.Installer.Digest {
+	switch {
+	case kind == WindowKindBurnIn && request.ImageDigest != image.Digest:
+		w.Header().Set(RefusalHeader, RefusalOtherBurnInImage)
+		http.Error(w, "the endpoint serves another burn-in image", http.StatusConflict)
+		return
+	case kind == WindowKindInstall && request.InstallerDigest != image.Digest:
 		http.Error(w, "the endpoint serves another installer", http.StatusConflict)
 		return
 	}
@@ -406,7 +479,10 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, key string) {
 		http.Error(w, "no boot secret", http.StatusInternalServerError)
 		return
 	}
-	served := request.Config.WithStatus(i.options.BootAddress, capability)
+	var served interface{ Validate() error } = request.Config.WithStatus(i.options.BootAddress, capability)
+	if kind == WindowKindBurnIn {
+		served = request.BurnIn.WithStatus(i.options.BootAddress, capability)
+	}
 	if err := served.Validate(); err != nil {
 		http.Error(w, "the window config does not name this endpoint", http.StatusBadRequest)
 		return
@@ -457,14 +533,21 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, key string) {
 		return
 	}
 	opened := &window{key: key, device: request.Device, operation: request.Operation, fence: request.Fence, macs: slices.Clone(request.MACs),
-		fetchExpires: request.FetchExpires, reportExpires: request.ReportExpires, request: digest, tokenSHA256: SecretSHA256(request.Config.Report.Token), opened: now,
-		boot: boot, bootSHA256: SecretSHA256(boot), capability: capability, capabilityHash: SecretSHA256(capability), config: config}
+		fetchExpires: request.FetchExpires, reportExpires: request.ReportExpires, request: digest, tokenSHA256: SecretSHA256(request.reportToken()), opened: now,
+		boot: boot, bootSHA256: SecretSHA256(boot), capability: capability, capabilityHash: SecretSHA256(capability), config: config, kind: kind, image: image}
+	if kind == WindowKindBurnIn {
+		opened.burnIn = &BurnInStatus{}
+	}
 	i.windows[key] = opened
 	i.byCapability[opened.capabilityHash] = opened
 	i.byBoot[opened.bootSHA256] = opened
 	i.evict(now)
-	emitted.add(map[string]string{"event": "window-opened", "window": key, "device": request.Device, "fence": strconv.FormatInt(request.Fence, 10),
-		"fetchExpires": request.FetchExpires.UTC().Format(time.RFC3339), "reportExpires": request.ReportExpires.UTC().Format(time.RFC3339)})
+	event := map[string]string{"event": "window-opened", "window": key, "device": request.Device, "fence": strconv.FormatInt(request.Fence, 10),
+		"fetchExpires": request.FetchExpires.UTC().Format(time.RFC3339), "reportExpires": request.ReportExpires.UTC().Format(time.RFC3339)}
+	if kind == WindowKindBurnIn {
+		event["kind"] = kind
+	}
+	emitted.add(event)
 	reply(w, http.StatusOK, i.opened(opened, now))
 }
 
@@ -591,6 +674,9 @@ func (i *installs) next(w http.ResponseWriter, from netip.Addr, mac string) (Del
 		return Delivery{}, false
 	}
 	script := NextScript(i.options.BootAddress, found.capability, mac)
+	if found.kind == WindowKindBurnIn {
+		script = BurnInNextScript(i.options.BootAddress, found.capability, mac)
+	}
 	i.mu.Unlock()
 	w.Header().Set("Content-Type", "text/plain")
 	w.Header().Set("Content-Length", strconv.Itoa(len(script)))
@@ -631,13 +717,21 @@ func (i *installs) file(w http.ResponseWriter, from netip.Addr, capability, file
 	var config []byte
 	var installer *InstallerFile
 	var route, contentType string
+	routes := [3]string{RouteInstallKernel, RouteInstallInitrd, RouteInstallConfig}
+	if found.kind == WindowKindBurnIn {
+		routes = [3]string{RouteBurnInKernel, RouteBurnInInitrd, RouteBurnInConfig}
+	}
+	initrd := found.initrdFile()
 	switch file {
+	default:
+		i.mu.Unlock()
+		return Delivery{}, false
 	case WindowKernel:
-		installer, route, contentType = i.options.Installer.Kernel, RouteInstallKernel, "application/octet-stream"
-	case WindowInitrd:
-		installer, route, contentType = i.options.Installer.Initrd, RouteInstallInitrd, "application/octet-stream"
+		installer, route, contentType = found.image.Kernel, routes[0], "application/octet-stream"
+	case initrd:
+		installer, route, contentType = found.image.Initrd, routes[1], "application/octet-stream"
 	case WindowConfig:
-		route, contentType = RouteInstallConfig, "application/json"
+		route, contentType = routes[2], "application/json"
 		if found.configTaken {
 			i.mu.Unlock()
 			w.Header().Set("Connection", "close")
@@ -682,7 +776,7 @@ func (i *installs) file(w http.ResponseWriter, from netip.Addr, capability, file
 		switch file {
 		case WindowKernel:
 			found.served.Vmlinuz = true
-		case WindowInitrd:
+		case initrd:
 			found.served.Initrd = true
 		case WindowConfig:
 			found.served.Config = true
@@ -700,7 +794,7 @@ func terminal(state string) bool { return state == InstallerWritten || state == 
 // final: an identical repeat is accepted, any other post is 409, and so is
 // every post once the installed OS has reported.
 func (i *installs) installerStatus(w http.ResponseWriter, r *http.Request, from netip.Addr, capability string) (Delivery, bool) {
-	status, decodeErr := DecodeInstallerStatus(http.MaxBytesReader(w, r.Body, MaxInstallerStatusBytes+1))
+	body, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxInstallerStatusBytes+1))
 	now := i.server.now()
 	var emitted pendingEvents
 	defer i.emit(&emitted)
@@ -711,9 +805,14 @@ func (i *installs) installerStatus(w http.ResponseWriter, r *http.Request, from 
 	if found == nil || !found.reportOpen(now) {
 		return Delivery{}, false
 	}
+	if found.kind == WindowKindBurnIn {
+		status, decodeErr := DecodeBurnInStatus(bytes.NewReader(body))
+		return i.burnInStatus(w, found, from, status, errors.Join(readErr, decodeErr), now, &emitted), true
+	}
+	status, decodeErr := DecodeInstallerStatus(bytes.NewReader(body))
 	refused := Delivery{Route: RouteInstallStatus, Source: from.String()}
 	switch {
-	case decodeErr != nil:
+	case readErr != nil || decodeErr != nil:
 		http.Error(w, "the status does not validate", http.StatusBadRequest)
 		return refused, true
 	case found.report != nil:
@@ -754,7 +853,7 @@ func sameInstall(report InstallReport, accepted ReceivedReport) bool {
 // are counted and emitted up to MaxRejectedReports; later ones get the same
 // answer and are not counted.
 func (i *installs) report(w http.ResponseWriter, r *http.Request, from netip.Addr, key string) (Delivery, bool) {
-	report, decodeErr := DecodeInstallReport(http.MaxBytesReader(w, r.Body, MaxInstallReportBytes+1))
+	body, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, max(MaxInstallReportBytes, MaxBurnInReportBytes)+1))
 	now := i.server.now()
 	var emitted pendingEvents
 	defer i.emit(&emitted)
@@ -765,6 +864,30 @@ func (i *installs) report(w http.ResponseWriter, r *http.Request, from netip.Add
 	if found == nil || !found.pinnedTo(from) {
 		return Delivery{}, false
 	}
+	// token is the report's token, repeats whether it says what the accepted
+	// report said, and accept records it as the accepted one.
+	var token string
+	var repeats bool
+	var accept func()
+	route, name := RouteReport, "install-report"
+	if found.kind == WindowKindBurnIn {
+		route, name = RouteBurnInReport, "burnin-report"
+		report, err := DecodeBurnInReport(bytes.NewReader(body))
+		readErr = errors.Join(readErr, err)
+		token, repeats = report.Token, found.burnIn.Report != nil && report.Verdict() == *found.burnIn.Report
+		accept = func() {
+			verdict := report.Verdict()
+			found.burnIn.Report, found.burnIn.ReportReceivedAt, found.burnIn.From = &verdict, stamp(now), from.String()
+		}
+	} else {
+		report, err := DecodeInstallReport(bytes.NewReader(body))
+		readErr = errors.Join(readErr, err)
+		token, repeats = report.Token, found.report != nil && sameInstall(report, *found.report)
+		accept = func() {
+			received := report.Received(from, now)
+			found.report = &received
+		}
+	}
 	outcome, code, counted := ReportAccepted, http.StatusOK, true
 	reject := func() {
 		if counted = found.rejected < MaxRejectedReports; counted {
@@ -772,24 +895,64 @@ func (i *installs) report(w http.ResponseWriter, r *http.Request, from netip.Add
 		}
 	}
 	switch {
-	case decodeErr != nil || subtle.ConstantTimeCompare([]byte(SecretSHA256(report.Token)), []byte(found.tokenSHA256)) != 1:
+	case readErr != nil || subtle.ConstantTimeCompare([]byte(SecretSHA256(token)), []byte(found.tokenSHA256)) != 1:
 		outcome, code = ReportRejectedToken, http.StatusForbidden
 		reject()
 	case !found.reportOpen(now):
 		outcome, code = ReportRejectedWindow, http.StatusForbidden
 		reject()
-	case found.report != nil && sameInstall(report, *found.report):
+	case repeats:
 		outcome = ReportRepeated
-	case found.report != nil:
+	case found.reported():
 		outcome, code = ReportDuplicate, http.StatusConflict
 		found.duplicates++
 	default:
-		received := report.Received(from, now)
-		found.report = &received
+		accept()
 	}
 	if counted {
-		emitted.add(map[string]string{"event": "install-report", "window": key, "outcome": outcome, "source": from.String()})
+		emitted.add(map[string]string{"event": name, "window": key, "outcome": outcome, "source": from.String()})
 	}
 	reply(w, code, map[string]string{"report": outcome})
-	return Delivery{Route: RouteReport, Source: from.String(), Complete: code == http.StatusOK}, true
+	return Delivery{Route: route, Source: from.String(), Complete: code == http.StatusOK}, true
+}
+
+// burnInStatus takes the burn-in image's state and stamps it with the
+// endpoint's clock. started and running are accepted in that order and
+// running repeats as the heartbeat; failed is final, as an installer's is,
+// and every post after the verdict is 409. The caller holds mu.
+func (i *installs) burnInStatus(w http.ResponseWriter, found *window, from netip.Addr, status InstallerStatus, decodeErr error, now time.Time, emitted *pendingEvents) Delivery {
+	refused := Delivery{Route: RouteBurnInStatus, Source: from.String()}
+	accepted := Delivery{Route: RouteBurnInStatus, Source: from.String(), Complete: true}
+	burnIn := found.burnIn
+	last := InstallerStatus{State: burnIn.State, Code: burnIn.Code}
+	switch {
+	case decodeErr != nil:
+		http.Error(w, "the status does not validate", http.StatusBadRequest)
+		return refused
+	case burnIn.Report != nil:
+		http.Error(w, "the burn-in has already reported", http.StatusConflict)
+		return refused
+	case last.State == InstallerFailed && status == last:
+		w.WriteHeader(http.StatusNoContent)
+		return accepted
+	case last.State == InstallerFailed:
+		http.Error(w, "the burn-in's state is final", http.StatusConflict)
+		return refused
+	case last.State == BurnInRunning && status.State == InstallerStarted:
+		http.Error(w, "the burn-in is already running", http.StatusConflict)
+		return refused
+	}
+	burnIn.State, burnIn.Code, burnIn.LastStatusAt = status.State, status.Code, stamp(now)
+	if status.State == BurnInRunning && burnIn.RunStartedAt == nil {
+		burnIn.RunStartedAt = stamp(now)
+	}
+	if status != last {
+		event := map[string]string{"event": "burnin-status", "window": found.key, "state": status.State}
+		if status.Code != "" {
+			event["code"] = status.Code
+		}
+		emitted.add(event)
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return accepted
 }

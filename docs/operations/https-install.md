@@ -352,7 +352,8 @@ are removed, and it refuses to start with either.
 | `-listen`, `-evidence-listen` | The public boot listener and the evidence listener |
 | `-evidence-token-file` | The evidence bearer token |
 | `-installer-dir`, `-installer-digest` | The installer files and the pinned digest of their `SHA256SUMS`; installs are off without the digest |
-| `-max-windows` | The most install windows live at once |
+| `-burnin-dir`, `-burnin-digest` | The burn-in image and the pinned digest of its `SHA256SUMS`; burn-in windows are refused without the digest. See the [burn-in contract](../development/https-burnin-contract.md) |
+| `-max-windows` | The most windows, install and burn-in together, live at once |
 | `-health-file`, `-health-interval` | The serving certificate's health, for the readiness probe |
 
 The public port answers any address. The loader is public, and a source with
