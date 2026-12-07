@@ -1064,14 +1064,19 @@ which a test pins, because the coordinator lists every registered kind.
   pins the plan by its UID, and the server boots as a staff install's does.
   Admission refuses a duration that is not whole seconds from 1 to 30
   minutes (`BurnInDurationUnsupported`), which the CRD also refuses. The
-  deadline is 40 minutes plus the duration: the endpoint's 20 minute fetch
-  window, the run, 10 minutes of report retries and 10 minutes for the
+  deadline is 45 minutes plus the duration: the endpoint's 20 minute fetch
+  window, the run, 10 minutes of report retries and 15 minutes for the
   worker. A `Passed` result must also record the plan's image, the admitted
   system UUID as the image read it, the report's source as the boot's
   source, at least one pass over the plan's cores and a quarter of its
   memory (`custody.HTTPSBurnInFloors`), a run at least the plan's duration
   by the endpoint's clock, the boot override restored and the server off. A
-  `Failed` burn-in must name a code. Anything else is `InvalidEvidence`. An
+  `Failed` burn-in must fail the commissioning in its `BurnIn` phase, name a
+  code that is a finding about the hardware, and record the same image,
+  pinned source, admitted system UUID, restored override and power off; no
+  burn-in may end before it starts. Anything else is `InvalidEvidence`. The
+  rules are consistency checks over fields the site writes: they catch a
+  worker bug, and a compromised site can still record a pass. An
   unknown outcome is no result at all: the worker ends the operation
   `Failed`. `TestHTTPSBurnInEvidence` removes each requirement in turn.
   [HTTPS burn-in commissioning](../operations/https-burnin.md) has the

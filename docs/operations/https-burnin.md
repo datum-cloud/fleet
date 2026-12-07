@@ -34,9 +34,14 @@ available memory with no mismatch.
 It says less than that sentence may suggest:
 
 - **Memory.** The image tests half of the memory the kernel has available,
-  not all of it. A pass must cover at least a quarter of the plan's inspected
-  capacity, so a server that lost most of its memory fails; one bad module
-  outside the tested half can pass.
+  not all of it, so one bad module outside the tested half can pass.
+- **Missing hardware.** The first line is the inspection before the boot,
+  which compares the BMC's inventory with the plan exactly. The run's own
+  floors are loose: a pass is rejected only when it tested under a quarter
+  of the plan's memory, which is an operating system that sees less than
+  about half of it, or loaded fewer CPUs than the plan's cores, which on a
+  server with two threads per core is half of its threads. Memory or CPUs
+  the BMC lists and the kernel does not see can pass above those lines.
 - **Correctable errors.** A correctable ECC error is not detected. The image
   compares what it wrote with what it read, and corrected data reads back
   right. It reads no error counter.
@@ -150,13 +155,24 @@ spec:
       # an exact copy of the plan's content
 ```
 
-Before the run, turn Secure Boot off. The server may be powered on and need
-not hold the boot root: the worker powers it off and enrolls the root itself,
-as an [install](https-install.md#preparing-the-server) does.
+Admission requires what every commissioning does: the Device is `Active`
+and nobody holds it, so its custody holder is `None`.
 
-The run's deadline is 40 minutes plus the plan's duration: 20 minutes for
-firmware to fetch the image, the run, 10 minutes of report retries and 10
-minutes for the worker's own steps.
+A commissioning powers the server off. A server that is on gets a graceful
+shutdown, then `ForceOff` after 2 minutes, so an operating system running on
+it is stopped. The run ends with the server off, and so does every run that
+fails after its window opened.
+
+Before the run, turn Secure Boot off. The server need not hold the boot
+root: the worker enrolls it, as an
+[install](https-install.md#preparing-the-server) does.
+
+The run's deadline is 45 minutes plus the plan's duration: 20 minutes for
+firmware to fetch the image, the run, 10 minutes of report retries and 15
+minutes for preparing the server, the final power off and closing the
+window. The endpoint keeps a window's report open for at most 60 minutes, so
+a 30 minute run whose boot takes the whole fetch window loses some of its
+report retries.
 
 ## The sequence
 
@@ -178,9 +194,13 @@ window opens at the endpoint before the server is changed.
 | `netburnin-final-off` | Waits up to 2 minutes for the image to power the server off, then sends `ForceOff` and reads the server off |
 | `netburnin-close` | Closes the window. The site store keeps no token after this |
 
-A burn-in is never resumed. A site process that finds the run's journal, or
-a window the endpoint already holds for the operation, ends the run with its
-outcome unknown and undoes it. The undo clears a boot override that is still
+A burn-in is never resumed. A site process that is told to stop undoes the
+run before it exits. The site's journal does not outlive the process, so a
+site process that starts again looks for the operation's window on the boot
+endpoint: when it finds one, however long ago the run was admitted, it ends
+the run with its outcome unknown and undoes it. It finds none only when the
+window's report time has passed, which is after the image's own deadline has
+powered the server off; that run ends `Stale` or `DeadlineExceeded`. The undo clears a boot override that is still
 the burn-in's, closes the window and powers the server off. It never writes
 over boot settings someone else changed, and a boot root the worker enrolled
 stays enrolled.
@@ -306,7 +326,9 @@ status:
 | --- | --- |
 | A hang, a machine check or a lost network | `the burn-in image stopped reporting and sent no verdict` |
 | The boot endpoint restarted | `the boot endpoint restarted or lost the burn-in window` |
-| The site restarted mid-run | `an earlier run of this burn-in was interrupted, and a burn-in is never resumed` |
+| The site restarted mid-run | `the boot endpoint already holds this operation's burn-in window, so an earlier site process may have begun the burn-in` |
+| The same site process ran the operation twice | `an earlier run of this burn-in was interrupted, and a burn-in is never resumed` |
+| The endpoint did not serve the boot behind a failure | `the burn-in window holds a failure the endpoint did not serve the burn-in image for` |
 | Firmware never fetched the loader | `the fetch window ended before the burn-in image reported running: firmware never fetched the loader` |
 | The server powered off early | `the server powered off without a burn-in verdict` |
 | A report that does not prove the run | `the burn-in verdict does not prove the run:` and why, such as a report before the duration passed |
@@ -335,7 +357,9 @@ has, and the run cannot tell which. The CPU floor is the plan's cores, not
 threads, so a server with hyper-threading off can meet it. The memory floor
 is a quarter of the plan's capacity because the image tests half of what is
 available, and firmware, the kernel and the image itself take some of the
-rest. A healthy server tests close to half.
+rest. A healthy server tests close to half. A plan whose floors cannot be
+checked, over 65536 cores or under 4Mi of memory, is refused before anything
+is sent.
 
 An admitted run that ends `Failed` counts as the Device's latest
 commissioning, so the capacity is not `Prepared` until a later run passes:
@@ -358,8 +382,9 @@ a reason and a message.
 | API server | | `an HTTPSBootBurnIn runs from 1 minute to 30 minutes` |
 | Admission | `BurnInDurationUnsupported` | `an HTTPSBootBurnIn runs for whole seconds from 1m0s to 30m0s, not 45m0s` |
 | Admission | `PlanNotCurrent`, `PlanMismatch`, `PlanNotQualified`, `DeviceNotActive` | As for every commissioning; see [custody](../development/device-custody.md) |
-| Site, before a credential is read | `TargetUnsupported` | `this site has no HTTPS boot settings, so it runs no burn-in` |
-| Site, before a credential is read | `TargetUnsupported` | `this site's burn-in runs only staff commissionings` |
+| Site, before a credential is read | `UnsupportedKind` | `this site has no HTTPS boot settings, so it runs no burn-in` |
+| Site, before a credential is read | `UnsupportedKind` | `this site's boot root is not one PEM certificate with the configured fingerprint` |
+| Site, before a credential is read | `UnsupportedKind` | `this site's burn-in runs only staff commissionings` |
 | Site, before a credential is read | `UnsupportedKind` | `this site runs only the HTTPSBootBurnIn burn-in method` |
 | Site | `TargetUnsupported` | `Secure Boot is on; firmware would refuse the unsigned loader. Turn it off, which takes a boot of its own, before a burn-in commissioning` |
 | Site | `TargetUnsupported` | `the server does not boot in UEFI mode`, `the system does not offer a one-time UEFI HTTP boot`, `the system does not offer power on and ForceOff` |
@@ -369,9 +394,31 @@ a reason and a message.
 | Site | `DeadlineExceeded` | `the operation's deadline leaves too short a fetch window after the server is prepared; nothing was sent` |
 | Site | `DeadlineExceeded` | `the operation's deadline leaves too short a report window for the burn-in's duration; nothing was sent` |
 
-Only `UnsupportedKind` leaves a `Prepared` capacity as it was. Every other
-admitted refusal counts as the Device's latest commissioning, as an unknown
-outcome does.
+A server that an earlier run prepared stays `Prepared` after an
+`UnsupportedKind` refusal and after nothing else. Those four are the
+refusals a site makes from its own settings and the request alone. Every
+other admitted refusal makes the capacity `CommissioningFailed`, as an
+unknown outcome does, even where the site sent the server nothing: Secure
+Boot on, the other `TargetUnsupported` rows, `DeviceIdentityMismatch`,
+`MediaWindowRefused`, `DeadlineExceeded` and `Stale`. Run the commissioning
+again once the cause is fixed.
+
+A proven verdict whose window the endpoint could not be shown to close still
+succeeds, and says so in the operation's message:
+
+```yaml
+status:
+  phase: Succeeded
+  message: >-
+    the verdict is proven, but the boot endpoint could not be shown to have
+    closed the burn-in window. It closes by itself when its report window
+    ends, and until then a new commissioning or installation of this server
+    is refused
+```
+
+The evidence rules custody applies are consistency checks over fields the
+site writes. They catch a worker bug. They do not stop a compromised site,
+which can record a pass for a server that never ran.
 
 ## What a site needs
 
@@ -379,6 +426,9 @@ Nothing new. The burn-in uses the six `FLEET_HTTPS_BOOT_*` and
 `FLEET_HTTPS_INSTALL_*` settings an
 [install](https-install.md#configuring-a-site) uses, the same boot root and
 the same evidence token.
+
+The site Deployment's termination grace period is 150 seconds, so a site
+that is stopped has time to undo a run.
 
 The boot endpoint must serve the burn-in image. Start `fleet-boot-https` with
 `-burnin-digest`, and `-burnin-dir` when the image is not at `/boot/burnin`;
@@ -389,9 +439,10 @@ endpoint refuses every burn-in window, and each run ends `MediaWindowRefused`.
 
 `internal/site/redfishwork/httpsburnin_test.go` runs the worker against a
 fake BMC and a fake endpoint: the pass from a powered-on server with no root
-enrolled, sixteen refusals that send nothing, sixteen unknown outcomes, the
-failed verdicts and both coverage floors, the final power off, and the run
-that is never resumed. `internal/custody/httpsburnin_test.go` covers
+enrolled, the refusals that send nothing, the unknown outcomes including
+both coverage floors, the failed verdicts, the final power off, a site that
+restarts with an empty store long after admission, a worker stopped from
+outside and one that lost its fence, each of which leaves the server off. `internal/custody/httpsburnin_test.go` covers
 admission and every evidence rule, and
 `cmd/fleet-multiplane/httpsinstall_test.go` the site wiring.
 
@@ -418,9 +469,10 @@ six. A failed phase writes the lab's logs to `evidence/https-burnin`.
 | `plan` | The tool refuses a 31 minute and a 59 second burn-in, the API refuses a 31 minute plan, and the plan author creates the one minute plan |
 | `unprepared` | Sets up the server nobody prepared: target A powered on, no certificate in `Boot.Certificates`, and a BMC that refuses a certificate without an AMI owner GUID |
 | `burnin`, `verify` | `Succeeded` and `Passed` from one report the endpoint accepted from target A's address, for the plan's image, both CPUs and at least the memory floor, over at least the minute. The BMC audit shows one refused enrollment then one with the owner GUID, one `ForceOff` and one power-on. The server is off, the override cleared, both disks' digests unchanged, the window closed and no window record left. `MachineCapacity` is `Prepared` |
-| `neg-secure-boot` | Target A is powered on, holds no boot root and reports Secure Boot on: refused with no certificate POST, no reset, no boot PATCH and no window |
+| `neg-secure-boot` | Target A is powered on, holds no boot root and reports Secure Boot on: refused with no certificate POST, no reset, no boot PATCH and no window, and the capacity the positive run prepared is no longer `Prepared` |
 | `neg-wrong-uuid` | The guest's SMBIOS UUID differs: the image refuses to run with `wrong-server`, so `Failed` with no verdict, the server off, and the capacity not `Prepared` |
-| `neg-other-image` | The endpoint serves the same files under another digest: `MediaWindowRefused`, and nothing reaches the server |
+| `neg-other-image` | The endpoint serves the same files under another digest: `MediaWindowRefused`, nothing reaches the server, and the capacity is not `Prepared` |
+| `neg-site-restart` | The site process is stopped once the image reports `running` and starts again with an empty store: it finds the window on the endpoint and ends the run `Failed` with no verdict; the server off, the override cleared, the window closed, and the capacity not `Prepared` |
 | `neg-endpoint-restart` | The endpoint restarts once the image reports `running`: `Failed` with the outcome unknown and no verdict; the server off, the override cleared, and the capacity not `Prepared` |
 | `neg-suspended` | The VM is suspended once the image reports `running`, as a hang: `Failed` when the heartbeat is five minutes old, with no verdict; the worker forces the server off |
 | `neg-forged-report` | A passed report for the open window, by its real key, from the site runtime's address: the endpoint answers `404` and records no report, and the run passes on the image's own report |
@@ -431,7 +483,7 @@ worker's unit tests own that verdict.
 
 ### What has run
 
-Nothing on hardware. The lab VM has two CPUs and 5 GiB of memory, so no run
+Nothing on hardware. The lab VM has two CPUs and, for a burn-in boot, the 2 GiB its BMC reports, so no run
 has shown the image's behaviour across hundreds of gigabytes, many sockets
 or a real firmware's HTTPS boot. The lab's firmware is OVMF, and its BMC is
 an emulator with a lab adapter.
