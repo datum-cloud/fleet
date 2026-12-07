@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -102,6 +103,11 @@ func TestHTTPBootSettingIgnoresNeighbours(t *testing.T) {
 		{DisplayName: "HTTP Boot Proxy", HelpText: "IPv4 HTTP boot proxy server."},
 		{DisplayName: "HTTP Boot URI", HelpText: "IPv4 HTTP boot URI."},
 		{DisplayName: "Redfish Host Interface", HelpText: "HTTP over IPv4 to the BMC."},
+		{DisplayName: "IPv4 HTTP Support", HelpText: "Enable/Disable IPv4 and IPv6 HTTP boot support."},
+		{DisplayName: "Disable IPv4 HTTP Boot", HelpText: "IPv4 HTTP boot support."},
+		{DisplayName: "Skip IPv4 HTTP Boot", HelpText: "IPv4 HTTP boot support."},
+		{DisplayName: "Ignore IPv4 HTTP Support", HelpText: "IPv4 HTTP boot support."},
+		{DisplayName: "Hide IPv4 HTTP Boot", HelpText: "IPv4 HTTP boot support."},
 	} {
 		if describesHTTPBoot(attribute) {
 			t.Fatalf("%q matched", attribute.DisplayName)
@@ -311,6 +317,22 @@ func TestBiosReadsAndRegistry(t *testing.T) {
 	}
 	if _, err := client.BiosRegistry(ctx, "../Systems"); err == nil {
 		t.Fatal("a registry name with a path separator was read")
+	}
+}
+
+// A BootOptions collection past the read's bounds reads as no BootOptions,
+// so the caller takes the path it takes for a BMC that links none.
+func TestBootOptionsPastTheirBoundReadAsUnsupported(t *testing.T) {
+	bmc := newBiosBMC()
+	var members []map[string]any
+	for i := range maxBootOptions + 1 {
+		members = append(members, map[string]any{"@odata.id": fmt.Sprintf("/redfish/v1/Systems/A/BootOptions/%04d", i), "BootOptionReference": fmt.Sprintf("Boot%04d", i),
+			"UefiDevicePath": "PciRoot(0x0)"})
+	}
+	bmc.options, _ = json.Marshal(map[string]any{"Members": members})
+	client, system := biosClient(t, bmc)
+	if _, err := client.BootOptions(context.Background(), system); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("%v, want ErrUnsupported", err)
 	}
 }
 

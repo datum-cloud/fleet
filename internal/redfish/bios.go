@@ -28,7 +28,8 @@ const (
 
 // BootOptions lists the System's BootOptions with GETs only. Firmware
 // rebuilds the list at each power-on self test, so it describes the last
-// one. A System that links no BootOptions wraps ErrUnsupported.
+// one. A System that links no BootOptions, or more than the read's bounds,
+// wraps ErrUnsupported.
 func (c *Client) BootOptions(ctx context.Context, sys System) ([]BootOption, error) {
 	api, err := c.connect(ctx)
 	if err != nil {
@@ -48,7 +49,7 @@ func (c *Client) BootOptions(ctx context.Context, sys System) ([]BootOption, err
 	case err != nil:
 		return nil, err
 	case more:
-		return nil, errors.New("redfish: boot option collection exceeds its bound")
+		return nil, fmt.Errorf("%w: the boot option collection exceeds its bound", ErrUnsupported)
 	}
 	var out []BootOption
 	for _, path := range paths {

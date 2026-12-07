@@ -37,6 +37,12 @@ var httpBootExcluded = map[string]bool{
 	"count": true, "order": true, "priority": true, "pxe": true, "iscsi": true, "redfish": true,
 }
 
+// Words in a display name that would make its enabled value turn HTTP boot
+// off.
+var httpBootInverted = map[string]bool{
+	"skip": true, "ignore": true, "hide": true, "disable": true, "disabled": true, "block": true, "deny": true, "no": true, "not": true,
+}
+
 func words(text string) map[string]bool {
 	out := map[string]bool{}
 	for _, word := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
@@ -47,7 +53,8 @@ func words(text string) map[string]bool {
 
 // describesHTTPBoot reports an attribute whose display name and help text
 // say it is IPv4 HTTP boot support: they name HTTP and IPv4, and boot or
-// support, and nothing that makes it about another part of HTTP boot.
+// support, and nothing that makes it about another part of HTTP boot, and
+// its display name says nothing that inverts what enabled means.
 func describesHTTPBoot(attribute BiosAttribute) bool {
 	text := words(attribute.DisplayName + " " + attribute.HelpText)
 	if !(text["http"] || text["https"]) || !text["ipv4"] || !(text["boot"] || text["support"]) {
@@ -55,6 +62,11 @@ func describesHTTPBoot(attribute BiosAttribute) bool {
 	}
 	for word := range text {
 		if httpBootExcluded[word] {
+			return false
+		}
+	}
+	for word := range words(attribute.DisplayName) {
+		if httpBootInverted[word] {
 			return false
 		}
 	}
