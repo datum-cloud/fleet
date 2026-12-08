@@ -71,6 +71,39 @@ func TestAssignmentStatusReportsDeliveryToItsAudience(t *testing.T) {
 	}
 }
 
+func TestDeliveryStatusRequiresCurrentConsumerIdentity(t *testing.T) {
+	provider := reservedCatalog(t, consumerA.RouteName, entitled("default", "standard", []string{"small"}))
+	runtime, consumer := engaged(t, consumerA)
+	projects := lookup{"consumer-a": runtime}
+	publishFor(t, provider, consumer, consumerA)
+	assertAssignment(t, reconcileAssignment(t, provider, projects, "default"), providerv1.ConditionPublished, metav1.ConditionTrue, "Published")
+	if grants := reconcileOffering(t, provider, projects, "dedicated").Status.Reservations; len(grants) != 1 || grants[0].Published != metav1.ConditionTrue {
+		t.Fatalf("initial reservations = %+v", grants)
+	}
+	runtime.Binding.Client = interceptor.NewClient(consumer.(client.WithWatch), interceptor.Funcs{Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+		t.Fatal("read catalog before consumer identity verification")
+		return nil
+	}})
+	for _, scenario := range []string{"missing verifier", "replacement UID"} {
+		t.Run(scenario, func(t *testing.T) {
+			runtime.Verifier = nil
+			if scenario == "replacement UID" {
+				replacement := consumerA
+				replacement.UID = "replacement"
+				runtime.Verifier = accept(replacement)
+			}
+			assignment := reconcileAssignment(t, provider, projects, "default")
+			assertAssignment(t, assignment, providerv1.ConditionPublished, metav1.ConditionUnknown, "DeliveryUnknown")
+			if assignment.Status.Delivery.PublishedProjects != 0 {
+				t.Fatalf("delivery = %+v", assignment.Status.Delivery)
+			}
+			if grants := reconcileOffering(t, provider, projects, "dedicated").Status.Reservations; len(grants) != 1 || grants[0].Published != metav1.ConditionUnknown || grants[0].Reason != reasonDeliveryUnknown {
+				t.Fatalf("reservations = %+v", grants)
+			}
+		})
+	}
+}
+
 // Suspension and a missing offering revoke; profiles the offering does not
 // support are not Accepted; a conflicting customer object is reported.
 func TestAssignmentStatusReportsRevocationValidityAndConflicts(t *testing.T) {

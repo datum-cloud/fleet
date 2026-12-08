@@ -197,7 +197,7 @@ func (r OfferingStatus) evaluate(ctx context.Context, offered *providerv1.Machin
 		grant := providerv1.ReservationGrant{Project: project, Published: metav1.ConditionFalse, Reason: reasonNotEngaged}
 		runtime := r.Projects.Get(multicluster.ClusterName(project))
 		if runtime != nil && !isProvider(r.ProviderProject, runtime.Binding.ClusterName, runtime.Binding.Project) {
-			result, err := delivered(ctx, r.Provider, r.ProviderProject, runtime.Binding.Client, offered, implied)
+			result, err := delivered(ctx, r.Provider, r.ProviderProject, runtime, offered, implied)
 			switch {
 			case err != nil:
 				grant.Published, grant.Reason = metav1.ConditionUnknown, reasonDeliveryUnknown

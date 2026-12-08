@@ -239,7 +239,7 @@ func (r AssignmentStatus) evaluate(ctx context.Context, assignment *providerv1.M
 	}
 	var unknown, conflicted, pending []string
 	for _, runtime := range audience {
-		result, err := delivered(ctx, r.Provider, r.ProviderProject, runtime.Binding.Client, offered, contribution)
+		result, err := delivered(ctx, r.Provider, r.ProviderProject, runtime, offered, contribution)
 		name := string(runtime.Binding.ClusterName)
 		switch {
 		case err != nil:
@@ -277,10 +277,14 @@ const (
 // contributes: the offering's class, owned by the publisher for this
 // offering incarnation, resolved and listing every contributed profile, and
 // each contributed profile's protected copy.
-func delivered(ctx context.Context, provider client.Client, providerProject controller.ProjectIdentity, consumer client.Client, offered *providerv1.MachineOffering, contribution offering.Grant) (deliveryResult, error) {
-	if consumer == nil {
+func delivered(ctx context.Context, provider client.Client, providerProject controller.ProjectIdentity, runtime *manager.ProjectRuntime, offered *providerv1.MachineOffering, contribution offering.Grant) (deliveryResult, error) {
+	if runtime == nil || runtime.Binding.Client == nil || runtime.Verifier == nil {
 		return deliveryPending, manager.ErrEventWiringUnavailable
 	}
+	if err := runtime.Verifier.VerifyProject(ctx, runtime.Binding.Project); err != nil {
+		return deliveryPending, err
+	}
+	consumer := runtime.Binding.Client
 	class := &fleetv1.MachineClass{}
 	if err := consumer.Get(ctx, client.ObjectKey{Name: offered.Name}, class); apierrors.IsNotFound(err) {
 		return deliveryPending, nil
