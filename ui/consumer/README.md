@@ -7,11 +7,13 @@ project's machines. It is a Module Federation remote: the portal fetches
 list; the layout follows network-services-operator's NLB pages.
 
 - **Machines** (the mount root) lists the project's Machines: name, status,
-  hardware profile, power and creation time. The profile's pinned cores and memory are
+  hardware profile, location, power and creation time. The profile's pinned cores and memory are
   in its tooltip. An **Address** column (the first interface address, the rest
-  behind "+N") appears only when some Machine has an address, and **Location**
-  only when the Machines are in more than one location. Search matches the
-  status labels shown and the addresses. Under the table, **Available to
+  behind "+N") appears only when some Machine has an address. Search matches the
+  status labels shown and the addresses. **Status**, **Location** and **Class**
+  filters (datum-ui `DataTable.SelectFilter`) offer the values the rows show;
+  Status compares the customer word, so an allocation-only Machine matches
+  Ready. Under the table, **Available to
   deploy** shows a card for each profile the project can deploy (each card is
   a datum-ui Button that opens the deploy dialog), and a muted,
   disabled card for each class that isn't usable yet, with the reason in its
@@ -22,17 +24,29 @@ list; the layout follows network-services-operator's NLB pages.
 - Each name opens the Machine's page (`:machineName`): the status chip with the
   observed power (the requested power follows in amber only when it differs;
   when power was reported is in the tooltip), then what was requested, the
-  hardware and the network, then four steps: **Requested**, **Server
+  hardware and the network, then the steps **Accepted**, **Server
   assigned**, **Network** and **Ready**, from the Accepted, Bound,
-  NetworkReady and Ready conditions. A condition Fleet hasn't written yet is a
-  step still to come. The network card leads with each interface's addresses
+  NetworkReady and Ready conditions, with the time elapsed since the Machine
+  was created, shown until it is Ready. A Machine that installs an
+  OS (`spec.initialInstallationRef` or `status.currentInstallationRef`, or
+  Ready with reason `Installing`) has an **Installing OS** step before Ready.
+  A failed install still shows as in progress, because no failure reason is
+  mapped to a word yet.
+  A condition Fleet hasn't written yet is a step still to come. A refused
+  request says what the customer can do: release the Machine or contact
+  support. The network card leads with each interface's addresses
   and marks an interface that isn't ready in amber.
 
 Status words come from the shared staff and customer wording table in
 `ui/shared/wording.ts`, so a Machine reads the same here as the customer word
 on the staff Machines page: Pending, Waiting for capacity, Preparing, Ready,
 Releasing, Taken back or Rejected. A Machine Fleet bound without installing
-it (allocation-only) reads Ready, with its observed power beside it.
+it (allocation-only) reads Ready, with its observed power beside it. Power
+words and step words come from the same table. The one shared test,
+`ui/provider/src/wording.test.tsx`, renders this plugin's status for every
+fixture in `ui/shared/wording-fixtures.ts` next to the staff Machines page's
+word; it lives in `ui/provider`, whose vitest config dedupes React so it can
+render both plugins' components.
 
 Status colours: amber for "check this" and red for a rejected request or an
 unusable class. Ready is drawn in a neutral colour, never green.
@@ -56,15 +70,33 @@ error text: load failures say "Couldn't load machines" with a Retry button,
 and deploy and release failures say what failed in the plugin's own words.
 
 Deploying creates a Machine in the `default` namespace for the chosen
-class and profile, in `us-central-1` (the only location offered for now),
-powered off. It allocates hardware only; installing an OS is a separate
+class, profile and location, with its power unmanaged. Every choice names its
+class, profile and location; `us-central-1` is the only location offered for
+now (`DEPLOY_LOCATIONS` in `src/lib/api.ts`), because neither a MachineClass
+nor a MachineOffering publishes its locations yet. It allocates hardware only; installing an OS is a separate
 Installation this plugin does not offer yet. Creating a Machine reserves
 nothing: it lists as Waiting for capacity or Pending until Fleet assigns a
 server.
 
 **Deploy machine** (or a profile card, which picks the profile) opens a dialog
-that asks for a profile and a name, and shows the profile's hardware as one
-chip line.
+that asks for a profile and location and a name, shows the profile's hardware
+as one chip line, and says that the machine counts against the project's
+machine quota. The line gives no count: the plugin has no quota read until
+the portal SDK's `useResourceQuota` reaches plugins. No availability word is
+shown (decision D17): it waits for the server summary to reach customers.
+
+**Power on** / **Power off**, at the top of a Machine's page, sets the
+Machine's persistent `spec.powerState` with a JSON merge patch after the user
+types the Machine's name, as `datumctl metal machines power` does. It offers
+Off when the Machine is on or was asked to be, On otherwise, and shows only
+for a Machine with a server, in a class whose `access.powerControl` is true,
+that is not releasing. The page then shows the requested power in amber until
+Fleet reports it. In fixture mode the reported power follows a few seconds
+later.
+
+**Reinstall** is not offered until the Installation successor API exists, and
+**Console** not until the brokered session API exists
+(`docs/enhancements/metal-cli`).
 
 **Release**, at the top of a Machine's page or as a row action in the list,
 uses the same icon in both places and deletes the Machine after the user types

@@ -1,5 +1,7 @@
 import {
   machineStatus,
+  elapsedMs,
+  formatElapsed,
   machineSteps,
   isSettling,
   machinePhase,
@@ -53,6 +55,7 @@ describe('toMachine', () => {
       'Ready',
       'Pending',
       'Releasing',
+      'Bound',
       'Bound',
     ]);
   });
@@ -228,16 +231,17 @@ describe('machineStatus', () => {
 
 describe('machineSteps', () => {
   it('marks the first condition that is not True as current and the rest as upcoming', () => {
-    const steps = machineSteps(toMachineDetail(FIXTURE_MACHINES[1]).conditions);
+    const steps = machineSteps(toMachineDetail(FIXTURE_MACHINES[1]));
     expect(steps.map((s) => s.state)).toEqual(['done', 'current', 'upcoming', 'upcoming']);
-    expect(steps.map((s) => s.label)).toEqual(['Requested', 'Server assigned', 'Network', 'Ready']);
+    expect(steps.map((s) => s.label)).toEqual(['Accepted', 'Server assigned', 'Network', 'Ready']);
     expect(steps[1].detail).toBe('Waiting for capacity');
     expect(steps[2].detail).toBeUndefined();
   });
 
   it('shows customer words for known reasons on done steps', () => {
-    expect(machineSteps(toMachineDetail(FIXTURE_MACHINES[0]).conditions).map((s) => s.detail)).toEqual([
-      'Accepted',
+    // Accepted's reason word repeats its label, so it shows no second line.
+    expect(machineSteps(toMachineDetail(FIXTURE_MACHINES[0])).map((s) => s.detail)).toEqual([
+      undefined,
       'Dedicated to you',
       'No network requested',
       'Handed over',
@@ -245,21 +249,73 @@ describe('machineSteps', () => {
   });
 
   it('shows a rejected request as a failed first step', () => {
-    const steps = machineSteps([{ type: 'Accepted', status: 'False', reason: 'ProfileNotAllowed' }]);
+    const steps = machineSteps({ conditions: [{ type: 'Accepted', status: 'False', reason: 'ProfileNotAllowed' }] });
     expect(steps[0]).toMatchObject({ state: 'failed', detail: 'Hardware profile not offered' });
   });
 
   it('gives an unmapped reason a generic word and keeps the reason for the tooltip', () => {
-    const steps = machineSteps([
-      { type: 'Accepted', status: 'True', reason: 'SomeNewReason' },
-      { type: 'Bound', status: 'False', reason: 'AnotherNewReason' },
-    ]);
+    const steps = machineSteps({
+      conditions: [
+        { type: 'Accepted', status: 'True', reason: 'SomeNewReason' },
+        { type: 'Bound', status: 'False', reason: 'AnotherNewReason' },
+      ],
+    });
     expect(steps[0]).toMatchObject({ detail: 'Done', detailTooltip: 'SomeNewReason' });
     expect(steps[1]).toMatchObject({ detail: 'In progress', detailTooltip: 'AnotherNewReason' });
   });
 
   it('treats a missing condition as still to come, not unknown', () => {
-    expect(machineSteps([]).map((s) => s.state)).toEqual(['current', 'upcoming', 'upcoming', 'upcoming']);
+    expect(machineSteps({ conditions: [] }).map((s) => s.state)).toEqual(['current', 'upcoming', 'upcoming', 'upcoming']);
+  });
+
+  it('adds Installing OS before Ready for a machine that installs an OS', () => {
+    const bound = [
+      { type: 'Accepted', status: 'True' as const },
+      { type: 'Bound', status: 'True' as const, reason: 'ExclusiveBinding' },
+      { type: 'NetworkReady', status: 'True' as const, reason: 'NoAttachmentsRequired' },
+    ];
+    const installing = machineSteps({
+      installation: 'ubuntu-24-04',
+      conditions: [...bound, { type: 'Ready', status: 'Unknown', reason: 'Installing', lastTransitionTime: '2026-12-08T09:14:00Z' }],
+    });
+    expect(installing.map((s) => s.label)).toEqual(['Accepted', 'Server assigned', 'Network', 'Installing OS', 'Ready']);
+    expect(installing.map((s) => s.state)).toEqual(['done', 'done', 'done', 'current', 'upcoming']);
+    // The reason word repeats the label, so the step shows no second line.
+    expect(installing[3]).toMatchObject({ detail: undefined, at: '2026-12-08T09:14:00Z' });
+
+    const ready = machineSteps({ installation: 'ubuntu-24-04', conditions: [...bound, { type: 'Ready', status: 'True', reason: 'SyntheticHandoffReady' }] });
+    expect(ready.map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'done']);
+  });
+
+  it('shows the Installing OS step from the Ready reason alone', () => {
+    const steps = machineSteps({ conditions: [{ type: 'Ready', status: 'Unknown', reason: 'Installing' }] });
+    expect(steps.map((s) => s.type)).toContain('Installed');
+  });
+
+  it('leaves the install step out for an allocation-only machine', () => {
+    const steps = machineSteps(toMachineDetail(FIXTURE_MACHINES[0]));
+    expect(steps.map((s) => s.type)).not.toContain('Installed');
+  });
+});
+
+describe('elapsedMs and formatElapsed', () => {
+  const created = '2026-12-08T09:00:00Z';
+  const now = Date.parse('2026-12-08T09:09:30Z');
+
+  it('counts to now while the machine is on its way, and shows nothing once Ready', () => {
+    expect(elapsedMs({ createdAt: created, conditions: [] }, now)).toBe(570_000);
+    const ready = [{ type: 'Ready', status: 'True' as const, lastTransitionTime: '2026-12-08T09:04:00Z' }];
+    expect(elapsedMs({ createdAt: created, conditions: ready }, now)).toBeUndefined();
+    expect(elapsedMs({ conditions: [] }, now)).toBeUndefined();
+    expect(elapsedMs({ createdAt: created, conditions: [{ type: 'Ready', status: 'True' }] }, now)).toBeUndefined();
+  });
+
+  it('formats seconds, minutes, hours and days', () => {
+    expect(formatElapsed(45_000)).toBe('45 s');
+    expect(formatElapsed(570_000)).toBe('9 min');
+    expect(formatElapsed(2 * 3_600_000)).toBe('2 h');
+    expect(formatElapsed(2 * 3_600_000 + 5 * 60_000)).toBe('2 h 5 min');
+    expect(formatElapsed(3 * 86_400_000 + 4 * 3_600_000)).toBe('3 d 4 h');
   });
 });
 

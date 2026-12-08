@@ -1,3 +1,4 @@
+import { POWER_WORDS } from '../../../shared/wording';
 import { isSettling, machineStatus, reasonText, type Machine, type StatusTone } from '../types';
 import { SpinnerIcon } from '@datum-cloud/datum-ui/icons';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
@@ -49,7 +50,7 @@ export function MachineStatus({ machine }: { machine: StatusInput }) {
 export function Power({ machine, lower }: { machine: PowerInput; lower?: boolean }) {
   const { powerObserved, powerIntent } = machine;
   if (!powerObserved) return <>—</>;
-  const say = (s: string) => (lower ? s.toLowerCase() : s);
+  const say = (s: keyof typeof POWER_WORDS) => (lower ? POWER_WORDS[s].customer.toLowerCase() : POWER_WORDS[s].customer);
   const differs = powerIntent !== undefined && powerIntent !== powerObserved;
   return (
     <span

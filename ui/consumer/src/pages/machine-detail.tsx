@@ -1,10 +1,19 @@
 import { Fact, Facts } from '../components/fact';
 import { Dot, MachineStatusChip } from '../components/machine-status';
 import { MachinesPage, usePluginBase } from '../components/machines-page';
+import { PowerButton, PowerDialog, nextPower } from '../components/power-dialog';
 import { RELEASE_ICON, ReleaseDialog } from '../components/release-dialog';
 import { ErrorOrRestrictedState, LoadingState } from '../components/states';
-import { ApiError, useMachine } from '../lib/api';
-import { machineSteps, type MachineDetail as MachineDetailModel, type MachineStep } from '../types';
+import { ApiError, useCatalog, useMachine } from '../lib/api';
+import {
+  elapsedMs,
+  formatElapsed,
+  machineSteps,
+  type CatalogOffering,
+  type MachineDetail as MachineDetailModel,
+  type MachineStep,
+} from '../types';
+import type { PowerState } from '../../../shared/fleet-api';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Card, CardContent } from '@datum-cloud/datum-ui/card';
 import { DateTime } from '@datum-cloud/datum-ui/date-time';
@@ -12,6 +21,7 @@ import { EmptyContent } from '@datum-cloud/datum-ui/empty-content';
 import { Icon } from '@datum-cloud/datum-ui/icons';
 import { Skeleton } from '@datum-cloud/datum-ui/skeleton';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
+import { Text } from '@datum-cloud/datum-ui/typography';
 import {
   ActivityIcon,
   ArrowRightIcon,
@@ -23,7 +33,7 @@ import {
   XIcon,
   type LucideIcon,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useParams } from 'react-router';
 
 function When({ date }: { date?: string }) {
@@ -200,16 +210,34 @@ const STEP_ICON: Record<MachineStep['state'], LucideIcon | undefined> = {
   upcoming: undefined,
 };
 
+// The current time, a minute at a time, for the elapsed line.
+function useNow(intervalMs = 30_000) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(id);
+  }, [intervalMs]);
+  return now;
+}
+
 function Progress({ machine }: { machine: MachineDetailModel }) {
-  const steps = machineSteps(machine.conditions);
+  const steps = machineSteps(machine);
+  const now = useNow();
+  const elapsed = machine.deletingSince ? undefined : elapsedMs(machine, now);
+  const failed = steps.some((s) => s.state === 'failed');
   return (
     <Card size="sm" data-testid="fleet-plugin-machine-progress">
       <CardContent className="flex flex-col gap-5">
-        <span className="flex items-center gap-2">
+        <span className="flex flex-wrap items-center gap-2">
           <Icon icon={ActivityIcon} size={14} className="text-muted-foreground" />
           <span className="text-sm font-semibold">Progress</span>
+          {elapsed !== undefined && (
+            <span className="text-muted-foreground ml-auto text-xs" data-testid="fleet-plugin-machine-elapsed">
+              {`${formatElapsed(elapsed)} elapsed`}
+            </span>
+          )}
         </span>
-        <ol className="fleet-steps">
+        <ol className="fleet-steps" data-count={steps.length}>
           {steps.map((step, i) => {
             const icon = STEP_ICON[step.state];
             return (
@@ -243,16 +271,31 @@ function Progress({ machine }: { machine: MachineDetailModel }) {
             );
           })}
         </ol>
+        {failed && (
+          <Text as="p" textColor="muted" className="text-sm" data-testid="fleet-plugin-machine-failed-hint">
+            Release this machine, or contact support with its name, {machine.name}.
+          </Text>
+        )}
       </CardContent>
     </Card>
   );
+}
+
+// Power shows only for a machine Fleet has given a server, in a class that
+// allows power control, and not while it is being released.
+function canPower(machine: MachineDetailModel, offerings: CatalogOffering[] | undefined): boolean {
+  if (machine.deletingSince || !machine.hardware) return false;
+  return !!offerings?.find((o) => o.className === machine.machineClass)?.powerControl;
 }
 
 export default function MachineDetail() {
   const { projectId, machineName } = useParams<{ projectId: string; machineName: string }>();
   const base = usePluginBase();
   const { data: machine, isLoading, error, refetch } = useMachine(projectId, machineName);
+  const { data: offerings } = useCatalog(projectId);
   const [releasing, setReleasing] = useState(false);
+  // The state the open power dialog asks for, fixed when it opens.
+  const [powering, setPowering] = useState<PowerState>();
   const notFound = error instanceof ApiError && error.status === 404;
 
   return (
@@ -276,18 +319,26 @@ export default function MachineDetail() {
           </span>
         )
       }
+      // Reinstall waits for the Installation successor API and Console for
+      // the brokered session API (docs/enhancements/metal-cli); neither is
+      // offered before then.
       actions={
         machine &&
         !machine.deletingSince && (
-          <Button
-            type="danger"
-            theme="outline"
-            size="xs"
-            htmlType="button"
-            icon={<Icon icon={RELEASE_ICON} size={12} />}
-            onClick={() => setReleasing(true)}>
-            Release
-          </Button>
+          <div className="flex items-center gap-2">
+            {canPower(machine, offerings) && (
+              <PowerButton machine={machine} onClick={() => setPowering(nextPower(machine))} />
+            )}
+            <Button
+              type="danger"
+              theme="outline"
+              size="xs"
+              htmlType="button"
+              icon={<Icon icon={RELEASE_ICON} size={12} />}
+              onClick={() => setReleasing(true)}>
+              Release
+            </Button>
+          </div>
         )
       }>
       {isLoading && <LoadingState />}
@@ -319,6 +370,12 @@ export default function MachineDetail() {
       )}
 
       <ReleaseDialog name={releasing ? machine?.name : undefined} onOpenChange={setReleasing} />
+      <PowerDialog
+        name={powering ? machine?.name : undefined}
+        state={powering ?? 'On'}
+        power={machine}
+        onOpenChange={(open) => !open && setPowering(undefined)}
+      />
     </MachinesPage>
   );
 }

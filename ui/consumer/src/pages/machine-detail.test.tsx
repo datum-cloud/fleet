@@ -1,8 +1,10 @@
 import MachineDetail from './machine-detail';
 import * as api from '../lib/api';
 import { ApiError } from '../lib/api';
-import { FIXTURE_MACHINES } from '../lib/fixtures';
-import { toMachineDetail, type RawMachine } from '../types';
+import { FIXTURE_CLASSES, FIXTURE_MACHINES, FIXTURE_PROFILES } from '../lib/fixtures';
+import { toCatalog, toMachineDetail, type RawMachine } from '../types';
+import { MACHINE_WORDS, type MachineWordKey } from '../../../shared/wording';
+import { fixtureMachine } from '../../../shared/wording-fixtures';
 import { toast } from '@datum-cloud/datum-ui/toast';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -11,8 +13,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof api>('../lib/api');
-  return { ...actual, useMachine: vi.fn(), useReleaseMachine: vi.fn() };
+  return { ...actual, useMachine: vi.fn(), useReleaseMachine: vi.fn(), useCatalog: vi.fn(), useSetMachinePower: vi.fn() };
 });
+
+const powerMock = vi.fn<(input: { name: string; state: 'On' | 'Off' }) => Promise<void>>();
+const useSetPowerMock = vi.mocked(api.useSetMachinePower);
+const useCatalogMock = vi.mocked(api.useCatalog);
+const CATALOG = toCatalog(FIXTURE_CLASSES, FIXTURE_PROFILES);
 
 const useMachineMock = vi.mocked(api.useMachine);
 const releaseMock = vi.fn<(name: string) => Promise<void>>();
@@ -47,6 +54,146 @@ beforeEach(() => {
   useMachineMock.mockReset();
   releaseMock.mockReset();
   useReleaseMock.mockReturnValue({ mutateAsync: releaseMock } as never);
+  powerMock.mockReset();
+  useSetPowerMock.mockReturnValue({ mutateAsync: powerMock } as never);
+  useCatalogMock.mockReturnValue({ data: CATALOG } as never);
+});
+
+async function typeAndConfirm(button: string, name: string) {
+  fireEvent.click(screen.getByRole('button', { name: button }));
+  const dialog = await screen.findByRole('dialog');
+  const confirm = within(dialog).getByRole('button', { name: button });
+  expect(confirm).toBeDisabled();
+  fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: name.slice(0, -1) } });
+  expect(confirm).toBeDisabled();
+  fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: name } });
+  expect(confirm).toBeEnabled();
+  fireEvent.click(confirm);
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+}
+
+describe('MachineDetail power', () => {
+  const example = FIXTURE_MACHINES[0];
+  const withPower = (intent: 'On' | 'Off' | undefined, observed: 'On' | 'Off'): RawMachine => ({
+    ...example,
+    spec: { ...example.spec, ...(intent && { powerState: intent }) },
+    status: { ...example.status, power: { state: observed } },
+  });
+
+  it('powers a machine on, then off, each after its name is typed', async () => {
+    powerMock.mockResolvedValue();
+    mockResult({ data: toMachineDetail(withPower(undefined, 'Off')) });
+    const { unmount } = renderPage();
+    await typeAndConfirm('Power on', 'example');
+    expect(useSetPowerMock).toHaveBeenCalledWith('p1');
+    expect(powerMock).toHaveBeenLastCalledWith({ name: 'example', state: 'On' });
+    expect(toast.success).toHaveBeenCalledWith('Requested power on for example');
+    unmount();
+
+    // Fleet reports the server on: the page now offers Off.
+    mockResult({ data: toMachineDetail(withPower('On', 'On')) });
+    renderPage();
+    expect(screen.queryByRole('button', { name: 'Power on' })).toBeNull();
+    await typeAndConfirm('Power off', 'example');
+    expect(powerMock).toHaveBeenLastCalledWith({ name: 'example', state: 'Off' });
+  });
+
+  it('offers Off while a requested power on is still on its way', () => {
+    mockResult({ data: toMachineDetail(withPower('On', 'Off')) });
+    renderPage();
+    expect(screen.getByRole('button', { name: 'Power off' })).toBeInTheDocument();
+    expect(screen.getByTestId('fleet-plugin-power')).toHaveAttribute('aria-label', 'off, requested on');
+  });
+
+  it('tells the customer how to ask again when a request is not reported', async () => {
+    mockResult({ data: toMachineDetail(withPower('On', 'Off')) });
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Power off' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent(
+      "Power on was requested and isn't reported yet. Fleet doesn't repeat a request that failed, so to ask again, power the machine off and then on."
+    );
+  });
+
+  it('adds no retry hint when the request matches the report', async () => {
+    mockResult({ data: toMachineDetail(withPower('On', 'On')) });
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Power off' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).not.toHaveTextContent('was requested');
+  });
+
+  it('keeps the dialog open and explains a forbidden power change', async () => {
+    powerMock.mockRejectedValue(new ApiError(403, 'machines "example" is forbidden'));
+    mockResult({ data: toMachineDetail(withPower(undefined, 'Off')) });
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Power on' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'example' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Power on' }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("You don't have permission to change this machine's power.")
+    );
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('offers no power without a server, without power control in the class, or while releasing', () => {
+    for (const [raw, name, catalog] of [
+      [FIXTURE_MACHINES[1], 'build-runner', CATALOG],
+      [FIXTURE_MACHINES[2], 'old-worker', CATALOG],
+      [example, 'example', CATALOG.map((o) => ({ ...o, powerControl: false }))],
+      [example, 'example', undefined],
+    ] as const) {
+      useCatalogMock.mockReturnValue({ data: catalog } as never);
+      mockResult({ data: toMachineDetail(raw) });
+      const { unmount } = renderPage(name);
+      expect(screen.queryByTestId('fleet-plugin-power-button')).toBeNull();
+      unmount();
+    }
+  });
+
+  it('offers neither Reinstall nor Console until their APIs exist', () => {
+    mockResult({ data: toMachineDetail(example) });
+    renderPage();
+    expect(screen.queryByRole('button', { name: /Reinstall|Console/ })).toBeNull();
+    expect(screen.queryByText(/Reinstall|Console/)).toBeNull();
+  });
+});
+
+describe('MachineDetail install steps', () => {
+  it('shows Installing OS as the current step while the install runs, with elapsed time', () => {
+    vi.useFakeTimers({ now: new Date('2026-12-08T09:09:00Z'), toFake: ['Date'] });
+    try {
+      const installing = FIXTURE_MACHINES.find((m) => m.metadata.name === 'train-03') as RawMachine;
+      mockResult({ data: toMachineDetail(installing) });
+      renderPage('train-03');
+      const step = screen.getByTestId('fleet-plugin-step-Installed');
+      expect(step).toHaveAttribute('data-state', 'current');
+      expect(within(step).getByText('Installing OS')).toBeInTheDocument();
+      expect(screen.getByTestId('fleet-plugin-step-Ready')).toHaveAttribute('data-state', 'upcoming');
+      expect(screen.getByTestId('fleet-plugin-machine-elapsed')).toHaveTextContent('9 min elapsed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('says what to do when a request is refused, never the message', () => {
+    mockResult({ data: toMachineDetail(fixtureMachine('rejected')) });
+    renderPage('m-rejected');
+    expect(screen.getByTestId('fleet-plugin-step-Accepted')).toHaveAttribute('data-state', 'failed');
+    expect(screen.getByTestId('fleet-plugin-machine-failed-hint')).toHaveTextContent('contact support');
+  });
+});
+
+// Every machine word reads as the customer word on the machine page, the same
+// word the staff Machines page shows beside its own (provider wording.test).
+describe.each(Object.keys(MACHINE_WORDS) as MachineWordKey[])('machine word %s on its page', (key) => {
+  it('shows the customer word from the shared table', () => {
+    mockResult({ data: toMachineDetail(fixtureMachine(key)) });
+    renderPage(`m-${key}`);
+    const chip = within(screen.getByTestId('fleet-plugin-machine-overview')).getByTestId('fleet-plugin-machine-status');
+    expect(chip.textContent?.startsWith(MACHINE_WORDS[key].customer)).toBe(true);
+  });
 });
 
 describe('MachineDetail', () => {

@@ -1,6 +1,10 @@
 import { ApiError } from './api';
 import { MACHINE_FINALIZER } from '../../../shared/fleet-api';
+import type { PowerState } from '../../../shared/fleet-api';
 import type { RawMachine, RawMachineClass, RawMachineProfile } from '../types';
+
+// How long the fixture server takes to report a requested power state.
+const FIXTURE_POWER_DELAY_MS = 4_000;
 
 // Synthetic machines used while the Fleet API cannot be read
 // (VITE_FLEET_FIXTURES=true). Class, profile and location names come from
@@ -8,7 +12,9 @@ import type { RawMachine, RawMachineClass, RawMachineProfile } from '../types';
 // runner writes (internal/standalone/runner.go): a powered-off handoff, a machine
 // waiting for capacity, and a deleted machine still held by the release
 // finalizer. A fourth machine is still connecting a second network interface,
-// so the list's Address column and the detail page's network have data.
+// so the list's Address column and the detail page's network have data. A
+// fifth is installing its OS, as the standalone runner's install phase
+// leaves it, so the detail page's Installing OS step has data.
 // Addresses are documentation ranges (RFC 5737, RFC 3849).
 
 const SPEC = {
@@ -140,6 +146,27 @@ export const FIXTURE_MACHINES: RawMachine[] = [
       ],
     },
   },
+  {
+    metadata: {
+      name: 'train-03',
+      namespace: 'default',
+      creationTimestamp: '2026-12-08T09:00:00Z',
+      finalizers: [MACHINE_FINALIZER],
+    },
+    spec: { ...SPEC, initialInstallationRef: { name: 'ubuntu-24-04' }, powerState: 'On' },
+    status: {
+      ...BOUND_STATUS,
+      phase: 'Pending',
+      power: { state: 'On' },
+      conditions: [
+        { type: 'Accepted', status: 'True', reason: 'SyntheticFixtureAccepted', lastTransitionTime: '2026-12-08T09:00:05Z' },
+        { type: 'Bound', status: 'True', reason: 'ExclusiveBinding', lastTransitionTime: '2026-12-08T09:01:00Z' },
+        { type: 'NetworkReady', status: 'True', reason: 'NoAttachmentsRequired', lastTransitionTime: '2026-12-08T09:01:00Z' },
+        { type: 'Ready', status: 'Unknown', reason: 'Installing', message: 'The installation has not returned a result yet.', lastTransitionTime: '2026-12-08T09:03:00Z' },
+        REQUEST_RESOLVED,
+      ],
+    },
+  },
 ];
 
 // Machines created in fixture mode are kept in memory until the page reloads.
@@ -159,6 +186,19 @@ export const fixtureMachines = {
     };
     machines.push(created);
     return created;
+  },
+  // Power records the intent now and reports it as observed a few seconds
+  // later, so the page shows the requested state in amber until then.
+  setPower: (name: string, state: PowerState): void => {
+    const index = machines.findIndex((c) => c.metadata.name === name);
+    if (index === -1) throw new ApiError(404, `machines "${name}" not found`);
+    machines[index] = { ...machines[index], spec: { ...machines[index].spec, powerState: state } };
+    setTimeout(() => {
+      const i = machines.findIndex((c) => c.metadata.name === name);
+      const machine = machines[i];
+      if (i === -1 || machine.spec.powerState !== state || !machine.status?.power) return;
+      machines[i] = { ...machine, status: { ...machine.status, power: { state } } };
+    }, FIXTURE_POWER_DELAY_MS);
   },
   // Releasing keeps the Machine until Fleet frees its capacity and removes the
   // finalizer; nothing does that in fixture mode, so it stays Releasing.

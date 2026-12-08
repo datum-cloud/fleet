@@ -8,6 +8,18 @@ import { defineConfig } from 'vitest/config';
 // than trying to make MF cooperate with vitest.
 export default defineConfig({
   plugins: [tailwindcss(), react()],
+  // The shared wording test renders the customer plugin's components too.
+  // Without this dedupe, those components load the consumer plugin's own
+  // React and datum-ui copies, and hooks fail with two Reacts.
+  resolve: {
+    dedupe: [
+      'react',
+      'react-dom',
+      'react-router',
+      '@datum-cloud/datum-ui',
+      'lucide-react',
+    ],
+  },
   test: {
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],

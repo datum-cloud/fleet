@@ -3,7 +3,7 @@ import * as api from '../lib/api';
 import { ApiError } from '../lib/api';
 import { FIXTURE_MACHINES } from '../lib/fixtures';
 import { FIXTURE_CLASSES, FIXTURE_PROFILES } from '../lib/fixtures';
-import { matchesSearch } from '../components/machine-table';
+import { FILTER_FNS, matchesSearch, statusOptions } from '../components/machine-table';
 import { toCatalog, toMachine } from '../types';
 import { MACHINE_WORDS, type MachineWordKey } from '../../../shared/wording';
 import { fixtureMachine } from '../../../shared/wording-fixtures';
@@ -118,13 +118,14 @@ describe('MachineList', () => {
       ['build-runner', 'Waiting for capacity'],
       ['old-worker', 'Releasing'],
       ['web-1', 'Preparing'],
+      ['train-03', 'Preparing'],
     ]) {
       const row = within(table).getByText(name).closest('tr');
       expect(row).not.toBeNull();
       expect(within(row as HTMLElement).getByText(phase)).toBeInTheDocument();
     }
     // Every fixture has a creation time, so no Created cell is blank.
-    expect(within(table).getAllByText(/ ago$/)).toHaveLength(4);
+    expect(within(table).getAllByText(/ ago$/)).toHaveLength(5);
   });
 
   // The shared wording test (ui/provider/src/wording.test.ts) holds staff
@@ -145,7 +146,7 @@ describe('MachineList', () => {
   it('shows Address only when some machine has one, with the rest behind +N', () => {
     mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
     const { unmount } = renderPage();
-    expect(headers()).toEqual(['Name', 'Status', 'Hardware profile', 'Address', 'Power', 'Created', '']);
+    expect(headers()).toEqual(['Name', 'Status', 'Hardware profile', 'Location', 'Address', 'Power', 'Created', '']);
     const row = within(screen.getByTestId('fleet-plugin-machine-table')).getByText('web-1').closest('tr') as HTMLElement;
     expect(within(row).getByText('192.0.2.10')).toBeInTheDocument();
     expect(within(row).getByLabelText('and 2001:db8::10')).toHaveTextContent('+1');
@@ -156,12 +157,44 @@ describe('MachineList', () => {
     expect(headers()).not.toContain('Address');
   });
 
-  it('shows Location only when machines are in more than one place', () => {
+  it('always shows Location, even with one place', () => {
+    mockResult({ data: FIXTURE_MACHINES.slice(0, 1).map(toMachine) });
+    renderPage();
+    expect(headers()).toContain('Location');
+    const row = within(screen.getByTestId('fleet-plugin-machine-table')).getByText('example').closest('tr') as HTMLElement;
+    expect(within(row).getByText('us-central-1')).toBeInTheDocument();
+  });
+
+  it('offers Status, Location and Class filters with the words the rows show', () => {
+    const machines = FIXTURE_MACHINES.map(toMachine);
+    const shown = [...machines.slice(0, 3), { ...machines[3], location: 'us-east-1', machineClass: 'gpu-metal' }];
+    expect(statusOptions(shown).map((o) => o.label)).toEqual(['Waiting for capacity', 'Preparing', 'Ready', 'Releasing']);
+    mockResult({ data: shown });
+    renderPage();
+    const filters = screen.getByTestId('fleet-plugin-machine-filters');
+    for (const label of ['Status: All', 'Location: All', 'Class: All']) {
+      expect(within(filters).getByText(label)).toBeInTheDocument();
+    }
+  });
+
+  it('narrows the rows to the chosen location', async () => {
     const machines = FIXTURE_MACHINES.map(toMachine);
     mockResult({ data: [...machines.slice(0, 3), { ...machines[3], location: 'us-east-1' }] });
     renderPage();
-    expect(headers()).toContain('Location');
-    expect(screen.getByText('us-east-1')).toBeInTheDocument();
+    const table = screen.getByTestId('fleet-plugin-machine-table');
+    expect(within(table).getByText('example')).toBeInTheDocument();
+    fireEvent.click(within(screen.getByTestId('fleet-plugin-machine-filters')).getByText('Location: All'));
+    fireEvent.click(await screen.findByRole('option', { name: 'us-east-1' }));
+    await waitFor(() => expect(within(table).queryByText('example')).not.toBeInTheDocument());
+    expect(within(table).getByText('web-1')).toBeInTheDocument();
+  });
+
+  it('filters by the customer word, so both kinds of Ready match Ready', () => {
+    expect(FILTER_FNS.word('ready', 'Ready')).toBe(true);
+    expect(FILTER_FNS.word('allocated', 'Ready')).toBe(true);
+    expect(FILTER_FNS.word('release-unproven', 'Releasing')).toBe(true);
+    expect(FILTER_FNS.word('waiting', 'Ready')).toBe(false);
+    expect(FILTER_FNS.word('waiting', '')).toBe(true);
   });
 
   it('shows requested power in amber only when it differs', () => {
@@ -178,7 +211,7 @@ describe('MachineList', () => {
     const machines = FIXTURE_MACHINES.map(toMachine);
     const found = (q: string) => machines.filter((m) => matchesSearch(m, q)).map((m) => m.name);
     expect(found('waiting')).toEqual(['build-runner']);
-    expect(found('Preparing')).toEqual(['web-1']);
+    expect(found('Preparing')).toEqual(['web-1', 'train-03']);
     expect(found('bound')).toEqual([]);
     expect(found('192.0.2')).toEqual(['web-1']);
   });
@@ -228,7 +261,7 @@ describe('MachineList', () => {
     mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
     renderPage();
     fireEvent.click(
-      screen.getByRole('button', { name: 'Deploy general-purpose-24c-128g from standard-metal' })
+      screen.getByRole('button', { name: 'Deploy general-purpose-24c-128g from standard-metal in us-central-1' })
     );
 
     const form = await screen.findByTestId('fleet-plugin-deploy-form');
@@ -240,7 +273,7 @@ describe('MachineList', () => {
 
     await waitFor(() =>
       expect(createMock).toHaveBeenCalledWith(
-        { name: 'new-runner', machineClass: 'standard-metal', machineProfile: 'general-purpose-24c-128g' },
+        { name: 'new-runner', machineClass: 'standard-metal', machineProfile: 'general-purpose-24c-128g', location: 'us-central-1' },
         expect.anything()
       )
     );
@@ -256,7 +289,7 @@ describe('MachineList', () => {
     ] as const) {
       createMock.mockImplementationOnce((_input, { onError }) => onError(error));
       vi.mocked(toast.error).mockClear();
-      fireEvent.click(screen.getByRole('button', { name: 'Deploy general-purpose-24c-128g from standard-metal' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Deploy general-purpose-24c-128g from standard-metal in us-central-1' }));
       const form = await screen.findByTestId('fleet-plugin-deploy-form');
       fireEvent.change(within(form).getByRole('textbox'), { target: { value: 'new-runner' } });
       fireEvent.click(screen.getByRole('button', { name: 'Deploy' }));

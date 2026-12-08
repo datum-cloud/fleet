@@ -1,8 +1,9 @@
 import { MachineStatus, Power } from './machine-status';
 import { usePluginBase } from './machines-page';
 import { ReleaseButton } from './release-dialog';
+import { MACHINE_WORDS, type MachineWordKey } from '../../../shared/wording';
 import { machineStatus, type Machine } from '../types';
-import { DataTable, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
+import { DataTable, type DataTableFeatures, type FilterOption } from '@datum-cloud/datum-ui/data-table';
 import { DateTime } from '@datum-cloud/datum-ui/date-time';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
@@ -137,18 +138,70 @@ const createdColumn: MachineColumn = {
     ),
 };
 
-// Address shows only when some machine has one, and Location only when the
-// machines are in more than one place.
+// Address shows only when some machine has one.
 export function machineColumns(machines: Machine[]): MachineColumn[] {
   return [
     nameColumn,
     statusColumn,
     profileColumn,
+    locationColumn,
     ...(machines.some((m) => m.addresses.length > 0) ? [addressColumn] : []),
-    ...(new Set(machines.map((m) => m.location)).size > 1 ? [locationColumn] : []),
     powerColumn,
     createdColumn,
   ];
+}
+
+// ---- Filters: Status, Location and Class ----
+
+const sortedOptions = (values: Iterable<string>): FilterOption[] =>
+  [...new Set(values)].sort((a, b) => a.localeCompare(b)).map((v) => ({ label: v, value: v }));
+
+/**
+ * Status choices are the customer words the listed machines show, in the
+ * wording table's order. Two machine words that read the same to a customer
+ * (Ready and an allocation-only Ready) are one choice.
+ */
+export function statusOptions(machines: Machine[]): FilterOption[] {
+  const shown = new Set(machines.map((m) => MACHINE_WORDS[m.word].customer));
+  const words = [...new Set(Object.values(MACHINE_WORDS).map((w) => w.customer))];
+  return words.filter((w) => shown.has(w)).map((w) => ({ label: w, value: w }));
+}
+
+/** The Status filter compares the customer word, not the machine word behind it. */
+export const FILTER_FNS = {
+  word: (cell: unknown, value: unknown) =>
+    value == null || value === '' || MACHINE_WORDS[cell as MachineWordKey]?.customer === value,
+};
+
+function Filters({ machines }: { machines: Machine[] }) {
+  return (
+    <>
+      <DataTable.SelectFilter
+        column="word"
+        label="Status"
+        placeholder="Status: All"
+        className="w-auto"
+        searchable={false}
+        options={statusOptions(machines)}
+      />
+      <DataTable.SelectFilter
+        column="location"
+        label="Location"
+        placeholder="Location: All"
+        className="w-auto"
+        searchable={false}
+        options={sortedOptions(machines.map((m) => m.location))}
+      />
+      <DataTable.SelectFilter
+        column="machineClass"
+        label="Class"
+        placeholder="Class: All"
+        className="w-auto"
+        searchable={false}
+        options={sortedOptions(machines.map((m) => m.machineClass))}
+      />
+    </>
+  );
 }
 
 // A machine already releasing has nothing left to release.
@@ -183,13 +236,17 @@ export function MachineTable({
       getRowId={(machine) => machine.name}
       defaultSort={[{ id: 'name', desc: false }]}
       searchFn={matchesSearch}
+      filterFns={FILTER_FNS}
       className="space-y-4">
-      <DataTable.Search placeholder="Search machines" className="w-full sm:max-w-xs" />
+      <div className="flex flex-wrap items-center gap-2" data-testid="fleet-plugin-machine-filters">
+        <DataTable.Search placeholder="Search machines" className="w-full sm:max-w-xs" />
+        <Filters machines={machines} />
+      </div>
       <div className="overflow-hidden rounded-lg border" data-testid="fleet-plugin-machine-table">
         <DataTable.Content
           emptyMessage={
             <Text as="p" textColor="muted" className="py-8 text-center">
-              No machines match your search.
+              No machines match your search or filters.
             </Text>
           }
         />

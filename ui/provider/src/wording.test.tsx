@@ -9,9 +9,20 @@
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { describe, expect, it } from 'vitest';
-import { HEALTH_WORDS, MACHINE_WORDS, REASON_WORDS, STAGES, machineWordKey, type MachineWordKey } from '../../shared/wording';
+import {
+  HEALTH_WORDS,
+  MACHINE_STEP_WORDS,
+  MACHINE_WORDS,
+  POWER_WORDS,
+  REASON_WORDS,
+  STAGES,
+  STEP_STATE_WORDS,
+  machineWordKey,
+  type MachineWordKey,
+} from '../../shared/wording';
 import { MACHINE_WORD_FIXTURES, fixtureMachine } from '../../shared/wording-fixtures';
 import { machineStatus, reasonText, toMachine } from '../../consumer/src/types';
+import { MachineStatus } from '../../consumer/src/components/machine-status';
 import { MachineStateText } from './components/machine-table';
 import { MACHINE_REASON, machineState } from './lib/machine-state';
 
@@ -45,13 +56,21 @@ describe('the shared wording table', () => {
   });
 
   it('gives customers words with no digits, so no count reaches them', () => {
-    const customer = [...Object.values(MACHINE_WORDS).map((w) => w.customer), ...Object.values(REASON_WORDS).flatMap((w) => (w.customer ? [w.customer] : []))];
+    const customer = [
+      ...[MACHINE_WORDS, POWER_WORDS, MACHINE_STEP_WORDS, STEP_STATE_WORDS].flatMap((table) => Object.values(table).map((w) => w.customer)),
+      ...Object.values(REASON_WORDS).flatMap((w) => (w.customer ? [w.customer] : [])),
+    ];
     for (const word of customer) expect(word).not.toMatch(/\d/);
   });
 });
 
 describe.each(KEYS)('machine word %s', (key) => {
   const words = MACHINE_WORDS[key];
+
+  it("shows on the customer's Machines page as the customer word", () => {
+    render(<MachineStatus machine={toMachine(fixtureMachine(key))} />);
+    expect(screen.getByTestId('fleet-plugin-machine-status')).toHaveTextContent(words.customer);
+  });
 
   it('reads as the customer word on customer pages', () => {
     expect(machineStatus(toMachine(fixtureMachine(key))).label).toBe(words.customer);

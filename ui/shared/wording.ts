@@ -133,6 +133,44 @@ export function machineWordKey(conditions: Condition[], deleting = false): Machi
   return accepted?.status === 'True' ? 'waiting' : 'pending';
 }
 
+// ---- Power: observed and requested ----
+
+export type PowerWordKey = 'On' | 'Off' | 'Unknown';
+
+/**
+ * Power words, keyed by the state Fleet writes in a Machine's
+ * spec.powerState (requested) and status.power.state (observed).
+ */
+export const POWER_WORDS: Record<PowerWordKey, MachineWords> = {
+  On: { staff: 'On', customer: 'On' },
+  Off: { staff: 'Off', customer: 'Off' },
+  Unknown: { staff: 'Unknown', customer: 'Unknown' },
+};
+
+// ---- Machine progress: the customer's steps ----
+
+/**
+ * The steps a customer's machine page shows, keyed by the Machine condition
+ * behind each. `Installed` is not a condition: the page derives it from the
+ * Ready condition, and shows it only for a Machine that installs an OS.
+ */
+export type MachineStepKey = 'Accepted' | 'Bound' | 'NetworkReady' | 'Installed' | 'Ready';
+
+export const MACHINE_STEP_WORDS: Record<MachineStepKey, MachineWords> = {
+  Accepted: { staff: 'Accepted', customer: 'Accepted' },
+  Bound: { staff: 'Server assigned', customer: 'Server assigned' },
+  NetworkReady: { staff: 'Network', customer: 'Network' },
+  Installed: { staff: 'Installing OS', customer: 'Installing OS' },
+  Ready: { staff: 'Ready', customer: 'Ready' },
+};
+
+/** What a step says when its reason has no word of its own. */
+export const STEP_STATE_WORDS: Record<'done' | 'current' | 'failed', MachineWords> = {
+  done: { staff: 'Done', customer: 'Done' },
+  current: { staff: 'In progress', customer: 'In progress' },
+  failed: { staff: 'Not accepted', customer: 'Not accepted' },
+};
+
 // ---- Reasons Fleet writes on a Machine ----
 
 export interface ReasonWords {
@@ -204,6 +242,8 @@ export const REASON_WORDS: Record<string, ReasonWords> = {
   NetworkNotReady: { staff: { label: 'Network not ready', sentence: 'The requested network is not ready.' } },
   AttachmentPointUnknown: { staff: { label: 'Network port unknown', sentence: "Fleet does not know which switch port the server's interface uses." } },
   NetworkConfigurationChanged: { staff: { label: 'Network changed', sentence: 'The network configuration changed and is being applied again.' } },
+  // Installation (internal/standalone/runner.go writes Installing on Ready)
+  Installing: { customer: MACHINE_STEP_WORDS.Installed.customer },
   // Hand-over
   PoweredOffHandoff: { customer: 'Handed over' },
   SyntheticHandoffReady: { customer: 'Handed over' },

@@ -1,28 +1,36 @@
 import { Eyebrow } from './fact';
 import { Dot } from './machine-status';
+import { DEPLOY_LOCATIONS } from '../lib/api';
 import type { CatalogOffering, CatalogProfile } from '../types';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Icon } from '@datum-cloud/datum-ui/icons';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { ArrowRightIcon, CpuIcon, WarehouseIcon } from 'lucide-react';
 
-/** One profile a project can deploy, in the class that offers it. */
+/** One profile a project can deploy, in the class that offers it, in one location. */
 export interface DeployOption {
   className: string;
   profile: CatalogProfile;
+  location: string;
 }
 
-export const optionKey = (o: Pick<DeployOption, 'className'> & { profile: { name: string } }) =>
-  `${o.className}/${o.profile.name}`;
+export const optionKey = (o: Pick<DeployOption, 'className' | 'location'> & { profile: { name: string } }) =>
+  `${o.className}/${o.profile.name}/${o.location}`;
 
-/** Every published profile of every available class, in catalog order. */
-export function deployOptions(offerings: CatalogOffering[] | undefined): DeployOption[] {
+/** Class, profile and location, as every choice names them. */
+export const optionLabel = (o: DeployOption) => `${o.profile.name} · ${o.className} · ${o.location}`;
+
+/** Every published profile of every available class in every location, in catalog order. */
+export function deployOptions(
+  offerings: CatalogOffering[] | undefined,
+  locations: readonly string[] = DEPLOY_LOCATIONS
+): DeployOption[] {
   return (offerings ?? [])
     .filter((o) => o.available)
     .flatMap((o) =>
       o.profiles
         .filter((p) => p.published)
-        .map((profile) => ({ className: o.className, profile }))
+        .flatMap((profile) => locations.map((location) => ({ className: o.className, profile, location })))
     );
 }
 
@@ -61,14 +69,14 @@ export function ProfileCard({
   option: DeployOption;
   onDeploy: (option: DeployOption) => void;
 }) {
-  const { className, profile } = option;
+  const { className, profile, location } = option;
   return (
     <Button
       type="secondary"
       theme="outline"
       htmlType="button"
       data-testid="fleet-plugin-profile-card"
-      aria-label={`Deploy ${profile.name} from ${className}`}
+      aria-label={`Deploy ${profile.name} from ${className} in ${location}`}
       onClick={() => onDeploy(option)}
       className="border-border bg-card hover:bg-muted h-full w-full flex-col items-stretch justify-start gap-3 rounded-lg p-4 text-left font-normal whitespace-normal text-foreground">
       <span className="flex items-center gap-2">
@@ -77,7 +85,9 @@ export function ProfileCard({
       </span>
       <Chips chips={specChips(profile)} />
       <span className="flex items-center gap-2 text-xs">
-        <span className="text-muted-foreground min-w-0 flex-1 truncate">{className}</span>
+        <span className="text-muted-foreground min-w-0 flex-1 truncate">
+          {className} · {location}
+        </span>
         <span className="fleet-accent flex shrink-0 items-center gap-1 font-medium">
           Deploy
           <Icon icon={ArrowRightIcon} size={13} />
