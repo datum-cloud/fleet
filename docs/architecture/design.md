@@ -39,7 +39,9 @@ and coordinated changes above that shared service.
 
 ## Subsystem boundaries
 
-All names below describe proposed resources, not implemented schemas.
+The names below come from the source proposals. Those the
+[API boundaries](README.md#api-boundaries) table lists as CRDs are implemented
+alpha schemas; the rest describe proposed resources.
 
 | Subsystem | Responsibilities and principal resources |
 | --- | --- |
