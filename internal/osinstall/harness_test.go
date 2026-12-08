@@ -39,6 +39,7 @@ import (
 const (
 	endpointIP   = "192.0.2.10"
 	imageHost    = "images.example"
+	otherMirror  = "mirror-b.example"
 	testUUID     = "f4ae43d8-9887-01df-d311-debf4ad6466b"
 	targetSerial = "S5XXNA0R123456"
 	otherSerial  = "S5XXNA0R999999"
@@ -422,7 +423,7 @@ func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := &fixture{t: t, image: buildImage(t)}
 	f.endpoint = newPKI(t, []net.IP{net.ParseIP(endpointIP)}, nil)
-	f.mirror = newPKI(t, nil, []string{imageHost})
+	f.mirror = newPKI(t, nil, []string{imageHost, otherMirror})
 	f.config = httpsboot.InstallConfig{
 		Version:    httpsboot.InstallConfigVersion,
 		Operation:  operation,
@@ -439,8 +440,9 @@ func newFixture(t *testing.T) *fixture {
 	endpointServer := startTLS(t, http.HandlerFunc(f.serveEndpoint), f.endpoint.leaf)
 	mirrorServer := startTLS(t, http.HandlerFunc(f.serveImage), f.mirror.leaf)
 	routes := map[string]string{
-		endpointIP + ":443": endpointServer.Listener.Addr().String(),
-		imageHost + ":443":  mirrorServer.Listener.Addr().String(),
+		endpointIP + ":443":  endpointServer.Listener.Addr().String(),
+		imageHost + ":443":   mirrorServer.Listener.Addr().String(),
+		otherMirror + ":443": mirrorServer.Listener.Addr().String(),
 	}
 	f.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
 		local, ok := routes[address]

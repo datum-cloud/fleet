@@ -17,16 +17,21 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
-	// imageAttempts bounds the image requests: the first and seven resumes.
+	// imageAttempts bounds the image requests, first tries and resumes
+	// together.
 	imageAttempts = 8
 	// imageBudget bounds the whole download, resumes and pauses included.
 	// It is the image client's own timeout, so a resumed download takes
 	// no longer than one uninterrupted request could.
 	imageBudget = 30 * time.Minute
+	// imageIdle is how long a body may send nothing before it counts as
+	// cut, so a stalled but open connection is resumed.
+	imageIdle = 60 * time.Second
 )
 
 // errRedirectRefused is a redirect the clients do not follow.
@@ -40,7 +45,7 @@ type dialError struct{ err error }
 func (e *dialError) Error() string { return e.err.Error() }
 func (e *dialError) Unwrap() error { return e.err }
 
-// transientError is a failed image request a resume may retry.
+// transientError is a failed image request that may be retried.
 type transientError struct{ err error }
 
 func (e *transientError) Error() string { return e.err.Error() }
@@ -65,6 +70,7 @@ type imageFetch struct {
 	in       *Installer
 	url      string
 	deadline time.Time
+	requests int
 	size     int64
 	offset   int64
 	furthest int64
@@ -73,20 +79,57 @@ type imageFetch struct {
 	modified string
 	ifRange  string
 	buffer   []byte
+	// cancel ends the request whose body is being read.
+	cancel context.CancelFunc
 }
 
-// first sends the first request, which must answer 200.
+// first gets the whole image, retrying a transient failure within the
+// attempts and the budget. It must answer 200.
 func (f *imageFetch) first(ctx context.Context) (*http.Response, error) {
-	response, err := f.get(ctx, nil)
-	if err != nil {
-		return nil, err
+	for {
+		response, err := f.get(ctx, nil)
+		if err == nil && response.StatusCode != http.StatusOK {
+			err = statusRefusal(response)
+		}
+		if err == nil {
+			f.url = response.Request.URL.String()
+			return response, nil
+		}
+		if !transient(err) {
+			return nil, err
+		}
+		if stop := f.wait(ctx, err); stop != nil {
+			return nil, stop
+		}
 	}
-	if response.StatusCode != http.StatusOK {
-		_ = response.Body.Close()
-		return nil, refuse(CodeImageHTTPStatus, fmt.Errorf("the image server answered %s", response.Status))
+}
+
+// wait pauses before the next request. It returns the error to report
+// instead when the lease is lost or the attempts or the budget are spent.
+func (f *imageFetch) wait(ctx context.Context, err error) error {
+	f.in.logf("image download: %v; %d of %d bytes staged", err, f.offset, f.size)
+	if leaseErr := f.in.checkLease(); leaseErr != nil {
+		return leaseErr
 	}
-	f.url = response.Request.URL.String()
-	return response, nil
+	if f.requests >= imageAttempts {
+		return err
+	}
+	pause := imageRetryPause(f.requests)
+	if f.in.now().Add(pause).After(f.deadline) || f.in.sleep(ctx, pause) != nil {
+		return err
+	}
+	return nil
+}
+
+// statusRefusal refuses an answer other than the one asked for. 408, 429
+// and 5xx are transient.
+func statusRefusal(response *http.Response) error {
+	_ = response.Body.Close()
+	err := fmt.Errorf("the image server answered %s", response.Status)
+	if code := response.StatusCode; code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= 500 {
+		err = &transientError{err}
+	}
+	return refuse(CodeImageHTTPStatus, err)
 }
 
 // resume asks for the bytes from the offset on. It returns a 206 for
@@ -102,19 +145,17 @@ func (f *imageFetch) resume(ctx context.Context) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	switch code := response.StatusCode; {
-	case code == http.StatusPartialContent:
+	switch response.StatusCode {
+	case http.StatusPartialContent:
 		err = f.checkPartial(response)
-	case code == http.StatusOK:
+	case http.StatusOK:
 		if response.ContentLength != f.size {
 			err = refuse(CodeImageChanged, fmt.Errorf("the image server sent the image again as %d bytes, not %d", response.ContentLength, f.size))
 		}
-	case code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= 500:
-		err = refuse(CodeImageHTTPStatus, &transientError{fmt.Errorf("the image server answered %s", response.Status)})
-	case code == http.StatusRequestedRangeNotSatisfiable:
+	case http.StatusRequestedRangeNotSatisfiable:
 		err = refuse(CodeImageChanged, fmt.Errorf("the image server answered %s to a range inside the image", response.Status))
 	default:
-		err = refuse(CodeImageHTTPStatus, fmt.Errorf("the image server answered %s", response.Status))
+		return nil, statusRefusal(response)
 	}
 	if err != nil {
 		_ = response.Body.Close()
@@ -158,16 +199,35 @@ func (f *imageFetch) keepValidators(response *http.Response) {
 }
 
 // copyBody stages the response's body from the offset on and closes it.
-// A body that ends early or fails to read is a bodyCutError; the offset
-// and sum then hold exactly the bytes staged.
-func (f *imageFetch) copyBody(response *http.Response, file stageFile, sum hash.Hash) error {
-	defer func() { _ = response.Body.Close() }()
+// A body that ends early, fails to read, or sends nothing for imageIdle is
+// a bodyCutError; the offset and sum then hold exactly the bytes staged.
+// A 200 is never longer than size, since its length was checked, so only
+// a 206 can overrun.
+func (f *imageFetch) copyBody(response *http.Response, file io.WriterAt, sum hash.Hash) error {
+	cancel := f.cancel
+	if cancel == nil {
+		cancel = func() {}
+	}
+	defer func() {
+		_ = response.Body.Close()
+		cancel()
+	}()
 	if f.buffer == nil {
 		f.buffer = make([]byte, 1<<20)
 	}
+	var stalled atomic.Bool
+	stall := func() {
+		stalled.Store(true)
+		cancel()
+	}
 	body := io.LimitReader(response.Body, f.size-f.offset+1)
 	for {
+		stop := f.in.afterFunc(imageIdle, stall)
 		n, err := body.Read(f.buffer)
+		stop()
+		if err != nil && stalled.Load() {
+			err = fmt.Errorf("no data for %v", imageIdle)
+		}
 		if n > 0 {
 			if f.offset+int64(n) > f.size {
 				return refuse(CodeImageChanged, fmt.Errorf("the image server sent more than %d bytes", f.size))
@@ -195,9 +255,12 @@ func (f *imageFetch) copyBody(response *http.Response, file stageFile, sum hash.
 // get sends one GET for the image and, when it fails, refuses with the
 // code of the step that failed.
 func (f *imageFetch) get(ctx context.Context, header http.Header) (*http.Response, error) {
+	f.requests++
 	var steps handshakes
+	ctx, cancel := context.WithCancel(ctx)
 	request, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, steps.trace()), http.MethodGet, f.url, nil)
 	if err != nil {
+		cancel()
 		return nil, refuse(CodeImageRequest, err)
 	}
 	for name, values := range header {
@@ -205,14 +268,17 @@ func (f *imageFetch) get(ctx context.Context, header http.Header) (*http.Respons
 	}
 	response, err := f.in.Image.Do(request)
 	if err != nil {
+		cancel()
 		return nil, requestRefusal(err, &steps)
 	}
+	f.cancel = cancel
 	return response, nil
 }
 
 // requestRefusal names the step a failed request failed at: following a
 // redirect, resolving, connecting, the TLS handshake, or after the
-// connection was made.
+// connection was made. A refused redirect and a certificate or alert the
+// handshake rejected are final; the rest may be retried.
 func requestRefusal(err error, steps *handshakes) error {
 	var (
 		dns          *net.DNSError
@@ -231,7 +297,9 @@ func requestRefusal(err error, steps *handshakes) error {
 	case errors.As(err, &dial):
 		return refuse(CodeImageConnect, &transientError{err})
 	case errors.As(err, &verification), errors.As(err, &authority), errors.As(err, &hostname),
-		errors.As(err, &alert), errors.As(err, &record), steps.failed():
+		errors.As(err, &alert), errors.As(err, &record):
+		return refuse(CodeImageTLS, err)
+	case steps.failed():
 		return refuse(CodeImageTLS, &transientError{err})
 	}
 	return refuse(CodeImageRequest, &transientError{err})
@@ -310,6 +378,14 @@ func (in *Installer) checkLease() error {
 		event = event[:64]
 	}
 	return refuse(CodeLeaseLost, fmt.Errorf("the boot NIC's DHCP lease was lost (%s)", event))
+}
+
+// afterFunc runs fn after d unless the returned stop is called first.
+func (in *Installer) afterFunc(d time.Duration, fn func()) (stop func() bool) {
+	if in.AfterFunc != nil {
+		return in.AfterFunc(d, fn)
+	}
+	return time.AfterFunc(d, fn).Stop
 }
 
 // leaseOr returns the lost lease in place of err, since a download that

@@ -10,8 +10,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -20,9 +22,10 @@ import (
 // and If-Range, and can cut each response short after a number of body
 // bytes.
 type rangeMirror struct {
-	mu    sync.Mutex
-	image []byte
-	etag  string
+	mu       sync.Mutex
+	image    []byte
+	etag     string
+	modified time.Time
 	// cuts[n] is how many body bytes response n carries before the
 	// connection is dropped; responses past the list are whole.
 	cuts []int
@@ -35,6 +38,9 @@ type rangeMirror struct {
 	answer   func(n int) int
 	ranges   []string
 	ifRanges []string
+	hosts    []string
+	// serve, when set, answers request n in place of ServeContent.
+	serve func(n int, w http.ResponseWriter, r *http.Request) bool
 }
 
 func (m *rangeMirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -42,6 +48,7 @@ func (m *rangeMirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	n := len(m.ranges)
 	m.ranges = append(m.ranges, r.Header.Get("Range"))
 	m.ifRanges = append(m.ifRanges, r.Header.Get("If-Range"))
+	m.hosts = append(m.hosts, r.Host)
 	if m.before != nil {
 		m.before(n, m)
 	}
@@ -52,8 +59,11 @@ func (m *rangeMirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if m.cutAll > 0 {
 		cut = m.cutAll
 	}
-	ignoreRange, ignoreIfRange, answer := m.ignoreRange, m.ignoreIfRange, m.answer
+	ignoreRange, ignoreIfRange, answer, serve, modified := m.ignoreRange, m.ignoreIfRange, m.answer, m.serve, m.modified
 	m.mu.Unlock()
+	if serve != nil && serve(n, w, r) {
+		return
+	}
 	if answer != nil {
 		if code := answer(n); code != 0 {
 			w.WriteHeader(code)
@@ -73,7 +83,7 @@ func (m *rangeMirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if cut >= 0 {
 		out = &cutWriter{ResponseWriter: w, left: cut}
 	}
-	http.ServeContent(out, r, "", time.Time{}, bytes.NewReader(image))
+	http.ServeContent(out, r, "", modified, bytes.NewReader(image))
 }
 
 func (m *rangeMirror) requests() []string {
@@ -376,6 +386,13 @@ func TestImageRequestFailuresHaveTheirOwnCodes(t *testing.T) {
 			if (c.code == CodeImageNoResolver || c.code == CodeLeaseLost) && f.imageGets != 0 {
 				t.Fatalf("fetched the image %d times before refusing", f.imageGets)
 			}
+			want := 0
+			if c.code == CodeImageDNS || c.code == CodeImageConnect || c.code == CodeImageRequest {
+				want = imageAttempts
+			}
+			if got := strings.Count(f.log.String(), "fleet-install: image download: "); got != want {
+				t.Fatalf("retried %d times; want %d\n%s", got, want, f.log.String())
+			}
 		})
 	}
 }
@@ -430,7 +447,6 @@ type failingStage struct{}
 func (failingStage) WriteAt([]byte, int64) (int, error) {
 	return 0, errors.New("no space left on device")
 }
-func (failingStage) Truncate(int64) error { return nil }
 
 func TestImageStageWriteFailureIsNotRetried(t *testing.T) {
 	fetch := &imageFetch{in: &Installer{}, deadline: time.Now().Add(time.Hour)}
@@ -473,6 +489,302 @@ func TestImageChangedOnTheLastAttemptReportsTheChange(t *testing.T) {
 		}
 	}
 	f.assertFailed(f.run(), CodeImageChanged)
+	if got := len(m.requests()); got != imageAttempts {
+		t.Fatalf("sent %d requests; want %d", got, imageAttempts)
+	}
+}
+
+// partial answers a resume with the bytes from start on, under a
+// Content-Range the test chooses, and extra bytes past the end.
+func partial(w http.ResponseWriter, image []byte, start int, contentRange string, extra int) {
+	body := append(append([]byte(nil), image[start:]...), bytes.Repeat([]byte{0}, extra)...)
+	w.Header().Set("Content-Range", contentRange)
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.Header().Set("ETag", `"v1"`)
+	w.WriteHeader(http.StatusPartialContent)
+	_, _ = w.Write(body)
+}
+
+func TestImageResumeRefusesAnotherRange(t *testing.T) {
+	const cut = 1 << 20
+	cases := []struct {
+		name  string
+		write func(w http.ResponseWriter, image []byte)
+	}{
+		{"wrong start", func(w http.ResponseWriter, image []byte) {
+			partial(w, image, cut, fmt.Sprintf("bytes %d-%d/%d", cut-1, len(image)-1, len(image)), 0)
+		}},
+		{"wrong end", func(w http.ResponseWriter, image []byte) {
+			partial(w, image, cut, fmt.Sprintf("bytes %d-%d/%d", cut, len(image), len(image)), 0)
+		}},
+		{"wrong total", func(w http.ResponseWriter, image []byte) {
+			partial(w, image, cut, fmt.Sprintf("bytes %d-%d/%d", cut, len(image)-1, len(image)+1), 0)
+		}},
+		{"unknown total", func(w http.ResponseWriter, image []byte) {
+			partial(w, image, cut, fmt.Sprintf("bytes %d-%d/*", cut, len(image)-1), 0)
+		}},
+		{"one byte too many", func(w http.ResponseWriter, image []byte) {
+			partial(w, image, cut, fmt.Sprintf("bytes %d-%d/%d", cut, len(image)-1, len(image)), 1)
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			m := f.rangeMirror()
+			m.cuts = []int{cut}
+			m.serve = func(n int, w http.ResponseWriter, _ *http.Request) bool {
+				if n == 0 {
+					return false
+				}
+				c.write(w, f.image)
+				return true
+			}
+			f.assertFailed(f.run(), CodeImageChanged)
+			f.assertNoWrite()
+			if got := len(m.requests()); got != 2 {
+				t.Fatalf("sent %d requests; want the refusal on the first resume", got)
+			}
+		})
+	}
+}
+
+func TestImageResumeRefusesAChangedLastModified(t *testing.T) {
+	for _, etag := range []string{"", `W/"a"`} {
+		t.Run("etag "+etag, func(t *testing.T) {
+			f := newFixture(t)
+			m := f.rangeMirror()
+			m.etag = etag
+			m.modified = time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+			m.cuts = []int{1 << 20}
+			m.ignoreIfRange = true
+			m.before = func(n int, m *rangeMirror) {
+				if n == 1 {
+					m.modified = m.modified.Add(time.Hour)
+				}
+			}
+			f.assertFailed(f.run(), CodeImageChanged)
+			if m.ifRanges[1] != "Mon, 30 Nov 2026 10:00:00 GMT" {
+				t.Fatalf("resume sent If-Range %q", m.ifRanges[1])
+			}
+		})
+	}
+}
+
+func TestImageResumesAtTheURLTheRedirectEndedAt(t *testing.T) {
+	f := newFixture(t)
+	m := f.rangeMirror()
+	m.cuts = []int{0, 1 << 20}
+	m.serve = func(_ int, w http.ResponseWriter, r *http.Request) bool {
+		if r.Host != imageHost {
+			return false
+		}
+		http.Redirect(w, r, "https://"+otherMirror+"/images/debian.raw", http.StatusFound)
+		return true
+	}
+	if err := f.run(); err != nil {
+		t.Fatalf("install: %v\n%s", err, f.log.String())
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if want := []string{imageHost, otherMirror, otherMirror}; fmt.Sprint(m.hosts) != fmt.Sprint(want) {
+		t.Fatalf("hosts %v; want %v", m.hosts, want)
+	}
+}
+
+func TestImageRestartKeepsTheNewValidatorsAndResumesFromItsOwnOffset(t *testing.T) {
+	const first, second = 3 << 20, 1 << 20
+	f := newFixture(t)
+	m := f.rangeMirror()
+	m.cuts = []int{first, second}
+	m.before = func(n int, m *rangeMirror) {
+		m.ignoreRange = n == 1
+		if n == 1 {
+			m.etag = `"v2"`
+		}
+	}
+	if err := f.run(); err != nil {
+		t.Fatalf("install: %v\n%s", err, f.log.String())
+	}
+	want := []string{"", fmt.Sprintf("bytes=%d-", first), fmt.Sprintf("bytes=%d-", second)}
+	if got := m.requests(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("ranges %q; want %q", got, want)
+	}
+	if m.ifRanges[2] != `"v2"` {
+		t.Fatalf("the resume after the restart sent If-Range %q; want the restart's ETag", m.ifRanges[2])
+	}
+	if !bytes.Equal(f.host.target.data[:len(f.image)], f.image) {
+		t.Fatal("the target does not hold the image")
+	}
+}
+
+func TestImageFailureAfterALostLeaseReportsTheLease(t *testing.T) {
+	cases := []struct {
+		name  string
+		cuts  []int
+		serve func(n int, w http.ResponseWriter, image []byte) bool
+	}{
+		{"first request refused", nil, func(n int, w http.ResponseWriter, _ []byte) bool {
+			w.WriteHeader(http.StatusNotFound)
+			return true
+		}},
+		{"resume answers another range", []int{1 << 20}, func(n int, w http.ResponseWriter, image []byte) bool {
+			if n == 0 {
+				return false
+			}
+			partial(w, image, 1<<20, "bytes 0-1/2", 0)
+			return true
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			m := f.rangeMirror()
+			m.cuts = c.cuts
+			m.serve = func(n int, w http.ResponseWriter, _ *http.Request) bool {
+				if n == len(c.cuts) {
+					if err := os.WriteFile(f.leaseLost, []byte("deconfig\n"), 0o644); err != nil {
+						t.Error(err)
+					}
+				}
+				return c.serve(n, w, f.image)
+			}
+			f.assertFailed(f.run(), CodeLeaseLost)
+			f.assertNoWrite()
+		})
+	}
+}
+
+// stallTimers fires the first idle timer armed once the mirror has
+// stalled, as if its 60 seconds had passed.
+type stallTimers struct {
+	stalled chan struct{}
+	once    sync.Once
+	fired   atomic.Int32
+}
+
+func (s *stallTimers) afterFunc(d time.Duration, fn func()) func() bool {
+	if d != imageIdle {
+		panic("unexpected timer")
+	}
+	select {
+	case <-s.stalled:
+		s.once.Do(func() {
+			s.fired.Add(1)
+			go fn()
+		})
+	default:
+	}
+	return func() bool { return true }
+}
+
+func TestImageStalledBodyIsResumed(t *testing.T) {
+	f := newFixture(t)
+	m := f.rangeMirror()
+	timers := &stallTimers{stalled: make(chan struct{})}
+	m.serve = func(n int, w http.ResponseWriter, r *http.Request) bool {
+		if n != 0 {
+			return false
+		}
+		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("Content-Length", strconv.Itoa(len(f.image)))
+		_, _ = w.Write(f.image[:1<<20])
+		w.(http.Flusher).Flush()
+		close(timers.stalled)
+		<-r.Context().Done()
+		return true
+	}
+	in := f.installer()
+	in.AfterFunc = timers.afterFunc
+	if err := in.Install(t.Context(), f.cmdline()); err != nil {
+		t.Fatalf("install: %v\n%s", err, f.log.String())
+	}
+	if timers.fired.Load() != 1 || len(m.requests()) != 2 || !strings.Contains(f.log.String(), "no data for 1m0s") {
+		t.Fatalf("idle timer fired %d times, %d requests\n%s", timers.fired.Load(), len(m.requests()), f.log.String())
+	}
+	if !bytes.Equal(f.host.target.data[:len(f.image)], f.image) {
+		t.Fatal("the target does not hold the image")
+	}
+}
+
+func TestImageFirstRequestRetriesATransientFailure(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(*fixture, *Installer, *rangeMirror)
+	}{
+		{"503", func(_ *fixture, _ *Installer, m *rangeMirror) {
+			m.answer = func(n int) int {
+				if n == 0 {
+					return http.StatusServiceUnavailable
+				}
+				return 0
+			}
+		}},
+		{"connection reset before the answer", func(_ *fixture, _ *Installer, m *rangeMirror) {
+			m.serve = func(n int, _ http.ResponseWriter, _ *http.Request) bool {
+				if n == 0 {
+					panic(http.ErrAbortHandler)
+				}
+				return false
+			}
+		}},
+		{"DNS failure", func(f *fixture, in *Installer, _ *rangeMirror) {
+			var dials atomic.Int32
+			in.Image = newClient(f.mirror.pool, func(ctx context.Context, network, address string) (net.Conn, error) {
+				if dials.Add(1) == 1 {
+					return nil, &net.OpError{Op: "dial", Net: network, Err: &net.DNSError{Err: "server misbehaving", Name: imageHost, IsTemporary: true}}
+				}
+				return f.dial(ctx, network, address)
+			}, time.Minute)
+		}},
+		{"connect failure", func(f *fixture, in *Installer, _ *rangeMirror) {
+			var dials atomic.Int32
+			in.Image = newClient(f.mirror.pool, func(ctx context.Context, network, address string) (net.Conn, error) {
+				if dials.Add(1) == 1 {
+					return nil, errors.New("connection refused")
+				}
+				return f.dial(ctx, network, address)
+			}, time.Minute)
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			m := f.rangeMirror()
+			in := f.installer()
+			var waited pauses
+			in.Sleep = waited.sleep
+			c.setup(f, in, m)
+			if err := in.Install(t.Context(), f.cmdline()); err != nil {
+				t.Fatalf("install: %v\n%s", err, f.log.String())
+			}
+			if fmt.Sprint(waited.list) != fmt.Sprint([]time.Duration{2 * time.Second}) {
+				t.Fatalf("paused %v; want one 2s pause", waited.list)
+			}
+		})
+	}
+}
+
+func TestImageFirstRequestFailingEveryTimeStopsAtTheAttemptBound(t *testing.T) {
+	f := newFixture(t)
+	m := f.rangeMirror()
+	m.answer = func(int) int { return http.StatusBadGateway }
+	f.assertFailed(f.run(), CodeImageHTTPStatus)
+	if got := len(m.requests()); got != imageAttempts {
+		t.Fatalf("sent %d requests; want %d", got, imageAttempts)
+	}
+}
+
+func TestImageLastFailureAfterACutKeepsItsOwnCode(t *testing.T) {
+	f := newFixture(t)
+	m := f.rangeMirror()
+	m.cuts = []int{1 << 20}
+	m.answer = func(n int) int {
+		if n > 0 {
+			return http.StatusServiceUnavailable
+		}
+		return 0
+	}
+	f.assertFailed(f.run(), CodeImageHTTPStatus)
 	if got := len(m.requests()); got != imageAttempts {
 		t.Fatalf("sent %d requests; want %d", got, imageAttempts)
 	}

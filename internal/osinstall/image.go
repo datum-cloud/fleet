@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -94,43 +95,34 @@ func (in *Installer) stageImage(ctx context.Context, imageURL, digest string, ta
 	return stagedImage{Path: path, Size: size, Layout: layout}, nil
 }
 
-// stageFile is where the image is staged: the tmpfs file in production.
-type stageFile interface {
-	WriteAt(p []byte, off int64) (int, error)
-	Truncate(size int64) error
-}
-
 // receive reads the first response's body into file and sum, then resumes
 // it until size bytes are staged, the attempts or the time run out, or a
-// failure no retry can mend. A body still cut short when the retries end
-// is refused with the quarter of the image the furthest attempt reached.
-func (f *imageFetch) receive(ctx context.Context, first *http.Response, file stageFile, sum hash.Hash, size int64) error {
+// failure no retry can mend. A restart on a 200 writes every byte from the
+// first on again, and the file is kept only once offset reaches size, so
+// the file holds exactly the hashed bytes without being truncated. A body
+// still cut short when the retries end is refused with the quarter of the
+// image the furthest attempt reached; any other last failure keeps its own
+// code.
+func (f *imageFetch) receive(ctx context.Context, first *http.Response, file io.WriterAt, sum hash.Hash, size int64) error {
 	f.size = size
 	f.keepValidators(first)
 	err := f.copyBody(first, file, sum)
-	for attempt := 2; err != nil && attempt <= imageAttempts; attempt++ {
+	for err != nil {
 		var cut *bodyCutError
 		if !errors.As(err, &cut) && !transient(err) {
 			return err
 		}
-		f.in.logf("image download: %v; %d of %d bytes staged", err, f.offset, f.size)
-		if leaseErr := f.in.checkLease(); leaseErr != nil {
-			return leaseErr
-		}
-		pause := imageRetryPause(attempt - 1)
-		if f.in.now().Add(pause).After(f.deadline) || f.in.sleep(ctx, pause) != nil {
+		if stop := f.wait(ctx, err); stop != nil {
+			err = stop
 			break
 		}
-		var next *http.Response
-		if next, err = f.resume(ctx); err != nil {
+		next, resumeErr := f.resume(ctx)
+		if resumeErr != nil {
+			err = resumeErr
 			continue
 		}
 		if next.StatusCode == http.StatusOK {
 			f.in.logf("image download: the server sent the whole image again; restarting from the first byte")
-			if truncErr := file.Truncate(0); truncErr != nil {
-				_ = next.Body.Close()
-				return refuse(CodeImageStage, truncErr)
-			}
 			sum.Reset()
 			f.offset = 0
 			f.keepValidators(next)
@@ -138,19 +130,14 @@ func (f *imageFetch) receive(ctx context.Context, first *http.Response, file sta
 		err = f.copyBody(next, file, sum)
 	}
 	var cut *bodyCutError
-	switch {
-	case err == nil:
-		return nil
-	case !errors.As(err, &cut) && !transient(err):
-		return err
-	case f.cut:
+	if errors.As(err, &cut) {
 		quarter := min(f.furthest*4/f.size, 3)
 		return refuse(CodeImageCut[quarter], fmt.Errorf("%w; at most %d of %d bytes arrived", err, f.furthest, f.size))
 	}
 	return err
 }
 
-// imageRetryPause is the wait before the nth resume: 2s doubling to 30s.
+// imageRetryPause is the wait after the nth request: 2s doubling to 30s.
 func imageRetryPause(n int) time.Duration {
 	return min(2*time.Second<<(n-1), 30*time.Second)
 }

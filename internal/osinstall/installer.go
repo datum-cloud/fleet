@@ -53,6 +53,8 @@ type Installer struct {
 	Sleep func(context.Context, time.Duration) error
 	// Now is the clock that bounds the image download; nil is time.Now.
 	Now func() time.Time
+	// AfterFunc arms the image body's idle timer; nil is time.AfterFunc.
+	AfterFunc func(d time.Duration, fn func()) (stop func() bool)
 
 	rootMounted bool
 	written     writtenDisk
