@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Cases for config/milo/insights/policies/devicecommissioning-policy.yaml.
+# Synthetic data; the spec carries only the fields the rule reads.
+policy: "fleet-qualifications"
+cases:
+  - name: "passed qualification raises nothing"
+    fires: []
+    object:
+      apiVersion: "fleet.datumapis.com/v1alpha1"
+      kind: "DeviceCommissioning"
+      metadata:
+        name: "q-pass"
+        namespace: "fleet-system"
+      spec:
+        creator:
+          username: "alice@example.com"
+        deviceRef:
+          name: "srv2-rk01-dfw3"
+        authority:
+          serviceRequest:
+            reason: "Qualify after the PSU swap"
+      status:
+        phase: "Succeeded"
+        fence: 3
+        admittedAt: "2026-12-01T00:00:00Z"
+        deadline: "2026-12-01T04:00:00Z"
+        finishedAt: "2026-12-01T04:00:05Z"
+  - name: "running qualification raises nothing"
+    fires: []
+    object:
+      apiVersion: "fleet.datumapis.com/v1alpha1"
+      kind: "DeviceCommissioning"
+      metadata:
+        name: "q-run"
+        namespace: "fleet-system"
+      spec:
+        creator:
+          username: "alice@example.com"
+        deviceRef:
+          name: "srv2-rk01-dfw3"
+        authority:
+          serviceRequest:
+            reason: "Qualify after the PSU swap"
+      status:
+        phase: "Dispatched"
+        fence: 3
+        admittedAt: "2026-12-01T00:00:00Z"
+        deadline: "2026-12-01T04:00:00Z"
+  - name: "new qualification without status raises nothing"
+    fires: []
+    object:
+      apiVersion: "fleet.datumapis.com/v1alpha1"
+      kind: "DeviceCommissioning"
+      metadata:
+        name: "q-new"
+        namespace: "fleet-system"
+      spec:
+        creator:
+          username: "alice@example.com"
+        deviceRef:
+          name: "srv2-rk01-dfw3"
+        authority:
+          serviceRequest:
+            reason: "Qualify after the PSU swap"
+  - name: "qualification refused at admission raises nothing"
+    fires: []
+    object:
+      apiVersion: "fleet.datumapis.com/v1alpha1"
+      kind: "DeviceCommissioning"
+      metadata:
+        name: "q-refused"
+        namespace: "fleet-system"
+      spec:
+        creator:
+          username: "alice@example.com"
+        deviceRef:
+          name: "srv2-rk01-dfw3"
+        authority:
+          serviceRequest:
+            reason: "Qualify after the PSU swap"
+      status:
+        phase: "Failed"
+        fence: 3
+        admittedAt: "2026-12-01T00:00:00Z"
+        deadline: "2026-12-01T04:00:00Z"
+        reason: "OperationInProgress"
+        finishedAt: "2026-12-01T04:00:05Z"
+  - name: "qualification past its deadline"
+    fires:
+      - "commissioning-deadline-exceeded"
+    messages:
+      commissioning-deadline-exceeded: "Qualification q-late of server srv2-rk01-dfw3 ran past its deadline"
+    object:
+      apiVersion: "fleet.datumapis.com/v1alpha1"
+      kind: "DeviceCommissioning"
+      metadata:
+        name: "q-late"
+        namespace: "fleet-system"
+      spec:
+        creator:
+          username: "alice@example.com"
+        deviceRef:
+          name: "srv2-rk01-dfw3"
+        authority:
+          serviceRequest:
+            reason: "Qualify after the PSU swap"
+      status:
+        phase: "Failed"
+        fence: 3
+        admittedAt: "2026-12-01T00:00:00Z"
+        deadline: "2026-12-01T04:00:00Z"
+        reason: "DeadlineExceeded"
+        finishedAt: "2026-12-01T04:00:05Z"

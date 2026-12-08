@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# What stops a server from being sold, read from its sale settings
+# (MachineCapacity). The capacity projector writes the Prepared, Healthy and
+# Available conditions (internal/custody/capacity.go); each False condition
+# names the first check that failed, so at most one of the condition rules
+# fires for a server at a time. An Unknown condition raises nothing.
+#
+# The next steps are the ones the Servers page shows for the same reasons.
+# Test cases: test/insight-policies/machinecapacity.test.yaml.
+apiVersion: insights.miloapis.com/v1alpha1
+kind: InsightPolicy
+metadata:
+  name: fleet-server-sale
+spec:
+  selector:
+    apiVersion: metal.datumapis.com/v1alpha1
+    kind: MachineCapacity
+  insightNamePrefix: fleet
+  rules:
+    - name: server-ready-not-for-sale
+      condition: >-
+        has(object.status) && has(object.status.conditions) &&
+        object.status.conditions.exists(c, c.type == 'Available' && c.status == 'False' &&
+        has(c.reason) && c.reason == 'AllocationDisabled')
+      severity: info
+      category: sale
+      messageTemplate: >-
+        Server {{ object.spec.deviceRef.name }} is qualified and healthy but not for sale
+      descriptionTemplate: >-
+        The server passed qualification under its current plan, its discovery
+        evidence is current and no one holds it, but its allocation policy is
+        Disabled, so no Machine can be given it. Next: put it up for sale, or
+        snooze this insight if it is held back on purpose.
+    - name: server-for-sale-without-location
+      condition: >-
+        has(object.spec.allocationPolicy) && object.spec.allocationPolicy == 'Enabled' &&
+        (!has(object.spec.locationRef) || !has(object.spec.locationRef.name) || object.spec.locationRef.name == '')
+      severity: warning
+      category: sale
+      messageTemplate: >-
+        Server {{ object.spec.deviceRef.name }} is for sale but has no Location
+      descriptionTemplate: >-
+        A new allocation selects only servers in the Machine's Location, so a
+        server with none is never given to a Machine. Next: set the Location of
+        the server's facility in its sale settings.
+    - name: discovery-stale
+      condition: >-
+        has(object.status) && has(object.status.conditions) &&
+        object.status.conditions.exists(c, c.type == 'Healthy' && c.status == 'False' &&
+        has(c.reason) && c.reason == 'DiscoveryNotCurrent')
+      severity: warning
+      category: health
+      messageTemplate: >-
+        Fleet has no current hardware read for server {{ object.spec.deviceRef.name }}
+      descriptionTemplate: >-
+        The last complete BMC discovery of the server is missing, is older
+        than the projector allows, or did not see the Device's current
+        record, so the server is not healthy and cannot be sold. Next: retry
+        discovery; if it keeps failing, see the server's discovery insights.
+    - name: identity-changed
+      condition: >-
+        has(object.status) && has(object.status.conditions) &&
+        object.status.conditions.exists(c, c.type == 'Healthy' && c.status == 'False' &&
+        has(c.reason) && c.reason == 'IdentityChanged')
+      severity: critical
+      category: security
+      messageTemplate: >-
+        Server {{ object.spec.deviceRef.name }} no longer matches what qualification recorded
+      descriptionTemplate: >-
+        Its serial number, system UUID or BMC key differs from the evidence of
+        its last passed qualification, so it cannot be sold. Next: check the
+        hardware, then qualify the server again.
+    - name: commissioning-failed
+      condition: >-
+        has(object.status) && has(object.status.conditions) &&
+        object.status.conditions.exists(c, c.type == 'Prepared' && c.status == 'False' &&
+        has(c.reason) && c.reason == 'CommissioningFailed')
+      severity: warning
+      category: health
+      messageTemplate: >-
+        The last qualification of server {{ object.spec.deviceRef.name }} failed
+      descriptionTemplate: >-
+        Fleet reports: {{ object.status.conditions.filter(c, c.type == 'Prepared')[0].message }}.
+        The server stays out of sale until a qualification passes. Next: check the qualification result, then qualify again.

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Fleet's InsightPolicies. A separate root for the Milo control plane that
+# serves insights.miloapis.com; config/milo does not include it. See
+# docs/development/insight-policies.md.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - device-policy.yaml
+  - devicecommissioning-policy.yaml
+  - machinecapacity-policy.yaml
