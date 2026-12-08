@@ -23,7 +23,11 @@ counts, never a token, capability, credential or request body.
                      boot MAC and not the window's boot secret
   verify             Succeeded, firstBoot names the target disk, the decoy is
                      unchanged, the override is cleared, the window is closed
-                     and the site store holds no window record. The worker
+                     and the site store holds no window record. The installed
+                     root's seed names the host after the Device, or names no
+                     host when the Device's name is not a hostname; the
+                     datasource file lists NoCloud only; user-data is 0600 in
+                     a 0700 seed directory. The worker
                      enrolled the root itself, on its second request, and
                      powered the server off itself, and its evidence says so;
                      the endpoint, told no source address, pinned the window
@@ -411,10 +415,12 @@ def verify(s):
         problems.append('the site store still holds a window record, or could not be read')
     if report_files(s, TARGET['uefiDisk']) is None:
         problems.append('no Debian root found on the target disk, so the restart negatives could not read one either')
+    seed = seed_files(s, TARGET['uefiDisk'])
+    problems += seed_problems(seed, DEVICE)
     op = [o for o in rf.installs(s) if o['steps']]
     if op and len(op[-1]['steps']) > 10:
         problems.append('more than 10 journaled steps')
-    rf.write(lab(s) / 'verify.json', {'problems': problems, 'disks': now, 'patches': len(patches), 'powerOns': len(ons),
+    rf.write(lab(s) / 'verify.json', {'problems': problems, 'disks': now, 'patches': len(patches), 'powerOns': len(ons), 'seed': seed,
                                       'enrollments': enrollments(entries), 'resets': [e.get('resetType') for e in resets(entries)]})
     if problems:
         rf.die('verify: ' + '; '.join(problems))
@@ -422,6 +428,7 @@ def verify(s):
     print('verify: Succeeded from the first-boot report on %s; decoy unchanged; override cleared; window record gone; '
           'window pinned to target A through its loader URL; %d next-script probes from the site runtime all answered 404' % (TARGET['diskSerial'], len(got['probes'])))
     print('verify: the worker enrolled the boot root on its second request, with the owner GUID, and powered the server off itself')
+    print('verify: the seed names the host %s, the datasource file lists NoCloud only, user-data is 0600 in a 0700 seed directory' % expected_hostname(DEVICE))
 
 
 # Each negative's own cause: the worker's failure message must begin with one
@@ -630,25 +637,79 @@ def gpt_partitions(table):
 REPORT_FILES = ('/etc/fleet/report.json', '/etc/systemd/system/multi-user.target.wants/fleet-first-boot-report.service')
 
 
+def root_probe(s, path, *mode):
+    """The disk probe's answer for the first partition of the target disk
+    that holds a Debian root, or None when none does."""
+    table = base64.b64decode(rf.runtime(s, 'sh', '-c', 'dd if="$1" bs=512 count=34 status=none | base64 -w0', 'sh', path).stdout)
+    probe = pathlib.Path('hack/multiplane/https_install_disk.py').read_text()
+    for offset, length in gpt_partitions(table):
+        r = rf.runtime(s, 'python3', '-c', probe, *mode, path, str(offset), str(length), check=False)
+        if r.returncode:
+            rf.die('could not read the target partition (probe exit %s); what it holds is unproven' % r.returncode)
+        try:
+            found = json.loads(r.stdout)
+        except ValueError:
+            rf.die('target partition probe returned unreadable evidence')
+        if found is not None:
+            return found
+    return None
+
+
 def report_files(s, path):
     """Which first-boot report files the target disk's installed Debian
     root holds, read with debugfs from a copy of each partition, or None
     when no partition holds a Debian root: never written, or wiped."""
-    table = base64.b64decode(rf.runtime(s, 'sh', '-c', 'dd if="$1" bs=512 count=34 status=none | base64 -w0', 'sh', path).stdout)
-    probe = pathlib.Path('hack/multiplane/https_install_disk.py').read_text()
-    for offset, length in gpt_partitions(table):
-        r = rf.runtime(s, 'python3', '-c', probe, path, str(offset), str(length), check=False)
-        if r.returncode:
-            rf.die('could not read the target partition (probe exit %s); report-file absence is unproven' % r.returncode)
-        try:
-            left = json.loads(r.stdout)
-        except ValueError:
-            rf.die('target partition probe returned unreadable evidence')
-        if left is not None:
-            if not isinstance(left, list) or any(f not in REPORT_FILES for f in left):
-                rf.die('target partition probe returned invalid report-file evidence')
-            return left
-    return None
+    left = root_probe(s, path)
+    if left is not None and (not isinstance(left, list) or any(f not in REPORT_FILES for f in left)):
+        rf.die('target partition probe returned invalid report-file evidence')
+    return left
+
+
+def seed_files(s, path):
+    """The installed root's seed files: each one's mode, and the content of
+    meta-data and the datasource file. None when there is no Debian root."""
+    return root_probe(s, path, '--seed')
+
+
+# The seed every installation writes (internal/osinstall/seed.go).
+SEED_DIR = '/var/lib/cloud/seed/nocloud'
+DATASOURCE = '/etc/cloud/cloud.cfg.d/99-fleet-datasource.cfg'
+DATASOURCE_CONFIG = 'datasource_list:\n  - NoCloud\n'
+SEED_MODES = {SEED_DIR: '0700', SEED_DIR + '/meta-data': '0644', SEED_DIR + '/user-data': '0600',
+              SEED_DIR + '/network-config': '0644', DATASOURCE: '0644'}
+HOST_LABEL = re.compile(r'^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')
+
+
+def expected_hostname(device):
+    """The worker's rule: the Device's whole name when every dot-separated
+    label of it is a hostname label, and otherwise none."""
+    if not device or len(device) > 253 or not all(HOST_LABEL.match(label) for label in device.split('.')):
+        return None
+    return device
+
+
+def seed_problems(seed, device):
+    """Why the installed root's seed is not what every installation writes
+    for this Device, or [] when it is."""
+    if not isinstance(seed, dict):
+        return ['no Debian root found on the target disk to read the seed from']
+    problems = []
+    for path, mode in SEED_MODES.items():
+        got = (seed.get(path) or {}).get('mode')
+        if got != mode:
+            problems.append('%s mode %s, not %s' % (path, got, mode))
+    data = (seed.get(DATASOURCE) or {}).get('data')
+    if data != DATASOURCE_CONFIG:
+        problems.append('the datasource file holds %r, not NoCloud only' % data)
+    meta = (seed.get(SEED_DIR + '/meta-data') or {}).get('data') or ''
+    lines = meta.splitlines()
+    if not lines or not re.fullmatch(r'instance-id: fleet-[0-9a-f]{16}', lines[0]):
+        problems.append('meta-data does not begin with the window\'s instance-id: %r' % meta)
+    hostname = expected_hostname(device)
+    want = ['local-hostname: "%s"' % hostname] if hostname else []
+    if lines[1:] != want:
+        problems.append('meta-data names the host %r, not %r' % (lines[1:], want))
+    return problems
 
 
 def refused(s, label, prepare, undo, sent_nothing=True, disks_unchanged=True, timeout=75 * 60, observe=None):

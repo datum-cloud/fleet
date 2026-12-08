@@ -3,6 +3,7 @@
 cause: a Failed install with another negative's message, or with the right
 message but the wrong evidence, must not pass. Never contacts a cluster."""
 import contextlib
+import inspect
 import io
 import json
 import os
@@ -260,6 +261,103 @@ with tempfile.TemporaryDirectory() as work:
             pass
         else:
             failures.append('partition reader accepted a short copy')
+
+# The seed every installation writes: the host named after a Device whose
+# name is a hostname, no host for one whose name is not, the datasource file
+# and the modes.
+LONG_DEVICE = 'server-example-001.' + 'a' * 64
+
+
+def seed(device, **change):
+    meta = 'instance-id: fleet-0123456789abcdef\n'
+    if steps.expected_hostname(device):
+        meta += 'local-hostname: "%s"\n' % device
+    out = {path: {'mode': mode} for path, mode in steps.SEED_MODES.items()}
+    out[steps.SEED_DIR + '/meta-data']['data'] = meta
+    out[steps.DATASOURCE]['data'] = steps.DATASOURCE_CONFIG
+    for path, entry in change.items():
+        out[path] = dict(out[path], **entry)
+    return out
+
+
+check('the disk probe and the steps read the same seed',
+      disk.SEED_DIR == steps.SEED_DIR and disk.DATASOURCE == steps.DATASOURCE and set(disk.SEED_FILES) == set(steps.SEED_MODES)
+      and set(disk.SEED_CONTENT) == {steps.SEED_DIR + '/meta-data', steps.DATASOURCE})
+for device, want in ((steps.DEVICE, steps.DEVICE), ('server-example-001.rack-4', 'server-example-001.rack-4'),
+                     ('a' * 63 + '.' + 'b' * 63, 'a' * 63 + '.' + 'b' * 63), ('a' * 64, None), (LONG_DEVICE, None),
+                     ('Server-01', None), ('-server', None), ('server..01', None), ('', None)):
+    check('the hostname for %r is %r' % (device, want), steps.expected_hostname(device) == want)
+for device in (steps.DEVICE, LONG_DEVICE):
+    check('the seed for %r passes' % device, steps.seed_problems(seed(device), device) == [])
+check('the acceptance Device is a hostname', steps.expected_hostname(steps.DEVICE) == steps.DEVICE)
+check('verify checks the target disk\'s seed against the Device', "seed_files(s, TARGET['uefiDisk'])" in inspect.getsource(steps.verify)
+      and 'seed_problems(seed, DEVICE)' in inspect.getsource(steps.verify))
+meta = steps.SEED_DIR + '/meta-data'
+for name, device, bad in (
+        ('no host for a Device that is a hostname', steps.DEVICE, seed(LONG_DEVICE)),
+        ('a host for a Device that is not a hostname', LONG_DEVICE, seed(LONG_DEVICE, **{meta: {'data': 'instance-id: fleet-0123456789abcdef\nlocal-hostname: "%s"\n' % LONG_DEVICE}})),
+        ('a truncated host for a Device that is not a hostname', LONG_DEVICE, seed(LONG_DEVICE, **{meta: {'data': 'instance-id: fleet-0123456789abcdef\nlocal-hostname: "server-example-001"\n'}})),
+        ('another host', steps.DEVICE, seed(steps.DEVICE, **{meta: {'data': 'instance-id: fleet-0123456789abcdef\nlocal-hostname: "debian"\n'}})),
+        ('an unquoted host', steps.DEVICE, seed(steps.DEVICE, **{meta: {'data': 'instance-id: fleet-0123456789abcdef\nlocal-hostname: %s\n' % steps.DEVICE}})),
+        ('no instance-id', steps.DEVICE, seed(steps.DEVICE, **{meta: {'data': 'local-hostname: "%s"\n' % steps.DEVICE}})),
+        ('empty meta-data', steps.DEVICE, seed(steps.DEVICE, **{meta: {'data': ''}})),
+        ('user-data readable by all', steps.DEVICE, seed(steps.DEVICE, **{steps.SEED_DIR + '/user-data': {'mode': '0644'}})),
+        ('a seed directory others can list', steps.DEVICE, seed(steps.DEVICE, **{steps.SEED_DIR: {'mode': '0755'}})),
+        ('a meta-data mode that changed', steps.DEVICE, seed(steps.DEVICE, **{meta: {'mode': '0600'}})),
+        ('a network-config mode that changed', steps.DEVICE, seed(steps.DEVICE, **{steps.SEED_DIR + '/network-config': {'mode': '0600'}})),
+        ('a datasource file mode that changed', steps.DEVICE, seed(steps.DEVICE, **{steps.DATASOURCE: {'mode': '0600'}})),
+        ('a datasource file with a network source', steps.DEVICE, seed(steps.DEVICE, **{steps.DATASOURCE: {'data': 'datasource_list:\n  - NoCloud\n  - Ec2\n'}})),
+        ('no datasource file', steps.DEVICE, {k: v for k, v in seed(steps.DEVICE).items() if k != steps.DATASOURCE}),
+        ('no Debian root', steps.DEVICE, None)):
+    check('the seed check rejects ' + name, steps.seed_problems(bad, device) != [])
+
+stat_ok = 'Inode: 12   Type: regular    Mode:  0600   Flags: 0x80000\n'
+check('debugfs mode for a file', disk.stat_mode(subprocess.CompletedProcess([], 0, stat_ok, banner), path) == '0600')
+check('debugfs mode for a directory',
+      disk.stat_mode(subprocess.CompletedProcess([], 0, 'Inode: 13   Type: directory    Mode:  0700   Flags: 0x80000\n', banner), path) == '0700')
+for name, result in (('a missing file', subprocess.CompletedProcess([], 0, '', banner + missing)),
+                     ('no mode', subprocess.CompletedProcess([], 0, 'Inode: 12   Type: regular\n', banner)),
+                     ('a lookup error', subprocess.CompletedProcess([], 0, '', banner + path + ': Input/output error while looking up inode\n'))):
+    try:
+        disk.stat_mode(result, path)
+    except RuntimeError:
+        pass
+    else:
+        failures.append('debugfs mode accepted ' + name)
+
+with tempfile.TemporaryDirectory() as work:
+    image = pathlib.Path(work) / 'disk'
+    image.write_bytes(bytes(1080) + b'\x53\xef' + bytes(966))
+    modes = {disk.SEED_DIR: '0700', disk.SEED_DIR + '/meta-data': '0644', disk.SEED_DIR + '/user-data': '0600',
+             disk.SEED_DIR + '/network-config': '0644', disk.DATASOURCE: '0644'}
+
+    def seed_run(cat_error=''):
+        def run(command, **kwargs):
+            if command[0] == 'dd':
+                destination = next(arg[3:] for arg in command if arg.startswith('of='))
+                pathlib.Path(destination).write_bytes(image.read_bytes())
+                return subprocess.CompletedProcess(command, 0, '', '')
+            verb, target = command[3].split(' ', 1)
+            if verb == 'stat':
+                mode = modes.get(target, '0644')
+                return subprocess.CompletedProcess(command, 0, 'Inode: 12   Type: regular    Mode:  %s   Flags: 0x80000\n' % mode, banner)
+            if target == disk.SEED_DIR + '/user-data':
+                failures.append('the seed probe read user-data')
+            return subprocess.CompletedProcess(command, 0, 'content of %s\n' % target, banner + cat_error)
+        return run
+
+    with mock.patch.object(disk.subprocess, 'run', side_effect=seed_run()):
+        got = disk.seed_files(str(image), 0, 2048)
+    check('the seed probe reads each mode', {k: v['mode'] for k, v in got.items()} == modes)
+    check('the seed probe reads only meta-data and the datasource file',
+          {k for k, v in got.items() if 'data' in v} == {disk.SEED_DIR + '/meta-data', disk.DATASOURCE})
+    with mock.patch.object(disk.subprocess, 'run', side_effect=seed_run('read failed\n')):
+        try:
+            disk.seed_files(str(image), 0, 2048)
+        except RuntimeError:
+            pass
+        else:
+            failures.append('the seed probe accepted a failed read')
 
 with tempfile.TemporaryDirectory() as work:
     state = pathlib.Path(work)
