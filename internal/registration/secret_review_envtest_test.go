@@ -230,7 +230,7 @@ func TestBootstrapSecretRefSchema(t *testing.T) {
 			t.Fatal(err)
 		}
 		current.Spec.BootstrapSecretRef = change.ref
-		if err := api.admin.Update(ctx, current); !apierrors.IsInvalid(err) {
+		if err := api.admin.Update(ctx, current); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "spec: Invalid value: ") || !strings.HasSuffix(err.Error(), "an operation spec is immutable after create") {
 			t.Fatalf("%+v: err = %v", change.ref, err)
 		}
 	}
