@@ -46,8 +46,10 @@ This proposal lets the person who requests an installation attach standard
 cloud-init user-data to it. The server's first boot creates their users,
 installs their keys and packages, writes their files and runs their scripts.
 The target is that the installation reaches `Succeeded` only when cloud-init
-finished without error. Once cloud-init is done, Fleet removes the user-data
-from the disk.
+reported no error. That is not proof the configuration did what its author
+intended: cloud-init can skip a configuration it cannot parse and still
+report no error, which Fleet shows as a warning. Once cloud-init is done,
+Fleet removes the user-data from the disk and switches cloud-init off.
 
 - The user puts their user-data in a Secret of a Fleet-owned type, edits it
   in place like any Secret, and names it on each `DeviceInstallation`. No
@@ -58,8 +60,8 @@ from the disk.
 - Fleet carries the bytes unchanged from the API to the installed disk and
   proves, by digest, that the installer wrote exactly what was admitted.
 - Fleet keeps its own boot NIC networking and first-boot report outside the
-  user's configuration, so a broken configuration is reported as a failure
-  and never read as success.
+  user's configuration, so a configuration that breaks the boot, or that
+  cloud-init reports an error for, is reported as a failure.
 
 All behaviour below is proposed. Nothing here is implemented.
 
@@ -84,8 +86,10 @@ its own post-install tooling.
   higher-level service. A service such as Metal creates or translates into
   Fleet's contract, never the reverse.
 - Treat the configuration as a secret from the API to the disk.
-- A broken or hostile configuration cannot turn a failed install into a
-  `Succeeded` one, and cannot reach another operation's data.
+- A configuration cannot make an OS that did not install or did not boot
+  read as `Succeeded`, and cannot reach another operation's data.
+- `Succeeded` means cloud-init reported no error. It does not mean the
+  configuration did what its author intended.
 
 ### Non-goals and deferred work
 
@@ -190,8 +194,10 @@ plane and the site, and the wrong object for a user to write:
   admin user, installs an SSH key and joins each server to a cluster.
 - They rotate the SSH key by editing the Secret. Servers installed
   afterwards get the new key, and an install already running is unaffected.
-- Automation installs only the content a person reviewed, and is refused if
-  the Secret changed since.
+- Automation installs only content that an earlier installation already
+  used, and is refused if the Secret changed since. A pin cannot name
+  content that was only read: see
+  [Pinning exact content](#pinning-exact-content).
 - A staff member reads one installation and sees whether the OS booted and
   whether their configuration applied.
 - A viewer of operations sees which Secret an installation used and learns
@@ -360,8 +366,9 @@ status:
 
 #### Pinning exact content
 
-A caller that wants "this exact content or refuse", such as automation that
-promotes a reviewed configuration, adds the optional digest:
+A caller that wants "the same content as that earlier installation, or
+refuse", such as automation that promotes a tested configuration, adds the
+optional digest:
 
 ```yaml
   bootstrapSecretRef:
@@ -371,6 +378,20 @@ promotes a reviewed configuration, adds the optional digest:
 
 If the Secret's content at admission has another digest, the installation
 ends `Failed` with `BootstrapDigestMismatch` and nothing is sent.
+
+What a pin proves, and what it does not:
+
+- **It proves sameness with an earlier installation.** The digest is keyed,
+  so nobody can compute it from the text they read. A digest exists only
+  once an installation has resolved the Secret.
+- **It does not prove what a reviewer read.** A reviewer who reads the
+  Secret and approves it has no digest to hand on. An edit between their
+  read and the first installation is not caught by any pin.
+- **So the review that counts is of content that has been installed once,**
+  for example in staging: install by name, check the server, review the
+  content then, and pin the digest that installation recorded.
+- A resolve-only request, which would give a digest without installing, is
+  a follow-up.
 
 How a caller gets the digest:
 
@@ -473,15 +494,15 @@ service's.
 ### Validation errors
 
 The create is rejected by the API server, with HTTP 403, when the requester
-may not read the Secret they name:
+may not read Secrets across the project:
 
-- `the creator needs get on Secret "edge-worker-cloud-init" in namespace
-  "default" to name it on an installation`
-- `the creator's permission on Secret "edge-worker-cloud-init" could not be
-  checked; try again`
+- `the creator needs get on every Secret in namespace "default" to name one
+  on an installation; a grant on one Secret is not enough`
+- `the creator's permission to read Secrets in namespace "default" could not
+  be checked; try again`
 
-No `DeviceInstallation` is stored in either case. The check does not say
-whether the Secret exists.
+No `DeviceInstallation` is stored in either case. The check does not read
+the Secret or say whether it exists.
 
 A Secret has no status and Fleet does not validate it when it is written. A
 missing or unusable Secret is found only when an installation that names it
@@ -495,7 +516,7 @@ content, or names another Secret's type or keys.
 | `ServiceInstallInputs` | coordinator | `an installation names a bootstrap Secret or a sealed payload, not both` |
 | `BootstrapUnsupported` | coordinator | `only a staff installation names a bootstrap Secret` |
 | `BootstrapNotFound` | coordinator | `no Secret "edge-worker-cloud-init" in namespace "default"; create it with type fleet.datumapis.com/cloud-init and a user-data key` |
-| `BootstrapUnavailable` | coordinator | `the coordinator is not permitted to read Secret "edge-worker-cloud-init" in namespace "default"` |
+| `BootstrapUnavailable` | coordinator | `the coordinator is not permitted to read Secret "edge-worker-cloud-init" in namespace "default"`. Permanent: the API server answered forbidden |
 | `BootstrapInvalid` | coordinator | `Secret "edge-worker-cloud-init" is not of type fleet.datumapis.com/cloud-init; a Secret's type cannot be changed, so create a new one` |
 | `BootstrapInvalid` | coordinator | `Secret "edge-worker-cloud-init" has no user-data key` |
 | `BootstrapInvalid` | coordinator | `Secret "edge-worker-cloud-init" holds a key other than user-data` |
@@ -510,10 +531,16 @@ content, or names another Secret's type or keys.
 | `InputMismatch` | site | `the bootstrap payload was not delivered` |
 | `InputMismatch` | site | `the bootstrap payload does not match the admitted digest` |
 
-A Secret the coordinator cannot read for a passing reason refuses nothing:
-the installation stays `Pending` and is checked again, as a staff
-installation already does when its allocations cannot be read, until the
-five-minute staff expiry cancels it.
+A read of the Secret fails in two ways, and only one refuses:
+
+- **Permanent: the API server answered forbidden.** The installation is
+  refused `BootstrapUnavailable`, as in the table. Waiting would not help.
+- **Transient: a timeout, a server error or throttling.** Nothing is
+  refused. The installation stays `Pending` and is checked again, as a
+  staff installation already does when its allocations cannot be read,
+  until the five-minute staff expiry cancels it.
+
+A Secret that does not exist is `BootstrapNotFound`, not either of these.
 
 The reasons `BootstrapUnavailable`, `BootstrapUnsupported` and
 `InputMismatch` exist today, with two of the coordinator's messages in
@@ -527,9 +554,10 @@ other message are new. Failures after the server boots are in
 
 Fleet does no templating. The bytes the user stored are the bytes on disk.
 
-- **Hostname.** Fleet writes `local-hostname` in `meta-data`, set to the
-  Device's name from `spec.deviceRef.name`. cloud-init applies it unless
-  user-data sets `hostname` or `fqdn`.
+- **Hostname.** Fleet writes `local-hostname` in `meta-data`, derived from
+  the Device's name in `spec.deviceRef.name`; the rule is under
+  [The seed on the installed disk](#the-seed-on-the-installed-disk).
+  cloud-init applies it unless user-data sets `hostname` or `fqdn`.
 - **Anything else per device.** The user starts user-data with
   `## template: jinja` and reads cloud-init's own instance data, such as
   `{{ v1.local_hostname }}` and `{{ v1.instance_id }}`. This is standard
@@ -558,8 +586,9 @@ Who can do what:
   `device-installation-requester`, the Fleet provider's, holds
   `deviceinstallations.create`.
 - **Name a Secret on an installation:** the requester must also be able to
-  `get` that Secret. The new role does not grant it; a requester who uses
-  Secrets holds Secret read from another role, such as Milo's `core-reader`.
+  `get` every Secret in the project. A grant on one Secret is not enough.
+  The new role does not grant it; a requester who uses Secrets holds
+  project-wide Secret read from another role, such as Milo's `core-reader`.
   See [Who holds the roles](#who-holds-the-roles).
 - **See what was installed:** the operations viewer reads installations, so
   it sees the Secret's name, UID, resourceVersion and keyed digest, and
@@ -578,7 +607,8 @@ names below are proposals. Neither group exists today.
   run servers day to day, the same people who would hold the power and
   commissioning operator roles. They hold:
   - `fleet.datumapis.com-device-installation-operator`
-  - Milo's `core-reader`, for Secret read in the install project
+  - Milo's `core-reader`, for Secret read across the install project,
+    which is what the create check asks for
 - **Config authors** (proposed `fleet-install-config-authors`). They hold
   Milo's `core-editor`, which writes Secrets and inherits `core-reader`.
   They hold no install role. This is the stronger power: they decide what
@@ -588,8 +618,10 @@ How the groups are used:
 
 - **Staging.** Both groups may have the same members.
 - **Production.** The groups are kept separate, so no one person can both
-  change what runs as root and install it. Operators pin the digest of a
-  config that was reviewed.
+  change what runs as root and install it. Operators pin the digest that
+  an earlier installation of the config recorded, for example the one in
+  staging. A pin means "the same content that installation used", so the
+  review is of content that has already been installed once.
 - **First members.** Each group starts with one member, Scot Wells, in every
   environment. With the same single member in both groups, the production
   separation is not in effect. It takes effect when a second person joins
@@ -698,31 +730,51 @@ What was checked, in Milo `v0.36.9`:
   a `targetRef` field that the pinned type does not have, so the sample was
   not used for the selector.
 
-#### The requester must be able to read the Secret
+#### The requester must be able to read Secrets in the project
 
 - **Where it is enforced.** In the creator webhook, which the API server
   already calls on every `DeviceInstallation` create
   (`config/components/device-operations/webhook.yaml`). For a create that
   sets `bootstrapSecretRef`, it runs a SubjectAccessReview for the caller:
-  `get` on that Secret, by name, in the installation's namespace.
+  `get` on Secrets in the installation's namespace, with no resource name.
+- **Why no name.** A grant on one Secret is pinned to that Secret's UID
+  (`resourceRef` in Milo's `PolicyBinding`), and the review and the
+  coordinator's later read are both by name. A review by name could pass
+  for one object and the coordinator then read another: delete the Secret
+  between the two, create one under the same name, and a requester gets the
+  contents of a Secret they could never read. A review with no name passes
+  only for a caller who may read every Secret in the project, so whichever
+  object carries the name at admission, the caller could have read it.
+- **What it costs.** A grant on a single Secret is not enough to name it.
+  Only project-wide Secret readers can install from a Secret. The install
+  operators group holds exactly that.
 - **Why there and not in the coordinator.** `spec.creator` carries a
   username and a UID, and no groups
   (`internal/api/operations/v1alpha1/types.go`). A review made later from
   those two would deny everyone whose access comes from a group. The webhook
-  has the caller's whole identity, and the registration service that hosts
-  it already runs reviews with username, UID, groups and extras
-  (`Authorize` in `internal/registration/runtime.go`).
+  has the caller's whole identity.
+- **What the webhook needs, and lacks today.** Its package comment says it
+  "reads nothing, keeps no state and holds no credentials"
+  (`internal/custody/creatorwebhook/handler.go`). The registration service
+  that hosts it (`cmd/fleet-registration/main.go`) does run reviews, through
+  `Authorize` in `internal/registration/runtime.go`, but that function
+  fixes the API version to `v1alpha1` and the namespace to the inventory
+  namespace, so it cannot ask about a Secret. The handler gains a reviewer
+  backed by the service's project client, and `Authorize` takes the version
+  and the namespace from its caller.
 - **Fail closed.** A review that cannot be made rejects the create.
 - **What it does not cover.** Access removed between the create and the
   admission, which is at most the five-minute staff expiry.
 - **The type check stays.** The coordinator still acts only on Secrets of
-  Fleet's type, so a requester who can read some other Secret still cannot
-  have it written to a server.
+  Fleet's type.
+- **What the recorded UID is for.** `status.resolvedBootstrap.secretUID` and
+  `secretResourceVersion` are an audit record of which object was read. They
+  protect nothing. The protection is the project-wide review.
 
 Existing admission still applies, in order:
 
 1. The creator webhook rejects a `spec.creator` that is not the caller, and
-   now a caller who may not read the named Secret.
+   now a caller who names a Secret without project-wide Secret read.
 2. Custody classifies the creator as staff and requires `serviceRequest`.
 3. `checkServiceInstallation` requires the one staff shape. It now accepts
    `bootstrapSecretRef` and still refuses `bootstrap`.
@@ -783,7 +835,8 @@ before the coordinator's new permission is bound there:
 
 - list the Secrets that exist, and move out any the coordinator should not
   be able to read;
-- list who holds Secret read, since they will read user-data;
+- list who holds project-wide Secret read, since they will read user-data
+  and are the only people who can name a Secret on an installation;
 - confirm the project holds no Secret other than install Secrets, since
   both staff groups read every Secret in it.
 
@@ -812,7 +865,8 @@ content: see [Accepted trade-offs](#accepted-trade-offs).
 1. **Write.** The user creates or edits the Secret. Fleet is not involved.
 2. **Request.** A staff member creates the `DeviceInstallation` with the
    Secret's name, and a digest only if they want to pin. The creator
-   webhook rejects the create unless the caller may `get` that Secret.
+   webhook rejects the create unless the caller may `get` every Secret in
+   the project.
 3. **Admit.** One step fixes the content:
    1. The coordinator reads the Secret once, through to the API server.
       That one object, with its data, UID and resourceVersion, is the
@@ -851,10 +905,11 @@ content: see [Accepted trade-offs](#accepted-trade-offs).
     compares `user-data` on disk with what it holds. **Check 5.** It posts
     `written` with the digest, and powers off. The worker powers the disk on
     only if that status carries exactly the admitted digest.
-11. **First boot.** cloud-init reads the seed. The Fleet unit posts the
-    first-boot report as today.
-12. **Result and scrub.** The Fleet unit waits for cloud-init to finish,
-    scrubs the user-data from the disk, and posts the bootstrap result.
+11. **First boot.** cloud-init reads the seed. Fleet's first unit posts the
+    first-boot report before cloud-init's config stage.
+12. **Result and scrub.** Fleet's second unit waits for cloud-init to
+    finish, disables cloud-init, scrubs the user-data from the disk, and
+    posts the bootstrap result, bound to the first report's boot.
 13. **Finish.** The worker returns evidence and closes the window. Custody
     accepts `Succeeded` only if `installerVerifiedBootstrap` equals the
     digest in its own admission snapshot and the result is `done`.
@@ -873,8 +928,8 @@ content: see [Accepted trade-offs](#accepted-trade-offs).
   resourceVersion always describe the same bytes.
 - **The custody write decides.** If it fails, nothing was admitted. The next
   pass starts again from a fresh read and may resolve newer content, under a
-  new payload name. The earlier copy is named by no admitted operation and
-  is swept.
+  new payload name. That pass deletes the earlier copy before it writes its
+  own.
 - **The user can always tell which side of the edit they got:**
   `status.resolvedBootstrap.secretResourceVersion` and `digest` say so. A
   caller that cannot accept either answer pins the digest.
@@ -903,8 +958,8 @@ In the frozen contract, `internal/httpsboot/install_contract.go`:
   208 KiB.
 - `InstallerStatus.bootstrap`, the digest verified on disk.
 - A bootstrap result route beside the report route, carrying the result,
-  `scrubbed` and the bounded warning counts, and its record in
-  `WindowStatus`.
+  the two boot IDs, `scrubbed` and the bounded warning counts, and its
+  record in `WindowStatus`.
 - `bootstrap` printed as `[redacted]` under every `fmt` verb and `slog`, as
   the report token is.
 
@@ -915,20 +970,53 @@ In the control plane:
 
 - A Fleet-owned reader for Secrets of type `fleet.datumapis.com/cloud-init`,
   and the coordinator's digest key.
-- `SealedPayload.spec.allocationName` becomes optional.
+- `SealedPayload.spec.allocationName` becomes optional: the CRD drops it
+  from `required` and keeps `minLength: 1` for when it is set.
 - The installation kind's `SnapshotExtra` records the resolved digest, UID
   and resourceVersion, and `OperationStatus` gains `resolvedBootstrap`.
 - `Assignment.Sealed()` derives the sealed reference from the snapshot's
   digest and the operation name when the inputs name a Secret.
-- The sweep (`unneeded` in `internal/sealed/sealed.go`) keeps a payload
-  whose operation is not yet admitted, or whose admitted digest derives the
-  payload's name. Today it compares only `spec.bootstrap.ref` and would
-  delete the copy.
-- The evidence check in `internal/custody/kinds.go` compares
-  `installerVerifiedBootstrap` with the snapshot's digest. Today it reads
-  only `spec.bootstrap.digest`.
-- `fixtureSeeds` on the hub and the cell becomes a deployment setting. See
-  [Infrastructure needed](#infrastructure-needed).
+- The sweep changes. Today `unneeded` in `internal/sealed/sealed.go` keeps
+  a payload only when `spec.bootstrap.ref` names it, so it would delete
+  every copy made for a Secret; and for a payload whose operation is gone
+  it reads the allocation by name, which with an empty name returns an
+  error that is not "not found", so the copy would never be swept. The
+  rules for a payload whose operation names a Secret:
+  - **The operation has ended:** delete.
+  - **The operation is admitted,** and its snapshot's digest derives this
+    payload's name: keep.
+  - **The operation is admitted under another digest:** delete. This is a
+    copy left by a failed custody write.
+  - **The operation is not yet admitted:** keep. It ends within the
+    five-minute staff expiry if it is never admitted.
+  - **The operation is gone and `allocationName` is empty:** delete, with
+    no allocation read.
+  - **The operation is gone and `allocationName` is set:** today's
+    allocation rule.
+- **A copy from a failed custody write is removed at once, not at the
+  operation's end.** Each admission pass, before it writes its copy,
+  deletes every `SealedPayload` whose `operationName` is this operation and
+  whose name is not the one it is about to write. The sweep rule above is
+  the backstop.
+- The proof that the installer verified the admitted content goes in
+  `proveInstallation` (`internal/custody/install_service.go`), which runs
+  for a success only and is handed custody's snapshot. It requires
+  `installerVerifiedBootstrap` to equal the snapshot's digest. It does not
+  go in the kind's evidence validator in `internal/custody/kinds.go`: that
+  runs for a result of any phase (`internal/custody/results.go`), and a
+  failure that happened before the installer's check rightly carries no
+  digest. For an operation that names a Secret the validator checks only
+  the digest's form.
+- `InstallConfig.hostname`, described under
+  [The seed on the installed disk](#the-seed-on-the-installed-disk).
+- The creator webhook's handler gains a reviewer, and `Authorize` takes an
+  API version and a namespace.
+- The coordinator runs inside `fleet-manager`
+  (`cmd/fleet-manager/synthetic.go`). It reads the digest key from a file,
+  and the Deployment that runs it mounts that file.
+- `fixtureSeeds` on the hub, the cell and the site worker becomes a
+  configured setting, off by default. This is a code change in this
+  repository. Turning it on is the deploying environment's.
 
 ### Failures and retry
 
@@ -943,7 +1031,23 @@ Installer codes, in the style of `internal/osinstall/refusal.go`:
 | `bootstrap-readback-mismatch` | `user-data` on disk differs from the admitted bytes | yes |
 
 A failure after the write disarms the disk as today, which removes the
-report token. The disk holds the image with no usable seed.
+report token (`disarmDisk` in `internal/osinstall/seed.go`). Today's disarm
+knows nothing of user-data, so it gains a step:
+
+- **Any installer failure after the seed is written removes the
+  user-data.** The disarm replaces the seed's `user-data` with
+  `#cloud-config\n{}\n` before the installer posts its failure. This
+  covers `bootstrap-readback-mismatch` and a failed boot entry.
+- **If the root cannot be mounted,** the disarm already wipes the start of
+  the root partition. The filesystem is then unreadable, but the user-data
+  blocks are not erased.
+- **A test** fails each installer step after the seed is written and
+  asserts the seed holds no user-data afterwards.
+- **What this cannot reach.** A failure the worker decides after the
+  installer has powered off, such as `BootstrapUnverified`, or a disk that
+  never boots. The disk is off and holds the user-data, readable only by
+  someone who boots or removes that disk, until the next installation or
+  wipe overwrites it.
 
 What the installation ends as:
 
@@ -956,9 +1060,10 @@ What the installation ends as:
 | First-boot report, then result `done` | `Succeeded` | |
 | First-boot report, then result `error` | `Failed` | `BootstrapFailed`: `the OS is installed and reported its first boot; cloud-init ended with <n> errors; read /var/log/cloud-init.log on the server` |
 | First-boot report, then no result by the deadline | `Failed` | `BootstrapUnconfirmed`: `the OS is installed and reported its first boot; cloud-init reported no result before the deadline` |
+| First-boot report, then result `interrupted` | `Failed` | `BootstrapUnconfirmed`: `the OS is installed and reported its first boot; the server restarted before cloud-init finished, so its result is not known` |
 | First-boot report, on a build without result reporting | `Succeeded` | Message: `the OS is installed and reported its first boot; this build does not report cloud-init's result`; evidence `bootstrap.result: unknown` |
 
-In the two `Failed` cases after a first-boot report the server is
+In the three `Failed` cases after a first-boot report the server is
 installed, powered on and running. The
 evidence keeps `firstBoot`, so the reader can tell a configuration problem
 from an install problem. An installation without a configuration is
@@ -972,8 +1077,8 @@ Retry:
 - **Admission commits once.** A coordinator that crashed after creating the
   sealed copy and before the custody write starts again from a fresh read of
   the Secret. If the content is unchanged it finds the same copy
-  under the same derived name and verifies it. If it changed, it writes a
-  new copy and the old one is swept.
+  under the same derived name and verifies it. If it changed, it deletes
+  the old copy and writes a new one in the same pass.
 - **Delivery repeats safely.** The courier sends the same payload under the
   same derived name on every pass.
 - **The config is single use.** The installer retries the fetch only when no
@@ -986,9 +1091,12 @@ Retry:
 
 - **Datasource.** NoCloud, from the seed directory on the root filesystem,
   as today. The installer also writes
-  `/etc/cloud/cloud.cfg.d/90-fleet-datasource.cfg` with `datasource_list`
+  `/etc/cloud/cloud.cfg.d/99-fleet-datasource.cfg` with `datasource_list`
   set to NoCloud only, so nothing on the boot network can supply user-data
-  through a network datasource.
+  through a network datasource. cloud-init reads that directory in name
+  order and a later file wins. Debian's own `90_dpkg.cfg` sets
+  `datasource_list`, and a file named `90-fleet...` would sort before it
+  and lose. The image's files are checked on hardware.
 - **Files.** `meta-data` and `network-config` from Fleet; `user-data` from
   the user, mode `0600` in a `0700` directory. Without a Secret, `user-data`
   stays `#cloud-config\n{}\n`.
@@ -998,10 +1106,24 @@ Retry:
 - **Run once.** `instance-id` stays `fleet-<window key>`. The window key
   hashes the operation and its fence, so each installation is a new
   instance and a reboot is not.
-- **Hostname.** `meta-data` carries `local-hostname`, the Device's name.
-  This changes today's behaviour for every installation, with or without a
-  Secret: today Fleet sets none and the image's default applies. A user
-  overrides it with `hostname` or `fqdn` in user-data.
+- **Hostname.** `meta-data` carries `local-hostname`, derived from the
+  Device's name. This changes today's behaviour for every installation,
+  with or without a Secret: today Fleet sets none and the image's default
+  applies. A user overrides it with `hostname` or `fqdn` in user-data.
+  - A Device's name is an API object name: up to 253 characters, and it may
+    hold dots. A hostname label is at most 63 characters.
+  - **If every dot-separated label of the name is 63 characters or fewer,**
+    `local-hostname` is the whole name. For a name with dots, cloud-init
+    is expected to set the short hostname to the first label and the FQDN
+    to the whole name; this is on the hardware validation list.
+  - **If any label is longer,** Fleet writes no `local-hostname` and the
+    image's default applies, as today. The installation is not refused for
+    it.
+  - The worker derives the value and sends it as `InstallConfig.hostname`,
+    a new field. `InstallConfig` carries no Device name today
+    (`internal/httpsboot/install_contract.go`). The contract validates it
+    as lowercase labels of letters, digits and hyphens, and the installer
+    writes it as a quoted YAML string.
 - **An image with no cloud-init.** The installer checks the mounted root for
   cloud-init before it seeds. With a Secret it fails
   `bootstrap-no-cloud-init`, and never installs a server that silently
@@ -1026,84 +1148,201 @@ Networking is platform-managed. Fleet writes the only `network-config`.
 
 #### Scrubbing the user-data after first boot
 
-The user-data does not stay on the installed disk. Fleet's first-boot unit
-removes it once cloud-init has finished with it.
+The user-data does not stay on the installed disk. Fleet removes it once
+cloud-init has finished with it, and then switches cloud-init off.
 
-- **By what.** The same systemd unit and script that send the first-boot
-  report. Not vendor-data, which user-data can switch off.
+- **By what.** `fleet-bootstrap-result.service`, described under
+  [Keeping the first-boot report working](#keeping-the-first-boot-report-working).
+  Not vendor-data, which user-data can switch off.
 - **When.** After cloud-init's final stage has ended, which the unit detects
   from `/run/cloud-init/result.json`, and before it posts the bootstrap
   result. It scrubs whether cloud-init ended with errors or not.
-- **What is removed.**
-  - The seed's `user-data`, replaced with `#cloud-config\n{}\n`. The file
-    stays so the seed remains complete.
-  - cloud-init's copies for this instance under `/var/lib/cloud/instance`:
-    the raw and processed user-data, the merged cloud-config, the scripts it
-    extracted, and its cached datasource object.
-  - `/run/cloud-init/instance-data-sensitive.json`.
-  - `/etc/fleet/report.json`, which holds the report token, after the last
-    post.
-- **What stays.** `meta-data`, `network-config`, the datasource file,
-  cloud-init's run-once markers and its logs.
-- **Later boots.** cloud-init finds the same seed with the same
-  `instance-id`, so it sees the same instance, runs no per-instance module
-  again, and does not fail for a missing seed. It reads an empty user-data.
-  Anything the user marked to run on every boot does not run again; that is
-  the cost of removing it.
-- **Integrity checks.** Unaffected. The installer's read back and custody's
-  proof both happen before the first boot. After the scrub nothing on the
-  disk can be compared with the admitted digest, and nothing needs to be.
-- **What is reported.** The result post carries `scrubbed`. The evidence
-  records it.
-- **What cannot be scrubbed.**
-  - Anything the user's configuration wrote: files, accounts, keys, package
-    configuration.
-  - Anything a user script printed, in `/var/log/cloud-init-output.log` or
-    the journal. Fleet leaves the logs because they are how a failed run is
-    diagnosed.
-  - Blocks the filesystem has freed and not overwritten. This is a delete,
-    not a secure erase.
+- **Only with a Secret.** An installation without one has nothing to scrub,
+  and cloud-init stays enabled on it as today.
+- **In this order.**
+  1. Write `/etc/cloud/cloud-init.disabled`.
+  2. Replace the seed's `user-data` with `#cloud-config\n{}\n`.
+  3. Remove cloud-init's copies for this instance under
+     `/var/lib/cloud/instance`: the raw and processed user-data, the merged
+     cloud-config, the scripts it extracted, and its cached datasource
+     object.
+  4. Remove `/run/cloud-init/instance-data-sensitive.json`.
+  5. Record `scrubbed` in the unit's state file.
+  A crash part way leaves cloud-init disabled, never enabled with half its
+  files gone.
+- **What stays.** `meta-data`, `network-config`, the datasource file, the
+  network files cloud-init rendered, and its logs.
+
+cloud-init is disabled after the scrub. This is the default, not a
+fallback. Its hostname module runs on every boot against the value it last
+set, so with the user-data emptied a hostname the user set could revert to
+the Device's name. With cloud-init off, nothing reverts.
+
+What the user must know:
+
+- **cloud-init runs for one instance run, then never again on this
+  installation.** Nothing in user-data runs on a later boot. That includes
+  `bootcmd`, modules set to run `always`, and scripts in the per-boot
+  directory.
+- **Anything needed on every boot must be installed as the server's own
+  unit or cron entry** by the first run.
+- **To run cloud-init again, install again.**
+
+What the result records: the result post carries `scrubbed`, and the
+evidence keeps it.
+
+Integrity checks are unaffected. The installer's read back happens before
+the first boot. After the scrub nothing on the disk can be compared with
+the admitted digest, and nothing needs to be.
+
+What cannot be scrubbed:
+
+- Anything the user's configuration wrote: files, accounts, keys, package
+  configuration.
+- Anything a user script printed, in `/var/log/cloud-init-output.log` or
+  the journal. Fleet leaves the logs because they are how a failed run is
+  diagnosed.
+- Blocks the filesystem has freed and not overwritten. This is a delete,
+  not a secure erase.
+- **A server that reboots or powers off before cloud-init finishes.** The
+  user-data stays on the disk while it is down. If it boots again, the unit
+  waits for cloud-init to finish what is left and then scrubs. If it never
+  boots again, or the unit's 60 minutes run out first, the user-data stays.
+- **A server that powers off the moment cloud-init ends.** The unit scrubs
+  as it is stopped; see the reboot cases in the next section. A power cut
+  gives it no chance.
+- **A disk that was written and never booted,** because the installation
+  failed after the installer powered off. See
+  [Failures and retry](#failures-and-retry).
 - **If cloud-init never finishes,** the unit scrubs nothing, since scripts
-  may still be running from those files. It gives up at its time limit and
-  the user-data stays on disk.
+  may still be running from those files.
 - **If user-data disables the unit,** nothing is scrubbed. Root can always
   do that.
 
-The fallback, if validation shows that cloud-init re-runs or fails with the
-copies gone: the unit also writes `/etc/cloud/cloud-init.disabled`, so
-cloud-init does not run at all on later boots.
+In each case the user-data is readable only by root on that server, and is
+overwritten by the next installation or wipe of the disk.
 
 ### Keeping the first-boot report working
 
 This section describes the target, with cloud-init result reporting. The
-first version may ship without the second post and the ordering; see
-[Decisions](#decisions).
+first version may ship without the result post; see
+[Decisions](#decisions). The scrub ships either way, so the unit changes
+below do too.
+
+What exists cannot do this, as read in `internal/osinstall/firstboot`:
+
+- The script posts once and then removes `/etc/fleet/report.json`. A second
+  post would have no URL, token or CA.
+- The unit is `Type=simple` and ordered only after `network-online.target`.
+  systemd counts a simple unit as started when its process is forked, so
+  ordering it before `cloud-config.service` would not hold cloud-init back.
+- A single unit cannot be made to. One that held `cloud-config.service`
+  back while it waited for cloud-init's final stage would wait forever.
+- Nothing survives a reboot. The unit would not run again, or it would see
+  a later boot's clean `result.json` and report a false `done`.
+
+#### Two units
+
+- **`fleet-first-boot-report.service`** sends the first-boot report.
+  - `Type=oneshot`, `After=network-online.target`,
+    `Before=cloud-config.service`, `TimeoutStartSec=120`.
+  - It makes attempts for at most 90 seconds and then exits, delivered or
+    not. A oneshot is started only when it exits, so cloud-init's config
+    and final stages wait for it, for at most that long.
+  - It never waits for cloud-init, so it cannot deadlock the boot.
+  - It records in the state file whether the report was delivered, and this
+    boot's ID.
+- **`fleet-bootstrap-result.service`** does the rest.
+  - `Type=simple`, `After=network-online.target` and after the first unit.
+    It has no ordering against cloud-init.
+  - If the first report is not yet delivered, it keeps retrying it every 15
+    seconds, as the script does today.
+  - With a Secret, it waits for cloud-init to end, records what it saw,
+    scrubs, and posts the result.
+  - When it is done, or at its time limit, it removes `report.json` and the
+    state file.
+- Both carry `ConditionPathExists=/etc/fleet/report.json`, so both run on
+  every boot until the work is finished, and never after.
+- An installation without a Secret gets the same two units. The second only
+  retries the first report and cleans up, which is today's behaviour.
+
+#### What the units keep
+
+- **`/etc/fleet/report.json` stays until the result is posted** or the time
+  limit passes. Today it is removed after the first post. It gains the
+  result URL and whether the installation carries user-data. The token
+  still works for one window, from the pinned source address.
+- **`/var/lib/fleet/first-boot/state.json`,** mode `0600`, written by
+  rename after a sync. `/run` is cleared by a reboot, so the state cannot
+  live there. It holds:
+  - the wall-clock time the first unit first started;
+  - the boot ID of the first-boot report, and whether it was delivered;
+  - the boot ID in which cloud-init's end was seen, if it was;
+  - the error count and the warning counts taken at that moment;
+  - whether the scrub is done.
+  It holds counts and IDs only, never text from cloud-init.
+- **The time limit is 60 minutes from the recorded start,** by wall clock,
+  across reboots. It matches the installation's deadline
+  (`ServiceInstallationDeadline`). Today's script allows 30 minutes for the
+  one report.
+
+#### The result is bound to the first boot
+
+The first-boot report already carries the kernel's boot ID, and the
+endpoint records it with the report (`internal/httpsboot/window.go`).
+
+- The result post carries `firstBootID`, the boot ID the first report sent,
+  and `finishedBootID`, the boot in which the unit saw cloud-init end.
+- The endpoint refuses a result whose `firstBootID` is not the one it
+  recorded.
+- `done` and `error` are accepted only when `finishedBootID` equals
+  `firstBootID`: cloud-init ran from start to end in the boot Fleet saw.
+  Any other result must be `interrupted`.
+- This guards against Fleet's own unit reporting a later boot's clean run
+  as the first run's result. It does not guard against root, who holds the
+  token and can post anything about their own installation.
+
+#### If the server reboots during the run
+
+- **cloud-init ended, then the server restarts or powers off**
+  (`power_state`). The unit is stopped with the rest of the system. When it
+  is stopped it checks once more for `result.json`, records the counts,
+  scrubs, and makes one result post of at most 10 seconds.
+  - If the post got out, the installation ends on that result.
+  - If it did not and the server boots again, the unit posts the recorded
+    result from the next boot. `finishedBootID` still equals `firstBootID`,
+    so it is `done` or `error`.
+  - If it did not and the server stays off, no result arrives:
+    `BootstrapUnconfirmed`.
+- **The server restarts before cloud-init ended**
+  (`package_reboot_if_required`, a `reboot` in a script, a power cut). The
+  state file shows a first report with no end seen. On the next boot the
+  unit waits for cloud-init to finish what is left, scrubs, and posts
+  `interrupted` with the counts of that boot. It never posts `done`: what
+  cloud-init recorded in the first boot is not known to survive the reboot.
+  The installation ends `BootstrapUnconfirmed`.
+- **A first report that was never delivered** is retried from the next
+  boot, with that boot's ID. The result is then bound to that boot.
 
 Fleet's parts do not depend on the user's parts being valid:
 
-- **The report is not a cloud-init module.** It is a systemd unit and
-  script the installer writes to disk. User-data that cloud-init cannot
-  parse does not stop it.
+- **Neither unit is a cloud-init module.** The installer writes them to
+  disk. User-data that cloud-init cannot parse does not stop them.
 - **Networking is a separate file.** `network-config` is read before
   user-data and is not affected by it.
-- **The first report goes first.** The unit is ordered after
-  `network-online.target` and before `cloud-config.service`. It makes its
-  first attempt, for at most 90 seconds, before cloud-init's config and
-  final stages run packages, `runcmd`, user scripts and `power_state`. It
-  then keeps retrying in the background as today.
-- **The result is a second post.** The unit waits for
-  `/run/cloud-init/result.json`, scrubs the user-data, posts `done` or
-  `error` with an error count, and deletes the report token. It sends no
-  error text.
+- **The first report goes first,** before cloud-init's config and final
+  stages run packages, `runcmd`, user scripts and `power_state`.
+- **The result post sends no text.** It carries the result, the two boot
+  IDs, an error count, the warning counts and `scrubbed`.
 
 What Fleet cannot prevent, and how it ends:
 
 - User-data runs as root. Early modules such as `bootcmd` and `write_files`
   run before the first report and can hang the boot, break the network or
-  remove Fleet's unit. The installation then ends `Failed` with no
+  remove Fleet's units. The installation then ends `Failed` with no
   first-boot report.
 - A configuration that powers the server off or breaks the network after the
-  first report ends `BootstrapUnconfirmed`.
+  first report, before the result is posted, ends `BootstrapUnconfirmed`.
 - Root can read the report token and post a false `done`. That only marks
   the user's own installation `Succeeded`. The token works for one window,
   from the pinned source address, and reaches nothing else.
@@ -1115,30 +1354,43 @@ event on the installation and counted in its status.
 
 #### What is a failure and what is a warning
 
-Fleet draws the line where cloud-init draws it.
+Fleet draws the line where cloud-init draws it. The Debian 12 image ships
+cloud-init 22.4.2, so that version is the primary path. `recoverable_errors`
+is believed to have arrived in a 23.x release and is the path for newer
+images. Both statements about versions are from memory of cloud-init, not
+from this repository, and are the first item on the hardware validation
+list.
 
-- **Failure.** cloud-init's own `errors`: `v1.errors` in
+- **Failure, on every version.** cloud-init's own `errors`: `v1.errors` in
   `/run/cloud-init/result.json`, or any stage's `errors` in
   `/run/cloud-init/status.json`. One or more gives the result `error`, and
   the installation ends `BootstrapFailed`.
-- **Warning.** Everything cloud-init files under a stage's
-  `recoverable_errors` in `status.json`, whatever its level. cloud-init
-  itself still reports the run as done, in a degraded state. That covers
-  warnings, deprecations and schema problems, including a cloud-config it
-  could not parse and skipped.
-- **Severity.** The level cloud-init filed the entry under, lowercased:
-  `warning`, `deprecated`, `error` or `critical`. A level Fleet does not
-  know counts as `warning`.
-- **Older cloud-init, with no `recoverable_errors`.** The unit counts the
-  `WARNING` and `DEPRECATED` lines of this boot in
-  `/var/log/cloud-init.log`, by the stage whose start line precedes them.
-  It reads levels and stage names only.
+- **Warning on cloud-init 22.4.2: from the log.** `status.json` there holds
+  a start time, an end time and `errors` for each stage, and nothing else
+  to count. The unit reads `/var/log/cloud-init.log`:
+  - a line's level is the bracketed field cloud-init writes after the
+    logger name, such as `[WARNING]`;
+  - a line belongs to the stage whose start line most recently preceded it;
+  - `WARNING`, `ERROR` and `CRITICAL` lines are counted, as severities
+    `warning`, `error` and `critical`. A logged `ERROR` that cloud-init did
+    not also put in `errors` is a warning to Fleet, because cloud-init did
+    not fail the run for it;
+  - this version logs deprecations as warnings, so `deprecated` does not
+    occur.
+  The disk is freshly installed, so the whole log belongs to this
+  installation. The unit reads levels and stage names and nothing else from
+  a line.
+- **Warning on newer cloud-init: from `recoverable_errors`.** Every entry a
+  stage files under `recoverable_errors` in `status.json` counts, under the
+  level it was filed at, lowercased: `warning`, `deprecated`, `error` or
+  `critical`. A level Fleet does not know counts as `warning`.
+- **Which path.** `recoverable_errors` when any stage in `status.json` has
+  that key, and the log otherwise. Never both, so nothing is counted twice.
+- **A cloud-config that cannot be parsed** is skipped by cloud-init and is a
+  warning on both paths, not a failure.
 - **Not measured.** If neither source can be read, the report carries no
   warnings field and the status omits `warnings`. An omitted count means
   unknown, never zero.
-
-Which of these the image's cloud-init provides is version dependent and is
-on the hardware validation list.
 
 #### What travels
 
@@ -1160,8 +1412,16 @@ No message text, no module name, no key name.
   content to ride, even from a server whose root posts its own report.
 - **Bounds.** At most 16 entries, one for each severity and stage. Each
   count stops at 999, which then reads as "999 or more". The post is at
-  most 1 KiB. All 16 entries fit in custody's 4 KiB evidence limit
-  (`evidenceLimit` in `internal/custody/kinds.go`).
+  most 2 KiB.
+- **The evidence fits, by count.** Custody's limit is 4096 bytes
+  (`evidenceLimit` in `internal/custody/kinds.go`). The largest evidence
+  this design can produce, as compact JSON, is 2813 bytes: 10 steps with
+  63-character names, the most `validateSteps` allows (1131 bytes); the
+  installer's digest; a first-boot record with a 64-character disk serial
+  and an IPv6 source (328 bytes); and a `bootstrap` record with all 16
+  counts at 999 and both boot IDs (1225 bytes). That leaves 1283 bytes. The
+  disk serial's length is the one figure assumed, not read from a bound in
+  the contract.
 - **What is dropped.** The text of every warning, and counts above 999. A
   post whose warnings do not validate is refused with 400; the unit then
   posts the result once more without them, so a bad warnings list never
@@ -1172,7 +1432,8 @@ The user reads the text where it is safe to keep it: in
 
 #### What the user sees
 
-The status keeps the counts, so they outlive the events:
+The status keeps the counts, so they outlive the events. `warningSource`
+says which path counted them, `log` or `recoverable-errors`:
 
 ```yaml
 status:
@@ -1182,6 +1443,7 @@ status:
       result: done
       errors: 0
       warnings: 3
+      warningSource: log
       warningCounts:
         - severity: warning
           stage: modules-config
@@ -1301,8 +1563,27 @@ These are cloud-init's behaviours, not this repository's, and must be
 confirmed on the Debian 12 image in the staging lab before the feature is
 enabled:
 
+- **First: the cloud-init version on the pinned image,** believed to be
+  22.4.2, and on that version: the keys in `status.json` and `result.json`,
+  whether `recoverable_errors` exists, the log line format with its level
+  field, and the start line of each stage.
+- The files under `/etc/cloud/cloud.cfg.d` on the image, that
+  `99-fleet-datasource.cfg` sorts after every one that sets
+  `datasource_list`, and that it wins.
 - A NoCloud seed directory on the root filesystem is found with
   `datasource_list` set to NoCloud only.
+- A `local-hostname` that holds dots sets the short hostname to its first
+  label.
+- `fleet-first-boot-report.service` as a oneshot ordered before
+  `cloud-config.service` is started without an ordering cycle on the
+  image's units, and holds the config stage for its 90 seconds at most.
+- A unit ordered after `network-online.target` is stopped at shutdown while
+  the network is still up, so the last result post can leave.
+- `power_state` acts only after `result.json` is written.
+- What `status.json` holds on the boot after a reboot that interrupted
+  cloud-init, and that the remaining modules run on that boot.
+- With `/etc/cloud/cloud-init.disabled` written, a reboot brings the boot
+  NIC up from the network files cloud-init rendered on the first boot.
 - `local-hostname` in `meta-data` sets the hostname when user-data sets none.
 - `## template: jinja` user-data renders `v1.local_hostname`.
 - User-data is consumed before `network-online.target`, and `runcmd`,
@@ -1316,18 +1597,15 @@ enabled:
   skip as a warning, where this cloud-init version records one.
 - `hostname` or `fqdn` in user-data overrides `local-hostname`.
 - A `network:` section in user-data changes nothing.
-- After the scrub, with the seed's `user-data` emptied and the instance's
-  cached copies removed, a reboot does not run per-instance modules again,
-  does not regenerate SSH host keys or reset the hostname, and reports no
-  error.
+- After the scrub, with cloud-init disabled, a reboot runs no cloud-init
+  stage, does not regenerate SSH host keys and leaves a user-set hostname
+  as it was.
 - The list of files under `/var/lib/cloud/instance` that hold user-data on
   this cloud-init version, including a rendered Jinja template.
-- Whether this cloud-init version writes `recoverable_errors` in
-  `status.json`, under which level names, and for which problems. If it does
-  not, that its log has a stable level field and a start line for each
-  stage.
-- That a cloud-config it cannot parse is recorded as a warning by one of
-  those two sources.
+- On a newer cloud-init, the level names used in `recoverable_errors` and
+  the problems filed there.
+- That a cloud-config it cannot parse is logged at `WARNING` on 22.4.2, and
+  filed in `recoverable_errors` on a newer version.
 
 ## Production readiness review questionnaire
 
@@ -1337,7 +1615,7 @@ enabled:
   payloads. With it off, admission refuses `BootstrapUnsupported` and
   nothing is sent.
 - An installation with no `bootstrapSecretRef` behaves as today, apart from
-  the hostname and the datasource file.
+  the hostname, the datasource file and the two first-boot units.
 
 ### What must operators monitor?
 
@@ -1394,13 +1672,15 @@ Settled by the product owner. Each is reflected in the sections above.
    [The digest and its key](#the-digest-and-its-key).
 5. **The requester must be able to read the Secret they name.** Enforced by
    a SubjectAccessReview in the creator webhook, which has the caller's
-   groups. A requester who uses Secrets therefore holds Secret read in the
-   project.
+   groups. The review asks for `get` on every Secret in the project, so
+   that a Secret deleted and created again under the same name cannot hand
+   a requester content they could not read.
 6. **Users do not configure networking.** Fleet owns `network-config`, and
    changing networking from user-data is unsupported.
 7. **The hostname defaults to the Device's name,** for every installation.
 8. **The user-data is scrubbed from the disk after first boot,** by Fleet's
-   own unit, once cloud-init has finished.
+   own unit, once cloud-init has finished. cloud-init is then disabled, so
+   nothing in user-data runs on a later boot.
 9. **cloud-init warnings do not fail the installation.** They are shown as
    `CloudInitWarning` events on the installation and counted in its status,
    as counts by severity and stage and never as text. See
@@ -1442,9 +1722,13 @@ These follow from decisions already made and are not open.
   the Secret carries that authority.
 - **Everyone with Secret read in the project can read user-data,** and the
   coordinator can read every Secret there.
-- **A requester who names a Secret can read every Secret in the project,**
-  unless Milo enforces a narrower grant.
-- **User-data marked to run on every boot runs once.** The scrub removes it.
+- **A requester who names a Secret can read every Secret in the project.**
+  The create check requires it.
+- **cloud-init runs once and is then switched off.** Nothing in user-data
+  runs on a later boot.
+- **A configuration that reboots before cloud-init ends cannot succeed.** It
+  ends `BootstrapUnconfirmed`; see
+  [Open design questions](#open-design-questions).
 - **A digest cannot be compared across Secrets.** Each has its own salt, and
   one created again under an old name gets a new one.
 
@@ -1456,6 +1740,8 @@ These follow from decisions already made and are not open.
   up the 60-minute deadline.
 - `done` does not prove every key applied. A cloud-config that cloud-init
   skipped shows as a warning event, not a failure.
+- The first-boot report's unit is rebuilt as two units with state on disk,
+  for every installation.
 - The content pin lives in custody's snapshot, not in the operation's spec,
   so the site reads the sealed reference from a second place.
 - The coordinator holds a digest key, and losing it breaks every pin.
@@ -1601,94 +1887,144 @@ Recommended follow-up, in its own change:
 
 ## Open design questions
 
-None. Each question raised during review is recorded under
+One, raised by this revision. The rest are recorded under
 [Decisions](#decisions).
+
+1. **Should a configuration that reboots part way through cloud-init be
+   able to succeed?** `package_reboot_if_required` and a `reboot` in a
+   script restart the server before cloud-init ends. The design reports
+   that as `interrupted` and ends the installation `BootstrapUnconfirmed`,
+   because what cloud-init recorded before the reboot may be lost and Fleet
+   will not report `done` for a run it did not see whole. The server is
+   installed and running either way.
+   - **The other choice.** Add up counts across boots, which needs the
+     unit to save cloud-init's partial status as it is stopped, and still
+     misses a module that was running at that moment.
+   - **Recommendation: keep `BootstrapUnconfirmed`** for the first version
+     and say so to users. A reboot as the last step, with `power_state`, is
+     supported and succeeds.
 
 ## Implementation plan
 
-Each step is one reviewable change. Steps 1 to 6 ship dark: the worker and
-custody keep refusing until step 7. Step 9 is the target behaviour and may
-follow the first version.
+Each step is one reviewable change. What each does to installations that
+name no Secret:
 
-1. **Contract.** The `bootstrap` config field, the installer status field,
-   limits and redaction, as types and validators only, with the contract
-   document. *Staging:* none; unit tests.
-2. **Installer.** Digest check, cloud-init check, `0600` seed, datasource
-   file, read back, new codes, `local-hostname`. *Staging:* the simulated
-   `https-install` acceptance with a synthetic config, plus negatives for
-   each new code.
-3. **First-boot unit: scrub.** Detect the end of cloud-init's final stage,
-   scrub, then remove the token. The first-boot report is unchanged.
-   *Staging:* the simulated acceptance; the user-data and cloud-init's
-   copies are gone from the disk, and a reboot runs nothing again.
-4. **Boot endpoint.** Accept and serve the larger config and recompute the
+- **Changes every installation:** steps 2 and 4.
+- **Changes the installer's digest,** so every request must name the new
+  build, as with any installer change: steps 2, 3 and 4.
+- **Gated,** with no effect until an installation names a Secret and the
+  environment carries payloads: steps 1, 3, 5, 6, 7 and 11.
+
+Nothing is admitted with a Secret until step 9 turns the setting on. Step
+11 is the target behaviour and may follow the first version.
+
+1. **Contract.** `InstallConfig.hostname` and `InstallConfig.bootstrap`, the
+   installer status field, limits and redaction, as types and validators
+   only, with the contract document. *Staging:* none; unit tests.
+2. **Hostname and datasource file, for every installation.** The worker
+   derives the hostname from the Device's name and sends it; the installer
+   writes `local-hostname`, the `99-fleet-datasource.cfg` file and the
+   `0600` seed. *Staging:* the simulated acceptance, then one hardware
+   install with no Secret: the hostname is the Device's name, and the
+   first-boot report still arrives.
+3. **Installer: bootstrap data.** Digest check, cloud-init check, read back,
+   new codes, and removal of the user-data on every failure after the seed
+   is written. A test fails each step after the seed and asserts the seed
+   holds no user-data. *Staging:* the simulated acceptance with a synthetic
+   config, plus negatives for each new code.
+4. **First-boot units, for every installation.** Split the unit in two, keep
+   `report.json` until the work is done, add the state file and the time
+   limit across reboots. With user-data: detect the end of cloud-init,
+   disable cloud-init, scrub. This changes the first-boot report's unit, so
+   an installation with no Secret is tested again. *Staging:* the simulated
+   acceptance; an install with no Secret still reports; with one, the
+   user-data and cloud-init's copies are gone, a reboot runs nothing, and a
+   reboot in the middle of the run scrubs on the next boot.
+5. **Boot endpoint.** Accept and serve the larger config and recompute the
    digest. *Staging:* deploy the endpoint; an install with no Secret still
    succeeds.
-5. **Site worker.** Accept `bootstrapSecretRef`, read the sealed reference
-   from the snapshot, attach the payload at the open, gate the disk boot on
-   the installer's digest, return evidence with `bootstrap.result: unknown`,
-   declare the new reasons. *Staging:* the simulated acceptance end to end
-   with a fixture payload.
 6. **Custody, webhook, roles and the sealed store.** The spec field with its
-   optional digest; the access review in the creator webhook; the Fleet
-   Secret type's reader; the digest key and its ID; resolution at admission;
-   the snapshot fields and `status.resolvedBootstrap`; the sealed copy; the
-   sweep rule; optional `allocationName`; the evidence proof. The
-   coordinator's two new permissions, the staff installation role, and the
-   role test and custody document rewritten for the new Secret rule. Tests
-   cover each refusal, a requester with and without Secret read, access held
-   only through a group, an edit between the read and the custody write, a
-   failed custody write followed by an edit, and a delete after admission.
+   optional digest. The creator webhook's reviewer, with `Authorize` taking
+   a version and a namespace, and the project-wide review. The Fleet Secret
+   type's reader. The digest key, read from a mounted file, and the mount in
+   the Deployment that runs the coordinator (`cmd/fleet-manager`).
+   Resolution at admission, the snapshot fields and
+   `status.resolvedBootstrap`. The sealed copy, the sweep rules and optional
+   `allocationName`. The proof in `proveInstallation`. The coordinator's new
+   permissions, the staff installation role, and the role test and custody
+   document rewritten for the new Secret rule. Tests cover each refusal, a
+   requester with project-wide Secret read, one with read on a single
+   Secret only, one with none, access held only through a group, a Secret
+   deleted and created again under the same name, an edit between the read
+   and the custody write, a failed custody write followed by an edit, a
+   delete after admission, and the sweep of a copy with no allocation.
    *Staging:* an installation by name shows `resolvedBootstrap` and is
-   refused `BootstrapUnsupported`; a requester without Secret read is
-   rejected at create; a wrong type, a missing Secret and a wrong pin are
-   each refused with their message; no `SealedPayload` remains after any of
-   them.
-7. **Rollout: review, groups, then carry payloads to the hardware cell.** In
-   the deploying environment's repository, not this one. A person reviews
-   the Secrets and Secret readers in the staging provider project, and
-   confirms it holds no Secret other than install Secrets. Then create the two
-   groups, each with its one first member, and check in their bindings.
-   Production gets the same steps before its first installation by name.
-   Then bind the coordinator's permission, provision the digest key, and
-   replace `fixtureSeeds` with a hub and cell setting, on in staging only.
-   *Staging:* a synthetic Secret's content reaches the site; the payload
-   objects are gone once the installation ends.
-8. **Hardware validation in the Dallas staging lab,** on the two MSI
-   CX171-S4056 servers with the Debian 12 generic image:
-   - Positive, by name only: a user, a key, a package, a file and a
-     `runcmd`; SSH in with the key; the hostname is the Device's name; the
-     status shows the resolved digest.
-   - `hostname` in user-data overrides the Device's name.
-   - One Secret on both servers, with a Jinja hostname line.
-   - After the first boot, the user-data is in none of the scrubbed places,
-     including the rendered template. Reboot twice: nothing runs again, the
-     SSH host keys and hostname are unchanged, cloud-init reports no error.
-   - A `network:` section in user-data changes nothing.
-   - Edit the Secret, install again, and see a new digest on the new
-     installation and the old one unchanged on the first.
-   - Edit the Secret while an installation is in flight: the server gets
-     the content its status names.
-   - Pin the first installation's digest after the edit:
-     `BootstrapDigestMismatch`, nothing sent.
-   - Delete the Secret after admission: the install completes.
-   - `bootcmd` that takes the boot NIC down: no first-boot report.
-   - Each item under
-     [cloud-init behaviour this design relies on](#cloud-init-behaviour-this-design-relies-on).
-   The outcome decides whether step 9 is in the first version.
-9. **cloud-init result reporting and warnings (target).** The result route,
-   with warning counts, and its record in the window status; the
-   coordinator's `CloudInitWarning` events and its event permission; the unit's ordering before `cloud-config.service`,
-   bounded first attempt and result post with `scrubbed`; the worker's wait
-   and the `BootstrapFailed` and `BootstrapUnconfirmed` outcomes; custody's
-   proof that the result is `done`. *Staging, on hardware:* invalid YAML,
-   and record what cloud-init reports; `runcmd` that exits non-zero ends
-   `BootstrapFailed`; a deprecated key and an unparseable cloud-config each
-   end `Succeeded` with a warning count and one event, and the event and
-   status hold no text from the user-data; `power_state` power off ends
-   `BootstrapUnconfirmed` with `firstBoot`; a run that powers off in `runcmd` still yields a
-   first-boot report.
-10. **Documents.** Update the HTTPS install operations guide, the install
+   refused `BootstrapUnsupported`, because no site carries payloads yet; a
+   requester without project-wide Secret read is rejected at create; a
+   wrong type, a missing Secret and a wrong pin are each refused with their
+   message; no `SealedPayload` remains after any of them.
+7. **Site worker.** Depends on step 6 for the spec field and the snapshot.
+   Accept `bootstrapSecretRef`, read the sealed reference from the snapshot,
+   attach the payload at the open, gate the disk boot on the installer's
+   digest, return evidence with `bootstrap.result: unknown`, declare the new
+   reasons. *Staging:* the simulated acceptance end to end with a fixture
+   payload.
+8. **A setting that carries payloads.** Code in this repository: replace
+   `fixtureSeeds` on the hub, the cell and the site worker with a
+   configured setting, off by default. *Staging:* with it off, nothing
+   changes.
+9. **Rollout, in the deploying environment's repository.** A person reviews
+   the Secrets and the project-wide Secret readers in the staging provider
+   project, and confirms it holds no Secret other than install Secrets.
+   Then create the two groups, each with its one first member, and check in
+   their bindings. Bind the coordinator's permissions, provision the digest
+   key, and turn the setting on in staging only. Production gets the same
+   steps before its first installation by name. *Staging:* a synthetic
+   Secret's content reaches the site; the payload objects are gone once the
+   installation ends.
+10. **Hardware validation in the Dallas staging lab,** on the two MSI
+    CX171-S4056 servers with the Debian 12 generic image:
+    - First: the cloud-init version on the pinned image, what its
+      `status.json` and `result.json` hold, and the files under
+      `/etc/cloud/cloud.cfg.d`.
+    - Positive, by name only: a user, a key, a package, a file and a
+      `runcmd`; SSH in with the key; the hostname is the Device's name; the
+      status shows the resolved digest.
+    - `hostname` in user-data overrides the Device's name, and survives two
+      reboots.
+    - One Secret on both servers, with a Jinja hostname line.
+    - After the first boot, the user-data is in none of the scrubbed places,
+      including the rendered template. Reboot twice: cloud-init does not
+      run, the boot NIC comes up, the SSH host keys and hostname are
+      unchanged.
+    - A `network:` section in user-data changes nothing.
+    - Edit the Secret, install again, and see a new digest on the new
+      installation and the old one unchanged on the first.
+    - Edit the Secret while an installation is in flight: the server gets
+      the content its status names.
+    - Pin the first installation's digest after the edit:
+      `BootstrapDigestMismatch`, nothing sent.
+    - Delete the Secret after admission: the install completes.
+    - `bootcmd` that takes the boot NIC down: no first-boot report.
+    - Each item under
+      [cloud-init behaviour this design relies on](#cloud-init-behaviour-this-design-relies-on).
+    The outcome decides whether step 11 is in the first version.
+11. **cloud-init result reporting and warnings (target).** The result route,
+    with boot IDs and warning counts, and its record in the window status;
+    the coordinator's `CloudInitWarning` events and its event permission;
+    the result unit's post; the worker's wait and the `BootstrapFailed` and
+    `BootstrapUnconfirmed` outcomes; custody's proof that the result is
+    `done`. *Staging, on hardware:* invalid YAML, and record what cloud-init
+    reports; `runcmd` that exits non-zero ends `BootstrapFailed`; a
+    deprecated key and an unparseable cloud-config each end `Succeeded` with
+    a warning count and one event, and the event and status hold no text
+    from the user-data; `power_state` reboot ends `Succeeded`;
+    `power_state` power off ends on the result if the last post got out and
+    `BootstrapUnconfirmed` with `firstBoot` if not;
+    `package_reboot_if_required` ends `BootstrapUnconfirmed` with the
+    user-data scrubbed; a run that powers off in `runcmd` still yields a
+    first-boot report.
+12. **Documents.** Update the HTTPS install operations guide, the install
     contract and the images and bootstrap status page.
 
 Follow-ups after the first version:
@@ -1697,6 +2033,8 @@ Follow-ups after the first version:
   `MachineAllocationPayload` on the provider project, the hub and the cell.
 - Moving the customer path onto the Fleet contract.
 - Resolving `spec.image.digest` at admission.
+- A resolve-only request, so a digest can be had for a configuration that
+  has not been installed.
 - Split the groups: once a second person joins either group in production,
   remove the shared member from one of them, so the separation between
   writing a config and installing it takes effect.
