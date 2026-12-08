@@ -19,11 +19,24 @@ lost() {
 }
 
 resolvers() {
-  : > "$resolv.new"
+  : > "$resolv.new" || return 1
   for server in $dns; do
-    echo "nameserver $server" >> "$resolv.new"
+    echo "nameserver $server" >> "$resolv.new" || return 1
   done
   $bb mv -f "$resolv.new" "$resolv"
+}
+
+# setup applies the lease. The address is recorded only once the address,
+# the default route and the resolvers are all in place, so a failed first
+# setup is tried again at the next bound or renew.
+setup() {
+  $bb ip -4 addr flush dev "$interface" || return 1
+  $bb ip -4 addr add "$ip/${mask:-24}" dev "$interface" || return 1
+  for router in $router; do
+    $bb ip -4 route replace default via "$router" dev "$interface" || return 1
+    break
+  done
+  resolvers
 }
 
 case "$1" in
@@ -44,16 +57,11 @@ case "$1" in
       elif [ -n "$dns" ]; then
         resolvers
       fi
-    else
-      $bb ip -4 addr flush dev "$interface"
-      $bb ip -4 addr add "$ip/${mask:-24}" dev "$interface"
-      for router in $router; do
-        $bb ip -4 route replace default via "$router" dev "$interface"
-        break
-      done
-      resolvers
+    elif setup; then
       $bb mkdir -p "$state"
       echo "$ip/${mask:-24}" > "$state/address"
+    else
+      echo "fleet-dhcp: applying the lease $ip/${mask:-24} on $interface failed; the next renewal tries again"
     fi
     ;;
 esac
