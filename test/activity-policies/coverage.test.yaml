@@ -667,6 +667,172 @@ tests:
           generation: 2
         spec: {"displayName": "srv2.rk01.dfw3"}
     exp_no_match: true
+  - name: "Device released by the importer"
+    policy: "fleet.datumapis.com-device"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devices/srv2-rk01-dfw3?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devices"
+        namespace: "default"
+        name: "srv2-rk01-dfw3"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Device"
+        metadata: {"name": "srv2-rk01-dfw3", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Device"
+        metadata: {"name": "srv2-rk01-dfw3", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "srv2.rk01.dfw3"}
+    exp_policy: "fleet.datumapis.com-device"
+    exp_rule: "release"
+    exp_summary: "netbox-provider released its fields on device srv2.rk01.dfw3"
+  - name: "Device released by the importer, as a dry run"
+    policy: "fleet.datumapis.com-device"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devices/srv2-rk01-dfw3?fieldManager=netbox-provider&force=false&dryRun=All"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devices"
+        namespace: "default"
+        name: "srv2-rk01-dfw3"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Device"
+        metadata: {"name": "srv2-rk01-dfw3", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Device"
+        metadata: {"name": "srv2-rk01-dfw3", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "srv2.rk01.dfw3"}
+    exp_no_match: true
+  - name: "Device released by the importer, refused"
+    policy: "fleet.datumapis.com-device"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devices/srv2-rk01-dfw3?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devices"
+        namespace: "default"
+        name: "srv2-rk01-dfw3"
+      responseStatus: {"code": 422}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Device"
+        metadata: {"name": "srv2-rk01-dfw3", "namespace": "default"}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Device released by the importer, sent to status"
+    policy: "fleet.datumapis.com-device"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devices/srv2-rk01-dfw3/status?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devices"
+        namespace: "default"
+        name: "srv2-rk01-dfw3"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Device"
+        metadata: {"name": "srv2-rk01-dfw3", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Device"
+        metadata: {"name": "srv2-rk01-dfw3", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "srv2.rk01.dfw3"}
+    exp_no_match: true
+  - name: "Device released by the importer, no labels left"
+    policy: "fleet.datumapis.com-device"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devices/srv2-rk01-dfw3?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devices"
+        namespace: "default"
+        name: "srv2-rk01-dfw3"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Device"
+        metadata: {"name": "srv2-rk01-dfw3", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_policy: "fleet.datumapis.com-device"
+    exp_rule: "release"
+    exp_summary: "netbox-provider released its fields on device srv2-rk01-dfw3"
+  - name: "Device released by the importer, no labels left, as a dry run"
+    policy: "fleet.datumapis.com-device"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devices/srv2-rk01-dfw3?fieldManager=netbox-provider&force=false&dryRun=All"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devices"
+        namespace: "default"
+        name: "srv2-rk01-dfw3"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Device"
+        metadata: {"name": "srv2-rk01-dfw3", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_no_match: true
+  - name: "Device released by the importer, no labels left, refused"
+    policy: "fleet.datumapis.com-device"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devices/srv2-rk01-dfw3?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devices"
+        namespace: "default"
+        name: "srv2-rk01-dfw3"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Device released by the importer, no labels left, sent to status"
+    policy: "fleet.datumapis.com-device"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devices/srv2-rk01-dfw3/status?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devices"
+        namespace: "default"
+        name: "srv2-rk01-dfw3"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Device"
+        metadata: {"name": "srv2-rk01-dfw3", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_no_match: true
   - name: "Device refused importer write, metadata level"
     policy: "fleet.datumapis.com-device"
     audit:
@@ -2538,6 +2704,172 @@ tests:
           annotations: {"netbox.miloapis.com/observed-at": "2026-12-08T00:00:00Z"}
           generation: 2
         spec: {"displayName": "rk01 U12"}
+    exp_no_match: true
+  - name: "DeviceClaim released by the importer"
+    policy: "fleet.datumapis.com-deviceclaim"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/deviceclaims/nb-slot-12?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "deviceclaims"
+        namespace: "default"
+        name: "nb-slot-12"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceClaim"
+        metadata: {"name": "nb-slot-12", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceClaim"
+        metadata: {"name": "nb-slot-12", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "rk01 U12"}
+    exp_policy: "fleet.datumapis.com-deviceclaim"
+    exp_rule: "release"
+    exp_summary: "netbox-provider released its fields on planned slot rk01 U12"
+  - name: "DeviceClaim released by the importer, as a dry run"
+    policy: "fleet.datumapis.com-deviceclaim"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/deviceclaims/nb-slot-12?fieldManager=netbox-provider&force=false&dryRun=All"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "deviceclaims"
+        namespace: "default"
+        name: "nb-slot-12"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceClaim"
+        metadata: {"name": "nb-slot-12", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceClaim"
+        metadata: {"name": "nb-slot-12", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "rk01 U12"}
+    exp_no_match: true
+  - name: "DeviceClaim released by the importer, refused"
+    policy: "fleet.datumapis.com-deviceclaim"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/deviceclaims/nb-slot-12?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "deviceclaims"
+        namespace: "default"
+        name: "nb-slot-12"
+      responseStatus: {"code": 422}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceClaim"
+        metadata: {"name": "nb-slot-12", "namespace": "default"}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceClaim released by the importer, sent to status"
+    policy: "fleet.datumapis.com-deviceclaim"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/deviceclaims/nb-slot-12/status?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "deviceclaims"
+        namespace: "default"
+        name: "nb-slot-12"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceClaim"
+        metadata: {"name": "nb-slot-12", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceClaim"
+        metadata: {"name": "nb-slot-12", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "rk01 U12"}
+    exp_no_match: true
+  - name: "DeviceClaim released by the importer, no labels left"
+    policy: "fleet.datumapis.com-deviceclaim"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/deviceclaims/nb-slot-12?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "deviceclaims"
+        namespace: "default"
+        name: "nb-slot-12"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceClaim"
+        metadata: {"name": "nb-slot-12", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_policy: "fleet.datumapis.com-deviceclaim"
+    exp_rule: "release"
+    exp_summary: "netbox-provider released its fields on planned slot nb-slot-12"
+  - name: "DeviceClaim released by the importer, no labels left, as a dry run"
+    policy: "fleet.datumapis.com-deviceclaim"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/deviceclaims/nb-slot-12?fieldManager=netbox-provider&force=false&dryRun=All"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "deviceclaims"
+        namespace: "default"
+        name: "nb-slot-12"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceClaim"
+        metadata: {"name": "nb-slot-12", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_no_match: true
+  - name: "DeviceClaim released by the importer, no labels left, refused"
+    policy: "fleet.datumapis.com-deviceclaim"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/deviceclaims/nb-slot-12?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "deviceclaims"
+        namespace: "default"
+        name: "nb-slot-12"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceClaim released by the importer, no labels left, sent to status"
+    policy: "fleet.datumapis.com-deviceclaim"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/deviceclaims/nb-slot-12/status?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "deviceclaims"
+        namespace: "default"
+        name: "nb-slot-12"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceClaim"
+        metadata: {"name": "nb-slot-12", "namespace": "default", "generation": 1}
+        spec: {}
     exp_no_match: true
   - name: "DeviceClaim refused importer write, metadata level"
     policy: "fleet.datumapis.com-deviceclaim"
@@ -4427,6 +4759,172 @@ tests:
           generation: 2
         spec: {"displayName": "Dallas"}
     exp_no_match: true
+  - name: "Site released by the importer"
+    policy: "fleet.datumapis.com-site"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/sites/dfw?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "sites"
+        namespace: "default"
+        name: "dfw"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Site"
+        metadata: {"name": "dfw", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Site"
+        metadata: {"name": "dfw", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "Dallas"}
+    exp_policy: "fleet.datumapis.com-site"
+    exp_rule: "release"
+    exp_summary: "netbox-provider released its fields on site Dallas"
+  - name: "Site released by the importer, as a dry run"
+    policy: "fleet.datumapis.com-site"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/sites/dfw?fieldManager=netbox-provider&force=false&dryRun=All"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "sites"
+        namespace: "default"
+        name: "dfw"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Site"
+        metadata: {"name": "dfw", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Site"
+        metadata: {"name": "dfw", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "Dallas"}
+    exp_no_match: true
+  - name: "Site released by the importer, refused"
+    policy: "fleet.datumapis.com-site"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/sites/dfw?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "sites"
+        namespace: "default"
+        name: "dfw"
+      responseStatus: {"code": 422}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Site"
+        metadata: {"name": "dfw", "namespace": "default"}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Site released by the importer, sent to status"
+    policy: "fleet.datumapis.com-site"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/sites/dfw/status?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "sites"
+        namespace: "default"
+        name: "dfw"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Site"
+        metadata: {"name": "dfw", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Site"
+        metadata: {"name": "dfw", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "Dallas"}
+    exp_no_match: true
+  - name: "Site released by the importer, no labels left"
+    policy: "fleet.datumapis.com-site"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/sites/dfw?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "sites"
+        namespace: "default"
+        name: "dfw"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Site"
+        metadata: {"name": "dfw", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_policy: "fleet.datumapis.com-site"
+    exp_rule: "release"
+    exp_summary: "netbox-provider released its fields on site dfw"
+  - name: "Site released by the importer, no labels left, as a dry run"
+    policy: "fleet.datumapis.com-site"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/sites/dfw?fieldManager=netbox-provider&force=false&dryRun=All"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "sites"
+        namespace: "default"
+        name: "dfw"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Site"
+        metadata: {"name": "dfw", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_no_match: true
+  - name: "Site released by the importer, no labels left, refused"
+    policy: "fleet.datumapis.com-site"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/sites/dfw?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "sites"
+        namespace: "default"
+        name: "dfw"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Site released by the importer, no labels left, sent to status"
+    policy: "fleet.datumapis.com-site"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/sites/dfw/status?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "sites"
+        namespace: "default"
+        name: "dfw"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Site"
+        metadata: {"name": "dfw", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_no_match: true
   - name: "Site refused importer write, metadata level"
     policy: "fleet.datumapis.com-site"
     audit:
@@ -6286,6 +6784,172 @@ tests:
           annotations: {"netbox.miloapis.com/observed-at": "2026-12-08T00:00:00Z"}
           generation: 2
         spec: {"displayName": "DFW3"}
+    exp_no_match: true
+  - name: "Facility released by the importer"
+    policy: "fleet.datumapis.com-facility"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/facilities/dfw3?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "facilities"
+        namespace: "default"
+        name: "dfw3"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Facility"
+        metadata: {"name": "dfw3", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Facility"
+        metadata: {"name": "dfw3", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "DFW3"}
+    exp_policy: "fleet.datumapis.com-facility"
+    exp_rule: "release"
+    exp_summary: "netbox-provider released its fields on facility DFW3"
+  - name: "Facility released by the importer, as a dry run"
+    policy: "fleet.datumapis.com-facility"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/facilities/dfw3?fieldManager=netbox-provider&force=false&dryRun=All"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "facilities"
+        namespace: "default"
+        name: "dfw3"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Facility"
+        metadata: {"name": "dfw3", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Facility"
+        metadata: {"name": "dfw3", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "DFW3"}
+    exp_no_match: true
+  - name: "Facility released by the importer, refused"
+    policy: "fleet.datumapis.com-facility"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/facilities/dfw3?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "facilities"
+        namespace: "default"
+        name: "dfw3"
+      responseStatus: {"code": 422}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Facility"
+        metadata: {"name": "dfw3", "namespace": "default"}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Facility released by the importer, sent to status"
+    policy: "fleet.datumapis.com-facility"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/facilities/dfw3/status?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "facilities"
+        namespace: "default"
+        name: "dfw3"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Facility"
+        metadata: {"name": "dfw3", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Facility"
+        metadata: {"name": "dfw3", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "DFW3"}
+    exp_no_match: true
+  - name: "Facility released by the importer, no labels left"
+    policy: "fleet.datumapis.com-facility"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/facilities/dfw3?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "facilities"
+        namespace: "default"
+        name: "dfw3"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Facility"
+        metadata: {"name": "dfw3", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_policy: "fleet.datumapis.com-facility"
+    exp_rule: "release"
+    exp_summary: "netbox-provider released its fields on facility dfw3"
+  - name: "Facility released by the importer, no labels left, as a dry run"
+    policy: "fleet.datumapis.com-facility"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/facilities/dfw3?fieldManager=netbox-provider&force=false&dryRun=All"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "facilities"
+        namespace: "default"
+        name: "dfw3"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Facility"
+        metadata: {"name": "dfw3", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_no_match: true
+  - name: "Facility released by the importer, no labels left, refused"
+    policy: "fleet.datumapis.com-facility"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/facilities/dfw3?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "facilities"
+        namespace: "default"
+        name: "dfw3"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Facility released by the importer, no labels left, sent to status"
+    policy: "fleet.datumapis.com-facility"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/facilities/dfw3/status?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "facilities"
+        namespace: "default"
+        name: "dfw3"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Facility"
+        metadata: {"name": "dfw3", "namespace": "default", "generation": 1}
+        spec: {}
     exp_no_match: true
   - name: "Facility refused importer write, metadata level"
     policy: "fleet.datumapis.com-facility"
@@ -8175,6 +8839,172 @@ tests:
           generation: 2
         spec: {"displayName": "rk01"}
     exp_no_match: true
+  - name: "Rack released by the importer"
+    policy: "fleet.datumapis.com-rack"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/racks/rk01-dfw3?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "racks"
+        namespace: "default"
+        name: "rk01-dfw3"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Rack"
+        metadata: {"name": "rk01-dfw3", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Rack"
+        metadata: {"name": "rk01-dfw3", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "rk01"}
+    exp_policy: "fleet.datumapis.com-rack"
+    exp_rule: "release"
+    exp_summary: "netbox-provider released its fields on rack rk01"
+  - name: "Rack released by the importer, as a dry run"
+    policy: "fleet.datumapis.com-rack"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/racks/rk01-dfw3?fieldManager=netbox-provider&force=false&dryRun=All"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "racks"
+        namespace: "default"
+        name: "rk01-dfw3"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Rack"
+        metadata: {"name": "rk01-dfw3", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Rack"
+        metadata: {"name": "rk01-dfw3", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "rk01"}
+    exp_no_match: true
+  - name: "Rack released by the importer, refused"
+    policy: "fleet.datumapis.com-rack"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/racks/rk01-dfw3?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "racks"
+        namespace: "default"
+        name: "rk01-dfw3"
+      responseStatus: {"code": 422}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Rack"
+        metadata: {"name": "rk01-dfw3", "namespace": "default"}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Rack released by the importer, sent to status"
+    policy: "fleet.datumapis.com-rack"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/racks/rk01-dfw3/status?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "racks"
+        namespace: "default"
+        name: "rk01-dfw3"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Rack"
+        metadata: {"name": "rk01-dfw3", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Rack"
+        metadata: {"name": "rk01-dfw3", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "rk01"}
+    exp_no_match: true
+  - name: "Rack released by the importer, no labels left"
+    policy: "fleet.datumapis.com-rack"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/racks/rk01-dfw3?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "racks"
+        namespace: "default"
+        name: "rk01-dfw3"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Rack"
+        metadata: {"name": "rk01-dfw3", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_policy: "fleet.datumapis.com-rack"
+    exp_rule: "release"
+    exp_summary: "netbox-provider released its fields on rack rk01-dfw3"
+  - name: "Rack released by the importer, no labels left, as a dry run"
+    policy: "fleet.datumapis.com-rack"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/racks/rk01-dfw3?fieldManager=netbox-provider&force=false&dryRun=All"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "racks"
+        namespace: "default"
+        name: "rk01-dfw3"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Rack"
+        metadata: {"name": "rk01-dfw3", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_no_match: true
+  - name: "Rack released by the importer, no labels left, refused"
+    policy: "fleet.datumapis.com-rack"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/racks/rk01-dfw3?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "racks"
+        namespace: "default"
+        name: "rk01-dfw3"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Rack released by the importer, no labels left, sent to status"
+    policy: "fleet.datumapis.com-rack"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/racks/rk01-dfw3/status?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "racks"
+        namespace: "default"
+        name: "rk01-dfw3"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Rack"
+        metadata: {"name": "rk01-dfw3", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_no_match: true
   - name: "Rack refused importer write, metadata level"
     policy: "fleet.datumapis.com-rack"
     audit:
@@ -10034,6 +10864,172 @@ tests:
           annotations: {"netbox.miloapis.com/observed-at": "2026-12-08T00:00:00Z"}
           generation: 2
         spec: {"displayName": "Panel A"}
+    exp_no_match: true
+  - name: "PowerPanel released by the importer"
+    policy: "fleet.datumapis.com-powerpanel"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/powerpanels/pp-a-dfw3?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "powerpanels"
+        namespace: "default"
+        name: "pp-a-dfw3"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "PowerPanel"
+        metadata: {"name": "pp-a-dfw3", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "PowerPanel"
+        metadata: {"name": "pp-a-dfw3", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "Panel A"}
+    exp_policy: "fleet.datumapis.com-powerpanel"
+    exp_rule: "release"
+    exp_summary: "netbox-provider released its fields on power panel Panel A"
+  - name: "PowerPanel released by the importer, as a dry run"
+    policy: "fleet.datumapis.com-powerpanel"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/powerpanels/pp-a-dfw3?fieldManager=netbox-provider&force=false&dryRun=All"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "powerpanels"
+        namespace: "default"
+        name: "pp-a-dfw3"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "PowerPanel"
+        metadata: {"name": "pp-a-dfw3", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "PowerPanel"
+        metadata: {"name": "pp-a-dfw3", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "Panel A"}
+    exp_no_match: true
+  - name: "PowerPanel released by the importer, refused"
+    policy: "fleet.datumapis.com-powerpanel"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/powerpanels/pp-a-dfw3?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "powerpanels"
+        namespace: "default"
+        name: "pp-a-dfw3"
+      responseStatus: {"code": 422}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "PowerPanel"
+        metadata: {"name": "pp-a-dfw3", "namespace": "default"}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "PowerPanel released by the importer, sent to status"
+    policy: "fleet.datumapis.com-powerpanel"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/powerpanels/pp-a-dfw3/status?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "powerpanels"
+        namespace: "default"
+        name: "pp-a-dfw3"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "PowerPanel"
+        metadata: {"name": "pp-a-dfw3", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "PowerPanel"
+        metadata: {"name": "pp-a-dfw3", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "Panel A"}
+    exp_no_match: true
+  - name: "PowerPanel released by the importer, no labels left"
+    policy: "fleet.datumapis.com-powerpanel"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/powerpanels/pp-a-dfw3?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "powerpanels"
+        namespace: "default"
+        name: "pp-a-dfw3"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "PowerPanel"
+        metadata: {"name": "pp-a-dfw3", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_policy: "fleet.datumapis.com-powerpanel"
+    exp_rule: "release"
+    exp_summary: "netbox-provider released its fields on power panel pp-a-dfw3"
+  - name: "PowerPanel released by the importer, no labels left, as a dry run"
+    policy: "fleet.datumapis.com-powerpanel"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/powerpanels/pp-a-dfw3?fieldManager=netbox-provider&force=false&dryRun=All"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "powerpanels"
+        namespace: "default"
+        name: "pp-a-dfw3"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "PowerPanel"
+        metadata: {"name": "pp-a-dfw3", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_no_match: true
+  - name: "PowerPanel released by the importer, no labels left, refused"
+    policy: "fleet.datumapis.com-powerpanel"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/powerpanels/pp-a-dfw3?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "powerpanels"
+        namespace: "default"
+        name: "pp-a-dfw3"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "PowerPanel released by the importer, no labels left, sent to status"
+    policy: "fleet.datumapis.com-powerpanel"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/powerpanels/pp-a-dfw3/status?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "powerpanels"
+        namespace: "default"
+        name: "pp-a-dfw3"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "PowerPanel"
+        metadata: {"name": "pp-a-dfw3", "namespace": "default", "generation": 1}
+        spec: {}
     exp_no_match: true
   - name: "PowerPanel refused importer write, metadata level"
     policy: "fleet.datumapis.com-powerpanel"
@@ -11923,6 +12919,172 @@ tests:
           generation: 2
         spec: {"displayName": "Feed A1"}
     exp_no_match: true
+  - name: "PowerFeed released by the importer"
+    policy: "fleet.datumapis.com-powerfeed"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/powerfeeds/pf-a1-dfw3?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "powerfeeds"
+        namespace: "default"
+        name: "pf-a1-dfw3"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "PowerFeed"
+        metadata: {"name": "pf-a1-dfw3", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "PowerFeed"
+        metadata: {"name": "pf-a1-dfw3", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "Feed A1"}
+    exp_policy: "fleet.datumapis.com-powerfeed"
+    exp_rule: "release"
+    exp_summary: "netbox-provider released its fields on power feed Feed A1"
+  - name: "PowerFeed released by the importer, as a dry run"
+    policy: "fleet.datumapis.com-powerfeed"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/powerfeeds/pf-a1-dfw3?fieldManager=netbox-provider&force=false&dryRun=All"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "powerfeeds"
+        namespace: "default"
+        name: "pf-a1-dfw3"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "PowerFeed"
+        metadata: {"name": "pf-a1-dfw3", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "PowerFeed"
+        metadata: {"name": "pf-a1-dfw3", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "Feed A1"}
+    exp_no_match: true
+  - name: "PowerFeed released by the importer, refused"
+    policy: "fleet.datumapis.com-powerfeed"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/powerfeeds/pf-a1-dfw3?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "powerfeeds"
+        namespace: "default"
+        name: "pf-a1-dfw3"
+      responseStatus: {"code": 422}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "PowerFeed"
+        metadata: {"name": "pf-a1-dfw3", "namespace": "default"}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "PowerFeed released by the importer, sent to status"
+    policy: "fleet.datumapis.com-powerfeed"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/powerfeeds/pf-a1-dfw3/status?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "powerfeeds"
+        namespace: "default"
+        name: "pf-a1-dfw3"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "PowerFeed"
+        metadata: {"name": "pf-a1-dfw3", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "PowerFeed"
+        metadata: {"name": "pf-a1-dfw3", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "Feed A1"}
+    exp_no_match: true
+  - name: "PowerFeed released by the importer, no labels left"
+    policy: "fleet.datumapis.com-powerfeed"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/powerfeeds/pf-a1-dfw3?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "powerfeeds"
+        namespace: "default"
+        name: "pf-a1-dfw3"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "PowerFeed"
+        metadata: {"name": "pf-a1-dfw3", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_policy: "fleet.datumapis.com-powerfeed"
+    exp_rule: "release"
+    exp_summary: "netbox-provider released its fields on power feed pf-a1-dfw3"
+  - name: "PowerFeed released by the importer, no labels left, as a dry run"
+    policy: "fleet.datumapis.com-powerfeed"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/powerfeeds/pf-a1-dfw3?fieldManager=netbox-provider&force=false&dryRun=All"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "powerfeeds"
+        namespace: "default"
+        name: "pf-a1-dfw3"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "PowerFeed"
+        metadata: {"name": "pf-a1-dfw3", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_no_match: true
+  - name: "PowerFeed released by the importer, no labels left, refused"
+    policy: "fleet.datumapis.com-powerfeed"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/powerfeeds/pf-a1-dfw3?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "powerfeeds"
+        namespace: "default"
+        name: "pf-a1-dfw3"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "PowerFeed released by the importer, no labels left, sent to status"
+    policy: "fleet.datumapis.com-powerfeed"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/powerfeeds/pf-a1-dfw3/status?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "powerfeeds"
+        namespace: "default"
+        name: "pf-a1-dfw3"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "PowerFeed"
+        metadata: {"name": "pf-a1-dfw3", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_no_match: true
   - name: "PowerFeed refused importer write, metadata level"
     policy: "fleet.datumapis.com-powerfeed"
     audit:
@@ -13810,6 +14972,172 @@ tests:
           annotations: {"netbox.miloapis.com/observed-at": "2026-12-08T00:00:00Z"}
           generation: 2
         spec: {"displayName": "Dell"}
+    exp_no_match: true
+  - name: "Manufacturer released by the importer"
+    policy: "fleet.datumapis.com-manufacturer"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/manufacturers/dell?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "manufacturers"
+        namespace: "default"
+        name: "dell"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Manufacturer"
+        metadata: {"name": "dell", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Manufacturer"
+        metadata: {"name": "dell", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "Dell"}
+    exp_policy: "fleet.datumapis.com-manufacturer"
+    exp_rule: "release"
+    exp_summary: "netbox-provider released its fields on manufacturer Dell"
+  - name: "Manufacturer released by the importer, as a dry run"
+    policy: "fleet.datumapis.com-manufacturer"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/manufacturers/dell?fieldManager=netbox-provider&force=false&dryRun=All"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "manufacturers"
+        namespace: "default"
+        name: "dell"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Manufacturer"
+        metadata: {"name": "dell", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Manufacturer"
+        metadata: {"name": "dell", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "Dell"}
+    exp_no_match: true
+  - name: "Manufacturer released by the importer, refused"
+    policy: "fleet.datumapis.com-manufacturer"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/manufacturers/dell?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "manufacturers"
+        namespace: "default"
+        name: "dell"
+      responseStatus: {"code": 422}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Manufacturer"
+        metadata: {"name": "dell", "namespace": "default"}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Manufacturer released by the importer, sent to status"
+    policy: "fleet.datumapis.com-manufacturer"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/manufacturers/dell/status?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "manufacturers"
+        namespace: "default"
+        name: "dell"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Manufacturer"
+        metadata: {"name": "dell", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Manufacturer"
+        metadata: {"name": "dell", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "Dell"}
+    exp_no_match: true
+  - name: "Manufacturer released by the importer, no labels left"
+    policy: "fleet.datumapis.com-manufacturer"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/manufacturers/dell?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "manufacturers"
+        namespace: "default"
+        name: "dell"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Manufacturer"
+        metadata: {"name": "dell", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_policy: "fleet.datumapis.com-manufacturer"
+    exp_rule: "release"
+    exp_summary: "netbox-provider released its fields on manufacturer dell"
+  - name: "Manufacturer released by the importer, no labels left, as a dry run"
+    policy: "fleet.datumapis.com-manufacturer"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/manufacturers/dell?fieldManager=netbox-provider&force=false&dryRun=All"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "manufacturers"
+        namespace: "default"
+        name: "dell"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Manufacturer"
+        metadata: {"name": "dell", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_no_match: true
+  - name: "Manufacturer released by the importer, no labels left, refused"
+    policy: "fleet.datumapis.com-manufacturer"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/manufacturers/dell?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "manufacturers"
+        namespace: "default"
+        name: "dell"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Manufacturer released by the importer, no labels left, sent to status"
+    policy: "fleet.datumapis.com-manufacturer"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/manufacturers/dell/status?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "manufacturers"
+        namespace: "default"
+        name: "dell"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Manufacturer"
+        metadata: {"name": "dell", "namespace": "default", "generation": 1}
+        spec: {}
     exp_no_match: true
   - name: "Manufacturer refused importer write, metadata level"
     policy: "fleet.datumapis.com-manufacturer"
@@ -15699,6 +17027,172 @@ tests:
           generation: 2
         spec: {"displayName": "PowerEdge R650"}
     exp_no_match: true
+  - name: "DeviceType released by the importer"
+    policy: "fleet.datumapis.com-devicetype"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicetypes/dell-r650?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicetypes"
+        namespace: "default"
+        name: "dell-r650"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceType"
+        metadata: {"name": "dell-r650", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceType"
+        metadata: {"name": "dell-r650", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "PowerEdge R650"}
+    exp_policy: "fleet.datumapis.com-devicetype"
+    exp_rule: "release"
+    exp_summary: "netbox-provider released its fields on device type PowerEdge R650"
+  - name: "DeviceType released by the importer, as a dry run"
+    policy: "fleet.datumapis.com-devicetype"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicetypes/dell-r650?fieldManager=netbox-provider&force=false&dryRun=All"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicetypes"
+        namespace: "default"
+        name: "dell-r650"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceType"
+        metadata: {"name": "dell-r650", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceType"
+        metadata: {"name": "dell-r650", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "PowerEdge R650"}
+    exp_no_match: true
+  - name: "DeviceType released by the importer, refused"
+    policy: "fleet.datumapis.com-devicetype"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicetypes/dell-r650?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicetypes"
+        namespace: "default"
+        name: "dell-r650"
+      responseStatus: {"code": 422}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceType"
+        metadata: {"name": "dell-r650", "namespace": "default"}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceType released by the importer, sent to status"
+    policy: "fleet.datumapis.com-devicetype"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicetypes/dell-r650/status?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicetypes"
+        namespace: "default"
+        name: "dell-r650"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceType"
+        metadata: {"name": "dell-r650", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceType"
+        metadata: {"name": "dell-r650", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "PowerEdge R650"}
+    exp_no_match: true
+  - name: "DeviceType released by the importer, no labels left"
+    policy: "fleet.datumapis.com-devicetype"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicetypes/dell-r650?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicetypes"
+        namespace: "default"
+        name: "dell-r650"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceType"
+        metadata: {"name": "dell-r650", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_policy: "fleet.datumapis.com-devicetype"
+    exp_rule: "release"
+    exp_summary: "netbox-provider released its fields on device type dell-r650"
+  - name: "DeviceType released by the importer, no labels left, as a dry run"
+    policy: "fleet.datumapis.com-devicetype"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicetypes/dell-r650?fieldManager=netbox-provider&force=false&dryRun=All"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicetypes"
+        namespace: "default"
+        name: "dell-r650"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceType"
+        metadata: {"name": "dell-r650", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_no_match: true
+  - name: "DeviceType released by the importer, no labels left, refused"
+    policy: "fleet.datumapis.com-devicetype"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicetypes/dell-r650?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicetypes"
+        namespace: "default"
+        name: "dell-r650"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceType released by the importer, no labels left, sent to status"
+    policy: "fleet.datumapis.com-devicetype"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicetypes/dell-r650/status?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicetypes"
+        namespace: "default"
+        name: "dell-r650"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceType"
+        metadata: {"name": "dell-r650", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_no_match: true
   - name: "DeviceType refused importer write, metadata level"
     policy: "fleet.datumapis.com-devicetype"
     audit:
@@ -17586,6 +19080,172 @@ tests:
           annotations: {"netbox.miloapis.com/observed-at": "2026-12-08T00:00:00Z"}
           generation: 2
         spec: {"displayName": "srv2 IPMI"}
+    exp_no_match: true
+  - name: "Cable released by the importer"
+    policy: "fleet.datumapis.com-cable"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/cables/c-srv2-ipmi?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "cables"
+        namespace: "default"
+        name: "c-srv2-ipmi"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Cable"
+        metadata: {"name": "c-srv2-ipmi", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Cable"
+        metadata: {"name": "c-srv2-ipmi", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "srv2 IPMI"}
+    exp_policy: "fleet.datumapis.com-cable"
+    exp_rule: "release"
+    exp_summary: "netbox-provider released its fields on cable srv2 IPMI"
+  - name: "Cable released by the importer, as a dry run"
+    policy: "fleet.datumapis.com-cable"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/cables/c-srv2-ipmi?fieldManager=netbox-provider&force=false&dryRun=All"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "cables"
+        namespace: "default"
+        name: "c-srv2-ipmi"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Cable"
+        metadata: {"name": "c-srv2-ipmi", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Cable"
+        metadata: {"name": "c-srv2-ipmi", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "srv2 IPMI"}
+    exp_no_match: true
+  - name: "Cable released by the importer, refused"
+    policy: "fleet.datumapis.com-cable"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/cables/c-srv2-ipmi?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "cables"
+        namespace: "default"
+        name: "c-srv2-ipmi"
+      responseStatus: {"code": 422}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Cable"
+        metadata: {"name": "c-srv2-ipmi", "namespace": "default"}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Cable released by the importer, sent to status"
+    policy: "fleet.datumapis.com-cable"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/cables/c-srv2-ipmi/status?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "cables"
+        namespace: "default"
+        name: "c-srv2-ipmi"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Cable"
+        metadata: {"name": "c-srv2-ipmi", "namespace": "default"}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Cable"
+        metadata: {"name": "c-srv2-ipmi", "namespace": "default", "labels": {"owner": "manual"}, "generation": 4}
+        spec: {"displayName": "srv2 IPMI"}
+    exp_no_match: true
+  - name: "Cable released by the importer, no labels left"
+    policy: "fleet.datumapis.com-cable"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/cables/c-srv2-ipmi?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "cables"
+        namespace: "default"
+        name: "c-srv2-ipmi"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Cable"
+        metadata: {"name": "c-srv2-ipmi", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_policy: "fleet.datumapis.com-cable"
+    exp_rule: "release"
+    exp_summary: "netbox-provider released its fields on cable c-srv2-ipmi"
+  - name: "Cable released by the importer, no labels left, as a dry run"
+    policy: "fleet.datumapis.com-cable"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/cables/c-srv2-ipmi?fieldManager=netbox-provider&force=false&dryRun=All"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "cables"
+        namespace: "default"
+        name: "c-srv2-ipmi"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Cable"
+        metadata: {"name": "c-srv2-ipmi", "namespace": "default", "generation": 1}
+        spec: {}
+    exp_no_match: true
+  - name: "Cable released by the importer, no labels left, refused"
+    policy: "fleet.datumapis.com-cable"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/cables/c-srv2-ipmi?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "cables"
+        namespace: "default"
+        name: "c-srv2-ipmi"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Cable released by the importer, no labels left, sent to status"
+    policy: "fleet.datumapis.com-cable"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/cables/c-srv2-ipmi/status?fieldManager=netbox-provider&force=false"
+      user: {"username": "system:netbox-provider@netbox.miloapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "cables"
+        namespace: "default"
+        name: "c-srv2-ipmi"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "Cable"
+        metadata: {"name": "c-srv2-ipmi", "namespace": "default", "generation": 1}
+        spec: {}
     exp_no_match: true
   - name: "Cable refused importer write, metadata level"
     policy: "fleet.datumapis.com-cable"

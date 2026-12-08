@@ -141,6 +141,11 @@ def imported(word, kind):
              "After a create, netbox-provider writes once more to record its digest. The\n"
              "generation is still 1 then, so that write is not described. The API server\n"
              "sets generation on every object."),
+        rule("release", [IMPORTER, MAIN, *OK, f"has({R}.metadata)",
+                         f"!(has({R}.metadata.labels) && 'netbox.miloapis.com/id' in {R}.metadata.labels)"],
+             f"netbox-provider released its fields on {word} {name}",
+             "When another writer created the record first, netbox-provider applies an\n"
+             "empty configuration to give up its fields, which removes its labels."),
         rule("import-update-without-body", [IMPORTER, MAIN, *OK, f"!has({R}.metadata)"],
              f"netbox-provider updated {word} {NAME} from NetBox"),
     ]

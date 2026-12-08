@@ -95,6 +95,23 @@ spec:
         audit.responseObject.metadata.annotations['netbox.miloapis.com/mapping-revision']
         }})
 
+    # When another writer created the record first, netbox-provider applies an
+    # empty configuration to give up its fields, which removes its labels.
+    - name: release
+      match: >-
+        audit.requestURI.contains('fieldManager=netbox-provider')
+        && !has(audit.objectRef.subresource)
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.responseObject.metadata)
+        && !(has(audit.responseObject.metadata.labels) && 'netbox.miloapis.com/id'
+        in audit.responseObject.metadata.labels)
+      summary: >-
+        netbox-provider released its fields on rack {{ has(audit.responseObject.spec)
+        && has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.objectRef)
+        : link(audit.objectRef.name, audit.objectRef) }}
+
     - name: import-update-without-body
       match: >-
         audit.requestURI.contains('fieldManager=netbox-provider')

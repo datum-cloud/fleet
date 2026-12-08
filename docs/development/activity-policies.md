@@ -9,7 +9,7 @@ of the asset-clarity proposal. The History tab (slice P5) and `datumctl
 activity` read the sentences they produce.
 
 Status: **implemented and tested offline**. activitytool v0.11.0 validates
-every policy and runs 1,557 sentence tests that cover every rule. No Milo
+every policy and runs 1,637 sentence tests that cover every rule. No Milo
 applies the policies yet, and until Milo records request and response bodies
 for Fleet's API groups, only the shorter sentences below appear. See
 [What has to happen before they run](#what-has-to-happen-before-they-run).
@@ -26,6 +26,7 @@ for Fleet's API groups, only the shorter sentences below appear. See
 | Staff take it off sale | `alice@example.com took server srv2-rk01-dfw3 off sale` |
 | netbox-provider imports a record | `netbox-provider imported cable srv2 eth0 from NetBox (dcim.cables #380, mapping staging-full-10)` |
 | netbox-provider changes a record | `netbox-provider updated cable nb-cable-380 from NetBox (dcim.cables #380, mapping staging-full-10)` |
+| netbox-provider gives up a record another writer created | `netbox-provider released its fields on device srv2.rk01.dfw3` |
 | Fleet allocates a server | `Fleet allocated server srv2-rk01-dfw3 to machine web-1 in project acme-prod` |
 | Staff retire a Device | `alice@example.com retired device srv2.rk01.dfw3: <reason>` |
 | Staff grant a project an offering | `alice@example.com gave project acme-prod access to offering general-purpose` |
@@ -83,8 +84,7 @@ should send it, and P3 should put its request ID in it.
 - netbox-provider's second write after each create, which records only its
   applied digest. It is recognised because the record's generation is still 1;
   an importer write that changes only labels on a record whose spec never
-  changed is left out with it, and so is the write that releases a record
-  another writer created.
+  changed is left out with it.
 - `MachineAssignment` (fleet#313), which is not merged; add its policy with
   slice R1. `SealedPayload`, `MachineImage` and `MachineImagePublication`
   have no policy.

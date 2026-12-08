@@ -183,6 +183,12 @@ for kind, word, name, display, nbtype in inventory:
     t(f"{kind} updated by the importer with other annotations only", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM,
       resp=obj(kind, name, shown, labels=labels, annotations={"netbox.miloapis.com/observed-at": "2026-12-08T00:00:00Z"}, generation=2)),
       no_match=True)
+    t(f"{kind} released by the importer", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM,
+      req={"apiVersion": f"{GROUP_OF[kind]}/v1alpha1", "kind": kind, "metadata": {"name": name, "namespace": NS}},
+      resp=obj(kind, name, shown, labels={"owner": "manual"}, generation=4)),
+      "release", f"netbox-provider released its fields on {word} {display}")
+    t(f"{kind} released by the importer, no labels left", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM,
+      resp=obj(kind, name, {}, generation=1)), "release", f"netbox-provider released its fields on {word} {name}")
     t(f"{kind} refused importer write, metadata level", kind, audit(kind, "patch", name, user=NB_USER, code=409, uri_query=FM), no_match=True)
     t(f"{kind} updated by the importer without its type label", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM,
       resp=obj(kind, name, shown, labels={k: v for k, v in labels.items() if k != "netbox.miloapis.com/type"}, annotations=ann, generation=2)),
