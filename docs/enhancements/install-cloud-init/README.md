@@ -25,6 +25,7 @@ stage: alpha
   - [Where the bytes exist](#where-the-bytes-exist)
   - [cloud-init behaviour this design relies on](#cloud-init-behaviour-this-design-relies-on)
 - [Production readiness review questionnaire](#production-readiness-review-questionnaire)
+- [Decisions](#decisions)
 - [Accepted trade-offs](#accepted-trade-offs)
 - [Drawbacks](#drawbacks)
 - [Alternatives](#alternatives)
@@ -43,8 +44,9 @@ useful.
 This proposal lets the person who requests an installation attach standard
 cloud-init user-data to it. The server's first boot creates their users,
 installs their keys and packages, writes their files and runs their scripts.
-The installation reaches `Succeeded` only when cloud-init finished without
-error.
+The target is that the installation reaches `Succeeded` only when cloud-init
+finished without error. Once cloud-init is done, Fleet removes the user-data
+from the disk.
 
 - The user puts their user-data in a Secret of a Fleet-owned type, edits it
   in place like any Secret, and names it on each `DeviceInstallation`. No
@@ -88,9 +90,9 @@ its own post-install tooling.
 
 Out of scope for the first version, and deferred:
 
-- **User-supplied `network-config`.** Fleet keeps writing the boot NIC's
-  network configuration. Host network layout belongs to the
-  [host networking enhancement](../host-network/README.md).
+- **Network configuration from the user.** This is a decision, not a
+  deferral: networking is platform-managed. Host network layout belongs to
+  the [host networking enhancement](../host-network/README.md).
 - **User-supplied `vendor-data` and `meta-data`.** Fleet owns both files.
 - **Moving the customer path onto this contract.** See
   [Existing coupling to Metal](#existing-coupling-to-metal).
@@ -102,8 +104,9 @@ Out of scope for the first version, and deferred:
 - **Images that are not Debian with cloud-init.** The installer already
   refuses a root with no `/etc/debian_version`.
 - **Checking for cloud-init before the disk is written**, a config drive,
-  Ignition, envelope encryption to a site key, and removing the seed after
-  first boot.
+  Ignition, and envelope encryption to a site key.
+- **Encryption at rest for the sealed copies.** Not required for the first
+  version; see [Decisions](#decisions).
 - **Fleet-side templating**, a per-installation hostname override, and extra
   `meta-data` keys.
 
@@ -200,15 +203,15 @@ plane and the site, and the wrong object for a user to write:
   not parse it. It must be UTF-8, at most 64 KiB (the existing
   `sealed.MaxBytes`). Fleet writes the bytes to disk unchanged, which is what
   lets the installer prove them by digest.
-- **`network-config`: Fleet-owned.** In NoCloud it is a separate file that
-  replaces, never merges with, another. A user file could remove the boot
-  NIC that the first-boot report needs. Users can still change networking
-  from user-data (`write_files` and `runcmd`), at their own risk.
+- **`network-config`: never from the user.** Networking is managed by the
+  platform. Fleet writes the only `network-config`, and the Secret has no
+  key for one. See [Networking is not the user's](#networking-is-not-the-users).
 - **`meta-data`: Fleet-owned.** Fleet sets `instance-id` and
   `local-hostname`. A user-set `instance-id` would break run-once handling.
 - **`vendor-data`: not written.** Fleet needs nothing from it, because the
-  report is a systemd unit and not a cloud-init module. User-data can switch
-  vendor-data off, so nothing Fleet depends on may live there.
+  report and the scrub are a systemd unit and not cloud-init modules.
+  User-data can switch vendor-data off, so nothing Fleet depends on may live
+  there.
 
 ### The API a user sees
 
@@ -254,8 +257,7 @@ The Secret's contract is Fleet's:
   its own keys, and no format field is needed.
 - **One key, `user-data`,** named as cloud-init names the file. Any other
   key is refused, so a key Fleet does not act on is never silently ignored.
-  `network-config` and `vendor-data` can be added later under the names
-  cloud-init already uses.
+  In particular there is no `network-config` key.
 - **No SSH key field.** cloud-init installs keys from user-data. A separate
   field would be a Fleet invention beside the standard one.
 - **Limits.** UTF-8 text, at most 64 KiB, and at most 96 KiB once encoded,
@@ -311,6 +313,7 @@ status:
     secretUID: 6f1d2c3b-4a59-4e68-9f70-8192a3b4c5d6
     secretResourceVersion: "48213377"
     digest: sha256:9f2c1d0e8b7a6f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6
+    digestKey: 3fa9c2e1
     resolvedAt: "2026-12-09T15:04:10Z"
   evidence:
     installerVerifiedBootstrap: sha256:9f2c1d0e8b7a6f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6
@@ -324,6 +327,7 @@ status:
     bootstrap:
       result: done
       errors: 0
+      scrubbed: true
       reportedAt: "2026-12-09T15:11:40Z"
 ```
 
@@ -337,6 +341,19 @@ status:
   phase: Failed
   reason: BootstrapFailed
   message: the OS is installed and reported its first boot; cloud-init ended with 2 errors; read /var/log/cloud-init.log on the server
+```
+
+If the first version ships without cloud-init result reporting (see
+[Decisions](#decisions)), an installation with a Secret succeeds on the
+first-boot report and says that the result is not known:
+
+```yaml
+status:
+  phase: Succeeded
+  message: the OS is installed and reported its first boot; this build does not report cloud-init's result
+  evidence:
+    bootstrap:
+      result: unknown
 ```
 
 #### Pinning exact content
@@ -377,8 +394,7 @@ not let them test guesses of a low-entropy secret in the user-data, which is
 why the sealed store salts its digests today. A Secret has nowhere for Fleet
 to keep a salt without write access to it, so the salt is derived:
 
-- The coordinator holds one 32-byte digest key per provider project, from
-  the environment's secret manager.
+- The coordinator holds one 32-byte digest key.
 - The salt for a Secret is `HMAC-SHA256(key, Secret UID)`.
 - The digest is `sha256(salt || encoded data)`, in the encoding
   `internal/sealed` uses, exactly as the sealed store computes it today.
@@ -392,9 +408,28 @@ What follows:
 - Two Secrets with equal content have different digests.
 - Only the coordinator can compute a digest. The salt travels with the
   sealed copy as today; the key never leaves the coordinator.
-- Rotating or losing the key changes every digest. Existing pins then
-  refuse, which is safe, and old statuses can no longer be matched to new
-  ones.
+
+The key's lifecycle:
+
+- **Where it lives.** In the environment's secret manager, one per
+  environment, mounted into the coordinator as a file. It is never in Git,
+  an API object, a log or a status. The coordinator refuses to admit an
+  installation that names a Secret when it has no key.
+- **Its ID.** `status.resolvedBootstrap.digestKey` is the first 8 hex
+  characters of the key's SHA-256. Two digests compare only when their key
+  IDs are equal.
+- **Rotation.** Replace the key and restart the coordinator. There is one
+  key at a time and no re-keying. Rotate only when the key may have leaked.
+- **Digests already recorded** stay as written, under the old key ID. They
+  remain a record of what was installed, and can no longer be matched
+  against new installations.
+- **Callers who pinned** are refused `BootstrapDigestMismatch` until they
+  pin a digest from an installation made under the new key. That is safe and
+  noisy, so a rotation is announced to them first.
+- **Installations in flight** are unaffected. Their digest is in custody and
+  their salt travels with the sealed copy; no later check needs the key.
+- **If the key leaks,** its holder can test guesses of user-data against
+  digests they can read. They cannot read user-data with it.
 
 #### Rules
 
@@ -434,6 +469,17 @@ service's.
   whose snapshot records a resolved digest, and stays for `spec.bootstrap`.
 
 ### Validation errors
+
+The create is rejected by the API server, with HTTP 403, when the requester
+may not read the Secret they name:
+
+- `the creator needs get on Secret "edge-worker-cloud-init" in namespace
+  "default" to name it on an installation`
+- `the creator's permission on Secret "edge-worker-cloud-init" could not be
+  checked; try again`
+
+No `DeviceInstallation` is stored in either case. The check does not say
+whether the Secret exists.
 
 A Secret has no status and Fleet does not validate it when it is written. A
 missing or unusable Secret is found only when an installation that names it
@@ -508,23 +554,43 @@ Who can do what:
   lets a person create one: of the roles in
   `config/components/device-operations/roles`, only
   `device-installation-requester`, the Fleet provider's, holds
-  `deviceinstallations.create`. The new role reads no Secret; its holder is
-  told the name.
+  `deviceinstallations.create`.
+- **Name a Secret on an installation:** the requester must also be able to
+  `get` that Secret. The new role does not grant it; a requester who uses
+  Secrets holds Secret read from another role, such as Milo's `core-reader`.
 - **See what was installed:** the operations viewer reads installations, so
   it sees the Secret's name, UID, resourceVersion and keyed digest, and
   nothing else.
-
-Who may attach a Secret: anyone who may create a staff installation in the
-project, for any Secret of the Fleet type in that project, by name.
 
 Mutability moves authority to whoever may edit the Secret. They decide what
 runs as root on every server later installed by that name. A caller that
 must not be affected by another person's edit pins the digest.
 
+#### The requester must be able to read the Secret
+
+- **Where it is enforced.** In the creator webhook, which the API server
+  already calls on every `DeviceInstallation` create
+  (`config/components/device-operations/webhook.yaml`). For a create that
+  sets `bootstrapSecretRef`, it runs a SubjectAccessReview for the caller:
+  `get` on that Secret, by name, in the installation's namespace.
+- **Why there and not in the coordinator.** `spec.creator` carries a
+  username and a UID, and no groups
+  (`internal/api/operations/v1alpha1/types.go`). A review made later from
+  those two would deny everyone whose access comes from a group. The webhook
+  has the caller's whole identity, and the registration service that hosts
+  it already runs reviews with username, UID, groups and extras
+  (`Authorize` in `internal/registration/runtime.go`).
+- **Fail closed.** A review that cannot be made rejects the create.
+- **What it does not cover.** Access removed between the create and the
+  admission, which is at most the five-minute staff expiry.
+- **The type check stays.** The coordinator still acts only on Secrets of
+  Fleet's type, so a requester who can read some other Secret still cannot
+  have it written to a server.
+
 Existing admission still applies, in order:
 
-1. The creator webhook (`config/components/device-operations/webhook.yaml`)
-   rejects a `spec.creator` that is not the caller.
+1. The creator webhook rejects a `spec.creator` that is not the caller, and
+   now a caller who may not read the named Secret.
 2. Custody classifies the creator as staff and requires `serviceRequest`.
 3. `checkServiceInstallation` requires the one staff shape. It now accepts
    `bootstrapSecretRef` and still refuses `bootstrap`.
@@ -535,27 +601,32 @@ Existing admission still applies, in order:
 
 The coordinator resolves the reference, because it admits the operation and
 is the only identity that may read the sealed store. A staff installation
-has no service in between to read the Secret for it.
+has no service in between to read the Secret for it. That the coordinator
+can read every Secret in the provider project is accepted.
 
 - **Role change.** `fleet.datumapis.com-device-coordinator` gains
   `core.miloapis.com/secrets.get` and
   `fleet.datumapis.com/sealedpayloads.create`. It gets `get` only: it reads
   one Secret by name, through to the API server, and keeps no cache of
   Secrets. It gets no `list`, `watch` or write.
-- **This reverses a tested rule.** `docs/development/device-custody.md` says
-  "no role reads a Secret or a bootstrap payload", and
+- **A tested rule changes on purpose.**
+  `docs/development/device-custody.md` says "no role reads a Secret or a
+  bootstrap payload", and
   `TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets`
   (`internal/api/operations/v1alpha1/config_test.go`) fails on any
   permission Fleet's own protected resources do not declare, and pins each
-  role's exact permission list. Both change with this design.
-- **Blast radius.** With a grant on the kind, or on the project, the
-  coordinator can read every Secret in the provider project, not only the
-  ones of Fleet's type. The type check limits what it acts on, not what it
-  can read.
+  role's exact permission list. The new rule: the coordinator, and no other
+  Fleet role, holds `secrets.get`; no Fleet role holds any other verb on
+  Secrets; only the coordinator reads `SealedPayload`. The test and the
+  document are updated to say so.
+- **Blast radius.** The coordinator can read every Secret in the provider
+  project, not only the ones of Fleet's type. The type check limits what it
+  acts on, not what it can read.
 - **The other direction.** Every person and identity that can read Secrets
-  in that project can read every installation's user-data.
+  in that project can read every installation's user-data. Requesters who
+  use Secrets are now among them.
 
-Whether Milo can scope the grant more narrowly:
+What was checked about narrower grants:
 
 - **Verified, from Milo `v0.36.9` in the module cache.** A `PolicyBinding`'s
   `resourceSelector` is exactly one of `resourceRef`, one named instance
@@ -574,16 +645,12 @@ Whether Milo can scope the grant more narrowly:
   project's real name, are not shown here. The synthetic staging overlay
   takes the name from `FLEET_PROVIDER_PROJECT_NAME`.
 
-A person must check before rollout, in each environment's provider project:
+A rollout step, done by a person in each environment's provider project
+before the coordinator's new permission is bound there:
 
-- which Secrets exist there today, and whether the coordinator may read all
-  of them;
-- who holds Secret read there, since they will read user-data;
-- whether Milo encrypts Secrets at rest and audits them without bodies.
-
-A per-Secret binding, if it is enforced, would narrow the grant, at the cost
-of one UID-pinned binding per Secret that breaks when the Secret is created
-again. See [open question 3](#open-design-questions).
+- list the Secrets that exist, and move out any the coordinator should not
+  be able to read;
+- list who holds Secret read, since they will read user-data.
 
 #### Audit
 
@@ -591,13 +658,13 @@ again. See [open question 3](#open-design-questions).
   `serviceRequest.reason`, the Secret's name, and the pinned digest if the
   caller set one.
 - **What was resolved.** Custody's active operation records the Secret's
-  UID, resourceVersion and keyed digest in its admission snapshot, with the
-  admission time. The coordinator copies them to
+  UID, resourceVersion, keyed digest and key ID in its admission snapshot,
+  with the admission time. The coordinator copies them to
   `status.resolvedBootstrap`. Custody's record is the authority; the status
   is its copy.
 - **What reached the disk.** Evidence holds the digest the installer
-  verified on disk, and cloud-init's result with an error count. Never error
-  text.
+  verified on disk, cloud-init's result with an error count, and whether the
+  seed was scrubbed. Never error text.
 - **Who wrote the content.** The platform's API audit log for the Secret.
   The write that produced `secretResourceVersion` is the one that set the
   installed content.
@@ -609,7 +676,8 @@ content: see [Accepted trade-offs](#accepted-trade-offs).
 
 1. **Write.** The user creates or edits the Secret. Fleet is not involved.
 2. **Request.** A staff member creates the `DeviceInstallation` with the
-   Secret's name, and a digest only if they want to pin.
+   Secret's name, and a digest only if they want to pin. The creator
+   webhook rejects the create unless the caller may `get` that Secret.
 3. **Admit.** One step fixes the content:
    1. The coordinator reads the Secret once, through to the API server.
       That one object, with its data, UID and resourceVersion, is the
@@ -650,8 +718,8 @@ content: see [Accepted trade-offs](#accepted-trade-offs).
     only if that status carries exactly the admitted digest.
 11. **First boot.** cloud-init reads the seed. The Fleet unit posts the
     first-boot report as today.
-12. **Result.** The Fleet unit waits for cloud-init to finish and posts the
-    bootstrap result.
+12. **Result and scrub.** The Fleet unit waits for cloud-init to finish,
+    scrubs the user-data from the disk, and posts the bootstrap result.
 13. **Finish.** The worker returns evidence and closes the window. Custody
     accepts `Succeeded` only if `installerVerifiedBootstrap` equals the
     digest in its own admission snapshot and the result is `done`.
@@ -752,8 +820,10 @@ What the installation ends as:
 | First-boot report, then result `done` | `Succeeded` | |
 | First-boot report, then result `error` | `Failed` | `BootstrapFailed`: `the OS is installed and reported its first boot; cloud-init ended with <n> errors; read /var/log/cloud-init.log on the server` |
 | First-boot report, then no result by the deadline | `Failed` | `BootstrapUnconfirmed`: `the OS is installed and reported its first boot; cloud-init reported no result before the deadline` |
+| First-boot report, on a build without result reporting | `Succeeded` | Message: `the OS is installed and reported its first boot; this build does not report cloud-init's result`; evidence `bootstrap.result: unknown` |
 
-In the last two cases the server is installed, powered on and running. The
+In the two `Failed` cases after a first-boot report the server is
+installed, powered on and running. The
 evidence keeps `firstBoot`, so the reader can tell a configuration problem
 from an install problem. An installation without a configuration is
 unchanged: it succeeds on the first-boot report.
@@ -784,22 +854,94 @@ Retry:
   set to NoCloud only, so nothing on the boot network can supply user-data
   through a network datasource.
 - **Files.** `meta-data` and `network-config` from Fleet; `user-data` from
-  the user, mode `0600` in a `0700` directory. Without a configuration,
-  `user-data` stays `#cloud-config\n{}\n`.
+  the user, mode `0600` in a `0700` directory. Without a Secret, `user-data`
+  stays `#cloud-config\n{}\n`.
 - **Precedence.** There is nothing to merge. The user controls `user-data`
-  and no other seed file. Fleet controls the other seed files and the
-  report, and reads nothing from `user-data`.
+  and no other seed file. Fleet controls the other seed files, the report
+  and the scrub, and reads nothing from `user-data`.
 - **Run once.** `instance-id` stays `fleet-<window key>`. The window key
   hashes the operation and its fence, so each installation is a new
-  instance and a reboot is not. The seed stays on disk, so later boots find
-  the same instance and run nothing again.
+  instance and a reboot is not.
+- **Hostname.** `meta-data` carries `local-hostname`, the Device's name.
+  This changes today's behaviour for every installation, with or without a
+  Secret: today Fleet sets none and the image's default applies. A user
+  overrides it with `hostname` or `fqdn` in user-data.
 - **An image with no cloud-init.** The installer checks the mounted root for
-  cloud-init before it seeds. With a configuration it fails
+  cloud-init before it seeds. With a Secret it fails
   `bootstrap-no-cloud-init`, and never installs a server that silently
   ignores the user's keys. Without one, it behaves as today. The disk is
   already written by then; checking before the write is deferred.
 
+#### Networking is not the user's
+
+Networking is platform-managed. Fleet writes the only `network-config`.
+
+- **What Fleet prevents.** The Secret has no `network-config` key, and any
+  key other than `user-data` is refused. cloud-init takes network
+  configuration from the datasource and the system, not from user-data, so a
+  `network:` section in user-data has no effect.
+- **What Fleet cannot prevent.** User-data runs as root. `write_files`,
+  `bootcmd`, `runcmd` and packages can rewrite the rendered network files or
+  bring an interface down.
+- **It is unsupported.** A server whose user-data changes networking is
+  outside what Fleet supports. If the change lands before the first-boot
+  report, the installation fails with no report. If it lands after, Fleet
+  does not detect it.
+
+#### Scrubbing the user-data after first boot
+
+The user-data does not stay on the installed disk. Fleet's first-boot unit
+removes it once cloud-init has finished with it.
+
+- **By what.** The same systemd unit and script that send the first-boot
+  report. Not vendor-data, which user-data can switch off.
+- **When.** After cloud-init's final stage has ended, which the unit detects
+  from `/run/cloud-init/result.json`, and before it posts the bootstrap
+  result. It scrubs whether cloud-init ended with errors or not.
+- **What is removed.**
+  - The seed's `user-data`, replaced with `#cloud-config\n{}\n`. The file
+    stays so the seed remains complete.
+  - cloud-init's copies for this instance under `/var/lib/cloud/instance`:
+    the raw and processed user-data, the merged cloud-config, the scripts it
+    extracted, and its cached datasource object.
+  - `/run/cloud-init/instance-data-sensitive.json`.
+  - `/etc/fleet/report.json`, which holds the report token, after the last
+    post.
+- **What stays.** `meta-data`, `network-config`, the datasource file,
+  cloud-init's run-once markers and its logs.
+- **Later boots.** cloud-init finds the same seed with the same
+  `instance-id`, so it sees the same instance, runs no per-instance module
+  again, and does not fail for a missing seed. It reads an empty user-data.
+  Anything the user marked to run on every boot does not run again; that is
+  the cost of removing it.
+- **Integrity checks.** Unaffected. The installer's read back and custody's
+  proof both happen before the first boot. After the scrub nothing on the
+  disk can be compared with the admitted digest, and nothing needs to be.
+- **What is reported.** The result post carries `scrubbed`. The evidence
+  records it.
+- **What cannot be scrubbed.**
+  - Anything the user's configuration wrote: files, accounts, keys, package
+    configuration.
+  - Anything a user script printed, in `/var/log/cloud-init-output.log` or
+    the journal. Fleet leaves the logs because they are how a failed run is
+    diagnosed.
+  - Blocks the filesystem has freed and not overwritten. This is a delete,
+    not a secure erase.
+- **If cloud-init never finishes,** the unit scrubs nothing, since scripts
+  may still be running from those files. It gives up at its time limit and
+  the user-data stays on disk.
+- **If user-data disables the unit,** nothing is scrubbed. Root can always
+  do that.
+
+The fallback, if validation shows that cloud-init re-runs or fails with the
+copies gone: the unit also writes `/etc/cloud/cloud-init.disabled`, so
+cloud-init does not run at all on later boots.
+
 ### Keeping the first-boot report working
+
+This section describes the target, with cloud-init result reporting. The
+first version may ship without the second post and the ordering; see
+[Decisions](#decisions).
 
 Fleet's parts do not depend on the user's parts being valid:
 
@@ -814,8 +956,9 @@ Fleet's parts do not depend on the user's parts being valid:
   final stages run packages, `runcmd`, user scripts and `power_state`. It
   then keeps retrying in the background as today.
 - **The result is a second post.** The unit waits for
-  `/run/cloud-init/result.json`, posts `done` or `error` with an error
-  count, and deletes the report token. It sends no error text.
+  `/run/cloud-init/result.json`, scrubs the user-data, posts `done` or
+  `error` with an error count, and deletes the report token. It sends no
+  error text.
 
 What Fleet cannot prevent, and how it ends:
 
@@ -842,21 +985,22 @@ What Fleet cannot prevent, and how it ends:
 | Boot endpoint memory | Plain, inside the window's config | The endpoint process | Served once, or the window closes |
 | Endpoint to installer | HTTPS, pinned boot root, capability URL, pinned source, single use | | In transit |
 | Installer RAM | Plain; salt and raw payload stay in RAM | Root in the installer | Power off |
-| Installed disk | `user-data` `0600`, plus cloud-init's own copies under `/var/lib/cloud/instance` | Root on the server | The user removes it |
+| Installed disk | `user-data` `0600`, plus cloud-init's own copies under `/var/lib/cloud/instance` | Root on the server | Fleet scrubs it when cloud-init finishes |
 
 What the platform gives, and what Fleet must still do:
 
 - **The Secret gets whatever the platform gives Secrets:** its storage
   encryption, its audit handling and its access model. Fleet builds none of
   that. Whether Milo encrypts Secrets at rest was not verifiable from this
-  repository or the Milo module; it is on the pre-rollout check list.
+  repository or the Milo module.
 - **The sealed copies get nothing from that.** `SealedPayload` and
   `MachineAllocationPayload` are custom resources. A Secret-only encryption
   or audit rule does not cover them, and they sit on three API servers: the
   provider project's, the hub's and the cell's.
   `docs/development/machine-images.md` lists their encryption at rest and an
-  audit policy that omits their bodies as not implemented. That stays a gate
-  for real secrets. See [open question 1](#open-design-questions).
+  audit policy that omits their bodies as not implemented. The first
+  version ships without it; the exposure is spelled out under
+  [Decisions](#decisions).
 - **The digest key** is one more secret the coordinator holds, from the
   environment's secret manager.
 
@@ -870,9 +1014,9 @@ Rules that hold everywhere:
 - **Never logged:** the bytes, the salt, and cloud-init's error text. The
   installer prints codes only. The endpoint's events name a route and a
   source, as today.
-- **Readable on the installed disk:** the user-data, cloud-init's copies and
-  its logs, including anything a user script prints. Fleet does not remove
-  them. A user who wants them gone deletes them from `runcmd`.
+- **Readable on the installed disk:** the user-data and cloud-init's copies
+  until the scrub, and after it only what the user's own configuration and
+  scripts wrote or printed.
 - **Trust that remains:** the boot endpoint holds the plain bytes and relays
   the installer's status, as it already does for the image digest and the
   report token. The admitted digest protects every hop before it.
@@ -895,6 +1039,14 @@ enabled:
 - A cloud-config that is not valid YAML is skipped with a warning and may
   still end with no error. `done` therefore means cloud-init finished with
   no recorded error, not that every key was applied.
+- `hostname` or `fqdn` in user-data overrides `local-hostname`.
+- A `network:` section in user-data changes nothing.
+- After the scrub, with the seed's `user-data` emptied and the instance's
+  cached copies removed, a reboot does not run per-instance modules again,
+  does not regenerate SSH host keys or reset the hostname, and reports no
+  error.
+- The list of files under `/var/lib/cloud/instance` that hold user-data on
+  this cloud-init version, including a rendered Jinja template.
 
 ## Production readiness review questionnaire
 
@@ -927,6 +1079,48 @@ enabled:
 - An installation admitted before an upgrade keeps the digest custody
   recorded for it.
 
+## Decisions
+
+Settled by the product owner. Each is reflected in the sections above.
+
+1. **The sealed copies are not encrypted at rest in the first version.** It
+   is a known limitation and a follow-up, not a rollout gate. The exposure,
+   for as long as an installation runs and in any backup taken meanwhile:
+   - `SealedPayload` in the provider project: the coordinator, and anyone
+     with access to that API server's storage or its backups.
+   - `MachineAllocationPayload` and its Karmada Work on the hub: the hub and
+     Karmada identities, and anyone with access to the hub's storage or
+     backups.
+   - `MachineAllocationPayload` on the cell: the site, the cell's
+     administrators, and anyone with access to the cell's storage or
+     backups.
+   - Audit logs on all three, if they record request bodies for these kinds.
+2. **A failed cloud-init run should end the installation `Failed`.** This is
+   the target, and not a hard requirement. If result reporting proves
+   difficult, the first version ships without it: an installation with a
+   Secret succeeds on the first-boot report, with
+   `evidence.bootstrap.result: unknown` and a message that says so. What
+   could make it difficult is the unverified behaviour in
+   [cloud-init behaviour this design relies on](#cloud-init-behaviour-this-design-relies-on):
+   whether `result.json` reliably marks the end and the errors, whether the
+   first report can be ordered ahead of the config stage, and whether a long
+   run fits the 60-minute deadline. The scrub needs the same end-of-run
+   signal and none of the rest, so it ships either way.
+3. **The coordinator may read every Secret in the provider project.** A
+   person reviews what each provider project holds before the permission is
+   bound there.
+4. **The coordinator holds a digest key.** Its lifecycle is in
+   [The digest and its key](#the-digest-and-its-key).
+5. **The requester must be able to read the Secret they name.** Enforced by
+   a SubjectAccessReview in the creator webhook, which has the caller's
+   groups. A requester who uses Secrets therefore holds Secret read in the
+   project.
+6. **Users do not configure networking.** Fleet owns `network-config`, and
+   changing networking from user-data is unsupported.
+7. **The hostname defaults to the Device's name,** for every installation.
+8. **The user-data is scrubbed from the disk after first boot,** by Fleet's
+   own unit, once cloud-init has finished.
+
 ## Accepted trade-offs
 
 These follow from decisions already made and are not open.
@@ -950,6 +1144,9 @@ These follow from decisions already made and are not open.
   the Secret carries that authority.
 - **Everyone with Secret read in the project can read user-data,** and the
   coordinator can read every Secret there.
+- **A requester who names a Secret can read every Secret in the project,**
+  unless Milo enforces a narrower grant.
+- **User-data marked to run on every boot runs once.** The scrub removes it.
 - **A digest cannot be compared across Secrets.** Each has its own salt, and
   one created again under an old name gets a new one.
 
@@ -1016,9 +1213,8 @@ These follow from decisions already made and are not open.
   could never match.
 - **Pin by resourceVersion instead of a digest.** Rejected as the only pin:
   it needs no key, but it refuses after a metadata-only change and cannot
-  show that two installations got the same content. It is the fallback if a
-  coordinator-held key is not acceptable; see
-  [open question 4](#open-design-questions).
+  show that two installations got the same content. The coordinator-held
+  key was accepted instead.
 - **Put the resolved digest in the operation's spec.** Rejected. The spec is
   the requester's immutable request; a webhook that rewrote it would need to
   read Secrets too.
@@ -1106,83 +1302,94 @@ Recommended follow-up, in its own change:
 
 ## Open design questions
 
-Each needs a product or security decision. The recommendation follows.
-
-1. **Is encryption at rest required before real secrets are used?**
-   Recommend yes, for the sealed copies on the provider project, the hub and
-   the cell, with their bodies kept out of audit logs. Confirm what the
-   platform does for Secrets. Staging validation with synthetic user-data
-   may run before it.
-2. **Should a failed or unconfirmed cloud-init run end the installation
-   `Failed`?** Recommend yes. The repository's rule is that an uncertain
-   result is not readiness, and the evidence still shows the OS booted.
-3. **Is it acceptable for the coordinator to read every Secret in the
-   provider project?** Recommend yes for the first version, with `get` only
-   and the type check, after a person reviews what that project holds. If it
-   is not, test whether Milo enforces a per-Secret binding, or keep
-   bootstrap Secrets in a project that holds nothing else.
-4. **Is a coordinator-held digest key acceptable?** Recommend yes. The
-   fallback is to pin by resourceVersion and show no comparable digest.
-5. **Must the requester be able to read the Secret they name?** Recommend
-   no. It would give every installation operator Secret read. The Secret's
-   type is the opt-in.
-6. **Should users supply `network-config`?** Recommend no. Route network
-   intent through the host networking enhancement, and leave scripts in
-   user-data as the escape hatch.
-7. **Should every installation get `local-hostname` from the Device name?**
-   Recommend yes, including installations with no Secret. It changes today's
-   default hostname.
-8. **Should Fleet remove the seed's user-data after cloud-init finishes?**
-   Recommend no for the first version. Document what stays on disk.
-9. **Should a warning from cloud-init fail the installation?** Recommend no.
-10. **Who holds the staff installation role in staging and production?**
-    Recommend naming the groups before the role ships.
+1. **Should a warning from cloud-init fail the installation?** Recommend no.
+   Older cloud-init logs a cloud-config it cannot parse as a warning and
+   ends with no error, so `done` can hide an ignored configuration. Treat
+   that as a known limit of the first version, and add a check of the
+   cloud-config when the installation is requested later.
+2. **Who holds the staff installation role, and Secret read, in staging and
+   production?** Recommend naming the groups before the role ships, since
+   the same people will read user-data.
+3. **Could the staff path drop the per-installation sealed copy?** The idea:
+   record the digest at admission, read the user's Secret again at delivery,
+   and refuse on a mismatch. The customer path would keep its copy.
+   - **What the code allows.** The courier is part of the coordinator and
+     uses its client (`internal/delivery/delivery.go`), so it could read the
+     Secret. The first delivery follows admission within seconds: the
+     coordinator "dispatches an admitted install at once", and the worker
+     refuses one that starts more than two minutes after admission
+     (`HTTPSInstallStartBy` in `internal/site/redfishwork/httpsinstall.go`).
+   - **What it would not remove.** The hub and cell copies. The payload
+     still crosses federation as a `MachineAllocationPayload`, so only the
+     provider project's copy and its sweep go away.
+   - **What it would cost.** `Courier.Deliver` reads the payload on every
+     pass while the operation runs, not once. As written, an edit at any
+     point in a 60-minute installation would fail later passes, not only an
+     edit in the first seconds. Delivery would have to become once per
+     admission, and a hub that lost its copy could not be given it again.
+     "An installation in flight is unaffected by an edit" would no longer
+     hold.
+   - **Recommendation: no.** It removes one of three at-rest copies and
+     gives up the property that makes editing in place safe. Encrypting the
+     sealed copies addresses the exposure on all three.
 
 ## Implementation plan
 
 Each step is one reviewable change. Steps 1 to 6 ship dark: the worker and
-custody keep refusing until step 7.
+custody keep refusing until step 7. Step 9 is the target behaviour and may
+follow the first version.
 
 1. **Contract.** The `bootstrap` config field, the installer status field,
-   the result route, limits and redaction, as types and validators only,
-   with the contract document. *Staging:* none; unit tests.
+   limits and redaction, as types and validators only, with the contract
+   document. *Staging:* none; unit tests.
 2. **Installer.** Digest check, cloud-init check, `0600` seed, datasource
    file, read back, new codes, `local-hostname`. *Staging:* the simulated
    `https-install` acceptance with a synthetic config, plus negatives for
    each new code.
-3. **First-boot unit.** Ordering before `cloud-config.service`, the bounded
-   first attempt, the result post. *Staging:* the simulated acceptance; a
-   user-data that powers off in `runcmd` still yields a first-boot report.
-4. **Boot endpoint.** Accept and serve the larger config, recompute the
-   digest, take the result, show it in the window status. *Staging:* deploy
-   the endpoint; an install with no Secret still succeeds.
+3. **First-boot unit: scrub.** Detect the end of cloud-init's final stage,
+   scrub, then remove the token. The first-boot report is unchanged.
+   *Staging:* the simulated acceptance; the user-data and cloud-init's
+   copies are gone from the disk, and a reboot runs nothing again.
+4. **Boot endpoint.** Accept and serve the larger config and recompute the
+   digest. *Staging:* deploy the endpoint; an install with no Secret still
+   succeeds.
 5. **Site worker.** Accept `bootstrapSecretRef`, read the sealed reference
    from the snapshot, attach the payload at the open, gate the disk boot on
-   the installer's digest, wait for the result, return evidence, declare the
-   new reasons. *Staging:* the simulated acceptance end to end with a
-   fixture payload.
-6. **Custody, roles and the sealed store.** The spec field with its optional
-   digest; the Fleet Secret type's reader; the digest key; resolution at
-   admission; the snapshot fields and `status.resolvedBootstrap`; the sealed
-   copy; the sweep rule; optional `allocationName`; the evidence proof. The
+   the installer's digest, return evidence with `bootstrap.result: unknown`,
+   declare the new reasons. *Staging:* the simulated acceptance end to end
+   with a fixture payload.
+6. **Custody, webhook, roles and the sealed store.** The spec field with its
+   optional digest; the access review in the creator webhook; the Fleet
+   Secret type's reader; the digest key and its ID; resolution at admission;
+   the snapshot fields and `status.resolvedBootstrap`; the sealed copy; the
+   sweep rule; optional `allocationName`; the evidence proof. The
    coordinator's two new permissions, the staff installation role, and the
-   role test and custody document that say no role reads a Secret. Tests
-   cover each refusal, an edit between the read and the custody write, a
+   role test and custody document rewritten for the new Secret rule. Tests
+   cover each refusal, a requester with and without Secret read, access held
+   only through a group, an edit between the read and the custody write, a
    failed custody write followed by an edit, and a delete after admission.
-   *Staging:* after the pre-rollout Secret review, an installation by name
-   shows `resolvedBootstrap` and is refused `BootstrapUnsupported`; a wrong
-   type, a missing Secret and a wrong pin are each refused with their
-   message; no `SealedPayload` remains after any of them.
-7. **Carry payloads to the hardware cell.** Replace `fixtureSeeds` with a
-   hub and cell setting, on in staging only. *Staging:* a synthetic Secret's
-   content reaches the site; the payload objects are gone once the
-   installation ends.
+   *Staging:* an installation by name shows `resolvedBootstrap` and is
+   refused `BootstrapUnsupported`; a requester without Secret read is
+   rejected at create; a wrong type, a missing Secret and a wrong pin are
+   each refused with their message; no `SealedPayload` remains after any of
+   them.
+7. **Rollout: review, then carry payloads to the hardware cell.** A person
+   reviews the Secrets and Secret readers in the staging provider project.
+   Then bind the coordinator's permission, provision the digest key, and
+   replace `fixtureSeeds` with a hub and cell setting, on in staging only.
+   *Staging:* a synthetic Secret's content reaches the site; the payload
+   objects are gone once the installation ends.
 8. **Hardware validation in the Dallas staging lab,** on the two MSI
    CX171-S4056 servers with the Debian 12 generic image:
    - Positive, by name only: a user, a key, a package, a file and a
      `runcmd`; SSH in with the key; the hostname is the Device's name; the
-     result is `done`; the status shows the resolved digest.
+     status shows the resolved digest.
+   - `hostname` in user-data overrides the Device's name.
    - One Secret on both servers, with a Jinja hostname line.
+   - After the first boot, the user-data is in none of the scrubbed places,
+     including the rendered template. Reboot twice: nothing runs again, the
+     SSH host keys and hostname are unchanged, cloud-init reports no error.
+   - A `network:` section in user-data changes nothing.
    - Edit the Secret, install again, and see a new digest on the new
      installation and the old one unchanged on the first.
    - Edit the Secret while an installation is in flight: the server gets
@@ -1190,24 +1397,34 @@ custody keep refusing until step 7.
    - Pin the first installation's digest after the edit:
      `BootstrapDigestMismatch`, nothing sent.
    - Delete the Secret after admission: the install completes.
-   - Invalid YAML, and record what cloud-init reports.
-   - `runcmd` that exits non-zero: `BootstrapFailed`.
-   - `power_state` power off: `BootstrapUnconfirmed`, with `firstBoot`.
    - `bootcmd` that takes the boot NIC down: no first-boot report.
    - Each item under
      [cloud-init behaviour this design relies on](#cloud-init-behaviour-this-design-relies-on).
-9. **Documents.** Update the HTTPS install operations guide, the install
-   contract and the images and bootstrap status page.
+   The outcome decides whether step 9 is in the first version.
+9. **cloud-init result reporting (target).** The result route and its record
+   in the window status; the unit's ordering before `cloud-config.service`,
+   bounded first attempt and result post with `scrubbed`; the worker's wait
+   and the `BootstrapFailed` and `BootstrapUnconfirmed` outcomes; custody's
+   proof that the result is `done`. *Staging, on hardware:* invalid YAML,
+   and record what cloud-init reports; `runcmd` that exits non-zero ends
+   `BootstrapFailed`; `power_state` power off ends `BootstrapUnconfirmed`
+   with `firstBoot`; a run that powers off in `runcmd` still yields a
+   first-boot report.
+10. **Documents.** Update the HTTPS install operations guide, the install
+    contract and the images and bootstrap status page.
+
+Follow-ups after the first version:
+
+- Encryption at rest, and audit without bodies, for `SealedPayload` and
+  `MachineAllocationPayload` on the provider project, the hub and the cell.
+- Moving the customer path onto the Fleet contract.
+- Resolving `spec.image.digest` at admission.
 
 ## Infrastructure needed
 
 - A 32-byte digest key for the coordinator in each environment, from that
   environment's secret manager.
-- Encryption at rest for `SealedPayload` and `MachineAllocationPayload` on
-  the provider project, the federation hub and its Work objects, and the
-  cell, and an audit policy that omits their bodies.
-- Confirmation of how the platform stores and audits Secrets.
+- The coordinator's Secret read, bound in each provider project after its
+  review.
 - The hub and cell setting that carries bootstrap payloads, enabled per
   environment.
-- A review, by a person, of the Secrets and Secret readers in each provider
-  project.
