@@ -336,6 +336,15 @@ func TestEveryHealthReason(t *testing.T) {
 	released.Capacities[0].Status.Conditions[2] = availableTrue
 	released.Custody = holding(ops.HolderNone)
 	run(t, "A Released allocation is history", released, want{stage: ops.StageOffered, health: ops.HealthOK, reason: "Available", held: ops.HeldByNoOne})
+	// Every server sees the namespace's allocations; one for another
+	// server's sale record or Device never touches this one.
+	elsewhere := newAllocation(metal.AllocationActive)
+	elsewhere.Spec.MachineCapacityRef.Name, elsewhere.Spec.DeviceRef.Name = "example-capacity-2", "example-server-2"
+	sameCapacityOtherDevice := newAllocation(metal.AllocationActive)
+	sameCapacityOtherDevice.Spec.DeviceRef.Name = "example-server-2"
+	otherServers := inputs(d(), ready())
+	otherServers.Allocations = []metal.MachineAllocation{elsewhere, sameCapacityOtherDevice}
+	run(t, "Another server's allocations", otherServers, want{stage: ops.StageOffered, health: ops.HealthOK, reason: "Available", held: ops.HeldByNoOne})
 	otherIncarnation := newAllocation(metal.AllocationActive)
 	otherIncarnation.Labels[deviceUIDLabel] = "example-uid-0"
 	run(t, "An allocation for another incarnation", bound(otherIncarnation), want{stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse", held: ops.HeldByCustomer})
