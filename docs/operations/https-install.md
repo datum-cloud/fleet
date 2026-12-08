@@ -365,15 +365,27 @@ A failure while the worker prepares the firmware, before the window opens,
 reads the power of a server the preparation powered on and forces it off if
 it reads on. The message says whether it read off, was powered off again,
 or could not be read and may still be on. A server the worker did not power
-on is left as it is. The setting and the root are not undone. The message names the setting, what the worker did and what it
-may have done, for example that it may have turned the setting on when the
-BMC's answer to the write was lost. A BMC that refuses the write with a 4xx
-changed nothing, and the message says so. A worker superseded by a newer
-operation for the Device sends nothing more, and the next install or burn-in
-powers the server off the normal way if it is still on. **A worker stopped
-from outside, by a site shutdown or a newer operation, skips this undo**: a
-server it powered on may stay on, with its OS running, until the next
-operation for the Device powers it off. Only a passed deadline runs it.
+on is left as it is. The setting and the root are not undone. The message
+names the setting, what the worker did and what it may have done, for
+example that it may have turned the setting on when the BMC's answer to the
+write was lost. A BMC that refuses the write with a 4xx changed nothing, and
+the message says so. A worker superseded by a newer operation for the Device
+sends nothing more, and the next install or burn-in powers the server off
+the normal way if it is still on. **A worker stopped from outside, by a site
+shutdown or a newer operation, skips this undo**: a server it powered on may
+stay on, with its OS running, until the next operation for the Device powers
+it off. Only a passed deadline runs it.
+
+**The undo cannot tell who powered the server on.** Once the worker has
+powered the server off after the setting applied, a person may power it on
+again. If a later read or step then fails, the undo reads the server on and
+forces it off. The message says the server read on after the worker had
+powered it off and may have been powered on by a person.
+
+A resumed worker that finds the power on journaled but not shown sent counts
+it sent only while the server reads on with the boot settings the plan read.
+Otherwise it fails, sends nothing, and says it may have powered the server
+on.
 
 A firmware preparation that succeeded and an install that then fails for
 another reason, such as a window the endpoint refuses, leaves the setting on

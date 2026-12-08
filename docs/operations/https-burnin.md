@@ -196,14 +196,14 @@ site's network serves it. A setting that never applies is tried again, with
 another power on and 10-minute wait, by every later operation; nothing caps
 the retries. A worker stopped from outside, by a site shutdown or a newer
 operation, skips the undo, so a server it powered on may stay on until the
-next operation for the Device powers it off. Those steps take from 17 minutes 35
-seconds to 25 minutes 30 seconds at their bound, counting preparing the
-server, and the deadline does not grow for them, so the worker refuses,
-with nothing sent, a run whose deadline no longer leaves them, the run and
-17 minutes for the report. A server that is off with the root enrolled fits
-if the worker starts within about 10 minutes of admission; a running server
-with the root enrolled, within about 4 minutes; a running server with no
-root, within about 2 minutes 30 seconds.
+next operation for the Device powers it off. Those steps take from 17
+minutes 35 seconds to 25 minutes 30 seconds at their bound, counting
+preparing the server, and the deadline does not grow for them, so the worker
+refuses, with nothing sent, a run whose deadline no longer leaves them, the
+run and 17 minutes for the report. A server that is off with the root
+enrolled fits if the worker starts within about 10 minutes of admission; a
+running server with the root enrolled, within about 4 minutes; a running
+server with no root, within about 2 minutes 30 seconds.
 
 ## The sequence
 
