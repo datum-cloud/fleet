@@ -119,6 +119,14 @@ summary adds: `NotRegistered` (a reachable server with no sale record),
 in `verdict.go` has no test case, and `TestWordingForEveryProjectorReason`
 fails when the capacity projector writes a reason the summary has no words for.
 
+`TestMatchesTheServersPage` compares the port with the page's `capacityState`
+over 10,472 combinations of the three conditions (every reason, Unknown and
+absent), the allocation policy, the Location and a reservation, and fails on
+any combination that reads differently. Its golden file is the TypeScript
+function's own output, written by `hack/server-status-parity/matrix.ts`;
+regenerate it when either side changes on purpose. The allocation phases and
+Device-only states are covered case by case in `verdict_test.go`.
+
 Where the summary differs from the Servers page today:
 
 - It uses the staff words for next steps (Qualify, Put up for sale) instead of

@@ -8,9 +8,9 @@ spec:
   kind: ServerStatus
   plural: serverstatuses
   singular: serverstatus
-  # A read-only summary. Only the capacity projector role, which runs the
-  # server status projector, holds a write verb.
-  permissions: [list, get, watch, create, update, patch, delete]
+  # A read-only summary, never patched. Only the capacity projector role,
+  # which runs the server status projector, holds a write verb.
+  permissions: [list, get, watch, create, update, delete]
   parentResources:
     - apiGroup: resourcemanager.miloapis.com
       kind: Project
