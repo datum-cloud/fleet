@@ -123,8 +123,14 @@ spec:
         && has(audit.responseObject.metadata)
       summary: >-
         {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
-        added access grant
-        {{ link(audit.responseObject.metadata.name, audit.responseObject) }}
+        added access grant {{ link(audit.responseObject.metadata.name,
+        audit.responseObject) }}{{ type(audit.requestObject) == map
+        && has(audit.requestObject.metadata)
+        && has(audit.requestObject.metadata.annotations)
+        && 'fleet.datumapis.com/change-reason'
+        in audit.requestObject.metadata.annotations ? ': ' +
+        audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
+        : '' }}
 
     - name: delete
       match: >-

@@ -256,6 +256,7 @@ tests:
           name: c-srv2-eth0
           namespace: default
         spec:
+          displayName: srv2 eth0
           medium: cat6
           lanes:
             - id: "1"
@@ -263,13 +264,13 @@ tests:
               b: {deviceRef: {name: sw1-rk01-dfw3}, componentID: Ethernet12, position: 1}
     exp_policy: fleet.datumapis.com-cable
     exp_rule: reconnect-one-lane
-    exp_summary: "alice@example.com reconnected cable c-srv2-eth0 between srv2-rk01-dfw3 eth0 and sw1-rk01-dfw3 Ethernet12: Moved to a spare switch port after port 11 failed"
+    exp_summary: "alice@example.com reconnected cable srv2 eth0 between srv2-rk01-dfw3 eth0 and sw1-rk01-dfw3 Ethernet12: Moved to a spare switch port after port 11 failed"
     exp_change_source: human
     exp_links:
       - marker: alice@example.com
         kind: user
         name: alice@example.com
-      - marker: c-srv2-eth0
+      - marker: srv2 eth0
         apiGroup: fleet.datumapis.com
         kind: Cable
         namespace: default
@@ -299,12 +300,13 @@ tests:
           name: c-srv2-eth0
           namespace: default
         spec:
+          displayName: srv2 eth0
           lanes:
             - id: "1"
               a: {deviceRef: {name: srv2-rk01-dfw3}, componentID: eth0}
               b: {deviceRef: {name: sw1-rk01-dfw3}, componentID: Ethernet12}
     exp_rule: reconnect-one-lane
-    exp_summary: "alice@example.com reconnected cable c-srv2-eth0 between srv2-rk01-dfw3 eth0 and sw1-rk01-dfw3 Ethernet12"
+    exp_summary: "alice@example.com reconnected cable srv2 eth0 between srv2-rk01-dfw3 eth0 and sw1-rk01-dfw3 Ethernet12"
 
   - name: a trunk cable is described by its lane count
     audit:
@@ -334,7 +336,7 @@ tests:
             - {id: "1", a: {deviceRef: {name: pp-a01}, componentID: rear, position: 1}, b: {deviceRef: {name: pp-b01}, componentID: rear, position: 1}}
             - {id: "2", a: {deviceRef: {name: pp-a01}, componentID: rear, position: 2}, b: {deviceRef: {name: pp-b01}, componentID: rear, position: 2}}
     exp_rule: reconnect
-    exp_summary: "alice@example.com reconnected cable trunk-a01-b01 with 2 lanes"
+    exp_summary: "alice@example.com reconnected cable Trunk A01 to B01 with 2 lanes"
 
   - name: metadata-level cable change names the actor and the cable
     audit:
@@ -394,13 +396,14 @@ tests:
             netbox.miloapis.com/mapping-revision: staging-full-10
             netbox.miloapis.com/applied-digest: unconfirmed-create
         spec:
+          displayName: srv2 eth0
           lanes:
             - id: "1"
               a: {deviceRef: {name: srv2-rk01-dfw3}, componentID: eth0}
               b: {deviceRef: {name: sw1-rk01-dfw3}, componentID: Ethernet11}
     exp_policy: fleet.datumapis.com-cable
     exp_rule: import-create
-    exp_summary: "netbox-provider imported cable nb-cable-380 from NetBox (dcim.cables #380, mapping staging-full-10)"
+    exp_summary: "netbox-provider imported cable srv2 eth0 from NetBox (dcim.cables #380, mapping staging-full-10)"
     exp_change_source: system
 
   - name: netbox-provider's create confirmation writes no second sentence

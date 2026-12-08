@@ -46,8 +46,10 @@ spec:
         && 'netbox.miloapis.com/mapping-revision'
         in audit.responseObject.metadata.annotations
       summary: >-
-        netbox-provider imported facility
-        {{ link(audit.objectRef.name, audit.objectRef) }} from NetBox
+        netbox-provider imported facility {{ has(audit.responseObject.spec)
+        && has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.objectRef)
+        : link(audit.objectRef.name, audit.objectRef) }} from NetBox
         ({{ audit.responseObject.metadata.labels['netbox.miloapis.com/type'] }}
         #{{ audit.responseObject.metadata.labels['netbox.miloapis.com/id'] }}, mapping
         {{
@@ -61,8 +63,10 @@ spec:
         && audit.responseStatus.code == 201
         && !audit.requestURI.contains('dryRun=')
       summary: >-
-        netbox-provider imported facility
-        {{ link(audit.objectRef.name, audit.objectRef) }} from NetBox
+        netbox-provider imported facility {{ has(audit.responseObject.spec)
+        && has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.objectRef)
+        : link(audit.objectRef.name, audit.objectRef) }} from NetBox
 
     # After a create, netbox-provider writes once more to record its digest. The
     # generation is still 1 then, so that write is not described. The API server
@@ -81,8 +85,10 @@ spec:
         in audit.responseObject.metadata.annotations
         && audit.responseObject.metadata.generation > 1
       summary: >-
-        netbox-provider updated facility
-        {{ link(audit.objectRef.name, audit.objectRef) }} from NetBox
+        netbox-provider updated facility {{ has(audit.responseObject.spec)
+        && has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.objectRef)
+        : link(audit.objectRef.name, audit.objectRef) }} from NetBox
         ({{ audit.responseObject.metadata.labels['netbox.miloapis.com/type'] }}
         #{{ audit.responseObject.metadata.labels['netbox.miloapis.com/id'] }}, mapping
         {{
@@ -108,8 +114,11 @@ spec:
         && has(audit.objectRef.name)
       summary: >-
         {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
-        added facility {{ link(audit.objectRef.name, audit.objectRef) }}{{
-        type(audit.requestObject) == map && has(audit.requestObject.metadata)
+        added facility {{ has(audit.responseObject.spec)
+        && has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.objectRef) :
+        link(audit.objectRef.name, audit.objectRef) }}{{ type(audit.requestObject) ==
+        map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
         && 'fleet.datumapis.com/change-reason'
         in audit.requestObject.metadata.annotations ? ': ' +
@@ -125,8 +134,16 @@ spec:
         && has(audit.responseObject.metadata)
       summary: >-
         {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
-        added facility
-        {{ link(audit.responseObject.metadata.name, audit.responseObject) }}
+        added facility {{ has(audit.responseObject.spec)
+        && has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.responseObject) :
+        link(audit.responseObject.metadata.name, audit.responseObject) }}{{
+        type(audit.requestObject) == map && has(audit.requestObject.metadata)
+        && has(audit.requestObject.metadata.annotations)
+        && 'fleet.datumapis.com/change-reason'
+        in audit.requestObject.metadata.annotations ? ': ' +
+        audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
+        : '' }}
 
     - name: delete
       match: >-
@@ -146,9 +163,11 @@ spec:
         && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
       summary: >-
-        {{ link(actor, actorRef) }} changed facility {{ link(audit.objectRef.name,
-        audit.objectRef) }}{{ type(audit.requestObject) == map
-        && has(audit.requestObject.metadata)
+        {{ link(actor, actorRef) }} changed facility {{ has(audit.responseObject.spec)
+        && has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.objectRef) :
+        link(audit.objectRef.name, audit.objectRef) }}{{ type(audit.requestObject) ==
+        map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
         && 'fleet.datumapis.com/change-reason'
         in audit.requestObject.metadata.annotations ? ': ' +

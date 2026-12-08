@@ -46,8 +46,10 @@ spec:
         && 'netbox.miloapis.com/mapping-revision'
         in audit.responseObject.metadata.annotations
       summary: >-
-        netbox-provider imported cable {{ link(audit.objectRef.name, audit.objectRef) }}
-        from NetBox
+        netbox-provider imported cable {{ has(audit.responseObject.spec)
+        && has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.objectRef)
+        : link(audit.objectRef.name, audit.objectRef) }} from NetBox
         ({{ audit.responseObject.metadata.labels['netbox.miloapis.com/type'] }}
         #{{ audit.responseObject.metadata.labels['netbox.miloapis.com/id'] }}, mapping
         {{
@@ -61,8 +63,10 @@ spec:
         && audit.responseStatus.code == 201
         && !audit.requestURI.contains('dryRun=')
       summary: >-
-        netbox-provider imported cable {{ link(audit.objectRef.name, audit.objectRef) }}
-        from NetBox
+        netbox-provider imported cable {{ has(audit.responseObject.spec)
+        && has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.objectRef)
+        : link(audit.objectRef.name, audit.objectRef) }} from NetBox
 
     # After a create, netbox-provider writes once more to record its digest. The
     # generation is still 1 then, so that write is not described. The API server
@@ -81,8 +85,10 @@ spec:
         in audit.responseObject.metadata.annotations
         && audit.responseObject.metadata.generation > 1
       summary: >-
-        netbox-provider updated cable {{ link(audit.objectRef.name, audit.objectRef) }}
-        from NetBox
+        netbox-provider updated cable {{ has(audit.responseObject.spec)
+        && has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.objectRef)
+        : link(audit.objectRef.name, audit.objectRef) }} from NetBox
         ({{ audit.responseObject.metadata.labels['netbox.miloapis.com/type'] }}
         #{{ audit.responseObject.metadata.labels['netbox.miloapis.com/id'] }}, mapping
         {{
@@ -114,7 +120,9 @@ spec:
         && size(audit.responseObject.spec.lanes) == 1
       summary: >-
         {{ link(actor, actorRef) }} reconnected cable
-        {{ link(audit.objectRef.name, audit.objectRef) }} between
+        {{ has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.objectRef)
+        : link(audit.objectRef.name, audit.objectRef) }} between
         {{ (has(audit.responseObject.spec.lanes[0].a.deviceRef)
         ? audit.responseObject.spec.lanes[0].a.deviceRef.name : 'power feed ' +
         audit.responseObject.spec.lanes[0].a.powerFeedRef.name) + ' ' +
@@ -142,7 +150,9 @@ spec:
         && has(audit.responseObject.spec)
       summary: >-
         {{ link(actor, actorRef) }} reconnected cable
-        {{ link(audit.objectRef.name, audit.objectRef) }} with
+        {{ has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.objectRef)
+        : link(audit.objectRef.name, audit.objectRef) }} with
         {{ string(size(audit.responseObject.spec.lanes)) }}
         lanes{{ type(audit.requestObject) == map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
@@ -160,7 +170,9 @@ spec:
         && has(audit.objectRef.name)
       summary: >-
         {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
-        added cable {{ link(audit.objectRef.name, audit.objectRef) }} between
+        added cable {{ has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.objectRef)
+        : link(audit.objectRef.name, audit.objectRef) }} between
         {{ (has(audit.responseObject.spec.lanes[0].a.deviceRef)
         ? audit.responseObject.spec.lanes[0].a.deviceRef.name : 'power feed ' +
         audit.responseObject.spec.lanes[0].a.powerFeedRef.name) + ' ' +
@@ -184,7 +196,9 @@ spec:
         && has(audit.objectRef.name)
       summary: >-
         {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
-        added cable {{ link(audit.objectRef.name, audit.objectRef) }} with
+        added cable {{ has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.objectRef)
+        : link(audit.objectRef.name, audit.objectRef) }} with
         {{ string(size(audit.responseObject.spec.lanes)) }}
         lanes{{ type(audit.requestObject) == map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
@@ -218,7 +232,16 @@ spec:
         && has(audit.responseObject.metadata)
       summary: >-
         {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
-        added cable {{ link(audit.responseObject.metadata.name, audit.responseObject) }}
+        added cable {{ has(audit.responseObject.spec)
+        && has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.responseObject) :
+        link(audit.responseObject.metadata.name, audit.responseObject) }}{{
+        type(audit.requestObject) == map && has(audit.requestObject.metadata)
+        && has(audit.requestObject.metadata.annotations)
+        && 'fleet.datumapis.com/change-reason'
+        in audit.requestObject.metadata.annotations ? ': ' +
+        audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
+        : '' }}
 
     - name: delete
       match: >-
@@ -238,9 +261,11 @@ spec:
         && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
       summary: >-
-        {{ link(actor, actorRef) }} changed cable {{ link(audit.objectRef.name,
-        audit.objectRef) }}{{ type(audit.requestObject) == map
-        && has(audit.requestObject.metadata)
+        {{ link(actor, actorRef) }} changed cable {{ has(audit.responseObject.spec)
+        && has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.objectRef) :
+        link(audit.objectRef.name, audit.objectRef) }}{{ type(audit.requestObject) ==
+        map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
         && 'fleet.datumapis.com/change-reason'
         in audit.requestObject.metadata.annotations ? ': ' +

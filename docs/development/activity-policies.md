@@ -9,7 +9,7 @@ of the asset-clarity proposal. The History tab (slice P5) and `datumctl
 activity` read the sentences they produce.
 
 Status: **implemented and tested offline**. activitytool v0.11.0 validates
-every policy and runs 1,322 sentence tests that cover every rule. No Milo
+every policy and runs 1,557 sentence tests that cover every rule. No Milo
 applies the policies yet, and until Milo records request and response bodies
 for Fleet's API groups, only the shorter sentences below appear. See
 [What has to happen before they run](#what-has-to-happen-before-they-run).
@@ -21,13 +21,13 @@ for Fleet's API groups, only the shorter sentences below appear. See
 | Staff power-cycle a server | `alice@example.com asked to power-cycle server srv2-rk01-dfw3: Clear a stuck PCIe device` |
 | The power cycle finishes | `Power cycle of server srv2-rk01-dfw3 succeeded` |
 | The BMC refuses it | `Power cycle of server srv2-rk01-dfw3 failed: the BMC presented a key that is not approved` |
-| Staff reconnect a cable | `alice@example.com reconnected cable c-srv2-eth0 between srv2-rk01-dfw3 eth0 and sw1-rk01-dfw3 Ethernet12: Moved to a spare switch port after port 11 failed` |
+| Staff reconnect a cable | `alice@example.com reconnected cable srv2 eth0 between srv2-rk01-dfw3 eth0 and sw1-rk01-dfw3 Ethernet12: Moved to a spare switch port after port 11 failed` |
 | Staff put a server up for sale | `alice@example.com put server srv2-rk01-dfw3 up for sale in pool dfw3-general: Qualified after the PSU swap` |
 | Staff take it off sale | `alice@example.com took server srv2-rk01-dfw3 off sale` |
-| netbox-provider imports a record | `netbox-provider imported cable nb-cable-380 from NetBox (dcim.cables #380, mapping staging-full-10)` |
+| netbox-provider imports a record | `netbox-provider imported cable srv2 eth0 from NetBox (dcim.cables #380, mapping staging-full-10)` |
 | netbox-provider changes a record | `netbox-provider updated cable nb-cable-380 from NetBox (dcim.cables #380, mapping staging-full-10)` |
 | Fleet allocates a server | `Fleet allocated server srv2-rk01-dfw3 to machine web-1 in project acme-prod` |
-| Staff retire a Device | `alice@example.com retired device srv2-rk01-dfw3: <reason>` |
+| Staff retire a Device | `alice@example.com retired device srv2.rk01.dfw3: <reason>` |
 | Staff grant a project an offering | `alice@example.com gave project acme-prod access to offering general-purpose` |
 | A customer turns a machine off | `carol@example.com turned machine web-1 off` |
 
@@ -36,7 +36,8 @@ holds these cases with their full audit events.
 [`coverage.test.yaml`](../../test/activity-policies/coverage.test.yaml) holds
 one case for every rule, and the requests no rule may describe.
 
-Records are named by their object name, not their display name. Words follow
+An inventory record is named by its `spec.displayName`, or by its object name
+when the audit event carries no display name. Words follow
 the proposal's vocabulary: a MachineCapacity is a server's *sale
 settings*, a DeviceClaim a *planned slot*, a MachineOfferingAssignment an
 *access grant*, a DeviceCommissioning a *qualification*. Sentences in a

@@ -87,34 +87,57 @@ def rule(name, match, summary, comment=None):
     return {"name": name, "match": match, "summary": summary, "comment": comment}
 
 
+# Inventory records carry spec.displayName, the name staff know them by. It is
+# optional on Device and DeviceClaim, and an object stored before the schema
+# required it may lack it on the other kinds, so the object name stands in.
+
+
+def display(body_known=False):
+    """The record's display name, linked, or its object name."""
+    cond = ([] if body_known else [f"has({R}.spec)"]) + [f"has({R}.spec.displayName)"]
+    return (f"{{{{ {' && '.join(cond)} ? link({R}.spec.displayName, audit.objectRef)"
+            f" : link(audit.objectRef.name, audit.objectRef) }}}}")
+
+
+def generated_display(named):
+    """The name of a record created with generateName, which only the
+    response carries: its display name if it has one."""
+    fallback = f"link({R}.metadata.name, {R})"
+    if not named:
+        return f"{{{{ {fallback} }}}}"
+    return f"{{{{ has({R}.spec) && has({R}.spec.displayName) ? link({R}.spec.displayName, {R}) : {fallback} }}}}"
+
+
 def crud(word, *, create=True, update=True, specific=(), before_create=(), create_summary=None,
-         delete_summary=None, update_summary=None):
+         delete_summary=None, update_summary=None, kind=None):
+    name = display() if kind else NAME
     # A create with generateName has no objectRef.name; only the response
     # names it, so the create rules that read the name require one.
     rules = list(specific) + [dict(r, match=r["match"] + [NAMED]) for r in before_create]
     if create:
-        rules.append(rule("create", [CREATE, MAIN, *OK, NAMED], create_summary or f"{WHO_ANY} added {word} {NAME}{REASON}"))
+        rules.append(rule("create", [CREATE, MAIN, *OK, NAMED], create_summary or f"{WHO_ANY} added {word} {name}{REASON}"))
         rules.append(rule("create-generated", [CREATE, MAIN, *OK, f"has({R}.metadata)"],
-                          f"{WHO_ANY} added {word} {{{{ link({R}.metadata.name, {R}) }}}}",
+                          f"{WHO_ANY} added {word} {generated_display(kind is not None)}{REASON}",
                           "A create with generateName is named only in the response."))
     rules.append(rule("delete", [DELETE, MAIN, *OK], delete_summary or f"{WHO_ANY} deleted {word} {DELETED}"))
     if update:
         rules.append(rule("update", [HUMAN, WRITE, MAIN, *OK],
-                          update_summary or f"{WHO} changed {word} {NAME}{REASON}",
+                          update_summary or f"{WHO} changed {word} {name}{REASON}",
                           "Fleet's own writes, such as finalizers, are not described."))
     return rules
 
 
-def imported(word):
+def imported(word, kind):
+    name = display()
     return [
         rule("import-create", [IMPORTER, MAIN, "audit.responseStatus.code == 201", OK[1], *SOURCED],
-             f"netbox-provider imported {word} {NAME} from NetBox{SOURCE}",
+             f"netbox-provider imported {word} {name} from NetBox{SOURCE}",
              "netbox-provider writes by server-side apply, so its create is a patch\n"
              "answered 201."),
         rule("import-create-without-body", [IMPORTER, MAIN, "audit.responseStatus.code == 201", OK[1]],
-             f"netbox-provider imported {word} {NAME} from NetBox"),
+             f"netbox-provider imported {word} {name} from NetBox"),
         rule("import-update", [IMPORTER, MAIN, *OK, *SOURCED, f"{R}.metadata.generation > 1"],
-             f"netbox-provider updated {word} {NAME} from NetBox{SOURCE}",
+             f"netbox-provider updated {word} {name} from NetBox{SOURCE}",
              "After a create, netbox-provider writes once more to record its digest. The\n"
              "generation is still 1 then, so that write is not described. The API server\n"
              "sets generation on every object."),
@@ -132,13 +155,14 @@ policies = []
 
 # ---- inventory -------------------------------------------------------------
 LIFE = f"{R}.spec.lifecycle"
+DEVICE = display(body_known=True)
 lifecycle = [
     rule("retire", [HUMAN, PATCH, MAIN, *OK, touches("lifecycle"), BODY, f"{LIFE} == 'Retired'"],
-         f"{WHO} retired device {NAME}{REASON}"),
+         f"{WHO} retired device {DEVICE}{REASON}"),
     rule("decommission", [HUMAN, PATCH, MAIN, *OK, touches("lifecycle"), BODY, f"{LIFE} == 'Decommissioning'"],
-         f"{WHO} started decommissioning device {NAME}{REASON}"),
+         f"{WHO} started decommissioning device {DEVICE}{REASON}"),
     rule("return-to-service", [HUMAN, PATCH, MAIN, *OK, touches("lifecycle"), BODY, f"{LIFE} == 'Active'"],
-         f"{WHO} returned device {NAME} to service{REASON}"),
+         f"{WHO} returned device {DEVICE} to service{REASON}"),
 ]
 
 LANE = f"{R}.spec.lanes[0]"
@@ -151,17 +175,18 @@ def end(side):
 
 ENDS = f" between {end('a')} and {end('b')}"
 LANES = f" with {{{{ string(size({R}.spec.lanes)) }}}} lanes"
+CABLE = display(body_known=True)
 cable_reconnect = [
     rule("reconnect-one-lane", [HUMAN, PATCH, MAIN, *OK, touches("lanes"), BODY, f"size({R}.spec.lanes) == 1"],
-         f"{WHO} reconnected cable {NAME}{ENDS}{REASON}",
+         f"{WHO} reconnected cable {CABLE}{ENDS}{REASON}",
          "A lane end names a Device or a PowerFeed, and a component on it."),
     rule("reconnect", [HUMAN, PATCH, MAIN, *OK, touches("lanes"), BODY],
-         f"{WHO} reconnected cable {NAME}{LANES}{REASON}"),
+         f"{WHO} reconnected cable {CABLE}{LANES}{REASON}"),
 ]
 cable_create = [
     rule("create-one-lane", [CREATE, MAIN, *OK, BODY, f"size({R}.spec.lanes) == 1"],
-         f"{WHO_ANY} added cable {NAME}{ENDS}{REASON}"),
-    rule("create-lanes", [CREATE, MAIN, *OK, BODY], f"{WHO_ANY} added cable {NAME}{LANES}{REASON}"),
+         f"{WHO_ANY} added cable {CABLE}{ENDS}{REASON}"),
+    rule("create-lanes", [CREATE, MAIN, *OK, BODY], f"{WHO_ANY} added cable {CABLE}{LANES}{REASON}"),
 ]
 
 inventory = [
@@ -178,7 +203,9 @@ inventory = [
 ]
 for kind, word, comment, specific, before_create in inventory:
     policies.append(policy(FLEET, kind, comment + "\nnetbox-provider's rules come first; every later rule is a person's or Fleet's.",
-                           imported(word) + crud(word, specific=specific, before_create=before_create)))
+                           imported(word, kind) + crud(word, specific=specific, before_create=before_create, kind=kind,
+                                                       # Every Cable create with a body has lanes, so an earlier rule takes it.
+                                                       create_summary=f"{WHO_ANY} added cable {NAME}{REASON}" if kind == "Cable" else None)))
 
 # ---- sale settings ---------------------------------------------------------
 SERVER = f"{{{{ {R}.spec.deviceRef.name }}}}"

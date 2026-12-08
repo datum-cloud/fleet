@@ -141,78 +141,102 @@ def shapes(kind, name, update_summary, delete_summary):
 
 
 # ---- inventory -----------------------------------------------------------
+# Sentences name a record by its spec.displayName, and by its object name only
+# when the response carries no display name.
 inventory = [
-    ("Device", "device", "srv2-rk01-dfw3", "dcim.devices"),
-    ("DeviceClaim", "planned slot", "nb-slot-12", "dcim.devices"),
-    ("Site", "site", "dfw", "dcim.regions"),
-    ("Facility", "facility", "dfw3", "dcim.sites"),
-    ("Rack", "rack", "rk01-dfw3", "dcim.racks"),
-    ("PowerPanel", "power panel", "pp-a-dfw3", "dcim.power-panels"),
-    ("PowerFeed", "power feed", "pf-a1-dfw3", "dcim.power-feeds"),
-    ("Manufacturer", "manufacturer", "dell", "dcim.manufacturers"),
-    ("DeviceType", "device type", "dell-r650", "dcim.device-types"),
-    ("Cable", "cable", "c-srv2-ipmi", "dcim.cables"),
+    ("Device", "device", "srv2-rk01-dfw3", "srv2.rk01.dfw3", "dcim.devices"),
+    ("DeviceClaim", "planned slot", "nb-slot-12", "rk01 U12", "dcim.devices"),
+    ("Site", "site", "dfw", "Dallas", "dcim.regions"),
+    ("Facility", "facility", "dfw3", "DFW3", "dcim.sites"),
+    ("Rack", "rack", "rk01-dfw3", "rk01", "dcim.racks"),
+    ("PowerPanel", "power panel", "pp-a-dfw3", "Panel A", "dcim.power-panels"),
+    ("PowerFeed", "power feed", "pf-a1-dfw3", "Feed A1", "dcim.power-feeds"),
+    ("Manufacturer", "manufacturer", "dell", "Dell", "dcim.manufacturers"),
+    ("DeviceType", "device type", "dell-r650", "PowerEdge R650", "dcim.device-types"),
+    ("Cable", "cable", "c-srv2-ipmi", "srv2 IPMI", "dcim.cables"),
 ]
 NB_USER = "system:netbox-provider@netbox.miloapis.com"
 FM = "?fieldManager=netbox-provider&force=false"
-for kind, word, name, nbtype in inventory:
+for kind, word, name, display, nbtype in inventory:
+    shown = {"displayName": display}
     labels = {"netbox.miloapis.com/source": "datum-infra", "netbox.miloapis.com/type": nbtype, "netbox.miloapis.com/id": "42"}
     ann = {"netbox.miloapis.com/mapping-revision": "r1"}
     t(f"{kind} imported", kind, audit(kind, "patch", name, user=NB_USER, code=201, uri_query=FM,
-      resp=obj(kind, name, {}, labels=labels, annotations=ann, generation=1)),
-      "import-create", f"netbox-provider imported {word} {name} from NetBox ({nbtype} #42, mapping r1)")
+      resp=obj(kind, name, shown, labels=labels, annotations=ann, generation=1)),
+      "import-create", f"netbox-provider imported {word} {display} from NetBox ({nbtype} #42, mapping r1)")
     t(f"{kind} imported, metadata level", kind, audit(kind, "patch", name, user=NB_USER, code=201, uri_query=FM),
       "import-create-without-body", f"netbox-provider imported {word} {name} from NetBox")
     t(f"{kind} updated by the importer", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM,
-      resp=obj(kind, name, {}, labels=labels, annotations=ann, generation=2)),
-      "import-update", f"netbox-provider updated {word} {name} from NetBox ({nbtype} #42, mapping r1)")
+      resp=obj(kind, name, shown, labels=labels, annotations=ann, generation=2)),
+      "import-update", f"netbox-provider updated {word} {display} from NetBox ({nbtype} #42, mapping r1)")
     t(f"{kind} updated by the importer, metadata level", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM),
       "import-update-without-body", f"netbox-provider updated {word} {name} from NetBox")
     t(f"{kind} imported without its mapping annotation", kind, audit(kind, "patch", name, user=NB_USER, code=201, uri_query=FM,
-      resp=obj(kind, name, {}, labels=labels, generation=1)),
-      "import-create-without-body", f"netbox-provider imported {word} {name} from NetBox")
+      resp=obj(kind, name, shown, labels=labels, generation=1)),
+      "import-create-without-body", f"netbox-provider imported {word} {display} from NetBox")
     t(f"{kind} imported without its type label", kind, audit(kind, "patch", name, user=NB_USER, code=201, uri_query=FM,
-      resp=obj(kind, name, {}, labels={k: v for k, v in labels.items() if k != "netbox.miloapis.com/type"}, annotations=ann, generation=1)),
-      "import-create-without-body", f"netbox-provider imported {word} {name} from NetBox")
+      resp=obj(kind, name, shown, labels={k: v for k, v in labels.items() if k != "netbox.miloapis.com/type"}, annotations=ann, generation=1)),
+      "import-create-without-body", f"netbox-provider imported {word} {display} from NetBox")
     t(f"{kind} imported with other annotations only", kind, audit(kind, "patch", name, user=NB_USER, code=201, uri_query=FM,
-      resp=obj(kind, name, {}, labels=labels, annotations={"netbox.miloapis.com/observed-at": "2026-12-08T00:00:00Z"}, generation=1)),
-      "import-create-without-body", f"netbox-provider imported {word} {name} from NetBox")
+      resp=obj(kind, name, shown, labels=labels, annotations={"netbox.miloapis.com/observed-at": "2026-12-08T00:00:00Z"}, generation=1)),
+      "import-create-without-body", f"netbox-provider imported {word} {display} from NetBox")
     t(f"{kind} updated by the importer with other annotations only", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM,
-      resp=obj(kind, name, {}, labels=labels, annotations={"netbox.miloapis.com/observed-at": "2026-12-08T00:00:00Z"}, generation=2)),
+      resp=obj(kind, name, shown, labels=labels, annotations={"netbox.miloapis.com/observed-at": "2026-12-08T00:00:00Z"}, generation=2)),
       no_match=True)
     t(f"{kind} refused importer write, metadata level", kind, audit(kind, "patch", name, user=NB_USER, code=409, uri_query=FM), no_match=True)
     t(f"{kind} updated by the importer without its type label", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM,
-      resp=obj(kind, name, {}, labels={k: v for k, v in labels.items() if k != "netbox.miloapis.com/type"}, annotations=ann, generation=2)),
+      resp=obj(kind, name, shown, labels={k: v for k, v in labels.items() if k != "netbox.miloapis.com/type"}, annotations=ann, generation=2)),
       no_match=True)
     t(f"{kind} status write by the importer is not described", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM, sub="status",
-      resp=obj(kind, name, {}, labels=labels, annotations=ann, generation=2)), no_match=True)
+      resp=obj(kind, name, shown, labels=labels, annotations=ann, generation=2)), no_match=True)
     t(f"{kind} status write by the importer, metadata level", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM, sub="status"),
       no_match=True)
     t(f"{kind} status write answered 201 by the importer is not described", kind, audit(kind, "patch", name, user=NB_USER, code=201,
-      uri_query=FM, sub="status", resp=obj(kind, name, {}, labels=labels, annotations=ann, generation=1)), no_match=True)
+      uri_query=FM, sub="status", resp=obj(kind, name, shown, labels=labels, annotations=ann, generation=1)), no_match=True)
     t(f"{kind} create confirmation by the importer", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM,
-      resp=obj(kind, name, {}, labels=labels, annotations=ann, generation=1)), no_match=True)
+      resp=obj(kind, name, shown, labels=labels, annotations=ann, generation=1)), no_match=True)
     if kind != "Cable":
-        t(f"{kind} added by staff", kind, audit(kind, "create", name, req=with_reason(obj(kind, name, {})), resp=obj(kind, name, {})),
-          "create", f"alice@example.com added {word} {name}: {REASON}")
+        t(f"{kind} added by staff", kind, audit(kind, "create", name, req=with_reason(obj(kind, name, {})), resp=obj(kind, name, shown)),
+          "create", f"alice@example.com added {word} {display}: {REASON}")
     t(f"{kind} deleted by staff", kind, audit(kind, "delete", name), "delete", f"alice@example.com deleted {word} {name}")
     t(f"{kind} create with generateName and no body is not described", kind, audit(kind, "create", None), no_match=True)
-    t(f"{kind} created with generateName", kind, audit(kind, "create", None, resp=obj(kind, f"{name}-x7k2p", {})),
-      "create-generated", f"alice@example.com added {word} {name}-x7k2p")
+    t(f"{kind} created with generateName", kind, audit(kind, "create", None, req=with_reason(obj(kind, "", shown)),
+      resp=obj(kind, f"{name}-x7k2p", shown)), "create-generated", f"alice@example.com added {word} {display}: {REASON}")
     t(f"{kind} changed by staff", kind, audit(kind, "patch", name, req=with_reason({"metadata": {"labels": {"a": "b"}}}),
-      resp=obj(kind, name, {})), "update", f"alice@example.com changed {word} {name}: {REASON}")
+      resp=obj(kind, name, shown)), "update", f"alice@example.com changed {word} {display}: {REASON}")
     t(f"{kind} metadata-level change", kind, audit(kind, "update", name), "update", f"alice@example.com changed {word} {name}")
     t(f"{kind} written by a Fleet controller", kind, audit(kind, "patch", name, user="system:control@fleet.datumapis.com"), no_match=True)
     t(f"{kind} JSON Patch body", kind, audit(kind, "patch", name, req=[{"op": "replace", "path": "/spec/x", "value": 1}],
-      resp=obj(kind, name, {})), "update", f"alice@example.com changed {word} {name}")
+      resp=obj(kind, name, shown)), "update", f"alice@example.com changed {word} {display}")
     t(f"{kind} delete returning Status", kind, audit(kind, "delete", name, req={"kind": "DeleteOptions", "apiVersion": "v1"},
       resp={"kind": "Status", "apiVersion": "v1", "status": "Success", "details": {"name": name}}), "delete",
       f"alice@example.com deleted {word} {name}")
+    # Optional on Device and DeviceClaim; an older stored object of another
+    # kind can lack it too.
+    t(f"{kind} without a display name is named by its object name", kind, audit(kind, "patch", name, resp=obj(kind, name, {})),
+      "update", f"alice@example.com changed {word} {name}")
+    t(f"{kind} imported without a display name", kind, audit(kind, "patch", name, user=NB_USER, code=201, uri_query=FM,
+      resp=obj(kind, name, {}, labels=labels, annotations=ann, generation=1)),
+      "import-create", f"netbox-provider imported {word} {name} from NetBox ({nbtype} #42, mapping r1)")
+    t(f"{kind} updated by the importer without a display name", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM,
+      resp=obj(kind, name, {}, labels=labels, annotations=ann, generation=2)),
+      "import-update", f"netbox-provider updated {word} {name} from NetBox ({nbtype} #42, mapping r1)")
+    t(f"{kind} imported without its type label or a display name", kind, audit(kind, "patch", name, user=NB_USER, code=201, uri_query=FM,
+      resp=obj(kind, name, {}, labels={"netbox.miloapis.com/id": "42"}, generation=1)),
+      "import-create-without-body", f"netbox-provider imported {word} {name} from NetBox")
+    if kind != "Cable":
+        t(f"{kind} added without a display name", kind, audit(kind, "create", name, resp=obj(kind, name, {})),
+          "create", f"alice@example.com added {word} {name}")
+    t(f"{kind} created with generateName and no display name", kind, audit(kind, "create", None, resp=obj(kind, f"{name}-x7k2p", {})),
+      "create-generated", f"alice@example.com added {word} {name}-x7k2p")
     negatives(kind, name)
 
 dev = "srv2-rk01-dfw3"
 t("Device retired", "Device", audit("Device", "patch", dev, req=with_reason({"spec": {"lifecycle": "Retired"}}),
-  resp=obj("Device", dev, {"lifecycle": "Retired"})), "retire", f"alice@example.com retired device {dev}: {REASON}")
+  resp=obj("Device", dev, {"displayName": "srv2.rk01.dfw3", "lifecycle": "Retired"})), "retire",
+  f"alice@example.com retired device srv2.rk01.dfw3: {REASON}")
+t("Device retired, no display name", "Device", audit("Device", "patch", dev, req={"spec": {"lifecycle": "Retired"}},
+  resp=obj("Device", dev, {"lifecycle": "Retired"})), "retire", f"alice@example.com retired device {dev}")
 t("Device decommissioning", "Device", audit("Device", "patch", dev, req={"spec": {"lifecycle": "Decommissioning"}},
   resp=obj("Device", dev, {"lifecycle": "Decommissioning"})), "decommission", f"alice@example.com started decommissioning device {dev}")
 t("Device back in service by JSON Patch", "Device", audit("Device", "patch", dev,
@@ -222,24 +246,34 @@ t("Device lifecycle by Fleet is not described", "Device", audit("Device", "patch
   req={"spec": {"lifecycle": "Retired"}}, resp=obj("Device", dev, {"lifecycle": "Retired"})), no_match=True)
 
 cable = "c-srv2-ipmi"
-one_lane = {"lanes": [{"id": "1", "a": {"deviceRef": {"name": dev}, "componentID": "ipmi"},
+one_lane = {"displayName": "srv2 IPMI", "lanes": [{"id": "1", "a": {"deviceRef": {"name": dev}, "componentID": "ipmi"},
                        "b": {"powerFeedRef": {"name": "pf-a1-dfw3"}, "componentID": "outlet-3"}}]}
-two_lanes = {"lanes": [{"id": str(i), "a": {"deviceRef": {"name": "pp-a01"}, "componentID": "rear", "position": i},
+two_lanes = {"displayName": "Trunk A01 to B01", "lanes": [{"id": str(i), "a": {"deviceRef": {"name": "pp-a01"}, "componentID": "rear", "position": i},
                         "b": {"deviceRef": {"name": "pp-b01"}, "componentID": "rear", "position": i}} for i in (1, 2)]}
 t("Cable added with one lane", "Cable", audit("Cable", "create", cable, req=with_reason(obj("Cable", cable, one_lane)),
   resp=obj("Cable", cable, one_lane)), "create-one-lane",
-  f"alice@example.com added cable {cable} between {dev} ipmi and power feed pf-a1-dfw3 outlet-3: {REASON}")
+  f"alice@example.com added cable srv2 IPMI between {dev} ipmi and power feed pf-a1-dfw3 outlet-3: {REASON}")
 t("Cable added with two lanes", "Cable", audit("Cable", "create", "trunk-a01-b01", resp=obj("Cable", "trunk-a01-b01", two_lanes)),
-  "create-lanes", "alice@example.com added cable trunk-a01-b01 with 2 lanes")
+  "create-lanes", "alice@example.com added cable Trunk A01 to B01 with 2 lanes")
 t("Cable added, metadata level", "Cable", audit("Cable", "create", cable), "create", f"alice@example.com added cable {cable}")
 t("Cable added by Fleet", "Cable", audit("Cable", "create", cable, user="system:control@fleet.datumapis.com"), "create",
   f"Fleet added cable {cable}")
 t("Cable added by another system identity", "Cable", audit("Cable", "create", cable, user="system:serviceaccount:milo-system:importer"),
   "create", f"system:serviceaccount:milo-system:importer added cable {cable}")
 t("Cable reconnected", "Cable", audit("Cable", "patch", cable, req=with_reason({"spec": one_lane}), resp=obj("Cable", cable, one_lane)),
-  "reconnect-one-lane", f"alice@example.com reconnected cable {cable} between {dev} ipmi and power feed pf-a1-dfw3 outlet-3: {REASON}")
+  "reconnect-one-lane", f"alice@example.com reconnected cable srv2 IPMI between {dev} ipmi and power feed pf-a1-dfw3 outlet-3: {REASON}")
+bare_one = {k: v for k, v in one_lane.items() if k != "displayName"}
+bare_two = {k: v for k, v in two_lanes.items() if k != "displayName"}
+t("Cable reconnected, no display name", "Cable", audit("Cable", "patch", cable, req={"spec": bare_one}, resp=obj("Cable", cable, bare_one)),
+  "reconnect-one-lane", f"alice@example.com reconnected cable {cable} between {dev} ipmi and power feed pf-a1-dfw3 outlet-3")
+t("Cable trunk reconnected, no display name", "Cable", audit("Cable", "patch", "trunk-a01-b01", req={"spec": bare_two},
+  resp=obj("Cable", "trunk-a01-b01", bare_two)), "reconnect", "alice@example.com reconnected cable trunk-a01-b01 with 2 lanes")
+t("Cable added with one lane, no display name", "Cable", audit("Cable", "create", cable, resp=obj("Cable", cable, bare_one)),
+  "create-one-lane", f"alice@example.com added cable {cable} between {dev} ipmi and power feed pf-a1-dfw3 outlet-3")
+t("Cable added with two lanes, no display name", "Cable", audit("Cable", "create", "trunk-a01-b01", resp=obj("Cable", "trunk-a01-b01", bare_two)),
+  "create-lanes", "alice@example.com added cable trunk-a01-b01 with 2 lanes")
 t("Cable trunk reconnected", "Cable", audit("Cable", "patch", "trunk-a01-b01", req={"spec": two_lanes},
-  resp=obj("Cable", "trunk-a01-b01", two_lanes)), "reconnect", "alice@example.com reconnected cable trunk-a01-b01 with 2 lanes")
+  resp=obj("Cable", "trunk-a01-b01", two_lanes)), "reconnect", "alice@example.com reconnected cable Trunk A01 to B01 with 2 lanes")
 
 # ---- sale settings -------------------------------------------------------
 cap = "device-9a3f7d10-0000-4000-8000-000000000002"
