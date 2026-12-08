@@ -214,6 +214,10 @@ type OperationStatus struct {
 	FinishedAt  *metav1.Time        `json:"finishedAt,omitempty"`
 	InputDigest string              `json:"inputDigest,omitempty"`
 	Snapshot    *DeviceSnapshot     `json:"snapshot,omitempty"`
+	// ResolvedBootstrap is the bootstrap Secret admission resolved for an
+	// installation that names one. Custody's admission snapshot is the
+	// record; this is its copy.
+	ResolvedBootstrap *ResolvedBootstrap `json:"resolvedBootstrap,omitempty"`
 	// Evidence is the kind's typed result evidence, as recorded in custody.
 	Evidence *runtime.RawExtension `json:"evidence,omitempty"`
 }
@@ -375,6 +379,19 @@ type BootstrapSecretReference struct {
 	Digest string `json:"digest,omitempty"`
 }
 
+// ResolvedBootstrap identifies the content admission read from a bootstrap
+// Secret: which object, at which version, and its keyed digest under the
+// coordinator's digest key DigestKey. Two digests compare only under the
+// same key. It never holds the content.
+type ResolvedBootstrap struct {
+	SecretName            string      `json:"secretName"`
+	SecretUID             string      `json:"secretUID"`
+	SecretResourceVersion string      `json:"secretResourceVersion"`
+	Digest                string      `json:"digest"`
+	DigestKey             string      `json:"digestKey"`
+	ResolvedAt            metav1.Time `json:"resolvedAt"`
+}
+
 // SealedPayload is the sealed store: one copy of a customer's bootstrap
 // data for one operation, in the provider project. Only the coordinator,
 // which includes the federation courier, can read it; the Fleet provider
@@ -393,9 +410,11 @@ type SealedPayloadList struct {
 
 type SealedPayloadSpec struct {
 	// OperationName and AllocationName are the operation the payload is
-	// for, and its allocation. The sweep reads them.
+	// for, and its allocation. The sweep reads them. A copy the coordinator
+	// seals from a bootstrap Secret is for a staff installation, which has
+	// no allocation.
 	OperationName  string `json:"operationName"`
-	AllocationName string `json:"allocationName"`
+	AllocationName string `json:"allocationName,omitempty"`
 	// Digest covers Salt and Data, so a reader of the operation cannot
 	// confirm a guessed value against it.
 	Digest string `json:"digest"`

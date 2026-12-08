@@ -580,6 +580,34 @@ spec:
               evidence:
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
+              resolvedBootstrap:
+                type: object
+                properties:
+                  secretName:
+                    type: string
+                    maxLength: 253
+                  secretUID:
+                    type: string
+                    maxLength: 64
+                  secretResourceVersion:
+                    type: string
+                    maxLength: 64
+                  digest:
+                    type: string
+                    pattern: ^sha256:[0-9a-f]{64}$
+                  digestKey:
+                    type: string
+                    pattern: ^[0-9a-f]{8}$
+                  resolvedAt:
+                    type: string
+                    format: date-time
+                required:
+                - secretName
+                - secretUID
+                - secretResourceVersion
+                - digest
+                - digestKey
+                - resolvedAt
             x-kubernetes-validations:
             - rule: '!has(oldSelf.phase) || (has(self.phase) && self.phase in {''Pending'': [''Pending'', ''Admitted'', ''Failed'', ''Cancelled''], ''Admitted'': [''Admitted'', ''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Dispatched'': [''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Verifying'': [''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Succeeded'': [''Succeeded''], ''Failed'': [''Failed''], ''Cancelled'': [''Cancelled'']}[oldSelf.phase])'
               message: operation phases move forward only, and an ended phase is final

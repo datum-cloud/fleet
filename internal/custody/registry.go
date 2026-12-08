@@ -25,6 +25,7 @@ import (
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/sealed"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -135,6 +136,15 @@ type Admission struct {
 	// false while a serving site has not reported a current declaration.
 	Offered      []OfferedMethod
 	OfferedKnown bool
+	// DigestKey is the coordinator's bootstrap digest key, or nil when it
+	// holds none.
+	DigestKey *sealed.DigestKey
+	// AdmitBootstrapSecrets is the coordinator's Config.AdmitBootstrapSecrets.
+	AdmitBootstrapSecrets bool
+	// Bootstrap is set by a check that resolved a bootstrap Secret. The
+	// operation's status shows its record whether or not the operation is
+	// admitted, and admission writes its sealed copy before custody.
+	Bootstrap *sealed.Resolved
 }
 
 // Refusal is a named reason an operation was not admitted.
