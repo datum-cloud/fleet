@@ -254,6 +254,37 @@ stringData:
       - systemctl enable --now chrony
 ```
 
+What to avoid in user-data, in this version:
+
+- **Do not restart the server before cloud-init ends.** A `reboot` or
+  `shutdown` in a script, and `package_reboot_if_required: true`, end the
+  installation `Failed` with `BootstrapUnconfirmed` on a server that is
+  installed and working. `package_upgrade: true` on a fresh image often
+  brings a new kernel, so the pair is an easy way to get there.
+- **Restart as cloud-init's own last step.** `power_state` acts after
+  cloud-init has ended, and Fleet reports the result it recorded before
+  the restart, so the installation ends `Succeeded`:
+
+  ```yaml
+  package_upgrade: true
+  power_state:
+    mode: reboot
+    condition: test -f /var/run/reboot-required
+  ```
+
+  This follows from the design of the two units, under
+  [If the server reboots during the run](#if-the-server-reboots-during-the-run).
+  It rests on cloud-init writing its result before `power_state` acts,
+  which is on the hardware validation list. No other restart during the
+  first boot succeeds in this version.
+- **`power_state` with `mode: poweroff` may end `BootstrapUnconfirmed`,**
+  if the last report does not get out before the server is off.
+- **Nothing runs on a later boot.** cloud-init is switched off after its
+  first run.
+- **For automation:** `BootstrapUnconfirmed` means the OS is installed and
+  the configuration's result is not known. Check the server. It is not a
+  reason to install again.
+
 The Secret's contract is Fleet's:
 
 - **Type `fleet.datumapis.com/cloud-init`.** The type is the author's
@@ -497,7 +528,8 @@ The create is rejected by the API server, with HTTP 403, when the requester
 may not read Secrets across the project:
 
 - `the creator needs get on every Secret in namespace "default" to name one
-  on an installation; a grant on one Secret is not enough`
+  on an installation; a grant on one Secret is not enough; ask for Secret
+  read across the project`
 - `the creator's permission to read Secrets in namespace "default" could not
   be checked; try again`
 
@@ -762,6 +794,11 @@ What was checked, in Milo `v0.36.9`:
   namespace, so it cannot ask about a Secret. The handler gains a reviewer
   backed by the service's project client, and `Authorize` takes the version
   and the namespace from its caller.
+- **Not yet verified against Milo.** A review with no resource name is how
+  the Kubernetes API asks about every object of a kind. That Milo's
+  authorizer answers it that way was not run. If it allowed the holder of
+  a single-Secret grant, the swap above would be open again; the plan's
+  test against a running Milo settles it.
 - **Fail closed.** A review that cannot be made rejects the create.
 - **What it does not cover.** Access removed between the create and the
   admission, which is at most the five-minute staff expiry.
@@ -824,14 +861,19 @@ What was checked about narrower grants:
   "per kind or per object, never per namespace".
 - **Inferred, not verified.** That a binding whose `resourceRef` names one
   Secret is enforced by the authorizer for a `get` of that Secret. That a
-  binding on the Project reaches the Secrets under it. Neither was run.
+  binding on the Project reaches the Secrets under it. That Milo answers a
+  review with an empty resource name as "every Secret in the project",
+  allowing a project-wide reader and denying the holder of a grant on one
+  Secret. None was run. The last is what the create check rests on, and
+  the plan tests it against a running Milo before the check is relied on.
 - **Not on disk.** This repository holds no `PolicyBinding`, so how the
   coordinator's role is bound in any environment, and the provider
   project's real name, are not shown here. The synthetic staging overlay
   takes the name from `FLEET_PROVIDER_PROJECT_NAME`.
 
 A rollout step, done by a person in each environment's provider project
-before the coordinator's new permission is bound there:
+before the coordinator's changed role is applied there. Where the role is
+already bound, applying it is what grants the permission:
 
 - list the Secrets that exist, and move out any the coordinator should not
   be able to read;
@@ -1060,10 +1102,11 @@ What the installation ends as:
 | First-boot report, then result `done` | `Succeeded` | |
 | First-boot report, then result `error` | `Failed` | `BootstrapFailed`: `the OS is installed and reported its first boot; cloud-init ended with <n> errors; read /var/log/cloud-init.log on the server` |
 | First-boot report, then no result by the deadline | `Failed` | `BootstrapUnconfirmed`: `the OS is installed and reported its first boot; cloud-init reported no result before the deadline` |
-| First-boot report, then result `interrupted` | `Failed` | `BootstrapUnconfirmed`: `the OS is installed and reported its first boot; the server restarted before cloud-init finished, so its result is not known` |
+| First-boot report, then result `interrupted` | `Failed` | `BootstrapUnconfirmed`: `the OS is installed and reported its first boot; the server restarted before cloud-init finished; errors before the restart are not counted, so the result is not known` |
+| First-boot report, then result `unfinished` | `Failed` | `BootstrapUnconfirmed`: `the OS is installed and reported its first boot; cloud-init had not finished after 60 minutes, and its configuration was removed from the disk` |
 | First-boot report, on a build without result reporting | `Succeeded` | Message: `the OS is installed and reported its first boot; this build does not report cloud-init's result`; evidence `bootstrap.result: unknown` |
 
-In the three `Failed` cases after a first-boot report the server is
+In the four `Failed` cases after a first-boot report the server is
 installed, powered on and running. The
 evidence keeps `firstBoot`, so the reader can tell a configuration problem
 from an install problem. An installation without a configuration is
@@ -1214,13 +1257,34 @@ What cannot be scrubbed:
 - **A disk that was written and never booted,** because the installation
   failed after the installer powered off. See
   [Failures and retry](#failures-and-retry).
-- **If cloud-init never finishes,** the unit scrubs nothing, since scripts
-  may still be running from those files.
+- **While cloud-init has not finished,** before the time limit, the unit
+  scrubs nothing, since cloud-init is still using those files.
 - **If user-data disables the unit,** nothing is scrubbed. Root can always
   do that.
 
 In each case the user-data is readable only by root on that server, and is
 overwritten by the next installation or wipe of the disk.
+
+The time limit always ends it. Two cases would otherwise leave the
+user-data on the disk with cloud-init still enabled, so the unit does not
+leave them that way:
+
+- **cloud-init never ends.** At the 60-minute limit the unit disables
+  cloud-init and scrubs anyway, then posts `unfinished` with `scrubbed`,
+  then removes `report.json`. Until then the seed's `user-data` and
+  cloud-init's copies are on the disk, for at most those 60 minutes. A
+  script still running keeps running; one cloud-init had not yet started
+  may fail, on a run that had already overrun the installation's deadline.
+- **The server went down before cloud-init ended, and stays down past the
+  limit.** While it is off, the seed's `user-data` and cloud-init's copies
+  stay on the disk, for as long as it is off. On its next boot the unit
+  sees the limit has passed, disables cloud-init and scrubs at once, then
+  removes `report.json`. The stages cloud-init had left may be cut short.
+- **The server went down after cloud-init ended.** The unit scrubbed as it
+  was stopped, before its last post, so nothing is left to scrub whether or
+  not the post got out.
+
+The unit never removes `report.json` with user-data still on the disk.
 
 ### Keeping the first-boot report working
 
@@ -1259,8 +1323,9 @@ What exists cannot do this, as read in `internal/osinstall/firstboot`:
     seconds, as the script does today.
   - With a Secret, it waits for cloud-init to end, records what it saw,
     scrubs, and posts the result.
-  - When it is done, or at its time limit, it removes `report.json` and the
-    state file.
+  - At its time limit, with a Secret, it disables cloud-init and scrubs
+    even if cloud-init has not ended, and posts `unfinished`.
+  - Last of all, it removes `report.json` and the state file.
 - Both carry `ConditionPathExists=/etc/fleet/report.json`, so both run on
   every boot until the work is finished, and never after.
 - An installation without a Secret gets the same two units. The second only
@@ -1297,7 +1362,8 @@ endpoint records it with the report (`internal/httpsboot/window.go`).
   recorded.
 - `done` and `error` are accepted only when `finishedBootID` equals
   `firstBootID`: cloud-init ran from start to end in the boot Fleet saw.
-  Any other result must be `interrupted`.
+  Any other result must be `interrupted`, or `unfinished` when cloud-init
+  never ended.
 - This guards against Fleet's own unit reporting a later boot's clean run
   as the first run's result. It does not guard against root, who holds the
   token and can post anything about their own installation.
@@ -1318,9 +1384,10 @@ endpoint records it with the report (`internal/httpsboot/window.go`).
   (`package_reboot_if_required`, a `reboot` in a script, a power cut). The
   state file shows a first report with no end seen. On the next boot the
   unit waits for cloud-init to finish what is left, scrubs, and posts
-  `interrupted` with the counts of that boot. It never posts `done`: what
-  cloud-init recorded in the first boot is not known to survive the reboot.
-  The installation ends `BootstrapUnconfirmed`.
+  `interrupted` with the counts of that boot only. It never posts `done`:
+  what cloud-init recorded in the first boot is not known to survive the
+  reboot. The installation ends `BootstrapUnconfirmed`, and its message
+  says that errors before the restart are not counted.
 - **A first report that was never delivered** is retried from the next
   boot, with that boot's ID. The result is then bound to that boot.
 
@@ -1701,8 +1768,8 @@ Settled by the product owner. Each is reflected in the sections above.
 12. **A configuration that reboots before cloud-init ends is reported
     `BootstrapUnconfirmed`.** `package_reboot_if_required` and a `reboot`
     in a script restart the server part way through. Fleet reports that as
-    `interrupted` and will not report `done` for a run it did not see
-    whole. The server is installed and running either way. Adding up counts
+    `interrupted`, with errors before the restart not counted, and will
+    not report `done` for a run it did not see whole. The server is installed and running either way. Adding up counts
     across boots was considered and refused: it still misses a module
     running at the moment of the reboot. A reboot as the last step, with
     `power_state`, is supported and succeeds.
@@ -1904,16 +1971,22 @@ name no Secret:
 
 - **Changes every installation:** steps 2 and 4.
 - **Changes the installer's digest,** so every request must name the new
-  build, as with any installer change: steps 2, 3 and 4.
+  build, as with any installer change: steps 1, 2, 3 and 4.
 - **Gated,** with no effect until an installation names a Secret and the
-  environment carries payloads: steps 1, 3, 5, 6, 7 and 11.
+  environment carries payloads: steps 3, 5, 6, 7, 8, 9, 10 and 13.
 
-Nothing is admitted with a Secret until step 9 turns the setting on. Step
-11 is the target behaviour and may follow the first version.
+Nothing is admitted with a Secret until step 11 turns the setting on. Step
+13 is the target behaviour and may follow the first version.
 
-1. **Contract.** `InstallConfig.hostname` and `InstallConfig.bootstrap`, the
-   installer status field, limits and redaction, as types and validators
-   only, with the contract document. *Staging:* none; unit tests.
+1. **Contract, accepted everywhere and used nowhere.** `InstallConfig`'s
+   `hostname` and `bootstrap`, the installer status field, the raised
+   limits and the redaction, with the contract document. Every strict
+   decoder learns the new fields in this step: the boot endpoint, the
+   installer and the site worker. Nothing sends them yet. *Staging:* deploy
+   the endpoint, the site and the installer build; an install with no
+   Secret still succeeds. **This must be live at a site before step 2's
+   worker is,** or the endpoint refuses the open for the field it does not
+   know.
 2. **Hostname and datasource file, for every installation.** The worker
    derives the hostname from the Device's name and sends it; the installer
    writes `local-hostname`, the `99-fleet-datasource.cfg` file and the
@@ -1928,54 +2001,69 @@ Nothing is admitted with a Secret until step 9 turns the setting on. Step
 4. **First-boot units, for every installation.** Split the unit in two, keep
    `report.json` until the work is done, add the state file and the time
    limit across reboots. With user-data: detect the end of cloud-init,
-   disable cloud-init, scrub. This changes the first-boot report's unit, so
-   an installation with no Secret is tested again. *Staging:* the simulated
+   disable cloud-init, scrub, and do both at the time limit if cloud-init
+   has not ended. This changes the first-boot report's unit, so an
+   installation with no Secret is tested again. *Staging:* the simulated
    acceptance; an install with no Secret still reports; with one, the
-   user-data and cloud-init's copies are gone, a reboot runs nothing, and a
-   reboot in the middle of the run scrubs on the next boot.
-5. **Boot endpoint.** Accept and serve the larger config and recompute the
-   digest. *Staging:* deploy the endpoint; an install with no Secret still
-   succeeds.
-6. **Custody, webhook, roles and the sealed store.** The spec field with its
-   optional digest. The creator webhook's reviewer, with `Authorize` taking
-   a version and a namespace, and the project-wide review. The Fleet Secret
-   type's reader. The digest key, read from a mounted file, and the mount in
-   the Deployment that runs the coordinator (`cmd/fleet-manager`).
-   Resolution at admission, the snapshot fields and
-   `status.resolvedBootstrap`. The sealed copy, the sweep rules and optional
-   `allocationName`. The proof in `proveInstallation`. The coordinator's new
-   permissions, the staff installation role, and the role test and custody
-   document rewritten for the new Secret rule. Tests cover each refusal, a
-   requester with project-wide Secret read, one with read on a single
-   Secret only, one with none, access held only through a group, a Secret
-   deleted and created again under the same name, an edit between the read
-   and the custody write, a failed custody write followed by an edit, a
-   delete after admission, and the sweep of a copy with no allocation.
-   *Staging:* an installation by name shows `resolvedBootstrap` and is
-   refused `BootstrapUnsupported`, because no site carries payloads yet; a
-   requester without project-wide Secret read is rejected at create; a
-   wrong type, a missing Secret and a wrong pin are each refused with their
+   user-data and cloud-init's copies are gone, a reboot runs nothing, a
+   reboot in the middle of the run scrubs on the next boot, and a run that
+   never ends is scrubbed at the limit.
+5. **Boot endpoint: digest check.** Recompute the digest of a config that
+   carries bootstrap data and refuse a mismatch. *Staging:* deploy the
+   endpoint; an install with no Secret still succeeds.
+6. **The spec field and the create check.** `spec.bootstrapSecretRef` with
+   its optional digest, refused by custody for now. The creator webhook's
+   reviewer, `Authorize` taking a version and a namespace, and the
+   project-wide review. The field is in this step and not the next because
+   the webhook reads it. Tests cover a requester with project-wide Secret
+   read, one with read on a single Secret only, one with none, access held
+   only through a group, and a review that cannot be made. One test runs
+   against a running Milo API server and not a fake client: a review with
+   an empty resource name is allowed only for a project-wide reader.
+   *Staging:* a requester without project-wide Secret read is rejected at
+   create with the message; one with it is stored and then refused.
+7. **Custody: resolve and seal.** The Fleet Secret type's reader. The digest
+   key, read from a mounted file, and the mount in the Deployment that runs
+   the coordinator (`cmd/fleet-manager`). Resolution at admission, the
+   snapshot fields and `status.resolvedBootstrap`. The sealed copy, the
+   sweep rules and optional `allocationName`. The proof in
+   `proveInstallation`. Tests cover each refusal, a Secret deleted and
+   created again under the same name, an edit between the read and the
+   custody write, a failed custody write followed by an edit, a delete after
+   admission, and the sweep of a copy with no allocation. *Staging:* the
+   coordinator does not hold Secret read yet, so an installation by name is
+   refused `BootstrapUnavailable` and no `SealedPayload` remains.
+8. **Roles.** The coordinator's new permissions, the staff installation
+   role, and the role test and custody document rewritten for the new
+   Secret rule. This is its own step, and after custody, because the role
+   test pins every role's exact permissions, and because applying the
+   changed coordinator role to an environment where it is already bound
+   grants Secret read there. **The review in step 11 comes before this
+   step is applied to an environment.** *Staging, after its review:* an
+   installation by name shows `resolvedBootstrap` and is refused
+   `BootstrapUnsupported`, because no site carries payloads yet; a wrong
+   type, a missing Secret and a wrong pin are each refused with their
    message; no `SealedPayload` remains after any of them.
-7. **Site worker.** Depends on step 6 for the spec field and the snapshot.
-   Accept `bootstrapSecretRef`, read the sealed reference from the snapshot,
-   attach the payload at the open, gate the disk boot on the installer's
-   digest, return evidence with `bootstrap.result: unknown`, declare the new
-   reasons. *Staging:* the simulated acceptance end to end with a fixture
-   payload.
-8. **A setting that carries payloads.** Code in this repository: replace
-   `fixtureSeeds` on the hub, the cell and the site worker with a
-   configured setting, off by default. *Staging:* with it off, nothing
-   changes.
-9. **Rollout, in the deploying environment's repository.** A person reviews
-   the Secrets and the project-wide Secret readers in the staging provider
-   project, and confirms it holds no Secret other than install Secrets.
-   Then create the two groups, each with its one first member, and check in
-   their bindings. Bind the coordinator's permissions, provision the digest
-   key, and turn the setting on in staging only. Production gets the same
-   steps before its first installation by name. *Staging:* a synthetic
-   Secret's content reaches the site; the payload objects are gone once the
-   installation ends.
-10. **Hardware validation in the Dallas staging lab,** on the two MSI
+9. **Site worker.** Depends on steps 6 and 7 for the spec field and the
+   snapshot. Accept `bootstrapSecretRef`, read the sealed reference from the
+   snapshot, attach the payload at the open, gate the disk boot on the
+   installer's digest, return evidence with `bootstrap.result: unknown`,
+   declare the new reasons. *Staging:* the simulated acceptance end to end
+   with a fixture payload.
+10. **A setting that carries payloads.** Code in this repository: replace
+    `fixtureSeeds` on the hub, the cell and the site worker with a
+    configured setting, off by default. *Staging:* with it off, nothing
+    changes.
+11. **Rollout, in the deploying environment's repository.** In this order.
+    A person reviews the Secrets and the project-wide Secret readers in the
+    staging provider project, and confirms it holds no Secret other than
+    install Secrets. Then step 8's roles are applied there. Then create the
+    two groups, each with its one first member, and check in their
+    bindings. Provision the digest key, and turn the setting on in staging
+    only. Production gets the same steps before its first installation by
+    name. *Staging:* a synthetic Secret's content reaches the site; the
+    payload objects are gone once the installation ends.
+12. **Hardware validation in the Dallas staging lab,** on the two MSI
     CX171-S4056 servers with the Debian 12 generic image:
     - First: the cloud-init version on the pinned image, what its
       `status.json` and `result.json` hold, and the files under
@@ -2001,8 +2089,8 @@ Nothing is admitted with a Secret until step 9 turns the setting on. Step
     - `bootcmd` that takes the boot NIC down: no first-boot report.
     - Each item under
       [cloud-init behaviour this design relies on](#cloud-init-behaviour-this-design-relies-on).
-    The outcome decides whether step 11 is in the first version.
-11. **cloud-init result reporting and warnings (target).** The result route,
+    The outcome decides whether step 13 is in the first version.
+13. **cloud-init result reporting and warnings (target).** The result route,
     with boot IDs and warning counts, and its record in the window status;
     the coordinator's `CloudInitWarning` events and its event permission;
     the result unit's post; the worker's wait and the `BootstrapFailed` and
@@ -2011,13 +2099,14 @@ Nothing is admitted with a Secret until step 9 turns the setting on. Step
     reports; `runcmd` that exits non-zero ends `BootstrapFailed`; a
     deprecated key and an unparseable cloud-config each end `Succeeded` with
     a warning count and one event, and the event and status hold no text
-    from the user-data; `power_state` reboot ends `Succeeded`;
-    `power_state` power off ends on the result if the last post got out and
+    from the user-data; `package_upgrade` with a kernel update and a
+    conditional `power_state` reboot ends `Succeeded`; `power_state` power
+    off ends on the result if the last post got out and
     `BootstrapUnconfirmed` with `firstBoot` if not;
     `package_reboot_if_required` ends `BootstrapUnconfirmed` with the
     user-data scrubbed; a run that powers off in `runcmd` still yields a
     first-boot report.
-12. **Documents.** Update the HTTPS install operations guide, the install
+14. **Documents.** Update the HTTPS install operations guide, the install
     contract and the images and bootstrap status page.
 
 Follow-ups after the first version:
@@ -2036,8 +2125,8 @@ Follow-ups after the first version:
 
 - A 32-byte digest key for the coordinator in each environment, from that
   environment's secret manager.
-- The coordinator's Secret read, bound in each provider project after its
-  review.
+- The coordinator's changed role, applied in each environment after the
+  review of its provider project.
 - The two staff groups, their members and their bindings, in each
   environment's own repository.
 - The hub and cell setting that carries bootstrap payloads, enabled per
