@@ -686,6 +686,15 @@ func TestHTTPSInstallSendsTheDeviceNameAsHostname(t *testing.T) {
 		{"labels of 63 characters", strings.Repeat("a", 63) + "." + strings.Repeat("b", 63), strings.Repeat("a", 63) + "." + strings.Repeat("b", 63)},
 		{"a single label over 63 characters", long, ""},
 		{"a later label over 63 characters", "server-example-001." + long, ""},
+		{"a lab Device name", "netbox-9c765be1930a10a29c01702d", "netbox-9c765be1930a10a29c01702d"},
+		{"uppercase", "Server-Example-001", ""},
+		{"an underscore", "server_example_001", ""},
+		{"a leading hyphen", "-server-example-001", ""},
+		{"a trailing hyphen", "server-example-001-", ""},
+		{"an empty label", "server-example-001..rack-4", ""},
+		{"a trailing dot", "server-example-001.", ""},
+		{"over 253 characters in all", strings.Repeat(strings.Repeat("a", 63)+".", 3) + strings.Repeat("b", 63), ""},
+		{"no Device name", "", ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
