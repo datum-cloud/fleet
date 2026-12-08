@@ -1083,8 +1083,8 @@ The Devices list adds a **Sale** column with the same badge and popover
 for servers, empty for other Devices, and a muted dash with the reason when
 capacity is unreadable. Beside a server's badge an arrow link, **Open on
 Servers**, opens the Servers page narrowed to that server (`?server=<Device>`),
-where each physical server is listed once, joined to its sale record. The Filter adds **Capacity**: all servers, each state
-the Servers tab names, in its order, and Not registered as capacity; it is
+where each physical server is listed once, joined to its sale record. The
+Filter adds **Capacity**: all servers, each state the Servers tab names, in its order, and Not registered as capacity; it is
 kept in the URL as `capacity=` like the other filters. While capacity cannot be
 read the filter is disabled with the reason beside it and hides no rows, and a
 reason shared by every listed Device is worked out from the whole list, not
