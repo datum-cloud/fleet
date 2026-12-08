@@ -343,7 +343,9 @@ func TestEveryHealthReason(t *testing.T) {
 	sameCapacityOtherDevice := newAllocation(metal.AllocationActive)
 	sameCapacityOtherDevice.Spec.DeviceRef.Name = "example-server-2"
 	otherServers := inputs(d(), ready())
-	otherServers.Allocations = []metal.MachineAllocation{elsewhere, sameCapacityOtherDevice}
+	sameDeviceOtherCapacity := newAllocation(metal.AllocationActive)
+	sameDeviceOtherCapacity.Spec.MachineCapacityRef.Name = "example-capacity-2"
+	otherServers.Allocations = []metal.MachineAllocation{elsewhere, sameCapacityOtherDevice, sameDeviceOtherCapacity}
 	run(t, "Another server's allocations", otherServers, want{stage: ops.StageOffered, health: ops.HealthOK, reason: "Available", held: ops.HeldByNoOne})
 	otherIncarnation := newAllocation(metal.AllocationActive)
 	otherIncarnation.Labels[deviceUIDLabel] = "example-uid-0"
