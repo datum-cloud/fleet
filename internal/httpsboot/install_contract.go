@@ -79,13 +79,25 @@ const (
 // InstallConfigVersion is the only InstallConfig version.
 const InstallConfigVersion = "fleet.datumapis.com/install-config/v1"
 
-// Size limits. A body over its limit is refused, never truncated.
+// Size limits. A body over its limit is refused, never truncated. A config
+// or open request that carries no bootstrap data keeps the smaller limit.
 const (
 	MaxInstallConfigBytes   = 8 << 10
 	MaxInstallReportBytes   = 4 << 10
 	MaxInstallerStatusBytes = 256
 	MaxOpenRequestBytes     = 16 << 10
 	MaxWindowStatusBytes    = 16 << 10
+	// MaxBootstrapInstallConfigBytes and MaxBootstrapOpenRequestBytes bound
+	// a config, and the open request that carries it, with bootstrap data.
+	MaxBootstrapInstallConfigBytes = 192 << 10
+	MaxBootstrapOpenRequestBytes   = 208 << 10
+	// MaxBootstrapDataBytes bounds the encoded bootstrap payload, the sealed
+	// store's MaxEncodedBytes.
+	MaxBootstrapDataBytes = 96 << 10
+	// BootstrapSaltBytes is the length of a sealed payload's salt.
+	BootstrapSaltBytes = 32
+	// MaxHostnameBytes bounds InstallConfig.Hostname, a Device name.
+	MaxHostnameBytes = 253
 	// MaxWindowMACs bounds the MACs one window serves.
 	MaxWindowMACs = 8
 	// DefaultMaxWindows is the endpoint's default bound on open windows.
@@ -147,6 +159,7 @@ var (
 	colonMAC    = regexp.MustCompile(`^[0-9a-f]{2}(:[0-9a-f]{2}){5}$`)
 	statusCode  = regexp.MustCompile(`^[a-z-]{1,32}$`)
 	systemUUID  = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	hostLabel   = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 	deviceName  = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/[a-z0-9]([-.a-z0-9]{0,251}[a-z0-9])?$`)
 )
 
@@ -219,7 +232,11 @@ type InstallConfig struct {
 	Operation string `json:"operation"`
 	// SystemUUID is the admission snapshot's UUID, lowercase. The installer
 	// refuses unless DMI product_uuid matches it.
-	SystemUUID string           `json:"systemUUID"`
+	SystemUUID string `json:"systemUUID"`
+	// Hostname is the installed OS's local-hostname: lowercase labels of
+	// letters, digits and hyphens, joined by dots. The contract accepts it;
+	// no worker sends it and no installer writes it yet.
+	Hostname   string           `json:"hostname,omitempty"`
 	TargetDisk TargetDiskConfig `json:"targetDisk"`
 	Image      ImageConfig      `json:"image"`
 	Status     *StatusConfig    `json:"status,omitempty"`
@@ -227,6 +244,21 @@ type InstallConfig struct {
 	// TrustPEM is the boot root, one PEM certificate. The installer and the
 	// installed OS trust only it for the endpoint.
 	TrustPEM string `json:"trustPEM"`
+	// Bootstrap is the sealed user-data for the installed OS's seed. The
+	// contract accepts it; no worker sends it and no installer writes it yet.
+	Bootstrap *BootstrapConfig `json:"bootstrap,omitempty"`
+}
+
+// BootstrapConfig is a sealed bootstrap payload as the installer receives
+// it: the encoded data, its salt, and the digest of the two. It prints and
+// logs as [redacted] and marshals as JSON with its bytes.
+type BootstrapConfig struct {
+	Digest string `json:"digest"`
+	Salt   []byte `json:"salt"`
+	Data   []byte `json:"data"`
+	// hidden marks the copy a redacted config holds, which marshals as
+	// [redacted].
+	hidden bool
 }
 
 // TargetDiskConfig names the one disk the installer writes.
@@ -251,13 +283,19 @@ type StatusConfig struct {
 type ReportConfig struct {
 	URL   string `json:"url"`
 	Token string `json:"token"`
+	// Expires is the end of the report window, an RFC 3339 time. The
+	// contract accepts it; no worker sends it and nothing reads it yet.
+	Expires string `json:"expires,omitempty"`
 }
 
 // InstallerStatus is the body the installer POSTs to its status URL. Code
-// is required for failed and optional otherwise.
+// is required for failed and optional otherwise. Bootstrap is the
+// sha256:<hex> digest of the bootstrap data the installer verified on disk,
+// and only written carries it.
 type InstallerStatus struct {
-	State string `json:"state"`
-	Code  string `json:"code,omitempty"`
+	State     string `json:"state"`
+	Code      string `json:"code,omitempty"`
+	Bootstrap string `json:"bootstrap,omitempty"`
 }
 
 // InstallReport is the body the installed OS POSTs at first boot.
@@ -615,29 +653,39 @@ func parseEndpointURL(raw string) (string, string, error) {
 // decodeStrict decodes exactly one JSON value of at most limit bytes,
 // rejecting unknown fields and trailing data.
 func decodeStrict(r io.Reader, limit int, out any) error {
+	_, err := decodeStrictSize(r, limit, out)
+	return err
+}
+
+// decodeStrictSize is decodeStrict that also returns the body's length.
+func decodeStrictSize(r io.Reader, limit int, out any) (int, error) {
 	data, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
 	if err != nil {
-		return errors.New("httpsboot: the body is unreadable")
+		return 0, errors.New("httpsboot: the body is unreadable")
 	}
 	if len(data) > limit {
-		return fmt.Errorf("httpsboot: the body is over %d bytes", limit)
+		return 0, fmt.Errorf("httpsboot: the body is over %d bytes", limit)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(out); err != nil {
-		return fmt.Errorf("httpsboot: the body does not match the contract: %w", err)
+		return 0, fmt.Errorf("httpsboot: the body does not match the contract: %w", err)
 	}
 	if decoder.More() {
-		return errors.New("httpsboot: the body has trailing data")
+		return 0, errors.New("httpsboot: the body has trailing data")
 	}
-	return nil
+	return len(data), nil
 }
 
 // DecodeInstallConfig strictly decodes and validates a served config.json.
 func DecodeInstallConfig(r io.Reader) (InstallConfig, error) {
 	var config InstallConfig
-	if err := decodeStrict(r, MaxInstallConfigBytes, &config); err != nil {
+	size, err := decodeStrictSize(r, MaxBootstrapInstallConfigBytes, &config)
+	if err != nil {
 		return InstallConfig{}, err
+	}
+	if limit := config.maxBytes(); size > limit {
+		return InstallConfig{}, fmt.Errorf("httpsboot: the body is over %d bytes", limit)
 	}
 	return config, config.Validate()
 }
@@ -664,10 +712,30 @@ func DecodeInstallerStatus(r io.Reader) (InstallerStatus, error) {
 // the key in its route.
 func DecodeOpenRequest(r io.Reader, key string) (OpenRequest, error) {
 	var request OpenRequest
-	if err := decodeStrict(r, MaxOpenRequestBytes, &request); err != nil {
+	size, err := decodeStrictSize(r, MaxBootstrapOpenRequestBytes, &request)
+	if err != nil {
 		return OpenRequest{}, err
 	}
+	if limit := request.maxBytes(); size > limit {
+		return OpenRequest{}, fmt.Errorf("httpsboot: the body is over %d bytes", limit)
+	}
 	return request, request.Validate(key)
+}
+
+// maxBytes is the limit on the config's encoded size.
+func (c InstallConfig) maxBytes() int {
+	if c.Bootstrap != nil {
+		return MaxBootstrapInstallConfigBytes
+	}
+	return MaxInstallConfigBytes
+}
+
+// maxBytes is the limit on the request's encoded size.
+func (r OpenRequest) maxBytes() int {
+	if r.Config.Bootstrap != nil {
+		return MaxBootstrapOpenRequestBytes
+	}
+	return MaxOpenRequestBytes
 }
 
 func (s WindowStatus) validate() error {
@@ -726,6 +794,15 @@ func (c InstallConfig) validate(served bool) error {
 		return errors.New("httpsboot: the install config image digest is not sha256:<hex>")
 	case !ValidSecret(c.Report.Token):
 		return errors.New("httpsboot: the install config report token is not 64 lowercase hex characters")
+	case !validExpiry(c.Report.Expires):
+		return errors.New("httpsboot: the install config report expiry is not an RFC 3339 time")
+	case !ValidHostname(c.Hostname):
+		return errors.New("httpsboot: the install config hostname is not lowercase dot-separated labels of letters, digits and hyphens, at most 63 characters each and 253 in all")
+	}
+	if c.Bootstrap != nil {
+		if err := c.Bootstrap.validate(); err != nil {
+			return err
+		}
 	}
 	if err := validImageURL(c.Image.URL); err != nil {
 		return err
@@ -756,8 +833,52 @@ func (c InstallConfig) validate(served bool) error {
 		return err
 	}
 	data, err := json.Marshal(c)
-	if err != nil || len(data) > MaxInstallConfigBytes {
-		return fmt.Errorf("httpsboot: the install config is over %d bytes", MaxInstallConfigBytes)
+	if err != nil || len(data) > c.maxBytes() {
+		return fmt.Errorf("httpsboot: the install config is over %d bytes", c.maxBytes())
+	}
+	return nil
+}
+
+// ValidHostname reports whether value is empty or a hostname the installer
+// may write: lowercase labels of letters, digits and hyphens, each 1 to 63
+// characters that start and end with a letter or digit, joined by dots, at
+// most MaxHostnameBytes in all.
+func ValidHostname(value string) bool {
+	if value == "" {
+		return true
+	}
+	if len(value) > MaxHostnameBytes {
+		return false
+	}
+	for label := range strings.SplitSeq(value, ".") {
+		if !hostLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
+}
+
+// validExpiry reports whether value is empty or an RFC 3339 time.
+func validExpiry(value string) bool {
+	if value == "" {
+		return true
+	}
+	_, err := time.Parse(time.RFC3339, value)
+	return err == nil
+}
+
+// validate checks the bootstrap data's form. It does not recompute the
+// digest. No message quotes the data or the salt.
+func (b BootstrapConfig) validate() error {
+	switch {
+	case !validDigest(b.Digest):
+		return errors.New("httpsboot: the install config bootstrap digest is not sha256:<hex>")
+	case len(b.Salt) != BootstrapSaltBytes:
+		return fmt.Errorf("httpsboot: the install config bootstrap salt is not %d bytes", BootstrapSaltBytes)
+	case len(b.Data) == 0:
+		return errors.New("httpsboot: the install config bootstrap data is empty")
+	case len(b.Data) > MaxBootstrapDataBytes:
+		return fmt.Errorf("httpsboot: the install config bootstrap data is over %d bytes", MaxBootstrapDataBytes)
 	}
 	return nil
 }
@@ -772,8 +893,8 @@ func (c InstallConfig) ValidateRendered() error {
 		return err
 	}
 	widest := c.WithStatus(netip.AddrFrom4([4]byte{255, 255, 255, 255}), strings.Repeat("0", 64))
-	if data, _ := json.Marshal(widest); len(data) > MaxInstallConfigBytes {
-		return fmt.Errorf("httpsboot: the served install config would be over %d bytes", MaxInstallConfigBytes)
+	if data, _ := json.Marshal(widest); len(data) > c.maxBytes() {
+		return fmt.Errorf("httpsboot: the served install config would be over %d bytes", c.maxBytes())
 	}
 	return nil
 }
@@ -826,6 +947,12 @@ func (r OpenRequest) Validate(key string) error {
 
 // Validate checks an installer status.
 func (s InstallerStatus) Validate() error {
+	switch {
+	case s.Bootstrap != "" && s.State != InstallerWritten:
+		return errors.New("httpsboot: only a written installer status names a bootstrap digest")
+	case s.Bootstrap != "" && !validDigest(s.Bootstrap):
+		return errors.New("httpsboot: an installer status bootstrap digest is sha256:<hex>")
+	}
 	switch s.State {
 	case InstallerStarted, InstallerWritten:
 		if s.Code != "" && !statusCode.MatchString(s.Code) {
@@ -937,6 +1064,9 @@ func (c ReportConfig) redacted() ReportConfig {
 
 func (c InstallConfig) redacted() InstallConfig {
 	c.Report = c.Report.redacted()
+	if c.Bootstrap != nil {
+		c.Bootstrap = &BootstrapConfig{hidden: true}
+	}
 	return c
 }
 
@@ -1001,3 +1131,20 @@ func (o OpenedWindow) Format(f fmt.State, verb rune) {
 
 // LogValue logs the opened window with its boot secret redacted.
 func (o OpenedWindow) LogValue() slog.Value { return slog.AnyValue(openedWindowPlain(o.redacted())) }
+
+type bootstrapConfigWire BootstrapConfig
+
+// MarshalJSON marshals the bootstrap data with its bytes, except in a
+// redacted config, where it is [redacted].
+func (b BootstrapConfig) MarshalJSON() ([]byte, error) {
+	if b.hidden {
+		return json.Marshal(redactedToken)
+	}
+	return json.Marshal(bootstrapConfigWire(b))
+}
+
+// Format prints [redacted] for every verb.
+func (b BootstrapConfig) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, redactedToken) }
+
+// LogValue logs [redacted].
+func (b BootstrapConfig) LogValue() slog.Value { return slog.StringValue(redactedToken) }

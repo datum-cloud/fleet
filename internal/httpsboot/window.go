@@ -447,7 +447,7 @@ func lifetime(request OpenRequest, now time.Time) error {
 }
 
 func (i *installs) open(w http.ResponseWriter, r *http.Request, key string) {
-	request, err := DecodeOpenRequest(http.MaxBytesReader(w, r.Body, MaxOpenRequestBytes+1), key)
+	request, err := DecodeOpenRequest(http.MaxBytesReader(w, r.Body, MaxBootstrapOpenRequestBytes+1), key)
 	if err != nil {
 		http.Error(w, "the window request does not validate", http.StatusBadRequest)
 		return

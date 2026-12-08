@@ -326,6 +326,8 @@ func (c BurnInConfig) validate(served bool) error {
 		return fmt.Errorf("httpsboot: the burn-in config duration is not %d to %d seconds", MinBurnInSeconds, MaxBurnInSeconds)
 	case !ValidSecret(c.Report.Token):
 		return errors.New("httpsboot: the burn-in config report token is not 64 lowercase hex characters")
+	case c.Report.Expires != "":
+		return errors.New("httpsboot: the burn-in config report names no expiry")
 	}
 	report, err := url.Parse(c.Report.URL)
 	if !plainHTTPS(c.Report.URL) || strings.Contains(c.Report.URL, "%") || err != nil || report.Scheme != "https" || report.Port() != "" || report.RawQuery != "" || report.Fragment != "" || report.User != nil {
@@ -394,6 +396,9 @@ func DecodeBurnInConfig(r io.Reader) (BurnInConfig, error) {
 // ValidateBurnInStatus checks a status the burn-in image posts. It has
 // InstallerStatus's body and the states started, running and failed.
 func ValidateBurnInStatus(s InstallerStatus) error {
+	if s.Bootstrap != "" {
+		return errors.New("httpsboot: a burn-in status names no bootstrap digest")
+	}
 	switch s.State {
 	case InstallerStarted, BurnInRunning:
 		if s.Code != "" {
