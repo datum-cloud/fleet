@@ -187,14 +187,16 @@ When HTTP boot is off in the server's BIOS settings, or firmware has not
 taken a boot certificate yet, the worker prepares the firmware first, with
 `netburnin-` steps that match an
 [install's](https-install.md#preparing-the-firmware), and leaves the setting
-on. Those steps can take about 20 minutes at their bound, and the deadline
-does not grow for them, so the worker refuses, with nothing sent, a run
-whose deadline no longer leaves them, the run and 17 minutes for the report.
-A server that is off with the root enrolled fits if the worker starts
-within about 8 minutes of admission; a running server with the root
-enrolled, within about 2 minutes; a running server with no root does not
-fit. Power the server off first, with a power operation, or run an HTTPS
-install, which turns the setting on and enrolls the root.
+on. They power the server on once with no boot override, so the OS on its
+disk may begin to boot for a few seconds before the worker forces it off; a
+burn-in does not overwrite that disk. Those steps take from 17 minutes 35
+seconds to 25 minutes 30 seconds at their bound, counting preparing the
+server, and the deadline does not grow for them, so the worker refuses,
+with nothing sent, a run whose deadline no longer leaves them, the run and
+17 minutes for the report. A server that is off with the root enrolled fits
+if the worker starts within about 10 minutes of admission; a running server
+with the root enrolled, within about 4 minutes; a running server with no
+root, within about 2 minutes 30 seconds.
 
 ## The sequence
 
