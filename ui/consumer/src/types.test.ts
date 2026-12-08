@@ -1,6 +1,7 @@
 import {
   machineStatus,
   machineSteps,
+  isSettling,
   machinePhase,
   reasonText,
   toCatalog,
@@ -207,6 +208,13 @@ describe('toMachineDetail', () => {
     expect(detail.interfaces).toEqual([
       { name: 'primary', network: 'production', addresses: ['2001:db8::10'], ready: 'True' },
     ]);
+  });
+});
+
+describe('isSettling', () => {
+  it('keeps moving words settling, and settles Ready, allocation-only, taken back and rejected', () => {
+    expect(['pending', 'waiting', 'preparing', 'releasing', 'release-unproven'].every((w) => isSettling(w as never))).toBe(true);
+    expect(['ready', 'allocated', 'reclaimed', 'rejected'].some((w) => isSettling(w as never))).toBe(false);
   });
 });
 
