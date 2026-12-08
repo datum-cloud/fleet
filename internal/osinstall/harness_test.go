@@ -585,7 +585,7 @@ func (f *fixture) serveImage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fixture) installer() *Installer {
-	image := newClient(f.mirror.pool, f.dial, time.Minute)
+	image := newImageClient(f.mirror.pool, f.dial, time.Minute, imageHeaderTimeout)
 	return &Installer{
 		Sys:        f.sys,
 		Run:        f.runner,

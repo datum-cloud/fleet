@@ -74,7 +74,6 @@ type imageFetch struct {
 	size     int64
 	offset   int64
 	furthest int64
-	cut      bool
 	etag     string
 	modified string
 	ifRange  string
@@ -90,6 +89,7 @@ func (f *imageFetch) first(ctx context.Context) (*http.Response, error) {
 		response, err := f.get(ctx, nil)
 		if err == nil && response.StatusCode != http.StatusOK {
 			err = statusRefusal(response)
+			f.cancel()
 		}
 		if err == nil {
 			f.url = response.Request.URL.String()
@@ -107,7 +107,11 @@ func (f *imageFetch) first(ctx context.Context) (*http.Response, error) {
 // wait pauses before the next request. It returns the error to report
 // instead when the lease is lost or the attempts or the budget are spent.
 func (f *imageFetch) wait(ctx context.Context, err error) error {
-	f.in.logf("image download: %v; %d of %d bytes staged", err, f.offset, f.size)
+	if f.size == 0 {
+		f.in.logf("image download: %v", err)
+	} else {
+		f.in.logf("image download: %v; %d of %d bytes staged", err, f.offset, f.size)
+	}
 	if leaseErr := f.in.checkLease(); leaseErr != nil {
 		return leaseErr
 	}
@@ -155,10 +159,11 @@ func (f *imageFetch) resume(ctx context.Context) (*http.Response, error) {
 	case http.StatusRequestedRangeNotSatisfiable:
 		err = refuse(CodeImageChanged, fmt.Errorf("the image server answered %s to a range inside the image", response.Status))
 	default:
-		return nil, statusRefusal(response)
+		err = statusRefusal(response)
 	}
 	if err != nil {
 		_ = response.Body.Close()
+		f.cancel()
 		return nil, err
 	}
 	return response, nil
@@ -225,7 +230,7 @@ func (f *imageFetch) copyBody(response *http.Response, file io.WriterAt, sum has
 		stop := f.in.afterFunc(imageIdle, stall)
 		n, err := body.Read(f.buffer)
 		stop()
-		if err != nil && stalled.Load() {
+		if err != nil && err != io.EOF && stalled.Load() {
 			err = fmt.Errorf("no data for %v", imageIdle)
 		}
 		if n > 0 {
@@ -246,7 +251,6 @@ func (f *imageFetch) copyBody(response *http.Response, file io.WriterAt, sum has
 			err = io.ErrUnexpectedEOF
 			fallthrough
 		case err != nil:
-			f.cut = true
 			return &bodyCutError{err}
 		}
 	}
@@ -292,6 +296,8 @@ func requestRefusal(err error, steps *handshakes) error {
 	switch {
 	case errors.Is(err, errRedirectRefused):
 		return refuse(CodeImageRedirect, err)
+	case errors.As(err, &dns) && dns.IsNotFound:
+		return refuse(CodeImageDNS, err)
 	case errors.As(err, &dns):
 		return refuse(CodeImageDNS, &transientError{err})
 	case errors.As(err, &dial):
@@ -391,6 +397,9 @@ func (in *Installer) afterFunc(d time.Duration, fn func()) (stop func() bool) {
 // leaseOr returns the lost lease in place of err, since a download that
 // failed after the lease was lost most likely failed because of it.
 func (in *Installer) leaseOr(err error) error {
+	if RefusalCode(err) == CodeLeaseLost {
+		return err
+	}
 	if leaseErr := in.checkLease(); leaseErr != nil {
 		return fmt.Errorf("%w; after: %v", leaseErr, err)
 	}

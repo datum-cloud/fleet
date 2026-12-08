@@ -344,7 +344,12 @@ func TestImageRequestFailuresHaveTheirOwnCodes(t *testing.T) {
 			}
 		}},
 		{"no resolver file", CodeImageNoResolver, func(f *fixture, _ *Installer) { _ = os.Remove(f.resolvConf) }},
-		{"DNS lookup", CodeImageDNS, func(f *fixture, in *Installer) {
+		{"DNS lookup failing", CodeImageDNS, func(f *fixture, in *Installer) {
+			in.Image = newClient(f.mirror.pool, func(ctx context.Context, network, address string) (net.Conn, error) {
+				return nil, &net.OpError{Op: "dial", Net: network, Err: &net.DNSError{Err: "server misbehaving", Name: imageHost, IsTemporary: true}}
+			}, time.Minute)
+		}},
+		{"no such host", CodeImageDNS, func(f *fixture, in *Installer) {
 			in.Image = newClient(f.mirror.pool, func(ctx context.Context, network, address string) (net.Conn, error) {
 				return nil, &net.OpError{Op: "dial", Net: network, Err: &net.DNSError{Err: "no such host", Name: imageHost, IsNotFound: true}}
 			}, time.Minute)
@@ -387,7 +392,7 @@ func TestImageRequestFailuresHaveTheirOwnCodes(t *testing.T) {
 				t.Fatalf("fetched the image %d times before refusing", f.imageGets)
 			}
 			want := 0
-			if c.code == CodeImageDNS || c.code == CodeImageConnect || c.code == CodeImageRequest {
+			if c.name == "DNS lookup failing" || c.code == CodeImageConnect || c.code == CodeImageRequest {
 				want = imageAttempts
 			}
 			if got := strings.Count(f.log.String(), "fleet-install: image download: "); got != want {
@@ -789,3 +794,113 @@ func TestImageLastFailureAfterACutKeepsItsOwnCode(t *testing.T) {
 		t.Fatalf("sent %d requests; want %d", got, imageAttempts)
 	}
 }
+
+func TestImageMirrorThatNeverAnswersIsRetried(t *testing.T) {
+	f := newFixture(t)
+	m := f.rangeMirror()
+	m.serve = func(n int, _ http.ResponseWriter, r *http.Request) bool {
+		if n != 0 {
+			return false
+		}
+		<-r.Context().Done()
+		return true
+	}
+	in := f.installer()
+	in.Image = newImageClient(f.mirror.pool, f.dial, time.Minute, 50*time.Millisecond)
+	var waited pauses
+	in.Sleep = waited.sleep
+	if err := in.Install(t.Context(), f.cmdline()); err != nil {
+		t.Fatalf("install: %v\n%s", err, f.log.String())
+	}
+	if len(m.requests()) != 2 || fmt.Sprint(waited.list) != fmt.Sprint([]time.Duration{2 * time.Second}) {
+		t.Fatalf("%d requests, paused %v; want the silent request retried once\n%s", len(m.requests()), waited.list, f.log.String())
+	}
+	if !strings.Contains(f.log.String(), "timeout awaiting response headers") {
+		t.Fatalf("no header timeout logged:\n%s", f.log.String())
+	}
+}
+
+func TestImageRestartOverwritesStaleBytes(t *testing.T) {
+	f := newFixture(t)
+	m := f.rangeMirror()
+	corrupt := append([]byte(nil), f.image...)
+	for i := range 3 << 20 {
+		corrupt[i] ^= 0x5a
+	}
+	m.image = corrupt
+	m.cuts = []int{3 << 20, 1 << 20}
+	m.before = func(n int, m *rangeMirror) {
+		m.ignoreRange = n == 1
+		if n == 1 {
+			m.image = f.image
+			m.etag = `"v2"`
+		}
+	}
+	if err := f.run(); err != nil {
+		t.Fatalf("install: %v\n%s", err, f.log.String())
+	}
+	staged, err := os.ReadFile(f.stage + "/" + stagedImageName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(staged, f.image) || !bytes.Equal(f.host.target.data[:len(f.image)], f.image) {
+		t.Fatal("the staged image or the target holds stale bytes")
+	}
+	want := []string{"", "bytes=3145728-", "bytes=1048576-"}
+	if got := m.requests(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("ranges %q; want %q", got, want)
+	}
+}
+
+func TestLostLeaseIsReportedOnce(t *testing.T) {
+	f := newFixture(t)
+	m := f.rangeMirror()
+	m.cuts = []int{1 << 20}
+	m.before = func(n int, _ *rangeMirror) {
+		if n == 0 {
+			if err := os.WriteFile(f.leaseLost, []byte("deconfig\n"), 0o644); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	err := f.run()
+	f.assertFailed(err, CodeLeaseLost)
+	if got := strings.Count(err.Error(), "lease was lost"); got != 1 {
+		t.Fatalf("the lease loss is named %d times: %v", got, err)
+	}
+}
+
+// lastRead returns the whole body and io.EOF from one read.
+type lastRead struct{ body []byte }
+
+func (r *lastRead) Read(p []byte) (int, error) {
+	n := copy(p, r.body)
+	r.body = r.body[n:]
+	return n, io.EOF
+}
+
+func (*lastRead) Close() error { return nil }
+
+func TestStallTimerFiringAtTheLastReadKeepsTheImage(t *testing.T) {
+	body := bytes.Repeat([]byte{7}, 4096)
+	in := &Installer{AfterFunc: func(_ time.Duration, fn func()) func() bool {
+		return func() bool {
+			fn()
+			return false
+		}
+	}}
+	fetch := &imageFetch{in: in, deadline: time.Now().Add(time.Hour)}
+	response := &http.Response{StatusCode: http.StatusOK, ContentLength: int64(len(body)), Header: http.Header{}, Body: &lastRead{body: body}}
+	sum := sha256.New()
+	if err := fetch.receive(t.Context(), response, acceptingStage{}, sum, int64(len(body))); err != nil {
+		t.Fatalf("a complete body whose idle timer fired at the last read was refused: %v", err)
+	}
+	if want := sha256.Sum256(body); !bytes.Equal(sum.Sum(nil), want[:]) {
+		t.Fatal("the hash does not cover the body")
+	}
+}
+
+// acceptingStage takes every write.
+type acceptingStage struct{}
+
+func (acceptingStage) WriteAt(p []byte, _ int64) (int, error) { return len(p), nil }

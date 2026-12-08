@@ -49,7 +49,19 @@ func ImageClient(caFile string, dial DialFunc) (*http.Client, error) {
 	if !pool.AppendCertsFromPEM(data) {
 		return nil, errors.New(caFile + " holds no certificate")
 	}
-	return newClient(pool, dial, 30*time.Minute), nil
+	return newImageClient(pool, dial, imageBudget, imageHeaderTimeout), nil
+}
+
+// imageHeaderTimeout bounds the wait for a mirror's response headers, so
+// a mirror that accepts the connection and never answers costs one
+// attempt, not the whole budget.
+const imageHeaderTimeout = 60 * time.Second
+
+// newImageClient is newClient with a bound on the wait for headers.
+func newImageClient(pool *x509.CertPool, dial DialFunc, timeout, headerTimeout time.Duration) *http.Client {
+	client := newClient(pool, dial, timeout)
+	client.Transport.(*http.Transport).ResponseHeaderTimeout = headerTimeout
+	return client
 }
 
 func newClient(pool *x509.CertPool, dial DialFunc, timeout time.Duration) *http.Client {
