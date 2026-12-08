@@ -497,7 +497,7 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 	if err := work.Store().DeleteRecord(work.Device, installWindowRecord, work.Key()); err != nil {
 		return nil, err
 	}
-	evidence, err = k.evidence(work, closeFailedAt, plan.bootstrap)
+	evidence, err = k.evidence(work, closeFailedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -583,7 +583,7 @@ func (k HTTPSInstall) closeVerified(ctx context.Context, work *site.Work, plan i
 // would not close.
 const closeFailedStep = "install-close failed; the window expires on its own"
 
-func (k HTTPSInstall) evidence(work *site.Work, closeFailedAt time.Time, bootstrap string) (any, error) {
+func (k HTTPSInstall) evidence(work *site.Work, closeFailedAt time.Time) (any, error) {
 	entry, verified, err := journalEntry(work, stepReportVerified)
 	if err != nil {
 		return nil, err
@@ -592,7 +592,7 @@ func (k HTTPSInstall) evidence(work *site.Work, closeFailedAt time.Time, bootstr
 	if !verified || entry.State != site.StepDone || json.Unmarshal(entry.Payload, &first) != nil {
 		return nil, &site.Cause{Message: "the install journal holds no verified first-boot report"}
 	}
-	evidence := ops.InstallationEvidence{FirstBoot: &first, InstallerVerifiedBootstrap: bootstrap}
+	evidence := ops.InstallationEvidence{FirstBoot: &first}
 	// A prepare step is in the evidence exactly when the worker changed the
 	// server: it enrolled the boot root, or powered the server off. They
 	// follow the window, as they did in the run.
@@ -637,6 +637,7 @@ func (k HTTPSInstall) evidence(work *site.Work, closeFailedAt time.Time, bootstr
 		return nil, &site.Cause{Message: "the install journal is incomplete"}
 	}
 	evidence.Steps = append(evidence.Steps, ops.StepEvidence{Name: restoredBootStep(boot.BootNext, boot.BootOrder), CompletedAt: metaNow(restoredAt)})
+	evidence.InstallerVerifiedBootstrap = boot.InstallerBootstrap
 	return evidence, nil
 }
 
@@ -1184,7 +1185,7 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 		if window.Instance, err = k.armedInstance(work, window); err != nil {
 			return err
 		}
-		if err := k.powerOn(ctx, work, stepInstallPowerOn, plan, window, redfish.BootSettings{}); err != nil {
+		if err := k.powerOn(ctx, work, stepInstallPowerOn, plan, window, redfish.BootSettings{}, ""); err != nil {
 			return err
 		}
 		if err := k.awaitInstaller(ctx, work, plan, window); err != nil {
@@ -1197,10 +1198,11 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 	if err != nil {
 		return unproven("the boot settings restore is unverified", err)
 	}
-	if err := k.verifiedBootstrap(ctx, work, plan, window); err != nil {
+	installerBootstrap, err := k.verifiedBootstrap(ctx, work, plan, window)
+	if err != nil {
 		return err
 	}
-	if err := k.powerOn(ctx, work, stepDiskPowerOn, plan, window, restored); err != nil {
+	if err := k.powerOn(ctx, work, stepDiskPowerOn, plan, window, restored, installerBootstrap); err != nil {
 		return err
 	}
 	first, err := k.awaitReport(ctx, work, plan, window)
@@ -1332,11 +1334,14 @@ func (k HTTPSInstall) arm(ctx context.Context, work *site.Work, plan installPlan
 }
 
 // installPowerPayload is journaled before a power on: when it was sent and, for
-// the disk boot, the BootNext and BootOrder the restore left.
+// the disk boot, the BootNext and BootOrder the restore left and the
+// bootstrap digest the installer reported in its written status. The
+// evidence takes that digest from here, never from the site's payload.
 type installPowerPayload struct {
-	SentAt    time.Time `json:"sentAt"`
-	BootNext  string    `json:"bootNext,omitempty"`
-	BootOrder []string  `json:"bootOrder,omitempty"`
+	SentAt             time.Time `json:"sentAt"`
+	BootNext           string    `json:"bootNext,omitempty"`
+	BootOrder          []string  `json:"bootOrder,omitempty"`
+	InstallerBootstrap string    `json:"installerBootstrap,omitempty"`
 }
 
 // powerOn confirms the window, sends one power on and reads it back for up
@@ -1344,9 +1349,9 @@ type installPowerPayload struct {
 // power reported On, or for the installer a consumed override or a delivery
 // from the window, shows the boot began. An empty or Unknown power state
 // proves nothing.
-func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string, plan installPlan, window installWindow, restored redfish.BootSettings) error {
+func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string, plan installPlan, window installWindow, restored redfish.BootSettings, installerBootstrap string) error {
 	connection := conn(work)
-	payload := installPowerPayload{SentAt: k.now().UTC(), BootNext: restored.BootNext, BootOrder: restored.BootOrder}
+	payload := installPowerPayload{SentAt: k.now().UTC(), BootNext: restored.BootNext, BootOrder: restored.BootOrder, InstallerBootstrap: installerBootstrap}
 	if entry, intended, err := journalEntry(work, name); err != nil {
 		return err
 	} else if intended {
@@ -1408,25 +1413,26 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 
 // verifiedBootstrap gates the disk boot of an installation that names a
 // bootstrap Secret: the installer's written status must carry exactly the
-// admitted digest. A resumed worker that already intended the disk boot
-// checked it before.
-func (k HTTPSInstall) verifiedBootstrap(ctx context.Context, work *site.Work, plan installPlan, window installWindow) error {
+// admitted digest. It returns the digest the installer reported. A resumed
+// worker that already intended the disk boot checked it before, and its
+// journaled disk boot holds the digest.
+func (k HTTPSInstall) verifiedBootstrap(ctx context.Context, work *site.Work, plan installPlan, window installWindow) (string, error) {
 	if plan.bootstrap == "" {
-		return nil
+		return "", nil
 	}
 	if _, intended, err := journalEntry(work, stepDiskPowerOn); err != nil || intended {
-		return err
+		return "", err
 	}
 	status, read, err := k.readWindow(ctx, work, plan, window)
 	switch {
 	case err != nil:
-		return err
+		return "", err
 	case !read:
-		return &site.Cause{Message: "the boot endpoint could not be read before " + stepDiskPowerOn + "; it was not sent"}
+		return "", &site.Cause{Message: "the boot endpoint could not be read before " + stepDiskPowerOn + "; it was not sent"}
 	case status.Installer.State != httpsboot.InstallerWritten || status.Installer.Bootstrap != plan.bootstrap:
-		return &custody.Refusal{Reason: custody.ReasonBootstrapUnverified, Message: "the installer did not verify the admitted bootstrap data on disk"}
+		return "", &custody.Refusal{Reason: custody.ReasonBootstrapUnverified, Message: "the installer did not verify the admitted bootstrap data on disk"}
 	}
-	return nil
+	return status.Installer.Bootstrap, nil
 }
 
 // readWindow reads the window. It reports read false when the endpoint

@@ -17,6 +17,7 @@ import (
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/sealed"
 	"go.datum.net/fleet/internal/site"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const cloudInitUserData = "#cloud-config\nusers:\n  - name: ops\n    ssh_authorized_keys:\n      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISyntheticCloudInitMarker ops@example\n"
@@ -310,5 +311,51 @@ func TestHTTPSInstallWithoutABootstrapSecretIsUnchanged(t *testing.T) {
 	kept, _ := json.Marshal(window.Request)
 	if !bytes.Equal(sent, kept) || bytes.Contains(sent, []byte("bootstrap")) {
 		t.Fatalf("the open sent %s and stored %s", sent, kept)
+	}
+}
+
+func TestHTTPSInstallEvidenceCarriesTheInstallersDigest(t *testing.T) {
+	r := newCloudInitRun(t)
+	reported := "sha256:" + strings.Repeat("e", 64)
+	store, key := r.runner.Store, r.work.Key()
+	if err := store.Raise(device, r.work.Fence); err != nil {
+		t.Fatal(err)
+	}
+	journal := func(step string, payload any) {
+		data, _ := json.Marshal(payload)
+		if _, _, err := store.IntendWithPayload(device, r.work.Fence, key, step, data); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Done(device, r.work.Fence, key, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report := goodReport()
+	journal(stepInstallRecord, installRecord{Enabled: "Disabled", Target: "None", MACs: []string{mac}})
+	journal(stepInstallWindow, nil)
+	journal(stepInstallArm, nil)
+	journal(stepInstallPowerOn, installPowerPayload{SentAt: time.Now()})
+	journal(stepInstallRestore, nil)
+	journal(stepDiskPowerOn, installPowerPayload{SentAt: time.Now(), BootNext: "Boot0001", BootOrder: []string{"Boot0001"}, InstallerBootstrap: reported})
+	journal(stepReportVerified, ops.FirstBootEvidence{SystemUUID: report.SystemUUID, RootDiskSerial: report.RootDiskSerial, ImageDigest: report.ImageDigest, BootMode: report.BootMode,
+		ReportedAt: metaNow(report.ReceivedAt), From: report.From})
+	journal(stepInstallClose, nil)
+	result, err := r.runWith(context.Background())
+	if err != nil || result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("%+v %v", result, err)
+	}
+	var evidence ops.InstallationEvidence
+	if err := json.Unmarshal(result.Evidence, &evidence); err != nil || evidence.InstallerVerifiedBootstrap != reported {
+		t.Fatalf("evidence %s, want the installer's digest %s", result.Evidence, reported)
+	}
+	admitted, finished := metav1.NewTime(r.work.AdmittedAt.Truncate(time.Second)), metav1.Now()
+	operation := &ops.DeviceInstallation{Spec: r.spec, Status: ops.OperationStatus{Snapshot: &r.work.Snapshot, AdmittedAt: &admitted, FinishedAt: &finished}}
+	kind := custody.DeviceInstallationKind()
+	canonical, err := kind.Evidence(operation, result.Evidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := kind.ProvesSuccess(operation, canonical); err == nil {
+		t.Fatal("custody took another digest than the admitted one as proof")
 	}
 }
