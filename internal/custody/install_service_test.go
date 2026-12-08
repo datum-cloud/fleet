@@ -138,32 +138,6 @@ func TestServiceInstallation(t *testing.T) {
 		e.requireUntouched(device.Name, fence)
 	})
 
-	t.Run("a staff install that names a bootstrap Secret is stored and refused until Secrets are resolved", func(t *testing.T) {
-		e := e.sub(t)
-		device := fresh()
-		fence := e.custody(device.Name).Spec.Fence
-		named := e.serviceInstallation(device, func(spec *ops.DeviceInstallationSpec) {
-			spec.BootstrapSecretRef = &ops.BootstrapSecretReference{Name: "edge-worker-cloud-init"}
-		})
-		pinned := e.serviceInstallation(device, func(spec *ops.DeviceInstallationSpec) {
-			spec.BootstrapSecretRef = &ops.BootstrapSecretReference{Name: "edge-worker-cloud-init", Digest: imageDigest}
-		})
-		both := e.serviceInstallation(device, func(spec *ops.DeviceInstallationSpec) {
-			spec.BootstrapSecretRef = &ops.BootstrapSecretReference{Name: "edge-worker-cloud-init"}
-			spec.Bootstrap = &ops.SealedInput{Ref: "sealed-example", Digest: imageDigest}
-		})
-		e.settle(device.Name)
-		for _, operation := range []*ops.DeviceInstallation{named, pinned} {
-			if status := e.requirePhase(operation, ops.PhaseFailed, ReasonBootstrapUnsupported); status.Message != NoBootstrapSecretYet {
-				t.Fatalf("message = %q", status.Message)
-			}
-		}
-		if status := e.requirePhase(both, ops.PhaseFailed, ReasonServiceInstallInputs); status.Message != "an installation names a bootstrap Secret or a sealed payload, not both" {
-			t.Fatalf("message = %q", status.Message)
-		}
-		e.requireUntouched(device.Name, fence)
-	})
-
 	t.Run("an input outside the staff shape is refused before custody changes", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh()
@@ -419,7 +393,7 @@ func TestCheckServiceInstallationShape(t *testing.T) {
 		"bootstrap data": {func(s *ops.DeviceInstallationSpec) { s.Bootstrap = &ops.SealedInput{Ref: "seed", Digest: imageDigest} }, ReasonServiceInstallInputs},
 		"a bootstrap Secret": {func(s *ops.DeviceInstallationSpec) {
 			s.BootstrapSecretRef = &ops.BootstrapSecretReference{Name: "edge-worker-cloud-init"}
-		}, ReasonBootstrapUnsupported},
+		}, ""},
 		"virtual media":    {func(s *ops.DeviceInstallationSpec) { s.Delivery = ops.DeliveryInput{Method: ops.DeliveryVirtualMedia} }, ReasonServiceInstallInputs},
 		"a boot network":   {func(s *ops.DeviceInstallationSpec) { s.BootNetwork = &ops.BootNetworkInput{Address: "192.0.2.5"} }, ReasonServiceInstallInputs},
 		"no firmware mode": {func(s *ops.DeviceInstallationSpec) { s.Image.FirmwareModes = nil }, ReasonServiceInstallInputs},
@@ -575,6 +549,29 @@ func TestInstallationEvidenceBounds(t *testing.T) {
 			}
 		})
 	}
+	t.Run("an installation from a Secret may carry a verified digest only in its form", func(t *testing.T) {
+		device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-secret"}}
+		spec := serviceInstallSpec(device)
+		spec.BootstrapSecretRef = &ops.BootstrapSecretReference{Name: "edge-worker-cloud-init"}
+		fromSecret := &ops.DeviceInstallation{Spec: spec}
+		without := &ops.DeviceInstallation{Spec: serviceInstallSpec(device)}
+		digest := "sha256:" + strings.Repeat("ab", 32)
+		for name, tc := range map[string]struct {
+			operation *ops.DeviceInstallation
+			raw       string
+			ok        bool
+		}{
+			"no digest, as a failure before the installer's check": {fromSecret, `{}`, true},
+			"a digest":                         {fromSecret, `{"installerVerifiedBootstrap":"` + digest + `"}`, true},
+			"not a digest":                     {fromSecret, `{"installerVerifiedBootstrap":"verified"}`, false},
+			"an upper-case digest":             {fromSecret, `{"installerVerifiedBootstrap":"` + strings.ToUpper(digest) + `"}`, false},
+			"a digest with no bootstrap named": {without, `{"installerVerifiedBootstrap":"` + digest + `"}`, false},
+		} {
+			if _, err := kind.Evidence(tc.operation, []byte(tc.raw)); (err == nil) != tc.ok {
+				t.Errorf("%s: err = %v, want ok %v", name, err, tc.ok)
+			}
+		}
+	})
 	t.Run("a provider install needs no first-boot report", func(t *testing.T) {
 		if err := kind.ProvesSuccess(provider, []byte(`{}`)); err != nil {
 			t.Fatal(err)

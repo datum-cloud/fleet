@@ -307,20 +307,26 @@ func (e *env) release(allocation *fleetv1.MachineAllocation, owner Machine) {
 
 // sweepingSite is the simulator site's API, also keeping payloads the way
 // the federation hub does, so a test sees what each coordinator pass tells
-// a site to keep. failDeliver makes every delivery fail.
+// a site to keep. failDeliver makes every delivery fail, and holdDeliver
+// accepts every delivery without handing it to the site, so the operation
+// stays active for as long as a test needs it to.
 type sweepingSite struct {
 	*siteapi.Client
 	mu          sync.Mutex
 	sweeps      [][]string
 	failDeliver bool
+	holdDeliver bool
 }
 
 func (s *sweepingSite) Deliver(ctx context.Context, assignment site.Assignment, payload *site.Payload) error {
 	s.mu.Lock()
-	fail := s.failDeliver
+	fail, hold := s.failDeliver, s.holdDeliver
 	s.mu.Unlock()
 	if fail {
 		return errors.New("delivery failed")
+	}
+	if hold {
+		return nil
 	}
 	return s.Client.Deliver(ctx, assignment, payload)
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -192,6 +193,11 @@ func DeviceInstallationKind() Kind {
 					return refusal
 				}
 			}
+			if installation.Spec.BootstrapSecretRef != nil {
+				if refusal := resolveBootstrapSecret(ctx, admission, installation); refusal != nil {
+					return refusal
+				}
+			}
 			// The sealed payload must exist and match at this custody update.
 			if reference := installation.Spec.Bootstrap; reference != nil {
 				if installation.Spec.Delivery.Method == ops.DeliveryVirtualMedia {
@@ -228,18 +234,15 @@ func DeviceInstallationKind() Kind {
 			if system := discoveredSystem(admission.Device); system != nil && system.ID != "" {
 				extra[SnapshotSystemID] = system.ID
 			}
+			if admission.Bootstrap != nil {
+				maps.Copy(extra, admission.Bootstrap.Snapshot())
+			}
 			return extra
 		},
 		Reasons: installationReasons(),
 		Evidence: StrictEvidence(evidenceLimit, func(operation ops.Operation, evidence *ops.InstallationEvidence) error {
-			// A success must prove the installer verified exactly the admitted
-			// bootstrap data on the target disk, and nothing when there was none.
-			want := ""
-			if reference := operation.(*ops.DeviceInstallation).Spec.Bootstrap; reference != nil {
-				want = reference.Digest
-			}
-			if evidence.InstallerVerifiedBootstrap != want {
-				return errors.New("the evidence does not prove the installer verified the admitted bootstrap data on disk")
+			if err := validateVerifiedBootstrap(operation.(*ops.DeviceInstallation), evidence.InstallerVerifiedBootstrap); err != nil {
+				return err
 			}
 			if err := validateFirstBoot(evidence.FirstBoot); err != nil {
 				return err

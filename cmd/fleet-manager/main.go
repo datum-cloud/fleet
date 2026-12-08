@@ -46,6 +46,8 @@ type managerFlags struct {
 	syntheticCoordinatorCertDir, syntheticReleaseCertDir string
 	syntheticProjectorCertDir                            string
 	syntheticEnrollmentFile, syntheticDeviceNamespace    string
+
+	bootstrapDigestKeyFile string
 }
 
 func bindFlags(flags *flag.FlagSet) *managerFlags {
@@ -63,6 +65,7 @@ func bindFlags(flags *flag.FlagSet) *managerFlags {
 	flags.StringVar(&f.syntheticEnrollmentFile, "synthetic-site-enrollment-file", "", "JSON enrollment of the Devices the synthetic provider site serves")
 	flags.StringVar(&f.syntheticDeviceNamespace, "synthetic-device-namespace", "default", "namespace of the Devices, capacities and allocations in the provider project")
 	flags.StringVar(&f.syntheticProviderProjectName, "synthetic-provider-project-name", "", "provider project whose offerings and assignments synthetic staging publishes and allocates from")
+	flags.StringVar(&f.bootstrapDigestKeyFile, "bootstrap-digest-key-file", "", "file holding the coordinator's bootstrap digest key as 64 hexadecimal characters; without it, an installation that names a bootstrap Secret is refused")
 	return f
 }
 
