@@ -1049,6 +1049,8 @@ In the control plane:
   failure that happened before the installer's check rightly carries no
   digest. For an operation that names a Secret the validator checks only
   the digest's form.
+- `InstallConfig.report.expires`, the report window's end, described under
+  [What the units keep](#what-the-units-keep).
 - `InstallConfig.hostname`, described under
   [The seed on the installed disk](#the-seed-on-the-installed-disk).
 - The creator webhook's handler gains a reviewer, and `Authorize` takes an
@@ -1101,13 +1103,21 @@ What the installation ends as:
 | No first-boot report by the deadline | `Failed` | Existing: `the report window closed with no first-boot report` |
 | First-boot report, then result `done` | `Succeeded` | |
 | First-boot report, then result `error` | `Failed` | `BootstrapFailed`: `the OS is installed and reported its first boot; cloud-init ended with <n> errors; read /var/log/cloud-init.log on the server` |
-| First-boot report, then no result by the deadline | `Failed` | `BootstrapUnconfirmed`: `the OS is installed and reported its first boot; cloud-init reported no result before the deadline` |
+| First-boot report, then no result post at all by the deadline: the server is down, unreachable, or its unit was removed | `Failed` | `BootstrapUnconfirmed`: `the OS is installed and reported its first boot; cloud-init reported no result before the deadline` |
 | First-boot report, then result `interrupted` | `Failed` | `BootstrapUnconfirmed`: `the OS is installed and reported its first boot; the server restarted before cloud-init finished; errors before the restart are not counted, so the result is not known` |
-| First-boot report, then result `unfinished` | `Failed` | `BootstrapUnconfirmed`: `the OS is installed and reported its first boot; cloud-init had not finished after 60 minutes, and its configuration was removed from the disk` |
+| First-boot report, then result `unfinished` | `Failed` | `BootstrapUnconfirmed`: `the OS is installed and reported its first boot; cloud-init had not finished before the installation's deadline, and its configuration was removed from the disk` |
 | First-boot report, on a build without result reporting | `Succeeded` | Message: `the OS is installed and reported its first boot; this build does not report cloud-init's result`; evidence `bootstrap.result: unknown` |
 
+Which of the two rows applies: the unit's limit is set 3 minutes before
+the window closes, so a run that is still going at the deadline posts
+`unfinished` into an open window and gets that row. The "no result post"
+row is left for a server that could not post at all. In the `unfinished`
+case nothing of the user-data is left on the disk. In the "no result post"
+case the unit still scrubs at its limit if the server is up; if it is
+down, the user-data stays on the disk until it next boots.
+
 In the four `Failed` cases after a first-boot report the server is
-installed, powered on and running. The
+installed, and unless it was powered off, running. The
 evidence keeps `firstBoot`, so the reader can tell a configuration problem
 from an install problem. An installation without a configuration is
 unchanged: it succeeds on the first-boot report.
@@ -1250,7 +1260,8 @@ What cannot be scrubbed:
 - **A server that reboots or powers off before cloud-init finishes.** The
   user-data stays on the disk while it is down. If it boots again, the unit
   waits for cloud-init to finish what is left and then scrubs. If it never
-  boots again, or the unit's 60 minutes run out first, the user-data stays.
+  boots again, the user-data stays. If the unit's time limit comes first on
+  a running server, it scrubs then; see below.
 - **A server that powers off the moment cloud-init ends.** The unit scrubs
   as it is stopped; see the reboot cases in the next section. A power cut
   gives it no chance.
@@ -1269,10 +1280,12 @@ The time limit always ends it. Two cases would otherwise leave the
 user-data on the disk with cloud-init still enabled, so the unit does not
 leave them that way:
 
-- **cloud-init never ends.** At the 60-minute limit the unit disables
-  cloud-init and scrubs anyway, then posts `unfinished` with `scrubbed`,
-  then removes `report.json`. Until then the seed's `user-data` and
-  cloud-init's copies are on the disk, for at most those 60 minutes. A
+- **cloud-init never ends.** At its limit, 3 minutes before the report
+  window closes, the unit disables cloud-init and scrubs anyway, then posts
+  `unfinished` with `scrubbed`, then removes `report.json`. Until then the
+  seed's `user-data` and cloud-init's copies are on the disk, which is
+  never longer than the installation's own deadline. It scrubs whether or
+  not the post gets out. A
   script still running keeps running; one cloud-init had not yet started
   may fail, on a run that had already overrun the installation's deadline.
 - **The server went down before cloud-init ended, and stays down past the
@@ -1335,7 +1348,8 @@ What exists cannot do this, as read in `internal/osinstall/firstboot`:
 
 - **`/etc/fleet/report.json` stays until the result is posted** or the time
   limit passes. Today it is removed after the first post. It gains the
-  result URL and whether the installation carries user-data. The token
+  result URL, the window's `expires` time and whether the installation
+  carries user-data. The token
   still works for one window, from the pinned source address.
 - **`/var/lib/fleet/first-boot/state.json`,** mode `0600`, written by
   rename after a sync. `/run` is cleared by a reboot, so the state cannot
@@ -1346,10 +1360,30 @@ What exists cannot do this, as read in `internal/osinstall/firstboot`:
   - the error count and the warning counts taken at that moment;
   - whether the scrub is done.
   It holds counts and IDs only, never text from cloud-init.
-- **The time limit is 60 minutes from the recorded start,** by wall clock,
-  across reboots. It matches the installation's deadline
-  (`ServiceInstallationDeadline`). Today's script allows 30 minutes for the
-  one report.
+- **The time limit is the report window's real end, less a margin.** The
+  worker closes the window at the earlier of 60 minutes after it opened it
+  and the work's deadline (`ReportExpires` in the open request,
+  `internal/site/redfishwork/httpsinstall.go`). That clock starts before
+  the install and the boot, so a limit counted from the unit's own start
+  would end after the window had closed.
+  - **What is carried today.** The worker sends `reportExpires` to the
+    endpoint in the open request. The installer's config and `report.json`
+    do not carry it (`ReportConfig` in
+    `internal/httpsboot/install_contract.go` holds a URL and a token), so
+    the installed OS does not know when its window ends.
+  - **What is added.** `InstallConfig.report.expires`, an RFC 3339 time,
+    set by the worker to the same value. The installer copies it into
+    `report.json` as `expires`.
+  - **The unit's limit is `expires` less 3 minutes,** which leaves time to
+    scrub and post.
+  - **The server's clock is not trusted for it.** The unit takes the
+    endpoint's time from the `Date` header of the answer to its first-boot
+    report, works out how long is left, and records the limit in its state
+    file. If that header was never received, it compares `expires` with
+    its own clock.
+  - **If `expires` is absent,** from a worker older than the installer
+    build, the limit is 40 minutes from the recorded start.
+  - The limit holds across reboots.
 
 #### The result is bound to the first boot
 
@@ -1972,7 +2006,8 @@ name no Secret:
 
 - **Changes every installation:** steps 2 and 4.
 - **Changes the installer's digest,** so every request must name the new
-  build, as with any installer change: steps 1, 2, 3 and 4.
+  build, as with any installer change: steps 1, 2, 3, 4 and 13. Step 13
+  changes the result unit the installer writes to every disk.
 - **Gated,** with no effect until an installation names a Secret and the
   environment carries payloads: steps 3, 5, 6, 7, 8, 9, 10 and 13.
 
@@ -1980,8 +2015,9 @@ Nothing is admitted with a Secret until step 11 turns the setting on. Step
 13 is the target behaviour and may follow the first version.
 
 1. **Contract, accepted everywhere and used nowhere.** `InstallConfig`'s
-   `hostname` and `bootstrap`, the installer status field, the raised
-   limits and the redaction, with the contract document. Every strict
+   `hostname`, `bootstrap` and `report.expires`, the installer status
+   field, the raised limits and the redaction, with the contract document.
+   `report.expires` is an optional RFC 3339 time, the report window's end. Every strict
    decoder learns the new fields in this step: the boot endpoint, the
    installer and the site worker. Nothing sends them yet. *Staging:* deploy
    the endpoint, the site and the installer build; an install with no
@@ -2003,7 +2039,11 @@ Nothing is admitted with a Secret until step 11 turns the setting on. Step
    `report.json` until the work is done, add the state file and the time
    limit across reboots. With user-data: detect the end of cloud-init,
    disable cloud-init, scrub, and do both at the time limit if cloud-init
-   has not ended. This changes the first-boot report's unit, so an
+   has not ended. The worker starts sending `report.expires` in this step,
+   and the unit takes its limit from it. It posts
+   no cloud-init result in this step, because the result route does not
+   exist until step 13: at the end of cloud-init it disables cloud-init,
+   scrubs, and removes `report.json`. This changes the first-boot report's unit, so an
    installation with no Secret is tested again. *Staging:* the simulated
    acceptance; an install with no Secret still reports; with one, the
    user-data and cloud-init's copies are gone, a reboot runs nothing, a
