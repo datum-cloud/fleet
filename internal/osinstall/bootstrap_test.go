@@ -224,3 +224,22 @@ func TestFailuresAfterBootstrapSeedingClearTheUserData(t *testing.T) {
 		})
 	}
 }
+
+func TestDisarmWithoutBootstrapLeavesUserDataAlone(t *testing.T) {
+	const sentinel = "#cloud-config\n# untouched\n"
+	f := newFixture(t)
+	f.runner.fail = func(call []string) bool {
+		if strings.HasPrefix(strings.Join(call, " "), "efibootmgr --create") {
+			_ = os.WriteFile(filepath.Join(f.target, userDataPath), []byte(sentinel), 0o600)
+			return true
+		}
+		return false
+	}
+	f.assertAfterWrite(f.run(), CodeBootEntry)
+	if f.reportPresent() || f.wiped() {
+		t.Fatalf("report present %v, wiped %v; want the token removed from a mounted root", f.reportPresent(), f.wiped())
+	}
+	if got, _ := f.readSeed(userDataPath); got != sentinel {
+		t.Fatalf("user-data %q; want the disarm to leave it unwritten", got)
+	}
+}

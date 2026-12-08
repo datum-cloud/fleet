@@ -142,6 +142,7 @@ func (in *Installer) seed(ctx context.Context, config httpsboot.InstallConfig, b
 			return refuse(CodeBootstrapNoCloudInit, fmt.Errorf("the installed root has no /%s: %w", cloudInitPath, err))
 		}
 	}
+	in.bootstrapSeeded = userData != nil
 	for _, f := range files {
 		if err := root.MkdirAll(path.Dir(f.name), 0o755); err != nil {
 			return refuse(CodeSeed, err)
@@ -172,7 +173,7 @@ func (in *Installer) seed(ctx context.Context, config httpsboot.InstallConfig, b
 
 // removeReport deletes the report config, which holds the token, and the
 // unit's enabling link from the mounted root, confirms both are gone, and
-// replaces any seeded user-data with the empty default.
+// replaces user-data with the empty default when it holds bootstrap data.
 func (in *Installer) removeReport() error {
 	root, err := os.OpenRoot(in.TargetDir)
 	if err != nil {
@@ -190,7 +191,10 @@ func (in *Installer) removeReport() error {
 			return fmt.Errorf("%s is still present: %v", name, err)
 		}
 	}
-	return clearUserData(root)
+	if in.bootstrapSeeded {
+		return clearUserData(root)
+	}
+	return nil
 }
 
 // disarm makes a disk the installer has started seeding unable to report

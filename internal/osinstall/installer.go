@@ -56,10 +56,11 @@ type Installer struct {
 	// AfterFunc arms the image body's idle timer; nil is time.AfterFunc.
 	AfterFunc func(d time.Duration, fn func()) (stop func() bool)
 
-	rootMounted bool
-	written     writtenDisk
-	efiBefore   efiState
-	bootTouched bool
+	rootMounted     bool
+	bootstrapSeeded bool
+	written         writtenDisk
+	efiBefore       efiState
+	bootTouched     bool
 }
 
 // writtenDisk is the target and image once the image is on the disk.
