@@ -40,6 +40,7 @@ func run() error {
 	credentialDir := fs.String("bmc-credential-dir", "", "directory of BMC credential files, three per Device (site, hardware provider)")
 	registerRemovedFlags(fs)
 	labStoreProbe := fs.Bool("lab-store-probe", false, "serve the lab's loopback store probe; simulated acceptance only (site, hardware provider)")
+	bootstrapPayloads := fs.Bool("bootstrap-payloads", false, "run assignments whose bootstrap payload federation delivers beside them; the coordinator must run with --bootstrap-payloads too (site)")
 	device := fs.String("device", "", "Device namespace/name whose site store state to print (store)")
 	origin := fs.String("origin", "", "boot listener origin to probe, http://IPv4:port (boot-denials; required)")
 	metricsAddress := fs.String("metrics-bind-address", ":8082", "address the site serves its metrics on; 0 disables them (site)")
@@ -169,8 +170,9 @@ func run() error {
 		metricsAddress: *metricsAddress, probeAddress: *probeAddress,
 		leaderElection: *leaderElection, leaderElectionNamespace: *leaderElectionNamespace,
 		syncToken: *syncToken, tlsCert: *tlsCert, tlsKey: *tlsKey,
-		credentialDir: *credentialDir,
-		labStoreProbe: *labStoreProbe,
+		credentialDir:     *credentialDir,
+		labStoreProbe:     *labStoreProbe,
+		bootstrapPayloads: *bootstrapPayloads,
 	})
 }
 

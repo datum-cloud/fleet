@@ -81,7 +81,7 @@ func TestPhysicalCellServesTheDevicesNoSiteNames(t *testing.T) {
 	if err := sites.Attach(syntheticSite, nil, "central-metal-01"); err != nil {
 		t.Fatal(err)
 	}
-	if err := route("https://hub.example.test").attach(sites); err != nil {
+	if err := route("https://hub.example.test").attach(sites, false); err != nil {
 		t.Fatal(err)
 	}
 	serving := func(name string) []string {
@@ -93,10 +93,10 @@ func TestPhysicalCellServesTheDevicesNoSiteNames(t *testing.T) {
 	if got := serving("central-metal-01"); len(got) != 1 || got[0] != syntheticSite {
 		t.Fatalf("a named Device is served by %v", got)
 	}
-	if err := route("https://hub.example.test").attach(sites); err == nil {
+	if err := route("https://hub.example.test").attach(sites, false); err == nil {
 		t.Fatal("a second default site attached")
 	}
-	if err := route("http://hub.example.test").attach(delivery.NewSites()); err == nil {
+	if err := route("http://hub.example.test").attach(delivery.NewSites(), false); err == nil {
 		t.Fatal("a hub without verified HTTPS attached")
 	}
 }

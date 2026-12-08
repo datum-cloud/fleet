@@ -719,8 +719,8 @@ shape checks and before the delivery and network checks, the coordinator:
    `BootstrapDigestMismatch`, and the message names the current digest.
 5. Refuses `BootstrapUnsupported` unless the coordinator's
    `AdmitBootstrapSecrets` setting is on and every site serving the Device
-   carries payloads. No deployment sets the setting, so today every
-   installation that resolves ends here.
+   carries payloads. `fleet-manager --bootstrap-payloads` turns on both the
+   setting and the hub's payload carriage; it is off by default.
 6. On admission, deletes any other copy for the operation, writes the
    `SealedPayload` named `sealed.Name(operation, digest)` with no
    `allocationName`, then writes the operation's admission record and custody.

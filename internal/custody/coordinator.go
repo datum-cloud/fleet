@@ -71,8 +71,8 @@ type Config struct {
 	DiscoveryMaxAge time.Duration
 	// AdmitBootstrapSecrets lets an installation that names a bootstrap
 	// Secret be admitted once the Secret resolves. Off, the Secret is
-	// resolved and the installation is refused BootstrapUnsupported, because
-	// no site in this build installs one. Nothing in a deployment sets it.
+	// resolved and the installation is refused BootstrapUnsupported. The
+	// manager's --bootstrap-payloads sets it.
 	AdmitBootstrapSecrets bool
 }
 

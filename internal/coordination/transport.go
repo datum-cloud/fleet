@@ -176,7 +176,9 @@ func newObject(namespace, name, role string, spec Spec) *unstructured.Unstructur
 // delivery.Site. It writes handoffs and their answered label; it never
 // writes status.
 type Hub struct {
-	fixtureSeeds bool // Enabled only by in-package tests; never configurable by a deployment.
+	// BootstrapPayloads lets the hub carry bootstrap payloads to the cell.
+	// Off, an assignment with one is not delivered.
+	BootstrapPayloads bool
 
 	API             dynamic.Interface
 	ProviderProject string
@@ -204,7 +206,7 @@ func (h *Hub) ensure(ctx context.Context, name, role string, spec Spec) (*unstru
 
 var ErrBootstrapUnsupported = errors.New("coordination: federated bootstrap delivery is disabled")
 
-func (h *Hub) CarriesPayloads() bool { return h.fixtureSeeds }
+func (h *Hub) CarriesPayloads() bool { return h.BootstrapPayloads }
 
 // Deliver writes the payload object, if the assignment's admitted inputs
 // name one, and then the handoff that names it, so a cell never sees a
