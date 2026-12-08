@@ -138,8 +138,8 @@ jobs:
     - uses: actions/checkout@v6
     - uses: imranismail/setup-kustomize@v2
       with: {kustomize-version: 5.8.1}
-    - name: Install ripgrep for the link check
-      run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ripgrep
+    - name: Install ripgrep for the link check and busybox for the udhcpc hook test
+      run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ripgrep busybox-static
     - run: ./hack/test-run-standalone-smoke.sh
     - run: ./hack/validate-site-dhcp-render.sh
     - run: python3 hack/dhcp/staging-proof-test.py
@@ -148,7 +148,8 @@ jobs:
     - run: ./hack/multiplane/test-harness.sh
     - run: ./hack/redfish-lab/self-test.sh
     - run: shellcheck -S warning hack/multiplane/*.sh hack/local-vm/start-libvirt hack/local-vm/site-runtime hack/redfish-lab/self-test.sh
-    - run: shellcheck -S warning hack/boot-https/* hack/installer/pin-debian-image hack/installer/build-installer build/installer/init build/installer/udhcpc
+    - run: shellcheck -S warning hack/boot-https/* hack/installer/pin-debian-image hack/installer/build-installer hack/installer/test-udhcpc-hook build/installer/init build/installer/udhcpc
+    - run: ./hack/installer/test-udhcpc-hook
     - run: shellcheck -S warning hack/burnin/build-burnin hack/burnin/check-no-storage hack/burnin/e2e-qemu hack/burnin/test-check-no-storage.sh build/burnin/init
     - run: ./hack/burnin/test-check-no-storage.sh
     - run: ./hack/boot-https/test-lint-diag-script.sh

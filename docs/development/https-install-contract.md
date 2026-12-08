@@ -481,6 +481,19 @@ The smallest safe option was taken each time.
     takes up to 25 minutes 30 seconds at its bound, and the worker refuses
     an install whose deadline does not leave it plus the 10-minute fetch
     minimum, so the 60-minute deadline stays.
+21. **Each image download failure has its own code.** The installer posts
+    `image-dns-no-resolver`, `image-dns-failed`, `image-connect-failed`,
+    `image-tls-failed`, `image-redirect-refused`, `image-request-failed`,
+    `image-http-status`, `image-source-changed`, `image-stage-failed`, a
+    quarter-bucketed `image-body-cut-*-quarter`, or `dhcp-lease-lost` in
+    place of the single `image-download-failed`, chosen by error type and
+    never from error text. The codes fit `InstallerStatus`'s
+    `[a-z-]{1,32}`, so the status contract and the endpoint are unchanged;
+    the progress bucket is in the code because the status carries nothing
+    else. At its bound the download ends 30 minutes after it starts, which
+    leaves about 20 minutes of the 60-minute deadline for the write and
+    the first boot. The table is in
+    [installer failure codes](../operations/https-install.md#installer-failure-codes).
 
 ## Existing site workers
 

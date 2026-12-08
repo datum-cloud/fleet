@@ -482,6 +482,63 @@ and drops its journal. A site that follows a branch is rolled by every
 build of it, with nothing that holds the roll back for a running install:
 see [a build published during an operation](#a-build-published-during-an-operation).
 
+### Installer failure codes
+
+The installer posts one code with `failed`, and the `Failed` message reads
+`the installer failed before writing the disk: <code>`. The full error,
+which may hold URLs, is printed only on the server's console. The codes
+for the image download:
+
+| Code | What failed | Where to look |
+| --- | --- | --- |
+| `image-dns-no-resolver` | The image host is a name and the boot DHCP lease carried no DNS servers, so `/etc/resolv.conf` is empty. Refused before any request | The boot network's DHCP options |
+| `image-dns-failed` | A resolver was configured and it said the name does not exist, or the lookup kept failing | Outbound DNS from the boot network |
+| `image-connect-failed` | No TCP connection to the image host or a redirect target, on any attempt | Outbound HTTPS from the boot network |
+| `image-tls-failed` | The TLS handshake failed, including a certificate the system CA bundle does not trust or that is not yet or no longer valid | The server's clock, an intercepting proxy, or the mirror's certificate |
+| `image-redirect-refused` | A redirect to a non-https URL, or more than 5 | The image URL |
+| `image-request-failed` | The connection was made and dropped, or sent no answer headers for 60 seconds, on the last attempt | The mirror, or a middlebox on the path |
+| `image-http-status` | The mirror answered something other than 200 or 206. A 408, 429 or 5xx was retried first | The image URL |
+| `image-body-cut-first-quarter`, `-second-`, `-third-`, `-fourth-quarter` | The body was cut short, or sent nothing for 60 seconds, and the last attempt was cut too; the quarter is how far the furthest attempt got | The path to the mirror, or a middlebox that cuts long transfers |
+| `image-source-changed` | A resume came back as another object: another length, another `ETag` or `Last-Modified`, or a range not asked for | The mirror replaced the image mid-download |
+| `image-stage-failed` | The image could not be written to, or read back from, its RAM staging file | The installer's console |
+| `image-digest-mismatch` | The whole staged image is not the pinned SHA-256 | The image reference |
+| `image-size-unknown`, `image-too-large`, `insufficient-memory` | Unchanged | |
+| `dhcp-lease-lost` | The boot NIC's lease was lost or renewed to another address, before the write | The DHCP server or relay's renewals |
+
+Up to 8 image requests go out in all, first tries and resumes together, 2,
+4, 8, 16 and then 30 seconds apart, inside the image client's 30-minute
+budget, which an uninterrupted download had before. A request whose lookup
+fails for a temporary reason, that cannot connect, that gets no answer
+headers within 60 seconds or is dropped before them, or that is answered
+408, 429 or 5xx, is tried again. A name the resolver says does not exist,
+a certificate failure, a refused redirect, another 4xx and a missing
+resolver fail at once. When attempts or time run out, a body
+that was cut last reports its quarter, and any other last failure reports
+its own code.
+
+A body cut short, or silent for 60 seconds, is resumed with a `Range`
+request, sent to the URL the first request ended at after its redirects, so
+it reaches the server whose validators were kept. A resume names the strong
+`ETag`, or a `Last-Modified` that counts as strong, of the last whole-image
+answer in `If-Range`. A `206` is taken only for exactly the remaining bytes
+of the same length; a `200`, from a server that ignores the range or whose
+object changed, restarts from the first byte at the same length. Only the
+size and SHA-256 of the whole staged file decide whether it is kept.
+
+The first lease loss is final. A lease that lapses and is bound again to
+the same address still fails the install with `dhcp-lease-lost`, since the
+DHCP server may have handed the address to another host in the gap, and
+the installer keeps using it until it has posted the failure.
+
+**Known limit.** At its bound the download ends 30 minutes after it
+starts, which leaves about 20 minutes of the 60-minute deadline for the
+write, the read-back and the first boot.
+
+Each code passes the status contract's `[a-z-]{1,32}` check, which is the
+only check the endpoint and the site make, so an older endpoint or site
+passes a new code through unchanged. The site already refuses an installer
+whose digest is not the one its build was published with.
+
 ## Configuring a site
 
 A hardware site with none of the settings below runs exactly as before and
@@ -562,6 +619,14 @@ the removed `--config-file` flag stops and names the flag; see
 Before the first install on a server, turn Secure Boot off. The worker
 enrolls the boot root and powers the server off
 [itself](#preparing-the-server).
+
+The boot network must give the installer what a download needs. Its DHCP
+must hand out DNS servers when the image URL names a host, and keep
+renewing the lease for the length of an install; the installer keeps its
+first address and fails with `dhcp-lease-lost` if the lease goes. The site
+must let the boot network send DNS and outbound HTTPS to the image host and
+to every host it redirects to. See
+[installer failure codes](#installer-failure-codes).
 
 ## The boot endpoint
 

@@ -49,18 +49,37 @@ func ImageClient(caFile string, dial DialFunc) (*http.Client, error) {
 	if !pool.AppendCertsFromPEM(data) {
 		return nil, errors.New(caFile + " holds no certificate")
 	}
-	return newClient(pool, dial, 30*time.Minute), nil
+	return newImageClient(pool, dial, imageBudget, imageHeaderTimeout), nil
+}
+
+// imageHeaderTimeout bounds the wait for a mirror's response headers, so
+// a mirror that accepts the connection and never answers costs one
+// attempt, not the whole budget.
+const imageHeaderTimeout = 60 * time.Second
+
+// newImageClient is newClient with a bound on the wait for headers.
+func newImageClient(pool *x509.CertPool, dial DialFunc, timeout, headerTimeout time.Duration) *http.Client {
+	client := newClient(pool, dial, timeout)
+	client.Transport.(*http.Transport).ResponseHeaderTimeout = headerTimeout
+	return client
 }
 
 func newClient(pool *x509.CertPool, dial DialFunc, timeout time.Duration) *http.Client {
 	if dial == nil {
 		dial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	}
+	dialTagged := func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, &dialError{err}
+		}
+		return conn, nil
+	}
 	return &http.Client{
 		Timeout: timeout,
 		Transport: &http.Transport{
 			Proxy:               nil,
-			DialContext:         dial,
+			DialContext:         dialTagged,
 			TLSClientConfig:     &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
 			TLSHandshakeTimeout: 30 * time.Second,
 			// A mirror that gzips the image would drop Content-Length, and
@@ -70,7 +89,7 @@ func newClient(pool *x509.CertPool, dial DialFunc, timeout time.Duration) *http.
 		},
 		CheckRedirect: func(request *http.Request, via []*http.Request) error {
 			if request.URL.Scheme != "https" || len(via) >= 5 {
-				return errors.New("only up to 5 https redirects are followed")
+				return errRedirectRefused
 			}
 			return nil
 		},
