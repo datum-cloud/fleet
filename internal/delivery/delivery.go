@@ -352,6 +352,12 @@ type Loop struct {
 	Capacity interface {
 		ProjectAll(ctx context.Context) error
 	}
+	// ServerStatus, when set, writes every server's ServerStatus summary
+	// after capacity status, so the summary reads the conditions this pass
+	// wrote.
+	ServerStatus interface {
+		ProjectAll(ctx context.Context) error
+	}
 }
 
 // maxSteps bounds the reconciles of one Device in one pass.
@@ -411,6 +417,11 @@ func (l *Loop) Pass(ctx context.Context) error {
 	if l.Capacity != nil {
 		if err := l.Capacity.ProjectAll(ctx); err != nil {
 			failed = errors.Join(failed, fmt.Errorf("capacity: %w", err))
+		}
+	}
+	if l.ServerStatus != nil {
+		if err := l.ServerStatus.ProjectAll(ctx); err != nil {
+			failed = errors.Join(failed, fmt.Errorf("server status: %w", err))
 		}
 	}
 	return failed
