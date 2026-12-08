@@ -245,7 +245,8 @@ type InstallConfig struct {
 	// installed OS trust only it for the endpoint.
 	TrustPEM string `json:"trustPEM"`
 	// Bootstrap is the sealed user-data for the installed OS's seed. The
-	// contract accepts it; no worker sends it and no installer writes it yet.
+	// endpoint refuses an open whose bootstrap digest does not match; no
+	// worker sends it and no installer writes it yet.
 	Bootstrap *BootstrapConfig `json:"bootstrap,omitempty"`
 }
 
@@ -881,6 +882,16 @@ func (b BootstrapConfig) validate() error {
 		return fmt.Errorf("httpsboot: the install config bootstrap data is over %d bytes", MaxBootstrapDataBytes)
 	}
 	return nil
+}
+
+// Matches reports whether Digest is sha256:<hex> of Salt followed by Data,
+// the sealed store's digest, compared in constant time. It needs no key: the
+// coordinator's key derives the salt, and the salt travels with the data.
+func (b BootstrapConfig) Matches() bool {
+	hash := sha256.New()
+	hash.Write(b.Salt)
+	hash.Write(b.Data)
+	return subtle.ConstantTimeCompare([]byte("sha256:"+hex.EncodeToString(hash.Sum(nil))), []byte(b.Digest)) == 1
 }
 
 // Validate checks a config as the installer receives it, with Status set.
