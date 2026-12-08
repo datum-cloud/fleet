@@ -37,7 +37,8 @@ func reportRoot(t *testing.T, url string, ca []byte) string {
 	if err := os.Symlink("../../devices/nvme0/nvme0n1/nvme0n1p1", filepath.Join(root, "sys/dev/block/259:1")); err != nil {
 		t.Fatal(err)
 	}
-	config, err := json.Marshal(ReportConfig{URL: url, Token: strings.Repeat("ab", 32), CA: string(ca), ImageDigest: "sha256:" + strings.Repeat("0", 64)})
+	config, err := json.Marshal(ReportConfig{URL: url, Token: strings.Repeat("ab", 32), CA: string(ca), ImageDigest: "sha256:" + strings.Repeat("0", 64),
+		Expires: "2026-12-05T13:00:00Z"})
 	if err != nil {
 		t.Fatal(err)
 	}

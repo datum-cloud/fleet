@@ -243,6 +243,7 @@ type installPlan struct {
 	imageDigest string
 	systemUUID  string
 	bootMAC     string
+	hostname    string
 	// bootstrap is the digest custody recorded for an installation that
 	// names a bootstrap Secret, and empty for one that names none.
 	bootstrap string
@@ -307,7 +308,7 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 		return installPlan{}, unsupported("the admission snapshot records no boot NIC MAC")
 	}
 	return installPlan{key: httpsboot.WindowKey(work.Key()), serial: serial, imageURL: imageURL, imageDigest: imageDigest,
-		systemUUID: strings.ToLower(work.Snapshot.SystemUUID), bootMAC: bootMAC, bootstrap: bootstrap}, nil
+		systemUUID: strings.ToLower(work.Snapshot.SystemUUID), bootMAC: bootMAC, hostname: installHostname(spec.DeviceRef.Name), bootstrap: bootstrap}, nil
 }
 
 // installBootstrap is the admitted bootstrap digest of an installation that
@@ -336,6 +337,16 @@ func bootstrapConfig(work *site.Work) *httpsboot.BootstrapConfig {
 		return nil
 	}
 	return &httpsboot.BootstrapConfig{Digest: payload.Digest, Salt: payload.Salt, Data: payload.Data}
+}
+
+// installHostname is the installed OS's local-hostname: the Device's whole
+// name when it is a valid hostname, and otherwise none, so the image's
+// default applies.
+func installHostname(device string) string {
+	if device == "" || !httpsboot.ValidHostname(device) {
+		return ""
+	}
+	return device
 }
 
 // CheckInputs refuses, before a credential is read, every installation at
@@ -1019,7 +1030,7 @@ func ownWindow(work *site.Work, status httpsboot.WindowStatus) bool {
 // already closed the window.
 func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installPlan, record installRecord) (installWindow, bool, error) {
 	request := func(now, fetchExpires time.Time, token string) httpsboot.OpenRequest {
-		config := httpsboot.InstallConfig{Version: httpsboot.InstallConfigVersion, Operation: plan.key, SystemUUID: plan.systemUUID,
+		config := httpsboot.InstallConfig{Version: httpsboot.InstallConfigVersion, Operation: plan.key, SystemUUID: plan.systemUUID, Hostname: plan.hostname,
 			TargetDisk: httpsboot.TargetDiskConfig{Serial: plan.serial, MinBytes: httpsboot.DefaultMinDiskBytes},
 			Image:      httpsboot.ImageConfig{URL: plan.imageURL, Digest: plan.imageDigest},
 			Report:     httpsboot.ReportConfig{URL: httpsboot.ReportURL(k.BootURL.Addr, plan.key), Token: token}, TrustPEM: k.RootPEM}

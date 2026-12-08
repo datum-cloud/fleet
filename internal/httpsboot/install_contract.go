@@ -242,8 +242,8 @@ type InstallConfig struct {
 	// refuses unless DMI product_uuid matches it.
 	SystemUUID string `json:"systemUUID"`
 	// Hostname is the installed OS's local-hostname: lowercase labels of
-	// letters, digits and hyphens, joined by dots. The contract accepts it;
-	// no worker sends it and no installer writes it yet.
+	// letters, digits and hyphens, joined by dots. The worker sends the
+	// Device's name when it is a valid hostname, and none otherwise.
 	Hostname   string           `json:"hostname,omitempty"`
 	TargetDisk TargetDiskConfig `json:"targetDisk"`
 	Image      ImageConfig      `json:"image"`
@@ -294,7 +294,7 @@ type ReportConfig struct {
 	URL   string `json:"url"`
 	Token string `json:"token"`
 	// Expires is the end of the report window, an RFC 3339 time. The
-	// contract accepts it; no worker sends it and nothing reads it yet.
+	// installer copies it into report.json; no worker sends it yet.
 	Expires string `json:"expires,omitempty"`
 }
 

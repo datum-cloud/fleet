@@ -141,6 +141,31 @@ namespace and certificate paths: one coordinator serves both transports.
 Explicit synthetic fixtures never use the physical transport. Registration
 and reimport do not request work or commission capacity.
 
+For physical-only staging, add `--physical-catalog-publication` to the
+manager's normal flags alongside `--physical-site-config`. The catalog source
+is the provider project in that file. No simulator, token or enrollment is
+needed. Do not set `--synthetic-staging`: the manager rejects that combination.
+The publisher reconciles granted classes and profiles in engaged consumer
+projects and reports delivery in provider offering/assignment status. It does
+not install customer lifecycle handlers or the reservation reclaim controller.
+Existing ownership markers are unchanged so switching modes does not orphan
+published copies. A published class is **not** an admission or readiness signal.
+
+Before a customer Machine can be installed, three separate gates remain:
+
+1. Capture the real caller and enforce IAM, quota and finalizer admission
+   before accepting the Machine; retain that decision for allocation and release.
+2. Verify the specific Device's identity, inventory, location, custody and
+   cleaning evidence against the offered profile. A reservation or a matching
+   label is not evidence that hardware is free or prepared.
+3. Admit an installation for that allocation with an identified boot NIC,
+   target disk, verified image and authorized network/bootstrap inputs. The
+   cell must support the [HTTPS install path](https-install.md) and return
+   evidence of its outcome. Missing or uncertain evidence must not mark it ready.
+
+Local regression check (no cluster credentials):
+`go test ./cmd/fleet-manager ./internal/staging -run 'TestPhysical|TestCatalogPublicationStops'`.
+
 An operation whose result does not arrive ends `Failed` at its custody
 deadline, and custody raises the fence. The caller submits a new operation.
 

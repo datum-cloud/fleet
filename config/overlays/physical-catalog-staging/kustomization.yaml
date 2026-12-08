@@ -1,0 +1,63 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../synthetic-staging
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: fleet-manager, namespace: fleet-system}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: manager
+                args:
+                  - --config=/etc/fleet/manager/config.yaml
+                  - --leader-election-namespace=fleet-system
+                  - --physical-catalog-publication
+                env:
+                  - {$patch: delete, name: FLEET_PROVIDER_PROJECT_NAME}
+                volumeMounts:
+                  - {$patch: delete, mountPath: /var/run/fleet/provider}
+                  - {$patch: delete, mountPath: /etc/fleet/enrollment}
+            volumes:
+              - {$patch: delete, name: synthetic-provider-token}
+              - {$patch: delete, name: synthetic-site-enrollment}
+  - target: {group: apps, version: v1, kind: Deployment, name: fleet-manager, namespace: fleet-system}
+    patch: |-
+      - {op: test, path: /spec/template/spec/containers/0/name, value: manager}
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --physical-site-config=/etc/fleet/routes/physical.yaml
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value: {name: physical-site, mountPath: /etc/fleet/routes, readOnly: true}
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value: {name: hub-kubeconfig, mountPath: /etc/fleet/hub, readOnly: true}
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value: {name: hub-trust-bundle, mountPath: /etc/fleet/hub-trust, readOnly: true}
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value: {name: hub-token, mountPath: /var/run/secrets/fleet-hub, readOnly: true}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: {name: physical-site, configMap: {name: fleet-physical-site}}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: {name: hub-kubeconfig, configMap: {name: fleet-hub-kubeconfig}}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: {name: hub-trust-bundle, configMap: {name: datum-control-plane-trust-bundle}}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: hub-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: https://karmada-apiserver.karmada-system.svc.cluster.local:5443
+                  expirationSeconds: 3600
+                  path: token
