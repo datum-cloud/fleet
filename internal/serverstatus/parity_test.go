@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	api "go.datum.net/fleet/internal/api"
@@ -11,22 +12,32 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// TestMatchesTheServersPage proves the port reads every combination of the
-// capacity conditions, sale settings and reservation as the Servers page's
-// capacityState does. testdata/ui-parity.json is that function's output,
-// written by hack/server-status-parity/matrix.ts; regenerate it when either
-// side changes on purpose. The page's Device-only and allocation states are
-// covered case by case in verdict_test.go.
+// TestMatchesTheServersPage pins the verdict over every combination of the
+// capacity conditions, sale settings and reservation. testdata/ui-parity.json
+// was first written from the Servers page's own capacityState, the
+// TypeScript function this package ports, so the summary began by reading
+// every combination as the page did. The page now reads the summary and that
+// function is gone (slice 12), so the file is the record of that agreement:
+// a change here is a change to what staff see. After a deliberate one, run
+// go test ./internal/serverstatus -run TestMatchesTheServersPage -update.
+// The Device-only and allocation states are covered case by case in
+// verdict_test.go.
 func TestMatchesTheServersPage(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "ui-parity.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	type uiCondition struct{ State, Reason, Message string }
+	type uiCondition struct {
+		State   string `json:"state"`
+		Reason  string `json:"reason,omitempty"`
+		Message string `json:"message,omitempty"`
+	}
 	var golden struct {
-		Prepared, Healthy, Available []*uiCondition
-		Keys                         []string
-		States                       string
+		Prepared  []*uiCondition `json:"prepared"`
+		Healthy   []*uiCondition `json:"healthy"`
+		Available []*uiCondition `json:"available"`
+		Keys      []string       `json:"keys"`
+		States    string         `json:"states"`
 	}
 	if err := json.Unmarshal(data, &golden); err != nil {
 		t.Fatal(err)
@@ -35,6 +46,9 @@ func TestMatchesTheServersPage(t *testing.T) {
 		if u != nil {
 			c.Status.Conditions = append(c.Status.Conditions, metav1.Condition{Type: kind, Status: metav1.ConditionStatus(u.State), Reason: u.Reason, Message: u.Message})
 		}
+	}
+	if *update {
+		golden.Keys, golden.States = nil, ""
 	}
 	index, mismatches := 0, 0
 	for _, p := range golden.Prepared {
@@ -55,11 +69,17 @@ func TestMatchesTheServersPage(t *testing.T) {
 							if reserved {
 								in.Reservation = &Reservation{Consumer: api.TypedReference{APIGroup: ProjectGroup, Kind: "Project", Name: "example-project"}}
 							}
+							got := string(capacityVerdict(&c, nil, binding{}, in).primary().state)
+							if *update {
+								if !slices.Contains(golden.Keys, got) {
+									golden.Keys = append(golden.Keys, got)
+								}
+								golden.States += string(rune('a' + slices.Index(golden.Keys, got)))
+							}
 							if index >= len(golden.States) {
 								t.Fatalf("the golden file has %d states; the loops need more", len(golden.States))
 							}
-							want := golden.Keys[golden.States[index]-'a']
-							if got := capacityVerdict(&c, nil, binding{}, in).primary().state; string(got) != want {
+							if want := golden.Keys[golden.States[index]-'a']; got != want {
 								if mismatches++; mismatches <= 10 {
 									t.Errorf("prepared %+v healthy %+v available %+v policy %s located %v reserved %v: got %s, the Servers page reads %s", p, h, a, policy, located, reserved, got, want)
 								}
@@ -69,6 +89,15 @@ func TestMatchesTheServersPage(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+	if *update {
+		out, err := json.Marshal(golden)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join("testdata", "ui-parity.json"), append(out, '\n'), 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
 	if index != len(golden.States) || index < 10000 {
