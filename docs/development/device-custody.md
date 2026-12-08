@@ -660,8 +660,8 @@ Each decision lists the open point from the implementation brief it settles.
 
 ### Naming a bootstrap Secret
 
-Step 6 of the proposed cloud-init install enhancement
-([#406](https://github.com/datum-cloud/fleet/pull/406)). A `DeviceInstallation` may name a Secret in its own namespace in
+Step 6 of the [cloud-init install
+enhancement](../enhancements/install-cloud-init/README.md#implementation-plan). A `DeviceInstallation` may name a Secret in its own namespace in
 `spec.bootstrapSecretRef`, with a required `name` and an optional `digest`. The
 CRD checks the name's form and the digest's (`sha256:` and 64 lowercase hex
 digits), and keeps the reference immutable with the rest of the spec.
