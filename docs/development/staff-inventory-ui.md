@@ -2027,9 +2027,9 @@ slice:
 
 | Place | Today | With role |
 | --- | --- | --- |
-| `isServer` (`provider/src/lib/capacity-registration.ts:127`): the registration picker (`:170`), the empty-picker message (`create-capacity-dialog.tsx:48`) | A BMC endpoint is recorded, or a MachineCapacity names the Device | `role == server`. A Device with no role keeps today's test. A Device with another role is never a server, even with a BMC |
-| `sameModelAsServer` (`provider/src/lib/device-capacity.ts:188`), used by `deviceUsage` (`:202`) | A Device of the same model as a listed server, with no BMC, is a server that needs one | Only for Devices with no role. A `server` Device without a BMC gets the same "Record its BMC endpoint" step directly |
-| `deviceUsage` (`device-capacity.ts:199`): the Devices list Capacity column and filter, and the Device page capacity strip | The two tests above | `role == server`, or no role and the tests above |
+| `isServer` in `provider/src/lib/capacity-registration.ts`: the registration picker (`registrationDevices`), the empty-picker message in `create-capacity-dialog.tsx` | A BMC endpoint is recorded, or a MachineCapacity names the Device | `role == server`. A Device with no role keeps today's test. A Device with another role is never a server, even with a BMC |
+| `sameModelAsServer` in `provider/src/lib/device-capacity.ts`, used by `deviceUsage` | A Device of the same model as a listed server, with no BMC, is a server that needs one | Only for Devices with no role. A `server` Device without a BMC gets the same "Record its BMC endpoint" step directly |
+| `deviceUsage` in `device-capacity.ts`: the Devices list Capacity column and filter, and the Device page capacity strip | The two tests above | `role == server`, or no role and the tests above |
 
 A Device a MachineCapacity names still shows its capacity whatever its role,
 so a mistaken role cannot hide a server that is sold. The Servers list itself

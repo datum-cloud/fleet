@@ -392,9 +392,12 @@ kubectl get devices -n <inventory-namespace> --field-selector spec.role=   # no 
 ```
 
 The role is a typed field rather than a label so admission can check it and
-the field selector can use it. Registration does not read it yet: a capacity
+the field selector can use it. The field selector needs CRD selectable fields,
+which are generally available from Kubernetes 1.32. Milo's API server is 1.37,
+and the tests run envtest 1.37. Registration does not read it yet: a capacity
 still needs the identity and BMC checks in
-[capacity registration](../development/inventory-capacity-registration.md), not a role.
+[capacity registration](../development/inventory-capacity-registration.md),
+not a role.
 
 ## Replacing hardware
 
