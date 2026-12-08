@@ -50,12 +50,22 @@ const (
 
 var errPublicationConflict = errors.New("synthetic publication conflicts with an existing consumer object")
 
-// PublisherOptions is the synthetic staging publication contract. What is
+// PublisherOptions is the staging publication contract. What is
 // published comes from the provider's MachineOfferingAssignments, never from
 // configuration. Production publication remains disabled until
 // caller-preserving IAM and durable catalog event adapters are available.
 type PublisherOptions struct {
-	ProviderProject controller.ProjectIdentity
+	ProviderProject  controller.ProjectIdentity
+	ProviderVerifier manager.ProjectVerifier
+}
+
+func verifiedPublication[Request comparable](options PublisherOptions, next reconcile.TypedReconciler[Request]) reconcile.TypedFunc[Request] {
+	return func(ctx context.Context, request Request) (reconcile.Result, error) {
+		if err := options.ProviderVerifier.VerifyProject(ctx, options.ProviderProject); err != nil {
+			return reconcile.Result{}, err
+		}
+		return next.Reconcile(ctx, request)
+	}
 }
 
 // SetupPublisher wires the publisher and the assignment and offering status
@@ -65,8 +75,8 @@ type PublisherOptions struct {
 // reservations on its MachineCapacities. There is no polling resync. The
 // provider project is never written as a consumer.
 func SetupPublisher(mgr mcmanager.Manager, projects *manager.Projects, provider ctrlcluster.Cluster, options PublisherOptions) error {
-	if mgr == nil || projects == nil || provider == nil || !options.ProviderProject.Valid() {
-		return fmt.Errorf("synthetic publisher requires an exact provider project")
+	if mgr == nil || projects == nil || provider == nil || !options.ProviderProject.Valid() || options.ProviderVerifier == nil {
+		return fmt.Errorf("catalog publisher requires a verified provider project")
 	}
 	consumerEvents := func(name multicluster.ClusterName, _ ctrlcluster.Cluster) handler.TypedEventHandler[client.Object, mcreconcile.Request] {
 		return handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []mcreconcile.Request {
@@ -92,13 +102,13 @@ func SetupPublisher(mgr mcmanager.Manager, projects *manager.Projects, provider 
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&providerv1.MachineOfferingAssignment{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineProfile{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineCapacity{}), reservationEvents, reservationChange))
-	if err := publication.Complete(EngagedPublisher{Projects: projects, Provider: provider.GetClient(), Options: options}); err != nil {
+	if err := publication.Complete(verifiedPublication(options, EngagedPublisher{Projects: projects, Provider: provider.GetClient(), Options: options})); err != nil {
 		return err
 	}
-	if err := setupAssignmentStatus(mgr, projects, provider, options.ProviderProject); err != nil {
+	if err := setupAssignmentStatus(mgr, projects, provider, options); err != nil {
 		return err
 	}
-	return setupOfferingStatus(mgr, projects, provider, options.ProviderProject)
+	return setupOfferingStatus(mgr, projects, provider, options)
 }
 
 // reservationChange admits the MachineCapacity events that can change what

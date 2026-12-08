@@ -360,9 +360,31 @@ What the binding rests on:
 ## Fields for cloud-init configuration
 
 The [cloud-init design](../enhancements/install-cloud-init/README.md) adds
-four optional fields. This change teaches them to every strict decoder: the
-boot endpoint, the installer and the site worker all accept them. Nothing
-sends them yet and nothing acts on them, so no installation changes.
+four optional fields. Every strict decoder accepts them: the boot endpoint,
+the installer and the site worker.
+
+What uses them so far:
+
+- **`hostname`.** The worker sends the Device's name when every
+  dot-separated label of it is a valid hostname label, and sends none
+  otherwise. The installer writes it to the seed's `meta-data` as
+  `local-hostname`, a quoted YAML string. Without it, `meta-data` holds
+  `instance-id` only and the image's default hostname applies.
+- **`report.expires`.** The installer copies it into
+  `/etc/fleet/report.json` as `expires` when the config carries it. No
+  worker sends it yet.
+- **`bootstrap` and the status `bootstrap`.** Accepted, and nothing sends
+  or acts on them yet.
+
+Every installation's seed changed with `hostname`:
+
+| File on the installed root | Mode | Content |
+|---|---|---|
+| `/var/lib/cloud/seed/nocloud/` | `0700` | The NoCloud seed directory |
+| `/var/lib/cloud/seed/nocloud/meta-data` | `0644` | `instance-id: fleet-<window key>`, and `local-hostname` when the config names one |
+| `/var/lib/cloud/seed/nocloud/user-data` | `0600` | `#cloud-config` with an empty map |
+| `/var/lib/cloud/seed/nocloud/network-config` | `0644` | DHCP on the boot NIC, matched by MAC |
+| `/etc/cloud/cloud.cfg.d/99-fleet-datasource.cfg` | `0644` | `datasource_list` naming `NoCloud` only. It sorts after Debian's `90_dpkg.cfg`, so its list wins |
 
 Two constraints bind the later steps:
 

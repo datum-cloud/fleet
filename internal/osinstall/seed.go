@@ -30,16 +30,25 @@ const (
 	reportUnitLink   = "etc/systemd/system/multi-user.target.wants/" + reportUnitName
 	reportConfigPath = "etc/fleet/report.json"
 	seedDir          = "var/lib/cloud/seed/nocloud"
+	// datasourcePath sorts after Debian's 90_dpkg.cfg, which also sets
+	// datasource_list, so this file's list wins.
+	datasourcePath = "etc/cloud/cloud.cfg.d/99-fleet-datasource.cfg"
 )
 
+// datasourceConfig limits cloud-init to the NoCloud seed, so nothing on the
+// boot network can supply user-data through a network datasource.
+const datasourceConfig = "datasource_list:\n  - NoCloud\n"
+
 // ReportConfig is /etc/fleet/report.json on the installed OS: where and
-// with what token to report, the only CA to trust for it, and the image
-// digest the installer wrote.
+// with what token to report, the only CA to trust for it, the image digest
+// the installer wrote, and the report window's end when the config names
+// one.
 type ReportConfig struct {
 	URL         string `json:"url"`
 	Token       string `json:"token"`
 	CA          string `json:"ca"`
 	ImageDigest string `json:"imageDigest"`
+	Expires     string `json:"expires,omitempty"`
 }
 
 type seedFile struct {
@@ -49,20 +58,29 @@ type seedFile struct {
 }
 
 // seedFiles are the files the installer adds to the installed root: a
-// NoCloud seed that brings up the boot NIC with DHCP, and the first-boot
-// report with its config.
+// NoCloud seed that names the host and brings up the boot NIC with DHCP,
+// the datasource file that limits cloud-init to that seed, and the
+// first-boot report with its config.
 func seedFiles(config httpsboot.InstallConfig, bootMAC string) ([]seedFile, error) {
-	report, err := json.Marshal(ReportConfig{URL: config.Report.URL, Token: config.Report.Token, CA: config.TrustPEM, ImageDigest: config.Image.Digest})
+	if !httpsboot.ValidHostname(config.Hostname) {
+		return nil, errors.New("the config's hostname is not a valid hostname")
+	}
+	report, err := json.Marshal(ReportConfig{URL: config.Report.URL, Token: config.Report.Token, CA: config.TrustPEM, ImageDigest: config.Image.Digest,
+		Expires: config.Report.Expires})
 	if err != nil {
 		return nil, err
 	}
 	metaData := fmt.Sprintf("instance-id: fleet-%s\n", config.Operation)
+	if config.Hostname != "" {
+		metaData += fmt.Sprintf("local-hostname: %q\n", config.Hostname)
+	}
 	userData := "#cloud-config\n{}\n"
 	networkConfig := fmt.Sprintf("version: 2\nethernets:\n  boot:\n    match:\n      macaddress: %q\n    dhcp4: true\n", bootMAC)
 	return []seedFile{
 		{path.Join(seedDir, "meta-data"), 0o644, []byte(metaData)},
-		{path.Join(seedDir, "user-data"), 0o644, []byte(userData)},
+		{path.Join(seedDir, "user-data"), 0o600, []byte(userData)},
 		{path.Join(seedDir, "network-config"), 0o644, []byte(networkConfig)},
+		{datasourcePath, 0o644, []byte(datasourceConfig)},
 		{reportConfigPath, 0o600, append(report, '\n')},
 		{reportScriptPath, 0o755, reportScript},
 		{reportUnitPath, 0o644, reportUnit},
@@ -127,8 +145,10 @@ func (in *Installer) seed(ctx context.Context, config httpsboot.InstallConfig, b
 			return refuse(CodeSeed, err)
 		}
 	}
-	if err := root.Chmod(path.Dir(reportConfigPath), 0o700); err != nil {
-		return refuse(CodeSeed, err)
+	for _, dir := range []string{seedDir, path.Dir(reportConfigPath)} {
+		if err := root.Chmod(dir, 0o700); err != nil {
+			return refuse(CodeSeed, err)
+		}
 	}
 	if err := root.MkdirAll(path.Dir(reportUnitLink), 0o755); err != nil {
 		return refuse(CodeSeed, err)

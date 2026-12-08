@@ -84,7 +84,8 @@ func reservedOnlyRequests(ctx context.Context, reader client.Reader) []OfferingR
 // of MachineOffering status. It runs on events alone: the offering itself,
 // reservation changes on provider MachineCapacities, provider profiles, and
 // the consumer catalog objects and Namespaces whose delivery it reports.
-func setupOfferingStatus(mgr mcmanager.Manager, projects *manager.Projects, provider ctrlcluster.Cluster, providerProject controller.ProjectIdentity) error {
+func setupOfferingStatus(mgr mcmanager.Manager, projects *manager.Projects, provider ctrlcluster.Cluster, options PublisherOptions) error {
+	providerProject := options.ProviderProject
 	reader := provider.GetClient()
 	consumerEvents := func(name multicluster.ClusterName, _ ctrlcluster.Cluster) handler.TypedEventHandler[client.Object, OfferingRequest] {
 		return offeringEvents(func(ctx context.Context, _ client.Object) []OfferingRequest {
@@ -109,7 +110,7 @@ func setupOfferingStatus(mgr mcmanager.Manager, projects *manager.Projects, prov
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&providerv1.MachineOffering{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineProfile{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineCapacity{}), providerEvents, reservationChange)).
-		Complete(OfferingStatus{Projects: projects, Provider: reader, ProviderProject: providerProject})
+		Complete(verifiedPublication(options, OfferingStatus{Projects: projects, Provider: reader, ProviderProject: providerProject}))
 }
 
 func offeringEvents(fn func(context.Context, client.Object) []OfferingRequest) handler.TypedEventHandler[client.Object, OfferingRequest] {
@@ -168,37 +169,39 @@ func (r OfferingStatus) Reconcile(ctx context.Context, request OfferingRequest) 
 		return reconcile.Result{}, err
 	}
 	status, err := r.evaluate(ctx, offered)
-	if err != nil {
+	if status == nil {
 		return reconcile.Result{}, err
 	}
-	if reflect.DeepEqual(offered.Status, status) {
-		return reconcile.Result{}, nil
+	if reflect.DeepEqual(offered.Status, *status) {
+		return reconcile.Result{}, err
 	}
-	offered.Status = status
-	return reconcile.Result{}, r.Provider.Status().Update(ctx, offered)
+	offered.Status = *status
+	return reconcile.Result{}, errors.Join(err, r.Provider.Status().Update(ctx, offered))
 }
 
 // evaluate lists the offering's reservation grants. A project that is not
 // engaged, or is the provider, cannot hold the offering's class. When the
 // reservations themselves cannot be read nothing is written, and the
 // request is retried.
-func (r OfferingStatus) evaluate(ctx context.Context, offered *providerv1.MachineOffering) (providerv1.MachineOfferingStatus, error) {
+func (r OfferingStatus) evaluate(ctx context.Context, offered *providerv1.MachineOffering) (*providerv1.MachineOfferingStatus, error) {
 	status := providerv1.MachineOfferingStatus{ObservedGeneration: offered.Generation}
 	projects, err := offering.Reservations(ctx, r.Provider, offered)
 	if err != nil {
-		return status, err
+		return nil, err
 	}
 	implied := offering.Implied(offered)
 	if len(projects) > maxReservationGrants {
 		projects = projects[:maxReservationGrants]
 	}
+	var retry error
 	for _, project := range projects {
 		grant := providerv1.ReservationGrant{Project: project, Published: metav1.ConditionFalse, Reason: reasonNotEngaged}
 		runtime := r.Projects.Get(multicluster.ClusterName(project))
 		if runtime != nil && !isProvider(r.ProviderProject, runtime.Binding.ClusterName, runtime.Binding.Project) {
-			result, err := delivered(ctx, r.Provider, r.ProviderProject, runtime.Binding.Client, offered, implied)
+			result, err := delivered(ctx, r.Provider, r.ProviderProject, runtime, offered, implied)
 			switch {
 			case err != nil:
+				retry = errors.Join(retry, err)
 				grant.Published, grant.Reason = metav1.ConditionUnknown, reasonDeliveryUnknown
 			case result == deliveryConflict:
 				grant.Reason = reasonPublicationConflict
@@ -210,5 +213,5 @@ func (r OfferingStatus) evaluate(ctx context.Context, offered *providerv1.Machin
 		}
 		status.Reservations = append(status.Reservations, grant)
 	}
-	return status, nil
+	return &status, retry
 }

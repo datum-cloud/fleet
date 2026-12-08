@@ -74,11 +74,23 @@ func stagingProject(t *testing.T, name string, objects ...client.Object) *multic
 // under its own identity, and the provider project gets requested-hardware
 // resolution and nothing else.
 func TestStagingServesEveryEngagedConsumerButTheProvider(t *testing.T) {
+	testStagingCatalog(t, true)
+}
+
+func TestPhysicalCatalogPublishesWithoutCustomerAdmission(t *testing.T) {
+	testStagingCatalog(t, false)
+}
+
+func testStagingCatalog(t *testing.T, synthetic bool) {
 	// Custody and allocations live on a real API server; the provider
 	// project's fake cluster carries the offering, the assignment, the
 	// source profile, and a capacity whose events the provider watch sees.
-	s := startStack(t)
-	first, second := s.server(1), s.server(2)
+	var runtime *stack
+	first, second := "physical-example", ""
+	if synthetic {
+		runtime = startStack(t)
+		first, second = runtime.server(1).Name, runtime.server(2).Name
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	scheme := stagingScheme(t)
@@ -88,7 +100,7 @@ func TestStagingServesEveryEngagedConsumerButTheProvider(t *testing.T) {
 	offered.UID, offered.Generation = "offering-uid", 1
 	assignment := entitled("everyone", className, []string{profileName})
 	assignment.UID, assignment.Generation = "assignment-uid", 1
-	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: providerNamespace, Name: "capacity-" + first.Name, UID: "capacity-uid", Labels: map[string]string{"pool": "example"}}, Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: first.Name}, LocationRef: &fleetv1.LocalReference{Name: locationName}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
+	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: providerNamespace, Name: "capacity-" + first, UID: "capacity-uid", Labels: map[string]string{"pool": "example"}}, Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: first}, LocationRef: &fleetv1.LocalReference{Name: locationName}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
 	claim := func(n int) *fleetv1.Machine {
 		return &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "m", UID: types.UID(uid(900 + n)), Generation: 1}, Spec: fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: className}, MachineProfileRef: fleetv1.LocalReference{Name: profileName}, LocationRef: fleetv1.LocalReference{Name: locationName}}}
 	}
@@ -152,16 +164,18 @@ func TestStagingServesEveryEngagedConsumerButTheProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	providerCluster := provider.NewCluster()
-	template := Handler{Allocator: s.allocator, Provider: providerCluster.GetClient(), ProviderProject: providerIdentity, Now: time.Now}
-	if err := SetupPublisher(mgr, projects, providerCluster, PublisherOptions{ProviderProject: providerIdentity}); err != nil {
+	if err := SetupPublisher(mgr, projects, providerCluster, PublisherOptions{ProviderProject: providerIdentity, ProviderVerifier: verifierFor(providerIdentity)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := manager.Setup(ctx, mgr, projects, manager.SetupOptions{
-		HandlersFor:      ConsumerHandlers(manager.DefaultHandlers, template),
-		ProviderProject:  providerIdentity,
-		ProviderCluster:  providerCluster,
-		ProviderVerifier: verifierFor(providerIdentity),
-	}); err != nil {
+	options := manager.SetupOptions{HandlersFor: manager.DefaultHandlers}
+	if synthetic {
+		template := Handler{Allocator: runtime.allocator, Provider: providerCluster.GetClient(), ProviderProject: providerIdentity, Now: time.Now}
+		options.HandlersFor = ConsumerHandlers(manager.DefaultHandlers, template)
+		options.ProviderProject, options.ProviderCluster, options.ProviderVerifier = providerIdentity, providerCluster, verifierFor(providerIdentity)
+	} else if err := mgr.GetLocalManager().Add(providerCluster); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Setup(ctx, mgr, projects, options); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
@@ -182,7 +196,11 @@ func TestStagingServesEveryEngagedConsumerButTheProvider(t *testing.T) {
 		return &m
 	}
 	for _, consumer := range []*multiclustertest.Project{consumerA, consumerB} {
-		multiclustertest.Eventually(t, string(consumer.Name)+"'s Machine is allocated", func() bool { return get(consumer).Status.Phase == "Ready" })
+		if synthetic {
+			multiclustertest.Eventually(t, string(consumer.Name)+"'s Machine is allocated", func() bool { return get(consumer).Status.Phase == "Ready" })
+		} else {
+			multiclustertest.Eventually(t, "requested hardware resolves from published profile", func() bool { return get(consumer).Status.RequestedHardware != nil })
+		}
 		if hw := get(consumer).Status.RequestedHardware; hw == nil || hw.CPU.Cores != 24 {
 			t.Fatalf("%s requested hardware = %#v", consumer.Name, hw)
 		}
@@ -207,13 +225,21 @@ func TestStagingServesEveryEngagedConsumerButTheProvider(t *testing.T) {
 		if err := provider.Client.List(ctx, &classes); err != nil {
 			return false
 		}
-		return m.Status.Phase == "" && len(m.Finalizers) == 0 && len(m.Status.Conditions) == 1 && len(classes.Items) == 0 &&
-			capacityStatusWrites.Load() == 0 && get(consumerA).Status.Phase == "Ready" && get(consumerB).Status.Phase == "Ready"
+		for _, consumer := range []*multiclustertest.Project{consumerA, consumerB} {
+			claim := get(consumer)
+			if synthetic && claim.Status.Phase != "Ready" || !synthetic && (claim.Status.Phase != "" || claim.Status.Power != nil || len(claim.Finalizers) != 0 || len(claim.Status.Conditions) != 1) {
+				return false
+			}
+		}
+		return m.Status.Phase == "" && len(m.Finalizers) == 0 && len(m.Status.Conditions) == 1 && len(classes.Items) == 0 && capacityStatusWrites.Load() == 0
 	})
+	if !synthetic {
+		return
+	}
 	// Each consumer's Machine holds one provider server, under its own
 	// project identity, and the power projector reports for each.
 	var allocations fleetv1.MachineAllocationList
-	if err := s.admin.List(ctx, &allocations, client.InNamespace(providerNamespace)); err != nil {
+	if err := runtime.admin.List(ctx, &allocations, client.InNamespace(providerNamespace)); err != nil {
 		t.Fatal(err)
 	}
 	holders := map[string]string{}
@@ -225,7 +251,7 @@ func TestStagingServesEveryEngagedConsumerButTheProvider(t *testing.T) {
 	}
 	devices := []string{holders[string(identity("consumer-a").UID)], holders[string(identity("consumer-b").UID)]}
 	sort.Strings(devices)
-	if len(allocations.Items) != 2 || devices[0] != first.Name || devices[1] != second.Name {
+	if len(allocations.Items) != 2 || devices[0] != first || devices[1] != second {
 		t.Fatalf("allocations by consumer = %v, want one server each", holders)
 	}
 	for _, consumer := range []*multiclustertest.Project{consumerA, consumerB} {
