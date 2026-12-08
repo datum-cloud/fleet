@@ -452,7 +452,7 @@ func (k HTTPSBurnIn) window(ctx context.Context, work *site.Work, core HTTPSInst
 		}
 		return ""
 	}
-	return core.openWindow(ctx, work, plan.boot.key, record, request, refused)
+	return core.openWindow(ctx, work, plan.boot.key, record, request, refused, nil)
 }
 
 // refusalMeaning says what each code of an image that did not run means to

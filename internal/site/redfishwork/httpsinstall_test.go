@@ -796,7 +796,7 @@ func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 				r.reassign(t, spec)
 			}
 			result, _ := r.run(t)
-			if scenario == "bootstrap-secret" && (result.Reason != custody.ReasonBootstrapUnsupported || result.Message != "this site's installer build takes no bootstrap data") {
+			if scenario == "bootstrap-secret" && (result.Reason != custody.ReasonInputMismatch || result.Message != "the bootstrap payload was not delivered") {
 				t.Fatalf("result = %+v", result)
 			}
 			patches, resets := r.bootRequests()

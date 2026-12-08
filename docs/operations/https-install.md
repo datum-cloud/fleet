@@ -289,9 +289,12 @@ root and the System. It has sent no write:
 - the BMC presents another key, in which case no credential was sent, cannot
   be read, or reports another system UUID;
 - the installation is not a staff (`serviceRequest`) install;
-- the spec is not network boot only, names a boot network, carries bootstrap
-  data, lists a firmware mode other than `UEFI`, or names other than one
-  target disk by serial and one pinned `https` OS download;
+- the spec is not network boot only, names a boot network, names a sealed
+  payload in `spec.bootstrap`, lists a firmware mode other than `UEFI`, or
+  names other than one target disk by serial and one pinned `https` OS
+  download;
+- the spec names a bootstrap Secret, and the site holds no payload for it or
+  one that does not match the digest custody recorded (`InputMismatch`);
 - the image digest is not the installer digest the site expects, which is
   its build's. The message names both: `the installation names installer
   sha256:… and this site's build boots sha256:…`;

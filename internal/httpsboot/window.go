@@ -453,7 +453,7 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, key string) {
 		return
 	}
 	if bootstrap := request.Config.Bootstrap; bootstrap != nil && !bootstrap.Matches() {
-		http.Error(w, "the window config's bootstrap data does not match its digest", http.StatusBadRequest)
+		http.Error(w, BootstrapMismatchMessage, http.StatusBadRequest)
 		return
 	}
 	kind, image, trust := request.kind(), i.options.Installer, request.Config.TrustPEM
