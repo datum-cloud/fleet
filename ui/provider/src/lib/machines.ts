@@ -13,7 +13,7 @@ import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { machineState, type MachineState } from './machine-state';
 import { allocationRecords, customerProjects, useCapacityDevices, useProjectLabels, withBinding, type AllocationRecord } from './reservation';
 import { readFailure } from './failure';
-import { indexServerStatuses, missingFrom, serverState, summaryForCapacity, useServerStatuses, type ServerStateView } from './server-status';
+import { indexServerStatuses, missingFrom, serverState, summaryForCapacity, useServerStatuses, useSummaryClock, type ServerStateView } from './server-status';
 import type { MachineCapacity, MachineOffering, MachineProfile, OfferingAssignment } from '../types';
 import { skipToken, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { useMemo } from 'react';
@@ -280,9 +280,10 @@ export function useMachinesView(project?: string): MachinesView {
   const summaries = useServerStatuses(!!capacities.data?.length);
   const summaryIndex = useMemo(() => indexServerStatuses(summaries.data), [summaries.data]);
   const missing = missingFrom(summaries);
+  const now = useSummaryClock();
   const serverStateOf = useMemo(
-    () => (capacity: Pick<MachineCapacity, 'namespace' | 'name'>) => serverState(summaryForCapacity(summaryIndex, capacity), { missing, projectLabel }),
-    [summaryIndex, missing, projectLabel]
+    () => (capacity: Pick<MachineCapacity, 'namespace' | 'name'>) => serverState(summaryForCapacity(summaryIndex, capacity), { missing, projectLabel, now }),
+    [summaryIndex, missing, projectLabel, now]
   );
 
   const serverFor = useMemo(

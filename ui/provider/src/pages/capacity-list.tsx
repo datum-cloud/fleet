@@ -15,7 +15,7 @@ import { existingMachine, machineTarget, stepProfile, type MachineTarget } from 
 import { reservationFix, stepOffering } from '../lib/reserved-offering';
 import { capacityActions, useCapacityDevices, useProjectLabels, withBinding } from '../lib/reservation';
 import { joinServers } from '../lib/server-list';
-import { indexServerStatuses, missingFrom, serverState, summaryForCapacity, summaryForDevice, useServerStatuses, type MissingSummary, type RawServerStatus } from '../lib/server-status';
+import { indexServerStatuses, missingFrom, serverState, summaryForCapacity, summaryForDevice, useServerStatuses, useSummaryClock, type MissingSummary, type RawServerStatus } from '../lib/server-status';
 import type { Device } from '../../../shared/fleet-api';
 import { useCallback, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
@@ -60,6 +60,7 @@ export default function CapacityList() {
   const summaries = useServerStatuses(!!capacities);
   const summaryIndex = useMemo(() => indexServerStatuses(summaries.data), [summaries.data]);
   const missing = missingFrom(summaries);
+  const now = useSummaryClock();
   // One row per physical server: the Devices that are servers, each joined to
   // its sale record, then sale records no listed Device backs. Rows are named
   // by their Device and projects by their organization; until those reads
@@ -78,9 +79,9 @@ export default function CapacityList() {
       bound && joinServers(bound, serverDevices).map(({ device: listed, capacity }): CapacityTableRow => {
         // A Device's summary is named after it; Fleet reports more than one sale record for it there too.
         const summary = (listed && summaryForDevice(summaryIndex, listed)) || (capacity && summaryForCapacity(summaryIndex, capacity));
-        if (!capacity) return unregisteredRow(listed!, serverDevices ?? [], summary, missing, projectLabel);
+        if (!capacity) return unregisteredRow(listed!, serverDevices ?? [], summary, missing, projectLabel, now);
         const device = listed ?? (capacity.namespace === INVENTORY_NAMESPACE && capacity.device ? devices.get(capacity.device) : undefined);
-        const state = serverState(summary, { missing, projectLabel });
+        const state = serverState(summary, { missing, projectLabel, now });
         const noLink = noDeviceLinkReason(capacity, devicesRead.loaded ? !!device : undefined);
         const label = capacityLabel(capacity, device);
         const fix = capacity.reservedFor ? reservationFix(capacity, capacity.reservedFor, offerings.data, assignments.data, profiles.data) : undefined;
@@ -99,7 +100,7 @@ export default function CapacityList() {
           usableTarget: capacity.reservedFor && capacity.location && fixOffering && fixProfile ? { project: capacity.reservedFor, capacity, label, offering: fixOffering, profile: fixProfile, location: capacity.location } : undefined,
         };
       }),
-    [bound, serverDevices, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data, profiles.data, projectMachines, allocations.data, summaryIndex, missing]
+    [bound, serverDevices, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data, profiles.data, projectMachines, allocations.data, summaryIndex, missing, now]
   );
   const shown = useMemo(() => rows && filterCapacities(rows, filters), [rows, filters.search, filters.project, filters.pool, filters.stage, filters.health, filters.server]);
   const isEmpty = !isLoading && !error && !!rows && rows.length === 0 && (!!namespace || devicesRead.loaded || devicesRead.failed);
@@ -173,10 +174,10 @@ export default function CapacityList() {
  * registration, its stage from Fleet's summary when one was written, and no
  * row action until it is registered.
  */
-function unregisteredRow(device: Device, listed: Device[], summary: RawServerStatus | undefined, missing: MissingSummary, projectLabel: (project: string) => string): CapacityTableRow {
+function unregisteredRow(device: Device, listed: Device[], summary: RawServerStatus | undefined, missing: MissingSummary, projectLabel: (project: string) => string, now: number): CapacityTableRow {
   const usage = notCapacity(registrationSteps(device, listed));
   const unknown = { state: 'Unknown' as const };
-  const state = serverState(summary, { missing, projectLabel });
+  const state = serverState(summary, { missing, projectLabel, now });
   return {
     name: device.metadata.name,
     namespace: device.metadata.namespace,

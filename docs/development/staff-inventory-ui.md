@@ -1698,7 +1698,10 @@ computes no verdict of its own: it formats the summary it reads.
 - A summary not read yet, missing, unreadable, or older than two minutes
   (`SUMMARY_MAX_AGE_MS`; the projector refreshes an unchanged one each
   minute) reads Unknown with that reason, never the server's last state. An
-  old summary keeps its stage and shows its last sentence as detail.
+  old summary keeps its stage and shows its last sentence as detail. The page
+  re-reads its clock every 15 seconds, so a summary turns Unknown even while
+  polls return the same data. Age is the browser's clock less `computedAt`,
+  so a staff clock more than about a minute off skews it.
 - Green is only for a server anyone can buy now (Offered, OK, unreserved);
   a server in use or reserved stays grey, and Needs action and Unknown are
   amber.
