@@ -87,7 +87,8 @@ In order, and before anything is written:
    transfer compression, and refuse unless its sha256 equals the digest.
    An image host that is a name is refused with `image-dns-no-resolver`
    before any request when `/etc/resolv.conf` lists no nameserver. A
-   transient failure of the first request is tried again, and a body cut
+   transient failure of the first request, including a mirror that sends
+   no headers for 60 seconds, is tried again, and a body cut
    short or silent for 60 seconds is resumed with `Range` from the URL the
    first request ended at, up to 8 requests in all, 2 to 30 seconds apart,
    inside the 30-minute download budget; see

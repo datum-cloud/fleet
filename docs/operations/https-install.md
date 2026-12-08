@@ -492,11 +492,11 @@ for the image download:
 | Code | What failed | Where to look |
 | --- | --- | --- |
 | `image-dns-no-resolver` | The image host is a name and the boot DHCP lease carried no DNS servers, so `/etc/resolv.conf` is empty. Refused before any request | The boot network's DHCP options |
-| `image-dns-failed` | A resolver was configured and the lookup kept failing | Outbound DNS from the boot network |
+| `image-dns-failed` | A resolver was configured and it said the name does not exist, or the lookup kept failing | Outbound DNS from the boot network |
 | `image-connect-failed` | No TCP connection to the image host or a redirect target, on any attempt | Outbound HTTPS from the boot network |
 | `image-tls-failed` | The TLS handshake failed, including a certificate the system CA bundle does not trust or that is not yet or no longer valid | The server's clock, an intercepting proxy, or the mirror's certificate |
 | `image-redirect-refused` | A redirect to a non-https URL, or more than 5 | The image URL |
-| `image-request-failed` | The connection was made and dropped before an answer | The mirror, or a middlebox on the path |
+| `image-request-failed` | The connection was made and dropped, or sent no answer headers for 60 seconds, on the last attempt | The mirror, or a middlebox on the path |
 | `image-http-status` | The mirror answered something other than 200 or 206. A 408, 429 or 5xx was retried first | The image URL |
 | `image-body-cut-first-quarter`, `-second-`, `-third-`, `-fourth-quarter` | The body was cut short, or sent nothing for 60 seconds, and the last attempt was cut too; the quarter is how far the furthest attempt got | The path to the mirror, or a middlebox that cuts long transfers |
 | `image-source-changed` | A resume came back as another object: another length, another `ETag` or `Last-Modified`, or a range not asked for | The mirror replaced the image mid-download |
@@ -507,10 +507,12 @@ for the image download:
 
 Up to 8 image requests go out in all, first tries and resumes together, 2,
 4, 8, 16 and then 30 seconds apart, inside the image client's 30-minute
-budget, which an uninterrupted download had before. A first request that
-fails to resolve, connect, or get an answer, or is answered 408, 429 or
-5xx, is tried again. A certificate failure, a refused redirect, another 4xx
-and a missing resolver fail at once. When attempts or time run out, a body
+budget, which an uninterrupted download had before. A request whose lookup
+fails for a temporary reason, that cannot connect, that gets no answer
+headers within 60 seconds or is dropped before them, or that is answered
+408, 429 or 5xx, is tried again. A name the resolver says does not exist,
+a certificate failure, a refused redirect, another 4xx and a missing
+resolver fail at once. When attempts or time run out, a body
 that was cut last reports its quarter, and any other last failure reports
 its own code.
 
