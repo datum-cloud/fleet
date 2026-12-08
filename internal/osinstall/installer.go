@@ -122,7 +122,11 @@ func (in *Installer) Install(ctx context.Context, cmdline string) error {
 		}
 		return err
 	}
-	if err := in.postStatus(ctx, client, config, httpsboot.InstallerStatus{State: httpsboot.InstallerWritten}, writtenRetry); err != nil {
+	written := httpsboot.InstallerStatus{State: httpsboot.InstallerWritten}
+	if config.Bootstrap != nil {
+		written.Bootstrap = config.Bootstrap.Digest
+	}
+	if err := in.postStatus(ctx, client, config, written, writtenRetry); err != nil {
 		if errors.Is(err, errStatusConflict) {
 			in.logf("operation %s: written, but the endpoint already holds a final state or the installed OS's report; leaving the disk as written: %v", config.Operation, err)
 			return refuse(CodeWrittenConflict, err)
@@ -161,6 +165,10 @@ func sameRoot(baked []byte, configured string) error {
 func (in *Installer) install(ctx context.Context, config httpsboot.InstallConfig, bootMAC string) error {
 	if err := sameRoot(in.BootRoot, config.TrustPEM); err != nil {
 		return refuse(CodeTrustMismatch, err)
+	}
+	userData, err := bootstrapUserData(config.Bootstrap)
+	if err != nil {
+		return err
 	}
 	uuid, err := systemUUID(in.Sys)
 	if err != nil {
@@ -204,8 +212,13 @@ func (in *Installer) install(ctx context.Context, config httpsboot.InstallConfig
 		return err
 	}
 	in.written = writtenDisk{target: target, image: image}
-	if err := in.seed(ctx, config, bootMAC, target, image); err != nil {
+	if err := in.seed(ctx, config, bootMAC, userData, target, image); err != nil {
 		return in.disarmAfter(ctx, err)
+	}
+	if userData != nil {
+		if err := in.readBackUserData(ctx, userData, target, image); err != nil {
+			return in.disarmAfter(ctx, err)
+		}
 	}
 	if err := in.createBootEntry(ctx, target, image, efiBefore); err != nil {
 		return in.disarmAfter(ctx, err)

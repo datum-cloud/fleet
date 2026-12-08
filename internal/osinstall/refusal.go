@@ -42,6 +42,9 @@ const (
 	CodeFSUUIDCollision     = "fs-uuid-collision"
 	CodePartUUIDCollision   = "part-uuid-collision"
 
+	CodeBootstrapDigest      = "bootstrap-digest-mismatch"
+	CodeBootstrapUndecodable = "bootstrap-undecodable"
+
 	CodeWrite              = "write-failed"
 	CodeReadback           = "readback-mismatch"
 	CodePartitionTable     = "partition-table-failed"
@@ -49,6 +52,10 @@ const (
 	CodeSeed               = "seed-failed"
 	CodeBootEntry          = "boot-entry-failed"
 	CodeUnmount            = "unmount-failed"
+
+	CodeBootstrapNoCloudInit = "bootstrap-no-cloud-init"
+	CodeBootstrapReadback    = "bootstrap-readback-mismatch"
+
 	// CodeWrittenUnreachable is never posted: the install was written and
 	// disarmed, but the endpoint did not take written.
 	CodeWrittenUnreachable = "written-unreachable"
@@ -109,6 +116,9 @@ var mayHaveWritten = map[string]bool{
 	CodeFSUUIDCollision:     false,
 	CodePartUUIDCollision:   false,
 
+	CodeBootstrapDigest:      false,
+	CodeBootstrapUndecodable: false,
+
 	CodeWrite:              true,
 	CodeReadback:           true,
 	CodePartitionTable:     true,
@@ -116,6 +126,10 @@ var mayHaveWritten = map[string]bool{
 	CodeSeed:               true,
 	CodeBootEntry:          true,
 	CodeUnmount:            true,
+
+	CodeBootstrapNoCloudInit: true,
+	CodeBootstrapReadback:    true,
+
 	CodeWrittenUnreachable: true,
 	CodeWrittenConflict:    true,
 	CodeInternal:           true,

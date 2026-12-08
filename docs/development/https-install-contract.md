@@ -373,8 +373,11 @@ What uses them so far:
 - **`report.expires`.** The installer copies it into
   `/etc/fleet/report.json` as `expires` when the config carries it. No
   worker sends it yet.
-- **`bootstrap` and the status `bootstrap`.** Accepted, and nothing sends
-  or acts on them yet.
+- **`bootstrap` and the status `bootstrap`.** The endpoint checks the
+  digest at window open. The installer checks it again before the
+  download, decodes the payload's `userData`, writes it as the seed's
+  `user-data`, reads it back from a read-only mount, and posts the digest
+  on `written`. No worker sends it yet.
 
 Every installation's seed changed with `hostname`:
 
@@ -382,7 +385,7 @@ Every installation's seed changed with `hostname`:
 |---|---|---|
 | `/var/lib/cloud/seed/nocloud/` | `0700` | The NoCloud seed directory |
 | `/var/lib/cloud/seed/nocloud/meta-data` | `0644` | `instance-id: fleet-<window key>`, and `local-hostname` when the config names one |
-| `/var/lib/cloud/seed/nocloud/user-data` | `0600` | `#cloud-config` with an empty map |
+| `/var/lib/cloud/seed/nocloud/user-data` | `0600` | `#cloud-config` with an empty map, or the bootstrap data's `userData` |
 | `/var/lib/cloud/seed/nocloud/network-config` | `0644` | DHCP on the boot NIC, matched by MAC |
 | `/etc/cloud/cloud.cfg.d/99-fleet-datasource.cfg` | `0644` | `datasource_list` naming `NoCloud` only. It sorts after Debian's `90_dpkg.cfg`, so its list wins |
 

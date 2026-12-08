@@ -246,7 +246,7 @@ type InstallConfig struct {
 	TrustPEM string `json:"trustPEM"`
 	// Bootstrap is the sealed user-data for the installed OS's seed. The
 	// endpoint refuses an open whose bootstrap digest does not match; no
-	// worker sends it and no installer writes it yet.
+	// worker sends it yet.
 	Bootstrap *BootstrapConfig `json:"bootstrap,omitempty"`
 }
 
