@@ -410,9 +410,12 @@ type fixture struct {
 	configGets    int
 	imageGets     int
 	imageLength   string
+	mirrorHandler http.Handler
 	mu            sync.Mutex
 	dial          DialFunc
 	log           bytes.Buffer
+	resolvConf    string
+	leaseLost     string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -488,6 +491,11 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	f.stage = filepath.Join(t.TempDir(), "stage")
+	f.resolvConf = filepath.Join(t.TempDir(), "resolv.conf")
+	if err := os.WriteFile(f.resolvConf, []byte("nameserver 192.0.2.53\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.leaseLost = filepath.Join(t.TempDir(), "lost")
 	return f
 }
 
@@ -543,6 +551,10 @@ func (f *fixture) serveImage(w http.ResponseWriter, r *http.Request) {
 	f.imageGets++
 	length := f.imageLength
 	f.mu.Unlock()
+	if f.mirrorHandler != nil {
+		f.mirrorHandler.ServeHTTP(w, r)
+		return
+	}
 	if r.URL.Path != "/images/debian.raw" {
 		http.NotFound(w, r)
 		return
@@ -573,17 +585,19 @@ func (f *fixture) serveImage(w http.ResponseWriter, r *http.Request) {
 func (f *fixture) installer() *Installer {
 	image := newClient(f.mirror.pool, f.dial, time.Minute)
 	return &Installer{
-		Sys:       f.sys,
-		Run:       f.runner,
-		Host:      f.host,
-		BootRoot:  f.endpoint.rootPEM,
-		Dial:      f.dial,
-		Image:     image,
-		StageDir:  f.stage,
-		TargetDir: f.target,
-		ESPDir:    f.esp,
-		Log:       &f.log,
-		Sleep:     func(context.Context, time.Duration) error { return nil },
+		Sys:        f.sys,
+		Run:        f.runner,
+		Host:       f.host,
+		BootRoot:   f.endpoint.rootPEM,
+		Dial:       f.dial,
+		Image:      image,
+		ResolvConf: f.resolvConf,
+		LeaseLost:  f.leaseLost,
+		StageDir:   f.stage,
+		TargetDir:  f.target,
+		ESPDir:     f.esp,
+		Log:        &f.log,
+		Sleep:      func(context.Context, time.Duration) error { return nil },
 	}
 }
 

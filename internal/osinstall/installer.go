@@ -36,6 +36,13 @@ type Installer struct {
 	Dial DialFunc
 	// Image fetches the OS image.
 	Image *http.Client
+	// ResolvConf is the resolver configuration the DHCP hook writes. An
+	// image host that is a name is refused when it lists no nameserver.
+	// Empty skips the check.
+	ResolvConf string
+	// LeaseLost is the file the DHCP hook creates once the boot NIC's
+	// lease is lost. Empty skips the check.
+	LeaseLost string
 	// StageDir gets a tmpfs holding the image; TargetDir and ESPDir are
 	// where the installed root and ESP are mounted.
 	StageDir  string
@@ -44,6 +51,8 @@ type Installer struct {
 	Log       io.Writer
 	// Sleep waits between retries; nil uses a timer.
 	Sleep func(context.Context, time.Duration) error
+	// Now is the clock that bounds the image download; nil is time.Now.
+	Now func() time.Time
 
 	rootMounted bool
 	written     writtenDisk
@@ -185,6 +194,9 @@ func (in *Installer) install(ctx context.Context, config httpsboot.InstallConfig
 	}
 	if again != target {
 		return refuse(CodeDiskChanged, fmt.Errorf("the target changed from %+v to %+v", target, again))
+	}
+	if err := in.checkLease(); err != nil {
+		return err
 	}
 	if err := in.writeImage(ctx, image, target, config.Image.Digest); err != nil {
 		return err

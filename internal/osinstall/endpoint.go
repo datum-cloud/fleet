@@ -56,11 +56,18 @@ func newClient(pool *x509.CertPool, dial DialFunc, timeout time.Duration) *http.
 	if dial == nil {
 		dial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	}
+	dialTagged := func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, &dialError{err}
+		}
+		return conn, nil
+	}
 	return &http.Client{
 		Timeout: timeout,
 		Transport: &http.Transport{
 			Proxy:               nil,
-			DialContext:         dial,
+			DialContext:         dialTagged,
 			TLSClientConfig:     &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
 			TLSHandshakeTimeout: 30 * time.Second,
 			// A mirror that gzips the image would drop Content-Length, and
@@ -70,7 +77,7 @@ func newClient(pool *x509.CertPool, dial DialFunc, timeout time.Duration) *http.
 		},
 		CheckRedirect: func(request *http.Request, via []*http.Request) error {
 			if request.URL.Scheme != "https" || len(via) >= 5 {
-				return errors.New("only up to 5 https redirects are followed")
+				return errRedirectRefused
 			}
 			return nil
 		},

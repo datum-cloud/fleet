@@ -19,6 +19,9 @@ import (
 const (
 	bootRootFile = "/etc/fleet-install/boot-root.pem"
 	systemCAFile = "/etc/ssl/certs/ca-certificates.crt"
+	// leaseLostFile is created by build/installer/udhcpc once the boot
+	// NIC's lease is lost.
+	leaseLostFile = "/run/fleet-dhcp/lost"
 )
 
 func main() {
@@ -55,15 +58,17 @@ func run(args []string) error {
 			return err
 		}
 		installer := &osinstall.Installer{
-			Sys:       sys,
-			Run:       osinstall.CommandRunner{},
-			Host:      osinstall.LinuxHost{},
-			BootRoot:  root,
-			Image:     image,
-			StageDir:  "/run/fleet-install/stage",
-			TargetDir: "/run/fleet-install/root",
-			ESPDir:    "/run/fleet-install/esp",
-			Log:       os.Stderr,
+			Sys:        sys,
+			Run:        osinstall.CommandRunner{},
+			Host:       osinstall.LinuxHost{},
+			BootRoot:   root,
+			Image:      image,
+			ResolvConf: "/etc/resolv.conf",
+			LeaseLost:  leaseLostFile,
+			StageDir:   "/run/fleet-install/stage",
+			TargetDir:  "/run/fleet-install/root",
+			ESPDir:     "/run/fleet-install/esp",
+			Log:        os.Stderr,
 		}
 		return installer.Install(context.Background(), strings.TrimSpace(string(cmdline)))
 	}

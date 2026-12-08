@@ -314,7 +314,7 @@ func TestImageFetchUsesTheSystemCABundle(t *testing.T) {
 	installer := f.installer()
 	installer.Image = newClient(newPKI(t, nil, nil).pool, f.dial, 0)
 	err := installer.Install(t.Context(), f.cmdline())
-	f.assertFailed(err, CodeImageDownload)
+	f.assertFailed(err, CodeImageTLS)
 	f.assertNoWrite()
 }
 

@@ -59,7 +59,7 @@ func (in *Installer) reverify(target disk) error {
 func (in *Installer) writeImage(ctx context.Context, image stagedImage, target disk, digest string) error {
 	source, err := os.Open(image.Path)
 	if err != nil {
-		return refuse(CodeImageDownload, err)
+		return refuse(CodeImageStage, err)
 	}
 	defer source.Close()
 	device, err := in.openTarget(target)

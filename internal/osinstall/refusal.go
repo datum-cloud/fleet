@@ -27,7 +27,16 @@ const (
 	CodeMemory              = "insufficient-memory"
 	CodeImageSize           = "image-size-unknown"
 	CodeImageTooLarge       = "image-too-large"
-	CodeImageDownload       = "image-download-failed"
+	CodeLeaseLost           = "dhcp-lease-lost"
+	CodeImageNoResolver     = "image-dns-no-resolver"
+	CodeImageDNS            = "image-dns-failed"
+	CodeImageConnect        = "image-connect-failed"
+	CodeImageTLS            = "image-tls-failed"
+	CodeImageRedirect       = "image-redirect-refused"
+	CodeImageRequest        = "image-request-failed"
+	CodeImageHTTPStatus     = "image-http-status"
+	CodeImageChanged        = "image-source-changed"
+	CodeImageStage          = "image-stage-failed"
 	CodeImageDigest         = "image-digest-mismatch"
 	CodeImageLayout         = "image-layout"
 	CodeFSUUIDCollision     = "fs-uuid-collision"
@@ -48,6 +57,15 @@ const (
 	// the write, since nothing proves otherwise.
 	CodeInternal = "internal"
 )
+
+// CodeImageCut is the image body cut short with every resume used up,
+// indexed by the quarter of the image the furthest attempt reached.
+var CodeImageCut = [4]string{
+	"image-body-cut-first-quarter",
+	"image-body-cut-second-quarter",
+	"image-body-cut-third-quarter",
+	"image-body-cut-fourth-quarter",
+}
 
 // mayHaveWritten maps every code to whether the target disk may have been
 // written when it is returned.
@@ -72,7 +90,20 @@ var mayHaveWritten = map[string]bool{
 	CodeMemory:              false,
 	CodeImageSize:           false,
 	CodeImageTooLarge:       false,
-	CodeImageDownload:       false,
+	CodeLeaseLost:           false,
+	CodeImageNoResolver:     false,
+	CodeImageDNS:            false,
+	CodeImageConnect:        false,
+	CodeImageTLS:            false,
+	CodeImageRedirect:       false,
+	CodeImageRequest:        false,
+	CodeImageHTTPStatus:     false,
+	CodeImageChanged:        false,
+	CodeImageStage:          false,
+	CodeImageCut[0]:         false,
+	CodeImageCut[1]:         false,
+	CodeImageCut[2]:         false,
+	CodeImageCut[3]:         false,
 	CodeImageDigest:         false,
 	CodeImageLayout:         false,
 	CodeFSUUIDCollision:     false,
