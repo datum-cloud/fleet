@@ -1,4 +1,4 @@
-import { machineStatus, reasonText, type Machine, type StatusTone } from '../types';
+import { isSettling, machineStatus, reasonText, type Machine, type StatusTone } from '../types';
 import { SpinnerIcon } from '@datum-cloud/datum-ui/icons';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import type { ReactNode } from 'react';
@@ -12,9 +12,8 @@ export function Dot({ tone }: { tone: StatusTone }) {
 
 // A status still moving (pending, waiting, preparing, releasing) spins
 // instead of showing a dot.
-const MOVING = new Set<Machine['word']>(['pending', 'waiting', 'preparing', 'releasing', 'release-unproven']);
 function Mark({ machine, tone }: { machine: StatusInput; tone: StatusTone }) {
-  const moving = MOVING.has(machine.word);
+  const moving = isSettling(machine.word);
   return moving ? <SpinnerIcon size="xs" aria-hidden /> : <Dot tone={tone} />;
 }
 

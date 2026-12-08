@@ -4,10 +4,7 @@
 // MachineAllocation that names the server when the caller has read them.
 // Whether a server is free is decided once, here (capacityRefusal), so the
 // Capacity, Offerings and Machines tabs count the same servers. Keep this
-// file free of package imports so any view can use it; stage and health words
-// come from the shared wording table.
-
-import { HEALTH_WORDS, STAGE_WORD } from '../../../shared/wording';
+// file free of imports so any view can use it.
 
 export type CapacityStateKey = 'available' | 'no-location' | 'reserved' | 'in-use' | 'releasing' | 'busy' | 'disabled' | 'retired' | 'not-ready' | 'unhealthy' | 'unknown';
 
@@ -103,14 +100,14 @@ export const CAPACITY_STATE_LABEL: Record<CapacityStateKey, string> = {
   available: 'Available',
   'no-location': 'Needs location',
   reserved: 'Reserved',
-  'in-use': STAGE_WORD['in-use'],
-  releasing: STAGE_WORD.releasing,
+  'in-use': 'In use',
+  releasing: 'Releasing',
   busy: 'Busy',
   disabled: 'Not for sale',
-  retired: STAGE_WORD.retired,
+  retired: 'Retired',
   'not-ready': 'Not ready',
   unhealthy: 'Unhealthy',
-  unknown: HEALTH_WORDS.unknown.staff,
+  unknown: 'Unknown',
 };
 
 /** States in the order a person scans for them: problems first, then what can be sold. */

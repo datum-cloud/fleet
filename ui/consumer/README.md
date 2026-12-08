@@ -43,7 +43,8 @@ Fleet's condition messages are written for operators and can describe other
 tenants' capacity, so the plugin never renders them: `toMachineDetail` drops
 them, and conditions other than the four lifecycle ones are dropped too. Each
 known condition reason maps to a short customer word in the shared wording
-table (`ui/shared/wording.ts`, read by `reasonText` in `src/types.ts`), for example `InsufficientCapacity` → "Waiting for capacity".
+table (`ui/shared/wording.ts`, read by `reasonText` in `src/types.ts`), for
+example `InsufficientCapacity` → "Waiting for capacity".
 An unmapped reason shows a generic word ("Done", "In progress", "Not
 accepted"), with the reason itself in a tooltip only when it is a single
 CamelCase token; anything else could be message text and is not shown at all.

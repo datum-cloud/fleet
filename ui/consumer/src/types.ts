@@ -55,6 +55,11 @@ const WORD_TONE: Record<MachineWordKey, StatusTone> = {
   rejected: 'danger',
 };
 
+// Words for a Machine that is still changing: its status spins, and its list
+// polls faster. An allocation-only Machine reads Ready and is settled.
+const SETTLING = new Set<MachineWordKey>(['pending', 'waiting', 'preparing', 'releasing', 'release-unproven']);
+export const isSettling = (word: MachineWordKey) => SETTLING.has(word);
+
 /**
  * The label and colour a Machine's status shows as, in the list and on its
  * page. The label is the customer word from the shared wording table, so it
