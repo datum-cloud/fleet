@@ -6,7 +6,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/go-logr/logr/funcr"
+	appsv1 "k8s.io/api/apps/v1"
+	"sigs.k8s.io/yaml"
 )
 
 func parse(t *testing.T, args ...string) error {
@@ -93,5 +98,83 @@ func TestReadEnrollmentAcceptsASiteThatEnrollsNoDevice(t *testing.T) {
 	}
 	if _, err := readEnrollment(filepath.Join(dir, "missing.json")); err == nil {
 		t.Fatal("a missing enrollment file was accepted")
+	}
+}
+
+// TestBootstrapDigestKeyFailsClosedAndNeverLogsTheKey: the manager starts
+// with no key, a missing key or an unusable one, and uses none of them; a
+// usable key is logged by its ID only.
+func TestBootstrapDigestKeyFailsClosedAndNeverLogsTheKey(t *testing.T) {
+	if err := parse(t, append(required, "--bootstrap-digest-key-file=/var/run/fleet/bootstrap-digest-key/key")...); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	keyHex := strings.Repeat("c0ffee", 10) + "beef"
+	write := func(name, content string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for name, tc := range map[string]struct {
+		path string
+		ok   bool
+	}{
+		"not configured": {"", false},
+		"missing":        {filepath.Join(dir, "absent"), false},
+		"unusable":       {write("short", keyHex[:40]), false},
+		"usable":         {write("key", keyHex+"\n"), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logged strings.Builder
+			log := funcr.New(func(prefix, args string) { logged.WriteString(prefix + args + "\n") }, funcr.Options{})
+			key := bootstrapDigestKey(tc.path, log)
+			if (key != nil) != tc.ok {
+				t.Fatalf("key = %v, want one %v", key, tc.ok)
+			}
+			if strings.Contains(logged.String(), keyHex[:40]) {
+				t.Fatalf("logged the key: %s", logged.String())
+			}
+			if tc.ok && !strings.Contains(logged.String(), key.ID()) {
+				t.Fatalf("the key ID was not logged: %s", logged.String())
+			}
+		})
+	}
+}
+
+// TestTheDigestKeyMountIsOptional: the manager names the key file inside an
+// optional Secret volume, so an environment without the Secret still starts.
+func TestTheDigestKeyMountIsOptional(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "config", "base", "manager", "deployment.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deployment appsv1.Deployment
+	if err := yaml.UnmarshalStrict(data, &deployment); err != nil {
+		t.Fatal(err)
+	}
+	pod := deployment.Spec.Template.Spec
+	var file string
+	for _, arg := range pod.Containers[0].Args {
+		if value, ok := strings.CutPrefix(arg, "--bootstrap-digest-key-file="); ok {
+			file = value
+		}
+	}
+	var mounted bool
+	for _, mount := range pod.Containers[0].VolumeMounts {
+		if mount.Name == "bootstrap-digest-key" && mount.ReadOnly && filepath.Join(mount.MountPath, "key") == file {
+			mounted = true
+		}
+	}
+	var optional bool
+	for _, volume := range pod.Volumes {
+		if source := volume.Secret; volume.Name == "bootstrap-digest-key" && source != nil && source.Optional != nil && *source.Optional &&
+			len(source.Items) == 1 && source.Items[0].Key == "key" && source.Items[0].Path == "key" {
+			optional = true
+		}
+	}
+	if file == "" || !mounted || !optional {
+		t.Fatalf("key file %q, mounted %v, optional Secret %v", file, mounted, optional)
 	}
 }

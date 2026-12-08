@@ -540,6 +540,17 @@ The environment must provide two Secrets in `fleet-system`:
   for the provider project (ServiceConsumer watch) and each engaged project.
   It may hold the same credential as the discovery Secret.
 
+It may provide a third, which the Deployment mounts as optional:
+
+- `fleet-bootstrap-digest-key`, key `key`: the custody coordinator's 32-byte
+  bootstrap digest key, as 64 hexadecimal characters (`openssl rand -hex
+  32`), read by `--bootstrap-digest-key-file`. One key per environment, from
+  its secret manager. Without it the manager starts, and only installations
+  that name a bootstrap Secret are refused. Replacing it takes a restart and
+  changes every digest, so pinned installations are refused until they pin
+  a digest recorded under the new key. See
+  [Resolving a bootstrap Secret](../docs/development/device-custody.md#resolving-a-bootstrap-secret).
+
 The manager never uses the root endpoint as a project cache. Kubeconfigs,
 service-account tokens, provider credentials, and rendered Secrets remain owned
 by `infra` and must not be added to this repository.
