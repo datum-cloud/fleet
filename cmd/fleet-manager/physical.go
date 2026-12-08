@@ -51,7 +51,7 @@ func readPhysicalSite(path string) (*physicalSite, error) {
 
 // attach adds the cell to the routing, reached through the hub, as the site
 // for every Device no other site names.
-func (config *physicalSite) attach(sites *delivery.Sites) error {
+func (config *physicalSite) attach(sites *delivery.Sites, bootstrapPayloads bool) error {
 	hub, err := clientcmd.BuildConfigFromFlags("", config.HubKubeconfig)
 	if err != nil {
 		return err
@@ -64,7 +64,8 @@ func (config *physicalSite) attach(sites *delivery.Sites) error {
 	if err != nil {
 		return err
 	}
-	return sites.AttachDefault(config.Cell, &coordination.Hub{API: api, Namespace: "fleet-coordination", Cell: config.Cell, ProviderProject: config.ProviderProject})
+	return sites.AttachDefault(config.Cell, &coordination.Hub{API: api, Namespace: "fleet-coordination", Cell: config.Cell, ProviderProject: config.ProviderProject,
+		BootstrapPayloads: bootstrapPayloads})
 }
 
 func (config *physicalSite) checkScope(flags *managerFlags, provider string) error {

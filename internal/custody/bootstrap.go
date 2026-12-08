@@ -19,12 +19,17 @@ import (
 const NoDigestKey = "the coordinator holds no bootstrap digest key, so it cannot install from a bootstrap Secret; create the installation without bootstrapSecretRef"
 
 // NoBootstrapSecretYet is the refusal for an installation whose bootstrap
-// Secret resolved while no site in this build installs one.
-const NoBootstrapSecretYet = "this Fleet build resolves a bootstrap Secret but no site installs one yet; create the installation without bootstrapSecretRef"
+// Secret resolved while this deployment carries no bootstrap payloads.
+const NoBootstrapSecretYet = "this Fleet deployment does not carry bootstrap data to its sites yet; create the installation without bootstrapSecretRef"
 
-// bootstrapReasons are the reasons resolving a bootstrap Secret raises.
+// ReasonBootstrapUnverified: the installer's written status did not carry
+// the admitted bootstrap digest, so the worker did not boot the disk.
+const ReasonBootstrapUnverified = "BootstrapUnverified"
+
+// bootstrapReasons are the reasons resolving a bootstrap Secret, and
+// installing it, raise.
 var bootstrapReasons = []Reason{{Name: sealed.ReasonBootstrapNotFound, RaisedBy: RaisedByCoordinator}, {Name: sealed.ReasonBootstrapInvalid, RaisedBy: RaisedByCoordinator},
-	{Name: sealed.ReasonBootstrapDigestMismatch, RaisedBy: RaisedByCoordinator}}
+	{Name: sealed.ReasonBootstrapDigestMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonBootstrapUnverified, RaisedBy: RaisedByWorker}}
 
 // resolveBootstrapSecret reads the Secret a staff installation names, once,
 // through to the API server, and fixes its content: the object read is the

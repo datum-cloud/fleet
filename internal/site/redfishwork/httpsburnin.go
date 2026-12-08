@@ -341,7 +341,7 @@ func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (evidence any, er
 	if err := core.arm(ctx, work, plan.boot, run.record, window); err != nil {
 		return nil, err
 	}
-	if err := core.powerOn(ctx, work, burnInFlow.powerOn, plan.boot, window, redfish.BootSettings{}); err != nil {
+	if err := core.powerOn(ctx, work, burnInFlow.powerOn, plan.boot, window, redfish.BootSettings{}, ""); err != nil {
 		return nil, err
 	}
 	verdict, err := k.awaitRunning(ctx, work, core, plan, window)
@@ -452,7 +452,7 @@ func (k HTTPSBurnIn) window(ctx context.Context, work *site.Work, core HTTPSInst
 		}
 		return ""
 	}
-	return core.openWindow(ctx, work, plan.boot.key, record, request, refused)
+	return core.openWindow(ctx, work, plan.boot.key, record, request, refused, nil)
 }
 
 // refusalMeaning says what each code of an image that did not run means to

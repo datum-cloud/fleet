@@ -6,9 +6,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/sealed"
 )
 
 // sealedAssignment returns a payload and an assignment whose admitted inputs
@@ -156,5 +158,28 @@ func TestAPayloadIsKeyedByItsOperationAndFence(t *testing.T) {
 				t.Fatalf("deleting another admission's payload dropped this one: %v, %v", got, err)
 			}
 		})
+	}
+}
+
+// TestASecretInstallationsReferenceComesFromTheSnapshot: an installation
+// that names a bootstrap Secret carries no sealed reference in its inputs;
+// the site derives it from the digest custody recorded and the operation's
+// name, and has none until custody records one.
+func TestASecretInstallationsReferenceComesFromTheSnapshot(t *testing.T) {
+	f := newFixture(t, testUUID)
+	assignment := f.assignment(1, "op-secret")
+	assignment.Inputs = json.RawMessage(`{"image":"debian-12","bootstrapSecretRef":{"name":"edge-worker-cloud-init"}}`)
+	if reference := assignment.Sealed(); reference != nil {
+		t.Fatalf("a reference with no recorded digest: %+v", reference)
+	}
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	assignment.Snapshot.Extra = map[string]string{sealed.SnapshotDigest: digest}
+	reference := assignment.Sealed()
+	if reference == nil || reference.Digest != digest || reference.Ref != sealed.Name(assignment.Operation.Name, digest) {
+		t.Fatalf("reference %+v", reference)
+	}
+	assignment.Inputs = json.RawMessage(`{"image":"debian-12"}`)
+	if reference := assignment.Sealed(); reference != nil {
+		t.Fatalf("an installation that names no Secret has a reference: %+v", reference)
 	}
 }

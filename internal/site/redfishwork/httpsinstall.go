@@ -17,6 +17,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/redfish"
+	"go.datum.net/fleet/internal/sealed"
 	"go.datum.net/fleet/internal/site"
 )
 
@@ -243,6 +244,9 @@ type installPlan struct {
 	systemUUID  string
 	bootMAC     string
 	hostname    string
+	// bootstrap is the digest custody recorded for an installation that
+	// names a bootstrap Secret, and empty for one that names none.
+	bootstrap string
 }
 
 func (p installPlan) expectation() httpsboot.ReportExpectation {
@@ -280,8 +284,9 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 	if spec.Bootstrap != nil {
 		return installPlan{}, &custody.Refusal{Reason: custody.ReasonBootstrapUnsupported, Message: "a staff installation carries no bootstrap data"}
 	}
-	if spec.BootstrapSecretRef != nil {
-		return installPlan{}, &custody.Refusal{Reason: custody.ReasonBootstrapUnsupported, Message: "this site's installer build takes no bootstrap data"}
+	bootstrap, refusal := installBootstrap(work, spec)
+	if refusal != nil {
+		return installPlan{}, refusal
 	}
 	if !slices.Equal(spec.Image.FirmwareModes, []string{httpsboot.BootModeUEFI}) {
 		return installPlan{}, &custody.Refusal{Reason: custody.ReasonImageIncompatible, Message: "a staff installation's image lists exactly the UEFI firmware mode"}
@@ -303,7 +308,35 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 		return installPlan{}, unsupported("the admission snapshot records no boot NIC MAC")
 	}
 	return installPlan{key: httpsboot.WindowKey(work.Key()), serial: serial, imageURL: imageURL, imageDigest: imageDigest,
-		systemUUID: strings.ToLower(work.Snapshot.SystemUUID), bootMAC: bootMAC, hostname: installHostname(spec.DeviceRef.Name)}, nil
+		systemUUID: strings.ToLower(work.Snapshot.SystemUUID), bootMAC: bootMAC, hostname: installHostname(spec.DeviceRef.Name), bootstrap: bootstrap}, nil
+}
+
+// installBootstrap is the admitted bootstrap digest of an installation that
+// names a bootstrap Secret: the one custody recorded, which the payload the
+// site holds must match. It is empty for an installation that names none.
+func installBootstrap(work *site.Work, spec ops.DeviceInstallationSpec) (string, *custody.Refusal) {
+	if spec.BootstrapSecretRef == nil {
+		return "", nil
+	}
+	record, payload := sealed.RecordFromSnapshot(&work.Snapshot), work.Bootstrap()
+	switch {
+	case record == nil || payload == nil:
+		return "", &custody.Refusal{Reason: site.ReasonInputMismatch, Message: "the bootstrap payload was not delivered"}
+	case payload.Digest != record.Digest || !payload.Matches(work.Sealed()):
+		return "", &custody.Refusal{Reason: site.ReasonInputMismatch, Message: "the bootstrap payload does not match the admitted digest"}
+	}
+	return record.Digest, nil
+}
+
+// bootstrapConfig is the bootstrap data the window open carries, read from
+// the payload the site holds for this run. It is never stored with the
+// window's record.
+func bootstrapConfig(work *site.Work) *httpsboot.BootstrapConfig {
+	payload := work.Bootstrap()
+	if payload == nil {
+		return nil
+	}
+	return &httpsboot.BootstrapConfig{Digest: payload.Digest, Salt: payload.Salt, Data: payload.Data}
 }
 
 // installHostname is the installed OS's local-hostname: the Device's whole
@@ -375,9 +408,9 @@ type enrollOutcome struct {
 }
 
 // installWindow is the store record of the operation's window: the open
-// request, with the report token, the boot secret the endpoint minted for
-// it, and the endpoint instance that opened it. It is dropped when the
-// window closes.
+// request, with the report token and without bootstrap data, the boot
+// secret the endpoint minted for it, and the endpoint instance that opened
+// it. It is dropped when the window closes.
 type installWindow struct {
 	Request    httpsboot.OpenRequest `json:"request"`
 	Instance   string                `json:"instance,omitempty"`
@@ -604,6 +637,7 @@ func (k HTTPSInstall) evidence(work *site.Work, closeFailedAt time.Time) (any, e
 		return nil, &site.Cause{Message: "the install journal is incomplete"}
 	}
 	evidence.Steps = append(evidence.Steps, ops.StepEvidence{Name: restoredBootStep(boot.BootNext, boot.BootOrder), CompletedAt: metaNow(restoredAt)})
+	evidence.InstallerVerifiedBootstrap = boot.InstallerBootstrap
 	return evidence, nil
 }
 
@@ -1020,15 +1054,16 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 		}
 		return ""
 	}
-	return k.openWindow(ctx, work, plan.key, record, request, refused)
+	return k.openWindow(ctx, work, plan.key, record, request, refused, bootstrapConfig(work))
 }
 
 // openWindow is window for the request a kind renders from the time, the
 // end of the fetch window and a fresh report token. refused words the
 // endpoint's refusal of the open, and is empty for an answer that does not
-// show the endpoint changed nothing.
+// show the endpoint changed nothing. bootstrap, when set, is added to the
+// config the open sends and never to the stored request.
 func (k HTTPSInstall) openWindow(ctx context.Context, work *site.Work, key string, record installRecord,
-	request func(now, fetchExpires time.Time, token string) httpsboot.OpenRequest, refused func(error) string) (installWindow, bool, error) {
+	request func(now, fetchExpires time.Time, token string) httpsboot.OpenRequest, refused func(error) string, bootstrap *httpsboot.BootstrapConfig) (installWindow, bool, error) {
 	store, flow := work.Store(), k.as()
 	var window installWindow
 	found, err := store.GetRecord(work.Device, flow.windowRecord, work.Key(), &window)
@@ -1080,7 +1115,9 @@ func (k HTTPSInstall) openWindow(ctx context.Context, work *site.Work, key strin
 	}
 	err = work.Step(ctx, site.Step{Name: flow.window,
 		Send: func(ctx context.Context) error {
-			opened, err := k.Endpoint.OpenWindow(ctx, key, window.Request)
+			send := window.Request
+			send.Config.Bootstrap = bootstrap
+			opened, err := k.Endpoint.OpenWindow(ctx, key, send)
 			if err != nil {
 				return openError{err}
 			}
@@ -1110,7 +1147,10 @@ func (k HTTPSInstall) openWindow(ctx context.Context, work *site.Work, key strin
 	if !errors.As(err, &opened) {
 		return window, false, unproven("the "+flow.noun+" window was requested and its outcome is unknown", err)
 	}
-	message := refused(opened.err)
+	reason, message := custody.ReasonMediaWindowRefused, refused(opened.err)
+	if bootstrap != nil && errors.Is(opened.err, httpsboot.ErrBootstrapMismatch) {
+		reason, message = site.ReasonInputMismatch, "the boot endpoint found that the bootstrap data does not match its digest, and refused the install window; nothing was sent to the server"
+	}
 	if message == "" {
 		return window, false, unproven("the "+flow.noun+" window was requested and its outcome is unknown", err)
 	}
@@ -1118,7 +1158,7 @@ func (k HTTPSInstall) openWindow(ctx context.Context, work *site.Work, key strin
 	if deleteErr := store.DeleteRecord(work.Device, flow.windowRecord, work.Key()); deleteErr != nil {
 		return window, false, errors.Join(err, deleteErr)
 	}
-	return window, false, &custody.Refusal{Reason: custody.ReasonMediaWindowRefused, Message: message}
+	return window, false, &custody.Refusal{Reason: reason, Message: message}
 }
 
 // openError is the boot endpoint's answer to the window open itself.
@@ -1145,7 +1185,7 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 		if window.Instance, err = k.armedInstance(work, window); err != nil {
 			return err
 		}
-		if err := k.powerOn(ctx, work, stepInstallPowerOn, plan, window, redfish.BootSettings{}); err != nil {
+		if err := k.powerOn(ctx, work, stepInstallPowerOn, plan, window, redfish.BootSettings{}, ""); err != nil {
 			return err
 		}
 		if err := k.awaitInstaller(ctx, work, plan, window); err != nil {
@@ -1158,7 +1198,11 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 	if err != nil {
 		return unproven("the boot settings restore is unverified", err)
 	}
-	if err := k.powerOn(ctx, work, stepDiskPowerOn, plan, window, restored); err != nil {
+	installerBootstrap, err := k.verifiedBootstrap(ctx, work, plan, window)
+	if err != nil {
+		return err
+	}
+	if err := k.powerOn(ctx, work, stepDiskPowerOn, plan, window, restored, installerBootstrap); err != nil {
 		return err
 	}
 	first, err := k.awaitReport(ctx, work, plan, window)
@@ -1290,11 +1334,14 @@ func (k HTTPSInstall) arm(ctx context.Context, work *site.Work, plan installPlan
 }
 
 // installPowerPayload is journaled before a power on: when it was sent and, for
-// the disk boot, the BootNext and BootOrder the restore left.
+// the disk boot, the BootNext and BootOrder the restore left and the
+// bootstrap digest the installer reported in its written status. The
+// evidence takes that digest from here, never from the site's payload.
 type installPowerPayload struct {
-	SentAt    time.Time `json:"sentAt"`
-	BootNext  string    `json:"bootNext,omitempty"`
-	BootOrder []string  `json:"bootOrder,omitempty"`
+	SentAt             time.Time `json:"sentAt"`
+	BootNext           string    `json:"bootNext,omitempty"`
+	BootOrder          []string  `json:"bootOrder,omitempty"`
+	InstallerBootstrap string    `json:"installerBootstrap,omitempty"`
 }
 
 // powerOn confirms the window, sends one power on and reads it back for up
@@ -1302,9 +1349,9 @@ type installPowerPayload struct {
 // power reported On, or for the installer a consumed override or a delivery
 // from the window, shows the boot began. An empty or Unknown power state
 // proves nothing.
-func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string, plan installPlan, window installWindow, restored redfish.BootSettings) error {
+func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string, plan installPlan, window installWindow, restored redfish.BootSettings, installerBootstrap string) error {
 	connection := conn(work)
-	payload := installPowerPayload{SentAt: k.now().UTC(), BootNext: restored.BootNext, BootOrder: restored.BootOrder}
+	payload := installPowerPayload{SentAt: k.now().UTC(), BootNext: restored.BootNext, BootOrder: restored.BootOrder, InstallerBootstrap: installerBootstrap}
 	if entry, intended, err := journalEntry(work, name); err != nil {
 		return err
 	} else if intended {
@@ -1362,6 +1409,30 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 		return unproven("the power on was sent and was not observed", err)
 	}
 	return nil
+}
+
+// verifiedBootstrap gates the disk boot of an installation that names a
+// bootstrap Secret: the installer's written status must carry exactly the
+// admitted digest. It returns the digest the installer reported. A resumed
+// worker that already intended the disk boot checked it before, and its
+// journaled disk boot holds the digest.
+func (k HTTPSInstall) verifiedBootstrap(ctx context.Context, work *site.Work, plan installPlan, window installWindow) (string, error) {
+	if plan.bootstrap == "" {
+		return "", nil
+	}
+	if _, intended, err := journalEntry(work, stepDiskPowerOn); err != nil || intended {
+		return "", err
+	}
+	status, read, err := k.readWindow(ctx, work, plan, window)
+	switch {
+	case err != nil:
+		return "", err
+	case !read:
+		return "", &site.Cause{Message: "the boot endpoint could not be read before " + stepDiskPowerOn + "; it was not sent"}
+	case status.Installer.State != httpsboot.InstallerWritten || status.Installer.Bootstrap != plan.bootstrap:
+		return "", &custody.Refusal{Reason: custody.ReasonBootstrapUnverified, Message: "the installer did not verify the admitted bootstrap data on disk"}
+	}
+	return status.Installer.Bootstrap, nil
 }
 
 // readWindow reads the window. It reports read false when the endpoint

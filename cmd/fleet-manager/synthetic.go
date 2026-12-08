@@ -91,7 +91,7 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 		}
 	}
 	if physical != nil {
-		if err := physical.attach(sites); err != nil {
+		if err := physical.attach(sites, flags.bootstrapPayloads); err != nil {
 			return nil, nil, nil, err
 		}
 	}
@@ -103,7 +103,7 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 		return nil, nil, nil, err
 	}
 	log := ctrl.Log.WithName("custody")
-	coordinator := &custody.Coordinator{Client: coordinatorClient, Registry: registry, Sites: sites, Config: custody.Config{Namespace: namespace, Principals: principals},
+	coordinator := &custody.Coordinator{Client: coordinatorClient, Registry: registry, Sites: sites, Config: custody.Config{Namespace: namespace, Principals: principals, AdmitBootstrapSecrets: flags.bootstrapPayloads},
 		BootstrapKey: bootstrapDigestKey(flags.bootstrapDigestKeyFile, log)}
 
 	projector := &capacity.Projector{Reader: projectorClient, Writer: projectorClient, Namespace: namespace, Cleaning: capacity.Policies(projectorClient, namespace)}

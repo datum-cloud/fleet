@@ -719,8 +719,8 @@ shape checks and before the delivery and network checks, the coordinator:
    `BootstrapDigestMismatch`, and the message names the current digest.
 5. Refuses `BootstrapUnsupported` unless the coordinator's
    `AdmitBootstrapSecrets` setting is on and every site serving the Device
-   carries payloads. No deployment sets the setting, so today every
-   installation that resolves ends here.
+   carries payloads. `fleet-manager --bootstrap-payloads` turns on both the
+   setting and the hub's payload carriage; it is off by default.
 6. On admission, deletes any other copy for the operation, writes the
    `SealedPayload` named `sealed.Name(operation, digest)` with no
    `allocationName`, then writes the operation's admission record and custody.
@@ -746,8 +746,8 @@ no sealed store call, no snapshot field and no status field.
   Secret `fleet-bootstrap-digest-key`, key `key`. A missing or unusable file
   is no key: the manager starts, logs the file and, for a usable key, its ID,
   and never the key. Replacing the key takes a restart.
-- **Not granted yet.** The coordinator role holds no `secrets.get` and no
-  `sealedpayloads.create`; step 8 adds them.
+- **Granted.** The coordinator role holds `core.miloapis.com/secrets.get`
+  and `sealedpayloads.create`, and no other verb on Secrets.
 
 ### Admission
 
@@ -885,8 +885,9 @@ remains.
   MachineAllocations, so it does not see which customer holds a server.
 - Bootstrap data lives in the [sealed store](machine-images.md). Only the
   coordinator role can read it, the installation requester can only create
-  it, and no role reads a Secret or a bootstrap payload. A test walks every
-  role the repository ships to check this.
+  it, and only the coordinator reads a Secret, with `get` alone, to resolve
+  a staff installation's bootstrap Secret. A test walks every role the
+  repository ships to check this.
 
 ### Other decisions
 

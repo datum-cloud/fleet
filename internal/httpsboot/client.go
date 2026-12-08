@@ -157,9 +157,12 @@ var _ WindowAPI = (*EvidenceClient)(nil)
 // windowError maps a refused window request to the contract's errors, and
 // 501 to ErrInstallsOff. refusal is the answer's RefusalHeader, which tells
 // a missing or different burn-in image, and a different installer, from the
-// other 501 and 409 answers.
-func windowError(code int, refusal string) error {
+// other 501 and 409 answers. body tells a bootstrap digest mismatch from the
+// other 400 answers.
+func windowError(code int, refusal string, body []byte) error {
 	switch {
+	case code == http.StatusBadRequest && refusal == "" && strings.TrimSpace(string(body)) == BootstrapMismatchMessage:
+		return ErrBootstrapMismatch
 	case code == http.StatusNotImplemented && refusal == RefusalNoBurnInImage:
 		return ErrBurnInOff
 	case code == http.StatusConflict && refusal == RefusalOtherBurnInImage:
@@ -199,7 +202,7 @@ func (c *EvidenceClient) OpenWindow(ctx context.Context, key string, request Ope
 		return OpenedWindow{}, err
 	}
 	if code != http.StatusOK {
-		return OpenedWindow{}, windowError(code, refusal)
+		return OpenedWindow{}, windowError(code, refusal, data)
 	}
 	opened, err := DecodeOpenedWindow(bytes.NewReader(data))
 	if err != nil {
@@ -226,7 +229,7 @@ func (c *EvidenceClient) Window(ctx context.Context, key string) (WindowStatus, 
 	case code == http.StatusNotFound:
 		return WindowStatus{}, false, nil
 	case code != http.StatusOK:
-		return WindowStatus{}, false, windowError(code, "")
+		return WindowStatus{}, false, windowError(code, "", nil)
 	}
 	status, err := DecodeWindowStatus(bytes.NewReader(data))
 	if err != nil {
@@ -245,7 +248,7 @@ func (c *EvidenceClient) CloseWindow(ctx context.Context, key string) error {
 	case err != nil:
 		return err
 	case code != http.StatusOK && code != http.StatusNoContent:
-		return windowError(code, "")
+		return windowError(code, "", nil)
 	}
 	return nil
 }

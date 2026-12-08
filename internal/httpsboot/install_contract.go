@@ -174,7 +174,15 @@ var (
 	ErrWindowDenied = errors.New("httpsboot: the endpoint refused the window (denied)")
 	// ErrWindowInvalid is HTTP 400: the request does not validate.
 	ErrWindowInvalid = errors.New("httpsboot: the endpoint refused the window (invalid)")
+	// ErrBootstrapMismatch is the HTTP 400 whose body is
+	// BootstrapMismatchMessage: the config's bootstrap data does not hash
+	// to its digest. It is also ErrWindowInvalid.
+	ErrBootstrapMismatch = fmt.Errorf("%w: the bootstrap data does not match its digest", ErrWindowInvalid)
 )
+
+// BootstrapMismatchMessage is the body of the endpoint's 400 for a window
+// config whose bootstrap data does not match its digest.
+const BootstrapMismatchMessage = "the window config's bootstrap data does not match its digest"
 
 // WindowAPI is the worker's view of the endpoint's evidence port. The
 // endpoint's EvidenceClient implements it; worker tests fake it.
@@ -245,8 +253,9 @@ type InstallConfig struct {
 	// installed OS trust only it for the endpoint.
 	TrustPEM string `json:"trustPEM"`
 	// Bootstrap is the sealed user-data for the installed OS's seed. The
-	// endpoint refuses an open whose bootstrap digest does not match; no
-	// worker sends it yet.
+	// endpoint refuses an open whose bootstrap digest does not match. The
+	// worker sends it for an installation that names a bootstrap Secret and
+	// never stores it; the installer writes it to the seed.
 	Bootstrap *BootstrapConfig `json:"bootstrap,omitempty"`
 }
 

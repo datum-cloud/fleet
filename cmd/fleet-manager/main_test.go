@@ -196,3 +196,26 @@ func TestTheDigestKeyMountIsOptional(t *testing.T) {
 		t.Fatalf("key file %q, mounted %v, optional Secret %v", file, mounted, optional)
 	}
 }
+
+// TestBootstrapPayloadsAreOffUnlessSet: the base Deployment does not set the
+// switch, and the flag is off by default.
+func TestBootstrapPayloadsAreOffUnlessSet(t *testing.T) {
+	for args, want := range map[string]bool{"": false, "--bootstrap-payloads": true, "--bootstrap-payloads=false": false} {
+		flags := flag.NewFlagSet("fleet-manager", flag.ContinueOnError)
+		f := bindFlags(flags)
+		parsed := append([]string(nil), required...)
+		if args != "" {
+			parsed = append(parsed, args)
+		}
+		if err := flags.Parse(parsed); err != nil || f.validate() != nil || f.bootstrapPayloads != want {
+			t.Fatalf("%q: %v, bootstrap payloads %v", args, err, f.bootstrapPayloads)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join("..", "..", "config", "base", "manager", "deployment.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "bootstrap-payloads") {
+		t.Fatal("the base Deployment sets --bootstrap-payloads")
+	}
+}
