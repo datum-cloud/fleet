@@ -6,14 +6,21 @@
 # its status is rewritten as Fleet observes the server and is not described.
 #
 # Rules are tried in order and the first match wins. The activity processor
-# sees failed and dry-run requests too, so every rule requires a code below 300
-# and no dryRun. Milo records request and response bodies only at the
-# RequestResponse audit level: a rule that reads the object requires
-# has(audit.responseObject.spec), and a later rule describes the same change
-# from its name alone. A reason is read from the change-reason annotation in
-# the request, so a later write cannot inherit an old one; a JSON Patch request
-# is a list, hence its type check. Fleet's controllers authenticate as
+# sees failed and dry-run requests too, so every rule requires no dryRun, and a
+# code below 300 unless it reads the object. Milo records request and response
+# bodies only at the RequestResponse audit level: a rule that reads the object
+# requires has(audit.responseObject.spec), which a refused request's Status
+# lacks, and a later rule describes the same change from its name alone.
+#
+# A reason is read from the change-reason annotation in the request, so a
+# later write cannot inherit an old one; a JSON Patch request is a list, hence
+# its type check. Fleet's controllers authenticate as
 # system:<name>@fleet.datumapis.com and read as "Fleet".
+#
+# Some summaries run past 400 characters. The reason suffix alone is about 270,
+# because this CEL has no variables or optional fields to shorten it. Device
+# links carry the Device's UID so the History tab can find them, and map
+# lookups turn an action or phase into words.
 apiVersion: activity.miloapis.com/v1alpha1
 kind: ActivityPolicy
 metadata:
@@ -28,7 +35,6 @@ spec:
       match: >-
         audit.verb == 'create'
         && !has(audit.objectRef.subresource)
-        && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
         && has(audit.responseObject.spec)
         && has(audit.responseObject.metadata.labels)
@@ -59,7 +65,6 @@ spec:
       match: >-
         audit.verb == 'create'
         && !has(audit.objectRef.subresource)
-        && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
         && has(audit.responseObject.metadata)
       summary: >-
@@ -89,8 +94,8 @@ spec:
         {{ link(actor, actorRef) }} changed allocation {{ link(audit.objectRef.name,
         audit.objectRef) }}{{ type(audit.requestObject) == map
         && has(audit.requestObject.metadata)
-        && has(audit.requestObject.metadata.annotations) &&
-        'fleet.datumapis.com/change-reason' in audit.requestObject.metadata.annotations
-        ? ': ' +
+        && has(audit.requestObject.metadata.annotations)
+        && 'fleet.datumapis.com/change-reason'
+        in audit.requestObject.metadata.annotations ? ': ' +
         audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
         : '' }}

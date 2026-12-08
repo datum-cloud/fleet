@@ -101,6 +101,15 @@ def t(name, kind, a, rule=None, summary=None, no_match=False):
         case["exp_rule"] = rule
         case["exp_summary"] = summary
     tests.append(case)
+    if not no_match:
+        # The same request as a dry run, and refused, describes nothing:
+        # every rule that matches the request carries both guards.
+        uri = a["requestURI"]
+        dry = dict(a, requestURI=uri + ("&" if "?" in uri else "?") + "dryRun=All")
+        tests.append({"name": f"{name}, as a dry run", "policy": policy_name(kind), "audit": dry, "exp_no_match": True})
+        refused = dict(a, responseStatus={"code": 422},
+                       responseObject={"kind": "Status", "apiVersion": "v1", "status": "Failure", "code": 422})
+        tests.append({"name": f"{name}, refused", "policy": policy_name(kind), "audit": refused, "exp_no_match": True})
 
 
 def negatives(kind, name):
@@ -148,6 +157,9 @@ for kind, word, name, nbtype in inventory:
       "import-update", f"netbox-provider updated {word} {name} from NetBox ({nbtype} #42, mapping r1)")
     t(f"{kind} updated by the importer, metadata level", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM),
       "import-update-without-body", f"netbox-provider updated {word} {name} from NetBox")
+    t(f"{kind} imported without its mapping annotation", kind, audit(kind, "patch", name, user=NB_USER, code=201, uri_query=FM,
+      resp=obj(kind, name, {}, labels=labels, generation=1)),
+      "import-create-without-body", f"netbox-provider imported {word} {name} from NetBox")
     t(f"{kind} create confirmation by the importer", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM,
       resp=obj(kind, name, {}, labels=labels, annotations=ann, generation=1)), no_match=True)
     if kind != "Cable":
@@ -194,6 +206,8 @@ t("Cable added by Fleet", "Cable", audit("Cable", "create", cable, user="system:
   f"Fleet added cable {cable}")
 t("Cable added by another system identity", "Cable", audit("Cable", "create", cable, user="system:serviceaccount:milo-system:importer"),
   "create", f"system:serviceaccount:milo-system:importer added cable {cable}")
+t("Cable reconnected", "Cable", audit("Cable", "patch", cable, req=with_reason({"spec": one_lane}), resp=obj("Cable", cable, one_lane)),
+  "reconnect-one-lane", f"alice@example.com reconnected cable {cable} between {dev} ipmi and power feed pf-a1-dfw3 outlet-3: {REASON}")
 t("Cable trunk reconnected", "Cable", audit("Cable", "patch", "trunk-a01-b01", req={"spec": two_lanes},
   resp=obj("Cable", "trunk-a01-b01", two_lanes)), "reconnect", "alice@example.com reconnected cable trunk-a01-b01 with 2 lanes")
 
@@ -217,6 +231,9 @@ t("MachineCapacity put up for sale by JSON Patch", "MachineCapacity", audit("Mac
   req=[{"op": "replace", "path": "/spec/allocationPolicy", "value": "Enabled"}],
   resp=obj("MachineCapacity", cap, on_sale, labels={"fleet.datumapis.com/capacity-pool": "dfw3-general"})),
   "put-up-for-sale-in-pool", f"alice@example.com put server {dev} up for sale in pool dfw3-general")
+t("MachineCapacity taken off sale", "MachineCapacity", audit("MachineCapacity", "patch", cap,
+  req=with_reason({"spec": {"allocationPolicy": "Disabled"}}), resp=obj("MachineCapacity", cap, capspec)),
+  "take-off-sale", f"alice@example.com took server {dev} off sale: {REASON}")
 t("MachineCapacity reserved", "MachineCapacity", audit("MachineCapacity", "patch", cap,
   req={"spec": {"reservedFor": {"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "acme-prod"}}},
   resp=obj("MachineCapacity", cap, dict(capspec, reservedFor={"name": "acme-prod"}))),
@@ -307,6 +324,9 @@ for kind, word, spec, request, result in ops:
       resp=obj(kind, name, staff_spec, labels=dev_uid, status={"admission": {"fence": 3}})), no_match=True)
     t(f"{kind} metadata-level status write is not described", kind, audit(kind, "update", name, sub="status", user=COORDINATOR), no_match=True)
     t(f"{kind} spec is immutable, so an update is not described", kind, audit(kind, "patch", name), no_match=True)
+    t(f"{kind} finalizer write with a body is not described", kind, audit(kind, "update", name, user=COORDINATOR,
+      req=obj(kind, name, staff_spec, labels=dev_uid), resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": "Succeeded"})),
+      no_match=True)
     negatives(kind, name)
 
 # ---- plans, custody, policies -------------------------------------------

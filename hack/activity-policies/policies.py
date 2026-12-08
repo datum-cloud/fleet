@@ -24,7 +24,7 @@ Q = "audit.requestObject"
 # stage, so every write event carries responseStatus and requestURI.
 OK = ["audit.responseStatus.code < 300", "!audit.requestURI.contains('dryRun=')"]
 MAIN = "!has(audit.objectRef.subresource)"
-STATUS = "audit.objectRef.subresource == 'status'"
+STATUS = ["has(audit.objectRef.subresource)", "audit.objectRef.subresource == 'status'"]
 HUMAN = "!actor.startsWith('system:')"
 CREATE = "audit.verb == 'create'"
 DELETE = "audit.verb == 'delete'"
@@ -36,7 +36,9 @@ PATCH = "audit.verb == 'patch'"
 BODY = f"has({R}.spec)"
 NAMED = "has(audit.objectRef.name)"
 IMPORTER = "audit.requestURI.contains('fieldManager=netbox-provider')"
-SOURCED = [f"has({R}.metadata)", f"has({R}.metadata.labels)", f"'netbox.miloapis.com/id' in {R}.metadata.labels"]
+SOURCED = [f"has({R}.metadata)", f"has({R}.metadata.labels)", f"'netbox.miloapis.com/id' in {R}.metadata.labels",
+           f"'netbox.miloapis.com/type' in {R}.metadata.labels", f"has({R}.metadata.annotations)",
+           f"'netbox.miloapis.com/mapping-revision' in {R}.metadata.annotations"]
 DEVICE_UID = [f"has({R}.metadata.labels)", f"'fleet.datumapis.com/device-uid' in {R}.metadata.labels"]
 
 
@@ -74,6 +76,11 @@ def device(name, uid=False):
 
 
 def rule(name, match, summary, comment=None):
+    # A refused request's response is a Status, with no spec and no labels, so
+    # a rule that requires the object never matches one: it needs no status
+    # code check.
+    if BODY in match or SOURCED[0] in match:
+        match = [m for m in match if m != OK[0]]
     return {"name": name, "match": match, "summary": summary, "comment": comment}
 
 
@@ -97,16 +104,17 @@ def crud(word, *, create=True, update=True, specific=(), before_create=(), creat
 
 def imported(word):
     return [
-        rule("import-create", [IMPORTER, "audit.responseStatus.code == 201", *SOURCED],
+        rule("import-create", [IMPORTER, MAIN, "audit.responseStatus.code == 201", OK[1], *SOURCED],
              f"netbox-provider imported {word} {NAME} from NetBox{SOURCE}",
              "netbox-provider writes by server-side apply, so its create is a patch\n"
-             "answered 201. It always writes its labels and annotations together."),
-        rule("import-create-without-body", [IMPORTER, "audit.responseStatus.code == 201"],
+             "answered 201."),
+        rule("import-create-without-body", [IMPORTER, MAIN, "audit.responseStatus.code == 201", OK[1]],
              f"netbox-provider imported {word} {NAME} from NetBox"),
         rule("import-update", [IMPORTER, MAIN, *OK, *SOURCED, f"{R}.metadata.generation > 1"],
              f"netbox-provider updated {word} {NAME} from NetBox{SOURCE}",
              "After a create, netbox-provider writes once more to record its digest. The\n"
-             "generation is still 1 then, so that write is not described."),
+             "generation is still 1 then, so that write is not described. The API server\n"
+             "sets generation on every object."),
         rule("import-update-without-body", [IMPORTER, MAIN, *OK, f"!has({R}.metadata)"],
              f"netbox-provider updated {word} {NAME} from NetBox"),
     ]
@@ -255,14 +263,14 @@ for kind, word, comment, request, result in ops:
              f"{WHO_ANY} requested {article} {word}{{{{ has(audit.objectRef.name) ? ' ' + link(audit.objectRef.name, audit.objectRef) : '' }}}}",
              "A staff request uses generateName, so without bodies it has no name."),
         rule("delete", [DELETE, MAIN, *OK], f"{WHO_ANY} deleted {word} {DELETED}"),
-        rule("succeeded", [STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status.phase)", f"{R}.status.phase == 'Succeeded'"],
+        rule("succeeded", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status.phase)", f"{R}.status.phase == 'Succeeded'"],
              f"{result} succeeded",
              "The custody coordinator writes status once per phase; only the final phase\nis described."),
-        rule("failed", [STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status.phase)", f"{R}.status.phase == 'Failed'"],
+        rule("failed", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status.phase)", f"{R}.status.phase == 'Failed'"],
              f"{result} failed{FAILURE}"),
-        rule("cancelled", [STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status.phase)", f"{R}.status.phase == 'Cancelled'"],
+        rule("cancelled", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status.phase)", f"{R}.status.phase == 'Cancelled'"],
              f"{result} was cancelled{FAILURE}"),
-        rule("ended-without-device-uid", [STATUS, WRITE, *OK, BODY, f"has({R}.status.phase)",
+        rule("ended-without-device-uid", [*STATUS, WRITE, *OK, BODY, f"has({R}.status.phase)",
                                           f"{R}.status.phase in ['Succeeded', 'Failed', 'Cancelled']"],
              f"{result_plain} {{{{ {{'Succeeded': 'succeeded', 'Failed': 'failed', 'Cancelled': 'was cancelled'}}[{R}.status.phase] }}}}{FAILURE}"),
     ]
@@ -332,14 +340,14 @@ WIDTH = 88
 
 
 def operator_split(text):
-    """Split CEL text before each " && ", " ? " and " : " outside string
+    """Split CEL text before each " && ", " ? ", " : " and " in " outside string
     literals. Joining the parts with single spaces gives the text back."""
     parts, start, quoted, i = [], 0, False, 0
     while i < len(text):
         if text[i] == "'":
             quoted = not quoted
         elif not quoted:
-            for op in (" && ", " ? ", " : "):
+            for op in (" && ", " ? ", " : ", " in "):
                 if text.startswith(op, i):
                     parts.append(text[start:i])
                     start = i + 1
@@ -457,14 +465,21 @@ HEADER = """\
 {comment}
 #
 # Rules are tried in order and the first match wins. The activity processor
-# sees failed and dry-run requests too, so every rule requires a code below 300
-# and no dryRun. Milo records request and response bodies only at the
-# RequestResponse audit level: a rule that reads the object requires
-# has(audit.responseObject.spec), and a later rule describes the same change
-# from its name alone. A reason is read from the change-reason annotation in
-# the request, so a later write cannot inherit an old one; a JSON Patch request
-# is a list, hence its type check. Fleet's controllers authenticate as
+# sees failed and dry-run requests too, so every rule requires no dryRun, and a
+# code below 300 unless it reads the object. Milo records request and response
+# bodies only at the RequestResponse audit level: a rule that reads the object
+# requires has(audit.responseObject.spec), which a refused request's Status
+# lacks, and a later rule describes the same change from its name alone.
+#
+# A reason is read from the change-reason annotation in the request, so a
+# later write cannot inherit an old one; a JSON Patch request is a list, hence
+# its type check. Fleet's controllers authenticate as
 # system:<name>@fleet.datumapis.com and read as "Fleet".
+#
+# Some summaries run past 400 characters. The reason suffix alone is about 270,
+# because this CEL has no variables or optional fields to shorten it. Device
+# links carry the Device's UID so the History tab can find them, and map
+# lookups turn an action or phase into words.
 """
 
 
