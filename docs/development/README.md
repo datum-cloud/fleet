@@ -714,6 +714,14 @@ tests run API-server validation offline, including pruning of retired fields,
 and check IAM. No deployment of this physical extension, physical verification, concurrent
 reservation, deletion safety, adoption or new hardware-effect path is established.
 
+## Activity policies
+
+[Activity policies](activity-policies.md) are **implemented and tested
+offline**: one ActivityPolicy per Fleet kind in `config/milo/activity/policies`,
+so each change reads as a sentence with actor and reason. No Milo applies them
+yet, and Milo records Fleet's API groups without request bodies, so until infra
+changes both only the shorter sentences appear.
+
 ## Build, test, and run
 
 Run the implemented checks from the repository root:
@@ -738,6 +746,10 @@ go test -race ./...
 ```
 
 `task test:envtest` runs the same command.
+
+`hack/validate-activity-policies.sh` checks the ActivityPolicies match their
+generator; `task activity:test` also runs their sentence tests in the pinned
+activitytool image. See [changing the policies](activity-policies.md#changing-the-policies).
 
 For an isolated local simulator site, create a synthetic token file and a
 synthetic enrollment, and keep the default loopback listener:

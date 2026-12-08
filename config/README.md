@@ -19,6 +19,13 @@ target different API servers and must be reconciled independently.
 | `config/overlays/management-plane` | Fleet management cluster | Fleet CRDs, manager and inert-registration workloads and RBAC, and admission fences. It holds no private records: the Secret-backed records and their namespace are removed. |
 | `config/overlays/synthetic-staging` | Fleet management cluster (non-production only) | Management-plane resources plus an explicit synthetic allocator/provider integration |
 
+`config/milo/activity/policies` holds Fleet's ActivityPolicies, which turn
+audited changes to Fleet's records into Activity sentences. It is a separate root
+for the same Milo control plane: `config/milo` does not include it, because the
+`activity.miloapis.com` API is served by the activity-system aggregated
+apiserver, and Fleet's CRDs and webhooks must not wait for it. Apply it after
+that API is available. See [Activity policies](../docs/development/activity-policies.md).
+
 `config/components/device-deletion-protection` is a reusable component: a
 ValidatingAdmissionPolicy and binding that deny a Device `DELETE` unless the
 Device is `Retired` or its namespace is being deleted, with no exemptions.

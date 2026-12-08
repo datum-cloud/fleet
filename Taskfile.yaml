@@ -85,6 +85,20 @@ tasks:
       - kustomize build config/overlays/management-plane >/dev/null
       - ./hack/validate-overlay-isolation.sh
 
+  activity:test:
+    desc: Check the ActivityPolicies match their generator, then validate and test them in the pinned activitytool image.
+    vars:
+      # Keep in step with .github/workflows/activity-policies.yml.
+      ACTIVITYTOOL_VERSION: v0.11.0@sha256:b958b0e7929c38038b8e2aaba13ca9ddffcfae545b1a6ec03fa6100b15cdf08e
+    cmds:
+      - ./hack/validate-activity-policies.sh
+      - |
+        docker run --rm --network none --user 65532:65532 --read-only \
+          --cap-drop ALL --security-opt no-new-privileges \
+          --volume "$PWD:/work:ro" --workdir /work \
+          "ghcr.io/milo-os/activitytool:{{.ACTIVITYTOOL_VERSION}}" \
+          test --fail-on-untested --fail-on-untested-rules --policies config/milo/activity/policies test/activity-policies
+
   test:envtest:
     desc: Run every test, including the multi-project envtest end-to-end test.
     cmds:
