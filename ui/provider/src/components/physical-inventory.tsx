@@ -1,8 +1,10 @@
 import { Button } from '@datum-cloud/datum-ui/button';
-import { RefreshCw } from 'lucide-react';
+import { ArrowUpRight, RefreshCw } from 'lucide-react';
 import { Title } from '@datum-cloud/datum-ui/typography';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
+import { serverHref } from '../lib/links';
+import { pluginBase } from './device-usage';
 import { InventoryNavigation, sections, useReportInventoryCounts, type InventoryCounts } from './inventory-navigation';
 import {
   modelLabel,
@@ -279,6 +281,7 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   const powerCount = usePowerTabCount(selectedDevice);
   const placementEditor = selected?.kind === 'Device' && !inventory.issues?.Device ? <DevicePlacementEdit key={`${selectedNamespace}/${selectedName}`} device={selected.record as RawDevice} locations={inventory.physical} issues={inventory.issues} /> : null;
   const navigate = useNavigate();
+  const base = pluginBase(useLocation().pathname);
   // DataTable hands cells copies of the row objects, so rows are found by record key, not identity.
   const entryKey = (entry: RecordEntry) => `${entry.kind}/${slotKey(entry.record.metadata.namespace, entry.record.metadata.name)}`;
   const rowsByKey = new Map([...rows].map(([entry, row]) => [entryKey(entry), row]));
@@ -287,7 +290,9 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   // record; other cells may link, carry a tooltip, or be marked for attention.
   // A capacity state's next step is done on the Device's Hardware & management tab.
   const nextOnHref = (on: CellExplain['nextOn']) => !on ? undefined : `${href('Device', on.namespace, on.name)}${on.tab ? `&${RECORD_TAB_PARAM}=${on.tab}` : ''}`;
-  const cellText = (cell: Cell | undefined) => !cell ? null : cell.explain ? <span onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}><StatePopover label={cell.text} badge={cell.badge} reason={cell.explain.reason} next={cell.explain.next ? { text: cell.explain.next, to: nextOnHref(cell.explain.nextOn) } : undefined} detail={cell.explain.detail} warning={cell.explain.warning} testId="inventory-capacity-state" /></span> : cell.badge ? <><StatusBadge type={cell.badge}>{cell.text}</StatusBadge>{cell.title && <span className="inventory-visually-hidden"> · {cell.title.split('\n')[0]}</span>}</>
+  // A server's Sale cell: its state (opens the reason and next step), then a link to its row on Servers.
+  const cellText = (cell: Cell | undefined) => !cell ? null : cell.explain ? <span className="inventory-sale-cell" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}><StatePopover label={cell.text} badge={cell.badge} reason={cell.explain.reason} next={cell.explain.next ? { text: cell.explain.next, to: nextOnHref(cell.explain.nextOn) } : undefined} detail={cell.explain.detail} warning={cell.explain.warning} testId="inventory-capacity-state" />
+      {cell.explain.server && base && <Link className="inventory-server-link" to={serverHref(base, cell.explain.server)} aria-label="Open on Servers" title="Open on Servers" data-testid="inventory-server-link"><ArrowUpRight size={14} aria-hidden="true" /></Link>}</span> : cell.badge ? <><StatusBadge type={cell.badge}>{cell.text}</StatusBadge>{cell.title && <span className="inventory-visually-hidden"> · {cell.title.split('\n')[0]}</span>}</>
     : cell.muted ? <span className="inventory-muted">{cell.text}<span className="inventory-visually-hidden">{cell.title ?? 'Not recorded'}</span></span> : cell.text === '?' ? <><span aria-hidden="true">?</span><span className="inventory-visually-hidden">{cell.title ?? 'Unknown'}</span></> : <>{cell.to ? <Link to={cell.to} onClick={event => event.stopPropagation()}>{cell.text}</Link> : cell.text}{cell.attention && cell.title && <span className="inventory-visually-hidden"> · {cell.title.split('\n')[0]}</span>}</>;
   const listColumns: InventoryListColumn<RecordEntry>[] = [
     { id: 'name', header: 'Name', sort: entry => recordName(entry), cell: entry => { const row = rowOf(entry); return <span title={[recordName(entry), ...row.reasons].join('\n')}>

@@ -108,7 +108,7 @@ export function StatePopover({ label, labelText, badge, attention, reason, reaso
  * conditions as Fleet wrote them, with a warning mark when a held server's
  * evidence has a problem. `nextTo` makes the next step a link.
  */
-export function CapacityStateBadge({ state, nextTo, testId }: { state: CapacityStateView; nextTo?: string; testId?: string }) {
+export function CapacityStateBadge({ state, nextTo, testId }: { state: Omit<CapacityStateView, 'key'> & { key: string }; nextTo?: string; testId?: string }) {
   return (
     <StatePopover
       label={state.label}

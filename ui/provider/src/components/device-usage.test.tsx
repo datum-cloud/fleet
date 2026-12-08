@@ -194,6 +194,16 @@ describe('Devices list: capacity column and filter', () => {
     expect([page.get('record'), page.get('tab')]).toEqual([FIXTURE_NAMES.unhealthyServer, 'hardware']);
   });
 
+  it('links each server\'s Sale cell to its one row on Servers, and nothing else\'s', async () => {
+    show('?kind=Device');
+    const link = await within(cell('Compute a02-02', 'Sale')).findByRole('link', { name: 'Open on Servers' });
+    const target = new URL(link.getAttribute('href')!, 'https://inventory.test');
+    expect(target.pathname).toBe('/plugins/metal');
+    expect(target.searchParams.get('server')).toBe(inventoryFixture.devices.find(item => item.spec.displayName === 'Compute a02-02')?.metadata.name);
+    expect(within(cell('Compute a01-05', 'Sale')).getByRole('link', { name: 'Open on Servers' })).toBeInTheDocument();
+    expect(within(row('Leaf a01')).queryByRole('link', { name: 'Open on Servers' })).toBeNull();
+  });
+
   it('opens a server\'s capacity state from the list without opening the row', async () => {
     show('?kind=Device');
     fireEvent.click(within(cell('Compute a02-02', 'Sale')).getByRole('button', { name: /^No sale record: No sale record, so it cannot be sold\./ }));

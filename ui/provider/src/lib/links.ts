@@ -14,6 +14,9 @@ export const machineHref = (base: string, project: string, namespace: string, na
 /** The Servers page, optionally narrowed to one pool. */
 export const capacityHref = (base: string, pool?: string) => (pool ? `${base}?pool=${encodeURIComponent(pool)}` : base);
 
+/** The Servers page narrowed to one server, by its Device's name (or its sale record's when it has no Device). */
+export const serverHref = (base: string, server: string) => `${base}?server=${encodeURIComponent(server)}`;
+
 /** A Device's inventory record. */
 export const deviceHref = (base: string, namespace: string, name: string) =>
   `${base}/inventory?kind=Device&record=${encodeURIComponent(name)}&namespace=${encodeURIComponent(namespace)}`;

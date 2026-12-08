@@ -1,23 +1,26 @@
 import { CreateCapacityDialog } from '../components/create-capacity-dialog';
 import { DeleteDialog } from '../components/delete-dialog';
 import { FleetPage } from '../components/fleet-page';
-import { CapacityTable, CapacityToolbar, filterCapacities, noDeviceLinkReason, type CapacityFilters, type CapacityTableRow } from '../components/capacity-table';
+import { CapacityTable, CapacityToolbar, filterCapacities, NOT_CAPACITY_LABEL, noDeviceLinkReason, type CapacityFilters, type CapacityTableRow } from '../components/capacity-table';
 import { ResultNote, useResult } from '../components/result-note';
 import { useServerActions } from '../components/server-actions';
 import { ErrorOrRestrictedState, LoadingState } from '../components/states';
 import { PROVIDER_PROJECT, useDeleteMachineCapacity, useMachineCapacities, useMachineOfferings, useMachineProfiles, useOfferingAssignments } from '../lib/api';
-import { capacityState } from '../lib/capacity-state';
+import { CAPACITY_STATE_LABEL, capacityState } from '../lib/capacity-state';
+import { notCapacity, registrationSteps } from '../lib/device-capacity';
 import { discoveryCause } from '../lib/device-discovery';
-import { capacityLabel } from '../lib/display-names';
+import { capacityLabel, displayLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { useMachineAllocations, useProjectsMachines } from '../lib/machines';
 import { existingMachine, machineTarget, stepProfile, type MachineTarget } from '../lib/reserved-machine';
 import { reservationFix, stepOffering } from '../lib/reserved-offering';
 import { capacityActions, useCapacityDevices, useProjectLabels, withBinding } from '../lib/reservation';
+import { joinServers } from '../lib/server-list';
+import type { Device } from '../../../shared/fleet-api';
 import { useCallback, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
 
-const FILTER_KEYS = ['q', 'project', 'pool', 'state'] as const;
+const FILTER_KEYS = ['q', 'project', 'pool', 'state', 'server'] as const;
 
 export default function CapacityList() {
   const { data: all, isLoading, error, refetch } = useMachineCapacities();
@@ -25,7 +28,7 @@ export default function CapacityList() {
   // link here with the namespace and pool their selector names.
   const [params, setParams] = useSearchParams();
   const namespace = params.get('namespace') ?? undefined;
-  const filters: CapacityFilters = { search: params.get('q') ?? '', project: params.get('project') ?? '', pool: params.get('pool') ?? '', state: params.get('state') ?? '' };
+  const filters: CapacityFilters = { search: params.get('q') ?? '', project: params.get('project') ?? '', pool: params.get('pool') ?? '', state: params.get('state') ?? '', server: params.get('server') ?? '' };
   const setFilters = useCallback(
     (next: Partial<CapacityFilters>) =>
       setParams(
@@ -53,10 +56,14 @@ export default function CapacityList() {
   const assignments = useOfferingAssignments();
   const profiles = useMachineProfiles();
   const bound = useMemo(() => capacities?.map((capacity) => withBinding(capacity, allocations.data)), [capacities, allocations.data]);
-  // Rows are named by their Device and projects by their organization; until
-  // those reads answer, or when they fail, rows keep resource names.
-  const devicesRead = useCapacityDevices(!!capacities?.some((capacity) => capacity.device && capacity.namespace === INVENTORY_NAMESPACE));
+  // One row per physical server: the Devices that are servers, each joined to
+  // its sale record, then sale records no listed Device backs. Rows are named
+  // by their Device and projects by their organization; until those reads
+  // answer, or when they fail, rows keep resource names and only sale records
+  // are listed. A pool or namespace view lists sale records alone.
+  const devicesRead = useCapacityDevices(!!capacities);
   const devices = devicesRead.devices;
+  const serverDevices = namespace ? undefined : devicesRead.list;
   const projectLabel = useProjectLabels(bound?.flatMap((capacity) => [capacity.reservedFor, capacity.machineProject]) ?? []);
   // A reserved server with no Machine bound offers Deliver a machine unless its
   // project already has one waiting on the class: those projects' Machines are read.
@@ -64,9 +71,12 @@ export default function CapacityList() {
   const projectMachines = useProjectsMachines(allocations.data ? unbound : []);
   const rows = useMemo(
     () =>
-      bound?.map((capacity): CapacityTableRow => {
-        const device = capacity.namespace === INVENTORY_NAMESPACE && capacity.device ? devices.get(capacity.device) : undefined;
-        const state = capacityState(capacity, { projectLabel, discovery: device && discoveryCause(device) });
+      bound && joinServers(bound, serverDevices).map(({ device: listed, capacity, extra }): CapacityTableRow => {
+        if (!capacity) return unregisteredRow(listed!, serverDevices ?? []);
+        const device = listed ?? (capacity.namespace === INVENTORY_NAMESPACE && capacity.device ? devices.get(capacity.device) : undefined);
+        const state = extra
+          ? { key: 'unknown' as const, label: CAPACITY_STATE_LABEL.unknown, tone: 'attention' as const, reason: `${extra.length + 1} sale records name this Device: ${[capacity, ...extra].map((item) => item.name).join(', ')}.`, raw: '' }
+          : capacityState(capacity, { projectLabel, discovery: device && discoveryCause(device) });
         const noLink = noDeviceLinkReason(capacity, devicesRead.loaded ? !!device : undefined);
         const label = capacityLabel(capacity, device);
         const fix = capacity.reservedFor ? reservationFix(capacity, capacity.reservedFor, offerings.data, assignments.data, profiles.data) : undefined;
@@ -85,10 +95,10 @@ export default function CapacityList() {
           usableTarget: capacity.reservedFor && capacity.location && fixOffering && fixProfile ? { project: capacity.reservedFor, capacity, label, offering: fixOffering, profile: fixProfile, location: capacity.location } : undefined,
         };
       }),
-    [bound, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data, profiles.data, projectMachines, allocations.data]
+    [bound, serverDevices, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data, profiles.data, projectMachines, allocations.data]
   );
-  const shown = useMemo(() => rows && filterCapacities(rows, filters), [rows, filters.search, filters.project, filters.pool, filters.state]);
-  const isEmpty = !isLoading && !error && (capacities?.length ?? 0) === 0;
+  const shown = useMemo(() => rows && filterCapacities(rows, filters), [rows, filters.search, filters.project, filters.pool, filters.state, filters.server]);
+  const isEmpty = !isLoading && !error && !!rows && rows.length === 0 && (!!namespace || devicesRead.loaded || devicesRead.failed);
   const deletion = useDeleteMachineCapacity();
   const startDelete = useCallback(
     (capacity: CapacityTableRow) => {
@@ -100,7 +110,7 @@ export default function CapacityList() {
   );
   // Clear remounts the search box, so it drops any text not yet applied.
   const [clears, setClears] = useState(0);
-  const clear = () => { setClears((count) => count + 1); setFilters({ search: '', project: '', pool: '', state: '', ...(namespace && { namespace: '' }) } as Partial<CapacityFilters>); };
+  const clear = () => { setClears((count) => count + 1); setFilters({ search: '', project: '', pool: '', state: '', server: '', ...(namespace && { namespace: '' }) } as Partial<CapacityFilters>); };
   const filtered = FILTER_KEYS.some((key) => params.get(key)) || !!namespace;
 
   return (
@@ -116,6 +126,10 @@ export default function CapacityList() {
       )}
 
       <ResultNote result={result} onDismiss={clearResult} />
+
+      {!isLoading && !error && !namespace && devicesRead.failed && (
+        <p className="fleet-empty-line" data-testid="fleet-plugin-capacity-devices-unread">Devices could not be read, so servers without a sale record are not listed.</p>
+      )}
 
       {isEmpty && (
         // One line; Register server, beside the heading above, is the action.
@@ -145,6 +159,31 @@ export default function CapacityList() {
       />
     </FleetPage>
   );
+}
+
+/**
+ * A server Device with no sale record: named by its Device, in the Devices
+ * list's own state ("No sale record") with what stands between it and
+ * registration, and no row action until it is registered.
+ */
+function unregisteredRow(device: Device, listed: Device[]): CapacityTableRow {
+  const usage = notCapacity(registrationSteps(device, listed));
+  const unknown = { state: 'Unknown' as const };
+  return {
+    name: device.metadata.name,
+    namespace: device.metadata.namespace,
+    device: device.metadata.name,
+    allocationPolicy: 'Disabled',
+    labels: {},
+    prepared: unknown,
+    healthy: unknown,
+    available: unknown,
+    label: displayLabel(device),
+    saleRecord: false,
+    state: { key: 'not-capacity', label: NOT_CAPACITY_LABEL, tone: 'neutral', reason: usage.reason ?? usage.label, next: usage.next, raw: '' },
+    actions: {},
+    deviceLink: { linked: true },
+  };
 }
 
 /**

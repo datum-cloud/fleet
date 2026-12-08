@@ -766,3 +766,8 @@
   .fleet-table th:first-child,.fleet-table td:first-child,.fleet-machines-dense th:first-child,.fleet-machines-dense td:first-child,
   .fleet-inventory .inventory-list-table th:first-child,.fleet-inventory .inventory-list-table td:first-child { width:44vw; max-width:44vw; white-space:normal; overflow-wrap:break-word; box-shadow:inset -1px 0 var(--border); }
 }
+
+/* A server's Sale cell: its state badge, then the link to its row on Servers. */
+.inventory-sale-cell { display:inline-flex; align-items:center; gap:4px; }
+.inventory-server-link { display:inline-flex; align-items:center; justify-content:center; min-width:24px; min-height:24px; border-radius:4px; color:inherit; }
+.inventory-server-link:focus-visible { outline:2px solid currentColor; outline-offset:1px; }
