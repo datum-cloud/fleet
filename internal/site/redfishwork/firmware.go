@@ -434,9 +434,15 @@ func (k HTTPSInstall) applyPowerOn(ctx context.Context, work *site.Work, firmwar
 				}
 			}
 		},
+		// A replay counts the power on sent only while the server reads on
+		// with the boot settings the plan read: a server a person booted
+		// into firmware setup reads on too.
 		Observe: func(ctx context.Context, _ json.RawMessage) (bool, error) {
-			power, err := connection.Observe(ctx)
-			return err == nil && on(power), err
+			settings, err := connection.BMC.BootSettings(ctx, connection.System)
+			if err != nil {
+				return false, err
+			}
+			return settings.PowerState == "On" && settingsDigest(settings) == firmware.Baseline && redfish.Cleared(settings), nil
 		}})
 	switch {
 	case err == nil:
@@ -446,7 +452,7 @@ func (k HTTPSInstall) applyPowerOn(ctx context.Context, work *site.Work, firmwar
 	case errors.Is(err, redfish.ErrNotSent):
 		return &site.Cause{Message: "the boot settings could not be read before the power on that applies the setting; it was not sent", Err: err}
 	case replay && !*sent:
-		return unproven("an earlier attempt journaled the power on that applies the setting, and the server does not read on; whether it was sent is unknown", err)
+		return unproven("an earlier attempt journaled the power on that applies the setting, and the server does not read on with the boot settings the plan read; whether it was sent is unknown, and nothing more was sent", err)
 	case !*sent:
 		return err
 	}
@@ -612,7 +618,13 @@ func (k HTTPSInstall) firmwareUndo(ctx context.Context, work *site.Work, cause e
 	case power.State == "Off":
 		return appendCauseOf(noun, ctx, cause, "the server reads off")
 	}
+	// Once the worker powered the server off after the setting applied, a
+	// server that reads on may have been powered on by a person.
+	off, offDone, _ := journalEntry(work, k.as().firmware.applyOff)
 	if work.Step(undo, k.forceOffStep(work, k.as().firmware.undoOff)) == nil {
+		if offDone && off.State == site.StepDone {
+			return appendCauseOf(noun, ctx, cause, "the server read on after the worker had powered it off, perhaps powered on by a person, and was forced off")
+		}
 		return appendCauseOf(noun, ctx, cause, "the server was powered off again")
 	}
 	return appendCauseOf(noun, ctx, cause, "the server could not be shown powered off and may still be on")

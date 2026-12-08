@@ -627,6 +627,33 @@ func TestHTTPSInstallResumedWaitCannotTellWhetherTheBIOSReported(t *testing.T) {
 	}
 }
 
+// A worker stopped between journaling the power on and sending it, whose
+// server a person then left on in firmware setup, does not count the power
+// on sent on resuming: it sends nothing and says only that it may have
+// powered the server on.
+func TestHTTPSInstallResumeAfterTheJournalOverASetupBoot(t *testing.T) {
+	r, fw := newFirmwareRun(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	var once sync.Once
+	fw.onSystem = func(_, _ map[string]any) {
+		if r.stepState(installFlow.firmware.applyOn) == site.StepIntended {
+			once.Do(func() { fw.down = true; cancel() })
+		}
+	}
+	if _, err := r.runWith(ctx); err == nil {
+		t.Fatal("a stopped worker stored a result")
+	}
+	r.bmc.mu.Lock()
+	fw.onSystem, fw.down = nil, false
+	r.intoSetup()
+	r.bmc.mu.Unlock()
+	result, _ := r.run(t)
+	_, resets := r.bootRequests()
+	if result.Phase != ops.PhaseFailed || len(resets) != 0 || r.bmc.power() != "On" || !strings.Contains(result.Message, " may have powered the server on") || strings.Contains(result.Message, " and powered the server on") || !strings.HasPrefix(result.Message, "an earlier attempt journaled the power on that applies the setting") {
+		t.Fatalf("%+v after resets %v", result, resets)
+	}
+}
+
 // A failure after the worker powered the server off again says what the
 // undo observed: a server that reads off is sent nothing, and one that reads
 // on is forced off.
@@ -652,7 +679,7 @@ func TestHTTPSInstallFirmwareUndoObservesThePower(t *testing.T) {
 				doc["PowerState"] = "On"
 			},
 			resets: []string{"On", "ForceOff", "ForceOff"},
-			note:   "; the server was powered off again; ",
+			note:   "; the server read on after the worker had powered it off, perhaps powered on by a person, and was forced off; ",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
