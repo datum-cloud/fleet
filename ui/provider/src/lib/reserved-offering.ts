@@ -96,7 +96,7 @@ export function reservedOfferingStep(
   profiles: Pick<MachineProfile, 'name' | 'spec'>[] | undefined
 ): ReservedOfferingStep {
   if (!offerings || !profiles) return { kind: 'unknown' };
-  if (!capacity.pool || !capacity.namespace) return { kind: 'blocked', reason: 'The server has no capacity pool, so no offering can sell it.' };
+  if (!capacity.pool || !capacity.namespace) return { kind: 'blocked', reason: 'The server has no pool, so no offering can sell it.' };
   const covering = offerings.filter((o) => o.reservedOnly && inOfferingPool(capacity, o)).sort((a, b) => a.name.localeCompare(b.name));
   const fitting = fittingProfiles(profiles, capacity.hardware);
   const ready = covering.find((o) => o.customProfiles || o.allowedProfiles.some((name) => fitting.includes(name)));

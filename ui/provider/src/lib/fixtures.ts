@@ -7,7 +7,7 @@ import type { RawMachineCapacity, RawMachineOffering, RawMachineOfferingAssignme
 // (VITE_FLEET_FIXTURES=true). The namespace, pool label and provider come from
 // config/standalone/fixtures.yaml, and the conditions are the ones Fleet's
 // capacity projector writes (internal/custody/capacity.go), so every state
-// the Capacity tab names appears: free, in use (one with stale evidence),
+// the Servers page names appears: free, in use (one with stale evidence),
 // reserved, unhealthy, not commissioned, disabled, releasing, and one just
 // enrolled with nothing observed. Three show the release choice: one
 // reserved with "take the server back" and in use through it, one whose
@@ -60,7 +60,7 @@ function capacity(name: string, device: string, labels: Record<string, string>, 
 
 // The consumer projects (machine-fixtures.ts) the capacity below is reserved
 // for or used by. Every tab reads these same records: the Machine a project
-// runs on a server is the one the Capacity tab, the Device page and the
+// runs on a server is the one the Servers page, the Device page and the
 // project view show on it.
 const ALPHA = 'example-project-alpha';
 const BRAVO = 'example-project-bravo';
@@ -78,7 +78,7 @@ export const FIXTURE_CAPACITIES: RawMachineCapacity[] = [
   capacity('central1-baremetal-07', 'synthetic-device-central-07', LABELS, spec('synthetic-device-central-07', 'Disabled'), [PREPARED, HEALTHY, c('Available', 'False', 'AllocationDisabled', 'the allocation policy is not enabled')]),
   capacity('central1-baremetal-08', 'synthetic-device-central-08', LABELS, spec('synthetic-device-central-08', 'Enabled'), [PREPARED, HEALTHY, held('Release')]),
   capacity('edge1-baremetal-01', 'synthetic-device-edge-01', EDGE, spec('synthetic-device-edge-01', 'Enabled'), [PREPARED, HEALTHY, AVAILABLE]),
-  // Reserved for example-project-alpha, but no offering sells edge-metal: its row offers Make usable.
+  // Reserved for example-project-alpha, but no offering sells edge-metal: its row offers Open to project.
   capacity('edge1-baremetal-02', 'synthetic-device-edge-02', EDGE, spec('synthetic-device-edge-02', 'Enabled', ALPHA), [PREPARED, HEALTHY, AVAILABLE]),
   capacity('edge1-baremetal-03', 'synthetic-device-edge-03', EDGE, spec('synthetic-device-edge-03', 'Enabled'), [PREPARED, HEALTHY, AVAILABLE], LARGE_HARDWARE),
   // Reserved for example-project-bravo, taken back when the reservation ends; its reserved-01 runs on it.

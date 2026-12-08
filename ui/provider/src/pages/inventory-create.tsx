@@ -9,7 +9,8 @@ import { useInventory } from '../lib/api';
 import type { ManagedKind } from '../lib/inventory-management';
 import { InventoryNavigation, sections } from '../components/inventory-navigation';
 
-const taskKinds = new Map<string, ManagedKind>([['device', 'Device'], ['cable', 'Cable'], ['installation-plan', 'DeviceClaim']]);
+// `installation-plan` is the old path for a planned slot; links to it keep working.
+const taskKinds = new Map<string, ManagedKind>([['device', 'Device'], ['cable', 'Cable'], ['planned-slot', 'DeviceClaim'], ['installation-plan', 'DeviceClaim']]);
 
 export default function InventoryCreatePage() {
   const { kind: routeKind } = useParams();
@@ -17,12 +18,12 @@ export default function InventoryCreatePage() {
   const kind = taskKinds.get(routeKind ?? '');
   const directory = inventoryReturnSearch(search, kind ?? 'Device');
   const back = `${inventoryDirectoryPath(pathname)}${directory}`;
-  const title = kind ? `Create ${kind === 'DeviceClaim' ? 'installation plan' : kind.toLowerCase()}` : 'Unknown inventory task';
+  const title = kind ? `Create ${kind === 'DeviceClaim' ? 'planned slot' : kind.toLowerCase()}` : 'Unknown inventory task';
   const unsupportedNamespace = new URLSearchParams(search).has('namespace') && new URLSearchParams(search).get('namespace') !== 'default';
   return <FleetPage testId="fleet-plugin-inventory-create">
     <InventoryNavigation kind={kind} />
     <InventoryPageTitle focusTitle title={title} category={sections.find(section => section.kind === kind)} directory={directory} actions={<Link to={back}>Back to inventory</Link>} />
-    {!kind || unsupportedNamespace ? <p>This task only supports default-namespace Device, Cable, and installation-plan records.</p> : <InventorySessionBoundary pending={<p role="status">Checking inventory access…</p>} unavailable={status => <InventoryAccessState status={status} />}>
+    {!kind || unsupportedNamespace ? <p>This task only supports default-namespace Device, Cable, and planned-slot records.</p> : <InventorySessionBoundary pending={<p role="status">Checking inventory access…</p>} unavailable={status => <InventoryAccessState status={status} />}>
       <CreateContent key={kind} kind={kind} back={back} />
     </InventorySessionBoundary>}
   </FleetPage>;

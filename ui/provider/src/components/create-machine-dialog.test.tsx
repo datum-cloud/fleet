@@ -67,7 +67,7 @@ describe('CreateMachineDialog Location', () => {
 
   it("creates the Machine in the server's Location, offering no Location choice even when the project has several", async () => {
     show(target);
-    const create = await screen.findByRole('button', { name: 'Create' });
+    const create = await screen.findByRole('button', { name: 'Deliver' });
     expect(screen.queryByText('Location', { selector: 'label' })).toBeNull();
     expect(screen.queryByRole('combobox')).toBeNull();
     expect(screen.getByTestId('fleet-plugin-create-machine-effect')).toHaveTextContent('in example-location.');
@@ -81,7 +81,7 @@ describe('CreateMachineDialog Location', () => {
     locations = [{ metadata: { name: 'example-location-2' } }];
     show(target);
     expect(await screen.findByTestId('fleet-plugin-create-machine-failed')).toHaveTextContent(`${PROJECT} has no Location example-location.`);
-    expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Deliver' })).toBeDisabled();
     expect(posts()).toHaveLength(0);
   });
 });

@@ -84,7 +84,7 @@ function matchesSearch(row: AssignmentRow, search: string): boolean {
 const columns: AssignmentColumn[] = [
   { id: 'offering', accessorKey: 'offeringLabel', header: 'Offering', cell: ({ row }) => <Text weight="medium">{row.original.offeringLabel}</Text> },
   { id: 'audience', accessorKey: 'audienceText', header: 'Project', cell: ({ row }) => <AudienceCell row={row.original} /> },
-  { id: 'profiles', header: 'Profiles', cell: ({ row }) => <Muted>{row.original.profilesText}</Muted> },
+  { id: 'profiles', header: 'Hardware profiles', cell: ({ row }) => <Muted>{row.original.profilesText}</Muted> },
   {
     id: 'state',
     accessorKey: 'state',
@@ -115,8 +115,8 @@ export function AssignmentTable({
           const verb = row.original.state === 'Suspended' ? 'Resume' : 'Suspend';
           return (
             <div className="flex items-center justify-end gap-3">
-              <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" aria-label={`Change profiles for ${row.original.shown}`} onClick={() => onProfiles(row.original)}>
-                Profiles
+              <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" aria-label={`Change hardware profiles for ${row.original.shown}`} onClick={() => onProfiles(row.original)}>
+                Hardware profiles
               </Button>
               <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" aria-label={`${verb} ${row.original.shown}`} onClick={() => onState(row.original)}>
                 {verb}
@@ -132,12 +132,12 @@ export function AssignmentTable({
 
   return (
     <DataTable.Client data={rows} columns={withActions} getRowId={(row) => row.name} searchFn={matchesSearch} className="space-y-6">
-      {rows.length >= SEARCH_MIN_ROWS && <DataTable.Search placeholder="Search assignments" className="w-full sm:max-w-xs" />}
+      {rows.length >= SEARCH_MIN_ROWS && <DataTable.Search placeholder="Search access grants" className="w-full sm:max-w-xs" />}
       <ScrollFrame className="fleet-table overflow-hidden rounded-lg border" data-testid="fleet-plugin-assignment-table">
         <DataTable.Content
           emptyMessage={
             <Text as="p" textColor="muted" className="py-8 text-center">
-              No assignments match your search.
+              No access grants match your search.
             </Text>
           }
         />

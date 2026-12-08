@@ -27,7 +27,7 @@ import { useQuery } from '@tanstack/react-query';
 import { z } from 'zod';
 
 const DIALOG_CLASS = 'w-full focus:ring-0 focus:outline-none sm:max-w-lg';
-const CHOOSE_PROFILE = 'Choose at least one profile.';
+const CHOOSE_PROFILE = 'Choose at least one hardware profile.';
 
 const profileFields = {
   mode: z.enum(['AllSupported', 'Selected']),
@@ -54,7 +54,7 @@ function ProfileFields({ supported, selected = [] }: { supported: string[]; sele
   const names = [...new Set([...supported, ...selected])].sort();
   return (
     <>
-      <Form.Field name="mode" label="Profiles" required>
+      <Form.Field name="mode" label="Hardware profiles" required>
         <ControlledFormSelect>
           <Form.SelectItem value="AllSupported">All</Form.SelectItem>
           <Form.SelectItem value="Selected">Selected</Form.SelectItem>
@@ -113,19 +113,19 @@ export function AddAssignmentDialog({
         key={offering?.name}
         open={!!offering}
         onOpenChange={(open) => !open && close()}
-        title={`Assign ${offering?.shown ?? ''}`}
+        title={`Grant access to ${offering?.shown ?? ''}`}
         schema={addAssignmentSchema}
         defaultValues={{ mode: 'AllSupported' }}
         onSubmit={async (values) => {
           if (!offering) return;
           const audience = audienceFromValue(values.audience);
           await mutation.mutateAsync(toRawAssignment(offering.name, audience, restriction(values.mode, values.profiles)));
-          onDone?.(`Assigned ${offering.shown} to ${audience.kind === 'all' ? ALL_CONSUMERS_LABEL.toLowerCase() : label(audience.project)}.`);
+          onDone?.(`Granted ${offering.shown} to ${audience.kind === 'all' ? ALL_CONSUMERS_LABEL.toLowerCase() : label(audience.project)}.`);
         }}
         onError={keepOpen}
         loading={mutation.isPending}
-        submitText="Assign"
-        submitTextLoading="Assigning..."
+        submitText="Grant access"
+        submitTextLoading="Granting..."
         className={DIALOG_CLASS}>
         <div className="space-y-4 px-5" data-testid="fleet-plugin-assignment-form">
           <RevalidateAfterSubmit />
@@ -133,7 +133,7 @@ export function AddAssignmentDialog({
           {offering?.reservedOnly && (
             <StatePopover
               label="Reserved only: not needed"
-              reason={`A project with a server in ${offering.capacityPool ?? 'its pool'} reserved for it holds ${offering.shown} without an assignment. An assignment adds nothing more: it still serves only servers reserved for the project.`}
+              reason={`A project with a server in ${offering.capacityPool ?? 'its pool'} reserved for it holds ${offering.shown} without an access grant. An access grant adds nothing more: it still serves only servers reserved for the project.`}
               testId="fleet-plugin-assignment-not-needed"
             />
           )}
@@ -181,14 +181,14 @@ export function AssignmentProfilesDialog({
         key={`${assignment?.name}/${assignment?.generation}`}
         open={!!assignment}
         onOpenChange={(open) => !open && close()}
-        title={`Profiles for ${assignment?.audienceText ?? ''}`}
+        title={`Hardware profiles for ${assignment?.audienceText ?? ''}`}
         description={assignment?.offeringLabel}
         schema={profilesSchema}
         defaultValues={{ mode: assignment?.profiles.mode ?? 'AllSupported' }}
         onSubmit={async (values) => {
           if (!assignment) return;
           await mutation.mutateAsync({ name: assignment.name, patch: profilesPatch(restriction(values.mode, values.profiles)) });
-          onDone?.(`Changed the profiles of ${assignment.shown}.`);
+          onDone?.(`Changed the hardware profiles of ${assignment.shown}.`);
         }}
         onError={keepOpen}
         loading={mutation.isPending}

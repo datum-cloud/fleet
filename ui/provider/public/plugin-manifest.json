@@ -23,12 +23,10 @@
         "icon": "server",
         "path": "",
         "items": [
-          { "id": "servers", "title": "Servers", "icon": "server", "path": "" },
-          { "id": "machines", "title": "Machines", "icon": "cpu", "path": "machines" },
           { "id": "inventory", "title": "Inventory", "icon": "boxes", "path": "inventory" },
-          { "id": "catalog", "title": "Catalog", "icon": "layers", "path": "catalog" },
-          { "id": "profiles", "title": "Profiles", "icon": "settings", "path": "profiles" },
-          { "id": "offerings", "title": "Offerings", "icon": "package", "path": "offerings" }
+          { "id": "servers", "title": "Servers", "icon": "server", "path": "" },
+          { "id": "offerings", "title": "Offerings", "icon": "package", "path": "offerings" },
+          { "id": "machines", "title": "Machines", "icon": "cpu", "path": "machines" }
         ]
       }
     },

@@ -168,7 +168,7 @@ export function useConsumerProjectMachines(project: string | undefined): UseQuer
 
 /**
  * The Machines of the projects that hold a reserved server with none bound,
- * for the Capacity tab's Create Machine: one consumer list and at most
+ * for the Servers page's Deliver a machine: one consumer list and at most
  * CONSUMER_READS project reads at once, every 30 seconds. A project that
  * is not an active consumer, or whose read fails, carries an error, so its
  * servers keep the action and its dialog says why it cannot run.
@@ -193,7 +193,7 @@ export async function fetchReservedProjectsMachines(projects: string[]): Promise
 /** The consumer Machines stay cached while the page is open, never collected between tabs. */
 export const CONSUMER_MACHINES_GC = Infinity;
 
-/** The provider's MachineAllocations, shared with the Capacity tab's query. */
+/** The provider's MachineAllocations, shared with the Servers page's query. */
 export function useMachineAllocations(enabled = true): UseQueryResult<AllocationRecord[], ApiError> {
   return useQuery({ queryKey: ALLOCATIONS_KEY, queryFn: allocationRecords, enabled, refetchInterval: ALLOCATIONS_REFETCH_MS, retry: false });
 }

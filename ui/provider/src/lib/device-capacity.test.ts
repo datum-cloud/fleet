@@ -19,7 +19,7 @@ const capacity = (patch: Partial<MachineCapacity> = {}): MachineCapacity => ({
   prepared: { state: 'True' }, healthy: { state: 'True' }, available: { state: 'True' }, ...patch,
 });
 
-describe('capacityUsage: the Capacity tab\'s words', () => {
+describe('capacityUsage: the Servers page\'s words', () => {
   it.each([
     ['available', capacity(), 'Available', 'success'],
     ['in use by an allocation hold', capacity({ available: { state: 'False', reason: 'Held', message: 'the holder is Allocation' } }), 'In use', 'muted'],
@@ -27,7 +27,7 @@ describe('capacityUsage: the Capacity tab\'s words', () => {
     ['releasing after its Machine', capacity({ machine: 'web-01', machinePhase: 'Releasing' }), 'Releasing', 'muted'],
     ['reserved', capacity({ reservedFor: 'example-project-bravo' }), 'Reserved', 'muted'],
     ['unhealthy wins over a reservation', capacity({ reservedFor: 'example-project-bravo', healthy: { state: 'False', reason: 'DiscoveryNotCurrent' } }), 'Unhealthy', 'danger'],
-    ['disabled', capacity({ allocationPolicy: 'Disabled' }), 'Disabled', 'muted'],
+    ['disabled', capacity({ allocationPolicy: 'Disabled' }), 'Not for sale', 'muted'],
     ['not ready', capacity({ prepared: { state: 'False', reason: 'NotCommissioned' } }), 'Not ready', 'warning'],
     ['unknown, never free', capacity({ available: { state: 'Unknown' } }), 'Unknown', 'warning'],
   ])('%s', (_, input, label, tone) => {
@@ -124,11 +124,11 @@ describe('deviceUsage on the preview fixtures', () => {
 });
 
 describe('filters, offerings and failures', () => {
-  it('offers the Capacity tab\'s states, in its order, between every server and not capacity', () => {
-    expect(USAGE_FILTERS.map(filter => filter.label)).toEqual(['All servers', ...CAPACITY_STATE_ORDER.map(key => CAPACITY_STATE_LABEL[key]), 'Not registered as capacity']);
+  it('offers the Servers page\'s states, in its order, between every server and not capacity', () => {
+    expect(USAGE_FILTERS.map(filter => filter.label)).toEqual(['All servers', ...CAPACITY_STATE_ORDER.map(key => CAPACITY_STATE_LABEL[key]), 'No sale record']);
   });
 
-  it('matches servers and the Capacity tab\'s states', () => {
+  it('matches servers and the Servers page\'s states', () => {
     const unhealthy = usageOf(usage(FIXTURE_NAMES.unhealthyServer));
     expect(matchesUsage(unhealthy, 'unhealthy')).toBe(true);
     expect(matchesUsage(unhealthy, 'servers')).toBe(true);
@@ -164,13 +164,13 @@ describe('list cells', () => {
   it('shows capacity as a badge, and unreadable capacity as a muted dash with the reason', () => {
     expect(capacityCell(usage(FIXTURE_NAMES.unhealthyServer))).toMatchObject({ text: 'Unhealthy', badge: 'danger', explain: { reason: expect.any(String) } });
     // The repeated badge is short; its popover says it in full.
-    expect(capacityCell(usage(FIXTURE_NAMES.registrableServer))).toMatchObject({ text: 'Not capacity', badge: 'muted', explain: { reason: 'Not registered as capacity, so it cannot be sold.', next: 'Register server' } });
+    expect(capacityCell(usage(FIXTURE_NAMES.registrableServer))).toMatchObject({ text: 'No sale record', badge: 'muted', explain: { reason: 'No sale record, so it cannot be sold.', next: 'Register server' } });
     // A next step is done on the Device's page: a capacity state's on its Hardware & management tab.
     const device = { namespace: 'default', name: FIXTURE_NAMES.unhealthyServer };
     expect(capacityCell(usage(FIXTURE_NAMES.unhealthyServer), device)?.explain?.nextOn).toEqual({ ...device, tab: 'hardware' });
     expect(capacityCell(usage(FIXTURE_NAMES.registrableServer), { namespace: 'default', name: FIXTURE_NAMES.registrableServer })?.explain?.nextOn).toEqual({ namespace: 'default', name: FIXTURE_NAMES.registrableServer });
-    expect(capacityCell({ kind: 'unreadable', denied: true, reason: 'Permission denied (403)' })).toEqual({ text: '—', muted: true, title: 'Capacity unreadable · Permission denied (403)' });
-    expect(capacityCell({ kind: 'pending' })).toEqual({ text: 'Checking', muted: true, title: 'Capacity is still loading.', pending: true });
+    expect(capacityCell({ kind: 'unreadable', denied: true, reason: 'Permission denied (403)' })).toEqual({ text: '—', muted: true, title: 'Sale state unreadable · Permission denied (403)' });
+    expect(capacityCell({ kind: 'pending' })).toEqual({ text: 'Checking', muted: true, title: 'Sale state is still loading.', pending: true });
     expect(capacityCell(undefined)).toBeUndefined();
   });
 

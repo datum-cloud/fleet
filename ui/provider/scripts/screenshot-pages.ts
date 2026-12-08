@@ -51,7 +51,7 @@ const record = (kind: string, name: string, extra = '') => `${INVENTORY}?kind=${
 
 export const PAGES: CapturePage[] = [
   { name: 'inventory-list', path: INVENTORY, ready: '[data-testid="fleet-plugin-inventory-list"] table' },
-  { name: 'catalog-list', path: '/plugins/metal-datumapis-com/catalog', ready: '[data-testid="fleet-plugin-catalog"] table' },
+  { name: 'hardware-models', path: '/plugins/metal-datumapis-com/inventory?kind=Manufacturer', ready: '[data-testid="fleet-plugin-inventory-list"] table' },
   { name: 'capacity-list', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', viewports: ['desktop-light', 'desktop-dark', 'phone', 'phone-dark'] },
   { name: 'capacity-pool', path: '/plugins/metal-datumapis-com?namespace=fleet-provider&pool=central-metal', ready: '[data-testid="fleet-plugin-capacity-filter"]', viewports: ['desktop-light'] },
   // The Reserve dialog: what a reservation does before a project is chosen, then in a pool no offering sells, where Reserve also adds the reserved-only offering.
@@ -82,8 +82,9 @@ export const PAGES: CapturePage[] = [
   { name: 'project-machines', path: '/customers/projects/example-project-alpha/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-project-machines"] [data-testid="fleet-plugin-machine-table"] table' },
   { name: 'project-machine-detail', path: '/customers/projects/example-project-alpha/plugins/metal-datumapis-com/default/web-01', ready: '[data-testid="fleet-plugin-machine-details"]' },
   { name: 'project-not-consumer', path: '/customers/projects/example-project-echo/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-project-not-consumer"]', viewports: ['desktop-light'] },
-  { name: 'profile-list', path: '/plugins/metal-datumapis-com/profiles', ready: '[data-testid="fleet-plugin-profile-table"] table' },
-  { name: 'offering-list', path: '/plugins/metal-datumapis-com/offerings', ready: '[data-testid="fleet-plugin-assignment-table"] table' },
+  { name: 'hardware-profiles', path: '/plugins/metal-datumapis-com/offerings?tab=profiles', ready: '[data-testid="fleet-plugin-profile-table"] table' },
+  { name: 'offering-list', path: '/plugins/metal-datumapis-com/offerings', ready: '[data-testid="fleet-plugin-offering-table"] table' },
+  { name: 'access-grants', path: '/plugins/metal-datumapis-com/offerings?tab=grants', ready: '[data-testid="fleet-plugin-assignment-table"] table', viewports: ['desktop-light', 'phone'] },
   // A reserved-only offering's marker, opened: what it means and who holds it through reservations.
   { name: 'offering-reserved-only', path: '/plugins/metal-datumapis-com/offerings', ready: '[data-testid="fleet-plugin-offering-reserved-only"]', click: '[data-testid="fleet-plugin-offering-reserved-only"]', viewports: ['desktop-light', 'phone'] },
   { name: 'rack-elevation', path: record('Rack', 'example-rack-a01'), ready: '.inventory-rack-layout' },

@@ -154,8 +154,8 @@ const PROVIDER = 'fleet-provider';
 /**
  * The provider's MachineAllocations, in its phases (Pending, Active,
  * Releasing, Released): one Active per running Machine, naming the capacity
- * in fixtures.ts that the Capacity tab shows in use, and one Releasing for
- * the deleted old-01, on the server the Capacity tab shows being wiped.
+ * in fixtures.ts that the Servers page shows in use, and one Releasing for
+ * the deleted old-01, on the server the Servers page shows being wiped.
  * The reserved-only ones show the take-back: Active for reserved-01, Active
  * with the take-back refused for reserved-02, Releasing while reserved-03's
  * server is taken back, and Released for reserved-04.

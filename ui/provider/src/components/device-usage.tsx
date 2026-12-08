@@ -36,7 +36,7 @@ function Reasoned({ text, reason, className }: { text: ReactNode; reason?: strin
 }
 
 /**
- * The Capacity tab's own state badge for capacity, whose next step opens this
+ * The Servers page's own state badge for capacity, whose next step opens this
  * page's Hardware & management tab; a server not registered as capacity gets
  * a badge of its own.
  */
@@ -57,7 +57,7 @@ function LocationFact({ capacity, server, onWritten }: { capacity: MachineCapaci
   return <Fact label="Location">
     {capacity.location
       ? <span>{capacity.location}</span>
-      : <Reasoned className="inventory-muted" text="None" reason="No Location: no Machine can be given this server" />}
+      : <Reasoned className="inventory-muted" text="None" reason="No location: no Machine can be given this server" />}
     {!capacity.deleting && <> <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" aria-label={`${verb} Location`} data-testid="fleet-plugin-device-location-edit" onClick={() => setOpen(true)}>{verb}</Button></>}
     <SetLocationDialog capacity={open ? { ...capacity, label: server } : undefined} onClose={() => setOpen(false)} onDone={onWritten} />
   </Fact>;
@@ -70,7 +70,7 @@ function CapacityFacts({ capacity, read, base, server }: { capacity: MachineCapa
   return <>
     <Fact label="Pool">{capacity.pool
       ? <Link to={capacityHref(base, capacity.pool)}>{capacity.pool}</Link>
-      : <Reasoned className="inventory-muted" text="—" reason="No capacity pool label: no offering can sell it" />}</Fact>
+      : <Reasoned className="inventory-muted" text="—" reason="No pool label: no offering can sell it" />}</Fact>
     <LocationFact capacity={capacity} server={server} onWritten={read.refetch} />
     {capacity.reservedFor && <Fact label="Reserved for">
       <Link to={projectHref(base, capacity.reservedFor)}>{label(capacity.reservedFor)}</Link>
@@ -103,15 +103,15 @@ export function DeviceUsage({ device, devices }: { device: Device; devices: Devi
   const projectLabel = useProjectLabels([own?.reservedFor, own?.machineProject]);
   const entry = deviceUsage(device, read, devices, { projectLabel });
   if (!entry) return null;
-  return <dl className="inventory-fact-strip inventory-usage" aria-label="Capacity" data-testid="fleet-plugin-device-usage">
-    {entry.kind === 'pending' && <Fact label="Capacity"><span className="inventory-muted" aria-busy="true">Checking…</span></Fact>}
-    {entry.kind === 'unreadable' && <Fact label="Capacity"><Reasoned className="inventory-muted" text="Unreadable" reason={entry.reason} /></Fact>}
+  return <dl className="inventory-fact-strip inventory-usage" aria-label="Sale" data-testid="fleet-plugin-device-usage">
+    {entry.kind === 'pending' && <Fact label="Sale"><span className="inventory-muted" aria-busy="true">Checking…</span></Fact>}
+    {entry.kind === 'unreadable' && <Fact label="Sale"><Reasoned className="inventory-muted" text="Unreadable" reason={entry.reason} /></Fact>}
     {entry.kind === 'capacity' && <>
-      <Fact label="Capacity"><UsageBadge usage={entry.usage} /></Fact>
+      <Fact label="Sale"><UsageBadge usage={entry.usage} /></Fact>
       <CapacityFacts capacity={entry.capacity} read={read} base={base} server={displayLabel(device)} />
     </>}
     {entry.kind === 'none' && <>
-      <Fact label="Capacity"><UsageBadge usage={entry.usage} /></Fact>
+      <Fact label="Sale"><UsageBadge usage={entry.usage} /></Fact>
       {entry.steps.length === 0
         ? <Fact label="Register" hidden><span className="inventory-usage-action"><CreateCapacityDialog initialDevice={{ namespace: device.metadata.namespace ?? INVENTORY_NAMESPACE, name: device.metadata.name }} onRegistered={read.refetch} /></span></Fact>
         : <Fact label="To register" hidden><ul className="inventory-usage-steps" aria-label="To register">

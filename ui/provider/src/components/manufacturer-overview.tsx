@@ -37,7 +37,7 @@ export function ManufacturerOverview({ manufacturer, inventory }: { manufacturer
   const devicesUnknown = deleting || !!issue('DeviceType') || !!issue('Device');
   const serials = devices.some(({ device }) => device.spec.identity.serial);
   const tags = devices.some(({ device }) => device.spec.assetTag);
-  const deletingNote = 'Manufacturer is deleting; catalog relationships are unknown';
+  const deletingNote = 'Manufacturer is deleting; hardware model relationships are unknown';
   const unresolvedNote = 'Some device type references are missing or deleting; those devices are not attributed';
   const tabs: RecordTab[] = [
     {

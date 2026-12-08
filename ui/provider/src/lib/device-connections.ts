@@ -21,7 +21,7 @@ export const linkStateWords: Record<LinkState, string> = {
   none: 'No cable recorded',
   conflict: 'Records disagree',
   unavailable: 'Peer unavailable',
-  catalog: 'Catalog only',
+  catalog: 'Device type only',
 };
 
 // Each state has a symbol as well as words and a line style, so colour is
@@ -343,7 +343,7 @@ export function deviceConnections(device: Device, inventory: Inventory): DeviceC
     const template = templates.find(item => item.id === termination.mine.componentID);
     const reason = component
       ? `The Cable names position ${termination.mine.position}; this Device records ${positionsOf(component)} for "${component.id}".`
-      : `The Cable names component "${termination.mine.componentID}", which this Device does not record${template ? ' (it appears only in the catalog)' : ''}.`;
+      : `The Cable names component "${termination.mine.componentID}", which this Device does not record${template ? ' (it appears only on its device type)' : ''}.`;
     links.push(linkFor({ group: component ? groupOf[component.type] : 'unrecorded', componentID: termination.mine.componentID, component, template, position: termination.mine.position, positions: positionsOf(component), ...facesOf(termination.mine.componentID) }, termination, 1, [reason], index));
   });
 

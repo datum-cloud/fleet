@@ -114,7 +114,7 @@ describe('manufacturer detail', () => {
     const tabs = within(screen.getByRole('tablist', { name: 'Manufacturer details' }));
     for (const name of ['Device types', 'Devices']) expect(tabs.getByRole('tab', { name: new RegExp(`^${name} \\? · Manufacturer is deleting`) })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Physical server', hidden: true })).not.toBeInTheDocument();
-    expect(screen.queryByText(/catalog relationships are unavailable, not empty/)).toBeNull();
+    expect(screen.queryByText(/hardware model relationships are unavailable, not empty/)).toBeNull();
   });
 
   it('redacts a denied manufacturer and its dependent catalog entirely', () => {
@@ -190,7 +190,7 @@ describe('manufacturer detail', () => {
     expect(screen.getByRole('heading', { name: 'vendor-key' })).toBeInTheDocument();
     expect(screen.getAllByRole('link', { name: 'model-key', hidden: true })).toHaveLength(2);
     render(<InventoryHardwareFields kind="Device" values={{ name: '', namespace: 'default', displayName: '', height: '', facility: '' }} onChange={() => {}} namespace="default" claims={[]} devices={[]} feeds={[]} locations={[]} catalog={[manufacturer, model]} />);
-    expect(selectOptions(screen.getByLabelText('Catalog model')).map(option => option.text)).toContain('vendor-key · model-key');
+    expect(selectOptions(screen.getByLabelText('Hardware model')).map(option => option.text)).toContain('vendor-key · model-key');
   });
 
   it('preserves filters and history and adds no network reads or visible-focus effects', () => {
@@ -220,7 +220,7 @@ describe('manufacturer detail', () => {
     const secondModel = { ...model, metadata: { ...model.metadata, name: 'other-model', uid: 'other-model-uid' } };
     const otherVendorModel = { ...model, metadata: { ...model.metadata, name: 'third-model', uid: 'third-model-uid' }, spec: { ...model.spec, manufacturerRef: { name: 'other-vendor' } } };
     render(<InventoryHardwareFields kind="Device" values={{ name: '', namespace: 'default', displayName: '', height: '', facility: '' }} onChange={() => {}} namespace="default" claims={[]} devices={[]} feeds={[]} locations={[]} catalog={[manufacturer, secondManufacturer, model, secondModel, otherVendorModel]} />);
-    const choices = selectOptions(screen.getByLabelText('Catalog model')).map(option => option.text);
+    const choices = selectOptions(screen.getByLabelText('Hardware model')).map(option => option.text);
     expect(choices).toContain('Acme hardware (vendor-key) · Compute model (model-key)');
     expect(choices).toContain('Acme hardware (vendor-key) · Compute model (other-model)');
     expect(choices).toContain('Acme hardware (other-vendor) · Compute model');

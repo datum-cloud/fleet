@@ -8,7 +8,7 @@ export interface EquipmentPlacement {
   kind: 'Device' | 'DeviceClaim';
   record: Device | DeviceClaim;
   placement: Placement;
-  basis: 'Reported placement' | 'Claim-derived fallback';
+  basis: 'Reported placement' | 'Planned-slot fallback';
   devices: Device[];
   claim?: DeviceClaim;
   multipleRegistrations?: boolean;
@@ -23,7 +23,7 @@ export function devicePlacement(device: Device, inventory: Inventory): Equipment
   const slot = !inventory.issues?.DeviceClaim ? inventory.slots.find(candidate => candidate.key === slotKey(device.metadata.namespace, device.spec.claimRef.name)) : undefined;
   if (device.spec.reportedPlacement) return { key: `Device/${slotKey(device.metadata.namespace, device.metadata.name)}`, kind: 'Device', record: device, placement: reportedPlacement(device.spec.reportedPlacement), basis: 'Reported placement', devices: [device], claim: slot?.claim, multipleRegistrations: !!slot && slot.devices.length > 1 };
   if (!slot) return undefined;
-  return { key: `DeviceClaim/${slot.key}`, kind: 'DeviceClaim', record: slot.claim, placement: slot.claim.spec.placement, basis: 'Claim-derived fallback', devices: slot.devices.filter(candidate => !candidate.spec.reportedPlacement), claim: slot.claim, multipleRegistrations: slot.devices.length > 1 };
+  return { key: `DeviceClaim/${slot.key}`, kind: 'DeviceClaim', record: slot.claim, placement: slot.claim.spec.placement, basis: 'Planned-slot fallback', devices: slot.devices.filter(candidate => !candidate.spec.reportedPlacement), claim: slot.claim, multipleRegistrations: slot.devices.length > 1 };
 }
 
 export function equipmentPlacements(inventory: Inventory): EquipmentPlacement[] {
@@ -34,7 +34,7 @@ export function equipmentPlacements(inventory: Inventory): EquipmentPlacement[] 
   }
   if (!inventory.issues?.DeviceClaim) for (const slot of inventory.slots) {
     if (slot.devices.length && !inventory.issues?.Device) continue;
-    entries.set(`DeviceClaim/${slot.key}`, { key: `DeviceClaim/${slot.key}`, kind: 'DeviceClaim', record: slot.claim, placement: slot.claim.spec.placement, basis: 'Claim-derived fallback', devices: [], claim: slot.claim });
+    entries.set(`DeviceClaim/${slot.key}`, { key: `DeviceClaim/${slot.key}`, kind: 'DeviceClaim', record: slot.claim, placement: slot.claim.spec.placement, basis: 'Planned-slot fallback', devices: [], claim: slot.claim });
   }
   return [...entries.values()];
 }
@@ -50,7 +50,7 @@ export function reportedPlacementLabel(entry: EquipmentPlacement, inventory: Inv
   const { placement, record } = entry;
   const facilityName = placementFacility(placement, record.metadata.namespace, inventory);
   const display = (kind: 'Facility' | 'Rack', name?: string) => inventory.issues?.[kind] ? `${kind} unavailable` : inventory.physical.find(item => item.kind === kind && item.metadata.namespace === record.metadata.namespace && item.metadata.name === name)?.spec.displayName || name;
-  return [entry.basis, display('Facility', facilityName), display('Rack', placement.rackRef?.name), placement.mount ? `Mount: ${placement.mount}` : placement.position === undefined ? 'Position not recorded' : `U${placement.position}`, placement.height === undefined ? 'Height unknown' : `${placement.height}U`, placement.face ?? 'Face unknown', depthLabel(equipmentDepth(entry, inventory)), entry.multipleRegistrations ? 'multiple registrations · active device unknown' : undefined].filter(Boolean).join(' · ');
+  return [entry.basis, display('Facility', facilityName), display('Rack', placement.rackRef?.name), placement.mount ? `Mount: ${placement.mount}` : placement.position === undefined ? 'Position not recorded' : `U${placement.position}`, placement.height === undefined ? 'Height unknown' : `${placement.height}U`, placement.face ?? 'Face unknown', depthLabel(equipmentDepth(entry, inventory)), entry.multipleRegistrations ? 'multiple devices recorded · active device unknown' : undefined].filter(Boolean).join(' · ');
 }
 
 export function equipmentGeometry(entry: EquipmentPlacement, rack: PhysicalRecord) {

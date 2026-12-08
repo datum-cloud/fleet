@@ -44,7 +44,7 @@ function change(label: string, value: string) { setField(screen.getByLabelText(l
 function fill(kind: ManagedKind) {
   change('Record name', 'synthetic-record'); change('Display name', 'Synthetic record');
   if (kind === 'Rack') change('Facility', facilities[0].metadata.name);
-  if (kind === 'Device') { change('Installation plan', 'plan-uid'); change('Model', 'Synthetic model'); change('Serial number', 'SYNTHETIC'); }
+  if (kind === 'Device') { change('Planned slot', 'plan-uid'); change('Model', 'Synthetic model'); change('Serial number', 'SYNTHETIC'); }
   if (kind === 'DeviceClaim') { change('Expected model', 'Synthetic model'); change('Location', 'facility-uid'); }
   if (kind === 'Cable') {
     change('Cable medium', 'Power');
@@ -65,7 +65,7 @@ it.each(['Facility', 'Rack', 'Device', 'Cable', 'DeviceClaim'] as const)('valida
   expect(screen.getByLabelText('Record name')).toHaveFocus();
   fill(kind);
   fireEvent.click(screen.getByRole('button', { name: 'Create record' }));
-  await screen.findByText(`${kind === 'DeviceClaim' ? 'Installation plan' : kind} created.`);
+  await screen.findByText(`${kind === 'DeviceClaim' ? 'Planned slot' : kind} created.`);
   expect(create).toHaveBeenCalledTimes(1);
   expect(create.mock.calls[0][1]).toMatchObject({ namespace: 'default', name: 'synthetic-record' });
   expect(screen.queryByLabelText('Display name')).not.toBeInTheDocument();
@@ -77,7 +77,7 @@ it.each(['Device', 'Cable', 'DeviceClaim'] as const)('starts %s task authority a
   fill(kind);
   expect(screen.getByRole('button', { name: 'Create record' })).toBeEnabled();
   fireEvent.click(screen.getByRole('button', { name: 'Create record' }));
-  await screen.findByText(`${kind === 'DeviceClaim' ? 'Installation plan' : kind} created.`);
+  await screen.findByText(`${kind === 'DeviceClaim' ? 'Planned slot' : kind} created.`);
   expect(create).toHaveBeenCalledTimes(1);
 });
 

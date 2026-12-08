@@ -15,13 +15,13 @@ export interface HeldServer {
   server: ServerRef;
   /** Reserved for the project, which cannot use it: what would let it, or why nothing would. */
   fix?: ReturnType<typeof reservationFix>;
-  /** The Capacity tab's state. */
+  /** The Servers page's state. */
   state?: CapacityStateView;
   /** The Machine an allocation binds to the server. */
   machine?: { namespace: string; name: string };
-  /** Reserved and usable with no Machine bound or waiting: what Create Machine makes. */
+  /** Reserved and usable with no Machine bound or waiting: what Deliver a machine makes. */
   create?: MachineTarget;
-  /** The Machine to create once Make usable has written the offering. */
+  /** The Machine to create once Open to project has written the offering. */
   afterFix?: MachineTarget;
 }
 

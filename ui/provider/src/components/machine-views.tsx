@@ -47,7 +47,7 @@ function When({ iso }: { iso?: string }) {
   return <Tooltip message={iso}><span>{shortAge(iso)} ago</span></Tooltip>;
 }
 
-/** The capacity a server stands for, linked to its pool on the Capacity tab. */
+/** The capacity a server stands for, linked to its pool on the Servers page. */
 function CapacityLink({ capacity, name, base }: { capacity?: MachineCapacity; name: string; base: string }) {
   if (!capacity) return <span>{name}</span>;
   return (
@@ -86,7 +86,7 @@ const PROFILE_PENDING = new Set(['MachineProfilePending', 'SourceMachineProfileP
 /** A condition's reason in plain words, agreeing with the Machine's state. */
 export function conditionWords(c: { reason?: string; message?: string }, state?: Pick<MachineState, 'kind' | 'reason'>): { label: string; reason: string } {
   const reason = c.reason ?? '';
-  if (state?.kind === 'ProfileMissing' && PROFILE_PENDING.has(reason)) return { label: 'Profile not found', reason: state.reason };
+  if (state?.kind === 'ProfileMissing' && PROFILE_PENDING.has(reason)) return { label: 'Hardware profile not found', reason: state.reason };
   return MACHINE_REASON[reason] ?? { label: reasonWords(reason), reason: c.message || reasonWords(reason) };
 }
 
@@ -194,7 +194,7 @@ export function MachineDetail({ view, project, namespace, name }: { view: Machin
       {server.dialogs}
       <dl className="fleet-machines-facts" aria-label="Machine">
         {!scoped && <Fact label="Project"><ProjectLink project={project} label={label} base={base} /></Fact>}
-        <Fact label="Profile">{row.profile}</Fact>
+        <Fact label="Hardware profile">{row.profile}</Fact>
         <Fact label="Server">{row.server ? <ServerLink server={row.server} base={base} /> : '—'}</Fact>
         {allocation && <Fact label="Pool"><CapacityLink capacity={state.capacity} name={allocation.spec.machineCapacityRef.name} base={base} /></Fact>}
         <Power row={row} />
@@ -224,7 +224,7 @@ function ProjectMachineTable({ view, project }: { view: MachinesView; project: s
     ({ server, fix, create, afterFix }: HeldServer) =>
       create ? (
         <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link fleet-create-machine" data-testid="fleet-plugin-create-machine" onClick={() => { clear(); startCreate(create); }}>
-          Create Machine
+          Deliver a machine
         </Button>
       ) : fix && server.capacity ? (
         <MakeUsable fix={fix} project={label} capacity={server.capacity} onDone={show} onUsable={afterFix && (() => startCreate(afterFix, true))} />
@@ -282,7 +282,7 @@ export function ProjectView({ view, project }: { view: MachinesView; project: st
             </Link>
           </Tooltip>
           {!read && view.projects.length > 0 && (
-            <Tooltip message="No active Bare Metal ServiceConsumer for this project"><span className="fleet-state" data-attention="unavailable">Bare Metal not enabled</span></Tooltip>
+            <Tooltip message="No active Bare Metal ServiceConsumer for this project"><span className="fleet-state" data-attention="unavailable">Machines not enabled</span></Tooltip>
           )}
         </div>
       </div>}

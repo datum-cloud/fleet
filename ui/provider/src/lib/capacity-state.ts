@@ -98,12 +98,12 @@ export interface CapacityStateView {
 /** The badge text of each state, as filters and summaries name them. */
 export const CAPACITY_STATE_LABEL: Record<CapacityStateKey, string> = {
   available: 'Available',
-  'no-location': 'No Location',
+  'no-location': 'Needs location',
   reserved: 'Reserved',
   'in-use': 'In use',
   releasing: 'Releasing',
   busy: 'Busy',
-  disabled: 'Disabled',
+  disabled: 'Not for sale',
   retired: 'Retired',
   'not-ready': 'Not ready',
   unhealthy: 'Unhealthy',
@@ -133,23 +133,23 @@ type Finding = Omit<CapacityStateView, 'raw' | 'tone' | 'label'> & { tone?: Capa
 const PREPARED: Record<string, Finding> = {
   DeviceUnidentified: { key: 'not-ready', reason: 'The server has no serial number or system UUID on record.', next: 'Record its serial number and system UUID' },
   DeviceReplaced: { key: 'not-ready', tone: 'fault', reason: 'Its Device was replaced after the server was registered.', next: 'Register the new Device' },
-  NotCommissioned: { key: 'not-ready', reason: 'The server has not passed commissioning.', next: 'Commission the server' },
-  CommissioningFailed: { key: 'unhealthy', reason: 'The last commissioning failed.', next: 'Check the commissioning result, then commission again' },
-  NoCurrentPlan: { key: 'not-ready', reason: 'No approved commissioning plan applies to the server.', next: 'Approve a commissioning plan for it' },
-  PlanAmbiguous: { key: 'not-ready', reason: 'More than one commissioning plan applies to the server.', next: 'Leave one plan that applies' },
-  PlanChanged: { key: 'not-ready', reason: 'Its commissioning plan changed since it was last commissioned.', next: 'Commission the server again' },
+  NotCommissioned: { key: 'not-ready', reason: 'The server has not been qualified.', next: 'Qualify the server' },
+  CommissioningFailed: { key: 'unhealthy', reason: 'The last qualification failed.', next: 'Check the qualification result, then qualify again' },
+  NoCurrentPlan: { key: 'not-ready', reason: 'No approved qualification plan applies to the server.', next: 'Approve a qualification plan for it' },
+  PlanAmbiguous: { key: 'not-ready', reason: 'More than one qualification plan applies to the server.', next: 'Leave one plan that applies' },
+  PlanChanged: { key: 'not-ready', reason: 'Its qualification plan changed since it was last qualified.', next: 'Qualify the server again' },
 };
 
 // Healthy=False reasons. NotPrepared repeats Prepared, which explains it.
 const HEALTHY: Record<string, Finding> = {
   DiscoveryNotCurrent: { key: 'unhealthy', reason: 'Fleet has no current hardware read from its management controller.', next: 'Retry discovery' },
-  IdentityChanged: { key: 'unhealthy', reason: 'Its serial number, system UUID or management key no longer matches what commissioning recorded.', next: 'Check the hardware, then commission again' },
+  IdentityChanged: { key: 'unhealthy', reason: 'Its serial number, system UUID or management key no longer matches what qualification recorded.', next: 'Check the hardware, then qualify again' },
 };
 
 // Available=False and Unknown reasons other than Held and NotHealthy.
 const AVAILABLE: Record<string, Finding> = {
   CustodyMissing: { key: 'not-ready', reason: 'Fleet holds no custody record for the server yet.' },
-  AllocationDisabled: { key: 'disabled', reason: 'Allocation is turned off for this server.', next: 'Enable allocation' },
+  AllocationDisabled: { key: 'disabled', reason: 'The server is not for sale.', next: 'Put up for sale' },
   DeviceNotActive: { key: 'retired', label: 'Not active', reason: 'Its Device is being decommissioned or is retired.' },
   IdentityConflict: { key: 'not-ready', label: 'Duplicate', tone: 'fault', reason: 'Another Device shares its serial number, system UUID or host reference.', next: 'Resolve the duplicate Device' },
   CleaningPolicyUnresolved: { key: 'not-ready', reason: 'Its cleaning policy does not exist.', next: 'Set a cleaning policy that exists' },

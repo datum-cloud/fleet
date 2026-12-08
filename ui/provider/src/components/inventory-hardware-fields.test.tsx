@@ -37,7 +37,7 @@ it('registers hardware through the real form without changing claim identity', a
   const addComponent = screen.getByRole('button', { name: 'Add component' });
   expect(addComponent).toHaveClass(...cn(buttonVariants({ type: 'secondary', theme: 'outline', size: 'small' })).split(' '));
   expect(addComponent).toHaveAttribute('type', 'button');
-  chooseValue(screen.getByLabelText('Installation plan'), 'plan-uid');
+  chooseValue(screen.getByLabelText('Planned slot'), 'plan-uid');
   fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'Recorded model' } });
   fireEvent.change(screen.getByLabelText('Serial number'), { target: { value: 'SYNTHETIC-NEW' } });
   fireEvent.click(screen.getByRole('button', { name: 'Add component' }));

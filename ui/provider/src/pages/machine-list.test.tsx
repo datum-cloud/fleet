@@ -199,7 +199,7 @@ describe('MachineList', () => {
     expect(within(web).getByRole('link', { name: 'Example Org / Alpha' })).toHaveAttribute('href', `${MACHINES}?project=example-project-alpha`);
     // The server has its own column, so the state does not repeat it.
     await waitFor(() => expect(within(web).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^Running$/));
-    // The server is named by its Device and links to it, as on the Capacity tab.
+    // The server is named by its Device and links to it, as on the Servers page.
     await waitFor(() => expect(within(web).getByRole('link', { name: 'Compute a01-01' })).toHaveAttribute('href', `${BASE}/inventory?kind=Device&record=example-srv-a01-01&namespace=default`));
     // Offering and profile are plumbing: neither is a column, nor in the row's text.
     expect(web).not.toHaveTextContent('Example DC1 metal');
@@ -215,8 +215,8 @@ describe('MachineList', () => {
     expect(popover.querySelector('details')).not.toHaveAttribute('open');
 
     expect(within(machineRow(table, 'batch-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Waiting for a server · no servers in pool');
-    expect(within(machineRow(table, 'db-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('No offering assigned to this project');
-    expect(within(machineRow(table, 'cache-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Profile not found');
+    expect(within(machineRow(table, 'db-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('No access grant for this project');
+    expect(within(machineRow(table, 'cache-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Hardware profile not found');
     expect(within(machineRow(table, 'render-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Offering suspended');
     expect(within(machineRow(table, 'old-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Release not confirmed');
 
@@ -335,23 +335,23 @@ describe('Machine detail', () => {
   it('links to Offerings for a project without a grant', async () => {
     renderPage(`${MACHINES}?project=example-project-bravo&namespace=default&machine=db-01`);
     const detail = await screen.findByTestId('fleet-plugin-machine-detail');
-    await waitFor(() => expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveTextContent('Assign GPU metal'));
+    await waitFor(() => expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveTextContent('Grant GPU metal'));
     expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveAttribute('href', `${BASE}/offerings?offering=gpu-metal`);
   });
 
   it('tells a profile that does not exist apart, and links to Profiles', async () => {
     renderPage(`${MACHINES}?project=example-project-bravo&namespace=default&machine=cache-01`);
     const detail = await screen.findByTestId('fleet-plugin-machine-detail');
-    await waitFor(() => expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveTextContent('Open Profiles'));
-    expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveAttribute('href', `${BASE}/profiles`);
+    await waitFor(() => expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveTextContent('Open Hardware profiles'));
+    expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveAttribute('href', `${BASE}/offerings?tab=profiles`);
     // The conditions agree with the state: the profile is not found, never "not published yet".
-    expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^Profile not found$/);
+    expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^Hardware profile not found$/);
     const conditions = within(detail).getByTestId('fleet-plugin-machine-conditions');
-    const [reason] = within(conditions).getAllByRole('button', { name: /^Profile not found: / });
+    const [reason] = within(conditions).getAllByRole('button', { name: /^Hardware profile not found: / });
     expect(detail).not.toHaveTextContent('not published yet');
     fireEvent.click(reason);
     // The raw type and reason are only in Details.
-    expect(await screen.findByRole('dialog', { name: 'Profile not found' })).toHaveTextContent(/^No MachineProfile is named memory-heavy-48c-512g\.Details(RequestResolved False · ProfileNotFound|Bound False · MachineProfilePending)/);
+    expect(await screen.findByRole('dialog', { name: 'Hardware profile not found' })).toHaveTextContent(/^No MachineProfile is named memory-heavy-48c-512g\.Details(RequestResolved False · ProfileNotFound|Bound False · MachineProfilePending)/);
   });
 
   it('reads a deleted Machine whose release is unproven as release not confirmed', async () => {
@@ -385,7 +385,7 @@ describe('Machine detail', () => {
     expect(within(machineRow(table, 'reserved-03')).getByTestId('fleet-plugin-machine-state')).toHaveAccessibleName(/^Taken back: The provider is taking this Machine's server back/);
     expect(selectOptions(screen.getByRole('combobox', { name: 'State' })).map((o) => o.text)).toContain('Taken back');
     unmount();
-    // The project's table: no Create Machine or Make usable beside it.
+    // The project's table: no Deliver a machine or Open to project beside it.
     const project = renderPage(`${MACHINES}?project=example-project-charlie`);
     const view = await screen.findByTestId('fleet-plugin-project-view');
     const projectTable = await within(view).findByTestId('fleet-plugin-machine-taken-back-table');
@@ -524,7 +524,7 @@ describe('Project view', () => {
     expect(within(machineRow(table, 'old-01')).getByText('central1-baremetal-08')).toBeInTheDocument();
     // A Machine with no server has the server side empty.
     expect(within(machineRow(table, 'batch-01')).getAllByRole('cell')[2]).toHaveTextContent(/^—$/);
-    // A server with no Machine shows its state in the Capacity tab's words.
+    // A server with no Machine shows its state in the Servers page's words.
     const edge = within(table).getByText('edge1-baremetal-02').closest('tr')!;
     expect(within(edge).getByTestId('fleet-plugin-capacity-state')).toHaveAttribute('aria-label', 'Reserved: Only Example Org / Alpha can use this server.');
     expect(within(edge).queryByTestId('fleet-plugin-machine-link')).toBeNull();

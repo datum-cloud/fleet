@@ -476,7 +476,7 @@ export function PortFaceplate({ faces: laid, names, namespace, href, cablesDenie
             <p className="inventory-port-hidden">
               {face.clusters.filter(hidden).map(cluster => (
                 <Button key={cluster.group} type="secondary" theme="link" size="link" htmlType="button" aria-expanded={false} onClick={() => setExpanded(value => new Set(value).add(cluster.group))}>
-                  Show {cluster.title} · {portsWord(cluster.tiles.length)}, catalog only
+                  Show {cluster.title} · {portsWord(cluster.tiles.length)}, device type only
                 </Button>
               ))}
             </p>

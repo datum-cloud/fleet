@@ -24,7 +24,7 @@ export function inventoryHref(kind: string, namespace?: string, name?: string) {
 }
 
 export function rackGeometry(slot: InventorySlot, rack: PhysicalRecord) {
-  return equipmentGeometry({ ...slot, kind: 'DeviceClaim', record: slot.claim, placement: slot.claim.spec.placement, basis: 'Claim-derived fallback' }, rack);
+  return equipmentGeometry({ ...slot, kind: 'DeviceClaim', record: slot.claim, placement: slot.claim.spec.placement, basis: 'Planned-slot fallback' }, rack);
 }
 
 /**
@@ -98,7 +98,7 @@ export function RackOverview({ rack, inventory, selection, toolbar }: { rack: Ph
     <aside className="inventory-elevation">
       <div className="inventory-list-heading"><Title as="h3" level={5}>Rack elevation</Title><span>{height ? `${height}U` : 'Height unknown'}</span></div>
       <div className="inventory-elevation-toolbar"><ButtonGroup className="inventory-face-switch" aria-label="Rack faces">{(['both', 'front', 'rear'] as const).map(value => <Button type={face === value ? 'primary' : 'secondary'} theme={face === value ? 'light' : 'outline'} size="small" key={value} htmlType="button" aria-pressed={face === value} onClick={() => setFace(value)}>{value === 'both' ? 'Front + rear' : value === 'front' ? 'Front' : 'Rear'}</Button>)}</ButtonGroup>{toolbar}</div>
-      {denied ? <p>Installation details unavailable. Rack positions cannot be shown.</p> : !height ? <p>Rack height is not recorded. Equipment remains listed without invented slots.</p> : <div className="inventory-rack-faces">{(['front', 'rear'] as const).filter(value => face === 'both' || face === value).map(side => <RackFace key={side} occupants={occupants} height={height} side={side} selection={selection} inventory={inventory} unit={UNIT_PX} />)}</div>}
+      {denied ? <p>Installation details unavailable. Rack positions cannot be shown.</p> : !height ? <p>Rack height is not recorded. Devices remain listed without invented slots.</p> : <div className="inventory-rack-faces">{(['front', 'rear'] as const).filter(value => face === 'both' || face === value).map(side => <RackFace key={side} occupants={occupants} height={height} side={side} selection={selection} inventory={inventory} unit={UNIT_PX} />)}</div>}
     </aside>
   </section>;
 }
@@ -127,7 +127,7 @@ function RackPower({ rack, inventory }: { rack: PhysicalRecord; inventory: Inven
 export function RacksTable({ racks, inventory, label = 'Racks' }: { racks: PhysicalRecord[]; inventory: Inventory; label?: string }) {
   const incomplete = !!inventory.issues?.DeviceClaim || !!inventory.issues?.Device;
   return <div className="inventory-scroll"><Table aria-label={label} className="inventory-dense-table">
-    <TableHeader><TableRow><TableHead>Rack</TableHead><TableHead>Height</TableHead><TableHead>Equipment</TableHead><TableHead>Power</TableHead></TableRow></TableHeader>
+    <TableHeader><TableRow><TableHead>Rack</TableHead><TableHead>Height</TableHead><TableHead>Devices</TableHead><TableHead>Power</TableHead></TableRow></TableHeader>
     <TableBody>{racks.map(rack => {
       const slots = rackPlacements(rack, inventory);
       const { attention, note } = rackAttention(rack, slots, inventory);
@@ -155,7 +155,7 @@ export function facilityRackCount(facility: PhysicalRecord, inventory: Inventory
 /** Equipment recorded at the facility without a rack, in the rack equipment table's columns. */
 export function FacilityUnrackedEquipment({ facility, inventory }: { facility: PhysicalRecord; inventory: Inventory }) {
   const slots = facilityOnly(facility, inventory);
-  return slots.length ? <EquipmentTable slots={slots} inventory={inventory} label="Equipment without a rack" plan /> : inventory.issues?.DeviceClaim || inventory.issues?.Device ? <p>Equipment details unavailable.</p> : <p className="inventory-muted">No equipment recorded without a rack.</p>;
+  return slots.length ? <EquipmentTable slots={slots} inventory={inventory} label="Devices without a rack" plan /> : inventory.issues?.DeviceClaim || inventory.issues?.Device ? <p>Device details unavailable.</p> : <p className="inventory-muted">No devices recorded without a rack.</p>;
 }
 
 /** Facility-only equipment count, for the tab label. */
@@ -166,7 +166,7 @@ export function unrackedCount(facility: PhysicalRecord, inventory: Inventory) {
 /** Where a device is, as "Rack · U12": the rack and units, the mount, or the facility when it has no rack. */
 function locationOf(device: Device, inventory: Inventory, withFacility: boolean): { text: ReactNode; sort: string; note?: string } {
   const entry = devicePlacement(device, inventory);
-  if (!entry) return { text: '?', sort: '~', note: inventory.issues?.DeviceClaim ? 'Installation plans unavailable; location unknown' : 'Location unknown: no reported placement or installation plan' };
+  if (!entry) return { text: '?', sort: '~', note: inventory.issues?.DeviceClaim ? 'Planned slots unavailable; location unknown' : 'Location unknown: no reported placement or planned slot' };
   const { placement } = entry;
   const namespace = device.metadata.namespace;
   const named = (kind: 'Facility' | 'Rack', name: string) => {
@@ -181,7 +181,7 @@ function locationOf(device: Device, inventory: Inventory, withFacility: boolean)
   const height = placement.height ?? 1;
   const units = placement.mount ? `Mount: ${placement.mount}` : placement.position !== undefined ? `U${placement.position}${height > 1 ? `–U${placement.position + height - 1}` : ''}` : placement.rackRef ? 'U?' : undefined;
   const notes = [
-    entry.basis === 'Claim-derived fallback' ? "Planned: no placement report; this is the installation plan's location" : undefined,
+    entry.basis === 'Planned-slot fallback' ? "Planned: no placement report; this is the planned slot's location" : undefined,
     placement.rackRef && placement.position === undefined && !placement.mount ? 'Position in the rack not recorded' : undefined,
   ].filter(Boolean);
   return {

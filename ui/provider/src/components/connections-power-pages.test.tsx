@@ -101,7 +101,7 @@ describe('Cable page', () => {
   });
 });
 
-describe('Installation plan page', () => {
+describe('Planned slot page', () => {
   const PLAN = record('DeviceClaim', 'example-srv-a01-01-install');
 
   it('states each fact once: no lifecycle badge, no registration count, no empty connections tab', () => {
@@ -114,10 +114,10 @@ describe('Installation plan page', () => {
     expect(screen.queryByText('No cable references recorded.')).toBeNull();
   });
 
-  it('names the directory once, in the back link, as Installation plans', () => {
+  it('names the directory once, in the back link, as Planned slots', () => {
     show(PLAN);
     const back = document.querySelector('.inventory-back-link')!;
-    expect(back).toHaveTextContent(/^Installation plans$/);
+    expect(back).toHaveTextContent(/^Planned slots$/);
     expect(document.querySelector('nav[aria-label="breadcrumb"]')).toBeNull();
     expect(document.body).not.toHaveTextContent(/Claims & registrations/);
   });

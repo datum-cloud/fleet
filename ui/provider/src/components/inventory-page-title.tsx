@@ -1,18 +1,14 @@
 import { ArrowLeft } from 'lucide-react';
 import { Link, useLocation } from 'react-router';
 import { useEffect, useRef, type ComponentType, type ReactNode } from 'react';
-import { isCatalogKind } from './inventory-groups';
 
 /**
- * The list page for a record kind: Manufacturers and Device types live on the
- * Catalog page, everything else on Inventory. Without a kind, the page the
- * pathname is already on.
+ * The Inventory list page under the plugin's mount path. Every record kind,
+ * Hardware models included, lists there; the old Catalog path redirects to it.
  */
-export function inventoryDirectoryPath(pathname: string, kind?: string) {
-  const match = pathname.match(/^(\/plugins\/[^/]+)\/(inventory|catalog)(?:\/|$)/);
-  const plugin = match?.[1] ?? '';
-  const page = kind !== undefined ? (isCatalogKind(kind) ? 'catalog' : 'inventory') : (match?.[2] ?? (/^\/catalog(?:\/|$)/.test(pathname) ? 'catalog' : 'inventory'));
-  return `${plugin}/${page}`;
+export function inventoryDirectoryPath(pathname: string) {
+  const plugin = pathname.match(/^(\/plugins\/[^/]+)(?:\/|$)/)?.[1] ?? '';
+  return `${plugin}/inventory`;
 }
 
 export function inventoryReturnSearch(search: string, kind: string) {
@@ -31,7 +27,7 @@ export function inventoryReturnSearch(search: string, kind: string) {
 // breadcrumb: the host rail and the back link say where the reader is.
 export function InventoryPageTitle({ title, description, actions, directory, category, focusTitle = false }: { title: string; description?: ReactNode; actions?: ReactNode; directory?: string; category?: { kind: string; title: string; icon?: ComponentType<{ size?: number; 'aria-hidden'?: boolean | 'true' }> }; focusTitle?: boolean }) {
   const { pathname } = useLocation();
-  const base = inventoryDirectoryPath(pathname, category?.kind);
+  const base = inventoryDirectoryPath(pathname);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { if (focusTitle) heading.current?.focus(); }, [title, focusTitle]);
   const Icon = category?.icon;

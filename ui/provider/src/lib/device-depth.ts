@@ -46,5 +46,5 @@ export function equipmentDepth(entry: EquipmentPlacement, inventory: Inventory):
 export function depthLabel(depth: Depth): string {
   if (depth.source === 'unknown') return 'Depth unknown';
   const word = depth.full ? 'Full depth' : 'Half depth';
-  return depth.source === 'reported' ? `${word} (reported)` : depth.source === 'device' ? `${word} (recorded on Device)` : `${word} (catalog)`;
+  return depth.source === 'reported' ? `${word} (reported)` : depth.source === 'device' ? `${word} (recorded on Device)` : `${word} (device type)`;
 }

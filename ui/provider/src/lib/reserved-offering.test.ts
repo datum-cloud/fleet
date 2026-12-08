@@ -128,7 +128,7 @@ describe('reservedOfferingStep', () => {
 
   it('blocks a server that fits no profile, has no pool, or has no hardware read', () => {
     expect(reservedOfferingStep(server({ hardware: { ...HARDWARE, cpu: { architecture: 'arm64', cores: 8 } } }), [], PROFILES)).toEqual({ kind: 'blocked', reason: 'The server fits no profile, so no Machine could use it.', profiles: true });
-    expect(reservedOfferingStep(server({ pool: undefined, labels: {} }), [], PROFILES)).toEqual({ kind: 'blocked', reason: 'The server has no capacity pool, so no offering can sell it.' });
+    expect(reservedOfferingStep(server({ pool: undefined, labels: {} }), [], PROFILES)).toEqual({ kind: 'blocked', reason: 'The server has no pool, so no offering can sell it.' });
     expect(reservedOfferingStep(server({ hardware: undefined }), [], PROFILES)).toMatchObject({ kind: 'blocked', reason: "Fleet has not read this server's hardware, so no profile can be matched to it." });
   });
 });

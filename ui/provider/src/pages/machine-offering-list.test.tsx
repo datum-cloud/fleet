@@ -104,7 +104,14 @@ function offeringRow(label = 'Standard metal') {
   return within(screen.getByTestId('fleet-plugin-offering-table')).getByText(label).closest('tr') as HTMLElement;
 }
 
+/** Opens the Access grants tab when another tab is showing. */
+function showGrants() {
+  const panel = screen.getByTestId('fleet-plugin-assignments').closest('section[data-tab]');
+  if (panel?.hasAttribute('hidden')) fireEvent.click(within(screen.getByRole('tablist', { name: 'Offerings views' })).getByRole('tab', { name: /^Access grants/ }));
+}
+
 function assignmentRow(audience: string) {
+  showGrants();
   return within(screen.getByTestId('fleet-plugin-assignment-table')).getByText(audience).closest('tr') as HTMLElement;
 }
 
@@ -277,8 +284,8 @@ describe('MachineOfferingList', () => {
     const form = await screen.findByTestId('fleet-plugin-offering-form');
     fireEvent.change(form.querySelector('input[name="name"]') as HTMLInputElement, { target: { value: 'c' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
-    expect(await within(form).findByText('Choose at least one profile.')).toBeInTheDocument();
-    expect(within(form).getByText('Choose a capacity pool.')).toBeInTheDocument();
+    expect(await within(form).findByText('Choose at least one hardware profile.')).toBeInTheDocument();
+    expect(within(form).getByText('Choose a pool.')).toBeInTheDocument();
     expect(writes()).toEqual([]);
   });
 
@@ -289,14 +296,14 @@ describe('MachineOfferingList', () => {
     const form = await screen.findByTestId('fleet-plugin-offering-form');
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
     expect(await within(form).findByText('Name is required.')).toBeInTheDocument();
-    expect(within(form).getByText('Choose at least one profile.')).toBeInTheDocument();
+    expect(within(form).getByText('Choose at least one hardware profile.')).toBeInTheDocument();
     fireEvent.input(form.querySelector('input[name="name"]') as HTMLInputElement, { target: { value: 'compute-metal' } });
     await waitFor(() => expect(within(form).queryByText('Name is required.')).toBeNull());
-    expect(within(form).getByText('Choose at least one profile.')).toBeInTheDocument();
+    expect(within(form).getByText('Choose at least one hardware profile.')).toBeInTheDocument();
     fireEvent.click(within(form).getByText('compute-32c-256g'));
-    await waitFor(() => expect(within(form).queryByText('Choose at least one profile.')).toBeNull());
+    await waitFor(() => expect(within(form).queryByText('Choose at least one hardware profile.')).toBeNull());
     chooseOption(within(form).getByRole('combobox'), 'central-metal · 2 free · 1 reserved of 14');
-    await waitFor(() => expect(within(form).queryByText('Choose a capacity pool.')).toBeNull());
+    await waitFor(() => expect(within(form).queryByText('Choose a pool.')).toBeNull());
     expect(writes()).toEqual([]);
   });
 
@@ -310,7 +317,7 @@ describe('MachineOfferingList', () => {
     });
     mockQuery(api.useOfferingAssignments, { data: [ASSIGNMENTS[0]] });
     renderPage();
-    fireEvent.click(within(offeringRow()).getByRole('button', { name: 'Assign Standard metal' }));
+    fireEvent.click(within(offeringRow()).getByRole('button', { name: 'Grant access to Standard metal' }));
     const form = await screen.findByTestId('fleet-plugin-assignment-form');
     const [audience] = within(form).getAllByRole('combobox');
     await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).endsWith(`/projects/${PROJECT}`))).toBe(true));
@@ -357,7 +364,7 @@ describe('MachineOfferingList', () => {
     renderPage();
     const form = await deleteOffering();
     expect(within(form).getByTestId('fleet-plugin-delete-identifier')).toHaveTextContent('standard-metal');
-    expect(within(form).getByTestId('fleet-plugin-delete-warning')).toHaveTextContent(/^With 2 assignments$/);
+    expect(within(form).getByTestId('fleet-plugin-delete-warning')).toHaveTextContent(/^With 2 access grants$/);
     await waitFor(() => expect(writes()).toHaveLength(3));
     expect(writes().map((w) => `${w.method} ${w.url.slice(PROVIDER_API.length)}`)).toEqual([
       'DELETE /machineofferingassignments/standard-metal.all-consumers',
@@ -410,7 +417,7 @@ describe('MachineOfferingList', () => {
   it('assigns an offering to a picked project with selected profiles', async () => {
     mockQuery(api.useOfferingAssignments, { data: [ASSIGNMENTS[0]] });
     renderPage();
-    fireEvent.click(within(offeringRow()).getByRole('button', { name: 'Assign Standard metal' }));
+    fireEvent.click(within(offeringRow()).getByRole('button', { name: 'Grant access to Standard metal' }));
     const form = await screen.findByTestId('fleet-plugin-assignment-form');
     const [audience, mode] = within(form).getAllByRole('combobox');
     await waitFor(() => expect(within(openSelect(audience)).getByRole('option', { name: 'Example Org / Edge' })).toBeInTheDocument());
@@ -419,7 +426,7 @@ describe('MachineOfferingList', () => {
     fireEvent.click(screen.getByRole('option', { name: 'Example Org / Edge' }));
     chooseOption(mode, 'Selected');
     fireEvent.click(await within(form).findByText('general-purpose-24c-128g'));
-    fireEvent.click(screen.getByRole('button', { name: 'Assign' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Grant access' }));
 
     expect(await written()).toEqual({
       method: 'POST',
@@ -443,12 +450,12 @@ describe('MachineOfferingList', () => {
     mockQuery(api.useOfferingAssignments, { data: [] });
     renderPage();
     expect(screen.getByTestId('fleet-plugin-assignment-empty')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Assign Standard metal' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Grant access to Standard metal' }));
     const form = await screen.findByTestId('fleet-plugin-assignment-form');
     const [audience] = within(form).getAllByRole('combobox');
     await waitFor(() => expect(within(openSelect(audience)).getByRole('option', { name: 'All consumer projects' })).toBeInTheDocument());
     fireEvent.click(screen.getByRole('option', { name: 'All consumer projects' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Assign' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Grant access' }));
 
     expect((await written()).body).toEqual({
       apiVersion: 'provider.metal.datumapis.com/v1alpha1',
@@ -461,21 +468,21 @@ describe('MachineOfferingList', () => {
   it('requires a profile when the restriction is Selected', async () => {
     mockQuery(api.useOfferingAssignments, { data: [] });
     renderPage();
-    fireEvent.click(screen.getByRole('button', { name: 'Assign Standard metal' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Grant access to Standard metal' }));
     const form = await screen.findByTestId('fleet-plugin-assignment-form');
     const [audience, mode] = within(form).getAllByRole('combobox');
     await waitFor(() => expect(within(openSelect(audience)).getByRole('option', { name: 'All consumer projects' })).toBeInTheDocument());
     fireEvent.click(screen.getByRole('option', { name: 'All consumer projects' }));
     chooseOption(mode, 'Selected');
-    fireEvent.click(screen.getByRole('button', { name: 'Assign' }));
-    expect(await within(form).findByText('Choose at least one profile.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Grant access' }));
+    expect(await within(form).findByText('Choose at least one hardware profile.')).toBeInTheDocument();
     expect(writes()).toEqual([]);
   });
 
   it('changes an assignment to all profiles by removing its restriction', async () => {
     renderPage();
     const row = assignmentRow(await screen.findByText('Example Org / Edge').then((el) => el.textContent!));
-    fireEvent.click(within(row).getByRole('button', { name: 'Change profiles for Standard metal · Example Org / Edge' }));
+    fireEvent.click(within(row).getByRole('button', { name: 'Change hardware profiles for Standard metal · Example Org / Edge' }));
     const form = await screen.findByTestId('fleet-plugin-assignment-profiles-form');
     expect(within(form).getAllByRole('combobox')).toHaveLength(1);
     chooseOption(within(form).getByRole('combobox'), 'All');
@@ -488,8 +495,8 @@ describe('MachineOfferingList', () => {
     });
   });
 
-  it('suspends an active assignment with a merge patch of its state', async () => {
-    renderPage();
+  it('suspends an active access grant with a merge patch of its state', async () => {
+    renderPage('/plugins/metal-datumapis-com/offerings?tab=grants');
     fireEvent.click(screen.getByRole('button', { name: 'Suspend Standard metal · All consumer projects' }));
     const form = await screen.findByTestId('fleet-plugin-assignment-state-form');
     expect(within(form).getByTestId('fleet-plugin-assignment-state-effect')).toHaveTextContent('Bound Machines keep running; consumer projects can no longer create new ones from this offering.');
@@ -521,8 +528,8 @@ describe('MachineOfferingList', () => {
     expect(screen.getByTestId('fleet-plugin-offering-filter')).toHaveTextContent('No offering is named missing.');
   });
 
-  it('resumes a suspended assignment', async () => {
-    renderPage();
+  it('resumes a suspended access grant', async () => {
+    renderPage('/plugins/metal-datumapis-com/offerings?tab=grants');
     fireEvent.click(await screen.findByRole('button', { name: 'Resume Standard metal · Example Org / Edge' }));
     await screen.findByTestId('fleet-plugin-assignment-state-form');
     expect(screen.getByTestId('fleet-plugin-assignment-state-effect')).toHaveTextContent('The project can create Machines from this offering again.');
@@ -533,7 +540,7 @@ describe('MachineOfferingList', () => {
 
   it('shows a failed write inside the dialog', async () => {
     fetcher.mockImplementation(async () => Response.json({ error: 'machineofferingassignments is forbidden' }, { status: 403 }));
-    renderPage();
+    renderPage('/plugins/metal-datumapis-com/offerings?tab=grants');
     fireEvent.click(screen.getByRole('button', { name: 'Suspend Standard metal · All consumer projects' }));
     const form = await screen.findByTestId('fleet-plugin-assignment-state-form');
     fireEvent.click(screen.getByRole('button', { name: 'Suspend' }));
@@ -541,8 +548,8 @@ describe('MachineOfferingList', () => {
     expect(within(form).queryByText(/is forbidden/)).toBeNull();
   });
 
-  it('deletes an assignment once its name is typed', async () => {
-    renderPage();
+  it('deletes an access grant once its name is typed', async () => {
+    renderPage('/plugins/metal-datumapis-com/offerings?tab=grants');
     fireEvent.click(screen.getByRole('button', { name: 'Delete Standard metal · All consumer projects' }));
     const form = await screen.findByTestId('fleet-plugin-delete-form');
     fireEvent.change(form.querySelector('input[name="confirm"]') as HTMLInputElement, { target: { value: 'standard-metal.all-consumers' } });
@@ -554,11 +561,11 @@ describe('MachineOfferingList', () => {
     renderPage();
     const row = assignmentRow('All consumer projects');
     expect(within(row).getAllByRole('button').filter((b) => !b.classList.contains('fleet-state-trigger')).map((b) => b.getAttribute('aria-label'))).toEqual([
-      'Change profiles for Standard metal · All consumer projects',
+      'Change hardware profiles for Standard metal · All consumer projects',
       'Suspend Standard metal · All consumer projects',
       'Delete Standard metal · All consumer projects',
     ]);
-    fireEvent.click(within(row).getByRole('button', { name: /^Change profiles/ }));
+    fireEvent.click(within(row).getByRole('button', { name: /^Change hardware profiles/ }));
     const form = await screen.findByTestId('fleet-plugin-assignment-profiles-form');
     expect(form.querySelector('[name="audience"]')).toBeNull();
   });
@@ -578,14 +585,14 @@ describe('reserved-only offerings', () => {
     expect(within(offeringRow()).queryByTestId('fleet-plugin-offering-reserved-only')).toBeNull();
     const mark = within(row).getByTestId('fleet-plugin-offering-reserved-only');
     expect(mark).toHaveTextContent(/^Reservation$/);
-    // Reservations depend on it: no Delete, while the ordinary offering keeps its own; Assign and Edit stay, at least 36 px.
+    // Reservations depend on it: no Delete, while the ordinary offering keeps its own; Grant access and Edit stay, at least 36 px.
     expect(within(row).queryByRole('button', { name: /^Delete/ })).toBeNull();
     expect(within(offeringRow()).getByRole('button', { name: /^Delete/ })).toBeInTheDocument();
-    for (const name of [/^Assign/, /^Edit/]) expect(within(row).getByRole('button', { name }).parentElement).toHaveClass('fleet-offering-actions');
+    for (const name of [/^Grant access/, /^Edit/]) expect(within(row).getByRole('button', { name }).parentElement).toHaveClass('fleet-offering-actions');
     expect(within(row).getByRole('link', { name: /^central-metal: / })).toHaveAccessibleName('central-metal: 3 of the servers in central-metal (fleet-provider) reserved for 2 projects');
     fireEvent.click(mark);
     const popover = await screen.findByTestId('fleet-plugin-offering-reserved-only-popover');
-    expect(popover).toHaveTextContent('Sold only with a reservation: a project with a server in central-metal reserved for it creates Machines with class central-metal-reserved. Reservations depend on it, so it cannot be deleted here.');
+    expect(popover).toHaveTextContent('Sold only with a reservation: a project with a server in central-metal reserved for it creates Machines from central-metal-reserved. Reservations depend on it, so it cannot be deleted here.');
     const holders = within(popover).getByRole('list', { name: 'Held by' });
     await waitFor(() => expect(within(holders).getByRole('link', { name: 'Example Org / Edge' })).toHaveAttribute('href', `/plugins/metal-datumapis-com/machines?project=${PROJECT}`));
     expect(within(holders).getByRole('link', { name: 'example-project-bravo' })).toHaveAttribute('href', '/plugins/metal-datumapis-com/machines?project=example-project-bravo');
@@ -621,7 +628,7 @@ describe('reserved-only offerings', () => {
     await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).includes('/machineallocations?'))).toBe(true));
     fireEvent.click(screen.getByRole('button', { name: /Create offering/ }));
     const form = await screen.findByTestId('fleet-plugin-offering-form');
-    expect(within(form).getByTestId('fleet-plugin-offering-reserved-only-help')).toHaveAccessibleName(/^About reserved servers only: A project gets it, with no assignment, while a server in the pool is reserved for it/);
+    expect(within(form).getByTestId('fleet-plugin-offering-reserved-only-help')).toHaveAccessibleName(/^About reserved servers only: A project gets it, with no access grant, while a server in the pool is reserved for it/);
     fireEvent.change(form.querySelector('input[name="name"]') as HTMLInputElement, { target: { value: 'pool-reserved' } });
     fireEvent.click(within(form).getByText('compute-32c-256g'));
     chooseOption(within(form).getByRole('combobox'), 'central-metal · 2 free · 1 reserved of 14');
@@ -646,11 +653,11 @@ describe('reserved-only offerings', () => {
     expect(write.body.spec.capacity).toEqual({ reservedOnly: null });
   });
 
-  it('keeps Assign, saying in a popover that it is not needed', async () => {
+  it('keeps Grant access, saying in a popover that it is not needed', async () => {
     mockQuery(api.useMachineOfferings, { data: [RESERVED] });
     renderPage();
-    fireEvent.click(within(offeringRow('central-metal-reserved')).getByRole('button', { name: 'Assign central-metal-reserved' }));
+    fireEvent.click(within(offeringRow('central-metal-reserved')).getByRole('button', { name: 'Grant access to central-metal-reserved' }));
     const form = await screen.findByTestId('fleet-plugin-assignment-form');
-    expect(within(form).getByTestId('fleet-plugin-assignment-not-needed')).toHaveAccessibleName(/^Reserved only: not needed: A project with a server in central-metal reserved for it holds central-metal-reserved without an assignment\./);
+    expect(within(form).getByTestId('fleet-plugin-assignment-not-needed')).toHaveAccessibleName(/^Reserved only: not needed: A project with a server in central-metal reserved for it holds central-metal-reserved without an access grant\./);
   });
 });

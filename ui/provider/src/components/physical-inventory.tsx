@@ -4,7 +4,6 @@ import { Title } from '@datum-cloud/datum-ui/typography';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { InventoryNavigation, sections, useReportInventoryCounts, type InventoryCounts } from './inventory-navigation';
-import { isCatalogKind } from './inventory-groups';
 import {
   modelLabel,
   placementLabel,
@@ -56,7 +55,7 @@ function recordName(entry: RecordEntry) {
   return entry.record.spec.displayName || entry.record.metadata.name;
 }
 
-export function PhysicalInventory({ inventory: source, onRetry, showNavigation = true, scope = 'inventory' }: { inventory: Inventory; onRetry?: () => void; showNavigation?: boolean; scope?: 'inventory' | 'catalog' }) {
+export function PhysicalInventory({ inventory: source, onRetry, showNavigation = true }: { inventory: Inventory; onRetry?: () => void; showNavigation?: boolean }) {
   const [readIssues, setReadIssues] = useState<Inventory['issues']>({});
   const telemetry = useTelemetry();
   const inventory = redactInventory(source, readIssues);
@@ -73,13 +72,12 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   const setModelFilter = (value: string) => setFilter('model', value);
   const setCapacityFilter = (value: string) => setFilter('capacity', value);
   const heading = useRef<HTMLDivElement>(null);
-  const defaultKind = scope === 'catalog' ? 'Manufacturer' : 'Device';
-  const section = sections.find((item) => item.kind === params.get('kind')) ?? sections.find(item => item.kind === defaultKind)!;
-  // Absolute, so a link reaches the Inventory or Catalog page its kind lives on.
+  const section = sections.find((item) => item.kind === params.get('kind')) ?? sections[0];
+  // Absolute, so a link from a nested path still reaches the Inventory page.
   const href = (kind: string, namespace?: string, name?: string) => {
     const next = new URLSearchParams(inventoryHref(kind, namespace, name));
     if (kind === section.kind) for (const key of FILTER_KEYS) { const value = params.get(key); if (value) next.set(key, value); }
-    return `${inventoryDirectoryPath(pathname, kind)}?${next}`;
+    return `${inventoryDirectoryPath(pathname)}?${next}`;
   };
   const entries: RecordEntry[] = [
     ...inventory.slots.flatMap((slot) => slot.devices.map((record) => ({ kind: 'Device' as const, record }))),
@@ -146,10 +144,10 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
     if (entry.kind === 'Device') {
       const projected = devicePlacement(entry.record as RawDevice, inventory);
       if (projected?.basis === 'Reported placement') return reportedPlacementLabel(projected, inventory);
-      if (inventory.issues?.DeviceClaim) return 'Claim details unavailable';
+      if (inventory.issues?.DeviceClaim) return 'Planned slot details unavailable';
       return projected?.claim
-        ? `Claim-derived fallback · ${plannedPlacement(projected.claim)}${projected.multipleRegistrations ? ' · multiple registrations · active device unknown' : ''}`
-        : 'Claim record not found';
+        ? `Planned-slot fallback · ${plannedPlacement(projected.claim)}${projected.multipleRegistrations ? ' · multiple devices recorded · active device unknown' : ''}`
+        : 'Planned slot not found';
     }
     const record = entry.record as PhysicalRecord;
     if (entry.kind === 'Site') return 'Operational membership only';
@@ -174,7 +172,7 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   };
   const modelKey = (entry: RecordEntry) => entry.kind === 'Device' ? deviceCatalog(entry.record as RawDevice, inventory)?.model.spec.model ?? (entry.record as RawDevice).spec.identity.model : entry.kind === 'Cable' ? (entry.record as PhysicalRecord).spec.medium ?? '' : '';
   const filterOptions = [...new Set(records.map(modelKey).filter(Boolean))].sort();
-  // Devices list and Device page: each server's capacity, read from the Capacity tab's API group.
+  // Devices list and Device page: each server's capacity, read from the Servers page's API group.
   const capacity = useDeviceCapacity(section.kind === 'Device' && !inventory.issues?.Device && !unauthenticatedRead(inventory));
   const listedDevices = entries.flatMap(entry => entry.kind === 'Device' ? [entry.record as RawDevice] : []);
   const projectLabel = useProjectLabels([...(capacity.byDevice?.values() ?? [])].flat().flatMap(item => [item.reservedFor, item.machineProject]));
@@ -188,7 +186,7 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   const order = (entry: RecordEntry) => rows.get(entry)!.order ?? [];
   // The capacity filter hides rows only once capacity is read: while it loads or
   // when it is unreadable every row would otherwise vanish for a reason no row shows.
-  const capacityBlocked = capacity.error ? `Capacity unreadable: ${readFailure(capacity.error).reason}. Not filtering by it.` : capacity.pending ? 'Capacity is still loading.' : undefined;
+  const capacityBlocked = capacity.error ? `Sale state unreadable: ${readFailure(capacity.error).reason}. Not filtering by it.` : capacity.pending ? 'Sale state is still loading.' : undefined;
   const capacityApplies = !!capacityFilter && !capacityBlocked;
   const matching = records
     .filter(entry => (!locationFilter || locationKey(entry) === locationFilter) && (!modelFilter || modelKey(entry) === modelFilter))
@@ -267,7 +265,7 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
       compact
       key={`${section.kind}/${selectedNamespace}/${selectedName ?? ''}`}
       kind={section.kind as ManagedKind}
-      createHref={selectedName === null && ['Device', 'Cable', 'DeviceClaim'].includes(section.kind) ? `${inventoryDirectoryPath(pathname)}/create/${section.kind === 'DeviceClaim' ? 'installation-plan' : section.kind.toLowerCase()}${inventoryReturnSearch(params.toString(), section.kind)}` : undefined}
+      createHref={selectedName === null && ['Device', 'Cable', 'DeviceClaim'].includes(section.kind) ? `${inventoryDirectoryPath(pathname)}/create/${section.kind === 'DeviceClaim' ? 'planned-slot' : section.kind.toLowerCase()}${inventoryReturnSearch(params.toString(), section.kind)}` : undefined}
       issues={inventory.issues}
       record={selected ? { ...selected.record, kind: selected.kind } as ManagedRecord : undefined}
       facilities={inventory.physical.filter(record => record.kind === 'Facility')}
@@ -311,7 +309,7 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   return (
     <InventoryReadAccessContext.Provider value={error => setReadIssues(previous => ({ ...previous, ...readFailureIssues(error) }))}>
     <section className="fleet-inventory" aria-label="Physical inventory">
-      {showNavigation && <InventoryNavigation counts={counts} scope={isCatalogKind(section.kind) ? 'catalog' : scope} />}
+      {showNavigation && <InventoryNavigation counts={counts} />}
       <div className="inventory-body">
           {inventory.issues?.[section.kind] ? <><InventoryDirectoryHeading section={section} /><InventoryToolbar section={section} onRetry={onRetry} management={management} /><InventoryAccessState status={inventory.issues[section.kind]!.status} onRetry={onRetry} /></> : selectedName !== null ? (
             <>

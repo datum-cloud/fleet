@@ -117,7 +117,7 @@ export function discoveryCause(device: Device, now = Date.now()): { label: strin
   const problem = discoveryProblem(device) ?? discoveryStale(device, now);
   if (problem) return problem;
   const at = Date.parse(device.status?.discovery?.inventory?.observedAt ?? '');
-  return { label: 'Check pending', reason: `The Device's hardware read is current (${ageWords(Math.max(0, now - at))} ago), but Fleet's capacity check still reports it old.` };
+  return { label: 'Check pending', reason: `The Device's hardware read is current (${ageWords(Math.max(0, now - at))} ago), but Fleet's health check still reports it old.` };
 }
 
 /**

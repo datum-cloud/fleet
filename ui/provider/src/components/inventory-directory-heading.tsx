@@ -18,16 +18,16 @@ export function InventoryDirectoryHeading({ section }: { section: Section }) {
   return <h1 className="sr-only">{section.title}</h1>;
 }
 
-export function InventoryPendingShell({ children, scope = 'inventory' }: { children: ReactNode; scope?: 'inventory' | 'catalog' }) {
+export function InventoryPendingShell({ children }: { children: ReactNode }) {
   const [params] = useSearchParams();
-  const section = sections.find(item => item.kind === params.get('kind')) ?? sections.find(item => item.kind === (scope === 'catalog' ? 'Manufacturer' : 'Device'))!;
+  const section = sections.find(item => item.kind === params.get('kind')) ?? sections[0];
   return <section className="fleet-inventory" aria-label="Physical inventory"><div className="inventory-body"><InventoryDirectoryHeading section={section} /><InventoryToolbar section={section} />{children}</div></section>;
 }
 
 /** The disabled Create button that holds the slot until management access resolves. */
 function CreatePlaceholder({ section }: { section: Section }) {
   if (!['Facility', 'Rack', 'Device', 'Cable', 'DeviceClaim'].includes(section.kind)) return null;
-  return <><div className="inventory-management-controls"><Button type="secondary" theme="outline" size="small" htmlType="button" disabled icon={<Plus size={16} aria-hidden="true" />}>Create {section.kind === 'DeviceClaim' ? 'installation plan' : section.kind.toLowerCase()}</Button></div><p role="status" className="inventory-management-status" /></>;
+  return <><div className="inventory-management-controls"><Button type="secondary" theme="outline" size="small" htmlType="button" disabled icon={<Plus size={16} aria-hidden="true" />}>Create {section.kind === 'DeviceClaim' ? 'planned slot' : section.kind.toLowerCase()}</Button></div><p role="status" className="inventory-management-status" /></>;
 }
 
 /** The search box applies after a typing pause, or at once on Enter; the URL keeps the applied value. */
@@ -71,7 +71,7 @@ export function InventoryToolbar({ section, search = '', onSearch, searchKey, lo
       </PopoverTrigger>
       <PopoverContent align="end" className="inventory-filter-panel" aria-label={`Filter ${section.title.toLowerCase()}`}>
         {hasLocation && <Label className="inventory-filter-field">Facility<FieldSelect aria-label="Filter by facility" value={location} disabled={!onLocation} onValueChange={value => onLocation?.(value)} none="All facilities" options={facilities} /></Label>}
-        {hasCapacity && <Label className="inventory-filter-field">Capacity<FieldSelect aria-label="Filter by capacity" value={capacityBlocked ? '' : capacity} disabled={!onCapacity || !!capacityBlocked} onValueChange={value => onCapacity?.(value)} none="All devices" options={capacities} />{capacityBlocked && <span className="inventory-muted" data-testid="inventory-capacity-filter-blocked">{capacityBlocked}</span>}</Label>}
+        {hasCapacity && <Label className="inventory-filter-field">Sale<FieldSelect aria-label="Filter by sale state" value={capacityBlocked ? '' : capacity} disabled={!onCapacity || !!capacityBlocked} onValueChange={value => onCapacity?.(value)} none="All devices" options={capacities} />{capacityBlocked && <span className="inventory-muted" data-testid="inventory-capacity-filter-blocked">{capacityBlocked}</span>}</Label>}
         {hasModel && <Label className="inventory-filter-field">{section.kind === 'Cable' ? 'Medium' : 'Model'}<FieldSelect aria-label={`Filter by ${modelWord}`} value={model} disabled={!onModel} onValueChange={value => onModel?.(value)} none={section.kind === 'Cable' ? 'All media' : 'All models'} options={models.map(value => ({ value, label: value }))} /></Label>}
         <Button type="secondary" theme="outline" size="small" htmlType="button" disabled={!active || !onClear} onClick={onClear}>Clear filters</Button>
       </PopoverContent>

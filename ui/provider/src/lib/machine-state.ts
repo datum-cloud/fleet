@@ -44,10 +44,10 @@ export const STATE_KIND_LABEL: Record<MachineStateKind, string> = {
   Reclaimed: 'Taken back',
   Waiting: 'Waiting for a server',
   OfferingNotFound: 'Offering not found',
-  NoGrant: 'No offering assigned',
+  NoGrant: 'No access grant',
   Suspended: 'Offering suspended',
-  ProfileMissing: 'Profile not found',
-  ProfileNotOffered: 'Profile not in offering',
+  ProfileMissing: 'Hardware profile not found',
+  ProfileNotOffered: 'Hardware profile not in offering',
   Rejected: 'Rejected',
   Blocked: 'Blocked',
   Checking: 'Checking',
@@ -96,7 +96,7 @@ export interface MachineStateInput {
   offerings?: MachineOffering[];
   /** The provider's MachineProfiles. */
   profiles?: MachineProfile[];
-  /** Joined to their allocations with withBinding(), as the Capacity tab shows them. */
+  /** Joined to their allocations with withBinding(), as the Servers page shows them. */
   capacities?: MachineCapacity[];
   allocations?: AllocationRecord[];
   /** Why the allocations could not be read, when they could not: free servers are then not counted. */
@@ -136,13 +136,13 @@ export function conditionLine(c: Condition): string {
  * a short label and one sentence. A reason without words is shown as words split from it.
  */
 export const MACHINE_REASON: Record<string, { label: string; reason: string }> = {
-  AccessNotGranted: { label: 'Not granted', reason: 'No active assignment gives this project the offering or profile.' },
-  MachineClassPending: { label: 'Offering not published yet', reason: "The offering is not in the project's catalogue yet." },
-  MachineProfilePending: { label: 'Profile not published yet', reason: "The profile is not in the project's catalogue yet." },
-  SourceMachineProfilePending: { label: 'Profile not published yet', reason: "The provider's profile behind it is not published yet." },
+  AccessNotGranted: { label: 'Not granted', reason: 'No active access grant gives this project the offering or hardware profile.' },
+  MachineClassPending: { label: 'Offering not published yet', reason: "The offering is not published to the project's machine classes yet." },
+  MachineProfilePending: { label: 'Hardware profile not published yet', reason: "The hardware profile is not published to the project yet." },
+  SourceMachineProfilePending: { label: 'Hardware profile not published yet', reason: "The provider's hardware profile behind it is not published yet." },
   PublicationPending: { label: 'Publishing', reason: "The offering is being published to the project." },
-  PublicationDrift: { label: 'Catalogue out of date', reason: "The project's copy of the offering differs from the provider's." },
-  UnresolvedPublication: { label: 'Catalogue unreadable', reason: "Fleet could not match the project's offering to the provider's." },
+  PublicationDrift: { label: 'Machine class out of date', reason: "The project's copy of the offering differs from the provider's." },
+  UnresolvedPublication: { label: 'Machine class unreadable', reason: "Fleet could not match the project's offering to the provider's." },
   RequestedHardwareConflict: { label: 'Hardware request changed', reason: 'The hardware the Machine asks for changed after it was accepted.' },
   InsufficientCapacity: { label: 'Waiting for a server', reason: 'No free server fits the request.' },
   CustodyLost: { label: 'Server custody lost', reason: 'Fleet no longer holds the server this Machine was given.' },
@@ -152,8 +152,8 @@ export const MACHINE_REASON: Record<string, { label: string; reason: string }> =
   NetworkPending: { label: 'Network pending', reason: 'The network attachment is being programmed.' },
   AttachmentPointUnknown: { label: 'Network port unknown', reason: "Fleet does not know which switch port the server's interface uses." },
   NetworkConfigurationChanged: { label: 'Network changed', reason: 'The network configuration changed and is being applied again.' },
-  ProfileDeleting: { label: 'Profile being deleted', reason: 'The profile the Machine asks for is being deleted.' },
-  ProfileInvalid: { label: 'Profile invalid', reason: 'The profile the Machine asks for does not name exact hardware.' },
+  ProfileDeleting: { label: 'Hardware profile being deleted', reason: 'The hardware profile the Machine asks for is being deleted.' },
+  ProfileInvalid: { label: 'Hardware profile invalid', reason: 'The hardware profile the Machine asks for does not name exact hardware.' },
   ReclaimedByProvider: { label: 'Taken back', reason: "The provider took this Machine's server back when its reservation was removed; this Machine will not be bound again." },
 };
 
@@ -277,29 +277,29 @@ function providerCause(input: MachineStateInput, offering: MachineOffering | und
     if (offering.reservedOnly) {
       return { kind: 'NoGrant', label: 'No server reserved for this project', attention: 'conflict', reason: `${offering.label} is sold only with a reservation, and no server in ${offering.capacityPool ?? 'its pool'} is reserved for this project.`, next: { text: `Reserve a server in ${offering.capacityPool ?? 'its pool'}`, to: 'capacity', pool: offering.capacityPool } };
     }
-    return { kind: 'NoGrant', label: 'No offering assigned to this project', attention: 'conflict', reason: `${offering.label} is not assigned to this project or to all consumer projects.`, next: { text: `Assign ${offering.label}`, to: 'offerings', offering: offering.name } };
+    return { kind: 'NoGrant', label: 'No access grant for this project', attention: 'conflict', reason: `No access grant opens ${offering.label} to this project or to all consumer projects.`, next: { text: `Grant ${offering.label}`, to: 'offerings', offering: offering.name } };
   }
   if (!reserved && applicable.every((a) => a.state === 'Suspended')) {
-    return { kind: 'Suspended', label: 'Offering suspended', attention: 'conflict', reason: `Every assignment of ${offering.label} that applies to this project is suspended.`, next: { text: `Resume ${offering.label}`, to: 'offerings', offering: offering.name } };
+    return { kind: 'Suspended', label: 'Offering suspended', attention: 'conflict', reason: `Every access grant of ${offering.label} that applies to this project is suspended.`, next: { text: `Resume ${offering.label}`, to: 'offerings', offering: offering.name } };
   }
   const existing = profiles && new Set(profiles.map((p) => p.name));
   const grant = grantFor(offering, assignments, project, undefined, input.capacities);
   // A profile the offering does not name may be the customer's own; only a grant without custom profiles rules it out.
   if (!grant.profiles.has(profile) && !grant.custom) {
     if (existing && !existing.has(profile)) {
-      return { kind: 'ProfileMissing', label: 'Profile not found', attention: 'conflict', reason: `No MachineProfile is named ${profile}.`, next: { text: 'Open Profiles', to: 'profiles' } };
+      return { kind: 'ProfileMissing', label: 'Hardware profile not found', attention: 'conflict', reason: `No MachineProfile is named ${profile}.`, next: { text: 'Open Hardware profiles', to: 'profiles' } };
     }
-    return { kind: 'ProfileNotOffered', label: 'Profile not in the offering', attention: 'conflict', reason: grant.reserved ? `${offering.label} does not offer ${profile}.` : `The assignments of ${offering.label} for this project do not grant ${profile}.`, next: { text: `Offer ${profile} in ${offering.label}`, to: 'offerings', offering: offering.name } };
+    return { kind: 'ProfileNotOffered', label: 'Hardware profile not in the offering', attention: 'conflict', reason: grant.reserved ? `${offering.label} does not offer ${profile}.` : `The access grants of ${offering.label} for this project do not include ${profile}.`, next: { text: `Offer ${profile} in ${offering.label}`, to: 'offerings', offering: offering.name } };
   }
   if (grant.profiles.has(profile) && existing && !existing.has(profile)) {
-    return { kind: 'ProfileMissing', label: 'Profile not found', attention: 'conflict', reason: `${offering.label} offers ${profile}, but no MachineProfile is named ${profile}, so it is not published.`, next: { text: 'Open Profiles', to: 'profiles' } };
+    return { kind: 'ProfileMissing', label: 'Hardware profile not found', attention: 'conflict', reason: `${offering.label} offers ${profile}, but no MachineProfile is named ${profile}, so it is not published.`, next: { text: 'Open Hardware profiles', to: 'profiles' } };
   }
   return undefined;
 }
 
 /**
  * Where staff look at the server a Machine holds: its Device page when its
- * capacity is in the inventory namespace, else its pool on the Capacity tab.
+ * capacity is in the inventory namespace, else its pool on the Servers page.
  */
 function serverStep(allocation: AllocationRecord | undefined, capacity: MachineCapacity | undefined, server: string | undefined): NextStep | undefined {
   if (!allocation) return undefined;
@@ -355,11 +355,11 @@ export function machineState(input: MachineStateInput): MachineState {
       const cause = providerCause(input, offering);
       if (cause?.kind === 'ProfileMissing' || cause?.kind === 'ProfileNotOffered') return result(cause);
       const known = profiles?.some((p) => p.name === profile);
-      if (profiles && !known) return result({ kind: 'ProfileMissing', label: 'Profile not found', attention: 'conflict', reason: `No MachineProfile is named ${profile}.`, next: { text: 'Open Profiles', to: 'profiles' } });
-      return result({ kind: 'Blocked', label: 'Profile not published yet', attention: 'unavailable', reason: `${profile} is not in the project's catalogue yet.` });
+      if (profiles && !known) return result({ kind: 'ProfileMissing', label: 'Hardware profile not found', attention: 'conflict', reason: `No MachineProfile is named ${profile}.`, next: { text: 'Open Hardware profiles', to: 'profiles' } });
+      return result({ kind: 'Blocked', label: 'Hardware profile not published yet', attention: 'unavailable', reason: `${profile} is not published to the project yet.` });
     }
     const words = plain(resolved.reason);
-    return result({ kind: 'Rejected', label: words.label, attention: 'conflict', reason: words.reason, next: { text: 'Open Profiles', to: 'profiles' } });
+    return result({ kind: 'Rejected', label: words.label, attention: 'conflict', reason: words.reason, next: { text: 'Open Hardware profiles', to: 'profiles' } });
   }
 
   const reason = accepted?.status === 'False' ? accepted.reason : bound?.status === 'False' ? bound.reason : undefined;
@@ -386,7 +386,7 @@ export function machineState(input: MachineStateInput): MachineState {
 
   // A general reason, or none at all: the provider side may say why, once its reads have answered.
   if (!reason || GENERAL_REASONS.has(reason)) {
-    if (input.loading && !reason) return result({ kind: 'Checking', label: 'Checking', attention: undefined, reason: 'Reading offerings and assignments.' });
+    if (input.loading && !reason) return result({ kind: 'Checking', label: 'Checking', attention: undefined, reason: 'Reading offerings and access grants.' });
     const cause = input.loading ? undefined : providerCause(input, offering);
     if (cause) return result(cause);
   }

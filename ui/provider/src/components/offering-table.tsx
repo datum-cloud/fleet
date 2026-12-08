@@ -61,7 +61,7 @@ function NameCell({ offering, capacities }: { offering: ShownOffering; capacitie
 export function ReservedOnlyMark({ offering, capacities, projectLabel }: { offering: MachineOffering; capacities: OfferingCapacities; projectLabel: (name: string) => string }) {
   const { slug } = useParams();
   const holders = Array.isArray(capacities) ? reservationHolders(offering, capacities) : undefined;
-  const sold = `Sold only with a reservation: a project with a server in ${offering.capacityPool ?? 'its pool'} reserved for it creates Machines with class ${offering.name}.`;
+  const sold = `Sold only with a reservation: a project with a server in ${offering.capacityPool ?? 'its pool'} reserved for it creates Machines from ${offering.name}.`;
   const reason = holders?.length ? `${sold} Reservations depend on it, so it cannot be deleted here.` : sold;
   return (
     <StatePopover
@@ -105,7 +105,7 @@ export type ProfileSpecs = Map<string, MachineProfile['spec']> | undefined;
 
 // The pool the offering selects, with "n free · r reserved of m" from live
 // capacity, counted by the allocator's rule for the offering's profiles,
-// linked to the Capacity tab filtered to that pool. Amber when nothing in
+// linked to the Servers page filtered to that pool. Amber when nothing in
 // the pool is free, "?" when capacity cannot be read.
 function PoolCell({ offering, capacities, profiles, bindingError }: { offering: MachineOffering; capacities: OfferingCapacities; profiles: ProfileSpecs; bindingError?: string }) {
   const { slug } = useParams();
@@ -171,7 +171,7 @@ function matchesSearch(offering: ShownOffering, search: string): boolean {
 const columnsFor = (capacities: OfferingCapacities, profiles: ProfileSpecs, bindingError?: string): OfferingColumn[] => [
   { id: 'name', accessorKey: 'shown', header: 'Name', cell: ({ row }) => <NameCell offering={row.original} capacities={capacities} /> },
   { id: 'capacity', header: 'Capacity', cell: ({ row }) => <PoolCell offering={row.original} capacities={capacities} profiles={profiles} bindingError={bindingError} /> },
-  { id: 'profiles', header: 'Profiles', cell: ({ row }) => <Muted>{offeringProfilesLabel(row.original)}</Muted> },
+  { id: 'profiles', header: 'Hardware profiles', cell: ({ row }) => <Muted>{offeringProfilesLabel(row.original)}</Muted> },
   { id: 'access', header: 'Access', cell: ({ row }) => <Muted>{accessLabel(row.original)}</Muted> },
 ];
 
@@ -205,8 +205,8 @@ export function OfferingTable({
         header: '',
         cell: ({ row }) => (
           <div className="fleet-offering-actions">
-            <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" aria-label={`Assign ${row.original.shown}`} onClick={() => onAssign(row.original)}>
-              Assign
+            <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" aria-label={`Grant access to ${row.original.shown}`} onClick={() => onAssign(row.original)}>
+              Grant access
             </Button>
             <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" aria-label={`Edit ${row.original.shown}`} onClick={() => onEdit(row.original)}>
               Edit

@@ -60,8 +60,8 @@ function PlanCell({ slot, inventory }: { slot: EquipmentPlacement; inventory: In
   if (inventory.issues?.DeviceClaim) return <span className="inventory-muted">Unavailable</span>;
   const missing = slot.kind === 'Device' ? (slot.record as Device).spec.claimRef?.name : undefined;
   if (!missing) return <>—</>;
-  const words = `Installation plan ${missing} not found`;
-  return <span data-tone="warning" title={words}>Plan not found<span className="inventory-visually-hidden"> · {words}</span></span>;
+  const words = `Planned slot ${missing} not found`;
+  return <span data-tone="warning" title={words}>Slot not found<span className="inventory-visually-hidden"> · {words}</span></span>;
 }
 
 /**
@@ -95,9 +95,9 @@ export function EquipmentTable({ slots, rack, inventory, label = 'Rack equipment
     <TableBody>{rows.map(({ slot, device, ports, power, depth }) => <TableRow key={slot.key} data-attention={ports?.attention}>
       {rack && <TableCell className="inventory-numeric">{positionLabel(slot, rack)}</TableCell>}
       <TableCell>
-        {devicesDenied ? 'Unavailable' : slot.devices.length ? slot.devices.map(item => <Link key={item.metadata.name} to={inventoryHref('Device', item.metadata.namespace, item.metadata.name)}>{displayLabel(item)}</Link>) : <span className="inventory-muted" title="Installation plan with no device registered">{displayLabel(slot.record)}</span>}
+        {devicesDenied ? 'Unavailable' : slot.devices.length ? slot.devices.map(item => <Link key={item.metadata.name} to={inventoryHref('Device', item.metadata.namespace, item.metadata.name)}>{displayLabel(item)}</Link>) : <span className="inventory-muted" title="Planned slot with no device recorded">{displayLabel(slot.record)}</span>}
         {device?.spec.lifecycle && device.spec.lifecycle !== 'Active' && <span className="inventory-muted"> · {device.spec.lifecycle}</span>}
-        {slot.devices.length > 1 && <span className="inventory-muted" title="Multiple registrations; the active device is unknown"> · {slot.devices.length} registrations</span>}
+        {slot.devices.length > 1 && <span className="inventory-muted" title="Multiple devices recorded; the active device is unknown"> · {slot.devices.length} devices</span>}
       </TableCell>
       <TableCell>{device ? deviceModelLabel(device, inventory) : slot.claim ? <span className="inventory-muted">{modelLabel(slot.claim.spec.expectedIdentity)}</span> : '—'}</TableCell>
       <TableCell>{slot.placement.face ?? '—'}</TableCell>

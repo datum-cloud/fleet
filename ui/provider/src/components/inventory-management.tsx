@@ -75,7 +75,7 @@ function InventoryManagementForm({ kind, record, facilities: sourceFacilities, c
     scope.current.invalidate(); setBaseline(undefined); setBlocked(true);
   }, [ready, generation, permission.isFetching, visible]);
   const field = (name: keyof InventoryFormValues, value: string) => setValues(previous => ({ ...previous, [name]: value }));
-  const kindLabel = kind === 'DeviceClaim' ? 'installation plan' : kind.toLowerCase();
+  const kindLabel = kind === 'DeviceClaim' ? 'planned slot' : kind.toLowerCase();
   const displayName = (value: string) => setValues(previous => ({ ...previous, displayName: value, ...(!record && !nameEdited && { name: recordNameFrom(value) }) }));
   function begin() {
     if (!allowed) return;
@@ -99,7 +99,7 @@ function InventoryManagementForm({ kind, record, facilities: sourceFacilities, c
     event.preventDefault();
     if (!allowed || pending || blocked) return;
     if (!record && values.catalog && (issues.DeviceType || issues.Manufacturer || !catalog.some(item => item.kind === 'DeviceType' && item.metadata.uid === values.catalog?.uid && item.metadata.namespace === namespace))) {
-      setMessage('Selected catalog unavailable. Clear the selection or refresh before registration.');
+      setMessage('Selected hardware model unavailable. Clear the selection or refresh before saving.');
       return;
     }
     setPending(true); setMessage('');

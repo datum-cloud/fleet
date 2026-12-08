@@ -12,7 +12,7 @@ describe('view addresses', () => {
     expect(deviceHref(BASE, 'default', 'example-srv-a01-01')).toBe(`${BASE}/inventory?kind=Device&record=example-srv-a01-01&namespace=default`);
     expect(offeringHref(BASE)).toBe(`${BASE}/offerings`);
     expect(offeringHref(BASE, 'gpu-metal')).toBe(`${BASE}/offerings?offering=gpu-metal`);
-    expect(profilesHref(BASE)).toBe(`${BASE}/profiles`);
+    expect(profilesHref(BASE)).toBe(`${BASE}/offerings?tab=profiles`);
     expect(unregisteredServersHref(BASE)).toBe(`${BASE}/inventory?kind=Device&capacity=not-capacity`);
   });
 

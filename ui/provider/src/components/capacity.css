@@ -1,4 +1,4 @@
-/* Capacity tab: the filter row and the state tooltip. */
+/* Servers page: the filter row and the state tooltip. */
 .fleet-capacity-toolbar .fleet-capacity-search { flex:1; max-width:none; min-width:200px; }
 .fleet-capacity-toolbar .field-select { width:180px; max-width:100%; }
 .fleet-state-badge { display:inline-flex; }
@@ -105,7 +105,7 @@
 .fleet-result[data-tone="failure"] { border-color:var(--destructive); color:var(--destructive); }
 .fleet-result button { background:none; border:0; padding:0 2px; color:var(--muted-foreground); cursor:pointer; min-width:24px; min-height:24px; }
 .fleet-result > span { min-width:0; overflow-wrap:anywhere; }
-/* The action that finishes a write that succeeded in part (Create Machine). */
+/* The action that finishes a write that succeeded in part (Deliver a machine). */
 .fleet-result .fleet-result-action { color:inherit; text-decoration:underline; white-space:nowrap; }
 @media (pointer:coarse) { .fleet-result .fleet-result-action { min-height:44px; } }
 .fleet-pool-warning { display:inline-flex; vertical-align:middle; margin-left:4px; }

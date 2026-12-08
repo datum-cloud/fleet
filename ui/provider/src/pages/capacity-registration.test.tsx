@@ -65,7 +65,7 @@ it('registers the chosen server into the chosen pool through a real host session
   const onRegistered = vi.fn();
   await openForm(onRegistered);
   expect(screen.getByRole('dialog')).not.toHaveTextContent('Disabled/Retain');
-  expect(screen.getByTestId('fleet-plugin-register-effect')).toHaveTextContent('Adds server-a to general-metal, not for sale until allocation is enabled. Nothing on the server changes.');
+  expect(screen.getByTestId('fleet-plugin-register-effect')).toHaveTextContent('Adds server-a to general-metal, not for sale until it is put up for sale. Nothing on the server changes.');
   fireEvent.click(screen.getByRole('button', { name: 'Register' }));
   await waitFor(() => expect(onRegistered).toHaveBeenCalledTimes(1));
   const writes = fetcher.mock.calls.filter(([url, init]) => String(url).includes('machinecapacities?') && init?.method === 'POST');
@@ -325,7 +325,7 @@ it('blocks registration in one line when no Location is usable', async () => {
   renderDialog();
   const trigger = await screen.findByRole('button', { name: 'Register server' });
   await waitFor(() => expect(trigger).toBeEnabled()); fireEvent.click(trigger);
-  expect(await screen.findByTestId('fleet-plugin-register-empty')).toHaveTextContent('No Location is ready to place servers in.');
+  expect(await screen.findByTestId('fleet-plugin-register-empty')).toHaveTextContent('No location is ready to place servers in.');
   expect(screen.queryByTestId('fleet-plugin-register-devices')).toBeNull();
   expect(screen.getByRole('button', { name: 'Register' })).toBeDisabled();
 });

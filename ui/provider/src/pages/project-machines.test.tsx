@@ -90,7 +90,7 @@ describe('ProjectMachines', () => {
   it("shows the route's project alone, without the provider pages' navigation, and reads only its Machines", async () => {
     renderPage(page('example-project-alpha'));
     const view = await screen.findByTestId('fleet-plugin-project-view');
-    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Bare Metal');
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Machines');
     const table = within(view).getByTestId('fleet-plugin-machine-table');
     await waitFor(() => expect(within(table).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent)).toEqual(['batch-01', 'old-01', 'reserved-02', 'reserved-05', 'web-01']));
     // Machine, State, Server and Age: no offering or profile on the project's page.
@@ -126,7 +126,7 @@ describe('ProjectMachines', () => {
 
   it('says Bare Metal is not enabled for a project that is not a consumer, without reading Machines', async () => {
     renderPage(page('example-project-echo'));
-    expect(await screen.findByTestId('fleet-plugin-project-not-consumer')).toHaveTextContent('Bare Metal is not enabled for this project');
+    expect(await screen.findByTestId('fleet-plugin-project-not-consumer')).toHaveTextContent('Machines are not enabled for this project');
     expect(screen.queryByTestId('fleet-plugin-error')).toBeNull();
     expect(screen.queryByTestId('fleet-plugin-project-view')).toBeNull();
     expect(machineReads()).toEqual([]);
@@ -187,7 +187,7 @@ describe('ProjectMachineDetail', () => {
   });
 });
 
-describe('Project page: Create Machine', () => {
+describe('Project page: Deliver a machine', () => {
   const BRAVO = 'example-project-bravo';
   const RESERVED = 'central-metal-reserved';
   const machineWrites = () => fetcher.mock.calls.filter(([url, init]) => init?.method === 'POST' && /\/machines$/.test(String(url)));
@@ -217,12 +217,12 @@ describe('Project page: Create Machine', () => {
   const table = () => screen.findByTestId('fleet-plugin-machine-table');
   const serverRow = async (name: string) => (await within(await table()).findByText(name)).closest('tr') as HTMLElement;
 
-  it('offers Create Machine on a reserved server with none, and creates it in the project', async () => {
+  it('offers Deliver a machine on a reserved server with none, and creates it in the project', async () => {
     respondBravo();
     renderPage(page(BRAVO));
     const row = await serverRow('central1-baremetal-04');
     const action = await within(row).findByTestId('fleet-plugin-create-machine');
-    expect(action).toHaveTextContent('Create Machine');
+    expect(action).toHaveTextContent('Deliver a machine');
     // The Machine side is empty: the server's state is the row's one state.
     expect(within(row).queryByTestId('fleet-plugin-machine-link')).toBeNull();
     expect(within(row).getByTestId('fleet-plugin-capacity-state')).toHaveTextContent('Reserved');
@@ -233,8 +233,8 @@ describe('Project page: Create Machine', () => {
     expect(within(bound).queryByTestId('fleet-plugin-create-machine')).toBeNull();
     fireEvent.click(action);
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText('Create Machine for central1-baremetal-04')).toBeInTheDocument();
-    const create = await within(dialog).findByRole('button', { name: 'Create' });
+    expect(within(dialog).getByText('Deliver a machine to central1-baremetal-04')).toBeInTheDocument();
+    const create = await within(dialog).findByRole('button', { name: 'Deliver' });
     await waitFor(() => expect(create).not.toBeDisabled());
     expect(within(dialog).queryByRole('combobox')).toBeNull();
     fireEvent.click(create);
@@ -245,7 +245,7 @@ describe('Project page: Create Machine', () => {
     });
   });
 
-  it('hides Create Machine while a Machine of the class waits in the project', async () => {
+  it('hides Deliver a machine while a Machine of the class waits in the project', async () => {
     respondBravo({ waiting: true });
     renderPage(page(BRAVO));
     const row = await serverRow('central1-baremetal-04');
@@ -259,7 +259,7 @@ describe('Project page: Create Machine', () => {
     renderPage(page(BRAVO));
     fireEvent.click(await within(await serverRow('central1-baremetal-04')).findByTestId('fleet-plugin-create-machine'));
     const dialog = await screen.findByRole('dialog');
-    const create = await within(dialog).findByRole('button', { name: 'Create' });
+    const create = await within(dialog).findByRole('button', { name: 'Deliver' });
     await waitFor(() => expect(create).not.toBeDisabled());
     expect(within(dialog).queryByRole('combobox')).toBeNull();
     fireEvent.click(create);
@@ -273,7 +273,7 @@ describe('Project page: Create Machine', () => {
     fireEvent.click(await within(await serverRow('central1-baremetal-04')).findByTestId('fleet-plugin-create-machine'));
     const dialog = await screen.findByRole('dialog');
     expect(await within(dialog).findByTestId('fleet-plugin-create-machine-failed')).toHaveTextContent('Example Org / Bravo has no Location example-location.');
-    expect(within(dialog).getByRole('button', { name: 'Create' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Deliver' })).toBeDisabled();
     expect(machineWrites()).toHaveLength(0);
   });
 });
@@ -310,7 +310,7 @@ describe('Project page: one row per Machine and server', () => {
 
   const rows = (table: HTMLElement) => within(table).getAllByRole('row').slice(1);
 
-  it('shows a Machine and the reserved server it is bound to as one row, without Create Machine', async () => {
+  it('shows a Machine and the reserved server it is bound to as one row, without Deliver a machine', async () => {
     respondPair();
     renderPage(page(BRAVO));
     const table = await screen.findByTestId('fleet-plugin-machine-table');
@@ -435,7 +435,7 @@ describe('Project page and Machine page: the Servers table\'s row menu', () => {
     const held = await rowOf('central1-baremetal-04');
     const trigger = await within(held).findByRole('button', { name: 'Actions for central1-baremetal-04' });
     const { items, menu } = await menuItems(trigger);
-    expect(items).toEqual(['Create Machine…', 'Edit reservation…', 'Release reservation…']);
+    expect(items).toEqual(['Deliver a machine…', 'Edit reservation…', 'Release reservation…']);
     fireEvent.keyDown(menu, { key: 'Escape' });
     // A Machine and its server: the menu sits with the server.
     const bound = await rowOf('central1-baremetal-02');

@@ -23,7 +23,7 @@ export { isServer, readFailure };
 
 const REFETCH_INTERVAL_MS = 10_000;
 
-/** The Capacity tab's states, plus a server no MachineCapacity names. */
+/** The Servers page's states, plus a server no MachineCapacity names. */
 export type UsageKey = CapacityStateKey | 'not-capacity';
 
 export interface Usage {
@@ -40,19 +40,19 @@ export interface Usage {
   state?: CapacityStateView;
 }
 
-/** A capacity's state on the inventory pages: capacityState(), the Capacity tab's own wording. */
+/** A capacity's state on the inventory pages: capacityState(), the Servers page's own wording. */
 export function capacityUsage(capacity: MachineCapacity, context: CapacityStateContext = {}): Usage {
   const state = capacityState(capacity, context);
   return { key: state.key, label: state.label, tone: CAPACITY_TONE_BADGE[state.tone], reason: state.reason, next: state.next, raw: state.raw, state };
 }
 
 /** The badge is short, as it repeats down the Devices list; its popover says it in full, with why. */
-export const NOT_CAPACITY: Usage = { key: 'not-capacity', label: 'Not capacity', tone: 'muted', reason: 'Not registered as capacity, so it cannot be sold.' };
+export const NOT_CAPACITY: Usage = { key: 'not-capacity', label: 'No sale record', tone: 'muted', reason: 'No sale record, so it cannot be sold.' };
 
 /** A server that is not capacity, with what stands between it and registration. */
 export function notCapacity(steps: RegistrationStep[]): Usage {
   return steps.length
-    ? { ...NOT_CAPACITY, reason: `Not registered as capacity, so it cannot be sold. Before it can be registered: ${steps.map(step => step.todo.toLowerCase()).join('; ')}.`, next: steps[0].todo }
+    ? { ...NOT_CAPACITY, reason: `No sale record, so it cannot be sold. Before it can be registered: ${steps.map(step => step.todo.toLowerCase()).join('; ')}.`, next: steps[0].todo }
     : { ...NOT_CAPACITY, next: 'Register server' };
 }
 
@@ -62,7 +62,7 @@ export type UsageFilter = 'servers' | UsageKey;
 export const USAGE_FILTERS: { value: UsageFilter; label: string }[] = [
   { value: 'servers', label: 'All servers' },
   ...CAPACITY_STATE_ORDER.map(key => ({ value: key, label: CAPACITY_STATE_LABEL[key] })),
-  { value: 'not-capacity', label: 'Not registered as capacity' },
+  { value: 'not-capacity', label: 'No sale record' },
 ];
 
 export function matchesUsage(usage: Usage | undefined, filter: string): boolean {
@@ -190,7 +190,7 @@ function sameModelAsServer(device: Device, listed: Device[]): boolean {
   return !!(device.spec.deviceTypeRef?.name || device.spec.identity.model) && models.has(modelKey(device));
 }
 
-const NO_BMC: RegistrationStep = { todo: 'Record its BMC endpoint', reason: 'Fleet commissions a server and checks its health through its management controller.' };
+const NO_BMC: RegistrationStep = { todo: 'Record its BMC endpoint', reason: 'Fleet qualifies a server and checks its health through its management controller.' };
 
 export function deviceUsage(device: Device, read: Pick<DeviceCapacityRead, 'byDevice' | 'error' | 'pending'>, listed: Device[] = [], context: CapacityStateContext = {}): DeviceUsage | undefined {
   const capacities = device.metadata.namespace === INVENTORY_NAMESPACE ? read.byDevice?.get(device.metadata.name) ?? [] : [];

@@ -63,7 +63,7 @@ function EmptyLine({ empty, onReadAgain }: { empty: RegistrationEmpty; onReadAga
 /** Why no server can be registered now: the provider's Locations are unread, or none is usable. Undefined while they are read or one is usable. */
 export function locationsEmpty(error: unknown, locations: ProjectLocation[] | undefined): RegistrationEmpty | undefined {
   if (error) return { kind: 'unread', text: `Locations could not be read: ${readFailure(error).reason}.` };
-  if (locations && !locations.length) return { kind: 'unread', text: 'No Location is ready to place servers in.' };
+  if (locations && !locations.length) return { kind: 'unread', text: 'No location is ready to place servers in.' };
   return undefined;
 }
 
@@ -209,7 +209,7 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
             {(locations.data?.length ?? 0) > 1 && <Label>Location<FieldSelect required value={locationChoice} onValueChange={setLocationChoice} placeholder="Choose a Location" options={locations.data!.map(item => ({ value: item.metadata.name, label: displayLabel(item), hint: displayLabel(item) === item.metadata.name ? undefined : item.metadata.name }))} /></Label>}
           </div>}
           {selected && poolValid && <p className="fleet-register-effect" data-testid="fleet-plugin-register-effect" title={`Creates MachineCapacity ${capacityNameFor(selected)}, Disabled, for Device ${selected.metadata.name}${location ? `, in Location ${locationLabel(location)}` : ''}.`}>
-            Adds {selectedLabel ?? selected.metadata.name} to {pool}, not for sale until allocation is enabled. Nothing on the server changes.
+            Adds {selectedLabel ?? selected.metadata.name} to {pool}, not for sale until it is put up for sale. Nothing on the server changes.
           </p>}
           <Button htmlType="submit" disabled={!selected || !poolValid || !location || !!blocked || pending || unknown}>Register</Button>
         </fieldset>

@@ -24,7 +24,7 @@ describe('capacityState', () => {
 
   it('reads a free server with no Location as No Location, never available, and refuses it as Fleet does', () => {
     const unplaced = { ...READY, location: undefined, available: T('Available') };
-    expect(state(unplaced)).toMatchObject({ key: 'no-location', label: 'No Location', tone: 'attention', reason: 'It has no Location, so no Machine can be given it.' });
+    expect(state(unplaced)).toMatchObject({ key: 'no-location', label: 'Needs location', tone: 'attention', reason: 'It has no Location, so no Machine can be given it.' });
     // Reserved, it is still given to nobody.
     expect(state({ ...unplaced, reservedFor: 'example-project' }).key).toBe('no-location');
     // A server switched off for allocation says so first.
@@ -95,11 +95,11 @@ describe('capacityState', () => {
   it.each([
     ['DeviceUnidentified', 'not-ready', 'Record its serial number and system UUID'],
     ['DeviceReplaced', 'not-ready', 'Register the new Device'],
-    ['NotCommissioned', 'not-ready', 'Commission the server'],
-    ['CommissioningFailed', 'unhealthy', 'Check the commissioning result, then commission again'],
-    ['NoCurrentPlan', 'not-ready', 'Approve a commissioning plan for it'],
+    ['NotCommissioned', 'not-ready', 'Qualify the server'],
+    ['CommissioningFailed', 'unhealthy', 'Check the qualification result, then qualify again'],
+    ['NoCurrentPlan', 'not-ready', 'Approve a qualification plan for it'],
     ['PlanAmbiguous', 'not-ready', 'Leave one plan that applies'],
-    ['PlanChanged', 'not-ready', 'Commission the server again'],
+    ['PlanChanged', 'not-ready', 'Qualify the server again'],
   ])('explains Prepared False (%s) with a next step', (reason, key, next) => {
     const view = state({ allocationPolicy: 'Disabled', prepared: F(reason), healthy: F('NotPrepared'), available: F('NotHealthy') });
     expect(view).toMatchObject({ key, next });
@@ -109,14 +109,14 @@ describe('capacityState', () => {
 
   it.each([
     ['DiscoveryNotCurrent', 'Retry discovery'],
-    ['IdentityChanged', 'Check the hardware, then commission again'],
+    ['IdentityChanged', 'Check the hardware, then qualify again'],
   ])('reads Healthy False (%s) as unhealthy in red', (reason, next) => {
     expect(state({ ...READY, healthy: F(reason), available: F('NotHealthy') })).toMatchObject({ key: 'unhealthy', label: 'Unhealthy', tone: 'fault', next });
   });
 
   it.each([
     ['CustodyMissing', 'not-ready', 'Not ready', undefined],
-    ['AllocationDisabled', 'disabled', 'Disabled', 'Enable allocation'],
+    ['AllocationDisabled', 'disabled', 'Not for sale', 'Put up for sale'],
     ['DeviceNotActive', 'retired', 'Not active', undefined],
     ['IdentityConflict', 'not-ready', 'Duplicate', 'Resolve the duplicate Device'],
     ['CleaningPolicyUnresolved', 'not-ready', 'Not ready', 'Set a cleaning policy that exists'],

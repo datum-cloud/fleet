@@ -1,5 +1,6 @@
 import { chooseValue, selectOptions, setField } from '../test/field-select';
 import { findEnabledButton } from '../test/enabled-button';
+import { chooseCategory } from '../test/inventory-category';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
@@ -44,13 +45,13 @@ describe('hardware catalog readers', () => {
     }));
     render(<QueryClientProvider client={new QueryClient()}><InventoryManagement kind="Device" facilities={[]} claims={[claim]} catalog={[manufacturer, model]} /></QueryClientProvider>);
     fireEvent.click(await findEnabledButton({ name: 'Create device' }));
-    for (const [label, value] of [['Record name', 'synthetic-new'], ['Display name', 'Synthetic record'], ['Installation plan', 'plan-uid'], ['Model', 'Observed model'], ['Serial number', 'SYNTHETIC-NEW'], ['Catalog model', 'model-uid']]) {
+    for (const [label, value] of [['Record name', 'synthetic-new'], ['Display name', 'Synthetic record'], ['Planned slot', 'plan-uid'], ['Model', 'Observed model'], ['Serial number', 'SYNTHETIC-NEW'], ['Hardware model', 'model-uid']]) {
       setField(screen.getByLabelText(label), value);
     }
     fireEvent.click(screen.getByRole('button', { name: 'Create record' }));
     await screen.findByText(/Related inventory is no longer readable/);
-    expect(screen.getByLabelText('Catalog model')).toHaveTextContent('Selected catalog unavailable');
-    expect(selectOptions(screen.getByLabelText('Catalog model')).find(option => /Selected catalog unavailable/.test(option.text))).toMatchObject({ disabled: true });
+    expect(screen.getByLabelText('Hardware model')).toHaveTextContent('Selected hardware model unavailable');
+    expect(selectOptions(screen.getByLabelText('Hardware model')).find(option => /Selected hardware model unavailable/.test(option.text))).toMatchObject({ disabled: true });
     expect(screen.getByLabelText('Model')).toHaveValue('Observed model');
     expect(screen.queryByText(/Private canonical vendor/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Create record' })).toBeDisabled();
@@ -67,15 +68,15 @@ describe('hardware catalog readers', () => {
     const change = vi.fn();
     const form = (current: InventoryFormValues, catalog: PhysicalRecord[]) => <InventoryHardwareFields kind="Device" values={current} namespace="default" claims={[]} devices={[]} feeds={[]} locations={[]} catalog={catalog} onChange={change} />;
     const result = render(form(values, [manufacturer, model, other]));
-    expect(selectOptions(screen.getByLabelText('Catalog model')).map(option => option.text).join('\n')).not.toMatch(/Other namespace/);
-    chooseValue(screen.getByLabelText('Catalog model'), 'model-uid');
+    expect(selectOptions(screen.getByLabelText('Hardware model')).map(option => option.text).join('\n')).not.toMatch(/Other namespace/);
+    chooseValue(screen.getByLabelText('Hardware model'), 'model-uid');
     const selected = change.mock.calls[0][0];
     expect(selected.catalog).toEqual({ namespace: 'default', name: model.metadata.name, uid: 'model-uid', resourceVersion: '2', manufacturer: { name: manufacturer.metadata.name, uid: 'vendor-uid', resourceVersion: '1' } });
     expect(selected.model).toBe(values.model);
     expect(selected.manufacturer).toBe(values.manufacturer);
     expect(selected.components).toEqual([]);
     result.rerender(form(selected, []));
-    expect(selectOptions(screen.getByLabelText('Catalog model')).map(option => option.text)).toContain('Selected catalog unavailable · clear or refresh');
+    expect(selectOptions(screen.getByLabelText('Hardware model')).map(option => option.text)).toContain('Selected hardware model unavailable · clear or refresh');
     expect(result.container.textContent).not.toMatch(/Private|private-model|private-vendor/);
   });
 
@@ -120,9 +121,9 @@ describe('hardware catalog readers', () => {
     expect(result.container.textContent).toContain('Private model label');
     result.rerender(view({ ...inventory, issues: { Manufacturer: { status: 403 } } }));
     expect(result.container.textContent).not.toMatch(/Private|private-model|private-vendor/);
-    expect(screen.getByText('Catalog unavailable · showing recorded observation.')).toBeInTheDocument();
+    expect(screen.getByText('Hardware models unavailable · showing recorded observation.')).toBeInTheDocument();
     // The model fact is the recorded observation; the reason is its tooltip.
-    expect(screen.getByTitle('Catalog unavailable · showing recorded observation')).toBeInTheDocument();
+    expect(screen.getByTitle('Hardware models unavailable · showing recorded observation')).toBeInTheDocument();
   });
 
   it('browses aliases and nominal templates without inventing installed components', () => {
@@ -131,7 +132,7 @@ describe('hardware catalog readers', () => {
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'private old vendor' } });
     fireEvent.submit(screen.getByRole('search'));
     expect(screen.getByRole('link', { name: 'Private vendor label' })).toBeInTheDocument();
-    fireEvent.click(within(screen.getByRole('navigation', { name: 'Catalog categories' })).getByRole('link', { name: 'Device types' }));
+    chooseCategory('Device types');
     fireEvent.click(screen.getByRole('link', { name: model.spec.displayName }));
     expect(screen.getByText(/Template-only port/)).toBeInTheDocument();
     // The template is listed in the model's component table, as catalog only, not as an installed component.

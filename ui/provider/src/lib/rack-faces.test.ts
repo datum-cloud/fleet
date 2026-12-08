@@ -50,7 +50,7 @@ describe('deviceDepth', () => {
   const data = inventory();
   it('reads full depth from the catalog', () => {
     expect(deviceDepth(byName('compute-07'), data)).toEqual({ full: true, source: 'catalog' });
-    expect(depthLabel(deviceDepth(byName('compute-07'), data))).toBe('Full depth (catalog)');
+    expect(depthLabel(deviceDepth(byName('compute-07'), data))).toBe('Full depth (device type)');
   });
   it('never defaults a DeviceType without fullDepth: depth is unknown unless the Device records it', () => {
     const edge = { ...byName('compute-07'), spec: { ...byName('compute-07').spec, deviceTypeRef: { name: 'example-edge-1u' } } };

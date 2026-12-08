@@ -93,13 +93,13 @@ export function deviceDetail(device: RawDevice, helpers: DetailHelpers, location
   const report = device.spec.reportedPlacement;
 
   const issues: RecordIssue[] = [];
-  if (device.spec.identity.unidentified) issues.push({ id: 'identity', tone: 'danger', text: `No serial or system UUID recorded · ${device.spec.identity.unidentifiedReason ?? 'reason not recorded'} · cannot back machine capacity` });
+  if (device.spec.identity.unidentified) issues.push({ id: 'identity', tone: 'danger', text: `No serial or system UUID recorded · ${device.spec.identity.unidentifiedReason ?? 'reason not recorded'} · cannot be sold` });
   // Connection problems are not banners: the picture, the table's rows and its count line show them.
-  if (inventory.issues?.DeviceClaim) issues.push({ id: 'claim', text: 'Claim details unavailable; location may be incomplete.', tab: 'location' });
-  else if (!projected) issues.push({ id: 'location', text: slot ? 'Location unknown: no reported placement or planned location.' : 'Location unknown: no reported placement, and the claim record was not found.', tab: 'location' });
+  if (inventory.issues?.DeviceClaim) issues.push({ id: 'claim', text: 'Planned slot details unavailable; location may be incomplete.', tab: 'location' });
+  else if (!projected) issues.push({ id: 'location', text: slot ? 'Location unknown: no reported placement or planned location.' : 'Location unknown: no reported placement, and the planned slot was not found.', tab: 'location' });
   else if (projected.placement.rackRef && projected.placement.position === undefined && !projected.placement.mount) issues.push({ id: 'position', text: 'Position in the rack is unknown.', tab: 'location' });
-  if (slot && slot.devices.length > 1) issues.push({ id: 'registrations', text: 'Multiple devices reference this claim. All registrations are retained; the active device and its placement are unknown.', tab: 'location' });
-  if (device.spec.deviceTypeRef && !catalog) issues.push({ id: 'catalog', text: 'Catalog unavailable · showing recorded observation.' });
+  if (slot && slot.devices.length > 1) issues.push({ id: 'registrations', text: 'Multiple devices reference this planned slot. All are kept; the active device and its placement are unknown.', tab: 'location' });
+  if (device.spec.deviceTypeRef && !catalog) issues.push({ id: 'catalog', text: 'Hardware models unavailable · showing recorded observation.' });
 
   // The model is stated once, in the header's facts strip. Without a
   // readable catalog it is the recorded observation, so Registration does not
@@ -107,12 +107,12 @@ export function deviceDetail(device: RawDevice, helpers: DetailHelpers, location
   // The model link names the manufacturer in its own label, so it is not repeated.
   const model = catalog
     ? reference('DeviceType', namespace, catalog.model.metadata.name)
-    : <span title={device.spec.deviceTypeRef ? 'Catalog unavailable · showing recorded observation' : 'Recorded observation, no shared catalog model'}>{deviceModelLabel(device, inventory)}</span>;
+    : <span title={device.spec.deviceTypeRef ? 'Hardware models unavailable · showing recorded observation' : 'Recorded observation, no shared hardware model'}>{deviceModelLabel(device, inventory)}</span>;
   // Header: the location line, then one strip of identity facts. Empty facts are hidden.
   const summary = <>
     <RecordSummary badges={lifecycleBadge(device.spec.lifecycle)}>
       {projected ? <>
-        {projected.basis !== 'Reported placement' && <span className="inventory-muted" title="No reported placement; this is the installation plan's location">Planned · </span>}
+        {projected.basis !== 'Reported placement' && <span className="inventory-muted" title="No reported placement; this is the planned slot's location">Planned · </span>}
         <PlacementLinks placement={projected.placement} namespace={namespace} helpers={helpers} />
       </> : <span>Location unknown</span>}
     </RecordSummary>
@@ -139,7 +139,7 @@ export function deviceDetail(device: RawDevice, helpers: DetailHelpers, location
     where.mount ? `Mount: ${where.mount}` : where.position === undefined ? 'Position not recorded' : `U${where.position}`,
     where.height === undefined ? 'Height unknown' : `${where.height}U`,
     where.face ?? 'Face unknown',
-    projected.multipleRegistrations ? 'multiple registrations · active device unknown' : undefined,
+    projected.multipleRegistrations ? 'multiple devices recorded · active device unknown' : undefined,
   ].filter(Boolean).join(' · ') : helpers.placement({ kind: 'Device', record: device });
 
   const unplaced = interfaceAddresses(device).unplaced;
@@ -154,9 +154,9 @@ export function deviceDetail(device: RawDevice, helpers: DetailHelpers, location
           // The correction action sits on the row it changes.
           { label: 'Placement', value: locationEditor ? <span className="inventory-placement-row"><span>{placementFact}</span>{locationEditor}</span> : placementFact, always: true },
           { label: 'Placement report', value: report && <>Revision {report.revision} · observed {report.observedAt}<small>Reason: {report.reason} · Evidence: {report.reference}</small></> },
-          { label: 'Installation plan', value: inventory.issues?.DeviceClaim ? 'Plan details unavailable' : reference('DeviceClaim', namespace, device.spec.claimRef.name), always: true },
+          { label: 'Planned slot', value: inventory.issues?.DeviceClaim ? 'Planned slot details unavailable' : reference('DeviceClaim', namespace, device.spec.claimRef.name), always: true },
           { label: 'Depth for rack conflicts', value: `${depthLabel(depth)} · ${depth.full ? 'occupies both rack faces' : 'occupies its mounted face only'}`, always: true },
-          { label: 'Catalog size', value: shape && (shape.heightUnits !== undefined || shape.fullDepth !== undefined) && `${shape.heightUnits ?? 'Unknown '}U · ${shape.fullDepth === undefined ? 'depth not recorded' : shape.fullDepth ? 'full depth' : 'half depth'}` },
+          { label: 'Device type size', value: shape && (shape.heightUnits !== undefined || shape.fullDepth !== undefined) && `${shape.heightUnits ?? 'Unknown '}U · ${shape.fullDepth === undefined ? 'depth not recorded' : shape.fullDepth ? 'full depth' : 'half depth'}` },
           { label: 'Recorded size', value: device.spec.modelShape && `${device.spec.modelShape.heightUnits ?? 'Unknown'}U · ${device.spec.modelShape.fullDepth === undefined ? 'depth not recorded' : device.spec.modelShape.fullDepth ? 'full depth' : 'partial depth'}` },
         ]} />
       </>,
@@ -275,7 +275,7 @@ export function cableDetail(cable: PhysicalRecord, helpers: DetailHelpers): Deta
       </section>;
   const summary = <RecordSummary><SummaryParts parts={[cable.spec.medium ?? 'Medium not recorded', lanes.length > 1 && `${lanes.length} lanes`]} /></RecordSummary>;
   const tabs: RecordTab[] = [];
-  if (plans.length) tabs.push({ id: 'plans', label: 'Installation plans', count: plans.length, content: <RecordLinks kind="DeviceClaim" records={plans} helpers={helpers} empty="" /> });
+  if (plans.length) tabs.push({ id: 'plans', label: 'Planned slots', count: plans.length, content: <RecordLinks kind="DeviceClaim" records={plans} helpers={helpers} empty="" /> });
   return { summary, issues, primary, tabs };
 }
 
@@ -497,7 +497,7 @@ export function claimDetail(claim: RawDeviceClaim, helpers: DetailHelpers): Deta
   const slot = helpers.slotFor({ kind: 'DeviceClaim', record: claim });
   const location = claim.spec.placement;
   const issues: RecordIssue[] = [];
-  if (slot && slot.devices.length > 1) issues.push({ id: 'registrations', text: 'Multiple devices reference this claim. All registrations are retained; the active device and its placement are unknown.' });
+  if (slot && slot.devices.length > 1) issues.push({ id: 'registrations', text: 'Multiple devices reference this planned slot. All are kept; the active device and its placement are unknown.' });
   const planned = <PlacementLinks placement={location} namespace={namespace} helpers={helpers} />;
   const scopeNote = location.scope === 'Facility' ? 'rack not recorded' : location.scope === 'RackMembership' ? 'no reserved units' : undefined;
   const devices = slot?.devices ?? [];
@@ -513,7 +513,7 @@ export function claimDetail(claim: RawDeviceClaim, helpers: DetailHelpers): Deta
     { label: 'Placement', value: <>{planned}{scopeNote && ` · ${scopeNote}`}</>, always: true },
     { label: 'Expected hardware', value: model ? reference('DeviceType', namespace, model.metadata.name) : modelLabel(expected), always: true },
     { label: 'Expected serial', value: expected.serial },
-    { label: 'Registered devices', always: true, value: inventory.issues?.Device ? 'Device details unavailable' : devices.length ? <ul className="inventory-link-list">{devices.map(device => <li key={device.metadata.name}>{registered(device)}</li>)}</ul> : 'No device registered' },
+    { label: 'Devices', always: true, value: inventory.issues?.Device ? 'Device details unavailable' : devices.length ? <ul className="inventory-link-list">{devices.map(device => <li key={device.metadata.name}>{registered(device)}</li>)}</ul> : 'No device recorded' },
   ]} />;
   const cableRefs = claim.spec.cableRefs ?? [];
   const tabs: RecordTab[] = cableRefs.length

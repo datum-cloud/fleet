@@ -178,7 +178,7 @@ describe('what the dialog says', () => {
 
   it('blocks on unreadable offerings or profiles, an offering step that cannot be written, and while reading', () => {
     expect(stepBlock(create, { offerings: new ApiError(403, '') })).toEqual({ reason: 'Offerings could not be read: Permission denied (403).' });
-    expect(stepBlock(create, { profiles: new ApiError(500, '') })).toEqual({ reason: 'Profiles could not be read: Read failed (500).' });
+    expect(stepBlock(create, { profiles: new ApiError(500, '') })).toEqual({ reason: 'Hardware profiles could not be read: Read failed (500).' });
     expect(stepBlock({ kind: 'unknown' }, {})).toEqual({ reason: 'Reading offerings…' });
     expect(stepBlock({ kind: 'blocked', reason: 'No fit.', profiles: true }, {})).toEqual({ reason: 'No fit.', profiles: true });
     expect(stepBlock(create, {})).toBeUndefined();

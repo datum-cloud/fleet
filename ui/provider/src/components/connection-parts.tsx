@@ -17,7 +17,7 @@ export const countWords: Record<LinkState, string> = {
   none: 'unknown',
   conflict: 'disagree',
   unavailable: 'peer unavailable',
-  catalog: 'catalog only',
+  catalog: 'device type only',
 };
 
 // Tiles carry a glyph only where fill and outline alone could be confused.

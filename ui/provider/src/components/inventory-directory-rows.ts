@@ -48,12 +48,12 @@ const NONE: Cell = { text: '—' };
 const unknown = (title: string, attention?: Attention): Cell => ({ text: '?', title, attention });
 const count = (value: number | undefined, title: string): Cell => value === undefined ? unknown(title) : { text: String(value), numeric: true };
 const units = (position: number, height = 1) => `U${position}${height > 1 ? `–U${position + height - 1}` : ''}`;
-const KIND_WORDS: Record<Kind, string> = { Site: 'Operational site', Device: 'Device', Facility: 'Facility', Rack: 'Rack', DeviceClaim: 'Installation plan', Cable: 'Cable', PowerFeed: 'Power feed', Manufacturer: 'Manufacturer', DeviceType: 'Device type' };
+const KIND_WORDS: Record<Kind, string> = { Site: 'Site', Device: 'Device', Facility: 'Facility', Rack: 'Rack', DeviceClaim: 'Planned slot', Cable: 'Cable', PowerFeed: 'Power feed', Manufacturer: 'Manufacturer', DeviceType: 'Device type' };
 
 export function directoryColumns(kind: Kind, inventory: Inventory): DirectoryColumn[] {
   const facilities = inventory.physical.filter(record => record.kind === 'Facility').length > 1 ? [{ head: 'Facility' }] : [];
   switch (kind) {
-    case 'Device': return [...facilities, { head: 'Rack' }, { head: 'U' }, { head: 'Face' }, { head: 'Model' }, { head: 'Capacity', optional: true }, { head: 'Serial', optional: true }, { head: 'Asset tag', optional: true }, { head: 'Power feed', optional: true }];
+    case 'Device': return [...facilities, { head: 'Rack' }, { head: 'U' }, { head: 'Face' }, { head: 'Model' }, { head: 'Sale', optional: true }, { head: 'Serial', optional: true }, { head: 'Asset tag', optional: true }, { head: 'Power feed', optional: true }];
     case 'Cable': return [{ head: 'Medium' }, { head: 'A end' }, { head: 'B end' }, { head: 'Lanes', optional: true }];
     case 'PowerFeed': return [{ head: 'Location' }, { head: 'Type' }, { head: 'Voltage' }, { head: 'Breaker' }, { head: 'Capacity' }, { head: 'Load' }];
     case 'Site': return [{ head: 'Code' }, { head: 'Facilities' }, { head: 'Racks' }, { head: 'Devices' }];
@@ -85,14 +85,14 @@ export function powerFeedCell(device: Device, inventory: Inventory): Cell | unde
 }
 
 /**
- * The Capacity cell: a state badge for a server, empty for anything else and
+ * The Sale cell: a state badge for a server, empty for anything else and
  * while capacity is read. A next step is done on the Device's own page: a
  * capacity state's on its Hardware & management tab, registration on the page.
  */
 export function capacityCell(usage: DeviceUsage | undefined, device?: { namespace: string; name: string }): Cell | undefined {
   if (!usage) return undefined;
-  if (usage.kind === 'pending') return { text: 'Checking', muted: true, title: 'Capacity is still loading.', pending: true };
-  if (usage.kind === 'unreadable') return unrecorded(`Capacity unreadable · ${usage.reason}`);
+  if (usage.kind === 'pending') return { text: 'Checking', muted: true, title: 'Sale state is still loading.', pending: true };
+  if (usage.kind === 'unreadable') return unrecorded(`Sale state unreadable · ${usage.reason}`);
   const { label, reason, next, raw, tone, state } = usage.usage;
   const nextOn = next && device ? { ...device, ...(state && { tab: 'hardware' as const }) } : undefined;
   return { text: label, title: reason, badge: tone, explain: { reason: reason ?? label, next, detail: raw ? [raw] : undefined, ...(nextOn && { nextOn }), ...(state?.warning && { warning: true }) } };
@@ -174,10 +174,10 @@ export function directoryRows(entries: Entry[], inventory: Inventory, telemetry:
         const catalog = deviceCatalog(device, inventory);
         if (projected) {
           Object.assign(row.cells, where(projected.placement, namespace));
-          if (projected.basis === 'Claim-derived fallback') flag('unavailable', 'Planned location from the installation plan; no placement reported');
-          if (projected.multipleRegistrations) flag('conflict', 'Multiple registrations; the active device is unknown');
+          if (projected.basis === 'Planned-slot fallback') flag('unavailable', 'Planned location from the planned slot; no placement reported');
+          if (projected.multipleRegistrations) flag('conflict', 'Multiple devices recorded; the active device is unknown');
         } else {
-          const reason = inventory.issues?.DeviceClaim ? 'Installation plans unavailable and no placement reported' : 'Installation plan not found and no placement reported';
+          const reason = inventory.issues?.DeviceClaim ? 'Planned slots unavailable and no placement reported' : 'Planned slot not found and no placement reported';
           Object.assign(row.cells, { Facility: unknown(reason), Rack: unknown(reason), U: unknown(reason), Face: unknown(reason) });
           flag('unavailable', reason);
         }
@@ -185,7 +185,7 @@ export function directoryRows(entries: Entry[], inventory: Inventory, telemetry:
         row.cells.Serial = device.spec.identity.serial ? { text: device.spec.identity.serial, numeric: true } : device.spec.identity.unidentified ? { text: 'None', title: device.spec.identity.unidentifiedReason ?? 'No hardware identity' } : undefined;
         row.cells['Asset tag'] = device.spec.assetTag ? { text: device.spec.assetTag, numeric: true } : undefined;
         row.cells['Power feed'] = powerFeedCell(device, inventory);
-        row.cells.Capacity = capacityCell(usage?.(device), { namespace: device.metadata.namespace ?? 'default', name: device.metadata.name });
+        row.cells.Sale = capacityCell(usage?.(device), { namespace: device.metadata.namespace ?? 'default', name: device.metadata.name });
         if (device.spec.lifecycle && device.spec.lifecycle !== 'Active') row.note = { text: device.spec.lifecycle, title: `Lifecycle: ${device.spec.lifecycle}` };
         const placement = projected?.placement;
         // Location order, as in the elevation: facility, rack, then top of rack first; unplaced last.
@@ -204,7 +204,7 @@ export function directoryRows(entries: Entry[], inventory: Inventory, telemetry:
         const registered = slot?.devices ?? [];
         row.cells.Device = inventory.issues?.Device ? unknown('Device records unavailable')
           : registered.length === 1 ? { text: label('Device', registered[0]), to: inventoryHref('Device', namespace, registered[0].metadata.name) }
-            : registered.length ? { text: `${registered.length} devices`, title: 'Multiple registrations; the active device is unknown', attention: 'conflict' } : NONE;
+            : registered.length ? { text: `${registered.length} devices`, title: 'Multiple devices recorded; the active device is unknown', attention: 'conflict' } : NONE;
         row.cells.State = inventory.issues?.Device ? unknown('Device records unavailable') : { text: registered.length ? 'Registered' : 'Planned' };
         const differs = registered.filter(device => {
           const report = device.spec.reportedPlacement;
@@ -283,7 +283,7 @@ export function directoryRows(entries: Entry[], inventory: Inventory, telemetry:
         const shown = codes.length ? codes : identifiers;
         row.cells.Code = shown.length ? { text: shown.map(item => item.value).join(' · '), title: shown.map(item => `${item.provider} · ${item.value}`).join('\n') } : NONE;
         const sites = inventory.issues?.Site ? undefined : inventory.physical.filter(item => item.kind === 'Site' && item.metadata.namespace === namespace && item.spec.facilityRefs?.some(ref => ref.name === facility.metadata.name));
-        row.cells.Site = !sites ? unknown('Operational site records unavailable') : sites.length === 1 ? { text: label('Site', sites[0]), to: inventoryHref('Site', namespace, sites[0].metadata.name) } : sites.length ? { text: sites.map(item => label('Site', item)).join(', ') } : NONE;
+        row.cells.Site = !sites ? unknown('Site records unavailable') : sites.length === 1 ? { text: label('Site', sites[0]), to: inventoryHref('Site', namespace, sites[0].metadata.name) } : sites.length ? { text: sites.map(item => label('Site', item)).join(', ') } : NONE;
         const members = new Set([facility.metadata.name]);
         row.cells.Racks = count(racksIn(namespace, members), 'Rack records unavailable');
         row.cells.Devices = count(devicesIn(namespace, members), 'Some placement records are unavailable');

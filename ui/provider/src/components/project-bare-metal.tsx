@@ -10,7 +10,7 @@ import './physical-inventory.css';
 import './machines.css';
 
 /**
- * A customer project's own Bare Metal page, mounted by the host under
+ * A customer project's own Machines page, mounted by the host under
  * `/customers/projects/:projectName/plugins/:slug/*`. The host shows the
  * project's header and navigation, so this draws no navigation of its own. It reads
  * only this project's Machines, beside the provider's own lists.
@@ -23,7 +23,7 @@ export function ProjectBareMetal({ testId, children }: { testId: string; childre
     <ProjectScope.Provider value={true}>
       <div data-testid={testId} className="flex min-w-0 flex-col gap-6 p-4 sm:p-6">
         <div className="fleet-project-head">
-          <h1>Bare Metal</h1>
+          <h1>Machines</h1>
           {consumer && <div className="fleet-project-actions"><MachinesRefresh view={view} /></div>}
         </div>
         {view.isLoading && <LoadingState />}
@@ -31,7 +31,7 @@ export function ProjectBareMetal({ testId, children }: { testId: string; childre
           <ErrorOrRestrictedState error={view.error} restrictedMessage={readFailure(view.error).reason} onRetry={view.refetch} />
         )}
         {!view.isLoading && !view.error && (consumer ? children(view, projectName) : (
-          <p className="fleet-project-empty" data-testid="fleet-plugin-project-not-consumer">Bare Metal is not enabled for this project</p>
+          <p className="fleet-project-empty" data-testid="fleet-plugin-project-not-consumer">Machines are not enabled for this project</p>
         ))}
       </div>
     </ProjectScope.Provider>

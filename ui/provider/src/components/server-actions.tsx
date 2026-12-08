@@ -1,7 +1,7 @@
 // A server's reservation actions, wherever the server shows: the Servers
 // table, a project's Machines and a Machine's page use the same row menu
 // (capacityMenu), the same Reserve/Edit/Release/Take back dialog and the same
-// Create Machine dialog.
+// Deliver a machine dialog.
 
 import { capacityMenu, type CapacityTableRow, type ReservationMode } from './capacity-table';
 import { CreateMachineDialog } from './create-machine-dialog';
@@ -43,12 +43,12 @@ export function useServerActions({ show, clear, onWritten }: { show: (text: stri
     clear();
     setLocating(capacity);
   }, [clear]);
-  // A line a row's own action (Make usable) just said stays while its Machine is created.
+  // A line a row's own action (Open to project) just said stays while its Machine is created.
   const startCreate = useCallback((target: MachineTarget, auto?: boolean) => setCreating({ target, auto }), []);
-  // A reservation whose Machine failed says so, with Create Machine to try again.
+  // A reservation whose Machine failed says so, with Deliver a machine to try again.
   const reserved = useCallback(
     (text: string, retry?: MachineTarget) => {
-      show(text, retry && { failure: true, action: { label: 'Create Machine', onSelect: () => startCreate(retry) } });
+      show(text, retry && { failure: true, action: { label: 'Deliver a machine', onSelect: () => startCreate(retry) } });
       written.current?.();
     },
     [show, startCreate]

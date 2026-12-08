@@ -3,6 +3,9 @@ import { AssignmentTable, assignmentRows, type AssignmentRow } from '../componen
 import { DeleteDialog } from '../components/delete-dialog';
 import { FleetPage } from '../components/fleet-page';
 import { CreateOfferingDialog, EditOfferingDialog } from '../components/offering-dialog';
+import { CreateProfileDialog } from '../components/create-profile-dialog';
+import { HardwareProfiles } from '../components/hardware-profiles';
+import { RecordTabs, useRecordTab } from '../components/inventory-record-layout';
 import { OfferingTable, shownOfferings, type ShownOffering } from '../components/offering-table';
 import { ResultNote, useResult } from '../components/result-note';
 import { ErrorOrRestrictedState, LoadingState } from '../components/states';
@@ -25,11 +28,20 @@ import { useSearchParams } from 'react-router';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { useCallback, useMemo, useState } from 'react';
 
+const TABS = [{ id: 'offerings' }, { id: 'grants' }, { id: 'profiles' }];
+
+/**
+ * The Offerings page: what customers can buy (Offerings), who can buy it
+ * (Access grants), and the hardware an offering can include (Hardware
+ * profiles). The tab is held in `?tab=`; the old Profiles page redirects to
+ * `?tab=profiles`.
+ */
 export default function MachineOfferingList() {
+  const tab = useRecordTab(TABS);
   const { data: offerings, isLoading, error, refetch } = useMachineOfferings();
   const assignments = useOfferingAssignments();
   const capacity = useMachineCapacities();
-  // Counted with the Machine each allocation names, as the Capacity tab counts them.
+  // Counted with the Machine each allocation names, as the Servers page counts them.
   const allocations = useMachineAllocations(!!capacity.data?.length);
   const profileList = useMachineProfiles();
   const capacities = useMemo(
@@ -38,7 +50,7 @@ export default function MachineOfferingList() {
   );
   const profiles = useMemo(() => profileList.data && new Map(profileList.data.map((p) => [p.name, p.spec])), [profileList.data]);
 
-  // ?offering= narrows the page to one offering and its assignments, ?pool= to
+  // ?offering= narrows the page to one offering and its access grants, ?pool= to
   // the offerings that sell one capacity pool: links from other tabs open them.
   const [params, setParams] = useSearchParams();
   const only = params.get('offering') ?? '';
@@ -82,13 +94,19 @@ export default function MachineOfferingList() {
   const isEmpty = !isLoading && !error && all.length === 0;
   const missing = !isLoading && !error && all.length > 0 && shown.length === 0;
   const loaded = !isLoading && !error && shown.length > 0;
-  // Assignments stay listed when their offering is gone, or when offerings
-  // can't be read, so they can still be seen and deleted.
-  const showAssignments = !isLoading && (loaded || !!assignments.error || rows.length > 0);
   const deletingCount = deletingOffering ? (assignments.data ?? []).filter((a) => a.offering === deletingOffering.name).length : 0;
 
-  return (
-    <FleetPage title="Offerings" testId="fleet-plugin-offering-list" actions={<CreateOfferingDialog capacities={capacities} onDone={show} />}>
+  const filterNote = (only || pool) && !isLoading && !error && (
+    <p className="fleet-filter-note" data-testid="fleet-plugin-offering-filter">
+      <Text as="span" textColor="muted">
+        {only ? (missing ? `No offering is named ${only}.` : `Showing ${byName.get(only)?.shown ?? only} only.`) : missing ? `No offering sells ${pool}.` : `Offerings for ${pool}`}
+      </Text>{' '}
+      <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" onClick={showAll}>Show all</Button>
+    </p>
+  );
+
+  const offeringsPanel = (
+    <div className="flex min-w-0 flex-col gap-6">
       {isLoading && <LoadingState />}
 
       {!isLoading && error && (
@@ -97,17 +115,6 @@ export default function MachineOfferingList() {
           restrictedMessage={`You don't have permission to view MachineOfferings in ${PROVIDER_PROJECT}.`}
           onRetry={() => void refetch()}
         />
-      )}
-
-      <ResultNote result={result} onDismiss={clear} />
-
-      {(only || pool) && !isLoading && !error && (
-        <p className="fleet-filter-note" data-testid="fleet-plugin-offering-filter">
-          <Text as="span" textColor="muted">
-            {only ? (missing ? `No offering is named ${only}.` : `Showing ${byName.get(only)?.shown ?? only} only.`) : missing ? `No offering sells ${pool}.` : `Offerings for ${pool}`}
-          </Text>{' '}
-          <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" onClick={showAll}>Show all</Button>
-        </p>
       )}
 
       {isEmpty && (
@@ -119,30 +126,54 @@ export default function MachineOfferingList() {
       {loaded && (
         <OfferingTable offerings={shown} capacities={allocations.isPending && capacity.data?.length ? undefined : capacities} profiles={profiles} bindingError={allocations.error ? readFailure(allocations.error).reason : undefined} onAssign={setAssigning} onEdit={setEditing} onDelete={startDeleteOffering} />
       )}
+    </div>
+  );
 
-      {showAssignments && (
-        <section aria-labelledby="fleet-plugin-assignments-heading" className="flex flex-col gap-3" data-testid="fleet-plugin-assignments">
-          <Text as="h2" id="fleet-plugin-assignments-heading" weight="semibold">
-            Assignments
-          </Text>
-          {assignments.isLoading && <LoadingState />}
-          {!assignments.isLoading && assignments.error && (
-            <ErrorOrRestrictedState
-              error={assignments.error}
-              restrictedMessage={`You don't have permission to view MachineOfferingAssignments in ${PROVIDER_PROJECT}.`}
-              onRetry={() => void assignments.refetch()}
-            />
-          )}
-          {!assignments.isLoading && !assignments.error && rows.length === 0 && (
-            <Text as="p" textColor="muted" data-testid="fleet-plugin-assignment-empty">
-              None
-            </Text>
-          )}
-          {rows.length > 0 && (
-            <AssignmentTable rows={rows} onProfiles={setChangingProfiles} onState={setChangingState} onDelete={startDeleteAssignment} />
-          )}
-        </section>
+  // Access grants stay listed when their offering is gone, or when offerings
+  // can't be read, so they can still be seen and deleted.
+  const grantsPanel = (
+    <section aria-labelledby="fleet-plugin-assignments-heading" className="flex min-w-0 flex-col gap-3" data-testid="fleet-plugin-assignments">
+      <h2 id="fleet-plugin-assignments-heading" className="sr-only">Access grants</h2>
+      {assignments.isLoading && <LoadingState />}
+      {!assignments.isLoading && assignments.error && (
+        <ErrorOrRestrictedState
+          error={assignments.error}
+          restrictedMessage={`You don't have permission to view MachineOfferingAssignments in ${PROVIDER_PROJECT}.`}
+          onRetry={() => void assignments.refetch()}
+        />
       )}
+      {!assignments.isLoading && !assignments.error && rows.length === 0 && (
+        <Text as="p" textColor="muted" data-testid="fleet-plugin-assignment-empty">
+          No access grants. Grant an offering to a project from its row on the Offerings tab.
+        </Text>
+      )}
+      {rows.length > 0 && (
+        <AssignmentTable rows={rows} onProfiles={setChangingProfiles} onState={setChangingState} onDelete={startDeleteAssignment} />
+      )}
+    </section>
+  );
+
+  return (
+    <FleetPage
+      title="Offerings"
+      testId="fleet-plugin-offering-list"
+      actions={tab === 'profiles' ? <CreateProfileDialog onDone={show} /> : <CreateOfferingDialog capacities={capacities} onDone={show} />}>
+      <Text as="p" textColor="muted">
+        What customers can buy. Each offering draws servers from one pool and is opened to projects by access grants. Customers see an offering as a machine class.
+      </Text>
+
+      <ResultNote result={result} onDismiss={clear} />
+
+      {tab !== 'profiles' && filterNote}
+
+      <RecordTabs
+        label="Offerings views"
+        tabs={[
+          { id: 'offerings', label: 'Offerings', count: loaded || isEmpty ? shown.length : undefined, content: offeringsPanel },
+          { id: 'grants', label: 'Access grants', count: assignments.data ? rows.length : undefined, content: grantsPanel },
+          { id: 'profiles', label: 'Hardware profiles', count: profileList.data?.length, content: <HardwareProfiles show={show} /> },
+        ]}
+      />
 
       <EditOfferingDialog offering={editing} capacities={capacities} onClose={() => setEditing(undefined)} onDone={show} />
       <AddAssignmentDialog offering={assigning} assignments={assignments.data ?? []} onClose={() => setAssigning(undefined)} onDone={show} />
@@ -158,7 +189,7 @@ export default function MachineOfferingList() {
         name={deletingOffering?.name}
         label={deletingOffering?.shown}
         resource="offering"
-        warning={assignments.data ? `With ${deletingCount} assignment${deletingCount === 1 ? '' : 's'}` : undefined}
+        warning={assignments.data ? `With ${deletingCount} access grant${deletingCount === 1 ? '' : 's'}` : undefined}
         pending={offeringDeletion.isPending}
         error={offeringDeletion.error}
         onConfirm={async () => {
@@ -170,13 +201,13 @@ export default function MachineOfferingList() {
       />
       <DeleteDialog
         name={deletingAssignment?.name}
-        resource="assignment"
+        resource="access grant"
         pending={assignmentDeletion.isPending}
         error={assignmentDeletion.error}
         onConfirm={async () => {
           if (!deletingAssignment) return;
           await assignmentDeletion.mutateAsync(deletingAssignment.name);
-          show(`Deleted the assignment ${deletingAssignment.shown}.`);
+          show(`Deleted the access grant ${deletingAssignment.shown}.`);
         }}
         onOpenChange={(open) => !open && setDeletingAssignment(undefined)}
       />
