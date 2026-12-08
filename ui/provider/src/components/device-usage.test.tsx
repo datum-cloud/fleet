@@ -199,7 +199,7 @@ describe('Devices list: capacity column and filter', () => {
     const link = await within(cell('Compute a02-02', 'Sale')).findByRole('link', { name: 'Open on Servers' });
     const target = new URL(link.getAttribute('href')!, 'https://inventory.test');
     expect(target.pathname).toBe('/plugins/metal');
-    expect(target.searchParams.get('server')).toBe(inventoryFixture.devices.find(item => item.spec.displayName === 'Compute a02-02')?.metadata.name);
+    expect(target.searchParams.get('server')).toBe(`device:default/${inventoryFixture.devices.find(item => item.spec.displayName === 'Compute a02-02')?.metadata.name}`);
     expect(within(cell('Compute a01-05', 'Sale')).getByRole('link', { name: 'Open on Servers' })).toBeInTheDocument();
     expect(within(row('Leaf a01')).queryByRole('link', { name: 'Open on Servers' })).toBeNull();
   });

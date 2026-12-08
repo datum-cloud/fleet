@@ -5,7 +5,7 @@ import { CapacityStateBadge, StatePopover } from './state-popover';
 import { CAPACITY_STATE_LABEL, CAPACITY_STATE_ORDER, type CapacityStateKey, type CapacityStateView } from '../lib/capacity-state';
 import { collidingLabels, distinctLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
-import { deviceHardwareHref, deviceHref, machineHref, projectHref } from '../lib/links';
+import { capacityServerKey, deviceHardwareHref, deviceHref, deviceServerKey, machineHref, projectHref } from '../lib/links';
 import type { CapacityActions } from '../lib/reservation';
 import type { MachineTarget } from '../lib/reserved-machine';
 import { useSearchDraft } from '../lib/use-search-draft';
@@ -314,13 +314,23 @@ export interface CapacityFilters {
   project: string;
   pool: string;
   state: string;
-  /** One server, by its Device's name (or its sale record's, when it has no Device): the Devices list links here. */
+  /** One server, by its typed key (serverKey): the Devices list links here with its Device's. */
   server?: string;
 }
 
-/** The name a server is found by in the address: its Device's, or its sale record's when it has no Device. */
-export const serverKey = (row: Pick<CapacityTableRow, 'device' | 'name' | 'saleRecord' | 'deviceLink'>) =>
-  row.saleRecord === false ? row.name : row.device && !(row.deviceLink && !row.deviceLink.linked) ? row.device : row.name;
+/**
+ * The key a server is found by in the address. A row backed by a Device in
+ * the inventory is `device:<namespace>/<name>`; a sale record with no Device
+ * is `capacity:<namespace>/<name>`. A sale record's own name never stands in
+ * for a Device's, so a link to Device default/node-a cannot open an unrelated
+ * sale record that happens to be called node-a.
+ */
+export function serverKey(row: Pick<CapacityTableRow, 'device' | 'name' | 'namespace' | 'saleRecord' | 'deviceLink'>): string {
+  if (row.saleRecord === false) return deviceServerKey(row.namespace ?? INVENTORY_NAMESPACE, row.name);
+  const unlinked = row.deviceLink ? !row.deviceLink.linked : !!noDeviceLinkReason(row, undefined);
+  if (row.device && !unlinked) return deviceServerKey(row.namespace ?? INVENTORY_NAMESPACE, row.device);
+  return capacityServerKey(row.namespace ?? '', row.name);
+}
 
 /** Rows that pass every filter. A project matches its reservation or the project its Machine belongs to. */
 export function filterCapacities(rows: CapacityTableRow[], filters: CapacityFilters): CapacityTableRow[] {

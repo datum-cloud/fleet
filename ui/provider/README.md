@@ -50,11 +50,14 @@ Machine reads **In use**; API phase names stay in popovers.
   alone; a pool or namespace view always lists MachineCapacities alone. Search
   and project, pool and state filters are held in the URL as `q`, `project`,
   `pool`, `state` and `namespace`; `server` narrows the list to one server by
-  its Device's name (the Devices list's Sale column links here). The search
-  box keeps its own text and writes `q` once typing pauses (see "Search boxes"
-  below). Each row shows one state (Available, Needs location, Reserved,
-  Allocating, In use, Releasing, Busy, Not for sale, Retired, Not ready,
-  Unhealthy or Unknown) derived from its `Prepared`,
+  a typed key: `device:<namespace>/<name>` for a server with a Device (the
+  Devices list's Sale column links here), `capacity:<namespace>/<name>` for a
+  MachineCapacity with none. The two never match each other, so a
+  MachineCapacity that shares a Device's name never opens from that Device's
+  link. The search box keeps its own text and writes `q` once typing pauses
+  (see "Search boxes" below). Each row shows one state (Available, Needs
+  location, Reserved, Allocating, In use, Releasing, Busy, Not for sale,
+  Retired, Not ready, Unhealthy or Unknown) derived from its `Prepared`,
   `Healthy` and `Available` conditions and the phase of the MachineAllocation
   bound to it; only an Active allocation reads In use. The state is a button
   that opens a popover, by tap, click or keyboard, with the reason in plain

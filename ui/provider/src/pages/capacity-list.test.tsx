@@ -2337,17 +2337,37 @@ describe('CapacityList names', () => {
     it('narrows to one server from the address, as the Devices list links, and filters servers with no sale record by state', async () => {
       respond({ extraDevices: [unsold] });
       mockResult({ data: [registered, orphan] });
-      const { unmount } = renderPage(`/plugins/metal-datumapis-com?server=${UNSOLD}`);
+      const { unmount } = renderPage(`/plugins/metal-datumapis-com?server=device:default/${UNSOLD}`);
       await screen.findByRole('link', { name: 'Example server 02' });
       expect(servers()).toEqual(['Example server 02']);
       unmount();
-      renderPage(`/plugins/metal-datumapis-com?server=${DEVICE}`);
+      renderPage(`/plugins/metal-datumapis-com?server=device:default/${DEVICE}`);
       await screen.findByRole('link', { name: 'Example server 01' });
       expect(servers()).toEqual(['Example server 01']);
       fireEvent.click(screen.getAllByRole('button', { name: 'Clear filters' })[0]);
       await screen.findByRole('link', { name: 'Example server 02' });
       expect(servers()).toHaveLength(3);
       expect(selectOptions(screen.getByRole('combobox', { name: 'Filter by state' })).map((o) => o.text)).toContain('No sale record');
+    });
+
+    it('opens only the Device a link names when a sale record with no Device has the same name', async () => {
+      // Device default/node-a is a server with no sale record. A sale record
+      // also called node-a names a Device the inventory does not hold.
+      const nodeA = { ...unsold, metadata: { ...unsold.metadata, name: 'node-a', uid: '0a1b2c3d-0000-4000-8000-000000000005' }, spec: { ...unsold.spec, displayName: 'Example node A' } };
+      const sameName = { ...base, name: 'node-a', namespace: 'default', device: 'example-other-device' };
+      respond({ extraDevices: [nodeA] });
+      mockResult({ data: [registered, sameName] });
+      const { unmount } = renderPage('/plugins/metal-datumapis-com?server=device:default/node-a');
+      await screen.findByRole('link', { name: 'Example node A' });
+      expect(servers()).toEqual(['Example node A']);
+      unmount();
+      // The sale record keeps a link of its own, which never opens the Device.
+      const second = renderPage('/plugins/metal-datumapis-com?server=capacity:default/node-a');
+      await waitFor(() => expect(servers()).toEqual(['node-a']));
+      // A bare name, as the first version of the link wrote it, opens neither.
+      second.unmount();
+      renderPage('/plugins/metal-datumapis-com?server=node-a');
+      await waitFor(() => expect(screen.getByTestId('fleet-plugin-capacity-no-match')).toBeInTheDocument());
     });
 
     it('finds a server with no sale record by search, applied after the typing pause', async () => {

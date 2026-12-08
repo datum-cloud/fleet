@@ -1083,13 +1083,13 @@ The Devices list adds a **Sale** column with the same badge and popover for
 servers, empty for other Devices, and a muted dash with the reason when
 capacity is unreadable. Beside a server's badge an arrow link, **Open on
 Servers**, opens the Servers page narrowed to that server
-(`?server=<Device>`), where each physical server is listed once, joined to its
-sale record. The Filter adds **Sale**: all servers, each state the Servers
-tab names, in its order, and No sale record; it is kept in the URL
-as `capacity=` like the other filters. While capacity cannot be
-read the filter is disabled with the reason beside it and hides no rows, and a
-reason shared by every listed Device is worked out from the whole list, not
-the filtered one. The
+(`?server=device:<namespace>/<name>`, never a sale record's own name), where
+each physical server is listed once, joined to its sale record. The Filter
+adds **Sale**: all servers, each state the Servers tab names, in its order,
+and No sale record; it is kept in the URL as `capacity=` like the other
+filters. While capacity cannot be read the filter is disabled with the reason
+beside it and hides no rows, and a reason shared by every listed Device is
+worked out from the whole list, not the filtered one. The
 **Power feed** column (formerly "Power") shows the feeds the PSUs reach; a PSU
 whose feed is not recorded is a muted dash with each PSU's reason as the
 tooltip, not a `?`. A row's amber edge is kept only for a reason the row does
